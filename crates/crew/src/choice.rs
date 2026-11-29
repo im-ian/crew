@@ -136,6 +136,8 @@ fn split_option_text(raw: &str) -> (&str, Option<String>) {
     )
 }
 
+/// Where `sep` first stands outside any brackets: `( )`, `（ ）`, `[ ]`,
+/// `「 」`, `『 』` and `【 】`. A closer with no opener is plain text.
 fn sep_outside_parens(raw: &str, sep: &str) -> Option<usize> {
     let mut depth = 0i32;
     let mut i = 0;
@@ -145,8 +147,8 @@ fn sep_outside_parens(raw: &str, sep: &str) -> Option<usize> {
             return Some(i);
         }
         match ch {
-            '(' | '（' => depth += 1,
-            ')' | '）' if depth > 0 => depth -= 1,
+            '(' | '（' | '[' | '「' | '『' | '【' => depth += 1,
+            ')' | '）' | ']' | '」' | '』' | '】' if depth > 0 => depth -= 1,
             _ => {}
         }
         i += ch.len_utf8();
@@ -154,18 +156,22 @@ fn sep_outside_parens(raw: &str, sep: &str) -> Option<usize> {
     None
 }
 
+/// `raw` split at the first `sep` outside brackets, both sides trimmed.
+fn split_outside_parens<'a>(raw: &'a str, sep: &str) -> Option<(&'a str, &'a str)> {
+    let i = sep_outside_parens(raw, sep)?;
+    Some((raw[..i].trim(), raw[i + sep.len()..].trim()))
+}
+
 fn parse_cli_input(raw: &str, i: usize) -> Option<ChoiceField> {
     let raw = raw.trim();
     if raw.is_empty() {
         return None;
     }
-    let (label, value) = if let Some((a, b)) = raw.split_once(": ") {
-        (a.trim(), b.trim())
-    } else if let Some((a, b)) = raw.split_once('=') {
-        (a.trim(), b.trim())
-    } else {
-        (raw, "")
-    };
+    // `라벨: 값` and `라벨=값` prefill the field. Inside brackets a colon or
+    // an equals sign is part of the label: `직접 적기(예: 4·10·18)` is one.
+    let (label, value) = split_outside_parens(raw, ": ")
+        .or_else(|| split_outside_parens(raw, "="))
+        .unwrap_or((raw, ""));
     if label.is_empty() {
         return None;
     }
@@ -893,6 +899,46 @@ mod tests {
         assert!(q.fields[1].secret);
         assert!(card_from_cli("Q", &[], &[], None).is_err());
         assert!(card_from_cli("Q", &[], &["".into()], None).is_err());
+    }
+
+    /// A colon or an equals sign inside brackets is part of the label: the
+    /// field `직접 적기(예: 4·10·18)` showed the label `직접 적기(예` with
+    /// `4·10·18)` already typed in.
+    #[test]
+    fn cli_input_labels_keep_what_is_in_brackets() {
+        let field = |raw: &str| parse_cli_input(raw, 0).unwrap();
+        let f = field("직접 적기(예: 4·10·18)");
+        assert_eq!((f.label.as_str(), f.value.as_str()), ("직접 적기(예: 4·10·18)", ""));
+        for raw in ["범위（예: 1-5）", "형식 [예: YYYY-MM-DD]", "값「키: 값」", "a(b=c)", "옵션【x=1】"] {
+            let f = field(raw);
+            assert_eq!((f.label.as_str(), f.value.as_str()), (raw, ""), "{raw}");
+        }
+        // Outside the brackets they still split off a value.
+        let f = field("기간(일): 7");
+        assert_eq!((f.label.as_str(), f.value.as_str()), ("기간(일)", "7"));
+        let f = field("범위(예: 1-5)=3");
+        assert_eq!((f.label.as_str(), f.value.as_str()), ("범위(예: 1-5)", "3"));
+        let f = field("토큰(API)=abc=def");
+        assert_eq!((f.label.as_str(), f.value.as_str()), ("토큰(API)", "abc=def"));
+        // A closer with no opener is text, and does not hide a later split.
+        let f = field("1) 이름: 대호");
+        assert_eq!((f.label.as_str(), f.value.as_str()), ("1) 이름", "대호"));
+        // A label alone, and a secret label, as before.
+        let f = field("이메일");
+        assert_eq!((f.label.as_str(), f.value.as_str(), f.secret), ("이메일", "", false));
+        let f = field("비밀번호(8자 이상: 영문·숫자)");
+        assert_eq!(f.value, "");
+        assert!(f.secret);
+        let f = field("DB password (prod): hunter2");
+        assert_eq!((f.label.as_str(), f.value.as_str(), f.secret), ("DB password (prod)", "hunter2", true));
+        assert!(parse_cli_input("(예: 1)", 0).is_some());
+        assert!(parse_cli_input(": 값만", 0).is_none());
+    }
+
+    #[test]
+    fn option_labels_keep_square_and_corner_brackets() {
+        assert_eq!(split_option_text("형식 [예: A]: 설명"), ("형식 [예: A]", Some("설명".to_string())));
+        assert_eq!(split_option_text("값「키: 값」"), ("값「키: 값」", None));
     }
 
     #[test]
