@@ -1,4 +1,5 @@
 import { SHAPES, SHAPE_NAMES, SWATCHES } from "crew-avatar";
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   AVATAR_SHAPES,
@@ -105,6 +106,22 @@ describe("avatar shapes", () => {
       const fixed = markup.match(/#[0-9a-f]{3,8}\b|\b(?:rgb|hsl)a?\(/gi) ?? [];
       for (const color of fixed) {
         expect(["#000", "#fff", ...(ACCENTS[shape] ?? [])], `${shape} ${color}`).toContain(color.toLowerCase());
+      }
+    }
+  });
+
+  it("moves the sun, moons and blossom with crew-avatar's own stylesheet", () => {
+    const css = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
+    expect(css).toContain('@import "crew-avatar/crew-avatar.css";');
+    // The package owns every `crew-cel-*` rule; Crew keeps no copy that could drift.
+    expect(css).not.toMatch(/\.crew-cel-|@keyframes crew-cel-/);
+    const pkg = readFileSync(
+      new URL("../node_modules/crew-avatar/dist/crew-avatar.css", import.meta.url),
+      "utf8",
+    );
+    for (const shape of AVATAR_SHAPES) {
+      for (const cls of SHAPES[shape].markup.match(/crew-cel-[\w-]+/g) ?? []) {
+        expect(pkg, `${shape} ${cls}`).toContain(`.${cls}`);
       }
     }
   });
