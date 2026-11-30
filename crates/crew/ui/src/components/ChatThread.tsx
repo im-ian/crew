@@ -61,6 +61,8 @@ import {
 import { routineSwitchName } from "../routineNote";
 import { queueActions, userLineAppearance } from "../sendGate";
 import { isSelfMentionDelivery, mentionRuns, mentionText } from "../mentions";
+import { AnswerField, drawsKind, fieldReady } from "./AnswerField";
+import { fieldAnswer, readAnswer } from "../answerKinds";
 import { SecretCard } from "./SecretCard";
 import { SecretEventLine } from "./SecretEventLine";
 import { MentionRunsView } from "./MentionChip";
@@ -2232,6 +2234,7 @@ function ChoiceCard({
   ) => void | Promise<void>;
 }) {
   const t = useT();
+  const { locale } = useLocale();
   const labelGroups = useLabelGroups();
   const questions = card.questions || [];
   const pending = card.state === "pending";
@@ -2287,9 +2290,15 @@ function ChoiceCard({
     s.until = Date.now() + SWIPE_REST_MS;
   }
 
+  // A typed field left as it opened answers with its default (a slider's spot).
+  const withDefaults = (rows: string[][]) =>
+    questions.map((q, qi) => (q.fields || []).map((f, fi) => fieldAnswer(f, (rows[qi] || [])[fi] ?? f.value ?? "")));
+  // A half-typed address or a number out of range holds the card until it is right.
+  const fieldsReady = questions.every((q, qi) => (q.fields || []).every((f, fi) => fieldReady(f, (values[qi] || [])[fi] || "")));
+
   function done(qi: number, nextPicks = picks, nextValues = values, nextOthers = others) {
     if ((files[qi] || []).length) return true;
-    return questionDone(questions[qi], nextPicks[qi], nextValues[qi], nextOthers[qi]);
+    return questionDone(questions[qi], nextPicks[qi], withDefaults(nextValues)[qi], nextOthers[qi]);
   }
 
   // Enter in a text box: on to the next card, or send a single question.
@@ -2495,7 +2504,7 @@ function ChoiceCard({
     try {
       await onAnswer(
         answers,
-        fieldValues,
+        closed ? fieldValues : withDefaults(fieldValues),
         typed,
         closed,
         closed ? [] : files.map((row) => row.map((p) => ({ path: p.path, name: p.name }))),
@@ -2623,6 +2632,28 @@ function ChoiceCard({
           <div className="choice-fields">
             {shownFields.map(({ f, fi }) => {
               const id = `${card.id}-${qi}-${f.id || fi}`;
+              // A typed field (a day, a time, a number…) draws its own control; answered, it reads in words.
+              if (drawsKind(f)) {
+                const labelId = `${id}-label`;
+                return (
+                  <div className="choice-field" key={f.id || fi}>
+                    <span className="choice-field-label" id={labelId}>
+                      {f.label}
+                    </span>
+                    {open && onAnswer ? (
+                      <AnswerField
+                        field={f}
+                        value={fieldValues[fi] || ""}
+                        labelId={labelId}
+                        onChange={(next) => setField(qi, fi, next)}
+                        onEnter={enter}
+                      />
+                    ) : (
+                      <span className="choice-answered-value">{readAnswer(f, fieldValues[fi] || "", locale)}</span>
+                    )}
+                  </div>
+                );
+              }
               return (
                 <label
                   className="choice-field"
@@ -2893,6 +2924,7 @@ function ChoiceCard({
                 <button
                   type="button"
                   className="choice-submit"
+                  disabled={!fieldsReady}
                   onClick={submit}
                 >
                   {t("thread.choiceSubmit")}
@@ -2924,6 +2956,7 @@ function ChoiceCard({
           <button
             type="button"
             className="choice-submit"
+            disabled={!fieldsReady}
             onClick={submit}
           >
             {t(hasFields ? "thread.choiceContinue" : "thread.choiceSubmit")}
