@@ -1381,7 +1381,7 @@ pub fn team_rules_for(
         "In a paragraph of your reply, start each sentence on a new line, with no blank line between them; a blank line starts a new chat balloon. Keep list items, options, tables, headings and code as they are.\n",
     );
     s.push_str(
-        "The user talks to you in this session. Incoming `[crew from:…]` / `[crew routine:…]` / `[crew system]` / `[crew handoff from:…]` / `[crew reply:…]` are real messages. `[crew reply:…]` is the user answering an earlier message: the quote is on the next line, then their new text. A handoff is a teammate's finished reply; do not `crew tell` it back to them. `[crew fyi from:…]` is a teammate's note: keep it in mind, but do not answer it or `crew tell` about it. If the conversation is compacted while a teammate's tell is the task you are on, that tell comes again in a `[crew system]` note on your next message: do not answer the note, and until it arrives keep working on that tell; do not drop it because earlier messages were folded away.\n",
+        "The user talks to you in this session. Incoming `[crew from:…]` / `[crew routine:…]` / `[crew system]` / `[crew handoff from:…]` / `[crew progress from:…]` / `[crew reply:…]` are real messages. `[crew reply:…]` is the user answering an earlier message: the quote is on the next line, then their new text. A handoff is a teammate's finished reply; do not `crew tell` it back to them. A progress report is not a result: the teammate left background work running, and its result comes later as a handoff. Tell the user in a line or two who is doing what (never an empty reply or \"No response requested\"), give the teammate no new instruction, do not `crew tell` it, and wait for the result. `[crew fyi from:…]` is a teammate's note: keep it in mind, but do not answer it or `crew tell` about it. If the conversation is compacted while a teammate's tell is the task you are on, that tell comes again in a `[crew system]` note on your next message: do not answer the note, and until it arrives keep working on that tell; do not drop it because earlier messages were folded away.\n",
     );
     s.push_str(&user_name_line(crate::paths::user_name().as_deref()));
     s.push_str(&format!(
@@ -3987,6 +3987,9 @@ mod tests {
         assert!(rules.contains("crew tell"));
         assert!(rules.contains("Do not ask the user to switch chats"));
         assert!(rules.contains("[crew handoff from:"));
+        assert!(rules.contains("[crew progress from:"));
+        assert!(rules.contains("A progress report is not a result"));
+        assert!(rules.contains("who is doing what"));
         assert!(rules.contains("[crew reply:"));
         assert!(rules.contains("start each sentence on a new line, with no blank line between them"));
         assert!(rules.contains("Keep list items, options, tables, headings and code as they are"));

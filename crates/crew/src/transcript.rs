@@ -828,6 +828,20 @@ pub fn push_handoff(agent: &str, from: &str, text: &str) -> ChatMessage {
     )
 }
 
+/// A teammate's reply while its background work still runs. Like a handoff
+/// row, marked as progress, not the result.
+pub fn push_progress(agent: &str, from: &str, text: &str) -> ChatMessage {
+    push_role(
+        agent,
+        Role::System,
+        from,
+        text,
+        false,
+        Some(MessageKind::Progress),
+        None,
+    )
+}
+
 /// Take back a row `agent` never heard: a handoff a tell went out in place of,
 /// or a tell that did not go out in place of its reply.
 pub fn remove_row(agent: &str, id: &str) {

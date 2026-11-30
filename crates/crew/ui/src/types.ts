@@ -246,6 +246,8 @@ export type MessageKind =
   | "received"
   | "routine"
   | "handoff"
+  /** A teammate's reply while its background work still runs: not the result yet. */
+  | "progress"
   | "tool"
   | "compact"
   /** `crew show`: the text is the file's path, `:line` when one was given. */

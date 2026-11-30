@@ -571,6 +571,9 @@ pub enum MessageKind {
     Received,
     Routine,
     Handoff,
+    /// A teammate's reply while its background work still runs: a progress
+    /// report, not the result. Drawn like a handoff, labelled as in progress.
+    Progress,
     Tool,
     /// Crew's line where the CLI folded the earlier conversation.
     Compact,
@@ -844,6 +847,14 @@ pub fn handoff_envelope(from: &str, text: &str) -> String {
     format!("[crew handoff from:{from}]\n{text}")
 }
 
+/// A teammate's reply that is not its result: the turn ended with background
+/// work still running, and the result comes later as a handoff.
+pub fn progress_envelope(from: &str, text: &str) -> String {
+    let from = from.trim();
+    let from = if from.is_empty() { "user" } else { from };
+    format!("[crew progress from:{from}]\n{text}")
+}
+
 /// What a clone takes from its original besides the settings (command, model,
 /// role, title, face and the rest). A field left out is what a clone took
 /// before there was a choice: all of it but the chat.
@@ -906,7 +917,10 @@ pub fn attach_after_marker(prompt: &str, extra: &str) -> String {
         return prompt.to_string();
     }
     // A prompt that is itself a handoff has no sender line to keep on top.
-    if prompt.starts_with("[crew ") && !prompt.starts_with("[crew handoff") {
+    if prompt.starts_with("[crew ")
+        && !prompt.starts_with("[crew handoff")
+        && !prompt.starts_with("[crew progress")
+    {
         if let Some((first, rest)) = prompt.split_once('\n') {
             return format!("{first}\n{extra}{rest}");
         }
@@ -971,6 +985,15 @@ mod tests {
         assert_eq!(
             handoff_envelope("beta", "ok"),
             "[crew handoff from:beta]\nok"
+        );
+        assert_eq!(
+            progress_envelope("beta", "working"),
+            "[crew progress from:beta]\nworking"
+        );
+        // A prompt that is itself a progress report has no sender line to keep on top.
+        assert_eq!(
+            attach_after_marker("[crew progress from:alpha]\n보", "[crew handoff from:beta]\nok\n"),
+            "[crew handoff from:beta]\nok\n[crew progress from:alpha]\n보"
         );
         assert_eq!(
             attach_after_marker("[crew from:user]\nhello", "[crew handoff from:beta]\nok\n"),

@@ -56,6 +56,8 @@ function roster(agentIds: ReadonlySet<string>): AgentInfo[] {
 
 export type NoteRef = {
   kind: "sent" | "received" | "handoff";
+  /** A handoff that is a progress report: the sender's background work still runs. */
+  progress?: boolean;
   /** The bot or `#room` on the other end. */
   otherId: string;
 };
@@ -80,6 +82,7 @@ export function noteRef(
   const to = sentTarget(from);
   if (kind === "sent" || to) return { kind: "sent", otherId: to || from };
   if (kind === "handoff") return { kind: "handoff", otherId: from };
+  if (kind === "progress") return { kind: "handoff", progress: true, otherId: from };
   const known = agents.some((a) => a.id === from);
   if (kind === "received" || known || from.startsWith("#")) {
     return { kind: "received", otherId: from };

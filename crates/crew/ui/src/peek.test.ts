@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { translate, type TFn } from "./i18n";
 import type { AgentInfo, ChatMessage, Role } from "./types";
-import { displayWho, peekMessages, peekPeerId, sentTarget } from "./peek";
+import { displayWho, noteRef, peekMessages, peekPeerId, sentTarget } from "./peek";
 
 const AGENTS = new Set(["alpha", "beta", "gamma"]);
 
@@ -61,6 +61,17 @@ describe("peekPeerId", () => {
     expect(
       peekPeerId(msg("system", "beta", "done", { kind: "handoff" }), AGENTS),
     ).toBe("beta");
+  });
+
+  it("reads a progress report as a handoff marked in progress", () => {
+    const row = msg("system", "beta", "CI를 보는 중", { kind: "progress" });
+    expect(peekPeerId(row, AGENTS)).toBe("beta");
+    expect(noteRef(row, [])).toEqual({ kind: "handoff", progress: true, otherId: "beta" });
+    // The result is the plain handoff.
+    expect(noteRef(msg("system", "beta", "끝", { kind: "handoff" }), [])).toEqual({
+      kind: "handoff",
+      otherId: "beta",
+    });
   });
 
   it("infers sent/received when kind was not stored", () => {

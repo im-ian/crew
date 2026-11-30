@@ -468,11 +468,7 @@ fn render_handoffs(items: &[PendingHandoff]) -> String {
         }
     }
     for h in keep {
-        out.push_str(&with_state(
-            &h.from,
-            crate::protocol::handoff_envelope(&h.from, &h.text),
-            false,
-        ));
+        out.push_str(&reply_block(&h.from, &h.text, false));
         if !out.ends_with('\n') {
             out.push('\n');
         }
@@ -528,6 +524,55 @@ fn with_state(from: &str, envelope: String, turn_end: bool) -> String {
         Some(line) => format!("{envelope}\n{line}"),
         None => envelope,
     }
+}
+
+/// `id` still has background work running (a watch, a subagent). What it says
+/// now is a progress report: the result comes when that work ends. A bot on
+/// another PC is not known here, so what it says is a result.
+fn working_in_background(id: &str) -> bool {
+    if !known_agent(id) || crate::remote::split_id(id).is_some() {
+        return false;
+    }
+    match agents().lock().ok().and_then(|map| map.get(id).cloned()) {
+        Some(LiveAgent::Headless(session)) => !headless::running_work(&session).is_empty(),
+        _ => false,
+    }
+}
+
+/// A reply as the bot that asked reads it: a handoff, or a progress report
+/// when its sender left background work running, with what the sender is
+/// doing now.
+fn reply_block(from: &str, text: &str, turn_end: bool) -> String {
+    let envelope = if working_in_background(from) {
+        crate::protocol::progress_envelope(from, text)
+    } else {
+        crate::protocol::handoff_envelope(from, text)
+    };
+    with_state(from, envelope, turn_end)
+}
+
+/// Progress reports to one asker from one bot come this far apart at most:
+/// a bot that reports again sooner leaves it for the asker's next prompt.
+const PROGRESS_GAP: Duration = Duration::from_secs(60);
+
+fn progress_sent() -> &'static Mutex<HashMap<(String, String), Instant>> {
+    static SENT: OnceLock<Mutex<HashMap<(String, String), Instant>>> = OnceLock::new();
+    SENT.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Whether a progress report from `from` may wake `asker` now. When it may,
+/// the time is kept, so the next one waits out the gap.
+fn progress_may_wake(asker: &str, from: &str) -> bool {
+    let Ok(mut sent) = progress_sent().lock() else {
+        return true;
+    };
+    let key = (asker.to_string(), from.to_string());
+    let now = Instant::now();
+    if sent.get(&key).is_some_and(|at| now.duration_since(*at) < PROGRESS_GAP) {
+        return false;
+    }
+    sent.insert(key, now);
+    true
 }
 
 fn origins() -> &'static Mutex<HashMap<String, TurnOrigin>> {
@@ -6178,7 +6223,13 @@ fn on_assistant_sealed(agent: &str, msg: &ChatMessage) {
         }
         if known_agent(&peer) && !text.is_empty() && msg.choice.is_none() {
             forget_failed_wait(&peer, agent);
-            let row = crate::transcript::push_handoff(&peer, agent, &text);
+            // Background work still running makes this a progress report. The
+            // result comes in the reply the work brings.
+            let row = if working_in_background(agent) {
+                crate::transcript::push_progress(&peer, agent, &text)
+            } else {
+                crate::transcript::push_handoff(&peer, agent, &text)
+            };
             // This turn already ran `crew tell` to that bot. The tell is its
             // report; the reply stays in the chat as a record, and goes into
             // no prompt and wakes no one.
@@ -6294,11 +6345,13 @@ fn wake_asker_inner(id: &str) {
     // The reply wakes the asker, and the notes this bot left it go on the
     // same prompt. A turn that said nothing and reported with `--fyi` only
     // wakes it with those notes: once, either way.
+    // A progress report that comes soon after the last one waits for the
+    // asker's next prompt instead of waking it again. A result always wakes.
+    if working_in_background(id) && !progress_may_wake(&asker, id) {
+        return;
+    }
     let (text, taken) = match take_handoff_from(&asker, id) {
-        Some(reply) => (
-            with_state(id, crate::protocol::handoff_envelope(id, &reply.text), true),
-            vec![reply],
-        ),
+        Some(reply) => (reply_block(id, &reply.text, true), vec![reply]),
         None => {
             let notes = take_fyis_from(&asker, id);
             if notes.is_empty() {
@@ -13435,6 +13488,22 @@ esac"#,
         });
     }
 
+    /// A progress report wakes the asker, and the next one from the same bot
+    /// soon after leaves the asker alone. Another bot, or another asker, has
+    /// its own gap.
+    #[test]
+    fn a_second_progress_report_soon_after_does_not_wake_again() {
+        let [lead, other, worker, helper] =
+            ["gap-lead", "gap-other", "gap-worker", "gap-helper"].map(test_id);
+        assert!(progress_may_wake(&lead, &worker));
+        assert!(!progress_may_wake(&lead, &worker), "too soon");
+        assert!(progress_may_wake(&other, &worker), "another asker");
+        assert!(progress_may_wake(&lead, &helper), "another bot");
+        progress_sent().lock().unwrap().retain(|(asker, _), _| {
+            ![&lead, &other].contains(&asker)
+        });
+    }
+
     /// A reply that reaches the bot that asked says what its sender is doing
     /// then: waiting on background work it started, or idle with nothing
     /// going on. A report can end on "next I will…" either way; this is the
@@ -13492,6 +13561,31 @@ esac"#,
                 )),
                 "{}",
                 heard[0]
+            );
+            // The first reply left background work running: a progress report,
+            // not a result. The reply the work brings is the handoff.
+            assert!(
+                heard[0].contains(&format!("[crew progress from:{worker}]")),
+                "{}",
+                heard[0]
+            );
+            assert!(
+                heard[1].contains(&format!("[crew handoff from:{worker}]")),
+                "{}",
+                heard[1]
+            );
+            let kinds: Vec<_> = crate::transcript::messages(&lead)
+                .iter()
+                .filter(|m| m.from == worker)
+                .filter_map(|m| m.kind)
+                .collect();
+            assert_eq!(
+                kinds,
+                [
+                    crate::protocol::MessageKind::Progress,
+                    crate::protocol::MessageKind::Handoff
+                ],
+                "the chat marks the first as in progress"
             );
             assert!(heard[1].contains("다음 할 일: 3단계"), "{}", heard[1]);
             assert!(
