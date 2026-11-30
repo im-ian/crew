@@ -102,7 +102,7 @@ export function dotsAfter(
 ): ChatMessage | undefined {
   for (let i = list.length - 1; i >= 0; i--) {
     const m = list[i];
-    if (m.queued || m.optimistic || m.kind === "handoff" || m.kind === "sent") continue;
+    if (m.queued || m.optimistic || m.kind === "handoff" || m.kind === "progress" || m.kind === "sent") continue;
     return m;
   }
   return undefined;
@@ -290,7 +290,7 @@ export function askedWork(
     // A delivered line starts a turn: a teammate's tell is theirs, while a
     // user's @mention from another chat, a handoff, or a routine is not
     // another bot's request.
-    if (m.role === "system" && (m.kind === "received" || m.kind === "handoff" || m.kind === "routine")) {
+    if (m.role === "system" && (m.kind === "received" || m.kind === "handoff" || m.kind === "progress" || m.kind === "routine")) {
       return m.kind === "received" && m.from !== "user" ? { peer: m.from, line: "" } : null;
     }
   }

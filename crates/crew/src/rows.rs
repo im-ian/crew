@@ -134,7 +134,7 @@ pub fn classify_row(
             MessageKind::Sent => RowClass::Sent,
             MessageKind::Received => RowClass::Received,
             MessageKind::Routine => RowClass::Routine,
-            MessageKind::Handoff => RowClass::Handoff,
+            MessageKind::Handoff | MessageKind::Progress => RowClass::Handoff,
             // How the turn went, like a tool call: not said to anyone.
             MessageKind::Tool | MessageKind::File => RowClass::Tool,
             // Crew's own line, like any other it writes.

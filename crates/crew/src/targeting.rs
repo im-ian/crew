@@ -72,7 +72,10 @@ pub fn origin_from_envelope(text: &str) -> TurnOrigin {
         else {
             continue;
         };
-        if inner.starts_with("handoff") || inner.starts_with("system") {
+        if inner.starts_with("handoff")
+            || inner.starts_with("progress")
+            || inner.starts_with("system")
+        {
             continue;
         }
         if let Some(from) = inner.strip_prefix("from:") {
@@ -205,6 +208,8 @@ mod tests {
         assert!(o.reply_agent.is_none());
         let o = origin_from_envelope("[crew handoff from:beta]\nok\nplease continue");
         assert_eq!(o, TurnOrigin::user());
+        let o = origin_from_envelope("[crew progress from:beta]\nworking\nplease continue");
+        assert_eq!(o, TurnOrigin::user(), "a progress report is not a tell");
     }
 
     #[test]

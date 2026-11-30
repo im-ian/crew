@@ -1484,6 +1484,7 @@ function SystemOrIncoming({
     return (
       <TransferNote
         kind={note.kind}
+        progress={note.progress}
         otherId={note.otherId}
         message={{ ...m, text: displayText(m) }}
         agents={agents}
@@ -1517,6 +1518,7 @@ function SystemOrIncoming({
 
 function TransferNote({
   kind,
+  progress = false,
   otherId,
   message: m,
   agents,
@@ -1529,6 +1531,8 @@ function TransferNote({
   showChip = true,
 }: {
   kind: "sent" | "received" | "handoff";
+  /** A handoff that is a progress report, not the result. */
+  progress?: boolean;
   otherId: string;
   message: ChatMessage;
   agents: AgentInfo[];
@@ -1553,7 +1557,7 @@ function TransferNote({
     kind === "sent"
       ? t("thread.sent")
       : kind === "handoff"
-        ? t("thread.handoff")
+        ? t(progress ? "thread.progress" : "thread.handoff")
         : t("thread.received");
   const { reply, body } = splitReply(m.text || "");
   // A bot, deleted or not, opens beside the thread; a room still unfolds here.
