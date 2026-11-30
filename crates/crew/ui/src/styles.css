@@ -2,6 +2,9 @@
 @import "crew-avatar/crew-avatar.css";
 
 :root {
+  /* A recommendation on a question card: amber, never the blue of a pick. */
+  --rec: #f2b33d;
+  --rec-ink: #f6c763;
   /* One cool-grey family, the one --menu/--btn already come from. */
   --bg: #19191b;
   --rail: #111113;
@@ -122,6 +125,8 @@ html, body, #root {
 }
 html { color-scheme: dark; }
 html[data-theme="light"] {
+  --rec: #c27a00;
+  --rec-ink: #a36500;
   color-scheme: light;
   /* Neutral greys after the Mac App Store: a #efefef sidebar, a white page,
      #f7f7f8 cards, a #dbdadc selected row. The blue and the secondary grey sit a step darker
@@ -3778,6 +3783,27 @@ button.choice-option.is-on:hover:not(:disabled) {
   place-items: center;
   color: var(--faint);
   cursor: default;
+}
+
+/* The asker's recommendation: a small amber pill after the label. It
+   moves to the next line with the label's last word. */
+.choice-rec {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  font-size: var(--text-xs);
+  font-weight: 650;
+  line-height: 16px;
+  color: var(--rec-ink);
+  background: color-mix(in srgb, var(--rec) 16%, transparent);
+  vertical-align: 1px;
+  white-space: nowrap;
+}
+/* A short label is the badge itself: the pill then starts the line. */
+.choice-rec.is-alone {
+  margin-left: 0;
 }
 
 /* Hover tints the row and lifts the badge; a press sinks it; a pick pops it. */

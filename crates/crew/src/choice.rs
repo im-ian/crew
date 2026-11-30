@@ -40,6 +40,7 @@ pub fn card_from_cli(
         hint: hint.map(str::to_string),
         multi: false,
         images: Vec::new(),
+        recommended: Vec::new(),
     }])
 }
 
@@ -67,9 +68,10 @@ fn question_from_cli(ask: &AskQuestion) -> anyhow::Result<ChoiceQuestion> {
     }
     let mut opts = Vec::new();
     for (i, raw) in ask.options.iter().enumerate() {
-        let Some(opt) = parse_cli_option(raw, i) else {
+        let Some(mut opt) = parse_cli_option(raw, i) else {
             bail!("ask option is empty");
         };
+        opt.recommended |= ask.recommended.contains(&i);
         opts.push(opt);
     }
     let mut fields = Vec::new();
@@ -114,12 +116,41 @@ fn parse_cli_option(raw: &str, i: usize) -> Option<ChoiceOption> {
     if label.is_empty() {
         return None;
     }
+    let (label, on_label) = take_recommended(label);
+    let (description, on_desc) = match description {
+        Some(d) => {
+            let (d, on) = take_recommended(&d);
+            (Some(d).filter(|d| !d.is_empty()), on)
+        }
+        None => (None, false),
+    };
     Some(ChoiceOption {
         image: None,
+        recommended: on_label || on_desc,
         id: letter_id(i),
-        label: label.to_string(),
-        description: description.filter(|d| d != label),
+        description: description.filter(|d| *d != label),
+        label,
     })
+}
+
+/// How a bot writes a recommendation into an option's text. Only at its end:
+/// a bracket in the middle is the bot's own words.
+const RECOMMENDED: [&str; 4] = ["(추천)", "(권장)", "(recommended)", "[추천]"];
+
+/// `text` without a recommendation mark at its end, and whether it had one.
+/// Text that is nothing but the mark keeps it.
+pub fn take_recommended(text: &str) -> (String, bool) {
+    let t = text.trim_end();
+    let lower = t.to_lowercase();
+    for mark in RECOMMENDED {
+        if lower.ends_with(mark) {
+            let rest = t[..t.len() - mark.len()].trim_end();
+            if !rest.is_empty() {
+                return (rest.to_string(), true);
+            }
+        }
+    }
+    (text.trim().to_string(), false)
 }
 
 /// `Title: subtitle` and `Title — subtitle` are a label and a description.
@@ -460,11 +491,13 @@ fn parse_json_option(v: &Value, i: usize) -> Option<ChoiceOption> {
             return None;
         }
         let id = letter_id(i);
+        let (s, recommended) = take_recommended(s);
         return Some(ChoiceOption {
             image: None,
+            recommended,
             id: id.clone(),
             label: id,
-            description: Some(s.to_string()),
+            description: Some(s),
         });
     }
     let label = v.get("label").and_then(Value::as_str).unwrap_or("").trim();
@@ -477,13 +510,18 @@ fn parse_json_option(v: &Value, i: usize) -> Option<ChoiceOption> {
     if label.is_empty() && description.is_none() {
         return None;
     }
-    let label = if label.is_empty() {
-        letter_id(i)
-    } else {
-        label.to_string()
+    let (label, on_label) = take_recommended(label);
+    let (description, on_desc) = match description {
+        Some(d) => {
+            let (d, on) = take_recommended(&d);
+            (Some(d), on)
+        }
+        None => (None, false),
     };
+    let label = if label.is_empty() { letter_id(i) } else { label };
     Some(ChoiceOption {
         image: None,
+        recommended: on_label || on_desc,
         id: letter_id(i),
         label,
         description,
@@ -632,14 +670,15 @@ fn parse_option_line(line: &str) -> Option<ChoiceOption> {
         .strip_prefix('.')
         .or_else(|| rest.strip_prefix(')'))
         .or_else(|| rest.strip_prefix('、'))?;
-    let desc = rest.trim();
+    let (desc, recommended) = take_recommended(rest.trim());
     let description = if desc.is_empty() || desc == id {
         None
     } else {
-        Some(desc.to_string())
+        Some(desc)
     };
     Some(ChoiceOption {
         image: None,
+        recommended,
         id: id.clone(),
         label: id,
         description,
@@ -691,6 +730,44 @@ fn ids_consecutive(opts: &[ChoiceOption]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_recommendation_at_the_end_of_an_option_becomes_a_mark() {
+        assert_eq!(take_recommended("사월 호텔 (추천)"), ("사월 호텔".into(), true));
+        assert_eq!(take_recommended("Blue-green (Recommended) "), ("Blue-green".into(), true));
+        assert_eq!(take_recommended("머지 [추천]"), ("머지".into(), true));
+        assert_eq!(take_recommended("보류(권장)"), ("보류".into(), true));
+        // In the middle it is the bot's own words; alone it stays a label.
+        assert_eq!(take_recommended("(추천) 안 받은 것"), ("(추천) 안 받은 것".into(), false));
+        assert_eq!(take_recommended("(추천)"), ("(추천)".into(), false));
+
+        let card = card_from_asks(&[AskQuestion {
+            question: "머지할까요?".into(),
+            options: vec!["머지: CI 통과 (추천)".into(), "보류 (추천): 다음 주".into(), "닫기".into()],
+            recommended: vec![2],
+            ..AskQuestion::default()
+        }])
+        .unwrap();
+        let o = &card.questions[0].options;
+        assert_eq!((o[0].label.as_str(), o[0].description.as_deref(), o[0].recommended), ("머지", Some("CI 통과"), true));
+        assert_eq!((o[1].label.as_str(), o[1].description.as_deref(), o[1].recommended), ("보류", Some("다음 주"), true));
+        assert!(o[2].recommended, "--recommended");
+
+        // The bot gets its options back without the mark.
+        let mut card = card;
+        apply_answers(&mut card, &[vec!["A".into()]], &[], &[], false);
+        assert_eq!(format_answer(&card), "머지할까요? → 머지 — CI 통과");
+    }
+
+    #[test]
+    fn a_tool_or_typed_card_marks_its_recommendation_too() {
+        let v: Value = serde_json::json!({"questions": [{"question": "Q?", "options": [{"label": "A안 (추천)", "description": "빠름"}, {"label": "B안"}]}]});
+        let card = from_value(&v).unwrap();
+        assert!(card.questions[0].options[0].recommended && card.questions[0].options[0].label == "A안");
+        assert!(!card.questions[0].options[1].recommended);
+        let o = parse_option_line("B. 다시 시작 (recommended)").unwrap();
+        assert!(o.recommended && o.description.as_deref() == Some("다시 시작"));
+    }
 
     #[test]
     fn an_attached_photo_goes_to_the_bot_by_its_path() {

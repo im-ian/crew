@@ -269,6 +269,9 @@ pub enum Request {
         /// Pictures on the first question and its options.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<AskImage>,
+        /// Options of the first question typed with `--recommended`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        recommended: Vec<usize>,
     },
     /// Pick, fill, or dismiss a pending choice card.
     AnswerChoice {
@@ -602,6 +605,9 @@ pub struct ChoiceOption {
     /// A picture beside the option (`crew ask -o … --image …`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<ChoiceImage>,
+    /// The asker recommends it (`--recommended`, or `(추천)` at the label's end).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recommended: bool,
 }
 
 /// A picture on a question card. The daemon keeps its own copy under the
@@ -683,6 +689,9 @@ pub struct AskQuestion {
     pub multi: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<AskImage>,
+    /// Indexes of the options typed with `--recommended` after them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recommended: Vec<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1036,6 +1045,7 @@ mod tests {
             multi: false,
             more: Vec::new(),
             images: Vec::new(),
+            recommended: Vec::new(),
         };
         let line = req.to_line().unwrap();
         assert!(line.contains("\"type\":\"ask\""));
@@ -1088,6 +1098,7 @@ mod tests {
                 ..AskQuestion::default()
             }],
             images: Vec::new(),
+            recommended: Vec::new(),
         };
         let line = req.to_line().unwrap();
         let back: Request = serde_json::from_str(&line).unwrap();

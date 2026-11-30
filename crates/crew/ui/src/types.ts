@@ -274,6 +274,8 @@ export type ChoiceOption = {
   label: string;
   description?: string | null;
   image?: ChoiceImage | null;
+  /** The asker recommends it: shown as a pill beside the label. */
+  recommended?: boolean;
 };
 
 /** What the pictures of question cards take (Settings › Chat). */

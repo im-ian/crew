@@ -3657,7 +3657,9 @@ Severity must be one of: bug.";
         assert_eq!(cards.len(), 1);
         let q = &cards[0].choice.as_ref().unwrap().questions[0];
         assert_eq!(q.question, "어떻게 할까요?");
-        assert_eq!(q.options[0].label, "지운다 (Recommended)");
+        // The first card stays; its "(Recommended)" became the mark.
+        assert_eq!(q.options[0].label, "지운다");
+        assert!(q.options[0].recommended);
         assert!(has_pending_question(&agent, "어떻게 할까요?"));
         drop_agent(&agent);
     }

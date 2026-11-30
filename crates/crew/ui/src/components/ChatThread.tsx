@@ -2190,6 +2190,12 @@ const SWIPE_REST_MS = 550;
 // the line, and the box grows with what is written.
 
 
+/** The asker's recommendation on an option: a small amber pill after its label. */
+function RecommendedPill({ alone = false }: { alone?: boolean }) {
+  const t = useT();
+  return <span className={"choice-rec" + (alone ? " is-alone" : "")}>{t("thread.choiceRecommended")}</span>;
+}
+
 function ChoiceCard({
   card,
   agents,
@@ -2669,10 +2675,13 @@ function ChoiceCard({
                   ) : (
                     <span className="choice-badge">{view.badge}</span>
                   )}
-                  {view.title || view.sub ? (
+                  {view.title || view.sub || o.recommended ? (
                     <span className="choice-copy">
-                      {view.title ? (
-                        <span className="choice-label">{view.title}</span>
+                      {view.title || o.recommended ? (
+                        <span className="choice-label">
+                          {view.title}
+                          {o.recommended ? <RecommendedPill alone={!view.title} /> : null}
+                        </span>
                       ) : null}
                       {view.sub ? (
                         <span className="choice-desc">{view.sub}</span>
@@ -2732,9 +2741,12 @@ function ChoiceCard({
                   ) : (
                     <span className="choice-badge">{view.badge}</span>
                   )}
-                  {view.title ? (
+                  {view.title || o.recommended ? (
                     <span className="choice-copy">
-                      <span className="choice-label">{view.title}</span>
+                      <span className="choice-label">
+                        {view.title}
+                        {o.recommended ? <RecommendedPill alone={!view.title} /> : null}
+                      </span>
                     </span>
                   ) : null}
                   <span className="choice-check">

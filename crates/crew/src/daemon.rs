@@ -3926,6 +3926,7 @@ async fn handle_client(
                     multi,
                     more,
                     images,
+                    recommended,
                 } = req
                 {
                     let first = AskQuestion {
@@ -3935,6 +3936,7 @@ async fn handle_client(
                         hint,
                         multi,
                         images,
+                        recommended,
                     };
                     let asks: Vec<AskQuestion> = std::iter::once(first).chain(more).collect();
                     match start_ask(&agent, &asks) {
