@@ -108,7 +108,8 @@ enum Cmd {
     /// Repeat --question for more questions on one card: each --option,
     /// --input, --hint and --multi belongs to the --question before it.
     /// --image (a path or an http(s) URL) belongs to the --option right
-    /// before it, or else to the --question
+    /// before it, or else to the --question; --recommended marks the --option
+    /// right before it
     Ask {
         #[arg(short, long)]
         question: Vec<String>,
@@ -121,6 +122,14 @@ enum Cmd {
         /// A picture: a path or an http(s) URL
         #[arg(long = "image")]
         images: Vec<String>,
+        /// Mark the --option right before it as the one you recommend
+        #[arg(
+            long,
+            num_args = 0,
+            default_missing_value = "true",
+            action = clap::ArgAction::Append
+        )]
+        recommended: Vec<bool>,
         /// Let the user pick more than one option
         #[arg(
             long,
@@ -1002,6 +1011,7 @@ fn run_ask(asks: Vec<AskQuestion>) -> anyhow::Result<()> {
         hint: first.hint,
         multi: first.multi,
         images: absolute_images(first.images, &cwd),
+        recommended: first.recommended,
         more: asks
             .map(|a| AskQuestion {
                 images: absolute_images(a.images, &cwd),
@@ -1053,6 +1063,7 @@ fn ask_questions(m: &ArgMatches) -> anyhow::Result<Vec<AskQuestion>> {
         Input(String),
         Hint(String),
         Image(String),
+        Recommended,
         Multi,
     }
     fn indexed(m: &ArgMatches, id: &str) -> Vec<(usize, String)> {
@@ -1076,6 +1087,9 @@ fn ask_questions(m: &ArgMatches) -> anyhow::Result<Vec<AskQuestion>> {
     if let Some(at) = m.indices_of("multi") {
         parts.extend(at.map(|i| (i, Part::Multi)));
     }
+    if let Some(at) = m.indices_of("recommended") {
+        parts.extend(at.map(|i| (i, Part::Recommended)));
+    }
     parts.sort_by_key(|(i, _)| *i);
 
     let mut asks: Vec<AskQuestion> = Vec::new();
@@ -1083,6 +1097,20 @@ fn ask_questions(m: &ArgMatches) -> anyhow::Result<Vec<AskQuestion>> {
     // --image goes on the option right before it, or else on the question.
     let mut after_option = false;
     for (_, part) in parts {
+        if let Part::Recommended = part {
+            let option = asks
+                .last()
+                .filter(|a| after_option && !a.options.is_empty())
+                .map(|a| a.options.len() - 1);
+            let Some(option) = option else {
+                anyhow::bail!("crew ask: --recommended goes right after the --option it marks");
+            };
+            let ask = asks.last_mut().expect("one ask");
+            if !ask.recommended.contains(&option) {
+                ask.recommended.push(option);
+            }
+            continue;
+        }
         if let Part::Image(src) = part {
             let Some(ask) = asks.last_mut() else {
                 anyhow::bail!("crew ask: --image {src} comes before any --question or --option");
@@ -1127,7 +1155,7 @@ fn ask_questions(m: &ArgMatches) -> anyhow::Result<Vec<AskQuestion>> {
             Part::Input(v) => ask.inputs.push(v),
             Part::Hint(v) => ask.hint = empty_to_none(v),
             Part::Multi => ask.multi = true,
-            Part::Question(_) | Part::Image(_) => unreachable!(),
+            Part::Question(_) | Part::Image(_) | Part::Recommended => unreachable!(),
         }
     }
 
@@ -1186,7 +1214,7 @@ fn looks_like_flag(arg: &str) -> bool {
 fn stray_ask_flag(arg: &str) -> String {
     let flag = arg.split('=').next().unwrap_or(arg);
     match flag {
-        "-q" | "--question" | "-o" | "--option" | "-i" | "--input" | "--hint" | "--image" => format!(
+        "-q" | "--question" | "-o" | "--option" | "-i" | "--input" | "--hint" | "--image" | "--recommended" => format!(
             "crew ask: {flag} came after a plain argument; pass the question with --question too"
         ),
         _ if flag.contains("timeout") || flag.contains("time-limit") => {
@@ -1668,6 +1696,15 @@ mod tests {
         }
         many.extend(["-o", "A", "-o", "B"]);
         assert!(asks(&many).is_err());
+    }
+
+    #[test]
+    fn recommended_marks_the_option_before_it() {
+        let got = asks(&["crew", "ask", "-q", "Q", "-o", "A", "--recommended", "-o", "B", "-o", "C", "--recommended", "-q", "R", "-o", "x", "-o", "y", "--recommended"]).unwrap();
+        assert_eq!(got[0].recommended, vec![0, 2]);
+        assert_eq!(got[1].recommended, vec![1]);
+        assert!(asks(&["crew", "ask", "-q", "Q", "--recommended", "-o", "A", "-o", "B"]).is_err());
+        assert!(asks(&["crew", "ask", "--recommended", "-q", "Q", "-o", "A", "-o", "B"]).is_err());
     }
 
     #[test]

@@ -919,6 +919,7 @@ mod tests {
                 multi: false,
                 more: Vec::new(),
                 images: Vec::new(),
+                recommended: Vec::new(),
             }),
             Some(ASK_WAIT),
             "Ask waits on a person, then says the card is still open"
@@ -992,6 +993,7 @@ mod tests {
                     multi: false,
                     more: Vec::new(),
                     images: Vec::new(),
+                    recommended: Vec::new(),
                 },
                 None,
             )
@@ -1023,6 +1025,7 @@ mod tests {
             multi: false,
             more: Vec::new(),
             images: Vec::new(),
+            recommended: Vec::new(),
         };
         let line = |ev: Event| ev.to_line().expect("line");
         // A daemon that takes the question, then does `then` with the socket.
