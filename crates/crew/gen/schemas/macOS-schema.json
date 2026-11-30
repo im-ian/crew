@@ -381,6 +381,12 @@
           "markdownDescription": "Enables the mark_read command without any pre-configured scope."
         },
         {
+          "description": "Enables the mobile_device_push command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-mobile-device-push",
+          "markdownDescription": "Enables the mobile_device_push command without any pre-configured scope."
+        },
+        {
           "description": "Enables the mobile_pair command without any pre-configured scope.",
           "type": "string",
           "const": "allow-mobile-pair",
@@ -663,6 +669,12 @@
           "markdownDescription": "Enables the set_user_name command without any pre-configured scope."
         },
         {
+          "description": "Enables the set_window_active command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-window-active",
+          "markdownDescription": "Enables the set_window_active command without any pre-configured scope."
+        },
+        {
           "description": "Enables the stop_agent command without any pre-configured scope.",
           "type": "string",
           "const": "allow-stop-agent",
@@ -895,6 +907,12 @@
           "type": "string",
           "const": "deny-mark-read",
           "markdownDescription": "Denies the mark_read command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the mobile_device_push command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-mobile-device-push",
+          "markdownDescription": "Denies the mobile_device_push command without any pre-configured scope."
         },
         {
           "description": "Denies the mobile_pair command without any pre-configured scope.",
@@ -1177,6 +1195,12 @@
           "type": "string",
           "const": "deny-set-user-name",
           "markdownDescription": "Denies the set_user_name command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_window_active command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-window-active",
+          "markdownDescription": "Denies the set_window_active command without any pre-configured scope."
         },
         {
           "description": "Denies the stop_agent command without any pre-configured scope.",

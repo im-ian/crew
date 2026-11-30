@@ -4396,6 +4396,8 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
                 "off" => crate::web::set_enabled(false),
                 "pair" => crate::web::new_pair_code(),
                 "revoke" => crate::web::revoke(arg.as_deref().unwrap_or_default()),
+                "push_on" => crate::web::push_enabled(arg.as_deref().unwrap_or_default(), true),
+                "push_off" => crate::web::push_enabled(arg.as_deref().unwrap_or_default(), false),
                 other => Err(anyhow::anyhow!("unknown mobile action {other}")),
             };
             match done {

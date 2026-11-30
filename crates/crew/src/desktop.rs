@@ -1356,6 +1356,20 @@ fn mobile_revoke(id: String) -> Result<serde_json::Value, String> {
     mobile("revoke", Some(id))
 }
 
+/// Stop or resume web notifications to one connected device. Its
+/// subscription is kept, so turning it back on needs nothing on the phone.
+#[tauri::command(async)]
+fn mobile_device_push(id: String, on: bool) -> Result<serde_json::Value, String> {
+    mobile(if on { "push_on" } else { "push_off" }, Some(id))
+}
+
+/// The window says whether it is the one in front. A phone is not notified
+/// of what the user is looking at on the Mac.
+#[tauri::command]
+pub(crate) fn set_window_active(active: bool) {
+    crate::paths::write_window_active(active);
+}
+
 /// The `.app` a binary at `Contents/MacOS/<name>` sits in.
 fn app_bundle(exe: &std::path::Path) -> Option<std::path::PathBuf> {
     let macos = exe.parent()?;
@@ -1570,7 +1584,9 @@ pub fn run() -> anyhow::Result<()> {
             mobile_status,
             mobile_set,
             mobile_pair,
-            mobile_revoke
+            mobile_revoke,
+            mobile_device_push,
+            set_window_active
         ])
         .run(context())
         .map_err(|e| anyhow::anyhow!(e))?;

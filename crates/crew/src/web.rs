@@ -77,6 +77,28 @@ pub struct Device {
     pub created: u64,
     #[serde(default)]
     pub last_seen: u64,
+    /// Where this device's browser takes web notifications, if it asked to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push: Option<DevicePush>,
+}
+
+/// A device browser's push subscription, and how it wants notifications.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DevicePush {
+    #[serde(flatten)]
+    pub sub: crate::webpush::Subscription,
+    /// The start of the bot's last message in the notification. Encrypted on
+    /// the way, so the push service does not see it.
+    #[serde(default = "yes")]
+    pub preview: bool,
+    /// Turned off from the Mac's list of devices: kept, but not sent to.
+    #[serde(default = "yes")]
+    pub enabled: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn settings_path() -> PathBuf {
@@ -171,7 +193,7 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-fn random_bytes(n: usize) -> Vec<u8> {
+pub(crate) fn random_bytes(n: usize) -> Vec<u8> {
     let mut buf = vec![0u8; n];
     if let Ok(mut f) = fs::File::open("/dev/urandom") {
         if f.read_exact(&mut buf).is_ok() {
@@ -636,7 +658,15 @@ pub fn status() -> Value {
     }
     let devices: Vec<Value> = load_devices()
         .into_iter()
-        .map(|d| json!({ "id": d.id, "name": d.name, "created": d.created, "lastSeen": d.last_seen }))
+        .map(|d| {
+            json!({
+                "id": d.id,
+                "name": d.name,
+                "created": d.created,
+                "lastSeen": d.last_seen,
+                "push": d.push.as_ref().map(|p| json!({ "enabled": p.enabled, "preview": p.preview })),
+            })
+        })
         .collect();
     let error = state().lock().ok().and_then(|st| st.error.clone());
     json!({
@@ -692,6 +722,81 @@ pub fn revoke(id: &str) -> anyhow::Result<Value> {
     list.retain(|d| d.id != id);
     save_devices(&list)?;
     Ok(status())
+}
+
+/// Change one device in the list, refusing when the list cannot be read.
+fn change_device(id: &str, f: impl FnOnce(&mut Device)) -> anyhow::Result<()> {
+    let Some(mut list) = devices_to_change() else {
+        anyhow::bail!("the list of connected devices could not be read; nothing was changed");
+    };
+    let device = list
+        .iter_mut()
+        .find(|d| d.id == id)
+        .ok_or_else(|| anyhow::anyhow!("no connected device {id}"))?;
+    f(device);
+    save_devices(&list)
+}
+
+/// The calling device's browser subscribed (or subscribed again).
+pub fn push_subscribe(id: &str, sub: crate::webpush::Subscription, preview: bool) -> anyhow::Result<()> {
+    sub.check()?;
+    change_device(id, |d| {
+        let enabled = d.push.as_ref().is_none_or(|p| p.enabled);
+        d.push = Some(DevicePush { sub, preview, enabled });
+    })
+}
+
+pub fn push_unsubscribe(id: &str) -> anyhow::Result<()> {
+    change_device(id, |d| d.push = None)
+}
+
+pub fn push_preview(id: &str, on: bool) -> anyhow::Result<()> {
+    change_device(id, |d| {
+        if let Some(p) = d.push.as_mut() {
+            p.preview = on;
+        }
+    })
+}
+
+/// From the Mac's list: stop or resume sending to a device, keeping its
+/// subscription.
+pub fn push_enabled(id: &str, on: bool) -> anyhow::Result<Value> {
+    change_device(id, |d| {
+        if let Some(p) = d.push.as_mut() {
+            p.enabled = on;
+        }
+    })?;
+    Ok(status())
+}
+
+/// The push service said this subscription is gone. Only that one: the
+/// browser may have subscribed again meanwhile.
+pub fn push_gone(id: &str, endpoint: &str) {
+    let _ = change_device(id, |d| {
+        if d.push.as_ref().is_some_and(|p| p.sub.endpoint == endpoint) {
+            d.push = None;
+        }
+    });
+}
+
+/// Devices that take web notifications now, by id.
+pub fn push_targets() -> Vec<(String, DevicePush)> {
+    load_devices()
+        .into_iter()
+        .filter_map(|d| d.push.filter(|p| p.enabled).map(|p| (d.id, p)))
+        .collect()
+}
+
+/// Every device with a subscription, turned off from the Mac or not.
+pub fn push_targets_all() -> Vec<(String, DevicePush)> {
+    load_devices()
+        .into_iter()
+        .filter_map(|d| d.push.map(|p| (d.id, p)))
+        .collect()
+}
+
+fn device_push(id: &str) -> Option<DevicePush> {
+    load_devices().into_iter().find(|d| d.id == id).and_then(|d| d.push)
 }
 
 #[derive(Debug, PartialEq)]
@@ -751,6 +856,7 @@ fn pair_replacing(code: &str, name: &str, old_token: Option<&str>) -> Result<Str
             hash: hash_token(&token),
             created: now,
             last_seen: now,
+            push: None,
         }),
     }
     save_devices(&list).map_err(|_| PairError::Locked)?;
@@ -1202,6 +1308,15 @@ fn handle(mut req: Request) {
             let _ = req.respond(reply);
             return;
         }
+        if let Some(what) = path.strip_prefix("/api/push/") {
+            if method != Method::Post {
+                let _ = req.respond(error(405, "POST"));
+                return;
+            }
+            let reply = push_request(&mut req, what, &device);
+            let _ = req.respond(reply);
+            return;
+        }
         if let Some(cmd) = path.strip_prefix("/api/invoke/") {
             if method != Method::Post {
                 let _ = req.respond(error(405, "POST"));
@@ -1228,6 +1343,54 @@ fn handle(mut req: Request) {
         return;
     }
     let _ = req.respond(static_reply(&path));
+}
+
+/// Web notifications for the device making the request: they belong to that
+/// device, so they are not window commands.
+fn push_request(req: &mut Request, what: &str, device: &Device) -> Reply {
+    let body = match read_body(req, 16 * 1024) {
+        Ok(b) => b,
+        Err(reply) => return reply,
+    };
+    let args: Value = if body.is_empty() {
+        json!({})
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(v) => v,
+            Err(err) => return error(400, &format!("bad JSON: {err}")),
+        }
+    };
+    let state = |id: &str| {
+        let push = device_push(id);
+        json!({
+            "key": crate::webpush::public_key().ok(),
+            "subscribed": push.is_some(),
+            "endpoint": push.as_ref().map(|p| p.sub.endpoint.clone()),
+            "preview": push.as_ref().is_none_or(|p| p.preview),
+            "enabled": push.as_ref().is_none_or(|p| p.enabled),
+            "notifications": crate::paths::notifications_enabled(),
+        })
+    };
+    let done = match what {
+        "state" => Ok(()),
+        "subscribe" => {
+            // The browser's own PushSubscription JSON: endpoint and keys.
+            let sub = crate::webpush::Subscription {
+                endpoint: args["subscription"]["endpoint"].as_str().unwrap_or_default().to_string(),
+                p256dh: args["subscription"]["keys"]["p256dh"].as_str().unwrap_or_default().to_string(),
+                auth: args["subscription"]["keys"]["auth"].as_str().unwrap_or_default().to_string(),
+            };
+            push_subscribe(&device.id, sub, args["preview"].as_bool().unwrap_or(true))
+        }
+        "unsubscribe" => push_unsubscribe(&device.id),
+        "preview" => push_preview(&device.id, args["preview"].as_bool().unwrap_or(true)),
+        "test" => crate::webpush::send_test(&device.id),
+        _ => return error(404, "no such push action"),
+    };
+    match done {
+        Ok(()) => json_reply(200, &state(&device.id)),
+        Err(err) => error(400, &err.to_string()),
+    }
 }
 
 fn static_reply(path: &str) -> Reply {
@@ -1323,7 +1486,9 @@ fn invoke_request(req: &mut Request, cmd: &str) -> Reply {
 pub fn run_command(cmd: &str, args: Value) -> Option<Result<Value, String>> {
     match cmd {
         // The phone has no dock or menu bar of this Mac's to change.
-        "set_dock_badge" | "set_escape_layer" => Some(Ok(Value::Null)),
+        // A phone is not the Mac's window: it neither has a dock nor stands
+        // in front of the Mac.
+        "set_dock_badge" | "set_escape_layer" | "set_window_active" => Some(Ok(Value::Null)),
         "set_locale" => {
             let locale = args["locale"].as_str().unwrap_or("ko");
             crate::paths::write_locale(locale);
@@ -2049,6 +2214,65 @@ mod tests {
             // A token this Mac does not know replaces nothing.
             pair_replacing(&code(), "iPhone", Some("not-a-token")).unwrap();
             assert_eq!(load_devices().len(), 3);
+            stop_all();
+        });
+    }
+
+    /// A device's web notifications live on its entry: subscribing adds them,
+    /// the Mac can turn them off and on, a push service's "gone" for that
+    /// address removes them, and unpairing removes them with the device.
+    /// Pairing again from the same browser keeps them.
+    #[test]
+    fn a_devices_web_notifications_live_and_go_with_it() {
+        paths::testing::with_home("web-push", || {
+            save_settings(&Settings { enabled: true, port: Some(0), loopback: true }).unwrap();
+            let code = || new_pair_code().unwrap()["code"].as_str().unwrap().to_string();
+            let token = pair_replacing(&code(), "iPhone", None).unwrap();
+            let id = device_for(&token).unwrap().id;
+            let sub = crate::webpush::Subscription {
+                endpoint: "https://web.push.apple.com/QG-a".into(),
+                p256dh: "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4".into(),
+                auth: "BTBZMqHH6r4Tts7J_aSIgg".into(),
+            };
+            assert!(push_targets().is_empty());
+            // A subscription that is not https, or has bad keys, is refused.
+            let bad = crate::webpush::Subscription { endpoint: "http://evil.example/".into(), ..sub.clone() };
+            assert!(push_subscribe(&id, bad, true).is_err());
+            push_subscribe(&id, sub.clone(), true).unwrap();
+            assert_eq!(push_targets(), vec![(id.clone(), DevicePush { sub: sub.clone(), preview: true, enabled: true })]);
+            push_preview(&id, false).unwrap();
+            assert!(!push_targets()[0].1.preview);
+
+            // Off from the Mac: kept, not sent to; on again needs nothing.
+            let listed = push_enabled(&id, false).unwrap();
+            assert_eq!(listed["devices"][0]["push"]["enabled"], false);
+            assert!(push_targets().is_empty());
+            assert_eq!(push_targets_all().len(), 1);
+            push_enabled(&id, true).unwrap();
+            assert_eq!(push_targets().len(), 1);
+
+            // Subscribing again keeps the Mac's choice.
+            push_enabled(&id, false).unwrap();
+            push_subscribe(&id, sub.clone(), true).unwrap();
+            assert!(push_targets().is_empty(), "turned off on the Mac stays off");
+            push_enabled(&id, true).unwrap();
+
+            // "Gone" for another address leaves the new one alone.
+            push_gone(&id, "https://web.push.apple.com/old");
+            assert_eq!(push_targets().len(), 1);
+            push_gone(&id, &sub.endpoint);
+            assert!(push_targets_all().is_empty());
+
+            // Pairing the same browser again keeps its subscription.
+            push_subscribe(&id, sub.clone(), true).unwrap();
+            let again = pair_replacing(&code(), "iPhone", Some(&token)).unwrap();
+            assert_eq!(device_for(&again).unwrap().push.map(|p| p.sub), Some(sub.clone()));
+
+            push_unsubscribe(&id).unwrap();
+            assert!(push_targets_all().is_empty());
+            push_subscribe(&id, sub, true).unwrap();
+            revoke(&id).unwrap();
+            assert!(push_targets_all().is_empty(), "unpairing removes the subscription");
             stop_all();
         });
     }

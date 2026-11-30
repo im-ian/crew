@@ -492,4 +492,5 @@ pub const SPECIAL: &[&str] = &[
     "set_dock_badge",
     "set_escape_layer",
     "set_locale",
+    "set_window_active",
 ];

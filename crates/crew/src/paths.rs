@@ -224,6 +224,21 @@ pub fn ui_is_live() -> bool {
     unsafe { libc::kill(pid, 0) == 0 }
 }
 
+fn window_active_path() -> PathBuf {
+    home_dir().join("ui-active")
+}
+
+/// The desktop window says whether it is the one in front.
+pub fn write_window_active(active: bool) {
+    let _ = fs::write(window_active_path(), if active { "1\n" } else { "0\n" });
+}
+
+/// The Mac's window is open and in front: the user is looking at Crew there,
+/// so a phone need not ring too.
+pub fn window_active() -> bool {
+    ui_is_live() && fs::read_to_string(window_active_path()).is_ok_and(|s| s.trim() == "1")
+}
+
 pub fn log_path() -> PathBuf {
     home_dir().join("crew.log")
 }

@@ -297,6 +297,26 @@ pub fn last_ts(key: &str) -> u64 {
         .unwrap_or(0)
 }
 
+/// The bot's last message in its own chat, as words: not a tool call, a side
+/// chat, or a question card (whose fields may hold what the user typed).
+pub fn last_reply_text(agent: &str) -> Option<String> {
+    let map = chats().lock().ok()?;
+    let chat = map.get(agent)?;
+    chat.messages
+        .iter()
+        .rev()
+        .find(|m| {
+            m.role == crate::protocol::Role::Assistant
+                && m.kind.is_none()
+                && m.peer.is_none()
+                && m.choice.is_none()
+                && m.approval.is_none()
+                && !m.queued
+                && !m.text.trim().is_empty()
+        })
+        .map(|m| m.text.clone())
+}
+
 /// Said in this chat, not in a side chat. A turn another bot asked for answers
 /// that bot, and the thread folds it beside the chat; a card on it still waits
 /// on the user.

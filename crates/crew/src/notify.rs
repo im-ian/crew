@@ -82,6 +82,13 @@ pub fn routine_failed(target: &str, routine: &str) {
     let body = routine_fail_body(routine, &paths::locale());
     let (kind, id) = focus_scope(target);
     write_focus(kind, id, &body, "routine_failed", routine);
+    crate::webpush::fan_out(crate::webpush::Notice {
+        agent: id.to_string(),
+        title: "Crew".into(),
+        status: body.clone(),
+        preview: None,
+        event: "routine_failed",
+    });
     if paths::ui_is_live() {
         return;
     }
@@ -117,6 +124,16 @@ pub fn maybe_status_notify(
         "done"
     };
     write_focus(kind, id, &body, event, name);
+    // Phones hear the same notices, past the same checks.
+    crate::webpush::fan_out(crate::webpush::Notice {
+        agent: agent_id.to_string(),
+        title: name.to_string(),
+        status: body.clone(),
+        preview: crate::transcript::last_reply_text(agent_id)
+            .as_deref()
+            .and_then(crate::webpush::preview_text),
+        event,
+    });
     if paths::ui_is_live() {
         return;
     }
