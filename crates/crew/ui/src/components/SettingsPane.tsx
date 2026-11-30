@@ -322,7 +322,7 @@ export function SettingsPane({
               </Field>
               <p className="apply-note">{t("settings.userName.note")}</p>
               <Field label={t("settings.appearance")}>
-                <Seg value={theme} options={themes} onChange={onTheme} />
+                <Seg value={theme} options={themes} onChange={onTheme} title={t("settings.appearance")} />
               </Field>
               <p className="apply-note">{themeNote}</p>
               <Field label={t("settings.chatWidth")}>
@@ -393,6 +393,7 @@ export function SettingsPane({
                   }))}
                   onChange={changeFontSize}
                   disabled={web}
+                  title={t("settings.fontSize")}
                 />
               </Field>
               <p className="apply-note">
