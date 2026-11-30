@@ -4398,6 +4398,8 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
                 "revoke" => crate::web::revoke(arg.as_deref().unwrap_or_default()),
                 "push_on" => crate::web::push_enabled(arg.as_deref().unwrap_or_default(), true),
                 "push_off" => crate::web::push_enabled(arg.as_deref().unwrap_or_default(), false),
+                "https_on" => crate::web::set_https(true),
+                "https_off" => crate::web::set_https(false),
                 other => Err(anyhow::anyhow!("unknown mobile action {other}")),
             };
             match done {

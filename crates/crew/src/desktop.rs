@@ -1356,6 +1356,13 @@ fn mobile_revoke(id: String) -> Result<serde_json::Value, String> {
     mobile("revoke", Some(id))
 }
 
+/// Listen with https on the Tailscale name too (port 47824), so a phone can
+/// take web notifications. http stays as it is.
+#[tauri::command(async)]
+fn mobile_set_https(on: bool) -> Result<serde_json::Value, String> {
+    mobile(if on { "https_on" } else { "https_off" }, None)
+}
+
 /// Stop or resume web notifications to one connected device. Its
 /// subscription is kept, so turning it back on needs nothing on the phone.
 #[tauri::command(async)]
@@ -1586,6 +1593,7 @@ pub fn run() -> anyhow::Result<()> {
             mobile_pair,
             mobile_revoke,
             mobile_device_push,
+            mobile_set_https,
             set_window_active
         ])
         .run(context())

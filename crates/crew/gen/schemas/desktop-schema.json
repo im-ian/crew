@@ -405,6 +405,12 @@
           "markdownDescription": "Enables the mobile_set command without any pre-configured scope."
         },
         {
+          "description": "Enables the mobile_set_https command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-mobile-set-https",
+          "markdownDescription": "Enables the mobile_set_https command without any pre-configured scope."
+        },
+        {
           "description": "Enables the mobile_status command without any pre-configured scope.",
           "type": "string",
           "const": "allow-mobile-status",
@@ -931,6 +937,12 @@
           "type": "string",
           "const": "deny-mobile-set",
           "markdownDescription": "Denies the mobile_set command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the mobile_set_https command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-mobile-set-https",
+          "markdownDescription": "Denies the mobile_set_https command without any pre-configured scope."
         },
         {
           "description": "Denies the mobile_status command without any pre-configured scope.",
