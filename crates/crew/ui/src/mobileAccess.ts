@@ -10,9 +10,33 @@ export type MobileStatus = {
   devices: MobileDevice[];
   /** An address Crew could not listen on. */
   error?: string | null;
+  /** https on the Tailscale name, for web notifications. */
+  https?: MobileHttps;
 };
 
-export type MobileDevice = { id: string; name: string; created: number; lastSeen: number };
+export type MobileHttps = {
+  /** Asked for in Settings. */
+  on: boolean;
+  port: number;
+  /** Where it listens, once the certificate is in. */
+  url?: string | null;
+  /** Why it is not running. */
+  error?: string | null;
+};
+
+export type MobileDevice = {
+  id: string;
+  name: string;
+  created: number;
+  lastSeen: number;
+  /** Its browser takes web notifications; `enabled` is the Mac's switch for it. */
+  push?: { enabled: boolean; preview: boolean } | null;
+};
+
+/** The admin console's HTTPS Certificates switch is what is missing. */
+export function certsOff(error: string | null | undefined): boolean {
+  return !!error && /HTTPS Certificates/i.test(error);
+}
 
 export type MobilePair = { code: string; expiresIn: number; url: string; qrSvg: string };
 

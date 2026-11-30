@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, errMsg } from "../api";
 import { useT } from "../LocaleContext";
 import {
+  certsOff,
   minutesSeconds,
   phoneAddresses,
   type Address,
@@ -117,6 +118,33 @@ export function MobileSettings({ active }: { active: boolean }) {
             </details>
           ) : null}
           {status.error ? <p className="field-hint mobile-error">{status.error}</p> : null}
+          <Field label={t("mobile.https")} hint={t("mobile.httpsHint")}>
+            <Seg
+              value={status.https?.on ? "on" : "off"}
+              options={[
+                { value: "on", label: t("templateEdit.on") },
+                { value: "off", label: t("templateEdit.off") },
+              ]}
+              onChange={(v) => void run(() => api.mobileSetHttps(v === "on"))}
+            />
+          </Field>
+          {status.https?.on ? (
+            status.https.url ? (
+              <Field label={t("mobile.httpsAddress")} hint={t("mobile.httpsSteps")}>
+                <div className="mobile-main" title={status.https.url}>
+                  <code className="mobile-main-url">{status.https.url.replace(/^https:\/\//, "")}</code>
+                  <span className="mobile-kind">https</span>
+                  <CopyButton text={status.https.url} className="mobile-copy" />
+                </div>
+              </Field>
+            ) : status.https.error ? (
+              <p className="field-hint mobile-error">
+                {certsOff(status.https.error) ? t("mobile.httpsCerts") : status.https.error}
+              </p>
+            ) : (
+              <p className="field-hint">{t("mobile.httpsWaiting")}</p>
+            )
+          ) : null}
           <Field label={t("mobile.pair")} hint={t("mobile.pairHint")}>
             {pair ? (
               <div className="mobile-pair">
@@ -155,6 +183,22 @@ export function MobileSettings({ active }: { active: boolean }) {
                   <li key={d.id}>
                     <span>{d.name}</span>
                     <small>{new Date((d.lastSeen || d.created) * 1000).toLocaleString()}</small>
+                    {d.push ? (
+                      <label className="mobile-device-push" title={t("webPush.title")}>
+                        <input
+                          type="checkbox"
+                          role="switch"
+                          className="switch"
+                          checked={d.push.enabled}
+                          disabled={busy}
+                          aria-label={`${d.name}: ${t("webPush.title")}`}
+                          onChange={(e) => void run(() => api.mobileDevicePush(d.id, e.target.checked))}
+                        />
+                        <small>{d.push.enabled ? t("mobile.devicePushOn") : t("mobile.devicePushOff")}</small>
+                      </label>
+                    ) : (
+                      <small className="mobile-device-push is-none">{t("mobile.devicePushNone")}</small>
+                    )}
                     <button
                       type="button"
                       className="ghost sm"

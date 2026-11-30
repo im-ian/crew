@@ -59,6 +59,7 @@ import { X } from "./icons";
 import type { TFn } from "./i18n";
 import { focusComposerOnTab, isTypingTarget, shortcutId, tabPlace } from "./shortcuts";
 import { isWeb } from "./web";
+import { onOpenChat } from "./webPush";
 import { popoverIsOpen } from "./usePopover";
 import {
   applyTheme,
@@ -112,6 +113,27 @@ export function App() {
   const crew = useCrew();
   const crewRef = useRef(crew);
   crewRef.current = crew;
+  // A web notification tapped while the app is open: its chat comes forward.
+  useEffect(() => (isWeb() ? onOpenChat((chat) => crewRef.current.selectAgent(chat)) : undefined), []);
+  // The Mac's window says whether it is in front, so a phone stays quiet
+  // about what the user is already looking at here.
+  useEffect(() => {
+    if (isWeb()) return;
+    const report = () =>
+      void api
+        .setWindowActive(document.visibilityState === "visible" && document.hasFocus())
+        .catch(() => null);
+    report();
+    window.addEventListener("focus", report);
+    window.addEventListener("blur", report);
+    document.addEventListener("visibilitychange", report);
+    return () => {
+      window.removeEventListener("focus", report);
+      window.removeEventListener("blur", report);
+      document.removeEventListener("visibilitychange", report);
+      void api.setWindowActive(false).catch(() => null);
+    };
+  }, []);
   // A phone: the rail is a drawer over the chat, and a chosen chat shuts it.
   const mobile = useMobile();
   const [railOpen, setRailOpen] = useState(false);

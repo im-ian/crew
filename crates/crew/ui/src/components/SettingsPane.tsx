@@ -31,6 +31,7 @@ import type { UpdaterApi } from "../updater";
 import type { AgentInfo, RemoteInfo } from "../types";
 import { Globe, Info, Keyboard, MessageSquare, Monitor, SlidersHorizontal, Smartphone } from "../icons";
 import { MobileSettings } from "./MobileSettings";
+import { WebPushSettings } from "./WebPushSettings";
 import { Field } from "./Field";
 import { Modal } from "./Modal";
 import { AiList } from "./AiList";
@@ -270,6 +271,8 @@ export function SettingsPane({
               <p className="apply-note">
                 {leadOnly ? t("settings.leadOnly.note.on") : t("settings.leadOnly.note.off")}
               </p>
+              {/* The Mac's window has its own notifications; a browser adds its own. */}
+              {web ? <WebPushSettings active={open && section === "general"} /> : null}
               <Field label={t("settings.noticeKeep")}>
                 <Seg
                   value={noticeKeep}
