@@ -6,13 +6,18 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { translate } from "../i18n";
 import type { AgentInfo, ChoiceField, ChoiceOption, Group } from "../types";
-import { BotField, FolderField, OptionSearch, OrderField, readBots, writeBots } from "./AnswerPicks";
+import { BotField, FolderField, OptionPick, OrderField, readBots, writeBots } from "./AnswerPicks";
 
 vi.mock("../LocaleContext", () => {
   const t = (key: Parameters<typeof translate>[1], vars?: Parameters<typeof translate>[2]) => translate("ko", key, vars);
   return { useLocale: () => ({ locale: "ko", t }), useT: () => t };
 });
 vi.mock("./Avatar", () => ({ Avatar: () => <span className="face" /> }));
+const groupsHere: Group[] = [{ id: "g1", name: "Crew", collapsed: false, items: ["agent:b-lead", "agent:b-dbg"], lead: "b-lead" }];
+vi.mock("../BotLabelContext", () => ({
+  useBotLabel: () => (a: { name?: string; id: string }) => a.name || a.id,
+  useLabelGroups: () => groupsHere,
+}));
 const web = { on: false };
 vi.mock("../web", () => ({ isWeb: () => web.on }));
 const pickFolder = vi.fn(async (_p?: string) => "/Users/me/work/crew");
@@ -39,6 +44,10 @@ afterEach(() => {
 });
 const q = <T extends Element>(sel: string) => document.querySelector<T>(sel);
 const all = <T extends Element>(sel: string) => [...document.querySelectorAll<T>(sel)];
+const key = (el: Element | null, k: string) =>
+  act(() => {
+    el?.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
+  });
 function type(input: HTMLInputElement | null, value: string) {
   const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
   act(() => {
@@ -48,11 +57,10 @@ function type(input: HTMLInputElement | null, value: string) {
 }
 
 const agents = [
-  { id: "b-lead", name: "설계자", cwd: "/Users/me/work/crew" },
-  { id: "b-dbg", name: "디버거", cwd: "/Users/me/work/crew" },
-  { id: "b-ui", name: "디자이너", cwd: "/Users/me/work/site" },
+  { id: "b-lead", name: "설계자" },
+  { id: "b-dbg", name: "디버거" },
+  { id: "b-ui", name: "디자이너" },
 ] as AgentInfo[];
-const groups = [{ id: "g1", name: "Crew", collapsed: false, items: ["b-lead", "b-dbg"], lead: "b-lead" }] as Group[];
 
 describe("order", () => {
   function Harness({ field }: { field: ChoiceField }) {
@@ -60,12 +68,21 @@ describe("order", () => {
     last = v;
     return <OrderField field={field} value={v} onChange={setV} />;
   }
-  it("moves a row with its arrows and answers the items in order", () => {
-    mount(<Harness field={{ id: "o", label: "순서", kind: "order", items: ["A", "B", "C"] }} />);
+  const field: ChoiceField = { id: "o", label: "순서", kind: "order", items: ["A", "B", "C"] };
+  it("puts the grip last in each row", () => {
+    mount(<Harness field={field} />);
+    const row = q(".answer-order-row");
+    expect(row?.lastElementChild?.className).toBe("answer-order-grip");
+    expect([...(row?.children || [])].map((c) => c.className)).toEqual(["answer-order-n", "answer-order-text", "answer-order-move", "answer-order-grip"]);
+  });
+  it("moves a row with its arrows and with the grip's arrow keys, answering the items in order", () => {
+    mount(<Harness field={field} />);
     act(() => q<HTMLButtonElement>('[aria-label="C 위로"]')?.click());
     expect(last).toBe("A\nC\nB");
-    expect(all(".answer-order-text").map((x) => x.textContent)).toEqual(["A", "C", "B"]);
-    expect(q<HTMLButtonElement>('[aria-label="A 위로"]')?.disabled).toBe(true);
+    key(all(".answer-order-grip")[0], "ArrowDown");
+    expect(last).toBe("C\nA\nB");
+    expect(all(".answer-order-text").map((x) => x.textContent)).toEqual(["C", "A", "B"]);
+    expect(q<HTMLButtonElement>('[aria-label="C 위로"]')?.disabled).toBe(true);
   });
 });
 
@@ -73,18 +90,24 @@ describe("bots", () => {
   function Harness({ field }: { field: ChoiceField }) {
     const [v, setV] = useState("");
     last = v;
-    return <BotField field={field} value={v} agents={agents} groups={groups} onChange={setV} />;
+    return <BotField field={field} value={v} agents={agents} groups={groupsHere} onChange={setV} />;
   }
-  it("picks bots and a group from the roster, answering id (name)", () => {
+  it("picks from the composer's mention list and shows mention chips", () => {
     mount(<Harness field={{ id: "b", label: "리뷰어", kind: "bot", many: true, groups: true }} />);
-    act(() => q<HTMLInputElement>(".answer-pickbox input")?.focus());
     act(() => q<HTMLInputElement>(".answer-pickbox input")?.dispatchEvent(new FocusEvent("focusin", { bubbles: true })));
-    act(() => all<HTMLButtonElement>(".mention-item").find((b) => b.textContent?.includes("설계자"))?.click());
-    act(() => all<HTMLButtonElement>(".mention-item").find((b) => b.textContent?.includes("Crew"))?.click());
-    expect(last).toBe("b-lead (설계자), group:g1 (Crew)");
+    expect(q(".mention-menu.answer-menu")).not.toBeNull();
     expect(q(".lead-mark")).not.toBeNull();
-    type(q<HTMLInputElement>(".answer-pickbox input"), "디버");
-    expect(all(".mention-item").map((b) => b.textContent)).toEqual(["디버거"]);
+    const row = all<HTMLButtonElement>(".mention-item").find((b) => b.textContent?.includes("설계자"));
+    act(() => row?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+    expect(last).toBe("b-lead (설계자)");
+    expect(q(".mention-chip")?.textContent).toContain("설계자");
+    // The picked bot leaves the list; Enter picks the first of the rest.
+    const input = q<HTMLInputElement>(".answer-pickbox input");
+    type(input, "Cre");
+    key(input, "Enter");
+    expect(last).toBe("b-lead (설계자), group:g1 (Crew)");
+    key(input, "Backspace");
+    expect(last).toBe("b-lead (설계자)");
   });
   it("reads its own answer back", () => {
     const picks = readBots("b-lead (설계자), group:g1 (Crew)");
@@ -100,36 +123,35 @@ describe("folder", () => {
   function Harness() {
     const [v, setV] = useState("");
     last = v;
-    return <FolderField field={{ id: "p", label: "폴더", kind: "folder" }} value={v} agents={agents} onChange={setV} />;
+    return <FolderField field={{ id: "p", label: "작업 폴더", kind: "folder" }} id="p" value={v} onChange={setV} />;
   }
-  it("opens Finder's folder window on a desktop", async () => {
+  it("is the group folder's FolderPick, opening Finder with the field's label", async () => {
     mount(<Harness />);
-    await act(async () => q<HTMLButtonElement>(".answer-folder button")?.click());
-    expect(pickFolder).toHaveBeenCalledWith("폴더");
+    expect(q(".path-pick")).not.toBeNull();
+    await act(async () => all<HTMLButtonElement>(".path-pick button").find((b) => b.textContent === "폴더 선택")?.click());
+    expect(pickFolder).toHaveBeenCalledWith("작업 폴더");
     expect(last).toBe("/Users/me/work/crew");
   });
-  it("offers the folders bots work in, or a typed path, on a phone", () => {
+  it("takes a typed path on a phone", () => {
     web.on = true;
     mount(<Harness />);
-    expect(all(".answer-recent b").map((b) => b.textContent)).toEqual(["crew", "site"]);
-    act(() => all<HTMLButtonElement>(".answer-recent button")[1].click());
-    expect(last).toBe("/Users/me/work/site");
-    type(q<HTMLInputElement>(".answer-line"), "work/x");
-    expect(q(".answer-say")?.textContent).toBe("/로 시작하는 절대 경로를 써 주세요.");
-    expect(last).toBe("");
+    type(q<HTMLInputElement>(".path-pick input"), "/Users/me/site");
+    expect(last).toBe("/Users/me/site");
   });
 });
 
 describe("many options", () => {
   const options: ChoiceOption[] = ["강남구", "강동구", "강북구", "서초구", "서대문구", "송파구", "마포구"].map((l, i) => ({ id: String(i), label: l }));
-  it("searches the list and toggles picks as chips", () => {
+  it("opens the app's select sheet with a search, several checked, and stays open", () => {
     const picked: string[] = [];
-    mount(<OptionSearch options={options} selected={["3"]} multi label="지역" onToggle={(id) => picked.push(id)} />);
-    expect(q<HTMLInputElement>(".answer-pickbox input")?.placeholder).toBe("7개 중에서 검색");
-    type(q<HTMLInputElement>(".answer-pickbox input"), "서");
-    expect(all(".mention-item .mention-name").map((x) => x.textContent)).toEqual(["서초구", "서대문구"]);
-    act(() => all<HTMLButtonElement>(".mention-item")[1].click());
+    mount(<OptionPick options={options} selected={["3"]} multi label="지역" onToggle={(id: string) => picked.push(id)} />);
+    expect(q(".answer-trigger-value")?.textContent).toBe("서초구");
+    act(() => q<HTMLButtonElement>(".select-trigger")?.click());
+    expect(q(".select-sheet")).not.toBeNull();
+    type(q<HTMLInputElement>(".select-search"), "서");
+    expect(all(".select-row-label").map((x) => x.textContent)).toEqual(["서초구", "서대문구"]);
+    act(() => all<HTMLButtonElement>(".select-row")[1].click());
     expect(picked).toEqual(["4"]);
-    expect(q(".answer-tag")?.textContent).toContain("서초구");
+    expect(q(".select-sheet")).not.toBeNull();
   });
 });

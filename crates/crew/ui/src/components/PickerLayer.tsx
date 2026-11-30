@@ -1,13 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { useT } from "../LocaleContext";
 import { useMobile } from "../mobile";
+import { BottomSheet } from "./BottomSheet";
 
 /**
- * Where a picker opens: a popover under its field on a desktop, a sheet from
- * the bottom on a phone (as the app's dialogs do there). Escape, a click
- * outside, or 완료 close it, and focus goes back to the field. The card
- * clips what sticks out of it, so the layer lives at the top of the page.
+ * Where a picker opens: a popover under its field on a desktop, the app's
+ * BottomSheet on a phone. Escape or a click outside closes it, and focus
+ * goes back to the field. The card clips what sticks out of it, so the
+ * popover lives at the top of the page.
  */
 export function PickerLayer({
   anchor,
@@ -22,7 +22,6 @@ export function PickerLayer({
   onClose: () => void;
   children: ReactNode;
 }) {
-  const t = useT();
   const sheet = useMobile();
   const box = useRef<HTMLDivElement | null>(null);
   const [at, setAt] = useState<{ left: number; top: number } | null>(null);
@@ -51,6 +50,7 @@ export function PickerLayer({
   }, [anchor, sheet]);
 
   useEffect(() => {
+    if (sheet) return;
     const field = anchor.current;
     const onDown = (e: PointerEvent) => {
       const target = e.target as Node;
@@ -69,32 +69,25 @@ export function PickerLayer({
       document.removeEventListener("keydown", onKey, true);
       field?.focus({ preventScroll: true });
     };
-  }, [anchor, onClose]);
+  }, [anchor, onClose, sheet]);
 
-  return createPortal(
-    <>
-      {sheet ? <div className="picker-back" aria-hidden="true" /> : null}
-      <div
-        ref={box}
-        className={"picker-layer " + (sheet ? "is-sheet" : "is-pop") + (wide ? " is-wide" : "")}
-        role="dialog"
-        aria-label={title}
-        style={sheet ? undefined : { left: at?.left ?? -9999, top: at?.top ?? -9999 }}
-      >
-        {sheet ? (
-          <>
-            <div className="picker-grab" aria-hidden="true" />
-            <div className="picker-head">
-              <b>{title}</b>
-              <button type="button" className="picker-done" onClick={onClose}>
-                {t("picker.done")}
-              </button>
-            </div>
-          </>
-        ) : null}
+  if (sheet) {
+    return (
+      <BottomSheet open title={title} onClose={onClose} className="picker-sheet">
         {children}
-      </div>
-    </>,
+      </BottomSheet>
+    );
+  }
+  return createPortal(
+    <div
+      ref={box}
+      className={"picker-layer is-pop" + (wide ? " is-wide" : "")}
+      role="dialog"
+      aria-label={title}
+      style={{ left: at?.left ?? -9999, top: at?.top ?? -9999 }}
+    >
+      {children}
+    </div>,
     document.body,
   );
 }
