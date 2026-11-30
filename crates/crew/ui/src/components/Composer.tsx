@@ -13,6 +13,8 @@ import { caretClientPoint, type CaretPoint } from "../caretPoint";
 import { droppedAttaches, type PathKind } from "../dropAttach";
 import { ReplyQuote, quoteFrom } from "./ReplyQuote";
 import { isWeb, uploadFailure, webUpload } from "../web";
+import { readFileData } from "../fileData";
+import { PHOTO_DROP } from "../answerPhotos";
 import type { AskPick } from "./AskHoldDialog";
 import { enterAction } from "../composerEnter";
 import { fitInput } from "../composerFit";
@@ -582,6 +584,15 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
           else if (p.type === "leave") setDropHover(false);
           else if (p.type === "drop") {
             setDropHover(false);
+            // Over a question card that takes photos, the files go there.
+            const ratio = window.devicePixelRatio || 1;
+            const over = document
+              .elementFromPoint(p.position.x / ratio, p.position.y / ratio)
+              ?.closest("[data-photo-drop]");
+            if (over) {
+              over.dispatchEvent(new CustomEvent(PHOTO_DROP, { detail: p.paths, bubbles: true }));
+              return;
+            }
             dropRef.current(p.paths);
           }
         });
@@ -1177,12 +1188,4 @@ function insertSlashText(editor: HTMLElement | null, body: string): boolean {
   return true;
 }
 
-function readFileData(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ""));
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
-}
 

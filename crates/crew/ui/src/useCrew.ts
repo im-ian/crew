@@ -1312,6 +1312,7 @@ export function useCrew() {
     values: string[][],
     others: string[],
     closed: boolean,
+    attachments: string[][] = [],
   ) {
     try {
       await api.answerChoice({
@@ -1321,6 +1322,7 @@ export function useCrew() {
         values,
         others,
         closed,
+        attachments,
       });
       await refreshList();
       await refreshMessages();

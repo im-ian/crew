@@ -1,5 +1,8 @@
 import type { ChoiceImage, ChoiceQuestion } from "./types";
 
+/** Pictures on a question, and photos on one answer. */
+export const MAX_PHOTOS = 6;
+
 /** Taller than this many times its width, a picture shows its top and "view whole". */
 export const TALL_RATIO = 1.6;
 

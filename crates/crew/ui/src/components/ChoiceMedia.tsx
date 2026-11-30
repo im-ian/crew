@@ -4,7 +4,7 @@ import { useT } from "../LocaleContext";
 import { fileSrc } from "../transport";
 import type { ChoiceImage, ChoiceQuestion } from "../types";
 import { ExternalLink, ImageOff, Maximize2 } from "../icons";
-import type { Shot } from "./MediaPreview";
+import { MediaPreview, type Shot } from "./MediaPreview";
 
 /**
  * The pictures of one question as the big view steps through them: the
@@ -182,4 +182,41 @@ export function ChoiceImages({
     );
   });
   return images.length > 1 ? <div className="choice-gallery">{items}</div> : items[0];
+}
+
+/** Photos the user attached to an answer, kept small on the card; a tap opens them big. */
+export function AnswerImages({ images }: { images: ChoiceImage[] }) {
+  const t = useT();
+  const [open, setOpen] = useState<number | null>(null);
+  const kept = images.filter(hasCopy);
+  if (!images.length) return null;
+  const shots: Shot[] = kept.map((img) => ({ src: fileSrc(img.path), alt: "", kind: "image", path: img.path }));
+  return (
+    <div className="choice-answer-photos">
+      {images.map((img, i) => {
+        const at = hasCopy(img) ? kept.indexOf(img) : -1;
+        return (
+          <AnswerTile key={i} img={img} label={t("thread.choiceImageOpen")} onOpen={() => at >= 0 && setOpen(at)} />
+        );
+      })}
+      {open !== null ? <MediaPreview shots={shots} start={open} onClose={() => setOpen(null)} /> : null}
+    </div>
+  );
+}
+
+function AnswerTile({ img, label, onOpen }: { img: ChoiceImage; label: string; onOpen: () => void }) {
+  const t = useT();
+  const [failed, setFailed] = useState(false);
+  if (!hasCopy(img) || failed) {
+    return (
+      <span className="choice-answer-photo is-broken" title={t("thread.choiceImageCleared")}>
+        <ImageOff size={16} />
+      </span>
+    );
+  }
+  return (
+    <button type="button" className="choice-answer-photo" aria-label={label} onClick={onOpen}>
+      <img src={fileSrc(img.path)} alt="" loading="lazy" draggable={false} onError={() => setFailed(true)} />
+    </button>
+  );
 }

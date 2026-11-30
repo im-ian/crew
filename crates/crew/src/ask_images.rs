@@ -329,6 +329,46 @@ fn take(src: &str, dir: &Path, n: usize) -> anyhow::Result<ChoiceImage> {
     store(dir, n, kind, &bytes)
 }
 
+/// The photos a user attached to their answers, one list a question: a file
+/// `save_upload` put under `uploads`, or one dropped from Finder, read by the
+/// rule `/api/file` serves by. Each is checked by its bytes and copied beside
+/// the card's own pictures, so clearing the cache treats them alike. A
+/// question with a secret field takes none.
+pub fn answer_photos(card: &ChoiceCard, attachments: &[Vec<String>]) -> anyhow::Result<Vec<Vec<ChoiceImage>>> {
+    if attachments.iter().all(Vec::is_empty) {
+        return Ok(Vec::new());
+    }
+    let dir = new_dir();
+    let mut n = 0;
+    let res = (|| -> anyhow::Result<Vec<Vec<ChoiceImage>>> {
+        let mut out = Vec::new();
+        for (qi, paths) in attachments.iter().enumerate() {
+            let mut got = Vec::new();
+            if !paths.is_empty() {
+                let q = card.questions.get(qi).context("a photo for a question that is not there")?;
+                if q.fields.iter().any(|f| f.secret) {
+                    bail!("a question with a secret field takes no photos");
+                }
+                if paths.len() > MAX_PER_QUESTION {
+                    bail!("an answer takes at most {MAX_PER_QUESTION} photos");
+                }
+            }
+            for p in paths {
+                n += 1;
+                let path = crate::paths::expand_tilde(p);
+                let (kind, bytes) = read_local(&path).and_then(checked).with_context(|| format!("photo {p}"))?;
+                got.push(store(&dir, n, kind, &bytes)?);
+            }
+            out.push(got);
+        }
+        Ok(out)
+    })();
+    if res.is_err() {
+        let _ = fs::remove_dir_all(&dir);
+    }
+    res
+}
+
 fn new_dir() -> PathBuf {
     static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let ms = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
@@ -581,6 +621,47 @@ mod tests {
         assert_eq!(link.url.as_deref(), Some("http://127.0.0.1/x.png"));
         assert!(link.path.is_empty() && link.error.is_some());
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn takes_answer_photos_it_may_read_and_never_with_a_secret() {
+        crate::paths::testing::with_home("ask-answer-photos", || {
+            let uploads = crate::paths::home_dir().join("uploads");
+            fs::create_dir_all(&uploads).unwrap();
+            let shot = uploads.join("20261130-a.png");
+            fs::write(&shot, PNG_1X2).unwrap();
+            let card = |secret: bool| ChoiceCard {
+                id: "c".into(),
+                state: ChoiceState::Pending,
+                questions: vec![crate::protocol::ChoiceQuestion {
+                    question: "Q".into(),
+                    header: None,
+                    hint: None,
+                    options: Vec::new(),
+                    fields: vec![crate::protocol::ChoiceField { id: "f".into(), label: "L".into(), value: String::new(), secret }],
+                    multi: false,
+                    selected: Vec::new(),
+                    other: String::new(),
+                    images: Vec::new(),
+                    answer_images: Vec::new(),
+                }],
+            };
+            let p = shot.to_string_lossy().into_owned();
+            let got = answer_photos(&card(false), &[vec![p.clone()]]).unwrap();
+            assert_eq!(got[0].len(), 1);
+            assert!(got[0][0].path.contains("/uploads/asks/") && got[0][0].path.ends_with(".png"));
+            assert!(answer_photos(&card(true), &[vec![p.clone()]]).is_err(), "a secret field takes none");
+            // Nothing hidden, as `/api/file` would not show it either.
+            let hidden = crate::paths::home_dir().join(".secret/a.png");
+            fs::create_dir_all(hidden.parent().unwrap()).unwrap();
+            fs::write(&hidden, PNG_1X2).unwrap();
+            assert!(answer_photos(&card(false), &[vec![hidden.to_string_lossy().into_owned()]]).is_err());
+            // Not a picture, whatever its name.
+            let fake = uploads.join("20261130-b.png");
+            fs::write(&fake, b"#!/bin/sh").unwrap();
+            assert!(answer_photos(&card(false), &[vec![fake.to_string_lossy().into_owned()]]).is_err());
+            assert!(answer_photos(&card(false), &[vec![]]).unwrap().is_empty());
+        });
     }
 
     #[test]

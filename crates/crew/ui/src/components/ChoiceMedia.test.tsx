@@ -6,7 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { translate } from "../i18n";
 import type { ChoiceQuestion } from "../types";
-import { ChoiceImages, ChoiceThumb, questionShots } from "./ChoiceMedia";
+import { AnswerImages, ChoiceImages, ChoiceThumb, questionShots } from "./ChoiceMedia";
 import { MediaPreview } from "./MediaPreview";
 
 vi.mock("../LocaleContext", () => {
@@ -129,5 +129,15 @@ describe("pictures on a question card", () => {
     act(() => (document.querySelector(".img-preview-pick") as HTMLElement).click());
     expect(onPick).toHaveBeenCalledWith(1);
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it("keeps the photos an answer came with, small, and opens them big", () => {
+    mount(<AnswerImages images={[{ path: "/h/uploads/asks/2/1.png" }, { path: "" }]} />);
+    const tiles = host!.querySelectorAll(".choice-answer-photo");
+    expect(tiles).toHaveLength(2);
+    expect(tiles[0].querySelector("img")?.getAttribute("src")).toBe("asset://localhost/h/uploads/asks/2/1.png");
+    expect(tiles[1].classList.contains("is-broken")).toBe(true);
+    act(() => (tiles[0] as HTMLElement).click());
+    expect(document.querySelector(".img-preview img")?.getAttribute("src")).toBe("asset://localhost/h/uploads/asks/2/1.png");
   });
 });
