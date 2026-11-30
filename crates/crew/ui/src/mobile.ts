@@ -80,6 +80,24 @@ function takesText(el: Element | null): boolean {
 export const SETTLE_MS = [0, 120, 360, 720];
 
 /**
+ * Back from another app, iOS can take longer to put the view right, so the
+ * values are read again for longer.
+ */
+export const RESUME_MS = [...SETTLE_MS, 1200, 2000];
+
+/**
+ * The height the phone layout fills. With the keyboard possibly up (a field
+ * takes text) it is what the visual viewport leaves showing. Otherwise there
+ * is no keyboard, and the window's own height is the floor: a home-screen app
+ * back from another app can keep a visual viewport stuck short of the screen
+ * (WebKit 218983, 237961), and the app stopped short of the bottom.
+ */
+export function appHeight(viewport: number, windowHeight: number, typing: boolean): number {
+  if (typing || !(windowHeight > 0)) return viewport;
+  return Math.max(viewport, windowHeight);
+}
+
+/**
  * Keeps `--vvh` and `--vv-top` on the root in step with the visual viewport,
  * so the phone layout sizes itself to what the keyboard leaves showing, and
  * marks the root `kb-open` while the keyboard is up: the home indicator is
@@ -99,7 +117,8 @@ export function watchViewport(root: HTMLElement = document.documentElement): () 
   const read = () => {
     const zoomed = Math.abs((vv.scale || 1) - 1) > 0.01;
     const top = zoomed ? 0 : Math.max(0, Math.round(vv.offsetTop));
-    root.style.setProperty("--vvh", `${Math.round(vv.height)}px`);
+    const typing = takesText(document.activeElement);
+    root.style.setProperty("--vvh", `${Math.round(appHeight(vv.height, window.innerHeight, typing))}px`);
     root.style.setProperty("--vv-top", `${top}px`);
     // Turning or unfolding the phone makes a new screen, with a new tallest.
     if (Math.round(vv.width) !== width) {
@@ -107,14 +126,14 @@ export function watchViewport(root: HTMLElement = document.documentElement): () 
       tallest = 0;
     }
     tallest = Math.max(tallest, vv.height);
-    const open = keyboardOpen(vv.height, tallest, takesText(document.activeElement));
+    const open = keyboardOpen(vv.height, tallest, typing);
     root.classList.toggle("kb-open", open);
     return open;
   };
   // The keyboard went, or a field let go: read again while iOS settles.
-  const settle = () => {
+  const settle = (times: readonly number[] = SETTLE_MS) => {
     for (const t of timers) window.clearTimeout(t);
-    timers = SETTLE_MS.map((ms) =>
+    timers = times.map((ms) =>
       window.setTimeout(() => {
         if (takesText(document.activeElement)) return;
         if (window.scrollY !== 0) window.scrollTo(0, 0);
@@ -137,7 +156,7 @@ export function watchViewport(root: HTMLElement = document.documentElement): () 
   const onShown = () => {
     if (document.visibilityState === "hidden") return;
     apply();
-    settle();
+    settle(RESUME_MS);
   };
   apply();
   vv.addEventListener("resize", apply);

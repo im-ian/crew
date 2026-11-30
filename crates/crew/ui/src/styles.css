@@ -8087,6 +8087,13 @@ html.kb-open {
     height: var(--phone-h);
     max-height: var(--phone-h);
   }
+  /* If iOS ever leaves the app short of the screen (back from another app),
+     what shows below it is the page: paint it the app's own background,
+     the colour theme-color gives the status bar, not the rail's grey. */
+  html,
+  body {
+    background: var(--bg);
+  }
   /* iOS scrolls the page under the keyboard; this keeps the app on what
      shows. The transform also makes #root the box the app's fixed layers
      (drawer, panels, dialogs) are placed in, so they follow it too. */

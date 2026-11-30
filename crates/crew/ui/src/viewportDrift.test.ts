@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { watchViewport } from "./mobile";
+import { appHeight, watchViewport } from "./mobile";
 
 /**
  * iOS moves the visual viewport down to keep a focused field above the
@@ -27,7 +27,7 @@ function events() {
 function setup() {
   const vv = { width: 390, height: 844, offsetTop: 0, scale: 1, ...events() };
   const doc = { activeElement: null as FakeElement | null, ...events() };
-  const win = { visualViewport: vv, scrollY: 0, scrollTo: vi.fn(), ...events() };
+  const win = { visualViewport: vv, innerHeight: 844, scrollY: 0, scrollTo: vi.fn(), ...events() };
   const props = new Map<string, string>();
   const classes = new Set<string>();
   const root = {
@@ -136,5 +136,54 @@ describe("the phone layout after the keyboard", () => {
     vi.advanceTimersByTime(1000);
     expect(win.scrollTo).not.toHaveBeenCalled();
     stop();
+  });
+});
+
+describe("the phone layout back from another app", () => {
+  it("fills the screen when iOS leaves the visual viewport short", () => {
+    const { vv, doc, props, stop } = setup();
+    expect(props.get("--vvh")).toBe("844px");
+    // Away and back: the home-screen app's visual viewport stays short of
+    // the screen, with no keyboard and no field in focus.
+    vv.height = 790;
+    doc.fire("visibilitychange");
+    expect(props.get("--vvh")).toBe("844px");
+    stop();
+  });
+
+  it("still sizes to the keyboard while a field takes text", () => {
+    const { vv, doc, props, stop } = setup();
+    doc.activeElement = new FakeInput();
+    doc.fire("focusin");
+    vv.height = 480;
+    vv.fire("resize");
+    expect(props.get("--vvh")).toBe("480px");
+    stop();
+  });
+
+  it("keeps reading the view for longer than after a keyboard", () => {
+    const { vv, doc, props, stop } = setup();
+    vv.offsetTop = 40;
+    doc.fire("visibilitychange");
+    expect(props.get("--vv-top")).toBe("40px");
+    // iOS puts the offset right well after the page shows, saying nothing.
+    vi.advanceTimersByTime(1000);
+    vv.offsetTop = 0;
+    vi.advanceTimersByTime(1500);
+    expect(props.get("--vv-top")).toBe("0px");
+    stop();
+  });
+});
+
+describe("appHeight", () => {
+  it("takes the visual viewport while typing", () => {
+    expect(appHeight(480, 844, true)).toBe(480);
+  });
+  it("never falls short of the window otherwise", () => {
+    expect(appHeight(790, 844, false)).toBe(844);
+    expect(appHeight(844, 844, false)).toBe(844);
+  });
+  it("keeps the visual viewport when the window height is unknown", () => {
+    expect(appHeight(790, 0, false)).toBe(790);
   });
 });
