@@ -89,6 +89,10 @@
   --text-xl: 15px;
   --text-2xl: 16px;
   --text-3xl: 18px;
+  /* Buttons side by side share one weight, and the small ones one height,
+     whatever their fill: only colour says which is the main one. */
+  --btn-weight: 600;
+  --btn-h-sm: 30px;
   /* `--mono-user` is the code font from Settings. `--nerd` is private-use icons. */
   --mono-builtin: ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
   --mono: var(--mono-user, var(--mono-builtin)), var(--nerd, monospace);
@@ -577,10 +581,10 @@ button.settings-action {
   justify-content: center;
   align-self: flex-start;
   gap: var(--space-6);
-  height: 30px;
+  height: var(--btn-h-sm);
   padding: 0 var(--space-12);
   font-size: var(--text-md);
-  font-weight: 550;
+  font-weight: var(--btn-weight);
 }
 button.settings-action:has(> svg:first-child) { padding-left: var(--space-10); }
 button.settings-action.ghost {
@@ -7241,6 +7245,7 @@ textarea.textin.skill-body {
   color: var(--ink);
   padding: 9px var(--space-16);
   font-size: var(--text-lg);
+  font-weight: var(--btn-weight);
   line-height: 1.2;
   cursor: pointer;
   border-radius: var(--radius-md);
@@ -7260,7 +7265,6 @@ textarea.textin.skill-body {
   background: var(--ink);
   color: var(--bg);
   border-color: var(--ink);
-  font-weight: 600;
 }
 .primary:hover:not(:disabled) { opacity: 0.88; }
 .primary:not(:disabled):active { transform: scale(0.98); }
@@ -7370,7 +7374,10 @@ textarea.textin.skill-body {
   border-radius: 6px;
   background: var(--chip);
   color: var(--ink);
-  font: 600 12px/1.2 inherit;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
 }
 .dialog.wide {
   width: min(520px, calc(100% - 40px));
@@ -7823,7 +7830,12 @@ html[data-theme="light"] .island-ghost-2 {
   border-radius: 5px;
   background: rgba(127, 127, 127, 0.18);
   color: inherit;
-  font: 600 11px/1.2 inherit;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  /* 1, so the key stays inside the button's own line and the button keeps
+     the height of every other dialog's. */
+  line-height: 1;
   opacity: 0.8;
 }
 
@@ -8273,7 +8285,7 @@ button.wait-chip:focus-visible {
 }
 
 /* Templates: the window, the editor, and white faces (a template keeps no color). */
-.primary.sm, .ghost.sm { display: inline-flex; align-items: center; gap: 5px; padding: 6px 10px; font-size: var(--text-md); }
+.primary.sm, .ghost.sm { display: inline-flex; align-items: center; gap: 5px; height: var(--btn-h-sm); padding: 0 10px; font-size: var(--text-md); }
 .icon-btn.sm { width: 26px; height: 26px; background: transparent; color: var(--muted); }
 .icon-btn.sm:hover { background: var(--field); color: var(--ink); }
 .icon-btn.sm:disabled { opacity: 0.4; cursor: default; }
@@ -8287,6 +8299,8 @@ button.wait-chip:focus-visible {
 .tpl-card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .tpl-card-name { display: flex; align-items: center; gap: 7px; font-size: var(--text-lg); font-weight: 650; }
 .tpl-card-acts { display: flex; align-items: center; gap: 2px; }
+/* Beside a .ghost.sm the icon buttons take its height. */
+.tpl-card-acts .icon-btn.sm { width: var(--btn-h-sm); height: var(--btn-h-sm); }
 .tpl-card-acts .ghost.sm { background: transparent; color: var(--muted); }
 .tpl-card-acts .ghost.sm:hover { background: var(--field); color: var(--ink); }
 .tpl-chip { padding: 1px 6px; border-radius: var(--radius-pill); background: color-mix(in srgb, var(--working) 16%, transparent); color: var(--working); font-size: 10.5px; font-weight: 650; letter-spacing: 0.01em; }
@@ -8755,6 +8769,9 @@ html.kb-open {
   .dialog-close {
     display: grid;
   }
+  /* What sits beside the close button in a dialog's head takes its height. */
+  .dialog-head-end > .dialog-help { width: 36px; height: 36px; }
+  .dialog-head-end > .sm { height: 36px; }
   .dialog-head {
     min-height: 36px;
   }
