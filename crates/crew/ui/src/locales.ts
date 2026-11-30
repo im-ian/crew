@@ -850,10 +850,6 @@ export const KO = {
   "vault.updatedAt": "{when} 업데이트",
   "vault.storage.crew": "Crew에 보관",
   "vault.storage.keychain": "Crew에 보관 · 키체인에도",
-  "secret.pasted.cleared": "클립보드를 비웠어요",
-  "vault.more": "더 보기",
-  "vault.pasteClear": "붙여 넣은 뒤 클립보드 비우기",
-  "vault.pasteClear.note": "'클립보드에서 붙여넣기'로 값을 넣은 뒤 클립보드를 비워요. 그사이 클립보드가 바뀌었으면 비우지 않아요.",
 } as const;
 
 export type MessageKey = keyof typeof KO;
@@ -1710,8 +1706,4 @@ export const EN: { [K in MessageKey]: string } = {
   "vault.updatedAt": "Updated {when}",
   "vault.storage.crew": "Kept in Crew",
   "vault.storage.keychain": "Kept in Crew · Keychain too",
-  "secret.pasted.cleared": "clipboard cleared",
-  "vault.more": "More",
-  "vault.pasteClear": "Clear the clipboard after pasting",
-  "vault.pasteClear.note": "Clears the clipboard after 'Paste from clipboard' fills a card, unless something else was copied since.",
 };

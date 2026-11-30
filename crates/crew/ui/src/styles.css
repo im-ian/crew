@@ -9553,15 +9553,6 @@ html[data-theme="light"] .archive-badge.is-open { color: #1a7f37; }
 .secret-event b { font-weight: 500; white-space: nowrap; }
 .secret-event.is-fail b { color: var(--blocked); }
 .secret-event.is-run b { color: var(--working); }
-.vault-more {
-  width: var(--btn-h-sm); height: var(--btn-h-sm); display: grid; place-items: center;
-  border: 0; border-radius: var(--radius-md); background: transparent; color: var(--muted); cursor: pointer;
-}
-.vault-more:hover { background: var(--hover); color: var(--ink); }
-.vault-menu.is-wide { min-width: 280px; }
-.vault-menu-switch { display: flex; align-items: center; justify-content: space-between; gap: var(--space-12); padding: 8px 10px; font-size: var(--text-md); color: var(--ink); cursor: pointer; }
-.vault-menu-note { margin: 0 10px 8px; color: var(--muted); font-size: var(--text-sm); }
-@media (max-width: 640px) { .vault-more { width: 36px; height: 36px; } }
 /* A use and a failed sign-in open: what ran with 성공 · 실패 · 진행 중, or why in a line. */
 details.secret-event-wrap { flex-direction: column; align-items: center; gap: var(--space-8); }
 details.secret-event-wrap > summary { list-style: none; cursor: pointer; }

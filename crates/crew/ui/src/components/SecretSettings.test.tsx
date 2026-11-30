@@ -159,14 +159,9 @@ describe("SecretSettings", () => {
     expect(dialog?.textContent).toContain("이름은 대문자");
   });
 
-  it("keeps the clipboard switch behind ⋯, off until turned on", async () => {
-    localStorage.removeItem("crew.secretPasteClear");
+  it("has no ⋯ menu", async () => {
     await mount(<SecretSettings agents={agents} groups={[]} />);
-    act(() => document.querySelector<HTMLButtonElement>(".vault-more")?.click());
-    const sw = document.querySelector<HTMLInputElement>(".vault-menu-switch input");
-    expect(sw?.checked).toBe(false);
-    act(() => sw?.click());
-    expect(localStorage.getItem("crew.secretPasteClear")).toBe("1");
+    expect(document.querySelector(".vault-more")).toBeNull();
   });
 
   it("moves an env value to another scope without asking for the value again", async () => {

@@ -1,14 +1,12 @@
 import { useCallback, useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { api, errMsg } from "../api";
-import { loadPasteClear, savePasteClear } from "../clipboard";
 import { listStamp } from "../clock";
 import { handleBackdropPointerDown } from "../dialogLayer";
 import {
   ArrowUpRight,
   ChevronDown,
   ChevronRight,
-  Ellipsis,
   Eye,
   EyeOff,
   KeyRound,
@@ -69,8 +67,6 @@ export function SecretSettings({ agents, groups }: { agents: AgentInfo[]; groups
   const [tab, setTab] = useState<Tab>("all");
   const [q, setQ] = useState("");
   const [menu, setMenu] = useState(false);
-  const [more, setMore] = useState(false);
-  const [pasteClear, setPasteClear] = useState(loadPasteClear);
   const [detail, setDetail] = useState<Detail | null>(null);
 
   const load = useCallback(() => {
@@ -143,10 +139,7 @@ export function SecretSettings({ agents, groups }: { agents: AgentInfo[]; groups
               className="vault-new-btn"
               aria-haspopup="menu"
               aria-expanded={menu}
-              onClick={() => {
-                setMore(false);
-                setMenu((m) => !m);
-              }}
+              onClick={() => setMenu((m) => !m)}
             >
               {t("vault.new")}
               <ChevronDown size={14} />
@@ -159,41 +152,6 @@ export function SecretSettings({ agents, groups }: { agents: AgentInfo[]; groups
                 <button type="button" role="menuitem" onClick={() => open({ kind: "other", item: null, mode: "edit" })}>
                   {t("vault.others")}
                 </button>
-              </div>
-            ) : null}
-          </div>
-          <div className="vault-new">
-            <button
-              type="button"
-              className="vault-more"
-              aria-haspopup="menu"
-              aria-expanded={more}
-              aria-label={t("vault.more")}
-              title={t("vault.more")}
-              onClick={() => {
-                setMenu(false);
-                setMore((m) => !m);
-              }}
-            >
-              <Ellipsis size={16} />
-            </button>
-            {more ? (
-              <div className="vault-menu is-wide" role="menu">
-                <label className="vault-menu-switch">
-                  <span>{t("vault.pasteClear")}</span>
-                  <input
-                    type="checkbox"
-                    role="switch"
-                    className="switch"
-                    checked={pasteClear}
-                    aria-label={t("vault.pasteClear")}
-                    onChange={(e) => {
-                      setPasteClear(e.target.checked);
-                      savePasteClear(e.target.checked);
-                    }}
-                  />
-                </label>
-                <p className="vault-menu-note">{t("vault.pasteClear.note")}</p>
               </div>
             ) : null}
           </div>

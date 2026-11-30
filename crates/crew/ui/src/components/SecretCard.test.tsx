@@ -15,14 +15,12 @@ vi.mock("../LocaleContext", () => {
 });
 
 const secretAnswer = vi.fn(async (_args: unknown) => {});
-const clip = { text: "", read: true, clear: false, cleared: true };
+const clip = { text: "", read: true };
 vi.mock("../clipboard", () => ({
   readClipboard: async () => {
     if (!clip.read) throw new Error("refused");
     return clip.text;
   },
-  loadPasteClear: () => clip.clear,
-  clearClipboardIf: async () => clip.cleared,
 }));
 
 vi.mock("../api", () => ({
@@ -44,7 +42,7 @@ function mount(node: ReactNode) {
 
 beforeEach(() => {
   secretAnswer.mockClear();
-  Object.assign(clip, { text: "", read: true, clear: false, cleared: true });
+  Object.assign(clip, { text: "", read: true });
 });
 afterEach(() => {
   act(() => root?.unmount());
@@ -148,19 +146,12 @@ describe("SecretCard", () => {
     expect(host?.textContent).not.toContain("ghp_abc");
   });
 
-  it("fills the rows from 클립보드에서 붙여넣기, leaving the clipboard alone unless asked", async () => {
+  it("fills the rows from 클립보드에서 붙여넣기 and only reads the clipboard", async () => {
     clip.text = "GH_TOKEN=ghp_abc\nAPI_KEY=sk_1";
     mount(<SecretCard card={tokens} agentId="b1" messageId="m1" asker="인프라" />);
     await act(async () => host?.querySelector<HTMLButtonElement>(".secret-paste-bar button")?.click());
     expect(fields().map((f) => f.value)).toEqual(["ghp_abc", "sk_1"]);
     expect(host?.querySelector(".secret-pasted")?.textContent).toBe("GH_TOKEN API_KEY 입력됨");
-  });
-
-  it("says the clipboard was cleared only when that is on", async () => {
-    Object.assign(clip, { text: "GH_TOKEN=ghp_abc", clear: true });
-    mount(<SecretCard card={tokens} agentId="b1" messageId="m1" asker="인프라" />);
-    await act(async () => host?.querySelector<HTMLButtonElement>(".secret-paste-bar button")?.click());
-    expect(host?.querySelector(".secret-pasted")?.textContent).toBe("GH_TOKEN 입력됨 · 클립보드를 비웠어요");
   });
 
   it("falls back to ⌘V where the clipboard cannot be read", async () => {
