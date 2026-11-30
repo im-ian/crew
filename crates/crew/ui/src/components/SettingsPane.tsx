@@ -32,6 +32,7 @@ import type { AgentInfo, RemoteInfo } from "../types";
 import { Globe, Info, Keyboard, MessageSquare, Monitor, SlidersHorizontal, Smartphone } from "../icons";
 import { MobileSettings } from "./MobileSettings";
 import { WebPushSettings } from "./WebPushSettings";
+import { AskImageSettings } from "./AskImageSettings";
 import { Field } from "./Field";
 import { Modal } from "./Modal";
 import { AiList } from "./AiList";
@@ -428,6 +429,7 @@ export function SettingsPane({
                 </button>
               </Field>
               <p className="apply-note">{t("settings.skills.note")}</p>
+              <AskImageSettings active={open && section === "chat"} />
             </div>
           ) : section === "remote" ? (
             <RemoteSettings

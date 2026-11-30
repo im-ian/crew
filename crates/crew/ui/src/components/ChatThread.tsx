@@ -96,6 +96,9 @@ import { Avatar } from "./Avatar";
 import { ReplyQuote as SharedReplyQuote, quoteFrom } from "./ReplyQuote";
 import { CopyButton } from "./CopyButton";
 import { MdBody } from "./MdBody";
+import { ChoiceImages, ChoiceThumb, questionShots } from "./ChoiceMedia";
+import { MediaPreview, type Shot } from "./MediaPreview";
+import { optionsHaveImages } from "../askImages";
 import { WhoButton, WhoLabel, whoColor } from "./WhoButton";
 import { STICK_PX, rebuiltTop, stickMove, type StickMove } from "../stick";
 
@@ -2254,6 +2257,40 @@ function ChoiceCard({
     else submit();
   }
 
+  // A question's pictures, big: its own, then its options', from `start`.
+  const [viewer, setViewer] = useState<{ qi: number; start: number; shots: Shot[]; ids: (string | null)[] } | null>(null);
+  function openShots(qi: number, start: number | { option: string }) {
+    const q = questions[qi];
+    if (!q) return;
+    const short = shortLabels(q.options || []);
+    const { shots, ids } = questionShots(q, (i) => {
+      const view = optionView(q.options[i], i, short);
+      return { title: [view.badge, view.title].filter(Boolean).join(" · "), sub: view.sub || "" };
+    });
+    const at = typeof start === "number" ? start : ids.indexOf(start.option);
+    if (!shots.length || at < 0) return;
+    setViewer({ qi, start: at, shots, ids });
+  }
+  const viewerEl = viewer ? (
+    <MediaPreview
+      shots={viewer.shots}
+      start={viewer.start}
+      onClose={() => setViewer(null)}
+      pick={{
+        label: t("thread.choicePickThis"),
+        can: (i) => open && !!onAnswer && viewer.ids[i] != null,
+        onPick: (i) => {
+          const id = viewer.ids[i];
+          const q = questions[viewer.qi];
+          if (!id || !q) return;
+          // Picking from the big view only ever turns an option on.
+          if (q.multi && (picks[viewer.qi] || []).includes(id)) return;
+          toggle(viewer.qi, id, !!q.multi);
+        },
+      }}
+    />
+  ) : null;
+
   function toggle(qi: number, id: string, multi: boolean) {
     if (!open || !onAnswer) return;
     setCascade(null);
@@ -2374,6 +2411,8 @@ function ChoiceCard({
     // Per question, not per option: "A" beside "백오프" as a badge reads as
     // two kinds of answer.
     const short = shortLabels(q.options || []);
+    // One option with a picture gives every row the picture's slot.
+    const thumbs = optionsHaveImages(q);
     // Closing ends the whole card, so it sits once: on the first
     // question, or on the one in front of the stack. A stack keeps it up
     // here even with text boxes, since its foot holds Back and Next.
@@ -2389,6 +2428,9 @@ function ChoiceCard({
         </div>
         {hint && card.state !== "closed" ? (
           <MdBody className="choice-hint md" text={hint} agents={NO_AGENTS} />
+        ) : null}
+        {(q.images || []).length && card.state !== "closed" ? (
+          <ChoiceImages images={q.images || []} pending={pending} onOpen={(i) => openShots(qi, i)} />
         ) : null}
         {q.multi && open && (q.options || []).length ? (
           <div className="choice-multi">
@@ -2457,12 +2499,21 @@ function ChoiceCard({
                 <button
                   type="button"
                   key={o.id}
-                  className={"choice-option" + (on ? " is-on" : "")}
+                  className={"choice-option" + (thumbs ? " has-thumb" : "") + (on ? " is-on" : "")}
                   style={cascade === qi ? ({ "--pop-i": oi } as CSSProperties) : undefined}
                   disabled={!open || !onAnswer}
                   onClick={() => toggle(qi, o.id, !!q.multi)}
                 >
-                  <span className="choice-badge">{view.badge}</span>
+                  {thumbs ? (
+                    <ChoiceThumb
+                      img={o.image}
+                      badge={view.badge}
+                      pending={pending}
+                      onOpen={() => openShots(qi, { option: o.id })}
+                    />
+                  ) : (
+                    <span className="choice-badge">{view.badge}</span>
+                  )}
                   {view.title || view.sub ? (
                     <span className="choice-copy">
                       {view.title ? (
@@ -2512,8 +2563,17 @@ function ChoiceCard({
             {picked.map((o) => {
               const view = answeredOptionView(q.options || [], o);
               return (
-                <div className="choice-option is-on" key={o.id}>
-                  <span className="choice-badge">{view.badge}</span>
+                <div className={"choice-option is-on" + (o.image ? " has-thumb" : "")} key={o.id}>
+                  {o.image ? (
+                    <ChoiceThumb
+                      img={o.image}
+                      badge={view.badge}
+                      pending={pending}
+                      onOpen={() => openShots(qi, { option: o.id })}
+                    />
+                  ) : (
+                    <span className="choice-badge">{view.badge}</span>
+                  )}
                   {view.title ? (
                     <span className="choice-copy">
                       <span className="choice-label">{view.title}</span>
@@ -2639,6 +2699,7 @@ function ChoiceCard({
             </div>
           ) : null}
         </div>
+        {viewerEl}
       </div>
     );
   }
@@ -2666,6 +2727,7 @@ function ChoiceCard({
           ) : null}
         </div>
       ) : null}
+      {viewerEl}
     </div>
   );
 }
