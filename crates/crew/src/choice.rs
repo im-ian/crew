@@ -39,6 +39,7 @@ pub fn card_from_cli(
         inputs: inputs.to_vec(),
         hint: hint.map(str::to_string),
         multi: false,
+        images: Vec::new(),
     }])
 }
 
@@ -91,6 +92,7 @@ fn question_from_cli(ask: &AskQuestion) -> anyhow::Result<ChoiceQuestion> {
         .filter(|s| !s.is_empty())
         .map(str::to_string);
     Ok(ChoiceQuestion {
+        images: Vec::new(),
         question: question.to_string(),
         header: None,
         hint,
@@ -112,6 +114,7 @@ fn parse_cli_option(raw: &str, i: usize) -> Option<ChoiceOption> {
         return None;
     }
     Some(ChoiceOption {
+        image: None,
         id: letter_id(i),
         label: label.to_string(),
         description: description.filter(|d| d != label),
@@ -374,6 +377,7 @@ fn parse_question(v: &Value) -> Option<ChoiceQuestion> {
         return None;
     }
     Some(ChoiceQuestion {
+        images: Vec::new(),
         question: question.to_string(),
         header,
         hint,
@@ -442,6 +446,7 @@ fn parse_json_option(v: &Value, i: usize) -> Option<ChoiceOption> {
         }
         let id = letter_id(i);
         return Some(ChoiceOption {
+            image: None,
             id: id.clone(),
             label: id,
             description: Some(s.to_string()),
@@ -463,6 +468,7 @@ fn parse_json_option(v: &Value, i: usize) -> Option<ChoiceOption> {
         label.to_string()
     };
     Some(ChoiceOption {
+        image: None,
         id: letter_id(i),
         label,
         description,
@@ -567,6 +573,7 @@ fn split_lettered(text: &str) -> Option<(String, ChoiceCard)> {
         ChoiceCard {
             id: String::new(),
             questions: vec![ChoiceQuestion {
+                images: Vec::new(),
                 question: question.to_string(),
                 header: None,
                 hint: None,
@@ -616,6 +623,7 @@ fn parse_option_line(line: &str) -> Option<ChoiceOption> {
         Some(desc.to_string())
     };
     Some(ChoiceOption {
+        image: None,
         id: id.clone(),
         label: id,
         description,

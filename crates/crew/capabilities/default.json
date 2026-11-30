@@ -71,6 +71,7 @@
     "allow-pick-folder",
     "allow-path-kinds",
     "allow-file-states",
+    "allow-ask-image-cache",
     "allow-link-states",
     "allow-get-pins",
     "allow-set-pin",

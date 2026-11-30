@@ -2180,6 +2180,17 @@ mod tests {
             assert_eq!((code, body), (206, b"2345".to_vec()));
             assert!(head.contains("sandbox"), "{head}");
             assert_eq!(get(addr, "/api/file?path=/etc/hosts", &auth).0, 404);
+            // A question card's SVG goes out as a picture that cannot run.
+            let svg = paths::home_dir().join("uploads/asks/1-x/1.svg");
+            fs::create_dir_all(svg.parent().unwrap()).unwrap();
+            fs::write(&svg, b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>").unwrap();
+            let q = svg.to_string_lossy().replace('%', "%25").replace(' ', "%20");
+            let (code, head, _) = get(addr, &format!("/api/file?path={q}"), &auth);
+            assert_eq!(code, 200);
+            let lower = head.to_ascii_lowercase();
+            assert!(lower.contains("content-type: image/svg+xml"), "{head}");
+            assert!(lower.contains("x-content-type-options: nosniff"), "{head}");
+            assert!(lower.contains("default-src 'none'") && lower.contains("sandbox"), "{head}");
             // A path as a bot wrote it, from the home folder.
             let file = Path::new(&path)
                 .file_name()

@@ -1265,6 +1265,25 @@ pub(crate) fn file_states(paths: Vec<String>) -> Vec<crate::web::FileState> {
         .collect()
 }
 
+/// How much the pictures of question cards take, after removing those of
+/// cards no longer waiting when `purge` (only ones older than
+/// `older_than_days`, when given).
+#[tauri::command(async)]
+pub(crate) fn ask_image_cache(
+    purge: bool,
+    older_than_days: Option<u32>,
+) -> Result<crate::protocol::AskImageCache, String> {
+    match client::rpc(Request::AskImageCache {
+        purge,
+        older_than_days,
+    }) {
+        Ok(Event::AskImageCache { cache }) => Ok(cache),
+        Ok(Event::Error { message }) => Err(message),
+        Ok(_) => Err("unexpected daemon response".into()),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
 /// Open, merged or closed, and the title, of each GitHub pull request or issue
 /// link, read with `gh`. Same length and order as `urls`; a link `gh` cannot
 /// read, or that is not one, has no state.
@@ -1563,6 +1582,7 @@ pub fn run() -> anyhow::Result<()> {
             pick_folder,
             path_kinds,
             file_states,
+            ask_image_cache,
             link_states,
             get_pins,
             set_pin,

@@ -1,5 +1,6 @@
 use clap::{ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 
+mod ask_images;
 mod avatar;
 mod choice;
 mod client;
@@ -52,7 +53,7 @@ use config::{
     empty_to_none, parse_hex_color, resolve_add_cmd, write_roster, AgentCli, AgentConfig,
     AvatarShape, Config, Effort, Routine,
 };
-use protocol::{AskQuestion, Event, Request};
+use protocol::{AskImage, AskQuestion, Event, Request};
 
 #[derive(Parser)]
 #[command(name = "crew", about = "Local multi-agent crew (desktop)", version)]
@@ -105,7 +106,9 @@ enum Cmd {
     },
     /// Ask the human user to pick or type in this chat; print their answer.
     /// Repeat --question for more questions on one card: each --option,
-    /// --input, --hint and --multi belongs to the --question before it
+    /// --input, --hint and --multi belongs to the --question before it.
+    /// --image (a path or an http(s) URL) belongs to the --option right
+    /// before it, or else to the --question
     Ask {
         #[arg(short, long)]
         question: Vec<String>,
@@ -115,6 +118,9 @@ enum Cmd {
         inputs: Vec<String>,
         #[arg(long)]
         hint: Vec<String>,
+        /// A picture: a path or an http(s) URL
+        #[arg(long = "image")]
+        images: Vec<String>,
         /// Let the user pick more than one option
         #[arg(
             long,
@@ -987,6 +993,7 @@ fn run_ask(asks: Vec<AskQuestion>) -> anyhow::Result<()> {
     let agent = require_agent_id(None, "ask")?;
     let mut asks = asks.into_iter();
     let first = asks.next().expect("ask_questions returns at least one");
+    let cwd = std::env::current_dir().unwrap_or_default();
     let req = Request::Ask {
         agent,
         question: first.question,
@@ -994,7 +1001,13 @@ fn run_ask(asks: Vec<AskQuestion>) -> anyhow::Result<()> {
         inputs: first.inputs,
         hint: first.hint,
         multi: first.multi,
-        more: asks.collect(),
+        images: absolute_images(first.images, &cwd),
+        more: asks
+            .map(|a| AskQuestion {
+                images: absolute_images(a.images, &cwd),
+                ..a
+            })
+            .collect(),
     };
     match client::ask_within(req, client::ASK_WAIT)? {
         client::AskOutcome::Answer(ev) => client::print_event(ev),
@@ -1013,12 +1026,33 @@ fn run_ask(asks: Vec<AskQuestion>) -> anyhow::Result<()> {
 ///
 /// The older form `crew ask "Q" A B --multi` still works: without a
 /// `--question` the first plain argument is the question, the rest its options.
+/// The daemon copies a picture, and it does not run where `crew ask` was
+/// typed: a relative path or `~` is made whole here. A URL stays as it is.
+fn absolute_images(images: Vec<AskImage>, cwd: &std::path::Path) -> Vec<AskImage> {
+    images
+        .into_iter()
+        .map(|img| {
+            let src = img.src.trim();
+            if crate::ask_images::is_url(src) {
+                return AskImage { src: src.to_string(), ..img };
+            }
+            let path = crate::paths::expand_tilde(src);
+            let path = if path.is_absolute() { path } else { cwd.join(path) };
+            AskImage {
+                src: path.to_string_lossy().into_owned(),
+                ..img
+            }
+        })
+        .collect()
+}
+
 fn ask_questions(m: &ArgMatches) -> anyhow::Result<Vec<AskQuestion>> {
     enum Part {
         Question(String),
         Option(String),
         Input(String),
         Hint(String),
+        Image(String),
         Multi,
     }
     fn indexed(m: &ArgMatches, id: &str) -> Vec<(usize, String)> {
@@ -1028,11 +1062,12 @@ fn ask_questions(m: &ArgMatches) -> anyhow::Result<Vec<AskQuestion>> {
         }
     }
     let mut parts: Vec<(usize, Part)> = Vec::new();
-    let typed: [(&str, fn(String) -> Part); 4] = [
+    let typed: [(&str, fn(String) -> Part); 5] = [
         ("question", Part::Question),
         ("options", Part::Option),
         ("inputs", Part::Input),
         ("hint", Part::Hint),
+        ("images", Part::Image),
     ];
     for (id, part) in typed {
         parts.extend(indexed(m, id).into_iter().map(|(i, v)| (i, part(v))));
@@ -1044,8 +1079,31 @@ fn ask_questions(m: &ArgMatches) -> anyhow::Result<Vec<AskQuestion>> {
     parts.sort_by_key(|(i, _)| *i);
 
     let mut asks: Vec<AskQuestion> = Vec::new();
+    // Whether the last --option or --question typed was an option: an
+    // --image goes on the option right before it, or else on the question.
+    let mut after_option = false;
     for (_, part) in parts {
+        if let Part::Image(src) = part {
+            let Some(ask) = asks.last_mut() else {
+                anyhow::bail!("crew ask: --image {src} comes before any --question or --option");
+            };
+            let option = (after_option && !ask.options.is_empty()).then(|| ask.options.len() - 1);
+            if option.is_some_and(|o| ask.images.iter().any(|i| i.option == Some(o))) {
+                anyhow::bail!("crew ask: an option takes one --image; {src} is a second one");
+            }
+            if option.is_none()
+                && ask.images.iter().filter(|i| i.option.is_none()).count() >= crate::ask_images::MAX_PER_QUESTION
+            {
+                anyhow::bail!(
+                    "crew ask: a question takes at most {} pictures",
+                    crate::ask_images::MAX_PER_QUESTION
+                );
+            }
+            ask.images.push(AskImage { option, src });
+            continue;
+        }
         if let Part::Question(q) = part {
+            after_option = false;
             // Flags typed before the first question belong to it.
             if asks.len() == 1 && asks[0].question.is_empty() {
                 asks[0].question = q;
@@ -1062,11 +1120,14 @@ fn ask_questions(m: &ArgMatches) -> anyhow::Result<Vec<AskQuestion>> {
         }
         let ask = asks.last_mut().expect("one ask");
         match part {
-            Part::Option(v) => ask.options.push(v),
+            Part::Option(v) => {
+                after_option = true;
+                ask.options.push(v)
+            }
             Part::Input(v) => ask.inputs.push(v),
             Part::Hint(v) => ask.hint = empty_to_none(v),
             Part::Multi => ask.multi = true,
-            Part::Question(_) => unreachable!(),
+            Part::Question(_) | Part::Image(_) => unreachable!(),
         }
     }
 
@@ -1125,7 +1186,7 @@ fn looks_like_flag(arg: &str) -> bool {
 fn stray_ask_flag(arg: &str) -> String {
     let flag = arg.split('=').next().unwrap_or(arg);
     match flag {
-        "-q" | "--question" | "-o" | "--option" | "-i" | "--input" | "--hint" => format!(
+        "-q" | "--question" | "-o" | "--option" | "-i" | "--input" | "--hint" | "--image" => format!(
             "crew ask: {flag} came after a plain argument; pass the question with --question too"
         ),
         _ if flag.contains("timeout") || flag.contains("time-limit") => {
@@ -1581,6 +1642,48 @@ mod tests {
 
         assert!(asks(&["crew", "ask"]).is_err());
         assert!(asks(&["crew", "ask", "-o", "A", "-o", "B"]).is_err());
+    }
+
+    #[test]
+    fn an_image_goes_on_the_option_or_question_before_it() {
+        let got = asks(&[
+            "crew", "ask", "-q", "숙소", "--image", "a.png", "--image", "https://x.example/b.jpg",
+            "-o", "사월 호텔: 강남", "--image", "/tmp/c.webp", "-o", "누하당",
+            "-q", "날짜", "--hint", "주말", "--image", "d.gif", "-o", "토", "-o", "일",
+        ])
+        .unwrap();
+        let img = |option: Option<usize>, src: &str| AskImage { option, src: src.into() };
+        assert_eq!(
+            got[0].images,
+            vec![img(None, "a.png"), img(None, "https://x.example/b.jpg"), img(Some(0), "/tmp/c.webp")]
+        );
+        assert_eq!(got[1].images, vec![img(None, "d.gif")]);
+
+        // Nothing to go on, a second picture for one option, too many on a question.
+        assert!(asks(&["crew", "ask", "--image", "a.png", "-q", "Q", "-o", "A", "-o", "B"]).is_err());
+        assert!(asks(&["crew", "ask", "-q", "Q", "-o", "A", "--image", "a.png", "--image", "b.png", "-o", "B"]).is_err());
+        let mut many = vec!["crew", "ask", "-q", "Q"];
+        for _ in 0..7 {
+            many.extend(["--image", "a.png"]);
+        }
+        many.extend(["-o", "A", "-o", "B"]);
+        assert!(asks(&many).is_err());
+    }
+
+    #[test]
+    fn image_paths_are_made_whole_where_ask_runs() {
+        let cwd = std::path::Path::new("/work/bot");
+        let got = absolute_images(
+            vec![
+                AskImage { option: None, src: "shots/a.png".into() },
+                AskImage { option: Some(1), src: " https://x.example/b.png ".into() },
+                AskImage { option: None, src: "/tmp/c.png".into() },
+            ],
+            cwd,
+        );
+        let srcs: Vec<&str> = got.iter().map(|i| i.src.as_str()).collect();
+        assert_eq!(srcs, ["/work/bot/shots/a.png", "https://x.example/b.png", "/tmp/c.png"]);
+        assert_eq!(got[1].option, Some(1));
     }
 
     #[test]

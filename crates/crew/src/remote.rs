@@ -1578,6 +1578,7 @@ async fn ask_trust(alias: String, bot: String, v: Value) {
         inputs: Vec::new(),
         hint: Some(preview(v["text"].as_str().unwrap_or(""))),
         multi: false,
+        images: Vec::new(),
     };
     let answer = match crate::daemon::open_ask(&bot, &[ask]) {
         Ok((card, rx)) => {
@@ -1805,6 +1806,7 @@ async fn ask_hand_on(
         inputs: Vec::new(),
         hint: Some(preview(&text)),
         multi: false,
+        images: Vec::new(),
     };
     let picked = match crate::daemon::open_ask(&rep, &[ask]) {
         Ok((card, rx)) => {
