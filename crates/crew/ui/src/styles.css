@@ -5469,6 +5469,11 @@ html[data-theme="light"] .file-src span {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* The lead's star (.lead-mark, as in the sidebar), pulled in so it reads as part of the
+   name rather than another column after the avatar. */
+.mention-item .mention-lead {
+  margin-right: -4px;
+}
 .mention-chip {
   display: inline-flex;
   align-items: center;

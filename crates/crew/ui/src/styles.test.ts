@@ -102,4 +102,9 @@ describe("styles.css", () => {
     const reduced = source.slice(source.indexOf("@media (prefers-reduced-motion: reduce)", source.indexOf("@keyframes avatar-snooze")));
     expect(reduced.slice(0, reduced.indexOf("}"))).toContain(".avatar-face.is-success,");
   });
+  it("keeps the lead's star whole in the @ menu when a long name is cut", () => {
+    expect(source).toMatch(/\.lead-mark\s*\{[^}]*flex-shrink:\s*0/);
+    expect(source).toMatch(/\.mention-name\s*\{[^}]*text-overflow:\s*ellipsis/);
+    expect(source).toMatch(/\.mention-item \.mention-lead\s*\{[^}]*margin-right:\s*-4px/);
+  });
 });
