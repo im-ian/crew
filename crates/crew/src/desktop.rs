@@ -305,7 +305,8 @@ pub(crate) fn secret_put(
 }
 
 /// Add an account, or change one (`old`: its key). Without `pass`, the
-/// password is kept.
+/// password is kept. Settings leaves the names out: the daemon keeps an
+/// account's own, or names a new one after its site.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command(async)]
 pub(crate) fn account_put(
@@ -314,9 +315,9 @@ pub(crate) fn account_put(
     about: Option<String>,
     scope: String,
     keychain: bool,
-    user_name: String,
+    user_name: Option<String>,
     user: String,
-    pass_name: String,
+    pass_name: Option<String>,
     pass: Option<String>,
 ) -> Result<crate::secrets::AccountInfo, String> {
     match client::rpc(Request::AccountPut {

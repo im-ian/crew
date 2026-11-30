@@ -466,11 +466,32 @@ pub struct NewAccount {
     pub scope: Scope,
     pub storage: Storage,
     pub keychain: bool,
-    pub user_name: String,
+    /// The bots' names. `None`: the old account's, or new ones after the site.
+    pub user_name: Option<String>,
     pub user: String,
-    pub pass_name: String,
+    pub pass_name: Option<String>,
     pub pass: Option<Zeroizing<String>>,
     pub agent: Option<String>,
+}
+
+struct NewAccountNamed {
+    new: NewAccount,
+    user_name: String,
+    pass_name: String,
+}
+
+/// `GITHUB_COM`: a site as the start of an env name.
+fn site_stem(domain: &str) -> String {
+    let host = domain.strip_prefix("www.").unwrap_or(domain);
+    let mut stem: String = host
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' })
+        .collect();
+    if stem.chars().next().is_none_or(|c| c.is_ascii_digit()) {
+        stem.insert(0, '_');
+    }
+    stem.truncate(56);
+    stem
 }
 
 impl Store {
@@ -609,13 +630,50 @@ impl Store {
     /// Add an account, or change one: its site, id, password (or keep it),
     /// scope, or Keychain copy.
     pub fn put_account(&mut self, new: NewAccount, old: Option<&str>, now: u64, vault: &dyn Vault) -> anyhow::Result<AccountInfo> {
-        check_name(&new.user_name)?;
-        check_name(&new.pass_name)?;
-        if new.user_name == new.pass_name {
+        let (user_name, pass_name) = self.account_names_for(&new, old)?;
+        self.put_named_account(NewAccountNamed { new, user_name, pass_name }, old, now, vault)
+    }
+
+    /// The names an account goes by: given, the old account's, or new ones
+    /// after its site that no other secret at that scope has.
+    fn account_names_for(&self, new: &NewAccount, old: Option<&str>) -> anyhow::Result<(String, String)> {
+        if let (Some(u), Some(p)) = (&new.user_name, &new.pass_name) {
+            return Ok((u.clone(), p.clone()));
+        }
+        if let Some(old) = old {
+            let (scope, pass) = split_account_key(old)?;
+            if let Some(user) = self
+                .entries
+                .iter()
+                .find(|e| e.info.scope == scope && e.info.account.as_deref() == Some(&pass) && e.info.shown.is_some())
+            {
+                return Ok((
+                    new.user_name.clone().unwrap_or_else(|| user.info.name.clone()),
+                    new.pass_name.clone().unwrap_or(pass),
+                ));
+            }
+        }
+        let stem = site_stem(new.domains.first().context("an account needs its site, like github.com")?);
+        let taken = |n: &str| self.find(&new.scope, n).is_some();
+        for i in 1.. {
+            let suffix = if i == 1 { String::new() } else { format!("_{i}") };
+            let (u, p) = (format!("{stem}{suffix}_ID"), format!("{stem}{suffix}_PW"));
+            if !taken(&u) && !taken(&p) {
+                return Ok((u, p));
+            }
+        }
+        unreachable!("an unused suffix is always found")
+    }
+
+    fn put_named_account(&mut self, named: NewAccountNamed, old: Option<&str>, now: u64, vault: &dyn Vault) -> anyhow::Result<AccountInfo> {
+        let NewAccountNamed { new, user_name, pass_name } = named;
+        check_name(&user_name)?;
+        check_name(&pass_name)?;
+        if user_name == pass_name {
             bail!("the id and the password need names of their own");
         }
         if new.user.trim().is_empty() {
-            bail!("{} is empty", new.user_name);
+            bail!("the id is empty");
         }
         if new.domains.is_empty() {
             bail!("an account needs its site, like github.com");
@@ -645,14 +703,14 @@ impl Store {
             domains: new.domains.clone(),
             value,
             shown,
-            account: Some(new.pass_name.clone()),
+            account: Some(pass_name.clone()),
             agent: new.agent.clone(),
         };
-        self.put(shared(new.user_name.clone(), Zeroizing::new(new.user.trim().to_string()), true), now, vault)?;
-        self.put(shared(new.pass_name.clone(), kept, false), now, vault)?;
+        self.put(shared(user_name.clone(), Zeroizing::new(new.user.trim().to_string()), true), now, vault)?;
+        self.put(shared(pass_name.clone(), kept, false), now, vault)?;
         if let Some(created) = created {
             for e in self.entries.iter_mut().filter(|e| {
-                e.info.scope == new.scope && e.info.account.as_deref() == Some(new.pass_name.as_str())
+                e.info.scope == new.scope && e.info.account.as_deref() == Some(pass_name.as_str())
             }) {
                 e.info.created_at = created;
                 if let Some(a) = e.info.last_activity.as_mut() {
@@ -660,7 +718,7 @@ impl Store {
                 }
             }
         }
-        self.account(&account(&new.scope, &new.pass_name))
+        self.account(&account(&new.scope, &pass_name))
             .context("the account was not saved")
     }
 
@@ -1337,9 +1395,9 @@ pub(crate) mod tests {
             scope: Scope::Bot("b1".into()),
             storage: Storage::Saved,
             keychain: false,
-            user_name: "GITHUB_ID".into(),
+            user_name: Some("GITHUB_ID".into()),
             user: user.into(),
-            pass_name: "GITHUB_PW".into(),
+            pass_name: Some("GITHUB_PW".into()),
             pass: pass.map(|p| Zeroizing::new(p.to_string())),
             agent: None,
         }
@@ -1392,9 +1450,41 @@ pub(crate) mod tests {
         assert!(s.put_account(no_site, None, 0, &v).is_err());
         assert!(s.put_account(github(Some("pw-value-001"), " "), None, 0, &v).is_err());
         let mut same = github(Some("pw-value-001"), "daeho");
-        same.user_name = "GITHUB_PW".into();
+        same.user_name = Some("GITHUB_PW".into());
         assert!(s.put_account(same, None, 0, &v).is_err());
         assert!(s.all().is_empty());
+    }
+
+    /// Settings adds an account by its site and id alone: the bots' names
+    /// come from the site, stay with a change, and do not collide.
+    #[test]
+    fn an_account_from_settings_is_named_after_its_site() {
+        let v = FakeVault::default();
+        let mut s = Store::default();
+        let unnamed = |user: &str, pass: Option<&str>, site: &str| NewAccount {
+            domains: vec![site.into()],
+            about: None,
+            scope: Scope::All,
+            storage: Storage::Saved,
+            keychain: false,
+            user_name: None,
+            user: user.into(),
+            pass_name: None,
+            pass: pass.map(|p| Zeroizing::new(p.to_string())),
+            agent: None,
+        };
+        let a = s.put_account(unnamed("daeho", Some("pw-value-001"), "www.github.com"), None, 0, &v).unwrap();
+        assert_eq!((a.user_name.as_str(), a.pass_name.as_str()), ("GITHUB_COM_ID", "GITHUB_COM_PW"));
+        // A second login on the same site.
+        let b = s.put_account(unnamed("work", Some("pw-value-002"), "github.com"), None, 0, &v).unwrap();
+        assert_eq!((b.user_name.as_str(), b.pass_name.as_str()), ("GITHUB_COM_2_ID", "GITHUB_COM_2_PW"));
+        // A new id keeps the names.
+        let a2 = s.put_account(unnamed("daeho-new", None, "github.com"), Some(&a.key), 1, &v).unwrap();
+        assert_eq!((a2.user_name.as_str(), a2.pass_name.as_str(), a2.user.as_str()), ("GITHUB_COM_ID", "GITHUB_COM_PW", "daeho-new"));
+        let (_, pw) = s.take_for_use("x", None, "GITHUB_COM_PW", "t", None, 2).unwrap();
+        assert_eq!(pw.as_str(), "pw-value-001");
+        assert_eq!(site_stem("9gag.com"), "_9GAG_COM");
+        assert!(check_name(&format!("{}_PW", site_stem(&"a".repeat(80)))).is_ok());
     }
 
     /// The real login Keychain. Run with `CREW_KEYCHAIN_TEST=1`: CI's

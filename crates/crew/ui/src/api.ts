@@ -191,16 +191,17 @@ export const api = {
       domains: args.domains,
       value: args.value ?? null,
     }),
-  /** Add an account, or change one (`old`: its key). Leave `pass` out to keep the password. */
+  /** Add an account by its site and id, or change one (`old`: its key). Leave `pass` out to keep the password. */
   accountPut: (args: {
     old?: string | null;
     domains: string[];
     about?: string | null;
     scope: string;
     keychain: boolean;
-    userName: string;
+    /** Leave out: an account keeps its own, a new one is named after its site. */
+    userName?: string | null;
     user: string;
-    passName: string;
+    passName?: string | null;
     pass?: string | null;
   }) =>
     invoke<AccountInfo>("account_put", {
@@ -209,9 +210,9 @@ export const api = {
       about: args.about ?? null,
       scope: args.scope,
       keychain: args.keychain,
-      userName: args.userName,
+      userName: args.userName ?? null,
       user: args.user,
-      passName: args.passName,
+      passName: args.passName ?? null,
       pass: args.pass ?? null,
     }),
   accountForget: (key: string) => invoke<void>("account_forget", { key }),

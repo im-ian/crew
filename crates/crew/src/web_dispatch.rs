@@ -108,9 +108,9 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let about: Option<String> = arg(&args, "about")?;
             let scope: String = arg(&args, "scope")?;
             let keychain: bool = arg(&args, "keychain")?;
-            let user_name: String = arg(&args, "userName")?;
+            let user_name: Option<String> = arg(&args, "userName")?;
             let user: String = arg(&args, "user")?;
-            let pass_name: String = arg(&args, "passName")?;
+            let pass_name: Option<String> = arg(&args, "passName")?;
             let pass: Option<String> = arg(&args, "pass")?;
             ok(crate::desktop::account_put(old, domains, about, scope, keychain, user_name, user, pass_name, pass)?)
         }
