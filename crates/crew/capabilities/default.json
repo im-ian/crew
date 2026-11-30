@@ -100,6 +100,8 @@
     "allow-mobile-set",
     "allow-mobile-pair",
     "allow-mobile-revoke",
+    "allow-mobile-device-push",
+    "allow-set-window-active",
     "updater:allow-check",
     "updater:allow-download",
     "updater:allow-install",

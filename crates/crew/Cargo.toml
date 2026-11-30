@@ -20,6 +20,10 @@ qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+# Web Push (RFC 8291 encryption, RFC 8292 VAPID) for the phone's notifications.
+p256 = { version = "0.13", features = ["ecdh", "ecdsa"] }
+hkdf = "0.12"
+aes-gcm = "0.10"
 tauri = { version = "2", features = ["protocol-asset", "macos-private-api"] }
 tauri-plugin-process = "2"
 tauri-plugin-updater = "2"

@@ -92,6 +92,8 @@ fn main() {
             "mobile_set",
             "mobile_pair",
             "mobile_revoke",
+            "mobile_device_push",
+            "set_window_active",
         ])),
     )
     .expect("failed to run tauri build");
