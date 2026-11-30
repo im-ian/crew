@@ -357,6 +357,20 @@ export type SecretCard = {
   short?: string[];
 };
 
+/** One use of a secret, as a `used` or login line opens to. Never a value. */
+export type SecretUseLine = {
+  at: number;
+  how: "fill" | "git" | "curl";
+  /** `git push github.com`, `curl GET https://…`, or the login page. */
+  target: string;
+  /** What ran, with values as `{{NAME}}`. */
+  command?: string | null;
+  state: "ok" | "failed" | "running";
+  /** `HTTP 401`, the page reached, or why it failed. */
+  note?: string | null;
+  masked: number;
+};
+
 /** A line in a chat about a secret. Never a value. */
 export type SecretEvent = {
   kind: "saved" | "deleted" | "updated" | "used" | "login_ok" | "login_failed" | "login_pending";
@@ -377,9 +391,9 @@ export type SecretEvent = {
   /** `login_failed` / `login_pending`: why. */
   reason?: "wrong_credentials" | "needs_2fa" | "captcha" | "timeout" | "site_error" | "unknown" | null;
   /** The site's own words for it, masked, when it said any. */
-  message?: string | null;
-  /** `used`: every use folded into this line in the turn. */
-  uses?: { how: string; target: string; at: number; masked: number }[];
+  reason_text?: string | null;
+  /** `used` and login lines: each use, folded into one line per turn. */
+  uses?: SecretUseLine[];
 };
 
 export type SecretActivity = {

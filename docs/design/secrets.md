@@ -100,6 +100,8 @@ crew secret curl NAME --header "Authorization: Bearer {NAME}" -- <curl 인자>
 
 `ChatMessage.secret_event`(`SecretEvent`, 값 없음): `saved`(카드에서 보관해 저장), `deleted`(봇이 `crew secret forget`), `updated`, `used`(도우미가 씀: 어디에·가린 개수, 같은 턴은 한 줄로), `login_ok`·`login_failed`·`login_pending`(헤드리스 로그인 결과, 이름 대신 사이트). 1회용은 `saved` 없이 `used`/로그인 줄만. 거절(카드 닫기)은 줄 없이 카드 상태로만. `used`와 로그인 줄은 2단계 도우미가 남긴다.
 
+줄의 데이터: 계정 줄은 `site`·`user`(아이디)만, 환경 값 줄은 `names`. `login_failed`·`login_pending`은 `reason`(`wrong_credentials`·`needs_2fa`·`captcha`·`timeout`·`site_error`·`unknown`)과 `reason_text`(사이트 원문, 가린 뒤). `used`와 로그인 줄은 `uses[]`에 한 턴의 사용을 모은다: `{at, how: fill|git|curl, target: "git push github.com" | "curl GET https://…" | 로그인 페이지, command, state: ok|failed|running, note: "HTTP 401"·도착한 페이지·실패 이유, masked}`. `command`는 봇이 쓴 템플릿 그대로다: 값 자리는 `{{NAME}}`이고, 도우미가 실행하는 순간에만 값을 넣으므로 기록에는 값이 들어갈 일이 없다(그래도 기록 전에 한 번 더 가린다).
+
 ## 데몬 인터페이스(3단계 UI용)
 
 창 명령(`api.ts`): `secretAnswer`(카드 답·닫기, 줄마다 값), `secretList`(보관한 시크릿·계정 목록), `secretPut`(설정에서 추가·수정, 값 없으면 그대로), `secretUpdate`(키체인 사본 켜고 끄기, 계정은 같이), `secretForget`, `accountPut`(계정 추가·수정, 비밀번호 없으면 그대로), `accountForget`. 휴대폰 웹도 같은 명령(`/api/invoke`). 타입은 `types.ts`의 `SecretCard`·`SecretField`·`SecretEvent`·`SecretInfo`·`AccountInfo`·`SecretStorage`.

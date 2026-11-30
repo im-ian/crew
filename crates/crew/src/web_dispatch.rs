@@ -96,11 +96,12 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
         "secret_put" => {
             let name: String = arg(&args, "name")?;
             let scope: String = arg(&args, "scope")?;
+            let old_scope: Option<String> = arg(&args, "oldScope")?;
             let about: Option<String> = arg(&args, "about")?;
             let keychain: bool = arg(&args, "keychain")?;
             let domains: Vec<String> = arg(&args, "domains")?;
             let value: Option<String> = arg(&args, "value")?;
-            ok(crate::desktop::secret_put(name, scope, about, keychain, domains, value)?)
+            ok(crate::desktop::secret_put(name, scope, old_scope, about, keychain, domains, value)?)
         }
         "account_put" => {
             let old: Option<String> = arg(&args, "old")?;

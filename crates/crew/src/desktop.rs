@@ -284,11 +284,13 @@ pub(crate) fn secret_update(name: String, scope: String, keychain: bool) -> Resu
     secret_info(client::rpc(Request::SecretUpdate { name, scope, keychain }))
 }
 
-/// Add a secret from Settings, or change one. Without `value`, its value is kept.
+/// Add a secret from Settings, or change one. Without `value`, its value is
+/// kept; with `old_scope`, it moves from there.
 #[tauri::command(async)]
 pub(crate) fn secret_put(
     name: String,
     scope: String,
+    old_scope: Option<String>,
     about: Option<String>,
     keychain: bool,
     domains: Vec<String>,
@@ -297,6 +299,7 @@ pub(crate) fn secret_put(
     secret_info(client::rpc(Request::SecretPut {
         name,
         scope,
+        old_scope,
         about,
         keychain,
         domains,

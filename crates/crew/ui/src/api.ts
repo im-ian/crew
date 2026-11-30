@@ -178,6 +178,8 @@ export const api = {
   secretPut: (args: {
     name: string;
     scope: string;
+    /** Its scope before, when this moves it: the value moves along. */
+    oldScope?: string | null;
     about?: string | null;
     keychain: boolean;
     domains: string[];
@@ -186,6 +188,7 @@ export const api = {
     invoke<SecretInfo>("secret_put", {
       name: args.name,
       scope: args.scope,
+      oldScope: args.oldScope ?? null,
       about: args.about ?? null,
       keychain: args.keychain,
       domains: args.domains,

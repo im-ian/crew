@@ -1446,7 +1446,7 @@ fn answer_secret(agent: &str, message_id: &str, typed: SecretTyped, closed: bool
                 detail: None,
                 masked: None,
                 reason: None,
-                message: None,
+                reason_text: None,
                 uses: Vec::new(),
             },
         );
@@ -1523,7 +1523,7 @@ fn secret_forget(name: &str, agent: Option<&str>, scope_key: Option<&str>) -> an
                 detail: None,
                 masked: None,
                 reason: None,
-                message: None,
+                reason_text: None,
                 uses: Vec::new(),
             },
         );
@@ -1541,21 +1541,30 @@ fn secret_keychain(name: &str, scope: &str, on: bool) -> anyhow::Result<crate::s
 fn secret_put(
     name: String,
     scope: &str,
+    old_scope: Option<&str>,
     about: Option<String>,
     keychain: bool,
     domains: &[String],
     value: Option<crate::protocol::SecretValue>,
 ) -> anyhow::Result<crate::secrets::SecretInfo> {
     let scope = parse_scope_key(scope)?;
+    let from = old_scope.map(parse_scope_key).transpose()?.filter(|o| *o != scope);
     let domains = crate::secrets::clean_domains(domains)?;
     let now = crate::secrets::now_ms();
     crate::secrets::with_store(|s, v| {
+        let kept_at = from.clone().unwrap_or_else(|| scope.clone());
         let value = match value {
             Some(value) => value.0,
             None => s
-                .value_at(&scope, &name)
-                .with_context(|| format!("no secret {name} at {}; give its value", scope.key()))?,
+                .value_at(&kept_at, &name)
+                .with_context(|| format!("no secret {name} at {}; give its value", kept_at.key()))?,
         };
+        if from.is_some() && s.value_at(&scope, &name).is_some() {
+            anyhow::bail!("{name} is already kept at {}", scope.key());
+        }
+        if let Some(from) = &from {
+            s.forget(from, &name, v)?;
+        }
         s.put(
             crate::secrets::NewSecret {
                 name,
@@ -4675,8 +4684,8 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             Ok(secret) => vec![Event::Secret { secret }],
             Err(err) => vec![Event::Error { message: err.to_string() }],
         },
-        Request::SecretPut { name, scope, about, keychain, domains, value } => {
-            match secret_put(name, &scope, about, keychain, &domains, value) {
+        Request::SecretPut { name, scope, old_scope, about, keychain, domains, value } => {
+            match secret_put(name, &scope, old_scope.as_deref(), about, keychain, &domains, value) {
                 Ok(secret) => vec![Event::Secret { secret }],
                 Err(err) => vec![Event::Error { message: err.to_string() }],
             }
@@ -10276,6 +10285,29 @@ EOF"#,
             assert_eq!((event.site.as_deref(), event.user.as_deref()), (Some("github.com"), Some("daeho")));
             assert!(event.names.is_empty());
             remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// Settings moves a secret to another scope without its value typed
+    /// again, and will not write over one already there.
+    #[test]
+    fn settings_moves_a_secret_with_its_value() {
+        paths::testing::with_home("secret-move", || {
+            let bot = test_id("secret-move");
+            let name = format!("MOVE_{}", bot.to_ascii_uppercase().replace(|c: char| !c.is_ascii_alphanumeric(), "_"));
+            let from = format!("bot/{bot}");
+            secret_put(name.clone(), &from, None, None, false, &[], Some(crate::protocol::SecretValue::new("moving-value-1"))).unwrap();
+            let moved = secret_put(name.clone(), "all", Some(&from), Some("옮김".into()), false, &[], None).unwrap();
+            assert_eq!((moved.scope, moved.about.as_deref()), (crate::secrets::Scope::All, Some("옮김")));
+            let left = crate::secrets::read_store(|s| (s.value_at(&crate::secrets::Scope::All, &name), s.value_at(&crate::secrets::Scope::Bot(bot.clone()), &name)));
+            assert_eq!(left.0.as_deref().map(|v| v.as_str()), Some("moving-value-1"));
+            assert!(left.1.is_none());
+            // Back again over one already kept there: refused, both stay.
+            secret_put(name.clone(), &from, None, None, false, &[], Some(crate::protocol::SecretValue::new("other-value-2"))).unwrap();
+            assert!(secret_put(name.clone(), "all", Some(&from), None, false, &[], None).is_err());
+            for scope in [crate::secrets::Scope::All, crate::secrets::Scope::Bot(bot.clone())] {
+                crate::secrets::with_store(|s, v| s.forget(&scope, &name, v)).unwrap();
+            }
         });
     }
 

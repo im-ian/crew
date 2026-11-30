@@ -57,6 +57,10 @@ pub enum Request {
         name: String,
         /// `bot/<id>`, `group/<id>`, `all`.
         scope: String,
+        /// Its scope before, when this moves it: the value moves along, so
+        /// it need not be typed again.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        old_scope: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         about: Option<String>,
         #[serde(default)]
@@ -1031,20 +1035,31 @@ pub struct SecretEvent {
     pub reason: Option<String>,
     /// The site's own words for it, masked, when it said any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
+    pub reason_text: Option<String>,
     /// `used`: every use folded into this one line in the turn.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uses: Vec<SecretUseLine>,
 }
 
-/// One use folded into a `used` line.
+/// One use folded into a `used` (or login) line.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SecretUseLine {
+    pub at: u64,
     /// `fill`, `git`, `curl`.
     pub how: String,
-    /// Where: a host, or `git push origin` on `github.com`.
+    /// Where, in a few words: `git push github.com`, `curl GET https://…`,
+    /// or the login page.
     pub target: String,
-    pub at: u64,
+    /// What ran, as the bot wrote it: values stand as `{{NAME}}`. The value
+    /// is put in only when it runs, so this never held one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// `ok`, `failed`, or `running`.
+    pub state: String,
+    /// `HTTP 401`, the page it reached, or why it failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// Values masked in what came back.
     #[serde(default)]
     pub masked: u32,
 }
