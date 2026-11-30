@@ -356,6 +356,12 @@ export const api = {
   /** A new pairing code, good for a few minutes, with its QR code. */
   mobilePair: () => invoke<MobilePair>("mobile_pair"),
   mobileRevoke: (id: string) => invoke<MobileStatus>("mobile_revoke", { id }),
+  /** https on the Tailscale name (port 47824), for a phone's web notifications. */
+  mobileSetHttps: (on: boolean) => invoke<MobileStatus>("mobile_set_https", { on }),
+  /** Stop or resume web notifications to one connected device. */
+  mobileDevicePush: (id: string, on: boolean) => invoke<MobileStatus>("mobile_device_push", { id, on }),
+  /** The Mac's window is (or is no longer) the one in front: phones stay quiet meanwhile. */
+  setWindowActive: (active: boolean) => invoke<void>("set_window_active", { active }),
   /** Crew's templates, then the user's. */
   listTemplates: () => invoke<Template[]>("list_templates"),
   /** Returns it as saved: a new one comes back with its id. */

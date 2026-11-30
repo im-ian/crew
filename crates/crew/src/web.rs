@@ -1610,6 +1610,9 @@ fn static_reply(path: &str) -> Reply {
     let found = if is_index { None } else { asset(clean) };
     // Unknown paths without an extension are the app's own; they get the app.
     let (body, ctype, cache) = match found {
+        // The browser checks the notification worker for a new copy each
+        // time; it holds no app, so nothing old is served from it.
+        Some(b) if clean == "/push-sw.js" => (b, content_type(Path::new(clean)), "no-cache"),
         Some(b) => (b, content_type(Path::new(clean)), "public, max-age=3600"),
         None if is_index || !clean.rsplit('/').next().unwrap_or("").contains('.') => {
             match index_html() {

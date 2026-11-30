@@ -15,7 +15,13 @@ import { loadHomeDir } from "./homeDir";
 import { watchViewport } from "./mobile";
 import { followLaptopPrefs, mirrorDisplayPrefs } from "./displayPrefs";
 import { followNotifyPrefs } from "./notifyPref";
+import { saveLastChat } from "./lastChat";
+import { takeChatFromUrl } from "./webPush";
 import "./styles.css";
+
+// Opened from a web notification: `/?chat=<bot>` is the chat to open first.
+const notifiedChat = isWeb() ? takeChatFromUrl() : null;
+if (notifiedChat) saveLastChat(notifiedChat);
 
 applyTheme(loadThemePref());
 applyFont(loadFont());
