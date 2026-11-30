@@ -9586,3 +9586,148 @@ details[open] > summary .secret-event-chev { transform: rotate(180deg); }
   background: color-mix(in srgb, var(--working) 16%, transparent); color: var(--working);
   font: 600 11.5px var(--mono); vertical-align: 1px; white-space: nowrap;
 }
+
+/* ── Typed answer fields on a question card (AnswerField) ─────────────
+   A day, a time, a range, a number, a slider, lines, an address: Crew's
+   own controls, no browser picker showing through. */
+.answer-trigger {
+  display: flex; align-items: center; gap: var(--space-10); width: 100%; min-height: 40px;
+  padding: 0 var(--space-12); box-sizing: border-box; border: 1px solid var(--line); border-radius: var(--radius-md);
+  background: var(--bg); color: var(--ink); font: inherit; font-size: var(--text-lg); text-align: left; cursor: pointer;
+}
+.answer-trigger:hover:not(:disabled) { border-color: color-mix(in srgb, var(--ink) 30%, var(--line)); }
+.answer-trigger[aria-expanded="true"], .answer-trigger:focus-visible {
+  border-color: var(--working); box-shadow: 0 0 0 3px color-mix(in srgb, var(--working) 20%, transparent); outline: none;
+}
+.answer-trigger > svg { flex: none; color: var(--muted); }
+.answer-trigger-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.answer-trigger-value.is-empty { color: var(--faint); }
+.answer-say { margin: -2px 0 0; color: var(--muted); font-size: var(--text-sm); }
+.answer-say.is-bad { color: var(--blocked); }
+.answer-line { width: 100%; box-sizing: border-box; }
+.textin.is-bad { border-color: var(--blocked); box-shadow: 0 0 0 3px color-mix(in srgb, var(--blocked) 18%, transparent); }
+.choice-answered-value { font-size: var(--text-lg); color: var(--ink); }
+
+.answer-num {
+  display: flex; align-items: stretch; max-width: 260px; overflow: hidden;
+  border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--bg);
+}
+.answer-num:focus-within { border-color: var(--working); }
+.answer-num.is-bad { border-color: var(--blocked); }
+.answer-num button { width: 40px; border: 0; background: transparent; color: var(--ink); font-size: 18px; cursor: pointer; }
+.answer-num button:hover:not(:disabled) { background: var(--hover); }
+.answer-num button:disabled { color: var(--faint); cursor: default; }
+.answer-num input {
+  flex: 1; min-width: 0; border: 0; background: transparent; color: var(--ink); outline: none;
+  font: inherit; font-size: var(--text-lg); text-align: center; padding: 9px 4px; font-variant-numeric: tabular-nums;
+}
+.answer-num-unit { align-self: center; padding-right: var(--space-6); color: var(--muted); }
+
+.answer-slider { display: grid; gap: var(--space-6); }
+.answer-slider-now output { font-size: var(--text-xl); font-weight: 600; font-variant-numeric: tabular-nums; }
+.answer-slider-now span { margin-left: 2px; color: var(--muted); }
+.answer-slider-ends { display: flex; justify-content: space-between; color: var(--muted); font-size: var(--text-sm); }
+.answer-ticks { display: flex; justify-content: space-between; padding: 0 9px; margin-top: -8px; }
+.answer-ticks i { width: 2px; height: 6px; border-radius: 1px; background: var(--line); }
+.slider { position: relative; height: 28px; touch-action: none; cursor: pointer; }
+.slider.is-off { cursor: default; opacity: 0.6; }
+.slider-track { position: absolute; left: 0; right: 0; top: 12px; height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--ink) 14%, transparent); }
+.slider-fill { height: 100%; border-radius: 2px; background: var(--working); }
+.slider-thumb {
+  position: absolute; top: 4px; width: 20px; height: 20px; margin-left: -10px; border-radius: 50%;
+  background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(0, 0, 0, 0.06); transition: transform 0.12s;
+}
+.slider-thumb:focus-visible { outline: none; box-shadow: 0 0 0 4px color-mix(in srgb, var(--working) 30%, transparent), 0 1px 4px rgba(0, 0, 0, 0.35); }
+.slider.is-drag .slider-thumb, .slider-thumb:hover { transform: scale(1.12); }
+
+textarea.answer-long {
+  width: 100%; min-height: 84px; max-height: 240px; box-sizing: border-box; resize: none; overflow-y: auto;
+  font: inherit; font-size: var(--text-lg); line-height: 1.45;
+}
+.answer-count { margin-top: -2px; text-align: right; color: var(--faint); font-size: var(--text-xs); }
+
+/* The picker: a popover under its field, or a sheet from the bottom on a phone. */
+.picker-layer { position: fixed; z-index: 70; background: var(--elevated); color: var(--ink); border: 1px solid var(--line); }
+.picker-layer.is-pop {
+  padding: var(--space-12); border-radius: var(--radius-lg); box-shadow: 0 14px 40px rgba(0, 0, 0, 0.35);
+  animation: picker-in 0.14s ease-out;
+}
+.picker-layer.is-sheet {
+  left: 0; right: 0; bottom: 0; max-height: 88vh; overflow: auto;
+  padding: 6px 16px calc(22px + var(--safe-bottom, 0px)); border-bottom: 0; border-radius: 18px 18px 0 0;
+  box-shadow: 0 -10px 40px rgba(0, 0, 0, 0.3); animation: picker-up 0.22s ease-out;
+}
+.picker-back { position: fixed; inset: 0; z-index: 69; background: rgba(8, 9, 12, 0.45); animation: picker-fade 0.2s ease; }
+.picker-grab { width: 38px; height: 5px; margin: 2px auto 8px; border-radius: 3px; background: var(--line); }
+.picker-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: var(--space-10); }
+.picker-head b { font-size: var(--text-xl); }
+.picker-done {
+  height: 34px; padding: 0 16px; border: 0; border-radius: var(--radius-pill);
+  background: var(--ink); color: var(--bg); font: inherit; font-size: var(--text-md); font-weight: var(--btn-weight); cursor: pointer;
+}
+.picker-foot { display: flex; justify-content: flex-end; margin-top: var(--space-10); }
+.picker-foot .sm { border-radius: var(--radius-pill); padding: 0 16px; }
+.picker-layer.is-sheet .picker-foot { display: none; }
+.picker-both { display: grid; grid-template-columns: auto auto; gap: var(--space-14); align-items: start; }
+.picker-layer.is-sheet .picker-both { grid-template-columns: 1fr; }
+@keyframes picker-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+@keyframes picker-up { from { opacity: 0.6; transform: translateY(30px); } to { opacity: 1; transform: none; } }
+@keyframes picker-fade { from { opacity: 0; } to { opacity: 1; } }
+
+/* Calendar: Sunday first, today ringed, the pick filled, a range's middle tinted. */
+.cal { width: 280px; user-select: none; }
+.picker-layer.is-sheet .cal { width: auto; }
+.cal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: var(--space-6); }
+.cal-head b { font-size: var(--text-lg); }
+.cal-nav { width: 32px; height: 32px; display: grid; place-items: center; border: 0; border-radius: 8px; background: transparent; color: var(--ink); cursor: pointer; }
+.cal-nav:hover:not(:disabled) { background: var(--hover); }
+.cal-nav:disabled { color: var(--faint); cursor: default; }
+.cal-week, .cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); }
+.cal-week span { padding: 4px 0; text-align: center; color: var(--muted); font-size: var(--text-xs); }
+.cal-week .is-sun, .cal-day.is-sun { color: #e5534b; }
+.cal-week .is-sat, .cal-day.is-sat { color: #4f8cff; }
+.cal-day {
+  position: relative; height: 36px; border: 0; border-radius: 9px; background: transparent; color: var(--ink);
+  font: inherit; font-size: var(--text-md); font-variant-numeric: tabular-nums; cursor: pointer;
+}
+.picker-layer.is-sheet .cal-day { height: 44px; font-size: var(--text-lg); }
+.cal-day:hover:not(:disabled) { background: var(--hover); }
+.cal-day.is-out { opacity: 0.4; }
+.cal-day:disabled { opacity: 0.22; cursor: default; text-decoration: line-through; }
+.cal-day.is-today::after { content: ""; position: absolute; inset: 3px; border: 1.5px solid var(--working); border-radius: 8px; pointer-events: none; }
+.cal-grid .cal-day.is-mid { border-radius: 0; background: color-mix(in srgb, var(--working) 14%, transparent); }
+.cal-grid .cal-day.is-mid:hover { background: color-mix(in srgb, var(--working) 24%, transparent); }
+.cal-grid .cal-day.is-on, .cal-grid .cal-day.is-on:hover { background: var(--working); color: #fff; font-weight: 600; }
+.cal-grid .cal-day.is-a:not(.is-b) { border-radius: 9px 0 0 9px; }
+.cal-grid .cal-day.is-b:not(.is-a) { border-radius: 0 9px 9px 0; }
+.cal-day:focus-visible { outline: 2px solid var(--working); outline-offset: 1px; }
+.cal-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-8); min-height: 26px; margin-top: var(--space-8); }
+.cal-sum { color: var(--muted); font-size: var(--text-sm); }
+.cal-today { margin-left: auto; padding: 4px 6px; border: 0; border-radius: 6px; background: transparent; color: var(--working); font: inherit; font-size: var(--text-sm); cursor: pointer; }
+.cal-today:hover:not(:disabled) { background: var(--hover); }
+.cal-today:disabled { color: var(--faint); cursor: default; }
+
+/* Time: type it, or pick from three columns. */
+.time-pick { display: grid; gap: var(--space-8); width: 220px; }
+.picker-layer.is-sheet .time-pick { width: auto; }
+.time-type { width: 100%; box-sizing: border-box; text-align: center; font-size: var(--text-lg); font-variant-numeric: tabular-nums; }
+.time-cols { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: var(--space-6); }
+.time-col { display: grid; align-content: start; gap: 2px; max-height: 208px; padding: 2px; overflow-y: auto; scrollbar-width: thin; }
+.picker-layer.is-sheet .time-col { max-height: 240px; }
+.time-col button {
+  height: 34px; border: 0; border-radius: 8px; background: transparent; color: var(--ink);
+  font: inherit; font-size: var(--text-md); font-variant-numeric: tabular-nums; cursor: pointer;
+}
+.picker-layer.is-sheet .time-col button { height: 44px; font-size: var(--text-lg); }
+.time-col button:hover { background: var(--hover); }
+.time-col button.is-on, .time-col button.is-on:hover { background: var(--working); color: #fff; font-weight: 600; }
+
+@media (max-width: 640px) {
+  .answer-trigger { min-height: 46px; }
+  .answer-num { max-width: none; }
+  .answer-num button { width: 48px; }
+  .slider { height: 36px; }
+  .slider-track { top: 16px; }
+  .slider-thumb { top: 6px; width: 24px; height: 24px; margin-left: -12px; }
+}
+@media (prefers-reduced-motion: reduce) { .picker-layer, .picker-back { animation: none; } }

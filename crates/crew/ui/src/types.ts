@@ -295,6 +295,46 @@ export type ChoiceField = {
   label: string;
   value?: string;
   secret?: boolean;
+  /**
+   * What the field takes (`crew ask -i "라벨" --type <kind>`); a line of text
+   * when missing. The value sent back is what the bot reads: a day
+   * `YYYY-MM-DD`, a time `HH:MM`, a date and time with its offset, a range
+   * `a/b`, a number, lines for order and files, a path, `id (name)` for bots.
+   */
+  kind?:
+    | "text"
+    | "date"
+    | "time"
+    | "datetime"
+    | "daterange"
+    | "number"
+    | "slider"
+    | "long"
+    | "url"
+    | "email"
+    | "order"
+    | "file"
+    | "folder"
+    | "bot";
+  /** Bounds: days (`YYYY-MM-DD`), date-times, or numbers, as typed. */
+  min?: string | null;
+  max?: string | null;
+  /** A number's or slider's step; minutes for a time. */
+  step?: number | null;
+  unit?: string | null;
+  default?: string | null;
+  /** A slider's two ends. */
+  left?: string | null;
+  right?: string | null;
+  ticks?: boolean;
+  /** Files: what to take (`.pdf,image/*`). */
+  accept?: string | null;
+  /** Files or bots: more than one. */
+  many?: boolean;
+  /** Bots: groups too. */
+  groups?: boolean;
+  /** Order: the items to put in order. */
+  items?: string[];
 };
 
 export type ChoiceQuestion = {
