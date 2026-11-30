@@ -9828,3 +9828,76 @@ textarea.answer-long {
   box-shadow: none;
 }
 .model-sheet .model-pick-cols { min-height: 200px; }
+
+/* Order: rows with a grip, arrows on hover (always on a phone). */
+.answer-order { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; touch-action: pan-y; }
+.answer-order-row {
+  display: flex; align-items: center; gap: var(--space-8); padding: 8px 8px 8px 6px; cursor: grab; user-select: none;
+  border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--bg);
+}
+.answer-order-row.is-drag { opacity: 0.45; cursor: grabbing; }
+.answer-order-row.is-above { box-shadow: 0 -2px 0 var(--working); }
+.answer-order-row.is-below { box-shadow: 0 2px 0 var(--working); }
+.answer-order-n { width: 20px; text-align: center; color: var(--muted); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
+.answer-order-grip { display: grid; place-items: center; color: var(--faint); }
+.answer-order-text { flex: 1; min-width: 0; font-size: var(--text-lg); }
+.answer-order-move { display: flex; gap: 2px; opacity: 0; transition: opacity 0.12s; }
+.answer-order-row:hover .answer-order-move, .answer-order-row:focus-within .answer-order-move { opacity: 1; }
+.answer-order-move button {
+  width: 28px; height: 28px; display: grid; place-items: center; border: 0; border-radius: 7px;
+  background: var(--chip); color: var(--ink); cursor: pointer;
+}
+.answer-order-move button:disabled { opacity: 0.35; cursor: default; }
+/* Files: the answer attachments' chips under a drop area. */
+.answer-drop {
+  display: flex; align-items: center; justify-content: center; gap: var(--space-8); width: 100%; padding: 14px;
+  border: 1px dashed var(--line); border-radius: var(--radius-md); background: var(--bg); color: var(--muted);
+  font: inherit; font-size: var(--text-md); cursor: pointer;
+}
+.answer-drop:hover:not(:disabled) { border-color: var(--working); color: var(--ink); }
+.answer-files { margin: 0; }
+/* Folder: a path and Finder's window; a phone picks from where bots work. */
+.answer-folder { display: flex; align-items: center; gap: var(--space-8); min-width: 0; }
+.answer-path {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-8); padding: 9px 10px;
+  border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--bg); color: var(--ink); font: 13px var(--mono);
+}
+.answer-path > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.answer-path.is-empty { color: var(--faint); font-family: inherit; font-size: var(--text-md); }
+.answer-path > svg { flex: none; color: var(--muted); }
+.answer-recent { display: grid; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-md); }
+.answer-recent button {
+  display: flex; align-items: center; gap: var(--space-10); min-height: 46px; padding: 0 12px; border: 0;
+  background: var(--bg); color: var(--ink); font: inherit; text-align: left; cursor: pointer;
+}
+.answer-recent button + button { border-top: 1px solid var(--line); }
+.answer-recent button.is-on { background: color-mix(in srgb, var(--working) 10%, var(--bg)); }
+.answer-recent button > svg:last-child { color: var(--working); }
+.answer-recent-p { flex: 1; min-width: 0; display: grid; }
+.answer-recent-p b { font-size: var(--text-md); }
+.answer-recent-p span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font: 11.5px var(--mono); }
+/* Bots and many options: chips in the field, the mention list under it (the card clips a floating one). */
+.answer-pick, .answer-combo { display: grid; gap: 6px; }
+.answer-pickbox {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 40px; padding: 5px 8px; box-sizing: border-box;
+  border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--bg); cursor: text;
+}
+.answer-pickbox:focus-within { border-color: var(--working); }
+.answer-pickbox > svg { color: var(--muted); }
+.answer-pickbox input { flex: 1; min-width: 80px; padding: 3px 2px; border: 0; background: transparent; color: var(--ink); font: inherit; font-size: var(--text-lg); outline: none; }
+.answer-tag { display: inline-flex; align-items: center; gap: 5px; padding: 2px 4px 2px 3px; border-radius: var(--radius-pill); background: var(--chip); font-size: var(--text-md); }
+.answer-tag.is-plain { padding-left: 8px; }
+.answer-tag button { width: 18px; height: 18px; display: grid; place-items: center; border: 0; border-radius: 50%; background: transparent; color: var(--muted); cursor: pointer; }
+.answer-tag-face { width: 20px; height: 20px; border-radius: 6px; }
+.answer-group-ico { width: 20px; height: 20px; display: grid; place-items: center; border-radius: 6px; background: var(--chip); color: var(--muted); }
+.answer-group-ico.is-big { width: 26px; height: 26px; border-radius: 8px; }
+.mention-menu.answer-menu { position: static; max-height: 260px; box-shadow: none; animation: none; }
+.answer-menu .answer-check { margin-left: auto; color: var(--working); }
+.answer-sub { color: var(--faint); font-size: var(--text-sm); }
+.answer-empty { padding: 10px; color: var(--muted); font-size: var(--text-sm); }
+@media (max-width: 640px) {
+  .answer-order-move { opacity: 1; }
+  .answer-order-move button { width: 36px; height: 36px; }
+}
+/* In place of the option rows, with their edges. */
+.choice-q > .answer-combo { padding: 0 var(--space-12) var(--space-12); }

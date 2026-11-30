@@ -351,7 +351,8 @@ export const api = {
       cwd,
       unsetCwd: false,
     }),
-  pickFolder: () => invoke<string | null>("pick_folder"),
+  /** Finder's folder window; `prompt` is its line (a group's folder when left out). */
+  pickFolder: (prompt?: string) => invoke<string | null>("pick_folder", { prompt: prompt ?? null }),
   /** Without `parts` the daemon clones as it always did. */
   cloneAgent: (id: string, name: string | null = null, parts: CloneParts | null = null) =>
     invoke<string>("clone_agent", { id, name, parts }),

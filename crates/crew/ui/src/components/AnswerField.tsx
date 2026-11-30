@@ -17,14 +17,15 @@ import {
 } from "../answerKinds";
 import { ChevronDown } from "../icons";
 import { useLocale, useT } from "../LocaleContext";
-import type { ChoiceField } from "../types";
+import type { AgentInfo, ChoiceField, Group } from "../types";
+import { BotField, FileField, FolderField, OrderField } from "./AnswerPicks";
 import { Calendar } from "./Calendar";
 import { PickerLayer } from "./PickerLayer";
 import { Slider } from "./Slider";
 import { TimeColumns } from "./TimeColumns";
 
 /** The kinds this component draws; the rest stay a line of text. */
-export const DRAWN: FieldKind[] = ["date", "time", "datetime", "daterange", "number", "slider", "long", "url", "email"];
+export const DRAWN: FieldKind[] = ["date", "time", "datetime", "daterange", "number", "slider", "long", "url", "email", "order", "file", "folder", "bot"];
 
 export function drawsKind(f: ChoiceField): boolean {
   return !f.secret && !!f.kind && DRAWN.includes(f.kind);
@@ -42,6 +43,9 @@ export function AnswerField({
   disabled,
   onChange,
   onEnter,
+  agents = [],
+  groups = [],
+  onOpenFile,
 }: {
   field: ChoiceField;
   value: string;
@@ -49,8 +53,20 @@ export function AnswerField({
   disabled?: boolean;
   onChange: (next: string) => void;
   onEnter?: () => void;
+  /** The roster a bot field picks from, and the groups. */
+  agents?: AgentInfo[];
+  groups?: readonly Group[];
+  onOpenFile?: (path: string) => void;
 }) {
   switch (field.kind) {
+    case "order":
+      return <OrderField field={field} value={value} disabled={disabled} onChange={onChange} />;
+    case "file":
+      return <FileField field={field} value={value} disabled={disabled} onChange={onChange} onOpen={onOpenFile} />;
+    case "folder":
+      return <FolderField field={field} value={value} disabled={disabled} agents={agents} onChange={onChange} />;
+    case "bot":
+      return <BotField field={field} value={value} disabled={disabled} agents={agents} groups={groups} onChange={onChange} />;
     case "date":
     case "time":
     case "datetime":

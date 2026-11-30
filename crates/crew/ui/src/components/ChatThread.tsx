@@ -62,6 +62,7 @@ import { routineSwitchName } from "../routineNote";
 import { queueActions, userLineAppearance } from "../sendGate";
 import { isSelfMentionDelivery, mentionRuns, mentionText } from "../mentions";
 import { AnswerField, drawsKind, fieldReady } from "./AnswerField";
+import { OptionSearch, SEARCH_OVER } from "./AnswerPicks";
 import { fieldAnswer, readAnswer } from "../answerKinds";
 import { SecretCard } from "./SecretCard";
 import { SecretEventLine } from "./SecretEventLine";
@@ -2647,6 +2648,9 @@ function ChoiceCard({
                         labelId={labelId}
                         onChange={(next) => setField(qi, fi, next)}
                         onEnter={enter}
+                        agents={agents}
+                        groups={labelGroups}
+                        onOpenFile={showFile}
                       />
                     ) : (
                       <span className="choice-answered-value">{readAnswer(f, fieldValues[fi] || "", locale)}</span>
@@ -2699,7 +2703,16 @@ function ChoiceCard({
             })}
           </div>
         ) : null}
-        {showList ? (
+        {showList && open && !thumbs && (q.options || []).length > SEARCH_OVER ? (
+          <OptionSearch
+            options={q.options || []}
+            selected={selected}
+            multi={!!q.multi}
+            disabled={!onAnswer}
+            label={header}
+            onToggle={(id) => toggle(qi, id, !!q.multi)}
+          />
+        ) : showList ? (
           <div className="choice-list">
             {(q.options || []).map((o, oi) => {
               const view = optionView(o, oi, short);
