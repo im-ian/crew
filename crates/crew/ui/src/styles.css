@@ -3637,6 +3637,72 @@ button.choice-option.is-on:hover:not(:disabled) {
   align-self: center;
 }
 
+/* A photo for the answer: the composer's round + beside the typed answer,
+   the photos below it, and on an answered card small tiles. */
+.choice-attach {
+  flex: none;
+  align-self: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--chip);
+  color: var(--ink);
+  padding: 0;
+  display: grid;
+  place-items: center;
+  line-height: 0;
+  cursor: pointer;
+}
+.choice-attach:hover {
+  background: var(--chip-hover);
+}
+.choice-field:has(> .choice-attach) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: var(--space-8);
+  align-items: center;
+}
+.choice-field:has(> .choice-attach) > .choice-field-label {
+  grid-column: 1 / -1;
+}
+.choice-photos {
+  padding: 0 var(--space-16) var(--space-12);
+}
+.choice-q .choice-photo-note {
+  margin: 0;
+  padding: 0 var(--space-16) var(--space-12);
+  white-space: pre-line;
+}
+.choice-answer-photos {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-6);
+  padding: 0 var(--space-16) var(--space-12);
+}
+.choice-answer-photo {
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--ink) 8%, var(--elevated));
+  cursor: zoom-in;
+}
+.choice-answer-photo img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+}
+.choice-answer-photo.is-broken {
+  display: grid;
+  place-items: center;
+  color: var(--faint);
+  cursor: default;
+}
+
 /* Hover tints the row and lifts the badge; a press sinks it; a pick pops it. */
 .choice-option {
   transition:

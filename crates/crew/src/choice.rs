@@ -93,6 +93,7 @@ fn question_from_cli(ask: &AskQuestion) -> anyhow::Result<ChoiceQuestion> {
         .map(str::to_string);
     Ok(ChoiceQuestion {
         images: Vec::new(),
+        answer_images: Vec::new(),
         question: question.to_string(),
         header: None,
         hint,
@@ -221,12 +222,24 @@ fn format_answer_inner(card: &ChoiceCard, mask: bool) -> String {
                 format!("{}: {}", f.label, value)
             })
             .collect();
+        // The bot reads an attached photo by its path.
+        let photos: Vec<&str> = q
+            .answer_images
+            .iter()
+            .filter(|i| !i.path.is_empty())
+            .map(|i| i.path.as_str())
+            .collect();
+        let attached = (!photos.is_empty()).then(|| format!("attached: {}", photos.join(", ")));
         if labels.is_empty() && fields.is_empty() {
-            lines.push(format!("{} → {NO_ANSWER}", q.question));
+            match attached {
+                Some(a) => lines.push(format!("{} → {a}", q.question)),
+                None => lines.push(format!("{} → {NO_ANSWER}", q.question)),
+            }
             continue;
         }
         if fields.is_empty() {
             lines.push(format!("{} → {}", q.question, labels.join(", ")));
+            lines.extend(attached);
             continue;
         }
         lines.push(q.question.clone());
@@ -234,6 +247,7 @@ fn format_answer_inner(card: &ChoiceCard, mask: bool) -> String {
             lines.push(format!("→ {}", labels.join(", ")));
         }
         lines.extend(fields);
+        lines.extend(attached);
     }
     lines.join("\n")
 }
@@ -378,6 +392,7 @@ fn parse_question(v: &Value) -> Option<ChoiceQuestion> {
     }
     Some(ChoiceQuestion {
         images: Vec::new(),
+        answer_images: Vec::new(),
         question: question.to_string(),
         header,
         hint,
@@ -574,6 +589,7 @@ fn split_lettered(text: &str) -> Option<(String, ChoiceCard)> {
             id: String::new(),
             questions: vec![ChoiceQuestion {
                 images: Vec::new(),
+                answer_images: Vec::new(),
                 question: question.to_string(),
                 header: None,
                 hint: None,
@@ -675,6 +691,23 @@ fn ids_consecutive(opts: &[ChoiceOption]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_attached_photo_goes_to_the_bot_by_its_path() {
+        let photo = |p: &str| crate::protocol::ChoiceImage { path: p.into(), ..Default::default() };
+        let mut card = card_from_cli("어느 쪽?", &["A".into(), "B".into()], &[], None).unwrap();
+        apply_answers(&mut card, &[], &[], &["이걸로".into()], false);
+        card.questions[0].answer_images = vec![photo("/h/uploads/asks/1/1.png"), photo("/h/uploads/asks/1/2.jpg")];
+        assert_eq!(
+            format_answer(&card),
+            "어느 쪽? → 이걸로\nattached: /h/uploads/asks/1/1.png, /h/uploads/asks/1/2.jpg"
+        );
+        // A photo alone is an answer.
+        let mut only = card_from_cli("사진?", &["A".into(), "B".into()], &[], None).unwrap();
+        apply_answers(&mut only, &[], &[], &[], false);
+        only.questions[0].answer_images = vec![photo("/h/x.png")];
+        assert_eq!(format_answer(&only), "사진? → attached: /h/x.png");
+    }
 
     #[test]
     fn grok_tool_payload() {

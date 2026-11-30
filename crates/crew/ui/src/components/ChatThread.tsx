@@ -89,16 +89,19 @@ import {
   type JumpFrame,
   type JumpMode,
 } from "../questionJump";
-import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleHelp, FileText, Reply, X } from "../icons";
+import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleHelp, FileText, Plus, Reply, X } from "../icons";
 import { parseFileRef, sameFile, useFileOpen, workDir } from "../fileRef";
 import { splitFilePath } from "./FileView";
 import { Avatar } from "./Avatar";
 import { ReplyQuote as SharedReplyQuote, quoteFrom } from "./ReplyQuote";
 import { CopyButton } from "./CopyButton";
 import { MdBody } from "./MdBody";
-import { ChoiceImages, ChoiceThumb, questionShots } from "./ChoiceMedia";
+import { AnswerImages, ChoiceImages, ChoiceThumb, questionShots } from "./ChoiceMedia";
+import { AttachPhotos } from "./AttachPhotos";
+import { carriedFiles, PHOTO_DROP, uploadAnswerPhotos, type AnswerPhoto, type PhotoRefusal } from "../answerPhotos";
 import { MediaPreview, type Shot } from "./MediaPreview";
-import { optionsHaveImages } from "../askImages";
+import { MAX_PHOTOS, optionsHaveImages } from "../askImages";
+import { fileSrc } from "../transport";
 import { WhoButton, WhoLabel, whoColor } from "./WhoButton";
 import { STICK_PX, rebuiltTop, stickMove, type StickMove } from "../stick";
 
@@ -225,6 +228,7 @@ type Props = {
     values: string[][],
     others: string[],
     closed: boolean,
+    attachments?: string[][],
   ) => void | Promise<void>;
   highlightId?: string | null;
   onHighlightDone?: () => void;
@@ -814,8 +818,8 @@ export function ChatThread({
             }
             onAnswerChoice={
               onAnswerChoice
-                ? (answers, values, others, closed) =>
-                    onAnswerChoice(m.from, m.id, answers, values, others, closed)
+                ? (answers, values, others, closed, attachments) =>
+                    onAnswerChoice(m.from, m.id, answers, values, others, closed, attachments)
                 : undefined
             }
             onCancel={
@@ -1705,6 +1709,7 @@ function Incoming({
     values: string[][],
     others: string[],
     closed: boolean,
+    attachments?: string[][],
   ) => void | Promise<void>;
   onReply?: (target: ReplyTarget) => void;
   onJump?: (id: string) => void;
@@ -2174,6 +2179,9 @@ const SWIPE_REST_MS = 550;
 // A typed answer: Enter moves on like the other boxes, Shift+Enter breaks
 // the line, and the box grows with what is written.
 
+/** Files dropped from Finder that an answer takes as photos. */
+const PICTURE_EXT = /\.(png|jpe?g|gif|webp|heic|svg)$/i;
+
 function ChoiceCard({
   card,
   agents,
@@ -2189,6 +2197,7 @@ function ChoiceCard({
     values: string[][],
     others: string[],
     closed: boolean,
+    attachments?: string[][],
   ) => void | Promise<void>;
 }) {
   const t = useT();
@@ -2248,6 +2257,7 @@ function ChoiceCard({
   }
 
   function done(qi: number, nextPicks = picks, nextValues = values, nextOthers = others) {
+    if ((photos[qi] || []).length) return true;
     return questionDone(questions[qi], nextPicks[qi], nextValues[qi], nextOthers[qi]);
   }
 
@@ -2256,6 +2266,100 @@ function ChoiceCard({
     if (stacked) go(step + 1);
     else submit();
   }
+
+  // Photos the user attaches to each question's answer: uploaded at once,
+  // sent with the answer. A question with a secret field takes none.
+  const [photos, setPhotos] = useState<AnswerPhoto[][]>(() => questions.map(() => []));
+  const [photoNotes, setPhotoNotes] = useState<string[]>(() => questions.map(() => ""));
+  const photoInput = useRef<HTMLInputElement>(null);
+  const photoFor = useRef(0);
+  const cardRef = useRef<HTMLDivElement>(null);
+  function takesPhotos(q: ChoiceQuestion | undefined) {
+    if (!q || (q.fields || []).some((f) => f.secret)) return false;
+    return (q.options || []).length > 0 || (q.fields || []).length > 0;
+  }
+  function refusal(name: string, why: PhotoRefusal) {
+    if (why === "notImage") return t("thread.choicePhotoNotImage", { name });
+    if (why === "tooLarge") return t("thread.choicePhotoTooLarge", { name });
+    if (why === "tooMany") return t("thread.choicePhotoTooMany", { name });
+    return t("composer.uploadFailed", { name, error: why.error });
+  }
+  function addPhotoRows(qi: number, got: AnswerPhoto[], refused: { name: string; why: PhotoRefusal }[]) {
+    if (got.length) setPhotos((prev) => prev.map((row, i) => (i === qi ? [...row, ...got] : row)));
+    setPhotoNotes((prev) => prev.map((n, i) => (i === qi ? refused.map((r) => refusal(r.name, r.why)).join("\n") : n)));
+  }
+  async function addPhotos(qi: number, files: File[]) {
+    if (!open || !onAnswer || !files.length || !takesPhotos(questions[qi])) return;
+    const { photos: got, refused } = await uploadAnswerPhotos(files, (photos[qi] || []).length);
+    addPhotoRows(qi, got, refused);
+  }
+  // Dropped from Finder, the window hands over paths: they are attached
+  // where they sit, as the composer does.
+  function addPhotoPaths(qi: number, paths: string[]) {
+    if (!open || !onAnswer || !takesPhotos(questions[qi])) return;
+    const room = MAX_PHOTOS - (photos[qi] || []).length;
+    const pictures = paths.filter((p) => PICTURE_EXT.test(p));
+    const got = pictures.slice(0, Math.max(0, room)).map((path, i) => ({
+      id: `${Date.now()}-${i}-${path}`,
+      name: path.split("/").pop() || path,
+      path,
+      preview: fileSrc(path),
+    }));
+    const refused: { name: string; why: PhotoRefusal }[] = [
+      ...paths.filter((p) => !PICTURE_EXT.test(p)).map((p) => ({ name: p.split("/").pop() || p, why: "notImage" as const })),
+      ...pictures.slice(Math.max(0, room)).map((p) => ({ name: p.split("/").pop() || p, why: "tooMany" as const })),
+    ];
+    addPhotoRows(qi, got, refused);
+  }
+  function removePhoto(qi: number, id: string) {
+    setPhotos((prev) => prev.map((row, i) => (i === qi ? row.filter((p) => p.id !== id) : row)));
+  }
+  function pickPhotos(qi: number) {
+    photoFor.current = qi;
+    photoInput.current?.click();
+  }
+  useEffect(() => {
+    const el = cardRef.current;
+    if (!el) return;
+    const onDrop = (e: Event) => {
+      const target = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-photo-drop]");
+      const qi = Number(target?.dataset.photoDrop);
+      const paths = (e as CustomEvent<string[]>).detail;
+      if (Number.isInteger(qi) && Array.isArray(paths)) addPhotoPaths(qi, paths);
+    };
+    el.addEventListener(PHOTO_DROP, onDrop);
+    return () => el.removeEventListener(PHOTO_DROP, onDrop);
+  });
+  const attachButton = (qi: number) => (
+    <button
+      type="button"
+      className="choice-attach"
+      title={t("thread.choiceAttach")}
+      aria-label={t("thread.choiceAttach")}
+      onClick={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        pickPhotos(qi);
+      }}
+    >
+      <Plus size={14} />
+    </button>
+  );
+  const photoInputEl = (
+    <input
+      ref={photoInput}
+      type="file"
+      // A phone offers its photo library and camera for this.
+      accept="image/*"
+      multiple
+      hidden
+      onChange={(e) => {
+        const files = Array.from(e.target.files || []);
+        e.target.value = "";
+        void addPhotos(photoFor.current, files);
+      }}
+    />
+  );
 
   // A question's pictures, big: its own, then its options', from `start`.
   const [viewer, setViewer] = useState<{ qi: number; start: number; shots: Shot[]; ids: (string | null)[] } | null>(null);
@@ -2354,7 +2458,13 @@ function ChoiceCard({
     if (!onAnswer) return;
     setSent(true);
     try {
-      await onAnswer(answers, fieldValues, typed, closed);
+      await onAnswer(
+        answers,
+        fieldValues,
+        typed,
+        closed,
+        closed ? [] : photos.map((row) => row.map((p) => p.path)),
+      );
     } catch {
       setSent(false);
     }
@@ -2413,12 +2523,42 @@ function ChoiceCard({
     const short = shortLabels(q.options || []);
     // One option with a picture gives every row the picture's slot.
     const thumbs = optionsHaveImages(q);
+    // While open, an answer takes photos, unless something on it is secret.
+    const photoOk = open && !!onAnswer && takesPhotos(q);
+    const lastField = (q.options || []).length ? -1 : fields.length - 1;
     // Closing ends the whole card, so it sits once: on the first
     // question, or on the one in front of the stack. A stack keeps it up
     // here even with text boxes, since its foot holds Back and Next.
     const first = stacked || qi === 0;
     return (
-      <div className={"choice-q" + stepClass(qi)} key={q.question + qi} {...awayProps(qi)}>
+      <div
+        className={"choice-q" + stepClass(qi)}
+        key={q.question + qi}
+        {...awayProps(qi)}
+        data-photo-drop={photoOk ? qi : undefined}
+        onPaste={
+          photoOk
+            ? (e) => {
+                const files = carriedFiles(e.clipboardData).filter((f) => f.type.startsWith("image/"));
+                if (!files.length) return;
+                e.preventDefault();
+                void addPhotos(qi, files);
+              }
+            : undefined
+        }
+        onDragOver={photoOk ? (e) => e.dataTransfer.types.includes("Files") && e.preventDefault() : undefined}
+        onDrop={
+          photoOk
+            ? (e) => {
+                const files = carriedFiles(e.dataTransfer);
+                if (!files.length) return;
+                e.preventDefault();
+                e.stopPropagation();
+                void addPhotos(qi, files);
+              }
+            : undefined
+        }
+      >
         <div className="choice-head">
           <div className="choice-title">{header}</div>
           {first && open && onAnswer && (stacked || !hasFields) ? closeButton : null}
@@ -2485,6 +2625,7 @@ function ChoiceCard({
                       onEnter={enter}
                     />
                   )}
+                  {photoOk && fi === lastField ? attachButton(qi) : null}
                 </label>
               );
             })}
@@ -2550,6 +2691,7 @@ function ChoiceCard({
                   onChange={(next) => setOther(qi, next)}
                   onEnter={enter}
                 />
+                {photoOk ? attachButton(qi) : null}
                 {other.trim() ? (
                   <span className="choice-check">
                     <Check size={14} />
@@ -2600,6 +2742,13 @@ function ChoiceCard({
             ) : null}
           </div>
         ) : null}
+        {open && (photos[qi] || []).length ? (
+          <div className="choice-photos">
+            <AttachPhotos photos={photos[qi]} onRemove={(id) => removePhoto(qi, id)} />
+          </div>
+        ) : null}
+        {open && photoNotes[qi] ? <p className="field-hint mobile-error choice-photo-note">{photoNotes[qi]}</p> : null}
+        {!open && (q.answer_images || []).length ? <AnswerImages images={q.answer_images || []} /> : null}
       </div>
     );
   }
@@ -2639,7 +2788,8 @@ function ChoiceCard({
         {Array.from({ length: behind }, (_, i) => (
           <div className="choice-layer" key={i} style={{ "--layer": i + 1 } as CSSProperties} />
         ))}
-        <div className="choice-card is-pending">
+        <div className="choice-card is-pending" ref={cardRef}>
+          {photoInputEl}
           <div className="choice-steps">
             {questions.map(renderQuestion)}
             {summary}
@@ -2705,7 +2855,8 @@ function ChoiceCard({
   }
 
   return (
-    <div className={"choice-card is-" + card.state}>
+    <div className={"choice-card is-" + card.state} ref={cardRef}>
+      {open ? photoInputEl : null}
       {questions.map(renderQuestion)}
       {open && onAnswer ? (
         <div className={"choice-foot" + (hasFields ? " is-form" : "")}>
@@ -2765,6 +2916,7 @@ function Bubble({
     values: string[][],
     others: string[],
     closed: boolean,
+    attachments?: string[][],
   ) => void | Promise<void>;
   onCancel?: () => void;
   onEdit?: (text: string, reply: ReplyTarget | null) => void;

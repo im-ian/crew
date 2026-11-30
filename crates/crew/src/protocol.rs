@@ -285,6 +285,10 @@ pub enum Request {
         others: Vec<String>,
         #[serde(default)]
         closed: bool,
+        /// Photos the user attached to each question's answer: paths `save_upload`
+        /// gave, or files dropped from Finder. Ignored when `closed`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<Vec<String>>,
     },
     Search {
         query: String,
@@ -690,6 +694,9 @@ pub struct ChoiceQuestion {
     /// Pictures for the question itself, shown under its hint.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ChoiceImage>,
+    /// Photos the user attached to their answer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answer_images: Vec<ChoiceImage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1096,6 +1103,7 @@ mod tests {
             values: vec![vec!["id".into(), "pw".into()]],
             others: Vec::new(),
             closed: false,
+            attachments: Vec::new(),
         };
         let line = req.to_line().unwrap();
         assert!(line.contains("\"values\""));

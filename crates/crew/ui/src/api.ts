@@ -124,6 +124,8 @@ export const api = {
     values?: string[][];
     others?: string[];
     closed: boolean;
+    /** Paths of photos attached to each question's answer, as `save_upload` gave them. */
+    attachments?: string[][];
   }) =>
     invoke<void>("answer_choice", {
       agent: args.agent,
@@ -132,6 +134,7 @@ export const api = {
       values: args.values ?? [],
       others: args.others ?? [],
       closed: args.closed,
+      attachments: args.attachments ?? [],
     }),
   tellMessage: (to: string, text: string, from = "user") =>
     invoke<void>("tell_message", { from, to, text }),

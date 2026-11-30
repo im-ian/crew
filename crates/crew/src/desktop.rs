@@ -183,6 +183,7 @@ pub(crate) fn answer_choice(
     closed: bool,
     values: Option<Vec<Vec<String>>>,
     others: Option<Vec<String>>,
+    attachments: Option<Vec<Vec<String>>>,
 ) -> Result<(), String> {
     match client::rpc(Request::AnswerChoice {
         agent,
@@ -191,6 +192,7 @@ pub(crate) fn answer_choice(
         values: values.unwrap_or_default(),
         others: others.unwrap_or_default(),
         closed,
+        attachments: attachments.unwrap_or_default(),
     }) {
         Ok(Event::Ok) => Ok(()),
         Ok(Event::Error { message }) => Err(message),

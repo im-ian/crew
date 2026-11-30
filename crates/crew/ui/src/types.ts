@@ -301,6 +301,8 @@ export type ChoiceQuestion = {
   other?: string;
   /** Pictures for the question itself. */
   images?: ChoiceImage[];
+  /** Photos the user attached to their answer. */
+  answer_images?: ChoiceImage[];
 };
 
 export type ChoiceCard = {
