@@ -41,7 +41,8 @@ fn answer_timeout(req: &Request) -> Option<Duration> {
         Request::Ask { .. } => Some(ASK_WAIT),
         Request::Subscribe => None,
         Request::Ping => Some(PING_TIMEOUT),
-        Request::List
+        Request::AskImageCache { .. }
+        | Request::List
         | Request::Send { .. }
         | Request::Tell { .. }
         | Request::ShowFile { .. }
@@ -223,6 +224,7 @@ fn answers(req: &Request, ev: &Event) -> bool {
     }
     match req {
         Request::Ping => matches!(ev, Event::Pong),
+        Request::AskImageCache { .. } => matches!(ev, Event::AskImageCache { .. }),
         Request::List => matches!(ev, Event::Agents { .. }),
         // A stream: nothing on it ends the call.
         Request::Subscribe => false,
@@ -916,6 +918,7 @@ mod tests {
                 hint: None,
                 multi: false,
                 more: Vec::new(),
+                images: Vec::new(),
             }),
             Some(ASK_WAIT),
             "Ask waits on a person, then says the card is still open"
@@ -988,6 +991,7 @@ mod tests {
                     hint: None,
                     multi: false,
                     more: Vec::new(),
+                    images: Vec::new(),
                 },
                 None,
             )
@@ -1018,6 +1022,7 @@ mod tests {
             hint: None,
             multi: false,
             more: Vec::new(),
+            images: Vec::new(),
         };
         let line = |ev: Event| ev.to_line().expect("line");
         // A daemon that takes the question, then does `then` with the socket.

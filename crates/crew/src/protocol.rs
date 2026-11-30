@@ -6,6 +6,15 @@ use crate::config::{AvatarShape, Effort, Routine};
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
     Ping,
+    /// How much the pictures of question cards take; with `purge`, first
+    /// remove those of cards no longer waiting (only the ones older than
+    /// `older_than_days`, when given).
+    AskImageCache {
+        #[serde(default)]
+        purge: bool,
+        #[serde(default)]
+        older_than_days: Option<u32>,
+    },
     List,
     Subscribe,
     Send {
@@ -257,6 +266,9 @@ pub enum Request {
         /// More questions on the same card, answered with one submit.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         more: Vec<AskQuestion>,
+        /// Pictures on the first question and its options.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<AskImage>,
     },
     /// Pick, fill, or dismiss a pending choice card.
     AnswerChoice {
@@ -335,6 +347,9 @@ pub enum Request {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
     Pong,
+    AskImageCache {
+        cache: AskImageCache,
+    },
     Ok,
     Cloned {
         id: String,
@@ -576,6 +591,56 @@ pub struct ChoiceOption {
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// A picture beside the option (`crew ask -o … --image …`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<ChoiceImage>,
+}
+
+/// A picture on a question card. The daemon keeps its own copy under the
+/// Crew home's `uploads/asks`, so the card still shows it when the bot's file
+/// moves, and a phone reaches it through `/api/file`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChoiceImage {
+    /// The copy to show. Empty when there is none (see `error`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    /// The http(s) address it came from, so a failed download still links.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Pixel size, when the format says it, so the card keeps its place and
+    /// knows a tall picture before it loads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub w: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub h: Option<u32>,
+    /// Why there is no copy, for a picture from the web that could not be
+    /// fetched: shown as a link instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// The pictures question cards keep under `uploads/asks`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskImageCache {
+    pub bytes: u64,
+    pub files: u64,
+    /// Kept by a card still waiting for an answer.
+    pub open_bytes: u64,
+    pub open_files: u64,
+    /// What a clean-up just removed.
+    #[serde(default)]
+    pub removed_files: u64,
+    #[serde(default)]
+    pub removed_bytes: u64,
+}
+
+/// A picture as `crew ask` was given it: a path or an http(s) URL, on the
+/// question (`option` is `None`) or on the option at that index.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskImage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option: Option<usize>,
+    pub src: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -600,6 +665,8 @@ pub struct AskQuestion {
     pub hint: Option<String>,
     #[serde(default)]
     pub multi: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<AskImage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -620,6 +687,9 @@ pub struct ChoiceQuestion {
     /// The user's own answer, typed instead of (or, on a multi pick, beside) the options.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub other: String,
+    /// Pictures for the question itself, shown under its hint.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ChoiceImage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -819,6 +889,26 @@ pub fn attach_after_marker(prompt: &str, extra: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_card_from_before_pictures_still_reads_and_one_with_them_round_trips() {
+        let old = r#"{"id":"c1","questions":[{"question":"Q","options":[{"id":"A","label":"a"},{"id":"B","label":"b"}]}],"state":"answered"}"#;
+        let card: ChoiceCard = serde_json::from_str(old).unwrap();
+        assert!(card.questions[0].images.is_empty());
+        assert!(card.questions[0].options[0].image.is_none());
+        // Nothing new is written for a card without pictures.
+        assert!(!serde_json::to_string(&card).unwrap().contains("image"));
+
+        let mut card = card;
+        card.questions[0].images.push(ChoiceImage { path: "/h/uploads/asks/1/1.png".into(), w: Some(640), h: Some(480), ..ChoiceImage::default() });
+        card.questions[0].options[1].image = Some(ChoiceImage { url: Some("https://x.example/a.png".into()), error: Some("HTTP 404".into()), ..ChoiceImage::default() });
+        let back: ChoiceCard = serde_json::from_str(&serde_json::to_string(&card).unwrap()).unwrap();
+        assert_eq!(back, card);
+
+        let req: Request = serde_json::from_str(r#"{"type":"ask","agent":"a","question":"Q","options":["A","B"]}"#).unwrap();
+        assert!(matches!(req, Request::Ask { images, .. } if images.is_empty()));
+    }
+
     use super::*;
 
     #[test]
@@ -926,6 +1016,7 @@ mod tests {
             hint: None,
             multi: false,
             more: Vec::new(),
+            images: Vec::new(),
         };
         let line = req.to_line().unwrap();
         assert!(line.contains("\"type\":\"ask\""));
@@ -940,6 +1031,7 @@ mod tests {
                 hint,
                 multi,
                 more,
+                ..
             } => {
                 assert!(!multi);
                 assert!(more.is_empty());
@@ -976,6 +1068,7 @@ mod tests {
                 multi: true,
                 ..AskQuestion::default()
             }],
+            images: Vec::new(),
         };
         let line = req.to_line().unwrap();
         let back: Request = serde_json::from_str(&line).unwrap();

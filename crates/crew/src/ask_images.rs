@@ -1,0 +1,606 @@
+//! Pictures on a `crew ask` card. The daemon keeps its own copy of each under
+//! the Crew home's `uploads/asks`, so a card still shows its picture when the
+//! bot's file moves or a web page changes, and a phone reaches it through
+//! `/api/file`. A file is checked by its bytes, not its name; a picture from
+//! the web is fetched once, from a public address only.
+
+use std::fs;
+use std::io::Read;
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::{bail, Context};
+
+use crate::protocol::{AskQuestion, ChoiceCard, ChoiceImage, ChoiceState};
+
+/// The largest picture a card takes.
+pub const MAX_BYTES: u64 = 10 * 1024 * 1024;
+/// Pictures on one question (each option takes one more of its own).
+pub const MAX_PER_QUESTION: usize = 6;
+/// Redirects followed when fetching a picture.
+const MAX_REDIRECTS: usize = 3;
+/// The whole fetch, redirects and all.
+const FETCH_SECS: u64 = 15;
+
+/// What a picture's bytes say it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Png,
+    Jpeg,
+    Gif,
+    Webp,
+    Heic,
+    Svg,
+}
+
+impl Kind {
+    pub fn ext(self) -> &'static str {
+        match self {
+            Kind::Png => "png",
+            Kind::Jpeg => "jpg",
+            Kind::Gif => "gif",
+            Kind::Webp => "webp",
+            Kind::Heic => "heic",
+            Kind::Svg => "svg",
+        }
+    }
+}
+
+pub fn is_url(src: &str) -> bool {
+    let lower = src.trim_start().to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+/// The folder a card's pictures go in.
+pub fn asks_dir() -> PathBuf {
+    crate::paths::home_dir().join("uploads").join("asks")
+}
+
+/// The kind of picture `bytes` start with, or None for anything else. SVG is
+/// text, so it is told by an `<svg` element near the top.
+pub fn sniff(bytes: &[u8]) -> Option<Kind> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Some(Kind::Png);
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some(Kind::Jpeg);
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some(Kind::Gif);
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some(Kind::Webp);
+    }
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        let brand = &bytes[8..12];
+        if [b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1"]
+            .iter()
+            .any(|b| brand == *b)
+        {
+            return Some(Kind::Heic);
+        }
+    }
+    let head = &bytes[..bytes.len().min(4096)];
+    let text = std::str::from_utf8(head)
+        .ok()
+        .or_else(|| {
+            // Cut in the middle of a character at the 4 KB mark.
+            let end = (0..4).map(|n| head.len().saturating_sub(n)).find(|&e| std::str::from_utf8(&head[..e]).is_ok())?;
+            std::str::from_utf8(&head[..end]).ok()
+        })?;
+    let text = text.trim_start_matches('\u{feff}').trim_start();
+    let starts_xml = text.starts_with("<?xml") || text.starts_with("<!--") || text.starts_with("<!DOCTYPE svg") || text.starts_with("<svg");
+    (starts_xml && text.contains("<svg")).then_some(Kind::Svg)
+}
+
+/// Width and height in pixels, where the format says it in its header.
+pub fn size_of(kind: Kind, b: &[u8]) -> Option<(u32, u32)> {
+    let be16 = |i: usize| -> Option<u32> { Some(u16::from_be_bytes([*b.get(i)?, *b.get(i + 1)?]) as u32) };
+    let le16 = |i: usize| -> Option<u32> { Some(u16::from_le_bytes([*b.get(i)?, *b.get(i + 1)?]) as u32) };
+    let be32 = |i: usize| -> Option<u32> { Some(u32::from_be_bytes(b.get(i..i + 4)?.try_into().ok()?)) };
+    let le24 = |i: usize| -> Option<u32> { Some(u32::from_le_bytes([*b.get(i)?, *b.get(i + 1)?, *b.get(i + 2)?, 0])) };
+    let got = match kind {
+        Kind::Png => (be32(16)?, be32(20)?),
+        Kind::Gif => (le16(6)?, le16(8)?),
+        Kind::Webp => match b.get(12..16)? {
+            b"VP8X" => (le24(24)? + 1, le24(27)? + 1),
+            b"VP8L" => {
+                let v = u32::from_le_bytes(b.get(21..25)?.try_into().ok()?);
+                ((v & 0x3FFF) + 1, ((v >> 14) & 0x3FFF) + 1)
+            }
+            b"VP8 " => (le16(26)? & 0x3FFF, le16(28)? & 0x3FFF),
+            _ => return None,
+        },
+        Kind::Jpeg => {
+            let mut i = 2;
+            loop {
+                while *b.get(i)? != 0xFF {
+                    i += 1;
+                }
+                while *b.get(i)? == 0xFF {
+                    i += 1;
+                }
+                let marker = *b.get(i)?;
+                i += 1;
+                if matches!(marker, 0xD8 | 0x01 | 0xD0..=0xD7) {
+                    continue;
+                }
+                let len = be16(i)? as usize;
+                // Start of frame, but not the DHT/JPG/DAC markers in that range.
+                if matches!(marker, 0xC0..=0xCF) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
+                    break (be16(i + 5)?, be16(i + 3)?);
+                }
+                i += len;
+            }
+        }
+        Kind::Heic | Kind::Svg => return None,
+    };
+    (got.0 > 0 && got.1 > 0).then_some(got)
+}
+
+/// Whether an address is one a picture may be fetched from: not this Mac,
+/// not the local network or the tailnet, nothing reserved.
+pub fn is_public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            !(v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.is_documentation()
+                || a == 0
+                // Shared address space: carrier NAT and Tailscale.
+                || (a == 100 && (64..128).contains(&b))
+                // Benchmarking and the reserved 240/4.
+                || (a == 198 && (b == 18 || b == 19))
+                || a >= 240)
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_public(IpAddr::V4(v4));
+            }
+            let first = v6.segments()[0];
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                // Unique local fc00::/7 and link local fe80::/10.
+                || (first & 0xfe00) == 0xfc00
+                || (first & 0xffc0) == 0xfe80
+                // Documentation 2001:db8::/32.
+                || (first == 0x2001 && v6.segments()[1] == 0x0db8))
+        }
+    }
+}
+
+/// `http(s)://host[:port]/…` taken apart: scheme, host, port. No user name in
+/// the address, and nothing but http and https.
+fn url_parts(url: &str) -> anyhow::Result<(String, String, u16)> {
+    let (scheme, rest) = url.split_once("://").context("not a URL")?;
+    let scheme = scheme.to_ascii_lowercase();
+    let default_port = match scheme.as_str() {
+        "http" => 80,
+        "https" => 443,
+        _ => bail!("only http and https"),
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        bail!("no host");
+    }
+    let (host, port) = if let Some(inner) = authority.strip_prefix('[') {
+        let (h, after) = inner.split_once(']').context("bad address")?;
+        let port = after.strip_prefix(':').map(str::parse).transpose().context("bad port")?;
+        (h.to_string(), port.unwrap_or(default_port))
+    } else if let Some((h, p)) = authority.rsplit_once(':') {
+        (h.to_string(), p.parse().context("bad port")?)
+    } else {
+        (authority.to_string(), default_port)
+    };
+    if host.is_empty() {
+        bail!("no host");
+    }
+    Ok((scheme, host, port))
+}
+
+/// The one address `host` is reached at, refused when any address it has is
+/// not public, so a name that points inside cannot be used to get there.
+fn public_addr(host: &str, port: u16) -> anyhow::Result<SocketAddr> {
+    let addrs: Vec<SocketAddr> = (host, port).to_socket_addrs().context("cannot resolve")?.collect();
+    let first = *addrs.first().context("cannot resolve")?;
+    if addrs.iter().any(|a| !is_public(a.ip())) {
+        bail!("not a public address");
+    }
+    Ok(first)
+}
+
+/// Fetch `url` into `out` with the system curl, pinned to the checked
+/// address, following at most a few redirects, each checked again.
+fn fetch(url: &str, out: &Path) -> anyhow::Result<()> {
+    let started = std::time::Instant::now();
+    let mut url = url.to_string();
+    for _ in 0..=MAX_REDIRECTS {
+        let (_, host, port) = url_parts(&url)?;
+        let addr = public_addr(&host, port)?;
+        let left = Duration::from_secs(FETCH_SECS).saturating_sub(started.elapsed());
+        if left.is_zero() {
+            bail!("timed out");
+        }
+        let ip = match addr.ip() {
+            IpAddr::V6(v6) => format!("[{v6}]"),
+            IpAddr::V4(v4) => v4.to_string(),
+        };
+        let pinned = format!("{}:{}:{}", host.trim_start_matches('[').trim_end_matches(']'), port, ip);
+        let res = Command::new("/usr/bin/curl")
+            .args(["-sS", "--proto", "=http,https", "--max-redirs", "0", "--connect-timeout", "5"])
+            .args(["--max-time", &left.as_secs().max(1).to_string()])
+            .args(["--max-filesize", &MAX_BYTES.to_string()])
+            .args(["--resolve", &pinned])
+            .args(["-A", "Crew"])
+            .args(["-w", "%{http_code}\n%{redirect_url}"])
+            .arg("-o")
+            .arg(out)
+            .arg("--")
+            .arg(&url)
+            .output()
+            .context("run curl")?;
+        let said = String::from_utf8_lossy(&res.stdout);
+        let mut lines = said.lines();
+        let code: u16 = lines.next().unwrap_or("0").trim().parse().unwrap_or(0);
+        let next = lines.next().unwrap_or("").trim().to_string();
+        if !res.status.success() {
+            let err = String::from_utf8_lossy(&res.stderr);
+            if res.status.code() == Some(63) {
+                bail!("larger than {} MB", MAX_BYTES / 1024 / 1024);
+            }
+            bail!("{}", err.trim().trim_start_matches("curl: "));
+        }
+        match code {
+            200..=299 => return Ok(()),
+            300..=399 if !next.is_empty() => url = next,
+            _ => bail!("HTTP {code}"),
+        }
+    }
+    bail!("too many redirects")
+}
+
+/// Read a picture's bytes and check them: an image of a kind the card shows,
+/// no larger than the limit.
+fn checked(bytes: Vec<u8>) -> anyhow::Result<(Kind, Vec<u8>)> {
+    if bytes.len() as u64 > MAX_BYTES {
+        bail!("larger than {} MB", MAX_BYTES / 1024 / 1024);
+    }
+    let kind = sniff(&bytes).context("not a picture (png, jpg, gif, webp, heic or svg)")?;
+    Ok((kind, bytes))
+}
+
+fn read_local(path: &Path) -> anyhow::Result<Vec<u8>> {
+    let real = crate::web::file_allowed(path).context(
+        "not found, or in a hidden folder or outside the Crew home, your home and the temp folders",
+    )?;
+    let len = fs::metadata(&real)?.len();
+    if len > MAX_BYTES {
+        bail!("larger than {} MB", MAX_BYTES / 1024 / 1024);
+    }
+    let mut bytes = Vec::with_capacity(len as usize);
+    fs::File::open(&real)?.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn store(dir: &Path, n: usize, kind: Kind, bytes: &[u8]) -> anyhow::Result<ChoiceImage> {
+    fs::create_dir_all(dir)?;
+    let path = dir.join(format!("{n}.{}", kind.ext()));
+    fs::write(&path, bytes)?;
+    let size = size_of(kind, bytes);
+    Ok(ChoiceImage {
+        path: path.to_string_lossy().into_owned(),
+        w: size.map(|s| s.0),
+        h: size.map(|s| s.1),
+        ..ChoiceImage::default()
+    })
+}
+
+/// A picture for the card. A file that is not there or not a picture is an
+/// error for the bot to fix; a page that cannot be fetched becomes a link.
+fn take(src: &str, dir: &Path, n: usize) -> anyhow::Result<ChoiceImage> {
+    if is_url(src) {
+        let url = src.trim().to_string();
+        let tmp = dir.join(format!(".{n}.part"));
+        let got = fs::create_dir_all(dir)
+            .map_err(anyhow::Error::from)
+            .and_then(|_| fetch(&url, &tmp))
+            .and_then(|_| checked(fs::read(&tmp)?));
+        let _ = fs::remove_file(&tmp);
+        return Ok(match got.and_then(|(kind, bytes)| store(dir, n, kind, &bytes)) {
+            Ok(img) => ChoiceImage { url: Some(url), ..img },
+            Err(err) => ChoiceImage {
+                url: Some(url),
+                error: Some(format!("{err:#}")),
+                ..ChoiceImage::default()
+            },
+        });
+    }
+    let (kind, bytes) = read_local(Path::new(src))
+        .and_then(checked)
+        .with_context(|| format!("--image {src}"))?;
+    store(dir, n, kind, &bytes)
+}
+
+fn new_dir() -> PathBuf {
+    static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let ms = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    asks_dir().join(format!("{ms}-{}-{n}", std::process::id()))
+}
+
+/// Put the pictures `asks` name on `card`, copied into a folder of its own.
+/// Nothing is left behind when one of them is refused.
+pub fn fill(card: &mut ChoiceCard, asks: &[AskQuestion]) -> anyhow::Result<()> {
+    if asks.iter().all(|a| a.images.is_empty()) {
+        return Ok(());
+    }
+    let dir = new_dir();
+    let mut n = 0;
+    let res = (|| -> anyhow::Result<()> {
+        for (q, ask) in card.questions.iter_mut().zip(asks) {
+            if ask.images.iter().filter(|i| i.option.is_none()).count() > MAX_PER_QUESTION {
+                bail!("a question takes at most {MAX_PER_QUESTION} pictures");
+            }
+            for img in &ask.images {
+                n += 1;
+                let got = take(&img.src, &dir, n)?;
+                match img.option {
+                    None => q.images.push(got),
+                    Some(i) => {
+                        let opt = q.options.get_mut(i).context("--image for an option that is not there")?;
+                        if opt.image.is_some() {
+                            bail!("an option takes one picture");
+                        }
+                        opt.image = Some(got);
+                    }
+                }
+            }
+        }
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = fs::remove_dir_all(&dir);
+    }
+    res
+}
+
+pub use crate::protocol::AskImageCache as CacheStats;
+
+/// The pictures of every card still waiting, in chats in memory and on disk.
+fn open_paths() -> std::collections::HashSet<PathBuf> {
+    let mut open = std::collections::HashSet::new();
+    let mut add = |card: &ChoiceCard| {
+        if card.state != ChoiceState::Pending {
+            return;
+        }
+        for q in &card.questions {
+            let images = q.images.iter().chain(q.options.iter().filter_map(|o| o.image.as_ref()));
+            for img in images.filter(|i| !i.path.is_empty()) {
+                open.insert(PathBuf::from(&img.path));
+            }
+        }
+    };
+    let mut in_memory = std::collections::HashSet::new();
+    for (key, m) in crate::transcript::all_messages() {
+        in_memory.insert(key);
+        if let Some(card) = &m.choice {
+            add(card);
+        }
+    }
+    // A chat put away with its group is only on disk.
+    if let Ok(entries) = fs::read_dir(crate::paths::transcripts_dir()) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(text) = fs::read_to_string(&path) else {
+                continue;
+            };
+            if !text.contains("/asks/") {
+                continue;
+            }
+            let key = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            if in_memory.contains(&key) {
+                continue;
+            }
+            for line in text.lines() {
+                if let Ok(m) = serde_json::from_str::<crate::protocol::ChatMessage>(line) {
+                    if let Some(card) = &m.choice {
+                        add(card);
+                    }
+                }
+            }
+        }
+    }
+    open
+}
+
+fn walk(dir: &Path, out: &mut Vec<(PathBuf, u64, SystemTime)>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.is_dir() {
+            walk(&entry.path(), out);
+        } else if meta.is_file() {
+            out.push((entry.path(), meta.len(), meta.modified().unwrap_or(UNIX_EPOCH)));
+        }
+    }
+}
+
+fn stats_of(files: &[(PathBuf, u64, SystemTime)], open: &std::collections::HashSet<PathBuf>) -> CacheStats {
+    let mut s = CacheStats::default();
+    for (path, len, _) in files {
+        s.bytes += len;
+        s.files += 1;
+        if open.contains(path) {
+            s.open_bytes += len;
+            s.open_files += 1;
+        }
+    }
+    s
+}
+
+pub fn cache_stats() -> CacheStats {
+    let mut files = Vec::new();
+    walk(&asks_dir(), &mut files);
+    stats_of(&files, &open_paths())
+}
+
+/// Remove the pictures of answered and closed cards, or only those older
+/// than `older_than_days`. A card still waiting keeps its pictures. An
+/// answered card whose picture is gone shows that it was cleared.
+pub fn purge(older_than_days: Option<u32>) -> CacheStats {
+    purge_in(&asks_dir(), &open_paths(), older_than_days, SystemTime::now())
+}
+
+fn purge_in(
+    root: &Path,
+    open: &std::collections::HashSet<PathBuf>,
+    older_than_days: Option<u32>,
+    now: SystemTime,
+) -> CacheStats {
+    let mut files = Vec::new();
+    walk(root, &mut files);
+    let cutoff = older_than_days.map(|d| now - Duration::from_secs(u64::from(d) * 86_400));
+    let (mut removed_files, mut removed_bytes) = (0, 0);
+    for (path, len, modified) in &files {
+        if open.contains(path) || cutoff.is_some_and(|c| *modified > c) {
+            continue;
+        }
+        if fs::remove_file(path).is_ok() {
+            removed_files += 1;
+            removed_bytes += len;
+        }
+    }
+    // Card folders left empty go too.
+    if let Ok(entries) = fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let _ = fs::remove_dir(entry.path());
+        }
+    }
+    let mut left = Vec::new();
+    walk(root, &mut left);
+    CacheStats {
+        removed_files,
+        removed_bytes,
+        ..stats_of(&left, open)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    const PNG_1X2: &[u8] = &[
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0, 0, 1, 0, 0, 0, 2,
+        8, 6, 0, 0, 0,
+    ];
+
+    #[test]
+    fn tells_pictures_by_their_bytes() {
+        assert_eq!(sniff(PNG_1X2), Some(Kind::Png));
+        assert_eq!(size_of(Kind::Png, PNG_1X2), Some((1, 2)));
+        assert_eq!(sniff(b"\xFF\xD8\xFF\xE0rest"), Some(Kind::Jpeg));
+        let gif = b"GIF89a\x03\x00\x04\x00rest";
+        assert_eq!(sniff(gif), Some(Kind::Gif));
+        assert_eq!(size_of(Kind::Gif, gif), Some((3, 4)));
+        assert_eq!(sniff(b"RIFF\0\0\0\0WEBPVP8X"), Some(Kind::Webp));
+        assert_eq!(sniff(b"\0\0\0\x18ftypheic"), Some(Kind::Heic));
+        assert_eq!(sniff(b"\0\0\0\x18ftypavif"), None);
+        assert_eq!(sniff(b"<?xml version=\"1.0\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>"), Some(Kind::Svg));
+        assert_eq!(sniff("\u{feff}  <svg viewBox=\"0 0 1 1\"></svg>".as_bytes()), Some(Kind::Svg));
+        // A name says nothing: a page, a script and a key are not pictures.
+        assert_eq!(sniff(b"<!doctype html><html><svg></svg></html>"), None);
+        assert_eq!(sniff(b"#!/bin/sh\necho hi"), None);
+        assert_eq!(sniff(b"-----BEGIN OPENSSH PRIVATE KEY-----"), None);
+    }
+
+    #[test]
+    fn reads_a_jpeg_size_past_other_markers() {
+        let mut j = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00];
+        // DHT comes before the frame and is skipped.
+        j.extend([0xFF, 0xC4, 0x00, 0x03, 0x00]);
+        j.extend([0xFF, 0xC0, 0x00, 0x11, 0x08, 0x01, 0x2C, 0x02, 0x58]);
+        assert_eq!(size_of(Kind::Jpeg, &j), Some((600, 300)));
+    }
+
+    #[test]
+    fn fetches_only_from_public_addresses() {
+        for ip in ["127.0.0.1", "10.1.2.3", "172.16.0.9", "192.168.1.1", "169.254.169.254", "100.101.1.2", "0.0.0.0", "224.0.0.1", "255.255.255.255"] {
+            assert!(!is_public(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["::1", "fd7a:115c:a1e0::1", "fe80::1", "::ffff:127.0.0.1", "::ffff:192.168.0.1", "2001:db8::1"] {
+            assert!(!is_public(ip.parse().unwrap()), "{ip}");
+        }
+        assert!(is_public(IpAddr::V4(Ipv4Addr::new(93, 184, 215, 14))));
+        assert!(is_public(IpAddr::V6(Ipv6Addr::new(0x2606, 0x2800, 0x21f, 0xcb07, 0x6820, 0x80da, 0xaf6b, 0x8b2c))));
+    }
+
+    #[test]
+    fn takes_apart_only_http_addresses() {
+        assert_eq!(url_parts("https://a.example/x.png").unwrap(), ("https".into(), "a.example".into(), 443));
+        assert_eq!(url_parts("http://a.example:8080/x").unwrap(), ("http".into(), "a.example".into(), 8080));
+        assert_eq!(url_parts("http://[::1]:9/x").unwrap().1, "::1");
+        assert!(url_parts("file:///etc/passwd").is_err());
+        assert!(url_parts("ftp://a.example/x").is_err());
+        assert!(url_parts("http://user:pw@a.example/").is_err());
+        // A name for this Mac is refused before anything is sent.
+        assert!(fetch("http://localhost:9/x.png", Path::new("/dev/null")).is_err());
+        assert!(fetch("http://127.0.0.1/x.png", Path::new("/dev/null")).is_err());
+    }
+
+    #[test]
+    fn copies_a_picture_and_refuses_what_is_not_one() {
+        let base = std::env::temp_dir().join(format!("crew-askimg-{}", std::process::id()));
+        let dir = base.join("card");
+        fs::create_dir_all(&base).unwrap();
+        let src = base.join("a.png");
+        fs::write(&src, PNG_1X2).unwrap();
+        let img = take(src.to_str().unwrap(), &dir, 1).unwrap();
+        assert!(img.path.ends_with("1.png"));
+        assert_eq!((img.w, img.h), (Some(1), Some(2)));
+        assert_eq!(fs::read(&img.path).unwrap(), PNG_1X2);
+        // Named like a picture, but a script.
+        let fake = base.join("b.png");
+        fs::write(&fake, b"#!/bin/sh\n").unwrap();
+        assert!(take(fake.to_str().unwrap(), &dir, 2).is_err());
+        assert!(take(base.join("none.png").to_str().unwrap(), &dir, 3).is_err());
+        // A page that cannot be fetched is a link, not an error.
+        let link = take("http://127.0.0.1/x.png", &dir, 4).unwrap();
+        assert_eq!(link.url.as_deref(), Some("http://127.0.0.1/x.png"));
+        assert!(link.path.is_empty() && link.error.is_some());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn clears_answered_pictures_and_keeps_open_ones() {
+        let root = std::env::temp_dir().join(format!("crew-askpurge-{}", std::process::id()));
+        let (a, b) = (root.join("1-a"), root.join("2-b"));
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        fs::write(a.join("1.png"), [0u8; 10]).unwrap();
+        fs::write(b.join("1.png"), [0u8; 20]).unwrap();
+        let open: std::collections::HashSet<PathBuf> = [b.join("1.png")].into();
+        // Only older than 30 days: nothing here is.
+        let got = purge_in(&root, &open, Some(30), SystemTime::now());
+        assert_eq!((got.removed_files, got.files), (0, 2));
+        let later = SystemTime::now() + Duration::from_secs(40 * 86_400);
+        let got = purge_in(&root, &open, Some(30), later);
+        assert_eq!((got.removed_files, got.removed_bytes), (1, 10));
+        assert_eq!((got.files, got.open_files, got.open_bytes), (1, 1, 20));
+        assert!(!a.exists(), "an emptied card folder goes too");
+        assert!(b.join("1.png").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+}

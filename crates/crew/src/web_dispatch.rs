@@ -299,6 +299,11 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let paths: Vec<String> = arg(&args, "paths")?;
             ok(crate::desktop::path_kinds(paths))
         }
+        "ask_image_cache" => {
+            let purge: Option<bool> = arg(&args, "purge")?;
+            let days: Option<u32> = arg(&args, "olderThanDays")?;
+            ok(crate::desktop::ask_image_cache(purge.unwrap_or(false), days)?)
+        }
         "file_states" => {
             let paths: Vec<String> = arg(&args, "paths")?;
             ok(crate::desktop::file_states(paths))
@@ -461,6 +466,7 @@ pub const NAMES: &[&str] = &[
     "read_text_file",
     "path_kinds",
     "file_states",
+    "ask_image_cache",
     "link_states",
     "get_pins",
     "set_pin",

@@ -1124,10 +1124,12 @@ fn start_ask(
     if !known_agent(agent) {
         anyhow::bail!("unknown agent {agent}");
     }
-    let card = crate::choice::card_from_asks(asks)?;
+    let mut card = crate::choice::card_from_asks(asks)?;
     if crate::transcript::has_pending_question(agent, &card.questions[0].question) {
         anyhow::bail!("this question is already waiting for an answer");
     }
+    // After the check, so a repeated ask does not fetch its pictures again.
+    crate::ask_images::fill(&mut card, asks)?;
     let msg = crate::transcript::attach_choice(agent, None, card);
     let Some(choice) = msg.choice.clone() else {
         anyhow::bail!("failed to open choice");
@@ -4083,6 +4085,7 @@ async fn handle_client(
                     hint,
                     multi,
                     more,
+                    images,
                 } = req
                 {
                     let first = AskQuestion {
@@ -4091,6 +4094,7 @@ async fn handle_client(
                         inputs,
                         hint,
                         multi,
+                        images,
                     };
                     let asks: Vec<AskQuestion> = std::iter::once(first).chain(more).collect();
                     match start_ask(&agent, &asks) {
@@ -4161,6 +4165,16 @@ async fn write_event(
 fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Event> {
     match req {
         Request::Ping => vec![Event::Pong],
+        Request::AskImageCache {
+            purge,
+            older_than_days,
+        } => vec![Event::AskImageCache {
+            cache: if purge {
+                crate::ask_images::purge(older_than_days)
+            } else {
+                crate::ask_images::cache_stats()
+            },
+        }],
         Request::List | Request::Subscribe => {
             let mut out = vec![snapshot_event()];
             if matches!(req, Request::Subscribe) {
