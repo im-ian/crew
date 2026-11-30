@@ -193,8 +193,9 @@ export function mentionsId(text: string, id: string): boolean {
 }
 
 /**
- * The copy a user's @mention leaves in the named bot's chat.
- * The sentence stays where it was typed, so this copy is not drawn.
+ * The copy an older Crew left in the named bot's chat when the user @mentioned
+ * it: Crew passed those messages on then, and no longer does. The sentence
+ * stays where it was typed, so this copy is not drawn.
  */
 export function isSelfMentionDelivery(
   m: { role: string; from: string; kind?: string | null; text?: string | null },

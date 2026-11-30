@@ -1535,7 +1535,7 @@ fn pump_inbox_inner(id: &str) {
     let (newline, origin, msg_id) = (first.newline, run_origin(&run), first.msg_id.clone());
     let joined_ids: Vec<String> = run.iter().filter_map(|item| item.msg_id.clone()).collect();
     // Cloned before `then` is taken, so a silent stop can put each line back
-    // with the teammates it named.
+    // with what it carried.
     let prompt = run.clone();
     let named: Vec<usize> = run.iter().map(|item| item.then.len()).collect();
     let mut then: VecDeque<SerialJob> = run
@@ -1557,8 +1557,8 @@ fn pump_inbox_inner(id: &str) {
                 unmark(id, item);
             }
         }
-        // Back one by one, each with the teammates it named, so each can still
-        // be cancelled on its own.
+        // Back one by one, each with what it carried, so each can still be
+        // cancelled on its own.
         Err(err) if is_busy_err(&err) => {
             for (item, n) in run.iter_mut().zip(named) {
                 item.then = then.drain(..n).collect();
@@ -1679,34 +1679,33 @@ fn unmark(id: &str, item: &PendingDelivery) {
     }
 }
 
-/// Take back `msg_id` while it waits in `id`'s inbox, row and all. The
-/// teammates it named go with it. Another chat's chain riding on it goes on
-/// without this bot, and a reply it held is the answer again.
+/// Take back `msg_id` while it waits in `id`'s inbox, row and all. Another
+/// chat's chain riding on it goes on without this bot, and a reply it held is
+/// the answer again.
 fn cancel_queued(id: &str, msg_id: &str) -> anyhow::Result<()> {
     let item = inbox().lock().ok().and_then(|mut map| {
         let q = map.get_mut(id)?;
         let at = q.iter().position(|d| d.msg_id.as_deref() == Some(msg_id))?;
         q.remove(at)
     });
-    let Some(mut item) = item else {
+    let Some(item) = item else {
         anyhow::bail!("that message is no longer waiting");
     };
     settle_handoff(id, msg_id, false);
     crate::transcript::remove_row(id, msg_id);
     forget_wait(id, msg_id);
-    item.then.retain(|job| !job.named_in(id));
     release(item.then);
     Ok(())
 }
 
 /// Rewrite `msg_id`, a line the user typed that still waits in `id`'s inbox,
-/// in its place. The teammates it names now are the ones told after it.
+/// in its place.
 fn edit_queued(id: &str, msg_id: &str, text: &str) -> anyhow::Result<()> {
     if text.trim().is_empty() {
         anyhow::bail!("an edited message needs text");
     }
     let roster = roster_vec();
-    let saved = {
+    {
         let mut map = inbox()
             .lock()
             .map_err(|_| anyhow::anyhow!("inbox lock poisoned"))?;
@@ -1718,34 +1717,19 @@ fn edit_queued(id: &str, msg_id: &str, text: &str) -> anyhow::Result<()> {
         };
         // Only a row that shows all the bot will get: not a choice answer with
         // its secrets masked, nor a note the daemon wrote. The hint is optional.
-        // A newer line may have dropped the teammates this one named, and then
-        // the waiting text is the raw line again.
         let old = crate::transcript::text_of(id, msg_id).filter(|old| {
             let hinted = crate::config::with_mention_hint(old, id, &roster);
             item.origin == TurnOrigin::user() && (item.text == *old || item.text == hinted)
         });
-        let Some(old) = old else {
+        if old.is_none() {
             anyhow::bail!("that message can't be edited");
-        };
+        }
         item.text = crate::config::with_mention_hint(text, id, &roster);
         // A line that went alone, a steer or a command, stays alone.
         item.joins &= !is_slash_command(text);
-        // Its own tells lead, ahead of what it carries from a blocked turn. A
-        // newer message may have dropped them already.
-        let own = item
-            .then
-            .iter()
-            .take(named_tells(&old, id, &roster).len())
-            .take_while(|job| job.named_by(id, &old))
-            .count();
-        let mut then = named_tells(text, id, &roster);
-        then.extend(item.then.drain(own..));
-        item.then = then;
-        item.clone()
-    };
-    // Off the inbox lock: both of these write a file.
+    }
+    // Off the inbox lock: it writes a file.
     crate::transcript::set_text(id, msg_id, text);
-    remember_named(id, &saved);
     Ok(())
 }
 
@@ -1854,9 +1838,6 @@ fn inbox_is_empty(id: &str) -> bool {
 struct SerialJob {
     to: String,
     kind: SerialKind,
-    /// A tell the bot ran itself. Those go out in a line of their own, not
-    /// behind the teammates its message named.
-    own: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1868,23 +1849,9 @@ enum SerialKind {
     },
 }
 
-impl SerialJob {
-    /// A teammate the user @named in `chat`'s own 1:1.
-    fn named_in(&self, chat: &str) -> bool {
-        let SerialKind::Tell { from, origin, .. } = &self.kind;
-        from == "user" && origin.as_ref().and_then(|o| o.reply_agent.as_deref()) == Some(chat)
-    }
-
-    /// A teammate the user @named in `text`, typed into `chat`'s 1:1.
-    fn named_by(&self, chat: &str, text: &str) -> bool {
-        let SerialKind::Tell { text: told, .. } = &self.kind;
-        self.named_in(chat) && told == text
-    }
-}
-
 struct SerialBoard {
-    /// What waits on each bot's turn in progress: the teammates its message
-    /// named, the tells it ran, and the rest of a chain it is part of.
+    /// What waits on each bot's turn in progress: the tells it ran, and the
+    /// rest of a chain it is part of.
     queues: HashMap<String, VecDeque<SerialJob>>,
     /// Bots whose next turn is being started. One start at a time per bot: only
     /// the one under way sets the turn's origin and peer, and what waits on the
@@ -1962,85 +1929,24 @@ fn clear_serial_after(agent: &str) {
 
 /// The board's part of a stop: what waited on the turn is taken off and the
 /// epoch moves, so nothing from before can attach again. Returns the tells
-/// the bot ran itself; the teammates its message named end with the turn.
+/// the bot ran.
 fn end_serial(agent: &str) -> VecDeque<SerialJob> {
-    let (epoch, own) = {
+    let (epoch, jobs) = {
         let Ok(mut board) = serial_board().lock() else {
             return VecDeque::new();
         };
-        let own: VecDeque<SerialJob> = board
-            .queues
-            .remove(agent)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|job| job.own)
-            .collect();
+        let jobs = board.queues.remove(agent).unwrap_or_default();
         let epoch = board.epoch.entry(agent.to_string()).or_insert(0);
         *epoch = epoch.wrapping_add(1);
-        (*epoch, own)
+        (*epoch, jobs)
     };
     note_turn_over(agent);
     note_epoch(agent, epoch);
-    own
-}
-
-/// A newer message from the user drops the teammates their earlier ones named
-/// that have not started, whether that message is answered or still waiting.
-/// The tells the bot ran itself, and another chat's chain running on through
-/// this bot, are not that message's to drop.
-fn drop_mention_followers(agent: &str) {
-    if let Ok(mut board) = serial_board().lock() {
-        if let Some(q) = board.queues.get_mut(agent) {
-            q.retain(|job| !job.named_in(agent));
-        }
-    }
-    note_followers(agent);
-    // The hint says those teammates already have the request. Once their
-    // tells are dropped, the queued line goes back to the raw transcript.
-    let raw: HashMap<String, String> = crate::transcript::messages(agent)
-        .into_iter()
-        .filter(|message| message.role == Role::User)
-        .map(|message| (message.id, message.text))
-        .collect();
-    let rewritten = {
-        let Ok(mut map) = inbox().lock() else {
-            return;
-        };
-        let Some(q) = map.get_mut(agent) else {
-            return;
-        };
-        let mut rewritten = Vec::new();
-        for item in q.iter_mut() {
-            let before = item.then.len();
-            item.then.retain(|job| !job.named_in(agent));
-            if item.then.len() == before {
-                continue;
-            }
-            if item.origin.from != "user" || item.origin.reply_agent.is_some() {
-                continue;
-            }
-            if !item.then.iter().any(|job| job.named_in(agent)) {
-                if let Some(mid) = item.msg_id.as_deref() {
-                    if let Some(text) = raw.get(mid) {
-                        item.text = text.clone();
-                    }
-                }
-            }
-            rewritten.push(item.clone());
-        }
-        rewritten
-    };
-    // Disk is updated after the inbox lock. A restart would otherwise put
-    // the dropped tells back on this line.
-    for item in &rewritten {
-        remember_named(agent, item);
-    }
+    jobs
 }
 
 /// A tell from a bot that is still answering. If `to` is already in that bot's
-/// chain, keep the single slot (and use this text). A named slot it takes over
-/// is a tell the bot ran, so it leaves the mention order and starts with the
-/// other tells the bot ran. Otherwise append it.
+/// chain, keep the single slot (and use this text). Otherwise append it.
 /// Returns false when `epoch` is stale, so a stop that already cleared the
 /// chain does not put the tell back.
 fn defer_tell_if_epoch(
@@ -2062,17 +1968,14 @@ fn defer_tell_if_epoch(
             if job.to != to {
                 continue;
             }
-            if let SerialKind::Tell {
+            let SerialKind::Tell {
                 from: slot_from,
                 text: slot_text,
                 origin: slot_origin,
-            } = &mut job.kind
-            {
-                *slot_from = from.to_string();
-                *slot_text = text.to_string();
-                *slot_origin = origin;
-            }
-            job.own = true;
+            } = &mut job.kind;
+            *slot_from = from.to_string();
+            *slot_text = text.to_string();
+            *slot_origin = origin;
             return true;
         }
     }
@@ -2087,26 +1990,12 @@ fn defer_tell_if_epoch(
                 text: text.to_string(),
                 origin,
             },
-            own: true,
         });
     true
 }
 
-/// `anchor` ran `crew tell` to `to` in the turn it is in. Its own tells wait
-/// on that turn until it ends.
-fn told_in_turn(anchor: &str, to: &str) -> bool {
-    serial_board()
-        .lock()
-        .ok()
-        .and_then(|board| {
-            board
-                .queues
-                .get(anchor)
-                .map(|q| q.iter().any(|j| j.own && j.to == to))
-        })
-        .unwrap_or(false)
-}
-
+/// `anchor` ran `crew tell` to `to` in the turn it is in: it waits on that
+/// turn until it ends.
 fn tells_after(anchor: &str, to: &str) -> bool {
     serial_board()
         .lock()
@@ -2163,16 +2052,12 @@ fn advance_serial(start: &str) {
     release(take_followers(start));
 }
 
-/// What waited on a turn that is over: the tells the bot ran, and the
-/// teammates its message named with the rest of any chain. The named go one
-/// at a time, in the order the message wrote them. Each tell the bot ran is
-/// work it handed out, so they all start now and none waits on another.
+/// What waited on a turn that is over: the tells the bot ran. Each is work it
+/// handed out, so they all start now and none waits on another.
 fn release(jobs: VecDeque<SerialJob>) {
-    let (own, named): (VecDeque<_>, VecDeque<_>) = jobs.into_iter().partition(|job| job.own);
-    for job in own {
+    for job in jobs {
         run_chain(VecDeque::from([job]));
     }
-    run_chain(named);
 }
 
 /// Deliver the head. The rest rides with that delivery and goes on when its
@@ -2187,7 +2072,7 @@ fn run_chain(mut chain: VecDeque<SerialJob>) {
                 eprintln!("[crew] serial -> {}: {err:#}", job.to);
                 // The bot was told this one was sent. It does not go quietly.
                 // A relay stop already said so in both chats.
-                if job.own && err.downcast_ref::<RelayStopped>().is_none() {
+                if err.downcast_ref::<RelayStopped>().is_none() {
                     undelivered(from, &job.to, &err);
                 }
             }
@@ -2350,9 +2235,9 @@ fn answers_a_bot(id: &str) -> bool {
     known_agent(&asker) && !targeting::relay_exhausted(&wake)
 }
 
-/// The bot that asked for this turn. A user's @mention copies the reply back
-/// to the chat they typed in, but that bot did not ask, so the turn stays in
-/// the mentioned bot's thread instead of a side chat with that chat.
+/// The bot that asked for this turn. A reply can be copied to a chat that did
+/// not ask (the chat a chain started in), so the turn stays in this bot's
+/// thread instead of a side chat with that chat.
 fn asked_by(origin: &TurnOrigin, agent: &str) -> Option<String> {
     targeting::waiting_asker(origin, agent)
 }
@@ -2822,9 +2707,6 @@ struct AgentWaits {
     parked: Vec<String>,
     #[serde(default)]
     tells: Vec<SavedTell>,
-    /// `@` tells still riding on a queued user line. They are not delivered yet.
-    #[serde(default)]
-    named: Vec<SavedNamed>,
     /// The headless turn in flight. Written before the CLI gets the prompt and
     /// dropped when the turn is over, so one still here after a restart was
     /// cut off and runs on.
@@ -2884,6 +2766,8 @@ struct SavedJob {
     text: String,
     #[serde(default)]
     origin: Option<TurnOrigin>,
+    /// False in a file an older Crew wrote for a teammate the user @named.
+    /// Those are not sent on, since Crew no longer forwards a mention.
     #[serde(default)]
     own: bool,
 }
@@ -2896,7 +2780,7 @@ impl SavedJob {
             from: from.clone(),
             text: text.clone(),
             origin: origin.clone(),
-            own: job.own,
+            own: true,
         }
     }
 
@@ -2908,7 +2792,6 @@ impl SavedJob {
                 text: self.text.clone(),
                 origin: self.origin.clone(),
             },
-            own: self.own,
         }
     }
 }
@@ -2932,16 +2815,6 @@ struct SavedTell {
     watch_wake: bool,
     #[serde(default)]
     chain: u64,
-}
-
-/// One teammate a queued user line still has to message.
-#[derive(Clone, Serialize, Deserialize)]
-struct SavedNamed {
-    msg_id: String,
-    to: String,
-    text: String,
-    #[serde(default)]
-    reply_agent: Option<String>,
 }
 
 fn waits_edit_lock() -> &'static Mutex<()> {
@@ -2969,7 +2842,6 @@ fn update_waits(id: &str, edit: impl FnOnce(&mut AgentWaits)) {
     let empty = saved.epoch == 0
         && saved.parked.is_empty()
         && saved.tells.is_empty()
-        && saved.named.is_empty()
         && saved.turn.is_none()
         && saved.fyis.is_empty()
         && saved.watch.is_none();
@@ -2992,7 +2864,6 @@ fn note_epoch(id: &str, epoch: u64) {
         let tracked = saved.epoch > 0
             || !saved.parked.is_empty()
             || !saved.tells.is_empty()
-            || !saved.named.is_empty()
             || saved.turn.is_some();
         if tracked && epoch > saved.epoch {
             saved.epoch = epoch;
@@ -3018,7 +2889,7 @@ fn remember_tell(id: &str, item: &PendingDelivery) {
     if item.origin.from.is_empty() {
         return;
     }
-    // The user's own waiting line is not a tell. The `@` jobs on it are.
+    // The user's own waiting line is not a tell.
     // A tell the user already handed to the target is a system row, even
     // when it has no reply chat, and has to be saved like any other tell.
     if item.origin.from == "user" && item.origin.reply_agent.is_none() {
@@ -3028,7 +2899,6 @@ fn remember_tell(id: &str, item: &PendingDelivery) {
                 .any(|m| &m.id == msg_id && m.role == Role::System)
         });
         if !system {
-            remember_named(id, item);
             return;
         }
     }
@@ -3057,39 +2927,11 @@ fn remember_tell(id: &str, item: &PendingDelivery) {
     });
 }
 
-/// `@` tells still waiting on a queued user line. Replaces that line's list.
-fn remember_named(id: &str, item: &PendingDelivery) {
-    let Some(msg_id) = item.msg_id.clone() else {
-        return;
-    };
-    let named: Vec<SavedNamed> = item
-        .then
-        .iter()
-        .filter_map(|job| {
-            let SerialKind::Tell { from, text, origin } = &job.kind;
-            if from != "user" {
-                return None;
-            }
-            Some(SavedNamed {
-                msg_id: msg_id.clone(),
-                to: job.to.clone(),
-                text: text.clone(),
-                reply_agent: origin.as_ref().and_then(|o| o.reply_agent.clone()),
-            })
-        })
-        .collect();
-    update_waits(id, |saved| {
-        saved.named.retain(|row| row.msg_id != msg_id);
-        saved.named.extend(named);
-    });
-}
-
 fn forget_wait(id: &str, msg_id: &str) {
     let msg_id = msg_id.to_string();
     update_waits(id, |saved| {
         saved.parked.retain(|parked| parked != &msg_id);
         saved.tells.retain(|tell| tell.msg_id != msg_id);
-        saved.named.retain(|row| row.msg_id != msg_id);
     });
 }
 
@@ -3248,7 +3090,12 @@ fn resumed_turn(id: &str, agent_cfg: &AgentConfig, current: u64) -> Option<Pendi
         msg_id: turn.msg_id.clone(),
         joins: false,
         origin: turn.origin.clone(),
-        then: turn.after.iter().map(SavedJob::job).collect(),
+        then: turn
+            .after
+            .iter()
+            .filter(|job| job.own)
+            .map(SavedJob::job)
+            .collect(),
         parked: false,
     })
 }
@@ -3320,7 +3167,7 @@ fn restore_waiting(cfg: &Config) {
         }
         // Ids are taken before `users` is moved into the inbox. A row that is
         // already queued stays live even when this pass does not enqueue it
-        // again, so its parked and named waits are not thrown away.
+        // again, so its parked wait is not thrown away.
         let mut live = HashSet::new();
         for message in &users {
             live.insert(message.id.clone());
@@ -3339,36 +3186,14 @@ fn restore_waiting(cfg: &Config) {
                     continue;
                 }
                 let parked = saved.parked.iter().any(|parked| parked == &message.id);
-                let mut then = VecDeque::new();
-                for row in saved.named.iter().filter(|row| row.msg_id == message.id) {
-                    let reply = row
-                        .reply_agent
-                        .clone()
-                        .unwrap_or_else(|| id.to_string());
-                    then.push_back(SerialJob {
-                        to: row.to.clone(),
-                        kind: SerialKind::Tell {
-                            from: "user".into(),
-                            text: row.text.clone(),
-                            origin: Some(TurnOrigin::mention_tell(&reply)),
-                        },
-                        own: false,
-                    });
-                }
-                // The hint says those teammates already have the request. It is
-                // only true once their tells are still here to be sent.
-                let text = if then.is_empty() {
-                    message.text.clone()
-                } else {
-                    crate::config::with_mention_hint(&message.text, id, roster)
-                };
+                let text = crate::config::with_mention_hint(&message.text, id, roster);
                 front.push_back(PendingDelivery {
                     text,
                     newline: true,
                     msg_id: Some(message.id),
                     joins: joins_ok && !is_slash_command(&message.text),
                     origin: TurnOrigin::user(),
-                    then,
+                    then: VecDeque::new(),
                     parked,
                 });
             }
@@ -3541,7 +3366,6 @@ fn prune_unpaired_waits(id: &str, live: &HashSet<String>) {
     update_waits(id, |saved| {
         saved.parked.retain(|msg_id| live.contains(msg_id));
         saved.tells.retain(|tell| live.contains(&tell.msg_id));
-        saved.named.retain(|row| live.contains(&row.msg_id));
     });
 }
 
@@ -4707,8 +4531,8 @@ fn send_agent_shown(id: &str, shown: &str, text: &str) -> anyhow::Result<()> {
 }
 
 /// A question card's answer goes on with the bot that asked. A bot @named in
-/// it is the one the answer means, not someone to message, so no tell goes
-/// out, the same as when `crew ask` takes the answer itself.
+/// it is the one the answer means, not one the user pointed at, so the line
+/// carries no mention hint, the same as when `crew ask` takes the answer itself.
 fn send_answer(id: &str, shown: &str, text: &str) -> anyhow::Result<()> {
     send_user_line(id, shown, text, false, true, None)
 }
@@ -4719,8 +4543,8 @@ fn send_from_user(id: &str, shown: &str, text: &str, steer: bool) -> anyhow::Res
     send_user_line(id, shown, text, steer, false, None)
 }
 
-/// `answer`: the line is a question card's answer. The teammates it @names are
-/// not told, and its row is marked, since the card already shows it.
+/// `answer`: the line is a question card's answer. It carries no mention hint,
+/// and its row is marked, since the card already shows it.
 /// `row_id`: the id the window already drew the line under.
 fn send_user_line(
     id: &str,
@@ -4730,7 +4554,6 @@ fn send_user_line(
     answer: bool,
     row_id: Option<&str>,
 ) -> anyhow::Result<()> {
-    let tells = !answer;
     let push = || {
         if answer {
             crate::transcript::push_answer(id, shown)
@@ -4746,25 +4569,20 @@ fn send_user_line(
     ensure_accepts_turn(id)?;
     let roster = crate::remote::with_remote(roster_vec());
     let msg = push();
-    // The teammates named here answer after this message's turn, so they ride
-    // with it instead of waiting on whatever the bot is doing now.
-    let (mut then, delivered) = if tells {
-        (
-            named_tells(text, id, &roster),
-            crate::config::with_mention_hint(text, id, &roster),
-        )
+    // Teammates the line @names are not messaged: the hint tells the bot who
+    // the user meant, and the bot sends what it needs to with `crew tell`.
+    let delivered = if answer {
+        text.to_string()
     } else {
-        (VecDeque::new(), text.to_string())
+        crate::config::with_mention_hint(text, id, &roster)
     };
-    let named_here = then.len();
+    let mut then = VecDeque::new();
     let headless_joins = is_headless(id) && !is_slash_command(text);
     if matches!(live_status(id), Ok(AgentStatus::Blocked)) {
         // A message to a bot waiting on allow / deny answers it, as Allow
         // does: the turn goes on in this one, and what waited on it waits on
         // this.
         then.extend(take_followers(id));
-    } else {
-        drop_mention_followers(id);
     }
     let started = if action == UserSendAction::Redirect {
         steer_delivery(id, &delivered, msg.id.clone(), &mut then)
@@ -4782,29 +4600,21 @@ fn send_user_line(
         )
     };
     // The turn never started and the line is not already waiting: keep it at
-    // the front, still queued, with the teammates it named. Sending those
-    // now would drop them on restart while the hint says they already have it.
+    // the front, still queued.
     if started.is_err() && !inbox_has(id, &msg.id) {
-        let named_end = named_here.min(then.len());
-        let named: VecDeque<_> = then.drain(..named_end).collect();
-        let prompt = if named.is_empty() {
-            text.to_string()
-        } else {
-            delivered
-        };
         put_queued_front(
             id,
             PendingDelivery {
-                text: prompt,
+                text: delivered,
                 newline: true,
                 msg_id: Some(msg.id),
                 joins: action != UserSendAction::Redirect && headless_joins,
                 origin: TurnOrigin::user(),
-                then: named,
+                then: VecDeque::new(),
                 parked: false,
             },
         );
-        // What waited on a blocked turn is not one of those tells.
+        // What waited on a blocked turn goes on without it.
         if agent_busy(id).unwrap_or(true) {
             queue_serial_after(id, then);
         } else {
@@ -4812,22 +4622,6 @@ fn send_user_line(
         }
     }
     started
-}
-
-/// A tell to each teammate the user @names in `text`, typed into `id`'s 1:1.
-fn named_tells(text: &str, id: &str, roster: &[AgentConfig]) -> VecDeque<SerialJob> {
-    targeting::one_on_one_tell_targets(crate::rows::reply_body(text), id, roster)
-        .into_iter()
-        .map(|to| SerialJob {
-            to,
-            kind: SerialKind::Tell {
-                from: "user".into(),
-                text: text.to_string(),
-                origin: Some(TurnOrigin::mention_tell(id)),
-            },
-            own: false,
-        })
-        .collect()
 }
 
 fn ensure_accepts_turn(id: &str) -> anyhow::Result<()> {
@@ -5113,13 +4907,6 @@ fn tell_agent_origin(
             anyhow::bail!("this turn was stopped, so the tell to {to} was not sent");
         }
     }
-    let mention_owner = origin.as_ref().and_then(|o| {
-        if o.from == "user" {
-            o.reply_agent.clone()
-        } else {
-            None
-        }
-    });
     let envelope = crate::protocol::envelope(&from, text);
     let parent = origin.or_else(|| get_origin(&from));
     let mut origin = tell_origin(&from, text, parent.as_ref());
@@ -5167,17 +4954,6 @@ fn tell_agent_origin(
             let peer = parent.as_ref().and_then(|p| asked_by(p, &from));
             crate::transcript::push_notice(&from, &format!("to:{to}"), text, peer);
         }
-    } else if let Some(owner) = mention_owner.as_deref() {
-        if owner != to {
-            let known = agents()
-                .lock()
-                .ok()
-                .map(|map| map.contains_key(owner))
-                .unwrap_or(false);
-            if known {
-                crate::transcript::push_mention_notice(owner, &format!("to:{to}"), text);
-            }
-        }
     }
     let _ = events().send(Event::Told {
         from: from.clone(),
@@ -5192,8 +4968,8 @@ fn tell_agent_origin(
 
 /// A tell to a bot on another PC. It goes out through the router now: the
 /// remote bot runs there, so nothing here waits for the sender to be idle,
-/// and the rest of a chain (`then`, the next names of a user's @mention)
-/// goes out right after it instead of waiting on a turn here.
+/// and the rest of a chain (`then`) goes out right after it instead of
+/// waiting on a turn here.
 fn tell_remote(
     from: &str,
     to: &str,
@@ -5201,14 +4977,6 @@ fn tell_remote(
     origin: Option<TurnOrigin>,
     then: &mut VecDeque<SerialJob>,
 ) -> anyhow::Result<()> {
-    // A user's @mention copies the reply back to the chat they typed in.
-    let mention_owner = origin.as_ref().and_then(|o| {
-        if o.from == "user" {
-            o.reply_agent.clone().filter(|owner| known_agent(owner))
-        } else {
-            None
-        }
-    });
     let from = from_id(from);
     let parent = origin.or_else(|| get_origin(&from));
     let origin = tell_origin(&from, text, parent.as_ref());
@@ -5219,7 +4987,6 @@ fn tell_remote(
     let asker = (from != "user" && known_agent(&from)).then_some(from.as_str());
     let rid = crate::remote::tell(
         asker,
-        mention_owner.as_deref(),
         to,
         text,
         origin.hops,
@@ -5233,11 +5000,6 @@ fn tell_remote(
         crate::transcript::push_remote_tell(&rid, asker, text, Some(asker.to_string()));
         let peer = parent.as_ref().and_then(|p| asked_by(p, asker));
         crate::transcript::push_notice(asker, &format!("to:{rid}"), text, peer);
-    } else if let Some(owner) = mention_owner.as_deref() {
-        // Typed in another bot's chat, so it is not the user's line here: it
-        // is the delivery a local bot's chat leaves, which the chat hides.
-        crate::transcript::push_remote_tell(&rid, "user", text, None);
-        crate::transcript::push_mention_notice(owner, &format!("to:{rid}"), text);
     } else {
         crate::transcript::push_user(&rid, "user", text);
     }
@@ -6375,7 +6137,7 @@ fn on_assistant_sealed(agent: &str, msg: &ChatMessage) {
         // The turn failed and said only its error: that is no answer.
         if known_agent(&peer) && !text.is_empty() && msg.choice.is_none() && turn_failed(agent) {
             // Shown as a failed wait only where `peer` ran the tell and waits;
-            // a user's @mention from its chat leaves it waiting on nobody.
+            // a chat the reply is only copied to waits on nobody.
             let waited = targeting::waiting_asker(&origin, agent).as_deref() == Some(peer.as_str());
             note_failed_wait(&peer, agent, &text, waited);
             return;
@@ -6386,7 +6148,7 @@ fn on_assistant_sealed(agent: &str, msg: &ChatMessage) {
             // This turn already ran `crew tell` to that bot. The tell is its
             // report; the reply stays in the chat as a record, and goes into
             // no prompt and wakes no one.
-            if !told_in_turn(agent, &peer) {
+            if !tells_after(agent, &peer) {
                 enqueue_handoff(&peer, agent, &text, Some(&row.id));
             }
         }
@@ -6469,7 +6231,7 @@ pub(crate) fn turn_ended(id: &str) {
 
 /// A bot that asked `id` with `crew tell` is waiting on the answer, so the
 /// reply becomes that bot's next turn instead of sitting until the user talks
-/// to it again. A user's @mention leaves the reply for the next prompt. The
+/// to it again. A chat that only gets a copy of the reply has it for its next prompt. The
 /// wake is not a hop; the next tell is, so two bots that keep telling each
 /// other still stop. A turn wakes once, so output it leaves behind cannot
 /// wake the asker again.
@@ -6623,12 +6385,6 @@ mod daemon_tests {
                     watch_wake: false,
                     chain: 0,
                 });
-                saved.named.push(SavedNamed {
-                    msg_id: "1794470935975-6413".into(),
-                    to: "bot-mwcxmdsp".into(),
-                    text: "짝 없음".into(),
-                    reply_agent: None,
-                });
                 saved.turn = Some(saved_turn("이어가", TurnOrigin::user(), 1, 0));
             });
 
@@ -6640,7 +6396,6 @@ mod daemon_tests {
             let waits = load_waits(&bot);
             assert_eq!(waits.parked, vec![row.id.clone()]);
             assert!(waits.tells.is_empty(), "orphan tells stay");
-            assert!(waits.named.is_empty(), "orphan named stays");
             assert!(waits.turn.is_some(), "a cut-off turn stays");
             crate::transcript::drop_agent(&bot);
             drop_waits(&bot);
@@ -6769,7 +6524,6 @@ mod daemon_tests {
             assert_eq!(item.origin, origin, "the answer still goes to the asker");
             assert!(!item.parked);
             assert_eq!(item.then.len(), 1);
-            assert!(item.then[0].own);
             assert!(crate::transcript::messages(&bot)
                 .iter()
                 .any(|m| m.role == Role::System && m.text == resumed_line("ko")));
@@ -6782,6 +6536,32 @@ mod daemon_tests {
             clear_inbox(&bot);
             drop_waits(&bot);
             crate::transcript::drop_agent(&bot);
+        });
+    }
+
+    /// A waits file an older Crew wrote can hold teammates the user @named. It
+    /// still loads, those are not sent on (Crew no longer passes mentions
+    /// on), and the tells the bot ran itself are kept.
+    #[test]
+    fn a_waits_file_from_before_drops_the_teammates_it_named() {
+        paths::testing::with_home("old-waits", || {
+            let bot = test_id("bot");
+            let path = paths::waits_path(&bot);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(
+                &path,
+                r#"{"epoch":4,
+                    "named":[{"msg_id":"1-1","to":"reviewer","text":"봐줘"}],
+                    "turn":{"text":"이어가","origin":{"from":"user"},"epoch":4,"after":[
+                      {"to":"reviewer","from":"user","text":"봐줘",
+                       "origin":{"from":"user","reply_agent":"chat"}},
+                      {"to":"builder","from":"chat","text":"구현해 줘","own":true}]}}"#,
+            )
+            .unwrap();
+            let item = resumed_turn(&bot, &headless_cfg(&bot), 4).expect("the turn runs on");
+            let to: Vec<_> = item.then.iter().map(|job| job.to.as_str()).collect();
+            assert_eq!(to, ["builder"], "only the tell the bot ran is kept");
+            drop_waits(&bot);
         });
     }
 
@@ -7185,8 +6965,8 @@ mod daemon_tests {
         assert!(!answers_a_bot(&speaker), "no turn yet");
         set_origin(&speaker, TurnOrigin::user());
         assert!(!answers_a_bot(&speaker), "the user's own turn");
-        set_origin(&speaker, TurnOrigin::mention_tell(&asker));
-        assert!(!answers_a_bot(&speaker), "a user's @mention: that bot did not ask");
+        set_origin(&speaker, TurnOrigin::reply_to(&asker));
+        assert!(!answers_a_bot(&speaker), "a reply copied to a chat that did not ask");
 
         set_origin(&speaker, told(0));
         assert!(answers_a_bot(&speaker));
@@ -7247,7 +7027,7 @@ mod daemon_tests {
                 then: VecDeque::new(),
                 parked: false,
             });
-        set_origin(&mentioned, TurnOrigin::mention_tell(&asker));
+        set_origin(&mentioned, TurnOrigin::reply_to(&asker));
         let waits = || waiting_map().remove(&asker).unwrap_or_default();
         assert_eq!(waits(), [first.clone(), second.clone()], "as asked");
 
@@ -7285,7 +7065,7 @@ mod daemon_tests {
             crate::config::AgentConfig::new(peer.clone(), peer.clone(), vec!["cat".into()], None),
         );
         crate::transcript::load_agent(&peer);
-        set_origin(&speaker, TurnOrigin::mention_tell(&peer));
+        set_origin(&speaker, TurnOrigin::reply_to(&peer));
         on_assistant_sealed(&speaker, &sealed_reply(&speaker, "reviewed"));
         let msgs = crate::transcript::messages(&peer);
         let last = msgs.last().expect("handoff");
@@ -7313,7 +7093,7 @@ mod daemon_tests {
             crate::config::AgentConfig::new(peer.clone(), peer.clone(), vec!["cat".into()], None),
         );
         crate::transcript::load_agent(&peer);
-        set_origin(&speaker, TurnOrigin::mention_tell(&peer));
+        set_origin(&speaker, TurnOrigin::reply_to(&peer));
         note_turn_failed(&speaker, true);
         on_assistant_sealed(&speaker, &sealed_reply(&speaker, "No space left on device (os error 28)"));
         let last = crate::transcript::messages(&peer).pop().expect("a line");
@@ -7348,7 +7128,7 @@ mod daemon_tests {
         };
 
         let worker = format!("worker-{peer}");
-        set_origin(&worker, TurnOrigin::mention_tell(&peer));
+        set_origin(&worker, TurnOrigin::reply_to(&peer));
         crate::transcript::begin_turn(&worker);
         crate::transcript::on_assistant_delta(&worker, "Tests are running in the background; I'll wait for them.");
         crate::transcript::push_tool(&worker, Some("t1"), "Bash", "{\"command\":\"cargo test\"}");
@@ -7362,7 +7142,7 @@ mod daemon_tests {
 
         // Nothing after the work: the reply goes whole.
         let late = format!("late-{peer}");
-        set_origin(&late, TurnOrigin::mention_tell(&peer));
+        set_origin(&late, TurnOrigin::reply_to(&peer));
         crate::transcript::begin_turn(&late);
         crate::transcript::on_assistant_delta(&late, "Done: it was the cache.");
         crate::transcript::push_tool(&late, Some("t2"), "Bash", "{\"command\":\"ls\"}");
@@ -7371,7 +7151,7 @@ mod daemon_tests {
 
         // No work at all: whole, as before.
         let plain = format!("plain-{peer}");
-        set_origin(&plain, TurnOrigin::mention_tell(&peer));
+        set_origin(&plain, TurnOrigin::reply_to(&peer));
         crate::transcript::begin_turn(&plain);
         crate::transcript::on_assistant_delta(&plain, "Looks fine.\n\nShip it.");
         crate::transcript::seal_agent(&plain);
@@ -7384,109 +7164,6 @@ mod daemon_tests {
         configs().lock().unwrap().remove(&peer);
     }
 
-    /// The user @mentioned `named` while sitting in `chat`. `chat` did not ask,
-    /// so the mention is not a side chat with `chat`. The answer is still
-    /// copied back there.
-    #[test]
-    fn a_user_mention_is_not_a_side_chat() {
-        paths::testing::with_home("mention-side", || {
-            paths::write_notifications_enabled(false);
-            let chat = test_id("mention-chat");
-            let named = test_id("mention-named");
-            for id in [&chat, &named] {
-                claude_bot(id);
-                headless_status(id, AgentStatus::Working);
-            }
-            tell_agent_origin(
-                "user",
-                &named,
-                "구현 끝났어?",
-                Some(TurnOrigin::mention_tell(&chat)),
-                false,
-                &mut VecDeque::new(),
-            )
-            .unwrap();
-
-            let rows = crate::transcript::messages(&named);
-            let mention = rows.iter().find(|m| m.from == "user").expect("mention");
-            assert_eq!(mention.peer, None, "the chat they typed in did not ask");
-            assert!(
-                rows.iter()
-                    .all(|m| m.peer.as_deref() != Some(chat.as_str())),
-                "a mention does not tag the turn with that chat: {rows:?}"
-            );
-
-            set_origin(&named, TurnOrigin::mention_tell(&chat));
-            on_assistant_sealed(&named, &sealed_reply(&named, "아직이야"));
-            let back = crate::transcript::messages(&chat);
-            assert!(
-                back.iter().any(|m| {
-                    m.kind == Some(crate::protocol::MessageKind::Handoff)
-                        && m.text.contains("아직이야")
-                }),
-                "the answer still comes back to the chat: {back:?}"
-            );
-            assert!(
-                back.iter()
-                    .any(|m| m.from == format!("to:{named}") && m.mention),
-                "the chat still shows the mention was sent, and that receipt is marked: {back:?}"
-            );
-
-            for id in [&chat, &named] {
-                headless_status(id, AgentStatus::Idle);
-                clear_inbox(id);
-                remove_agent(id).unwrap();
-            }
-        });
-    }
-
-    /// The user wrote `@team/acc_… 에게 인사` in a local bot's chat. The remote
-    /// bot gets it, but its chat keeps it as the hidden delivery a local bot's
-    /// chat keeps, not as a line the user typed there.
-    #[test]
-    fn a_user_mention_of_a_remote_bot_is_not_their_line_in_its_chat() {
-        paths::testing::with_home("mention-remote", || {
-            paths::write_notifications_enabled(false);
-            let chat = test_id("mention-chat");
-            claude_bot(&chat);
-            let alias = "mentionremote";
-            let mut rx = crate::remote::test_link(alias);
-            let rid = format!("{alias}/acc_k3j9000000000");
-            let text = format!("@{rid} 에게 인사 ㄱㄱ");
-
-            tell_agent_origin(
-                "user",
-                &rid,
-                &text,
-                Some(TurnOrigin::mention_tell(&chat)),
-                false,
-                &mut VecDeque::new(),
-            )
-            .unwrap();
-
-            let frame = rx.try_recv().expect("the tell went to the router");
-            assert_eq!(frame["type"], "tell");
-            let rows = crate::transcript::messages(&rid);
-            assert!(
-                rows.iter().all(|m| m.role != Role::User),
-                "not the user's line in the remote chat: {rows:?}"
-            );
-            let copy = rows.iter().find(|m| m.from == "user").expect("delivery");
-            assert_eq!(copy.role, Role::System);
-            assert_eq!(copy.kind, Some(crate::protocol::MessageKind::Received));
-            assert!(
-                crate::transcript::messages(&chat)
-                    .iter()
-                    .any(|m| m.from == format!("to:{rid}") && m.mention),
-                "the chat it was typed in shows it was sent"
-            );
-
-            crate::remote::drop_test_link(alias);
-            crate::transcript::drop_agent(&rid);
-            remove_agent(&chat).unwrap();
-        });
-    }
-
     /// 가위바위보의 신 answered 클로드 "**바위.**" and also ran `crew tell` back
     /// with "바위.". 클로드 heard the tell alone, and its chat showed both.
     #[test]
@@ -7495,7 +7172,7 @@ mod daemon_tests {
             let asker = test_id("asker");
             let speaker = format!("rival-{asker}");
             fake_bot(&asker, "알았어");
-            set_origin(&speaker, TurnOrigin::mention_tell(&asker));
+            set_origin(&speaker, TurnOrigin::reply_to(&asker));
             on_assistant_sealed(&speaker, &sealed_reply(&speaker, "**바위.**"));
             assert_eq!(handoff_rows(&asker), 1);
 
@@ -7539,7 +7216,7 @@ mod daemon_tests {
                 Some(LiveAgent::Pty(s)) => s.inner.lock().unwrap().status = to,
                 _ => panic!("cat runs on a terminal"),
             };
-            set_origin(&speaker, TurnOrigin::mention_tell(&term));
+            set_origin(&speaker, TurnOrigin::reply_to(&term));
             on_assistant_sealed(&speaker, &sealed_reply(&speaker, "**바위.**"));
             set_term(AgentStatus::Working);
             tell_agent_origin(&speaker, &term, "바위.", None, false, &mut VecDeque::new()).unwrap();
@@ -7591,7 +7268,7 @@ mod daemon_tests {
                 // Busy, so nothing starts a CLI.
                 headless_status(id, AgentStatus::Working);
             }
-            set_origin(&speaker, TurnOrigin::mention_tell(&asker));
+            set_origin(&speaker, TurnOrigin::reply_to(&asker));
             on_assistant_sealed(&speaker, &sealed_reply(&speaker, "**바위.**"));
 
             // Held until the speaker's turn is over, and dropped with it.
@@ -7706,7 +7383,7 @@ mod daemon_tests {
             session.inner.lock().unwrap().status = AgentStatus::Working;
             enqueue_handoff(&asker, &speaker, "보", None);
 
-            set_origin(&speaker, TurnOrigin::mention_tell(&asker));
+            set_origin(&speaker, TurnOrigin::reply_to(&asker));
             wake_asker(&speaker);
             assert!(
                 inbox_is_empty(&asker),
@@ -9992,7 +9669,7 @@ exec sleep 5"#,
             .unwrap();
             let running = TurnOrigin {
             chain: crate::relay::new_chain(),
-            ..TurnOrigin::mention_tell("asker")
+            ..TurnOrigin::reply_to("asker")
         };
             set_origin(&bot, running.clone());
             let start = claim_start(&bot).expect("nothing is starting");
@@ -10066,44 +9743,6 @@ exec sleep 5"#,
         });
     }
 
-    /// "@B @C 리뷰해줘" waits while the bot is busy, then "리뷰는 취소": the
-    /// newer message drops the teammates the waiting one named (#27).
-    #[test]
-    fn a_newer_message_drops_whom_a_waiting_one_named() {
-        paths::testing::with_home("named-queued", || {
-            paths::write_notifications_enabled(false);
-            let [bot, b, c] = ["named-bot", "named-b", "named-c"].map(test_id);
-            for id in [&bot, &b, &c] {
-                insert_spawned_agent(AgentConfig::new(
-                    id.clone(),
-                    id.clone(),
-                    AgentCli::Claude.default_cmd(),
-                    None,
-                ))
-                .unwrap();
-            }
-            let Some(LiveAgent::Headless(session)) = agents().lock().unwrap().get(&bot).cloned()
-            else {
-                panic!("claude runs headless");
-            };
-            // Busy, so both messages wait in the inbox instead of starting a CLI.
-            session.inner.lock().unwrap().status = AgentStatus::Working;
-            send_agent(&bot, &format!("@{b} @{c} 리뷰해줘")).unwrap();
-            send_agent(&bot, "리뷰는 취소").unwrap();
-            let named: Vec<String> = inbox().lock().unwrap()[&bot]
-                .iter()
-                .flat_map(|item| item.then.iter().map(|job| job.to.clone()))
-                .collect();
-            assert!(named.is_empty(), "{named:?}");
-
-            session.inner.lock().unwrap().status = AgentStatus::Idle;
-            clear_inbox(&bot);
-            for id in [&bot, &b, &c] {
-                remove_agent(id).unwrap();
-            }
-        });
-    }
-
     /// "@B 리뷰해줘" waits while the bot is busy, and the user takes it back:
     /// the row goes, nothing waits in the inbox, and B is not told.
     #[test]
@@ -10153,8 +9792,8 @@ exec sleep 5"#,
     }
 
     /// "@B 리뷰해줘" waits behind another line and the user rewrites it to
-    /// "@C 봐줘": it keeps its place, its row says the new text, and C is told
-    /// after it instead of B. A tell it carries for an earlier line stays.
+    /// "@C 봐줘": it keeps its place and its row says the new text, with the
+    /// hint now naming C. Nobody is messaged for it.
     #[test]
     fn an_edited_message_keeps_its_place() {
         paths::testing::with_home("edit-queued", || {
@@ -10177,15 +9816,6 @@ exec sleep 5"#,
             send_agent(&bot, &format!("@{b} 리뷰해줘")).unwrap();
             let row = crate::transcript::messages(&bot).last().unwrap().clone();
             send_agent(&bot, "그 다음 거").unwrap();
-            // "그 다음 거" dropped whom it named. Put back its own tell, and one
-            // it carries for the same line sent before it to a blocked turn.
-            {
-                let roster = roster_vec();
-                let mut map = inbox().lock().unwrap();
-                let first = &mut map.get_mut(&bot).unwrap()[0];
-                first.then = named_tells(&row.text, &bot, &roster);
-                first.then.extend(named_tells(&row.text, &bot, &roster));
-            }
 
             let edited = format!("@{c} 봐줘");
             edit_queued(&bot, &row.id, &edited).unwrap();
@@ -10194,9 +9824,11 @@ exec sleep 5"#,
                 let q = &map[&bot];
                 assert_eq!(q[0].msg_id.as_deref(), Some(row.id.as_str()), "still first");
                 assert!(q[0].text.starts_with(&edited), "{}", q[0].text);
-                let named: Vec<_> = q[0].then.iter().map(|job| job.to.clone()).collect();
-                assert_eq!(named, vec![c.clone(), b.clone()], "the carried tell stays");
+                assert!(q[0].text.contains(&c), "the hint names the new teammate");
+                assert!(!q[0].text.contains(&b), "and not the old one: {}", q[0].text);
+                assert!(q[0].then.is_empty());
             }
+            assert!(inbox_is_empty(&b) && inbox_is_empty(&c), "no one was messaged");
             let now = crate::transcript::messages(&bot)
                 .into_iter()
                 .find(|m| m.id == row.id)
@@ -10226,15 +9858,16 @@ exec sleep 5"#,
         });
     }
 
-    /// The tells a bot ran go out when its turn ends, in a line of their own:
-    /// not behind the teammates its message named, where a stop of one of
-    /// those teammates dropped them.
+    /// The user @names a teammate. Crew does not pass the message on: the bot
+    /// gets the hint, and the named bot hears nothing unless the bot runs
+    /// `crew tell`. Idle or busy, the named bot's inbox and the serial board
+    /// stay empty, and nothing goes on the line's own turn.
     #[test]
-    fn a_bots_own_tells_do_not_wait_behind_whom_it_named() {
-        paths::testing::with_home("own-line", || {
+    fn a_mention_is_not_passed_on_to_the_named_bot() {
+        paths::testing::with_home("no-forward", || {
             paths::write_notifications_enabled(false);
-            let [bot, reviewer, builder] = ["own-bot", "own-reviewer", "own-builder"].map(test_id);
-            for id in [&bot, &reviewer, &builder] {
+            let [bot, b] = ["fwd-bot", "fwd-b"].map(test_id);
+            for id in [&bot, &b] {
                 insert_spawned_agent(AgentConfig::new(
                     id.clone(),
                     id.clone(),
@@ -10247,93 +9880,50 @@ exec sleep 5"#,
                 Some(LiveAgent::Headless(s)) => s.inner.lock().unwrap().status = to,
                 _ => panic!("claude runs headless"),
             };
-            // Busy, so what reaches them waits in their inboxes.
-            set_status(&reviewer, AgentStatus::Working);
-            set_status(&builder, AgentStatus::Working);
-            queue_serial_after(
-                &bot,
-                VecDeque::from([SerialJob {
-                    to: reviewer.clone(),
-                    kind: SerialKind::Tell {
-                        from: "user".into(),
-                        text: "리뷰해줘".into(),
-                        origin: Some(TurnOrigin::mention_tell(&bot)),
-                    },
-                    own: false,
-                }]),
-            );
-            defer_tell(&bot, &builder, &bot, "구현해줘", None);
+            // The bot is busy, so its line waits with everything it carries.
+            set_status(&bot, AgentStatus::Working);
+            set_status(&b, AgentStatus::Working);
+            let text = format!("@{b} 리뷰해줘");
+            send_agent(&bot, &text).unwrap();
+            {
+                let map = inbox().lock().unwrap();
+                let item = map[&bot].back().expect("the line waits");
+                assert!(item.text.starts_with(&text), "{}", item.text);
+                assert!(item.text.contains("[crew system]"), "{}", item.text);
+                assert!(item.text.contains("Crew does not send them this message"), "{}", item.text);
+                assert!(item.then.is_empty(), "no tell rides on the line");
+            }
+            assert!(!tells_after(&bot, &b), "nothing waits to go to the named bot");
+            assert!(inbox_is_empty(&b), "the named bot got nothing");
 
+            // The bot's turn ends. Still nothing for the named bot.
+            set_status(&bot, AgentStatus::Idle);
             advance_serial(&bot);
-            assert!(!inbox_is_empty(&reviewer));
+            assert!(inbox_is_empty(&b), "the named bot got nothing");
             assert!(
-                !inbox_is_empty(&builder),
-                "the tell waited behind the reviewer"
+                crate::transcript::messages(&b)
+                    .iter()
+                    .all(|m| m.from != "user"),
+                "no line in the named bot's chat"
+            );
+            assert!(
+                crate::transcript::messages(&bot)
+                    .iter()
+                    .all(|m| m.from != format!("to:{b}")),
+                "no receipt of a send in the bot's chat"
             );
 
-            for id in [&reviewer, &builder] {
-                set_status(id, AgentStatus::Idle);
-                clear_inbox(id);
-            }
-            for id in [&bot, &reviewer, &builder] {
-                remove_agent(id).unwrap();
-            }
-        });
-    }
-
-    /// The user named A, then B, then C. During the turn the bot tells B.
-    /// B gets that tell when the turn ends, without waiting for A. A and C,
-    /// which the bot did not tell, still go one at a time, and B is not told twice.
-    #[test]
-    fn a_bots_tell_to_a_named_teammate_does_not_wait_for_the_ones_ahead() {
-        paths::testing::with_home("own-over-named", || {
-            paths::write_notifications_enabled(false);
-            let [bot, a, b, c] = ["order-bot", "order-a", "order-b", "order-c"].map(test_id);
-            for id in [&bot, &a, &b, &c] {
-                claude_bot(id);
-            }
-            for id in [&a, &b, &c] {
-                headless_status(id, AgentStatus::Working);
-            }
-            let text = format!("@{a} 가 왜 멈췄는지 @{b} 에게 리포트하고 @{c} 마저 작업해줘");
-            let named = named_tells(&text, &bot, &roster_vec());
-            assert_eq!(
-                named.iter().map(|job| job.to.as_str()).collect::<Vec<_>>(),
-                [a.as_str(), b.as_str(), c.as_str()]
-            );
-            assert!(named.iter().all(|job| !job.own));
-            queue_serial_after(&bot, named);
-            defer_tell(&bot, &b, &bot, "리포트", None);
-
+            // A tell the bot runs itself still goes out after its turn.
+            defer_tell(&bot, &b, &bot, "리뷰해 줘", None);
+            assert!(tells_after(&bot, &b));
             advance_serial(&bot);
+            assert!(!inbox_is_empty(&b), "the bot's own tell goes out");
 
-            let b_item = inbox()
-                .lock()
-                .unwrap()
-                .get_mut(&b)
-                .and_then(|q| q.pop_front())
-                .expect("B got the bot's tell");
-            assert!(inbox_is_empty(&b), "one slot: B is not told twice");
-            assert!(b_item.text.contains("리포트"), "{}", b_item.text);
-            assert!(b_item.then.is_empty(), "B does not carry the mention order");
-
-            let a_item = inbox()
-                .lock()
-                .unwrap()
-                .get_mut(&a)
-                .and_then(|q| q.pop_front())
-                .expect("A still leads the teammates the bot did not tell");
-            assert!(a_item.text.contains(&text), "{}", a_item.text);
-            assert_eq!(a_item.then.len(), 1);
-            assert_eq!(a_item.then[0].to, c);
-            assert!(!a_item.then[0].own);
-            assert!(inbox_is_empty(&c), "C waits for A's turn");
-
-            for id in [&a, &b, &c] {
-                headless_status(id, AgentStatus::Idle);
-                clear_inbox(id);
-            }
-            for id in [&bot, &a, &b, &c] {
+            set_status(&bot, AgentStatus::Idle);
+            set_status(&b, AgentStatus::Idle);
+            clear_inbox(&bot);
+            clear_inbox(&b);
+            for id in [&bot, &b] {
                 remove_agent(id).unwrap();
             }
         });
@@ -10416,7 +10006,7 @@ exec sleep 5"#,
             headless_status(&bot, AgentStatus::Working);
             let asked = |from: &str| TurnOrigin {
                 chain: crate::relay::new_chain(),
-                ..TurnOrigin::mention_tell(from)
+                ..TurnOrigin::reply_to(from)
             };
             for (from, text) in [(&a, "미리보기 올렸어요"), (&b, "리뷰 끝"), (&a, "미리보기 다시 올렸어요")] {
                 tell_agent_origin(from, &bot, text, Some(asked(from)), false, &mut VecDeque::new())
@@ -10657,9 +10247,8 @@ exec sleep 5"#,
                     kind: SerialKind::Tell {
                         from: "user".into(),
                         text: "리뷰해줘".into(),
-                        origin: Some(TurnOrigin::mention_tell(&bot)),
+                        origin: Some(TurnOrigin::reply_to(&bot)),
                     },
-                    own: false,
                 }]),
             );
             defer_tell(&bot, &builder, &bot, "구현해줘", None);
@@ -10797,11 +10386,10 @@ exec sleep 1"#,
                 kind: SerialKind::Tell {
                     from: "user".into(),
                     text: "같이 봐줘".into(),
-                    origin: Some(TurnOrigin::mention_tell("chat-a")),
+                    origin: Some(TurnOrigin::reply_to("chat-a")),
                 },
-                own: false,
             }]);
-            let origin = TurnOrigin::mention_tell("chat-a");
+            let origin = TurnOrigin::reply_to("chat-a");
             enqueue_delivery(&term, "같이 봐줘", true, None, false, origin, &mut then).unwrap();
             match agents().lock().unwrap().get(&term) {
                 Some(LiveAgent::Pty(s)) => s.inner.lock().unwrap().status = AgentStatus::Exited,
@@ -11359,7 +10947,7 @@ exec sleep 1"#,
         let id = test_id("unknown");
         let running = TurnOrigin {
             chain: crate::relay::new_chain(),
-            ..TurnOrigin::mention_tell("asker")
+            ..TurnOrigin::reply_to("asker")
         };
         set_origin(&id, running.clone());
         crate::transcript::set_peer(&id, Some("asker".into()));
@@ -11473,13 +11061,13 @@ exec sleep 1"#,
                 text: text.to_string(),
                 origin: None,
             },
-            own: false,
         }
     }
 
-    /// "@B @C" in A's chat: A answers, then B, then C, one at a time.
+    /// "@B @C" in A's chat: only A answers. B and C are not started: the user
+    /// named them to A, and A decides whether to `crew tell` them.
     #[test]
-    fn a_chain_answers_a_then_b_then_c() {
+    fn naming_two_bots_in_a_chat_starts_only_that_bot() {
         paths::testing::with_home("chain", || {
             let order = paths::home_dir().join("order");
             let body = format!("echo \"$CREW_AGENT_ID\" >> '{}'", order.display());
@@ -11489,16 +11077,24 @@ exec sleep 1"#,
             }
             send_agent(&a, &format!("@{b} @{c} 봐줘")).unwrap();
             let ran = || fs::read_to_string(&order).unwrap_or_default();
-            eventually(Duration::from_secs(10), "the chain stopped short", || {
-                ran().lines().count() == 3
+            eventually(Duration::from_secs(10), "A did not answer", || {
+                ran().lines().count() >= 1
             });
-            let ran = ran();
-            assert_eq!(
-                ran.lines().collect::<Vec<_>>(),
-                [a.as_str(), b.as_str(), c.as_str()]
-            );
-            for id in [&a, &b, &c] {
+            wait_idle(&a);
+            // Time enough for a forwarded turn to start, were there one.
+            std::thread::sleep(Duration::from_millis(500));
+            for id in [&b, &c] {
                 wait_idle(id);
+            }
+            let ran = ran();
+            assert_eq!(ran.lines().collect::<Vec<_>>(), [a.as_str()]);
+            for id in [&b, &c] {
+                assert!(
+                    crate::transcript::messages(id).iter().all(|m| m.from != "user"),
+                    "{id} heard nothing from the user"
+                );
+            }
+            for id in [&a, &b, &c] {
                 remove_agent(id).unwrap();
             }
         });
@@ -11525,9 +11121,8 @@ exec sleep 1"#,
                 kind: SerialKind::Tell {
                     from: "user".into(),
                     text: "같이 봐줘".into(),
-                    origin: Some(TurnOrigin::mention_tell(&a)),
+                    origin: Some(TurnOrigin::reply_to(&a)),
                 },
-                own: false,
             };
             queue_serial_after(&a, VecDeque::from([ask(&b), ask(&c)]));
             advance_serial(&a);
@@ -13947,45 +13542,21 @@ sleep 1"#,
             ]),
         );
         defer_tell(&anchor, &b, &anchor, "from the bot", None);
-        let chain: Vec<(String, String, bool)> = take_followers(&anchor)
+        let chain: Vec<(String, String)> = take_followers(&anchor)
             .into_iter()
             .map(|job| {
                 let SerialKind::Tell { text, .. } = job.kind;
-                (job.to, text, job.own)
+                (job.to, text)
             })
             .collect();
         assert_eq!(
             chain,
             [
-                (a, "user text".to_string(), false),
-                (b, "from the bot".to_string(), true),
-                (c, "c".to_string(), false),
+                (a, "user text".to_string()),
+                (b, "from the bot".to_string()),
+                (c, "c".to_string()),
             ]
         );
-    }
-
-    /// Only the teammates named in this bot's own chat are a newer message
-    /// there's to drop.
-    #[test]
-    fn a_newer_message_drops_only_whom_its_chat_named() {
-        let bot = test_id("named");
-        let named = |chat: &str, to: &str| SerialJob {
-            to: to.into(),
-            kind: SerialKind::Tell {
-                from: "user".into(),
-                text: "봐줘".into(),
-                origin: Some(TurnOrigin::mention_tell(chat)),
-            },
-            own: false,
-        };
-        queue_serial_after(
-            &bot,
-            VecDeque::from([named(&bot, "reviewer"), named("other-chat", "tester")]),
-        );
-        defer_tell(&bot, "builder", &bot, "구현해줘", None);
-        drop_mention_followers(&bot);
-        let left: Vec<String> = take_followers(&bot).into_iter().map(|j| j.to).collect();
-        assert_eq!(left, ["tester", "builder"]);
     }
 
     /// A turn still being started there keeps what waits on it in place.
@@ -14126,8 +13697,8 @@ sleep 1"#,
         });
     }
 
-    /// A start that fails keeps the `@` tell on the user line. It is not sent
-    /// now, and a restart still has it. The hint stays only while that tell does.
+    /// A start that fails keeps the user line queued, hint and all, and a
+    /// restart still has it. The `@`-named bot is not messaged either way.
     #[test]
     fn a_failed_start_keeps_the_queued_mention() {
         paths::testing::with_home("fail-mention", || {
@@ -14145,10 +13716,9 @@ sleep 1"#,
 
             let waiting = inbox().lock().unwrap().get(&bot).cloned().unwrap();
             assert_eq!(waiting.len(), 1);
-            assert_eq!(waiting[0].then.len(), 1);
-            assert_eq!(waiting[0].then[0].to, peer);
+            assert!(waiting[0].then.is_empty(), "no tell rides on the line");
             assert!(
-                waiting[0].text.contains("already messaged"),
+                waiting[0].text.contains("User named these teammates"),
                 "{}",
                 waiting[0].text
             );
@@ -14169,10 +13739,9 @@ sleep 1"#,
             restore_transcripts(&cfg);
             let waiting = inbox().lock().unwrap().get(&bot).cloned().unwrap();
             assert_eq!(waiting.len(), 1);
-            assert_eq!(waiting[0].then.len(), 1);
-            assert_eq!(waiting[0].then[0].to, peer);
+            assert!(waiting[0].then.is_empty(), "no tell rides on the line");
             assert!(
-                waiting[0].text.contains("already messaged"),
+                waiting[0].text.contains("User named these teammates"),
                 "{}",
                 waiting[0].text
             );
@@ -14382,9 +13951,9 @@ sleep 1"#,
         });
     }
 
-    /// A queued `@` stays on the user line, and a user tell already in the
-    /// target inbox comes back on the tell list. Neither is reported as sent
-    /// unless it is still going out.
+    /// A queued line that `@` names a bot comes back with the hint and nothing
+    /// to send, and a user tell already in the target inbox comes back on the
+    /// tell list. Neither is reported as sent unless it is still going out.
     #[test]
     fn a_restart_keeps_queued_mentions_and_user_tells() {
         paths::testing::with_home("restore-mention", || {
@@ -14399,8 +13968,6 @@ sleep 1"#,
             let line_text = format!("봐줘 @{peer}");
             let line = crate::transcript::push_user(&bot, "user", &line_text);
             crate::transcript::set_queued(&bot, &line.id, true);
-            let then = named_tells(&line_text, &bot, &cfg.agents);
-            assert_eq!(then.len(), 1, "the mention did not name the peer");
             remember_tell(
                 &bot,
                 &PendingDelivery {
@@ -14409,7 +13976,7 @@ sleep 1"#,
                     msg_id: Some(line.id.clone()),
                     joins: true,
                     origin: TurnOrigin::user(),
-                    then,
+                    then: VecDeque::new(),
                     parked: false,
                 },
             );
@@ -14424,7 +13991,7 @@ sleep 1"#,
                     newline: true,
                     msg_id: Some(mentioned.id.clone()),
                     joins: false,
-                    origin: TurnOrigin::mention_tell(&bot),
+                    origin: TurnOrigin::reply_to(&bot),
                     then: VecDeque::new(),
                     parked: false,
                 },
@@ -14453,12 +14020,12 @@ sleep 1"#,
             let waiting = inbox().lock().unwrap().get(&bot).cloned().unwrap();
             assert_eq!(waiting.len(), 1);
             assert!(
-                waiting[0].text.contains(&peer) && waiting[0].text.contains("already messaged"),
+                waiting[0].text.contains(&peer) && waiting[0].text.contains("[crew system]"),
                 "{}",
                 waiting[0].text
             );
-            assert_eq!(waiting[0].then.len(), 1);
-            assert_eq!(waiting[0].then[0].to, peer);
+            assert!(waiting[0].then.is_empty(), "no tell rides on the line");
+            assert!(inbox_is_empty(&peer), "the named bot was not messaged");
 
             let tells = recovered_tells()
                 .lock()
@@ -14486,57 +14053,4 @@ sleep 1"#,
         });
     }
 
-    /// Dropping the teammates a queued line named has to stick across a
-    /// restart. The line still mentions them, and that must not bring the
-    /// tells back or claim they were already sent.
-    #[test]
-    fn a_dropped_mention_stays_dropped_after_restart() {
-        paths::testing::with_home("drop-named", || {
-            let bot = test_id("src");
-            let peer = test_id("dst");
-            let cfg = Config {
-                agents: vec![
-                    AgentConfig::new(bot.clone(), bot.clone(), vec!["claude".into()], None),
-                    AgentConfig::new(peer.clone(), peer.clone(), vec!["claude".into()], None),
-                ],
-            };
-            let line_text = format!("봐줘 @{peer}");
-            let line = crate::transcript::push_user(&bot, "user", &line_text);
-            crate::transcript::set_queued(&bot, &line.id, true);
-            let then = named_tells(&line_text, &bot, &cfg.agents);
-            assert_eq!(then.len(), 1);
-            if let Ok(mut map) = inbox().lock() {
-                map.entry(bot.clone()).or_default().push_back(PendingDelivery {
-                    text: crate::config::with_mention_hint(&line_text, &bot, &cfg.agents),
-                    newline: true,
-                    msg_id: Some(line.id.clone()),
-                    joins: true,
-                    origin: TurnOrigin::user(),
-                    then,
-                    parked: false,
-                });
-            }
-            remember_tell(
-                &bot,
-                &inbox().lock().unwrap().get(&bot).unwrap()[0].clone(),
-            );
-            drop_mention_followers(&bot);
-            clear_inbox(&bot);
-            recovered_tells().lock().unwrap().remove(&bot);
-            restore_transcripts(&cfg);
-            let waiting = inbox().lock().unwrap().get(&bot).cloned().unwrap();
-            assert_eq!(waiting.len(), 1);
-            assert!(waiting[0].then.is_empty(), "then {}", waiting[0].then.len());
-            assert!(
-                !waiting[0].text.contains("already messaged"),
-                "{}",
-                waiting[0].text
-            );
-            assert!(waiting[0].text.contains(&peer));
-            crate::transcript::drop_agent(&bot);
-            crate::transcript::drop_agent(&peer);
-            drop_waits(&bot);
-            drop_waits(&peer);
-        });
-    }
 }

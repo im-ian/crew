@@ -1,10 +1,3 @@
-use crate::config::AgentConfig;
-
-/// 1:1 `@teammate` ids that should receive a real `tell` (not the current bot).
-pub fn one_on_one_tell_targets(text: &str, self_id: &str, roster: &[AgentConfig]) -> Vec<String> {
-    crate::config::mentioned_teammate_ids(text, self_id, roster)
-}
-
 /// How many `crew tell`s a single user message may set off, one after another.
 /// Each tell costs a real CLI turn, so this is the last stop on a chain that
 /// would run on forever; `relay` stops a bot repeating itself before that.
@@ -49,10 +42,12 @@ impl TurnOrigin {
         }
     }
 
-    pub fn mention_tell(current_agent: &str) -> Self {
+    /// A turn whose reply is copied to `chat`, a bot that did not ask for it.
+    #[cfg(test)]
+    pub fn reply_to(chat: &str) -> Self {
         Self {
             from: "user".into(),
-            reply_agent: Some(current_agent.to_string()),
+            reply_agent: Some(chat.to_string()),
             ..Self::default()
         }
     }
@@ -140,8 +135,8 @@ pub fn postback_targets(origin: &TurnOrigin, speaker: &str) -> Postback {
 }
 
 /// The bot to wake with the speaker's reply: one that ran `crew tell` itself
-/// and is waiting on the answer. A user's @mention, or a reply passed on to the
-/// chat a chain started in, waits for that chat's next prompt instead.
+/// and is waiting on the answer. A reply passed on to the chat a chain started
+/// in waits for that chat's next prompt instead.
 pub fn waiting_asker(origin: &TurnOrigin, speaker: &str) -> Option<String> {
     postback_targets(origin, speaker)
         .agent
@@ -156,14 +151,6 @@ pub fn relay_exhausted(origin: &TurnOrigin) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn roster() -> Vec<AgentConfig> {
-        vec![
-            AgentConfig::new("alpha".into(), "Alpha".into(), vec!["cat".into()], None),
-            AgentConfig::new("beta".into(), "Beta".into(), vec!["cat".into()], None),
-            AgentConfig::new("gamma".into(), "춘식이".into(), vec!["cat".into()], None),
-        ]
-    }
 
     fn bot_hop(parent: &TurnOrigin) -> TurnOrigin {
         inherit_origin(
@@ -192,27 +179,13 @@ mod tests {
     fn only_the_bot_that_told_waits_for_the_reply() {
         let told = bot_hop(&TurnOrigin::user());
         assert_eq!(waiting_asker(&told, "gamma").as_deref(), Some("beta"));
-        assert_eq!(
-            waiting_asker(&TurnOrigin::mention_tell("alpha"), "beta"),
-            None
-        );
-        // The user @mentioned beta in alpha's chat and beta passed it on. The
-        // reply goes to alpha's chat, but alpha did not run the tell, so it is
-        // not woken; beta is not woken either, since the reply is not sent to it.
-        let passed = bot_hop(&TurnOrigin::mention_tell("alpha"));
+        assert_eq!(waiting_asker(&TurnOrigin::reply_to("alpha"), "beta"), None);
+        // A reply goes to alpha's chat, but alpha did not run the tell, so it
+        // is not woken; beta is not woken either, since the reply is not sent
+        // to it.
+        let passed = bot_hop(&TurnOrigin::reply_to("alpha"));
         assert_eq!(passed.reply_agent.as_deref(), Some("alpha"));
         assert_eq!(waiting_asker(&passed, "gamma"), None);
-    }
-
-    #[test]
-    fn one_on_one_tells_skip_self() {
-        let r = roster();
-        assert_eq!(
-            one_on_one_tell_targets("please @beta and @gamma", "alpha", &r),
-            vec!["beta", "gamma"]
-        );
-        assert!(one_on_one_tell_targets("no mentions", "alpha", &r).is_empty());
-        assert!(one_on_one_tell_targets("email me@beta.com", "alpha", &r).is_empty());
     }
 
     #[test]
@@ -242,14 +215,14 @@ mod tests {
         let user = origin_from_envelope("[crew from:user]\nhello");
         let merged = inherit_origin(None, user);
         assert!(merged.reply_agent.is_none());
-        let parent = TurnOrigin::mention_tell("alpha");
+        let parent = TurnOrigin::reply_to("alpha");
         let merged = inherit_origin(Some(&parent), origin_from_envelope("[crew from:user]\nhey"));
         assert_eq!(merged.reply_agent.as_deref(), Some("alpha"));
     }
 
     #[test]
     fn postback_skips_speaker_and_user() {
-        let mention = TurnOrigin::mention_tell("alpha");
+        let mention = TurnOrigin::reply_to("alpha");
         assert_eq!(
             postback_targets(&mention, "beta"),
             Postback {

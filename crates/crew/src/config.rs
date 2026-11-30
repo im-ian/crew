@@ -1359,7 +1359,7 @@ pub fn team_rules_for(
         "A `[crew system]` note that starts with `Shared memory` holds the live teammate list, your live name, the user's name, and the notes every bot shares. It is current and wins over any teammate list in these instructions, also after a compact: use the note. `crew share show` prints it. To add a shared note, run `crew share append <<'EOF'` with one short line, then `EOF`; to replace the notes, run `crew share show`, then `crew share set <<'EOF'` with the notes only (Crew writes the teammate list). Do not copy the teammate list into your own memory, and do not save secrets there. In a group, the note also has a `# Group memory` section: add to it with `crew group memory append <<'EOF'`, or replace it with `crew group memory show`, then `crew group memory set <<'EOF'` with the whole new notes.\n",
     );
     s.push_str(
-        "A teammate is written `@<id>`, and Crew shows it as their name. Name one in your reply the same way, with a space or punctuation right after the id; do not write the name before or after the id: `@bot-3(Name)` shows the name twice. Naming sends nothing. When the user writes one, they are naming a teammate for YOU: stay in this session and, if you need them, actually run `crew tell <id> <text>` (crew is on PATH, CREW_AGENT_ID is set). Do not ask the user to switch chats. Do not pretend. Named teammates are asked after you finish, in the order written, and so is a tell you run: after `crew tell`, end your turn; do not wait, sleep, or check for the reply. A working teammate gets a tell when its turn ends, which can take many minutes. For stop, cancel, or hold, run `crew tell --now <id> <text>`: it stops their turn and they start on yours. For a rule or news that needs no answer, run `crew tell --fyi <id> <text>`: they read it with their next message, it starts no turn, and nothing comes back. The result of work a teammate gave you is not news: report it in your reply or a plain `crew tell`, not `--fyi`. A rule the whole group keeps goes in group memory. A group is written `#<group-id>`, and Crew shows it as the group's name; when the user writes one, it names the group the work belongs to and messages no one, and a note under their message gives its bots, folder, and memory.\n",
+        "A teammate is written `@<id>`, and Crew shows it as their name. Name one in your reply the same way, with a space or punctuation right after the id; do not write the name before or after the id: `@bot-3(Name)` shows the name twice. Naming sends nothing, and Crew does not pass the user's message to a teammate they name. When the user writes one, they are naming a teammate for YOU: stay in this session and, if you need them, actually run `crew tell <id> <text>` (crew is on PATH, CREW_AGENT_ID is set). Do not ask the user to switch chats. Do not pretend. A tell you run goes out after you finish: after `crew tell`, end your turn; do not wait, sleep, or check for the reply. A working teammate gets a tell when its turn ends, which can take many minutes. For stop, cancel, or hold, run `crew tell --now <id> <text>`: it stops their turn and they start on yours. For a rule or news that needs no answer, run `crew tell --fyi <id> <text>`: they read it with their next message, it starts no turn, and nothing comes back. The result of work a teammate gave you is not news: report it in your reply or a plain `crew tell`, not `--fyi`. A rule the whole group keeps goes in group memory. A group is written `#<group-id>`, and Crew shows it as the group's name; when the user writes one, it names the group the work belongs to and messages no one, and a note under their message gives its bots, folder, and memory.\n",
     );
     if let Some(note) = background_note(agent) {
         s.push_str(note);
@@ -1465,7 +1465,7 @@ pub fn roster_update_text(
     folder: Option<&crate::groups::SidebarGroup>,
 ) -> String {
     format!(
-        "You are `{}` ({}). {} A teammate is written `@<id>`; write them that way too, with no name before or after the id. When the user writes one they are naming a teammate for YOU: stay in this session and, if you need them, actually run `crew tell <id> <text>`. Do not ask the user to switch chats. Do not pretend.",
+        "You are `{}` ({}). {} A teammate is written `@<id>`; write them that way too, with no name before or after the id. When the user writes one they are naming a teammate for YOU, and Crew does not pass the message on: stay in this session and, if you need them, actually run `crew tell <id> <text>`. Do not ask the user to switch chats. Do not pretend.",
         agent.id,
         agent.display_name(),
         teammates_sentence(agent, roster, folder)
@@ -1617,7 +1617,7 @@ pub fn with_mention_hint(text: &str, self_id: &str, roster: &[AgentConfig]) -> S
     let ids = mentioned_teammate_ids(scan, self_id, roster);
     if !ids.is_empty() {
         notes.push(format!(
-            "User already messaged teammates via crew: {}. They have this request. Stay in this session. Do not ask the user to switch chats. Do not pretend.",
+            "User named these teammates: {}. Crew does not send them this message. If they need it, run `crew tell <id> <text>` yourself. Stay in this session. Do not ask the user to switch chats. Do not pretend.",
             ids.join(", ")
         ));
     }
@@ -3814,7 +3814,10 @@ mod tests {
         assert!(hinted.starts_with("ping @Beta please"));
         assert!(hinted.contains("[crew system]"));
         assert!(hinted.contains("beta"));
-        assert!(hinted.contains("already messaged teammates"));
+        assert!(hinted.contains("User named these teammates: beta"));
+        assert!(hinted.contains("Crew does not send them this message"));
+        assert!(hinted.contains("run `crew tell <id> <text>` yourself"));
+        assert!(!hinted.contains("already messaged"), "{hinted}");
         assert_eq!(with_mention_hint("no mentions", "alpha", &roster), "no mentions");
         let quoted = "[crew reply:1-2 from:beta]\nask @beta later\n\njust thinking";
         assert_eq!(with_mention_hint(quoted, "alpha", &roster), quoted);
@@ -4005,7 +4008,8 @@ mod tests {
         assert!(rules.contains("`crew group list` prints each group's id, name, and bots"));
         assert!(rules.contains("do not only claim you renamed yourself, created something, or scheduled it"));
         assert!(!rules.contains("crew channel"));
-        assert!(rules.contains("in the order written"));
+        assert!(rules.contains("Crew does not pass the user's message to a teammate they name"));
+        assert!(!rules.contains("in the order written"));
         assert!(rules.contains("after `crew tell`, end your turn"));
         assert!(rules.contains("crew tell --now <id>"));
         assert!(rules.contains("crew tell --fyi <id>"));
