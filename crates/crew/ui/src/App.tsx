@@ -1281,6 +1281,7 @@ export function App() {
         onInstallUpdate={askInstall}
         remotes={crew.remotes}
         agents={crew.agents}
+        groups={crew.groups}
         onSetRemote={crew.setRemote}
         onLeaveRemote={(alias) => {
           setLeaveAlias(alias);

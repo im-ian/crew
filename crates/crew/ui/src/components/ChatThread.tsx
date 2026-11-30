@@ -61,6 +61,7 @@ import {
 import { routineSwitchName } from "../routineNote";
 import { queueActions, userLineAppearance } from "../sendGate";
 import { isSelfMentionDelivery, mentionRuns, mentionText } from "../mentions";
+import { SecretCard } from "./SecretCard";
 import { MentionRunsView } from "./MentionChip";
 import { focusField, MentionField } from "./MentionField";
 import { clockLabels, messageClockParts } from "../clock";
@@ -1895,6 +1896,15 @@ function Incoming({
             agents={agents}
             asker={agent?.id ?? null}
             onAnswer={onAnswerChoice}
+          />
+        ) : null}
+        {m.secret ? (
+          <SecretCard
+            key={m.secret.id}
+            card={m.secret}
+            agentId={m.from}
+            messageId={m.id}
+            asker={agent?.name ?? m.from}
           />
         ) : null}
         <ApprovalCard

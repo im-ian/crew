@@ -9331,3 +9331,204 @@ html[data-theme="light"] .archive-badge.is-open { color: #1a7f37; }
   .archive-grid { grid-template-columns: repeat(3, 1fr); }
 }
 .archive-day { display: flex; flex-direction: column; gap: var(--space-6); }
+
+/* ── Secrets (docs/design/secrets.md) ─────────────────────────────────
+   The card a bot's request opens in the chat, and Settings › 시크릿.
+   A value never shows; names are the mono pills. */
+.secret-card .choice-head { gap: var(--space-8); }
+.secret-lock {
+  display: grid; place-items: center; flex: none;
+  width: 26px; height: 26px; border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--working) 16%, transparent); color: var(--working);
+}
+.secret-for { padding: 0 var(--space-16) var(--space-10); color: var(--muted); font-size: var(--text-sm); }
+.secret-fields { display: grid; gap: var(--space-10); padding: 0 var(--space-16) var(--space-12); }
+.secret-field { display: grid; gap: var(--space-6); }
+.secret-label { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; min-width: 0; }
+.secret-label code {
+  font: 600 12.5px var(--mono); color: var(--ink); background: var(--chip);
+  border-radius: 5px; padding: 1px 6px;
+}
+.secret-input { position: relative; display: block; }
+.secret-input .textin { width: 100%; box-sizing: border-box; padding-right: 40px; }
+.secret-eye {
+  position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+  width: 30px; height: 30px; display: grid; place-items: center;
+  border: 0; border-radius: var(--radius-md); background: transparent; color: var(--muted); cursor: pointer;
+}
+.secret-eye:hover { background: var(--hover); color: var(--ink); }
+
+/* 보관: the switch is the accordion; who may use it and the Keychain open under it. */
+.secret-more {
+  margin: 0 var(--space-16) var(--space-12); padding: var(--space-10) var(--space-12);
+  border: 1px solid var(--line); border-radius: var(--radius-md);
+}
+.secret-keep { display: flex; align-items: center; justify-content: space-between; gap: var(--space-12); cursor: pointer; }
+.secret-keep > span { display: grid; gap: 1px; min-width: 0; }
+.secret-keep b { font-weight: 500; font-size: var(--text-md); }
+.secret-keep.is-main b { font-size: var(--text-lg); }
+.secret-keep em { font-style: normal; color: var(--muted); font-size: var(--text-sm); }
+.secret-keep .switch { flex: none; }
+.secret-fold-in .secret-keep { padding: var(--space-10); border: 1px solid var(--line); border-radius: var(--radius-md); }
+.secret-fold {
+  display: grid; grid-template-rows: 0fr; opacity: 0;
+  transition: grid-template-rows 0.26s ease, opacity 0.2s ease;
+}
+.secret-more.is-on .secret-fold { grid-template-rows: 1fr; opacity: 1; }
+.secret-fold-in { min-height: 0; overflow: hidden; display: grid; gap: var(--space-12); }
+.secret-fold-in > :first-child { margin-top: var(--space-12); }
+.secret-opt { display: grid; gap: var(--space-6); }
+.secret-opt > span { font-size: var(--text-sm); color: var(--muted); }
+.secret-card .seg { width: 100%; box-sizing: border-box; }
+
+.secret-safe {
+  display: flex; align-items: center; gap: var(--space-8);
+  margin: 0 var(--space-16) var(--space-12); padding: var(--space-8) var(--space-10);
+  border-radius: var(--radius-md); background: color-mix(in srgb, var(--ink) 5%, transparent);
+  color: var(--muted); font-size: var(--text-sm);
+}
+.secret-safe > svg { flex: none; color: var(--idle); }
+.secret-info {
+  position: relative; margin-left: auto; flex: none; display: grid; place-items: center;
+  width: 24px; height: 24px; border: 0; border-radius: 50%; background: transparent; color: var(--muted); cursor: help;
+}
+.secret-info:hover, .secret-info:focus-visible { color: var(--ink); background: var(--hover); }
+.secret-tip {
+  position: absolute; right: -6px; bottom: calc(100% + 8px); z-index: 5; width: 240px;
+  padding: var(--space-8) var(--space-10); border-radius: var(--radius-md);
+  background: var(--ink); color: var(--bg); font-size: var(--text-sm); line-height: 1.45; text-align: left;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+  opacity: 0; transform: translateY(4px); pointer-events: none; transition: opacity 0.15s, transform 0.15s;
+}
+.secret-info:hover .secret-tip, .secret-info:focus .secret-tip { opacity: 1; transform: none; }
+.secret-error, .vault-error { margin: 0 var(--space-16) var(--space-10); color: var(--blocked); font-size: var(--text-sm); }
+.vault-error { margin: 0; }
+/* 거절 sits beside .choice-submit with the same type and size. */
+.secret-deny {
+  border: 0; border-radius: var(--radius-sm); padding: var(--space-6) var(--space-10);
+  font: inherit; font-size: var(--text-md); background: var(--chip); color: var(--ink); cursor: pointer;
+}
+.secret-deny:disabled { opacity: 0.5; cursor: default; }
+.secret-done {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6) var(--space-10);
+  padding: 0 var(--space-16) var(--space-12); color: var(--muted); font-size: var(--text-sm);
+}
+.secret-short { margin: 0 var(--space-16) var(--space-12); color: var(--blocked); font-size: var(--text-sm); }
+.secret-card, .vault, .vm-dialog { word-break: keep-all; overflow-wrap: anywhere; }
+
+/* Settings › 시크릿: tabs, search and one list; the rest in a dialog. */
+.vault { display: grid; gap: var(--space-12); }
+.vault-top { display: flex; align-items: center; justify-content: space-between; gap: var(--space-10); flex-wrap: wrap; }
+.vault-tabs { display: flex; gap: 2px; }
+.vault-tabs button {
+  border: 0; background: transparent; color: var(--muted); font: inherit; font-size: var(--text-md);
+  padding: 6px 11px; border-radius: var(--radius-pill); cursor: pointer; white-space: nowrap;
+}
+.vault-tabs button span { color: var(--faint); margin-left: 3px; }
+.vault-tabs button:hover { color: var(--ink); }
+.vault-tabs button.on { background: var(--chip); color: var(--ink); font-weight: 600; }
+.vault-actions { display: flex; align-items: center; gap: var(--space-8); }
+.vault-search { position: relative; display: block; }
+.vault-search svg { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--muted); }
+.vault-search input {
+  width: 170px; height: var(--btn-h-sm); box-sizing: border-box; padding: 0 10px 0 30px;
+  border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--field);
+  color: var(--ink); font: inherit; font-size: var(--text-md);
+}
+.vault-new { position: relative; }
+.vault-new-btn {
+  display: inline-flex; align-items: center; gap: 4px; height: var(--btn-h-sm); padding: 0 12px;
+  border: 0; border-radius: var(--radius-pill); background: var(--ink); color: var(--bg);
+  font: inherit; font-size: var(--text-md); font-weight: var(--btn-weight); cursor: pointer; white-space: nowrap;
+}
+.vault-menu {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 10; min-width: 140px; padding: 4px;
+  display: grid; border: 1px solid var(--line); border-radius: var(--radius-md);
+  background: var(--elevated); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+}
+.vault-menu > button {
+  text-align: left; border: 0; background: transparent; color: var(--ink);
+  font: inherit; font-size: var(--text-md); padding: 8px 10px; border-radius: 6px; cursor: pointer;
+}
+.vault-menu > button:hover { background: var(--hover); }
+.vault-list { display: grid; border: 1px solid var(--line); border-radius: var(--radius-lg); overflow: hidden; }
+.vault-row {
+  display: flex; align-items: center; gap: var(--space-12); width: 100%; padding: 10px 14px;
+  border: 0; background: transparent; color: var(--ink); font: inherit; text-align: left; cursor: pointer;
+}
+.vault-row + .vault-row { border-top: 1px solid var(--line); }
+.vault-row:hover { background: var(--hover); }
+.vault-row > svg { flex: none; color: var(--faint); }
+.vault-row-main { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.vault-row-main b { font-size: var(--text-lg); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vault-row-main b.mono { font-family: var(--mono); font-size: 13px; }
+.vault-row-main span { color: var(--muted); font-size: var(--text-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vault-tile {
+  width: 30px; height: 30px; flex: none; display: grid; place-items: center;
+  border-radius: 8px; background: var(--chip); color: #fff; font-weight: 700; font-size: 14px;
+}
+.vault-tile.is-key { color: var(--muted); }
+.vault-tile.is-big { width: 36px; height: 36px; border-radius: 10px; font-size: 16px; }
+.vault-empty, .vault-none {
+  display: grid; justify-items: center; text-align: center; gap: var(--space-6);
+  padding: 32px 20px; border: 1px solid var(--line); border-radius: var(--radius-lg);
+}
+.vault-empty b, .vault-none b { font-size: var(--text-lg); }
+.vault-empty p { margin: 0; color: var(--muted); font-size: var(--text-md); max-width: 340px; }
+.vault-empty-acts { display: flex; gap: var(--space-8); margin-top: var(--space-8); flex-wrap: wrap; justify-content: center; }
+
+/* The item dialog: a label–value table; 편집 swaps the same rows for fields. */
+.modal.vm-modal { z-index: 60; }
+.vm-dialog { width: min(440px, calc(100% - 40px)); display: grid; gap: var(--space-14, 14px); }
+.vm-head { display: flex; align-items: center; gap: var(--space-10); }
+.vm-title { flex: 1; min-width: 0; display: grid; gap: 3px; }
+.vm-title b { font-size: var(--text-xl); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vm-title b.mono { font-family: var(--mono); font-size: 15px; }
+.vm-names code { font-size: 11px; }
+.vm-names-new { color: var(--muted); font-size: var(--text-sm); }
+.vm-names-new .secret-label { margin-left: 4px; }
+.vm-x {
+  width: 30px; height: 30px; flex: none; display: grid; place-items: center;
+  border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer;
+}
+.vm-x:hover { background: var(--hover); color: var(--ink); }
+.vm-table { display: grid; border: 1px solid var(--line); border-radius: var(--radius-lg); overflow: hidden; }
+.vm-tr {
+  display: grid; grid-template-columns: 96px minmax(0, 1fr); align-items: center; gap: var(--space-10);
+  min-height: 46px; padding: 8px 14px; box-sizing: border-box;
+}
+.vm-tr + .vm-tr { border-top: 1px solid var(--line); }
+.vm-k { color: var(--muted); font-size: var(--text-sm); }
+.vm-v { min-width: 0; display: flex; align-items: center; gap: var(--space-8); font-size: var(--text-lg); }
+.vm-v > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vm-v > .textin, .vm-v > .secret-input, .vm-v > .seg, .vm-v > .vm-scope { flex: 1; width: 100%; box-sizing: border-box; max-width: none; }
+.vm-v .seg button { padding: 6px 0; }
+.vm-scope { display: grid; gap: var(--space-6); }
+.vm-out { margin-left: auto; flex: none; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 6px; color: var(--muted); }
+.vm-out:hover { background: var(--hover); color: var(--ink); }
+.vm-dots { letter-spacing: 1px; }
+.vm-name { font: 600 13px var(--mono); }
+.vm-meta { margin: -6px 2px 0; color: var(--faint); font-size: var(--text-sm); }
+.vm-updated { color: var(--idle); }
+.vm-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-8); min-height: 32px; }
+.vm-left { display: flex; align-items: center; }
+.vm-right { display: flex; gap: var(--space-8); margin-left: auto; }
+.vm-right .sm { border-radius: var(--radius-pill); padding: 0 16px; }
+.vm-remove, .vm-remove-no {
+  border: 0; background: transparent; font: inherit; font-size: var(--text-md); cursor: pointer; padding: 4px 2px;
+}
+.vm-remove { color: var(--blocked); font-weight: 600; }
+.vm-remove-no { color: var(--muted); }
+.vm-confirm { display: inline-flex; align-items: center; gap: var(--space-8); font-size: var(--text-md); }
+
+@media (max-width: 640px) {
+  .vault-top { display: grid; }
+  .vault-actions { width: 100%; }
+  .vault-search { flex: 1; }
+  .vault-search input { width: 100%; height: 36px; }
+  .vault-new-btn { height: 36px; }
+  .vault-row { min-height: 56px; padding: 12px 14px; }
+  .vm-dialog[data-mode="edit"] .vm-tr { grid-template-columns: 1fr; gap: var(--space-6); padding: 10px 14px; }
+  .vm-right .sm { height: 38px; padding: 0 18px; }
+}
+@media (prefers-reduced-motion: reduce) { .secret-fold { transition: none; } }

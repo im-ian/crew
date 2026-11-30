@@ -1,0 +1,171 @@
+/**
+ * @vitest-environment happy-dom
+ */
+import { act, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { translate } from "../i18n";
+import type { AccountInfo, AgentInfo, SecretInfo } from "../types";
+import { SecretSettings } from "./SecretSettings";
+
+vi.mock("../LocaleContext", () => {
+  const t = (key: Parameters<typeof translate>[1], vars?: Parameters<typeof translate>[2]) =>
+    translate("ko", key, vars);
+  return { useLocale: () => ({ locale: "ko", t }), useT: () => t };
+});
+
+const account: AccountInfo = {
+  key: "bot/b1/GITHUB_PW",
+  domains: ["github.com"],
+  scope: { kind: "bot", id: "b1" },
+  storage: "saved",
+  user_name: "GITHUB_ID",
+  user: "ian@acme.dev",
+  pass_name: "GITHUB_PW",
+};
+const token: SecretInfo = {
+  name: "API_KEY",
+  scope: { kind: "all" },
+  storage: "keychain",
+  domains: ["api.example.com"],
+  created_at: 1,
+  short: false,
+};
+const calls = {
+  secretList: vi.fn(async () => ({
+    secrets: [
+      { ...token },
+      { name: "GITHUB_PW", scope: account.scope, storage: "saved", domains: ["github.com"], created_at: 1, short: false, account: "GITHUB_PW" },
+      { name: "GITHUB_ID", scope: account.scope, storage: "saved", domains: ["github.com"], created_at: 1, short: false, shown: "ian@acme.dev" },
+    ] as SecretInfo[],
+    accounts: [account],
+  })),
+  accountPut: vi.fn(async (_a: unknown) => account),
+  accountForget: vi.fn(async (_k: string) => {}),
+  secretPut: vi.fn(async (_a: unknown) => token),
+  secretForget: vi.fn(async (_n: string, _s: string) => {}),
+};
+vi.mock("../api", () => ({
+  api: {
+    secretList: () => calls.secretList(),
+    accountPut: (a: unknown) => calls.accountPut(a),
+    accountForget: (k: string) => calls.accountForget(k),
+    secretPut: (a: unknown) => calls.secretPut(a),
+    secretForget: (n: string, s: string) => calls.secretForget(n, s),
+  },
+  errMsg: (e: unknown) => String(e),
+}));
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let root: Root | undefined;
+let host: HTMLDivElement | undefined;
+const agents = [{ id: "b1", name: "구현" } as AgentInfo];
+
+async function mount(node: ReactNode) {
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => root?.render(node));
+}
+
+beforeEach(() => Object.values(calls).forEach((f) => f.mockClear()));
+afterEach(() => {
+  act(() => root?.unmount());
+  host?.remove();
+  document.body.innerHTML = "";
+});
+
+function type(input: Element | null | undefined, value: string) {
+  if (!(input instanceof HTMLInputElement)) throw new Error("no field");
+  const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  act(() => {
+    set?.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+const rows = () => [...document.querySelectorAll(".vault-row")].map((r) => r.querySelector("b")?.textContent);
+const button = (label: string) =>
+  [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === label);
+
+describe("SecretSettings", () => {
+  it("lists an account once and the other secrets by name", async () => {
+    await mount(<SecretSettings agents={agents} groups={[]} />);
+    expect(rows()).toEqual(["github.com", "API_KEY"]);
+    expect(document.querySelector(".vault-row span span")?.textContent).toBe("ian@acme.dev");
+    expect(document.body.textContent).not.toContain("hunter");
+  });
+
+  it("filters by tab and by search", async () => {
+    await mount(<SecretSettings agents={agents} groups={[]} />);
+    act(() => button("환경 값 1")?.click());
+    expect(rows()).toEqual(["API_KEY"]);
+    act(() => button("전체 2")?.click());
+    type(document.querySelector(".vault-search input"), "ian");
+    expect(rows()).toEqual(["github.com"]);
+    type(document.querySelector(".vault-search input"), "zzz");
+    expect(document.querySelector(".vault-none")?.textContent).toContain("'zzz' 검색 결과가 없어요");
+  });
+
+  it("opens an account as a table, and edits it in place keeping the password", async () => {
+    await mount(<SecretSettings agents={agents} groups={[]} />);
+    act(() => document.querySelector<HTMLButtonElement>(".vault-row")?.click());
+    const dialog = document.querySelector(".vm-dialog");
+    expect(dialog?.getAttribute("data-mode")).toBe("view");
+    expect(dialog?.textContent).toContain("봇 · 구현");
+    expect(dialog?.textContent).toContain("Crew에 보관");
+    act(() => button("편집")?.click());
+    expect(dialog?.getAttribute("data-mode")).toBe("edit");
+    type(dialog?.querySelector('input[aria-label="사용자 이름"]'), "ian@new.dev");
+    await act(async () => button("저장")?.click());
+    expect(calls.accountPut).toHaveBeenCalledWith({
+      old: "bot/b1/GITHUB_PW",
+      domains: ["github.com"],
+      about: null,
+      scope: "bot/b1",
+      storage: "saved",
+      userName: "GITHUB_ID",
+      user: "ian@new.dev",
+      passName: "GITHUB_PW",
+      pass: null,
+    });
+    expect(dialog?.getAttribute("data-mode")).toBe("view");
+  });
+
+  it("adds an account named from its site", async () => {
+    await mount(<SecretSettings agents={agents} groups={[]} />);
+    act(() => button("새 항목")?.click());
+    act(() => button("계정")?.click());
+    const dialog = document.querySelector(".vm-dialog");
+    type(dialog?.querySelector('input[aria-label="웹사이트"]'), "gitlab.acme.dev");
+    expect(dialog?.textContent).toContain("GITLAB_ID");
+    type(dialog?.querySelector('input[aria-label="사용자 이름"]'), "deploy-bot");
+    type(dialog?.querySelector('input[aria-label="비밀번호"]'), "s3cret-pass");
+    await act(async () => button("추가")?.click());
+    expect(calls.accountPut).toHaveBeenCalledWith(
+      expect.objectContaining({ old: null, domains: ["gitlab.acme.dev"], userName: "GITLAB_ID", passName: "GITLAB_PW", pass: "s3cret-pass", scope: "all", storage: "saved" }),
+    );
+  });
+
+  it("refuses a name a bot could not ask by", async () => {
+    await mount(<SecretSettings agents={agents} groups={[]} />);
+    act(() => button("새 항목")?.click());
+    act(() => button("환경 값")?.click());
+    const dialog = document.querySelector(".vm-dialog");
+    type(dialog?.querySelector('input[aria-label="이름"]'), "1bad");
+    type(dialog?.querySelector('input[aria-label="값"]'), "value-123");
+    await act(async () => button("추가")?.click());
+    expect(calls.secretPut).not.toHaveBeenCalled();
+    expect(dialog?.textContent).toContain("이름은 대문자");
+  });
+
+  it("asks once before removing", async () => {
+    await mount(<SecretSettings agents={agents} groups={[]} />);
+    act(() => document.querySelectorAll<HTMLButtonElement>(".vault-row")[1]?.click());
+    act(() => button("제거")?.click());
+    expect(calls.secretForget).not.toHaveBeenCalled();
+    expect(document.querySelector(".vm-confirm")?.textContent).toContain("정말 제거할까요?");
+    await act(async () => document.querySelector<HTMLButtonElement>(".vm-confirm .vm-remove")?.click());
+    expect(calls.secretForget).toHaveBeenCalledWith("API_KEY", "all");
+  });
+});
