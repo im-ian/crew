@@ -9,6 +9,7 @@ import {
 } from "react";
 import { watchHoldsSend } from "./watchView";
 import { api, errMsg, newestOnly, oneAtATime } from "./api";
+import { missStreak } from "./connGrace";
 import {
   applyStop,
   heldFor,
@@ -204,6 +205,7 @@ export function useCrew() {
   const pollMessages = useRef(oneAtATime()).current;
   const pollPing = useRef(oneAtATime()).current;
   const pollList = useRef(oneAtATime()).current;
+  const pingMisses = useRef(missStreak()).current;
   const groupsRef = useRef<RailLayout>({ groups, ungrouped, order });
   groupsRef.current = order ? { groups, ungrouped, order } : { groups, ungrouped };
   const groupsLoaded = useRef(false);
@@ -1802,19 +1804,23 @@ export function useCrew() {
       }
     }
     async function tickList() {
+      const sent = Date.now();
       try {
         await api.daemonPing();
       } catch (err) {
-        lost(err);
+        if (pingMisses.miss(sent, Date.now())) lost(err);
         void refreshGroups();
         return;
       }
       if (cancelled) return;
+      pingMisses.ok();
       setConnected(true);
       setConnDetail(t("conn.ok"));
       // Not awaited: a list stuck on a daemon that stopped answering must not
       // hold the ping, which is what notices and brings a dead daemon back.
-      void pollList(refreshList).catch(lost);
+      // The ping just answered, so a failed list is not a lost daemon. Put
+      // on the banner, a slow list or a bug in reading it said "cannot connect".
+      void pollList(refreshList).catch((err) => console.error("refreshList", err));
       void refreshGroups();
       if (Date.now() - archivedSyncedAt.current > ARCHIVED_SYNC_MS) {
         archivedSyncedAt.current = Date.now();

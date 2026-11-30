@@ -3758,11 +3758,27 @@ pub async fn run() -> anyhow::Result<()> {
         }
     }
 
+    // Closed before the bots are stopped. That takes seconds with many of
+    // them, and a socket that still connects but is never read made every
+    // ping in those seconds time out: the window showed "cannot connect"
+    // through an update's restart instead of waiting for the new daemon,
+    // which a refused connect makes it do.
+    close_listener(listener, &paths::socket_path(), bound);
     shutdown_agents();
-    paths::remove_stale_socket();
     paths::remove_pid();
     let _ = events().send(Event::Shutdown);
     Ok(())
+}
+
+/// Stop taking connections and unlink the socket, unless another daemon has
+/// bound its own at the path since (issue #25): that one is not ours to remove.
+fn close_listener(listener: UnixListener, path: &std::path::Path, bound: (u64, u64)) {
+    drop(listener);
+    use std::os::unix::fs::MetadataExt;
+    let now = fs::metadata(path).ok().map(|m| (m.dev(), m.ino()));
+    if now == Some(bound) {
+        let _ = fs::remove_file(path);
+    }
 }
 
 fn spawn_status_ticker() {
@@ -6508,6 +6524,45 @@ fn wake_asker_inner(id: &str) {
 #[cfg(test)]
 mod daemon_tests {
     use super::*;
+
+    /// A daemon winding down refuses connections at once. Accepted into the
+    /// backlog and never read, the window's ping waited out its timeout and
+    /// showed the banner instead of waiting for the next daemon.
+    #[test]
+    fn a_closing_daemon_refuses_connections_and_unlinks_its_socket() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = std::env::temp_dir().join(format!("crew-close-{}-{}", std::process::id(), line!()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("crew.sock");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let listener = UnixListener::bind(&path).unwrap();
+        let meta = fs::metadata(&path).unwrap();
+        // Before: a connect goes through even though nobody accepts it.
+        assert!(std::os::unix::net::UnixStream::connect(&path).is_ok());
+        close_listener(listener, &path, (meta.dev(), meta.ino()));
+        assert!(!path.exists());
+        assert!(std::os::unix::net::UnixStream::connect(&path).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Someone else's socket at the path (issue #25) is left where it is.
+    #[test]
+    fn a_closing_daemon_leaves_another_daemons_socket() {
+        let dir = std::env::temp_dir().join(format!("crew-close-{}-{}", std::process::id(), line!()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("crew.sock");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let ours = UnixListener::bind(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        let theirs = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        close_listener(ours, &path, (0, 0));
+        assert!(path.exists());
+        assert!(std::os::unix::net::UnixStream::connect(&path).is_ok());
+        drop(theirs);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     /// A per-test id. The agent and pending-handoff maps are process-wide,
     /// so two tests sharing a key drain each other's state under the
