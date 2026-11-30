@@ -141,40 +141,45 @@ export const api = {
       attachments: (args.attachments ?? []).map((row) => row.map((a) => a.path)),
       attachmentNames: (args.attachments ?? []).map((row) => row.map((a) => a.name)),
     }),
-  /** Fill in or close a secret card. The value goes to the daemon and is never sent back. */
+  /** Fill in or close a secret card: one value per row, in order. Values go to the daemon and are never sent back. */
   secretAnswer: (args: {
     agent: string;
     messageId: string;
-    value: string;
+    values: string[];
     userValue?: string | null;
+    /** Kept only; a one-off is the asking bot's. */
     scope: "bot" | "group" | "all";
     storage: SecretStorage;
-    domains: string[];
+    /** Kept only: a Keychain copy too. */
+    keychain: boolean;
+    /** Each row's sites, in order. */
+    domains: string[][];
     closed?: boolean;
   }) =>
     invoke<void>("secret_answer", {
       agent: args.agent,
       messageId: args.messageId,
-      value: args.value,
+      values: args.values,
       userValue: args.userValue ?? null,
       scope: args.scope,
       storage: args.storage,
+      keychain: args.keychain,
       domains: args.domains,
       closed: args.closed ?? false,
     }),
-  /** Every secret and account, without values (a login id is shown). */
+  /** Every kept secret and account, without values (a login id is shown). One-offs are not listed. */
   secretList: () => invoke<{ secrets: SecretInfo[]; accounts: AccountInfo[] }>("secret_list"),
   /** `scope` as `bot/<id>`, `group/<id>`, or `all`. */
   secretForget: (name: string, scope: string) => invoke<void>("secret_forget", { name, scope }),
-  /** Keep it somewhere else. An account moves as one. */
-  secretUpdate: (name: string, scope: string, storage: SecretStorage) =>
-    invoke<SecretInfo>("secret_update", { name, scope, storage }),
-  /** Add a secret from Settings, or change one. Leave `value` out to keep the value it has. */
+  /** A Keychain copy, or none. An account does it as one. */
+  secretUpdate: (name: string, scope: string, keychain: boolean) =>
+    invoke<SecretInfo>("secret_update", { name, scope, keychain }),
+  /** Add a kept secret from Settings, or change one. Leave `value` out to keep the value it has. */
   secretPut: (args: {
     name: string;
     scope: string;
     about?: string | null;
-    storage: SecretStorage;
+    keychain: boolean;
     domains: string[];
     value?: string | null;
   }) =>
@@ -182,7 +187,7 @@ export const api = {
       name: args.name,
       scope: args.scope,
       about: args.about ?? null,
-      storage: args.storage,
+      keychain: args.keychain,
       domains: args.domains,
       value: args.value ?? null,
     }),
@@ -192,7 +197,7 @@ export const api = {
     domains: string[];
     about?: string | null;
     scope: string;
-    storage: SecretStorage;
+    keychain: boolean;
     userName: string;
     user: string;
     passName: string;
@@ -203,7 +208,7 @@ export const api = {
       domains: args.domains,
       about: args.about ?? null,
       scope: args.scope,
-      storage: args.storage,
+      keychain: args.keychain,
       userName: args.userName,
       user: args.user,
       passName: args.passName,

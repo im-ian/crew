@@ -11,10 +11,13 @@ pub enum Request {
     /// never holds the value. One already saved answers at once.
     SecretRequest {
         agent: String,
-        name: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        about: Option<String>,
-        /// A second field on the card, saved as its own secret: the login id.
+        /// One or more env names, one card row each.
+        names: Vec<String>,
+        /// What each is, by position: `abouts[i]` goes with `names[i]`.
+        #[serde(default)]
+        abouts: Vec<String>,
+        /// A login id above the value, saved under this name. Only with one
+        /// name; with a site the two make an account.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         user: Option<String>,
         #[serde(default)]
@@ -28,17 +31,23 @@ pub enum Request {
     SecretAnswer {
         agent: String,
         message_id: String,
+        /// One per card row, in order.
         #[serde(default)]
-        value: SecretValue,
+        values: Vec<SecretValue>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         user_value: Option<SecretValue>,
+        /// Kept only: `bot`, `group`, `all`. A one-off is the asking bot's.
         #[serde(default)]
         scope: String,
-        /// `memory` (gone when Crew restarts), `saved`, or `keychain`.
+        /// `memory` (one-off: this turn only) or `saved` (kept until deleted).
         #[serde(default)]
         storage: String,
+        /// Kept only: a Keychain copy too.
         #[serde(default)]
-        domains: Vec<String>,
+        keychain: bool,
+        /// Each row's sites, in order.
+        #[serde(default)]
+        domains: Vec<Vec<String>>,
         #[serde(default)]
         closed: bool,
     },
@@ -51,7 +60,7 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         about: Option<String>,
         #[serde(default)]
-        storage: String,
+        keychain: bool,
         #[serde(default)]
         domains: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -68,7 +77,7 @@ pub enum Request {
         /// `bot/<id>`, `group/<id>`, `all`.
         scope: String,
         #[serde(default)]
-        storage: String,
+        keychain: bool,
         user_name: String,
         user: String,
         pass_name: String,
@@ -93,12 +102,11 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scope: Option<String>,
     },
-    /// Settings: keep it somewhere else (`memory`, `saved`, `keychain`).
-    /// An account moves as one.
+    /// Settings: a Keychain copy, or none. An account does it as one.
     SecretUpdate {
         name: String,
         scope: String,
-        storage: String,
+        keychain: bool,
     },
     /// How much the pictures of question cards take; with `purge`, first
     /// remove those of cards no longer waiting (only the ones older than
@@ -857,6 +865,8 @@ pub struct ChatMessage {
     pub choice: Option<ChoiceCard>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret: Option<SecretCard>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_event: Option<SecretEvent>,
     /// Sent receipt of a user's @mention. The sentence was typed in this chat
     /// and forwarded to another bot, so a side chat must not speak it again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -939,34 +949,68 @@ pub enum SecretCardState {
     Closed,
 }
 
+/// One row of a secret card: an env name and what it is.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SecretField {
+    /// `GITHUB_PW`: shown first, and cannot be changed on the card.
+    pub name: String,
+    /// `GitHub 비밀번호`: shown after the name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
+    #[serde(default)]
+    pub domains: Vec<String>,
+}
+
 /// A secret card in a chat: what was asked, and once saved, how it was
 /// kept. Never a value.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SecretCard {
     pub id: String,
-    /// `GITHUB_PW`: shown first.
-    pub name: String,
-    /// `GitHub 비밀번호`: shown after the name.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub about: Option<String>,
-    /// The name of a login-id field above the value, when the bot asked for one.
+    pub fields: Vec<SecretField>,
+    /// The name of a login-id field above the one value, when the bot asked
+    /// for one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
-    #[serde(default)]
-    pub domains: Vec<String>,
     /// `bot`, `group`, or `all`: what the card starts on, then what was picked.
     pub scope: String,
     /// The bot's group, when it is in one: `group` needs it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
-    /// `memory`, `saved`, or `keychain`: what the card starts on, then what was picked.
+    /// `memory` (one-off, the default) or `saved`.
     #[serde(default)]
     pub storage: String,
     #[serde(default)]
+    pub keychain: bool,
+    #[serde(default)]
     pub state: SecretCardState,
-    /// Once saved: the value is shorter than output masking looks for.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub short: bool,
+    /// Once saved: the names whose values are shorter than output masking
+    /// looks for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub short: Vec<String>,
+}
+
+/// A line in a chat about a secret: `saved`, `deleted`, `updated`, `used`,
+/// `login_ok`, `login_failed`, `login_pending`. Never a value.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SecretEvent {
+    pub kind: String,
+    #[serde(default)]
+    pub names: Vec<String>,
+    /// A login's site, shown instead of the names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<String>,
+    /// `bot/<id>`, `group/<id>`, `all`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(default)]
+    pub keychain: bool,
+    pub at: u64,
+    /// For a use: where (`git github.com`, `curl api.github.com`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// For a use: how many values were masked in what came back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub masked: Option<u32>,
 }
 
 impl Request {
@@ -1352,6 +1396,7 @@ mod tests {
             approval: None,
             choice: None,
             secret: None,
+            secret_event: None,
             mention: false,
             answer: false,
         };

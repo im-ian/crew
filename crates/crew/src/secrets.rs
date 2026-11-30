@@ -3,12 +3,14 @@
 //!
 //! A value lives here and nowhere else: in this process's memory, and, when
 //! the user keeps it, in `secrets.enc` (AES-256-GCM, its key one Keychain
-//! item) or in a Keychain item of its own. Nothing in this module hands a
-//! value to a socket client; only a login id, which the user may see, is
-//! listed. What leaves the daemon goes through [`redact`] first, which turns
-//! any live value, and the forms it is commonly written in, into `•••`.
+//! item), with a Keychain copy of its own when asked. Nothing in this module
+//! hands a value to a socket client; only a login id, which the user may
+//! see, is listed. What leaves the daemon goes through [`redact`] first,
+//! which turns any live value, and the forms it is commonly written in,
+//! into `•••`.
 //!
-//! A secret stays until it is deleted. There is no expiry.
+//! A kept secret stays until it is deleted. One that is not kept is for the
+//! bot that asked, and goes when that turn ends.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -102,13 +104,13 @@ impl Scope {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum Storage {
-    /// This daemon's memory: gone when Crew restarts.
+    /// Not kept: this daemon's memory, for the bot that asked, until its
+    /// turn ends.
     #[default]
     Memory,
-    /// `secrets.enc` in the Crew home, encrypted with a key in the Keychain.
+    /// Kept: `secrets.enc` in the Crew home, encrypted with a key in the
+    /// Keychain, until deleted.
     Saved,
-    /// A Keychain item of its own.
-    Keychain,
 }
 
 impl Storage {
@@ -116,8 +118,7 @@ impl Storage {
         match text {
             "" | "memory" => Ok(Storage::Memory),
             "saved" => Ok(Storage::Saved),
-            "keychain" => Ok(Storage::Keychain),
-            other => bail!("unknown storage {other:?}: memory, saved, or keychain"),
+            other => bail!("unknown storage {other:?}: memory or saved"),
         }
     }
 
@@ -125,17 +126,21 @@ impl Storage {
         match self {
             Storage::Memory => "memory",
             Storage::Saved => "saved",
-            Storage::Keychain => "keychain",
         }
     }
 }
 
-/// A use of a secret, kept without its value.
+/// The last thing that happened to a secret, kept without its value.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SecretUse {
+pub struct SecretActivity {
+    /// `saved`, `updated`, `used`.
+    pub kind: String,
     pub at: u64,
-    pub agent: String,
-    pub how: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// For a use: which helper (`fill`, `git`, `curl`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub how: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub domain: Option<String>,
 }
@@ -149,6 +154,9 @@ pub struct SecretInfo {
     pub scope: Scope,
     #[serde(default)]
     pub storage: Storage,
+    /// A copy in a Keychain item of its own, besides `secrets.enc`.
+    #[serde(default)]
+    pub keychain: bool,
     #[serde(default)]
     pub domains: Vec<String>,
     pub created_at: u64,
@@ -162,7 +170,7 @@ pub struct SecretInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_used: Option<SecretUse>,
+    pub last_activity: Option<SecretActivity>,
 }
 
 /// A login: a site, an id the user may see, and a password never shown
@@ -176,14 +184,14 @@ pub struct AccountInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<String>,
     pub scope: Scope,
-    pub storage: Storage,
+    pub keychain: bool,
     /// `GITHUB_ID` and its value.
     pub user_name: String,
     pub user: String,
     /// `GITHUB_PW`; its value is never listed.
     pub pass_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_used: Option<SecretUse>,
+    pub last_activity: Option<SecretActivity>,
 }
 
 /// `GITHUB_PW`: what a bot names it, and what env would call it.
@@ -264,15 +272,28 @@ fn url_encode(value: &str) -> String {
     out
 }
 
-/// Where kept values and the file's key go. The Keychain in the app; a map
-/// in tests.
-pub trait Vault: Send + Sync {
-    fn set(&self, account: &str, value: &str) -> anyhow::Result<()>;
-    fn get(&self, account: &str) -> anyhow::Result<Option<Zeroizing<String>>>;
-    fn delete(&self, account: &str) -> anyhow::Result<()>;
+/// A Keychain item as Crew writes it: the value as its password, a label
+/// people can read in Keychain Access, and what Crew needs to bring it back
+/// in its comment.
+pub struct VaultItem<'a> {
+    pub account: &'a str,
+    pub value: &'a str,
+    pub label: &'a str,
+    pub comment: Option<&'a str>,
 }
 
-/// The login Keychain, service `Crew Secret`.
+/// Where Keychain copies and the file's key go. The Keychain in the app; a
+/// map in tests.
+pub trait Vault: Send + Sync {
+    fn set(&self, item: VaultItem<'_>) -> anyhow::Result<()>;
+    fn get(&self, account: &str) -> anyhow::Result<Option<Zeroizing<String>>>;
+    fn delete(&self, account: &str) -> anyhow::Result<()>;
+    /// Every item of the service: its account and its comment.
+    fn list(&self) -> anyhow::Result<Vec<(String, Option<String>)>>;
+}
+
+/// The login Keychain, service `Crew Secret`, on this Mac only (not
+/// synchronized to iCloud).
 pub struct Keychain {
     pub service: String,
 }
@@ -287,9 +308,17 @@ impl Default for Keychain {
 
 #[cfg(target_os = "macos")]
 impl Vault for Keychain {
-    fn set(&self, account: &str, value: &str) -> anyhow::Result<()> {
-        security_framework::passwords::set_generic_password(&self.service, account, value.as_bytes())
-            .context("save to Keychain")
+    fn set(&self, item: VaultItem<'_>) -> anyhow::Result<()> {
+        use security_framework::passwords::{set_generic_password_options, PasswordOptions};
+        // An update keeps the old label and comment, so it is written anew.
+        self.delete(item.account)?;
+        let mut options = PasswordOptions::new_generic_password(&self.service, item.account);
+        options.set_label(item.label);
+        options.set_description("Crew secret");
+        if let Some(comment) = item.comment {
+            options.set_comment(comment);
+        }
+        set_generic_password_options(item.value.as_bytes(), options).context("save to Keychain")
     }
     fn get(&self, account: &str) -> anyhow::Result<Option<Zeroizing<String>>> {
         match security_framework::passwords::get_generic_password(&self.service, account) {
@@ -309,11 +338,30 @@ impl Vault for Keychain {
             Err(err) => Err(err).context("delete from Keychain"),
         }
     }
+    fn list(&self) -> anyhow::Result<Vec<(String, Option<String>)>> {
+        use security_framework::item::{ItemClass, ItemSearchOptions, Limit};
+        let found = match ItemSearchOptions::new()
+            .class(ItemClass::generic_password())
+            .service(&self.service)
+            .load_attributes(true)
+            .limit(Limit::All)
+            .search()
+        {
+            Ok(found) => found,
+            Err(err) if err.code() == -25300 => return Ok(Vec::new()),
+            Err(err) => return Err(err).context("list Keychain"),
+        };
+        Ok(found
+            .iter()
+            .filter_map(|r| r.simplify_dict())
+            .filter_map(|d| Some((d.get("acct")?.clone(), d.get("icmt").cloned())))
+            .collect())
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
 impl Vault for Keychain {
-    fn set(&self, _: &str, _: &str) -> anyhow::Result<()> {
+    fn set(&self, _: VaultItem<'_>) -> anyhow::Result<()> {
         bail!("keeping a secret needs the macOS Keychain")
     }
     fn get(&self, _: &str) -> anyhow::Result<Option<Zeroizing<String>>> {
@@ -321,6 +369,9 @@ impl Vault for Keychain {
     }
     fn delete(&self, _: &str) -> anyhow::Result<()> {
         Ok(())
+    }
+    fn list(&self) -> anyhow::Result<Vec<(String, Option<String>)>> {
+        Ok(Vec::new())
     }
 }
 
@@ -339,10 +390,28 @@ impl Entry {
     fn account(&self) -> String {
         account(&self.info.scope, &self.info.name)
     }
+    fn kept(&self) -> bool {
+        self.info.storage == Storage::Saved
+    }
 }
 
 fn account(scope: &Scope, name: &str) -> String {
     format!("{}/{name}", scope.key())
+}
+
+/// A Keychain copy: the value, `Crew · NAME`, and the rest in its comment
+/// (no value there), so a Crew whose home was deleted can bring it back.
+fn write_copy(vault: &dyn Vault, info: &SecretInfo, value: &str) -> anyhow::Result<()> {
+    let comment = serde_json::to_string(&SecretInfo {
+        last_activity: None,
+        ..info.clone()
+    })?;
+    vault.set(VaultItem {
+        account: &account(&info.scope, &info.name),
+        value,
+        label: &format!("Crew · {}", info.name),
+        comment: Some(&comment),
+    })
 }
 
 /// `secrets.json`: the kept secrets without their values.
@@ -379,24 +448,29 @@ pub struct NewSecret {
     pub about: Option<String>,
     pub scope: Scope,
     pub storage: Storage,
+    pub keychain: bool,
     pub domains: Vec<String>,
     pub value: Zeroizing<String>,
     /// A login id: listed with its value.
     pub shown: bool,
     pub account: Option<String>,
+    /// Who saved it, for its activity.
+    pub agent: Option<String>,
 }
 
-/// An account to add or change from Settings. `pass: None` keeps the
-/// password it has.
+/// An account to add or change from Settings or a card. `pass: None` keeps
+/// the password it has.
 pub struct NewAccount {
     pub domains: Vec<String>,
     pub about: Option<String>,
     pub scope: Scope,
     pub storage: Storage,
+    pub keychain: bool,
     pub user_name: String,
     pub user: String,
     pub pass_name: String,
     pub pass: Option<Zeroizing<String>>,
+    pub agent: Option<String>,
 }
 
 impl Store {
@@ -417,22 +491,35 @@ impl Store {
         if new.value.is_empty() {
             bail!("{} is empty", new.name);
         }
+        if new.storage == Storage::Memory && new.keychain {
+            bail!("a secret that is not kept has no Keychain copy");
+        }
+        let old = self.find(&new.scope, &new.name);
+        let was_copied = old.is_some_and(|e| e.info.keychain);
+        let kind = if old.is_some() { "updated" } else { "saved" };
         let info = SecretInfo {
             name: new.name,
             about: new.about.map(|a| a.trim().to_string()).filter(|a| !a.is_empty()),
             scope: new.scope,
             storage: new.storage,
+            keychain: new.keychain,
             domains: new.domains,
-            created_at: now,
+            created_at: old.map(|e| e.info.created_at).unwrap_or(now),
             short: !new.shown && new.value.chars().count() < MIN_REDACT,
             shown: new.shown.then(|| new.value.to_string()),
             account: new.account,
-            last_used: None,
+            last_activity: Some(SecretActivity {
+                kind: kind.into(),
+                at: now,
+                agent: new.agent,
+                how: None,
+                domain: None,
+            }),
         };
         let key = account(&info.scope, &info.name);
-        if info.storage == Storage::Keychain {
-            vault.set(&key, &new.value)?;
-        } else if self.find(&info.scope, &info.name).is_some_and(|e| e.info.storage == Storage::Keychain) {
+        if info.keychain {
+            write_copy(vault, &info, &new.value)?;
+        } else if was_copied {
             vault.delete(&key)?;
         }
         self.entries.retain(|e| e.account() != key);
@@ -445,7 +532,7 @@ impl Store {
         let Some(at) = self.entries.iter().position(|e| e.account() == key) else {
             return Ok(false);
         };
-        if self.entries[at].info.storage == Storage::Keychain {
+        if self.entries[at].info.keychain {
             vault.delete(&key)?;
         }
         self.entries.remove(at);
@@ -466,29 +553,39 @@ impl Store {
         }
     }
 
-    /// Move it to another place to keep it. An account moves as one.
-    pub fn set_storage(&mut self, scope: &Scope, name: &str, storage: Storage, vault: &dyn Vault) -> anyhow::Result<SecretInfo> {
-        let names = match self.find(scope, name).and_then(|e| e.info.account.clone()) {
-            Some(pass) => self
-                .entries
-                .iter()
-                .filter(|e| e.info.scope == *scope && e.info.account.as_deref() == Some(&pass))
-                .map(|e| e.info.name.clone())
-                .collect(),
-            None => vec![name.to_string()],
-        };
+    /// `agent`'s turn ended: what it was given only for that turn goes.
+    pub fn end_turn(&mut self, agent: &str) -> Vec<String> {
+        let scope = Scope::Bot(agent.into());
+        let mut gone = Vec::new();
+        self.entries.retain(|e| {
+            let once = !e.kept() && e.info.scope == scope;
+            if once {
+                gone.push(e.info.name.clone());
+            }
+            !once
+        });
+        gone
+    }
+
+    /// Keep a Keychain copy, or drop it. An account does it as one.
+    pub fn set_keychain(&mut self, scope: &Scope, name: &str, on: bool, vault: &dyn Vault) -> anyhow::Result<SecretInfo> {
+        let names = self.account_names(scope, name);
         let mut out = None;
         for n in names {
             let key = account(scope, &n);
             let Some(entry) = self.entries.iter_mut().find(|e| e.account() == key) else {
                 bail!("no secret {n} at {}", scope.key());
             };
-            if storage == Storage::Keychain && entry.info.storage != Storage::Keychain {
-                vault.set(&key, &entry.value)?;
-            } else if storage != Storage::Keychain && entry.info.storage == Storage::Keychain {
-                vault.delete(&key)?;
+            if !entry.kept() {
+                bail!("{n} is not kept, so it has no Keychain copy");
             }
-            entry.info.storage = storage;
+            if on && !entry.info.keychain {
+                entry.info.keychain = true;
+                write_copy(vault, &entry.info, &entry.value)?;
+            } else if !on && entry.info.keychain {
+                vault.delete(&key)?;
+                entry.info.keychain = false;
+            }
             if n == name {
                 out = Some(entry.info.clone());
             }
@@ -496,8 +593,21 @@ impl Store {
         out.with_context(|| format!("no secret {name} at {}", scope.key()))
     }
 
+    /// `name`, or every name of the account it is in.
+    fn account_names(&self, scope: &Scope, name: &str) -> Vec<String> {
+        match self.find(scope, name).and_then(|e| e.info.account.clone()) {
+            Some(pass) => self
+                .entries
+                .iter()
+                .filter(|e| e.info.scope == *scope && e.info.account.as_deref() == Some(&pass))
+                .map(|e| e.info.name.clone())
+                .collect(),
+            None => vec![name.to_string()],
+        }
+    }
+
     /// Add an account, or change one: its site, id, password (or keep it),
-    /// scope, or where it is kept.
+    /// scope, or Keychain copy.
     pub fn put_account(&mut self, new: NewAccount, old: Option<&str>, now: u64, vault: &dyn Vault) -> anyhow::Result<AccountInfo> {
         check_name(&new.user_name)?;
         check_name(&new.pass_name)?;
@@ -520,6 +630,9 @@ impl Store {
                     .with_context(|| format!("no account {old}"))?
             }
         };
+        let created = old
+            .and_then(|o| split_account_key(o).ok())
+            .and_then(|(scope, pass)| self.find(&scope, &pass).map(|e| e.info.created_at));
         if let Some(old) = old {
             self.forget_account(old, vault)?;
         }
@@ -528,13 +641,25 @@ impl Store {
             about: new.about.clone(),
             scope: new.scope.clone(),
             storage: new.storage,
+            keychain: new.keychain,
             domains: new.domains.clone(),
             value,
             shown,
             account: Some(new.pass_name.clone()),
+            agent: new.agent.clone(),
         };
         self.put(shared(new.user_name.clone(), Zeroizing::new(new.user.trim().to_string()), true), now, vault)?;
         self.put(shared(new.pass_name.clone(), kept, false), now, vault)?;
+        if let Some(created) = created {
+            for e in self.entries.iter_mut().filter(|e| {
+                e.info.scope == new.scope && e.info.account.as_deref() == Some(new.pass_name.as_str())
+            }) {
+                e.info.created_at = created;
+                if let Some(a) = e.info.last_activity.as_mut() {
+                    a.kind = "updated".into();
+                }
+            }
+        }
         self.account(&account(&new.scope, &new.pass_name))
             .context("the account was not saved")
     }
@@ -554,11 +679,10 @@ impl Store {
     }
 
     fn account(&self, key: &str) -> Option<AccountInfo> {
-        self.accounts().into_iter().find(|a| a.key == key)
+        self.all_accounts().into_iter().find(|a| a.key == key)
     }
 
-    /// The accounts, for Settings: an id and a password under one site.
-    pub fn accounts(&self) -> Vec<AccountInfo> {
+    fn all_accounts(&self) -> Vec<AccountInfo> {
         let mut out = Vec::new();
         for pass in self.entries.iter().filter(|e| e.info.shown.is_none()) {
             let Some(acct) = pass.info.account.as_deref().filter(|a| *a == pass.info.name) else {
@@ -574,15 +698,24 @@ impl Store {
                 domains: pass.info.domains.clone(),
                 about: pass.info.about.clone(),
                 scope: pass.info.scope.clone(),
-                storage: pass.info.storage,
+                keychain: pass.info.keychain,
                 user_name: user.info.name.clone(),
                 user: user.info.shown.clone().unwrap_or_default(),
                 pass_name: pass.info.name.clone(),
-                last_used: pass.info.last_used.clone(),
+                last_activity: pass.info.last_activity.clone(),
             });
         }
         out.sort_by(|a, b| a.domains.cmp(&b.domains).then(a.key.cmp(&b.key)));
         out
+    }
+
+    /// The kept accounts, for Settings: an id and a password under one site.
+    pub fn accounts(&self) -> Vec<AccountInfo> {
+        let kept: Vec<String> = self.entries.iter().filter(|e| e.kept()).map(|e| e.account()).collect();
+        self.all_accounts()
+            .into_iter()
+            .filter(|a| kept.contains(&a.key))
+            .collect()
     }
 
     /// What `agent` (in `group`) may use, narrowest scope first.
@@ -597,9 +730,9 @@ impl Store {
         out.into_iter().map(|e| e.info.clone()).collect()
     }
 
-    /// Every secret, for Settings.
+    /// Every kept secret, for Settings. One-off ones are not listed.
     pub fn all(&self) -> Vec<SecretInfo> {
-        let mut out: Vec<SecretInfo> = self.entries.iter().map(|e| e.info.clone()).collect();
+        let mut out: Vec<SecretInfo> = self.entries.iter().filter(|e| e.kept()).map(|e| e.info.clone()).collect();
         out.sort_by(|a, b| a.name.cmp(&b.name).then(a.scope.key().cmp(&b.scope.key())));
         out
     }
@@ -621,26 +754,34 @@ impl Store {
             .filter(|e| e.info.name == name && e.info.scope.covers(agent, group))
             .min_by_key(|e| e.info.scope.rank())
             .with_context(|| format!("no secret {name} for {agent}: ask for it with crew secret request {name}"))?;
-        entry.info.last_used = Some(SecretUse {
+        entry.info.last_activity = Some(SecretActivity {
+            kind: "used".into(),
             at: now,
-            agent: agent.into(),
-            how: how.into(),
+            agent: Some(agent.into()),
+            how: Some(how.into()),
             domain: domain.map(str::to_string),
         });
         Ok((entry.info.clone(), entry.value.clone()))
     }
 
-    /// `text` with every live value masked.
-    pub fn redact<'a>(&self, text: &'a str) -> Cow<'a, str> {
+    /// `text` with every live value masked, and how many were.
+    pub fn redact_counted<'a>(&self, text: &'a str) -> (Cow<'a, str>, usize) {
         let mut out: Cow<'a, str> = Cow::Borrowed(text);
+        let mut count = 0;
         for e in &self.entries {
             for m in &e.masks {
-                if out.contains(m.as_str()) {
+                let n = out.matches(m.as_str()).count();
+                if n > 0 {
+                    count += n;
                     out = Cow::Owned(out.replace(m.as_str(), MASK));
                 }
             }
         }
-        out
+        (out, count)
+    }
+
+    pub fn redact<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        self.redact_counted(text).0
     }
 
     /// The secret whose value `text` holds, if one does.
@@ -656,39 +797,63 @@ impl Store {
     }
 
     /// The kept secrets: names from `secrets.json`, values from
-    /// `secrets.enc` or their Keychain items. One whose value cannot be read
-    /// is left out, and said.
+    /// `secrets.enc`, and any Keychain copy Crew no longer lists (a deleted
+    /// Crew home) brought back from its own comment. One whose value cannot
+    /// be read is left out, and said.
     pub fn load(files: &Files, vault: &dyn Vault) -> Store {
         let index: Index = std::fs::read(&files.index)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
-        let mut sealed: Option<HashMap<String, Zeroizing<String>>> = None;
-        let mut store = Store::default();
-        for info in index.kept {
-            let key = account(&info.scope, &info.name);
-            let value = match info.storage {
-                Storage::Memory => None,
-                Storage::Keychain => vault.get(&key).ok().flatten(),
-                Storage::Saved => {
-                    if sealed.is_none() {
-                        sealed = Some(match open_sealed(&files.sealed, vault) {
-                            Ok(map) => map,
-                            Err(err) => {
-                                eprintln!("[crew] secrets: {err:#}");
-                                HashMap::new()
-                            }
-                        });
-                    }
-                    sealed.as_ref().and_then(|m| m.get(&key).cloned())
+        let copies: HashMap<String, Option<String>> = match vault.list() {
+            Ok(list) => list.into_iter().collect(),
+            Err(err) => {
+                eprintln!("[crew] secrets: {err:#}");
+                HashMap::new()
+            }
+        };
+        let sealed = if index.kept.iter().any(|i| i.storage == Storage::Saved) {
+            match open_sealed(&files.sealed, vault) {
+                Ok(map) => map,
+                Err(err) => {
+                    eprintln!("[crew] secrets: {err:#}");
+                    HashMap::new()
                 }
-            };
+            }
+        } else {
+            HashMap::new()
+        };
+        let mut store = Store::default();
+        for mut info in index.kept.into_iter().filter(|i| i.storage == Storage::Saved) {
+            let key = account(&info.scope, &info.name);
+            // Deleted in Keychain Access: Crew's own copy goes on.
+            info.keychain = info.keychain && copies.contains_key(&key);
+            let value = sealed.get(&key).cloned().or_else(|| {
+                if info.keychain {
+                    vault.get(&key).ok().flatten()
+                } else {
+                    None
+                }
+            });
             match value {
                 Some(value) => store.entries.push(Entry::new(info, value)),
-                None if info.storage != Storage::Memory => {
-                    eprintln!("[crew] secrets: {} could not be read back; ask for it again", info.name);
-                }
-                None => {}
+                None => eprintln!("[crew] secrets: {} could not be read back; ask for it again", info.name),
+            }
+        }
+        for (key, comment) in copies {
+            if key == STORE_KEY_ACCOUNT || store.entries.iter().any(|e| e.account() == key) {
+                continue;
+            }
+            let Some(mut info) = comment.and_then(|c| serde_json::from_str::<SecretInfo>(&c).ok()) else {
+                continue;
+            };
+            if account(&info.scope, &info.name) != key {
+                continue;
+            }
+            info.storage = Storage::Saved;
+            info.keychain = true;
+            if let Ok(Some(value)) = vault.get(&key) {
+                store.entries.push(Entry::new(info, value));
             }
         }
         store
@@ -696,17 +861,12 @@ impl Store {
 
     pub fn save(&self, files: &Files, vault: &dyn Vault) -> anyhow::Result<()> {
         let index = Index {
-            kept: self
-                .entries
-                .iter()
-                .filter(|e| e.info.storage != Storage::Memory)
-                .map(|e| e.info.clone())
-                .collect(),
+            kept: self.entries.iter().filter(|e| e.kept()).map(|e| e.info.clone()).collect(),
         };
         let saved: HashMap<String, &str> = self
             .entries
             .iter()
-            .filter(|e| e.info.storage == Storage::Saved)
+            .filter(|e| e.kept())
             .map(|e| (e.account(), e.value.as_str()))
             .collect();
         if saved.is_empty() {
@@ -744,7 +904,12 @@ fn store_key(vault: &dyn Vault, make: bool) -> anyhow::Result<Zeroizing<[u8; 32]
     }
     let mut key = Zeroizing::new([0u8; 32]);
     random(&mut key[..])?;
-    vault.set(STORE_KEY_ACCOUNT, &Zeroizing::new(engine.encode(&key[..])))?;
+    vault.set(VaultItem {
+        account: STORE_KEY_ACCOUNT,
+        value: &Zeroizing::new(engine.encode(&key[..])),
+        label: "Crew · secrets key",
+        comment: None,
+    })?;
     Ok(key)
 }
 
@@ -858,6 +1023,15 @@ pub fn read_store<T>(f: impl FnOnce(&Store) -> T) -> T {
     f(&s)
 }
 
+/// `agent`'s turn ended: its one-off secrets go.
+pub fn end_turn(agent: &str) -> Vec<String> {
+    let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
+    if s.is_empty() {
+        return Vec::new();
+    }
+    s.end_turn(agent)
+}
+
 /// `text` with every live value masked. Cheap when there are none.
 pub fn redact(text: &str) -> Cow<'_, str> {
     let s = store().lock().unwrap_or_else(|e| e.into_inner());
@@ -901,23 +1075,29 @@ pub fn found_in(text: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[derive(Default)]
-    pub(super) struct FakeVault(Mutex<HashMap<String, String>>);
+    pub(crate) struct FakeVault(Mutex<HashMap<String, (String, Option<String>, String)>>);
 
     impl Vault for FakeVault {
-        fn set(&self, account: &str, value: &str) -> anyhow::Result<()> {
-            self.0.lock().unwrap().insert(account.into(), value.into());
+        fn set(&self, item: VaultItem<'_>) -> anyhow::Result<()> {
+            self.0.lock().unwrap().insert(
+                item.account.into(),
+                (item.value.into(), item.comment.map(str::to_string), item.label.into()),
+            );
             Ok(())
         }
         fn get(&self, account: &str) -> anyhow::Result<Option<Zeroizing<String>>> {
-            Ok(self.0.lock().unwrap().get(account).cloned().map(Zeroizing::new))
+            Ok(self.0.lock().unwrap().get(account).map(|v| Zeroizing::new(v.0.clone())))
         }
         fn delete(&self, account: &str) -> anyhow::Result<()> {
             self.0.lock().unwrap().remove(account);
             Ok(())
+        }
+        fn list(&self) -> anyhow::Result<Vec<(String, Option<String>)>> {
+            Ok(self.0.lock().unwrap().iter().map(|(k, v)| (k.clone(), v.1.clone())).collect())
         }
     }
 
@@ -925,18 +1105,26 @@ mod tests {
         fn has(&self, account: &str) -> bool {
             self.0.lock().unwrap().contains_key(account)
         }
+        fn label(&self, account: &str) -> String {
+            self.0.lock().unwrap()[account].2.clone()
+        }
+        fn comment(&self, account: &str) -> String {
+            self.0.lock().unwrap()[account].1.clone().unwrap_or_default()
+        }
     }
 
-    fn new(name: &str, value: &str, scope: Scope, storage: Storage) -> NewSecret {
+    fn new(name: &str, value: &str, scope: Scope, storage: Storage, keychain: bool) -> NewSecret {
         NewSecret {
             name: name.into(),
             about: Some("GitHub 비밀번호".into()),
             scope,
             storage,
+            keychain,
             domains: vec!["github.com".into()],
             value: Zeroizing::new(value.into()),
             shown: false,
             account: None,
+            agent: None,
         }
     }
 
@@ -969,11 +1157,11 @@ mod tests {
     }
 
     #[test]
-    fn every_common_form_of_a_value_is_masked() {
+    fn every_common_form_of_a_value_is_masked_and_counted() {
         let v = FakeVault::default();
         let mut s = Store::default();
         let value = "p@ss w/rd\"42";
-        s.put(new("GITHUB_PW", value, Scope::All, Storage::Memory), 0, &v).unwrap();
+        s.put(new("GITHUB_PW", value, Scope::All, Storage::Memory, false), 0, &v).unwrap();
         let b64 = base64::engine::general_purpose::STANDARD.encode(value);
         let b64url = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value);
         let hex: String = value.bytes().map(|b| format!("{b:02x}")).collect();
@@ -981,18 +1169,19 @@ mod tests {
         let json = serde_json::to_string(value).unwrap();
         for text in [value.to_string(), b64, b64url, url_encode(value), hex, hex_upper, json[1..json.len() - 1].to_string()] {
             let line = format!("before {text} after");
-            let masked = s.redact(&line);
-            assert_eq!(masked, format!("before {MASK} after"), "{text}");
+            assert_eq!(s.redact(&line), format!("before {MASK} after"), "{text}");
             assert_eq!(s.found_in(&line).as_deref(), Some("GITHUB_PW"));
         }
         assert_eq!(s.redact("nothing here"), "nothing here");
+        let (_, n) = s.redact_counted(&format!("{value} and {value}"));
+        assert_eq!(n, 2);
     }
 
     #[test]
     fn a_short_value_is_not_looked_for_and_says_so() {
         let v = FakeVault::default();
         let mut s = Store::default();
-        let info = s.put(new("PIN", "1234", Scope::All, Storage::Memory), 0, &v).unwrap();
+        let info = s.put(new("PIN", "1234", Scope::All, Storage::Memory, false), 0, &v).unwrap();
         assert!(info.short);
         assert_eq!(s.redact("call 1234"), "call 1234");
     }
@@ -1001,7 +1190,7 @@ mod tests {
     fn json_strings_are_masked_and_the_json_stays_whole() {
         let v = FakeVault::default();
         let mut s = Store::default();
-        s.put(new("TOKEN", "ghp_secretvalue", Scope::All, Storage::Memory), 0, &v).unwrap();
+        s.put(new("TOKEN", "ghp_secretvalue", Scope::All, Storage::Memory, false), 0, &v).unwrap();
         let mut j = serde_json::json!({"type": "message", "text": "token ghp_secretvalue", "rows": [{"t": "ghp_secretvalue"}]});
         redact_json_with(&s, &mut j);
         assert_eq!(j["text"], format!("token {MASK}"));
@@ -1013,10 +1202,10 @@ mod tests {
     fn a_bot_sees_its_own_its_groups_and_everyones_narrowest_first() {
         let v = FakeVault::default();
         let mut s = Store::default();
-        s.put(new("PW", "all-value-1", Scope::All, Storage::Memory), 0, &v).unwrap();
-        s.put(new("PW", "bot-value-1", Scope::Bot("b1".into()), Storage::Memory), 0, &v).unwrap();
-        s.put(new("G_ONLY", "group-value", Scope::Group("g1".into()), Storage::Memory), 0, &v).unwrap();
-        s.put(new("OTHER", "other-value", Scope::Bot("b2".into()), Storage::Memory), 0, &v).unwrap();
+        s.put(new("PW", "all-value-1", Scope::All, Storage::Saved, false), 0, &v).unwrap();
+        s.put(new("PW", "bot-value-1", Scope::Bot("b1".into()), Storage::Saved, false), 0, &v).unwrap();
+        s.put(new("G_ONLY", "group-value", Scope::Group("g1".into()), Storage::Saved, false), 0, &v).unwrap();
+        s.put(new("OTHER", "other-value", Scope::Bot("b2".into()), Storage::Saved, false), 0, &v).unwrap();
         let seen: Vec<(String, Scope)> = s.visible("b1", Some("g1")).into_iter().map(|i| (i.name, i.scope)).collect();
         assert_eq!(seen, vec![("G_ONLY".into(), Scope::Group("g1".into())), ("PW".into(), Scope::Bot("b1".into()))]);
         let (_, value) = s.take_for_use("b1", Some("g1"), "PW", "fill", Some("github.com"), 5).unwrap();
@@ -1026,70 +1215,118 @@ mod tests {
         assert!(s.take_for_use("b1", None, "OTHER", "fill", None, 5).is_err());
         assert!(s.take_for_use("b3", None, "G_ONLY", "fill", None, 5).is_err());
         let used = s.visible("b1", Some("g1")).into_iter().find(|i| i.name == "PW").unwrap();
-        assert_eq!(used.last_used.unwrap().how, "fill");
+        let activity = used.last_activity.unwrap();
+        assert_eq!((activity.kind.as_str(), activity.how.as_deref()), ("used", Some("fill")));
     }
 
-    /// Saved: survives a restart without a Keychain item per secret, and the
-    /// file is no plaintext. Memory: gone. Keychain: its own item.
+    /// One-off: for the bot that asked, gone when its turn ends, never listed,
+    /// never on disk.
     #[test]
-    fn kept_secrets_come_back_after_a_restart_and_memory_ones_do_not() {
+    fn a_one_off_secret_goes_when_the_turn_ends() {
         let (dir, files) = temp_files(line!());
         let v = FakeVault::default();
         let mut s = Store::default();
-        s.put(new("SAVED_PW", "saved-value-1", Scope::Bot("b1".into()), Storage::Saved), 0, &v).unwrap();
-        s.put(new("KC_PW", "keychain-value-1", Scope::Bot("b1".into()), Storage::Keychain), 0, &v).unwrap();
-        s.put(new("MEM_PW", "memory-value-1", Scope::Bot("b1".into()), Storage::Memory), 0, &v).unwrap();
+        s.put(new("ONCE_PW", "once-value-1", Scope::Bot("b1".into()), Storage::Memory, false), 0, &v).unwrap();
+        s.put(new("KEPT_PW", "kept-value-1", Scope::Bot("b1".into()), Storage::Saved, false), 0, &v).unwrap();
+        assert!(s.put(new("BAD", "copy-value-1", Scope::Bot("b1".into()), Storage::Memory, true), 0, &v).is_err());
+        assert_eq!(s.all().into_iter().map(|i| i.name).collect::<Vec<_>>(), vec!["KEPT_PW".to_string()]);
+        s.save(&files, &v).unwrap();
+        assert_eq!(s.visible("b1", None).len(), 2);
+        // Another bot's turn takes nothing of b1's.
+        assert!(s.end_turn("b2").is_empty());
+        assert_eq!(s.end_turn("b1"), vec!["ONCE_PW".to_string()]);
+        assert_eq!(s.redact("once-value-1"), "once-value-1");
+        let back = Store::load(&files, &v);
+        assert_eq!(back.visible("b1", None).into_iter().map(|i| i.name).collect::<Vec<_>>(), vec!["KEPT_PW".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Kept: in `secrets.enc`, no plaintext anywhere, back after a restart.
+    /// A Keychain copy is an extra, readable in Keychain Access by its label.
+    #[test]
+    fn kept_secrets_come_back_after_a_restart() {
+        let (dir, files) = temp_files(line!());
+        let v = FakeVault::default();
+        let mut s = Store::default();
+        s.put(new("SAVED_PW", "saved-value-1", Scope::Bot("b1".into()), Storage::Saved, false), 0, &v).unwrap();
+        s.put(new("COPY_PW", "copied-value-1", Scope::Bot("b1".into()), Storage::Saved, true), 0, &v).unwrap();
         s.save(&files, &v).unwrap();
         for path in [&files.index, &files.sealed] {
             let bytes = std::fs::read(path).unwrap();
             let text = String::from_utf8_lossy(&bytes);
-            for value in ["saved-value-1", "keychain-value-1", "memory-value-1"] {
+            for value in ["saved-value-1", "copied-value-1"] {
                 assert!(!text.contains(value), "{value} in {}", path.display());
             }
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o600);
         }
-        // One Keychain item for the file's key, one for the Keychain secret.
         assert!(v.has(STORE_KEY_ACCOUNT));
-        assert!(v.has("bot/b1/KC_PW"));
         assert!(!v.has("bot/b1/SAVED_PW"));
+        assert_eq!(v.label("bot/b1/COPY_PW"), "Crew · COPY_PW");
+        assert!(!v.comment("bot/b1/COPY_PW").contains("copied-value-1"));
 
         let mut back = Store::load(&files, &v);
-        let names: Vec<String> = back.all().into_iter().map(|i| i.name).collect();
-        assert_eq!(names, vec!["KC_PW".to_string(), "SAVED_PW".to_string()]);
+        assert_eq!(back.all().len(), 2);
         let (_, got) = back.take_for_use("b1", None, "SAVED_PW", "t", None, 1).unwrap();
         assert_eq!(got.as_str(), "saved-value-1");
-        let (_, got) = back.take_for_use("b1", None, "KC_PW", "t", None, 1).unwrap();
-        assert_eq!(got.as_str(), "keychain-value-1");
+
+        // The copy deleted in Keychain Access: Crew's own copy goes on.
+        v.delete("bot/b1/COPY_PW").unwrap();
+        let back = Store::load(&files, &v);
+        let info = back.all().into_iter().find(|i| i.name == "COPY_PW").unwrap();
+        assert!(!info.keychain);
 
         // Without the key the file does not open, and nothing is made up.
         v.delete(STORE_KEY_ACCOUNT).unwrap();
-        let lost = Store::load(&files, &v);
-        assert_eq!(lost.all().into_iter().map(|i| i.name).collect::<Vec<_>>(), vec!["KC_PW".to_string()]);
+        assert!(Store::load(&files, &v).all().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Crew home deleted (a fresh install): Keychain copies come back
+    /// from their own comment; the others are gone.
+    #[test]
+    fn keychain_copies_outlive_a_deleted_crew_home() {
+        let (dir, files) = temp_files(line!());
+        let v = FakeVault::default();
+        let mut s = Store::default();
+        s.put(new("COPY_PW", "copied-value-2", Scope::Group("g1".into()), Storage::Saved, true), 0, &v).unwrap();
+        s.put(new("ONLY_CREW", "crew-only-val", Scope::All, Storage::Saved, false), 0, &v).unwrap();
+        s.save(&files, &v).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let mut back = Store::load(&files, &v);
+        let names: Vec<String> = back.all().into_iter().map(|i| i.name).collect();
+        assert_eq!(names, vec!["COPY_PW".to_string()]);
+        let (info, got) = back.take_for_use("x", Some("g1"), "COPY_PW", "t", None, 1).unwrap();
+        assert_eq!(got.as_str(), "copied-value-2");
+        assert_eq!((info.about.as_deref(), info.keychain), (Some("GitHub 비밀번호"), true));
+        // Saved again, it is in the new home's file too.
+        back.save(&files, &v).unwrap();
+        assert!(files.sealed.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn moving_and_forgetting_follow_the_keychain() {
+    fn a_keychain_copy_is_added_and_dropped_in_place() {
         let (dir, files) = temp_files(line!());
         let v = FakeVault::default();
         let mut s = Store::default();
-        s.put(new("PW", "moving-value", Scope::All, Storage::Keychain), 0, &v).unwrap();
-        s.set_storage(&Scope::All, "PW", Storage::Saved, &v).unwrap();
+        s.put(new("PW", "moving-value", Scope::All, Storage::Saved, false), 0, &v).unwrap();
+        s.set_keychain(&Scope::All, "PW", true, &v).unwrap();
+        assert!(v.has("all/PW"));
+        s.set_keychain(&Scope::All, "PW", false, &v).unwrap();
         assert!(!v.has("all/PW"));
         s.save(&files, &v).unwrap();
         assert!(files.sealed.exists());
-        s.set_storage(&Scope::All, "PW", Storage::Keychain, &v).unwrap();
-        assert!(v.has("all/PW"));
+        assert!(s.forget(&Scope::All, "PW", &v).unwrap());
         s.save(&files, &v).unwrap();
         // Nothing left to seal: the file goes.
         assert!(!files.sealed.exists());
-        assert!(s.forget(&Scope::All, "PW", &v).unwrap());
-        assert!(!v.has("all/PW"));
-        s.put(new("PW", "bot-only-value", Scope::Bot("b1".into()), Storage::Keychain), 0, &v).unwrap();
+        s.put(new("PW", "bot-only-value", Scope::Bot("b1".into()), Storage::Saved, true), 0, &v).unwrap();
         s.forget_bot("b1", &v);
         assert!(s.all().is_empty());
         assert!(!v.has("bot/b1/PW"));
+        s.put(new("ONCE", "once-value-2", Scope::Bot("b1".into()), Storage::Memory, false), 0, &v).unwrap();
+        assert!(s.set_keychain(&Scope::Bot("b1".into()), "ONCE", true, &v).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1099,10 +1336,12 @@ mod tests {
             about: Some("GitHub".into()),
             scope: Scope::Bot("b1".into()),
             storage: Storage::Saved,
+            keychain: false,
             user_name: "GITHUB_ID".into(),
             user: user.into(),
             pass_name: "GITHUB_PW".into(),
             pass: pass.map(|p| Zeroizing::new(p.to_string())),
+            agent: None,
         }
     }
 
@@ -1116,6 +1355,7 @@ mod tests {
         let acct = s.put_account(github(Some("pw-value-001"), "daeho"), None, 0, &v).unwrap();
         assert_eq!(acct.key, "bot/b1/GITHUB_PW");
         assert_eq!(acct.user, "daeho");
+        assert_eq!(acct.last_activity.as_ref().unwrap().kind, "saved");
         assert_eq!((acct.user_name.as_str(), acct.pass_name.as_str()), ("GITHUB_ID", "GITHUB_PW"));
         let listed = serde_json::to_string(&(s.accounts(), s.all())).unwrap();
         assert!(listed.contains("daeho") && !listed.contains("pw-value-001"));
@@ -1125,6 +1365,7 @@ mod tests {
         // A new id, the password kept.
         let changed = s.put_account(github(None, "daeho2"), Some(&acct.key), 1, &v).unwrap();
         assert_eq!(changed.user, "daeho2");
+        assert_eq!(changed.last_activity.as_ref().unwrap().kind, "updated");
         let (_, pw) = s.take_for_use("b1", None, "GITHUB_PW", "t", None, 2).unwrap();
         assert_eq!(pw.as_str(), "pw-value-001");
         // A new password over it.
@@ -1133,8 +1374,8 @@ mod tests {
         assert_eq!(pw.as_str(), "pw-value-002");
         assert_eq!(s.accounts().len(), 1);
 
-        // Moved to the Keychain together.
-        s.set_storage(&Scope::Bot("b1".into()), "GITHUB_PW", Storage::Keychain, &v).unwrap();
+        // A Keychain copy, for both names.
+        s.set_keychain(&Scope::Bot("b1".into()), "GITHUB_PW", true, &v).unwrap();
         assert!(v.has("bot/b1/GITHUB_PW") && v.has("bot/b1/GITHUB_ID"));
 
         assert!(s.forget_account(&acct.key, &v).unwrap());
@@ -1160,31 +1401,41 @@ mod tests {
     /// Keychain may be locked.
     #[cfg(target_os = "macos")]
     #[test]
-    fn the_keychain_saves_reads_and_deletes() {
+    fn the_keychain_saves_lists_reads_and_deletes() {
         if std::env::var("CREW_KEYCHAIN_TEST").is_err() {
             return;
         }
         let k = Keychain {
             service: format!("Crew Secret Test {}", std::process::id()),
         };
-        k.set("all/TEST_PW", "keychain-value-1").unwrap();
+        let item = |value: &'static str| VaultItem {
+            account: "all/TEST_PW",
+            value,
+            label: "Crew · TEST_PW",
+            comment: Some("{\"note\":\"meta\"}"),
+        };
+        k.set(item("keychain-value-1")).unwrap();
         assert_eq!(k.get("all/TEST_PW").unwrap().unwrap().as_str(), "keychain-value-1");
-        k.set("all/TEST_PW", "keychain-value-2").unwrap();
+        k.set(item("keychain-value-2")).unwrap();
         assert_eq!(k.get("all/TEST_PW").unwrap().unwrap().as_str(), "keychain-value-2");
+        let listed = k.list().unwrap();
+        assert_eq!(listed, vec![("all/TEST_PW".to_string(), Some("{\"note\":\"meta\"}".to_string()))]);
         k.delete("all/TEST_PW").unwrap();
         assert!(k.get("all/TEST_PW").unwrap().is_none());
         k.delete("all/TEST_PW").unwrap();
 
-        // The sealed file with its key in the real Keychain.
+        // A kept secret with a copy, through a deleted home, in the real Keychain.
         let (dir, files) = temp_files(line!());
         let mut s = Store::default();
-        s.put(new("SAVED_PW", "real-saved-value", Scope::All, Storage::Saved), 0, &k).unwrap();
+        s.put(new("SAVED_PW", "real-saved-value", Scope::All, Storage::Saved, true), 0, &k).unwrap();
         s.save(&files, &k).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
         let mut back = Store::load(&files, &k);
         let (_, got) = back.take_for_use("x", None, "SAVED_PW", "t", None, 1).unwrap();
         assert_eq!(got.as_str(), "real-saved-value");
+        back.forget(&Scope::All, "SAVED_PW", &k).unwrap();
         k.delete(STORE_KEY_ACCOUNT).unwrap();
-        assert!(k.get(STORE_KEY_ACCOUNT).unwrap().is_none());
+        assert!(k.list().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

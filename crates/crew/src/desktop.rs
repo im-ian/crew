@@ -229,27 +229,30 @@ fn secret_info(ev: anyhow::Result<Event>) -> Result<crate::secrets::SecretInfo, 
     }
 }
 
-/// Fill in or close a secret card. `scope`: `bot`, `group`, `all`;
-/// `storage`: `memory` (gone when Crew restarts), `saved`, `keychain`.
+/// Fill in or close a secret card: one value per row, in order.
+/// `storage`: `memory` (one-off: the asking bot, this turn) or `saved`
+/// (kept until deleted; then `scope` `bot`/`group`/`all` and `keychain`).
 #[allow(clippy::too_many_arguments)]
 #[tauri::command(async)]
 pub(crate) fn secret_answer(
     agent: String,
     message_id: String,
-    value: String,
+    values: Vec<String>,
     user_value: Option<String>,
     scope: String,
     storage: String,
-    domains: Vec<String>,
+    keychain: bool,
+    domains: Vec<Vec<String>>,
     closed: bool,
 ) -> Result<(), String> {
     secret_ok(client::rpc(Request::SecretAnswer {
         agent,
         message_id,
-        value: crate::protocol::SecretValue::new(value),
+        values: values.into_iter().map(crate::protocol::SecretValue::new).collect(),
         user_value: user_value.map(crate::protocol::SecretValue::new),
         scope,
         storage,
+        keychain,
         domains,
         closed,
     }))
@@ -275,10 +278,10 @@ pub(crate) fn secret_forget(name: String, scope: String) -> Result<(), String> {
     }))
 }
 
-/// Keep it somewhere else: `memory`, `saved`, `keychain`.
+/// A Keychain copy, or none. An account does it as one.
 #[tauri::command(async)]
-pub(crate) fn secret_update(name: String, scope: String, storage: String) -> Result<crate::secrets::SecretInfo, String> {
-    secret_info(client::rpc(Request::SecretUpdate { name, scope, storage }))
+pub(crate) fn secret_update(name: String, scope: String, keychain: bool) -> Result<crate::secrets::SecretInfo, String> {
+    secret_info(client::rpc(Request::SecretUpdate { name, scope, keychain }))
 }
 
 /// Add a secret from Settings, or change one. Without `value`, its value is kept.
@@ -287,7 +290,7 @@ pub(crate) fn secret_put(
     name: String,
     scope: String,
     about: Option<String>,
-    storage: String,
+    keychain: bool,
     domains: Vec<String>,
     value: Option<String>,
 ) -> Result<crate::secrets::SecretInfo, String> {
@@ -295,7 +298,7 @@ pub(crate) fn secret_put(
         name,
         scope,
         about,
-        storage,
+        keychain,
         domains,
         value: value.map(crate::protocol::SecretValue::new),
     }))
@@ -310,7 +313,7 @@ pub(crate) fn account_put(
     domains: Vec<String>,
     about: Option<String>,
     scope: String,
-    storage: String,
+    keychain: bool,
     user_name: String,
     user: String,
     pass_name: String,
@@ -321,7 +324,7 @@ pub(crate) fn account_put(
         domains,
         about,
         scope,
-        storage,
+        keychain,
         user_name,
         user,
         pass_name,
