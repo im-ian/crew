@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { accountNames, cardChoice, cardScopes, cleanDomains, scopeKey, splitVault, vaultMatch } from "./secrets";
+import { accountNames, cardChoice, cardScopes, cleanDomains, envFill, looksLikeEnv, scopeKey, splitVault, vaultMatch } from "./secrets";
 import type { AccountInfo, SecretInfo } from "./types";
 
 const secret = (name: string, extra: Partial<SecretInfo> = {}): SecretInfo => ({
   name,
   scope: { kind: "bot", id: "b1" },
   storage: "saved",
+  keychain: false,
   domains: [],
   created_at: 1,
   short: false,
@@ -25,7 +26,7 @@ describe("splitVault", () => {
     key: "bot/b1/GITHUB_PW",
     domains: ["github.com"],
     scope: { kind: "bot", id: "b1" },
-    storage: "saved",
+    keychain: false,
     user_name: "GITHUB_ID",
     user: "ian",
     pass_name: "GITHUB_PW",
@@ -81,23 +82,42 @@ describe("cleanDomains", () => {
 });
 
 describe("cardChoice", () => {
-  const card = { domains: ["github.com"] };
-  it("keeps nothing and lets only this bot use it when 보관 is off", () => {
+  const card = { fields: [{ name: "GH_TOKEN", domains: ["github.com"] }, { name: "API_KEY", domains: ["api.example.com"] }] };
+  it("is a one-off for this bot when 보관 is off, whatever else was picked", () => {
     expect(cardChoice(card, { keep: false, keychain: true, scope: "all" })).toEqual({
       scope: "bot",
       storage: "memory",
-      domains: ["github.com"],
+      keychain: false,
+      domains: [["github.com"], ["api.example.com"]],
     });
   });
-  it("saves in Crew, or the Keychain when asked", () => {
-    expect(cardChoice(card, { keep: true, keychain: false, scope: "group" }).storage).toBe("saved");
-    expect(cardChoice(card, { keep: true, keychain: true, scope: "group" })).toMatchObject({
-      scope: "group",
-      storage: "keychain",
-    });
+  it("keeps it in Crew, with a Keychain copy when asked", () => {
+    expect(cardChoice(card, { keep: true, keychain: false, scope: "group" })).toMatchObject({ storage: "saved", keychain: false, scope: "group" });
+    expect(cardChoice(card, { keep: true, keychain: true, scope: "all" })).toMatchObject({ storage: "saved", keychain: true });
   });
   it("offers a group only when the bot is in one", () => {
     expect(cardScopes({ group: null })).toEqual(["bot", "all"]);
     expect(cardScopes({ group: "g1" })).toEqual(["bot", "group", "all"]);
+  });
+});
+
+describe("envFill", () => {
+  const clip = `# deploy\nexport GH_TOKEN="ghp_abc"\nAPI_KEY='sk_live_1'  # prod\nSENTRY_DSN=https://x@y/2\n`;
+  it("reads .env lines into the rows that asked, and counts the rest", () => {
+    expect(envFill(clip, ["GH_TOKEN", "API_KEY"])).toEqual({
+      values: ["ghp_abc", "sk_live_1"],
+      filled: ["GH_TOKEN", "API_KEY"],
+      skipped: 1,
+    });
+  });
+  it("leaves a row the text does not name", () => {
+    expect(envFill("GH_TOKEN=x", ["API_KEY", "GH_TOKEN"]).values).toEqual([undefined, "x"]);
+  });
+  it("tells .env text from a plain value", () => {
+    expect(looksLikeEnv("API_KEY=1")).toBe(true);
+    expect(looksLikeEnv("  export A_B = 2")).toBe(true);
+    expect(looksLikeEnv("sk_live_abc=")).toBe(true);
+    expect(looksLikeEnv("hunter2")).toBe(false);
+    expect(looksLikeEnv("=nope")).toBe(false);
   });
 });

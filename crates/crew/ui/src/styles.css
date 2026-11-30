@@ -9344,6 +9344,7 @@ html[data-theme="light"] .archive-badge.is-open { color: #1a7f37; }
 .secret-for { padding: 0 var(--space-16) var(--space-10); color: var(--muted); font-size: var(--text-sm); }
 .secret-fields { display: grid; gap: var(--space-10); padding: 0 var(--space-16) var(--space-12); }
 .secret-field { display: grid; gap: var(--space-6); }
+.secret-flabel { font-size: var(--text-sm); color: var(--muted); }
 .secret-label { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; min-width: 0; }
 .secret-label code {
   font: 600 12.5px var(--mono); color: var(--ink); background: var(--chip);
@@ -9484,9 +9485,6 @@ html[data-theme="light"] .archive-badge.is-open { color: #1a7f37; }
 .vm-title { flex: 1; min-width: 0; display: grid; gap: 3px; }
 .vm-title b { font-size: var(--text-xl); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vm-title b.mono { font-family: var(--mono); font-size: 15px; }
-.vm-names code { font-size: 11px; }
-.vm-names-new { color: var(--muted); font-size: var(--text-sm); }
-.vm-names-new .secret-label { margin-left: 4px; }
 .vm-x {
   width: 30px; height: 30px; flex: none; display: grid; place-items: center;
   border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer;
@@ -9532,3 +9530,26 @@ html[data-theme="light"] .archive-badge.is-open { color: #1a7f37; }
   .vm-right .sm { height: 38px; padding: 0 18px; }
 }
 @media (prefers-reduced-motion: reduce) { .secret-fold { transition: none; } }
+/* Several names: each row is its name and its value, side by side. */
+.secret-fields.is-pairs .secret-field { grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); align-items: center; column-gap: var(--space-12); }
+.secret-paste-bar { display: flex; justify-content: flex-end; }
+.secret-paste-bar .sm { gap: 6px; }
+.secret-pasted { margin: 0; color: var(--idle); font-size: var(--text-sm); }
+.secret-input .textin.mono { font-family: var(--mono); }
+@media (max-width: 640px) { .secret-fields.is-pairs .secret-field { grid-template-columns: 1fr; } }
+/* The line a secret leaves in a chat: the site or the names, and one word. */
+.secret-event-wrap { display: flex; justify-content: center; margin: var(--space-6) 0; }
+.secret-event {
+  display: inline-flex; align-items: center; flex-wrap: wrap; justify-content: center; gap: 4px 6px; max-width: 100%;
+  padding: 4px 11px; border-radius: var(--radius-pill); background: color-mix(in srgb, var(--ink) 6%, transparent);
+  color: var(--muted); font-size: var(--text-sm);
+}
+.secret-event[title] { cursor: help; }
+.secret-event svg { flex: none; }
+.secret-event-what { display: inline-flex; flex-wrap: wrap; gap: 0 6px; }
+.secret-event-what code { font: 600 12px var(--mono); color: var(--ink); white-space: nowrap; }
+.secret-event-what .site { color: var(--ink); font-weight: 600; white-space: nowrap; }
+.secret-event .dot { opacity: 0.5; }
+.secret-event b { font-weight: 500; white-space: nowrap; }
+.secret-event.is-fail b { color: var(--blocked); }
+.secret-event.is-run b { color: var(--working); }

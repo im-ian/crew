@@ -67,18 +67,59 @@ export function cleanDomains(text: string): string[] {
 }
 
 /**
- * What a card sends besides the value. Not kept, it is this bot's alone and
- * gone when Crew restarts; kept, it goes where the card says.
+ * What a card sends besides the values. Not kept, it is a one-off for the
+ * asking bot and the rest is ignored; kept, it goes where the card says.
  */
 export function cardChoice(
-  card: Pick<SecretCard, "domains">,
+  card: Pick<SecretCard, "fields">,
   pick: { keep: boolean; keychain: boolean; scope: SecretCard["scope"] },
-): { scope: SecretCard["scope"]; storage: SecretStorage; domains: string[] } {
+): { scope: SecretCard["scope"]; storage: SecretStorage; keychain: boolean; domains: string[][] } {
   return {
     scope: pick.keep ? pick.scope : "bot",
-    storage: !pick.keep ? "memory" : pick.keychain ? "keychain" : "saved",
-    domains: card.domains,
+    storage: pick.keep ? "saved" : "memory",
+    keychain: pick.keep && pick.keychain,
+    domains: card.fields.map((f) => f.domains),
   };
+}
+
+/** Text that reads as `.env` lines: at least one `NAME=` at a line's start. */
+export function looksLikeEnv(text: string): boolean {
+  return /^\s*(export\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=/m.test(text);
+}
+
+/** `.env` lines to name → value: `export`, quotes and `#` comments handled. */
+export function parseEnv(text: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const raw of text.split(/\r?\n/)) {
+    let line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    line = line.replace(/^export\s+/, "");
+    const eq = line.indexOf("=");
+    if (eq < 1) continue;
+    const key = line.slice(0, eq).trim();
+    let val = line.slice(eq + 1).trim();
+    const q = val[0];
+    if ((q === '"' || q === "'") && val.lastIndexOf(q) > 0) val = val.slice(1, val.lastIndexOf(q));
+    else val = val.replace(/\s+#.*$/, "");
+    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) out.set(key, val);
+  }
+  return out;
+}
+
+/**
+ * Pasted `.env` text against the names a card asked for: a value for each
+ * row that matched (in row order), which names those were, and how many
+ * names nobody asked for were left out.
+ */
+export function envFill(
+  text: string,
+  names: string[],
+): { values: (string | undefined)[]; filled: string[]; skipped: number } {
+  const got = parseEnv(text);
+  const values = names.map((n) => got.get(n));
+  const filled = names.filter((n) => got.has(n));
+  const skipped = [...got.keys()].filter((k) => !names.includes(k)).length;
+  return { values, filled, skipped };
 }
 
 /** The scopes a card offers: a group only when the bot is in one. */

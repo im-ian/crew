@@ -18,7 +18,7 @@ const account: AccountInfo = {
   key: "bot/b1/GITHUB_PW",
   domains: ["github.com"],
   scope: { kind: "bot", id: "b1" },
-  storage: "saved",
+  keychain: false,
   user_name: "GITHUB_ID",
   user: "ian@acme.dev",
   pass_name: "GITHUB_PW",
@@ -26,7 +26,8 @@ const account: AccountInfo = {
 const token: SecretInfo = {
   name: "API_KEY",
   scope: { kind: "all" },
-  storage: "keychain",
+  storage: "saved",
+  keychain: true,
   domains: ["api.example.com"],
   created_at: 1,
   short: false,
@@ -35,8 +36,8 @@ const calls = {
   secretList: vi.fn(async () => ({
     secrets: [
       { ...token },
-      { name: "GITHUB_PW", scope: account.scope, storage: "saved", domains: ["github.com"], created_at: 1, short: false, account: "GITHUB_PW" },
-      { name: "GITHUB_ID", scope: account.scope, storage: "saved", domains: ["github.com"], created_at: 1, short: false, shown: "ian@acme.dev" },
+      { name: "GITHUB_PW", scope: account.scope, storage: "saved", keychain: false, domains: ["github.com"], created_at: 1, short: false, account: "GITHUB_PW" },
+      { name: "GITHUB_ID", scope: account.scope, storage: "saved", keychain: false, domains: ["github.com"], created_at: 1, short: false, shown: "ian@acme.dev" },
     ] as SecretInfo[],
     accounts: [account],
   })),
@@ -113,7 +114,8 @@ describe("SecretSettings", () => {
     const dialog = document.querySelector(".vm-dialog");
     expect(dialog?.getAttribute("data-mode")).toBe("view");
     expect(dialog?.textContent).toContain("봇 · 구현");
-    expect(dialog?.textContent).toContain("Crew에 보관");
+    expect(dialog?.textContent).not.toContain("GITHUB_PW");
+    expect(dialog?.textContent).toContain("저장 위치Crew");
     act(() => button("편집")?.click());
     expect(dialog?.getAttribute("data-mode")).toBe("edit");
     type(dialog?.querySelector('input[aria-label="사용자 이름"]'), "ian@new.dev");
@@ -123,7 +125,7 @@ describe("SecretSettings", () => {
       domains: ["github.com"],
       about: null,
       scope: "bot/b1",
-      storage: "saved",
+      keychain: false,
       userName: "GITHUB_ID",
       user: "ian@new.dev",
       passName: "GITHUB_PW",
@@ -138,12 +140,12 @@ describe("SecretSettings", () => {
     act(() => button("계정")?.click());
     const dialog = document.querySelector(".vm-dialog");
     type(dialog?.querySelector('input[aria-label="웹사이트"]'), "gitlab.acme.dev");
-    expect(dialog?.textContent).toContain("GITLAB_ID");
+    expect(dialog?.textContent).not.toContain("GITLAB_ID");
     type(dialog?.querySelector('input[aria-label="사용자 이름"]'), "deploy-bot");
     type(dialog?.querySelector('input[aria-label="비밀번호"]'), "s3cret-pass");
     await act(async () => button("추가")?.click());
     expect(calls.accountPut).toHaveBeenCalledWith(
-      expect.objectContaining({ old: null, domains: ["gitlab.acme.dev"], userName: "GITLAB_ID", passName: "GITLAB_PW", pass: "s3cret-pass", scope: "all", storage: "saved" }),
+      expect.objectContaining({ old: null, domains: ["gitlab.acme.dev"], userName: "GITLAB_ID", passName: "GITLAB_PW", pass: "s3cret-pass", scope: "all", keychain: false }),
     );
   });
 

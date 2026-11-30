@@ -1,18 +1,13 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type ClipboardEvent, type FormEvent } from "react";
 import { api, errMsg } from "../api";
-import { Eye, EyeOff, Info, Lock, ShieldCheck, X } from "../icons";
+import { Clipboard, Eye, EyeOff, Info, Lock, ShieldCheck, X } from "../icons";
 import { koSubject } from "../island";
 import { useLocale, useT } from "../LocaleContext";
-import { cardChoice, cardScopes } from "../secrets";
 import type { MessageKey } from "../locales";
-import type { SecretCard as SecretCardData, SecretStorage } from "../types";
+import { cardChoice, cardScopes, envFill, looksLikeEnv } from "../secrets";
+import type { SecretCard as SecretCardData } from "../types";
 import { Seg } from "./Seg";
 
-const STORAGE_KEY: Record<SecretStorage, MessageKey> = {
-  memory: "secret.storage.memory",
-  saved: "secret.storage.saved",
-  keychain: "secret.storage.keychain",
-};
 const SCOPE_KEY: Record<SecretCardData["scope"], MessageKey> = {
   bot: "secret.scope.bot",
   group: "secret.scope.group",
@@ -20,9 +15,11 @@ const SCOPE_KEY: Record<SecretCardData["scope"], MessageKey> = {
 };
 
 /**
- * A bot asks for a secret: the value goes to the daemon and never comes back,
- * not to the bot, not to the chat. The card asks one thing first, whether to
- * keep it; kept, it opens to who may use it and whether the Keychain holds it.
+ * A bot asks for secrets: the values go to the daemon and never come back,
+ * not to the bot, not to the chat. One row per name the bot asked for; a
+ * login reads 아이디 and 비밀번호, since the names an account goes by are the
+ * bot's. The card asks one thing first, whether to keep it; kept, it opens to
+ * who may use it and whether the Keychain holds a copy.
  */
 export function SecretCard({
   card,
@@ -38,24 +35,34 @@ export function SecretCard({
 }) {
   const t = useT();
   const { locale } = useLocale();
-  const [value, setValue] = useState("");
+  const fields = card.fields;
+  const login = !!card.user && fields.length === 1;
+  const [values, setValues] = useState<string[]>(() => fields.map(() => ""));
   const [user, setUser] = useState("");
-  const [show, setShow] = useState(false);
+  const [shown, setShown] = useState<boolean[]>(() => fields.map(() => false));
   const [keep, setKeep] = useState(card.storage !== "memory");
-  const [keychain, setKeychain] = useState(card.storage === "keychain");
+  const [keychain, setKeychain] = useState(card.keychain);
   const [scope, setScope] = useState(card.scope);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
+  const [pasted, setPasted] = useState("");
+  const inputs = useRef<(HTMLInputElement | null)[]>([]);
 
-  const site = card.domains[0] ?? "";
-  const title = card.user && site ? t("secret.card.login", { site }) : (card.about ?? card.name);
+  const sites = [...new Set(fields.flatMap((f) => f.domains))];
+  const site = sites[0] ?? "";
+  const title = login && site ? t("secret.card.login", { site }) : (fields[0]?.about ?? fields.map((f) => f.name).join(" · "));
   const who = locale === "ko" ? koSubject(asker) : asker;
-  const forLine = site
-    ? t("secret.for.site", { who, site: card.domains.join(", ") })
+  const forLine = sites.length
+    ? t("secret.for.site", { who, site: sites.join(", ") })
     : t("secret.for", { who });
 
   if (card.state !== "pending") {
-    const kept = card.state === "saved" ? t(STORAGE_KEY[card.storage]) : "";
+    const kept =
+      card.storage === "memory"
+        ? t("secret.storage.memory")
+        : card.keychain
+          ? t("secret.storage.keychain")
+          : t("secret.storage.saved");
     return (
       <div className={"choice-card secret-card is-answered is-" + card.state}>
         <div className="choice-q">
@@ -64,21 +71,21 @@ export function SecretCard({
             <div className="choice-title">{title}</div>
           </div>
           <div className="secret-done">
-            <span className="secret-label">
-              {card.user ? <code>{card.user}</code> : null}
-              <code>{card.name}</code>
-            </span>
-            <span>
-              {card.state === "saved" ? `${t("secret.saved")} · ${kept}` : t("secret.closed")}
-            </span>
+            {/* An account is known by its site; the names it goes by are the bot's. */}
+            {login ? null : (
+              <span className="secret-label">
+                {fields.map((f) => <code key={f.name}>{f.name}</code>)}
+              </span>
+            )}
+            <span>{card.state === "saved" ? `${t("secret.saved")} · ${kept}` : t("secret.closed")}</span>
           </div>
-          {card.state === "saved" && card.short ? <p className="secret-short">{t("secret.short")}</p> : null}
+          {card.state === "saved" && card.short?.length ? <p className="secret-short">{t("secret.short")}</p> : null}
         </div>
       </div>
     );
   }
 
-  const ready = value.length > 0 && (!card.user || user.trim().length > 0) && !sending;
+  const ready = values.every((v) => v.length > 0) && (!card.user || user.trim().length > 0) && !sending;
 
   async function answer(closed: boolean) {
     if (sending) return;
@@ -86,16 +93,15 @@ export function SecretCard({
     setSending(true);
     setError("");
     try {
-      const pick = cardChoice(card, { keep, keychain, scope });
       await api.secretAnswer({
         agent: agentId,
         messageId,
-        value: closed ? "" : value,
+        values: closed ? fields.map(() => "") : values,
         userValue: closed || !card.user ? null : user.trim(),
-        ...pick,
+        ...cardChoice(card, { keep, keychain, scope }),
         closed,
       });
-      setValue("");
+      setValues(fields.map(() => ""));
     } catch (err) {
       setError(t("secret.failed", { error: errMsg(err) }));
       setSending(false);
@@ -105,6 +111,37 @@ export function SecretCard({
   function submit(e: FormEvent) {
     e.preventDefault();
     void answer(false);
+  }
+
+  // KEY=VALUE lines go to the rows whose names match; a name nobody asked for is dropped.
+  function spread(text: string): boolean {
+    const got = envFill(text, fields.map((f) => f.name));
+    if (!got.filled.length) return false;
+    setValues((old) => old.map((v, i) => got.values[i] ?? v));
+    setPasted(
+      got.skipped
+        ? t("secret.pasted.skipped", { names: got.filled.join(" "), count: got.skipped })
+        : t("secret.pasted", { names: got.filled.join(" ") }),
+    );
+    return true;
+  }
+
+  function onPaste(e: ClipboardEvent<HTMLInputElement>) {
+    const text = e.clipboardData.getData("text/plain");
+    if (fields.length > 1 && looksLikeEnv(text) && spread(text)) e.preventDefault();
+  }
+
+  async function fromClipboard() {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (spread(text)) return;
+      setPasted(t("secret.pasted.none"));
+    } catch {
+      // No clipboard reading here (a browser that will not, or no permission): ⌘V still spreads.
+      const empty = values.findIndex((v) => !v);
+      inputs.current[empty < 0 ? 0 : empty]?.focus();
+      setPasted(t("secret.pasted.fallback"));
+    }
   }
 
   const scopes = cardScopes(card).map((s) => ({ value: s, label: t(SCOPE_KEY[s]) }));
@@ -126,10 +163,18 @@ export function SecretCard({
           </button>
         </div>
         <div className="secret-for">{forLine}</div>
-        <div className="secret-fields">
+        <div className={"secret-fields" + (fields.length > 1 ? " is-pairs" : "")}>
+          {fields.length > 1 ? (
+            <div className="secret-paste-bar">
+              <button type="button" className="ghost sm" onClick={() => void fromClipboard()}>
+                <Clipboard size={13} />
+                {t("secret.paste")}
+              </button>
+            </div>
+          ) : null}
           {card.user ? (
             <label className="secret-field">
-              <span className="secret-label"><code>{card.user}</code></span>
+              <span className="secret-flabel">{t("secret.id")}</span>
               <span className="secret-input">
                 <input
                   className="textin"
@@ -141,28 +186,43 @@ export function SecretCard({
               </span>
             </label>
           ) : null}
-          <label className="secret-field">
-            <span className="secret-label"><code>{card.name}</code></span>
-            <span className="secret-input">
-              <input
-                className="textin"
-                type={show ? "text" : "password"}
-                value={value}
-                autoComplete={card.user ? "current-password" : "off"}
-                spellCheck={false}
-                onChange={(e) => setValue(e.target.value)}
-              />
-              <button
-                type="button"
-                className="secret-eye"
-                aria-label={show ? t("secret.hide") : t("secret.show")}
-                title={show ? t("secret.hide") : t("secret.show")}
-                onClick={() => setShow((s) => !s)}
-              >
-                {show ? <EyeOff /> : <Eye />}
-              </button>
-            </span>
-          </label>
+          {fields.map((f, i) => (
+            <label className="secret-field" key={f.name}>
+              {login ? (
+                <span className="secret-flabel">{t("secret.password")}</span>
+              ) : (
+                <span className="secret-label"><code>{f.name}</code></span>
+              )}
+              <span className="secret-input">
+                <input
+                  ref={(el) => {
+                    inputs.current[i] = el;
+                  }}
+                  className={"textin" + (login ? "" : " mono")}
+                  type={shown[i] ? "text" : "password"}
+                  value={values[i]}
+                  autoComplete={login ? "current-password" : "off"}
+                  spellCheck={false}
+                  aria-label={login ? t("secret.password") : f.name}
+                  onPaste={onPaste}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setValues((old) => old.map((v, j) => (j === i ? next : v)));
+                  }}
+                />
+                <button
+                  type="button"
+                  className="secret-eye"
+                  aria-label={shown[i] ? t("secret.hide") : t("secret.show")}
+                  title={shown[i] ? t("secret.hide") : t("secret.show")}
+                  onClick={() => setShown((old) => old.map((s, j) => (j === i ? !s : s)))}
+                >
+                  {shown[i] ? <EyeOff /> : <Eye />}
+                </button>
+              </span>
+            </label>
+          ))}
+          {pasted ? <p className="secret-pasted" role="status">{pasted}</p> : null}
         </div>
         <div className={"secret-more" + (keep ? " is-on" : "")}>
           <label className="secret-keep is-main">
