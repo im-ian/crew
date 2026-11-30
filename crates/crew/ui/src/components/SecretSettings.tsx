@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { api, errMsg } from "../api";
+import { loadPasteClear, savePasteClear } from "../clipboard";
 import { listStamp } from "../clock";
 import { handleBackdropPointerDown } from "../dialogLayer";
 import {
   ArrowUpRight,
   ChevronDown,
   ChevronRight,
+  Ellipsis,
   Eye,
   EyeOff,
   KeyRound,
@@ -16,7 +18,7 @@ import {
 } from "../icons";
 import { useLocale, useT } from "../LocaleContext";
 import type { MessageKey } from "../locales";
-import { accountNames, cleanDomains, scopeKey, SECRET_NAME, splitVault, vaultMatch } from "../secrets";
+import { cleanDomains, scopeKey, SECRET_NAME, splitVault, vaultMatch } from "../secrets";
 import type { AccountInfo, AgentInfo, Group, SecretActivity, SecretInfo, SecretScope } from "../types";
 import { Seg } from "./Seg";
 
@@ -67,6 +69,8 @@ export function SecretSettings({ agents, groups }: { agents: AgentInfo[]; groups
   const [tab, setTab] = useState<Tab>("all");
   const [q, setQ] = useState("");
   const [menu, setMenu] = useState(false);
+  const [more, setMore] = useState(false);
+  const [pasteClear, setPasteClear] = useState(loadPasteClear);
   const [detail, setDetail] = useState<Detail | null>(null);
 
   const load = useCallback(() => {
@@ -139,7 +143,10 @@ export function SecretSettings({ agents, groups }: { agents: AgentInfo[]; groups
               className="vault-new-btn"
               aria-haspopup="menu"
               aria-expanded={menu}
-              onClick={() => setMenu((m) => !m)}
+              onClick={() => {
+                setMore(false);
+                setMenu((m) => !m);
+              }}
             >
               {t("vault.new")}
               <ChevronDown size={14} />
@@ -152,6 +159,41 @@ export function SecretSettings({ agents, groups }: { agents: AgentInfo[]; groups
                 <button type="button" role="menuitem" onClick={() => open({ kind: "other", item: null, mode: "edit" })}>
                   {t("vault.others")}
                 </button>
+              </div>
+            ) : null}
+          </div>
+          <div className="vault-new">
+            <button
+              type="button"
+              className="vault-more"
+              aria-haspopup="menu"
+              aria-expanded={more}
+              aria-label={t("vault.more")}
+              title={t("vault.more")}
+              onClick={() => {
+                setMenu(false);
+                setMore((m) => !m);
+              }}
+            >
+              <Ellipsis size={16} />
+            </button>
+            {more ? (
+              <div className="vault-menu is-wide" role="menu">
+                <label className="vault-menu-switch">
+                  <span>{t("vault.pasteClear")}</span>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    className="switch"
+                    checked={pasteClear}
+                    aria-label={t("vault.pasteClear")}
+                    onChange={(e) => {
+                      setPasteClear(e.target.checked);
+                      savePasteClear(e.target.checked);
+                    }}
+                  />
+                </label>
+                <p className="vault-menu-note">{t("vault.pasteClear.note")}</p>
               </div>
             ) : null}
           </div>
@@ -297,8 +339,6 @@ function SecretDetail({
     try {
       if (detail.kind === "account") {
         if (!domains.length) return setError(t("vault.needSite"));
-        const pair = account ? { user: account.user_name, pass: account.pass_name } : accountNames(site);
-        if (!pair) return setError(t("vault.needSite"));
         if (fresh && !value) return;
         setBusy(true);
         await api.accountPut({
@@ -307,9 +347,8 @@ function SecretDetail({
           about: account?.about ?? null,
           scope: key,
           keychain,
-          userName: pair.user,
+          // The daemon names a new account after its site and keeps an old one's names.
           user: user.trim(),
-          passName: pair.pass,
           pass: value || null,
         });
       } else {
@@ -317,10 +356,17 @@ function SecretDetail({
         if (!SECRET_NAME.test(n)) return setError(t("vault.badName"));
         if (fresh && !value) return;
         const moved = !!other && scopeKey(other.scope) !== key;
-        if (moved && !value) return setError(t("vault.needValue"));
         setBusy(true);
-        await api.secretPut({ name: n, scope: key, about: other?.about ?? null, keychain, domains, value: value || null });
-        if (moved && other) await api.secretForget(other.name, scopeKey(other.scope));
+        // A move takes the value along; nothing to type again.
+        await api.secretPut({
+          name: n,
+          scope: key,
+          oldScope: moved && other ? scopeKey(other.scope) : null,
+          about: other?.about ?? null,
+          keychain,
+          domains,
+          value: value || null,
+        });
       }
       onChanged();
       if (fresh) return onClose();

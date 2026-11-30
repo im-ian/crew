@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { accountNames, cardChoice, cardScopes, cleanDomains, envFill, looksLikeEnv, scopeKey, splitVault, vaultMatch } from "./secrets";
+import { cardChoice, cardScopes, cleanDomains, envFill, koWith, looksLikeEnv, scopeKey, splitVault, vaultMatch } from "./secrets";
 import type { AccountInfo, SecretInfo } from "./types";
 
 const secret = (name: string, extra: Partial<SecretInfo> = {}): SecretInfo => ({
@@ -58,20 +58,6 @@ describe("vaultMatch", () => {
   });
 });
 
-describe("accountNames", () => {
-  it("makes the names from the site", () => {
-    expect(accountNames("github.com")).toEqual({ user: "GITHUB_ID", pass: "GITHUB_PW" });
-    expect(accountNames("https://www.github.com/login")).toEqual({ user: "GITHUB_ID", pass: "GITHUB_PW" });
-    expect(accountNames("gitlab.acme.dev")).toEqual({ user: "GITLAB_ID", pass: "GITLAB_PW" });
-    expect(accountNames("my-site.io")).toEqual({ user: "MY_SITE_ID", pass: "MY_SITE_PW" });
-    expect(accountNames("1password.com")).toEqual({ user: "_1PASSWORD_ID", pass: "_1PASSWORD_PW" });
-  });
-  it("has none without a site", () => {
-    expect(accountNames("")).toBeNull();
-    expect(accountNames("   ")).toBeNull();
-  });
-});
-
 describe("cleanDomains", () => {
   it("takes hosts from what was typed", () => {
     expect(cleanDomains("https://API.example.com/v1, github.com github.com:443 ")).toEqual([
@@ -119,5 +105,18 @@ describe("envFill", () => {
     expect(looksLikeEnv("sk_live_abc=")).toBe(true);
     expect(looksLikeEnv("hunter2")).toBe(false);
     expect(looksLikeEnv("=nope")).toBe(false);
+  });
+});
+
+describe("koWith", () => {
+  it("picks 으로 or 로 the way the id is read", () => {
+    expect(koWith("jtf-ian")).toBe("jtf-ian으로");
+    expect(koWith("bob")).toBe("bob으로");
+    expect(koWith("kim-lee")).toBe("kim-lee로");
+    expect(koWith("민수")).toBe("민수로");
+    expect(koWith("길")).toBe("길로");
+    expect(koWith("민준")).toBe("민준으로");
+    expect(koWith("user3")).toBe("user3으로");
+    expect(koWith("user2")).toBe("user2로");
   });
 });

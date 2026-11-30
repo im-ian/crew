@@ -25,6 +25,7 @@ p256 = { version = "0.13", features = ["ecdh", "ecdsa"] }
 hkdf = "0.12"
 aes-gcm = "0.10"
 tauri = { version = "2", features = ["protocol-asset", "macos-private-api"] }
+tauri-plugin-clipboard-manager = "~2.3.2"
 tauri-plugin-process = "2"
 tauri-plugin-updater = "2"
 tiny_http = { version = "0.12", features = ["ssl-rustls"] }
