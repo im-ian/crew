@@ -1802,6 +1802,28 @@ pub fn save_bytes(name: &str, bytes: &[u8]) -> anyhow::Result<String> {
     Ok(path.to_string_lossy().into_owned())
 }
 
+/// For a file under `uploads/asks` that is not a picture or a PDF, its name
+/// as `Content-Disposition` wants it (percent-encoded); None for the rest.
+fn attached_download(real: &Path) -> Option<String> {
+    let asks = crate::ask_images::asks_dir().canonicalize().ok()?;
+    if !real.starts_with(&asks) {
+        return None;
+    }
+    let ext = real.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" | "pdf") {
+        return None;
+    }
+    let name = real.file_name()?.to_string_lossy().into_owned();
+    Some(
+        name.bytes()
+            .map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
+                _ => format!("%{b:02X}"),
+            })
+            .collect(),
+    )
+}
+
 fn file_request(req: Request, url: &str) {
     let Some(raw) = query(url, "path") else {
         let _ = req.respond(error(400, "path is required"));
@@ -1834,6 +1856,11 @@ fn file_request(req: Request, url: &str) {
         // A file shown from here never runs script, whatever it holds.
         header("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; sandbox"),
     ];
+    // A file a user attached to an answer is handed over, not shown: only a
+    // picture or a PDF opens in the browser, never a page or an SVG on its own.
+    if let Some(name) = attached_download(&real) {
+        headers.push(header("Content-Disposition", &format!("attachment; filename*=UTF-8''{name}")));
+    }
     if status == 206 {
         headers.push(header(
             "Content-Range",
@@ -2191,6 +2218,23 @@ mod tests {
             assert!(lower.contains("content-type: image/svg+xml"), "{head}");
             assert!(lower.contains("x-content-type-options: nosniff"), "{head}");
             assert!(lower.contains("default-src 'none'") && lower.contains("sandbox"), "{head}");
+            assert!(lower.contains("content-disposition: attachment"), "an SVG on its own is handed over: {head}");
+            // A page a user attached is handed over too; a PDF opens.
+            let page = paths::home_dir().join("uploads/asks/1-x/2-보고서.html");
+            fs::write(&page, b"<script>alert(1)</script>").unwrap();
+            let q: String = page
+                .to_string_lossy()
+                .bytes()
+                .map(|b| if b.is_ascii_alphanumeric() || b"/-._".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+                .collect();
+            let (code, head, _) = get(addr, &format!("/api/file?path={q}"), &auth);
+            assert_eq!(code, 200);
+            assert!(head.contains("filename*=UTF-8''2-%EB%B3%B4%EA%B3%A0%EC%84%9C.html"), "{head}");
+            let pdf = paths::home_dir().join("uploads/asks/1-x/3-a.pdf");
+            fs::write(&pdf, b"%PDF-1.7").unwrap();
+            let q = pdf.to_string_lossy().replace('%', "%25").replace(' ', "%20");
+            let (_, head, _) = get(addr, &format!("/api/file?path={q}"), &auth);
+            assert!(!head.to_ascii_lowercase().contains("content-disposition"), "{head}");
             // A path as a bot wrote it, from the home folder.
             let file = Path::new(&path)
                 .file_name()

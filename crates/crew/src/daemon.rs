@@ -1147,6 +1147,7 @@ fn start_ask(
     Ok((id, rx))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn answer_choice(
     agent: &str,
     message_id: &str,
@@ -1155,6 +1156,7 @@ fn answer_choice(
     others: Vec<String>,
     closed: bool,
     attachments: Vec<Vec<String>>,
+    attachment_names: Vec<Vec<String>>,
 ) -> anyhow::Result<()> {
     let Some(msg) = crate::transcript::choice_by_message(agent, message_id) else {
         anyhow::bail!("no choice on that message");
@@ -1170,7 +1172,7 @@ fn answer_choice(
     let photos = if closed {
         Vec::new()
     } else {
-        crate::ask_images::answer_photos(card, &attachments)?
+        crate::ask_images::answer_files(card, &attachments, &attachment_names)?
     };
     let Some(mut updated) =
         crate::transcript::resolve_choice(agent, &card.id, &answers, &values, &others, closed)
@@ -4130,7 +4132,8 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             others,
             closed,
             attachments,
-        } => match answer_choice(&agent, &message_id, answers, values, others, closed, attachments) {
+            attachment_names,
+        } => match answer_choice(&agent, &message_id, answers, values, others, closed, attachments, attachment_names) {
             Ok(()) => vec![Event::Ok],
             Err(err) => vec![Event::Error {
                 message: err.to_string(),
@@ -9433,7 +9436,7 @@ EOF"#,
                 .into_iter()
                 .find(|m| m.choice.as_ref().is_some_and(|c| c.id == choice_id))
                 .unwrap();
-            answer_choice(&bot, &msg.id, vec![vec!["A".into()]], vec![], vec![], false, vec![]).unwrap();
+            answer_choice(&bot, &msg.id, vec![vec!["A".into()]], vec![], vec![], false, vec![], vec![]).unwrap();
             assert!(!asking(&bot), "an answered card still counted");
             remove_agent(&bot).unwrap();
         });
@@ -9473,7 +9476,7 @@ EOF"#,
                 row.choice.as_ref().unwrap().state,
                 crate::protocol::ChoiceState::Pending
             );
-            answer_choice(&bot, &row.id, vec![vec!["A".into()]], vec![], vec![], false, vec![]).unwrap();
+            answer_choice(&bot, &row.id, vec![vec!["A".into()]], vec![], vec![], false, vec![], vec![]).unwrap();
             assert_eq!(answers(&bot), 1, "the late answer went nowhere");
 
             // The answer took the waiter just as `crew ask` left.
@@ -9747,7 +9750,7 @@ exec sleep 5"#,
             // Busy, so the answer waits in the inbox with whatever it carries.
             session.inner.lock().unwrap().status = AgentStatus::Working;
             let other = format!("@{b} 에게 맡겨 주세요");
-            answer_choice(&bot, &msg.id, vec![vec![]], vec![], vec![other.clone()], false, vec![]).unwrap();
+            answer_choice(&bot, &msg.id, vec![vec![]], vec![], vec![other.clone()], false, vec![], vec![]).unwrap();
             {
                 let map = inbox().lock().unwrap();
                 let item = map[&bot].back().expect("the answer waits");

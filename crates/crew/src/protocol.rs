@@ -289,6 +289,10 @@ pub enum Request {
         /// gave, or files dropped from Finder. Ignored when `closed`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<Vec<String>>,
+        /// The names the user's files had, beside `attachments`: an upload
+        /// keeps only a safe form of it in its path.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachment_names: Vec<Vec<String>>,
     },
     Search {
         query: String,
@@ -621,6 +625,14 @@ pub struct ChoiceImage {
     /// fetched: shown as a link instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// A file a user attached that is not a picture: shown as a chip with
+    /// its name and size.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub file: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
 }
 
 /// The pictures question cards keep under `uploads/asks`.
@@ -1104,6 +1116,7 @@ mod tests {
             others: Vec::new(),
             closed: false,
             attachments: Vec::new(),
+            attachment_names: Vec::new(),
         };
         let line = req.to_line().unwrap();
         assert!(line.contains("\"values\""));
