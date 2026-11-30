@@ -18,6 +18,8 @@ import type {
   RemoteInfo,
   RemoteServer,
   SearchHit,
+  SecretInfo,
+  SecretPrefs,
   SavedSkill,
   Skill,
   TeamMemory,
@@ -137,6 +139,46 @@ export const api = {
       closed: args.closed,
       attachments: (args.attachments ?? []).map((row) => row.map((a) => a.path)),
       attachmentNames: (args.attachments ?? []).map((row) => row.map((a) => a.name)),
+    }),
+  /** Fill in or close a secret card. The value goes to the daemon and is never sent back. */
+  secretAnswer: (args: {
+    agent: string;
+    messageId: string;
+    value: string;
+    userValue?: string | null;
+    scope: "bot" | "group" | "all";
+    /** `30m`, `8h`, `7d`, `2026-12-07`, `2026-12-07T18:00`, `forever` (the maximum when there is one). */
+    period: string;
+    remember: boolean;
+    domains: string[];
+    closed?: boolean;
+  }) =>
+    invoke<void>("secret_answer", {
+      agent: args.agent,
+      messageId: args.messageId,
+      value: args.value,
+      userValue: args.userValue ?? null,
+      scope: args.scope,
+      period: args.period,
+      remember: args.remember,
+      domains: args.domains,
+      closed: args.closed ?? false,
+    }),
+  secretList: () => invoke<{ secrets: SecretInfo[]; prefs: SecretPrefs }>("secret_list"),
+  /** `scope` as `bot/<id>`, `group/<id>`, or `all` (`secretScopeKey`). */
+  secretForget: (name: string, scope: string) => invoke<void>("secret_forget", { name, scope }),
+  /** Lengthen or shorten from now (`period`), or keep it in the Keychain or not. */
+  secretUpdate: (name: string, scope: string, change: { period?: string; remember?: boolean }) =>
+    invoke<SecretInfo>("secret_update", {
+      name,
+      scope,
+      period: change.period ?? null,
+      remember: change.remember ?? null,
+    }),
+  setSecretPrefs: (prefs: SecretPrefs) =>
+    invoke<{ secrets: SecretInfo[]; prefs: SecretPrefs }>("set_secret_prefs", {
+      defaultSecs: prefs.default_secs,
+      maxSecs: prefs.max_secs,
     }),
   tellMessage: (to: string, text: string, from = "user") =>
     invoke<void>("tell_message", { from, to, text }),

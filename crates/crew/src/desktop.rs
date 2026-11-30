@@ -204,6 +204,103 @@ pub(crate) fn answer_choice(
     }
 }
 
+/// The secrets, names and settings only (docs/design/secrets.md).
+#[derive(serde::Serialize)]
+pub(crate) struct SecretsView {
+    secrets: Vec<crate::secrets::SecretInfo>,
+    prefs: crate::secrets::Prefs,
+}
+
+fn secrets_view(ev: anyhow::Result<Event>) -> Result<SecretsView, String> {
+    match ev {
+        Ok(Event::Secrets { secrets, prefs }) => Ok(SecretsView { secrets, prefs }),
+        Ok(Event::Error { message }) => Err(message),
+        Ok(_) => Err("unexpected daemon response".into()),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+fn secret_ok(ev: anyhow::Result<Event>) -> Result<(), String> {
+    match ev {
+        Ok(Event::Ok) => Ok(()),
+        Ok(Event::Error { message }) => Err(message),
+        Ok(_) => Err("unexpected daemon response".into()),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+/// Fill in or close a secret card. `scope`: `bot`, `group`, `all`;
+/// `period`: `30m`, `8h`, `7d`, `2026-12-07`, `2026-12-07T18:00`, `forever`.
+#[allow(clippy::too_many_arguments)]
+#[tauri::command(async)]
+pub(crate) fn secret_answer(
+    agent: String,
+    message_id: String,
+    value: String,
+    user_value: Option<String>,
+    scope: String,
+    period: String,
+    remember: bool,
+    domains: Vec<String>,
+    closed: bool,
+) -> Result<(), String> {
+    secret_ok(client::rpc(Request::SecretAnswer {
+        agent,
+        message_id,
+        value: crate::protocol::SecretValue::new(value),
+        user_value: user_value.map(crate::protocol::SecretValue::new),
+        scope,
+        period,
+        remember,
+        domains,
+        closed,
+    }))
+}
+
+#[tauri::command(async)]
+pub(crate) fn secret_list() -> Result<SecretsView, String> {
+    secrets_view(client::rpc(Request::SecretList { agent: None }))
+}
+
+/// `scope` as listed: `bot/<id>`, `group/<id>`, `all`.
+#[tauri::command(async)]
+pub(crate) fn secret_forget(name: String, scope: String) -> Result<(), String> {
+    secret_ok(client::rpc(Request::SecretForget {
+        name,
+        agent: None,
+        scope: Some(scope),
+    }))
+}
+
+/// Lengthen or shorten (`period` from now), or keep it in the Keychain or not.
+#[tauri::command(async)]
+pub(crate) fn secret_update(
+    name: String,
+    scope: String,
+    period: Option<String>,
+    remember: Option<bool>,
+) -> Result<crate::secrets::SecretInfo, String> {
+    match client::rpc(Request::SecretUpdate {
+        name,
+        scope,
+        period,
+        remember,
+    }) {
+        Ok(Event::Secret { secret }) => Ok(secret),
+        Ok(Event::Error { message }) => Err(message),
+        Ok(_) => Err("unexpected daemon response".into()),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+/// Settings › Secrets: the default period, and the maximum (`None`: none).
+#[tauri::command(async)]
+pub(crate) fn set_secret_prefs(default_secs: u64, max_secs: Option<u64>) -> Result<SecretsView, String> {
+    secrets_view(client::rpc(Request::SecretPrefs {
+        prefs: Some(crate::secrets::Prefs { default_secs, max_secs }),
+    }))
+}
+
 #[tauri::command(async)]
 pub(crate) fn tell_message(from: Option<String>, to: String, text: String) -> Result<(), String> {
     let from = client::tell_from(from);
@@ -1538,6 +1635,11 @@ pub fn run() -> anyhow::Result<()> {
             send_queued,
             approve_agent,
             answer_choice,
+            secret_answer,
+            secret_list,
+            secret_forget,
+            secret_update,
+            set_secret_prefs,
             tell_message,
             get_snapshot,
             get_messages,

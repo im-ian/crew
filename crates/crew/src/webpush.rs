@@ -229,10 +229,17 @@ fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+/// What is encrypted for a device. A live secret's value is masked first.
+pub fn plaintext(payload: &serde_json::Value) -> anyhow::Result<Vec<u8>> {
+    let mut payload = payload.clone();
+    crate::secrets::redact_json(&mut payload);
+    Ok(serde_json::to_vec(&payload)?)
+}
+
 /// Encrypt `payload` for `sub` and post it to its push service.
 pub fn send(sub: &Subscription, payload: &serde_json::Value) -> anyhow::Result<Sent> {
     sub.check()?;
-    let mut plain = serde_json::to_vec(payload)?;
+    let mut plain = plaintext(payload)?;
     if plain.len() > MAX_PLAINTEXT {
         bail!("notification too long ({} bytes)", plain.len());
     }

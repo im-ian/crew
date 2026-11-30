@@ -35,6 +35,7 @@ mod remote;
 mod routine_log;
 mod rows;
 mod search;
+mod secrets;
 mod skills;
 mod targeting;
 mod templates;
@@ -167,12 +168,54 @@ enum Cmd {
     /// Shared notes (`$CREW_HOME/shared.md`). Crew adds the live teammate list when showing them.
     #[command(subcommand)]
     Share(ShareCmd),
+    /// Secrets the user types into a card for you to use by name. You never
+    /// see a value (`docs/design/secrets.md`)
+    #[command(subcommand)]
+    Secret(SecretCmd),
     /// Routers this PC is in, and their bots (`docs/router.md`)
     #[command(subcommand)]
     Remote(RemoteCmd),
     /// Notes the whole team on a crew-router shares
     #[command(subcommand)]
     Team(TeamCmd),
+}
+
+#[derive(Subcommand)]
+enum SecretCmd {
+    /// Put up a card for the user to type a secret into, and wait. Prints
+    /// that it is ready, never the value. One already saved answers at once
+    Request {
+        /// The env name, like GITHUB_PW
+        name: String,
+        /// What it is for the user, shown after the name: "GitHub 비밀번호"
+        #[arg(long)]
+        about: Option<String>,
+        /// Also ask for a login id on the same card, saved under this name
+        #[arg(long)]
+        user: Option<String>,
+        /// A site it may be used on, like github.com. Repeat for more
+        #[arg(long = "domain")]
+        domains: Vec<String>,
+        /// Who may use it: bot (default), group, or all. The user can change it
+        #[arg(long)]
+        scope: Option<String>,
+        /// How long to keep it: 30m, 8h, 7d, 2026-12-07, forever. The user can change it
+        #[arg(long = "for")]
+        period: Option<String>,
+        #[arg(long)]
+        agent: Option<String>,
+    },
+    /// The secrets you may use: name, what it is, who may use it, until when
+    List {
+        #[arg(long)]
+        agent: Option<String>,
+    },
+    /// Delete one of your secrets
+    Forget {
+        name: String,
+        #[arg(long)]
+        agent: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -468,6 +511,7 @@ fn run() -> anyhow::Result<()> {
             message,
         }) => run_tell(to, from, now, fyi, message),
         Some(Cmd::Show { path, agent }) => run_show(path, agent),
+        Some(Cmd::Secret(cmd)) => run_secret(cmd),
         Some(Cmd::Ask { .. }) => {
             let ask = matches.subcommand_matches("ask").expect("ask matches");
             run_ask(ask_questions(ask)?)
@@ -995,6 +1039,93 @@ fn run_show(path: String, agent: Option<String>) -> anyhow::Result<()> {
             Ok(())
         }
     }
+}
+
+fn run_secret(cmd: SecretCmd) -> anyhow::Result<()> {
+    match cmd {
+        SecretCmd::Request {
+            name,
+            about,
+            user,
+            domains,
+            scope,
+            period,
+            agent,
+        } => {
+            let agent = require_agent_id(agent, "secret request")?;
+            connect_for_tell()?;
+            let req = Request::SecretRequest {
+                agent,
+                name,
+                about,
+                user,
+                domains,
+                scope,
+                period,
+            };
+            match client::ask_within(req, client::ASK_WAIT)? {
+                client::AskOutcome::Answer(Event::Answered { text }) => {
+                    println!("{text}");
+                    Ok(())
+                }
+                client::AskOutcome::Answer(Event::Error { message }) => anyhow::bail!(message),
+                client::AskOutcome::Answer(_) => anyhow::bail!("unexpected daemon response"),
+                client::AskOutcome::StillOpen => {
+                    eprintln!("{}", client::SECRET_STILL_OPEN);
+                    Ok(())
+                }
+            }
+        }
+        SecretCmd::List { agent } => {
+            let agent = require_agent_id(agent, "secret list")?;
+            connect_for_tell()?;
+            match client::rpc(Request::SecretList { agent: Some(agent) })? {
+                Event::Secrets { secrets, .. } => {
+                    if secrets.is_empty() {
+                        println!("(no secrets)");
+                    }
+                    for s in secrets {
+                        println!("{}", secret_row(&s));
+                    }
+                    Ok(())
+                }
+                Event::Error { message } => anyhow::bail!(message),
+                _ => anyhow::bail!("unexpected daemon response"),
+            }
+        }
+        SecretCmd::Forget { name, agent } => {
+            let agent = require_agent_id(agent, "secret forget")?;
+            connect_for_tell()?;
+            match client::rpc(Request::SecretForget {
+                name: name.clone(),
+                agent: Some(agent),
+                scope: None,
+            })? {
+                Event::Error { message } => anyhow::bail!(message),
+                _ => {
+                    println!("ok forgot {name}");
+                    Ok(())
+                }
+            }
+        }
+    }
+}
+
+/// `GITHUB_PW · GitHub 비밀번호 · bot · until 2026-12-01 18:00`: the name first.
+fn secret_row(s: &crate::secrets::SecretInfo) -> String {
+    let mut row = s.name.clone();
+    if let Some(about) = &s.about {
+        row.push_str(&format!(" · {about}"));
+    }
+    row.push_str(&format!(" · {}", s.scope.key()));
+    match s.expires_at {
+        Some(at) => row.push_str(&format!(" · until {}", crate::secrets::local_label(at))),
+        None => row.push_str(" · until deleted"),
+    }
+    if !s.domains.is_empty() {
+        row.push_str(&format!(" · {}", s.domains.join(", ")));
+    }
+    row
 }
 
 fn run_ask(asks: Vec<AskQuestion>) -> anyhow::Result<()> {
@@ -1608,6 +1739,53 @@ mod tests {
 
     fn parse_ok(args: &[&str]) -> Cli {
         Cli::try_parse_from(args).expect("parse")
+    }
+
+    /// The name comes first and is required; what it is for is optional.
+    #[test]
+    fn secret_request_takes_the_name_first() {
+        match parse_ok(&[
+            "crew", "secret", "request", "GITHUB_PW", "--about", "GitHub 비밀번호", "--user", "GITHUB_USER",
+            "--domain", "github.com", "--domain", "api.github.com", "--for", "8h", "--scope", "group",
+        ])
+        .cmd
+        {
+            Some(Cmd::Secret(SecretCmd::Request { name, about, user, domains, scope, period, .. })) => {
+                assert_eq!(name, "GITHUB_PW");
+                assert_eq!(about.as_deref(), Some("GitHub 비밀번호"));
+                assert_eq!(user.as_deref(), Some("GITHUB_USER"));
+                assert_eq!(domains, vec!["github.com".to_string(), "api.github.com".to_string()]);
+                assert_eq!(scope.as_deref(), Some("group"));
+                assert_eq!(period.as_deref(), Some("8h"));
+            }
+            _ => panic!("not a secret request"),
+        }
+        assert!(Cli::try_parse_from(["crew", "secret", "request"]).is_err());
+        assert!(matches!(
+            parse_ok(&["crew", "secret", "request", "TOKEN"]).cmd,
+            Some(Cmd::Secret(SecretCmd::Request { about: None, .. }))
+        ));
+        assert!(matches!(parse_ok(&["crew", "secret", "list"]).cmd, Some(Cmd::Secret(SecretCmd::List { .. }))));
+        assert!(matches!(
+            parse_ok(&["crew", "secret", "forget", "TOKEN"]).cmd,
+            Some(Cmd::Secret(SecretCmd::Forget { .. }))
+        ));
+    }
+
+    #[test]
+    fn a_secret_row_puts_the_name_first() {
+        let row = secret_row(&crate::secrets::SecretInfo {
+            name: "GITHUB_PW".into(),
+            about: Some("GitHub 비밀번호".into()),
+            scope: crate::secrets::Scope::Bot("b1".into()),
+            expires_at: None,
+            remember: false,
+            domains: vec!["github.com".into()],
+            created_at: 0,
+            short: false,
+            last_used: None,
+        });
+        assert_eq!(row, "GITHUB_PW · GitHub 비밀번호 · bot/b1 · until deleted · github.com");
     }
 
     fn asks(args: &[&str]) -> anyhow::Result<Vec<AskQuestion>> {

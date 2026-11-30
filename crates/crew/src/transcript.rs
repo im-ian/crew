@@ -909,6 +909,7 @@ pub fn push_tool(agent: &str, call_id: Option<&str>, name: &str, detail: &str) -
                 kind: Some(MessageKind::Tool),
                 approval: None,
                 choice: None,
+                secret: None,
                 mention: false,
                 answer: false,
             };
@@ -1005,6 +1006,7 @@ fn push_in_turn(
         kind: Some(kind),
         approval: None,
         choice: None,
+        secret: None,
         mention: false,
         answer: false,
     };
@@ -1090,6 +1092,7 @@ pub fn push_compact_note(agent: &str) -> ChatMessage {
         kind: Some(MessageKind::Compact),
         approval: None,
         choice: None,
+        secret: None,
         mention: false,
         answer: false,
     };
@@ -1212,6 +1215,7 @@ fn pin_ask_tool(agent: &str, call_id: Option<&str>) {
         kind: None,
         approval: None,
         choice: None,
+        secret: None,
         mention: false,
         answer: false,
     };
@@ -1247,6 +1251,7 @@ pub fn attach_choice(agent: &str, call_id: Option<&str>, mut card: ChoiceCard) -
                     kind: None,
                     approval: None,
                     choice: Some(card),
+                    secret: None,
                     mention: false,
                     answer: false,
                 };
@@ -1326,6 +1331,7 @@ pub fn attach_choice(agent: &str, call_id: Option<&str>, mut card: ChoiceCard) -
                 kind: None,
                 approval: None,
                 choice: Some(card),
+                secret: None,
                 mention: false,
                 answer: false,
             };
@@ -1354,6 +1360,105 @@ fn close_at_card(chat: &mut AgentChat, idx: usize) {
     chat.pending_idx = None;
     chat.dirty = false;
     chat.expecting = true;
+}
+
+/// A secret card, on the row the bot is writing or on a row of its own.
+/// One already waiting for the same name is given back instead.
+pub fn attach_secret(agent: &str, mut card: crate::protocol::SecretCard) -> ChatMessage {
+    use crate::protocol::SecretCardState;
+    if card.id.is_empty() {
+        card.id = new_id();
+    }
+    let msg = {
+        let Ok(mut map) = chats().lock() else {
+            return ChatMessage {
+                id: String::new(),
+                role: Role::Assistant,
+                from: agent.to_string(),
+                text: String::new(),
+                ts: now_ms(),
+                queued: false,
+                peer: None,
+                kind: None,
+                approval: None,
+                choice: None,
+                secret: Some(card),
+                mention: false,
+                answer: false,
+            };
+        };
+        let chat = map.entry(agent.to_string()).or_insert_with(AgentChat::empty);
+        if let Some(open) = chat.messages.iter().rev().find(|m| {
+            m.secret
+                .as_ref()
+                .is_some_and(|c| c.state == SecretCardState::Pending && c.name == card.name)
+        }) {
+            return open.clone();
+        }
+        let pending = chat.pending_idx.filter(|&idx| {
+            chat.messages
+                .get(idx)
+                .is_some_and(|row| row.choice.is_none() && row.secret.is_none())
+        });
+        let out = if let Some(idx) = pending {
+            chat.messages[idx].secret = Some(card);
+            close_at_card(chat, idx);
+            chat.messages[idx].clone()
+        } else {
+            let m = ChatMessage {
+                id: new_id(),
+                role: Role::Assistant,
+                from: agent.to_string(),
+                text: String::new(),
+                ts: now_ms(),
+                queued: false,
+                peer: chat.peer.clone(),
+                kind: None,
+                approval: None,
+                choice: None,
+                secret: Some(card),
+                mention: false,
+                answer: false,
+            };
+            chat.messages.push(m.clone());
+            m
+        };
+        persist(agent, chat);
+        out
+    };
+    if !msg.id.is_empty() {
+        emit(agent, msg.clone());
+    }
+    msg
+}
+
+pub fn set_secret(key: &str, message_id: &str, card: crate::protocol::SecretCard) {
+    let msg = {
+        let Ok(mut map) = chats().lock() else {
+            return;
+        };
+        let Some(chat) = map.get_mut(key) else {
+            return;
+        };
+        let Some(m) = chat.messages.iter_mut().rev().find(|m| m.id == message_id) else {
+            return;
+        };
+        m.secret = Some(card);
+        let out = m.clone();
+        persist(key, chat);
+        out
+    };
+    emit_row(key, msg);
+}
+
+pub fn secret_by_message(key: &str, message_id: &str) -> Option<ChatMessage> {
+    let map = chats().lock().ok()?;
+    map.get(key)?
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.id == message_id && m.secret.is_some())
+        .cloned()
 }
 
 pub fn set_choice(key: &str, message_id: &str, card: ChoiceCard) {
@@ -1536,6 +1641,7 @@ fn new_row(
         kind,
         approval: None,
         choice: None,
+        secret: None,
         mention: false,
         answer: false,
     }
@@ -1864,6 +1970,7 @@ pub fn set_pending_assistant(agent: &str, text: &str) {
                 kind: None,
                 approval: None,
                 choice: None,
+                secret: None,
                 mention: false,
                 answer: false,
             };
@@ -1942,6 +2049,7 @@ pub fn on_pty_bytes(agent: &str, bytes: &[u8]) {
                 kind: None,
                 approval: None,
                 choice: None,
+                secret: None,
                 mention: false,
                 answer: false,
             };
@@ -2151,16 +2259,27 @@ fn redact_secrets(m: &mut ChatMessage) {
     }
 }
 
+fn stored_line(m: &ChatMessage, masking: bool) -> serde_json::Result<String> {
+    if !masking {
+        return serde_json::to_string(m);
+    }
+    let mut v = serde_json::to_value(m)?;
+    crate::secrets::redact_json(&mut v);
+    serde_json::to_string(&v)
+}
+
 fn persist(agent: &str, chat: &AgentChat) {
     let path = persist_path(agent);
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
     let mut out = String::new();
+    // Values of live secrets never reach the disk (docs/design/secrets.md).
+    let masking = crate::secrets::active();
     for m in &chat.messages {
         let mut stored = m.clone();
         redact_secrets(&mut stored);
-        if let Ok(line) = serde_json::to_string(&stored) {
+        if let Ok(line) = stored_line(&stored, masking) {
             out.push_str(&line);
             out.push('\n');
         }
@@ -2476,6 +2595,7 @@ mod tests {
             kind,
             approval: None,
             choice: None,
+            secret: None,
             mention: false,
             answer: false,
         };
@@ -3288,6 +3408,7 @@ Severity must be one of: bug.";
             kind: None,
             approval: None,
             choice: None,
+            secret: None,
             mention: false,
             answer: false,
         };

@@ -93,6 +93,8 @@ fn emit(file: &mut Option<File>, line: &str, limit: u64) {
     if line.is_empty() {
         return;
     }
+    // A live secret's value never reaches the log (docs/design/secrets.md).
+    let line = crate::secrets::redact(line);
     let text = format!("{} {line}\n", stamp());
     let _ = out.write_all(text.as_bytes());
     let big = out.metadata().map(|meta| meta.len() >= limit).unwrap_or(false);

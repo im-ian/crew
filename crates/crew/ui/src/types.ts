@@ -313,6 +313,52 @@ export type ChoiceQuestion = {
   answer_images?: ChoiceImage[];
 };
 
+/** Who may use a secret. `id` is the bot or group. */
+export type SecretScope = { kind: "bot"; id: string } | { kind: "group"; id: string } | { kind: "all" };
+
+/**
+ * A secret card in a chat: what a bot asked for and, once saved, how it is
+ * kept. Show the name first, then `about`.
+ */
+export type SecretCard = {
+  id: string;
+  /** `GITHUB_PW`, an env name. */
+  name: string;
+  /** `GitHub 비밀번호`, shown after the name. */
+  about?: string | null;
+  /** When set, a login-id field above the value, saved under this name. */
+  user?: string | null;
+  domains: string[];
+  /** `bot`, `group`, or `all`: what the card starts on, then what was picked. */
+  scope: "bot" | "group" | "all";
+  /** The bot's group, when it is in one; `group` is offered only then. */
+  group?: string | null;
+  /** What the card starts on: `30m`, `8h`, `7d`, `2026-12-07`, `2026-12-07T18:00`, `forever`. */
+  period: string;
+  remember: boolean;
+  state: "pending" | "saved" | "closed";
+  /** Once saved: unix ms; null means until deleted (only when there is no maximum). */
+  expires_at?: number | null;
+  /** Once saved: shorter than output masking looks for (under 6 characters). */
+  short?: boolean;
+};
+
+/** A saved secret, without its value. */
+export type SecretInfo = {
+  name: string;
+  about?: string | null;
+  scope: SecretScope;
+  expires_at: number | null;
+  remember: boolean;
+  domains: string[];
+  created_at: number;
+  short: boolean;
+  last_used?: { at: number; agent: string; how: string; domain?: string | null } | null;
+};
+
+/** Settings › Secrets. `max_secs` null: no maximum. */
+export type SecretPrefs = { default_secs: number; max_secs: number | null };
+
 export type ChoiceCard = {
   id: string;
   questions: ChoiceQuestion[];
@@ -340,6 +386,8 @@ export type ChatMessage = {
   kind?: MessageKind | null;
   approval?: ApprovalState | null;
   choice?: ChoiceCard | null;
+  /** A secret card (docs/design/secrets.md). Never holds a value. */
+  secret?: SecretCard | null;
   /** Sent receipt of a user's @mention, in chats an older Crew wrote (it passed mentions on). A side chat leaves that sentence where it was typed. */
   mention?: boolean;
   /** A question card's answer, sent on as the user's line. The card shows it, so the thread does not. */

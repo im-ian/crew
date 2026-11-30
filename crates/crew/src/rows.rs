@@ -180,6 +180,7 @@ mod tests {
             kind: None,
             approval: None,
             choice: None,
+            secret: None,
             mention: false,
             answer: false,
         }
