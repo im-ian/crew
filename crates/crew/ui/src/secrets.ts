@@ -37,20 +37,6 @@ export function vaultMatch(words: string, fields: (string | null | undefined)[])
   return q.split(/\s+/).every((w) => hay.includes(w));
 }
 
-/** `github.com` → `GITHUB_ID` and `GITHUB_PW`: the names a new account goes by. */
-export function accountNames(site: string): { user: string; pass: string } | null {
-  const host = cleanDomains(site)[0];
-  if (!host) return null;
-  const parts = host.split(".");
-  // `www.github.com` and `github.com` both read as GITHUB.
-  const word = (parts.length > 2 && parts[0] === "www" ? parts[1] : parts[0]) || "";
-  let base = word.toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "");
-  if (!base) return null;
-  if (/^[0-9]/.test(base)) base = "_" + base;
-  base = base.slice(0, 60);
-  return { user: `${base}_ID`, pass: `${base}_PW` };
-}
-
 /** Hosts from what was typed: commas or spaces between, a scheme or path dropped. */
 export function cleanDomains(text: string): string[] {
   const out: string[] = [];
@@ -125,4 +111,20 @@ export function envFill(
 /** The scopes a card offers: a group only when the bot is in one. */
 export function cardScopes(card: Pick<SecretCard, "group">): SecretCard["scope"][] {
   return card.group ? ["bot", "group", "all"] : ["bot", "all"];
+}
+
+/**
+ * "jtf-ian으로", "민수로", "bob으로": the particle an id takes before 로그인.
+ * Hangul by its last syllable (ㄹ takes 로); Latin and digits by how the
+ * last one is read aloud.
+ */
+export function koWith(name: string): string {
+  const last = name.trim().slice(-1);
+  const code = last.charCodeAt(0);
+  if (code >= 0xac00 && code <= 0xd7a3) {
+    const fin = (code - 0xac00) % 28;
+    return name + (fin === 0 || fin === 8 ? "로" : "으로");
+  }
+  // 0 영, 3 삼, 6 육 end in a consonant; m, n, b, c, d, g, k, p, t, x read with one too.
+  return name + (/[036mnbcdgkptx]$/i.test(last) ? "으로" : "로");
 }

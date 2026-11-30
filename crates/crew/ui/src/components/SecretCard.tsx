@@ -37,7 +37,8 @@ export function SecretCard({
   const t = useT();
   const { locale } = useLocale();
   const fields = card.fields;
-  const login = !!card.user && fields.length === 1;
+  // A login shows its site and 아이디 · 비밀번호, never the names the bot goes by.
+  const login = card.login ?? (!!card.user && fields.length === 1);
   const [values, setValues] = useState<string[]>(() => fields.map(() => ""));
   const [user, setUser] = useState("");
   const [shown, setShown] = useState<boolean[]>(() => fields.map(() => false));

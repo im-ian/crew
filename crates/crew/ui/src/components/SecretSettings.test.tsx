@@ -126,9 +126,7 @@ describe("SecretSettings", () => {
       about: null,
       scope: "bot/b1",
       keychain: false,
-      userName: "GITHUB_ID",
       user: "ian@new.dev",
-      passName: "GITHUB_PW",
       pass: null,
     });
     expect(dialog?.getAttribute("data-mode")).toBe("view");
@@ -145,7 +143,7 @@ describe("SecretSettings", () => {
     type(dialog?.querySelector('input[aria-label="비밀번호"]'), "s3cret-pass");
     await act(async () => button("추가")?.click());
     expect(calls.accountPut).toHaveBeenCalledWith(
-      expect.objectContaining({ old: null, domains: ["gitlab.acme.dev"], userName: "GITLAB_ID", passName: "GITLAB_PW", pass: "s3cret-pass", scope: "all", keychain: false }),
+      expect.objectContaining({ old: null, domains: ["gitlab.acme.dev"], user: "deploy-bot", pass: "s3cret-pass", scope: "all", keychain: false }),
     );
   });
 
@@ -169,6 +167,18 @@ describe("SecretSettings", () => {
     expect(sw?.checked).toBe(false);
     act(() => sw?.click());
     expect(localStorage.getItem("crew.secretPasteClear")).toBe("1");
+  });
+
+  it("moves an env value to another scope without asking for the value again", async () => {
+    await mount(<SecretSettings agents={agents} groups={[]} />);
+    act(() => document.querySelectorAll<HTMLButtonElement>(".vault-row")[1]?.click());
+    act(() => button("편집")?.click());
+    act(() => [...document.querySelectorAll<HTMLButtonElement>(".vm-scope .seg button")].find((b) => b.textContent === "봇")?.click());
+    await act(async () => button("저장")?.click());
+    expect(calls.secretPut).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "API_KEY", scope: "bot/b1", oldScope: "all", value: null }),
+    );
+    expect(calls.secretForget).not.toHaveBeenCalled();
   });
 
   it("asks once before removing", async () => {

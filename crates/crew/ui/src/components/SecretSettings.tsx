@@ -18,7 +18,7 @@ import {
 } from "../icons";
 import { useLocale, useT } from "../LocaleContext";
 import type { MessageKey } from "../locales";
-import { accountNames, cleanDomains, scopeKey, SECRET_NAME, splitVault, vaultMatch } from "../secrets";
+import { cleanDomains, scopeKey, SECRET_NAME, splitVault, vaultMatch } from "../secrets";
 import type { AccountInfo, AgentInfo, Group, SecretActivity, SecretInfo, SecretScope } from "../types";
 import { Seg } from "./Seg";
 
@@ -339,8 +339,6 @@ function SecretDetail({
     try {
       if (detail.kind === "account") {
         if (!domains.length) return setError(t("vault.needSite"));
-        const pair = account ? { user: account.user_name, pass: account.pass_name } : accountNames(site);
-        if (!pair) return setError(t("vault.needSite"));
         if (fresh && !value) return;
         setBusy(true);
         await api.accountPut({
@@ -349,9 +347,8 @@ function SecretDetail({
           about: account?.about ?? null,
           scope: key,
           keychain,
-          userName: pair.user,
+          // The daemon names a new account after its site and keeps an old one's names.
           user: user.trim(),
-          passName: pair.pass,
           pass: value || null,
         });
       } else {
@@ -359,10 +356,17 @@ function SecretDetail({
         if (!SECRET_NAME.test(n)) return setError(t("vault.badName"));
         if (fresh && !value) return;
         const moved = !!other && scopeKey(other.scope) !== key;
-        if (moved && !value) return setError(t("vault.needValue"));
         setBusy(true);
-        await api.secretPut({ name: n, scope: key, about: other?.about ?? null, keychain, domains, value: value || null });
-        if (moved && other) await api.secretForget(other.name, scopeKey(other.scope));
+        // A move takes the value along; nothing to type again.
+        await api.secretPut({
+          name: n,
+          scope: key,
+          oldScope: moved && other ? scopeKey(other.scope) : null,
+          about: other?.about ?? null,
+          keychain,
+          domains,
+          value: value || null,
+        });
       }
       onChanged();
       if (fresh) return onClose();
