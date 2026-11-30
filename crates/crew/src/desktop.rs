@@ -1287,22 +1287,34 @@ fn folder_from_picker(stdout: &str) -> Option<String> {
 }
 
 fn choose_folder_script(prompt: &str) -> String {
+    // A prompt is text in an AppleScript string: its quotes and backslashes
+    // are escaped, and a line break would end the string, so it is a space.
+    let prompt = prompt
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace(['\n', '\r'], " ");
     format!(
         "try\nPOSIX path of (choose folder with prompt \"{prompt}\")\non error number -128\nreturn \"\"\nend try"
     )
 }
 
-/// Native folder chooser. Cancel is `Ok(None)`, not an error.
+/// Native folder chooser. Cancel is `Ok(None)`, not an error. `prompt` is
+/// the window's line (a question card's field label); a group's folder when
+/// none is given.
 #[tauri::command(async)]
-pub(crate) fn pick_folder() -> Result<Option<String>, String> {
-    let prompt = if crate::paths::locale() == "en" {
+pub(crate) fn pick_folder(prompt: Option<String>) -> Result<Option<String>, String> {
+    let fallback = if crate::paths::locale() == "en" {
         "Group folder"
     } else {
         "그룹 폴더"
     };
+    let prompt = prompt
+        .map(|p| p.trim().chars().take(120).collect::<String>())
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(|| fallback.to_string());
     let output = std::process::Command::new("osascript")
         .arg("-e")
-        .arg(choose_folder_script(prompt))
+        .arg(choose_folder_script(&prompt))
         .output()
         .map_err(|e| e.to_string())?;
     if !output.status.success() {
@@ -1942,6 +1954,12 @@ mod tests {
         let script = choose_folder_script("그룹 폴더");
         assert!(script.contains("그룹 폴더"));
         assert!(script.contains("-128"));
+    }
+
+    #[test]
+    fn a_folder_prompt_cannot_end_the_applescript_string() {
+        let script = choose_folder_script("작업 \"폴더\" \\ 골라\n줘");
+        assert!(script.contains(r#"prompt "작업 \"폴더\" \\ 골라 줘")"#), "{script}");
     }
 
     #[test]

@@ -111,7 +111,9 @@ enum Cmd {
     /// --input, --hint and --multi belongs to the --question before it.
     /// --image (a path or an http(s) URL) belongs to the --option right
     /// before it, or else to the --question; --recommended marks the --option
-    /// right before it
+    /// right before it. --type and the options after it set the --input right
+    /// before them
+    #[command(after_help = ASK_KINDS_HELP)]
     Ask {
         #[arg(short, long)]
         question: Vec<String>,
@@ -119,6 +121,60 @@ enum Cmd {
         options: Vec<String>,
         #[arg(short = 'i', long = "input")]
         inputs: Vec<String>,
+        /// What the --input right before it takes (kinds below)
+        #[arg(long = "type", value_name = "KIND")]
+        kinds: Vec<String>,
+        /// Lowest value: a number, or a date (YYYY-MM-DD, or YYYY-MM-DDTHH:MM for datetime)
+        #[arg(long, allow_negative_numbers = true)]
+        min: Vec<String>,
+        /// Highest value, like --min
+        #[arg(long, allow_negative_numbers = true)]
+        max: Vec<String>,
+        /// Number and slider step; minutes for time and datetime
+        #[arg(long, allow_negative_numbers = true)]
+        step: Vec<String>,
+        /// Unit shown after a number or slider value, e.g. 명
+        #[arg(long)]
+        unit: Vec<String>,
+        /// Where the input starts, in its kind's format
+        #[arg(long = "default", allow_negative_numbers = true)]
+        defaults: Vec<String>,
+        /// Slider label at the low end
+        #[arg(long)]
+        left: Vec<String>,
+        /// Slider label at the high end
+        #[arg(long)]
+        right: Vec<String>,
+        /// File types a file input takes, e.g. ".pdf,image/*"
+        #[arg(long)]
+        accept: Vec<String>,
+        /// One thing to put in order (repeat for each)
+        #[arg(long = "item")]
+        items: Vec<String>,
+        /// Show a mark at each slider step
+        #[arg(
+            long,
+            num_args = 0,
+            default_missing_value = "true",
+            action = clap::ArgAction::Append
+        )]
+        ticks: Vec<bool>,
+        /// Let a file or bot input take more than one
+        #[arg(
+            long,
+            num_args = 0,
+            default_missing_value = "true",
+            action = clap::ArgAction::Append
+        )]
+        many: Vec<bool>,
+        /// Let a bot input pick groups too
+        #[arg(
+            long,
+            num_args = 0,
+            default_missing_value = "true",
+            action = clap::ArgAction::Append
+        )]
+        groups: Vec<bool>,
         #[arg(long)]
         hint: Vec<String>,
         /// A picture: a path or an http(s) URL
@@ -1202,6 +1258,7 @@ fn run_ask(asks: Vec<AskQuestion>) -> anyhow::Result<()> {
         question: first.question,
         options: first.options,
         inputs: first.inputs,
+        input_specs: first.input_specs,
         hint: first.hint,
         multi: first.multi,
         images: absolute_images(first.images, &cwd),
@@ -1250,6 +1307,38 @@ fn absolute_images(images: Vec<AskImage>, cwd: &std::path::Path) -> Vec<AskImage
         .collect()
 }
 
+/// `crew ask --help` after the flags: each `--type`, its options, and what
+/// the bot reads back.
+const ASK_KINDS_HELP: &str = "\
+Input kinds: --type <kind> right after an --input, then its options.
+  text       plain text (the default); \"라벨: 값\" prefills it
+             answer: 라벨: 값
+  long       several lines             answer: 라벨: then each line indented
+  url        a web address             answer: 라벨: https://…
+  email      an email address          answer: 라벨: name@example.com
+  date       --min --max --default (YYYY-MM-DD)
+             answer: 라벨: 2026-12-20
+  daterange  --min --max (YYYY-MM-DD), --default 2026-12-24/2026-12-27
+             answer: 라벨: 2026-12-24/2026-12-27
+  time       --default (HH:MM), --step (minutes)
+             answer: 라벨: 15:30
+  datetime   --min --max --default (YYYY-MM-DDTHH:MM), --step (minutes)
+             answer: 라벨: 2026-12-01T22:00:00+09:00
+  number     --min --max --step --default (numbers), --unit
+             answer: 라벨: 4
+  slider     --min --max (required), --step --default --unit,
+             --left --right (end labels), --ticks
+             answer: 라벨: 4
+  order      --item for each thing, at least one
+             answer: 라벨: then 1. A, 2. B in the user's order
+  file       --accept \".pdf,image/*\", --many
+             answer: 라벨: attached: /path (one line per file)
+  folder     a folder from Finder      answer: 라벨: /path
+  bot        a bot, --many, --groups (groups too)
+             answer: 라벨: bot-x (이름), group:g1 (그룹)
+
+Example: crew ask -q \"몇 명이 와요?\" -i 인원 --type number --min 1 --max 10 --unit 명";
+
 fn ask_questions(m: &ArgMatches) -> anyhow::Result<Vec<AskQuestion>> {
     enum Part {
         Question(String),
@@ -1257,6 +1346,10 @@ fn ask_questions(m: &ArgMatches) -> anyhow::Result<Vec<AskQuestion>> {
         Input(String),
         Hint(String),
         Image(String),
+        Kind(String),
+        /// An option of the --input before it: its flag, and its value
+        /// unless it is a bare flag.
+        Setting(&'static str, Option<String>),
         Recommended,
         Multi,
     }
@@ -1284,13 +1377,107 @@ fn ask_questions(m: &ArgMatches) -> anyhow::Result<Vec<AskQuestion>> {
     if let Some(at) = m.indices_of("recommended") {
         parts.extend(at.map(|i| (i, Part::Recommended)));
     }
+    parts.extend(indexed(m, "kinds").into_iter().map(|(i, v)| (i, Part::Kind(v))));
+    let settings: [(&str, &'static str); 9] = [
+        ("min", "--min"),
+        ("max", "--max"),
+        ("step", "--step"),
+        ("unit", "--unit"),
+        ("defaults", "--default"),
+        ("left", "--left"),
+        ("right", "--right"),
+        ("accept", "--accept"),
+        ("items", "--item"),
+    ];
+    for (id, flag) in settings {
+        parts.extend(indexed(m, id).into_iter().map(|(i, v)| (i, Part::Setting(flag, Some(v)))));
+    }
+    for (id, flag) in [("ticks", "--ticks"), ("many", "--many"), ("groups", "--groups")] {
+        if let Some(at) = m.indices_of(id) {
+            parts.extend(at.map(|i| (i, Part::Setting(flag, None))));
+        }
+    }
     parts.sort_by_key(|(i, _)| *i);
 
     let mut asks: Vec<AskQuestion> = Vec::new();
     // Whether the last --option or --question typed was an option: an
     // --image goes on the option right before it, or else on the question.
     let mut after_option = false;
+    // Whether the last --input, --option or --question typed was an input:
+    // --type and its options go on the --input right before them.
+    let mut after_input = false;
+    // The inputs that already have a --type, by question and input.
+    let mut typed: Vec<(usize, usize)> = Vec::new();
     for (_, part) in parts {
+        if let Part::Kind(_) | Part::Setting(..) = part {
+            let at = asks
+                .len()
+                .checked_sub(1)
+                .filter(|_| after_input)
+                .and_then(|q| Some((q, asks[q].inputs.len().checked_sub(1)?)));
+            let Some((q, i)) = at else {
+                let flag = match &part {
+                    Part::Setting(flag, _) => flag,
+                    _ => "--type",
+                };
+                anyhow::bail!("crew ask: {flag} goes right after the --input it sets");
+            };
+            let spec = &mut asks[q].input_specs[i];
+            match part {
+                Part::Kind(raw) => {
+                    let Some(kind) = protocol::FieldKind::parse(&raw) else {
+                        let kinds: Vec<&str> = protocol::FieldKind::ALL.iter().map(|k| k.name()).collect();
+                        anyhow::bail!(
+                            "crew ask: --type {raw} is not a kind; use one of {}",
+                            kinds.join(", ")
+                        );
+                    };
+                    if typed.contains(&(q, i)) {
+                        anyhow::bail!("crew ask: an input takes one --type; {raw} is a second one");
+                    }
+                    typed.push((q, i));
+                    spec.kind = kind;
+                }
+                Part::Setting(flag, None) => match flag {
+                    "--ticks" => spec.ticks = true,
+                    "--many" => spec.many = true,
+                    _ => spec.groups = true,
+                },
+                Part::Setting(flag, Some(raw)) => {
+                    let v = raw.trim().to_string();
+                    if v.is_empty() {
+                        anyhow::bail!("crew ask: {flag} needs a value");
+                    }
+                    if flag == "--item" {
+                        spec.items.push(v);
+                        continue;
+                    }
+                    if flag == "--step" {
+                        let Some(step) = v.parse::<f64>().ok().filter(|s| s.is_finite()) else {
+                            anyhow::bail!("crew ask: --step {v} is not a number");
+                        };
+                        if spec.step.replace(step).is_some() {
+                            anyhow::bail!("crew ask: an input takes one --step; {v} is a second one");
+                        }
+                        continue;
+                    }
+                    let slot = match flag {
+                        "--min" => &mut spec.min,
+                        "--max" => &mut spec.max,
+                        "--unit" => &mut spec.unit,
+                        "--default" => &mut spec.default_value,
+                        "--left" => &mut spec.left,
+                        "--right" => &mut spec.right,
+                        _ => &mut spec.accept,
+                    };
+                    if slot.replace(v.clone()).is_some() {
+                        anyhow::bail!("crew ask: an input takes one {flag}; {v} is a second one");
+                    }
+                }
+                _ => unreachable!(),
+            }
+            continue;
+        }
         if let Part::Recommended = part {
             let option = asks
                 .last()
@@ -1326,6 +1513,7 @@ fn ask_questions(m: &ArgMatches) -> anyhow::Result<Vec<AskQuestion>> {
         }
         if let Part::Question(q) = part {
             after_option = false;
+            after_input = false;
             // Flags typed before the first question belong to it.
             if asks.len() == 1 && asks[0].question.is_empty() {
                 asks[0].question = q;
@@ -1344,12 +1532,30 @@ fn ask_questions(m: &ArgMatches) -> anyhow::Result<Vec<AskQuestion>> {
         match part {
             Part::Option(v) => {
                 after_option = true;
+                after_input = false;
                 ask.options.push(v)
             }
-            Part::Input(v) => ask.inputs.push(v),
+            Part::Input(v) => {
+                after_input = true;
+                ask.inputs.push(v);
+                ask.input_specs.push(protocol::InputSpec::default());
+            }
             Part::Hint(v) => ask.hint = empty_to_none(v),
             Part::Multi => ask.multi = true,
-            Part::Question(_) | Part::Image(_) | Part::Recommended => unreachable!(),
+            Part::Question(_) | Part::Image(_) | Part::Recommended | Part::Kind(_) | Part::Setting(..) => {
+                unreachable!()
+            }
+        }
+    }
+    for ask in &mut asks {
+        for (raw, spec) in ask.inputs.iter().zip(&ask.input_specs) {
+            if let Err(why) = choice::check_input(spec) {
+                anyhow::bail!("crew ask: {why} (--input {})", raw.trim());
+            }
+        }
+        // Plain text everywhere: the request an older daemon reads.
+        if ask.input_specs.iter().all(protocol::InputSpec::is_plain) {
+            ask.input_specs.clear();
         }
     }
 
@@ -1408,7 +1614,9 @@ fn looks_like_flag(arg: &str) -> bool {
 fn stray_ask_flag(arg: &str) -> String {
     let flag = arg.split('=').next().unwrap_or(arg);
     match flag {
-        "-q" | "--question" | "-o" | "--option" | "-i" | "--input" | "--hint" | "--image" | "--recommended" => format!(
+        "-q" | "--question" | "-o" | "--option" | "-i" | "--input" | "--hint" | "--image" | "--recommended"
+        | "--type" | "--min" | "--max" | "--step" | "--unit" | "--default" | "--left" | "--right" | "--ticks"
+        | "--accept" | "--many" | "--groups" | "--item" => format!(
             "crew ask: {flag} came after a plain argument; pass the question with --question too"
         ),
         _ if flag.contains("timeout") || flag.contains("time-limit") => {
@@ -2058,6 +2266,209 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// The spec of each --input of the first question.
+    fn specs(args: &[&str]) -> Vec<protocol::InputSpec> {
+        asks(args).unwrap().remove(0).input_specs
+    }
+
+    fn ask_err(args: &[&str]) -> String {
+        asks(args).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn ask_input_takes_each_kind() {
+        use protocol::{FieldKind, InputSpec};
+        for kind in FieldKind::ALL {
+            let mut args = vec!["crew", "ask", "-q", "Q", "-i", "칸", "--type", kind.name()];
+            match kind {
+                FieldKind::Order => args.extend(["--item", "A"]),
+                FieldKind::Slider => args.extend(["--min", "0", "--max", "10"]),
+                _ => {}
+            }
+            let got = asks(&args).unwrap_or_else(|e| panic!("{}: {e}", kind.name()));
+            let want = if kind.is_text() { None } else { Some(kind) };
+            assert_eq!(got[0].input_specs.first().map(|s| s.kind), want, "{}", kind.name());
+        }
+        assert_eq!(specs(&["crew", "ask", "-q", "Q", "-i", "날", "--type", "DATE"])[0].kind, FieldKind::Date);
+
+        assert_eq!(
+            specs(&[
+                "crew", "ask", "-q", "몇 명?", "-i", "인원", "--type", "number", "--min", "1", "--max", "10",
+                "--step", "1", "--unit", "명", "--default", "2",
+            ]),
+            vec![InputSpec {
+                kind: FieldKind::Number,
+                min: Some("1".into()),
+                max: Some("10".into()),
+                step: Some(1.0),
+                unit: Some("명".into()),
+                default_value: Some("2".into()),
+                ..InputSpec::default()
+            }]
+        );
+        // Options may come before --type, and a negative number is a value.
+        assert_eq!(
+            specs(&["crew", "ask", "-q", "Q", "-i", "온도", "--min", "-5", "--max", "5", "--type", "slider",
+                "--left", "춥게", "--right", "덥게", "--ticks"]),
+            vec![InputSpec {
+                kind: FieldKind::Slider,
+                min: Some("-5".into()),
+                max: Some("5".into()),
+                left: Some("춥게".into()),
+                right: Some("덥게".into()),
+                ticks: true,
+                ..InputSpec::default()
+            }]
+        );
+        assert_eq!(
+            specs(&["crew", "ask", "-q", "Q", "-i", "순서", "--type", "order", "--item", "A", "--item", "B"])[0].items,
+            vec!["A", "B"]
+        );
+        let file = &specs(&["crew", "ask", "-q", "Q", "-i", "자료", "--type", "file", "--accept", ".pdf", "--many"])[0];
+        assert_eq!((file.accept.as_deref(), file.many), (Some(".pdf"), true));
+        let bot = &specs(&["crew", "ask", "-q", "Q", "-i", "담당", "--type", "bot", "--many", "--groups"])[0];
+        assert!(bot.many && bot.groups);
+        let range = &specs(&["crew", "ask", "-q", "Q", "-i", "기간", "--type", "daterange", "--min", "2026-12-01",
+            "--default", "2026-12-24/2026-12-27"])[0];
+        assert_eq!(range.default_value.as_deref(), Some("2026-12-24/2026-12-27"));
+        let at = &specs(&["crew", "ask", "-q", "Q", "-i", "시각", "--type", "datetime", "--min", "2026-12-01T09:00",
+            "--step", "30"])[0];
+        assert_eq!((at.min.as_deref(), at.step), (Some("2026-12-01T09:00"), Some(30.0)));
+        assert_eq!(
+            specs(&["crew", "ask", "-q", "Q", "-i", "시간", "--type", "time", "--default", "15:30"])[0].default_value.as_deref(),
+            Some("15:30")
+        );
+    }
+
+    #[test]
+    fn ask_type_goes_on_the_input_right_before_it() {
+        use protocol::FieldKind;
+        let got = asks(&[
+            "crew", "ask", "-q", "Q", "-i", "이름", "-i", "날짜", "--type", "date", "--hint", "h", "-i", "메모",
+            "-q", "R", "-o", "A", "-o", "B", "-i", "수", "--type", "number",
+        ])
+        .unwrap();
+        let kinds: Vec<FieldKind> = got[0].input_specs.iter().map(|s| s.kind).collect();
+        assert_eq!(kinds, [FieldKind::Text, FieldKind::Date, FieldKind::Text]);
+        assert_eq!(got[1].input_specs.len(), 1);
+        assert_eq!(got[1].input_specs[0].kind, FieldKind::Number);
+        // Plain inputs send what an older daemon reads.
+        let plain = asks(&["crew", "ask", "-q", "Q", "-i", "아이디", "-i", "비밀번호"]).unwrap();
+        assert_eq!(plain[0].inputs, vec!["아이디", "비밀번호"]);
+        assert!(plain[0].input_specs.is_empty());
+        assert!(asks(&["crew", "ask", "-q", "Q", "-i", "이름", "--type", "text"]).unwrap()[0].input_specs.is_empty());
+    }
+
+    #[test]
+    fn ask_type_and_its_options_say_what_is_wrong() {
+        assert_eq!(
+            ask_err(&["crew", "ask", "-q", "Q", "--type", "date", "-i", "날"]),
+            "crew ask: --type goes right after the --input it sets"
+        );
+        assert_eq!(
+            ask_err(&["crew", "ask", "-q", "Q", "-i", "날", "-o", "A", "-o", "B", "--type", "date"]),
+            "crew ask: --type goes right after the --input it sets"
+        );
+        assert_eq!(
+            ask_err(&["crew", "ask", "-q", "Q", "-i", "날", "-q", "R", "--type", "date", "-i", "x"]),
+            "crew ask: --type goes right after the --input it sets"
+        );
+        assert_eq!(
+            ask_err(&["crew", "ask", "-q", "Q", "--min", "1", "-i", "수"]),
+            "crew ask: --min goes right after the --input it sets"
+        );
+        assert_eq!(
+            ask_err(&["crew", "ask", "-q", "Q", "-o", "A", "--many", "-o", "B"]),
+            "crew ask: --many goes right after the --input it sets"
+        );
+        let err = ask_err(&["crew", "ask", "-q", "Q", "-i", "날", "--type", "calendar"]);
+        assert!(err.starts_with("crew ask: --type calendar is not a kind; use one of text, date, time,"), "{err}");
+        assert!(err.ends_with("folder, bot"), "{err}");
+        assert_eq!(
+            ask_err(&["crew", "ask", "-q", "Q", "-i", "날", "--type", "date", "--type", "time"]),
+            "crew ask: an input takes one --type; time is a second one"
+        );
+        assert_eq!(
+            ask_err(&["crew", "ask", "-q", "Q", "-i", "수", "--type", "number", "--min", "1", "--min", "2"]),
+            "crew ask: an input takes one --min; 2 is a second one"
+        );
+        assert_eq!(
+            ask_err(&["crew", "ask", "-q", "Q", "-i", "수", "--type", "number", "--step", "x"]),
+            "crew ask: --step x is not a number"
+        );
+        assert_eq!(
+            ask_err(&["crew", "ask", "-q", "Q", "-i", "날", "--type", "date", "--unit", "일"]),
+            "crew ask: --unit does not fit --type date; it goes on number or slider (--input 날)"
+        );
+        assert_eq!(
+            ask_err(&["crew", "ask", "-q", "Q", "-i", "이름", "--min", "1"]),
+            "crew ask: --min does not fit --type text; it goes on date, datetime, daterange, number or slider (--input 이름)"
+        );
+        let unfit: [(&[&str], &str); 12] = [
+            (&["--type", "number", "--item", "A"], "--item does not fit --type number; it goes on order"),
+            (&["--type", "url", "--accept", ".pdf"], "--accept does not fit --type url; it goes on file"),
+            (&["--type", "folder", "--many"], "--many does not fit --type folder; it goes on file or bot"),
+            (&["--type", "file", "--groups"], "--groups does not fit --type file; it goes on bot"),
+            (&["--type", "number", "--left", "a"], "--left does not fit --type number; it goes on slider"),
+            (&["--type", "number", "--right", "a"], "--right does not fit --type number; it goes on slider"),
+            (&["--type", "number", "--ticks"], "--ticks does not fit --type number; it goes on slider"),
+            (&["--type", "time", "--min", "09:00"], "--min does not fit --type time"),
+            (&["--type", "date", "--step", "1"], "--step does not fit --type date; it goes on time, datetime, number or slider"),
+            (&["--type", "long", "--default", "a"], "--default does not fit --type long"),
+            (&["--type", "order"], "--type order needs the things to put in order: an --item for each"),
+            (&["--type", "slider", "--min", "1"], "--type slider needs --min and --max"),
+        ];
+        for (rest, want) in unfit {
+            let mut args = vec!["crew", "ask", "-q", "Q", "-i", "칸"];
+            args.extend(rest);
+            let err = ask_err(&args);
+            assert!(err.starts_with(&format!("crew ask: {want}")), "{rest:?}: {err}");
+        }
+        let bad: [(&[&str], &str); 11] = [
+            (&["--type", "number", "--min", "하나"], "--min 하나 is not a number"),
+            (&["--type", "slider", "--min", "1", "--max", "열"], "--max 열 is not a number"),
+            (&["--type", "number", "--default", "x"], "--default x is not a number"),
+            (&["--type", "number", "--min", "5", "--max", "5"], "--min 5 has to be below --max 5"),
+            (&["--type", "number", "--min", "1", "--max", "3", "--default", "4"], "--default 4 is outside --min and --max"),
+            (&["--type", "number", "--step", "0"], "--step has to be above 0"),
+            (&["--type", "date", "--min", "2026-02-30"], "--min 2026-02-30 is not a date as YYYY-MM-DD"),
+            (&["--type", "date", "--min", "2026-12-10", "--max", "2026-12-01"], "--min 2026-12-10 has to be below --max 2026-12-01"),
+            (&["--type", "datetime", "--default", "2026-12-01"], "--default 2026-12-01 is not a datetime as YYYY-MM-DDTHH:MM"),
+            (&["--type", "time", "--default", "25:00"], "--default 25:00 is not a time as HH:MM"),
+            (&["--type", "daterange", "--default", "2026-12-27/2026-12-24"], "--default 2026-12-27/2026-12-24 is not a range"),
+        ];
+        for (rest, want) in bad {
+            let mut args = vec!["crew", "ask", "-q", "Q", "-i", "칸"];
+            args.extend(rest);
+            let err = ask_err(&args);
+            assert!(err.starts_with(&format!("crew ask: {want}")), "{rest:?}: {err}");
+        }
+        assert!(ask_err(&["crew", "ask", "-q", "Q", "-i", "시각", "--type", "time", "--step", "1.5"])
+            .contains("--step on a time is whole minutes"));
+        // After the older form's plain arguments, clap keeps the flag as one.
+        assert!(ask_err(&["crew", "ask", "어느 쪽?", "A", "B", "--type", "date"])
+            .contains("--type came after a plain argument"));
+        assert!(ask_err(&["crew", "ask", "어느 쪽?", "A", "B", "--ticks"])
+            .contains("--ticks came after a plain argument"));
+    }
+
+    #[test]
+    fn ask_help_lists_every_kind() {
+        let help = Cli::command()
+            .find_subcommand_mut("ask")
+            .expect("ask")
+            .render_long_help()
+            .to_string();
+        for kind in protocol::FieldKind::ALL {
+            assert!(help.contains(&format!("\n  {}", kind.name())), "{} missing:\n{help}", kind.name());
+        }
+        for flag in ["--type", "--min", "--max", "--step", "--unit", "--default", "--left", "--right", "--ticks",
+            "--accept", "--many", "--groups", "--item"] {
+            assert!(help.contains(flag), "{flag}");
+        }
+        assert!(help.contains("attached: /path"));
     }
 
     #[test]
