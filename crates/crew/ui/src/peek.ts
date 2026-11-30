@@ -127,7 +127,7 @@ export function peekMessages(
     const ref = noteRef(m, roster(agentIds));
     if (ref) {
       if (ref.otherId !== peerId) continue;
-      // Marked only on the receipt of a user's @mention.
+      // Marked only on the receipt of a user's @mention, in older chats.
       if (ref.kind === "sent" && m.mention) continue;
       const row = asSpeech(m, ref.kind === "sent" ? selfId : peerId);
       if (!row) continue;

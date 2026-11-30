@@ -305,7 +305,7 @@ export type ChatMessage = {
   kind?: MessageKind | null;
   approval?: ApprovalState | null;
   choice?: ChoiceCard | null;
-  /** Sent receipt of a user's @mention. A side chat leaves that sentence where it was typed. */
+  /** Sent receipt of a user's @mention, in chats an older Crew wrote (it passed mentions on). A side chat leaves that sentence where it was typed. */
   mention?: boolean;
   /** A question card's answer, sent on as the user's line. The card shows it, so the thread does not. */
   answer?: boolean;

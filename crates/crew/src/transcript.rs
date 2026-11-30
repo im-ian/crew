@@ -726,7 +726,7 @@ fn recap_of(msgs: &[ChatMessage]) -> Option<String> {
 }
 
 pub fn push_user(agent: &str, from: &str, text: &str) -> ChatMessage {
-    push_role(agent, Role::User, from, text, true, None, None, false)
+    push_role(agent, Role::User, from, text, true, None, None)
 }
 
 /// A line the user typed, under the id the window already drew it with. An id
@@ -736,7 +736,7 @@ pub fn push_user_as(agent: &str, from: &str, text: &str, id: Option<&str>) -> Ch
     let Some(id) = id.filter(|id| client_row_id(id)) else {
         return push_user(agent, from, text);
     };
-    let mut msg = new_row(Role::User, from, text, None, None, false);
+    let mut msg = new_row(Role::User, from, text, None, None);
     msg.id = id.to_string();
     commit_row_as(agent, msg, true, true)
 }
@@ -763,7 +763,6 @@ pub fn push_system(agent: &str, from: &str, text: &str, peer: Option<String>) ->
         true,
         infer_system_kind(from),
         peer,
-        false,
     )
 }
 
@@ -778,29 +777,13 @@ pub fn push_notice(agent: &str, from: &str, text: &str, peer: Option<String>) ->
         false,
         Some(MessageKind::Sent),
         peer,
-        false,
-    )
-}
-
-/// The receipt of a user's @mention. Same row as [`push_notice`], and marked
-/// so a side chat can leave the sentence in the chat where it was typed.
-pub fn push_mention_notice(agent: &str, from: &str, text: &str) -> ChatMessage {
-    push_role(
-        agent,
-        Role::System,
-        from,
-        text,
-        false,
-        Some(MessageKind::Sent),
-        None,
-        true,
     )
 }
 
 /// What a bot on another PC said, in its chat here. `peer` is the local bot
 /// that asked, if one did. The words came over the network, so no turn runs.
 pub fn push_remote_reply(key: &str, from: &str, text: &str, peer: Option<String>) -> ChatMessage {
-    push_role(key, Role::Assistant, from, text, false, None, peer, false)
+    push_role(key, Role::Assistant, from, text, false, None, peer)
 }
 
 /// A local bot's tell to a bot on another PC, in that bot's chat here. It
@@ -816,7 +799,6 @@ pub fn push_remote_tell(key: &str, from: &str, text: &str, peer: Option<String>)
         false,
         Some(MessageKind::Received),
         peer,
-        false,
     )
 }
 
@@ -831,7 +813,6 @@ pub fn push_crew_note(key: &str, text: &str) -> ChatMessage {
         false,
         Some(MessageKind::Received),
         None,
-        false,
     )
 }
 
@@ -844,7 +825,6 @@ pub fn push_handoff(agent: &str, from: &str, text: &str) -> ChatMessage {
         false,
         Some(MessageKind::Handoff),
         None,
-        false,
     )
 }
 
@@ -1477,7 +1457,6 @@ pub fn push_routine(agent: &str, name: &str, text: &str) -> ChatMessage {
         true,
         Some(MessageKind::Routine),
         None,
-        false,
     )
 }
 
@@ -1512,16 +1491,15 @@ fn push_role(
     expect: bool,
     kind: Option<MessageKind>,
     peer: Option<String>,
-    mention: bool,
 ) -> ChatMessage {
-    let msg = new_row(role, from, text, kind, peer, mention);
+    let msg = new_row(role, from, text, kind, peer);
     commit_row(agent, msg, expect)
 }
 
 /// A question card's answer, going on to the bot as the user's line. The card
 /// already shows it, so the thread does not draw this row again.
 pub fn push_answer(agent: &str, text: &str) -> ChatMessage {
-    let mut msg = new_row(Role::User, "user", text, None, None, false);
+    let mut msg = new_row(Role::User, "user", text, None, None);
     msg.answer = true;
     commit_row(agent, msg, true)
 }
@@ -1532,7 +1510,6 @@ fn new_row(
     text: &str,
     kind: Option<MessageKind>,
     peer: Option<String>,
-    mention: bool,
 ) -> ChatMessage {
     ChatMessage {
         id: new_id(),
@@ -1545,7 +1522,7 @@ fn new_row(
         kind,
         approval: None,
         choice: None,
-        mention,
+        mention: false,
         answer: false,
     }
 }
@@ -3333,24 +3310,6 @@ Severity must be one of: bug.";
             let chat = map.get(&agent).unwrap();
             assert!(!chat.expecting);
         }
-        drop_agent(&agent);
-    }
-
-    #[test]
-    fn a_mention_receipt_is_marked_on_the_stored_row() {
-        let agent = format!(
-            "mention-note-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        );
-        drop_agent(&agent);
-        let msg = push_mention_notice(&agent, "to:beta", "README 고쳐줘");
-        assert!(msg.mention);
-        assert!(messages(&agent).last().unwrap().mention);
-        let line = serde_json::to_string(&msg).unwrap();
-        assert!(line.contains("\"mention\":true"), "{line}");
         drop_agent(&agent);
     }
 

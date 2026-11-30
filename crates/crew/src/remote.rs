@@ -113,12 +113,8 @@ struct OutJob {
     alias: String,
     to: String,
     /// The local bot that asked, woken by the answer. `None` when the user
-    /// wrote in the remote chat or @mentioned the remote bot.
+    /// wrote in the remote chat.
     asker: Option<String>,
-    /// The chat a user's @mention was typed in. The answer is copied there
-    /// for its next prompt, without waking it, like a local mention.
-    #[serde(default)]
-    owner: Option<String>,
     hops: u32,
     /// The chain the tell went out in, which the wake with the answer keeps.
     #[serde(default)]
@@ -1138,7 +1134,6 @@ fn hex(bytes: &[u8]) -> String {
 /// land in the remote bot's chat here; the reply comes back as a handoff.
 pub fn tell(
     asker: Option<&str>,
-    owner: Option<&str>,
     to: &str,
     text: &str,
     hops: u32,
@@ -1168,7 +1163,6 @@ pub fn tell(
         alias: alias.clone(),
         to: account.clone(),
         asker: asker.map(str::to_string),
-        owner: owner.map(str::to_string),
         hops,
         chain,
         row: None,
@@ -1197,7 +1191,7 @@ pub fn send_from_user(to: &str, text: &str, row_id: Option<&str>) -> anyhow::Res
     ensure_transcript(&rid);
     let row = crate::transcript::push_user_as(&rid, "user", text, row_id);
     // Not sent, so not a line in the chat: the window puts the draft back.
-    if let Err(err) = tell(None, None, &rid, text, 0, 0) {
+    if let Err(err) = tell(None, &rid, text, 0, 0) {
         crate::transcript::remove_row(&rid, &row.id);
         return Err(err);
     }
@@ -1352,7 +1346,7 @@ fn on_reply(alias: &str, v: &Value) {
         }
     }
     seal_out(&job.id, v["text"].as_str().unwrap_or(""));
-    if let Some(chat) = job.asker.as_ref().or(job.owner.as_ref()) {
+    if let Some(chat) = &job.asker {
         crate::daemon::remote_reply(chat, &rid, &text);
     }
 }
@@ -1437,7 +1431,7 @@ fn finish_out(id: &str, ok: bool, error: &str) {
     if !ok {
         let text = done_text(error);
         crate::transcript::push_crew_note(&rid, &text);
-        if let Some(chat) = job.asker.as_ref().or(job.owner.as_ref()) {
+        if let Some(chat) = &job.asker {
             crate::daemon::remote_reply(chat, &rid, &text);
         }
     }
@@ -2918,7 +2912,6 @@ mod tests {
             alias: alias.clone(),
             to: to.into(),
             asker: asker.map(str::to_string),
-            owner: None,
             hops: 0,
             chain: 0,
             row: None,
