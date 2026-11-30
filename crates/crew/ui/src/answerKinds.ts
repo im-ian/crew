@@ -204,6 +204,12 @@ export function readAnswer(f: ChoiceField, value: string, locale: string): strin
     case "number":
     case "slider":
       return f.unit ? `${v}${locale === "ko" ? "" : " "}${f.unit}` : v;
+    case "order":
+      return v.split("\n").map((x, i) => `${i + 1}. ${x}`).join("  ");
+    case "file":
+      return v.split("\n").map((p) => p.split("/").pop() || p).join(", ");
+    case "bot":
+      return v.split(", ").map((s) => /\((.*)\)$/.exec(s)?.[1] ?? s).join(", ");
     default:
       return v;
   }
@@ -232,6 +238,9 @@ export function defaultAnswer(f: ChoiceField): string {
     case "url":
     case "email":
       return d;
+    // Left as given, the items are the order.
+    case "order":
+      return (f.items || []).join("\n");
     default:
       return "";
   }
