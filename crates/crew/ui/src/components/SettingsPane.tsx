@@ -28,8 +28,8 @@ import { loadNoticeKeep, saveNoticeKeep } from "../noticeKeepPref";
 import type { NoticeKeep } from "../island";
 import type { ThemePref } from "../theme";
 import type { UpdaterApi } from "../updater";
-import type { AgentInfo, RemoteInfo } from "../types";
-import { Globe, Info, Keyboard, MessageSquare, Monitor, SlidersHorizontal, Smartphone } from "../icons";
+import type { AgentInfo, Group, RemoteInfo } from "../types";
+import { Globe, Info, KeyRound, Keyboard, MessageSquare, Monitor, SlidersHorizontal, Smartphone } from "../icons";
 import { MobileSettings } from "./MobileSettings";
 import { WebPushSettings } from "./WebPushSettings";
 import { AskImageSettings } from "./AskImageSettings";
@@ -37,6 +37,7 @@ import { Field } from "./Field";
 import { Modal } from "./Modal";
 import { AiList } from "./AiList";
 import { RemoteSettings, type RemoteChange } from "./RemoteSettings";
+import { SecretSettings } from "./SecretSettings";
 import { Seg } from "./Seg";
 import { ShortcutList } from "./ShortcutHelp";
 import { isWeb } from "../web";
@@ -60,12 +61,13 @@ type Props = {
   onInstallUpdate: () => void;
   remotes: RemoteInfo[];
   agents: AgentInfo[];
+  groups: Group[];
   onSetRemote: (change: RemoteChange) => Promise<void>;
   onLeaveRemote: (alias: string) => void;
   onAddRemote: () => void;
 };
 
-type Section = "general" | "display" | "chat" | "remote" | "mobile" | "shortcuts" | "about";
+type Section = "general" | "display" | "chat" | "secrets" | "remote" | "mobile" | "shortcuts" | "about";
 
 const LANGS: { value: Locale; label: string }[] = [
   { value: "ko", label: "한글" },
@@ -88,6 +90,7 @@ export function SettingsPane({
   onInstallUpdate,
   remotes,
   agents,
+  groups,
   onSetRemote,
   onLeaveRemote,
   onAddRemote,
@@ -172,6 +175,7 @@ export function SettingsPane({
     { id: "general", label: t("settings.group.general"), icon: <SlidersHorizontal /> },
     { id: "display", label: t("settings.group.display"), icon: <Monitor /> },
     { id: "chat", label: t("settings.group.chat"), icon: <MessageSquare /> },
+    { id: "secrets", label: t("settings.group.secrets"), icon: <KeyRound /> },
     { id: "remote", label: t("settings.group.remote"), icon: <Globe /> },
     // The phone does not hand out access to itself.
     ...(isWeb()
@@ -431,6 +435,8 @@ export function SettingsPane({
               <p className="apply-note">{t("settings.skills.note")}</p>
               <AskImageSettings active={open && section === "chat"} />
             </div>
+          ) : section === "secrets" ? (
+            <SecretSettings agents={agents} groups={groups} />
           ) : section === "remote" ? (
             <RemoteSettings
               remotes={remotes}
