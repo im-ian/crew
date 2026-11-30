@@ -1099,6 +1099,13 @@ pub fn redact(text: &str) -> Cow<'_, str> {
     Cow::Owned(s.redact(text).into_owned())
 }
 
+/// `text` masked, and how many values were.
+pub fn redact_counted(text: &str) -> (String, usize) {
+    let s = store().lock().unwrap_or_else(|e| e.into_inner());
+    let (out, n) = s.redact_counted(text);
+    (out.into_owned(), n)
+}
+
 /// Every string in `value`, masked.
 pub fn redact_json(value: &mut serde_json::Value) {
     let s = store().lock().unwrap_or_else(|e| e.into_inner());

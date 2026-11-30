@@ -35,6 +35,7 @@ mod remote;
 mod routine_log;
 mod rows;
 mod search;
+mod secret_tools;
 mod secrets;
 mod skills;
 mod targeting;
@@ -209,6 +210,31 @@ enum SecretCmd {
     List {
         #[arg(long)]
         agent: Option<String>,
+    },
+    /// Run curl with secrets: write {{NAME}} where a value goes, like
+    /// -H "Authorization: Bearer {{API_KEY}}". Crew puts the values in as it
+    /// runs, only for the sites they allow, and masks them in what comes
+    /// back. Options that could save or resend them (-o, -v, -L, -k, …) are
+    /// refused
+    Curl {
+        #[arg(long)]
+        agent: Option<String>,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        args: Vec<String>,
+    },
+    /// Run git clone, fetch, pull, push or ls-remote with a password or
+    /// token: crew secret git --with GITHUB_PW push origin main. A login's
+    /// id comes with it; for a token alone, --user names the id's secret
+    Git {
+        /// The password or token's name
+        #[arg(long)]
+        with: String,
+        #[arg(long)]
+        user: Option<String>,
+        #[arg(long)]
+        agent: Option<String>,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        args: Vec<String>,
     },
     /// Delete one of your secrets
     Forget {
@@ -1091,6 +1117,8 @@ fn run_secret(cmd: SecretCmd) -> anyhow::Result<()> {
                 _ => anyhow::bail!("unexpected daemon response"),
             }
         }
+        SecretCmd::Curl { agent, args } => secret_run(agent, "curl", args, None, None),
+        SecretCmd::Git { with, user, agent, args } => secret_run(agent, "git", args, Some(with), user),
         SecretCmd::Forget { name, agent } => {
             let agent = require_agent_id(agent, "secret forget")?;
             connect_for_tell()?;
@@ -1106,6 +1134,39 @@ fn run_secret(cmd: SecretCmd) -> anyhow::Result<()> {
                 }
             }
         }
+    }
+}
+
+/// Run a helper in the daemon and pass on what it printed and its exit code.
+fn secret_run(
+    agent: Option<String>,
+    tool: &str,
+    args: Vec<String>,
+    with: Option<String>,
+    user: Option<String>,
+) -> anyhow::Result<()> {
+    let agent = require_agent_id(agent, &format!("secret {tool}"))?;
+    connect_for_tell()?;
+    let cwd = std::env::current_dir().map(|d| d.display().to_string()).unwrap_or_default();
+    match client::rpc(Request::SecretRun {
+        agent,
+        tool: tool.into(),
+        args,
+        cwd,
+        with,
+        user,
+    })? {
+        Event::SecretRan { code, stdout, stderr } => {
+            print!("{stdout}");
+            eprint!("{stderr}");
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            if code != 0 {
+                std::process::exit(code.clamp(1, 255));
+            }
+            Ok(())
+        }
+        Event::Error { message } => anyhow::bail!(message),
+        _ => anyhow::bail!("unexpected daemon response"),
     }
 }
 

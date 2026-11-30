@@ -96,6 +96,23 @@ pub enum Request {
     AccountForget {
         key: String,
     },
+    /// A bot runs one of Crew's helpers with its secrets: `curl` with
+    /// `{{NAME}}` in its arguments, or `git` with `with` as the password or
+    /// token. Answered with `SecretRan`, masked.
+    SecretRun {
+        agent: String,
+        tool: String,
+        args: Vec<String>,
+        /// Where `git` runs: the bot's folder.
+        #[serde(default)]
+        cwd: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        with: Option<String>,
+        /// `git`: the secret holding the login id, when `with` is not part
+        /// of an account.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user: Option<String>,
+    },
     /// Names, never values. With `agent`: what that bot may use. Without:
     /// every secret, for Settings.
     SecretList {
@@ -478,6 +495,11 @@ pub enum Event {
     },
     Account {
         account: crate::secrets::AccountInfo,
+    },
+    SecretRan {
+        code: i32,
+        stdout: String,
+        stderr: String,
     },
     AskImageCache {
         cache: AskImageCache,
