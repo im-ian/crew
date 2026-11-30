@@ -93,6 +93,7 @@ fn main() {
             "mobile_pair",
             "mobile_revoke",
             "mobile_device_push",
+            "mobile_set_https",
             "set_window_active",
         ])),
     )

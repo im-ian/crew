@@ -58,13 +58,31 @@ pub struct Settings {
     /// E2E's throwaway daemon, which no other device should reach.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub loopback: bool,
+    /// Also listen with https on the Tailscale name, for web notifications:
+    /// a browser only allows them on a secure page.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub https: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub https_port: Option<u16>,
 }
 
 impl Settings {
     fn port(&self) -> u16 {
         self.port.unwrap_or(DEFAULT_PORT)
     }
+
+    fn https_port(&self) -> u16 {
+        self.https_port.unwrap_or(DEFAULT_HTTPS_PORT)
+    }
 }
+
+/// The https port beside the http one (47823), for web notifications.
+const DEFAULT_HTTPS_PORT: u16 = 47824;
+/// How often a running https listener asks Tailscale for a fresher
+/// certificate (Let's Encrypt's last 90 days; `tailscale cert` renews near the end).
+const CERT_REFRESH: Duration = Duration::from_secs(24 * 60 * 60);
+/// How soon https that could not start is tried again.
+const CERT_RETRY: Duration = Duration::from_secs(5 * 60);
 
 /// A phone that paired. `hash` is the SHA-256 of its token.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -246,6 +264,19 @@ struct State {
     /// When a rejected phone was last written to the log, by who and why.
     unauthorized: HashMap<String, Instant>,
     error: Option<String>,
+    /// The https listener on the Tailscale name, and the certificate it runs.
+    https: Option<HttpsListener>,
+    /// Why https is not running, when it was asked for.
+    https_error: Option<String>,
+    https_tried: Option<Instant>,
+}
+
+struct HttpsListener {
+    listener: Listener,
+    addr: SocketAddr,
+    url: String,
+    /// The certificate and key it was started with, to see a renewal.
+    pem: Vec<u8>,
 }
 
 fn state() -> &'static Mutex<State> {
@@ -293,6 +324,14 @@ fn tailscale_json(args: &[&str]) -> Option<Value> {
         return None;
     }
     serde_json::from_slice(&out.stdout).ok()
+}
+
+/// Whether the tailnet hands out certificates for `name` (its admin turned on
+/// HTTPS Certificates): Tailscale lists it in `CertDomains`.
+fn cert_domain_ok(status: &Value, name: &str) -> bool {
+    status["CertDomains"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|d| d.as_str().is_some_and(|d| d.eq_ignore_ascii_case(name))))
 }
 
 fn parse_status(v: &Value) -> Tailnet {
@@ -494,6 +533,8 @@ pub fn start_if_enabled() {
         if let Err(err) = bind_all() {
             eprintln!("[crew] mobile: {err:#}");
         }
+        // Tailscale's certificate can take a few seconds: not on the start path.
+        std::thread::spawn(|| ensure_https(true));
     }
     retry_binding();
 }
@@ -511,6 +552,7 @@ fn retry_binding() {
         if load_settings().enabled {
             let _ = bind_all();
         }
+        ensure_https(false);
     });
 }
 
@@ -524,6 +566,7 @@ pub fn set_enabled(on: bool) -> anyhow::Result<Value> {
     } else {
         stop_all();
     }
+    ensure_https(true);
     Ok(status())
 }
 
@@ -536,13 +579,11 @@ fn stop_all() {
             std::mem::take(&mut st.servers)
         })
         .unwrap_or_default();
+    // `unblock` wakes one waiting worker at a time.
     for l in servers {
-        l.stop.store(true, std::sync::atomic::Ordering::SeqCst);
-        // `unblock` wakes one waiting worker at a time.
-        for _ in 0..WORKERS {
-            l.server.unblock();
-        }
+        stop_listener(l);
     }
+    stop_https();
 }
 
 /// The addresses to listen on: loopback, and this Mac's Tailscale IPv4
@@ -611,6 +652,161 @@ fn bind_all() -> anyhow::Result<()> {
     Ok(())
 }
 
+// ------------------------------------------------------------------ https
+
+fn tls_dir() -> PathBuf {
+    crate::paths::home_dir().join("tls")
+}
+
+/// A certificate for `name` from Tailscale, as PEM certificate and key. The
+/// key stays in the Crew home, readable by this user only.
+fn fetch_cert(name: &str) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
+    let cli = tailscale_cli().ok_or_else(|| anyhow::anyhow!("Tailscale is not installed"))?;
+    let dir = tls_dir();
+    fs::create_dir_all(&dir)?;
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+    }
+    let cert = dir.join(format!("{name}.crt"));
+    let key = dir.join(format!("{name}.key"));
+    let out = std::process::Command::new(cli)
+        .arg("cert")
+        .arg("--cert-file")
+        .arg(&cert)
+        .arg("--key-file")
+        .arg(&key)
+        .arg(name)
+        .stdin(std::process::Stdio::null())
+        .output()?;
+    if !out.status.success() {
+        anyhow::bail!(
+            "tailscale cert failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim().lines().last().unwrap_or("no reason given")
+        );
+    }
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&key, fs::Permissions::from_mode(0o600))?;
+    }
+    Ok((fs::read(&cert)?, fs::read(&key)?))
+}
+
+fn stop_listener(l: Listener) {
+    l.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    for _ in 0..WORKERS {
+        l.server.unblock();
+    }
+}
+
+fn stop_https() {
+    let old = state().lock().ok().and_then(|mut st| st.https.take());
+    if let Some(h) = old {
+        stop_listener(h.listener);
+    }
+}
+
+/// Start, renew or stop the https listener as the settings ask. Run when
+/// settings change and from the binding loop. The http listeners are never
+/// touched: if anything here fails, only https is off, and the reason shows
+/// in Settings.
+fn ensure_https(force: bool) {
+    let s = load_settings();
+    if !(s.enabled && s.https && !s.loopback) {
+        stop_https();
+        if let Ok(mut st) = state().lock() {
+            st.https_error = None;
+            st.https_tried = None;
+        }
+        return;
+    }
+    let (running, tried) = state()
+        .lock()
+        .map(|st| (st.https.is_some(), st.https_tried))
+        .unwrap_or((false, None));
+    let wait = if running { CERT_REFRESH } else { CERT_RETRY };
+    if !force && tried.is_some_and(|t| t.elapsed() < wait) {
+        return;
+    }
+    if let Ok(mut st) = state().lock() {
+        st.https_tried = Some(Instant::now());
+    }
+    match start_https(&s) {
+        Ok(()) => {
+            if let Ok(mut st) = state().lock() {
+                st.https_error = None;
+            }
+        }
+        Err(err) => {
+            stop_https();
+            eprintln!("[crew] mobile: https is off: {err:#}");
+            if let Ok(mut st) = state().lock() {
+                st.https_error = Some(format!("{err:#}"));
+            }
+        }
+    }
+}
+
+fn start_https(s: &Settings) -> anyhow::Result<()> {
+    let net = known_tailnet().ok_or_else(|| anyhow::anyhow!("Tailscale is not connected"))?;
+    let name = net.dns.clone().ok_or_else(|| anyhow::anyhow!("this Mac has no MagicDNS name"))?;
+    let ip = net
+        .ips
+        .iter()
+        .copied()
+        .find(IpAddr::is_ipv4)
+        .ok_or_else(|| anyhow::anyhow!("this Mac has no Tailscale IPv4 address"))?;
+    if let Some(status) = tailscale_json(&["status", "--json"]) {
+        if !cert_domain_ok(&status, &name) {
+            anyhow::bail!("HTTPS certificates are off for this tailnet: turn on HTTPS Certificates in the Tailscale admin console (DNS)");
+        }
+    }
+    let (certificate, private_key) = fetch_cert(&name)?;
+    let mut pem = certificate.clone();
+    pem.extend_from_slice(&private_key);
+    let addr = SocketAddr::new(ip, s.https_port());
+    let same = state()
+        .lock()
+        .map(|st| st.https.as_ref().is_some_and(|h| h.pem == pem && h.addr == addr))
+        .unwrap_or(false);
+    if same {
+        return Ok(());
+    }
+    // A renewed certificate, or a new address: start over with it.
+    stop_https();
+    let server = Server::https(addr, tiny_http::SslConfig { certificate, private_key })
+        .map_err(|e| anyhow::anyhow!("listen on https://{addr}: {e}"))?;
+    let server = Arc::new(server);
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    for _ in 0..WORKERS {
+        let (server, stop) = (server.clone(), stop.clone());
+        std::thread::spawn(move || serve(server, stop));
+    }
+    let url = https_url(&name, s.https_port());
+    eprintln!("[crew] mobile: listening on {url}");
+    if let Ok(mut st) = state().lock() {
+        st.https = Some(HttpsListener { listener: Listener { server, stop }, addr, url, pem });
+    }
+    Ok(())
+}
+
+fn https_url(name: &str, port: u16) -> String {
+    format!("https://{name}:{port}")
+}
+
+fn https_ready_url() -> Option<String> {
+    state().lock().ok().and_then(|st| st.https.as_ref().map(|h| h.url.clone()))
+}
+
+/// Turn the https listener (for web notifications) on or off.
+pub fn set_https(on: bool) -> anyhow::Result<Value> {
+    let mut s = load_settings();
+    s.https = on;
+    save_settings(&s)?;
+    ensure_https(true);
+    Ok(status())
+}
+
 fn serve(server: Arc<Server>, stop: Arc<std::sync::atomic::AtomicBool>) {
     loop {
         let next = server.recv();
@@ -669,7 +865,14 @@ pub fn status() -> Value {
         })
         .collect();
     let error = state().lock().ok().and_then(|st| st.error.clone());
+    let https_error = state().lock().ok().and_then(|st| st.https_error.clone());
     json!({
+        "https": {
+            "on": s.https,
+            "port": s.https_port(),
+            "url": https_ready_url(),
+            "error": https_error,
+        },
         "enabled": s.enabled,
         "port": s.port(),
         "urls": if s.enabled { urls(s.port()) } else { Vec::new() },
@@ -697,7 +900,10 @@ pub fn new_pair_code() -> anyhow::Result<Value> {
         });
         st.fails.clear();
     }
-    let base = urls(s.port()).into_iter().next().unwrap_or_default();
+    // With https on, a phone pairs on the address web notifications work on.
+    let base = https_ready_url()
+        .or_else(|| urls(s.port()).into_iter().next())
+        .unwrap_or_default();
     let link = format!("{base}/?pair={code}");
     let svg = qrcode::QrCode::new(link.as_bytes())
         .map(|q| {
@@ -1661,6 +1867,7 @@ mod tests {
             enabled: true,
             port: Some(47899),
             loopback: true,
+            ..Default::default()
         };
         assert_eq!(wanted(&on), [lo]);
     }
@@ -1674,6 +1881,7 @@ mod tests {
                 enabled: true,
                 port: None,
                 loopback: false,
+                ..Default::default()
             })
             .unwrap();
             let raw = fs::read_to_string(settings_path()).unwrap();
@@ -1688,6 +1896,7 @@ mod tests {
                 enabled: true,
                 port: Some(0),
                 loopback: true,
+                ..Default::default()
             })
             .unwrap();
             let made = new_pair_code().unwrap();
@@ -1866,6 +2075,7 @@ mod tests {
                 enabled: true,
                 port: Some(0),
                 loopback: true,
+                ..Default::default()
             })
             .unwrap();
             bind_all().unwrap();
@@ -2057,7 +2267,7 @@ mod tests {
     #[test]
     fn a_connected_phone_is_known_after_the_server_restarts() {
         paths::testing::with_home("web-restart", || {
-            save_settings(&Settings { enabled: true, port: Some(0), loopback: true }).unwrap();
+            save_settings(&Settings { enabled: true, port: Some(0), loopback: true, ..Default::default() }).unwrap();
             bind_all().unwrap();
             let token = pair_over_http(only_server_addr());
             stop_all();
@@ -2157,7 +2367,7 @@ mod tests {
     #[test]
     fn the_device_list_is_not_lost_to_a_file_that_cannot_be_read() {
         paths::testing::with_home("web-devices", || {
-            save_settings(&Settings { enabled: true, port: Some(0), loopback: true }).unwrap();
+            save_settings(&Settings { enabled: true, port: Some(0), loopback: true, ..Default::default() }).unwrap();
             let make = |name: &str| {
                 let code = new_pair_code().unwrap()["code"].as_str().unwrap().to_string();
                 pair(&code, name).unwrap()
@@ -2200,7 +2410,7 @@ mod tests {
     #[test]
     fn connecting_again_from_the_same_browser_keeps_one_entry() {
         paths::testing::with_home("web-repair", || {
-            save_settings(&Settings { enabled: true, port: Some(0), loopback: true }).unwrap();
+            save_settings(&Settings { enabled: true, port: Some(0), loopback: true, ..Default::default() }).unwrap();
             let code = || new_pair_code().unwrap()["code"].as_str().unwrap().to_string();
             let first = pair_replacing(&code(), "iPhone", None).unwrap();
             let other = pair_replacing(&code(), "iPad", None).unwrap();
@@ -2225,7 +2435,7 @@ mod tests {
     #[test]
     fn a_devices_web_notifications_live_and_go_with_it() {
         paths::testing::with_home("web-push", || {
-            save_settings(&Settings { enabled: true, port: Some(0), loopback: true }).unwrap();
+            save_settings(&Settings { enabled: true, port: Some(0), loopback: true, ..Default::default() }).unwrap();
             let code = || new_pair_code().unwrap()["code"].as_str().unwrap().to_string();
             let token = pair_replacing(&code(), "iPhone", None).unwrap();
             let id = device_for(&token).unwrap().id;
@@ -2275,6 +2485,70 @@ mod tests {
             assert!(push_targets_all().is_empty(), "unpairing removes the subscription");
             stop_all();
         });
+    }
+
+    /// https needs the tailnet to hand out certificates for this Mac's name.
+    #[test]
+    fn https_waits_for_the_tailnets_certificates() {
+        let on = json!({ "CertDomains": ["mac.tail55bae5.ts.net"] });
+        assert!(cert_domain_ok(&on, "mac.tail55bae5.ts.net"));
+        assert!(cert_domain_ok(&on, "MAC.tail55bae5.ts.net"));
+        assert!(!cert_domain_ok(&on, "other.tail55bae5.ts.net"));
+        assert!(!cert_domain_ok(&json!({ "CertDomains": null }), "mac.tail55bae5.ts.net"));
+        assert!(!cert_domain_ok(&json!({}), "mac.tail55bae5.ts.net"));
+        assert_eq!(https_url("mac.tail55bae5.ts.net", 47824), "https://mac.tail55bae5.ts.net:47824");
+    }
+
+    /// The https setting is kept in mobile.json, off unless asked, and a
+    /// loopback-only daemon never starts it (the E2E's daemon must not reach
+    /// Tailscale). Status says where it stands.
+    #[test]
+    fn https_is_a_setting_and_off_on_loopback() {
+        paths::testing::with_home("web-https", || {
+            save_settings(&Settings { enabled: true, port: Some(0), loopback: true, ..Default::default() }).unwrap();
+            assert!(!fs::read_to_string(settings_path()).unwrap().contains("https"));
+            let st = set_https(true).unwrap();
+            assert!(load_settings().https);
+            assert_eq!(st["https"]["on"], true);
+            assert_eq!(st["https"]["port"], 47824);
+            assert!(st["https"]["url"].is_null(), "loopback: no https listener");
+            assert!(st["https"]["error"].is_null());
+            assert!(state().lock().unwrap().https.is_none());
+            set_https(false).unwrap();
+            assert!(!load_settings().https);
+            stop_all();
+        });
+    }
+
+    /// The TLS listener answers with the certificate it was given. Run by
+    /// hand: it needs the openssl and curl commands.
+    #[test]
+    #[ignore]
+    fn an_https_listener_answers_over_tls() {
+        let dir = std::env::temp_dir().join(format!("crew-tls-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (cert, key) = (dir.join("c.pem"), dir.join("k.pem"));
+        let ok = std::process::Command::new("openssl")
+            .args(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost"])
+            .arg("-keyout").arg(&key).arg("-out").arg(&cert)
+            .output().unwrap().status.success();
+        assert!(ok);
+        let server = Server::https(
+            "127.0.0.1:0",
+            tiny_http::SslConfig { certificate: fs::read(&cert).unwrap(), private_key: fs::read(&key).unwrap() },
+        )
+        .unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok(req) = server.recv() {
+                let _ = req.respond(Response::from_string("tls ok"));
+            }
+        });
+        let out = std::process::Command::new("curl")
+            .args(["-sk", &format!("https://127.0.0.1:{port}/")])
+            .output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "tls ok");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

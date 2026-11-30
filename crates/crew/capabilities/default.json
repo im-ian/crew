@@ -101,6 +101,7 @@
     "allow-mobile-pair",
     "allow-mobile-revoke",
     "allow-mobile-device-push",
+    "allow-mobile-set-https",
     "allow-set-window-active",
     "updater:allow-check",
     "updater:allow-download",
