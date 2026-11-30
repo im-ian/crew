@@ -241,10 +241,14 @@ agents.sort((a, b) => (a.id === first ? -1 : b.id === first ? 1 : 0));
 
 localStorage.clear();
 localStorage.setItem("crew.theme", params.get("theme") === "light" ? "light" : "dark");
-// Only the reviewer and the server bot wait to be read.
-localStorage.setItem("crew.read", JSON.stringify({ "agent:design": now, "agent:brief": now, "agent:impl": now }));
+// Only the reviewer and the server bot wait to be read. The daemon keeps
+// these marks too (`get_read_marks`), and says the same.
+const readMarks = { "agent:design": now, "agent:brief": now, "agent:impl": now };
+localStorage.setItem("crew.read", JSON.stringify(readMarks));
 localStorage.setItem("crew.locale", "ko");
-if (remoteShot) localStorage.setItem("crew.last-chat", first);
+// The App opens the chat it had open last, so a shot that is not about
+// 구현 says which.
+if (remoteShot || shot === "routines") localStorage.setItem("crew.last-chat", first);
 
 mockWindows("main");
 mockIPC(
@@ -254,6 +258,17 @@ mockIPC(
       case "list_agents": return agents;
       case "list_groups": return groups;
       case "get_messages": return thread[String(a.agent)] ?? [];
+      // The end of a chat, as the daemon pages it: `start`..`end`, or the last `tail`.
+      case "get_messages_page": {
+        const all = thread[String(a.agent)] ?? [];
+        const end = typeof a.end === "number" ? a.end : all.length;
+        const start = typeof a.start === "number" ? a.start : Math.max(0, end - Number(a.tail ?? all.length));
+        return { messages: all.slice(start, end), start, total: all.length };
+      }
+      case "get_read_marks": return readMarks;
+      case "list_archived_groups": return [];
+      case "get_notify_prefs": return { enabled: true, leadOnly: false };
+      case "list_nerd_fonts": return [];
       case "plan_usage": return usage;
       case "list_skills": return [];
       case "list_models": {
