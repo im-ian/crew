@@ -189,9 +189,10 @@ pub fn notify(title: &str, body: &str) {
     if !paths::notifications_enabled() {
         return;
     }
+    let body = crate::secrets::redact(body);
     let script = format!(
         "display notification {} with title {}",
-        applescript_str(body),
+        applescript_str(&body),
         applescript_str(title)
     );
     let _ = Command::new("osascript").args(["-e", &script]).status();

@@ -18,6 +18,9 @@ import type {
   RemoteInfo,
   RemoteServer,
   SearchHit,
+  AccountInfo,
+  SecretInfo,
+  SecretStorage,
   SavedSkill,
   Skill,
   TeamMemory,
@@ -138,6 +141,75 @@ export const api = {
       attachments: (args.attachments ?? []).map((row) => row.map((a) => a.path)),
       attachmentNames: (args.attachments ?? []).map((row) => row.map((a) => a.name)),
     }),
+  /** Fill in or close a secret card. The value goes to the daemon and is never sent back. */
+  secretAnswer: (args: {
+    agent: string;
+    messageId: string;
+    value: string;
+    userValue?: string | null;
+    scope: "bot" | "group" | "all";
+    storage: SecretStorage;
+    domains: string[];
+    closed?: boolean;
+  }) =>
+    invoke<void>("secret_answer", {
+      agent: args.agent,
+      messageId: args.messageId,
+      value: args.value,
+      userValue: args.userValue ?? null,
+      scope: args.scope,
+      storage: args.storage,
+      domains: args.domains,
+      closed: args.closed ?? false,
+    }),
+  /** Every secret and account, without values (a login id is shown). */
+  secretList: () => invoke<{ secrets: SecretInfo[]; accounts: AccountInfo[] }>("secret_list"),
+  /** `scope` as `bot/<id>`, `group/<id>`, or `all`. */
+  secretForget: (name: string, scope: string) => invoke<void>("secret_forget", { name, scope }),
+  /** Keep it somewhere else. An account moves as one. */
+  secretUpdate: (name: string, scope: string, storage: SecretStorage) =>
+    invoke<SecretInfo>("secret_update", { name, scope, storage }),
+  /** Add a secret from Settings, or change one. Leave `value` out to keep the value it has. */
+  secretPut: (args: {
+    name: string;
+    scope: string;
+    about?: string | null;
+    storage: SecretStorage;
+    domains: string[];
+    value?: string | null;
+  }) =>
+    invoke<SecretInfo>("secret_put", {
+      name: args.name,
+      scope: args.scope,
+      about: args.about ?? null,
+      storage: args.storage,
+      domains: args.domains,
+      value: args.value ?? null,
+    }),
+  /** Add an account, or change one (`old`: its key). Leave `pass` out to keep the password. */
+  accountPut: (args: {
+    old?: string | null;
+    domains: string[];
+    about?: string | null;
+    scope: string;
+    storage: SecretStorage;
+    userName: string;
+    user: string;
+    passName: string;
+    pass?: string | null;
+  }) =>
+    invoke<AccountInfo>("account_put", {
+      old: args.old ?? null,
+      domains: args.domains,
+      about: args.about ?? null,
+      scope: args.scope,
+      storage: args.storage,
+      userName: args.userName,
+      user: args.user,
+      passName: args.passName,
+      pass: args.pass ?? null,
+    }),
+  accountForget: (key: string) => invoke<void>("account_forget", { key }),
   tellMessage: (to: string, text: string, from = "user") =>
     invoke<void>("tell_message", { from, to, text }),
   getMessages: (agent: string) => invoke<ChatMessage[]>("get_messages", { agent }),

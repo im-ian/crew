@@ -31,9 +31,13 @@ tiny_http = { version = "0.12", features = ["ssl-rustls"] }
 tokio = { version = "1", features = ["full"] }
 tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-native-roots"] }
 vt100 = "0.15"
+# Secrets: values wiped from memory when dropped.
+zeroize = { version = "1", features = ["serde"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
+# The Keychain, for secrets the user asked to remember.
+security-framework = "3"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

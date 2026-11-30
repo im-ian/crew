@@ -6,6 +6,100 @@ use crate::config::{AvatarShape, Effort, Routine};
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
     Ping,
+    /// A bot asks for a secret by name (docs/design/secrets.md). Answered
+    /// like `Ask`: `Ok` once the card is up, then `Answered` with a line that
+    /// never holds the value. One already saved answers at once.
+    SecretRequest {
+        agent: String,
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        about: Option<String>,
+        /// A second field on the card, saved as its own secret: the login id.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user: Option<String>,
+        #[serde(default)]
+        domains: Vec<String>,
+        /// `bot`, `group`, or `all`: what the card starts on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<String>,
+    },
+    /// The user fills in (or closes) a secret card. The only request that
+    /// carries a value in; nothing ever carries one out.
+    SecretAnswer {
+        agent: String,
+        message_id: String,
+        #[serde(default)]
+        value: SecretValue,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user_value: Option<SecretValue>,
+        #[serde(default)]
+        scope: String,
+        /// `memory` (gone when Crew restarts), `saved`, or `keychain`.
+        #[serde(default)]
+        storage: String,
+        #[serde(default)]
+        domains: Vec<String>,
+        #[serde(default)]
+        closed: bool,
+    },
+    /// Settings: add a secret, or write over one's value. `value: None`
+    /// keeps the value and changes the rest.
+    SecretPut {
+        name: String,
+        /// `bot/<id>`, `group/<id>`, `all`.
+        scope: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        about: Option<String>,
+        #[serde(default)]
+        storage: String,
+        #[serde(default)]
+        domains: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<SecretValue>,
+    },
+    /// Settings: add an account, or change one (`old`: its key). `pass:
+    /// None` keeps the password.
+    AccountPut {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        old: Option<String>,
+        domains: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        about: Option<String>,
+        /// `bot/<id>`, `group/<id>`, `all`.
+        scope: String,
+        #[serde(default)]
+        storage: String,
+        user_name: String,
+        user: String,
+        pass_name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pass: Option<SecretValue>,
+    },
+    AccountForget {
+        key: String,
+    },
+    /// Names, never values. With `agent`: what that bot may use. Without:
+    /// every secret, for Settings.
+    SecretList {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
+    },
+    /// With `agent`: its own name, narrowest scope first. With `scope`
+    /// (`bot/<id>`, `group/<id>`, `all`): exactly that one, from Settings.
+    SecretForget {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<String>,
+    },
+    /// Settings: keep it somewhere else (`memory`, `saved`, `keychain`).
+    /// An account moves as one.
+    SecretUpdate {
+        name: String,
+        scope: String,
+        storage: String,
+    },
     /// How much the pictures of question cards take; with `purge`, first
     /// remove those of cards no longer waiting (only the ones older than
     /// `older_than_days`, when given).
@@ -358,6 +452,16 @@ pub enum Request {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
     Pong,
+    Secrets {
+        secrets: Vec<crate::secrets::SecretInfo>,
+        accounts: Vec<crate::secrets::AccountInfo>,
+    },
+    Secret {
+        secret: crate::secrets::SecretInfo,
+    },
+    Account {
+        account: crate::secrets::AccountInfo,
+    },
     AskImageCache {
         cache: AskImageCache,
     },
@@ -751,6 +855,8 @@ pub struct ChatMessage {
     pub approval: Option<ApprovalState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub choice: Option<ChoiceCard>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<SecretCard>,
     /// Sent receipt of a user's @mention. The sentence was typed in this chat
     /// and forwarded to another bot, so a side chat must not speak it again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -804,6 +910,63 @@ impl AgentStatus {
             }
         }
     }
+}
+
+/// A secret typed into a card. Its `Debug` never shows it, and it is wiped
+/// from memory when dropped.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SecretValue(pub zeroize::Zeroizing<String>);
+
+impl std::fmt::Debug for SecretValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(crate::secrets::MASK)
+    }
+}
+
+impl SecretValue {
+    pub fn new(value: impl Into<String>) -> Self {
+        SecretValue(zeroize::Zeroizing::new(value.into()))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretCardState {
+    #[default]
+    Pending,
+    Saved,
+    Closed,
+}
+
+/// A secret card in a chat: what was asked, and once saved, how it was
+/// kept. Never a value.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SecretCard {
+    pub id: String,
+    /// `GITHUB_PW`: shown first.
+    pub name: String,
+    /// `GitHub 비밀번호`: shown after the name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
+    /// The name of a login-id field above the value, when the bot asked for one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    #[serde(default)]
+    pub domains: Vec<String>,
+    /// `bot`, `group`, or `all`: what the card starts on, then what was picked.
+    pub scope: String,
+    /// The bot's group, when it is in one: `group` needs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// `memory`, `saved`, or `keychain`: what the card starts on, then what was picked.
+    #[serde(default)]
+    pub storage: String,
+    #[serde(default)]
+    pub state: SecretCardState,
+    /// Once saved: the value is shorter than output masking looks for.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub short: bool,
 }
 
 impl Request {
@@ -1188,6 +1351,7 @@ mod tests {
             kind: None,
             approval: None,
             choice: None,
+            secret: None,
             mention: false,
             answer: false,
         };

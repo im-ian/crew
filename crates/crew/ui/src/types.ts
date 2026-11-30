@@ -313,6 +313,72 @@ export type ChoiceQuestion = {
   answer_images?: ChoiceImage[];
 };
 
+/** Who may use a secret. `id` is the bot or group. */
+export type SecretScope = { kind: "bot"; id: string } | { kind: "group"; id: string } | { kind: "all" };
+
+/**
+ * Where a value is kept. `memory`: gone when Crew restarts (one-off).
+ * `saved`: an encrypted file in the Crew home, its key in the Keychain.
+ * `keychain`: a Keychain item of its own. Kept ones stay until deleted.
+ */
+export type SecretStorage = "memory" | "saved" | "keychain";
+
+/**
+ * A secret card in a chat: what a bot asked for and, once saved, how it is
+ * kept. Never holds a value. Show the name first, then `about`.
+ */
+export type SecretCard = {
+  id: string;
+  /** `GITHUB_PW`, an env name. */
+  name: string;
+  /** `GitHub 비밀번호`, shown after the name. */
+  about?: string | null;
+  /** When set, a login-id field above the value, saved under this name. With a site, the two make an account. */
+  user?: string | null;
+  domains: string[];
+  /** `bot`, `group`, or `all`: what the card starts on, then what was picked. */
+  scope: "bot" | "group" | "all";
+  /** The bot's group, when it is in one; `group` is offered only then. */
+  group?: string | null;
+  /** What the card starts on (`memory`), then what was picked. */
+  storage: SecretStorage;
+  state: "pending" | "saved" | "closed";
+  /** Once saved: shorter than output masking looks for (under 6 characters). */
+  short?: boolean;
+};
+
+/** A saved secret, without its value. */
+export type SecretInfo = {
+  name: string;
+  about?: string | null;
+  scope: SecretScope;
+  storage: SecretStorage;
+  domains: string[];
+  created_at: number;
+  short: boolean;
+  /** A login id, which may be shown. Never set on a password or token. */
+  shown?: string | null;
+  /** The account it is part of: that account's password name. */
+  account?: string | null;
+  last_used?: { at: number; agent: string; how: string; domain?: string | null } | null;
+};
+
+/** A login: a site, an id that may be shown, and a password never shown again. */
+export type AccountInfo = {
+  /** `bot/<id>/GITHUB_PW`: pass it back to change or delete the account. */
+  key: string;
+  domains: string[];
+  about?: string | null;
+  scope: SecretScope;
+  storage: SecretStorage;
+  /** `GITHUB_ID` and its value. */
+  user_name: string;
+  user: string;
+  /** `GITHUB_PW`. */
+  pass_name: string;
+  last_used?: { at: number; agent: string; how: string; domain?: string | null } | null;
+};
+
 export type ChoiceCard = {
   id: string;
   questions: ChoiceQuestion[];
@@ -340,6 +406,8 @@ export type ChatMessage = {
   kind?: MessageKind | null;
   approval?: ApprovalState | null;
   choice?: ChoiceCard | null;
+  /** A secret card (docs/design/secrets.md). Never holds a value. */
+  secret?: SecretCard | null;
   /** Sent receipt of a user's @mention, in chats an older Crew wrote (it passed mentions on). A side chat leaves that sentence where it was typed. */
   mention?: boolean;
   /** A question card's answer, sent on as the user's line. The card shows it, so the thread does not. */

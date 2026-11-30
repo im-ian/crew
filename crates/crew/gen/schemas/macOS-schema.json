@@ -177,6 +177,18 @@
       "description": "Permission identifier",
       "oneOf": [
         {
+          "description": "Enables the account_forget command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-account-forget",
+          "markdownDescription": "Enables the account_forget command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the account_put command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-account-put",
+          "markdownDescription": "Enables the account_put command without any pre-configured scope."
+        },
+        {
           "description": "Enables the add_agent command without any pre-configured scope.",
           "type": "string",
           "const": "allow-add-agent",
@@ -579,6 +591,36 @@
           "markdownDescription": "Enables the search_crew command without any pre-configured scope."
         },
         {
+          "description": "Enables the secret_answer command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-secret-answer",
+          "markdownDescription": "Enables the secret_answer command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the secret_forget command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-secret-forget",
+          "markdownDescription": "Enables the secret_forget command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the secret_list command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-secret-list",
+          "markdownDescription": "Enables the secret_list command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the secret_put command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-secret-put",
+          "markdownDescription": "Enables the secret_put command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the secret_update command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-secret-update",
+          "markdownDescription": "Enables the secret_update command without any pre-configured scope."
+        },
+        {
           "description": "Enables the send_message command without any pre-configured scope.",
           "type": "string",
           "const": "allow-send-message",
@@ -675,6 +717,12 @@
           "markdownDescription": "Enables the set_routine_enabled command without any pre-configured scope."
         },
         {
+          "description": "Enables the set_secret_prefs command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-secret-prefs",
+          "markdownDescription": "Enables the set_secret_prefs command without any pre-configured scope."
+        },
+        {
           "description": "Enables the set_user_name command without any pre-configured scope.",
           "type": "string",
           "const": "allow-set-user-name",
@@ -715,6 +763,18 @@
           "type": "string",
           "const": "allow-tell-message",
           "markdownDescription": "Enables the tell_message command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the account_forget command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-account-forget",
+          "markdownDescription": "Denies the account_forget command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the account_put command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-account-put",
+          "markdownDescription": "Denies the account_put command without any pre-configured scope."
         },
         {
           "description": "Denies the add_agent command without any pre-configured scope.",
@@ -1119,6 +1179,36 @@
           "markdownDescription": "Denies the search_crew command without any pre-configured scope."
         },
         {
+          "description": "Denies the secret_answer command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-secret-answer",
+          "markdownDescription": "Denies the secret_answer command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the secret_forget command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-secret-forget",
+          "markdownDescription": "Denies the secret_forget command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the secret_list command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-secret-list",
+          "markdownDescription": "Denies the secret_list command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the secret_put command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-secret-put",
+          "markdownDescription": "Denies the secret_put command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the secret_update command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-secret-update",
+          "markdownDescription": "Denies the secret_update command without any pre-configured scope."
+        },
+        {
           "description": "Denies the send_message command without any pre-configured scope.",
           "type": "string",
           "const": "deny-send-message",
@@ -1213,6 +1303,12 @@
           "type": "string",
           "const": "deny-set-routine-enabled",
           "markdownDescription": "Denies the set_routine_enabled command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_secret_prefs command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-secret-prefs",
+          "markdownDescription": "Denies the set_secret_prefs command without any pre-configured scope."
         },
         {
           "description": "Denies the set_user_name command without any pre-configured scope.",

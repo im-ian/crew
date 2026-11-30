@@ -64,8 +64,58 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let values: Option<Vec<Vec<String>>> = arg(&args, "values")?;
             let others: Option<Vec<String>> = arg(&args, "others")?;
             let attachments: Option<Vec<Vec<String>>> = arg(&args, "attachments")?;
-            let names: Option<Vec<Vec<String>>> = arg(&args, "attachmentNames")?;
-            ok(crate::desktop::answer_choice(agent, message_id, answers, closed, values, others, attachments, names)?)
+            let attachment_names: Option<Vec<Vec<String>>> = arg(&args, "attachmentNames")?;
+            ok(crate::desktop::answer_choice(agent, message_id, answers, closed, values, others, attachments, attachment_names)?)
+        }
+        "secret_answer" => {
+            let agent: String = arg(&args, "agent")?;
+            let message_id: String = arg(&args, "messageId")?;
+            let value: String = arg(&args, "value")?;
+            let user_value: Option<String> = arg(&args, "userValue")?;
+            let scope: String = arg(&args, "scope")?;
+            let storage: String = arg(&args, "storage")?;
+            let domains: Vec<String> = arg(&args, "domains")?;
+            let closed: bool = arg(&args, "closed")?;
+            ok(crate::desktop::secret_answer(agent, message_id, value, user_value, scope, storage, domains, closed)?)
+        }
+        "secret_list" => {
+            ok(crate::desktop::secret_list()?)
+        }
+        "secret_forget" => {
+            let name: String = arg(&args, "name")?;
+            let scope: String = arg(&args, "scope")?;
+            ok(crate::desktop::secret_forget(name, scope)?)
+        }
+        "secret_update" => {
+            let name: String = arg(&args, "name")?;
+            let scope: String = arg(&args, "scope")?;
+            let storage: String = arg(&args, "storage")?;
+            ok(crate::desktop::secret_update(name, scope, storage)?)
+        }
+        "secret_put" => {
+            let name: String = arg(&args, "name")?;
+            let scope: String = arg(&args, "scope")?;
+            let about: Option<String> = arg(&args, "about")?;
+            let storage: String = arg(&args, "storage")?;
+            let domains: Vec<String> = arg(&args, "domains")?;
+            let value: Option<String> = arg(&args, "value")?;
+            ok(crate::desktop::secret_put(name, scope, about, storage, domains, value)?)
+        }
+        "account_put" => {
+            let old: Option<String> = arg(&args, "old")?;
+            let domains: Vec<String> = arg(&args, "domains")?;
+            let about: Option<String> = arg(&args, "about")?;
+            let scope: String = arg(&args, "scope")?;
+            let storage: String = arg(&args, "storage")?;
+            let user_name: String = arg(&args, "userName")?;
+            let user: String = arg(&args, "user")?;
+            let pass_name: String = arg(&args, "passName")?;
+            let pass: Option<String> = arg(&args, "pass")?;
+            ok(crate::desktop::account_put(old, domains, about, scope, storage, user_name, user, pass_name, pass)?)
+        }
+        "account_forget" => {
+            let key: String = arg(&args, "key")?;
+            ok(crate::desktop::account_forget(key)?)
         }
         "tell_message" => {
             let from: Option<String> = arg(&args, "from")?;
@@ -301,14 +351,14 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let paths: Vec<String> = arg(&args, "paths")?;
             ok(crate::desktop::path_kinds(paths))
         }
-        "ask_image_cache" => {
-            let purge: Option<bool> = arg(&args, "purge")?;
-            let days: Option<u32> = arg(&args, "olderThanDays")?;
-            ok(crate::desktop::ask_image_cache(purge.unwrap_or(false), days)?)
-        }
         "file_states" => {
             let paths: Vec<String> = arg(&args, "paths")?;
             ok(crate::desktop::file_states(paths))
+        }
+        "ask_image_cache" => {
+            let purge: bool = arg(&args, "purge")?;
+            let older_than_days: Option<u32> = arg(&args, "olderThanDays")?;
+            ok(crate::desktop::ask_image_cache(purge, older_than_days)?)
         }
         "link_states" => {
             let urls: Vec<String> = arg(&args, "urls")?;
@@ -422,6 +472,13 @@ pub const NAMES: &[&str] = &[
     "send_queued",
     "approve_agent",
     "answer_choice",
+    "secret_answer",
+    "secret_list",
+    "secret_forget",
+    "secret_update",
+    "secret_put",
+    "account_put",
+    "account_forget",
     "tell_message",
     "get_snapshot",
     "get_messages",

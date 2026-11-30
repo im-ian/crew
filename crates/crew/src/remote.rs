@@ -800,10 +800,12 @@ async fn session(cfg: &RemoteConfig) -> anyhow::Result<()> {
                 }
             }
             out = rx.recv() => {
-                let Some(v) = out else {
+                let Some(mut v) = out else {
                     let _ = sink.close().await;
                     return Ok(());
                 };
+                // Secrets stay on this Mac: a value in a reply is masked here.
+                crate::secrets::redact_json(&mut v);
                 sink.send(WsMessage::Text(v.to_string().into())).await?;
             }
             _ = ping.tick() => {

@@ -38,8 +38,15 @@ fn answer_timeout(req: &Request) -> Option<Duration> {
     match req {
         // A person may take longer; `crew ask` then says the card is still
         // open (`ask_within`) instead of being cut off by its CLI.
-        Request::Ask { .. } => Some(ASK_WAIT),
+        Request::Ask { .. } | Request::SecretRequest { .. } => Some(ASK_WAIT),
         Request::Subscribe => None,
+        Request::SecretAnswer { .. }
+        | Request::SecretList { .. }
+        | Request::SecretForget { .. }
+        | Request::SecretUpdate { .. }
+        | Request::SecretPut { .. }
+        | Request::AccountPut { .. }
+        | Request::AccountForget { .. } => Some(ANSWER_TIMEOUT),
         Request::Ping => Some(PING_TIMEOUT),
         Request::AskImageCache { .. }
         | Request::List
@@ -246,7 +253,13 @@ fn answers(req: &Request, ev: &Event) -> bool {
         | Request::EditRoutine { .. } => matches!(ev, Event::Ok | Event::Agents { .. }),
         Request::Reset { .. } => matches!(ev, Event::Reset { .. } | Event::Ok),
         Request::RoutineRuns { .. } => matches!(ev, Event::RoutineRuns { .. }),
-        Request::Ask { .. } => matches!(ev, Event::Answered { .. }),
+        Request::Ask { .. } | Request::SecretRequest { .. } => matches!(ev, Event::Answered { .. }),
+        Request::SecretList { .. } => matches!(ev, Event::Secrets { .. }),
+        Request::SecretUpdate { .. } | Request::SecretPut { .. } => matches!(ev, Event::Secret { .. }),
+        Request::AccountPut { .. } => matches!(ev, Event::Account { .. }),
+        Request::SecretAnswer { .. } | Request::SecretForget { .. } | Request::AccountForget { .. } => {
+            matches!(ev, Event::Ok)
+        }
         Request::Search { .. } => matches!(ev, Event::Search { .. }),
         Request::RemoteProbe { .. } => matches!(ev, Event::RemoteServer { .. }),
         Request::RemoteList => matches!(ev, Event::Remotes { .. }),
@@ -308,6 +321,9 @@ const ASK_GRACE: Duration = Duration::from_secs(2);
 /// connection; the daemon keeps the card, and the answer goes to the bot as a
 /// message of its own.
 pub const ASK_STILL_OPEN: &str = "No answer yet. The card is still open in the chat. When the user picks, their answer comes to you as a new message. Do not run crew ask again for this question, and do not say the card closed. End your turn now.";
+
+/// What `crew secret request` says when `ASK_WAIT` runs out.
+pub const SECRET_STILL_OPEN: &str = "No answer yet. The secret card is still open in the chat. When the user fills it in, a message tells you it is ready. Do not run crew secret request again for it. End your turn now.";
 
 /// How an `Ask` ended for the caller.
 #[derive(Debug)]
