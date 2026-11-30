@@ -9654,31 +9654,15 @@ textarea.answer-long {
   padding: var(--space-12); border-radius: var(--radius-lg); box-shadow: 0 14px 40px rgba(0, 0, 0, 0.35);
   animation: picker-in 0.14s ease-out;
 }
-.picker-layer.is-sheet {
-  left: 0; right: 0; bottom: 0; max-height: 88vh; overflow: auto;
-  padding: 6px 16px calc(22px + var(--safe-bottom, 0px)); border-bottom: 0; border-radius: 18px 18px 0 0;
-  box-shadow: 0 -10px 40px rgba(0, 0, 0, 0.3); animation: picker-up 0.22s ease-out;
-}
-.picker-back { position: fixed; inset: 0; z-index: 69; background: rgba(8, 9, 12, 0.45); animation: picker-fade 0.2s ease; }
-.picker-grab { width: 38px; height: 5px; margin: 2px auto 8px; border-radius: 3px; background: var(--line); }
-.picker-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: var(--space-10); }
-.picker-head b { font-size: var(--text-xl); }
-.picker-done {
-  height: 34px; padding: 0 16px; border: 0; border-radius: var(--radius-pill);
-  background: var(--ink); color: var(--bg); font: inherit; font-size: var(--text-md); font-weight: var(--btn-weight); cursor: pointer;
-}
 .picker-foot { display: flex; justify-content: flex-end; margin-top: var(--space-10); }
 .picker-foot .sm { border-radius: var(--radius-pill); padding: 0 16px; }
-.picker-layer.is-sheet .picker-foot { display: none; }
 .picker-both { display: grid; grid-template-columns: auto auto; gap: var(--space-14); align-items: start; }
-.picker-layer.is-sheet .picker-both { grid-template-columns: 1fr; }
+.picker-sheet .picker-both { grid-template-columns: 1fr; }
 @keyframes picker-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
-@keyframes picker-up { from { opacity: 0.6; transform: translateY(30px); } to { opacity: 1; transform: none; } }
-@keyframes picker-fade { from { opacity: 0; } to { opacity: 1; } }
 
 /* Calendar: Sunday first, today ringed, the pick filled, a range's middle tinted. */
 .cal { width: 280px; user-select: none; }
-.picker-layer.is-sheet .cal { width: auto; }
+.picker-sheet .cal { width: auto; }
 .cal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: var(--space-6); }
 .cal-head b { font-size: var(--text-lg); }
 .cal-nav { width: 32px; height: 32px; display: grid; place-items: center; border: 0; border-radius: 8px; background: transparent; color: var(--ink); cursor: pointer; }
@@ -9692,7 +9676,7 @@ textarea.answer-long {
   position: relative; height: 36px; border: 0; border-radius: 9px; background: transparent; color: var(--ink);
   font: inherit; font-size: var(--text-md); font-variant-numeric: tabular-nums; cursor: pointer;
 }
-.picker-layer.is-sheet .cal-day { height: 44px; font-size: var(--text-lg); }
+.picker-sheet .cal-day { height: 44px; font-size: var(--text-lg); }
 .cal-day:hover:not(:disabled) { background: var(--hover); }
 .cal-day.is-out { opacity: 0.4; }
 .cal-day:disabled { opacity: 0.22; cursor: default; text-decoration: line-through; }
@@ -9711,16 +9695,16 @@ textarea.answer-long {
 
 /* Time: type it, or pick from three columns. */
 .time-pick { display: grid; gap: var(--space-8); width: 220px; }
-.picker-layer.is-sheet .time-pick { width: auto; }
+.picker-sheet .time-pick { width: auto; }
 .time-type { width: 100%; box-sizing: border-box; text-align: center; font-size: var(--text-lg); font-variant-numeric: tabular-nums; }
 .time-cols { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: var(--space-6); }
 .time-col { display: grid; align-content: start; gap: 2px; max-height: 208px; padding: 2px; overflow-y: auto; scrollbar-width: thin; }
-.picker-layer.is-sheet .time-col { max-height: 240px; }
+.picker-sheet .time-col { max-height: 240px; }
 .time-col button {
   height: 34px; border: 0; border-radius: 8px; background: transparent; color: var(--ink);
   font: inherit; font-size: var(--text-md); font-variant-numeric: tabular-nums; cursor: pointer;
 }
-.picker-layer.is-sheet .time-col button { height: 44px; font-size: var(--text-lg); }
+.picker-sheet .time-col button { height: 44px; font-size: var(--text-lg); }
 .time-col button:hover { background: var(--hover); }
 .time-col button.is-on, .time-col button.is-on:hover { background: var(--working); color: #fff; font-weight: 600; }
 
@@ -9732,7 +9716,7 @@ textarea.answer-long {
   .slider-track { top: 16px; }
   .slider-thumb { top: 6px; width: 24px; height: 24px; margin-left: -12px; }
 }
-@media (prefers-reduced-motion: reduce) { .picker-layer, .picker-back { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .picker-layer { animation: none; } }
 
 /* ---------- Phone choice sheets ----------
    A field that picks one of a list opens a sheet from the bottom on a phone
@@ -9829,25 +9813,35 @@ textarea.answer-long {
 }
 .model-sheet .model-pick-cols { min-height: 200px; }
 
-/* Order: rows with a grip, arrows on hover (always on a phone). */
-.answer-order { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; touch-action: pan-y; }
+/* Order: [n · text · ↑↓ · grip]. Dragged, a row lifts and follows the
+   pointer while the rows it passes slide aside; no outline, no browser
+   drag ghost (it is a pointer drag, not HTML drag and drop). */
+.answer-order { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .answer-order-row {
-  display: flex; align-items: center; gap: var(--space-8); padding: 8px 8px 8px 6px; cursor: grab; user-select: none;
-  border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--bg);
+  position: relative; display: flex; align-items: center; gap: var(--space-8); padding: 6px 6px 6px 10px;
+  border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--bg); user-select: none;
+  -webkit-user-select: none; -webkit-touch-callout: none;
 }
-.answer-order-row.is-drag { opacity: 0.45; cursor: grabbing; }
-.answer-order-row.is-above { box-shadow: 0 -2px 0 var(--working); }
-.answer-order-row.is-below { box-shadow: 0 2px 0 var(--working); }
-.answer-order-n { width: 20px; text-align: center; color: var(--muted); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
-.answer-order-grip { display: grid; place-items: center; color: var(--faint); }
+@media (hover: hover) { .answer-order-row { cursor: grab; } }
+.answer-order.is-dragging .answer-order-row { cursor: grabbing; }
+.answer-order-row.is-lifted {
+  z-index: 2; background: var(--elevated); box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28), 0 2px 6px rgba(0, 0, 0, 0.12);
+  scale: 1.02;
+}
+.answer-order-n { width: 18px; text-align: center; color: var(--muted); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 .answer-order-text { flex: 1; min-width: 0; font-size: var(--text-lg); }
 .answer-order-move { display: flex; gap: 2px; opacity: 0; transition: opacity 0.12s; }
 .answer-order-row:hover .answer-order-move, .answer-order-row:focus-within .answer-order-move { opacity: 1; }
-.answer-order-move button {
+.answer-order.is-dragging .answer-order-move { opacity: 0; }
+.answer-order-move button, .answer-order-grip {
   width: 28px; height: 28px; display: grid; place-items: center; border: 0; border-radius: 7px;
-  background: var(--chip); color: var(--ink); cursor: pointer;
+  background: transparent; color: var(--muted); cursor: pointer;
 }
+.answer-order-move button { background: var(--chip); color: var(--ink); }
 .answer-order-move button:disabled { opacity: 0.35; cursor: default; }
+.answer-order-grip { cursor: grab; touch-action: none; color: var(--faint); }
+.answer-order-grip:hover { background: var(--hover); color: var(--ink); }
+.answer-order-grip:focus-visible { outline: 2px solid var(--working); outline-offset: 1px; }
 /* Files: the answer attachments' chips under a drop area. */
 .answer-drop {
   display: flex; align-items: center; justify-content: center; gap: var(--space-8); width: 100%; padding: 14px;
@@ -9856,48 +9850,22 @@ textarea.answer-long {
 }
 .answer-drop:hover:not(:disabled) { border-color: var(--working); color: var(--ink); }
 .answer-files { margin: 0; }
-/* Folder: a path and Finder's window; a phone picks from where bots work. */
-.answer-folder { display: flex; align-items: center; gap: var(--space-8); min-width: 0; }
-.answer-path {
-  flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-8); padding: 9px 10px;
-  border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--bg); color: var(--ink); font: 13px var(--mono);
-}
-.answer-path > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
-.answer-path.is-empty { color: var(--faint); font-family: inherit; font-size: var(--text-md); }
-.answer-path > svg { flex: none; color: var(--muted); }
-.answer-recent { display: grid; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-md); }
-.answer-recent button {
-  display: flex; align-items: center; gap: var(--space-10); min-height: 46px; padding: 0 12px; border: 0;
-  background: var(--bg); color: var(--ink); font: inherit; text-align: left; cursor: pointer;
-}
-.answer-recent button + button { border-top: 1px solid var(--line); }
-.answer-recent button.is-on { background: color-mix(in srgb, var(--working) 10%, var(--bg)); }
-.answer-recent button > svg:last-child { color: var(--working); }
-.answer-recent-p { flex: 1; min-width: 0; display: grid; }
-.answer-recent-p b { font-size: var(--text-md); }
-.answer-recent-p span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font: 11.5px var(--mono); }
-/* Bots and many options: chips in the field, the mention list under it (the card clips a floating one). */
+/* Bots: the composer's mention chips in the box, its MentionMenu under it (the card clips a floating one). */
 .answer-pick, .answer-combo { display: grid; gap: 6px; }
 .answer-pickbox {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 40px; padding: 5px 8px; box-sizing: border-box;
   border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--bg); cursor: text;
 }
 .answer-pickbox:focus-within { border-color: var(--working); }
-.answer-pickbox > svg { color: var(--muted); }
 .answer-pickbox input { flex: 1; min-width: 80px; padding: 3px 2px; border: 0; background: transparent; color: var(--ink); font: inherit; font-size: var(--text-lg); outline: none; }
-.answer-tag { display: inline-flex; align-items: center; gap: 5px; padding: 2px 4px 2px 3px; border-radius: var(--radius-pill); background: var(--chip); font-size: var(--text-md); }
-.answer-tag.is-plain { padding-left: 8px; }
-.answer-tag button { width: 18px; height: 18px; display: grid; place-items: center; border: 0; border-radius: 50%; background: transparent; color: var(--muted); cursor: pointer; }
-.answer-tag-face { width: 20px; height: 20px; border-radius: 6px; }
-.answer-group-ico { width: 20px; height: 20px; display: grid; place-items: center; border-radius: 6px; background: var(--chip); color: var(--muted); }
-.answer-group-ico.is-big { width: 26px; height: 26px; border-radius: 8px; }
+.answer-picked { display: inline-flex; align-items: center; gap: 2px; }
+.answer-unpick { width: 18px; height: 18px; display: grid; place-items: center; border: 0; border-radius: 50%; background: transparent; color: var(--muted); font-size: 14px; cursor: pointer; }
+.answer-unpick:hover { background: var(--hover); color: var(--ink); }
 .mention-menu.answer-menu { position: static; max-height: 260px; box-shadow: none; animation: none; }
-.answer-menu .answer-check { margin-left: auto; color: var(--working); }
-.answer-sub { color: var(--faint); font-size: var(--text-sm); }
-.answer-empty { padding: 10px; color: var(--muted); font-size: var(--text-sm); }
 @media (max-width: 640px) {
   .answer-order-move { opacity: 1; }
-  .answer-order-move button { width: 36px; height: 36px; }
+  .answer-order-move button, .answer-order-grip { width: 36px; height: 36px; }
 }
+@media (prefers-reduced-motion: reduce) { .answer-order-row { transition: none !important; } }
 /* In place of the option rows, with their edges. */
 .choice-q > .answer-combo { padding: 0 var(--space-12) var(--space-12); }

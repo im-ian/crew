@@ -1,18 +1,27 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { api } from "../api";
 import { uploadAnswerFiles, type AnswerFile } from "../answerFiles";
-import { ChevronDown, ChevronUp, Folder, GripVertical, Paperclip, Search, Star, X, Check } from "../icons";
-import { useLocale, useT } from "../LocaleContext";
-import { isWeb } from "../web";
+import { ChevronDown, ChevronUp, GripVertical, Paperclip } from "../icons";
+import { useT } from "../LocaleContext";
 import type { AgentInfo, ChoiceField, ChoiceOption, Group } from "../types";
-import { Avatar } from "./Avatar";
 import { FileChip } from "./ChoiceMedia";
+import { FolderPick } from "./FolderPick";
+import { MentionChip, GroupChip } from "./MentionChip";
+import { MentionMenu } from "./MentionMenu";
+import { SelectSheet } from "./SelectSheet";
+
+const calm = () => typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+const MOVE_MS = 180;
 
 // ── Order ─────────────────────────────────────────────────────────────
 
+type Drag = { from: number; over: number; dy: number; settling?: number };
+
 /**
- * Items to put in order: drag a row (a press on a phone, a held press), or
- * use its arrows. The answer is the items, one per line, in that order.
+ * Items to put in order. Drag a row by its grip (or anywhere on a desktop;
+ * a held press on a phone): the rows it passes slide aside to open its
+ * place, and on letting go it slides in. The arrows move a row one step
+ * with the same slide. The answer is the items, one per line, in order.
  */
 export function OrderField({
   field,
@@ -31,79 +40,182 @@ export function OrderField({
     const got = value ? value.split("\n").filter((x) => given.includes(x)) : [];
     return got.length === given.length ? got : given;
   }, [field.items, value]);
-  const list = useRef<HTMLOListElement | null>(null);
-  const [drag, setDrag] = useState<{ from: number; over: number } | null>(null);
+  const rows = useRef(new Map<string, HTMLLIElement>());
+  const before = useRef(new Map<string, number>());
+  const geo = useRef<{ tops: number[]; hs: number[]; gap: number; y0: number } | null>(null);
   const hold = useRef<number | null>(null);
+  const [drag, setDrag] = useState<Drag | null>(null);
 
-  const move = (from: number, to: number) => {
+  // Where each row was, so the next order can slide from there.
+  const snapshot = () => {
+    const m = new Map<string, number>();
+    rows.current.forEach((el, key) => m.set(key, el.getBoundingClientRect().top));
+    before.current = m;
+  };
+  useLayoutEffect(() => {
+    const prev = before.current;
+    before.current = new Map();
+    if (calm()) return;
+    rows.current.forEach((el, key) => {
+      const was = prev.get(key);
+      if (was === undefined) return;
+      const by = was - el.getBoundingClientRect().top;
+      if (Math.abs(by) < 1) return;
+      el.style.transition = "none";
+      el.style.transform = `translateY(${by}px)`;
+      requestAnimationFrame(() => {
+        el.style.transition = `transform ${MOVE_MS}ms ease`;
+        el.style.transform = "";
+      });
+    });
+  }, [items]);
+
+  const commit = (from: number, to: number) => {
     if (from === to || to < 0 || to >= items.length) return;
+    snapshot();
     const next = [...items];
     const [x] = next.splice(from, 1);
     next.splice(to, 0, x);
     onChange(next.join("\n"));
   };
-  const rowAt = (y: number) => {
-    const rows = [...(list.current?.children || [])] as HTMLElement[];
-    const i = rows.findIndex((r) => y < r.getBoundingClientRect().top + r.offsetHeight / 2);
-    return i < 0 ? rows.length - 1 : i;
-  };
 
-  function down(e: ReactPointerEvent<HTMLLIElement>, i: number) {
-    if (disabled || (e.target as HTMLElement).closest("button")) return;
-    const el = e.currentTarget;
-    const start = () => {
-      el.setPointerCapture(e.pointerId);
-      setDrag({ from: i, over: i });
-    };
-    // A finger holds first, so a swipe still scrolls the chat.
-    if (e.pointerType === "touch") hold.current = window.setTimeout(start, 300);
-    else start();
+  function measure(y: number) {
+    const els = items.map((it) => rows.current.get(it));
+    const tops = els.map((el) => el?.getBoundingClientRect().top ?? 0);
+    const hs = els.map((el) => el?.offsetHeight ?? 0);
+    const gap = tops.length > 1 ? Math.max(0, tops[1] - tops[0] - hs[0]) : 6;
+    geo.current = { tops, hs, gap, y0: y };
+  }
+  function overAt(from: number, dy: number) {
+    const g = geo.current;
+    if (!g) return from;
+    const mid = g.tops[from] + dy + g.hs[from] / 2;
+    let over = from;
+    for (let i = 0; i < g.tops.length; i++) {
+      const c = g.tops[i] + g.hs[i] / 2;
+      if (i < from && mid < c) return i;
+      if (i > from && mid > c) over = i;
+    }
+    return over;
+  }
+  function start(row: HTMLLIElement | null, pointer: number, y: number, i: number) {
+    measure(y);
+    try {
+      row?.setPointerCapture(pointer);
+    } catch {
+      // The finger already lifted: nothing to drag.
+      return;
+    }
+    setDrag({ from: i, over: i, dy: 0 });
+  }
+  function down(e: ReactPointerEvent<HTMLElement>, i: number, grip: boolean) {
+    if (disabled || drag || e.button > 0) return;
+    if ((e.target as HTMLElement).closest(".answer-order-move")) return;
+    // A finger holds a row first, so a swipe still scrolls the chat; the grip goes at once.
+    const row = e.currentTarget.closest("li");
+    const { pointerId, clientY } = e;
+    if (e.pointerType === "touch" && !grip) {
+      hold.current = window.setTimeout(() => start(row, pointerId, clientY, i), 300);
+      return;
+    }
+    e.preventDefault();
+    start(row, pointerId, clientY, i);
   }
   const cancelHold = () => {
     if (hold.current) window.clearTimeout(hold.current);
     hold.current = null;
   };
+  function moveTo(e: ReactPointerEvent<HTMLElement>) {
+    if (!drag || drag.settling !== undefined || !geo.current) {
+      cancelHold();
+      return;
+    }
+    const dy = e.clientY - geo.current.y0;
+    setDrag({ ...drag, dy, over: overAt(drag.from, dy) });
+  }
+  function drop() {
+    cancelHold();
+    const g = geo.current;
+    if (!drag || !g || drag.settling !== undefined) return;
+    const { from, over } = drag;
+    if (from === over || calm()) {
+      setDrag(null);
+      if (from !== over) commit(from, over);
+      return;
+    }
+    // Into the open place, then the order changes under it.
+    const target = from < over ? g.tops[over] + g.hs[over] - g.hs[from] : g.tops[over];
+    setDrag({ ...drag, settling: target - g.tops[from] });
+    window.setTimeout(() => {
+      setDrag(null);
+      commit(from, over);
+    }, MOVE_MS);
+  }
+
+  function rowStyle(i: number): CSSProperties | undefined {
+    if (!drag || !geo.current) return undefined;
+    const { from, over, dy, settling } = drag;
+    const shift = geo.current.hs[from] + geo.current.gap;
+    if (i === from) {
+      return settling !== undefined
+        ? { transform: `translateY(${settling}px)`, transition: `transform ${MOVE_MS}ms ease` }
+        : { transform: `translateY(${dy}px)`, transition: "none" };
+    }
+    const by = from < over && i > from && i <= over ? -shift : from > over && i >= over && i < from ? shift : 0;
+    return { transform: by ? `translateY(${by}px)` : undefined, transition: calm() ? "none" : `transform ${MOVE_MS}ms ease` };
+  }
+
+  function gripKeys(e: KeyboardEvent<HTMLButtonElement>, i: number) {
+    if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+    e.preventDefault();
+    commit(i, i + (e.key === "ArrowUp" ? -1 : 1));
+  }
 
   return (
     <>
-      <ol className="answer-order" ref={list} aria-label={field.label}>
-        {items.map((it, i) => {
-          const at = drag && drag.over === i && drag.from !== i;
-          return (
-            <li
-              key={it}
-              className={"answer-order-row" + (drag?.from === i ? " is-drag" : "") + (at ? (drag.from < i ? " is-below" : " is-above") : "")}
-              onPointerDown={(e) => down(e, i)}
-              onPointerMove={(e) => {
-                if (hold.current && !drag) cancelHold();
-                if (drag) setDrag({ ...drag, over: rowAt(e.clientY) });
+      <ol className={"answer-order" + (drag ? " is-dragging" : "")} aria-label={field.label}>
+        {items.map((it, i) => (
+          <li
+            key={it}
+            ref={(el) => {
+              if (el) rows.current.set(it, el);
+              else rows.current.delete(it);
+            }}
+            className={"answer-order-row" + (drag?.from === i ? " is-lifted" : "")}
+            style={rowStyle(i)}
+            onPointerDown={(e) => down(e, i, false)}
+            onPointerMove={moveTo}
+            onPointerUp={drop}
+            onPointerCancel={() => {
+              cancelHold();
+              if (drag?.settling === undefined) setDrag(null);
+            }}
+          >
+            <span className="answer-order-n">{i + 1}</span>
+            <span className="answer-order-text">{it}</span>
+            <span className="answer-order-move">
+              <button type="button" aria-label={t("picker.moveUp", { item: it })} disabled={disabled || i === 0} onClick={() => commit(i, i - 1)}>
+                <ChevronUp size={14} />
+              </button>
+              <button type="button" aria-label={t("picker.moveDown", { item: it })} disabled={disabled || i === items.length - 1} onClick={() => commit(i, i + 1)}>
+                <ChevronDown size={14} />
+              </button>
+            </span>
+            <button
+              type="button"
+              className="answer-order-grip"
+              aria-label={t("picker.dragItem", { item: it })}
+              disabled={disabled}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                down(e, i, true);
               }}
-              onPointerUp={() => {
-                cancelHold();
-                if (drag) move(drag.from, drag.over);
-                setDrag(null);
-              }}
-              onPointerCancel={() => {
-                cancelHold();
-                setDrag(null);
-              }}
+              onKeyDown={(e) => gripKeys(e, i)}
             >
-              <span className="answer-order-n">{i + 1}</span>
-              <span className="answer-order-grip" aria-hidden="true">
-                <GripVertical size={14} />
-              </span>
-              <span className="answer-order-text">{it}</span>
-              <span className="answer-order-move">
-                <button type="button" aria-label={t("picker.moveUp", { item: it })} disabled={disabled || i === 0} onClick={() => move(i, i - 1)}>
-                  <ChevronUp size={14} />
-                </button>
-                <button type="button" aria-label={t("picker.moveDown", { item: it })} disabled={disabled || i === items.length - 1} onClick={() => move(i, i + 1)}>
-                  <ChevronDown size={14} />
-                </button>
-              </span>
-            </li>
-          );
-        })}
+              <GripVertical size={16} />
+            </button>
+          </li>
+        ))}
       </ol>
       <p className="answer-say">{t("picker.orderHint")}</p>
     </>
@@ -115,8 +227,9 @@ export function OrderField({
 const base = (p: string) => p.split("/").pop() || p;
 
 /**
- * Files, uploaded the way an answer's attachments are (100MB each): chips
- * under a drop area. The answer is each file's path, one per line.
+ * Files, uploaded the way an answer's attachments are (uploadAnswerFiles,
+ * 100MB each) and shown with the same FileChip. The answer is each file's
+ * path, one per line.
  */
 export function FileField({
   field,
@@ -206,96 +319,26 @@ export function FileField({
 // ── Folder ────────────────────────────────────────────────────────────
 
 /**
- * A folder on this Mac, as an absolute path. A desktop opens Finder's folder
- * window; a phone cannot, so it offers the folders bots work in and a box
- * for a path.
+ * A folder on this Mac, as an absolute path: the group folder's FolderPick.
+ * A desktop opens Finder's window, titled with the field's label; a phone,
+ * which cannot, types the path.
  */
 export function FolderField({
   field,
+  id,
   value,
-  disabled,
-  agents,
   onChange,
 }: {
   field: ChoiceField;
+  id: string;
   value: string;
-  disabled?: boolean;
-  agents: AgentInfo[];
   onChange: (next: string) => void;
 }) {
   const t = useT();
-  const web = isWeb();
-  const recent = useMemo(() => {
-    const seen = new Set<string>();
-    for (const a of agents) if (a.cwd && a.cwd.startsWith("/") && !a.remote) seen.add(a.cwd.replace(/\/+$/, ""));
-    return [...seen].slice(0, 6);
-  }, [agents]);
-  const [typed, setTyped] = useState(recent.includes(value) ? "" : value);
-  const bad = !!typed && !typed.startsWith("/");
-
-  async function pick() {
-    const got = await api.pickFolder(field.label);
-    if (got) onChange(got);
-  }
-
-  if (!web) {
-    return (
-      <>
-        <div className="answer-folder">
-          <span className={"answer-path" + (value ? "" : " is-empty")} title={value}>
-            <Folder size={15} />
-            <span>{value || t("picker.noFolder")}</span>
-          </span>
-          <button type="button" className="ghost sm" disabled={disabled} onClick={() => void pick().catch(() => {})}>
-            {value ? t("picker.otherFolder") : t("picker.pickFolder")}
-          </button>
-        </div>
-        <p className="answer-say">{t("picker.folderNote")}</p>
-      </>
-    );
-  }
   return (
     <>
-      {recent.length ? (
-        <div className="answer-recent" role="listbox" aria-label={t("picker.recentFolders")}>
-          {recent.map((p) => (
-            <button
-              key={p}
-              type="button"
-              role="option"
-              aria-selected={p === value}
-              className={p === value ? "is-on" : ""}
-              disabled={disabled}
-              onClick={() => {
-                setTyped("");
-                onChange(p);
-              }}
-            >
-              <Folder size={15} />
-              <span className="answer-recent-p">
-                <b>{base(p)}</b>
-                <span>{p}</span>
-              </span>
-              {p === value ? <Check size={15} /> : null}
-            </button>
-          ))}
-        </div>
-      ) : null}
-      <input
-        className={"textin answer-line mono" + (bad ? " is-bad" : "")}
-        value={typed}
-        placeholder="/Users/…"
-        spellCheck={false}
-        autoCapitalize="off"
-        disabled={disabled}
-        aria-label={t("picker.typePath")}
-        onChange={(e) => {
-          const v = e.target.value.trim();
-          setTyped(e.target.value);
-          onChange(v.startsWith("/") ? v : "");
-        }}
-      />
-      <p className={"answer-say" + (bad ? " is-bad" : "")}>{bad ? t("picker.badPath") : t("picker.phoneFolder")}</p>
+      <FolderPick id={id} path={value} onPick={() => api.pickFolder(field.label)} onChange={onChange} />
+      <p className="answer-say">{t("picker.folderPath")}</p>
     </>
   );
 }
@@ -317,8 +360,10 @@ export function writeBots(picks: Pick[]): string {
 }
 
 /**
- * Bots (and groups, when asked) picked from the roster the way a mention
- * is: a face, a name, the lead's star. The answer is `id (name)` each,
+ * Bots (and groups, when asked) picked the way a mention is: the composer's
+ * MentionMenu under the box (faces, the lead's star, groups after), the
+ * picks as MentionChip and GroupChip. Arrows and Enter pick; Backspace on
+ * an empty box takes the last one off. The answer is `id (name)` each,
  * `group:id (name)` for a group.
  */
 export function BotField({
@@ -340,104 +385,103 @@ export function BotField({
   const picks = readBots(value);
   const [q, setQ] = useState("");
   const [open, setOpen] = useState(false);
-  const box = useRef<HTMLDivElement | null>(null);
-  const leads = useMemo(() => new Set(groups.map((g) => g.lead).filter(Boolean) as string[]), [groups]);
-  const w = q.trim().toLowerCase();
-  const bots = agents.filter((a) => !w || (a.name || a.id).toLowerCase().includes(w));
-  const shownGroups = field.groups ? groups.filter((g) => !w || g.name.toLowerCase().includes(w)) : [];
+  const [active, setActive] = useState(0);
   const has = (id: string) => picks.some((p) => p.id === id);
+  const w = q.trim().toLowerCase();
+  // What is picked is a chip, so the list offers the rest.
+  const bots = agents.filter((a) => !has(a.id) && (!w || (a.name || a.id).toLowerCase().includes(w)));
+  const shownGroups = field.groups ? groups.filter((g) => !has(g.id) && (!w || g.name.toLowerCase().includes(w))) : [];
+  const total = bots.length + shownGroups.length;
 
-  useEffect(() => {
-    if (!open) return;
-    const away = (e: PointerEvent) => {
-      if (!box.current?.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener("pointerdown", away);
-    return () => document.removeEventListener("pointerdown", away);
-  }, [open]);
-
-  function toggle(p: Pick) {
-    const next = has(p.id) ? picks.filter((x) => x.id !== p.id) : field.many ? [...picks, p] : [p];
-    onChange(writeBots(next));
+  function pick(p: Pick) {
+    onChange(writeBots(field.many ? [...picks, p] : [p]));
     setQ("");
+    setActive(0);
     if (!field.many) setOpen(false);
   }
-  const agentOf = (id: string) => agents.find((a) => a.id === id);
+  const unpick = (id: string) => onChange(writeBots(picks.filter((p) => p.id !== id)));
+
+  function keys(e: KeyboardEvent<HTMLInputElement>) {
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      setOpen(true);
+      if (total) setActive((a) => (a + (e.key === "ArrowDown" ? 1 : total - 1)) % total);
+    } else if (e.key === "Enter" && open && total) {
+      e.preventDefault();
+      const i = Math.min(active, total - 1);
+      if (i < bots.length) pick({ id: bots[i].id, name: bots[i].name || bots[i].id, group: false });
+      else {
+        const g = shownGroups[i - bots.length];
+        pick({ id: g.id, name: g.name, group: true });
+      }
+    } else if (e.key === "Escape" && open) {
+      e.stopPropagation();
+      setOpen(false);
+    } else if (e.key === "Backspace" && !q && picks.length) {
+      unpick(picks[picks.length - 1].id);
+    }
+  }
 
   return (
-    <div className="answer-pick" ref={box}>
-      <div className="answer-pickbox" onClick={() => !disabled && setOpen(true)}>
+    <div className="answer-pick">
+      <div className="answer-pickbox">
         {picks.map((p) => {
-          const a = agentOf(p.id);
+          const a = agents.find((x) => x.id === p.id);
           return (
-            <span className="answer-tag" key={p.id}>
-              {p.group ? (
-                <span className="answer-group-ico"><Folder size={12} /></span>
-              ) : (
-                <Avatar className="answer-tag-face" id={p.id} name={p.name} src={a?.avatar} shape={a?.avatar_shape} color={a?.avatar_color} />
-              )}
-              {p.name}
+            <span className="answer-picked" key={p.id}>
+              {p.group ? <GroupChip id={p.id} name={p.name} /> : a ? <MentionChip agent={a} /> : <span className="mention-chip">{p.name}</span>}
               {disabled ? null : (
-                <button type="button" aria-label={t("picker.unpick", { name: p.name })} onClick={(e) => { e.stopPropagation(); toggle(p); }}>
-                  <X size={12} />
+                <button type="button" className="answer-unpick" aria-label={t("picker.unpick", { name: p.name })} onClick={() => unpick(p.id)}>
+                  ×
                 </button>
               )}
             </span>
           );
         })}
-        <input
-          value={q}
-          disabled={disabled}
-          placeholder={field.many ? (field.groups ? t("picker.findBotsGroups") : t("picker.findBots")) : t("picker.findBot")}
-          aria-label={field.label}
-          onFocus={() => setOpen(true)}
-          onChange={(e) => {
-            setQ(e.target.value);
-            setOpen(true);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") setOpen(false);
-            if (e.key === "Backspace" && !q && picks.length) toggle(picks[picks.length - 1]);
-          }}
-        />
+        {field.many || !picks.length ? (
+          <input
+            value={q}
+            disabled={disabled}
+            placeholder={t("picker.botPh")}
+            aria-label={field.label}
+            aria-expanded={open}
+            onFocus={() => setOpen(true)}
+            onBlur={() => setOpen(false)}
+            onChange={(e) => {
+              setQ(e.target.value);
+              setActive(0);
+              setOpen(true);
+            }}
+            onKeyDown={keys}
+          />
+        ) : null}
       </div>
-      {open && !disabled ? (
-        <div className="mention-menu answer-menu" role="listbox">
-          {bots.length ? <div className="mention-head">{t("picker.bots")}</div> : null}
-          {bots.map((a) => (
-            <button key={a.id} type="button" role="option" aria-selected={has(a.id)} className="mention-item" onMouseDown={(e) => e.preventDefault()} onClick={() => toggle({ id: a.id, name: a.name || a.id, group: false })}>
-              <Avatar className="mention-avatar" id={a.id} name={a.name || a.id} src={a.avatar} shape={a.avatar_shape} color={a.avatar_color} />
-              {leads.has(a.id) ? <span className="lead-mark mention-lead" aria-hidden><Star size={14} /></span> : null}
-              <span className="mention-name">{a.name || a.id}</span>
-              {has(a.id) ? <Check size={15} className="answer-check" /> : null}
-            </button>
-          ))}
-          {shownGroups.length ? <div className="mention-head mention-sep">{t("picker.groups")}</div> : null}
-          {shownGroups.map((g) => (
-            <button key={g.id} type="button" role="option" aria-selected={has(g.id)} className="mention-item" onMouseDown={(e) => e.preventDefault()} onClick={() => toggle({ id: g.id, name: g.name, group: true })}>
-              <span className="answer-group-ico is-big"><Folder size={14} /></span>
-              <span className="mention-name">{g.name}</span>
-              <span className="answer-sub">{t("picker.groupSize", { count: g.items.length })}</span>
-              {has(g.id) ? <Check size={15} className="answer-check" /> : null}
-            </button>
-          ))}
-          {!bots.length && !shownGroups.length ? <div className="answer-empty">{t("picker.noBot")}</div> : null}
-        </div>
+      {open && !disabled && total ? (
+        <MentionMenu
+          className="answer-menu"
+          bots={bots}
+          groups={shownGroups as Group[]}
+          active={Math.min(active, total - 1)}
+          onPick={(a) => pick({ id: a.id, name: a.name || a.id, group: false })}
+          onPickGroup={(g) => pick({ id: g.id, name: g.name, group: true })}
+        />
       ) : null}
     </div>
   );
 }
 
-// ── Many options: a searchable list ───────────────────────────────────
+// ── Many options: the select sheet ────────────────────────────────────
 
-/** Options past this many are a searchable list, not a column of buttons. */
+/** Options past this many open in the app's searchable SelectSheet, not as rows. */
 export const SEARCH_OVER = 6;
 
 /**
- * A question's options when there are many: a search box over a list, picks
- * as chips (several when the question takes several).
+ * A question's options when there are many: a field that names the picks
+ * and opens the app's SelectSheet with its search (several may be checked
+ * when the question takes several).
  */
-export function OptionSearch({
+export function OptionPick({
   options,
   selected,
   multi,
@@ -453,47 +497,34 @@ export function OptionSearch({
   onToggle: (id: string) => void;
 }) {
   const t = useT();
-  const { locale } = useLocale();
-  const [q, setQ] = useState("");
-  const w = q.trim().toLowerCase();
-  const shown = options.filter((o) => !w || `${o.label} ${o.description ?? ""}`.toLowerCase().includes(w));
+  const [open, setOpen] = useState(false);
   const chosen = options.filter((o) => selected.includes(o.id));
   return (
     <div className="answer-combo">
-      <div className="answer-pickbox">
-        <Search size={14} />
-        {chosen.map((o) => (
-          <span className="answer-tag is-plain" key={o.id}>
-            {o.label}
-            {disabled ? null : (
-              <button type="button" aria-label={t("picker.unpick", { name: o.label })} onClick={() => onToggle(o.id)}>
-                <X size={12} />
-              </button>
-            )}
-          </span>
-        ))}
-        <input
-          value={q}
-          disabled={disabled}
-          placeholder={t("picker.searchOptions", { count: options.length })}
-          aria-label={label}
-          lang={locale}
-          onChange={(e) => setQ(e.target.value)}
-        />
-      </div>
-      <div className="mention-menu answer-menu is-static" role="listbox" aria-multiselectable={multi || undefined}>
-        {shown.map((o) => {
-          const on = selected.includes(o.id);
-          return (
-            <button key={o.id} type="button" role="option" aria-selected={on} className="mention-item" disabled={disabled} onClick={() => onToggle(o.id)}>
-              <span className="mention-name">{o.label}</span>
-              {o.description ? <span className="answer-sub">{o.description}</span> : null}
-              {on ? <Check size={15} className="answer-check" /> : null}
-            </button>
-          );
-        })}
-        {!shown.length ? <div className="answer-empty">{t("picker.noOption", { q: q.trim() })}</div> : null}
-      </div>
+      <button
+        type="button"
+        className="select-trigger answer-trigger"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        disabled={disabled}
+        onClick={() => setOpen(true)}
+      >
+        <span className={"answer-trigger-value" + (chosen.length ? "" : " is-empty")}>
+          {chosen.length ? chosen.map((o) => o.label).join(", ") : t("picker.optionsPh", { count: options.length })}
+        </span>
+        <ChevronDown size={14} />
+      </button>
+      <SelectSheet
+        open={open}
+        title={label}
+        searchable
+        multi={multi}
+        picked={selected}
+        value={selected[0] ?? ""}
+        options={options.map((o) => ({ value: o.id, label: o.label, hint: o.description ?? undefined }))}
+        onChange={onToggle}
+        onClose={() => setOpen(false)}
+      />
       <p className="answer-say">{multi ? t("picker.manyOptions") : t("picker.oneOption")}</p>
     </div>
   );

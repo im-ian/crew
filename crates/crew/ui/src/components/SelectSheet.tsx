@@ -19,6 +19,12 @@ type Props<T extends string> = {
   onClose: () => void;
   /** A search field above the list. By default it appears past eight rows. */
   searchable?: boolean;
+  /**
+   * Several may be checked: `picked` holds them, a row toggles itself
+   * through `onChange`, and the sheet stays open until it is closed.
+   */
+  multi?: boolean;
+  picked?: T[];
 };
 
 /** How many rows a list may have before it gets a search field. */
@@ -37,6 +43,8 @@ export function SelectSheet<T extends string>({
   onChange,
   onClose,
   searchable,
+  multi = false,
+  picked = [],
 }: Props<T>) {
   const t = useT();
   const [query, setQuery] = useState("");
@@ -63,9 +71,9 @@ export function SelectSheet<T extends string>({
           onChange={(e) => setQuery(e.target.value)}
         />
       ) : null}
-      <div className="select-list" role="listbox" aria-label={title}>
+      <div className="select-list" role="listbox" aria-label={title} aria-multiselectable={multi || undefined}>
         {shown.map((o) => {
-          const on = o.value === value;
+          const on = multi ? picked.includes(o.value) : o.value === value;
           return (
             <button
               key={o.value || "default"}
@@ -75,7 +83,7 @@ export function SelectSheet<T extends string>({
               className={"select-row" + (on ? " on" : "")}
               onClick={() => {
                 onChange(o.value);
-                onClose();
+                if (!multi) onClose();
               }}
             >
               <span className="select-row-check" aria-hidden="true">
@@ -88,6 +96,13 @@ export function SelectSheet<T extends string>({
         })}
         {shown.length === 0 ? <p className="select-empty">{t("select.none")}</p> : null}
       </div>
+      {multi ? (
+        <div className="actions">
+          <button type="button" className="primary" onClick={onClose}>
+            {t("select.done")}
+          </button>
+        </div>
+      ) : null}
     </BottomSheet>
   );
 }

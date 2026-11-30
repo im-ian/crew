@@ -62,7 +62,7 @@ import { routineSwitchName } from "../routineNote";
 import { queueActions, userLineAppearance } from "../sendGate";
 import { isSelfMentionDelivery, mentionRuns, mentionText } from "../mentions";
 import { AnswerField, drawsKind, fieldReady } from "./AnswerField";
-import { OptionSearch, SEARCH_OVER } from "./AnswerPicks";
+import { OptionPick, SEARCH_OVER } from "./AnswerPicks";
 import { fieldAnswer, readAnswer } from "../answerKinds";
 import { SecretCard } from "./SecretCard";
 import { SecretEventLine } from "./SecretEventLine";
@@ -2704,7 +2704,7 @@ function ChoiceCard({
           </div>
         ) : null}
         {showList && open && !thumbs && (q.options || []).length > SEARCH_OVER ? (
-          <OptionSearch
+          <OptionPick
             options={q.options || []}
             selected={selected}
             multi={!!q.multi}

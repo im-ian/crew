@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { translate } from "../i18n";
 import { Select } from "./Select";
 import { Seg } from "./Seg";
+import { SelectSheet } from "./SelectSheet";
 
 vi.mock("../LocaleContext", () => {
   const t = (key: Parameters<typeof translate>[1], vars?: Parameters<typeof translate>[2]) =>
@@ -145,6 +146,33 @@ describe("Select", () => {
     mount(<Select value="g1" options={GROUPS} onChange={() => {}} ariaLabel="그룹" />);
     click(document.querySelector(".select-trigger"));
     expect(document.querySelector("input.select-search")).toBeNull();
+  });
+});
+
+describe("SelectSheet with several picks", () => {
+  it("toggles rows, checks every pick and stays open", () => {
+    const changed: string[] = [];
+    const closed = vi.fn();
+    mount(
+      <SelectSheet
+        open
+        multi
+        title="지역"
+        value=""
+        picked={["b"]}
+        options={[{ value: "a", label: "강남구" }, { value: "b", label: "서초구" }, { value: "c", label: "송파구" }]}
+        onChange={(v) => changed.push(v)}
+        onClose={closed}
+      />,
+    );
+    const rows = [...document.querySelectorAll<HTMLButtonElement>(".select-row")];
+    expect(rows.map((r) => r.getAttribute("aria-selected"))).toEqual(["false", "true", "false"]);
+    act(() => rows[2].click());
+    expect(changed).toEqual(["c"]);
+    expect(closed).not.toHaveBeenCalled();
+    expect(document.querySelector(".select-list")?.getAttribute("aria-multiselectable")).toBe("true");
+    act(() => [...document.querySelectorAll<HTMLButtonElement>(".select-sheet .actions button")].find((b) => b.textContent === "완료")?.click());
+    expect(closed).toHaveBeenCalled();
   });
 });
 

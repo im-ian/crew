@@ -64,7 +64,7 @@ export function AnswerField({
     case "file":
       return <FileField field={field} value={value} disabled={disabled} onChange={onChange} onOpen={onOpenFile} />;
     case "folder":
-      return <FolderField field={field} value={value} disabled={disabled} agents={agents} onChange={onChange} />;
+      return <FolderField field={field} id={`${labelId}-folder`} value={value} onChange={onChange} />;
     case "bot":
       return <BotField field={field} value={value} disabled={disabled} agents={agents} groups={groups} onChange={onChange} />;
     case "date":
