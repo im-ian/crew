@@ -33,16 +33,28 @@ export type Shot = {
   alt: string;
   kind: "image" | MediaKind;
   path?: string;
+  /** A line under the picture: a question card option's description. */
+  caption?: string;
+};
+
+/** A question card's pick, offered under its option's picture. */
+export type ShotPick = {
+  label: string;
+  /** Whether the picture at this index belongs to something that can be picked. */
+  can: (index: number) => boolean;
+  onPick: (index: number) => void;
 };
 
 export function MediaPreview({
   shots,
   start,
   onClose,
+  pick,
 }: {
   shots: Shot[];
   start: number;
   onClose: () => void;
+  pick?: ShotPick;
 }) {
   const t = useT();
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -178,6 +190,28 @@ export function MediaPreview({
       ) : shots.length > 1 ? (
         <div className="img-preview-bar is-count" onMouseDown={keep} onClick={keep}>
           <span className="img-preview-count">{index + 1} / {shots.length}</span>
+        </div>
+      ) : null}
+      {shot.alt && pick ? (
+        <div className="img-preview-title" onMouseDown={keep} onClick={keep}>
+          {shot.alt}
+        </div>
+      ) : null}
+      {shot.caption || (pick && pick.can(index)) ? (
+        <div className="img-preview-foot" onMouseDown={keep} onClick={keep}>
+          {shot.caption ? <p>{shot.caption}</p> : null}
+          {pick && pick.can(index) ? (
+            <button
+              type="button"
+              className="img-preview-pick"
+              onClick={() => {
+                pick.onPick(index);
+                onClose();
+              }}
+            >
+              {pick.label}
+            </button>
+          ) : null}
         </div>
       ) : null}
       {failed ? (

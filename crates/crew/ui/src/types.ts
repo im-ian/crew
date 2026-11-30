@@ -253,10 +253,33 @@ export type MessageKind =
 export type ApprovalState = "pending" | "allowed" | "denied";
 export type ChoiceState = "pending" | "answered" | "closed";
 
+/**
+ * A picture on a question card: the daemon's copy (`path`), or, for one from
+ * the web it could not fetch, only the address and why.
+ */
+export type ChoiceImage = {
+  path?: string;
+  url?: string | null;
+  w?: number | null;
+  h?: number | null;
+  error?: string | null;
+};
+
 export type ChoiceOption = {
   id: string;
   label: string;
   description?: string | null;
+  image?: ChoiceImage | null;
+};
+
+/** What the pictures of question cards take (Settings › Chat). */
+export type AskImageCache = {
+  bytes: number;
+  files: number;
+  open_bytes: number;
+  open_files: number;
+  removed_files?: number;
+  removed_bytes?: number;
 };
 
 export type ChoiceField = {
@@ -276,6 +299,8 @@ export type ChoiceQuestion = {
   selected?: string[];
   /** The user's own answer, typed into the "other" row. */
   other?: string;
+  /** Pictures for the question itself. */
+  images?: ChoiceImage[];
 };
 
 export type ChoiceCard = {
