@@ -1,7 +1,9 @@
 use anyhow::bail;
 use serde_json::Value;
 
-use crate::protocol::{AskQuestion, ChoiceCard, ChoiceField, ChoiceOption, ChoiceQuestion, ChoiceState};
+use crate::protocol::{
+    AskQuestion, ChoiceCard, ChoiceField, ChoiceOption, ChoiceQuestion, ChoiceState, FieldKind, InputSpec,
+};
 
 pub fn is_ask_tool(name: &str) -> bool {
     let lower = name.trim().replace('-', "_").to_ascii_lowercase();
@@ -37,6 +39,7 @@ pub fn card_from_cli(
         question: question.to_string(),
         options: options.to_vec(),
         inputs: inputs.to_vec(),
+        input_specs: Vec::new(),
         hint: hint.map(str::to_string),
         multi: false,
         images: Vec::new(),
@@ -76,9 +79,16 @@ fn question_from_cli(ask: &AskQuestion) -> anyhow::Result<ChoiceQuestion> {
     }
     let mut fields = Vec::new();
     for (i, raw) in ask.inputs.iter().enumerate() {
-        let Some(field) = parse_cli_input(raw, i) else {
+        let Some(mut field) = parse_cli_input(raw, i) else {
             bail!("ask input is empty");
         };
+        let spec = ask.input_specs.get(i).cloned().unwrap_or_default();
+        if let Err(why) = check_input(&spec) {
+            bail!("ask input {}: {why}", field.label);
+        }
+        // A secret is typed text: a date or a number is never masked.
+        field.secret &= spec.kind.is_text();
+        field.spec = spec;
         fields.push(field);
     }
     if opts.len() == 1 {
@@ -215,6 +225,7 @@ fn parse_cli_input(raw: &str, i: usize) -> Option<ChoiceField> {
         label: label.to_string(),
         value: value.to_string(),
         secret: looks_secret(label),
+        spec: InputSpec::default(),
     })
 }
 
@@ -244,14 +255,7 @@ fn format_answer_inner(card: &ChoiceCard, mask: bool) -> String {
             .fields
             .iter()
             .filter(|f| !f.value.trim().is_empty())
-            .map(|f| {
-                let value = if mask && f.secret {
-                    "••••••"
-                } else {
-                    f.value.as_str()
-                };
-                format!("{}: {}", f.label, value)
-            })
+            .flat_map(|f| field_answer(f, mask))
             .collect();
         // The bot reads an attached photo by its path.
         let photos: Vec<&str> = q
@@ -281,6 +285,36 @@ fn format_answer_inner(card: &ChoiceCard, mask: bool) -> String {
         lines.extend(attached);
     }
     lines.join("\n")
+}
+
+/// One field's answer as lines for the bot: `label: value` on one line, or
+/// `label:` with the value's lines under it, indented by two spaces. An order
+/// is numbered, and a file reads as `attached: <path>` like an attached photo.
+fn field_answer(f: &ChoiceField, mask: bool) -> Vec<String> {
+    if mask && f.secret {
+        return vec![format!("{}: ••••••", f.label)];
+    }
+    let rows: Vec<&str> = f.value.trim().lines().map(str::trim_end).collect();
+    let under = |rows: Vec<String>| {
+        std::iter::once(format!("{}:", f.label))
+            .chain(rows.into_iter().map(|r| format!("  {r}").trim_end().to_string()))
+            .collect()
+    };
+    let filled = || rows.iter().map(|r| r.trim()).filter(|r| !r.is_empty());
+    match f.spec.kind {
+        FieldKind::Order => under(filled().enumerate().map(|(i, r)| format!("{}. {r}", i + 1)).collect()),
+        FieldKind::File => {
+            let paths: Vec<String> = filled().map(|p| format!("attached: {p}")).collect();
+            match paths.as_slice() {
+                [one] => vec![format!("{}: {one}", f.label)],
+                _ => under(paths),
+            }
+        }
+        _ => match rows.as_slice() {
+            [one] => vec![format!("{}: {one}", f.label)],
+            _ => under(rows.iter().map(|r| r.to_string()).collect()),
+        },
+    }
 }
 
 pub fn apply_answers(
@@ -315,7 +349,7 @@ pub fn apply_answers(
         if let Some(vals) = values.get(i) {
             for (j, f) in q.fields.iter_mut().enumerate() {
                 if let Some(v) = vals.get(j) {
-                    f.value = v.clone();
+                    f.value = typed_answer(&f.spec, v);
                 }
             }
         }
@@ -323,6 +357,263 @@ pub fn apply_answers(
     // Nothing on a card is required: what the user left blank goes back as
     // no answer, and the bot can ask again.
     card.state = ChoiceState::Answered;
+}
+
+/// What a typed field keeps of the value the UI sent: trimmed, and empty —
+/// unanswered — when it is not a value of the field's kind. Plain text stays
+/// as typed.
+fn typed_answer(spec: &InputSpec, raw: &str) -> String {
+    if spec.kind.is_text() {
+        return raw.to_string();
+    }
+    let v = raw.trim();
+    let fits = match spec.kind {
+        FieldKind::Number | FieldKind::Slider => number(v).is_some_and(|n| {
+            spec.min.as_deref().and_then(number).is_none_or(|min| n >= min)
+                && spec.max.as_deref().and_then(number).is_none_or(|max| n <= max)
+        }),
+        FieldKind::Date => is_date(v),
+        FieldKind::Time => is_answer_time(v),
+        FieldKind::Datetime => is_answer_datetime(v),
+        FieldKind::Daterange => date_range(v).is_some(),
+        _ => true,
+    };
+    if fits {
+        v.to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// A finite number, as `crew ask` and the card write one.
+fn number(raw: &str) -> Option<f64> {
+    raw.trim().parse::<f64>().ok().filter(|n| n.is_finite())
+}
+
+fn digits(raw: &str) -> Option<u32> {
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    raw.parse().ok()
+}
+
+/// `YYYY-MM-DD`, a day that exists.
+fn is_date(raw: &str) -> bool {
+    let b = raw.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return false;
+    }
+    let (Some(y), Some(m), Some(d)) = (digits(&raw[..4]), digits(&raw[5..7]), digits(&raw[8..])) else {
+        return false;
+    };
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let days = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=days).contains(&d)
+}
+
+/// `HH:MM`, 24-hour.
+fn is_time(raw: &str) -> bool {
+    let b = raw.as_bytes();
+    b.len() == 5
+        && b[2] == b':'
+        && digits(&raw[..2]).is_some_and(|h| h < 24)
+        && digits(&raw[3..]).is_some_and(|m| m < 60)
+}
+
+/// `YYYY-MM-DDTHH:MM`, the form `--min`, `--max` and `--default` take.
+fn is_datetime(raw: &str) -> bool {
+    raw.len() == 16 && raw.as_bytes()[10] == b'T' && is_date(&raw[..10]) && is_time(&raw[11..])
+}
+
+/// A time the card sent: `HH:MM`, or `HH:MM:SS`.
+fn is_answer_time(raw: &str) -> bool {
+    match raw.len() {
+        5 => is_time(raw),
+        8 => raw.as_bytes()[5] == b':' && is_time(&raw[..5]) && digits(&raw[6..]).is_some_and(|s| s < 60),
+        _ => false,
+    }
+}
+
+/// A date and time the card sent: `2026-12-01T22:00`, with seconds and a
+/// `Z` or `+09:00` offset when it has them.
+fn is_answer_datetime(raw: &str) -> bool {
+    if !raw.is_char_boundary(10) || raw.as_bytes().get(10) != Some(&b'T') || !is_date(&raw[..10]) {
+        return false;
+    }
+    let rest = &raw[11..];
+    let (clock, offset) = match rest.find(['Z', 'z', '+', '-']) {
+        Some(at) => rest.split_at(at),
+        None => (rest, ""),
+    };
+    let clock = clock.split_once('.').map_or(clock, |(c, frac)| {
+        if digits(frac).is_some() {
+            c
+        } else {
+            ""
+        }
+    });
+    let offset_ok = match offset {
+        "" | "Z" | "z" => true,
+        o => o.len() == 6 && is_time(&o[1..]),
+    };
+    is_answer_time(clock) && offset_ok
+}
+
+/// `YYYY-MM-DD/YYYY-MM-DD`, the start not after the end.
+fn date_range(raw: &str) -> Option<(&str, &str)> {
+    let (from, to) = raw.split_once('/')?;
+    let (from, to) = (from.trim(), to.trim());
+    (is_date(from) && is_date(to) && from <= to).then_some((from, to))
+}
+
+/// The options each kind takes, by their `crew ask` flag.
+const KIND_OPTIONS: [(&str, &[FieldKind]); 12] = {
+    use FieldKind::*;
+    [
+        ("--min", &[Date, Datetime, Daterange, Number, Slider]),
+        ("--max", &[Date, Datetime, Daterange, Number, Slider]),
+        ("--step", &[Time, Datetime, Number, Slider]),
+        ("--unit", &[Number, Slider]),
+        ("--default", &[Date, Time, Datetime, Daterange, Number, Slider]),
+        ("--left", &[Slider]),
+        ("--right", &[Slider]),
+        ("--ticks", &[Slider]),
+        ("--accept", &[File]),
+        ("--many", &[File, Bot]),
+        ("--groups", &[Bot]),
+        ("--item", &[Order]),
+    ]
+};
+
+/// The `crew ask` flags `spec` has set.
+fn set_options(spec: &InputSpec) -> Vec<&'static str> {
+    let set = [
+        spec.min.is_some(),
+        spec.max.is_some(),
+        spec.step.is_some(),
+        spec.unit.is_some(),
+        spec.default_value.is_some(),
+        spec.left.is_some(),
+        spec.right.is_some(),
+        spec.ticks,
+        spec.accept.is_some(),
+        spec.many,
+        spec.groups,
+        !spec.items.is_empty(),
+    ];
+    KIND_OPTIONS
+        .iter()
+        .zip(set)
+        .filter(|(_, on)| *on)
+        .map(|((flag, _), _)| *flag)
+        .collect()
+}
+
+fn or_list(kinds: &[FieldKind]) -> String {
+    let names: Vec<&str> = kinds.iter().map(|k| k.name()).collect();
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+        _ => names.join(""),
+    }
+}
+
+/// Whether an input's options fit its kind and read as that kind's values.
+/// The reason it does not names the `crew ask` flags.
+pub fn check_input(spec: &InputSpec) -> Result<(), String> {
+    let kind = spec.kind;
+    for flag in set_options(spec) {
+        let (_, fits) = KIND_OPTIONS.iter().find(|(f, _)| *f == flag).expect("listed");
+        if !fits.contains(&kind) {
+            return Err(format!(
+                "{flag} does not fit --type {}; it goes on {}",
+                kind.name(),
+                or_list(fits)
+            ));
+        }
+    }
+    let (min, max, default) = (spec.min.as_deref(), spec.max.as_deref(), spec.default_value.as_deref());
+    if spec.step.is_some_and(|s| !s.is_finite() || s <= 0.0) {
+        return Err("--step has to be above 0".into());
+    }
+    match kind {
+        FieldKind::Order => {
+            if spec.items.iter().all(|i| i.trim().is_empty()) {
+                return Err("--type order needs the things to put in order: an --item for each".into());
+            }
+        }
+        FieldKind::Number | FieldKind::Slider => {
+            if kind == FieldKind::Slider && (min.is_none() || max.is_none()) {
+                return Err("--type slider needs --min and --max".into());
+            }
+            let read = |flag: &str, v: Option<&str>| match v {
+                None => Ok(None),
+                Some(v) => number(v).map(Some).ok_or(format!("{flag} {v} is not a number")),
+            };
+            let (lo, hi, at) = (read("--min", min)?, read("--max", max)?, read("--default", default)?);
+            in_order(lo, hi, at)?;
+        }
+        FieldKind::Date | FieldKind::Datetime | FieldKind::Daterange => {
+            let (form, ok): (&str, fn(&str) -> bool) = if kind == FieldKind::Datetime {
+                ("YYYY-MM-DDTHH:MM", is_datetime)
+            } else {
+                ("YYYY-MM-DD", is_date)
+            };
+            for (flag, v) in [("--min", min), ("--max", max)] {
+                if let Some(v) = v.filter(|v| !ok(v)) {
+                    return Err(format!("{flag} {v} is not a {} as {form}", kind.name()));
+                }
+            }
+            let ends: Vec<&str> = match default {
+                None => Vec::new(),
+                Some(v) if kind == FieldKind::Daterange => match date_range(v) {
+                    Some((from, to)) => vec![from, to],
+                    None => {
+                        return Err(format!(
+                            "--default {v} is not a range as YYYY-MM-DD/YYYY-MM-DD, the start first"
+                        ))
+                    }
+                },
+                Some(v) if ok(v) => vec![v],
+                Some(v) => return Err(format!("--default {v} is not a {} as {form}", kind.name())),
+            };
+            // ISO dates sort as text.
+            in_order(min, max, None)?;
+            for at in ends {
+                in_order(min, max, Some(at))?;
+            }
+        }
+        FieldKind::Time => {
+            if let Some(v) = default.filter(|v| !is_time(v)) {
+                return Err(format!("--default {v} is not a time as HH:MM"));
+            }
+        }
+        _ => {}
+    }
+    if matches!(kind, FieldKind::Time | FieldKind::Datetime) && spec.step.is_some_and(|s| s.fract() != 0.0) {
+        return Err(format!("--step on a {} is whole minutes", kind.name()));
+    }
+    Ok(())
+}
+
+/// `min` below `max`, and `at` between them.
+fn in_order<T: PartialOrd + std::fmt::Display>(min: Option<T>, max: Option<T>, at: Option<T>) -> Result<(), String> {
+    if let (Some(lo), Some(hi)) = (&min, &max) {
+        if lo >= hi {
+            return Err(format!("--min {lo} has to be below --max {hi}"));
+        }
+    }
+    if let Some(at) = at {
+        if min.as_ref().is_some_and(|lo| at < *lo) || max.as_ref().is_some_and(|hi| at > *hi) {
+            return Err(format!("--default {at} is outside --min and --max"));
+        }
+    }
+    Ok(())
 }
 
 /// Question + options as plain lines, for a peer who cannot click the card.
@@ -481,6 +772,7 @@ fn parse_json_field(v: &Value, i: usize) -> Option<ChoiceField> {
         label: label.to_string(),
         value,
         secret,
+        spec: InputSpec::default(),
     })
 }
 
@@ -730,6 +1022,141 @@ fn ids_consecutive(opts: &[ChoiceOption]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A one-question card with one field of `kind` holding `value`.
+    fn typed_card(label: &str, spec: InputSpec, value: &str) -> ChoiceCard {
+        let mut card = card_from_asks(&[AskQuestion {
+            question: "Q".into(),
+            inputs: vec![label.into()],
+            input_specs: vec![spec],
+            ..AskQuestion::default()
+        }])
+        .unwrap();
+        card.questions[0].fields[0].value = value.into();
+        card
+    }
+
+    fn kind(kind: FieldKind) -> InputSpec {
+        let items = if kind == FieldKind::Order { vec!["A".into(), "B".into()] } else { Vec::new() };
+        InputSpec { kind, items, ..InputSpec::default() }
+    }
+
+    #[test]
+    fn a_field_is_built_from_its_spec() {
+        let slider = InputSpec {
+            kind: FieldKind::Slider,
+            min: Some("0".into()),
+            max: Some("10".into()),
+            ..InputSpec::default()
+        };
+        let card = typed_card("만족도", slider.clone(), "");
+        assert_eq!(card.questions[0].fields[0].spec, slider);
+        // A password field is text; a date that says 비밀번호 is not masked.
+        assert!(typed_card("비밀번호", InputSpec::default(), "").questions[0].fields[0].secret);
+        assert!(!typed_card("비밀번호 바꾼 날", kind(FieldKind::Date), "").questions[0].fields[0].secret);
+        // The daemon checks a spec too, for a request that skipped the CLI.
+        let err = card_from_asks(&[AskQuestion {
+            question: "Q".into(),
+            inputs: vec!["순서".into()],
+            input_specs: vec![InputSpec { kind: FieldKind::Order, ..InputSpec::default() }],
+            ..AskQuestion::default()
+        }])
+        .unwrap_err();
+        assert!(err.to_string().starts_with("ask input 순서: --type order needs"), "{err}");
+        // A missing spec is text.
+        let card = card_from_asks(&[AskQuestion {
+            question: "Q".into(),
+            inputs: vec!["a".into(), "b".into()],
+            input_specs: vec![kind(FieldKind::Url)],
+            ..AskQuestion::default()
+        }])
+        .unwrap();
+        let kinds: Vec<FieldKind> = card.questions[0].fields.iter().map(|f| f.spec.kind).collect();
+        assert_eq!(kinds, [FieldKind::Url, FieldKind::Text]);
+    }
+
+    #[test]
+    fn each_kind_reads_back_to_the_bot() {
+        let answer = |label: &str, k: FieldKind, value: &str| format_answer(&typed_card(label, kind(k), value));
+        assert_eq!(answer("출발", FieldKind::Date, "2026-12-20"), "Q\n출발: 2026-12-20");
+        assert_eq!(answer("시간", FieldKind::Time, "15:30"), "Q\n시간: 15:30");
+        assert_eq!(answer("시작", FieldKind::Datetime, "2026-12-01T22:00:00+09:00"), "Q\n시작: 2026-12-01T22:00:00+09:00");
+        assert_eq!(answer("기간", FieldKind::Daterange, "2026-12-24/2026-12-27"), "Q\n기간: 2026-12-24/2026-12-27");
+        assert_eq!(answer("인원", FieldKind::Number, "4"), "Q\n인원: 4");
+        assert_eq!(answer("사이트", FieldKind::Url, "https://x.example"), "Q\n사이트: https://x.example");
+        assert_eq!(answer("메일", FieldKind::Email, "a@x.example"), "Q\n메일: a@x.example");
+        assert_eq!(answer("폴더", FieldKind::Folder, "/Users/me/work"), "Q\n폴더: /Users/me/work");
+        assert_eq!(
+            answer("담당", FieldKind::Bot, "bot-x (이름), group:g1 (그룹)"),
+            "Q\n담당: bot-x (이름), group:g1 (그룹)"
+        );
+        assert_eq!(answer("메모", FieldKind::Long, "한 줄"), "Q\n메모: 한 줄");
+        assert_eq!(
+            answer("메모", FieldKind::Long, "첫 줄\n\n  들여 쓴 줄\n"),
+            "Q\n메모:\n  첫 줄\n\n    들여 쓴 줄"
+        );
+        assert_eq!(answer("메모", FieldKind::Text, "a\nb"), "Q\n메모:\n  a\n  b");
+        assert_eq!(answer("순서", FieldKind::Order, "B\nA\n\nC"), "Q\n순서:\n  1. B\n  2. A\n  3. C");
+        assert_eq!(answer("자료", FieldKind::File, "/tmp/a.pdf"), "Q\n자료: attached: /tmp/a.pdf");
+        assert_eq!(
+            answer("자료", FieldKind::File, "/tmp/a.pdf\n/tmp/b 2.png"),
+            "Q\n자료:\n  attached: /tmp/a.pdf\n  attached: /tmp/b 2.png"
+        );
+        assert_eq!(answer("출발", FieldKind::Date, "  "), "Q → (no answer)");
+        // A secret is masked whole, however many lines it has.
+        let mut card = typed_card("비밀번호", InputSpec::default(), "abc\ndef");
+        assert_eq!(format_answer_masked(&card), "Q\n비밀번호: ••••••");
+        card.questions[0].fields[0].value = "abc".into();
+        assert_eq!(format_answer(&card), "Q\n비밀번호: abc");
+    }
+
+    #[test]
+    fn a_typed_answer_that_does_not_fit_is_no_answer() {
+        let kept = |spec: InputSpec, raw: &str| {
+            let mut card = typed_card("칸", spec, "");
+            apply_answers(&mut card, &[], &[vec![raw.to_string()]], &[], false);
+            card.questions[0].fields[0].value.clone()
+        };
+        let number = |min: &str, max: &str| InputSpec {
+            kind: FieldKind::Number,
+            min: Some(min.into()).filter(|s: &String| !s.is_empty()),
+            max: Some(max.into()).filter(|s: &String| !s.is_empty()),
+            ..InputSpec::default()
+        };
+        assert_eq!(kept(number("1", "10"), " 4 "), "4");
+        assert_eq!(kept(number("1", "10"), "2.5"), "2.5");
+        assert_eq!(kept(number("1", "10"), "11"), "");
+        assert_eq!(kept(number("1", "10"), "0"), "");
+        assert_eq!(kept(number("", ""), "-3"), "-3");
+        assert_eq!(kept(number("", ""), "네 명"), "");
+        assert_eq!(kept(number("", ""), "NaN"), "");
+        let slider = InputSpec { kind: FieldKind::Slider, ..number("0", "5") };
+        assert_eq!(kept(slider.clone(), "5"), "5");
+        assert_eq!(kept(slider, "6"), "");
+
+        assert_eq!(kept(kind(FieldKind::Date), "2026-12-20 "), "2026-12-20");
+        assert_eq!(kept(kind(FieldKind::Date), "2026-02-29"), "");
+        assert_eq!(kept(kind(FieldKind::Date), "2028-02-29"), "2028-02-29");
+        assert_eq!(kept(kind(FieldKind::Date), "12/20"), "");
+        assert_eq!(kept(kind(FieldKind::Time), "15:30"), "15:30");
+        assert_eq!(kept(kind(FieldKind::Time), "15:30:00"), "15:30:00");
+        assert_eq!(kept(kind(FieldKind::Time), "24:00"), "");
+        assert_eq!(kept(kind(FieldKind::Time), "오후 3시"), "");
+        for ok in ["2026-12-01T22:00:00+09:00", "2026-12-01T22:00", "2026-12-01T22:00:00Z", "2026-12-01T22:00:00.000-05:00"] {
+            assert_eq!(kept(kind(FieldKind::Datetime), ok), ok);
+        }
+        for bad in ["2026-12-01", "2026-12-01 22:00", "2026-12-01T22", "2026-12-01T22:00+9", "2026-12-01T22:00:00+09:00x"] {
+            assert_eq!(kept(kind(FieldKind::Datetime), bad), "", "{bad}");
+        }
+        assert_eq!(kept(kind(FieldKind::Daterange), "2026-12-24/2026-12-27"), "2026-12-24/2026-12-27");
+        assert_eq!(kept(kind(FieldKind::Daterange), "2026-12-24/2026-12-24"), "2026-12-24/2026-12-24");
+        assert_eq!(kept(kind(FieldKind::Daterange), "2026-12-27/2026-12-24"), "");
+        assert_eq!(kept(kind(FieldKind::Daterange), "2026-12-24"), "");
+        // Other kinds are only trimmed; plain text stays as typed.
+        assert_eq!(kept(kind(FieldKind::Url), " https://x.example "), "https://x.example");
+        assert_eq!(kept(kind(FieldKind::Order), "B\nA\n"), "B\nA");
+        assert_eq!(kept(InputSpec::default(), " 그대로 "), " 그대로 ");
+    }
 
     #[test]
     fn a_recommendation_at_the_end_of_an_option_becomes_a_mark() {

@@ -735,7 +735,7 @@ mod tests {
                     header: None,
                     hint: None,
                     options: Vec::new(),
-                    fields: vec![crate::protocol::ChoiceField { id: "f".into(), label: "L".into(), value: String::new(), secret }],
+                    fields: vec![crate::protocol::ChoiceField { id: "f".into(), label: "L".into(), value: String::new(), secret, spec: Default::default() }],
                     multi: false,
                     selected: Vec::new(),
                     other: String::new(),

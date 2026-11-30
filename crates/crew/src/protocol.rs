@@ -386,6 +386,9 @@ pub enum Request {
         options: Vec<String>,
         #[serde(default)]
         inputs: Vec<String>,
+        /// How each of `inputs` is typed (see [`AskQuestion::input_specs`]).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        input_specs: Vec<InputSpec>,
         #[serde(default)]
         hint: Option<String>,
         /// Let the user pick more than one option.
@@ -811,7 +814,7 @@ pub struct AskImage {
     pub src: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChoiceField {
     pub id: String,
     pub label: String,
@@ -819,16 +822,147 @@ pub struct ChoiceField {
     pub value: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub secret: bool,
+    /// What the field takes. Its keys sit beside `id` and `label`, and a
+    /// plain text field adds none, so an older card reads the same.
+    #[serde(flatten)]
+    pub spec: InputSpec,
+}
+
+/// What an answer field takes: `crew ask -i "라벨" --type <kind>`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase", from = "String")]
+pub enum FieldKind {
+    #[default]
+    Text,
+    Date,
+    Time,
+    Datetime,
+    Daterange,
+    Number,
+    Slider,
+    Long,
+    Url,
+    Email,
+    Order,
+    File,
+    Folder,
+    Bot,
+}
+
+/// A kind this build does not know reads as text.
+impl From<String> for FieldKind {
+    fn from(raw: String) -> Self {
+        FieldKind::parse(&raw).unwrap_or_default()
+    }
+}
+
+impl FieldKind {
+    pub const ALL: [FieldKind; 14] = [
+        FieldKind::Text,
+        FieldKind::Date,
+        FieldKind::Time,
+        FieldKind::Datetime,
+        FieldKind::Daterange,
+        FieldKind::Number,
+        FieldKind::Slider,
+        FieldKind::Long,
+        FieldKind::Url,
+        FieldKind::Email,
+        FieldKind::Order,
+        FieldKind::File,
+        FieldKind::Folder,
+        FieldKind::Bot,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            FieldKind::Text => "text",
+            FieldKind::Date => "date",
+            FieldKind::Time => "time",
+            FieldKind::Datetime => "datetime",
+            FieldKind::Daterange => "daterange",
+            FieldKind::Number => "number",
+            FieldKind::Slider => "slider",
+            FieldKind::Long => "long",
+            FieldKind::Url => "url",
+            FieldKind::Email => "email",
+            FieldKind::Order => "order",
+            FieldKind::File => "file",
+            FieldKind::Folder => "folder",
+            FieldKind::Bot => "bot",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<FieldKind> {
+        let raw = raw.trim().to_ascii_lowercase();
+        FieldKind::ALL.into_iter().find(|k| k.name() == raw)
+    }
+
+    pub fn is_text(&self) -> bool {
+        *self == FieldKind::Text
+    }
+}
+
+/// How one `--input` is typed, as `crew ask` took it. Every key is left out
+/// when unset, so a plain text input has nothing here.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct InputSpec {
+    #[serde(default, skip_serializing_if = "FieldKind::is_text")]
+    pub kind: FieldKind,
+    /// Lowest value: a number, `YYYY-MM-DD`, or `YYYY-MM-DDTHH:MM`, as typed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<String>,
+    /// Number and slider step; minutes for time and datetime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    /// Where the field starts, in the kind's own format.
+    #[serde(default, rename = "default", skip_serializing_if = "Option::is_none")]
+    pub default_value: Option<String>,
+    /// Slider end labels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right: Option<String>,
+    /// Slider marks at each step.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ticks: bool,
+    /// File types a file field takes, e.g. `.pdf,image/*`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accept: Option<String>,
+    /// More than one file or bot.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub many: bool,
+    /// A bot field also lists groups.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub groups: bool,
+    /// The things an order field puts in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<String>,
+}
+
+impl InputSpec {
+    pub fn is_plain(&self) -> bool {
+        *self == InputSpec::default()
+    }
 }
 
 /// One question of a `crew ask` card, as the CLI took it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AskQuestion {
     pub question: String,
     #[serde(default)]
     pub options: Vec<String>,
     #[serde(default)]
     pub inputs: Vec<String>,
+    /// How each of `inputs` is typed, by the same index. Left out when every
+    /// input is plain text, so an older daemon reads the same request; a
+    /// missing entry is text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub input_specs: Vec<InputSpec>,
     #[serde(default)]
     pub hint: Option<String>,
     #[serde(default)]
@@ -840,7 +974,7 @@ pub struct AskQuestion {
     pub recommended: Vec<usize>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChoiceQuestion {
     pub question: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -866,7 +1000,7 @@ pub struct ChoiceQuestion {
     pub answer_images: Vec<ChoiceImage>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChoiceCard {
     pub id: String,
     pub questions: Vec<ChoiceQuestion>,
@@ -1231,6 +1365,101 @@ mod tests {
         assert!(matches!(req, Request::Ask { images, .. } if images.is_empty()));
     }
 
+    #[test]
+    fn a_field_from_before_kinds_reads_as_text_and_a_typed_one_round_trips() {
+        let old = r#"{"id":"c1","questions":[{"question":"Q","options":[],"fields":[{"id":"i1","label":"아이디","value":"me"},{"id":"i2","label":"비밀번호","secret":true}]}],"state":"pending"}"#;
+        let card: ChoiceCard = serde_json::from_str(old).unwrap();
+        assert!(card.questions[0].fields.iter().all(|f| f.spec.is_plain()));
+        // Nothing new is written for a card from before kinds.
+        let back: serde_json::Value = serde_json::to_value(&card).unwrap();
+        assert_eq!(back, serde_json::from_str::<serde_json::Value>(old).unwrap());
+
+        let field = ChoiceField {
+            id: "i1".into(),
+            label: "인원".into(),
+            value: String::new(),
+            secret: false,
+            spec: InputSpec {
+                kind: FieldKind::Number,
+                min: Some("1".into()),
+                max: Some("10".into()),
+                step: Some(1.0),
+                unit: Some("명".into()),
+                ..InputSpec::default()
+            },
+        };
+        assert_eq!(
+            serde_json::to_string(&field).unwrap(),
+            r#"{"id":"i1","label":"인원","kind":"number","min":"1","max":"10","step":1.0,"unit":"명"}"#
+        );
+        let typed = r#"{"id":"i1","label":"인원","kind":"number","min":"1","max":"10","step":1,"unit":"명"}"#;
+        assert_eq!(serde_json::from_str::<ChoiceField>(typed).unwrap(), field);
+
+        let every = ChoiceField {
+            spec: InputSpec {
+                kind: FieldKind::Slider,
+                default_value: Some("3".into()),
+                left: Some("적게".into()),
+                right: Some("많이".into()),
+                ticks: true,
+                accept: Some(".pdf".into()),
+                many: true,
+                groups: true,
+                items: vec!["A".into(), "B".into()],
+                ..field.spec.clone()
+            },
+            ..field.clone()
+        };
+        let line = serde_json::to_string(&every).unwrap();
+        for key in [r#""default":"3""#, r#""left":"적게""#, r#""right":"많이""#, r#""ticks":true"#,
+            r#""accept":".pdf""#, r#""many":true"#, r#""groups":true"#, r#""items":["A","B"]"#] {
+            assert!(line.contains(key), "{key} in {line}");
+        }
+        assert_eq!(serde_json::from_str::<ChoiceField>(&line).unwrap(), every);
+
+        for kind in FieldKind::ALL {
+            let json = serde_json::to_string(&kind).unwrap();
+            assert_eq!(json, format!("\"{}\"", kind.name()));
+            assert_eq!(serde_json::from_str::<FieldKind>(&json).unwrap(), kind);
+        }
+        // A kind from a newer Crew reads as text.
+        let later = r#"{"id":"i1","label":"색","kind":"color"}"#;
+        assert_eq!(serde_json::from_str::<ChoiceField>(later).unwrap().spec.kind, FieldKind::Text);
+    }
+
+    #[test]
+    fn an_ask_carries_its_input_kinds_beside_the_inputs() {
+        let req = Request::Ask {
+            agent: "alpha".into(),
+            question: "언제?".into(),
+            options: Vec::new(),
+            inputs: vec!["이름".into(), "날짜".into()],
+            input_specs: vec![InputSpec::default(), InputSpec { kind: FieldKind::Date, ..InputSpec::default() }],
+            hint: None,
+            multi: false,
+            more: Vec::new(),
+            images: Vec::new(),
+            recommended: Vec::new(),
+        };
+        let line = req.to_line().unwrap();
+        assert!(line.contains(r#""input_specs":[{},{"kind":"date"}]"#), "{line}");
+        match serde_json::from_str::<Request>(&line).unwrap() {
+            Request::Ask { inputs, input_specs, .. } => {
+                assert_eq!(inputs, vec!["이름", "날짜"]);
+                assert_eq!(input_specs[1].kind, FieldKind::Date);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        // An older CLI sends no specs: every input is text.
+        let old = r#"{"type":"ask","agent":"alpha","question":"Q","options":[],"inputs":["이름"]}"#;
+        match serde_json::from_str::<Request>(old).unwrap() {
+            Request::Ask { input_specs, .. } => assert!(input_specs.is_empty()),
+            other => panic!("unexpected {other:?}"),
+        }
+        let more = AskQuestion { question: "Q".into(), inputs: vec!["x".into()], ..AskQuestion::default() };
+        assert!(!serde_json::to_string(&more).unwrap().contains("input_specs"));
+    }
+
     use super::*;
 
     #[test]
@@ -1344,6 +1573,7 @@ mod tests {
             question: "어느 쪽을 고를래?".into(),
             options: vec!["A".into(), "B".into(), "C".into()],
             inputs: Vec::new(),
+            input_specs: Vec::new(),
             hint: None,
             multi: false,
             more: Vec::new(),
@@ -1392,6 +1622,7 @@ mod tests {
             question: "로그인".into(),
             options: Vec::new(),
             inputs: vec!["아이디".into(), "비밀번호".into()],
+            input_specs: Vec::new(),
             hint: Some("이 계정으로 로그인해주세요.".into()),
             multi: false,
             more: vec![AskQuestion {
