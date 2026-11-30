@@ -96,11 +96,12 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
         "secret_put" => {
             let name: String = arg(&args, "name")?;
             let scope: String = arg(&args, "scope")?;
+            let old_scope: Option<String> = arg(&args, "oldScope")?;
             let about: Option<String> = arg(&args, "about")?;
             let keychain: bool = arg(&args, "keychain")?;
             let domains: Vec<String> = arg(&args, "domains")?;
             let value: Option<String> = arg(&args, "value")?;
-            ok(crate::desktop::secret_put(name, scope, about, keychain, domains, value)?)
+            ok(crate::desktop::secret_put(name, scope, old_scope, about, keychain, domains, value)?)
         }
         "account_put" => {
             let old: Option<String> = arg(&args, "old")?;
@@ -108,9 +109,9 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let about: Option<String> = arg(&args, "about")?;
             let scope: String = arg(&args, "scope")?;
             let keychain: bool = arg(&args, "keychain")?;
-            let user_name: String = arg(&args, "userName")?;
+            let user_name: Option<String> = arg(&args, "userName")?;
             let user: String = arg(&args, "user")?;
-            let pass_name: String = arg(&args, "passName")?;
+            let pass_name: Option<String> = arg(&args, "passName")?;
             let pass: Option<String> = arg(&args, "pass")?;
             ok(crate::desktop::account_put(old, domains, about, scope, keychain, user_name, user, pass_name, pass)?)
         }

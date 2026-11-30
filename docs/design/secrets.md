@@ -24,11 +24,11 @@
 | 보관 | 카드의 보관 스위치(기본 끔). **끔 = 1회용**: 요청한 봇만, 데몬 메모리에만, 그 턴이 끝나면(또는 Crew가 다시 시작하면) 지움. 설정 목록에 없음. **켬 = 보관**: 항상 Crew 홈 `secrets.enc`(AES-256-GCM, 평문 없음)에, 그 키는 Keychain 항목 하나. **맥 키체인에도 저장**(기본 끔): 시크릿마다 Keychain 사본을 하나 더 둠 |
 | 범위 | 보관할 때만 고름. 기본 **이 봇만**, 그룹·모든 봇으로 넓힐 수 있음. 1회용은 요청한 봇만. 리모트 봇(다른 Mac)은 항상 범위 밖, 값은 Mac 밖으로 안 나감 |
 | 기간 | **없음.** 만료·보관 기간·최대 기간을 두지 않는다. 보관한 것은 지울 때까지 남는다 |
-| 계정 | 사이트(도메인) + 아이디 + 비밀번호. 이름 둘(`GITHUB_ID`, `GITHUB_PW`)이 한 묶음으로 범위·보관 위치를 같이 따른다. 아이디는 다시 보여도 되고, 비밀번호는 다시 못 본다(덮어쓰기만) |
+| 계정 | 사이트(도메인) + 아이디 + 비밀번호. 사용자는 **사이트와 아이디로만** 알아본다: 카드는 "github.com 로그인" + 아이디·비밀번호 칸, 대화 줄은 "🔒 github.com · 저장됨", 설정은 도메인·아이디·비밀번호만. 봇용 이름 둘(`GITHUB_ID`, `GITHUB_PW`)은 내부와 봇 응답에만 있고 화면 어디에도 안 보인다. 설정에서 새로 만든 계정은 사이트에서 이름을 짓는다(`GITHUB_COM_ID`/`GITHUB_COM_PW`, 겹치면 `_2`). 아이디는 다시 보여도 되고, 비밀번호는 다시 못 본다(덮어쓰기만). 봇이 둘 중 한 이름을 지우면 계정째 지운다 |
 | 허용 도메인 | `fill`·`curl`은 필수. 처음 보는 도메인이면 확인 카드 |
 | 휴대폰 입력 | 허용. Tailscale 안 기존 기기 인증 경로(`/api/invoke`), 값은 데몬 메모리(또는 Keychain)에만 |
 | 헤드리스 브라우저 | 이미 깔린 Playwright를 Crew가 실행. 없으면 설치 안내(Crew가 설치하지 않음) |
-| 표시 순서 | 카드·기록·목록 모두 **이름(ENV) 먼저, 사람용 설명 뒤**: `GITHUB_PW · GitHub 비밀번호` |
+| 표시 순서 | 환경 값은 카드·기록·목록 모두 **이름(ENV) 먼저, 사람용 설명 뒤**: `API_KEY · 결제 API 키`. 계정은 이름 대신 사이트·아이디 |
 | 카드 | 범위·보관 세그먼트는 full-width. 모양은 디자이너 시안 |
 
 ## CLI
@@ -48,7 +48,7 @@ crew secret curl NAME --header "Authorization: Bearer {NAME}" -- <curl 인자>
 - `request`는 카드가 닫힐 때까지 기다리고(`crew ask`처럼), 답은 `ok GITHUB_PW ready (this bot, kept until deleted) …`처럼 **값 없이** 온다. 이미 있으면 카드 없이 바로 같은 답.
 - 이름 여럿은 한 카드의 여러 줄(KEY는 바꿀 수 없음, 설명·허용 도메인, VALUE 입력). `--about`은 순서대로 이름에 붙는다. 요청하지 않은 이름의 값은 데몬이 받지 않는다(KEY=VALUE 붙여넣기 분해는 창에서).
 - `--scope`·`--domain`은 카드의 기본값일 뿐, 사용자가 카드에서 바꾼다. 보관 여부는 봇이 정하지 않는다(카드는 보관 끔에서 시작).
-- `--user NAME_ID`는 값이 하나인 카드에 아이디 칸을 하나 더 둔다. 사이트가 있으면 둘이 계정이 된다. 아이디는 보여도 되는 값이라 가리기 대상이 아니다.
+- `--user NAME_ID`는 값이 하나인 카드를 로그인 카드로 만든다(`--domain` 필수). 봇은 `ok github.com login ready as GITHUB_ID and GITHUB_PW …`를 받는다. 아이디는 보여도 되는 값이라 가리기 대상이 아니다.
 
 ## 흐름
 
@@ -99,6 +99,8 @@ crew secret curl NAME --header "Authorization: Bearer {NAME}" -- <curl 인자>
 ## 대화에 남는 줄
 
 `ChatMessage.secret_event`(`SecretEvent`, 값 없음): `saved`(카드에서 보관해 저장), `deleted`(봇이 `crew secret forget`), `updated`, `used`(도우미가 씀: 어디에·가린 개수, 같은 턴은 한 줄로), `login_ok`·`login_failed`·`login_pending`(헤드리스 로그인 결과, 이름 대신 사이트). 1회용은 `saved` 없이 `used`/로그인 줄만. 거절(카드 닫기)은 줄 없이 카드 상태로만. `used`와 로그인 줄은 2단계 도우미가 남긴다.
+
+줄의 데이터: 계정 줄은 `site`·`user`(아이디)만, 환경 값 줄은 `names`. `login_failed`·`login_pending`은 `reason`(`wrong_credentials`·`needs_2fa`·`captcha`·`timeout`·`site_error`·`unknown`)과 `reason_text`(사이트 원문, 가린 뒤). `used`와 로그인 줄은 `uses[]`에 한 턴의 사용을 모은다: `{at, how: fill|git|curl, target: "git push github.com" | "curl GET https://…" | 로그인 페이지, command, state: ok|failed|running, note: "HTTP 401"·도착한 페이지·실패 이유, masked}`. `command`는 봇이 쓴 템플릿 그대로다: 값 자리는 `{{NAME}}`이고, 도우미가 실행하는 순간에만 값을 넣으므로 기록에는 값이 들어갈 일이 없다(그래도 기록 전에 한 번 더 가린다).
 
 ## 데몬 인터페이스(3단계 UI용)
 

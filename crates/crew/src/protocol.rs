@@ -57,6 +57,10 @@ pub enum Request {
         name: String,
         /// `bot/<id>`, `group/<id>`, `all`.
         scope: String,
+        /// Its scope before, when this moves it: the value moves along, so
+        /// it need not be typed again.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        old_scope: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         about: Option<String>,
         #[serde(default)]
@@ -78,9 +82,14 @@ pub enum Request {
         scope: String,
         #[serde(default)]
         keychain: bool,
-        user_name: String,
+        /// The bots' names for the id and the password. Settings leaves them
+        /// out: a changed account keeps its own, a new one is named after
+        /// its site (`GITHUB_COM_ID`, `GITHUB_COM_PW`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user_name: Option<String>,
         user: String,
-        pass_name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pass_name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pass: Option<SecretValue>,
     },
@@ -968,9 +977,13 @@ pub struct SecretCard {
     pub id: String,
     pub fields: Vec<SecretField>,
     /// The name of a login-id field above the one value, when the bot asked
-    /// for one.
+    /// for one. Bots' name only: a login card is shown by its site.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
+    /// A login: an id and a password for a site. Shown as "<site> 로그인"
+    /// with an id and a password field, never the names.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub login: bool,
     /// `bot`, `group`, or `all`: what the card starts on, then what was picked.
     pub scope: String,
     /// The bot's group, when it is in one: `group` needs it.
@@ -994,11 +1007,15 @@ pub struct SecretCard {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SecretEvent {
     pub kind: String,
+    /// Env values' names. Empty for a login, which is shown by its site.
     #[serde(default)]
     pub names: Vec<String>,
-    /// A login's site, shown instead of the names.
+    /// A login's site.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub site: Option<String>,
+    /// A login's id, which may be shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
     /// `bot/<id>`, `group/<id>`, `all`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
@@ -1011,6 +1028,40 @@ pub struct SecretEvent {
     /// For a use: how many values were masked in what came back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub masked: Option<u32>,
+    /// `login_failed` / `login_pending`: why, as a code the window words:
+    /// `wrong_credentials`, `needs_2fa`, `captcha`, `timeout`, `site_error`,
+    /// `unknown`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The site's own words for it, masked, when it said any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_text: Option<String>,
+    /// `used`: every use folded into this one line in the turn.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uses: Vec<SecretUseLine>,
+}
+
+/// One use folded into a `used` (or login) line.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SecretUseLine {
+    pub at: u64,
+    /// `fill`, `git`, `curl`.
+    pub how: String,
+    /// Where, in a few words: `git push github.com`, `curl GET https://…`,
+    /// or the login page.
+    pub target: String,
+    /// What ran, as the bot wrote it: values stand as `{{NAME}}`. The value
+    /// is put in only when it runs, so this never held one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// `ok`, `failed`, or `running`.
+    pub state: String,
+    /// `HTTP 401`, the page it reached, or why it failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// Values masked in what came back.
+    #[serde(default)]
+    pub masked: u32,
 }
 
 impl Request {

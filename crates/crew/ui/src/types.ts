@@ -337,8 +337,13 @@ export type SecretCard = {
   id: string;
   /** One row per name the bot asked for, each with a value to type. */
   fields: SecretField[];
-  /** When set, a login-id field above the one value, saved under this name. With a site, the two make an account. */
+  /** The bots' name for the id field of a login. Never shown. */
   user?: string | null;
+  /**
+   * A login: show "<site> 로그인" (the first field's first domain) with an
+   * "아이디" and a "비밀번호" field. Never show the names.
+   */
+  login?: boolean;
   /** Kept only: `bot`, `group`, or `all`. A one-off is always the asking bot's. */
   scope: "bot" | "group" | "all";
   /** The bot's group, when it is in one; `group` is offered only then. */
@@ -352,12 +357,29 @@ export type SecretCard = {
   short?: string[];
 };
 
+/** One use of a secret, as a `used` or login line opens to. Never a value. */
+export type SecretUseLine = {
+  at: number;
+  how: "fill" | "git" | "curl";
+  /** `git push github.com`, `curl GET https://…`, or the login page. */
+  target: string;
+  /** What ran, with values as `{{NAME}}`. */
+  command?: string | null;
+  state: "ok" | "failed" | "running";
+  /** `HTTP 401`, the page reached, or why it failed. */
+  note?: string | null;
+  masked: number;
+};
+
 /** A line in a chat about a secret. Never a value. */
 export type SecretEvent = {
   kind: "saved" | "deleted" | "updated" | "used" | "login_ok" | "login_failed" | "login_pending";
+  /** Env values' names. Empty for a login. */
   names: string[];
-  /** A login's site, shown instead of the names. */
+  /** A login's site: show it (and `user`) instead of names. */
   site?: string | null;
+  /** A login's id, which may be shown. */
+  user?: string | null;
   /** `bot/<id>`, `group/<id>`, `all`. */
   scope?: string | null;
   keychain: boolean;
@@ -366,6 +388,12 @@ export type SecretEvent = {
   detail?: string | null;
   /** For a use: how many values were masked in what came back. */
   masked?: number | null;
+  /** `login_failed` / `login_pending`: why. */
+  reason?: "wrong_credentials" | "needs_2fa" | "captcha" | "timeout" | "site_error" | "unknown" | null;
+  /** The site's own words for it, masked, when it said any. */
+  reason_text?: string | null;
+  /** `used` and login lines: each use, folded into one line per turn. */
+  uses?: SecretUseLine[];
 };
 
 export type SecretActivity = {
@@ -401,10 +429,10 @@ export type AccountInfo = {
   about?: string | null;
   scope: SecretScope;
   keychain: boolean;
-  /** `GITHUB_ID` and its value. */
-  user_name: string;
+  /** The id, which may be shown. */
   user: string;
-  /** `GITHUB_PW`. */
+  /** The bots' names for the id and the password. Never shown. */
+  user_name: string;
   pass_name: string;
   last_activity?: SecretActivity | null;
 };

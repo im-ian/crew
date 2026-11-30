@@ -284,11 +284,13 @@ pub(crate) fn secret_update(name: String, scope: String, keychain: bool) -> Resu
     secret_info(client::rpc(Request::SecretUpdate { name, scope, keychain }))
 }
 
-/// Add a secret from Settings, or change one. Without `value`, its value is kept.
+/// Add a secret from Settings, or change one. Without `value`, its value is
+/// kept; with `old_scope`, it moves from there.
 #[tauri::command(async)]
 pub(crate) fn secret_put(
     name: String,
     scope: String,
+    old_scope: Option<String>,
     about: Option<String>,
     keychain: bool,
     domains: Vec<String>,
@@ -297,6 +299,7 @@ pub(crate) fn secret_put(
     secret_info(client::rpc(Request::SecretPut {
         name,
         scope,
+        old_scope,
         about,
         keychain,
         domains,
@@ -305,7 +308,8 @@ pub(crate) fn secret_put(
 }
 
 /// Add an account, or change one (`old`: its key). Without `pass`, the
-/// password is kept.
+/// password is kept. Settings leaves the names out: the daemon keeps an
+/// account's own, or names a new one after its site.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command(async)]
 pub(crate) fn account_put(
@@ -314,9 +318,9 @@ pub(crate) fn account_put(
     about: Option<String>,
     scope: String,
     keychain: bool,
-    user_name: String,
+    user_name: Option<String>,
     user: String,
-    pass_name: String,
+    pass_name: Option<String>,
     pass: Option<String>,
 ) -> Result<crate::secrets::AccountInfo, String> {
     match client::rpc(Request::AccountPut {
