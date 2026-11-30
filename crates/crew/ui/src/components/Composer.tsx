@@ -14,7 +14,7 @@ import { droppedAttaches, type PathKind } from "../dropAttach";
 import { ReplyQuote, quoteFrom } from "./ReplyQuote";
 import { isWeb, uploadFailure, webUpload } from "../web";
 import { readFileData } from "../fileData";
-import { PHOTO_DROP } from "../answerPhotos";
+import { fileExt, FILE_DROP } from "../answerFiles";
 import type { AskPick } from "./AskHoldDialog";
 import { enterAction } from "../composerEnter";
 import { fitInput } from "../composerFit";
@@ -584,13 +584,13 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
           else if (p.type === "leave") setDropHover(false);
           else if (p.type === "drop") {
             setDropHover(false);
-            // Over a question card that takes photos, the files go there.
+            // Over a question card that takes files, they go there.
             const ratio = window.devicePixelRatio || 1;
             const over = document
               .elementFromPoint(p.position.x / ratio, p.position.y / ratio)
-              ?.closest("[data-photo-drop]");
+              ?.closest("[data-file-drop]");
             if (over) {
-              over.dispatchEvent(new CustomEvent(PHOTO_DROP, { detail: p.paths, bubbles: true }));
+              over.dispatchEvent(new CustomEvent(FILE_DROP, { detail: p.paths, bubbles: true }));
               return;
             }
             dropRef.current(p.paths);
@@ -1140,11 +1140,6 @@ function revokePreview(a: Attach | undefined) {
   if (a?.preview?.startsWith("blob:")) URL.revokeObjectURL(a.preview);
 }
 
-function fileExt(name: string): string {
-  const i = name.lastIndexOf(".");
-  if (i <= 0 || i === name.length - 1) return "FILE";
-  return name.slice(i + 1).slice(0, 4).toUpperCase();
-}
 
 function insertSkillBody(editor: HTMLElement | null, body: string): boolean {
   if (insertSlashText(editor, body)) return true;

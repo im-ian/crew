@@ -1,5 +1,6 @@
 import { invoke } from "./transport";
 import type { CloneParts } from "./cloneParts";
+import type { AnswerAttach } from "./answerFiles";
 import type { MobilePair, MobileStatus } from "./mobileAccess";
 import type { Template } from "./templates";
 import type { PathKind } from "./dropAttach";
@@ -124,8 +125,8 @@ export const api = {
     values?: string[][];
     others?: string[];
     closed: boolean;
-    /** Paths of photos attached to each question's answer, as `save_upload` gave them. */
-    attachments?: string[][];
+    /** Files attached to each question's answer: where they are, and the names the user saw. */
+    attachments?: AnswerAttach[][];
   }) =>
     invoke<void>("answer_choice", {
       agent: args.agent,
@@ -134,7 +135,8 @@ export const api = {
       values: args.values ?? [],
       others: args.others ?? [],
       closed: args.closed,
-      attachments: args.attachments ?? [],
+      attachments: (args.attachments ?? []).map((row) => row.map((a) => a.path)),
+      attachmentNames: (args.attachments ?? []).map((row) => row.map((a) => a.name)),
     }),
   tellMessage: (to: string, text: string, from = "user") =>
     invoke<void>("tell_message", { from, to, text }),

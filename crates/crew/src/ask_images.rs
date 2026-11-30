@@ -329,12 +329,44 @@ fn take(src: &str, dir: &Path, n: usize) -> anyhow::Result<ChoiceImage> {
     store(dir, n, kind, &bytes)
 }
 
-/// The photos a user attached to their answers, one list a question: a file
+/// The largest file a user attaches to an answer: what the composer takes.
+pub const MAX_ANSWER_FILE: u64 = 100 * 1024 * 1024;
+
+/// A file name as a user gave it, made safe to keep: the last part only, no
+/// separators or control characters, not hidden, not too long.
+pub fn safe_name(raw: &str) -> String {
+    let last = raw.rsplit(['/', '\\']).next().unwrap_or("");
+    let mut name: String = last
+        .chars()
+        .map(|c| if c.is_control() || matches!(c, ':' | '/' | '\\') { '_' } else { c })
+        .collect();
+    name = name.trim().trim_start_matches('.').to_string();
+    if name.chars().count() > 120 {
+        let ext = Path::new(&name).extension().map(|e| e.to_string_lossy().into_owned());
+        let keep: String = name.chars().take(100).collect();
+        name = match ext {
+            Some(e) if e.len() <= 10 => format!("{keep}….{e}"),
+            _ => keep,
+        };
+    }
+    if name.is_empty() {
+        "file".into()
+    } else {
+        name
+    }
+}
+
+/// The files a user attached to their answers, one list a question: a file
 /// `save_upload` put under `uploads`, or one dropped from Finder, read by the
-/// rule `/api/file` serves by. Each is checked by its bytes and copied beside
-/// the card's own pictures, so clearing the cache treats them alike. A
-/// question with a secret field takes none.
-pub fn answer_photos(card: &ChoiceCard, attachments: &[Vec<String>]) -> anyhow::Result<Vec<Vec<ChoiceImage>>> {
+/// rule `/api/file` serves by. Any kind of file: each is copied beside the
+/// card's pictures under a safe name, never executable, so clearing the cache
+/// treats them alike. A picture keeps its size for the card. A question with
+/// a secret field takes none.
+pub fn answer_files(
+    card: &ChoiceCard,
+    attachments: &[Vec<String>],
+    names: &[Vec<String>],
+) -> anyhow::Result<Vec<Vec<ChoiceImage>>> {
     if attachments.iter().all(Vec::is_empty) {
         return Ok(Vec::new());
     }
@@ -345,19 +377,18 @@ pub fn answer_photos(card: &ChoiceCard, attachments: &[Vec<String>]) -> anyhow::
         for (qi, paths) in attachments.iter().enumerate() {
             let mut got = Vec::new();
             if !paths.is_empty() {
-                let q = card.questions.get(qi).context("a photo for a question that is not there")?;
+                let q = card.questions.get(qi).context("a file for a question that is not there")?;
                 if q.fields.iter().any(|f| f.secret) {
-                    bail!("a question with a secret field takes no photos");
+                    bail!("a question with a secret field takes no files");
                 }
                 if paths.len() > MAX_PER_QUESTION {
-                    bail!("an answer takes at most {MAX_PER_QUESTION} photos");
+                    bail!("an answer takes at most {MAX_PER_QUESTION} files");
                 }
             }
-            for p in paths {
+            for (i, p) in paths.iter().enumerate() {
                 n += 1;
-                let path = crate::paths::expand_tilde(p);
-                let (kind, bytes) = read_local(&path).and_then(checked).with_context(|| format!("photo {p}"))?;
-                got.push(store(&dir, n, kind, &bytes)?);
+                let given = names.get(qi).and_then(|row| row.get(i)).map(String::as_str);
+                got.push(take_answer_file(p, given, &dir, n).with_context(|| format!("file {p}"))?);
             }
             out.push(got);
         }
@@ -367,6 +398,63 @@ pub fn answer_photos(card: &ChoiceCard, attachments: &[Vec<String>]) -> anyhow::
         let _ = fs::remove_dir_all(&dir);
     }
     res
+}
+
+/// The name a user gave a file, from `save_upload`'s `2026-11-30T02-46-46Z-[n-]name`.
+fn strip_stamp(name: &str) -> &str {
+    let b = name.as_bytes();
+    let stamp = b.len() > 21
+        && b[..20].iter().enumerate().all(|(i, c)| match i {
+            4 | 7 | 13 | 16 => *c == b'-',
+            10 => *c == b'T',
+            19 => *c == b'Z',
+            _ => c.is_ascii_digit(),
+        })
+        && b[20] == b'-';
+    if !stamp {
+        return name;
+    }
+    let rest = &name[21..];
+    // A second file of the same name in the same second: `…Z-2-name`.
+    match rest.split_once('-') {
+        Some((n, tail)) if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) && !tail.is_empty() => tail,
+        _ => rest,
+    }
+}
+
+fn take_answer_file(p: &str, given: Option<&str>, dir: &Path, n: usize) -> anyhow::Result<ChoiceImage> {
+    let real = crate::web::file_allowed(&crate::paths::expand_tilde(p)).context(
+        "not found, or in a hidden folder or outside the Crew home, your home and the temp folders",
+    )?;
+    let size = fs::metadata(&real)?.len();
+    if size > MAX_ANSWER_FILE {
+        bail!("larger than {} MB", MAX_ANSWER_FILE / 1024 / 1024);
+    }
+    // The name the user saw; else the file's own, without `save_upload`'s stamp.
+    let own = real.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = safe_name(given.filter(|g| !g.trim().is_empty()).unwrap_or_else(|| strip_stamp(&own)));
+    fs::create_dir_all(dir)?;
+    let to = dir.join(format!("{n}-{name}"));
+    let mut head = Vec::with_capacity(4096);
+    fs::File::open(&real)?.take(4096).read_to_end(&mut head)?;
+    fs::copy(&real, &to)?;
+    // Kept to be read, never run, whatever it is.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&to, fs::Permissions::from_mode(0o644))?;
+    }
+    let kind = sniff(&head);
+    let dims = kind.and_then(|k| size_of(k, &head));
+    Ok(ChoiceImage {
+        path: to.to_string_lossy().into_owned(),
+        w: dims.map(|d| d.0),
+        h: dims.map(|d| d.1),
+        name: Some(name),
+        size: Some(size),
+        file: kind.is_none(),
+        ..ChoiceImage::default()
+    })
 }
 
 fn new_dir() -> PathBuf {
@@ -624,12 +712,21 @@ mod tests {
     }
 
     #[test]
-    fn takes_answer_photos_it_may_read_and_never_with_a_secret() {
-        crate::paths::testing::with_home("ask-answer-photos", || {
+    fn takes_any_file_for_an_answer_under_a_safe_name_and_never_with_a_secret() {
+        crate::paths::testing::with_home("ask-answer-files", || {
             let uploads = crate::paths::home_dir().join("uploads");
             fs::create_dir_all(&uploads).unwrap();
-            let shot = uploads.join("20261130-a.png");
+            let shot = uploads.join("2026-11-30T02-46-46Z-a_png");
             fs::write(&shot, PNG_1X2).unwrap();
+            let pdf = uploads.join("2026-11-30T02-46-47Z-2-report_pdf");
+            fs::write(&pdf, b"%PDF-1.7 rest").unwrap();
+            let script = uploads.join("run.sh");
+            fs::write(&script, b"#!/bin/sh\necho hi").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+            }
             let card = |secret: bool| ChoiceCard {
                 id: "c".into(),
                 state: ChoiceState::Pending,
@@ -646,22 +743,45 @@ mod tests {
                     answer_images: Vec::new(),
                 }],
             };
-            let p = shot.to_string_lossy().into_owned();
-            let got = answer_photos(&card(false), &[vec![p.clone()]]).unwrap();
-            assert_eq!(got[0].len(), 1);
-            assert!(got[0][0].path.contains("/uploads/asks/") && got[0][0].path.ends_with(".png"));
-            assert!(answer_photos(&card(true), &[vec![p.clone()]]).is_err(), "a secret field takes none");
-            // Nothing hidden, as `/api/file` would not show it either.
-            let hidden = crate::paths::home_dir().join(".secret/a.png");
+            let s = |p: &Path| p.to_string_lossy().into_owned();
+            let got = answer_files(
+                &card(false),
+                &[vec![s(&shot), s(&pdf), s(&script)]],
+                &[vec!["사진.png".into(), "../../보고서.pdf".into()]],
+            )
+            .unwrap();
+            let [img, doc, sh] = &got[0][..] else { panic!("three files") };
+            // A picture keeps its size; a name the user gave is kept, made safe.
+            assert!(!img.file && img.path.ends_with("1-사진.png") && (img.w, img.h) == (Some(1), Some(2)));
+            assert!(doc.file && doc.path.ends_with("2-보고서.pdf") && doc.size == Some(13));
+            assert_eq!(doc.name.as_deref(), Some("보고서.pdf"));
+            // No name given: the file's own. Kept, never runnable.
+            assert!(sh.file && sh.path.ends_with("3-run.sh"));
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(fs::metadata(&sh.path).unwrap().permissions().mode() & 0o777, 0o644);
+            }
+            assert!(answer_files(&card(true), &[vec![s(&pdf)]], &[]).is_err(), "a secret field takes none");
+            let hidden = crate::paths::home_dir().join(".secret/a.pdf");
             fs::create_dir_all(hidden.parent().unwrap()).unwrap();
-            fs::write(&hidden, PNG_1X2).unwrap();
-            assert!(answer_photos(&card(false), &[vec![hidden.to_string_lossy().into_owned()]]).is_err());
-            // Not a picture, whatever its name.
-            let fake = uploads.join("20261130-b.png");
-            fs::write(&fake, b"#!/bin/sh").unwrap();
-            assert!(answer_photos(&card(false), &[vec![fake.to_string_lossy().into_owned()]]).is_err());
-            assert!(answer_photos(&card(false), &[vec![]]).unwrap().is_empty());
+            fs::write(&hidden, b"%PDF").unwrap();
+            assert!(answer_files(&card(false), &[vec![s(&hidden)]], &[]).is_err());
+            assert!(answer_files(&card(false), &[vec![]], &[]).unwrap().is_empty());
         });
+    }
+
+    #[test]
+    fn makes_a_given_name_safe_to_keep() {
+        assert_eq!(safe_name("../../etc/passwd"), "passwd");
+        assert_eq!(safe_name("C:\\x\\a b.pdf"), "a b.pdf");
+        assert_eq!(safe_name(".bashrc"), "bashrc");
+        assert_eq!(safe_name("a\u{0}\nb.txt"), "a__b.txt");
+        assert_eq!(safe_name(""), "file");
+        assert!(safe_name(&format!("{}.pdf", "가".repeat(200))).ends_with("….pdf"));
+        assert_eq!(strip_stamp("2026-11-30T02-46-46Z-a_png"), "a_png");
+        assert_eq!(strip_stamp("2026-11-30T02-46-46Z-2-a_png"), "a_png");
+        assert_eq!(strip_stamp("plain.pdf"), "plain.pdf");
     }
 
     #[test]

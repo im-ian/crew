@@ -263,6 +263,10 @@ export type ChoiceImage = {
   w?: number | null;
   h?: number | null;
   error?: string | null;
+  /** A file a user attached that is not a picture: a chip with its name and size. */
+  file?: boolean;
+  name?: string | null;
+  size?: number | null;
 };
 
 export type ChoiceOption = {

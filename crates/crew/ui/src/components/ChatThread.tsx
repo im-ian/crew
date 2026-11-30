@@ -96,12 +96,22 @@ import { Avatar } from "./Avatar";
 import { ReplyQuote as SharedReplyQuote, quoteFrom } from "./ReplyQuote";
 import { CopyButton } from "./CopyButton";
 import { MdBody } from "./MdBody";
-import { AnswerImages, ChoiceImages, ChoiceThumb, questionShots } from "./ChoiceMedia";
+import { AnswerImages, ChoiceImages, ChoiceThumb, FileChip, questionShots } from "./ChoiceMedia";
 import { AttachPhotos } from "./AttachPhotos";
-import { carriedFiles, PHOTO_DROP, uploadAnswerPhotos, type AnswerPhoto, type PhotoRefusal } from "../answerPhotos";
+import {
+  carriedFiles,
+  FILE_DROP,
+  PICTURE_NAME,
+  uploadAnswerFiles,
+  type AnswerAttach,
+  type AnswerFile,
+  type FileRefusal,
+} from "../answerFiles";
 import { MediaPreview, type Shot } from "./MediaPreview";
 import { MAX_PHOTOS, optionsHaveImages } from "../askImages";
 import { fileSrc } from "../transport";
+import { api } from "../api";
+import { isWeb } from "../web";
 import { WhoButton, WhoLabel, whoColor } from "./WhoButton";
 import { STICK_PX, rebuiltTop, stickMove, type StickMove } from "../stick";
 
@@ -228,7 +238,7 @@ type Props = {
     values: string[][],
     others: string[],
     closed: boolean,
-    attachments?: string[][],
+    attachments?: AnswerAttach[][],
   ) => void | Promise<void>;
   highlightId?: string | null;
   onHighlightDone?: () => void;
@@ -1709,7 +1719,7 @@ function Incoming({
     values: string[][],
     others: string[],
     closed: boolean,
-    attachments?: string[][],
+    attachments?: AnswerAttach[][],
   ) => void | Promise<void>;
   onReply?: (target: ReplyTarget) => void;
   onJump?: (id: string) => void;
@@ -2179,8 +2189,6 @@ const SWIPE_REST_MS = 550;
 // A typed answer: Enter moves on like the other boxes, Shift+Enter breaks
 // the line, and the box grows with what is written.
 
-/** Files dropped from Finder that an answer takes as photos. */
-const PICTURE_EXT = /\.(png|jpe?g|gif|webp|heic|svg)$/i;
 
 function ChoiceCard({
   card,
@@ -2197,7 +2205,7 @@ function ChoiceCard({
     values: string[][],
     others: string[],
     closed: boolean,
-    attachments?: string[][],
+    attachments?: AnswerAttach[][],
   ) => void | Promise<void>;
 }) {
   const t = useT();
@@ -2257,7 +2265,7 @@ function ChoiceCard({
   }
 
   function done(qi: number, nextPicks = picks, nextValues = values, nextOthers = others) {
-    if ((photos[qi] || []).length) return true;
+    if ((files[qi] || []).length) return true;
     return questionDone(questions[qi], nextPicks[qi], nextValues[qi], nextOthers[qi]);
   }
 
@@ -2267,96 +2275,100 @@ function ChoiceCard({
     else submit();
   }
 
-  // Photos the user attaches to each question's answer: uploaded at once,
-  // sent with the answer. A question with a secret field takes none.
-  const [photos, setPhotos] = useState<AnswerPhoto[][]>(() => questions.map(() => []));
-  const [photoNotes, setPhotoNotes] = useState<string[]>(() => questions.map(() => ""));
-  const photoInput = useRef<HTMLInputElement>(null);
-  const photoFor = useRef(0);
+  // Files the user attaches to each question's answer: uploaded at once,
+  // sent with it. A picture shows as a thumbnail, anything else as a chip.
+  // A question with a secret field takes none.
+  const [files, setFiles] = useState<AnswerFile[][]>(() => questions.map(() => []));
+  const [fileNotes, setFileNotes] = useState<string[]>(() => questions.map(() => ""));
+  const fileInput = useRef<HTMLInputElement>(null);
+  const fileFor = useRef(0);
   const cardRef = useRef<HTMLDivElement>(null);
-  function takesPhotos(q: ChoiceQuestion | undefined) {
+  const openFile = useFileOpen();
+  function takesFiles(q: ChoiceQuestion | undefined) {
     if (!q || (q.fields || []).some((f) => f.secret)) return false;
     return (q.options || []).length > 0 || (q.fields || []).length > 0;
   }
-  function refusal(name: string, why: PhotoRefusal) {
-    if (why === "notImage") return t("thread.choicePhotoNotImage", { name });
-    if (why === "tooLarge") return t("thread.choicePhotoTooLarge", { name });
-    if (why === "tooMany") return t("thread.choicePhotoTooMany", { name });
+  function refusal(name: string, why: FileRefusal) {
+    if (why === "tooLarge") return t("thread.choiceFileTooLarge", { name });
+    if (why === "tooMany") return t("thread.choiceFileTooMany", { name });
     return t("composer.uploadFailed", { name, error: why.error });
   }
-  function addPhotoRows(qi: number, got: AnswerPhoto[], refused: { name: string; why: PhotoRefusal }[]) {
-    if (got.length) setPhotos((prev) => prev.map((row, i) => (i === qi ? [...row, ...got] : row)));
-    setPhotoNotes((prev) => prev.map((n, i) => (i === qi ? refused.map((r) => refusal(r.name, r.why)).join("\n") : n)));
+  function addFileRows(qi: number, got: AnswerFile[], refused: { name: string; why: FileRefusal }[]) {
+    if (got.length) setFiles((prev) => prev.map((row, i) => (i === qi ? [...row, ...got] : row)));
+    setFileNotes((prev) => prev.map((n, i) => (i === qi ? refused.map((r) => refusal(r.name, r.why)).join("\n") : n)));
   }
-  async function addPhotos(qi: number, files: File[]) {
-    if (!open || !onAnswer || !files.length || !takesPhotos(questions[qi])) return;
-    const { photos: got, refused } = await uploadAnswerPhotos(files, (photos[qi] || []).length);
-    addPhotoRows(qi, got, refused);
+  async function addFiles(qi: number, picked: File[]) {
+    if (!open || !onAnswer || !picked.length || !takesFiles(questions[qi])) return;
+    const { files: got, refused } = await uploadAnswerFiles(picked, (files[qi] || []).length);
+    addFileRows(qi, got, refused);
   }
   // Dropped from Finder, the window hands over paths: they are attached
-  // where they sit, as the composer does.
-  function addPhotoPaths(qi: number, paths: string[]) {
-    if (!open || !onAnswer || !takesPhotos(questions[qi])) return;
-    const room = MAX_PHOTOS - (photos[qi] || []).length;
-    const pictures = paths.filter((p) => PICTURE_EXT.test(p));
-    const got = pictures.slice(0, Math.max(0, room)).map((path, i) => ({
-      id: `${Date.now()}-${i}-${path}`,
-      name: path.split("/").pop() || path,
-      path,
-      preview: fileSrc(path),
-    }));
-    const refused: { name: string; why: PhotoRefusal }[] = [
-      ...paths.filter((p) => !PICTURE_EXT.test(p)).map((p) => ({ name: p.split("/").pop() || p, why: "notImage" as const })),
-      ...pictures.slice(Math.max(0, room)).map((p) => ({ name: p.split("/").pop() || p, why: "tooMany" as const })),
-    ];
-    addPhotoRows(qi, got, refused);
+  // where they sit, as the composer does; the daemon copies them on send.
+  function addFilePaths(qi: number, paths: string[]) {
+    if (!open || !onAnswer || !takesFiles(questions[qi])) return;
+    const room = Math.max(0, MAX_PHOTOS - (files[qi] || []).length);
+    const got = paths.slice(0, room).map((path, i) => {
+      const name = path.split("/").pop() || path;
+      const image = PICTURE_NAME.test(name);
+      return { id: `${Date.now()}-${i}-${path}`, name, path, image, preview: image ? fileSrc(path) : undefined };
+    });
+    const refused = paths.slice(room).map((p) => ({ name: p.split("/").pop() || p, why: "tooMany" as const }));
+    addFileRows(qi, got, refused);
   }
-  function removePhoto(qi: number, id: string) {
-    setPhotos((prev) => prev.map((row, i) => (i === qi ? row.filter((p) => p.id !== id) : row)));
+  function removeFile(qi: number, id: string) {
+    setFiles((prev) => prev.map((row, i) => (i === qi ? row.filter((p) => p.id !== id) : row)));
   }
-  function pickPhotos(qi: number) {
-    photoFor.current = qi;
-    photoInput.current?.click();
+  function pickFiles(qi: number) {
+    fileFor.current = qi;
+    fileInput.current?.click();
+  }
+  function showFile(path: string) {
+    if (openFile) openFile.open({ path });
+    else if (isWeb()) window.open(fileSrc(path), "_blank", "noopener");
+    else void api.openPath(path);
   }
   useEffect(() => {
     const el = cardRef.current;
     if (!el) return;
     const onDrop = (e: Event) => {
-      const target = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-photo-drop]");
-      const qi = Number(target?.dataset.photoDrop);
+      const target = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-file-drop]");
+      const qi = Number(target?.dataset.fileDrop);
       const paths = (e as CustomEvent<string[]>).detail;
-      if (Number.isInteger(qi) && Array.isArray(paths)) addPhotoPaths(qi, paths);
+      if (Number.isInteger(qi) && Array.isArray(paths)) addFilePaths(qi, paths);
     };
-    el.addEventListener(PHOTO_DROP, onDrop);
-    return () => el.removeEventListener(PHOTO_DROP, onDrop);
+    el.addEventListener(FILE_DROP, onDrop);
+    return () => el.removeEventListener(FILE_DROP, onDrop);
   });
+  // A small round + in the field's lower right, shown while it has focus.
+  // Pressing it keeps the focus, so it does not vanish under the finger.
   const attachButton = (qi: number) => (
     <button
       type="button"
       className="choice-attach"
       title={t("thread.choiceAttach")}
       aria-label={t("thread.choiceAttach")}
+      onPointerDown={(e) => e.preventDefault()}
+      onMouseDown={(e) => e.preventDefault()}
       onClick={(e) => {
         e.preventDefault();
         e.stopPropagation();
-        pickPhotos(qi);
+        pickFiles(qi);
       }}
     >
-      <Plus size={14} />
+      <Plus size={11} />
     </button>
   );
-  const photoInputEl = (
+  const fileInputEl = (
     <input
-      ref={photoInput}
+      ref={fileInput}
       type="file"
-      // A phone offers its photo library and camera for this.
-      accept="image/*"
+      // Any file: a phone offers its photo library, camera and Files.
       multiple
       hidden
       onChange={(e) => {
-        const files = Array.from(e.target.files || []);
+        const picked = Array.from(e.target.files || []);
         e.target.value = "";
-        void addPhotos(photoFor.current, files);
+        void addFiles(fileFor.current, picked);
       }}
     />
   );
@@ -2463,7 +2475,7 @@ function ChoiceCard({
         fieldValues,
         typed,
         closed,
-        closed ? [] : photos.map((row) => row.map((p) => p.path)),
+        closed ? [] : files.map((row) => row.map((p) => ({ path: p.path, name: p.name }))),
       );
     } catch {
       setSent(false);
@@ -2523,8 +2535,8 @@ function ChoiceCard({
     const short = shortLabels(q.options || []);
     // One option with a picture gives every row the picture's slot.
     const thumbs = optionsHaveImages(q);
-    // While open, an answer takes photos, unless something on it is secret.
-    const photoOk = open && !!onAnswer && takesPhotos(q);
+    // While open, an answer takes files, unless something on it is secret.
+    const fileOk = open && !!onAnswer && takesFiles(q);
     const lastField = (q.options || []).length ? -1 : fields.length - 1;
     // Closing ends the whole card, so it sits once: on the first
     // question, or on the one in front of the stack. A stack keeps it up
@@ -2535,26 +2547,26 @@ function ChoiceCard({
         className={"choice-q" + stepClass(qi)}
         key={q.question + qi}
         {...awayProps(qi)}
-        data-photo-drop={photoOk ? qi : undefined}
+        data-file-drop={fileOk ? qi : undefined}
         onPaste={
-          photoOk
+          fileOk
             ? (e) => {
-                const files = carriedFiles(e.clipboardData).filter((f) => f.type.startsWith("image/"));
-                if (!files.length) return;
+                const pasted = carriedFiles(e.clipboardData);
+                if (!pasted.length) return;
                 e.preventDefault();
-                void addPhotos(qi, files);
+                void addFiles(qi, pasted);
               }
             : undefined
         }
-        onDragOver={photoOk ? (e) => e.dataTransfer.types.includes("Files") && e.preventDefault() : undefined}
+        onDragOver={fileOk ? (e) => e.dataTransfer.types.includes("Files") && e.preventDefault() : undefined}
         onDrop={
-          photoOk
+          fileOk
             ? (e) => {
-                const files = carriedFiles(e.dataTransfer);
-                if (!files.length) return;
+                const dropped = carriedFiles(e.dataTransfer);
+                if (!dropped.length) return;
                 e.preventDefault();
                 e.stopPropagation();
-                void addPhotos(qi, files);
+                void addFiles(qi, dropped);
               }
             : undefined
         }
@@ -2614,18 +2626,20 @@ function ChoiceCard({
                       }}
                     />
                   ) : (
-                    <MentionField
-                      id={id}
-                      className="textin choice-input"
-                      value={fieldValues[fi] || ""}
-                      disabled={!open || !onAnswer}
-                      agents={agents}
-                      skip={asker}
-                      onChange={(next) => setField(qi, fi, next)}
-                      onEnter={enter}
-                    />
+                    <span className={"choice-typed" + (fileOk && fi === lastField ? " has-attach" : "")}>
+                      <MentionField
+                        id={id}
+                        className="textin choice-input"
+                        value={fieldValues[fi] || ""}
+                        disabled={!open || !onAnswer}
+                        agents={agents}
+                        skip={asker}
+                        onChange={(next) => setField(qi, fi, next)}
+                        onEnter={enter}
+                      />
+                      {fileOk && fi === lastField ? attachButton(qi) : null}
+                    </span>
                   )}
-                  {photoOk && fi === lastField ? attachButton(qi) : null}
                 </label>
               );
             })}
@@ -2681,17 +2695,19 @@ function ChoiceCard({
                 onClick={(e) => focusField(e.currentTarget, e.target)}
               >
                 <span className="choice-badge">{badge}</span>
-                <MentionField
-                  className="choice-other-input"
-                  value={other}
-                  placeholder={t("thread.choiceOther")}
-                  disabled={!open || !onAnswer}
-                  agents={agents}
-                  skip={asker}
-                  onChange={(next) => setOther(qi, next)}
-                  onEnter={enter}
-                />
-                {photoOk ? attachButton(qi) : null}
+                <span className={"choice-typed is-bare" + (fileOk ? " has-attach" : "")}>
+                  <MentionField
+                    className="choice-other-input"
+                    value={other}
+                    placeholder={t("thread.choiceOther")}
+                    disabled={!open || !onAnswer}
+                    agents={agents}
+                    skip={asker}
+                    onChange={(next) => setOther(qi, next)}
+                    onEnter={enter}
+                  />
+                  {fileOk ? attachButton(qi) : null}
+                </span>
                 {other.trim() ? (
                   <span className="choice-check">
                     <Check size={14} />
@@ -2742,13 +2758,29 @@ function ChoiceCard({
             ) : null}
           </div>
         ) : null}
-        {open && (photos[qi] || []).length ? (
-          <div className="choice-photos">
-            <AttachPhotos photos={photos[qi]} onRemove={(id) => removePhoto(qi, id)} />
+        {open && (files[qi] || []).length ? (
+          <div className="choice-files">
+            {files[qi].some((f) => f.image) ? (
+              <AttachPhotos
+                photos={files[qi]
+                  .filter((f) => f.image)
+                  .map((f) => ({ id: f.id, name: f.name, path: f.path, preview: f.preview || fileSrc(f.path) }))}
+                onRemove={(id) => removeFile(qi, id)}
+              />
+            ) : null}
+            {files[qi].some((f) => !f.image) ? (
+              <div className="attach-row">
+                {files[qi]
+                  .filter((f) => !f.image)
+                  .map((f) => (
+                    <FileChip key={f.id} name={f.name} size={f.size} onOpen={() => showFile(f.path)} onRemove={() => removeFile(qi, f.id)} />
+                  ))}
+              </div>
+            ) : null}
           </div>
         ) : null}
-        {open && photoNotes[qi] ? <p className="field-hint mobile-error choice-photo-note">{photoNotes[qi]}</p> : null}
-        {!open && (q.answer_images || []).length ? <AnswerImages images={q.answer_images || []} /> : null}
+        {open && fileNotes[qi] ? <p className="field-hint mobile-error choice-file-note">{fileNotes[qi]}</p> : null}
+        {!open && (q.answer_images || []).length ? <AnswerImages images={q.answer_images || []} onOpenFile={showFile} /> : null}
       </div>
     );
   }
@@ -2789,7 +2821,7 @@ function ChoiceCard({
           <div className="choice-layer" key={i} style={{ "--layer": i + 1 } as CSSProperties} />
         ))}
         <div className="choice-card is-pending" ref={cardRef}>
-          {photoInputEl}
+          {fileInputEl}
           <div className="choice-steps">
             {questions.map(renderQuestion)}
             {summary}
@@ -2856,7 +2888,7 @@ function ChoiceCard({
 
   return (
     <div className={"choice-card is-" + card.state} ref={cardRef}>
-      {open ? photoInputEl : null}
+      {open ? fileInputEl : null}
       {questions.map(renderQuestion)}
       {open && onAnswer ? (
         <div className={"choice-foot" + (hasFields ? " is-form" : "")}>
@@ -2916,7 +2948,7 @@ function Bubble({
     values: string[][],
     others: string[],
     closed: boolean,
-    attachments?: string[][],
+    attachments?: AnswerAttach[][],
   ) => void | Promise<void>;
   onCancel?: () => void;
   onEdit?: (text: string, reply: ReplyTarget | null) => void;

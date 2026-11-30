@@ -1,3 +1,4 @@
+import type { AnswerAttach } from "./answerFiles";
 import {
   useCallback,
   useEffect,
@@ -1312,7 +1313,7 @@ export function useCrew() {
     values: string[][],
     others: string[],
     closed: boolean,
-    attachments: string[][] = [],
+    attachments: AnswerAttach[][] = [],
   ) {
     try {
       await api.answerChoice({

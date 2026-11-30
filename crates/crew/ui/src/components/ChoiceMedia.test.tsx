@@ -6,7 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { translate } from "../i18n";
 import type { ChoiceQuestion } from "../types";
-import { AnswerImages, ChoiceImages, ChoiceThumb, questionShots } from "./ChoiceMedia";
+import { AnswerImages, ChoiceImages, ChoiceThumb, FileChip, questionShots } from "./ChoiceMedia";
 import { MediaPreview } from "./MediaPreview";
 
 vi.mock("../LocaleContext", () => {
@@ -16,7 +16,9 @@ vi.mock("../LocaleContext", () => {
 });
 
 vi.mock("@tauri-apps/api/core", () => ({
-  invoke: vi.fn(),
+  invoke: vi.fn(async (cmd: string, args?: { paths?: string[] }) =>
+    cmd === "file_states" ? (args?.paths ?? []).map((p) => (p.includes("gone") ? "missing" : "exists")) : null,
+  ),
   convertFileSrc: (path: string) => `asset://localhost${encodeURI(path)}`,
 }));
 
@@ -139,5 +141,40 @@ describe("pictures on a question card", () => {
     expect(tiles[1].classList.contains("is-broken")).toBe(true);
     act(() => (tiles[0] as HTMLElement).click());
     expect(document.querySelector(".img-preview img")?.getAttribute("src")).toBe("asset://localhost/h/uploads/asks/2/1.png");
+  });
+
+  it("shows a file that is not a picture as a chip that opens it", () => {
+    const open = vi.fn();
+    const remove = vi.fn();
+    mount(<FileChip name="보고서.pdf" size={1.25 * 1024 * 1024} onOpen={open} onRemove={remove} />);
+    expect(host!.querySelector(".attach-file")?.textContent).toBe("PDF");
+    expect(host!.querySelector(".choice-file-size")?.textContent).toBe("1.3 MB");
+    act(() => (host!.querySelector(".choice-file-open") as HTMLElement).click());
+    act(() => (host!.querySelector(".attach-remove") as HTMLElement).click());
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(remove).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps an answer's files as chips, and says when one was cleared", async () => {
+    const open = vi.fn();
+    mount(
+      <AnswerImages
+        images={[
+          { path: "/h/uploads/asks/3/1-a.pdf", file: true, name: "a.pdf", size: 2048 },
+          { path: "/h/uploads/asks/3/gone/2-b.zip", file: true, name: "b.zip", size: 10 },
+        ]}
+        onOpenFile={open}
+      />,
+    );
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    const chips = host!.querySelectorAll(".choice-file-chip");
+    expect(chips).toHaveLength(2);
+    expect(chips[1].classList.contains("is-gone")).toBe(true);
+    expect(chips[1].querySelector(".choice-file-size")?.textContent).toBe("삭제됨");
+    act(() => (chips[0].querySelector(".choice-file-open") as HTMLElement).click());
+    expect(open).toHaveBeenCalledWith("/h/uploads/asks/3/1-a.pdf");
+    expect(host!.querySelectorAll(".choice-answer-photo")).toHaveLength(0);
   });
 });

@@ -175,6 +175,7 @@ pub(crate) fn approve_agent(agent: String, allow: bool, always: bool) -> Result<
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command(async)]
 pub(crate) fn answer_choice(
     agent: String,
@@ -184,6 +185,7 @@ pub(crate) fn answer_choice(
     values: Option<Vec<Vec<String>>>,
     others: Option<Vec<String>>,
     attachments: Option<Vec<Vec<String>>>,
+    attachment_names: Option<Vec<Vec<String>>>,
 ) -> Result<(), String> {
     match client::rpc(Request::AnswerChoice {
         agent,
@@ -193,6 +195,7 @@ pub(crate) fn answer_choice(
         others: others.unwrap_or_default(),
         closed,
         attachments: attachments.unwrap_or_default(),
+        attachment_names: attachment_names.unwrap_or_default(),
     }) {
         Ok(Event::Ok) => Ok(()),
         Ok(Event::Error { message }) => Err(message),

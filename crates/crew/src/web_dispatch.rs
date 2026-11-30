@@ -64,7 +64,8 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let values: Option<Vec<Vec<String>>> = arg(&args, "values")?;
             let others: Option<Vec<String>> = arg(&args, "others")?;
             let attachments: Option<Vec<Vec<String>>> = arg(&args, "attachments")?;
-            ok(crate::desktop::answer_choice(agent, message_id, answers, closed, values, others, attachments)?)
+            let names: Option<Vec<Vec<String>>> = arg(&args, "attachmentNames")?;
+            ok(crate::desktop::answer_choice(agent, message_id, answers, closed, values, others, attachments, names)?)
         }
         "tell_message" => {
             let from: Option<String> = arg(&args, "from")?;

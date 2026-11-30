@@ -1,9 +1,11 @@
-import { useState, type MouseEvent, type KeyboardEvent } from "react";
-import { hasCopy, isTall, missingNote } from "../askImages";
+import { useEffect, useState, type MouseEvent, type KeyboardEvent } from "react";
+import { api } from "../api";
+import { fileExt } from "../answerFiles";
+import { byteSize, hasCopy, isTall, missingNote } from "../askImages";
 import { useT } from "../LocaleContext";
 import { fileSrc } from "../transport";
 import type { ChoiceImage, ChoiceQuestion } from "../types";
-import { ExternalLink, ImageOff, Maximize2 } from "../icons";
+import { ExternalLink, ImageOff, Maximize2, X } from "../icons";
 import { MediaPreview, type Shot } from "./MediaPreview";
 
 /**
@@ -184,26 +186,101 @@ export function ChoiceImages({
   return images.length > 1 ? <div className="choice-gallery">{items}</div> : items[0];
 }
 
-/** Photos the user attached to an answer, kept small on the card; a tap opens them big. */
-export function AnswerImages({ images }: { images: ChoiceImage[] }) {
+/**
+ * A file that is not a picture, as the composer shows one: its kind, name
+ * and size. A press opens it; the × takes it off while the answer is open.
+ */
+export function FileChip({
+  name,
+  size,
+  onOpen,
+  onRemove,
+  gone = false,
+}: {
+  name: string;
+  size?: number | null;
+  onOpen?: () => void;
+  onRemove?: () => void;
+  gone?: boolean;
+}) {
+  const t = useT();
+  return (
+    <div className={"attach-chip choice-file-chip" + (gone ? " is-gone" : "")}>
+      <button type="button" className="choice-file-open" disabled={gone || !onOpen} title={name} onClick={onOpen}>
+        <span className="attach-file">{fileExt(name)}</span>
+        <span className="choice-file-text">
+          <span className="attach-name">{name}</span>
+          <span className="choice-file-size">{gone ? t("thread.choiceFileCleared") : size != null ? byteSize(size) : ""}</span>
+        </span>
+      </button>
+      {onRemove ? (
+        <button
+          type="button"
+          className="attach-remove"
+          title={t("composer.detach")}
+          aria-label={t("composer.detachNamed", { name })}
+          onClick={onRemove}
+        >
+          <X size={12} />
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * What the user attached to an answer, kept on the card: pictures as small
+ * tiles that open big, other files as chips that open the file.
+ */
+export function AnswerImages({ images, onOpenFile }: { images: ChoiceImage[]; onOpenFile?: (path: string) => void }) {
   const t = useT();
   const [open, setOpen] = useState<number | null>(null);
-  const kept = images.filter(hasCopy);
+  const pictures = images.filter((img) => !img.file);
+  const others = images.filter((img) => img.file);
+  const kept = pictures.filter(hasCopy);
   if (!images.length) return null;
   const shots: Shot[] = kept.map((img) => ({ src: fileSrc(img.path), alt: "", kind: "image", path: img.path }));
   return (
-    <div className="choice-answer-photos">
-      {images.map((img, i) => {
-        const at = hasCopy(img) ? kept.indexOf(img) : -1;
-        return (
-          <AnswerTile key={i} img={img} label={t("thread.choiceImageOpen")} onOpen={() => at >= 0 && setOpen(at)} />
-        );
-      })}
+    <div className="choice-answer-files">
+      {pictures.length ? (
+        <div className="choice-answer-photos">
+          {pictures.map((img, i) => {
+            const at = hasCopy(img) ? kept.indexOf(img) : -1;
+            return <AnswerTile key={i} img={img} label={t("thread.choiceImageOpen")} onOpen={() => at >= 0 && setOpen(at)} />;
+          })}
+        </div>
+      ) : null}
+      {others.length ? (
+        <div className="attach-row choice-answer-chips">
+          {others.map((img, i) => (
+            <AnswerChip key={i} img={img} onOpen={onOpenFile} />
+          ))}
+        </div>
+      ) : null}
       {open !== null ? <MediaPreview shots={shots} start={open} onClose={() => setOpen(null)} /> : null}
     </div>
   );
 }
 
+/** A kept file; once the cache is cleared, it says so and opens nothing. */
+function AnswerChip({ img, onOpen }: { img: ChoiceImage; onOpen?: (path: string) => void }) {
+  const [gone, setGone] = useState(!hasCopy(img));
+  const path = img.path || "";
+  const name = img.name || path.split("/").pop() || "file";
+  // A chip cannot tell from an <img> whether its file is still there; ask.
+  useEffect(() => {
+    if (!hasCopy(img)) return;
+    let live = true;
+    void api.fileStates([path]).then(
+      (states) => live && setGone(states[path] === "missing"),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [img, path]);
+  return <FileChip name={name} size={img.size} gone={gone} onOpen={onOpen && !gone ? () => onOpen(path) : undefined} />;
+}
 function AnswerTile({ img, label, onOpen }: { img: ChoiceImage; label: string; onOpen: () => void }) {
   const t = useT();
   const [failed, setFailed] = useState(false);

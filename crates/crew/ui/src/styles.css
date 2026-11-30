@@ -3637,42 +3637,119 @@ button.choice-option.is-on:hover:not(:disabled) {
   align-self: center;
 }
 
-/* A photo for the answer: the composer's round + beside the typed answer,
-   the photos below it, and on an answered card small tiles. */
+/* A file for the answer: a small round + in the typed answer's lower right,
+   as wide as a line is tall, shown while the field has focus. The field
+   keeps room for it on the right, so no text slides under it. */
+.choice-typed {
+  position: relative;
+  display: block;
+  min-width: 0;
+  --attach-d: calc(var(--text-lg) * 1.35);
+  --attach-gap: 6px;
+}
+.choice-typed.is-bare {
+  flex: 1;
+}
+.choice-typed > .mention-field,
+.choice-typed > .choice-other-input {
+  width: 100%;
+}
+.choice-typed.has-attach > .choice-other-input {
+  padding-right: calc(var(--attach-d) + var(--attach-gap));
+}
+.choice-typed.has-attach > .choice-input {
+  padding-right: calc(var(--space-12) + var(--attach-d) + var(--attach-gap));
+}
 .choice-attach {
-  flex: none;
-  align-self: center;
-  width: 28px;
-  height: 28px;
+  position: absolute;
+  right: 0;
+  /* The last line's box: the bare field has no padding. */
+  bottom: 0;
+  width: var(--attach-d);
+  height: var(--attach-d);
+  padding: 0;
   border: 0;
-  border-radius: var(--radius-pill);
+  border-radius: 50%;
   background: var(--chip);
   color: var(--ink);
-  padding: 0;
   display: grid;
   place-items: center;
   line-height: 0;
   cursor: pointer;
+  opacity: 0;
+  transform: scale(0.85);
+  pointer-events: none;
+  transition:
+    opacity var(--dur) var(--ease),
+    transform var(--dur) var(--ease-out);
+}
+.choice-typed > .choice-input ~ .choice-attach {
+  /* Inside the boxed field, past its padding and border. */
+  right: var(--space-8);
+  bottom: calc(var(--space-10) + 1px);
+}
+.choice-typed:focus-within > .choice-attach {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
 }
 .choice-attach:hover {
   background: var(--chip-hover);
 }
-.choice-field:has(> .choice-attach) {
+.choice-attach:focus-visible {
+  outline: 2px solid var(--working);
+  outline-offset: 1px;
+}
+.choice-files {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  column-gap: var(--space-8);
-  align-items: center;
-}
-.choice-field:has(> .choice-attach) > .choice-field-label {
-  grid-column: 1 / -1;
-}
-.choice-photos {
+  gap: var(--space-6);
   padding: 0 var(--space-16) var(--space-12);
 }
-.choice-q .choice-photo-note {
+.choice-q .choice-file-note {
   margin: 0;
   padding: 0 var(--space-16) var(--space-12);
   white-space: pre-line;
+}
+/* A file that is not a picture: the composer's chip, with its size. */
+.choice-file-chip {
+  max-width: 240px;
+}
+.choice-file-open {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.choice-file-open:disabled {
+  cursor: default;
+}
+.choice-file-text {
+  display: grid;
+  min-width: 0;
+  line-height: 1.25;
+}
+.choice-file-size {
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+.choice-file-chip.is-gone .attach-name {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+.choice-answer-files {
+  display: grid;
+  gap: var(--space-6);
+  padding: 0 var(--space-16) var(--space-12);
+}
+.choice-answer-files .choice-answer-photos {
+  padding: 0;
 }
 .choice-answer-photos {
   display: flex;
@@ -8940,6 +9017,15 @@ html.kb-open {
   /* Fields drawn larger than 16px keep their size: the pairing code. */
   html.is-web input.textin.pair-input[class] {
     font-size: 20px !important;
+  }
+  /* The answer's + follows the 16px text, and takes a finger's 44px. */
+  html.is-web .choice-typed {
+    --attach-d: calc(16px * 1.35);
+  }
+  html.is-web .choice-attach::before {
+    content: "";
+    position: absolute;
+    inset: calc((var(--attach-d) - 44px) / 2);
   }
 }
 
