@@ -19,6 +19,7 @@ import type { MessageKey } from "../locales";
 import { cleanDomains, scopeKey, SECRET_NAME, splitVault, vaultMatch } from "../secrets";
 import type { AccountInfo, AgentInfo, Group, SecretActivity, SecretInfo, SecretScope } from "../types";
 import { Seg } from "./Seg";
+import { Select } from "./Select";
 
 type Tab = "all" | "accounts" | "others";
 type Detail =
@@ -561,18 +562,12 @@ function ScopePicker({
     <span className="vm-scope">
       <Seg value={scope.kind} options={kinds} onChange={pick} />
       {scope.kind === "all" ? null : (
-        <select
-          className="textin"
+        <Select
           value={scope.id}
-          aria-label={scope.kind === "group" ? t("vault.pick.group") : t("vault.pick.bot")}
-          onChange={(e) => onChange({ kind: scope.kind, id: e.target.value } as SecretScope)}
-        >
-          {(scope.kind === "group" ? groups : local).map((x) => (
-            <option key={x.id} value={x.id}>
-              {x.name}
-            </option>
-          ))}
-        </select>
+          ariaLabel={scope.kind === "group" ? t("vault.pick.group") : t("vault.pick.bot")}
+          options={(scope.kind === "group" ? groups : local).map((x) => ({ value: x.id, label: x.name }))}
+          onChange={(id) => onChange({ kind: scope.kind, id } as SecretScope)}
+        />
       )}
     </span>
   );

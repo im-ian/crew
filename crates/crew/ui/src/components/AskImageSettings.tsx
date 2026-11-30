@@ -3,6 +3,7 @@ import { api, errMsg } from "../api";
 import { byteSize } from "../askImages";
 import { useT } from "../LocaleContext";
 import type { AskImageCache } from "../types";
+import { Select } from "./Select";
 
 /** How far back a clean-up reaches: every answered card, or only old ones. */
 const OLD_DAYS = 30;
@@ -64,16 +65,16 @@ export function AskImageSettings({ active }: { active: boolean }) {
         </p>
       ) : null}
       <div className="ask-image-clear">
-        <select
-          className="textin"
-          aria-label={t("settings.askImages")}
+        <Select
+          ariaLabel={t("settings.askImages")}
           value={range}
           disabled={busy}
-          onChange={(e) => setRange(e.target.value as "all" | "old")}
-        >
-          <option value="all">{t("settings.askImages.range.all")}</option>
-          <option value="old">{t("settings.askImages.range.old")}</option>
-        </select>
+          options={[
+            { value: "all", label: t("settings.askImages.range.all") },
+            { value: "old", label: t("settings.askImages.range.old") },
+          ]}
+          onChange={setRange}
+        />
         <button type="button" className="ghost" disabled={busy || !clearable} onClick={() => void clear()}>
           {t("settings.askImages.clear")}
         </button>

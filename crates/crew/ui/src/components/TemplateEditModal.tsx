@@ -21,6 +21,7 @@ import { Field } from "./Field";
 import { Modal } from "./Modal";
 import { ModelPicker } from "./ModelPicker";
 import { Seg } from "./Seg";
+import { Select } from "./Select";
 import { TEMPLATE_FACE, TemplateFace } from "./TemplateFace";
 
 type Props = {
@@ -156,21 +157,17 @@ export function TemplateEditModal({
         {groups.length ? (
           <div className="tpl-fill">
             <span>{t("templateEdit.fill")}</span>
-            <select
-              className="textin"
+            <Select
               value={fillId}
-              aria-label={t("templateEdit.fill")}
-              onChange={(e) => {
-                if (e.target.value) void fill(e.target.value);
+              ariaLabel={t("templateEdit.fill")}
+              options={[
+                { value: "", label: t("templateEdit.fillPick") },
+                ...groups.map((g) => ({ value: g.id, label: g.name })),
+              ]}
+              onChange={(id) => {
+                if (id) void fill(id);
               }}
-            >
-              <option value="">{t("templateEdit.fillPick")}</option>
-              {groups.map((g) => (
-                <option key={g.id} value={g.id}>
-                  {g.name}
-                </option>
-              ))}
-            </select>
+            />
           </div>
         ) : null}
         {skipped ? (

@@ -5,7 +5,9 @@ import { useT } from "../LocaleContext";
 import { clippingAncestor, clipContentTop, modelCardMaxPx } from "../modelPick";
 import { CLIS, cliLabel, effortOptions, modelRows } from "../options";
 import type { CliKind, ModelList } from "../types";
+import { useMobile } from "../mobile";
 import { usePopover } from "../usePopover";
+import { BottomSheet } from "./BottomSheet";
 import { Field } from "./Field";
 import { Seg } from "./Seg";
 
@@ -50,7 +52,16 @@ export function ModelPicker({
   onCommandCommit,
 }: Props) {
   const t = useT();
-  const { open, setOpen, rootRef } = usePopover(active);
+  const { open: popOpen, setOpen: setPopOpen, rootRef } = usePopover(active);
+  // A phone opens the picker as a sheet from the bottom: its card is two
+  // columns and a row of think levels, which a narrow dialog cuts off.
+  const mobile = useMobile();
+  const [sheet, setSheet] = useState(false);
+  const open = mobile ? sheet : popOpen;
+  const setOpen = mobile ? setSheet : setPopOpen;
+  useEffect(() => {
+    if (!active) setSheet(false);
+  }, [active]);
   // A click on another CLI blurs the command field first. That blur must not
   // save the command and swallow the click.
   const skipCommit = useRef(false);
@@ -92,7 +103,7 @@ export function ModelPicker({
   // The card hangs above the field. Keep its top inside the scroller that
   // would otherwise clip the first rows out of reach.
   useLayoutEffect(() => {
-    if (!open) return;
+    if (!open || mobile) return;
     const root = rootRef.current;
     if (!root) return;
     const clip = clippingAncestor(root);
@@ -109,7 +120,7 @@ export function ModelPicker({
       window.removeEventListener("resize", fit);
       root.style.removeProperty("--model-card-max");
     };
-  }, [open, rootRef]);
+  }, [open, mobile, rootRef]);
 
   const list = lists[cli];
   const spec = CLIS.find((c) => c.value === cli);
@@ -125,8 +136,89 @@ export function ModelPicker({
           : t("model.default"));
   const effortLabel = efforts.find((o) => o.value === effort)?.label ?? effort;
 
+  const cardBody = (
+    <>
+      <div className="model-pick-cols">
+        <div className="model-pick-col">
+          {CLIS.filter((c) => !noCustom || c.value !== "custom").map((c) => {
+            const missing = lists[c.value]?.installed === false;
+            return (
+              <button
+                key={c.value}
+                type="button"
+                className={"model-pick-row" + (c.value === cli ? " on" : "")}
+                aria-pressed={c.value === cli}
+                disabled={missing && !allowMissing}
+                onMouseDown={() => {
+                  skipCommit.current = true;
+                }}
+                onClick={() => {
+                  skipCommit.current = false;
+                  if (c.value !== cli) onCli(c.value);
+                }}
+              >
+                <span className="model-pick-label">{cliLabel(c.value, t)}</span>
+                {missing ? (
+                  <span className="model-pick-hint">{t("model.notInstalled")}</span>
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+        <div className="model-pick-col">
+          {cli === "custom" ? (
+            <>
+              <input
+                ref={commandRef}
+                className="textin"
+                value={command}
+                placeholder={t("command.placeholder")}
+                autoComplete="off"
+                spellCheck={false}
+                aria-label={t("cli.custom")}
+                aria-invalid={commandError ? true : undefined}
+                onChange={(e) => onCommand?.(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key !== "Enter") return;
+                  e.preventDefault();
+                  onCommandCommit?.(command);
+                }}
+                onBlur={() => {
+                  if (skipCommit.current) {
+                    skipCommit.current = false;
+                    return;
+                  }
+                  onCommandCommit?.(command);
+                }}
+              />
+              <p className="model-pick-note">{t("command.hint")}</p>
+            </>
+          ) : (
+            modelRows(list, model, t).map((row) => (
+              <button
+                key={row.value || "default"}
+                type="button"
+                className={"model-pick-row" + (row.value === model ? " on" : "")}
+                aria-pressed={row.value === model}
+                onClick={() => onModel(row.value)}
+              >
+                <span className="model-pick-label">{row.label}</span>
+                {row.hint ? <span className="model-pick-hint">{row.hint}</span> : null}
+              </button>
+            ))
+          )}
+        </div>
+      </div>
+      {showsEffort ? (
+        <Field label={t("field.effort")}>
+          <Seg value={effort} options={efforts} onChange={onEffort} sheet={false} />
+        </Field>
+      ) : null}
+    </>
+  );
+
   return (
-    <div className={"model-pick" + (open ? " open" : "")} ref={rootRef}>
+    <div className={"model-pick" + (open && !mobile ? " open" : "")} ref={rootRef}>
       <button
         type="button"
         className="textin model-pick-hit"
@@ -149,85 +241,15 @@ export function ModelPicker({
         )}
         <ChevronDown size={14} />
       </button>
-      {open ? (
+      {open && !mobile ? (
         <div className="model-pick-card" role="dialog" aria-label={t("field.ai")}>
-          <div className="model-pick-cols">
-            <div className="model-pick-col">
-              {CLIS.filter((c) => !noCustom || c.value !== "custom").map((c) => {
-                const missing = lists[c.value]?.installed === false;
-                return (
-                  <button
-                    key={c.value}
-                    type="button"
-                    className={"model-pick-row" + (c.value === cli ? " on" : "")}
-                    aria-pressed={c.value === cli}
-                    disabled={missing && !allowMissing}
-                    onMouseDown={() => {
-                      skipCommit.current = true;
-                    }}
-                    onClick={() => {
-                      skipCommit.current = false;
-                      if (c.value !== cli) onCli(c.value);
-                    }}
-                  >
-                    <span className="model-pick-label">{cliLabel(c.value, t)}</span>
-                    {missing ? (
-                      <span className="model-pick-hint">{t("model.notInstalled")}</span>
-                    ) : null}
-                  </button>
-                );
-              })}
-            </div>
-            <div className="model-pick-col">
-              {cli === "custom" ? (
-                <>
-                  <input
-                    ref={commandRef}
-                    className="textin"
-                    value={command}
-                    placeholder={t("command.placeholder")}
-                    autoComplete="off"
-                    spellCheck={false}
-                    aria-label={t("cli.custom")}
-                    aria-invalid={commandError ? true : undefined}
-                    onChange={(e) => onCommand?.(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key !== "Enter") return;
-                      e.preventDefault();
-                      onCommandCommit?.(command);
-                    }}
-                    onBlur={() => {
-                      if (skipCommit.current) {
-                        skipCommit.current = false;
-                        return;
-                      }
-                      onCommandCommit?.(command);
-                    }}
-                  />
-                  <p className="model-pick-note">{t("command.hint")}</p>
-                </>
-              ) : (
-                modelRows(list, model, t).map((row) => (
-                  <button
-                    key={row.value || "default"}
-                    type="button"
-                    className={"model-pick-row" + (row.value === model ? " on" : "")}
-                    aria-pressed={row.value === model}
-                    onClick={() => onModel(row.value)}
-                  >
-                    <span className="model-pick-label">{row.label}</span>
-                    {row.hint ? <span className="model-pick-hint">{row.hint}</span> : null}
-                  </button>
-                ))
-              )}
-            </div>
-          </div>
-          {showsEffort ? (
-            <Field label={t("field.effort")}>
-              <Seg value={effort} options={efforts} onChange={onEffort} />
-            </Field>
-          ) : null}
+          {cardBody}
         </div>
+      ) : null}
+      {mobile ? (
+        <BottomSheet open={sheet} title={t("field.ai")} onClose={() => setSheet(false)} className="model-sheet">
+          <div className="model-pick-card in-sheet">{cardBody}</div>
+        </BottomSheet>
       ) : null}
     </div>
   );

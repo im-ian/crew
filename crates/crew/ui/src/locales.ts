@@ -1,5 +1,7 @@
 export const KO = {
   "common.cancel": "취소",
+  "select.search": "검색",
+  "select.none": "맞는 항목이 없어요",
   "common.save": "저장",
   "common.create": "만들기",
   "common.delete": "삭제",
@@ -884,6 +886,8 @@ export type MessageKey = keyof typeof KO;
 
 export const EN: { [K in MessageKey]: string } = {
   "common.cancel": "Cancel",
+  "select.search": "Search",
+  "select.none": "Nothing matches",
   "common.save": "Save",
   "common.create": "Create",
   "common.delete": "Delete",

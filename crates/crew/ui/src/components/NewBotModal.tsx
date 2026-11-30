@@ -6,6 +6,7 @@ import type { CliKind, Group } from "../types";
 import { Avatar } from "./Avatar";
 import { FacePop } from "./FacePicker";
 import { Field } from "./Field";
+import { Select } from "./Select";
 import { Modal } from "./Modal";
 import { ModelPicker } from "./ModelPicker";
 
@@ -182,19 +183,16 @@ export function NewBotModal({
           />
         </Field>
         <Field label={t("field.group")} htmlFor="new-group" hint={t("newBot.placeHint")}>
-          <select
+          <Select
             id="new-group"
-            className="textin"
+            title={t("field.group")}
             value={groupId}
-            onChange={(e) => setGroupId(e.target.value)}
-          >
-            <option value="">{t("newBot.none")}</option>
-            {groups.map((g) => (
-              <option key={g.id} value={g.id}>
-                {g.name}
-              </option>
-            ))}
-          </select>
+            options={[
+              { value: "", label: t("newBot.none") },
+              ...groups.map((g) => ({ value: g.id, label: g.name })),
+            ]}
+            onChange={setGroupId}
+          />
         </Field>
       </div>
       <div className="actions spread">
