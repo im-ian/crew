@@ -25,7 +25,7 @@ export function SecretEventLine({ event }: { event: SecretEvent }) {
   const tip = [
     event.detail,
     event.masked ? t("secret.event.masked", { count: event.masked }) : null,
-    event.keychain ? t("secret.storage.keychain") : null,
+    event.keychain ? t("secret.event.keychain") : null,
     event.at ? clockLabel(event.at, locale) : null,
   ]
     .filter(Boolean)

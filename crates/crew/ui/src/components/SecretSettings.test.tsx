@@ -115,7 +115,7 @@ describe("SecretSettings", () => {
     expect(dialog?.getAttribute("data-mode")).toBe("view");
     expect(dialog?.textContent).toContain("봇 · 구현");
     expect(dialog?.textContent).not.toContain("GITHUB_PW");
-    expect(dialog?.textContent).toContain("저장 위치Crew");
+    expect(dialog?.textContent).toContain("저장 위치Crew에 보관");
     act(() => button("편집")?.click());
     expect(dialog?.getAttribute("data-mode")).toBe("edit");
     type(dialog?.querySelector('input[aria-label="사용자 이름"]'), "ian@new.dev");
@@ -159,6 +159,16 @@ describe("SecretSettings", () => {
     await act(async () => button("추가")?.click());
     expect(calls.secretPut).not.toHaveBeenCalled();
     expect(dialog?.textContent).toContain("이름은 대문자");
+  });
+
+  it("keeps the clipboard switch behind ⋯, off until turned on", async () => {
+    localStorage.removeItem("crew.secretPasteClear");
+    await mount(<SecretSettings agents={agents} groups={[]} />);
+    act(() => document.querySelector<HTMLButtonElement>(".vault-more")?.click());
+    const sw = document.querySelector<HTMLInputElement>(".vault-menu-switch input");
+    expect(sw?.checked).toBe(false);
+    act(() => sw?.click());
+    expect(localStorage.getItem("crew.secretPasteClear")).toBe("1");
   });
 
   it("asks once before removing", async () => {

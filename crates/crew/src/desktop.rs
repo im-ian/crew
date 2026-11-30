@@ -1651,6 +1651,8 @@ pub fn run() -> anyhow::Result<()> {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        // Reads the clipboard for a secret card's 클립보드에서 붙여넣기 without WebKit's paste prompt.
+        .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
             crate::paths::write_ui_pid();
             #[cfg(debug_assertions)]

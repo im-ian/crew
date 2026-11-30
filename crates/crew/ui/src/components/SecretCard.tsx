@@ -1,5 +1,6 @@
 import { useRef, useState, type ClipboardEvent, type FormEvent } from "react";
 import { api, errMsg } from "../api";
+import { clearClipboardIf, loadPasteClear, readClipboard } from "../clipboard";
 import { Clipboard, Eye, EyeOff, Info, Lock, ShieldCheck, X } from "../icons";
 import { koSubject } from "../island";
 import { useLocale, useT } from "../LocaleContext";
@@ -114,15 +115,14 @@ export function SecretCard({
   }
 
   // KEY=VALUE lines go to the rows whose names match; a name nobody asked for is dropped.
-  function spread(text: string): boolean {
+  function spread(text: string, cleared = false): boolean {
     const got = envFill(text, fields.map((f) => f.name));
     if (!got.filled.length) return false;
     setValues((old) => old.map((v, i) => got.values[i] ?? v));
-    setPasted(
-      got.skipped
-        ? t("secret.pasted.skipped", { names: got.filled.join(" "), count: got.skipped })
-        : t("secret.pasted", { names: got.filled.join(" ") }),
-    );
+    const said = got.skipped
+      ? t("secret.pasted.skipped", { names: got.filled.join(" "), count: got.skipped })
+      : t("secret.pasted", { names: got.filled.join(" ") });
+    setPasted(cleared ? `${said} · ${t("secret.pasted.cleared")}` : said);
     return true;
   }
 
@@ -133,9 +133,13 @@ export function SecretCard({
 
   async function fromClipboard() {
     try {
-      const text = await navigator.clipboard.readText();
-      if (spread(text)) return;
-      setPasted(t("secret.pasted.none"));
+      const text = await readClipboard();
+      if (!spread(text)) {
+        setPasted(t("secret.pasted.none"));
+        return;
+      }
+      // Off unless turned on in Settings › 시크릿 › ⋯, and only while the clipboard still holds it.
+      if (loadPasteClear() && (await clearClipboardIf(text))) spread(text, true);
     } catch {
       // No clipboard reading here (a browser that will not, or no permission): ⌘V still spreads.
       const empty = values.findIndex((v) => !v);
