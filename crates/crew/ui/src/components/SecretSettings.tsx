@@ -17,7 +17,7 @@ import {
 import { useLocale, useT } from "../LocaleContext";
 import type { MessageKey } from "../locales";
 import { accountNames, cleanDomains, scopeKey, SECRET_NAME, splitVault, vaultMatch } from "../secrets";
-import type { AccountInfo, AgentInfo, Group, SecretInfo, SecretScope, SecretStorage } from "../types";
+import type { AccountInfo, AgentInfo, Group, SecretActivity, SecretInfo, SecretScope } from "../types";
 import { Seg } from "./Seg";
 
 type Tab = "all" | "accounts" | "others";
@@ -25,10 +25,10 @@ type Detail =
   | { kind: "account"; item: AccountInfo | null; mode: "view" | "edit" }
   | { kind: "other"; item: SecretInfo | null; mode: "view" | "edit" };
 
-const STORAGE_KEY: Record<SecretStorage, MessageKey> = {
-  memory: "secret.storage.memory",
-  saved: "secret.storage.saved",
-  keychain: "secret.storage.keychain",
+const ACTIVITY: Record<SecretActivity["kind"], MessageKey> = {
+  used: "vault.used",
+  saved: "vault.savedAt",
+  updated: "vault.updatedAt",
 };
 
 /** The site's first letter on a tile: Crew does not fetch favicons. */
@@ -84,8 +84,8 @@ export function SecretSettings({ agents, groups }: { agents: AgentInfo[]; groups
     () => splitVault(list?.secrets ?? [], list?.accounts ?? []),
     [list],
   );
-  const used = (at?: number | null) =>
-    at ? t("vault.used", { when: listStamp(at, locale) }) : t("vault.neverUsed");
+  const used = (a?: SecretActivity | null) =>
+    a ? t(ACTIVITY[a.kind], { when: listStamp(a.at, locale) }) : t("vault.neverUsed");
 
   const shownAccounts =
     tab === "others" ? [] : accounts.filter((a) => vaultMatch(q, [...a.domains, a.user, a.user_name, a.pass_name, a.about]));
@@ -204,7 +204,7 @@ export function SecretSettings({ agents, groups }: { agents: AgentInfo[]; groups
               <KeyTile />
               <span className="vault-row-main">
                 <b className="mono">{s.name}</b>
-                <span>{used(s.last_used?.at)}</span>
+                <span>{used(s.last_activity)}</span>
               </span>
               <ChevronRight size={16} />
             </button>
@@ -239,7 +239,7 @@ function SecretDetail({
   detail: Detail;
   agents: AgentInfo[];
   groups: Group[];
-  used: (at?: number | null) => string;
+  used: (a?: SecretActivity | null) => string;
   onClose: () => void;
   onChanged: () => void;
 }) {
@@ -247,9 +247,9 @@ function SecretDetail({
   const account = detail.kind === "account" ? detail.item : null;
   const other = detail.kind === "other" ? detail.item : null;
   const fresh = !detail.item;
-  const start: { scope: SecretScope; storage: SecretStorage; domains: string[] } = detail.item
-    ? { scope: detail.item.scope, storage: detail.item.storage, domains: detail.item.domains }
-    : { scope: { kind: "all" }, storage: "saved", domains: [] };
+  const start: { scope: SecretScope; keychain: boolean; domains: string[] } = detail.item
+    ? { scope: detail.item.scope, keychain: detail.item.keychain, domains: detail.item.domains }
+    : { scope: { kind: "all" }, keychain: false, domains: [] };
 
   const [mode, setMode] = useState(detail.mode);
   const [site, setSite] = useState(start.domains.join(", "));
@@ -258,7 +258,7 @@ function SecretDetail({
   const [value, setValue] = useState("");
   const [show, setShow] = useState(false);
   const [scope, setScope] = useState<SecretScope>(start.scope);
-  const [storage, setStorage] = useState<SecretStorage>(start.storage);
+  const [keychain, setKeychain] = useState(start.keychain);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [asking, setAsking] = useState(false);
@@ -276,8 +276,7 @@ function SecretDetail({
       : s.kind === "group"
         ? t("vault.scope.group", { name: groups.find((g) => g.id === s.id)?.name ?? s.id })
         : t("vault.scope.bot", { name: agents.find((a) => a.id === s.id)?.name ?? s.id });
-  const storageLabel = (s: SecretStorage) => (s === "memory" ? t("vault.storage.memory") : t(STORAGE_KEY[s]));
-  const names = fresh && detail.kind === "account" ? accountNames(site) : null;
+  const storageLabel = (kc: boolean) => (kc ? t("vault.storage.keychain") : t("vault.storage.crew"));
   const siteNow = cleanDomains(site)[0] ?? "";
 
   function cancel() {
@@ -288,7 +287,7 @@ function SecretDetail({
     setSite(start.domains.join(", "));
     setUser(account?.user ?? "");
     setScope(start.scope);
-    setStorage(start.storage);
+    setKeychain(start.keychain);
   }
 
   async function save() {
@@ -307,7 +306,7 @@ function SecretDetail({
           domains,
           about: account?.about ?? null,
           scope: key,
-          storage,
+          keychain,
           userName: pair.user,
           user: user.trim(),
           passName: pair.pass,
@@ -320,7 +319,7 @@ function SecretDetail({
         const moved = !!other && scopeKey(other.scope) !== key;
         if (moved && !value) return setError(t("vault.needValue"));
         setBusy(true);
-        await api.secretPut({ name: n, scope: key, about: other?.about ?? null, storage, domains, value: value || null });
+        await api.secretPut({ name: n, scope: key, about: other?.about ?? null, keychain, domains, value: value || null });
         if (moved && other) await api.secretForget(other.name, scopeKey(other.scope));
       }
       onChanged();
@@ -382,11 +381,17 @@ function SecretDetail({
     <ScopePicker scope={scope} onChange={setScope} agents={agents} groups={groups} />
   );
   const storagePicker = (
-    <Seg
-      value={storage}
-      onChange={setStorage}
-      options={(["memory", "saved", "keychain"] as const).map((s) => ({ value: s, label: t(STORAGE_KEY[s]) }))}
-    />
+    <label className="vm-switch">
+      <span>{t("secret.keychain")}</span>
+      <input
+        type="checkbox"
+        role="switch"
+        className="switch"
+        checked={keychain}
+        aria-label={t("secret.keychain")}
+        onChange={(e) => setKeychain(e.target.checked)}
+      />
+    </label>
   );
   const hidden = <span className="vm-dots">••••••••••</span>;
   const edit = mode === "edit";
@@ -417,7 +422,7 @@ function SecretDetail({
           },
           { k: t("vault.pass"), view: hidden, edit: secretField(t("vault.pass")) },
           { k: t("vault.scope"), view: <span>{scopeLabel(start.scope)}</span>, edit: scopePicker },
-          { k: t("vault.storage"), view: <span>{storageLabel(start.storage)}</span>, edit: storagePicker },
+          { k: t("vault.storage"), view: <span>{storageLabel(start.keychain)}</span>, edit: storagePicker },
         ]
       : [
           {
@@ -436,7 +441,7 @@ function SecretDetail({
             edit: <input className="textin" value={site} placeholder="api.openai.com" aria-label={t("vault.domains")} onChange={(e) => setSite(e.target.value)} />,
           },
           { k: t("vault.scope"), view: <span>{scopeLabel(start.scope)}</span>, edit: scopePicker },
-          { k: t("vault.storage"), view: <span>{storageLabel(start.storage)}</span>, edit: storagePicker },
+          { k: t("vault.storage"), view: <span>{storageLabel(start.keychain)}</span>, edit: storagePicker },
         ];
 
   const title = fresh
@@ -459,26 +464,6 @@ function SecretDetail({
           {detail.kind === "account" ? <SiteTile site={siteNow || (account?.domains[0] ?? "")} big /> : <KeyTile big />}
           <div className="vm-title">
             <b className={detail.kind === "other" && !fresh ? "mono" : ""}>{title}</b>
-            {account ? (
-              <span className="secret-label vm-names">
-                <code>{account.user_name}</code>
-                <code>{account.pass_name}</code>
-              </span>
-            ) : fresh && detail.kind === "account" ? (
-              <span className="vm-names-new">
-                {names ? (
-                  <>
-                    {t("vault.namesAre")}
-                    <span className="secret-label">
-                      <code>{names.user}</code>
-                      <code>{names.pass}</code>
-                    </span>
-                  </>
-                ) : (
-                  t("vault.namesFrom")
-                )}
-              </span>
-            ) : null}
           </div>
           <button type="button" className="vm-x" aria-label={t("common.close")} onClick={onClose}>
             <X size={16} />
@@ -494,7 +479,7 @@ function SecretDetail({
         </div>
         {!fresh && !edit && detail.item ? (
           <p className="vm-meta">
-            {used(detail.item.last_used?.at)}
+            {used(detail.item.last_activity)}
             {updated ? <span className="vm-updated"> · {t("vault.updated")}</span> : null}
           </p>
         ) : null}

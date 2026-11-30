@@ -62,6 +62,7 @@ import { routineSwitchName } from "../routineNote";
 import { queueActions, userLineAppearance } from "../sendGate";
 import { isSelfMentionDelivery, mentionRuns, mentionText } from "../mentions";
 import { SecretCard } from "./SecretCard";
+import { SecretEventLine } from "./SecretEventLine";
 import { MentionRunsView } from "./MentionChip";
 import { focusField, MentionField } from "./MentionField";
 import { clockLabels, messageClockParts } from "../clock";
@@ -799,7 +800,9 @@ export function ChatThread({
         !typingFrom.has(m.from);
       const flash = highlightId === m.id;
       const revise = queueActions(m);
-      node =
+      node = m.secret_event ? (
+        <SecretEventLine event={m.secret_event} />
+      ) :
         m.role === "system" && m.from !== "user" ? (
           <SystemOrIncoming
             message={m}

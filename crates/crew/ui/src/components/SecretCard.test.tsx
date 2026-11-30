@@ -39,7 +39,7 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-function type(input: Element | null, value: string) {
+function type(input: Element | null | undefined, value: string) {
   if (!(input instanceof HTMLInputElement)) throw new Error("no field");
   const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
   act(() => {
@@ -50,93 +50,115 @@ function type(input: Element | null, value: string) {
 
 const login: Card = {
   id: "c1",
-  name: "GITHUB_PW",
-  about: "GitHub 비밀번호",
+  fields: [{ name: "GITHUB_PW", about: "GitHub 비밀번호", domains: ["github.com"] }],
   user: "GITHUB_ID",
-  domains: ["github.com"],
   scope: "bot",
   group: "g1",
   storage: "memory",
+  keychain: false,
   state: "pending",
 };
+const tokens: Card = {
+  id: "c2",
+  fields: [
+    { name: "GH_TOKEN", domains: ["github.com"] },
+    { name: "API_KEY", domains: ["api.example.com"] },
+  ],
+  scope: "bot",
+  group: null,
+  storage: "memory",
+  keychain: false,
+  state: "pending",
+};
+const fields = () => [...(host?.querySelectorAll<HTMLInputElement>(".secret-field input") ?? [])];
 
 describe("SecretCard", () => {
-  it("shows the names, never a value, and who asked for which site", () => {
+  it("asks a login by 아이디 and 비밀번호, never by the names the bot uses", () => {
     mount(<SecretCard card={login} agentId="b1" messageId="m1" asker="구현" />);
     const text = host?.textContent ?? "";
     expect(text).toContain("github.com 로그인");
     expect(text).toContain("구현이 github.com에 쓰려고 요청했어요.");
-    expect([...(host?.querySelectorAll(".secret-label code") ?? [])].map((c) => c.textContent)).toEqual([
-      "GITHUB_ID",
-      "GITHUB_PW",
-    ]);
-    expect(host?.querySelector<HTMLInputElement>(".secret-field:last-child input")?.type).toBe("password");
+    expect([...(host?.querySelectorAll(".secret-flabel") ?? [])].map((c) => c.textContent)).toEqual(["아이디", "비밀번호"]);
+    expect(text).not.toContain("GITHUB_ID");
+    expect(text).not.toContain("GITHUB_PW");
+    expect(fields()[1]?.type).toBe("password");
   });
 
-  it("sends nothing kept and this bot only when 보관 stays off", async () => {
+  it("sends a one-off for this bot when 보관 stays off", async () => {
     mount(<SecretCard card={login} agentId="b1" messageId="m1" asker="구현" />);
     const send = host?.querySelector<HTMLButtonElement>(".choice-submit");
     expect(send?.disabled).toBe(true);
-    const [userField, passField] = host?.querySelectorAll(".secret-field input") ?? [];
-    type(userField, "ian");
-    type(passField, "hunter2-long");
+    type(fields()[0], "ian");
+    type(fields()[1], "hunter2-long");
     expect(send?.disabled).toBe(false);
     await act(async () => send?.click());
     expect(secretAnswer).toHaveBeenCalledWith({
       agent: "b1",
       messageId: "m1",
-      value: "hunter2-long",
+      values: ["hunter2-long"],
       userValue: "ian",
       scope: "bot",
       storage: "memory",
-      domains: ["github.com"],
+      keychain: false,
+      domains: [["github.com"]],
       closed: false,
     });
   });
 
-  it("opens who may use it and the Keychain when kept", async () => {
+  it("opens who may use it and the Keychain copy when kept", async () => {
     mount(<SecretCard card={login} agentId="b1" messageId="m1" asker="구현" />);
     const fold = host?.querySelector(".secret-fold");
     expect(fold?.getAttribute("aria-hidden")).toBe("true");
     const [keep, keychain] = host?.querySelectorAll<HTMLInputElement>("input.switch") ?? [];
     act(() => keep.click());
     expect(fold?.getAttribute("aria-hidden")).toBe("false");
-    const group = [...(host?.querySelectorAll<HTMLButtonElement>(".seg button") ?? [])].find(
-      (b) => b.textContent === "이 그룹",
-    );
+    const group = [...(host?.querySelectorAll<HTMLButtonElement>(".seg button") ?? [])].find((b) => b.textContent === "이 그룹");
     act(() => group?.click());
     act(() => keychain.click());
-    const [userField, passField] = host?.querySelectorAll(".secret-field input") ?? [];
-    type(userField, "ian");
-    type(passField, "hunter2-long");
+    type(fields()[0], "ian");
+    type(fields()[1], "hunter2-long");
     await act(async () => host?.querySelector<HTMLButtonElement>(".choice-submit")?.click());
-    expect(secretAnswer).toHaveBeenCalledWith(expect.objectContaining({ scope: "group", storage: "keychain" }));
+    expect(secretAnswer).toHaveBeenCalledWith(expect.objectContaining({ scope: "group", storage: "saved", keychain: true }));
   });
 
-  it("closes the card without a value when declined", async () => {
-    mount(<SecretCard card={{ ...login, user: null }} agentId="b1" messageId="m1" asker="구현" />);
+  it("shows each token row by its name and spreads pasted KEY=VALUE lines over them", () => {
+    mount(<SecretCard card={tokens} agentId="b1" messageId="m1" asker="인프라" />);
+    expect([...(host?.querySelectorAll(".secret-label code") ?? [])].map((c) => c.textContent)).toEqual(["GH_TOKEN", "API_KEY"]);
+    const first = fields()[0];
+    const paste = new Event("paste", { bubbles: true, cancelable: true }) as Event & { clipboardData: unknown };
+    paste.clipboardData = { getData: () => 'export GH_TOKEN="ghp_abc"\nAPI_KEY=sk_1\nOTHER=x' };
+    act(() => {
+      first.dispatchEvent(paste);
+    });
+    expect(fields().map((f) => f.value)).toEqual(["ghp_abc", "sk_1"]);
+    expect(host?.querySelector(".secret-pasted")?.textContent).toBe("GH_TOKEN API_KEY 입력됨 · 요청하지 않은 1개는 무시했어요");
+    expect(host?.textContent).not.toContain("ghp_abc");
+  });
+
+  it("closes the card without values when declined", async () => {
+    mount(<SecretCard card={tokens} agentId="b1" messageId="m1" asker="인프라" />);
     await act(async () => host?.querySelector<HTMLButtonElement>(".secret-deny")?.click());
-    expect(secretAnswer).toHaveBeenCalledWith(expect.objectContaining({ value: "", closed: true, userValue: null }));
+    expect(secretAnswer).toHaveBeenCalledWith(expect.objectContaining({ values: ["", ""], closed: true, userValue: null }));
   });
 
   it("offers no group when the bot is in none", () => {
-    mount(<SecretCard card={{ ...login, group: null }} agentId="b1" messageId="m1" asker="구현" />);
-    const labels = [...(host?.querySelectorAll(".seg button") ?? [])].map((b) => b.textContent);
-    expect(labels).toEqual(["이 봇만", "모든 봇"]);
+    mount(<SecretCard card={tokens} agentId="b1" messageId="m1" asker="인프라" />);
+    expect([...(host?.querySelectorAll(".seg button") ?? [])].map((b) => b.textContent)).toEqual(["이 봇만", "모든 봇"]);
   });
 
   it("says how it was kept once answered, and warns when too short to mask", () => {
     mount(
       <SecretCard
-        card={{ ...login, state: "saved", storage: "keychain", short: true }}
+        card={{ ...login, state: "saved", storage: "saved", keychain: true, short: ["GITHUB_PW"] }}
         agentId="b1"
         messageId="m1"
         asker="구현"
       />,
     );
     const text = host?.textContent ?? "";
-    expect(text).toContain("입력했어요 · 키체인");
+    expect(text).toContain("입력했어요 · 키체인에도 저장");
     expect(text).toContain("값이 짧아서 출력에서 가려지지 않아요.");
+    expect(text).not.toContain("GITHUB_PW");
     expect(host?.querySelector("input")).toBeNull();
   });
 });
