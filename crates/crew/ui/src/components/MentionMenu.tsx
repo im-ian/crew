@@ -1,7 +1,8 @@
 import { Fragment, useEffect, useRef, type CSSProperties } from "react";
-import { useBotLabel } from "../BotLabelContext";
+import { useBotLabel, useLabelGroups } from "../BotLabelContext";
 import { useT } from "../LocaleContext";
-import { Hash } from "../icons";
+import { groupLead } from "../groups";
+import { Hash, Star } from "../icons";
 import type { AgentInfo, Group } from "../types";
 import { Avatar } from "./Avatar";
 
@@ -9,6 +10,7 @@ import { Avatar } from "./Avatar";
  * The bots `@` offers, or the groups `#` does. A mouse pick keeps the caret
  * in the box it was typed in. The first `near` bots share the open chat's
  * group; a labelled line sets the others apart, and each half is named.
+ * A bot that leads its group wears the sidebar's star before its name.
  */
 export function MentionMenu({
   bots,
@@ -31,7 +33,13 @@ export function MentionMenu({
   style?: CSSProperties;
 }) {
   const labelOf = useBotLabel();
+  const labelGroups = useLabelGroups();
   const t = useT();
+  const leads = new Set<string>();
+  for (const g of labelGroups) {
+    const lead = groupLead(g);
+    if (lead) leads.add(lead);
+  }
   // Both halves are there, so each gets its label.
   const split = near > 0 && near < bots.length;
   const menuRef = useRef<HTMLDivElement>(null);
@@ -79,7 +87,13 @@ export function MentionMenu({
               shape={a.avatar_shape}
               color={a.avatar_color}
             />
+            {leads.has(a.id) ? (
+              <span className="lead-mark mention-lead" aria-hidden>
+                <Star size={14} />
+              </span>
+            ) : null}
             <span className="mention-name">{labelOf(a)}</span>
+            {leads.has(a.id) ? <span className="sr-only">{t("sidebar.groupLead")}</span> : null}
           </button>
         </Fragment>
       ))}
