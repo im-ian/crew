@@ -910,6 +910,7 @@ pub fn push_tool(agent: &str, call_id: Option<&str>, name: &str, detail: &str) -
                 approval: None,
                 choice: None,
                 secret: None,
+                secret_event: None,
                 mention: false,
                 answer: false,
             };
@@ -1007,6 +1008,7 @@ fn push_in_turn(
         approval: None,
         choice: None,
         secret: None,
+        secret_event: None,
         mention: false,
         answer: false,
     };
@@ -1093,6 +1095,7 @@ pub fn push_compact_note(agent: &str) -> ChatMessage {
         approval: None,
         choice: None,
         secret: None,
+        secret_event: None,
         mention: false,
         answer: false,
     };
@@ -1216,6 +1219,7 @@ fn pin_ask_tool(agent: &str, call_id: Option<&str>) {
         approval: None,
         choice: None,
         secret: None,
+        secret_event: None,
         mention: false,
         answer: false,
     };
@@ -1252,6 +1256,7 @@ pub fn attach_choice(agent: &str, call_id: Option<&str>, mut card: ChoiceCard) -
                     approval: None,
                     choice: Some(card),
                     secret: None,
+                    secret_event: None,
                     mention: false,
                     answer: false,
                 };
@@ -1332,6 +1337,7 @@ pub fn attach_choice(agent: &str, call_id: Option<&str>, mut card: ChoiceCard) -
                 approval: None,
                 choice: Some(card),
                 secret: None,
+                secret_event: None,
                 mention: false,
                 answer: false,
             };
@@ -1383,6 +1389,7 @@ pub fn attach_secret(agent: &str, mut card: crate::protocol::SecretCard) -> Chat
                 approval: None,
                 choice: None,
                 secret: Some(card),
+                secret_event: None,
                 mention: false,
                 answer: false,
             };
@@ -1391,7 +1398,7 @@ pub fn attach_secret(agent: &str, mut card: crate::protocol::SecretCard) -> Chat
         if let Some(open) = chat.messages.iter().rev().find(|m| {
             m.secret
                 .as_ref()
-                .is_some_and(|c| c.state == SecretCardState::Pending && c.name == card.name)
+                .is_some_and(|c| c.state == SecretCardState::Pending && c.fields == card.fields)
         }) {
             return open.clone();
         }
@@ -1417,6 +1424,7 @@ pub fn attach_secret(agent: &str, mut card: crate::protocol::SecretCard) -> Chat
                 approval: None,
                 choice: None,
                 secret: Some(card),
+                secret_event: None,
                 mention: false,
                 answer: false,
             };
@@ -1425,6 +1433,57 @@ pub fn attach_secret(agent: &str, mut card: crate::protocol::SecretCard) -> Chat
         };
         persist(agent, chat);
         out
+    };
+    if !msg.id.is_empty() {
+        emit(agent, msg.clone());
+    }
+    msg
+}
+
+/// A line about a secret (saved, deleted, used, a login), a row of its own.
+/// `text` is what an older window shows; the event is what this one shows.
+pub fn push_secret_event(agent: &str, event: crate::protocol::SecretEvent) -> ChatMessage {
+    let what = event.site.clone().unwrap_or_else(|| event.names.join(", "));
+    let text = format!("🔒 {what} · {}", event.kind);
+    let msg = {
+        let Ok(mut map) = chats().lock() else {
+            return ChatMessage {
+                id: String::new(),
+                role: Role::System,
+                from: "crew".into(),
+                text,
+                ts: now_ms(),
+                queued: false,
+                peer: None,
+                kind: None,
+                approval: None,
+                choice: None,
+                secret: None,
+                secret_event: Some(event),
+                mention: false,
+                answer: false,
+            };
+        };
+        let chat = map.entry(agent.to_string()).or_insert_with(AgentChat::empty);
+        let m = ChatMessage {
+            id: new_id(),
+            role: Role::System,
+            from: "crew".into(),
+            text,
+            ts: now_ms(),
+            queued: false,
+            peer: chat.peer.clone(),
+            kind: None,
+            approval: None,
+            choice: None,
+            secret: None,
+            secret_event: Some(event),
+            mention: false,
+            answer: false,
+        };
+        chat.messages.push(m.clone());
+        persist(agent, chat);
+        m
     };
     if !msg.id.is_empty() {
         emit(agent, msg.clone());
@@ -1642,6 +1701,7 @@ fn new_row(
         approval: None,
         choice: None,
         secret: None,
+        secret_event: None,
         mention: false,
         answer: false,
     }
@@ -1971,6 +2031,7 @@ pub fn set_pending_assistant(agent: &str, text: &str) {
                 approval: None,
                 choice: None,
                 secret: None,
+                secret_event: None,
                 mention: false,
                 answer: false,
             };
@@ -2050,6 +2111,7 @@ pub fn on_pty_bytes(agent: &str, bytes: &[u8]) {
                 approval: None,
                 choice: None,
                 secret: None,
+                secret_event: None,
                 mention: false,
                 answer: false,
             };
@@ -2596,6 +2658,7 @@ mod tests {
             approval: None,
             choice: None,
             secret: None,
+            secret_event: None,
             mention: false,
             answer: false,
         };
@@ -3409,6 +3472,7 @@ Severity must be one of: bug.";
             approval: None,
             choice: None,
             secret: None,
+            secret_event: None,
             mention: false,
             answer: false,
         };

@@ -6,7 +6,7 @@
 
 - 봇이 비밀번호·토큰·env 값이 필요할 때 사용자가 **카드에 입력**하고, 봇은 그 값을 **보지 않고 쓴다**.
 - 값은 대화 내용(transcript), 봇의 컨텍스트, 휴대폰·웹 푸시, 로그, 리모트(라우터) 어디에도 들어가지 않는다.
-- 보관한 시크릿은 지울 때까지 남는다. 보관하지 않은 것은 Crew가 다시 시작하면 사라진다(1회용).
+- 보관한 시크릿은 지울 때까지 남는다. 보관하지 않은 것은 1회용: 요청한 봇만, 메모리에만, 그 턴이 끝나면 지운다.
 - 로그인 정보는 계정(사이트 + 아이디 + 비밀번호)으로 묶여 설정에서 목록·추가·수정·삭제한다.
 - 예: "깃허브에 로그인해 줘" → 시크릿 카드 → 입력 → Crew가 헤드리스 브라우저로 로그인 → 봇은 "로그인됨"과 세션 파일 경로만 안다.
 
@@ -21,8 +21,8 @@
 | 항목 | 결정 |
 | --- | --- |
 | 쓰는 방법 | **Crew가 직접 쓰는 도우미만**: 헤드리스 로그인 `fill`, `git-credential`, `curl` 헤더 주입. 감싼 명령에 env 주입(우회 가능)과 봇 프로세스 env(`printenv` 한 번이면 노출)는 두지 않는다 |
-| 보관 | 카드·설정에서 고른다. **보관 안 함**(기본): 데몬 메모리, Crew가 다시 시작하면 사라짐(1회용). **보관**: Crew 홈 `secrets.enc`(AES-256-GCM, 평문 없음)에, 그 키는 Keychain 항목 하나. **키체인에 기억하기**: 시크릿마다 Keychain 항목 |
-| 범위 | 기본 **이 봇만**. 그룹·모든 봇으로 넓힐 수 있음. 리모트 봇(다른 Mac)은 항상 범위 밖, 값은 Mac 밖으로 안 나감 |
+| 보관 | 카드의 보관 스위치(기본 끔). **끔 = 1회용**: 요청한 봇만, 데몬 메모리에만, 그 턴이 끝나면(또는 Crew가 다시 시작하면) 지움. 설정 목록에 없음. **켬 = 보관**: 항상 Crew 홈 `secrets.enc`(AES-256-GCM, 평문 없음)에, 그 키는 Keychain 항목 하나. **맥 키체인에도 저장**(기본 끔): 시크릿마다 Keychain 사본을 하나 더 둠 |
+| 범위 | 보관할 때만 고름. 기본 **이 봇만**, 그룹·모든 봇으로 넓힐 수 있음. 1회용은 요청한 봇만. 리모트 봇(다른 Mac)은 항상 범위 밖, 값은 Mac 밖으로 안 나감 |
 | 기간 | **없음.** 만료·보관 기간·최대 기간을 두지 않는다. 보관한 것은 지울 때까지 남는다 |
 | 계정 | 사이트(도메인) + 아이디 + 비밀번호. 이름 둘(`GITHUB_ID`, `GITHUB_PW`)이 한 묶음으로 범위·보관 위치를 같이 따른다. 아이디는 다시 보여도 되고, 비밀번호는 다시 못 본다(덮어쓰기만) |
 | 허용 도메인 | `fill`·`curl`은 필수. 처음 보는 도메인이면 확인 카드 |
@@ -36,8 +36,8 @@
 이름이 앞, 설명은 선택이다. 이름은 env 이름 규칙(`[A-Z_][A-Z0-9_]*`, 64자까지)을 따른다.
 
 ```
-crew secret request NAME [--about "설명"] [--domain github.com ...] [--scope bot|group|all]
-                         [--user NAME_ID]
+crew secret request NAME [NAME ...] [--about "설명" ...] [--domain github.com ...]
+                         [--scope bot|group|all] [--user NAME_ID]
 crew secret list                     # 이 봇이 쓸 수 있는 시크릿: 이름 · 설명 · (아이디) · 범위 · 보관 위치 (값 없음)
 crew secret forget NAME
 crew secret fill NAME --url https://github.com/login [--user NAME_USER] [--user-selector …] [--pass-selector …]
@@ -46,17 +46,18 @@ crew secret curl NAME --header "Authorization: Bearer {NAME}" -- <curl 인자>
 ```
 
 - `request`는 카드가 닫힐 때까지 기다리고(`crew ask`처럼), 답은 `ok GITHUB_PW ready (this bot, kept until deleted) …`처럼 **값 없이** 온다. 이미 있으면 카드 없이 바로 같은 답.
-- `--scope`·`--domain`은 카드의 기본값일 뿐, 사용자가 카드에서 바꾼다. 보관 위치는 봇이 정하지 않는다(카드는 보관 안 함에서 시작).
-- `--user NAME_ID`는 같은 카드에 아이디 칸을 하나 더 둔다. 사이트가 있으면 둘이 계정이 된다. 아이디는 보여도 되는 값이라 가리기 대상이 아니다.
+- 이름 여럿은 한 카드의 여러 줄(KEY는 바꿀 수 없음, 설명·허용 도메인, VALUE 입력). `--about`은 순서대로 이름에 붙는다. 요청하지 않은 이름의 값은 데몬이 받지 않는다(KEY=VALUE 붙여넣기 분해는 창에서).
+- `--scope`·`--domain`은 카드의 기본값일 뿐, 사용자가 카드에서 바꾼다. 보관 여부는 봇이 정하지 않는다(카드는 보관 끔에서 시작).
+- `--user NAME_ID`는 값이 하나인 카드에 아이디 칸을 하나 더 둔다. 사이트가 있으면 둘이 계정이 된다. 아이디는 보여도 되는 값이라 가리기 대상이 아니다.
 
 ## 흐름
 
 ```
 봇: crew secret request GITHUB_PW --about "GitHub 비밀번호" --domain github.com
   → 데몬이 시크릿 카드를 띄움(데스크톱·휴대폰)
-     이름 · 설명 / (아이디) / 값(type=password) / 범위 / 보관(안 함·보관·키체인) / 허용 도메인
-  → 사용자가 입력 → 값은 SecretStore(메모리, 보관하면 secrets.enc 또는 Keychain)로만
-  → transcript: "🔒 GITHUB_PW · GitHub 비밀번호 입력됨"
+     이름 · 설명 · 허용 도메인 / (아이디) / 값(type=password) / 추가 설정: 보관 스위치 → 범위, 맥 키체인에도 저장
+  → 사용자가 입력 → 값은 SecretStore(메모리, 보관하면 secrets.enc, 사본을 고르면 Keychain도)로만
+  → 보관했으면 대화에 이벤트 줄 "🔒 github.com 저장됨"(1회용은 줄 없음)
   → 봇: "ok GITHUB_PW 준비됨 …"
 봇: crew secret fill GITHUB_PW --url https://github.com/login --user GITHUB_USER
   → 데몬이 범위·도메인 확인 → Playwright로 로그인 → 세션 파일 경로와 결과만 봇에게(가린 뒤)
@@ -88,17 +89,20 @@ crew secret curl NAME --header "Authorization: Bearer {NAME}" -- <curl 인자>
 
 ## 보관
 
-- 보관 안 함: 데몬 메모리에만. Crew가 다시 시작하면 사라진다.
-- 보관: `secrets.enc`(Crew 홈, 0600). 내용은 `{<범위>/<이름>: 값}`을 AES-256-GCM으로 암호화한 것(앞 12바이트 nonce). 키는 32바이트 난수로 Keychain(서비스 `Crew Secret`, 계정 `store-key`) 항목 하나에 있다. 키가 없거나 맞지 않으면 열지 않고 로그에 남긴다(값을 지어내지 않음). 보관한 것이 하나도 없으면 파일을 지운다.
-- 키체인에 기억하기: Keychain(서비스 `Crew Secret`, 계정 `<범위>/<이름>`) 항목마다 하나.
-- 이름·설명·범위·보관 위치·도메인·(계정의 아이디) 같은 메타는 `secrets.json`(0600, 비밀 값 없음). 데몬이 시작할 때 이것과 `secrets.enc`·Keychain에서 되살린다.
+- 1회용(보관 끔): 데몬 메모리에만, 요청한 봇 범위로. 그 봇의 턴이 끝나면(`turn_ended`) 지우고, Crew가 다시 시작해도 사라진다. 설정 목록에 나오지 않는다.
+- 보관(켬): `secrets.enc`(Crew 홈, 0600). 내용은 `{<범위>/<이름>: 값}`을 AES-256-GCM으로 암호화한 것(앞 12바이트 nonce). 키는 32바이트 난수로 Keychain(서비스 `Crew Secret`, 계정 `store-key`, 레이블 `Crew · secrets key`)에 있다. 키가 없거나 맞지 않으면 열지 않고 로그에 남긴다(값을 지어내지 않음). 보관한 것이 하나도 없으면 파일을 지운다.
+- 맥 키체인에도 저장: 보관에 더해 Keychain 항목 하나(서비스 `Crew Secret`, 계정 `<범위>/<이름>`, 레이블 `Crew · NAME`, 이 Mac에만, iCloud 동기화 안 함). 항목의 비밀번호는 값, 메모(comment)에는 이름·설명·범위·도메인(값 없음). 그래서 Crew 홈을 지워도 Crew가 시작할 때 키체인 사본에서 되살린다. 키체인 접근 앱에서 사본을 지우면 Crew는 자기 암호화 사본으로 계속 쓰고, 다음 시작부터 "키체인에도 저장됨"이 꺼진다. 서명이 바뀐 빌드는 macOS가 처음 한 번 키체인 접근을 물을 수 있다.
+- 이름·설명·범위·키체인 여부·도메인·(계정의 아이디)·마지막 활동 같은 메타는 `secrets.json`(0600, 비밀 값 없음).
 - 봇이 지워지면 그 봇 범위의 시크릿도 지운다.
-- 설정 › 시크릿: 시크릿과 계정 목록, 추가, 수정(설명·도메인·범위·보관 위치, 값 덮어쓰기), 삭제. 비밀 값은 다시 보여 주지 않는다. 계정의 아이디는 보인다.
-- 사용 기록: 이름·봇·시각·도우미·도메인만 남기고 값은 남기지 않는다.
+- 설정 › 시크릿: 보관한 것만. 계정(사이트·아이디·비밀번호)과 환경 값(이름·설명·허용 도메인)으로 나뉜다. 추가, 수정(설명·도메인·범위·키체인 사본, 값 덮어쓰기), 삭제. 비밀 값은 다시 보여 주지 않고, 계정의 아이디는 보인다. 설정에서 한 일은 대화에 남기지 않고 마지막 활동(`last_activity`: saved·updated·used, 시각·봇·도우미·도메인)에만 남긴다.
+
+## 대화에 남는 줄
+
+`ChatMessage.secret_event`(`SecretEvent`, 값 없음): `saved`(카드에서 보관해 저장), `deleted`(봇이 `crew secret forget`), `updated`, `used`(도우미가 씀: 어디에·가린 개수, 같은 턴은 한 줄로), `login_ok`·`login_failed`·`login_pending`(헤드리스 로그인 결과, 이름 대신 사이트). 1회용은 `saved` 없이 `used`/로그인 줄만. 거절(카드 닫기)은 줄 없이 카드 상태로만. `used`와 로그인 줄은 2단계 도우미가 남긴다.
 
 ## 데몬 인터페이스(3단계 UI용)
 
-창 명령(`api.ts`): `secretAnswer`(카드 답·닫기), `secretList`(시크릿·계정 목록), `secretPut`(설정에서 추가·수정, 값 없으면 그대로), `secretUpdate`(보관 위치 바꾸기, 계정은 같이), `secretForget`, `accountPut`(계정 추가·수정, 비밀번호 없으면 그대로), `accountForget`. 휴대폰 웹도 같은 명령(`/api/invoke`). 타입은 `types.ts`의 `SecretCard`·`SecretInfo`·`AccountInfo`·`SecretStorage`.
+창 명령(`api.ts`): `secretAnswer`(카드 답·닫기, 줄마다 값), `secretList`(보관한 시크릿·계정 목록), `secretPut`(설정에서 추가·수정, 값 없으면 그대로), `secretUpdate`(키체인 사본 켜고 끄기, 계정은 같이), `secretForget`, `accountPut`(계정 추가·수정, 비밀번호 없으면 그대로), `accountForget`. 휴대폰 웹도 같은 명령(`/api/invoke`). 타입은 `types.ts`의 `SecretCard`·`SecretField`·`SecretEvent`·`SecretInfo`·`AccountInfo`·`SecretStorage`.
 
 ## 위험과 완화
 
@@ -112,7 +116,7 @@ crew secret curl NAME --header "Authorization: Bearer {NAME}" -- <curl 인자>
 
 ## 단계
 
-1. 데몬: `SecretStore`(메모리, 암호화 파일 보관, Keychain 항목, 범위, 계정) + 시크릿 카드 프로토콜 + `crew secret request/list/forget` + 설정용 목록·수정 API + 가리기 지점 전부.
+1. 데몬: `SecretStore`(1회용 메모리, 암호화 파일 보관, Keychain 사본, 범위, 계정, 이벤트 줄) + 시크릿 카드 프로토콜 + `crew secret request/list/forget` + 설정용 목록·수정 API + 가리기 지점 전부.
 2. 도우미: `fill`(Playwright 실행, 허용 도메인, 세션 파일), `git-credential`, `curl`.
 3. UI: 시크릿 카드, 설정 › 시크릿(디자이너 시안).
 

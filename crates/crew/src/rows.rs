@@ -181,6 +181,7 @@ mod tests {
             approval: None,
             choice: None,
             secret: None,
+            secret_event: None,
             mention: false,
             answer: false,
         }

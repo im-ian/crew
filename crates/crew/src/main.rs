@@ -185,12 +185,15 @@ enum SecretCmd {
     /// Put up a card for the user to type a secret into, and wait. Prints
     /// that it is ready, never the value. One already saved answers at once
     Request {
-        /// The env name, like GITHUB_PW
-        name: String,
-        /// What it is for the user, shown after the name: "GitHub 비밀번호"
-        #[arg(long)]
-        about: Option<String>,
-        /// Also ask for a login id on the same card, saved under this name
+        /// The env names, like GITHUB_PW. Several make one card, a row each
+        #[arg(required = true)]
+        names: Vec<String>,
+        /// What one is for the user, shown after its name: "GitHub 비밀번호".
+        /// The first --about goes with the first name, and so on
+        #[arg(long = "about")]
+        abouts: Vec<String>,
+        /// Also ask for a login id above the one value, saved under this
+        /// name. With a --domain the two make an account
         #[arg(long)]
         user: Option<String>,
         /// A site it may be used on, like github.com. Repeat for more
@@ -1041,8 +1044,8 @@ fn run_show(path: String, agent: Option<String>) -> anyhow::Result<()> {
 fn run_secret(cmd: SecretCmd) -> anyhow::Result<()> {
     match cmd {
         SecretCmd::Request {
-            name,
-            about,
+            names,
+            abouts,
             user,
             domains,
             scope,
@@ -1052,8 +1055,8 @@ fn run_secret(cmd: SecretCmd) -> anyhow::Result<()> {
             connect_for_tell()?;
             let req = Request::SecretRequest {
                 agent,
-                name,
-                about,
+                names,
+                abouts,
                 user,
                 domains,
                 scope,
@@ -1115,7 +1118,12 @@ fn secret_row(s: &crate::secrets::SecretInfo) -> String {
     if let Some(user) = &s.shown {
         row.push_str(&format!(" · {user}"));
     }
-    row.push_str(&format!(" · {} · {}", s.scope.key(), s.storage.as_str()));
+    row.push_str(&format!(" · {}", s.scope.key()));
+    row.push_str(match (s.storage, s.keychain) {
+        (crate::secrets::Storage::Memory, _) => " · this turn only",
+        (_, true) => " · kept, with a Keychain copy",
+        (_, false) => " · kept",
+    });
     if !s.domains.is_empty() {
         row.push_str(&format!(" · {}", s.domains.join(", ")));
     }
@@ -1744,9 +1752,9 @@ mod tests {
         ])
         .cmd
         {
-            Some(Cmd::Secret(SecretCmd::Request { name, about, user, domains, scope, .. })) => {
-                assert_eq!(name, "GITHUB_PW");
-                assert_eq!(about.as_deref(), Some("GitHub 비밀번호"));
+            Some(Cmd::Secret(SecretCmd::Request { names, abouts, user, domains, scope, .. })) => {
+                assert_eq!(names, vec!["GITHUB_PW".to_string()]);
+                assert_eq!(abouts, vec!["GitHub 비밀번호".to_string()]);
                 assert_eq!(user.as_deref(), Some("GITHUB_USER"));
                 assert_eq!(domains, vec!["github.com".to_string(), "api.github.com".to_string()]);
                 assert_eq!(scope.as_deref(), Some("group"));
@@ -1754,10 +1762,13 @@ mod tests {
             _ => panic!("not a secret request"),
         }
         assert!(Cli::try_parse_from(["crew", "secret", "request"]).is_err());
-        assert!(matches!(
-            parse_ok(&["crew", "secret", "request", "TOKEN"]).cmd,
-            Some(Cmd::Secret(SecretCmd::Request { about: None, .. }))
-        ));
+        match parse_ok(&["crew", "secret", "request", "API_KEY", "API_SECRET", "--about", "키", "--about", "비밀"]).cmd {
+            Some(Cmd::Secret(SecretCmd::Request { names, abouts, .. })) => {
+                assert_eq!(names, vec!["API_KEY".to_string(), "API_SECRET".to_string()]);
+                assert_eq!(abouts, vec!["키".to_string(), "비밀".to_string()]);
+            }
+            _ => panic!("not a secret request"),
+        }
         assert!(matches!(parse_ok(&["crew", "secret", "list"]).cmd, Some(Cmd::Secret(SecretCmd::List { .. }))));
         assert!(matches!(
             parse_ok(&["crew", "secret", "forget", "TOKEN"]).cmd,
@@ -1772,14 +1783,15 @@ mod tests {
             about: Some("GitHub 비밀번호".into()),
             scope: crate::secrets::Scope::Bot("b1".into()),
             storage: crate::secrets::Storage::Saved,
+            keychain: true,
             domains: vec!["github.com".into()],
             created_at: 0,
             short: false,
             shown: None,
             account: None,
-            last_used: None,
+            last_activity: None,
         });
-        assert_eq!(row, "GITHUB_PW · GitHub 비밀번호 · bot/b1 · saved · github.com");
+        assert_eq!(row, "GITHUB_PW · GitHub 비밀번호 · bot/b1 · kept, with a Keychain copy · github.com");
     }
 
     fn asks(args: &[&str]) -> anyhow::Result<Vec<AskQuestion>> {

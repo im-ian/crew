@@ -317,42 +317,72 @@ export type ChoiceQuestion = {
 export type SecretScope = { kind: "bot"; id: string } | { kind: "group"; id: string } | { kind: "all" };
 
 /**
- * Where a value is kept. `memory`: gone when Crew restarts (one-off).
- * `saved`: an encrypted file in the Crew home, its key in the Keychain.
- * `keychain`: a Keychain item of its own. Kept ones stay until deleted.
+ * Where a value is kept. `memory`: not kept, a one-off for the asking bot
+ * that goes when its turn ends. `saved`: kept until deleted, encrypted in the
+ * Crew home (its key in the Keychain); `keychain` adds a Keychain copy.
  */
-export type SecretStorage = "memory" | "saved" | "keychain";
+export type SecretStorage = "memory" | "saved";
 
-/**
- * A secret card in a chat: what a bot asked for and, once saved, how it is
- * kept. Never holds a value. Show the name first, then `about`.
- */
+/** One row of a secret card. Show the name first, then `about`. */
+export type SecretField = {
+  /** `GITHUB_PW`, an env name. It cannot be changed on the card. */
+  name: string;
+  /** `GitHub 비밀번호`. */
+  about?: string | null;
+  domains: string[];
+};
+
+/** A secret card in a chat: what a bot asked for and, once saved, how it is kept. Never holds a value. */
 export type SecretCard = {
   id: string;
-  /** `GITHUB_PW`, an env name. */
-  name: string;
-  /** `GitHub 비밀번호`, shown after the name. */
-  about?: string | null;
-  /** When set, a login-id field above the value, saved under this name. With a site, the two make an account. */
+  /** One row per name the bot asked for, each with a value to type. */
+  fields: SecretField[];
+  /** When set, a login-id field above the one value, saved under this name. With a site, the two make an account. */
   user?: string | null;
-  domains: string[];
-  /** `bot`, `group`, or `all`: what the card starts on, then what was picked. */
+  /** Kept only: `bot`, `group`, or `all`. A one-off is always the asking bot's. */
   scope: "bot" | "group" | "all";
   /** The bot's group, when it is in one; `group` is offered only then. */
   group?: string | null;
-  /** What the card starts on (`memory`), then what was picked. */
+  /** `memory` until the user turns keeping on. */
   storage: SecretStorage;
+  /** Kept only: a Keychain copy too. */
+  keychain: boolean;
   state: "pending" | "saved" | "closed";
-  /** Once saved: shorter than output masking looks for (under 6 characters). */
-  short?: boolean;
+  /** Once saved: names whose values are under 6 characters, so output masking does not look for them. */
+  short?: string[];
 };
 
-/** A saved secret, without its value. */
+/** A line in a chat about a secret. Never a value. */
+export type SecretEvent = {
+  kind: "saved" | "deleted" | "updated" | "used" | "login_ok" | "login_failed" | "login_pending";
+  names: string[];
+  /** A login's site, shown instead of the names. */
+  site?: string | null;
+  /** `bot/<id>`, `group/<id>`, `all`. */
+  scope?: string | null;
+  keychain: boolean;
+  at: number;
+  /** For a use: where (`git github.com`). */
+  detail?: string | null;
+  /** For a use: how many values were masked in what came back. */
+  masked?: number | null;
+};
+
+export type SecretActivity = {
+  kind: "saved" | "updated" | "used";
+  at: number;
+  agent?: string | null;
+  how?: string | null;
+  domain?: string | null;
+};
+
+/** A kept secret, without its value. */
 export type SecretInfo = {
   name: string;
   about?: string | null;
   scope: SecretScope;
   storage: SecretStorage;
+  keychain: boolean;
   domains: string[];
   created_at: number;
   short: boolean;
@@ -360,7 +390,7 @@ export type SecretInfo = {
   shown?: string | null;
   /** The account it is part of: that account's password name. */
   account?: string | null;
-  last_used?: { at: number; agent: string; how: string; domain?: string | null } | null;
+  last_activity?: SecretActivity | null;
 };
 
 /** A login: a site, an id that may be shown, and a password never shown again. */
@@ -370,13 +400,13 @@ export type AccountInfo = {
   domains: string[];
   about?: string | null;
   scope: SecretScope;
-  storage: SecretStorage;
+  keychain: boolean;
   /** `GITHUB_ID` and its value. */
   user_name: string;
   user: string;
   /** `GITHUB_PW`. */
   pass_name: string;
-  last_used?: { at: number; agent: string; how: string; domain?: string | null } | null;
+  last_activity?: SecretActivity | null;
 };
 
 export type ChoiceCard = {
@@ -408,6 +438,8 @@ export type ChatMessage = {
   choice?: ChoiceCard | null;
   /** A secret card (docs/design/secrets.md). Never holds a value. */
   secret?: SecretCard | null;
+  /** A line about a secret: saved, deleted, used, a login. */
+  secret_event?: SecretEvent | null;
   /** Sent receipt of a user's @mention, in chats an older Crew wrote (it passed mentions on). A side chat leaves that sentence where it was typed. */
   mention?: boolean;
   /** A question card's answer, sent on as the user's line. The card shows it, so the thread does not. */

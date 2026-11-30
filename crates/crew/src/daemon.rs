@@ -1160,8 +1160,8 @@ fn late_answer(agent: &str, choice_id: &str, ev: Event) {
 
 /// What a bot asked for with `crew secret request`.
 struct SecretAsk {
-    name: String,
-    about: Option<String>,
+    names: Vec<String>,
+    abouts: Vec<String>,
     user: Option<String>,
     domains: Vec<String>,
     scope: Option<String>,
@@ -1169,11 +1169,12 @@ struct SecretAsk {
 
 /// What the user typed into a secret card.
 struct SecretTyped {
-    value: crate::protocol::SecretValue,
+    values: Vec<crate::protocol::SecretValue>,
     user_value: Option<crate::protocol::SecretValue>,
     scope: String,
     storage: String,
-    domains: Vec<String>,
+    keychain: bool,
+    domains: Vec<Vec<String>>,
 }
 
 enum SecretStart {
@@ -1191,8 +1192,8 @@ fn parse_scope_key(key: &str) -> anyhow::Result<crate::secrets::Scope> {
     crate::secrets::Scope::parse_key(key).with_context(|| format!("no such scope {key:?}: bot/<id>, group/<id>, or all"))
 }
 
-/// What the bot reads once a secret is there. Never the value.
-fn secret_ready_line(info: &crate::secrets::SecretInfo, user: Option<&str>) -> String {
+/// What the bot reads once its secrets are there. Never a value.
+fn secret_ready_line(names: &[String], info: &crate::secrets::SecretInfo) -> String {
     use crate::secrets::{Scope, Storage};
     let scope = match &info.scope {
         Scope::Bot(_) => "this bot".to_string(),
@@ -1200,13 +1201,12 @@ fn secret_ready_line(info: &crate::secrets::SecretInfo, user: Option<&str>) -> S
         Scope::All => "every bot".to_string(),
     };
     let kept = match info.storage {
-        Storage::Memory => "until Crew restarts",
-        Storage::Saved | Storage::Keychain => "kept until deleted",
+        Storage::Memory => "for this turn only",
+        Storage::Saved => "kept until deleted",
     };
-    let user = user.map(|u| format!(" and {u}")).unwrap_or_default();
     format!(
-        "ok {}{user} ready ({scope}, {kept}). You never get the value: Crew's own helpers use it by name.",
-        info.name
+        "ok {} ready ({scope}, {kept}). You never get the values: Crew's own helpers use them by name.",
+        names.join(" and ")
     )
 }
 
@@ -1218,35 +1218,59 @@ fn start_secret(agent: &str, asked: SecretAsk) -> anyhow::Result<SecretStart> {
     if crate::remote::is_remote(agent) {
         anyhow::bail!("secrets stay on this Mac; a bot on another one cannot ask for them");
     }
-    check_name(&asked.name)?;
-    if let Some(user) = &asked.user {
-        check_name(user)?;
-        if *user == asked.name {
-            anyhow::bail!("--user needs a name of its own");
+    if asked.names.is_empty() {
+        anyhow::bail!("name at least one secret, like GITHUB_PW");
+    }
+    let mut seen = HashSet::new();
+    for name in asked.names.iter().chain(asked.user.iter()) {
+        check_name(name)?;
+        if !seen.insert(name.clone()) {
+            anyhow::bail!("{name} is asked for twice");
         }
+    }
+    if asked.user.is_some() && asked.names.len() > 1 {
+        anyhow::bail!("--user goes with one name: the password");
+    }
+    if asked.abouts.len() > asked.names.len() {
+        anyhow::bail!("more --about than names");
     }
     let domains = clean_domains(&asked.domains)?;
     let group = secret_group(agent);
     let scope = asked.scope.unwrap_or_else(|| "bot".into());
     Scope::for_agent(&scope, agent, group.as_deref())?;
     let visible = crate::secrets::read_store(|s| s.visible(agent, group.as_deref()));
-    let have = |name: &str| visible.iter().find(|i| i.name == name);
-    if let Some(info) = have(&asked.name) {
-        if asked.user.as_deref().is_none_or(|u| have(u).is_some()) {
-            return Ok(SecretStart::Ready(secret_ready_line(info, asked.user.as_deref())));
-        }
+    let all: Vec<String> = asked.names.iter().chain(asked.user.iter()).cloned().collect();
+    let found: Vec<&crate::secrets::SecretInfo> = all
+        .iter()
+        .filter_map(|n| visible.iter().find(|i| &i.name == n))
+        .collect();
+    if found.len() == all.len() {
+        return Ok(SecretStart::Ready(secret_ready_line(&all, found[0])));
     }
+    let fields = asked
+        .names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| crate::protocol::SecretField {
+            name: name.clone(),
+            about: asked
+                .abouts
+                .get(i)
+                .map(|a| a.trim().to_string())
+                .filter(|a| !a.is_empty()),
+            domains: domains.clone(),
+        })
+        .collect();
     let card = crate::protocol::SecretCard {
         id: String::new(),
-        name: asked.name,
-        about: asked.about.map(|a| a.trim().to_string()).filter(|a| !a.is_empty()),
+        fields,
         user: asked.user,
-        domains,
         scope,
         group,
         storage: "memory".into(),
+        keychain: false,
         state: crate::protocol::SecretCardState::Pending,
-        short: false,
+        short: Vec::new(),
     };
     let msg = crate::transcript::attach_secret(agent, card);
     let Some(card) = msg.secret else {
@@ -1256,7 +1280,7 @@ fn start_secret(agent: &str, asked: SecretAsk) -> anyhow::Result<SecretStart> {
     let mut waiters = ask_waiters().lock().expect("ask waiters");
     if let Some(previous) = waiters.insert(card.id.clone(), tx) {
         waiters.insert(card.id.clone(), previous);
-        anyhow::bail!("the card for {} is already waiting for the user", card.name);
+        anyhow::bail!("this secret card is already waiting for the user");
     }
     Ok(SecretStart::Opened(card.id, rx))
 }
@@ -1270,10 +1294,11 @@ fn answer_secret(agent: &str, message_id: &str, typed: SecretTyped, closed: bool
     if card.state != SecretCardState::Pending {
         anyhow::bail!("that secret card is already done");
     }
+    let names: Vec<String> = card.fields.iter().map(|f| f.name.clone()).chain(card.user.clone()).collect();
     if closed {
         card.state = SecretCardState::Closed;
         crate::transcript::set_secret(agent, message_id, card.clone());
-        let line = format!("The user closed the card for {} without entering it.", card.name);
+        let line = format!("The user closed the card for {} without entering it.", names.join(" and "));
         if let Some(tx) = take_ask(&card.id) {
             if tx.send(Event::Error { message: line.clone() }).is_ok() {
                 return Ok(());
@@ -1281,89 +1306,119 @@ fn answer_secret(agent: &str, message_id: &str, typed: SecretTyped, closed: bool
         }
         return send_answer(agent, &line, &line);
     }
-    if typed.value.0.is_empty() {
-        anyhow::bail!("{} is empty", card.name);
+    if typed.values.len() != card.fields.len() {
+        anyhow::bail!("the card has {} values; {} came", card.fields.len(), typed.values.len());
+    }
+    for (field, value) in card.fields.iter().zip(&typed.values) {
+        if value.0.is_empty() {
+            anyhow::bail!("{} is empty", field.name);
+        }
     }
     let user_value = match (&card.user, typed.user_value) {
         (Some(_), Some(v)) if !v.0.trim().is_empty() => Some(v),
         (Some(user), _) => anyhow::bail!("{user} is empty"),
         (None, _) => None,
     };
-    let group = secret_group(agent);
-    let scope_kind = if typed.scope.is_empty() { card.scope.clone() } else { typed.scope };
-    let scope = Scope::for_agent(&scope_kind, agent, group.as_deref())?;
     let storage = Storage::parse(&typed.storage)?;
-    let domains = clean_domains(&typed.domains)?;
+    let group = secret_group(agent);
+    // A one-off is the asking bot's, in memory, for this turn.
+    let (scope_kind, scope, keychain) = match storage {
+        Storage::Memory => ("bot".to_string(), Scope::Bot(agent.into()), false),
+        Storage::Saved => {
+            let kind = if typed.scope.is_empty() { card.scope.clone() } else { typed.scope };
+            let scope = Scope::for_agent(&kind, agent, group.as_deref())?;
+            (kind, scope, typed.keychain)
+        }
+    };
+    let mut domains = Vec::new();
+    for (i, field) in card.fields.iter().enumerate() {
+        domains.push(match typed.domains.get(i) {
+            Some(d) => clean_domains(d)?,
+            None => field.domains.clone(),
+        });
+    }
     let now = now_ms();
-    let info = crate::secrets::with_store(|s, v| {
-        match (&card.user, user_value) {
-            // An id and a password: one account under its site.
-            (Some(user_name), Some(user)) if !domains.is_empty() => {
-                s.put_account(
-                    NewAccount {
-                        domains: domains.clone(),
-                        about: card.about.clone(),
-                        scope: scope.clone(),
-                        storage,
-                        user_name: user_name.clone(),
-                        user: user.0.to_string(),
-                        pass_name: card.name.clone(),
-                        pass: Some(typed.value.0),
-                    },
-                    None,
-                    now,
-                    v,
-                )?;
-            }
-            (user_name, user) => {
-                s.put(
-                    NewSecret {
-                        name: card.name.clone(),
-                        about: card.about.clone(),
-                        scope: scope.clone(),
-                        storage,
-                        domains: domains.clone(),
-                        value: typed.value.0,
-                        shown: false,
-                        account: None,
-                    },
-                    now,
-                    v,
-                )?;
-                if let (Some(name), Some(user)) = (user_name, user) {
-                    s.put(
-                        NewSecret {
-                            name: name.clone(),
-                            about: card.about.clone(),
+    let infos = crate::secrets::with_store(|s, v| {
+        let mut infos = Vec::new();
+        let mut values = typed.values.into_iter();
+        for (i, field) in card.fields.iter().enumerate() {
+            let value = values.next().expect("checked above").0;
+            match (&card.user, &user_value) {
+                // An id and a password under a site: one account.
+                (Some(user_name), Some(user)) if !domains[i].is_empty() => {
+                    s.put_account(
+                        NewAccount {
+                            domains: domains[i].clone(),
+                            about: field.about.clone(),
                             scope: scope.clone(),
                             storage,
-                            domains: domains.clone(),
-                            value: user.0,
-                            shown: true,
-                            account: None,
+                            keychain,
+                            user_name: user_name.clone(),
+                            user: user.0.to_string(),
+                            pass_name: field.name.clone(),
+                            pass: Some(value),
+                            agent: Some(agent.into()),
                         },
+                        None,
                         now,
                         v,
                     )?;
                 }
+                (user_name, user) => {
+                    let shared = |name: String, value, shown| NewSecret {
+                        name,
+                        about: field.about.clone(),
+                        scope: scope.clone(),
+                        storage,
+                        keychain,
+                        domains: domains[i].clone(),
+                        value,
+                        shown,
+                        account: None,
+                        agent: Some(agent.into()),
+                    };
+                    s.put(shared(field.name.clone(), value, false), now, v)?;
+                    if let (Some(name), Some(user)) = (user_name, user) {
+                        s.put(shared(name.clone(), user.0.clone(), true), now, v)?;
+                    }
+                }
             }
+            let info = s
+                .visible(agent, group.as_deref())
+                .into_iter()
+                .find(|i| i.name == field.name && i.scope == scope)
+                .context("the secret was not saved")?;
+            infos.push(info);
         }
-        Ok(s.visible(agent, group.as_deref())
-            .into_iter()
-            .find(|i| i.name == card.name && i.scope == scope)
-            .context("the secret was not saved")?)
+        Ok(infos)
     })?;
     card.state = SecretCardState::Saved;
     card.scope = scope_kind;
     card.storage = storage.as_str().into();
-    card.domains = info.domains.clone();
-    card.short = info.short;
+    card.keychain = keychain;
+    for (field, d) in card.fields.iter_mut().zip(domains) {
+        field.domains = d;
+    }
+    card.short = infos.iter().filter(|i| i.short).map(|i| i.name.clone()).collect();
     crate::transcript::set_secret(agent, message_id, card.clone());
-    let text = secret_ready_line(&info, card.user.as_deref());
-    let shown = match &card.about {
-        Some(about) => format!("🔒 {} · {about}", card.name),
-        None => format!("🔒 {}", card.name),
-    };
+    if storage == Storage::Saved {
+        let site = card.user.as_ref().and(card.fields.first()).and_then(|f| f.domains.first().cloned());
+        crate::transcript::push_secret_event(
+            agent,
+            crate::protocol::SecretEvent {
+                kind: "saved".into(),
+                names: names.clone(),
+                site,
+                scope: Some(scope.key()),
+                keychain,
+                at: now,
+                detail: None,
+                masked: None,
+            },
+        );
+    }
+    let text = secret_ready_line(&names, &infos[0]);
+    let shown = format!("🔒 {}", names.join(", "));
     if let Some(tx) = take_ask(&card.id) {
         if tx.send(Event::Answered { text: text.clone() }).is_ok() {
             return Ok(());
@@ -1387,8 +1442,11 @@ fn secret_list(agent: Option<&str>) -> anyhow::Result<Event> {
     }))
 }
 
-fn secret_forget(name: &str, agent: Option<&str>, scope: Option<&str>) -> anyhow::Result<()> {
-    let scope = match (scope, agent) {
+/// From a bot (`agent`): its own name, said in its chat. From Settings
+/// (`scope`): exactly that one, not said in a chat.
+fn secret_forget(name: &str, agent: Option<&str>, scope_key: Option<&str>) -> anyhow::Result<()> {
+    let from_bot = scope_key.is_none();
+    let scope = match (scope_key, agent) {
         (Some(key), _) => parse_scope_key(key)?,
         (None, Some(a)) => {
             let group = secret_group(a);
@@ -1404,27 +1462,40 @@ fn secret_forget(name: &str, agent: Option<&str>, scope: Option<&str>) -> anyhow
     if !gone {
         anyhow::bail!("no secret {name} at {}", scope.key());
     }
+    if let (true, Some(a)) = (from_bot, agent) {
+        crate::transcript::push_secret_event(
+            a,
+            crate::protocol::SecretEvent {
+                kind: "deleted".into(),
+                names: vec![name.to_string()],
+                site: None,
+                scope: Some(scope.key()),
+                keychain: false,
+                at: crate::secrets::now_ms(),
+                detail: None,
+                masked: None,
+            },
+        );
+    }
     Ok(())
 }
 
-fn secret_move(name: &str, scope: &str, storage: &str) -> anyhow::Result<crate::secrets::SecretInfo> {
+fn secret_keychain(name: &str, scope: &str, on: bool) -> anyhow::Result<crate::secrets::SecretInfo> {
     let scope = parse_scope_key(scope)?;
-    let storage = crate::secrets::Storage::parse(storage)?;
-    crate::secrets::with_store(|s, v| s.set_storage(&scope, name, storage, v))
+    crate::secrets::with_store(|s, v| s.set_keychain(&scope, name, on, v))
 }
 
-/// Settings adds a secret, or writes over one. Without a value, the one it
-/// has is kept.
+/// Settings adds a kept secret, or writes over one. Without a value, the one
+/// it has is kept.
 fn secret_put(
     name: String,
     scope: &str,
     about: Option<String>,
-    storage: &str,
+    keychain: bool,
     domains: &[String],
     value: Option<crate::protocol::SecretValue>,
 ) -> anyhow::Result<crate::secrets::SecretInfo> {
     let scope = parse_scope_key(scope)?;
-    let storage = crate::secrets::Storage::parse(storage)?;
     let domains = crate::secrets::clean_domains(domains)?;
     let now = crate::secrets::now_ms();
     crate::secrets::with_store(|s, v| {
@@ -1439,11 +1510,13 @@ fn secret_put(
                 name,
                 about,
                 scope,
-                storage,
+                storage: crate::secrets::Storage::Saved,
+                keychain,
                 domains,
                 value,
                 shown: false,
                 account: None,
+                agent: None,
             },
             now,
             v,
@@ -4261,14 +4334,14 @@ async fn handle_client(
                 }
                 if let Request::SecretRequest {
                     agent,
-                    name,
-                    about,
+                    names,
+                    abouts,
                     user,
                     domains,
                     scope,
                 } = req
                 {
-                    let asked = SecretAsk { name, about, user, domains, scope };
+                    let asked = SecretAsk { names, abouts, user, domains, scope };
                     match start_secret(&agent, asked) {
                         Err(err) => {
                             write_event(&mut write, &Event::Error { message: err.to_string() }).await?;
@@ -4523,14 +4596,15 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
         Request::SecretAnswer {
             agent,
             message_id,
-            value,
+            values,
             user_value,
             scope,
             storage,
+            keychain,
             domains,
             closed,
         } => {
-            let typed = SecretTyped { value, user_value, scope, storage, domains };
+            let typed = SecretTyped { values, user_value, scope, storage, keychain, domains };
             match answer_secret(&agent, &message_id, typed, closed) {
                 Ok(()) => vec![Event::Ok],
                 Err(err) => vec![Event::Error { message: err.to_string() }],
@@ -4546,27 +4620,29 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
                 Err(err) => vec![Event::Error { message: err.to_string() }],
             }
         }
-        Request::SecretUpdate { name, scope, storage } => match secret_move(&name, &scope, &storage) {
+        Request::SecretUpdate { name, scope, keychain } => match secret_keychain(&name, &scope, keychain) {
             Ok(secret) => vec![Event::Secret { secret }],
             Err(err) => vec![Event::Error { message: err.to_string() }],
         },
-        Request::SecretPut { name, scope, about, storage, domains, value } => {
-            match secret_put(name, &scope, about, &storage, &domains, value) {
+        Request::SecretPut { name, scope, about, keychain, domains, value } => {
+            match secret_put(name, &scope, about, keychain, &domains, value) {
                 Ok(secret) => vec![Event::Secret { secret }],
                 Err(err) => vec![Event::Error { message: err.to_string() }],
             }
         }
-        Request::AccountPut { old, domains, about, scope, storage, user_name, user, pass_name, pass } => {
+        Request::AccountPut { old, domains, about, scope, keychain, user_name, user, pass_name, pass } => {
             let put = || -> anyhow::Result<crate::secrets::AccountInfo> {
                 let new = crate::secrets::NewAccount {
                     domains: crate::secrets::clean_domains(&domains)?,
                     about,
                     scope: parse_scope_key(&scope)?,
-                    storage: crate::secrets::Storage::parse(&storage)?,
+                    storage: crate::secrets::Storage::Saved,
+                    keychain,
                     user_name,
                     user,
                     pass_name,
                     pass: pass.map(|p| p.0),
+                    agent: None,
                 };
                 let now = crate::secrets::now_ms();
                 crate::secrets::with_store(|s, v| s.put_account(new, old.as_deref(), now, v))
@@ -6734,6 +6810,8 @@ pub(crate) fn turn_ended(id: &str) {
     }
     wake_asker(id);
     crate::transcript::set_peer(id, None);
+    // What the user gave only for this turn goes with it.
+    crate::secrets::end_turn(id);
 }
 
 /// A bot that asked `id` with `crew tell` is waiting on the answer, so the
@@ -7830,6 +7908,7 @@ mod daemon_tests {
             approval: None,
             choice: None,
             secret: None,
+            secret_event: None,
             mention: false,
             answer: false,
         }
@@ -9892,8 +9971,8 @@ EOF"#,
         start_secret(
             bot,
             SecretAsk {
-                name: name.into(),
-                about: Some("GitHub 비밀번호".into()),
+                names: vec![name.into()],
+                abouts: vec!["GitHub 비밀번호".into()],
                 user: Some(format!("{name}_USER")),
                 domains: vec!["https://github.com/login".into()],
                 scope: None,
@@ -9911,11 +9990,12 @@ EOF"#,
 
     fn typed(value: &str, user: &str) -> SecretTyped {
         SecretTyped {
-            value: crate::protocol::SecretValue::new(value),
+            values: vec![crate::protocol::SecretValue::new(value)],
             user_value: Some(crate::protocol::SecretValue::new(user)),
             scope: String::new(),
             storage: "saved".into(),
-            domains: vec!["github.com".into()],
+            keychain: false,
+            domains: vec![vec!["github.com".into()]],
         }
     }
 
@@ -9935,20 +10015,29 @@ EOF"#,
             };
             let row = secret_row(&bot, &card_id);
             let card = row.secret.clone().unwrap();
-            assert_eq!(card.name, name);
-            assert_eq!(card.about.as_deref(), Some("GitHub 비밀번호"));
+            assert_eq!(card.fields.len(), 1);
+            assert_eq!(card.fields[0].name, name);
+            assert_eq!(card.fields[0].about.as_deref(), Some("GitHub 비밀번호"));
+            assert_eq!(card.fields[0].domains, vec!["github.com".to_string()]);
             assert_eq!(card.scope, "bot");
             assert_eq!(card.storage, "memory");
-            assert_eq!(card.domains, vec!["github.com".to_string()]);
 
             answer_secret(&bot, &row.id, typed(value, login), false).unwrap();
             let Ok(Event::Answered { text }) = rx.blocking_recv() else {
                 panic!("the waiting request heard nothing");
             };
-            assert_eq!(text, format!("ok {name} and {name}_USER ready (this bot, kept until deleted). You never get the value: Crew's own helpers use it by name."));
+            assert_eq!(text, format!("ok {name} and {name}_USER ready (this bot, kept until deleted). You never get the values: Crew's own helpers use them by name."));
             let saved = secret_row(&bot, &card_id).secret.unwrap();
             assert_eq!(saved.state, crate::protocol::SecretCardState::Saved);
             assert_eq!(saved.storage, "saved");
+            // A line says it was saved: for a login, by its site.
+            let event = crate::transcript::messages(&bot)
+                .into_iter()
+                .find_map(|m| m.secret_event)
+                .expect("a saved line");
+            assert_eq!(event.kind, "saved");
+            assert_eq!(event.site.as_deref(), Some("github.com"));
+            assert_eq!(event.names, vec![name.clone(), format!("{name}_USER")]);
             // An id and a password under a site: one account. The id may be shown.
             let accounts = crate::secrets::read_store(|s| s.accounts());
             let acct = accounts.iter().find(|a| a.pass_name == name).expect("an account");
@@ -10036,6 +10125,101 @@ EOF"#,
         });
     }
 
+    /// Not kept: the asking bot's alone whatever the card said, never on
+    /// disk or in Settings, no saved line, and gone when the turn ends.
+    #[test]
+    fn a_one_off_secret_is_the_bots_for_this_turn() {
+        paths::testing::with_home("secret-once", || {
+            let bot = test_id("secret-once");
+            fake_bot(&bot, "");
+            let SecretStart::Opened(card_id, rx) = start_secret(
+                &bot,
+                SecretAsk {
+                    names: vec!["API_KEY".into(), "API_SECRET".into()],
+                    abouts: vec!["키".into()],
+                    user: None,
+                    domains: vec!["api.example.com".into()],
+                    scope: Some("all".into()),
+                },
+            )
+            .unwrap() else {
+                panic!("a card should open");
+            };
+            let row = secret_row(&bot, &card_id);
+            let card = row.secret.clone().unwrap();
+            assert_eq!(card.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["API_KEY", "API_SECRET"]);
+            assert_eq!(card.fields[0].about.as_deref(), Some("키"));
+            assert_eq!(card.fields[1].about, None);
+            let typed = SecretTyped {
+                values: vec![
+                    crate::protocol::SecretValue::new("once-key-value-1"),
+                    crate::protocol::SecretValue::new("once-secret-value-2"),
+                ],
+                user_value: None,
+                scope: "all".into(),
+                storage: "memory".into(),
+                keychain: true,
+                domains: vec![],
+            };
+            answer_secret(&bot, &row.id, typed, false).unwrap();
+            let Ok(Event::Answered { text }) = rx.blocking_recv() else {
+                panic!("the waiting request heard nothing");
+            };
+            assert!(text.contains("API_KEY and API_SECRET ready (this bot, for this turn only)"), "{text}");
+            let saved = secret_row(&bot, &card_id).secret.unwrap();
+            assert_eq!((saved.scope.as_str(), saved.storage.as_str(), saved.keychain), ("bot", "memory", false));
+            assert!(crate::transcript::messages(&bot).iter().all(|m| m.secret_event.is_none()), "a one-off is not said saved");
+            // Not in Settings, not on disk; only this bot may use it.
+            assert!(crate::secrets::read_store(|s| s.all()).iter().all(|i| i.name != "API_KEY"));
+            assert!(crate::secrets::with_store(|s, _| s.take_for_use("another-bot", None, "API_KEY", "t", None, 0)).is_err());
+            let (_, got) = crate::secrets::with_store(|s, _| s.take_for_use(&bot, None, "API_SECRET", "t", None, 0)).unwrap();
+            assert_eq!(got.as_str(), "once-secret-value-2");
+            for entry in fs::read_dir(paths::home_dir()).unwrap().flatten() {
+                if entry.path().is_file() {
+                    let bytes = fs::read(entry.path()).unwrap();
+                    assert!(!String::from_utf8_lossy(&bytes).contains("once-key-value-1"), "{}", entry.path().display());
+                }
+            }
+            // The turn ends: they go.
+            turn_ended(&bot);
+            assert!(crate::secrets::read_store(|s| s.visible(&bot, None)).is_empty());
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// A bot's own `crew secret forget` is said in its chat as deleted.
+    #[test]
+    fn a_bot_forgetting_a_secret_is_said_in_its_chat() {
+        paths::testing::with_home("secret-forget", || {
+            let bot = test_id("secret-forget");
+            fake_bot(&bot, "");
+            crate::secrets::with_store(|s, v| {
+                s.put(
+                    crate::secrets::NewSecret {
+                        name: "OLD_TOKEN".into(),
+                        about: None,
+                        scope: crate::secrets::Scope::Bot(bot.clone()),
+                        storage: crate::secrets::Storage::Saved,
+                        keychain: false,
+                        domains: vec![],
+                        value: zeroize::Zeroizing::new("old-token-value".into()),
+                        shown: false,
+                        account: None,
+                        agent: None,
+                    },
+                    0,
+                    v,
+                )
+            })
+            .unwrap();
+            secret_forget("OLD_TOKEN", Some(&bot), None).unwrap();
+            let event = crate::transcript::messages(&bot).into_iter().find_map(|m| m.secret_event).unwrap();
+            assert_eq!((event.kind.as_str(), event.names.clone()), ("deleted", vec!["OLD_TOKEN".to_string()]));
+            assert!(secret_forget("OLD_TOKEN", Some(&bot), None).is_err());
+            remove_agent(&bot).unwrap();
+        });
+    }
+
     /// Bad names, empty values, and a group scope for a bot outside a group are refused.
     #[test]
     fn a_secret_request_checks_what_it_is_given() {
@@ -10046,8 +10230,8 @@ EOF"#,
                 start_secret(
                     &bot,
                     SecretAsk {
-                        name: name.into(),
-                        about: None,
+                        names: vec![name.into()],
+                        abouts: vec![],
                         user: None,
                         domains: vec![domain.into()],
                         scope: scope.map(str::to_string),
@@ -10058,7 +10242,7 @@ EOF"#,
             assert!(ask("GOOD_PW", Some("group"), "github.com").is_err());
             assert!(ask("GOOD_PW", Some("everyone"), "github.com").is_err());
             assert!(ask("GOOD_PW", None, "not a domain").is_err());
-            assert!(start_secret("no-such-bot", SecretAsk { name: "GOOD_PW".into(), about: None, user: None, domains: vec![], scope: None }).is_err());
+            assert!(start_secret("no-such-bot", SecretAsk { names: vec!["GOOD_PW".into()], abouts: vec![], user: None, domains: vec![], scope: None }).is_err());
             let SecretStart::Opened(card_id, _rx) = ask("GOOD_PW", Some("all"), "github.com").unwrap() else {
                 panic!("a card should open");
             };
@@ -10066,6 +10250,13 @@ EOF"#,
             let mut empty = typed("", "");
             empty.user_value = None;
             assert!(answer_secret(&bot, &row.id, empty, false).is_err());
+            let mut two = typed("value-123456", "");
+            two.user_value = None;
+            two.values.push(crate::protocol::SecretValue::new("not-asked-for"));
+            assert!(answer_secret(&bot, &row.id, two, false).is_err(), "a value for a row the card does not have");
+            // Two names with --user, or a name twice, are refused.
+            assert!(start_secret(&bot, SecretAsk { names: vec!["A_PW".into(), "B_PW".into()], abouts: vec![], user: Some("A_ID".into()), domains: vec![], scope: None }).is_err());
+            assert!(start_secret(&bot, SecretAsk { names: vec!["A_PW".into(), "A_PW".into()], abouts: vec![], user: None, domains: vec![], scope: None }).is_err());
             let mut bad_storage = typed("value-123456", "");
             bad_storage.user_value = None;
             bad_storage.storage = "cloud".into();
