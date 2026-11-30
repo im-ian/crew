@@ -65,6 +65,22 @@ crew secret curl NAME --header "Authorization: Bearer {NAME}" -- <curl 인자>
 
 ## 값을 쓰는 도우미
 
+> 구현(2a): `crew secret curl …`, `crew secret git --with NAME …`. 2b(`fill`, 헤드리스 로그인)는 다음 PR.
+
+- **`crew secret curl`** (구현): 봇은 값 자리에 `{{NAME}}`을 쓴다. 예: `crew secret curl -sS -H "Authorization: Bearer {{API_KEY}}" https://api.example.com/v1/me`
+  - 받는 옵션은 `-X -H -d --data-raw --data-binary --data-urlencode --json -u -A --max-time --connect-timeout --url -s -S -f -i -I -G --fail-with-body --compressed`, URL 하나뿐이다.
+  - `-o`·`-v`·`--trace`·`-K`·`-L`·`-k`·`--libcurl`·`@파일` 데이터처럼 값을 파일에 쓰거나 다른 곳으로 보낼 수 있는 옵션은 거절한다. URL의 호스트에는 `{{}}`를 못 쓴다.
+  - https만 받는다(`localhost`·`127.0.0.1`만 http 허용).
+  - 쓰인 시크릿마다 허용 도메인에 그 호스트가 있어야 한다(하위 도메인 포함). 없으면 거절하고 설정에서 추가하라고 알린다.
+  - 값은 `curl -q -K -`의 stdin 설정으로만 넣는다(따옴표·줄바꿈 이스케이프, 명령줄·환경 변수·파일에 없음). 깨끗한 환경에서 실행한다.
+- **`crew secret git --with NAME [--user NAME_ID] clone|fetch|pull|push|ls-remote …`** (구현)
+  - 아이디는 `--with`가 계정 비밀번호면 그 계정의 아이디, 아니면 `--user` 시크릿, 둘 다 없으면 `x-access-token`(토큰용)이다.
+  - Crew가 git을 직접 돌린다. `-c credential.helper=`로 저장소·전역 helper를 비우고, Crew helper 하나만 둔다. 이 helper는 git이 묻는 호스트(포트 뗌)가 허용 도메인일 때만 fd 3 파이프의 자격 증명을 내준다.
+  - `core.hooksPath=/dev/null`, `http.sslVerify=true`, `http.proxy=` 등으로 저장소 설정이 끼어들 길을 막는다.
+  - `-c`·`--config`·`--upload-pack`·`--receive-pack`·`--exec`·`-u`·`ext::`는 거절한다.
+- 둘 다 출력(stdout·stderr)은 가린 뒤 봇에게 돌려주고, 종료 코드도 그대로 전한다. 실행은 최대 10분이다.
+- 대화 줄: 쓸 때마다 `used` 줄의 `uses[]`에 `running`으로 넣고, 끝나면 `ok`/`failed`, note(실패면 stderr 마지막 줄 또는 `exit N`), 가린 개수를 채운다. 한 턴의 사용은 한 줄에 모이고, 턴이 끝나면 다음 사용은 새 줄이 된다. 계정이면 이름 대신 사이트·아이디로 남는다.
+
 - **`fill`**: Crew가 Playwright 스크립트(Crew 것)를 띄우고 값은 stdin으로 넘긴다(argv·env 아님: `ps`로 안 보이게). 사용자 이름·비밀번호 칸은 `autocomplete="username"`/`"current-password"`, `type=password`로 찾고, 못 찾으면 봇이 준 선택자(비밀 아님)를 쓴다. 로그인 뒤 `storageState`를 봇 worktree 밖 0600 파일로 남기고 그 경로를 돌려준다. 이 파일은 시크릿 `NAME.session`으로 같은 범위·보관 위치를 따르고, 시크릿을 지울 때 같이 지운다. 2단계 인증은 두 번째 시크릿 카드로 받고, 캡차는 "앱에서 계속" 안내.
 - **`git-credential`**: git이 묻는 host가 허용 도메인일 때만 답한다.
 - **`curl`**: 헤더의 `{NAME}` 자리에 값을 넣어 Crew가 curl을 실행(값은 설정 파일 `-K -`로 stdin). 대상 URL의 host가 허용 도메인이어야 한다. 출력은 가린 뒤 봇에게.

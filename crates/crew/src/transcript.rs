@@ -1491,6 +1491,34 @@ pub fn push_secret_event(agent: &str, event: crate::protocol::SecretEvent) -> Ch
     msg
 }
 
+/// Change a secret line in place: a use joins the turn's line.
+pub fn update_secret_event(
+    key: &str,
+    message_id: &str,
+    change: impl FnOnce(&mut crate::protocol::SecretEvent),
+) -> bool {
+    let msg = {
+        let Ok(mut map) = chats().lock() else {
+            return false;
+        };
+        let Some(chat) = map.get_mut(key) else {
+            return false;
+        };
+        let Some(m) = chat.messages.iter_mut().rev().find(|m| m.id == message_id) else {
+            return false;
+        };
+        let Some(ev) = m.secret_event.as_mut() else {
+            return false;
+        };
+        change(ev);
+        let out = m.clone();
+        persist(key, chat);
+        out
+    };
+    emit_row(key, msg);
+    true
+}
+
 pub fn set_secret(key: &str, message_id: &str, card: crate::protocol::SecretCard) {
     let msg = {
         let Ok(mut map) = chats().lock() else {

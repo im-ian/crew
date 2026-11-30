@@ -1196,7 +1196,7 @@ fn parse_scope_key(key: &str) -> anyhow::Result<crate::secrets::Scope> {
 /// it by. Never a value.
 fn login_ready_line(site: &str, user: &str, pass: &str, info: &crate::secrets::SecretInfo) -> String {
     format!(
-        "ok {site} login ready as {user} and {pass} ({}). You never get the values: Crew's own helpers use them by name.",
+        "ok {site} login ready as {user} and {pass} ({}). You never get the values: use them by name with crew secret curl or crew secret git.",
         secret_terms(info)
     )
 }
@@ -1218,7 +1218,7 @@ fn secret_terms(info: &crate::secrets::SecretInfo) -> String {
 /// What the bot reads once its secrets are there. Never a value.
 fn secret_ready_line(names: &[String], info: &crate::secrets::SecretInfo) -> String {
     format!(
-        "ok {} ready ({}). You never get the values: Crew's own helpers use them by name.",
+        "ok {} ready ({}). You never get the values: use them by name with crew secret curl or crew secret git.",
         names.join(" and "),
         secret_terms(info)
     )
@@ -1582,6 +1582,231 @@ fn secret_put(
             v,
         )
     })
+}
+
+/// The `used` line of each bot's turn, by message id: a turn's uses fold
+/// into one line.
+fn use_rows() -> &'static Mutex<HashMap<String, String>> {
+    static ROWS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    ROWS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Add a use to the turn's line, or start it. Returns where it is, to say
+/// later how it went.
+fn note_use(agent: &str, who: &SecretWho, line: crate::protocol::SecretUseLine) -> Option<(String, usize)> {
+    let row = use_rows().lock().ok().and_then(|r| r.get(agent).cloned());
+    if let Some(id) = row {
+        let mut at = None;
+        let same = crate::transcript::update_secret_event(agent, &id, |ev| {
+            for n in &who.names {
+                if !ev.names.contains(n) {
+                    ev.names.push(n.clone());
+                }
+            }
+            ev.uses.push(line.clone());
+            ev.at = line.at;
+            at = Some(ev.uses.len() - 1);
+        });
+        if same {
+            return at.map(|i| (id, i));
+        }
+    }
+    let msg = crate::transcript::push_secret_event(
+        agent,
+        crate::protocol::SecretEvent {
+            kind: "used".into(),
+            names: who.names.clone(),
+            site: who.site.clone(),
+            user: who.user.clone(),
+            scope: None,
+            keychain: false,
+            at: line.at,
+            detail: None,
+            masked: None,
+            reason: None,
+            reason_text: None,
+            uses: vec![line],
+        },
+    );
+    if msg.id.is_empty() {
+        return None;
+    }
+    if let Ok(mut rows) = use_rows().lock() {
+        rows.insert(agent.to_string(), msg.id.clone());
+    }
+    Some((msg.id, 0))
+}
+
+/// How a use ended.
+fn finish_use(agent: &str, at: Option<(String, usize)>, state: &str, note: Option<String>, masked: u32) {
+    let Some((id, i)) = at else {
+        return;
+    };
+    crate::transcript::update_secret_event(agent, &id, |ev| {
+        if let Some(u) = ev.uses.get_mut(i) {
+            u.state = state.into();
+            u.note = note;
+            u.masked = masked;
+        }
+        ev.masked = Some(ev.uses.iter().map(|u| u.masked).sum());
+    });
+}
+
+/// How a chat line names what was used: env values by name, a login by its
+/// site and id.
+struct SecretWho {
+    names: Vec<String>,
+    site: Option<String>,
+    user: Option<String>,
+}
+
+fn secret_who(agent: &str, group: Option<&str>, names: &[String]) -> SecretWho {
+    let accounts = crate::secrets::read_store(|s| s.accounts());
+    let visible = crate::secrets::read_store(|s| s.visible(agent, group));
+    let mut who = SecretWho { names: Vec::new(), site: None, user: None };
+    for n in names {
+        let info = visible.iter().find(|i| &i.name == n);
+        let acct = info
+            .and_then(|i| i.account.as_ref().map(|a| (a, &i.scope)))
+            .and_then(|(a, scope)| accounts.iter().find(|x| &x.pass_name == a && &x.scope == scope));
+        match acct {
+            Some(a) => {
+                who.site = a.domains.first().cloned();
+                who.user = Some(a.user.clone());
+            }
+            None => who.names.push(n.clone()),
+        }
+    }
+    who
+}
+
+/// `crew secret curl` / `crew secret git`: check what the bot wrote, use the
+/// values it names where their sites allow, and give back what came out,
+/// masked. Said in the bot's chat as a use.
+fn run_secret(
+    agent: &str,
+    tool: &str,
+    args: &[String],
+    cwd: &str,
+    with: Option<&str>,
+    user: Option<&str>,
+) -> anyhow::Result<Event> {
+    use crate::secret_tools::{command_line, run_curl, run_git, CurlPlan, GitPlan, RUN_LIMIT};
+    use crate::secrets::{domain_allowed, now_ms};
+    if !known_agent(agent) {
+        anyhow::bail!("unknown agent {agent}");
+    }
+    let group = secret_group(agent);
+    let visible = crate::secrets::read_store(|s| s.visible(agent, group.as_deref()));
+    let info_of = |name: &str| {
+        visible
+            .iter()
+            .find(|i| i.name == name)
+            .cloned()
+            .with_context(|| format!("no secret {name} for {agent}: ask for it with crew secret request {name}"))
+    };
+    let allowed = |name: &str, host: &str| -> anyhow::Result<()> {
+        let info = info_of(name)?;
+        if info.domains.is_empty() {
+            anyhow::bail!("{name} has no site it may be used on; the user adds one in Settings");
+        }
+        if !domain_allowed(&info.domains, host) {
+            anyhow::bail!(
+                "{name} may be used on {} only, not {host}; the user can add {host} in Settings",
+                info.domains.join(", ")
+            );
+        }
+        Ok(())
+    };
+    let take = |name: &str, how: &str, host: &str| -> anyhow::Result<zeroize::Zeroizing<String>> {
+        let now = now_ms();
+        crate::secrets::with_store(|s, _| s.take_for_use(agent, group.as_deref(), name, how, Some(host), now))
+            .map(|(_, v)| v)
+    };
+    let (at, ran) = match tool {
+        "curl" => {
+            let plan = CurlPlan::from_args(args)?;
+            let names = plan.names();
+            if names.is_empty() {
+                anyhow::bail!("the command names no secret ({{{{NAME}}}}); run curl yourself");
+            }
+            for n in &names {
+                allowed(n, &plan.host)?;
+            }
+            let mut values = HashMap::new();
+            for n in &names {
+                values.insert(n.clone(), take(n, "curl", &plan.host)?);
+            }
+            let who = secret_who(agent, group.as_deref(), &names);
+            let url = args.iter().rev().find(|a| a.starts_with("http")).cloned().unwrap_or_else(|| plan.host.clone());
+            let target = format!("curl {} {url}", plan.method);
+            let at = note_use(agent, &who, use_line("curl", &target, &command_line("curl", args)));
+            let value_of = |n: &str| values.get(n).cloned().with_context(|| format!("no secret {n}"));
+            (at, run_curl(&plan, &value_of, RUN_LIMIT))
+        }
+        "git" => {
+            let plan = GitPlan::from_args(args)?;
+            let pass_name = with.context("name the password or token: crew secret git --with GITHUB_PW …")?;
+            let info = info_of(pass_name)?;
+            if info.domains.is_empty() {
+                anyhow::bail!("{pass_name} has no site it may be used on; the user adds one in Settings");
+            }
+            let host = info.domains[0].clone();
+            let account = crate::secrets::read_store(|s| s.accounts())
+                .into_iter()
+                .find(|a| a.pass_name == pass_name && a.scope == info.scope);
+            let login = match (user, &account) {
+                (Some(u), _) => take(u, "git", &host)?.to_string(),
+                (None, Some(a)) => a.user.clone(),
+                (None, None) => "x-access-token".into(),
+            };
+            let pass = take(pass_name, "git", &host)?;
+            let mut names = vec![pass_name.to_string()];
+            names.extend(user.map(str::to_string));
+            let who = secret_who(agent, group.as_deref(), &names);
+            let target = format!("git {} {host}", plan.sub);
+            let at = note_use(agent, &who, use_line("git", &target, &command_line("git", args)));
+            let dir = if cwd.is_empty() { paths::home_dir() } else { PathBuf::from(cwd) };
+            let ran = run_git(&plan, &dir, &info.domains, &login, &pass, RUN_LIMIT);
+            (at, ran)
+        }
+        other => anyhow::bail!("crew secret runs curl and git, not {other}"),
+    };
+    match ran {
+        Ok(ran) => {
+            let (stdout, a) = crate::secrets::redact_counted(&String::from_utf8_lossy(&ran.stdout));
+            let (stderr, b) = crate::secrets::redact_counted(&String::from_utf8_lossy(&ran.stderr));
+            let state = if ran.code == 0 { "ok" } else { "failed" };
+            let note = (ran.code != 0).then(|| {
+                let last = stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+                let last: String = last.chars().take(120).collect();
+                if last.is_empty() {
+                    format!("exit {}", ran.code)
+                } else {
+                    last
+                }
+            });
+            finish_use(agent, at, state, note, (a + b) as u32);
+            Ok(Event::SecretRan { code: ran.code, stdout, stderr })
+        }
+        Err(err) => {
+            let message = crate::secrets::redact(&format!("{err:#}")).into_owned();
+            finish_use(agent, at, "failed", Some(message.clone()), 0);
+            anyhow::bail!(message)
+        }
+    }
+}
+
+fn use_line(how: &str, target: &str, command: &str) -> crate::protocol::SecretUseLine {
+    crate::protocol::SecretUseLine {
+        at: crate::secrets::now_ms(),
+        how: how.into(),
+        target: target.into(),
+        command: Some(command.into()),
+        state: "running".into(),
+        note: None,
+        masked: 0,
+    }
 }
 
 fn drop_ask(choice_id: &str) {
@@ -4392,6 +4617,20 @@ async fn handle_client(
                 if matches!(req, Request::Subscribe) {
                     subscribed = true;
                 }
+                if let Request::SecretRun { agent, tool, args, cwd, with, user } = req {
+                    // A push can take minutes: off the runtime's threads.
+                    let ran = tokio::task::spawn_blocking(move || {
+                        run_secret(&agent, &tool, &args, &cwd, with.as_deref(), user.as_deref())
+                    })
+                    .await;
+                    let ev = match ran {
+                        Ok(Ok(ev)) => ev,
+                        Ok(Err(err)) => Event::Error { message: err.to_string() },
+                        Err(err) => Event::Error { message: format!("helper: {err}") },
+                    };
+                    write_event(&mut write, &ev).await?;
+                    continue;
+                }
                 if let Request::SecretRequest {
                     agent,
                     names,
@@ -4650,8 +4889,8 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
         Request::Ask { .. } => vec![Event::Error {
             message: "ask waits on the calling connection".into(),
         }],
-        Request::SecretRequest { .. } => vec![Event::Error {
-            message: "a secret request waits on the calling connection".into(),
+        Request::SecretRequest { .. } | Request::SecretRun { .. } => vec![Event::Error {
+            message: "this waits on the calling connection".into(),
         }],
         Request::SecretAnswer {
             agent,
@@ -6870,8 +7109,12 @@ pub(crate) fn turn_ended(id: &str) {
     }
     wake_asker(id);
     crate::transcript::set_peer(id, None);
-    // What the user gave only for this turn goes with it.
+    // What the user gave only for this turn goes with it, and the next
+    // turn's uses start a line of their own.
     crate::secrets::end_turn(id);
+    if let Ok(mut rows) = use_rows().lock() {
+        rows.remove(id);
+    }
 }
 
 /// A bot that asked `id` with `crew tell` is waiting on the answer, so the
@@ -10086,7 +10329,7 @@ EOF"#,
             let Ok(Event::Answered { text }) = rx.blocking_recv() else {
                 panic!("the waiting request heard nothing");
             };
-            assert_eq!(text, format!("ok github.com login ready as {name}_USER and {name} (this bot, kept until deleted). You never get the values: Crew's own helpers use them by name."));
+            assert_eq!(text, format!("ok github.com login ready as {name}_USER and {name} (this bot, kept until deleted). You never get the values: use them by name with crew secret curl or crew secret git."));
             let saved = secret_row(&bot, &card_id).secret.unwrap();
             assert_eq!(saved.state, crate::protocol::SecretCardState::Saved);
             assert_eq!(saved.storage, "saved");
@@ -10308,6 +10551,107 @@ EOF"#,
             for scope in [crate::secrets::Scope::All, crate::secrets::Scope::Bot(bot.clone())] {
                 crate::secrets::with_store(|s, v| s.forget(&scope, &name, v)).unwrap();
             }
+        });
+    }
+
+    /// A server that answers every request with the token it was sent.
+    fn echo_server(times: usize) -> (u16, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for _ in 0..times {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut buf = vec![0u8; 8192];
+                let n = s.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let token = req
+                    .lines()
+                    .find_map(|l| l.strip_prefix("X-Token: "))
+                    .unwrap_or("")
+                    .to_string();
+                let body = format!("you sent {token}");
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                seen.push(req);
+            }
+            seen
+        });
+        (port, handle)
+    }
+
+    /// `crew secret curl`: the value goes only to its site, comes back
+    /// masked, and a turn's uses are one line with the command as written.
+    #[test]
+    fn a_bot_uses_a_secret_through_crews_curl() {
+        paths::testing::with_home("secret-curl", || {
+            let bot = test_id("secret-curl");
+            fake_bot(&bot, "");
+            let value = "tok-curl-value-81";
+            crate::secrets::with_store(|s, v| {
+                s.put(
+                    crate::secrets::NewSecret {
+                        name: "LOCAL_TOKEN".into(),
+                        about: None,
+                        scope: crate::secrets::Scope::Bot(bot.clone()),
+                        storage: crate::secrets::Storage::Memory,
+                        keychain: false,
+                        domains: vec!["127.0.0.1".into()],
+                        value: zeroize::Zeroizing::new(value.into()),
+                        shown: false,
+                        account: None,
+                        agent: None,
+                    },
+                    0,
+                    v,
+                )
+            })
+            .unwrap();
+            let (port, server) = echo_server(2);
+            let args: Vec<String> = ["-sS", "-H", "X-Token: {{LOCAL_TOKEN}}", &format!("http://127.0.0.1:{port}/me")]
+                .iter()
+                .map(|a| a.to_string())
+                .collect();
+            for _ in 0..2 {
+                let Event::SecretRan { code, stdout, .. } = run_secret(&bot, "curl", &args, "", None, None).unwrap() else {
+                    panic!("no run");
+                };
+                assert_eq!(code, 0);
+                assert_eq!(stdout, format!("you sent {}", crate::secrets::MASK));
+            }
+            let seen = server.join().unwrap();
+            assert!(seen.iter().all(|r| r.contains(&format!("X-Token: {value}"))), "the site did not get it");
+
+            let lines: Vec<crate::protocol::SecretEvent> =
+                crate::transcript::messages(&bot).into_iter().filter_map(|m| m.secret_event).collect();
+            assert_eq!(lines.len(), 1, "two uses in one turn are one line");
+            let line = &lines[0];
+            assert_eq!((line.kind.as_str(), line.names.clone()), ("used", vec!["LOCAL_TOKEN".to_string()]));
+            assert_eq!(line.uses.len(), 2);
+            let u = &line.uses[0];
+            assert_eq!((u.how.as_str(), u.state.as_str(), u.masked), ("curl", "ok", 1));
+            assert_eq!(u.target, format!("curl GET http://127.0.0.1:{port}/me"));
+            assert!(u.command.as_deref().unwrap().contains("{{LOCAL_TOKEN}}"));
+            assert_eq!(line.masked, Some(2));
+            let all = serde_json::to_string(&crate::transcript::messages(&bot)).unwrap();
+            assert!(!all.contains(value));
+
+            // Not its site: refused, nothing sent, no use.
+            let elsewhere: Vec<String> = ["-H", "X-Token: {{LOCAL_TOKEN}}", "https://example.com/"].iter().map(|a| a.to_string()).collect();
+            let err = run_secret(&bot, "curl", &elsewhere, "", None, None).unwrap_err().to_string();
+            assert!(err.contains("127.0.0.1 only, not example.com"), "{err}");
+            // A name it does not have, and a command with no name at all.
+            assert!(run_secret(&bot, "curl", &["-H".into(), "X: {{NOPE}}".into(), "https://a.com".into()], "", None, None).is_err());
+            assert!(run_secret(&bot, "curl", &["https://a.com".into()], "", None, None).is_err());
+            // git needs --with, and runs only remote commands.
+            assert!(run_secret(&bot, "git", &["push".into()], "", None, None).is_err());
+            assert!(run_secret(&bot, "git", &["config".into(), "x".into()], "", Some("LOCAL_TOKEN"), None).is_err());
+            assert!(run_secret(&bot, "rm", &[], "", None, None).is_err());
+
+            // The next turn starts a line of its own.
+            turn_ended(&bot);
+            assert!(run_secret(&bot, "curl", &args, "", None, None).is_err(), "a one-off is gone with its turn");
+            remove_agent(&bot).unwrap();
         });
     }
 

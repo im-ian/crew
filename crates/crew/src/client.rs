@@ -39,6 +39,8 @@ fn answer_timeout(req: &Request) -> Option<Duration> {
         // A person may take longer; `crew ask` then says the card is still
         // open (`ask_within`) instead of being cut off by its CLI.
         Request::Ask { .. } | Request::SecretRequest { .. } => Some(ASK_WAIT),
+        // A push or a slow API: the helper's own limit, and a little more.
+        Request::SecretRun { .. } => Some(crate::secret_tools::RUN_LIMIT + Duration::from_secs(30)),
         Request::Subscribe => None,
         Request::SecretAnswer { .. }
         | Request::SecretList { .. }
@@ -255,6 +257,7 @@ fn answers(req: &Request, ev: &Event) -> bool {
         Request::RoutineRuns { .. } => matches!(ev, Event::RoutineRuns { .. }),
         Request::Ask { .. } | Request::SecretRequest { .. } => matches!(ev, Event::Answered { .. }),
         Request::SecretList { .. } => matches!(ev, Event::Secrets { .. }),
+        Request::SecretRun { .. } => matches!(ev, Event::SecretRan { .. }),
         Request::SecretUpdate { .. } | Request::SecretPut { .. } => matches!(ev, Event::Secret { .. }),
         Request::AccountPut { .. } => matches!(ev, Event::Account { .. }),
         Request::SecretAnswer { .. } | Request::SecretForget { .. } | Request::AccountForget { .. } => {
