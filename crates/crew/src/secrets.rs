@@ -1,17 +1,24 @@
 //! Secrets the user types into Crew for a bot to use without seeing
 //! (docs/design/secrets.md).
 //!
-//! A value lives here and nowhere else: in this process's memory, and in the
-//! macOS Keychain when the user picked "기억하기". Nothing in this module
-//! hands a value to a socket client. What leaves the daemon goes through
-//! [`redact`] first, which turns any live value, and the forms it is commonly
-//! written in, into `•••`.
+//! A value lives here and nowhere else: in this process's memory, and, when
+//! the user keeps it, in `secrets.enc` (AES-256-GCM, its key one Keychain
+//! item) or in a Keychain item of its own. Nothing in this module hands a
+//! value to a socket client; only a login id, which the user may see, is
+//! listed. What leaves the daemon goes through [`redact`] first, which turns
+//! any live value, and the forms it is commonly written in, into `•••`.
+//!
+//! A secret stays until it is deleted. There is no expiry.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::{Aes256Gcm, Nonce};
 use anyhow::{bail, Context};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -21,9 +28,10 @@ use zeroize::Zeroizing;
 pub const MASK: &str = "•••";
 /// Shorter values are not looked for: `1234` would mask half a log.
 pub const MIN_REDACT: usize = 6;
-pub const DEFAULT_PERIOD_SECS: u64 = 8 * 3600;
-pub const DEFAULT_MAX_SECS: u64 = 7 * 86400;
 const KEYCHAIN_SERVICE: &str = "Crew Secret";
+/// The Keychain account holding the key of `secrets.enc`. A secret's own
+/// account always has a `/`, so they cannot meet.
+const STORE_KEY_ACCOUNT: &str = "store-key";
 
 /// Who may use a secret.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -35,7 +43,7 @@ pub enum Scope {
 }
 
 impl Scope {
-    /// How it is named in the Keychain account and in requests.
+    /// How it is named in a Keychain account and in requests.
     pub fn key(&self) -> String {
         match self {
             Scope::Bot(id) => format!("bot/{id}"),
@@ -49,7 +57,7 @@ impl Scope {
             return Some(Scope::All);
         }
         let (kind, id) = key.split_once('/')?;
-        if id.is_empty() {
+        if id.is_empty() || id.contains('/') {
             return None;
         }
         match kind {
@@ -90,6 +98,38 @@ impl Scope {
     }
 }
 
+/// Where a value is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Storage {
+    /// This daemon's memory: gone when Crew restarts.
+    #[default]
+    Memory,
+    /// `secrets.enc` in the Crew home, encrypted with a key in the Keychain.
+    Saved,
+    /// A Keychain item of its own.
+    Keychain,
+}
+
+impl Storage {
+    pub fn parse(text: &str) -> anyhow::Result<Storage> {
+        match text {
+            "" | "memory" => Ok(Storage::Memory),
+            "saved" => Ok(Storage::Saved),
+            "keychain" => Ok(Storage::Keychain),
+            other => bail!("unknown storage {other:?}: memory, saved, or keychain"),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Storage::Memory => "memory",
+            Storage::Saved => "saved",
+            Storage::Keychain => "keychain",
+        }
+    }
+}
+
 /// A use of a secret, kept without its value.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SecretUse {
@@ -100,135 +140,50 @@ pub struct SecretUse {
     pub domain: Option<String>,
 }
 
-/// Everything about a secret but its value.
+/// Everything about a secret but its value, unless it is a login id.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SecretInfo {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<String>,
     pub scope: Scope,
-    /// Unix ms. `None`: until it is deleted (only when there is no maximum).
     #[serde(default)]
-    pub expires_at: Option<u64>,
-    #[serde(default)]
-    pub remember: bool,
+    pub storage: Storage,
     #[serde(default)]
     pub domains: Vec<String>,
     pub created_at: u64,
     /// Too short to be looked for in output.
     #[serde(default)]
     pub short: bool,
+    /// A login id the user may see again. Not masked: it is not a secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<String>,
+    /// The account it belongs to: its password's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_used: Option<SecretUse>,
 }
 
-/// Settings › Secrets.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Prefs {
-    pub default_secs: u64,
-    /// `None`: no maximum, and "until deleted" means that.
-    pub max_secs: Option<u64>,
-}
-
-impl Default for Prefs {
-    fn default() -> Self {
-        Prefs {
-            default_secs: DEFAULT_PERIOD_SECS,
-            max_secs: Some(DEFAULT_MAX_SECS),
-        }
-    }
-}
-
-/// How long the user asked to keep a value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Period {
-    For(u64),
-    /// Unix ms.
-    Until(u64),
-    Forever,
-}
-
-/// `30m`, `8h`, `7d`, `2026-12-07` (to the end of that day here),
-/// `2026-12-07T18:00`, or `forever`.
-pub fn parse_period(text: &str) -> anyhow::Result<Period> {
-    let t = text.trim().to_ascii_lowercase();
-    if matches!(t.as_str(), "forever" | "until-deleted" | "until_deleted") {
-        return Ok(Period::Forever);
-    }
-    if let Some(unit) = t.chars().last().filter(|c| c.is_ascii_alphabetic()) {
-        let num: u64 = t[..t.len() - 1]
-            .trim()
-            .parse()
-            .with_context(|| format!("period {text:?}: a number then m, h, or d"))?;
-        let secs = match unit {
-            'm' => num * 60,
-            'h' => num * 3600,
-            'd' => num * 86400,
-            _ => bail!("period {text:?}: use m, h, or d"),
-        };
-        if secs == 0 {
-            bail!("period {text:?} is zero");
-        }
-        return Ok(Period::For(secs));
-    }
-    let (date, time) = match t.split_once('t') {
-        Some((d, tm)) => (d, Some(tm)),
-        None => (t.as_str(), None),
-    };
-    let mut parts = date.split('-').map(|p| p.parse::<i64>());
-    let (Some(Ok(y)), Some(Ok(mo)), Some(Ok(d)), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        bail!("period {text:?}: like 30m, 8h, 7d, 2026-12-07, or forever");
-    };
-    let (h, mi, s) = match time {
-        Some(tm) => {
-            let (h, mi) = tm.split_once(':').context("time like 18:00")?;
-            (h.parse::<i64>()?, mi.parse::<i64>()?, 0)
-        }
-        None => (23, 59, 59),
-    };
-    let at = local_unix(y, mo, d, h, mi, s).with_context(|| format!("no such date {text:?}"))?;
-    Ok(Period::Until(at as u64 * 1000))
-}
-
-fn local_unix(y: i64, mo: i64, d: i64, h: i64, mi: i64, s: i64) -> Option<i64> {
-    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || !(0..24).contains(&h) || !(0..60).contains(&mi) {
-        return None;
-    }
-    // SAFETY: `mktime` reads and normalises the `tm` it is given, nothing else.
-    unsafe {
-        let mut tm: libc::tm = std::mem::zeroed();
-        tm.tm_year = (y - 1900) as i32;
-        tm.tm_mon = (mo - 1) as i32;
-        tm.tm_mday = d as i32;
-        tm.tm_hour = h as i32;
-        tm.tm_min = mi as i32;
-        tm.tm_sec = s as i32;
-        tm.tm_isdst = -1;
-        let t = libc::mktime(&mut tm);
-        (t != -1).then_some(t as i64)
-    }
-}
-
-/// When a value asked to be kept for `period` from `now` expires, held to
-/// the maximum. With a maximum, "until deleted" is the maximum.
-pub fn expiry(period: Period, now: u64, max_secs: Option<u64>) -> anyhow::Result<Option<u64>> {
-    let wanted = match period {
-        Period::For(secs) => Some(now + secs * 1000),
-        Period::Until(at) => {
-            if at <= now {
-                bail!("that time has already passed");
-            }
-            Some(at)
-        }
-        Period::Forever => None,
-    };
-    Ok(match (wanted, max_secs) {
-        (w, None) => w,
-        (None, Some(max)) => Some(now + max * 1000),
-        (Some(w), Some(max)) => Some(w.min(now + max * 1000)),
-    })
+/// A login: a site, an id the user may see, and a password never shown
+/// again. Two secrets underneath (`GITHUB_ID`, `GITHUB_PW`), kept and
+/// scoped together.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountInfo {
+    /// `<scope>/<password name>`: how Settings names it.
+    pub key: String,
+    pub domains: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
+    pub scope: Scope,
+    pub storage: Storage,
+    /// `GITHUB_ID` and its value.
+    pub user_name: String,
+    pub user: String,
+    /// `GITHUB_PW`; its value is never listed.
+    pub pass_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used: Option<SecretUse>,
 }
 
 /// `GITHUB_PW`: what a bot names it, and what env would call it.
@@ -254,6 +209,17 @@ pub fn clean_domain(text: &str) -> anyhow::Result<String> {
         bail!("domain {text:?}: like github.com");
     }
     Ok(host.to_string())
+}
+
+pub fn clean_domains(list: &[String]) -> anyhow::Result<Vec<String>> {
+    let mut out = Vec::new();
+    for d in list {
+        let d = clean_domain(d)?;
+        if !out.contains(&d) {
+            out.push(d);
+        }
+    }
+    Ok(out)
 }
 
 /// Whether `host` is one of `domains` or under one (`api.github.com` under
@@ -298,14 +264,15 @@ fn url_encode(value: &str) -> String {
     out
 }
 
-/// Where remembered values go. The Keychain in the app; a map in tests.
+/// Where kept values and the file's key go. The Keychain in the app; a map
+/// in tests.
 pub trait Vault: Send + Sync {
     fn set(&self, account: &str, value: &str) -> anyhow::Result<()>;
     fn get(&self, account: &str) -> anyhow::Result<Option<Zeroizing<String>>>;
     fn delete(&self, account: &str) -> anyhow::Result<()>;
 }
 
-/// The login Keychain, service `Crew Secret`, account `<scope>/<name>`.
+/// The login Keychain, service `Crew Secret`.
 pub struct Keychain {
     pub service: String,
 }
@@ -347,7 +314,7 @@ impl Vault for Keychain {
 #[cfg(not(target_os = "macos"))]
 impl Vault for Keychain {
     fn set(&self, _: &str, _: &str) -> anyhow::Result<()> {
-        bail!("기억하기 needs the macOS Keychain")
+        bail!("keeping a secret needs the macOS Keychain")
     }
     fn get(&self, _: &str) -> anyhow::Result<Option<Zeroizing<String>>> {
         Ok(None)
@@ -365,7 +332,8 @@ struct Entry {
 
 impl Entry {
     fn new(info: SecretInfo, value: Zeroizing<String>) -> Entry {
-        let masks = variants(&value);
+        // A login id is shown, so it is not looked for.
+        let masks = if info.shown.is_some() { Vec::new() } else { variants(&value) };
         Entry { info, value, masks }
     }
     fn account(&self) -> String {
@@ -377,46 +345,70 @@ fn account(scope: &Scope, name: &str) -> String {
     format!("{}/{name}", scope.key())
 }
 
-/// What `secrets.json` holds: settings, and the remembered secrets without
-/// their values (those are in the Keychain).
+/// `secrets.json`: the kept secrets without their values.
 #[derive(Default, Serialize, Deserialize)]
-struct Saved {
+struct Index {
     #[serde(default)]
-    prefs: Prefs,
-    #[serde(default)]
-    remembered: Vec<SecretInfo>,
+    kept: Vec<SecretInfo>,
+}
+
+/// Where the store keeps its files.
+pub struct Files {
+    pub index: PathBuf,
+    pub sealed: PathBuf,
+}
+
+impl Files {
+    pub fn in_dir(dir: &Path) -> Files {
+        Files {
+            index: dir.join("secrets.json"),
+            sealed: dir.join("secrets.enc"),
+        }
+    }
 }
 
 /// All secrets of this daemon.
 #[derive(Default)]
 pub struct Store {
     entries: Vec<Entry>,
-    prefs: Prefs,
 }
 
-/// A new secret from the card.
+/// A secret to save, from a card or Settings.
 pub struct NewSecret {
     pub name: String,
     pub about: Option<String>,
     pub scope: Scope,
-    pub period: Period,
-    pub remember: bool,
+    pub storage: Storage,
     pub domains: Vec<String>,
     pub value: Zeroizing<String>,
+    /// A login id: listed with its value.
+    pub shown: bool,
+    pub account: Option<String>,
+}
+
+/// An account to add or change from Settings. `pass: None` keeps the
+/// password it has.
+pub struct NewAccount {
+    pub domains: Vec<String>,
+    pub about: Option<String>,
+    pub scope: Scope,
+    pub storage: Storage,
+    pub user_name: String,
+    pub user: String,
+    pub pass_name: String,
+    pub pass: Option<Zeroizing<String>>,
 }
 
 impl Store {
-    pub fn prefs(&self) -> Prefs {
-        self.prefs
+    fn find(&self, scope: &Scope, name: &str) -> Option<&Entry> {
+        let key = account(scope, name);
+        self.entries.iter().find(|e| e.account() == key)
     }
 
-    pub fn set_prefs(&mut self, prefs: Prefs) -> anyhow::Result<()> {
-        if prefs.default_secs == 0 || prefs.max_secs == Some(0) {
-            bail!("a period of zero");
-        }
-        // A smaller maximum leaves the saved ones as they are.
-        self.prefs = prefs;
-        Ok(())
+    /// The value kept at exactly this scope, for Settings to keep it while
+    /// changing the rest. Stays in this process.
+    pub fn value_at(&self, scope: &Scope, name: &str) -> Option<Zeroizing<String>> {
+        self.find(scope, name).map(|e| e.value.clone())
     }
 
     /// Save one, replacing a secret of the same name and scope.
@@ -425,22 +417,22 @@ impl Store {
         if new.value.is_empty() {
             bail!("{} is empty", new.name);
         }
-        let expires_at = expiry(new.period, now, self.prefs.max_secs)?;
         let info = SecretInfo {
             name: new.name,
-            about: new.about.filter(|a| !a.trim().is_empty()),
+            about: new.about.map(|a| a.trim().to_string()).filter(|a| !a.is_empty()),
             scope: new.scope,
-            expires_at,
-            remember: new.remember,
+            storage: new.storage,
             domains: new.domains,
             created_at: now,
-            short: new.value.chars().count() < MIN_REDACT,
+            short: !new.shown && new.value.chars().count() < MIN_REDACT,
+            shown: new.shown.then(|| new.value.to_string()),
+            account: new.account,
             last_used: None,
         };
         let key = account(&info.scope, &info.name);
-        if info.remember {
+        if info.storage == Storage::Keychain {
             vault.set(&key, &new.value)?;
-        } else if self.entries.iter().any(|e| e.account() == key && e.info.remember) {
+        } else if self.find(&info.scope, &info.name).is_some_and(|e| e.info.storage == Storage::Keychain) {
             vault.delete(&key)?;
         }
         self.entries.retain(|e| e.account() != key);
@@ -453,7 +445,7 @@ impl Store {
         let Some(at) = self.entries.iter().position(|e| e.account() == key) else {
             return Ok(false);
         };
-        if self.entries[at].info.remember {
+        if self.entries[at].info.storage == Storage::Keychain {
             vault.delete(&key)?;
         }
         self.entries.remove(at);
@@ -474,57 +466,130 @@ impl Store {
         }
     }
 
-    /// Lengthen, shorten, or keep it in (or take it out of) the Keychain.
-    pub fn update(
-        &mut self,
-        scope: &Scope,
-        name: &str,
-        period: Option<Period>,
-        remember: Option<bool>,
-        now: u64,
-        vault: &dyn Vault,
-    ) -> anyhow::Result<SecretInfo> {
-        let key = account(scope, name);
-        let max = self.prefs.max_secs;
-        let Some(entry) = self.entries.iter_mut().find(|e| e.account() == key) else {
-            bail!("no secret {name} at {}", scope.key());
+    /// Move it to another place to keep it. An account moves as one.
+    pub fn set_storage(&mut self, scope: &Scope, name: &str, storage: Storage, vault: &dyn Vault) -> anyhow::Result<SecretInfo> {
+        let names = match self.find(scope, name).and_then(|e| e.info.account.clone()) {
+            Some(pass) => self
+                .entries
+                .iter()
+                .filter(|e| e.info.scope == *scope && e.info.account.as_deref() == Some(&pass))
+                .map(|e| e.info.name.clone())
+                .collect(),
+            None => vec![name.to_string()],
         };
-        if let Some(period) = period {
-            entry.info.expires_at = expiry(period, now, max)?;
-        }
-        if let Some(remember) = remember {
-            if remember && !entry.info.remember {
+        let mut out = None;
+        for n in names {
+            let key = account(scope, &n);
+            let Some(entry) = self.entries.iter_mut().find(|e| e.account() == key) else {
+                bail!("no secret {n} at {}", scope.key());
+            };
+            if storage == Storage::Keychain && entry.info.storage != Storage::Keychain {
                 vault.set(&key, &entry.value)?;
-            } else if !remember && entry.info.remember {
+            } else if storage != Storage::Keychain && entry.info.storage == Storage::Keychain {
                 vault.delete(&key)?;
             }
-            entry.info.remember = remember;
+            entry.info.storage = storage;
+            if n == name {
+                out = Some(entry.info.clone());
+            }
         }
-        Ok(entry.info.clone())
+        out.with_context(|| format!("no secret {name} at {}", scope.key()))
     }
 
-    /// Drop what has expired, from the Keychain too. Returns their names.
-    pub fn sweep(&mut self, now: u64, vault: &dyn Vault) -> Vec<String> {
-        let mut gone = Vec::new();
-        self.entries.retain(|e| {
-            let live = e.info.expires_at.is_none_or(|at| at > now);
-            if !live {
-                if e.info.remember {
-                    let _ = vault.delete(&e.account());
-                }
-                gone.push(e.info.name.clone());
+    /// Add an account, or change one: its site, id, password (or keep it),
+    /// scope, or where it is kept.
+    pub fn put_account(&mut self, new: NewAccount, old: Option<&str>, now: u64, vault: &dyn Vault) -> anyhow::Result<AccountInfo> {
+        check_name(&new.user_name)?;
+        check_name(&new.pass_name)?;
+        if new.user_name == new.pass_name {
+            bail!("the id and the password need names of their own");
+        }
+        if new.user.trim().is_empty() {
+            bail!("{} is empty", new.user_name);
+        }
+        if new.domains.is_empty() {
+            bail!("an account needs its site, like github.com");
+        }
+        let kept = match new.pass {
+            Some(p) => p,
+            None => {
+                let old = old.context("a new account needs its password")?;
+                let (scope, pass) = split_account_key(old)?;
+                self.find(&scope, &pass)
+                    .map(|e| e.value.clone())
+                    .with_context(|| format!("no account {old}"))?
             }
-            live
-        });
-        gone
+        };
+        if let Some(old) = old {
+            self.forget_account(old, vault)?;
+        }
+        let shared = |name: String, value: Zeroizing<String>, shown: bool| NewSecret {
+            name,
+            about: new.about.clone(),
+            scope: new.scope.clone(),
+            storage: new.storage,
+            domains: new.domains.clone(),
+            value,
+            shown,
+            account: Some(new.pass_name.clone()),
+        };
+        self.put(shared(new.user_name.clone(), Zeroizing::new(new.user.trim().to_string()), true), now, vault)?;
+        self.put(shared(new.pass_name.clone(), kept, false), now, vault)?;
+        self.account(&account(&new.scope, &new.pass_name))
+            .context("the account was not saved")
+    }
+
+    pub fn forget_account(&mut self, key: &str, vault: &dyn Vault) -> anyhow::Result<bool> {
+        let (scope, pass) = split_account_key(key)?;
+        let names: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|e| e.info.scope == scope && e.info.account.as_deref() == Some(&pass))
+            .map(|e| e.info.name.clone())
+            .collect();
+        for n in &names {
+            self.forget(&scope, n, vault)?;
+        }
+        Ok(!names.is_empty())
+    }
+
+    fn account(&self, key: &str) -> Option<AccountInfo> {
+        self.accounts().into_iter().find(|a| a.key == key)
+    }
+
+    /// The accounts, for Settings: an id and a password under one site.
+    pub fn accounts(&self) -> Vec<AccountInfo> {
+        let mut out = Vec::new();
+        for pass in self.entries.iter().filter(|e| e.info.shown.is_none()) {
+            let Some(acct) = pass.info.account.as_deref().filter(|a| *a == pass.info.name) else {
+                continue;
+            };
+            let Some(user) = self.entries.iter().find(|e| {
+                e.info.scope == pass.info.scope && e.info.account.as_deref() == Some(acct) && e.info.shown.is_some()
+            }) else {
+                continue;
+            };
+            out.push(AccountInfo {
+                key: pass.account(),
+                domains: pass.info.domains.clone(),
+                about: pass.info.about.clone(),
+                scope: pass.info.scope.clone(),
+                storage: pass.info.storage,
+                user_name: user.info.name.clone(),
+                user: user.info.shown.clone().unwrap_or_default(),
+                pass_name: pass.info.name.clone(),
+                last_used: pass.info.last_used.clone(),
+            });
+        }
+        out.sort_by(|a, b| a.domains.cmp(&b.domains).then(a.key.cmp(&b.key)));
+        out
     }
 
     /// What `agent` (in `group`) may use, narrowest scope first.
-    pub fn visible(&self, agent: &str, group: Option<&str>, now: u64) -> Vec<SecretInfo> {
+    pub fn visible(&self, agent: &str, group: Option<&str>) -> Vec<SecretInfo> {
         let mut out: Vec<&Entry> = self
             .entries
             .iter()
-            .filter(|e| e.info.expires_at.is_none_or(|at| at > now))
             .filter(|e| e.info.scope.covers(agent, group))
             .collect();
         out.sort_by(|a, b| a.info.name.cmp(&b.info.name).then(a.info.scope.rank().cmp(&b.info.scope.rank())));
@@ -533,13 +598,8 @@ impl Store {
     }
 
     /// Every secret, for Settings.
-    pub fn all(&self, now: u64) -> Vec<SecretInfo> {
-        let mut out: Vec<SecretInfo> = self
-            .entries
-            .iter()
-            .filter(|e| e.info.expires_at.is_none_or(|at| at > now))
-            .map(|e| e.info.clone())
-            .collect();
+    pub fn all(&self) -> Vec<SecretInfo> {
+        let mut out: Vec<SecretInfo> = self.entries.iter().map(|e| e.info.clone()).collect();
         out.sort_by(|a, b| a.name.cmp(&b.name).then(a.scope.key().cmp(&b.scope.key())));
         out
     }
@@ -558,8 +618,7 @@ impl Store {
         let entry = self
             .entries
             .iter_mut()
-            .filter(|e| e.info.name == name && e.info.expires_at.is_none_or(|at| at > now))
-            .filter(|e| e.info.scope.covers(agent, group))
+            .filter(|e| e.info.name == name && e.info.scope.covers(agent, group))
             .min_by_key(|e| e.info.scope.rank())
             .with_context(|| format!("no secret {name} for {agent}: ask for it with crew secret request {name}"))?;
         entry.info.last_used = Some(SecretUse {
@@ -596,46 +655,136 @@ impl Store {
         self.entries.is_empty()
     }
 
-    fn saved(&self) -> Saved {
-        Saved {
-            prefs: self.prefs,
-            remembered: self
-                .entries
-                .iter()
-                .filter(|e| e.info.remember)
-                .map(|e| e.info.clone())
-                .collect(),
-        }
-    }
-
-    /// Settings and the remembered secrets, their values from the Keychain.
-    /// An expired one is deleted there.
-    pub fn load(path: &Path, now: u64, vault: &dyn Vault) -> Store {
-        let saved: Saved = std::fs::read(path)
+    /// The kept secrets: names from `secrets.json`, values from
+    /// `secrets.enc` or their Keychain items. One whose value cannot be read
+    /// is left out, and said.
+    pub fn load(files: &Files, vault: &dyn Vault) -> Store {
+        let index: Index = std::fs::read(&files.index)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
-        let mut store = Store {
-            entries: Vec::new(),
-            prefs: saved.prefs,
-        };
-        for info in saved.remembered {
+        let mut sealed: Option<HashMap<String, Zeroizing<String>>> = None;
+        let mut store = Store::default();
+        for info in index.kept {
             let key = account(&info.scope, &info.name);
-            if info.expires_at.is_some_and(|at| at <= now) {
-                let _ = vault.delete(&key);
-                continue;
-            }
-            if let Ok(Some(value)) = vault.get(&key) {
-                store.entries.push(Entry::new(info, value));
+            let value = match info.storage {
+                Storage::Memory => None,
+                Storage::Keychain => vault.get(&key).ok().flatten(),
+                Storage::Saved => {
+                    if sealed.is_none() {
+                        sealed = Some(match open_sealed(&files.sealed, vault) {
+                            Ok(map) => map,
+                            Err(err) => {
+                                eprintln!("[crew] secrets: {err:#}");
+                                HashMap::new()
+                            }
+                        });
+                    }
+                    sealed.as_ref().and_then(|m| m.get(&key).cloned())
+                }
+            };
+            match value {
+                Some(value) => store.entries.push(Entry::new(info, value)),
+                None if info.storage != Storage::Memory => {
+                    eprintln!("[crew] secrets: {} could not be read back; ask for it again", info.name);
+                }
+                None => {}
             }
         }
         store
     }
 
-    pub fn save(&self, path: &Path) -> anyhow::Result<()> {
-        let bytes = serde_json::to_vec_pretty(&self.saved())?;
-        write_private(path, &bytes)
+    pub fn save(&self, files: &Files, vault: &dyn Vault) -> anyhow::Result<()> {
+        let index = Index {
+            kept: self
+                .entries
+                .iter()
+                .filter(|e| e.info.storage != Storage::Memory)
+                .map(|e| e.info.clone())
+                .collect(),
+        };
+        let saved: HashMap<String, &str> = self
+            .entries
+            .iter()
+            .filter(|e| e.info.storage == Storage::Saved)
+            .map(|e| (e.account(), e.value.as_str()))
+            .collect();
+        if saved.is_empty() {
+            let _ = std::fs::remove_file(&files.sealed);
+        } else {
+            let plain = Zeroizing::new(serde_json::to_vec(&saved)?);
+            write_private(&files.sealed, &seal(&plain, &*store_key(vault, true)?)?)?;
+        }
+        write_private(&files.index, &serde_json::to_vec_pretty(&index)?)
     }
+}
+
+/// `bot/<id>/GITHUB_PW` → its scope and the password's name.
+fn split_account_key(key: &str) -> anyhow::Result<(Scope, String)> {
+    let (scope, name) = key.rsplit_once('/').with_context(|| format!("no such account {key:?}"))?;
+    let scope = Scope::parse_key(scope).with_context(|| format!("no such account {key:?}"))?;
+    check_name(name)?;
+    Ok((scope, name.to_string()))
+}
+
+/// The key of `secrets.enc`, from its Keychain item; made once when `make`.
+fn store_key(vault: &dyn Vault, make: bool) -> anyhow::Result<Zeroizing<[u8; 32]>> {
+    let engine = base64::engine::general_purpose::STANDARD;
+    if let Some(b64) = vault.get(STORE_KEY_ACCOUNT)? {
+        let bytes = Zeroizing::new(engine.decode(b64.as_bytes()).context("secrets key")?);
+        let mut key = Zeroizing::new([0u8; 32]);
+        if bytes.len() != 32 {
+            bail!("the secrets key in the Keychain is not 32 bytes");
+        }
+        key.copy_from_slice(&bytes);
+        return Ok(key);
+    }
+    if !make {
+        bail!("no secrets key in the Keychain");
+    }
+    let mut key = Zeroizing::new([0u8; 32]);
+    random(&mut key[..])?;
+    vault.set(STORE_KEY_ACCOUNT, &Zeroizing::new(engine.encode(&key[..])))?;
+    Ok(key)
+}
+
+fn random(buf: &mut [u8]) -> anyhow::Result<()> {
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(buf))
+        .context("read /dev/urandom")
+}
+
+/// `nonce ‖ AES-256-GCM(plain)`.
+fn seal(plain: &[u8], key: &[u8; 32]) -> anyhow::Result<Vec<u8>> {
+    let mut nonce = [0u8; 12];
+    random(&mut nonce)?;
+    let sealed = Aes256Gcm::new_from_slice(key)
+        .map_err(|_| anyhow::anyhow!("secrets key"))?
+        .encrypt(Nonce::from_slice(&nonce), plain)
+        .map_err(|_| anyhow::anyhow!("encrypt secrets"))?;
+    Ok([nonce.to_vec(), sealed].concat())
+}
+
+fn unseal(bytes: &[u8], key: &[u8; 32]) -> anyhow::Result<Zeroizing<Vec<u8>>> {
+    if bytes.len() < 12 {
+        bail!("secrets.enc is cut short");
+    }
+    let plain = Aes256Gcm::new_from_slice(key)
+        .map_err(|_| anyhow::anyhow!("secrets key"))?
+        .decrypt(Nonce::from_slice(&bytes[..12]), &bytes[12..])
+        .map_err(|_| anyhow::anyhow!("secrets.enc does not open with the key in the Keychain"))?;
+    Ok(Zeroizing::new(plain))
+}
+
+fn open_sealed(path: &Path, vault: &dyn Vault) -> anyhow::Result<HashMap<String, Zeroizing<String>>> {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
+        Err(err) => return Err(err).context("read secrets.enc"),
+    };
+    let plain = unseal(&bytes, &*store_key(vault, false)?)?;
+    let map: HashMap<String, String> = serde_json::from_slice(&plain).context("secrets.enc")?;
+    Ok(map.into_iter().map(|(k, v)| (k, Zeroizing::new(v))).collect())
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
@@ -644,7 +793,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("json.tmp");
+    let tmp = path.with_extension("tmp");
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -664,13 +813,21 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn store_path() -> PathBuf {
-    crate::paths::home_dir().join("secrets.json")
+fn files() -> Files {
+    Files::in_dir(&crate::paths::home_dir())
 }
 
+#[cfg(not(test))]
 fn vault() -> &'static dyn Vault {
     static VAULT: OnceLock<Keychain> = OnceLock::new();
     VAULT.get_or_init(Keychain::default)
+}
+
+/// Tests never touch the login Keychain through the daemon's store.
+#[cfg(test)]
+fn vault() -> &'static dyn Vault {
+    static VAULT: OnceLock<tests::FakeVault> = OnceLock::new();
+    VAULT.get_or_init(tests::FakeVault::default)
 }
 
 fn store() -> &'static Mutex<Store> {
@@ -681,31 +838,24 @@ fn store() -> &'static Mutex<Store> {
 /// Loaded once, when the daemon starts. Other processes (the window, `crew`)
 /// never hold values: they ask the daemon.
 pub fn start() {
-    let loaded = Store::load(&store_path(), now_ms(), vault());
+    let loaded = Store::load(&files(), vault());
     if let Ok(mut s) = store().lock() {
         *s = loaded;
     }
 }
 
-/// Runs `f` on the daemon's store, saving afterwards when it changed.
+/// Runs `f` on the daemon's store, saving afterwards.
 pub fn with_store<T>(f: impl FnOnce(&mut Store, &dyn Vault) -> anyhow::Result<T>) -> anyhow::Result<T> {
     let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
     let out = f(&mut s, vault())?;
-    s.save(&store_path())?;
+    s.save(&files(), vault())?;
     Ok(out)
 }
 
-/// The expired ones out, from memory and the Keychain.
-pub fn sweep() -> Vec<String> {
-    let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
-    if s.is_empty() {
-        return Vec::new();
-    }
-    let gone = s.sweep(now_ms(), vault());
-    if !gone.is_empty() {
-        let _ = s.save(&store_path());
-    }
-    gone
+/// Reads the store without saving.
+pub fn read_store<T>(f: impl FnOnce(&Store) -> T) -> T {
+    let s = store().lock().unwrap_or_else(|e| e.into_inner());
+    f(&s)
 }
 
 /// `text` with every live value masked. Cheap when there are none.
@@ -750,21 +900,12 @@ pub fn found_in(text: &str) -> Option<String> {
     s.found_in(text)
 }
 
-/// `2026-12-01 18:00`, here.
-pub fn local_label(ms: u64) -> String {
-    match crate::cron::local_at((ms / 1000) as libc::time_t) {
-        Ok(t) => format!("{:04}-{:02}-{:02} {:02}:{:02}", t.year, t.month, t.day, t.hour, t.minute),
-        Err(_) => ms.to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
 
     #[derive(Default)]
-    struct FakeVault(Mutex<HashMap<String, String>>);
+    pub(super) struct FakeVault(Mutex<HashMap<String, String>>);
 
     impl Vault for FakeVault {
         fn set(&self, account: &str, value: &str) -> anyhow::Result<()> {
@@ -780,56 +921,29 @@ mod tests {
         }
     }
 
-    const H: u64 = 3600 * 1000;
+    impl FakeVault {
+        fn has(&self, account: &str) -> bool {
+            self.0.lock().unwrap().contains_key(account)
+        }
+    }
 
-    fn new(name: &str, value: &str, scope: Scope, period: Period, remember: bool) -> NewSecret {
+    fn new(name: &str, value: &str, scope: Scope, storage: Storage) -> NewSecret {
         NewSecret {
             name: name.into(),
             about: Some("GitHub 비밀번호".into()),
             scope,
-            period,
-            remember,
+            storage,
             domains: vec!["github.com".into()],
             value: Zeroizing::new(value.into()),
+            shown: false,
+            account: None,
         }
     }
 
-    #[test]
-    fn periods_parse() {
-        assert_eq!(parse_period("30m").unwrap(), Period::For(1800));
-        assert_eq!(parse_period("8h").unwrap(), Period::For(8 * 3600));
-        assert_eq!(parse_period("7d").unwrap(), Period::For(7 * 86400));
-        assert_eq!(parse_period("forever").unwrap(), Period::Forever);
-        assert!(matches!(parse_period("2030-01-02").unwrap(), Period::Until(_)));
-        assert!(matches!(parse_period("2030-01-02T18:00").unwrap(), Period::Until(_)));
-        assert!(parse_period("0h").is_err());
-        assert!(parse_period("3w").is_err());
-        assert!(parse_period("soon").is_err());
-        assert!(parse_period("2030-13-02").is_err());
-    }
-
-    #[test]
-    fn a_period_is_held_to_the_maximum_and_forever_means_the_maximum() {
-        let max = Some(7 * 86400);
-        assert_eq!(expiry(Period::For(3600), 0, max).unwrap(), Some(H));
-        assert_eq!(expiry(Period::For(30 * 86400), 0, max).unwrap(), Some(7 * 24 * H));
-        assert_eq!(expiry(Period::Forever, 0, max).unwrap(), Some(7 * 24 * H));
-        // No maximum: until deleted is until deleted.
-        assert_eq!(expiry(Period::Forever, 0, None).unwrap(), None);
-        assert!(expiry(Period::Until(5), 10, max).is_err());
-    }
-
-    #[test]
-    fn a_smaller_maximum_leaves_saved_secrets_alone() {
-        let v = FakeVault::default();
-        let mut s = Store::default();
-        s.put(new("A_TOKEN", "abcdef123", Scope::All, Period::For(5 * 86400), false), 0, &v)
-            .unwrap();
-        s.set_prefs(Prefs { default_secs: 3600, max_secs: Some(86400) }).unwrap();
-        assert_eq!(s.all(0)[0].expires_at, Some(5 * 24 * H));
-        // A change from now on follows the new maximum.
-        let info = s.update(&Scope::All, "A_TOKEN", Some(Period::For(3 * 86400)), None, 0, &v).unwrap();
-        assert_eq!(info.expires_at, Some(24 * H));
+    fn temp_files(tag: u32) -> (PathBuf, Files) {
+        let dir = std::env::temp_dir().join(format!("crew-secrets-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        (dir.clone(), Files::in_dir(&dir))
     }
 
     #[test]
@@ -859,38 +973,26 @@ mod tests {
         let v = FakeVault::default();
         let mut s = Store::default();
         let value = "p@ss w/rd\"42";
-        s.put(new("GITHUB_PW", value, Scope::All, Period::For(3600), false), 0, &v).unwrap();
+        s.put(new("GITHUB_PW", value, Scope::All, Storage::Memory), 0, &v).unwrap();
         let b64 = base64::engine::general_purpose::STANDARD.encode(value);
         let b64url = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value);
         let hex: String = value.bytes().map(|b| format!("{b:02x}")).collect();
+        let hex_upper: String = value.bytes().map(|b| format!("{b:02X}")).collect();
         let json = serde_json::to_string(value).unwrap();
-        for text in [
-            value.to_string(),
-            b64,
-            b64url,
-            url_encode(value),
-            hex,
-            hex_upper(value),
-            json[1..json.len() - 1].to_string(),
-        ] {
+        for text in [value.to_string(), b64, b64url, url_encode(value), hex, hex_upper, json[1..json.len() - 1].to_string()] {
             let line = format!("before {text} after");
             let masked = s.redact(&line);
-            assert!(!masked.contains(&text), "{text} left in {masked}");
-            assert_eq!(masked, format!("before {MASK} after"));
+            assert_eq!(masked, format!("before {MASK} after"), "{text}");
             assert_eq!(s.found_in(&line).as_deref(), Some("GITHUB_PW"));
         }
         assert_eq!(s.redact("nothing here"), "nothing here");
-    }
-
-    fn hex_upper(v: &str) -> String {
-        v.bytes().map(|b| format!("{b:02X}")).collect()
     }
 
     #[test]
     fn a_short_value_is_not_looked_for_and_says_so() {
         let v = FakeVault::default();
         let mut s = Store::default();
-        let info = s.put(new("PIN", "1234", Scope::All, Period::For(3600), false), 0, &v).unwrap();
+        let info = s.put(new("PIN", "1234", Scope::All, Storage::Memory), 0, &v).unwrap();
         assert!(info.short);
         assert_eq!(s.redact("call 1234"), "call 1234");
     }
@@ -899,7 +1001,7 @@ mod tests {
     fn json_strings_are_masked_and_the_json_stays_whole() {
         let v = FakeVault::default();
         let mut s = Store::default();
-        s.put(new("TOKEN", "ghp_secretvalue", Scope::All, Period::For(3600), false), 0, &v).unwrap();
+        s.put(new("TOKEN", "ghp_secretvalue", Scope::All, Storage::Memory), 0, &v).unwrap();
         let mut j = serde_json::json!({"type": "message", "text": "token ghp_secretvalue", "rows": [{"t": "ghp_secretvalue"}]});
         redact_json_with(&s, &mut j);
         assert_eq!(j["text"], format!("token {MASK}"));
@@ -911,76 +1013,147 @@ mod tests {
     fn a_bot_sees_its_own_its_groups_and_everyones_narrowest_first() {
         let v = FakeVault::default();
         let mut s = Store::default();
-        s.put(new("PW", "all-value-1", Scope::All, Period::For(3600), false), 0, &v).unwrap();
-        s.put(new("PW", "bot-value-1", Scope::Bot("b1".into()), Period::For(3600), false), 0, &v).unwrap();
-        s.put(new("G_ONLY", "group-value", Scope::Group("g1".into()), Period::For(3600), false), 0, &v).unwrap();
-        s.put(new("OTHER", "other-value", Scope::Bot("b2".into()), Period::For(3600), false), 0, &v).unwrap();
-        let seen: Vec<(String, Scope)> = s.visible("b1", Some("g1"), 0).into_iter().map(|i| (i.name, i.scope)).collect();
-        assert_eq!(
-            seen,
-            vec![("G_ONLY".into(), Scope::Group("g1".into())), ("PW".into(), Scope::Bot("b1".into()))]
-        );
+        s.put(new("PW", "all-value-1", Scope::All, Storage::Memory), 0, &v).unwrap();
+        s.put(new("PW", "bot-value-1", Scope::Bot("b1".into()), Storage::Memory), 0, &v).unwrap();
+        s.put(new("G_ONLY", "group-value", Scope::Group("g1".into()), Storage::Memory), 0, &v).unwrap();
+        s.put(new("OTHER", "other-value", Scope::Bot("b2".into()), Storage::Memory), 0, &v).unwrap();
+        let seen: Vec<(String, Scope)> = s.visible("b1", Some("g1")).into_iter().map(|i| (i.name, i.scope)).collect();
+        assert_eq!(seen, vec![("G_ONLY".into(), Scope::Group("g1".into())), ("PW".into(), Scope::Bot("b1".into()))]);
         let (_, value) = s.take_for_use("b1", Some("g1"), "PW", "fill", Some("github.com"), 5).unwrap();
         assert_eq!(value.as_str(), "bot-value-1");
         let (_, value) = s.take_for_use("b3", None, "PW", "fill", None, 5).unwrap();
         assert_eq!(value.as_str(), "all-value-1");
         assert!(s.take_for_use("b1", None, "OTHER", "fill", None, 5).is_err());
         assert!(s.take_for_use("b3", None, "G_ONLY", "fill", None, 5).is_err());
-        let used = s.visible("b1", Some("g1"), 6).into_iter().find(|i| i.name == "PW").unwrap();
+        let used = s.visible("b1", Some("g1")).into_iter().find(|i| i.name == "PW").unwrap();
         assert_eq!(used.last_used.unwrap().how, "fill");
     }
 
+    /// Saved: survives a restart without a Keychain item per secret, and the
+    /// file is no plaintext. Memory: gone. Keychain: its own item.
     #[test]
-    fn expired_secrets_cannot_be_used_and_leave_the_keychain() {
+    fn kept_secrets_come_back_after_a_restart_and_memory_ones_do_not() {
+        let (dir, files) = temp_files(line!());
         let v = FakeVault::default();
         let mut s = Store::default();
-        s.put(new("PW", "remembered-1", Scope::All, Period::For(3600), true), 0, &v).unwrap();
-        assert!(v.get("all/PW").unwrap().is_some());
-        assert!(s.take_for_use("b", None, "PW", "fill", None, H + 1).is_err());
-        assert_eq!(s.sweep(H + 1, &v), vec!["PW".to_string()]);
-        assert!(v.get("all/PW").unwrap().is_none());
-        assert_eq!(s.redact("remembered-1"), "remembered-1");
-    }
+        s.put(new("SAVED_PW", "saved-value-1", Scope::Bot("b1".into()), Storage::Saved), 0, &v).unwrap();
+        s.put(new("KC_PW", "keychain-value-1", Scope::Bot("b1".into()), Storage::Keychain), 0, &v).unwrap();
+        s.put(new("MEM_PW", "memory-value-1", Scope::Bot("b1".into()), Storage::Memory), 0, &v).unwrap();
+        s.save(&files, &v).unwrap();
+        for path in [&files.index, &files.sealed] {
+            let bytes = std::fs::read(path).unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            for value in ["saved-value-1", "keychain-value-1", "memory-value-1"] {
+                assert!(!text.contains(value), "{value} in {}", path.display());
+            }
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        // One Keychain item for the file's key, one for the Keychain secret.
+        assert!(v.has(STORE_KEY_ACCOUNT));
+        assert!(v.has("bot/b1/KC_PW"));
+        assert!(!v.has("bot/b1/SAVED_PW"));
 
-    #[test]
-    fn remembered_secrets_come_back_from_the_keychain_and_others_do_not() {
-        let dir = std::env::temp_dir().join(format!("crew-secrets-{}-{}", std::process::id(), line!()));
-        let path = dir.join("secrets.json");
-        let v = FakeVault::default();
-        let mut s = Store::default();
-        s.put(new("KEPT", "kept-value-1", Scope::Bot("b1".into()), Period::For(3600), true), 0, &v).unwrap();
-        s.put(new("MEMORY", "memory-value", Scope::Bot("b1".into()), Period::For(3600), false), 0, &v).unwrap();
-        s.save(&path).unwrap();
-        let file = std::fs::read_to_string(&path).unwrap();
-        assert!(!file.contains("kept-value-1") && !file.contains("memory-value"));
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
-        let back = Store::load(&path, 1, &v);
-        let names: Vec<String> = back.all(1).into_iter().map(|i| i.name).collect();
-        assert_eq!(names, vec!["KEPT".to_string()]);
-        // Expired while the daemon was down: deleted from the Keychain at load.
-        let gone = Store::load(&path, H + 1, &v);
-        assert!(gone.all(H + 1).is_empty());
-        assert!(v.get("bot/b1/KEPT").unwrap().is_none());
+        let mut back = Store::load(&files, &v);
+        let names: Vec<String> = back.all().into_iter().map(|i| i.name).collect();
+        assert_eq!(names, vec!["KC_PW".to_string(), "SAVED_PW".to_string()]);
+        let (_, got) = back.take_for_use("b1", None, "SAVED_PW", "t", None, 1).unwrap();
+        assert_eq!(got.as_str(), "saved-value-1");
+        let (_, got) = back.take_for_use("b1", None, "KC_PW", "t", None, 1).unwrap();
+        assert_eq!(got.as_str(), "keychain-value-1");
+
+        // Without the key the file does not open, and nothing is made up.
+        v.delete(STORE_KEY_ACCOUNT).unwrap();
+        let lost = Store::load(&files, &v);
+        assert_eq!(lost.all().into_iter().map(|i| i.name).collect::<Vec<_>>(), vec!["KC_PW".to_string()]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn forgetting_and_unremembering_delete_from_the_keychain() {
+    fn moving_and_forgetting_follow_the_keychain() {
+        let (dir, files) = temp_files(line!());
         let v = FakeVault::default();
         let mut s = Store::default();
-        s.put(new("PW", "remembered-2", Scope::All, Period::For(3600), true), 0, &v).unwrap();
-        s.update(&Scope::All, "PW", None, Some(false), 0, &v).unwrap();
-        assert!(v.get("all/PW").unwrap().is_none());
-        s.update(&Scope::All, "PW", None, Some(true), 0, &v).unwrap();
-        assert!(v.get("all/PW").unwrap().is_some());
+        s.put(new("PW", "moving-value", Scope::All, Storage::Keychain), 0, &v).unwrap();
+        s.set_storage(&Scope::All, "PW", Storage::Saved, &v).unwrap();
+        assert!(!v.has("all/PW"));
+        s.save(&files, &v).unwrap();
+        assert!(files.sealed.exists());
+        s.set_storage(&Scope::All, "PW", Storage::Keychain, &v).unwrap();
+        assert!(v.has("all/PW"));
+        s.save(&files, &v).unwrap();
+        // Nothing left to seal: the file goes.
+        assert!(!files.sealed.exists());
         assert!(s.forget(&Scope::All, "PW", &v).unwrap());
-        assert!(v.get("all/PW").unwrap().is_none());
-        assert!(s.all(0).is_empty());
-        s.put(new("PW", "bot-only-value", Scope::Bot("b1".into()), Period::For(3600), true), 0, &v).unwrap();
+        assert!(!v.has("all/PW"));
+        s.put(new("PW", "bot-only-value", Scope::Bot("b1".into()), Storage::Keychain), 0, &v).unwrap();
         s.forget_bot("b1", &v);
-        assert!(s.all(0).is_empty());
-        assert!(v.get("bot/b1/PW").unwrap().is_none());
+        assert!(s.all().is_empty());
+        assert!(!v.has("bot/b1/PW"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn github(pass: Option<&str>, user: &str) -> NewAccount {
+        NewAccount {
+            domains: vec!["github.com".into()],
+            about: Some("GitHub".into()),
+            scope: Scope::Bot("b1".into()),
+            storage: Storage::Saved,
+            user_name: "GITHUB_ID".into(),
+            user: user.into(),
+            pass_name: "GITHUB_PW".into(),
+            pass: pass.map(|p| Zeroizing::new(p.to_string())),
+        }
+    }
+
+    /// An account lists its site and id, never its password, and is changed
+    /// and deleted as one.
+    #[test]
+    fn an_account_is_a_site_an_id_and_a_password_never_shown() {
+        let v = FakeVault::default();
+        let mut s = Store::default();
+        assert!(s.put_account(github(None, "daeho"), None, 0, &v).is_err(), "a new account needs its password");
+        let acct = s.put_account(github(Some("pw-value-001"), "daeho"), None, 0, &v).unwrap();
+        assert_eq!(acct.key, "bot/b1/GITHUB_PW");
+        assert_eq!(acct.user, "daeho");
+        assert_eq!((acct.user_name.as_str(), acct.pass_name.as_str()), ("GITHUB_ID", "GITHUB_PW"));
+        let listed = serde_json::to_string(&(s.accounts(), s.all())).unwrap();
+        assert!(listed.contains("daeho") && !listed.contains("pw-value-001"));
+        // The id is shown, so it is not masked; the password is.
+        assert_eq!(s.redact("daeho pw-value-001"), format!("daeho {MASK}"));
+
+        // A new id, the password kept.
+        let changed = s.put_account(github(None, "daeho2"), Some(&acct.key), 1, &v).unwrap();
+        assert_eq!(changed.user, "daeho2");
+        let (_, pw) = s.take_for_use("b1", None, "GITHUB_PW", "t", None, 2).unwrap();
+        assert_eq!(pw.as_str(), "pw-value-001");
+        // A new password over it.
+        s.put_account(github(Some("pw-value-002"), "daeho2"), Some(&acct.key), 3, &v).unwrap();
+        let (_, pw) = s.take_for_use("b1", None, "GITHUB_PW", "t", None, 4).unwrap();
+        assert_eq!(pw.as_str(), "pw-value-002");
+        assert_eq!(s.accounts().len(), 1);
+
+        // Moved to the Keychain together.
+        s.set_storage(&Scope::Bot("b1".into()), "GITHUB_PW", Storage::Keychain, &v).unwrap();
+        assert!(v.has("bot/b1/GITHUB_PW") && v.has("bot/b1/GITHUB_ID"));
+
+        assert!(s.forget_account(&acct.key, &v).unwrap());
+        assert!(s.all().is_empty() && s.accounts().is_empty());
+        assert!(!v.has("bot/b1/GITHUB_PW") && !v.has("bot/b1/GITHUB_ID"));
+    }
+
+    #[test]
+    fn an_account_needs_a_site_an_id_and_two_names() {
+        let v = FakeVault::default();
+        let mut s = Store::default();
+        let mut no_site = github(Some("pw-value-001"), "daeho");
+        no_site.domains.clear();
+        assert!(s.put_account(no_site, None, 0, &v).is_err());
+        assert!(s.put_account(github(Some("pw-value-001"), " "), None, 0, &v).is_err());
+        let mut same = github(Some("pw-value-001"), "daeho");
+        same.user_name = "GITHUB_PW".into();
+        assert!(s.put_account(same, None, 0, &v).is_err());
+        assert!(s.all().is_empty());
     }
 
     /// The real login Keychain. Run with `CREW_KEYCHAIN_TEST=1`: CI's
@@ -1001,5 +1174,17 @@ mod tests {
         k.delete("all/TEST_PW").unwrap();
         assert!(k.get("all/TEST_PW").unwrap().is_none());
         k.delete("all/TEST_PW").unwrap();
+
+        // The sealed file with its key in the real Keychain.
+        let (dir, files) = temp_files(line!());
+        let mut s = Store::default();
+        s.put(new("SAVED_PW", "real-saved-value", Scope::All, Storage::Saved), 0, &k).unwrap();
+        s.save(&files, &k).unwrap();
+        let mut back = Store::load(&files, &k);
+        let (_, got) = back.take_for_use("x", None, "SAVED_PW", "t", None, 1).unwrap();
+        assert_eq!(got.as_str(), "real-saved-value");
+        k.delete(STORE_KEY_ACCOUNT).unwrap();
+        assert!(k.get(STORE_KEY_ACCOUNT).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

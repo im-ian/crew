@@ -73,11 +73,10 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let value: String = arg(&args, "value")?;
             let user_value: Option<String> = arg(&args, "userValue")?;
             let scope: String = arg(&args, "scope")?;
-            let period: String = arg(&args, "period")?;
-            let remember: bool = arg(&args, "remember")?;
+            let storage: String = arg(&args, "storage")?;
             let domains: Vec<String> = arg(&args, "domains")?;
             let closed: bool = arg(&args, "closed")?;
-            ok(crate::desktop::secret_answer(agent, message_id, value, user_value, scope, period, remember, domains, closed)?)
+            ok(crate::desktop::secret_answer(agent, message_id, value, user_value, scope, storage, domains, closed)?)
         }
         "secret_list" => {
             ok(crate::desktop::secret_list()?)
@@ -90,14 +89,33 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
         "secret_update" => {
             let name: String = arg(&args, "name")?;
             let scope: String = arg(&args, "scope")?;
-            let period: Option<String> = arg(&args, "period")?;
-            let remember: Option<bool> = arg(&args, "remember")?;
-            ok(crate::desktop::secret_update(name, scope, period, remember)?)
+            let storage: String = arg(&args, "storage")?;
+            ok(crate::desktop::secret_update(name, scope, storage)?)
         }
-        "set_secret_prefs" => {
-            let default_secs: u64 = arg(&args, "defaultSecs")?;
-            let max_secs: Option<u64> = arg(&args, "maxSecs")?;
-            ok(crate::desktop::set_secret_prefs(default_secs, max_secs)?)
+        "secret_put" => {
+            let name: String = arg(&args, "name")?;
+            let scope: String = arg(&args, "scope")?;
+            let about: Option<String> = arg(&args, "about")?;
+            let storage: String = arg(&args, "storage")?;
+            let domains: Vec<String> = arg(&args, "domains")?;
+            let value: Option<String> = arg(&args, "value")?;
+            ok(crate::desktop::secret_put(name, scope, about, storage, domains, value)?)
+        }
+        "account_put" => {
+            let old: Option<String> = arg(&args, "old")?;
+            let domains: Vec<String> = arg(&args, "domains")?;
+            let about: Option<String> = arg(&args, "about")?;
+            let scope: String = arg(&args, "scope")?;
+            let storage: String = arg(&args, "storage")?;
+            let user_name: String = arg(&args, "userName")?;
+            let user: String = arg(&args, "user")?;
+            let pass_name: String = arg(&args, "passName")?;
+            let pass: Option<String> = arg(&args, "pass")?;
+            ok(crate::desktop::account_put(old, domains, about, scope, storage, user_name, user, pass_name, pass)?)
+        }
+        "account_forget" => {
+            let key: String = arg(&args, "key")?;
+            ok(crate::desktop::account_forget(key)?)
         }
         "tell_message" => {
             let from: Option<String> = arg(&args, "from")?;
@@ -458,7 +476,9 @@ pub const NAMES: &[&str] = &[
     "secret_list",
     "secret_forget",
     "secret_update",
-    "set_secret_prefs",
+    "secret_put",
+    "account_put",
+    "account_forget",
     "tell_message",
     "get_snapshot",
     "get_messages",

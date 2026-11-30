@@ -199,9 +199,6 @@ enum SecretCmd {
         /// Who may use it: bot (default), group, or all. The user can change it
         #[arg(long)]
         scope: Option<String>,
-        /// How long to keep it: 30m, 8h, 7d, 2026-12-07, forever. The user can change it
-        #[arg(long = "for")]
-        period: Option<String>,
         #[arg(long)]
         agent: Option<String>,
     },
@@ -1049,7 +1046,6 @@ fn run_secret(cmd: SecretCmd) -> anyhow::Result<()> {
             user,
             domains,
             scope,
-            period,
             agent,
         } => {
             let agent = require_agent_id(agent, "secret request")?;
@@ -1061,7 +1057,6 @@ fn run_secret(cmd: SecretCmd) -> anyhow::Result<()> {
                 user,
                 domains,
                 scope,
-                period,
             };
             match client::ask_within(req, client::ASK_WAIT)? {
                 client::AskOutcome::Answer(Event::Answered { text }) => {
@@ -1117,11 +1112,10 @@ fn secret_row(s: &crate::secrets::SecretInfo) -> String {
     if let Some(about) = &s.about {
         row.push_str(&format!(" · {about}"));
     }
-    row.push_str(&format!(" · {}", s.scope.key()));
-    match s.expires_at {
-        Some(at) => row.push_str(&format!(" · until {}", crate::secrets::local_label(at))),
-        None => row.push_str(" · until deleted"),
+    if let Some(user) = &s.shown {
+        row.push_str(&format!(" · {user}"));
     }
+    row.push_str(&format!(" · {} · {}", s.scope.key(), s.storage.as_str()));
     if !s.domains.is_empty() {
         row.push_str(&format!(" · {}", s.domains.join(", ")));
     }
@@ -1746,17 +1740,16 @@ mod tests {
     fn secret_request_takes_the_name_first() {
         match parse_ok(&[
             "crew", "secret", "request", "GITHUB_PW", "--about", "GitHub 비밀번호", "--user", "GITHUB_USER",
-            "--domain", "github.com", "--domain", "api.github.com", "--for", "8h", "--scope", "group",
+            "--domain", "github.com", "--domain", "api.github.com", "--scope", "group",
         ])
         .cmd
         {
-            Some(Cmd::Secret(SecretCmd::Request { name, about, user, domains, scope, period, .. })) => {
+            Some(Cmd::Secret(SecretCmd::Request { name, about, user, domains, scope, .. })) => {
                 assert_eq!(name, "GITHUB_PW");
                 assert_eq!(about.as_deref(), Some("GitHub 비밀번호"));
                 assert_eq!(user.as_deref(), Some("GITHUB_USER"));
                 assert_eq!(domains, vec!["github.com".to_string(), "api.github.com".to_string()]);
                 assert_eq!(scope.as_deref(), Some("group"));
-                assert_eq!(period.as_deref(), Some("8h"));
             }
             _ => panic!("not a secret request"),
         }
@@ -1778,14 +1771,15 @@ mod tests {
             name: "GITHUB_PW".into(),
             about: Some("GitHub 비밀번호".into()),
             scope: crate::secrets::Scope::Bot("b1".into()),
-            expires_at: None,
-            remember: false,
+            storage: crate::secrets::Storage::Saved,
             domains: vec!["github.com".into()],
             created_at: 0,
             short: false,
+            shown: None,
+            account: None,
             last_used: None,
         });
-        assert_eq!(row, "GITHUB_PW · GitHub 비밀번호 · bot/b1 · until deleted · github.com");
+        assert_eq!(row, "GITHUB_PW · GitHub 비밀번호 · bot/b1 · saved · github.com");
     }
 
     fn asks(args: &[&str]) -> anyhow::Result<Vec<AskQuestion>> {

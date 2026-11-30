@@ -44,7 +44,9 @@ fn answer_timeout(req: &Request) -> Option<Duration> {
         | Request::SecretList { .. }
         | Request::SecretForget { .. }
         | Request::SecretUpdate { .. }
-        | Request::SecretPrefs { .. } => Some(ANSWER_TIMEOUT),
+        | Request::SecretPut { .. }
+        | Request::AccountPut { .. }
+        | Request::AccountForget { .. } => Some(ANSWER_TIMEOUT),
         Request::Ping => Some(PING_TIMEOUT),
         Request::AskImageCache { .. }
         | Request::List
@@ -252,9 +254,12 @@ fn answers(req: &Request, ev: &Event) -> bool {
         Request::Reset { .. } => matches!(ev, Event::Reset { .. } | Event::Ok),
         Request::RoutineRuns { .. } => matches!(ev, Event::RoutineRuns { .. }),
         Request::Ask { .. } | Request::SecretRequest { .. } => matches!(ev, Event::Answered { .. }),
-        Request::SecretList { .. } | Request::SecretPrefs { .. } => matches!(ev, Event::Secrets { .. }),
-        Request::SecretUpdate { .. } => matches!(ev, Event::Secret { .. }),
-        Request::SecretAnswer { .. } | Request::SecretForget { .. } => matches!(ev, Event::Ok),
+        Request::SecretList { .. } => matches!(ev, Event::Secrets { .. }),
+        Request::SecretUpdate { .. } | Request::SecretPut { .. } => matches!(ev, Event::Secret { .. }),
+        Request::AccountPut { .. } => matches!(ev, Event::Account { .. }),
+        Request::SecretAnswer { .. } | Request::SecretForget { .. } | Request::AccountForget { .. } => {
+            matches!(ev, Event::Ok)
+        }
         Request::Search { .. } => matches!(ev, Event::Search { .. }),
         Request::RemoteProbe { .. } => matches!(ev, Event::RemoteServer { .. }),
         Request::RemoteList => matches!(ev, Event::Remotes { .. }),

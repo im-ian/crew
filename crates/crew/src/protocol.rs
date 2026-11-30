@@ -22,9 +22,6 @@ pub enum Request {
         /// `bot`, `group`, or `all`: what the card starts on.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scope: Option<String>,
-        /// `8h`, `7d`, `2026-12-07`, `forever`: what the card starts on.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        period: Option<String>,
     },
     /// The user fills in (or closes) a secret card. The only request that
     /// carries a value in; nothing ever carries one out.
@@ -37,14 +34,49 @@ pub enum Request {
         user_value: Option<SecretValue>,
         #[serde(default)]
         scope: String,
+        /// `memory` (gone when Crew restarts), `saved`, or `keychain`.
         #[serde(default)]
-        period: String,
-        #[serde(default)]
-        remember: bool,
+        storage: String,
         #[serde(default)]
         domains: Vec<String>,
         #[serde(default)]
         closed: bool,
+    },
+    /// Settings: add a secret, or write over one's value. `value: None`
+    /// keeps the value and changes the rest.
+    SecretPut {
+        name: String,
+        /// `bot/<id>`, `group/<id>`, `all`.
+        scope: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        about: Option<String>,
+        #[serde(default)]
+        storage: String,
+        #[serde(default)]
+        domains: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<SecretValue>,
+    },
+    /// Settings: add an account, or change one (`old`: its key). `pass:
+    /// None` keeps the password.
+    AccountPut {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        old: Option<String>,
+        domains: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        about: Option<String>,
+        /// `bot/<id>`, `group/<id>`, `all`.
+        scope: String,
+        #[serde(default)]
+        storage: String,
+        user_name: String,
+        user: String,
+        pass_name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pass: Option<SecretValue>,
+    },
+    AccountForget {
+        key: String,
     },
     /// Names, never values. With `agent`: what that bot may use. Without:
     /// every secret, for Settings.
@@ -61,19 +93,12 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scope: Option<String>,
     },
-    /// Settings: lengthen or shorten one, or keep it in the Keychain or not.
+    /// Settings: keep it somewhere else (`memory`, `saved`, `keychain`).
+    /// An account moves as one.
     SecretUpdate {
         name: String,
         scope: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        period: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        remember: Option<bool>,
-    },
-    /// Settings: the default and the maximum period. Without fields, only read.
-    SecretPrefs {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        prefs: Option<crate::secrets::Prefs>,
+        storage: String,
     },
     /// How much the pictures of question cards take; with `purge`, first
     /// remove those of cards no longer waiting (only the ones older than
@@ -429,10 +454,13 @@ pub enum Event {
     Pong,
     Secrets {
         secrets: Vec<crate::secrets::SecretInfo>,
-        prefs: crate::secrets::Prefs,
+        accounts: Vec<crate::secrets::AccountInfo>,
     },
     Secret {
         secret: crate::secrets::SecretInfo,
+    },
+    Account {
+        account: crate::secrets::AccountInfo,
     },
     AskImageCache {
         cache: AskImageCache,
@@ -931,15 +959,11 @@ pub struct SecretCard {
     /// The bot's group, when it is in one: `group` needs it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
-    /// What the card starts on: `8h`, `7d`, `2026-12-07`, `forever`.
-    pub period: String,
+    /// `memory`, `saved`, or `keychain`: what the card starts on, then what was picked.
     #[serde(default)]
-    pub remember: bool,
+    pub storage: String,
     #[serde(default)]
     pub state: SecretCardState,
-    /// Once saved: unix ms, `None` until deleted.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expires_at: Option<u64>,
     /// Once saved: the value is shorter than output masking looks for.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub short: bool,

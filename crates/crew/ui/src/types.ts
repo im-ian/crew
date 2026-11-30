@@ -317,8 +317,15 @@ export type ChoiceQuestion = {
 export type SecretScope = { kind: "bot"; id: string } | { kind: "group"; id: string } | { kind: "all" };
 
 /**
+ * Where a value is kept. `memory`: gone when Crew restarts (one-off).
+ * `saved`: an encrypted file in the Crew home, its key in the Keychain.
+ * `keychain`: a Keychain item of its own. Kept ones stay until deleted.
+ */
+export type SecretStorage = "memory" | "saved" | "keychain";
+
+/**
  * A secret card in a chat: what a bot asked for and, once saved, how it is
- * kept. Show the name first, then `about`.
+ * kept. Never holds a value. Show the name first, then `about`.
  */
 export type SecretCard = {
   id: string;
@@ -326,19 +333,16 @@ export type SecretCard = {
   name: string;
   /** `GitHub 비밀번호`, shown after the name. */
   about?: string | null;
-  /** When set, a login-id field above the value, saved under this name. */
+  /** When set, a login-id field above the value, saved under this name. With a site, the two make an account. */
   user?: string | null;
   domains: string[];
   /** `bot`, `group`, or `all`: what the card starts on, then what was picked. */
   scope: "bot" | "group" | "all";
   /** The bot's group, when it is in one; `group` is offered only then. */
   group?: string | null;
-  /** What the card starts on: `30m`, `8h`, `7d`, `2026-12-07`, `2026-12-07T18:00`, `forever`. */
-  period: string;
-  remember: boolean;
+  /** What the card starts on (`memory`), then what was picked. */
+  storage: SecretStorage;
   state: "pending" | "saved" | "closed";
-  /** Once saved: unix ms; null means until deleted (only when there is no maximum). */
-  expires_at?: number | null;
   /** Once saved: shorter than output masking looks for (under 6 characters). */
   short?: boolean;
 };
@@ -348,16 +352,32 @@ export type SecretInfo = {
   name: string;
   about?: string | null;
   scope: SecretScope;
-  expires_at: number | null;
-  remember: boolean;
+  storage: SecretStorage;
   domains: string[];
   created_at: number;
   short: boolean;
+  /** A login id, which may be shown. Never set on a password or token. */
+  shown?: string | null;
+  /** The account it is part of: that account's password name. */
+  account?: string | null;
   last_used?: { at: number; agent: string; how: string; domain?: string | null } | null;
 };
 
-/** Settings › Secrets. `max_secs` null: no maximum. */
-export type SecretPrefs = { default_secs: number; max_secs: number | null };
+/** A login: a site, an id that may be shown, and a password never shown again. */
+export type AccountInfo = {
+  /** `bot/<id>/GITHUB_PW`: pass it back to change or delete the account. */
+  key: string;
+  domains: string[];
+  about?: string | null;
+  scope: SecretScope;
+  storage: SecretStorage;
+  /** `GITHUB_ID` and its value. */
+  user_name: string;
+  user: string;
+  /** `GITHUB_PW`. */
+  pass_name: string;
+  last_used?: { at: number; agent: string; how: string; domain?: string | null } | null;
+};
 
 export type ChoiceCard = {
   id: string;
