@@ -47,11 +47,13 @@ describe("styles.css", () => {
     expect(phone).toMatch(/header\s*\{[^}]*padding:\s*var\(--space-6\) var\(--space-8\) 0 var\(--space-6\)/);
   });
 
-  it("gives the picture overlay a full screen and a finger-sized close on a phone", () => {
+  it("gives the picture overlay a full screen and a finger-sized bar on a phone", () => {
     const phone = source.slice(source.indexOf("---------- Phone ----------"));
     expect(phone).toMatch(/\.img-preview\s*\{[^}]*height:\s*var\(--phone-h\)/);
-    expect(phone).toMatch(/\.img-preview-close\s*\{[^}]*top:\s*calc\(8px \+ var\(--safe-top\)\)/);
-    // The close is the shared one: 36px drawn, 44px pressed (see the close test below).
+    expect(phone).toMatch(/\.img-preview-bar\s*\{[^}]*bottom:\s*calc\(12px \+ var\(--safe-bottom\)\)/);
+    expect(phone).toMatch(/\.img-preview-bar button\s*\{[^}]*min-width:\s*44px/);
+    // The close sits in that bar, so a phone rule does not pin it under the notch or resize it on its own.
+    expect(phone).not.toMatch(/\.img-preview-close\s*\{[^}]*top:/);
     expect(phone).not.toMatch(/\.img-preview-close\s*\{[^}]*width:/);
   });
 

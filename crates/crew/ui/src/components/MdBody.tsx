@@ -320,10 +320,10 @@ function nodeToReact(
         />
       );
     }
-    const open = () => {
-      if (src) onOpen([{ src, alt, kind: "image" }], 0);
-    };
     const local = resolveLocalPath(raw, baseDir);
+    const open = () => {
+      if (src) onOpen([{ src, alt, kind: "image", path: local ?? undefined }], 0);
+    };
     return (
       <LocalImg
         key={key}

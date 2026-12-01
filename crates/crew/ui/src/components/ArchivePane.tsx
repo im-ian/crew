@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, type FileState, type GithubState } from "../api";
 import {
   collectArchive,
@@ -7,6 +7,7 @@ import {
   matches,
   mergeArchives,
   newestFirst,
+  previewKind,
   type ArchiveDay,
   type ArchiveItem,
   type ArchiveKind,
@@ -31,6 +32,7 @@ import { useLocale } from "../LocaleContext";
 import { mediaSrc } from "../markdown";
 import type { AgentInfo, ChatMessage, Group } from "../types";
 import { Avatar } from "./Avatar";
+import { MediaPreview, type Shot } from "./MediaPreview";
 
 type Sub = "links" | "files" | "images";
 
@@ -77,6 +79,8 @@ export function ArchivePane({
   const [pins, setPins] = useState<Set<string>>(new Set());
   const [states, setStates] = useState<Record<string, GithubState>>({});
   const [fileStates, setFileStates] = useState<Record<string, FileState>>({});
+  const [preview, setPreview] = useState<{ shots: Shot[]; start: number; gen: number } | null>(null);
+  const previewGen = useRef(0);
   const [own, setOwn] = useState<readonly ChatMessage[]>([]);
   const [team, setTeam] = useState<Record<string, readonly ChatMessage[]>>({});
   const id = agent?.id ?? null;
@@ -146,6 +150,35 @@ export function ArchivePane({
     else if (item.path) void api.openPath(item.path);
   }
 
+  // Pictures and clips, in the order this tab draws them, so the preview's
+  // arrows follow the sheet. A missing file is left out.
+  const album =
+    sub === "images"
+      ? rest
+      : [...pinned, ...DAYS.flatMap((day) => rest.filter((i) => dayOf(i.ts, now) === day))];
+
+  function shotsFor(list: readonly ArchiveItem[]): Shot[] {
+    const shots: Shot[] = [];
+    for (const item of list) {
+      const kind = previewKind(item);
+      if (!item.path || !kind) continue;
+      const state = fileStates[item.path];
+      if (state === "missing" || state === "blocked") continue;
+      shots.push({ src: mediaSrc(item.path), alt: item.title, kind, path: item.path });
+    }
+    return shots;
+  }
+
+  // A click and a double click both open the preview, so the first half of a
+  // double click does not also hand the file to another app.
+  function openPreview(item: ArchiveItem) {
+    const shots = shotsFor(album);
+    const start = shots.findIndex((s) => s.path === item.path);
+    if (start < 0) return;
+    previewGen.current += 1;
+    setPreview({ shots, start, gen: previewGen.current });
+  }
+
   const when = (ts: number) => {
     const d = new Date(ts);
     return dayOf(ts, now) === "today"
@@ -171,7 +204,14 @@ export function ArchivePane({
           ? `${item.where} · ${t("archive.kind.release")}`
           : item.where;
     return (
-      <div key={item.key} className={"archive-item" + (gone ? " is-missing" : "")} title={item.url ?? item.path}>
+      <div
+        key={item.key}
+        className={"archive-item" + (gone ? " is-missing" : "")}
+        title={item.url ?? item.path}
+        onDoubleClick={() => {
+          if (!gone && !blocked && previewKind(item)) openPreview(item);
+        }}
+      >
         <span className={`archive-icon kind-${kind}`}>
           <Icon />
         </span>
@@ -187,7 +227,7 @@ export function ArchivePane({
             <span className="archive-when">{when(item.ts)}</span>
           </div>
         </div>
-        <div className="archive-actions">
+        <div className="archive-actions" onDoubleClick={(e) => e.stopPropagation()}>
           <button
             type="button"
             className={"archive-act" + (pins.has(item.key) ? " is-on" : "")}
@@ -213,7 +253,7 @@ export function ArchivePane({
               className="archive-act archive-open"
               title={t("archive.open")}
               aria-label={t("archive.open")}
-              onClick={() => openItem(item)}
+              onClick={() => (previewKind(item) ? openPreview(item) : openItem(item))}
             >
               <ArrowUpRight size={15} />
             </button>
@@ -270,7 +310,13 @@ export function ArchivePane({
                 type="button"
                 className="archive-shot"
                 title={item.path}
-                onClick={() => (gone || blocked ? onJump(item.agent, item.msgId) : openItem(item))}
+                aria-label={item.title}
+                onClick={() => (gone || blocked ? onJump(item.agent, item.msgId) : openPreview(item))}
+                onDoubleClick={(e) => {
+                  if (gone || blocked) return;
+                  e.preventDefault();
+                  openPreview(item);
+                }}
               >
                 {gone || blocked ? (
                   <span className="archive-shot-gone">{t(gone ? "archive.gone" : "archive.blocked")}</span>
@@ -302,6 +348,9 @@ export function ArchivePane({
           })}
         </>
       )}
+      {preview ? (
+        <MediaPreview key={preview.gen} shots={preview.shots} start={preview.start} onClose={() => setPreview(null)} />
+      ) : null}
     </div>
   );
 }

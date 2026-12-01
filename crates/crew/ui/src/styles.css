@@ -4647,7 +4647,7 @@ button.choice-option:active:not(:disabled) .choice-badge {
   overflow: hidden;
   touch-action: none;
 }
-/* Zoom out, the scale (a click fits it again), zoom in, and the album count. */
+/* Rotate, fit, a gap, then save, open outside, and close. The count sits in the gap when there are several. */
 .img-preview-bar {
   position: absolute;
   left: 50%;
@@ -4691,29 +4691,27 @@ button.choice-option:active:not(:disabled) .choice-badge {
   opacity: 0.4;
   cursor: default;
 }
-.img-preview-bar .img-preview-scale { min-width: 52px; }
-.img-preview-bar .img-preview-scale:disabled { opacity: 0.75; }
+.img-preview-gap {
+  width: 1px;
+  align-self: stretch;
+  margin: 6px 4px;
+  background: rgba(255, 255, 255, 0.28);
+  flex: none;
+}
 .img-preview-count {
   white-space: nowrap;
-  padding: 0 10px 0 8px;
-  margin-left: 2px;
-  border-left: 1px solid rgba(255, 255, 255, 0.18);
+  padding: 0 8px;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   color: rgba(255, 255, 255, 0.8);
 }
-.img-preview-bar.is-count .img-preview-count {
-  margin-left: 0;
-  padding: 0 10px;
-  border-left: 0;
-}
 /* A question card's picture, big: whose it is on top, its line and the
-   pick below, above the zoom bar. */
+   pick below, above the bar. */
 .img-preview-title {
   position: absolute;
   top: calc(18px + var(--safe-top, 0px));
   left: 20px;
-  right: 72px;
+  right: 20px;
   z-index: 1;
   color: #fff;
   font-weight: 600;
@@ -4761,6 +4759,11 @@ button.choice-option:active:not(:disabled) .choice-badge {
   transition: transform 0.16s var(--ease-out);
   will-change: transform;
 }
+/* A quarter turn swaps the box the picture is fitted into, so a landscape shot stands up inside the window. */
+.img-preview img.is-turned {
+  max-width: calc(100vh - 96px);
+  max-height: min(1100px, calc(100vw - 56px));
+}
 .img-preview img.is-zoomed { cursor: grab; }
 .img-preview.is-live img { transition: none; }
 .img-preview.is-live img.is-zoomed:active { cursor: grabbing; }
@@ -4769,26 +4772,14 @@ button.choice-option:active:not(:disabled) .choice-badge {
 .img-preview.is-space.is-zoomed img { cursor: grab; }
 .img-preview.is-space.is-zoomed.is-live,
 .img-preview.is-space.is-zoomed.is-live img { cursor: grabbing; }
-.img-preview-close {
-  z-index: 1;
-  position: absolute;
-  top: 14px;
-  right: 14px;
-  width: 36px;
-  height: 36px;
-  border: 0;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.16);
-  color: #fff;
-  cursor: pointer;
-  display: grid;
-  place-items: center;
-  padding: 0;
+/* The close sits in the bar with the other icons. It stays the shared control, so its press area is unchanged. */
+.img-preview-bar .img-preview-close {
+  color: inherit;
 }
-.img-preview-close:hover,
-.img-preview-close:focus-visible {
-  background: rgba(255, 255, 255, 0.28);
-  outline: none;
+.img-preview-bar .img-preview-close:hover,
+.img-preview-bar .img-preview-close:focus-visible {
+  color: inherit;
+  background: rgba(255, 255, 255, 0.16);
 }
 .md-media {
   appearance: none;
@@ -8778,8 +8769,8 @@ html.kb-open {
     min-height: 36px;
   }
 
-  /* The picture overlay fills the visible screen. The close control sits
-     clear of the notch and is large enough for a finger. */
+  /* The picture overlay fills the visible screen. The bar sits above the
+     home indicator, and its buttons are large enough for a finger. */
   .img-preview {
     top: 0;
     bottom: auto;
@@ -8790,14 +8781,14 @@ html.kb-open {
       calc(76px + var(--safe-bottom))
       calc(16px + var(--safe-left));
   }
-  .img-preview-close {
-    top: calc(8px + var(--safe-top));
-    right: calc(8px + var(--safe-right));
-  }
   .img-preview img,
   .img-preview video {
     max-width: calc(100vw - 32px - var(--safe-left) - var(--safe-right));
     max-height: calc(var(--phone-h) - 140px - var(--safe-top) - var(--safe-bottom));
+  }
+  .img-preview img.is-turned {
+    max-width: calc(var(--phone-h) - 140px - var(--safe-top) - var(--safe-bottom));
+    max-height: calc(100vw - 32px - var(--safe-left) - var(--safe-right));
   }
   .img-preview audio {
     width: min(480px, calc(100vw - 32px - var(--safe-left) - var(--safe-right)));

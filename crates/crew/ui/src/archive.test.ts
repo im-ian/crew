@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { collectArchive, dayOf, linkItem, looksSecret, matches, mergeArchives, shownKind } from "./archive";
+import { collectArchive, dayOf, fileItem, linkItem, looksSecret, matches, mergeArchives, previewKind, shownKind } from "./archive";
 import type { ChatMessage } from "./types";
 
 const at = (id: string, role: ChatMessage["role"], text: string, ts: number, extra: Partial<ChatMessage> = {}): ChatMessage => ({
@@ -85,6 +85,19 @@ describe("together", () => {
     expect(matches(item, "pr #12")).toBe(true);
     expect(matches(item, "im-ian")).toBe(true);
     expect(matches(item, "nothing")).toBe(false);
+  });
+});
+
+describe("previewKind", () => {
+  it("opens a picture, a clip, or a sound in Crew's preview", () => {
+    expect(previewKind(fileItem("/tmp/a.png", "attached")!)).toBe("image");
+    expect(previewKind(fileItem("/tmp/clip.mp4", "attached")!)).toBe("video");
+    expect(previewKind(fileItem("/tmp/song.mp3", "named")!)).toBe("audio");
+  });
+
+  it("leaves a document and a link to their own app", () => {
+    expect(previewKind(fileItem("/tmp/notes.md", "shown")!)).toBeNull();
+    expect(previewKind({ kind: "link" })).toBeNull();
   });
 });
 

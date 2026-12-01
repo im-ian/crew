@@ -393,6 +393,13 @@ export const api = {
   removeSkill: (name: string) => invoke<void>("remove_skill", { name }),
   saveUpload: (name: string, data: string) =>
     invoke<string>("save_upload", { name, data }),
+  /** Copy a local file, or the bytes of a remote one, into Downloads. */
+  saveToDownloads: (args: { path?: string; name: string; data?: string }) =>
+    invoke<string>("save_to_downloads", {
+      path: args.path ?? null,
+      name: args.name,
+      data: args.data ?? null,
+    }),
   pathKinds: (paths: string[]) => invoke<PathKind[]>("path_kinds", { paths }),
   peekPendingFocus: () => invoke<FocusTarget | null>("peek_pending_focus"),
   takePendingFocus: () => invoke<FocusTarget | null>("take_pending_focus"),

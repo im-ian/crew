@@ -571,6 +571,59 @@ pub fn write_new_file(
     unreachable!("ran out of names in {}", dir.display())
 }
 
+/// One path segment, so a download name cannot leave `dir`.
+pub fn download_file_name(name: &str) -> String {
+    let base = Path::new(name)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .trim();
+    let clean: String = base
+        .chars()
+        .map(|c| if c.is_control() { '_' } else { c })
+        .collect();
+    if clean.is_empty() || clean == "." || clean == ".." {
+        "download".into()
+    } else {
+        clean
+    }
+}
+
+fn split_download_name(name: &str) -> (String, Option<String>) {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => {
+            (stem.to_string(), Some(ext.to_string()))
+        }
+        _ => (name.to_string(), None),
+    }
+}
+
+/// A new file in `dir` under `name`. A taken name gets ` 2` before the
+/// extension, so a second save of the same picture does not replace the first.
+pub fn create_fresh_file(dir: &Path, name: &str) -> std::io::Result<(PathBuf, File)> {
+    let name = download_file_name(name);
+    let (stem, ext) = split_download_name(&name);
+    for n in 1u32..10_000 {
+        let file_name = if n == 1 {
+            name.clone()
+        } else if let Some(ext) = &ext {
+            format!("{stem} {n}.{ext}")
+        } else {
+            format!("{stem} {n}")
+        };
+        let path = dir.join(&file_name);
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(std::io::Error::other(format!(
+        "ran out of names in {}",
+        dir.display()
+    )))
+}
+
 pub fn utc_timestamp() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -787,6 +840,28 @@ mod tests {
         assert_eq!(fs::read(&a).unwrap(), b"first");
         assert_eq!(fs::read(&b).unwrap(), b"second");
         assert_eq!(fs::read(&c).unwrap(), b"third");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_download_keeps_its_name_and_does_not_replace_one() {
+        let dir = std::env::temp_dir().join(format!(
+            "crew-download-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(download_file_name("../x/사진.png"), "사진.png");
+        assert_eq!(download_file_name(".."), "download");
+        let (a, file) = create_fresh_file(&dir, "../x/사진.png").unwrap();
+        drop(file);
+        assert_eq!(a, dir.join("사진.png"));
+        let (b, file) = create_fresh_file(&dir, "사진.png").unwrap();
+        drop(file);
+        assert_eq!(b, dir.join("사진 2.png"));
         let _ = fs::remove_dir_all(&dir);
     }
 

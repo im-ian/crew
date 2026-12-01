@@ -1,8 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { clampView, FIT, MAX_SCALE, wheelFactor, zoomAt, zoomKey } from "./imageZoom";
+import { clampView, FIT, MAX_SCALE, turnedSize, wheelFactor, zoomAt, zoomKey } from "./imageZoom";
 
 const picture = { width: 400, height: 300 };
 const room = { width: 1000, height: 800 };
+
+describe("turnedSize", () => {
+  it("swaps the axes on a quarter turn and leaves a half turn alone", () => {
+    const layout = { width: 400, height: 300 };
+    expect(turnedSize(layout, 0)).toEqual(layout);
+    expect(turnedSize(layout, 1)).toEqual({ width: 300, height: 400 });
+    expect(turnedSize(layout, 2)).toEqual(layout);
+    expect(turnedSize(layout, 3)).toEqual({ width: 300, height: 400 });
+  });
+});
 
 describe("zoomAt", () => {
   it("keeps the point under the pointer still", () => {

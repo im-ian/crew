@@ -1481,6 +1481,68 @@ pub(crate) fn mark_read(key: String, ts: u64) -> Result<u64, String> {
     crate::read_marks::mark(&key, ts)
 }
 
+const DOWNLOAD_LIMIT: u64 = 80 * 1024 * 1024;
+
+fn downloads_dir() -> Result<std::path::PathBuf, String> {
+    let home = std::env::var("HOME").map_err(|_| "no home directory".to_string())?;
+    Ok(std::path::PathBuf::from(home).join("Downloads"))
+}
+
+/// Put a picture or clip in Downloads. `path` is copied; otherwise `data` is
+/// the file as a data URL. A name already there gets a numeric suffix.
+#[tauri::command(async)]
+pub(crate) fn save_to_downloads(
+    path: Option<String>,
+    name: String,
+    data: Option<String>,
+) -> Result<String, String> {
+    use std::io::Write;
+    let dir = downloads_dir()?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    // Reject a bad source before creating the file, so a failed save leaves
+    // nothing in Downloads.
+    enum Source {
+        Copy(std::path::PathBuf),
+        Bytes(Vec<u8>),
+    }
+    let source = if let Some(path) = path.filter(|p| !p.is_empty()) {
+        let src = std::path::PathBuf::from(path);
+        let meta = std::fs::metadata(&src).map_err(|e| e.to_string())?;
+        if !meta.is_file() {
+            return Err("not a file".into());
+        }
+        if meta.len() > DOWNLOAD_LIMIT {
+            return Err("file is too large".into());
+        }
+        Source::Copy(src)
+    } else if let Some(data) = data {
+        let bytes = crate::avatar::decode_input(&data).map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > DOWNLOAD_LIMIT {
+            return Err("file is too large".into());
+        }
+        Source::Bytes(bytes)
+    } else {
+        return Err("nothing to save".into());
+    };
+    let (dest, mut file) = crate::paths::create_fresh_file(&dir, &name).map_err(|e| e.to_string())?;
+    let written = match source {
+        Source::Copy(src) => {
+            drop(file);
+            std::fs::copy(&src, &dest).map(|_| ())
+        }
+        Source::Bytes(bytes) => {
+            let result = file.write_all(&bytes);
+            drop(file);
+            result
+        }
+    };
+    if let Err(err) = written {
+        let _ = std::fs::remove_file(&dest);
+        return Err(err.to_string());
+    }
+    Ok(dest.to_string_lossy().into_owned())
+}
+
 #[tauri::command]
 pub(crate) fn save_upload(name: String, data: String) -> Result<String, String> {
     let bytes = crate::avatar::decode_input(&data).map_err(|e| e.to_string())?;
@@ -1742,6 +1804,7 @@ pub fn run() -> anyhow::Result<()> {
             save_skill,
             remove_skill,
             save_upload,
+            save_to_downloads,
             peek_pending_focus,
             take_pending_focus,
             read_text_file,
