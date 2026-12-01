@@ -16,16 +16,17 @@ import {
   DOUBLE_CLICK_SCALE,
   FIT,
   MIN_SCALE,
-  MAX_SCALE,
+  turnedSize,
   wheelFactor,
   zoomAt,
   zoomKey,
   ZOOM_STEP,
   type ZoomView,
 } from "../imageZoom";
-import type { MediaKind } from "../markdown";
+import { fileName, type MediaKind } from "../markdown";
+import { isWeb } from "../web";
 import { useT } from "../LocaleContext";
-import { ZoomIn, ZoomOut } from "../icons";
+import { Download, ExternalLink, RotateCcw, RotateCw, Scan } from "../icons";
 import { CloseButton } from "./CloseButton";
 
 export type Shot = {
@@ -45,6 +46,59 @@ export type ShotPick = {
   onPick: (index: number) => void;
 };
 
+function downloadName(shot: Shot): string {
+  if (shot.path) return fileName(shot.path);
+  const clean = shot.alt.replace(/[\\/:*?"<>|]/g, " ").trim();
+  return clean || "image";
+}
+
+function canOpenOut(shot: Shot): boolean {
+  return !!shot.path || /^https?:\/\//i.test(shot.src);
+}
+
+function openOut(shot: Shot) {
+  if (shot.path) void api.openPath(shot.path);
+  else if (/^https?:\/\//i.test(shot.src)) void api.openUrl(shot.src);
+}
+
+function blobData(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+
+/**
+ * The desktop webview cancels an `<a download>` when nothing handles it, so a
+ * local file is copied into Downloads and a remote one is written there.
+ * A phone's browser saves the anchor itself.
+ */
+async function saveShot(shot: Shot) {
+  const name = downloadName(shot);
+  if (!isWeb()) {
+    if (shot.path) {
+      await api.saveToDownloads({ path: shot.path, name });
+      return;
+    }
+    const res = await fetch(shot.src);
+    if (!res.ok) throw new Error(String(res.status));
+    await api.saveToDownloads({ name, data: await blobData(await res.blob()) });
+    return;
+  }
+  const res = await fetch(shot.src);
+  if (!res.ok) throw new Error(String(res.status));
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
 export function MediaPreview({
   shots,
   start,
@@ -61,9 +115,20 @@ export function MediaPreview({
   const stageRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const [index, setIndex] = useState(start);
+  // A later `start` is another thumbnail. Arrow keys move `index` only, so a
+  // parent re-render that passes the same start leaves the open picture.
+  const [openedAt, setOpenedAt] = useState(start);
+  if (openedAt !== start) {
+    setOpenedAt(start);
+    setIndex(start);
+  }
   const [failed, setFailed] = useState(false);
+  const [spin, setSpin] = useState<{ src: string; quarters: number } | null>(null);
   const shot = shots[index] ?? shots[0];
-  const zoom = useImageZoom(shot?.kind === "image" ? shot.src : null, stageRef, imgRef);
+  const quarters = shot && spin?.src === shot.src ? spin.quarters : 0;
+  const turnedRef = useRef(false);
+  turnedRef.current = quarters % 2 === 1;
+  const zoom = useImageZoom(shot?.kind === "image" ? shot.src : null, stageRef, imgRef, turnedRef);
   useEffect(() => {
     closeRef.current?.focus();
   }, []);
@@ -95,13 +160,20 @@ export function MediaPreview({
       if (!z) return;
       e.preventDefault();
       e.stopPropagation();
-      if (z === "fit") zoom.fit();
-      else zoom.step(z === "in" ? ZOOM_STEP : 1 / ZOOM_STEP);
+      if (z === "fit") {
+        setSpin({ src: shot.src, quarters: 0 });
+        zoom.fit();
+      } else zoom.step(z === "in" ? ZOOM_STEP : 1 / ZOOM_STEP);
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [onClose, shot, index, shots.length, zoom]);
   if (!shot) return null;
+  const rotate = (delta: number) => {
+    setSpin({ src: shot.src, quarters: (quarters + delta + 4) % 4 });
+    zoom.fit();
+  };
+  const fitted = zoom.view.scale <= MIN_SCALE && quarters === 0;
   const label =
     shot.alt ||
     (shot.kind === "video" ? t("media.video") : shot.kind === "audio" ? t("media.audio") : t("image.preview"));
@@ -126,25 +198,26 @@ export function MediaPreview({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <CloseButton
-        ref={closeRef}
-        className="img-preview-close"
-        label={t("common.close")}
-        onMouseDown={keep}
-        onClick={onClose}
-      />
       {shot.kind === "image" ? (
         <img
           ref={imgRef}
           src={shot.src}
           alt={shot.alt}
           draggable={false}
-          className={zoom.view.scale > MIN_SCALE ? "is-zoomed" : undefined}
+          className={
+            [zoom.view.scale > MIN_SCALE ? "is-zoomed" : "", quarters % 2 === 1 ? "is-turned" : ""]
+              .filter(Boolean)
+              .join(" ") || undefined
+          }
           style={{
-            transform: `translate(${zoom.view.x}px, ${zoom.view.y}px) scale(${zoom.view.scale})`,
+            transform: `translate(${zoom.view.x}px, ${zoom.view.y}px) scale(${zoom.view.scale}) rotate(${quarters * 90}deg)`,
           }}
           onMouseDown={keep}
-          onDoubleClick={zoom.onDoubleClick}
+          onDoubleClick={(e) => {
+            const zoomed = zoom.view.scale > MIN_SCALE;
+            zoom.onDoubleClick(e);
+            if (zoomed) setSpin({ src: shot.src, quarters: 0 });
+          }}
         />
       ) : null}
       {shot.kind === "video" && !failed ? (
@@ -153,45 +226,69 @@ export function MediaPreview({
       {shot.kind === "audio" && !failed ? (
         <audio src={shot.src} controls autoPlay onError={() => setFailed(true)} onMouseDown={keep} />
       ) : null}
-      {shot.kind === "image" ? (
-        <div className="img-preview-bar" onMouseDown={keep} onClick={keep}>
-          <button
-            type="button"
-            aria-label={t("image.zoomOut")}
-            title={t("image.zoomOut") + " (−)"}
-            disabled={zoom.view.scale <= MIN_SCALE}
-            onClick={() => zoom.step(1 / ZOOM_STEP)}
-          >
-            <ZoomOut size={16} />
-          </button>
-          <button
-            type="button"
-            className="img-preview-scale"
-            aria-label={t("image.zoomFit")}
-            title={t("image.zoomFit") + " (0)"}
-            disabled={zoom.view.scale <= MIN_SCALE}
-            onClick={zoom.fit}
-          >
-            {Math.round(zoom.view.scale * 100)}%
-          </button>
-          <button
-            type="button"
-            aria-label={t("image.zoomIn")}
-            title={t("image.zoomIn") + " (+)"}
-            disabled={zoom.view.scale >= MAX_SCALE}
-            onClick={() => zoom.step(ZOOM_STEP)}
-          >
-            <ZoomIn size={16} />
-          </button>
-          {shots.length > 1 ? (
-            <span className="img-preview-count">{index + 1} / {shots.length}</span>
-          ) : null}
-        </div>
-      ) : shots.length > 1 ? (
-        <div className="img-preview-bar is-count" onMouseDown={keep} onClick={keep}>
+      <div className="img-preview-bar" onMouseDown={keep} onClick={keep}>
+        {shot.kind === "image" ? (
+          <>
+            <button
+              type="button"
+              aria-label={t("image.rotateLeft")}
+              title={t("image.rotateLeft")}
+              onClick={() => rotate(-1)}
+            >
+              <RotateCcw size={16} />
+            </button>
+            <button
+              type="button"
+              aria-label={t("image.rotateRight")}
+              title={t("image.rotateRight")}
+              onClick={() => rotate(1)}
+            >
+              <RotateCw size={16} />
+            </button>
+            <button
+              type="button"
+              aria-label={t("image.zoomFit")}
+              title={t("image.zoomFit") + " (0)"}
+              disabled={fitted}
+              onClick={() => {
+                setSpin({ src: shot.src, quarters: 0 });
+                zoom.fit();
+              }}
+            >
+              <Scan size={16} />
+            </button>
+            <span className="img-preview-gap" aria-hidden="true" />
+          </>
+        ) : null}
+        {shots.length > 1 ? (
           <span className="img-preview-count">{index + 1} / {shots.length}</span>
-        </div>
-      ) : null}
+        ) : null}
+        <button
+          type="button"
+          aria-label={t("image.download")}
+          title={t("image.download")}
+          onClick={() => void saveShot(shot)}
+        >
+          <Download size={16} />
+        </button>
+        {canOpenOut(shot) ? (
+          <button
+            type="button"
+            aria-label={t("image.openOut")}
+            title={t("image.openOut")}
+            onClick={() => openOut(shot)}
+          >
+            <ExternalLink size={16} />
+          </button>
+        ) : null}
+        <CloseButton
+          ref={closeRef}
+          className="img-preview-close"
+          label={t("common.close")}
+          onMouseDown={keep}
+          onClick={onClose}
+        />
+      </div>
       {shot.alt && pick ? (
         <div className="img-preview-title" onMouseDown={keep} onClick={keep}>
           {shot.alt}
@@ -232,14 +329,16 @@ export function MediaPreview({
 }
 
 /**
- * Zoom for the picture in the preview: a trackpad pinch, ⌘-scroll, the bar's
- * buttons, a double click, or + − 0. A zoomed picture moves with a drag, a
- * Space drag from anywhere, or a plain scroll. A new picture starts fitted.
+ * Zoom for the picture in the preview: a trackpad pinch, ⌘-scroll, a double
+ * click, or + − 0. The bar's fit button returns it to the window. A zoomed
+ * picture moves with a drag, a Space drag from anywhere, or a plain scroll.
+ * A new picture starts fitted.
  */
 function useImageZoom(
   src: string | null,
   stageRef: RefObject<HTMLDivElement | null>,
   imgRef: RefObject<HTMLImageElement | null>,
+  turnedRef: RefObject<boolean>,
 ) {
   const [view, setView] = useState<ZoomView>(FIT);
   // A pinch or a drag follows the hand; a press of a button eases.
@@ -290,11 +389,12 @@ function useImageZoom(
     const img = imgRef.current;
     const stage = stageRef.current;
     if (!img || !stage) return null;
+    const layout = { width: img.offsetWidth, height: img.offsetHeight };
     return {
-      picture: { width: img.offsetWidth, height: img.offsetHeight },
+      picture: turnedSize(layout, turnedRef.current ? 1 : 0),
       room: { width: stage.clientWidth, height: stage.clientHeight },
     };
-  }, [imgRef, stageRef]);
+  }, [imgRef, stageRef, turnedRef]);
 
   /**
    * A point on screen, from the picture's fitted centre. Read from layout,

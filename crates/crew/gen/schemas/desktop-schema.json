@@ -579,6 +579,12 @@
           "markdownDescription": "Enables the save_template command without any pre-configured scope."
         },
         {
+          "description": "Enables the save_to_downloads command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-save-to-downloads",
+          "markdownDescription": "Enables the save_to_downloads command without any pre-configured scope."
+        },
+        {
           "description": "Enables the save_upload command without any pre-configured scope.",
           "type": "string",
           "const": "allow-save-upload",
@@ -1159,6 +1165,12 @@
           "type": "string",
           "const": "deny-save-template",
           "markdownDescription": "Denies the save_template command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the save_to_downloads command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-save-to-downloads",
+          "markdownDescription": "Denies the save_to_downloads command without any pre-configured scope."
         },
         {
           "description": "Denies the save_upload command without any pre-configured scope.",

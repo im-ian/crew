@@ -1,5 +1,5 @@
 import { parseFileRef } from "./fileRef";
-import { resolveLocalPath } from "./markdown";
+import { mediaKind, resolveLocalPath } from "./markdown";
 import type { ChatMessage } from "./types";
 
 /**
@@ -125,6 +125,16 @@ export function fileItem(path: string, from: ArchiveItem["from"]): Omit<ArchiveI
   const kind: ArchiveKind = IMAGE.has(ext) ? "image" : CODE.has(ext) ? "code" : TEXT.has(ext) ? "text" : "file";
   const cut = clean.lastIndexOf("/");
   return { key: clean, section: "files", kind, title: clean.slice(cut + 1), where: clean.slice(0, cut) || "/", from, path: clean };
+}
+
+/**
+ * What Crew's preview can show for this entry. A picture, or a clip that
+ * sits with the other files. A document or a link has none.
+ */
+export function previewKind(item: { kind: ArchiveKind; path?: string }): "image" | "video" | "audio" | null {
+  if (!item.path) return null;
+  if (item.kind === "image") return "image";
+  return mediaKind(item.path);
 }
 
 type Found = Omit<ArchiveItem, "ts" | "msgId" | "agent">;

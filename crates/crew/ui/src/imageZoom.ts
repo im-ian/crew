@@ -4,12 +4,22 @@ export type ZoomView = { scale: number; x: number; y: number };
 export const FIT: ZoomView = { scale: 1, x: 0, y: 0 };
 export const MIN_SCALE = 1;
 export const MAX_SCALE = 8;
-/** One press of + or −, or one click of the buttons. */
+/** One press of + or −. */
 export const ZOOM_STEP = 1.5;
 /** A double click on a fitted picture goes this far in. */
 export const DOUBLE_CLICK_SCALE = 2.5;
 
 export type Size = { width: number; height: number };
+
+/**
+ * The painted box after a quarter turn. Layout stays the unrotated size, so
+ * 90° and 270° swap the axes the pan limits are measured on.
+ */
+export function turnedSize(layout: Size, quarters: number): Size {
+  const q = ((quarters % 4) + 4) % 4;
+  if (q % 2 === 0) return layout;
+  return { width: layout.height, height: layout.width };
+}
 
 export function clampScale(scale: number): number {
   if (!Number.isFinite(scale)) return MIN_SCALE;

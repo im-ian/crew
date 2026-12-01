@@ -62,6 +62,7 @@ fn main() {
             "save_skill",
             "remove_skill",
             "save_upload",
+            "save_to_downloads",
             "peek_pending_focus",
             "take_pending_focus",
             "read_text_file",
