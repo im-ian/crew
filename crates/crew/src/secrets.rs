@@ -557,6 +557,7 @@ impl Store {
             vault.delete(&key)?;
         }
         self.entries.remove(at);
+        drop_session(scope, name);
         Ok(true)
     }
 
@@ -585,6 +586,9 @@ impl Store {
             }
             !once
         });
+        for name in &gone {
+            drop_session(&scope, name);
+        }
         gone
     }
 
@@ -740,7 +744,9 @@ impl Store {
         self.all_accounts().into_iter().find(|a| a.key == key)
     }
 
-    fn all_accounts(&self) -> Vec<AccountInfo> {
+    /// Every account, one-offs included: what the daemon uses a login by.
+    /// Settings lists only the kept ones (`accounts`).
+    pub fn all_accounts(&self) -> Vec<AccountInfo> {
         let mut out = Vec::new();
         for pass in self.entries.iter().filter(|e| e.info.shown.is_none()) {
             let Some(acct) = pass.info.account.as_deref().filter(|a| *a == pass.info.name) else {
@@ -1027,6 +1033,18 @@ fn write_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     f.sync_all()?;
     std::fs::rename(&tmp, path)?;
     Ok(())
+}
+
+/// Where a sign-in with `name` keeps its session (cookies and storage, for
+/// Playwright's `storageState`): in the Crew home, outside any bot's
+/// folder, and deleted with the secret.
+pub fn session_path(scope: &Scope, name: &str) -> PathBuf {
+    let scope = scope.key().replace('/', "_");
+    crate::paths::home_dir().join("secret-sessions").join(format!("{scope}__{name}.json"))
+}
+
+fn drop_session(scope: &Scope, name: &str) {
+    let _ = std::fs::remove_file(session_path(scope, name));
 }
 
 pub fn now_ms() -> u64 {

@@ -1196,11 +1196,10 @@ fn parse_scope_key(key: &str) -> anyhow::Result<crate::secrets::Scope> {
 /// it by. Never a value.
 fn login_ready_line(site: &str, user: &str, pass: &str, info: &crate::secrets::SecretInfo) -> String {
     format!(
-        "ok {site} login ready as {user} and {pass} ({}). You never get the values: use them by name with crew secret curl or crew secret git.",
+        "ok {site} login ready as {user} and {pass} ({}). You never get the values: sign in with crew secret fill --with {pass} --url <sign-in page>, or use them with crew secret git --with {pass}.",
         secret_terms(info)
     )
 }
-
 fn secret_terms(info: &crate::secrets::SecretInfo) -> String {
     use crate::secrets::{Scope, Storage};
     let scope = match &info.scope {
@@ -1428,7 +1427,7 @@ fn answer_secret(agent: &str, message_id: &str, typed: SecretTyped, closed: bool
         let user = infos
             .first()
             .and_then(|i| i.account.clone())
-            .and_then(|_| crate::secrets::read_store(|s| s.accounts()).into_iter().find(|a| a.pass_name == card.fields[0].name && a.scope == scope))
+            .and_then(|_| crate::secrets::read_store(|s| s.all_accounts()).into_iter().find(|a| a.pass_name == card.fields[0].name && a.scope == scope))
             .map(|a| a.user);
         (site, user)
     });
@@ -1499,7 +1498,7 @@ fn secret_forget(name: &str, agent: Option<&str>, scope_key: Option<&str>) -> an
         (None, None) => anyhow::bail!("forget which one: give a scope or an agent"),
     };
     // A name of an account takes the account with it: half a login is none.
-    let account = crate::secrets::read_store(|s| s.accounts())
+    let account = crate::secrets::read_store(|s| s.all_accounts())
         .into_iter()
         .find(|a| a.scope == scope && (a.pass_name == name || a.user_name == name));
     let gone = crate::secrets::with_store(|s, v| match &account {
@@ -1661,7 +1660,7 @@ struct SecretWho {
 }
 
 fn secret_who(agent: &str, group: Option<&str>, names: &[String]) -> SecretWho {
-    let accounts = crate::secrets::read_store(|s| s.accounts());
+    let accounts = crate::secrets::read_store(|s| s.all_accounts());
     let visible = crate::secrets::read_store(|s| s.visible(agent, group));
     let mut who = SecretWho { names: Vec::new(), site: None, user: None };
     for n in names {
@@ -1695,6 +1694,9 @@ fn run_secret(
     use crate::secrets::{domain_allowed, now_ms};
     if !known_agent(agent) {
         anyhow::bail!("unknown agent {agent}");
+    }
+    if tool == "fill" {
+        return run_fill(agent, args, with, user);
     }
     let group = secret_group(agent);
     let visible = crate::secrets::read_store(|s| s.visible(agent, group.as_deref()));
@@ -1752,7 +1754,7 @@ fn run_secret(
                 anyhow::bail!("{pass_name} has no site it may be used on; the user adds one in Settings");
             }
             let host = info.domains[0].clone();
-            let account = crate::secrets::read_store(|s| s.accounts())
+            let account = crate::secrets::read_store(|s| s.all_accounts())
                 .into_iter()
                 .find(|a| a.pass_name == pass_name && a.scope == info.scope);
             let login = match (user, &account) {
@@ -1795,6 +1797,134 @@ fn run_secret(
             anyhow::bail!(message)
         }
     }
+}
+
+/// `crew secret fill`: sign in to a site in a headless browser with a
+/// login's id and password, keep the session for the bot, and say how it
+/// went in its chat by the site and id.
+fn run_fill(agent: &str, args: &[String], with: Option<&str>, user: Option<&str>) -> anyhow::Result<Event> {
+    use crate::secret_login::{find_playwright, sign_in, FillPlan, LOGIN_LIMIT};
+    use crate::secrets::{domain_allowed, now_ms};
+    let plan = FillPlan::from_args(args)?;
+    let pass_name = with.context("name the password: crew secret fill --with GITHUB_PW --url …")?;
+    let group = secret_group(agent);
+    let visible = crate::secrets::read_store(|s| s.visible(agent, group.as_deref()));
+    let info = visible
+        .iter()
+        .find(|i| i.name == pass_name)
+        .cloned()
+        .with_context(|| format!("no secret {pass_name} for {agent}: ask for it with crew secret request {pass_name} --user …"))?;
+    if info.domains.is_empty() {
+        anyhow::bail!("{pass_name} has no site it may be used on; the user adds one in Settings");
+    }
+    if !domain_allowed(&info.domains, &plan.host) {
+        anyhow::bail!(
+            "{pass_name} may be used on {} only, not {}; the user can add it in Settings",
+            info.domains.join(", "),
+            plan.host
+        );
+    }
+    let pw = find_playwright()?;
+    let account = crate::secrets::read_store(|s| s.all_accounts())
+        .into_iter()
+        .find(|a| a.pass_name == pass_name && a.scope == info.scope);
+    let now = now_ms();
+    let take = |name: &str| {
+        crate::secrets::with_store(|s, _| s.take_for_use(agent, group.as_deref(), name, "fill", Some(&plan.host), now))
+            .map(|(_, v)| v)
+    };
+    let login = match (user, &account) {
+        (Some(u), _) => Some(take(u)?.to_string()),
+        (None, Some(a)) => Some(a.user.clone()),
+        (None, None) => None,
+    };
+    let pass = take(pass_name)?;
+    let state_path = crate::secrets::session_path(&info.scope, pass_name);
+    let mut command_args = vec!["--with".to_string(), pass_name.to_string()];
+    if let Some(u) = user {
+        command_args.extend(["--user".to_string(), u.to_string()]);
+    }
+    command_args.extend(args.iter().cloned());
+    let line = use_line("fill", &plan.url, &crate::secret_tools::command_line("crew secret fill", &command_args));
+    let result = sign_in(&pw, &plan, &info.domains, login.as_deref(), &pass, &state_path, LOGIN_LIMIT);
+    drop(pass);
+    let (kind, state, note, result) = match result {
+        Ok(r) => {
+            let kind = match r.result.as_str() {
+                "ok" => "login_ok",
+                "pending" => "login_pending",
+                _ => "login_failed",
+            };
+            let state = if r.result == "ok" { "ok" } else { "failed" };
+            let note = match r.result.as_str() {
+                "ok" => r.final_url.clone(),
+                _ => r.reason_text.clone().or_else(|| r.reason.clone()),
+            };
+            (kind, state, note, r)
+        }
+        Err(err) => {
+            let text = format!("{err:#}");
+            let r = crate::secret_login::LoginResult {
+                result: "failed".into(),
+                reason: Some("site_error".into()),
+                reason_text: Some(text.clone()),
+                final_url: None,
+            };
+            ("login_failed", "failed", Some(text), r)
+        }
+    };
+    let mask = |t: Option<String>| t.map(|t| crate::secrets::redact(&t).into_owned());
+    let reason_text = mask(result.reason_text.clone());
+    let shown_user = account.as_ref().map(|a| a.user.clone());
+    crate::transcript::push_secret_event(
+        agent,
+        crate::protocol::SecretEvent {
+            kind: kind.into(),
+            names: if account.is_some() { Vec::new() } else { vec![pass_name.to_string()] },
+            site: Some(plan.host.clone()),
+            user: shown_user.clone(),
+            scope: Some(info.scope.key()),
+            keychain: false,
+            at: now,
+            detail: None,
+            masked: None,
+            reason: result.reason.clone(),
+            reason_text: reason_text.clone(),
+            uses: vec![crate::protocol::SecretUseLine {
+                state: state.into(),
+                note: mask(note),
+                ..line
+            }],
+        },
+    );
+    let who = shown_user.map(|u| format!(" as {u}")).unwrap_or_default();
+    let stdout = match result.result.as_str() {
+        "ok" => format!(
+            "ok signed in to {}{who}. The session (Playwright storageState) is {}. It goes {}.\n",
+            plan.host,
+            state_path.display(),
+            match info.storage {
+                crate::secrets::Storage::Memory => "when this turn ends".to_string(),
+                crate::secrets::Storage::Saved => format!("when {pass_name} is deleted"),
+            }
+        ),
+        "pending" => format!(
+            "{} wants another step ({}). The user has to finish it in a browser; Crew cannot.\n",
+            plan.host,
+            result.reason.as_deref().unwrap_or("unknown")
+        ),
+        _ => format!(
+            "sign-in to {} failed: {}{}\n",
+            plan.host,
+            result.reason.as_deref().unwrap_or("unknown"),
+            reason_text.map(|t| format!(" ({t})")).unwrap_or_default()
+        ),
+    };
+    Ok(Event::SecretRan {
+        code: if result.result == "ok" { 0 } else { 1 },
+        stdout: crate::secrets::redact(&stdout).into_owned(),
+        stderr: String::new(),
+    })
 }
 
 fn use_line(how: &str, target: &str, command: &str) -> crate::protocol::SecretUseLine {
@@ -10331,7 +10461,7 @@ EOF"#,
             let Ok(Event::Answered { text }) = rx.blocking_recv() else {
                 panic!("the waiting request heard nothing");
             };
-            assert_eq!(text, format!("ok github.com login ready as {name}_USER and {name} (this bot, kept until deleted). You never get the values: use them by name with crew secret curl or crew secret git."));
+            assert_eq!(text, format!("ok github.com login ready as {name}_USER and {name} (this bot, kept until deleted). You never get the values: sign in with crew secret fill --with {name} --url <sign-in page>, or use them with crew secret git --with {name}."));
             let saved = secret_row(&bot, &card_id).secret.unwrap();
             assert_eq!(saved.state, crate::protocol::SecretCardState::Saved);
             assert_eq!(saved.storage, "saved");
@@ -10653,6 +10783,110 @@ EOF"#,
             // The next turn starts a line of its own.
             turn_ended(&bot);
             assert!(run_secret(&bot, "curl", &args, "", None, None).is_err(), "a one-off is gone with its turn");
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// `crew secret fill` refuses a site the login does not allow before it
+    /// starts a browser; with Playwright (`CREW_PLAYWRIGHT`), it signs in,
+    /// keeps the session until the login is deleted, and says how it went
+    /// by the site and id.
+    #[test]
+    fn a_bot_signs_in_through_crews_browser() {
+        paths::testing::with_home("secret-fill", || {
+            let bot = test_id("secret-fill");
+            fake_bot(&bot, "");
+            let scope = crate::secrets::Scope::Bot(bot.clone());
+            let put = |pass: &str| {
+                // Read before: the store's lock is held inside `with_store`.
+                let old = crate::secrets::read_store(|s| s.accounts()).first().map(|a| a.key.clone());
+                crate::secrets::with_store(|s, v| {
+                    s.put_account(
+                        crate::secrets::NewAccount {
+                            domains: vec!["127.0.0.1".into()],
+                            about: None,
+                            scope: scope.clone(),
+                            storage: crate::secrets::Storage::Saved,
+                            keychain: false,
+                            user_name: Some("SITE_ID".into()),
+                            user: "daeho".into(),
+                            pass_name: Some("SITE_PW".into()),
+                            pass: Some(zeroize::Zeroizing::new(pass.into())),
+                            agent: None,
+                        },
+                        old.as_deref(),
+                        0,
+                        v,
+                    )
+                })
+                .unwrap()
+            };
+            put("right-pass-123");
+            let fill = |url: &str| -> anyhow::Result<Event> {
+                run_secret(&bot, "fill", &["--url".into(), url.into()], "", Some("SITE_PW"), None)
+            };
+            let err = fill("https://example.com/login").unwrap_err().to_string();
+            assert!(err.contains("127.0.0.1 only, not example.com"), "{err}");
+            assert!(run_secret(&bot, "fill", &["--url".into(), "https://a.com".into()], "", None, None).is_err());
+            if std::env::var("CREW_PLAYWRIGHT").is_err() {
+                remove_agent(&bot).unwrap();
+                return;
+            }
+            let server = crate::secret_login::tests::LoginServer::start();
+            let url = format!("http://127.0.0.1:{}/login", server.port);
+            let Event::SecretRan { code, stdout, .. } = fill(&url).unwrap() else { panic!() };
+            assert_eq!(code, 0, "{stdout}");
+            assert!(stdout.starts_with("ok signed in to 127.0.0.1 as daeho."), "{stdout}");
+            let session = crate::secrets::session_path(&scope, "SITE_PW");
+            assert!(session.exists());
+            let line = crate::transcript::messages(&bot).into_iter().filter_map(|m| m.secret_event).last().unwrap();
+            assert_eq!((line.kind.as_str(), line.site.as_deref(), line.user.as_deref()), ("login_ok", Some("127.0.0.1"), Some("daeho")));
+            assert!(line.names.is_empty());
+            assert_eq!(line.uses[0].state, "ok");
+            assert!(line.uses[0].command.as_deref().unwrap().contains("--with SITE_PW"));
+
+            put("wrong-pass-999");
+            let Event::SecretRan { code, stdout, .. } = fill(&url).unwrap() else { panic!() };
+            assert_eq!(code, 1);
+            assert!(stdout.contains("failed: wrong_credentials (Incorrect username or password.)"), "{stdout}");
+            let line = crate::transcript::messages(&bot).into_iter().filter_map(|m| m.secret_event).last().unwrap();
+            assert_eq!((line.kind.as_str(), line.reason.as_deref()), ("login_failed", Some("wrong_credentials")));
+            assert_eq!(line.reason_text.as_deref(), Some("Incorrect username or password."));
+            let all = serde_json::to_string(&crate::transcript::messages(&bot)).unwrap();
+            assert!(!all.contains("right-pass-123") && !all.contains("wrong-pass-999"));
+
+            // The login goes, and its session with it.
+            let key = crate::secrets::read_store(|s| s.accounts())[0].key.clone();
+            crate::secrets::with_store(|s, v| s.forget_account(&key, v)).unwrap();
+            assert!(!session.exists());
+
+            // A one-off login (not kept) signs in with its id too, and its
+            // session goes when the turn ends.
+            crate::secrets::with_store(|s, v| {
+                s.put_account(
+                    crate::secrets::NewAccount {
+                        domains: vec!["127.0.0.1".into()],
+                        about: None,
+                        scope: scope.clone(),
+                        storage: crate::secrets::Storage::Memory,
+                        keychain: false,
+                        user_name: Some("SITE_ID".into()),
+                        user: "daeho".into(),
+                        pass_name: Some("SITE_PW".into()),
+                        pass: Some(zeroize::Zeroizing::new("right-pass-123".into())),
+                        agent: None,
+                    },
+                    None,
+                    0,
+                    v,
+                )
+            })
+            .unwrap();
+            let Event::SecretRan { code, stdout, .. } = fill(&url).unwrap() else { panic!() };
+            assert_eq!(code, 0, "{stdout}");
+            assert!(session.exists());
+            turn_ended(&bot);
+            assert!(!session.exists());
             remove_agent(&bot).unwrap();
         });
     }

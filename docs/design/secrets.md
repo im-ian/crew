@@ -65,7 +65,19 @@ crew secret curl NAME --header "Authorization: Bearer {NAME}" -- <curl 인자>
 
 ## 값을 쓰는 도우미
 
-> 구현(2a): `crew secret curl …`, `crew secret git --with NAME …`. 2b(`fill`, 헤드리스 로그인)는 다음 PR.
+> 구현: 2a `crew secret curl …`, `crew secret git --with NAME …`, 2b `crew secret fill --with NAME --url …`.
+
+- **`crew secret fill --with GITHUB_PW --url https://github.com/login [--user NAME_ID] [--user-selector S] [--pass-selector S] [--submit-selector S]`** (구현)
+  - 아이디는 계정의 것(아니면 `--user` 시크릿)이다. 페이지는 https만 받는다(`localhost`·`127.0.0.1`만 http). 시작 페이지의 호스트가 시크릿의 허용 도메인이어야 브라우저를 띄운다.
+  - Playwright는 사용자가 설치한 것을 쓴다. 전역 `playwright`/`playwright-core`(nvm·Homebrew·/usr/local 순, 최신 node 먼저), 또는 `CREW_PLAYWRIGHT`로 지정한 폴더다. **봇 폴더의 node_modules는 보지 않는다**: 봇이 비밀번호를 받아 적는 가짜 `playwright`를 둘 수 있어서다. 모듈과 짝인 Chromium이 없으면 Playwright 캐시의 headless shell로 띄운다. Playwright가 없으면 설치 방법(`npm install -g playwright && npx playwright install chromium`)을 봇에게 알려 주고, Crew가 설치하지는 않는다.
+  - Crew의 스크립트(임시 파일, 값 없음, 실행 뒤 삭제)가 stdin으로 아이디·비밀번호를 받는다. 헤드리스 Chromium으로 페이지를 열고, 아이디·비밀번호 칸을 찾아(아이디 먼저 받는 두 단계 로그인 포함) 채운 뒤 제출한다. 비밀번호를 치기 직전에 페이지 호스트를 다시 확인한다.
+  - 판정
+    - 2단계 인증 칸이나 문구가 보이면 `pending`/`needs_2fa`, 캡차면 `pending`/`captcha`.
+    - 비밀번호 칸이 남아 있으면 `failed`. 오류 문구(`[role=alert]` 등)가 틀렸다는 뜻이면 `wrong_credentials`, 아니면 `unknown`이고 원문은 `reason_text`.
+    - 시간 초과는 `timeout`, 다른 사이트로 가 버리거나 비밀번호 칸이 없으면 `site_error`.
+    - 그 밖에는 `ok`.
+  - 성공하면 세션(Playwright `storageState`, 쿠키 포함)을 Crew 홈 `secret-sessions/<범위>__<이름>.json`(0600, 봇 폴더 밖)에 두고 경로를 봇에게 알려 준다. 시크릿이 지워질 때(1회용은 턴이 끝날 때) 같이 지운다. 이 파일은 봇이 읽어야 쓸 수 있으니, 쿠키가 봇에게 보이는 것은 막지 못한다.
+  - 대화 줄: `login_ok`·`login_failed`·`login_pending`. 사이트·아이디로 남고, `reason`·`reason_text`가 붙는다. `uses[0]`에는 시작 페이지, 명령(`crew secret fill --with …`), 도착한 페이지나 실패 이유가 들어간다.
 
 - **`crew secret curl`** (구현): 봇은 값 자리에 `{{NAME}}`을 쓴다. 예: `crew secret curl -sS -H "Authorization: Bearer {{API_KEY}}" https://api.example.com/v1/me`
   - 받는 옵션은 `-X -H -d --data-raw --data-binary --data-urlencode --json -u -A --max-time --connect-timeout --url -s -S -f -i -I -G --fail-with-body --compressed`, URL 하나뿐이다.
