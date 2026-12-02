@@ -2216,7 +2216,7 @@ function RecommendedPill({ alone = false }: { alone?: boolean }) {
   return <span className={"choice-rec" + (alone ? " is-alone" : "")}>{t("thread.choiceRecommended")}</span>;
 }
 
-function ChoiceCard({
+export function ChoiceCard({
   card,
   agents,
   asker,
@@ -2758,7 +2758,10 @@ function ChoiceCard({
               );
             })}
             {open || other.trim() ? (
-              <label
+              // A div, not a label. The line is a contenteditable, so a label
+              // would take the + button as its control and open the file
+              // picker on any click in the row.
+              <div
                 className={
                   "choice-option choice-other" + (other.trim() ? " is-on" : "")
                 }
@@ -2783,7 +2786,7 @@ function ChoiceCard({
                     <Check size={14} />
                   </span>
                 ) : null}
-              </label>
+              </div>
             ) : null}
           </div>
         ) : picked.length || other.trim() ? (
