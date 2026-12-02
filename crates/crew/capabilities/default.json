@@ -117,6 +117,7 @@
     "updater:allow-install",
     "updater:allow-download-and-install",
     "process:allow-restart",
-    "clipboard-manager:allow-read-text"
+    "clipboard-manager:allow-read-text",
+    "clipboard-manager:allow-write-image"
   ]
 }

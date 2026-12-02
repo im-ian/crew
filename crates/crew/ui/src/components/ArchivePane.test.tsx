@@ -114,6 +114,7 @@ describe("the archive opens pictures in Crew's preview", () => {
     expect(preview()?.querySelector("img")?.getAttribute("src")).toContain("a.png");
     expect(preview()?.textContent).toContain("1 / 2");
     expect(preview()?.querySelector("[aria-label='왼쪽으로 돌리기']")).not.toBeNull();
+    expect(preview()?.querySelector("[aria-label='클립보드에 복사']")).not.toBeNull();
     expect((preview()?.querySelector("[aria-label='창에 맞추기']") as HTMLButtonElement | null)?.disabled).toBe(true);
     click(shots[1]);
     expect(preview()?.querySelector("img")?.getAttribute("src")).toContain("b.png");
@@ -137,6 +138,7 @@ describe("the archive opens pictures in Crew's preview", () => {
     if (!clip) throw new Error("no clip");
     doubleClick(clip);
     expect(document.querySelector(".img-preview video")?.getAttribute("src")).toContain("clip.mp4");
+    expect(document.querySelector("[aria-label='클립보드에 복사']")).toBeNull();
     expect(openPath).not.toHaveBeenCalled();
     const notes = row("notes.md");
     const open = notes?.querySelector(".archive-open");

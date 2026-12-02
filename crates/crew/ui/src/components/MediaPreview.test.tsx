@@ -1,0 +1,273 @@
+/**
+ * @vitest-environment happy-dom
+ */
+import { act, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { translate } from "../i18n";
+import { MediaPreview, composerInset, orientCanvas } from "./MediaPreview";
+
+const writeClipboardImage = vi.hoisted(() =>
+  vi.fn(async (picture: Promise<{ width: number; height: number }>) => {
+    await picture;
+  }),
+);
+const canWriteClipboardImage = vi.hoisted(() => vi.fn(() => true));
+
+vi.mock("../clipboard", () => ({ writeClipboardImage, canWriteClipboardImage }));
+vi.mock("../LocaleContext", () => {
+  const t = (key: Parameters<typeof translate>[1], vars?: Parameters<typeof translate>[2]) =>
+    translate("ko", key, vars);
+  return { useLocale: () => ({ locale: "ko", t }), useT: () => t };
+});
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let root: Root | undefined;
+let host: HTMLDivElement | undefined;
+
+function mount(node: ReactNode) {
+  host = document.createElement("div");
+  host.id = "root";
+  document.body.appendChild(host);
+  root = createRoot(host);
+  act(() => root?.render(node));
+}
+
+function box(top: number, bottom: number): DOMRect {
+  return {
+    x: 0,
+    y: top,
+    top,
+    left: 0,
+    right: 800,
+    bottom,
+    width: 800,
+    height: bottom - top,
+    toJSON() {
+      return {};
+    },
+  } as DOMRect;
+}
+
+function press(key: string, extra: KeyboardEventInit = {}, target: EventTarget = window) {
+  const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...extra });
+  act(() => target.dispatchEvent(event));
+  return event;
+}
+
+afterEach(() => {
+  act(() => root?.unmount());
+  host?.remove();
+  root = undefined;
+  host = undefined;
+  document.body.innerHTML = "";
+  writeClipboardImage.mockClear();
+  canWriteClipboardImage.mockReturnValue(true);
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("orientCanvas", () => {
+  it("turns clockwise, the same way the preview's CSS rotate does", () => {
+    const ops: string[] = [];
+    const ctx = {
+      translate: (x: number, y: number) => ops.push(`t ${x} ${y}`),
+      rotate: (r: number) => ops.push(`r ${r}`),
+    };
+    orientCanvas(ctx, 4, 2, 0);
+    expect(ops).toEqual([]);
+    orientCanvas(ctx, 4, 2, 1);
+    expect(ops).toEqual(["t 2 0", `r ${Math.PI / 2}`]);
+    ops.length = 0;
+    orientCanvas(ctx, 4, 2, 3);
+    expect(ops).toEqual(["t 0 4", `r ${-Math.PI / 2}`]);
+    ops.length = 0;
+    orientCanvas(ctx, 4, 2, -1);
+    expect(ops).toEqual(["t 0 4", `r ${-Math.PI / 2}`]);
+  });
+});
+
+describe("composerInset", () => {
+  it("keeps the bar that sits on the bottom edge", () => {
+    expect(composerInset({ bottom: 800 }, { top: 700, bottom: 800 })).toBe(100);
+  });
+
+  it("leaves a bar in the middle of a split covered", () => {
+    expect(composerInset({ bottom: 800 }, { top: 300, bottom: 400 })).toBe(0);
+    expect(composerInset({ bottom: 800 }, null)).toBe(0);
+  });
+});
+
+describe("the picture preview", () => {
+  const shot = { src: "/a.png", alt: "노을", kind: "image" as const, path: "/tmp/a.png" };
+
+  function stubRaster() {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({ ok: true, blob: async () => new Blob(["x"]) })),
+    );
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi.fn(async () => ({ width: 4, height: 2, close() {} })),
+    );
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      translate() {},
+      rotate() {},
+      drawImage() {},
+      getImageData(_x: number, _y: number, w: number, h: number) {
+        return { data: new Uint8ClampedArray(w * h * 4) };
+      },
+    } as unknown as CanvasRenderingContext2D);
+    HTMLCanvasElement.prototype.toBlob = (cb) => {
+      cb(new Blob(["png"], { type: "image/png" }));
+    };
+  }
+
+  it("copies from the button, ⌘C, and Ctrl+C, and bakes a turn into the pixels", async () => {
+    stubRaster();
+    mount(<MediaPreview shots={[shot]} start={0} onClose={() => {}} />);
+    const button = document.querySelector("[aria-label='클립보드에 복사']");
+    if (!button) throw new Error("no copy button");
+    await act(async () => {
+      (button as HTMLButtonElement).click();
+    });
+    expect(writeClipboardImage).toHaveBeenCalledTimes(1);
+    await expect(writeClipboardImage.mock.calls[0][0]).resolves.toMatchObject({ width: 4, height: 2 });
+    expect(document.querySelector("[aria-label='복사됨']")).not.toBeNull();
+
+    writeClipboardImage.mockClear();
+    await act(async () => {
+      press("c", { metaKey: true });
+    });
+    expect(writeClipboardImage).toHaveBeenCalledTimes(1);
+
+    writeClipboardImage.mockClear();
+    act(() => (document.querySelector("[aria-label='오른쪽으로 돌리기']") as HTMLButtonElement).click());
+    await act(async () => {
+      press("c", { ctrlKey: true });
+    });
+    expect(writeClipboardImage).toHaveBeenCalledTimes(1);
+    await expect(writeClipboardImage.mock.calls[0][0]).resolves.toMatchObject({ width: 2, height: 4 });
+  });
+
+  it("leaves ⌘C to the chat bar, and does not close on Escape while it is being typed in", () => {
+    const onClose = vi.fn();
+    mount(<MediaPreview shots={[shot, { ...shot, src: "/b.png" }]} start={0} onClose={onClose} />);
+    const split = document.createElement("div");
+    split.className = "chat-split";
+    const field = document.createElement("div");
+    field.className = "composer-input";
+    field.setAttribute("contenteditable", "true");
+    field.textContent = "대비를 낮추면";
+    const composer = document.createElement("form");
+    composer.className = "composer";
+    composer.appendChild(field);
+    split.appendChild(composer);
+    host?.appendChild(split);
+
+    const copied = press("c", { metaKey: true }, field);
+    expect(writeClipboardImage).not.toHaveBeenCalled();
+    expect(copied.defaultPrevented).toBe(false);
+    press("Escape", {}, field);
+    expect(onClose).not.toHaveBeenCalled();
+    const spaced = new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true });
+    act(() => field.dispatchEvent(spaced));
+    expect(spaced.defaultPrevented).toBe(false);
+  });
+
+  it("drops the hand when Space is released in the chat bar", () => {
+    mount(<MediaPreview shots={[shot]} start={0} onClose={() => {}} />);
+    press(" ");
+    expect(document.querySelector(".img-preview")?.classList.contains("is-space")).toBe(true);
+    const field = document.createElement("div");
+    field.setAttribute("contenteditable", "true");
+    host?.appendChild(field);
+    const up = new KeyboardEvent("keyup", { key: " ", bubbles: true, cancelable: true });
+    act(() => field.dispatchEvent(up));
+    expect(up.defaultPrevented).toBe(false);
+    expect(document.querySelector(".img-preview")?.classList.contains("is-space")).toBe(false);
+  });
+
+  it("keeps the later copy when an earlier one finishes after it", async () => {
+    stubRaster();
+    const pending: Array<(blob: Blob | null) => void> = [];
+    HTMLCanvasElement.prototype.toBlob = (cb) => {
+      pending.push(cb);
+    };
+    mount(<MediaPreview shots={[shot]} start={0} onClose={() => {}} />);
+    const button = document.querySelector("[aria-label='클립보드에 복사']") as HTMLButtonElement;
+    await act(async () => {
+      button.click();
+    });
+    await act(async () => {
+      button.click();
+    });
+    expect(pending).toHaveLength(2);
+    expect(writeClipboardImage).toHaveBeenCalledTimes(2);
+    const first = writeClipboardImage.mock.calls[0][0];
+    const second = writeClipboardImage.mock.calls[1][0];
+    await act(async () => {
+      pending[1](new Blob(["b"], { type: "image/png" }));
+    });
+    await expect(second).resolves.toMatchObject({ width: 4, height: 2 });
+    expect(document.querySelector("[aria-label='복사됨']")).not.toBeNull();
+    await act(async () => {
+      pending[0](new Blob(["a"], { type: "image/png" }));
+    });
+    await expect(first).rejects.toThrow("stale");
+    expect(document.querySelector("[aria-label='복사됨']")).not.toBeNull();
+  });
+
+  it("hides copy when the page has no image clipboard", () => {
+    canWriteClipboardImage.mockReturnValue(false);
+    mount(<MediaPreview shots={[shot]} start={0} onClose={() => {}} />);
+    expect(document.querySelector("[aria-label='클립보드에 복사']")).toBeNull();
+    press("c", { metaKey: true });
+    expect(writeClipboardImage).not.toHaveBeenCalled();
+  });
+
+  it("keeps a selected caption on the browser's own copy", () => {
+    mount(<MediaPreview shots={[{ ...shot, caption: "강남" }]} start={0} onClose={() => {}} />);
+    const caption = document.querySelector(".img-preview-foot p");
+    if (!caption) throw new Error("no caption");
+    const range = document.createRange();
+    range.selectNodeContents(caption);
+    const sel = document.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+    press("c", { metaKey: true });
+    expect(writeClipboardImage).not.toHaveBeenCalled();
+  });
+
+  it("does not offer a copy for a clip", () => {
+    mount(
+      <MediaPreview shots={[{ src: "/c.mp4", alt: "clip", kind: "video" }]} start={0} onClose={() => {}} />,
+    );
+    expect(document.querySelector("[aria-label='클립보드에 복사']")).toBeNull();
+    press("c", { metaKey: true });
+    expect(writeClipboardImage).not.toHaveBeenCalled();
+  });
+
+  it("stops above a chat bar that sits on the bottom", () => {
+    host = document.createElement("div");
+    host.id = "root";
+    const split = document.createElement("div");
+    split.className = "chat-split";
+    const composer = document.createElement("form");
+    composer.className = "composer";
+    split.appendChild(composer);
+    const mountPoint = document.createElement("div");
+    host.append(split, mountPoint);
+    document.body.appendChild(host);
+    vi.spyOn(host, "getBoundingClientRect").mockReturnValue(box(0, 800));
+    vi.spyOn(composer, "getBoundingClientRect").mockReturnValue(box(700, 800));
+    root = createRoot(mountPoint);
+    act(() => {
+      root?.render(<MediaPreview shots={[shot]} start={0} onClose={() => {}} />);
+    });
+    const preview = document.querySelector(".img-preview") as HTMLElement;
+    expect(preview.classList.contains("has-composer")).toBe(true);
+    expect(preview.style.getPropertyValue("--preview-composer")).toBe("100px");
+  });
+});
