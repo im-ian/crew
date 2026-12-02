@@ -384,6 +384,11 @@ fn clean_env(cmd: &mut Command) {
     cmd.env("LANG", "en_US.UTF-8");
 }
 
+/// Run `cmd` with `input` on stdin, for Crew's other helpers.
+pub fn run_with_input(cmd: Command, input: &[u8], limit: Duration) -> anyhow::Result<Ran> {
+    run(cmd, Some(input), None, limit)
+}
+
 pub fn run_curl(plan: &CurlPlan, value_of: &dyn Fn(&str) -> anyhow::Result<Zeroizing<String>>, limit: Duration) -> anyhow::Result<Ran> {
     let config = plan.config(value_of)?;
     let mut cmd = Command::new("/usr/bin/curl");

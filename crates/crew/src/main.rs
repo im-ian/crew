@@ -35,6 +35,7 @@ mod remote;
 mod routine_log;
 mod rows;
 mod search;
+mod secret_login;
 mod secret_tools;
 mod secrets;
 mod skills;
@@ -291,6 +292,30 @@ enum SecretCmd {
         agent: Option<String>,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
         args: Vec<String>,
+    },
+    /// Sign in to a site in a headless browser with a login Crew keeps:
+    /// crew secret fill --with GITHUB_PW --url https://github.com/login.
+    /// Crew types the id and password itself and prints where the
+    /// signed-in session (Playwright storageState) is
+    Fill {
+        /// The password's name; its account's id goes with it
+        #[arg(long)]
+        with: String,
+        /// The id's secret, when the password is not part of an account
+        #[arg(long)]
+        user: Option<String>,
+        /// The sign-in page
+        #[arg(long)]
+        url: String,
+        /// CSS selectors, when Crew does not find the fields itself
+        #[arg(long)]
+        user_selector: Option<String>,
+        #[arg(long)]
+        pass_selector: Option<String>,
+        #[arg(long)]
+        submit_selector: Option<String>,
+        #[arg(long)]
+        agent: Option<String>,
     },
     /// Delete one of your secrets
     Forget {
@@ -1175,6 +1200,28 @@ fn run_secret(cmd: SecretCmd) -> anyhow::Result<()> {
         }
         SecretCmd::Curl { agent, args } => secret_run(agent, "curl", args, None, None),
         SecretCmd::Git { with, user, agent, args } => secret_run(agent, "git", args, Some(with), user),
+        SecretCmd::Fill {
+            with,
+            user,
+            url,
+            user_selector,
+            pass_selector,
+            submit_selector,
+            agent,
+        } => {
+            let mut args = vec!["--url".to_string(), url];
+            for (flag, value) in [
+                ("--user-selector", user_selector),
+                ("--pass-selector", pass_selector),
+                ("--submit-selector", submit_selector),
+            ] {
+                if let Some(v) = value {
+                    args.push(flag.into());
+                    args.push(v);
+                }
+            }
+            secret_run(agent, "fill", args, Some(with), user)
+        }
         SecretCmd::Forget { name, agent } => {
             let agent = require_agent_id(agent, "secret forget")?;
             connect_for_tell()?;
