@@ -3049,14 +3049,83 @@ fn notify_from_frame(ev: &Event) {
         map.insert(agent.clone(), *status);
         prev
     };
+    let running = working_in_background(agent);
+    let (prev, next) = match finish_step(&mut held_finishes().lock().expect("held finishes"), agent, prev, *status, running) {
+        Some(step) => step,
+        None => return,
+    };
+    say_status(agent, prev, next);
+}
+
+/// Tell the user how `agent`'s status changed, past the usual checks.
+fn say_status(agent: &str, prev: AgentStatus, next: AgentStatus) {
     let name = configs()
         .lock()
         .ok()
         .and_then(|m| m.get(agent).map(|c| c.display_name().to_string()))
-        .unwrap_or_else(|| agent.clone());
+        .unwrap_or_else(|| agent.to_string());
     let waited = answers_a_bot(agent);
     let interrupted = agent_interrupted(agent);
-    crate::notify::maybe_status_notify(agent, &name, prev, *status, interrupted || waited);
+    crate::notify::maybe_status_notify(agent, &name, prev, next, interrupted || waited);
+}
+
+/// Bots whose turn ended with background work still running (a CI watch, a
+/// deploy it waits on). Their "done" waits until that work is over: the
+/// result is what the user is waiting for, not the turn that started it.
+fn held_finishes() -> &'static Mutex<HashSet<String>> {
+    static HELD: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    HELD.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// What a status change says, given the bots whose finish is held. `None`:
+/// nothing now. A turn that ends with work still running is held; the
+/// finish is said once, when the bot is idle with nothing running, whether
+/// a result turn came first or the work just stopped.
+fn finish_step(
+    held: &mut HashSet<String>,
+    agent: &str,
+    prev: AgentStatus,
+    next: AgentStatus,
+    running: bool,
+) -> Option<(AgentStatus, AgentStatus)> {
+    use AgentStatus::{Idle, Working};
+    if next == Idle && running {
+        if prev == Working {
+            held.insert(agent.to_string());
+        }
+        return (prev != Working && prev != Idle).then_some((prev, next));
+    }
+    if next == Idle && held.remove(agent) {
+        // The work is over: the finish that was held, once.
+        return Some((Working, Idle));
+    }
+    if next == AgentStatus::Exited {
+        held.remove(agent);
+    }
+    Some((prev, next))
+}
+
+/// A held finish whose work ended without a frame (a kept-up CLI's task that
+/// never showed in the watch, and no result turn): said from the ticker.
+fn release_held_finishes() {
+    let held: Vec<String> = match held_finishes().lock() {
+        Ok(h) if !h.is_empty() => h.iter().cloned().collect(),
+        _ => return,
+    };
+    for agent in held {
+        let status = live_status(&agent);
+        if status.is_err() {
+            held_finishes().lock().map(|mut h| h.remove(&agent)).ok();
+            continue;
+        }
+        if status.ok() != Some(AgentStatus::Idle) || working_in_background(&agent) {
+            continue;
+        }
+        let was_held = held_finishes().lock().map(|mut h| h.remove(&agent)).unwrap_or(false);
+        if was_held {
+            say_status(&agent, AgentStatus::Working, AgentStatus::Idle);
+        }
+    }
 }
 
 /// Whether `id`'s turn, the running one or the last one, answers a bot that
@@ -4511,6 +4580,7 @@ fn spawn_status_ticker() {
                     crate::worktree::note_build_use(&session.cwd);
                 }
             }
+            release_held_finishes();
         })
         .expect("status ticker");
 }
@@ -12818,6 +12888,83 @@ exec sleep 1"#,
             .filter(|m| m.role == Role::Assistant)
             .map(|m| m.text)
             .collect()
+    }
+
+    /// A turn that ends with background work running (a deploy it waits on)
+    /// is not "done": that is said once, when the work is over, after the
+    /// result turn or, with none, when the work just stops.
+    #[test]
+    fn done_waits_for_background_work() {
+        for result_turn in [true, false] {
+            paths::testing::with_home("bg-done", || {
+                let bot = test_id("bgdone");
+                let after = if result_turn {
+                    r#" '{"type":"system","subtype":"init","session_id":"s1"}' '{"type":"assistant","message":{"content":[{"type":"text","text":"배포 끝났어요"}]}}' '{"type":"result","subtype":"success","result":"배포 끝났어요"}'"#
+                } else {
+                    ""
+                };
+                fake_bot_running(
+                    &bot,
+                    &format!(
+                        r#"printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s1"}}' '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"태그를 붙였어요. 런이 끝나면 결과가 와요"}}]}}}}' '{{"type":"system","subtype":"background_tasks_changed","tasks":[{{"task_id":"t1","description":"Watch deploy run"}}]}}' '{{"type":"result","subtype":"success","result":"태그를 붙였어요"}}'
+({wait}; printf '%s\n' '{{"type":"system","subtype":"background_tasks_changed","tasks":[]}}'{after}) &
+while IFS= read -r line; do :; done"#,
+                        wait = watch_until_ended()
+                    ),
+                );
+                wait_idle(&bot);
+                let _ = crate::notify::take_focus();
+                send_agent(&bot, "배포해줘").unwrap();
+                eventually(Duration::from_secs(10), "the watch was not shown", || {
+                    watch_of(&bot) == ["Watch deploy run"] && !agent_busy(&bot).unwrap()
+                });
+                std::thread::sleep(Duration::from_millis(900));
+                assert!(
+                    crate::notify::take_focus().is_none(),
+                    "done was said while the deploy still ran"
+                );
+                end_watch();
+                if result_turn {
+                    eventually(Duration::from_secs(10), "no result turn", || told(&bot, "배포 끝났어요"));
+                }
+                eventually(Duration::from_secs(10), "done was never said", || {
+                    crate::notify::peek_focus().is_some_and(|f| f.id == bot && f.event == "done")
+                });
+                let _ = crate::notify::take_focus();
+                std::thread::sleep(Duration::from_millis(900));
+                assert!(crate::notify::take_focus().is_none(), "done was said twice");
+                assert!(!held_finishes().lock().unwrap().contains(&bot));
+                remove_agent(&bot).unwrap();
+            });
+        }
+    }
+
+    #[test]
+    fn a_held_finish_is_said_once_when_the_work_is_over() {
+        use AgentStatus::{Blocked, Idle, Working};
+        let mut held = HashSet::new();
+        // A plain finish.
+        assert_eq!(finish_step(&mut held, "a", Working, Idle, false), Some((Working, Idle)));
+        // Work left running: held, nothing said.
+        assert_eq!(finish_step(&mut held, "a", Working, Idle, true), None);
+        assert!(held.contains("a"));
+        // Frames while it runs say nothing.
+        assert_eq!(finish_step(&mut held, "a", Idle, Idle, true), None);
+        // The result turn starts and ends: done, once.
+        assert_eq!(finish_step(&mut held, "a", Idle, Working, false), Some((Idle, Working)));
+        assert_eq!(finish_step(&mut held, "a", Working, Idle, false), Some((Working, Idle)));
+        assert!(held.is_empty());
+        // Work that just stops, with no turn: done from an idle frame.
+        assert_eq!(finish_step(&mut held, "b", Working, Idle, true), None);
+        assert_eq!(finish_step(&mut held, "b", Idle, Idle, false), Some((Working, Idle)));
+        assert_eq!(finish_step(&mut held, "b", Idle, Idle, false), Some((Idle, Idle)));
+        // Asking the user still says so while work runs.
+        assert_eq!(finish_step(&mut held, "c", Working, Blocked, true), Some((Working, Blocked)));
+        // A result turn that leaves work again stays held.
+        assert_eq!(finish_step(&mut held, "d", Working, Idle, true), None);
+        assert_eq!(finish_step(&mut held, "d", Idle, Working, false), Some((Idle, Working)));
+        assert_eq!(finish_step(&mut held, "d", Working, Idle, true), None);
+        assert!(held.contains("d"));
     }
 
     /// Claude answered and left a task in the background. It stays up for the

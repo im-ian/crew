@@ -25,6 +25,11 @@ export type BotSnap = {
   failed: boolean;
   /** When the run in progress began, so its end can tell a long job from a quick one. */
   startedAt: number | null;
+  /**
+   * A run that ended with background work still going (a deploy it waits
+   * on): when it began. Its success is said once that work is over.
+   */
+  heldFrom?: number | null;
 };
 
 // A question or an approval waits on the user, so they outrank how a run ended.
@@ -42,7 +47,9 @@ const RANK: Record<BotNoticeKind, number> = {
  * does not light the island every few seconds. A run another bot asked for
  * and waits on earns none: that bot carries on in its own chat, and the
  * user hears when it is done. Nor does the finish of a bot whose group lead
- * speaks for it (`finish_quiet`).
+ * speaks for it (`finish_quiet`). A run that ends with background work still
+ * going (`watch`) is not done yet: its success waits until that work is over,
+ * after the result turn or without one, and is said once.
  */
 export function botNotices(
   prev: Map<string, BotSnap>,
@@ -61,21 +68,41 @@ export function botNotices(
         ? was.startedAt
         : now
       : null;
-    snaps.set(a.id, { status: a.status, asking, failed, startedAt });
-    if (!was) continue;
+    const background = (a.watch?.length ?? 0) > 0;
+    let heldFrom = was?.heldFrom ?? null;
     let kind: BotNoticeKind | null = null;
     const pick = (k: BotNoticeKind) => {
       if (!kind || RANK[k] > RANK[kind]) kind = k;
     };
-    if (asking && !was.asking) pick("question");
-    if (a.status === "blocked" && was.status !== "blocked") pick("blocked");
-    // The lead speaks for a bot it leads, when the user asked for that.
-    if (was.status === "working" && a.status === "idle" && !a.finish_quiet) {
-      if (failed) pick("failure");
-      else if (!a.for_bot && was.startedAt !== null && now - was.startedAt >= LONG_RUN_MS) {
-        pick("success");
+    const succeed = (from: number | null) => {
+      // The lead speaks for a bot it leads, when the user asked for that.
+      if (!a.finish_quiet && !a.for_bot && from !== null && now - from >= LONG_RUN_MS) pick("success");
+    };
+    if (was) {
+      if (asking && !was.asking) pick("question");
+      if (a.status === "blocked" && was.status !== "blocked") pick("blocked");
+      if (was.status === "working" && a.status === "idle") {
+        const from = heldFrom ?? was.startedAt;
+        if (failed) {
+          if (!a.finish_quiet) pick("failure");
+          heldFrom = null;
+        } else if (background) {
+          heldFrom = from;
+        } else {
+          heldFrom = null;
+          succeed(from);
+        }
+      } else if (a.status === "idle" && heldFrom !== null && !background) {
+        // The work ended with no turn after it.
+        const from = heldFrom;
+        heldFrom = null;
+        if (failed) {
+          if (!a.finish_quiet) pick("failure");
+        } else succeed(from);
       }
     }
+    snaps.set(a.id, { status: a.status, asking, failed, startedAt, heldFrom });
+    if (!was) continue;
     if (kind) notices.push({ botId: a.id, kind });
   }
   return { notices, snaps };

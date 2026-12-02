@@ -107,6 +107,37 @@ describe("botNotices", () => {
     expect(done.notices).toEqual([{ botId: "b", kind: "failure" }]);
   });
 
+  it("waits for background work before it says a run is done, and says it once", () => {
+    const watch = [{ what: "Watch deploy run" }] as AgentInfo["watch"];
+    const start = step(new Map(), [bot("a"), bot("b")], 0);
+    const working = step(start.snaps, [bot("a", { status: "working" }), bot("b", { status: "working" })], 1000);
+    // Both end long runs with a deploy still watched: not done yet.
+    const left = step(working.snaps, [bot("a", { watch }), bot("b", { watch })], 1000 + LONG_RUN_MS);
+    expect(left.notices).toEqual([]);
+    const still = step(left.snaps, [bot("a", { watch }), bot("b", { watch })], 2000 + LONG_RUN_MS);
+    expect(still.notices).toEqual([]);
+    // a: a quick result turn; done counts from the first run's start.
+    const result = step(still.snaps, [bot("a", { status: "working" }), bot("b", { watch })], 3000 + LONG_RUN_MS);
+    expect(result.notices).toEqual([]);
+    // b: the watch just ends, no turn.
+    const over = step(result.snaps, [bot("a"), bot("b")], 3500 + LONG_RUN_MS);
+    expect(over.notices).toEqual([
+      { botId: "a", kind: "success" },
+      { botId: "b", kind: "success" },
+    ]);
+    const after = step(over.snaps, [bot("a"), bot("b")], 9000 + LONG_RUN_MS);
+    expect(after.notices).toEqual([]);
+  });
+
+  it("keeps a held finish quiet for the group lead, and says a failed result", () => {
+    const watch = [{ what: "Watch CI" }] as AgentInfo["watch"];
+    const start = step(new Map(), [bot("a"), bot("b")], 0);
+    const working = step(start.snaps, [bot("a", { status: "working" }), bot("b", { status: "working" })], 1000);
+    const left = step(working.snaps, [bot("a", { watch, finish_quiet: true }), bot("b", { watch })], 1000 + LONG_RUN_MS);
+    const result = step(left.snaps, [bot("a", { finish_quiet: true }), bot("b", { failed: true })], 2000 + LONG_RUN_MS);
+    expect(result.notices).toEqual([{ botId: "b", kind: "failure" }]);
+  });
+
   it("keeps the start of a run across lists", () => {
     const a = step(new Map(), [bot("a")], 0);
     const b = step(a.snaps, [bot("a", { status: "working" })], 10);
