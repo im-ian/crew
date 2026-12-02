@@ -10,6 +10,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../api";
+import { canWriteClipboardImage, writeClipboardImage, type ClipboardPicture } from "../clipboard";
 import { imageStep } from "../imageAlbum";
 import {
   clampView,
@@ -24,9 +25,10 @@ import {
   type ZoomView,
 } from "../imageZoom";
 import { fileName, type MediaKind } from "../markdown";
+import { isTypingTarget } from "../shortcuts";
 import { isWeb } from "../web";
 import { useT } from "../LocaleContext";
-import { Download, ExternalLink, RotateCcw, RotateCw, Scan } from "../icons";
+import { Check, Copy, Download, ExternalLink, RotateCcw, RotateCw, Scan } from "../icons";
 import { CloseButton } from "./CloseButton";
 
 export type Shot = {
@@ -59,6 +61,72 @@ function canOpenOut(shot: Shot): boolean {
 function openOut(shot: Shot) {
   if (shot.path) void api.openPath(shot.path);
   else if (/^https?:\/\//i.test(shot.src)) void api.openUrl(shot.src);
+}
+
+/**
+ * How far the preview stops above the window's bottom, so the chat bar stays
+ * in view. A composer that is not sitting on that edge (the top half of a
+ * split) is left covered: lifting the whole preview to it would hide the
+ * lower half.
+ */
+export function composerInset(
+  frame: { bottom: number },
+  composer: { top: number; bottom: number } | null,
+): number {
+  if (!composer || composer.bottom < frame.bottom - 8) return 0;
+  return Math.max(0, Math.round(frame.bottom - composer.top));
+}
+
+/**
+ * Turns the canvas so the next `drawImage(bitmap, 0, 0)` matches the preview's
+ * `rotate(quarters * 90deg)`, which is clockwise. Zero leaves the canvas alone.
+ */
+export function orientCanvas(
+  ctx: { translate: (x: number, y: number) => void; rotate: (radians: number) => void },
+  width: number,
+  height: number,
+  quarters: number,
+) {
+  const q = ((quarters % 4) + 4) % 4;
+  if (q === 1) {
+    ctx.translate(height, 0);
+    ctx.rotate(Math.PI / 2);
+  } else if (q === 2) {
+    ctx.translate(width, height);
+    ctx.rotate(Math.PI);
+  } else if (q === 3) {
+    ctx.translate(0, width);
+    ctx.rotate(-Math.PI / 2);
+  }
+}
+
+/** The picture as it is on screen, turned quarters included, ready to copy. */
+async function rasterize(src: string, quarters: number): Promise<ClipboardPicture> {
+  const res = await fetch(src);
+  if (!res.ok) throw new Error(String(res.status));
+  const bitmap = await createImageBitmap(await res.blob());
+  try {
+    const q = ((quarters % 4) + 4) % 4;
+    const odd = q % 2 === 1;
+    const canvas = document.createElement("canvas");
+    canvas.width = odd ? bitmap.height : bitmap.width;
+    canvas.height = odd ? bitmap.width : bitmap.height;
+    if (canvas.width === 0 || canvas.height === 0) throw new Error("empty");
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("no canvas");
+    orientCanvas(ctx, bitmap.width, bitmap.height, q);
+    ctx.drawImage(bitmap, 0, 0);
+    const png = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("png"))), "image/png");
+    });
+    // The phone only needs the PNG. Raw pixels are what the desktop clipboard takes.
+    const rgba = isWeb()
+      ? new Uint8Array()
+      : new Uint8Array(ctx.getImageData(0, 0, canvas.width, canvas.height).data);
+    return { rgba, width: canvas.width, height: canvas.height, png };
+  } finally {
+    bitmap.close();
+  }
 }
 
 function blobData(blob: Blob): Promise<string> {
@@ -128,6 +196,56 @@ export function MediaPreview({
   const quarters = shot && spin?.src === shot.src ? spin.quarters : 0;
   const turnedRef = useRef(false);
   turnedRef.current = quarters % 2 === 1;
+  const copyTimer = useRef<number | undefined>(undefined);
+  const copyGen = useRef(0);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  useEffect(() => () => window.clearTimeout(copyTimer.current), []);
+  const copyPicture = useCallback(() => {
+    if (!shot || shot.kind !== "image" || !canWriteClipboardImage()) return;
+    const gen = ++copyGen.current;
+    const key = `${shot.src}:${quarters}`;
+    // A slower earlier copy must not replace the picture copied last.
+    const pending = rasterize(shot.src, quarters).then((picture) => {
+      if (copyGen.current !== gen) throw new Error("stale");
+      return picture;
+    });
+    void writeClipboardImage(pending).then(
+      () => {
+        if (copyGen.current !== gen) return;
+        setCopiedKey(key);
+        window.clearTimeout(copyTimer.current);
+        copyTimer.current = window.setTimeout(() => setCopiedKey(null), 1200);
+      },
+      () => {},
+    );
+  }, [shot, quarters]);
+  // The overlay stops at the chat bar, which stays put so a note about the
+  // picture can be typed without closing it. The bar grows with the draft.
+  useEffect(() => {
+    const composer = document.querySelector<HTMLElement>(".chat-split > .composer:not(.split-standin)");
+    const frame = document.getElementById("root") ?? document.documentElement;
+    const apply = () => {
+      const stage = stageRef.current;
+      if (!stage) return;
+      const inset = composerInset(frame.getBoundingClientRect(), composer?.getBoundingClientRect() ?? null);
+      stage.style.setProperty("--preview-composer", `${inset}px`);
+      stage.classList.toggle("has-composer", inset > 0);
+    };
+    apply();
+    const ro = new ResizeObserver(apply);
+    ro.observe(frame);
+    if (composer) ro.observe(composer);
+    window.addEventListener("resize", apply);
+    const vv = window.visualViewport;
+    vv?.addEventListener("resize", apply);
+    vv?.addEventListener("scroll", apply);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", apply);
+      vv?.removeEventListener("resize", apply);
+      vv?.removeEventListener("scroll", apply);
+    };
+  }, []);
   const zoom = useImageZoom(shot?.kind === "image" ? shot.src : null, stageRef, imgRef, turnedRef);
   useEffect(() => {
     closeRef.current?.focus();
@@ -137,10 +255,32 @@ export function MediaPreview({
   }, [shot?.src, shot?.kind]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // A note being typed in the chat bar keeps its own keys: Escape still
+      // drops a mention, and ⌘C copies the text rather than the picture.
+      if (isTypingTarget(e.target)) return;
       if (e.key === "Escape" && !document.fullscreenElement) {
         e.preventDefault();
         e.stopPropagation();
         onClose();
+        return;
+      }
+      // ⌘C and Ctrl+C copy the picture, turn included. A text selection
+      // inside the preview, such as a caption, keeps the browser's own copy.
+      if (
+        shot?.kind === "image" &&
+        canWriteClipboardImage() &&
+        !e.repeat &&
+        (e.metaKey || e.ctrlKey) &&
+        !e.altKey &&
+        !e.shiftKey &&
+        (e.key === "c" || e.key === "C")
+      ) {
+        const sel = document.getSelection();
+        const node = sel?.anchorNode;
+        if (sel && !sel.isCollapsed && node && stageRef.current?.contains(node)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        copyPicture();
         return;
       }
       // Arrows step every shot, a clip included. Zoom keys stay on a picture.
@@ -167,13 +307,14 @@ export function MediaPreview({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [onClose, shot, index, shots.length, zoom]);
+  }, [onClose, shot, index, shots.length, zoom, copyPicture]);
   if (!shot) return null;
   const rotate = (delta: number) => {
     setSpin({ src: shot.src, quarters: (quarters + delta + 4) % 4 });
     zoom.fit();
   };
   const fitted = zoom.view.scale <= MIN_SCALE && quarters === 0;
+  const copied = copiedKey === `${shot.src}:${quarters}`;
   const label =
     shot.alt ||
     (shot.kind === "video" ? t("media.video") : shot.kind === "audio" ? t("media.audio") : t("image.preview"));
@@ -262,6 +403,16 @@ export function MediaPreview({
         ) : null}
         {shots.length > 1 ? (
           <span className="img-preview-count">{index + 1} / {shots.length}</span>
+        ) : null}
+        {shot.kind === "image" && canWriteClipboardImage() ? (
+          <button
+            type="button"
+            aria-label={copied ? t("common.copied") : t("image.copy")}
+            title={(copied ? t("common.copied") : t("image.copy")) + (copied ? "" : " (⌘C)")}
+            onClick={copyPicture}
+          >
+            {copied ? <Check size={16} /> : <Copy size={16} />}
+          </button>
         ) : null}
         <button
           type="button"
@@ -358,6 +509,7 @@ function useImageZoom(
     // Both halves are taken: the focused close button would otherwise take
     // the press as a click and close the preview.
     const onDown = (e: KeyboardEvent) => {
+      if (isTypingTarget(e.target)) return;
       if (!isSpace(e) || e.metaKey || e.ctrlKey || e.altKey) return;
       e.preventDefault();
       e.stopPropagation();
@@ -365,6 +517,12 @@ function useImageZoom(
     };
     const onUp = (e: KeyboardEvent) => {
       if (!isSpace(e)) return;
+      // Focus may have moved into the chat bar while Space was held. The bar
+      // keeps the key, but the hand has to drop or the next click will not close.
+      if (isTypingTarget(e.target)) {
+        setSpace(false);
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       setSpace(false);

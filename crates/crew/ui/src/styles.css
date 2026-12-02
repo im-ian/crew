@@ -4639,6 +4639,8 @@ button.choice-option:active:not(:disabled) .choice-badge {
 .img-preview {
   position: fixed;
   inset: 0;
+  /* The chat bar stays below the picture. Zero when there is no bar. */
+  bottom: var(--preview-composer, 0px);
   z-index: 80;
   display: grid;
   place-items: center;
@@ -4647,7 +4649,11 @@ button.choice-option:active:not(:disabled) .choice-badge {
   overflow: hidden;
   touch-action: none;
 }
-/* Rotate, fit, a gap, then save, open outside, and close. The count sits in the gap when there are several. */
+/* A mention or + menu pops up out of the bar, into the picture. It has to paint over the scrim. */
+html:has(.img-preview.has-composer) :is(.mention-menu, .plus-menu) {
+  z-index: 90;
+}
+/* Rotate, fit, a gap, then copy, save, open outside, and close. The count sits in the gap when there are several. */
 .img-preview-bar {
   position: absolute;
   left: 50%;
@@ -4748,7 +4754,7 @@ button.choice-option:active:not(:disabled) .choice-badge {
 }
 .img-preview img {
   max-width: min(1100px, calc(100vw - 56px));
-  max-height: calc(100vh - 96px);
+  max-height: calc(100vh - 96px - var(--preview-composer, 0px));
   width: auto;
   height: auto;
   object-fit: contain;
@@ -4761,7 +4767,7 @@ button.choice-option:active:not(:disabled) .choice-badge {
 }
 /* A quarter turn swaps the box the picture is fitted into, so a landscape shot stands up inside the window. */
 .img-preview img.is-turned {
-  max-width: calc(100vh - 96px);
+  max-width: calc(100vh - 96px - var(--preview-composer, 0px));
   max-height: min(1100px, calc(100vw - 56px));
 }
 .img-preview img.is-zoomed { cursor: grab; }
@@ -4862,7 +4868,7 @@ button.choice-option:active:not(:disabled) .choice-badge {
   box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
 }
 .img-preview video {
-  max-height: calc(100vh - 96px);
+  max-height: calc(100vh - 96px - var(--preview-composer, 0px));
   background: #000;
 }
 .img-preview audio {
@@ -8781,13 +8787,17 @@ html.kb-open {
       calc(76px + var(--safe-bottom))
       calc(16px + var(--safe-left));
   }
+  /* The chat bar's own padding already clears the home indicator. */
+  .img-preview.has-composer {
+    height: calc(var(--phone-h) - var(--preview-composer, 0px));
+  }
   .img-preview img,
   .img-preview video {
     max-width: calc(100vw - 32px - var(--safe-left) - var(--safe-right));
-    max-height: calc(var(--phone-h) - 140px - var(--safe-top) - var(--safe-bottom));
+    max-height: calc(var(--phone-h) - 140px - var(--safe-top) - var(--safe-bottom) - var(--preview-composer, 0px));
   }
   .img-preview img.is-turned {
-    max-width: calc(var(--phone-h) - 140px - var(--safe-top) - var(--safe-bottom));
+    max-width: calc(var(--phone-h) - 140px - var(--safe-top) - var(--safe-bottom) - var(--preview-composer, 0px));
     max-height: calc(100vw - 32px - var(--safe-left) - var(--safe-right));
   }
   .img-preview audio {
@@ -8795,6 +8805,9 @@ html.kb-open {
   }
   .img-preview-bar {
     bottom: calc(12px + var(--safe-bottom));
+  }
+  .img-preview.has-composer .img-preview-bar {
+    bottom: 12px;
   }
   .img-preview-bar button {
     min-width: 44px;
