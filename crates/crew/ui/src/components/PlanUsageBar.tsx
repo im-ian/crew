@@ -159,10 +159,11 @@ export function PlanUsageRows({ rows, label }: { rows: UsageRow[]; label: string
                 role="cell"
                 className={cell.warn ? "plan-usage-cell warn" : "plan-usage-cell"}
                 aria-label={cell.title}
+                title={cell.stale ? cell.title : undefined}
               >
-                <span className="plan-usage-num">{cell.stale ? "—" : `${cell.percent}%`}</span>
+                <span className="plan-usage-num">{`${cell.percent}%`}</span>
                 <span className="plan-usage-meter" aria-hidden="true">
-                  <span style={{ width: cell.stale ? 0 : `${cell.percent}%` }} />
+                  <span style={{ width: `${cell.percent}%` }} />
                 </span>
               </span>
             );
@@ -222,10 +223,10 @@ export function PlanUsageDetail({
               <div key={key} className={cell.warn ? "plan-usage-line warn" : "plan-usage-line"}>
                 <div className="plan-usage-line-top">
                   <span>{name}</span>
-                  <span className="plan-usage-big">{cell.stale ? "—" : t("usage.used", { percent: cell.percent })}</span>
+                  <span className="plan-usage-big">{t("usage.used", { percent: cell.percent })}</span>
                 </div>
                 <span className="plan-usage-meter" aria-hidden="true">
-                  <span style={{ width: cell.stale ? 0 : `${cell.percent}%` }} />
+                  <span style={{ width: `${cell.percent}%` }} />
                 </span>
                 <div className="plan-usage-line-sub">
                   {cell.stale

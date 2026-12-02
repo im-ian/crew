@@ -1,4 +1,7 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { PlanUsageDetail, PlanUsageRows } from "./components/PlanUsageBar";
 import { interpolate } from "./i18n";
 import { KO } from "./locales";
 import { untilLabel, usageClis, usageColumns, usageRows, windowName } from "./planUsage";
@@ -37,10 +40,18 @@ describe("plan usage", () => {
     expect(rows[0].cells[0].warn).toBe(true);
   });
 
-  it("does not show a number from before the window started over", () => {
+  it("keeps the last number after the window started over", () => {
     const rows = usageRows([{ cli: "grok", windows: [w(99, WEEK, NOW / 1000 - 60)] }], NOW, t);
-    expect(rows[0].cells[0]).toMatchObject({ stale: true, warn: false });
-    expect(rows[0].cells[0].title).toBe("Grok 주간 한도가 초기화됐어요. 다음 사용 때 새 값을 읽어요");
+    expect(rows[0].cells[0]).toMatchObject({ percent: 99, stale: true, warn: false });
+    expect(rows[0].cells[0].title).toBe(
+      "Grok 주간 한도 99% 사용 · 한도가 초기화됐어요. 다음 사용 때 새 값을 읽어요",
+    );
+    const html = renderToStaticMarkup(createElement(PlanUsageRows, { rows, label: "사용량" }));
+    expect(html).toContain("99%");
+    expect(html).toContain("한도가 초기화됐어요");
+    expect(html).not.toContain("—");
+    const detail = renderToStaticMarkup(createElement(PlanUsageDetail, { rows, now: NOW, t, locale: "ko" }));
+    expect(detail).toContain("99% 사용");
   });
 
   it("keeps only the weekly column when no plan has a five-hour cap", () => {
