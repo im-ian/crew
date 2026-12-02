@@ -156,7 +156,7 @@ export function freshFileRow(
 const OWN_APP_EXT = new Set(
   (
     "png jpg jpeg gif webp heic heif bmp tiff ico pdf zip gz tgz dmg pkg app " +
-    "doc docx xls xlsx ppt pptx key pages numbers sketch fig psd"
+    "doc docx xls ppt pptx key pages numbers sketch fig psd"
   ).split(" "),
 );
 

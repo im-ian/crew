@@ -48,4 +48,11 @@ describe("FileView", () => {
     expect(html).toContain("불러오는 중");
     expect(html).not.toContain("file-media");
   });
+
+  it("reads a spreadsheet instead of refusing it as binary", () => {
+    const html = draw("/tmp/qab/score.xlsx");
+    expect(html).toContain("file-body is-sheet");
+    expect(html).toContain("불러오는 중");
+    expect(html).not.toContain("텍스트 파일이 아니에요");
+  });
 });

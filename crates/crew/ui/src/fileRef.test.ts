@@ -61,6 +61,9 @@ describe("opensInPanel", () => {
     expect(opensInPanel("/w/src/")).toBe(false);
     expect(opensInPanel("/w/shot.png")).toBe(false);
     expect(opensInPanel("/w/spec.pdf")).toBe(false);
+    expect(opensInPanel("/w/score.xlsx")).toBe(true);
+    expect(opensInPanel("/w/score.XLSM")).toBe(true);
+    expect(opensInPanel("/w/score.xls")).toBe(false);
   });
 });
 
