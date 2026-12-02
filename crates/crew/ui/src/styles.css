@@ -5248,6 +5248,78 @@ html.peek-resizing .peek-resize::after {
   object-fit: contain;
   border-radius: 8px;
 }
+/* Sheet names stay in view, and the first row stays under them. */
+.file-sheets {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  box-sizing: border-box;
+  height: 36px;
+  padding: 0 12px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+}
+.file-sheets button {
+  flex: none;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.file-sheets button.active {
+  background: var(--field);
+  color: var(--ink);
+}
+.file-grid {
+  border-collapse: collapse;
+  border-spacing: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--ink);
+}
+/* A styled sheet is a white page. Its colors were chosen for paper, not for the dark panel. */
+.file-grid.has-look {
+  background: #fff;
+  color: #222;
+}
+.file-grid.has-widths {
+  table-layout: fixed;
+}
+.file-grid td {
+  border: 1px solid var(--line);
+  padding: 5px 10px;
+  /* A cell can be a paragraph. Wrap it, and keep an unmeasured column from running off. */
+  max-width: 280px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  vertical-align: top;
+}
+.file-grid.has-widths td {
+  max-width: none;
+}
+.file-grid td.is-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.file-grid tr:first-child td {
+  position: sticky;
+  top: var(--sheet-tabs, 0px);
+  z-index: 1;
+  background: var(--bg);
+  font-weight: 650;
+}
+.file-grid.has-look tr:first-child td {
+  background: #fff;
+  font-weight: 400;
+}
 /* The bots of the group the open chat leads (`LeadGroupPane`): rail rows
    beside the chat, each with a status word before its last line. */
 .lead-pane-body {
