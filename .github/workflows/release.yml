@@ -432,6 +432,13 @@ jobs:
               echo '> [!WARNING]'
               echo '> These artifacts carry Crew updater signatures but are not signed with an Apple Developer ID. Confirm this official release page before running a download. Ad-hoc builds need `xattr -dr com.apple.quarantine` after a browser download.'
             fi
+            # What changed: release-notes/<version>.md, when the release has one.
+            # It goes into the release page and into latest.json, so the
+            # updater's dialog shows it too.
+            if [[ -s "release-notes/${VERSION}.md" ]]; then
+              echo
+              cat "release-notes/${VERSION}.md"
+            fi
           } > release_notes.md
 
       - name: Generate latest.json manifest
