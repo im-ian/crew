@@ -2,7 +2,8 @@
 //! every turn (`rate_limit_event`), so the daemon keeps the last one it saw.
 //! Grok writes its weekly credits to its own log when it fetches them. That
 //! line is often older than the last two megabytes, so the search walks back,
-//! and a reading already seen is kept when the log has nothing newer. Codex
+//! and a reading already seen is kept when the log has nothing newer, or when
+//! the log was trimmed or removed. Codex
 //! writes its windows to each session file, which are read as is. Antigravity
 //! prints a report on `agy -p /usage`, which is run at most every few minutes.
 
@@ -297,8 +298,12 @@ fn used_up(reading: Option<PlanUsage>, since: i64) -> PlanUsage {
 fn grok_reading() -> Option<PlanUsage> {
     let root = env_dir("GROK_HOME").or_else(|| user_home().map(|h| h.join(".grok")))?;
     let path = root.join("logs").join("unified.jsonl");
-    let len = fs::metadata(&path).ok()?.len();
     let kept = read_grok_kept();
+    // A trimmed or deleted log has no newer fetch. The last reading stays,
+    // so the sidebar does not drop Grok until the next one.
+    let Some(len) = fs::metadata(&path).ok().map(|m| m.len()) else {
+        return kept.map(|k| k.usage);
+    };
     if let Some(text) = read_range(&path, len.saturating_sub(GROK_TAIL_BYTES), len) {
         if let Some(usage) = newest_billing(&text) {
             write_grok_kept(&usage, len);
@@ -317,9 +322,6 @@ fn grok_reading() -> Option<PlanUsage> {
         }
     }
     let kept = kept?;
-    if len < kept.log_bytes {
-        return None;
-    }
     if len != kept.log_bytes {
         write_grok_kept(&kept.usage, len);
     }
@@ -910,6 +912,28 @@ mod tests {
             let used = grok_usage().unwrap().window(WEEK).unwrap().used_percent;
             std::env::remove_var("GROK_HOME");
             assert_eq!(used, 7.0);
+        });
+    }
+
+    /// Grok trims `unified.jsonl`. The line is gone and the file is shorter
+    /// than the last search, which used to drop the row until a later fetch.
+    #[test]
+    fn a_seen_grok_reading_stays_when_the_log_shrinks_or_goes() {
+        crate::paths::testing::with_home("grok-shrink", || {
+            let root = crate::paths::home_dir().join("grok");
+            let mut body = grok_credits_line(36.0).into_bytes();
+            body.push(b'\n');
+            write_log(&root, &body);
+            std::env::set_var("GROK_HOME", &root);
+            assert_eq!(grok_usage().unwrap().window(WEEK).unwrap().used_percent, 36.0);
+
+            write_log(&root, b"no credits here\n");
+            assert_eq!(grok_usage().unwrap().window(WEEK).unwrap().used_percent, 36.0);
+
+            fs::remove_file(root.join("logs").join("unified.jsonl")).unwrap();
+            let used = grok_usage().unwrap().window(WEEK).unwrap().used_percent;
+            std::env::remove_var("GROK_HOME");
+            assert_eq!(used, 36.0);
         });
     }
 

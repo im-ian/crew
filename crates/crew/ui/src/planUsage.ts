@@ -119,7 +119,7 @@ export function usageRows(usage: PlanUsage[], nowMs: number, t: TFn): UsageRow[]
       const stale = !!w.resetsAt && w.resetsAt * 1000 <= nowMs;
       const until = untilLabel(w.resetsAt, nowMs, t);
       const title = stale
-        ? t("usage.titleStale", { cli: label, name })
+        ? t("usage.titleStale", { cli: label, name, percent })
         : until
           ? t("usage.titleResets", { cli: label, name, percent, until })
           : t("usage.title", { cli: label, name, percent });
