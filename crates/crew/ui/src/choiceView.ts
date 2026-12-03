@@ -132,10 +132,12 @@ export function toggleAll(options: ChoiceOption[], row: string[] = []): string[]
 }
 
 /**
- * A question card's answer goes on to the bot as the user's line. Once it has
- * gone, the answered card says it, so the line is not drawn too. While it
- * waits for a busy bot, it shows, so it can still be taken back.
+ * The card a late answer's line is about, as its line names it: the first
+ * question (the line reads "question → answer", one per question), cut short.
+ * A card answered while `crew ask` still waited has no such line: the card
+ * says it.
  */
-export function answerLineHidden(m: { answer?: boolean; queued?: boolean }): boolean {
-  return !!m.answer && !m.queued;
+export function answerLineTitle(text: string, max = 40): string {
+  const first = (text.split("\n")[0] ?? "").split(" → ")[0].trim();
+  return first.length > max ? `${first.slice(0, max - 1)}…` : first;
 }

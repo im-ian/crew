@@ -45,7 +45,6 @@ import {
   type ThreadRow,
 } from "../tools";
 import {
-  answerLineHidden,
   answeredOptionView,
   optionView,
   otherBadge,
@@ -67,6 +66,7 @@ import { AnswerField, drawsKind, fieldReady } from "./AnswerField";
 import { OptionPick, SEARCH_OVER } from "./AnswerPicks";
 import { fieldAnswer, readAnswer } from "../answerKinds";
 import { SecretCard } from "./SecretCard";
+import { AnswerLine } from "./AnswerLine";
 import { SecretEventLine } from "./SecretEventLine";
 import { MentionRunsView } from "./MentionChip";
 import { focusField, MentionField } from "./MentionField";
@@ -810,6 +810,12 @@ export function ChatThread({
       const revise = queueActions(m);
       node = m.secret_event ? (
         <SecretEventLine event={m.secret_event} />
+      ) : m.answer ? (
+        <AnswerLine
+          message={m}
+          onSend={revise.cancel && onSendQueued ? () => onSendQueued(m.id) : undefined}
+          onCancel={revise.cancel && onCancelQueued ? () => onCancelQueued(m.id) : undefined}
+        />
       ) :
         m.role === "system" && m.from !== "user" ? (
           <SystemOrIncoming
@@ -3492,7 +3498,6 @@ function visibleMessages(
 ): ChatMessage[] {
   const shown = messages.filter((m, i) => {
     if (isSelfMentionDelivery(m, selfId)) return false;
-    if (answerLineHidden(m)) return false;
     if (m.kind === "tool") return showTools;
     if (m.role !== "assistant") return true;
     const raw = m.text || "";
