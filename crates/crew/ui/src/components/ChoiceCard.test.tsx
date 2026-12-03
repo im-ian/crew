@@ -261,3 +261,55 @@ describe("a typed answer beside the options", () => {
     expect(options()[1].classList.contains("is-on")).toBe(true);
   });
 });
+
+describe("a sent answer on its way", () => {
+  let n = 0;
+  const sent = (over: Partial<ChoiceCardData>): ChoiceCardData => ({
+    id: `way-${++n}`,
+    state: "answered",
+    questions: [
+      { question: "어느 쪽?", options: [{ id: "a", label: "다듬기" }, { id: "b", label: "새로 짜기" }], selected: ["b"] },
+    ],
+    ...over,
+  });
+  const bots = [{ id: "bot-1", name: "설계자" }] as unknown as Parameters<typeof ChoiceCard>[0]["agents"];
+  const status = () => host!.querySelector(".choice-status")?.textContent || "";
+
+  it("counts down while held, and undo asks the daemon", () => {
+    const onUndo = vi.fn();
+    mount(<ChoiceCard card={sent({ delivery: "held", held_until: Date.now() + 8000 })} agents={bots} asker="bot-1" onAnswer={vi.fn()} onUndo={onUndo} />);
+    expect(status()).toContain("8초 안에 되돌릴 수 있어요");
+    click(".choice-status-btn");
+    expect(onUndo).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens again with what was sent while it waits in line, and sends the change", () => {
+    const onAnswer = vi.fn();
+    mount(<ChoiceCard card={sent({ delivery: "queued", answer_row: "r1" })} agents={bots} asker="bot-1" onAnswer={onAnswer} answerWaiting />);
+    expect(status()).toContain("설계자에게 아직 안 갔어요");
+    click(".choice-status-btn");
+    expect(host!.querySelector(".choice-option.is-on .choice-label")?.textContent).toBe("새로 짜기");
+    expect(host!.querySelector(".choice-x")).toBeNull();
+    click(".choice-option:not(.choice-other)");
+    const submit = host!.querySelector<HTMLButtonElement>(".choice-submit")!;
+    expect(submit.textContent).toBe("고친 답 보내기");
+    click(".choice-submit");
+    expect(onAnswer.mock.calls[0][0]).toEqual([["a"]]);
+  });
+
+  it("keeps it as it was", () => {
+    mount(<ChoiceCard card={sent({ delivery: "queued", answer_row: "r1" })} agents={bots} asker="bot-1" onAnswer={vi.fn()} answerWaiting />);
+    click(".choice-status-btn");
+    click(".choice-status-btn.is-plain");
+    expect(status()).toContain("아직 안 갔어요");
+  });
+
+  it("says read only after it was seen on its way", () => {
+    mount(<ChoiceCard card={sent({ delivery: "read" })} agents={bots} asker="bot-1" onAnswer={vi.fn()} />);
+    expect(host!.querySelector(".choice-status")).toBeNull();
+    const card = sent({ delivery: "held", held_until: Date.now() + 5000 });
+    act(() => root?.render(<ChoiceCard card={card} agents={bots} asker="bot-1" onAnswer={vi.fn()} />));
+    act(() => root?.render(<ChoiceCard card={{ ...card, delivery: "read", held_until: undefined }} agents={bots} asker="bot-1" onAnswer={vi.fn()} />));
+    expect(status()).toContain("설계자에게 전해졌어요");
+  });
+});
