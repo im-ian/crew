@@ -1,4 +1,4 @@
-export type ShortcutGroup = "general" | "nav" | "create" | "chat";
+export type ShortcutGroup = "general" | "nav" | "create" | "chat" | "card";
 
 export type Shortcut = {
   id: string;
@@ -35,6 +35,12 @@ export const SHORTCUTS: Shortcut[] = [
   { id: "attach", combo: "Meta+U", group: "chat" },
   { id: "approve", combo: "Meta+Enter", group: "chat" },
   { id: "deny", combo: "Meta+Backspace", group: "chat" },
+  // On an open question card, outside its text boxes. The card reads them itself.
+  { id: "card-pick", combo: "A", group: "card", showOnly: true },
+  { id: "card-enter", combo: "Enter", group: "card", showOnly: true },
+  { id: "card-turn", combo: "Tab", group: "card", showOnly: true },
+  { id: "card-other", combo: "/", group: "card", showOnly: true },
+  { id: "card-leave", combo: "Escape", group: "card", showOnly: true },
 ];
 
 const ALIAS: Record<string, string> = {

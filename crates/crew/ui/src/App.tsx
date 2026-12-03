@@ -727,6 +727,20 @@ export function App() {
         return;
       }
       const typing = isTypingTarget(e.target);
+      // Esc on a question card (outside its text boxes) leaves it for the
+      // composer; the card stays as it was. A side panel closes on the next Esc.
+      if (
+        e.key === "Escape" &&
+        !typing &&
+        !popoverIsOpen() &&
+        e.target instanceof Element &&
+        e.target.closest(".choice-card.is-pending") &&
+        composerRef.current
+      ) {
+        e.preventDefault();
+        composerRef.current.focus();
+        return;
+      }
       if ((peek || file || leadPane) && e.key === "Escape") {
         if (typing) return;
         e.preventDefault();
