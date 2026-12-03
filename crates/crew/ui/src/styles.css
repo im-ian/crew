@@ -4651,15 +4651,26 @@ button.choice-option:active:not(:disabled) .choice-badge {
 .img-preview {
   position: fixed;
   inset: 0;
-  /* The chat bar stays below the picture. Zero when there is no bar. */
-  bottom: var(--preview-composer, 0px);
   z-index: 80;
+  /* The tools, the picture, its name and a line below it; the chat bar is
+     lifted over the scrim at the bottom, and the picture leaves it room. */
   display: grid;
-  place-items: center;
-  padding: 64px 28px 28px;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  justify-items: center;
+  padding: 16px 28px calc(var(--preview-composer, 0px) + 16px);
   background: rgba(0, 0, 0, 0.78);
   overflow: hidden;
   touch-action: none;
+  /* A draft that gets longer takes room from the picture, and gives it back, in one smooth step. */
+  transition: padding-bottom 0.2s var(--ease-out);
+}
+/* The window's chat bar rides over the scrim, where it already is. The bar
+   behind it clears so the pill floats on the dimmed window. */
+html:has(.img-preview.has-composer) .chat-split > .composer:not(.split-standin) {
+  position: relative;
+  z-index: 85;
+  background: transparent;
 }
 /* A mention or + menu pops up out of the bar, into the picture. It has to paint over the scrim. */
 html:has(.img-preview.has-composer) :is(.mention-menu, .plus-menu) {
@@ -4667,11 +4678,9 @@ html:has(.img-preview.has-composer) :is(.mention-menu, .plus-menu) {
 }
 /* Rotate, fit, a gap, then copy, save, open outside, and close. The count sits in the gap when there are several. */
 .img-preview-bar {
-  position: absolute;
-  left: 50%;
-  bottom: 16px;
+  grid-row: 1;
+  position: relative;
   z-index: 1;
-  transform: translateX(-50%);
   display: flex;
   align-items: center;
   gap: 2px;
@@ -4723,30 +4732,43 @@ html:has(.img-preview.has-composer) :is(.mention-menu, .plus-menu) {
   font-variant-numeric: tabular-nums;
   color: rgba(255, 255, 255, 0.8);
 }
-/* A question card's picture, big: whose it is on top, its line and the
-   pick below, above the bar. */
-.img-preview-title {
-  position: absolute;
-  top: calc(18px + var(--safe-top, 0px));
-  left: 20px;
-  right: 20px;
-  z-index: 1;
-  color: #fff;
-  font-weight: 600;
+/* The picture's room: what is left between the tools and the name. It
+   measures itself, so a taller chat bar shrinks the picture and the aspect
+   ratio stays. The picture alone takes presses; the rest of the window is
+   the backdrop. */
+.img-preview-cell {
+  grid-row: 2;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  container-type: size;
+  display: grid;
+  place-items: center;
+  margin: 12px 0 8px;
+  pointer-events: none;
+}
+.img-preview-cell > * {
+  pointer-events: auto;
+}
+.img-preview-name {
+  grid-row: 3;
+  max-width: min(720px, 100%);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  color: rgba(255, 255, 255, 0.78);
+  font-size: var(--text-md);
+  -webkit-user-select: text;
+  user-select: text;
 }
+/* A question card's picture, big: its line and the pick below the name. */
 .img-preview-foot {
-  position: absolute;
-  left: 50%;
-  bottom: calc(64px + var(--safe-bottom, 0px));
-  z-index: 1;
-  transform: translateX(-50%);
-  width: min(560px, calc(100% - 40px));
+  grid-row: 4;
+  width: min(560px, 100%);
   display: grid;
   justify-items: center;
   gap: 10px;
+  margin-top: 10px;
   text-align: center;
 }
 .img-preview-foot p {
@@ -4765,8 +4787,8 @@ html:has(.img-preview.has-composer) :is(.mention-menu, .plus-menu) {
   cursor: pointer;
 }
 .img-preview img {
-  max-width: min(1100px, calc(100vw - 56px));
-  max-height: calc(100vh - 96px - var(--preview-composer, 0px));
+  max-width: min(1100px, 100cqw);
+  max-height: 100cqh;
   width: auto;
   height: auto;
   object-fit: contain;
@@ -4779,8 +4801,8 @@ html:has(.img-preview.has-composer) :is(.mention-menu, .plus-menu) {
 }
 /* A quarter turn swaps the box the picture is fitted into, so a landscape shot stands up inside the window. */
 .img-preview img.is-turned {
-  max-width: calc(100vh - 96px - var(--preview-composer, 0px));
-  max-height: min(1100px, calc(100vw - 56px));
+  max-width: 100cqh;
+  max-height: min(1100px, 100cqw);
 }
 .img-preview img.is-zoomed { cursor: grab; }
 .img-preview.is-live img { transition: none; }
@@ -4875,16 +4897,16 @@ html:has(.img-preview.has-composer) :is(.mention-menu, .plus-menu) {
 }
 .img-preview video,
 .img-preview audio {
-  max-width: min(1100px, calc(100vw - 56px));
+  max-width: min(1100px, 100cqw);
   border-radius: 12px;
   box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
 }
 .img-preview video {
-  max-height: calc(100vh - 96px - var(--preview-composer, 0px));
+  max-height: 100cqh;
   background: #000;
 }
 .img-preview audio {
-  width: min(480px, calc(100vw - 56px));
+  width: min(480px, 100cqw);
 }
 .img-preview-fail {
   display: grid;
@@ -8870,39 +8892,22 @@ html.kb-open {
     min-height: 36px;
   }
 
-  /* The picture overlay fills the visible screen. The bar sits above the
-     home indicator, and its buttons are large enough for a finger. */
+  /* The picture overlay fills the visible screen, clear of the notch. The
+     tools sit at the top, the chat bar (its own padding clears the home
+     indicator) is lifted over the scrim at the bottom, and the buttons are
+     large enough for a finger. */
   .img-preview {
     top: 0;
     bottom: auto;
     height: var(--phone-h);
     padding:
-      calc(56px + var(--safe-top))
+      calc(12px + var(--safe-top))
       calc(16px + var(--safe-right))
-      calc(76px + var(--safe-bottom))
+      calc(var(--preview-composer, 0px) + 12px)
       calc(16px + var(--safe-left));
   }
-  /* The chat bar's own padding already clears the home indicator. */
-  .img-preview.has-composer {
-    height: calc(var(--phone-h) - var(--preview-composer, 0px));
-  }
-  .img-preview img,
-  .img-preview video {
-    max-width: calc(100vw - 32px - var(--safe-left) - var(--safe-right));
-    max-height: calc(var(--phone-h) - 140px - var(--safe-top) - var(--safe-bottom) - var(--preview-composer, 0px));
-  }
-  .img-preview img.is-turned {
-    max-width: calc(var(--phone-h) - 140px - var(--safe-top) - var(--safe-bottom) - var(--preview-composer, 0px));
-    max-height: calc(100vw - 32px - var(--safe-left) - var(--safe-right));
-  }
-  .img-preview audio {
-    width: min(480px, calc(100vw - 32px - var(--safe-left) - var(--safe-right)));
-  }
-  .img-preview-bar {
-    bottom: calc(12px + var(--safe-bottom));
-  }
-  .img-preview.has-composer .img-preview-bar {
-    bottom: 12px;
+  .img-preview:not(.has-composer) {
+    padding-bottom: calc(20px + var(--safe-bottom));
   }
   .img-preview-bar button {
     min-width: 44px;

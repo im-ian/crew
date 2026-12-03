@@ -50,8 +50,10 @@ describe("styles.css", () => {
   it("gives the picture overlay a full screen and a finger-sized bar on a phone", () => {
     const phone = source.slice(source.indexOf("---------- Phone ----------"));
     expect(phone).toMatch(/\.img-preview\s*\{[^}]*height:\s*var\(--phone-h\)/);
-    expect(phone).toMatch(/\.img-preview\.has-composer\s*\{[^}]*height:\s*calc\(var\(--phone-h\) - var\(--preview-composer, 0px\)\)/);
-    expect(phone).toMatch(/\.img-preview-bar\s*\{[^}]*bottom:\s*calc\(12px \+ var\(--safe-bottom\)\)/);
+    // The chat bar is lifted over the scrim, so the overlay is the whole screen and leaves the bar its room.
+    expect(phone).toMatch(/\.img-preview\s*\{[^}]*calc\(var\(--preview-composer, 0px\) \+ 12px\)/);
+    expect(phone).not.toMatch(/\.img-preview\.has-composer\s*\{[^}]*height:/);
+    expect(phone).toMatch(/\.img-preview:not\(\.has-composer\)\s*\{[^}]*calc\(20px \+ var\(--safe-bottom\)\)/);
     expect(phone).toMatch(/\.img-preview-bar button\s*\{[^}]*min-width:\s*44px/);
     // The close sits in that bar, so a phone rule does not pin it under the notch or resize it on its own.
     expect(phone).not.toMatch(/\.img-preview-close\s*\{[^}]*top:/);

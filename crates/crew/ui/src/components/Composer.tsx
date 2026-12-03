@@ -2,6 +2,7 @@ import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState }
 import type { AgentInfo, EditResult, Group, Kind, Skill } from "../types";
 import { api } from "../api";
 import { useT } from "../LocaleContext";
+import { usePreviewNote } from "../previewNote";
 import { useBotLabel, useLabelGroups } from "../BotLabelContext";
 import { mediaKind, mediaSrc } from "../markdown";
 import { groupCandidates, mentionIds } from "../mentions";
@@ -122,6 +123,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   askHold,
 }, ref) {
   const t = useT();
+  // A picture preview is open over the chat: the bar asks for a note about it.
+  const previewNote = usePreviewNote();
   const labelOf = useBotLabel();
   const groups = useLabelGroups();
   const inputRef = useRef<HTMLDivElement>(null);
@@ -949,7 +952,9 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
               ? t("composer.watching")
               : busy
                 ? t("composer.busy")
-                : placeholder
+                : previewNote
+                  ? t("composer.placeholder.preview", { name: previewNote })
+                  : placeholder
           }
           onInput={() => {
             refreshEmpty();
