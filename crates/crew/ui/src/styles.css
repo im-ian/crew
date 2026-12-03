@@ -10812,3 +10812,7 @@ textarea.answer-long {
 @media (prefers-reduced-motion: reduce) {
   .choice-fold-body, .choice-fold-chev { transition: none; }
 }
+
+/* The held line's main button: send the answer now. */
+.choice-status-btn.is-primary { background: var(--working); color: var(--on-ink); }
+.choice-status-btn.is-primary:hover:not(:disabled) { background: var(--working); filter: brightness(1.08); }

@@ -885,6 +885,7 @@ export function ChatThread({
                 : undefined
             }
             onUndoAnswer={onAnswerChoice ? () => api.undoAnswer(m.from, m.id) : undefined}
+            onSendHeldNow={onAnswerChoice ? () => api.sendHeldNow(m.from, m.id) : undefined}
             onSnooze={onAnswerChoice ? (until, when) => api.snoozeChoice(m.from, m.id, until, when) : undefined}
             onHandOff={onAnswerChoice ? (to, note) => api.handOffChoice(m.from, m.id, to, note) : undefined}
             answerWaiting={!!m.choice?.answer_row && waitingRows.has(m.choice.answer_row)}
@@ -1758,6 +1759,7 @@ function Incoming({
   onApprove,
   onAnswerChoice,
   onUndoAnswer,
+  onSendHeldNow,
   onSnooze,
   onHandOff,
   answerWaiting = false,
@@ -1786,6 +1788,7 @@ function Incoming({
     attachments?: AnswerAttach[][],
   ) => void | Promise<void>;
   onUndoAnswer?: () => void | Promise<void>;
+  onSendHeldNow?: () => void | Promise<void>;
   onSnooze?: (until: number | null, when: string) => void | Promise<void>;
   onHandOff?: (to: string, note: string) => void | Promise<void>;
   answerWaiting?: boolean;
@@ -1960,6 +1963,7 @@ function Incoming({
             asker={agent?.id ?? null}
             onAnswer={onAnswerChoice}
             onUndo={onUndoAnswer}
+            onSendNow={onSendHeldNow}
             onSnooze={onSnooze}
             onHandOff={onHandOff}
             answerWaiting={answerWaiting}
@@ -2296,11 +2300,31 @@ function RecommendedPill({ alone = false }: { alone?: boolean }) {
 }
 
 /** A sent answer the daemon holds: a ring that empties, and 되돌리기. */
-function AnswerHold({ until, onUndo }: { until: number; onUndo?: () => void | Promise<void> }) {
+function AnswerHold({
+  until,
+  onUndo,
+  onSendNow,
+  takeFocus = false,
+}: {
+  until: number;
+  onUndo?: () => void | Promise<void>;
+  onSendNow?: () => void | Promise<void>;
+  /** The answer went by keys: they move to 바로 보내기, so Enter again sends it now. */
+  takeFocus?: boolean;
+}) {
   const t = useT();
   const left = () => Math.max(0, until - Date.now());
   const [ms, setMs] = useState(left);
   const [busy, setBusy] = useState(false);
+  const nowRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (takeFocus) nowRef.current?.focus({ preventScroll: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const run = (fn: () => void | Promise<void>) => {
+    setBusy(true);
+    void Promise.resolve(fn()).catch(() => undefined).finally(() => setBusy(false));
+  };
   useEffect(() => {
     const tick = window.setInterval(() => setMs(left()), 250);
     return () => window.clearInterval(tick);
@@ -2318,14 +2342,22 @@ function AnswerHold({ until, onUndo }: { until: number; onUndo?: () => void | Pr
       {onUndo ? (
         <button
           type="button"
-          className="choice-status-btn"
+          className="choice-status-btn is-plain"
           disabled={busy || ms <= 0}
-          onClick={() => {
-            setBusy(true);
-            void Promise.resolve(onUndo()).catch(() => undefined).finally(() => setBusy(false));
-          }}
+          onClick={() => run(onUndo)}
         >
           {t("thread.answerUndo")}
+        </button>
+      ) : null}
+      {onSendNow ? (
+        <button
+          type="button"
+          ref={nowRef}
+          className="choice-status-btn is-primary"
+          disabled={busy || ms <= 0}
+          onClick={() => run(onSendNow)}
+        >
+          {t("thread.answerSendNow")}
         </button>
       ) : null}
     </div>
@@ -2368,6 +2400,7 @@ export function ChoiceCard({
   asker,
   onAnswer,
   onUndo,
+  onSendNow,
   onSnooze,
   onHandOff,
   answerWaiting = false,
@@ -2388,6 +2421,8 @@ export function ChoiceCard({
   ) => void | Promise<void>;
   /** Takes back an answer the daemon still holds. */
   onUndo?: () => void | Promise<void>;
+  /** Sends an answer the daemon still holds, now. */
+  onSendNow?: () => void | Promise<void>;
   /** Puts the card off until a time (`when` in words), or back now with null. */
   onSnooze?: (until: number | null, when: string) => void | Promise<void>;
   /** Hands the card to the bot `to`, with a note; an empty `to` takes it back. */
@@ -2534,7 +2569,10 @@ export function ChoiceCard({
   // Enter in a text box: on to the next card, or send a single question.
   function enter() {
     if (stacked) move(1);
-    else submit();
+    else {
+      keyedSend.current = true;
+      submit();
+    }
   }
 
   // Keys on the card itself (outside a text box): a badge's letter or its
@@ -2548,6 +2586,11 @@ export function ChoiceCard({
     if (el) (questionFocusTarget(el) ?? el).focus({ preventScroll: true });
   }, [step]);
   const frontQ = stacked ? step : 0;
+  // An answer sent with Enter: the held line's 바로 보내기 takes the keys next.
+  const keyedSend = useRef(false);
+  useEffect(() => {
+    if (card.delivery !== "held") keyedSend.current = false;
+  }, [card.delivery]);
   // A text box on the card has the keys: its letters type, so the hint goes.
   const [typing, setTyping] = useState(false);
   const typingProps = {
@@ -2596,6 +2639,7 @@ export function ChoiceCard({
       keyTurn.current = true;
       move(1);
     } else if (fieldsReady) {
+      keyedSend.current = true;
       submit();
     }
   }
@@ -2975,7 +3019,7 @@ export function ChoiceCard({
       </div>
     );
   } else if (!open && card.delivery === "held" && card.held_until) {
-    status = <AnswerHold until={card.held_until} onUndo={onUndo} />;
+    status = <AnswerHold until={card.held_until} onUndo={onUndo} onSendNow={onSendNow} takeFocus={keyedSend.current} />;
   } else if (!open && card.delivery === "queued" && answerWaiting) {
     status = (
       <div className="choice-status">
@@ -3904,6 +3948,7 @@ function Bubble({
   onApprove,
   onAnswerChoice,
   onUndoAnswer,
+  onSendHeldNow,
   onSnooze,
   onHandOff,
   answerWaiting = false,
@@ -3933,6 +3978,7 @@ function Bubble({
     attachments?: AnswerAttach[][],
   ) => void | Promise<void>;
   onUndoAnswer?: () => void | Promise<void>;
+  onSendHeldNow?: () => void | Promise<void>;
   onSnooze?: (until: number | null, when: string) => void | Promise<void>;
   onHandOff?: (to: string, note: string) => void | Promise<void>;
   answerWaiting?: boolean;
@@ -3969,6 +4015,7 @@ function Bubble({
         onApprove={onApprove}
         onAnswerChoice={onAnswerChoice}
         onUndoAnswer={onUndoAnswer}
+        onSendHeldNow={onSendHeldNow}
         onSnooze={onSnooze}
         onHandOff={onHandOff}
         answerWaiting={answerWaiting}
