@@ -6,7 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { translate } from "../i18n";
 import { readFileSync } from "node:fs";
-import { setPreviewNote } from "../previewNote";
+import { setPreviewSubject } from "../previewNote";
 import { MediaPreview, composerInset, orientCanvas } from "./MediaPreview";
 
 const writeClipboardImage = vi.hoisted(() =>
@@ -322,7 +322,7 @@ describe("the picture preview", () => {
     expect(noted).toBe("a.png");
     act(() => root?.render(<Probe />));
     expect(noted).toBeNull();
-    setPreviewNote(null);
+    setPreviewSubject(null);
   });
 });
 

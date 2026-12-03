@@ -86,6 +86,60 @@ export function wrapReply(body: string, reply: { id: string; from: string; snipp
   return `[crew reply:${id} from:${from}]\n${snippet}\n\n${inner}`;
 }
 
+/** The `from` of a reply whose quote is a picture the user was looking at. */
+export const PICTURE_FROM = "picture";
+
+/** A short stable token for a picture, so its reply has an id like any other. */
+export function pictureId(ref: string): string {
+  let h = 5381;
+  for (let i = 0; i < ref.length; i++) h = ((h << 5) + h + ref.charCodeAt(i)) >>> 0;
+  return "pic-" + h.toString(36);
+}
+
+/**
+ * A reply to the picture under a preview. The quote is the picture's own
+ * reference on one line, as it is (a path, a link, or its name), not a
+ * summary: the bot reads it to find the file, and the picture is not attached.
+ */
+export function wrapPictureReply(body: string, ref: string): string {
+  const { body: inner } = splitReply(body);
+  const line = ref.replace(/\s+/g, " ").trim();
+  if (!line) return inner;
+  return `[crew reply:${pictureId(line)} from:${PICTURE_FROM}]\n${line}\n\n${inner}`;
+}
+
+/**
+ * What goes to the bot: the message with the quote it answers. An explicit
+ * reply wins. With none, a note typed under an open picture preview is a
+ * reply to that picture; a new line, not an edit and not a slash command.
+ */
+export function withReply(
+  raw: string,
+  reply: ReplyTarget | null,
+  looking: { ref: string } | null,
+  editing: boolean,
+): string {
+  if (reply) {
+    return reply.from === PICTURE_FROM
+      ? wrapPictureReply(raw, reply.text)
+      : wrapReply(raw, { id: reply.id, from: reply.from, snippet: reply.text });
+  }
+  if (looking && !editing && !raw.startsWith("/")) return wrapPictureReply(raw, looking.ref);
+  return raw;
+}
+
+/** What a picture quote points at: where it is, and its name. Null for any other reply. */
+export function pictureQuote(
+  reply: { from: string; snippet: string } | null | undefined,
+): { ref: string; name: string; src: "path" | "url" | "name" } | null {
+  if (!reply || reply.from !== PICTURE_FROM) return null;
+  const ref = reply.snippet.trim();
+  if (!ref) return null;
+  const src = /^https?:\/\//i.test(ref) ? "url" : ref.startsWith("/") || ref.startsWith("~") ? "path" : "name";
+  const name = src === "name" ? ref : decodeURIComponent(ref.split(/[?#]/)[0].split("/").filter(Boolean).pop() ?? ref);
+  return { ref, name, src };
+}
+
 export function splitReply(text: string): { reply: ReplyHead | null; body: string } {
   const nl = text.indexOf("\n");
   if (nl < 0) return { reply: null, body: text };

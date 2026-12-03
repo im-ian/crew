@@ -3089,6 +3089,63 @@ button.sys-note:focus-visible {
   max-width: 28em;
   background: color-mix(in srgb, var(--ink) 6%, transparent);
 }
+/* A reply to a picture: its thumbnail and name in place of a bot's face and
+   words. The thumbnail is a fixed square; a picture that is gone says so in it. */
+.reply-quote.is-picture {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-10);
+}
+.reply-quote.is-picture:disabled {
+  cursor: default;
+}
+.reply-quote-thumb {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  color: color-mix(in srgb, currentColor 60%, transparent);
+}
+.reply-quote-thumb {
+  position: relative;
+}
+.reply-quote.is-picture .reply-quote-thumb img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border-radius: 0;
+  box-shadow: none;
+  object-fit: cover;
+  display: block;
+}
+.reply-quote-thumb-none {
+  padding: 0 2px;
+  font-size: 10px;
+  line-height: 1.2;
+  text-align: center;
+  word-break: keep-all;
+}
+.reply-quote-pic {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.reply-quote.is-picture .reply-quote-text {
+  -webkit-line-clamp: 1;
+  word-break: break-all;
+}
+.reply-quote.is-picture.is-alone {
+  max-width: min(28em, 100%);
+}
 .code-wrap {
   position: relative;
 }

@@ -15,7 +15,8 @@ import { ARRIVE_MS, OPEN_SLACK_MS, playArrive, useArriving } from "../arrive";
 import { useLocale, useT } from "../LocaleContext";
 import { useBotLabel, useLabelGroups } from "../BotLabelContext";
 import type { TFn } from "../i18n";
-import type { ReplyTarget } from "../reply";
+import { pictureQuote, type ReplyTarget } from "../reply";
+import { PictureQuote } from "./PictureQuote";
 import { splitReply } from "../reply";
 import type {
   AgentInfo,
@@ -3339,6 +3340,8 @@ function ReplyQuote({
   alone?: boolean;
 }) {
   const t = useT();
+  const picture = pictureQuote(reply);
+  if (picture) return <PictureQuote quote={picture} alone={alone} />;
   const id = quoteFrom(reply.from);
   return (
     <SharedReplyQuote

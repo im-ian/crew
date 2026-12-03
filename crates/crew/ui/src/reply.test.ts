@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { oneLine, plainText, replyBody, splitReply, wrapReply } from "./reply";
+import { oneLine, pictureId, pictureQuote, plainText, replyBody, splitReply, withReply, wrapPictureReply, wrapReply } from "./reply";
 
 describe("oneLine", () => {
   it("collapses whitespace and clips", () => {
@@ -98,5 +98,50 @@ describe("wrapReply snippet", () => {
   it("stores the plain words of the quoted message", () => {
     const raw = wrapReply("ok", { id: "1-1", from: "bob", snippet: "**Next**\n- ship it" });
     expect(splitReply(raw).reply?.snippet).toBe("Next · ship it");
+  });
+});
+
+describe("a reply to a picture", () => {
+  it("quotes the picture as it is, without cutting or marking up its path", () => {
+    const path = "/Users/me/Pictures/screen_shot_2026_12_03_with_a_rather_long_name_that_is_over_eighty_characters.png";
+    const raw = wrapPictureReply("이 부분 고쳐 줘", path);
+    expect(raw).toBe(`[crew reply:${pictureId(path)} from:picture]\n${path}\n\n이 부분 고쳐 줘`);
+    const { reply, body } = splitReply(raw);
+    expect(body).toBe("이 부분 고쳐 줘");
+    expect(reply?.from).toBe("picture");
+    expect(reply?.snippet).toBe(path);
+  });
+
+  it("gives the same id to the same picture and another to another", () => {
+    expect(pictureId("/a/b.png")).toBe(pictureId("/a/b.png"));
+    expect(pictureId("/a/b.png")).not.toBe(pictureId("/a/c.png"));
+    expect(pictureId("/a/b.png")).toMatch(/^pic-[0-9a-z]+$/);
+  });
+
+  it("reads what the quote points at: a path, a link, or only a name", () => {
+    expect(pictureQuote({ from: "picture", snippet: "/Users/me/a b.png" })).toEqual({ ref: "/Users/me/a b.png", name: "a b.png", src: "path" });
+    expect(pictureQuote({ from: "picture", snippet: "https://x.example/p/cat.jpg?w=2" })).toEqual({
+      ref: "https://x.example/p/cat.jpg?w=2",
+      name: "cat.jpg",
+      src: "url",
+    });
+    expect(pictureQuote({ from: "picture", snippet: "노을" })).toEqual({ ref: "노을", name: "노을", src: "name" });
+    expect(pictureQuote({ from: "alice", snippet: "/a.png" })).toBeNull();
+    expect(pictureQuote(null)).toBeNull();
+  });
+
+  it("is what a note under an open preview is sent as, unless it says something else", () => {
+    const looking = { ref: "/p/a.png" };
+    expect(withReply("고쳐 줘", null, looking, false)).toBe(wrapPictureReply("고쳐 줘", "/p/a.png"));
+    // Nothing open: the message as typed.
+    expect(withReply("고쳐 줘", null, null, false)).toBe("고쳐 줘");
+    // A command is not a note, and an edit keeps what it had.
+    expect(withReply("/compact", null, looking, false)).toBe("/compact");
+    expect(withReply("고쳐 줘", null, looking, true)).toBe("고쳐 줘");
+    // An explicit reply to a message wins, and a reply to a picture stays one.
+    const msg = { id: "1-2", from: "alice", who: "앨리스", text: "리뷰 부탁" };
+    expect(withReply("네", msg, looking, false)).toBe(wrapReply("네", { id: "1-2", from: "alice", snippet: "리뷰 부탁" }));
+    const pic = { id: pictureId("/p/b.png"), from: "picture", who: "", text: "/p/b.png" };
+    expect(withReply("네", pic, looking, false)).toBe(wrapPictureReply("네", "/p/b.png"));
   });
 });

@@ -1,6 +1,6 @@
 import type { TFn } from "./i18n";
 import { displayWho, sentTarget } from "./peek";
-import { splitReply, type ReplyTarget } from "./reply";
+import { PICTURE_FROM, splitReply, type ReplyTarget } from "./reply";
 import type { AgentInfo } from "./types";
 
 /** User lines still waiting, oldest first. ArrowUp walks them toward the older ones. */
@@ -37,6 +37,10 @@ export function waitingEdit(
 ): { body: string; reply: ReplyTarget | null } {
   const { reply, body } = splitReply(text);
   if (!reply) return { body, reply: null };
+  // A reply to a picture is edited as it is: the quote stays on it.
+  if (reply.from === PICTURE_FROM) {
+    return { body, reply: { id: reply.id, from: reply.from, who: "", text: reply.snippet } };
+  }
   const id = sentTarget(reply.from) ?? reply.from;
   const who =
     reply.from === "user"

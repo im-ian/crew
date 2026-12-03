@@ -2,14 +2,15 @@ import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState }
 import type { AgentInfo, EditResult, Group, Kind, Skill } from "../types";
 import { api } from "../api";
 import { useT } from "../LocaleContext";
-import { usePreviewNote } from "../previewNote";
 import { useBotLabel, useLabelGroups } from "../BotLabelContext";
 import { mediaKind, mediaSrc } from "../markdown";
 import { groupCandidates, mentionIds } from "../mentions";
 import { sendSteers, type Delivery } from "../deliveryPref";
 import { composerAfterSend } from "../sendGate";
 import { stepQueuePick } from "../queuePick";
-import { oneLine, wrapReply, type ReplyTarget } from "../reply";
+import { oneLine, PICTURE_FROM, pictureQuote, withReply, type ReplyTarget } from "../reply";
+import { previewSubject, usePreviewNote } from "../previewNote";
+import { PictureQuote } from "./PictureQuote";
 import { caretClientPoint, type CaretPoint } from "../caretPoint";
 import { droppedAttaches, type PathKind } from "../dropAttach";
 import { ReplyQuote, quoteFrom } from "./ReplyQuote";
@@ -639,13 +640,9 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
         const files = attaches.map(attachMarkdown).filter(Boolean);
         let raw = [text, files.join("\n")].filter(Boolean).join("\n\n");
         if (!raw.trim()) return;
-        if (reply) {
-          raw = wrapReply(raw, {
-            id: reply.id,
-            from: reply.from,
-            snippet: reply.text,
-          });
-        }
+        // A note typed under an open picture is about that picture. The
+        // picture is not attached: the quote tells the bot which one.
+        raw = withReply(raw, reply, previewSubject(), !!editing);
         if (editing) {
           const { id, was } = editing;
           const result = await onEdit?.(id, raw);
@@ -777,13 +774,17 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
           // Drawn as the quote at the top of the reply's balloon, so what is
           // written here reads the same once it is sent.
           <div className="reply-draft">
-            <ReplyQuote
-              agent={replyAgent}
-              who={reply.who}
-              snippet={reply.text}
-              title={t("thread.jumpToReply")}
-              onClick={() => onJump?.(reply.id)}
-            />
+            {reply.from === PICTURE_FROM && pictureQuote({ from: reply.from, snippet: reply.text }) ? (
+              <PictureQuote quote={pictureQuote({ from: reply.from, snippet: reply.text })!} />
+            ) : (
+              <ReplyQuote
+                agent={replyAgent}
+                who={reply.who}
+                snippet={reply.text}
+                title={t("thread.jumpToReply")}
+                onClick={() => onJump?.(reply.id)}
+              />
+            )}
             <button
               type="button"
               className="reply-bar-close"
