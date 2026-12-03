@@ -579,11 +579,7 @@ fn origins() -> &'static Mutex<HashMap<String, TurnOrigin>> {
     ORIGINS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// A turn with no chain yet is one the user started: it begins one.
-fn set_origin(id: &str, mut origin: TurnOrigin) {
-    if origin.chain == 0 {
-        origin.chain = crate::relay::new_chain();
-    }
+fn set_origin(id: &str, origin: TurnOrigin) {
     if let Ok(mut map) = origins().lock() {
         map.insert(id.to_string(), origin);
     }
@@ -2808,11 +2804,6 @@ fn start_delivery(
     let prev_peer = crate::transcript::set_peer(id, peer);
     let prev_origin = get_origin(id);
     let epoch = serial_epoch(id);
-    // Before the record, so a turn sent on after a restart stays in its chain.
-    let mut origin = origin;
-    if origin.chain == 0 {
-        origin.chain = crate::relay::new_chain();
-    }
     let recorded = note_turn_started(id, asked, &text, msg_id, &origin, epoch);
     set_origin(id, origin);
     // Before the CLI can print. A line that arrives first has to land on this
@@ -2898,11 +2889,6 @@ fn submit_delivery_then(
     origin: TurnOrigin,
     then: &mut VecDeque<SerialJob>,
 ) -> anyhow::Result<()> {
-    // A tell was checked when it was sent (`relay_check`). This is the cap
-    // for whatever else reaches here.
-    if targeting::relay_exhausted(&origin) {
-        anyhow::bail!("{}", crate::relay::error_text(&crate::relay::Stop::Cap, id));
-    }
     // Lines the CLI never answered sit parked at the front. The next line the
     // user types takes them along, instead of leaving them there.
     if joins && inbox_front_parked(id) {
@@ -3616,10 +3602,7 @@ fn run_chain(mut chain: VecDeque<SerialJob>) {
             Err(err) => {
                 eprintln!("[crew] serial -> {}: {err:#}", job.to);
                 // The bot was told this one was sent. It does not go quietly.
-                // A relay stop already said so in both chats.
-                if err.downcast_ref::<RelayStopped>().is_none() {
-                    undelivered(from, &job.to, &err);
-                }
+                undelivered(from, &job.to, &err);
             }
         }
     }
@@ -3644,19 +3627,6 @@ fn undelivered_line(to: &str, why: &str) -> String {
         format!("{name}에게 메시지를 전달하지 못했어요.\n{why}")
     }
 }
-
-/// A tell the relay rules held back. `relay_check` already said so in both
-/// chats.
-#[derive(Debug)]
-struct RelayStopped(String);
-
-impl std::fmt::Display for RelayStopped {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for RelayStopped {}
 
 fn roster_vec() -> Vec<AgentConfig> {
     let cfgs = configs().lock().expect("configs mutex");
@@ -3837,8 +3807,7 @@ fn release_held_finishes() {
 /// Whether `id`'s turn, the running one or the last one, answers a bot that
 /// ran `crew tell` and waits on it. That bot is woken with the reply and
 /// finishes in its own chat, so this turn's end is not news for the user.
-/// Without that wake, a relay gone too far, this finish is the user's only
-/// notice. A turn that hands its reply over before it goes idle, such as one
+/// A turn that hands its reply over before it goes idle, such as one
 /// with a background task still running, has already spent the wake by then;
 /// it answered the same bot.
 fn answers_a_bot(id: &str) -> bool {
@@ -3848,12 +3817,7 @@ fn answers_a_bot(id: &str) -> bool {
     let Some(asker) = asked_by(&origin, id) else {
         return false;
     };
-    // The reply keeps the turn's hops. Only a further tell would pass the limit.
-    let wake = TurnOrigin {
-        hops: origin.hops,
-        ..TurnOrigin::default()
-    };
-    known_agent(&asker) && !targeting::relay_exhausted(&wake)
+    known_agent(&asker)
 }
 
 /// The bot that asked for this turn. A reply can be copied to a chat that did
@@ -3864,8 +3828,7 @@ fn asked_by(origin: &TurnOrigin, agent: &str) -> Option<String> {
 }
 
 /// The wake `id`'s turn still owes: the bot that ran `crew tell` and is
-/// waiting, and the origin the reply reaches it with. Waking is not a hop.
-/// The asker's next `crew tell` is what counts.
+/// waiting, and the origin the reply reaches it with.
 fn owed_wake(origin: &TurnOrigin, id: &str) -> Option<(String, TurnOrigin)> {
     if origin.wake_spent {
         return None;
@@ -3873,8 +3836,6 @@ fn owed_wake(origin: &TurnOrigin, id: &str) -> Option<(String, TurnOrigin)> {
     let asker = targeting::waiting_asker(origin, id)?;
     let wake = TurnOrigin {
         from: id.to_string(),
-        hops: origin.hops,
-        chain: origin.chain,
         ..TurnOrigin::default()
     };
     Some((asker, wake))
@@ -4422,7 +4383,6 @@ struct SavedTell {
     msg_id: String,
     from: String,
     text: String,
-    hops: u32,
     #[serde(default)]
     wake_spent: bool,
     epoch: u64,
@@ -4434,8 +4394,6 @@ struct SavedTell {
     skip_judgment: bool,
     #[serde(default)]
     watch_wake: bool,
-    #[serde(default)]
-    chain: u64,
 }
 
 fn waits_edit_lock() -> &'static Mutex<()> {
@@ -4536,14 +4494,12 @@ fn remember_tell(id: &str, item: &PendingDelivery) {
             msg_id,
             from: item.origin.from.clone(),
             text: item.text.clone(),
-            hops: item.origin.hops,
             wake_spent: item.origin.wake_spent,
             epoch,
             reply_agent: item.origin.reply_agent.clone(),
             routine: item.origin.routine.clone(),
             skip_judgment: item.origin.skip_judgment,
             watch_wake: item.origin.watch_wake,
-            chain: item.origin.chain,
         });
     });
 }
@@ -4850,12 +4806,10 @@ fn restore_waiting(cfg: &Config) {
                     from: meta.from.clone(),
                     reply_agent: meta.reply_agent.clone(),
                     routine: meta.routine.clone(),
-                    hops: meta.hops,
                     wake_spent: meta.wake_spent,
                     skip_judgment: meta.skip_judgment,
                     watch_wake: meta.watch_wake,
                     compact_wake: false,
-                    chain: meta.chain,
                 },
                 then: VecDeque::new(),
                 parked: false,
@@ -6722,12 +6676,7 @@ fn tell_now(from: &str, to: &str, text: &str) -> anyhow::Result<Option<String>> 
     if !known_agent(to) {
         return Err(unknown_agent(to));
     }
-    let sender = from_id(from);
     ensure_accepts_turn(to)?;
-    // Checked before the stop, so a tell that may not go stops nothing.
-    if sender != "user" && sender != to {
-        relay_check(&sender, to, text, &tell_origin(&sender, text, get_origin(&sender).as_ref()))?;
-    }
     let mut note = None;
     // A turn waiting on approval is answered by the next message anyway.
     if matches!(live_status(to), Ok(AgentStatus::Working)) {
@@ -6768,37 +6717,11 @@ pub(crate) fn wake_from_crew(bot: &str, text: &str) -> anyhow::Result<()> {
     submit_delivery(bot, &envelope, true, Some(msg.id), origin)
 }
 
-/// The origin `from`'s tell carries: one hop past the turn it was sent from,
-/// in that turn's chain. A tell from no turn starts a chain of its own.
+/// The origin `from`'s tell carries, from the turn it was sent from.
 fn tell_origin(from: &str, text: &str, parent: Option<&TurnOrigin>) -> TurnOrigin {
     let envelope = crate::protocol::envelope(from, text);
     let parsed = targeting::origin_from_envelope(&envelope);
-    let mut origin = targeting::inherit_origin(parent, parsed);
-    if origin.chain == 0 {
-        origin.chain = crate::relay::new_chain();
-    }
-    origin
-}
-
-/// A tell that would go round without the user does not go. Both chats say
-/// why and what was not sent, and the sender's `crew tell` fails with it.
-fn relay_check(from: &str, to: &str, text: &str, origin: &TurnOrigin) -> anyhow::Result<()> {
-    let Some(stop) = crate::relay::stop(origin, from, to, text) else {
-        return Ok(());
-    };
-    let name = |id: &str| {
-        agent_config(id)
-            .map(|cfg| cfg.display_name().to_string())
-            .unwrap_or_else(|| id.to_string())
-    };
-    let line = crate::relay::chat_line(&paths::locale(), &stop, &name(from), &name(to), text);
-    for chat in [from, to] {
-        if known_agent(chat) || crate::remote::split_id(chat).is_some() {
-            crate::transcript::push_system(chat, "crew", &line, None);
-        }
-    }
-    eprintln!("[crew] relay stopped {from} -> {to}: {stop:?}");
-    Err(RelayStopped(crate::relay::error_text(&stop, &name(to))).into())
+    targeting::inherit_origin(parent, parsed)
 }
 
 /// `then` is the rest of a chain that waits on this tell's turn.
@@ -6825,12 +6748,6 @@ fn tell_agent_origin(
     }
     let from = from_id(from);
     ensure_accepts_turn(to)?;
-    // Checked when the bot runs `crew tell`, so its command fails and it can
-    // tell the user, and again when a held tell goes out.
-    if from != "user" && from != to {
-        let parent = origin.clone().or_else(|| get_origin(&from));
-        relay_check(&from, to, text, &tell_origin(&from, text, parent.as_ref()))?;
-    }
     // A representative handing a teammate's work outside its folder waits
     // for its owner to pick the bot.
     if allow_defer
@@ -6876,7 +6793,6 @@ fn tell_agent_origin(
     let envelope = crate::protocol::envelope(&from, text);
     let parent = origin.or_else(|| get_origin(&from));
     let mut origin = tell_origin(&from, text, parent.as_ref());
-    let chain = origin.chain;
     // A chain hands its answer back to the bot it started with. When that is
     // a teammate on another PC, the local bot a representative asked answers
     // the representative instead: it wakes, and decides what goes out.
@@ -6908,7 +6824,6 @@ fn tell_agent_origin(
         return Err(err);
     }
     if from != "user" && from != to {
-        crate::relay::note(chain, &from, to, text);
         note_asked(&from, to);
         let known = agents()
             .lock()
@@ -6945,22 +6860,8 @@ fn tell_remote(
 ) -> anyhow::Result<()> {
     let from = from_id(from);
     let parent = origin.or_else(|| get_origin(&from));
-    let origin = tell_origin(&from, text, parent.as_ref());
-    let rid = crate::remote::canonical_id(to).unwrap_or_else(|| to.to_string());
-    if from != "user" {
-        relay_check(&from, &rid, text, &origin)?;
-    }
     let asker = (from != "user" && known_agent(&from)).then_some(from.as_str());
-    let rid = crate::remote::tell(
-        asker,
-        to,
-        text,
-        origin.hops,
-        origin.chain,
-    )?;
-    if from != "user" {
-        crate::relay::note(origin.chain, &from, &rid, text);
-    }
+    let rid = crate::remote::tell(asker, to, text)?;
     if let Some(asker) = asker {
         note_asked(asker, &rid);
         crate::transcript::push_remote_tell(&rid, asker, text, Some(asker.to_string()));
@@ -6985,28 +6886,16 @@ fn tell_remote(
 
 /// A teammate's tell from another PC, for its representative `bot`. It runs
 /// like a tell from a local bot: `from` is the remote id the reply goes to.
-pub(crate) fn remote_deliver(
-    bot: &str,
-    from: &str,
-    text: &str,
-    hops: u32,
-) -> anyhow::Result<String> {
-    // The router carries hops but not the chain. The tell joins the chain
-    // these two bots last told each other in, so a loop across PCs is seen.
+pub(crate) fn remote_deliver(bot: &str, from: &str, text: &str) -> anyhow::Result<String> {
     let origin = TurnOrigin {
         from: from.to_string(),
         reply_agent: Some(from.to_string()),
-        hops,
-        chain: crate::relay::latest_between(from, bot).unwrap_or_else(crate::relay::new_chain),
         ..TurnOrigin::default()
     };
-    relay_check(from, bot, text, &origin)?;
     ensure_accepts_turn(bot)?;
     let envelope = crate::protocol::envelope(from, text);
     let msg = crate::transcript::push_system(bot, from, text, asked_by(&origin, bot));
-    let chain = origin.chain;
     submit_delivery(bot, &envelope, true, Some(msg.id.clone()), origin)?;
-    crate::relay::note(chain, from, bot, text);
     Ok(msg.id)
 }
 
@@ -7027,20 +6916,14 @@ pub(crate) fn remote_reply(asker: &str, from: &str, text: &str) {
 }
 
 /// The remote bot is done: wake the bot that asked, as `wake_asker` does.
-/// `hops` is the tell that started the remote turn. The wake does not add one.
-pub(crate) fn remote_wake(asker: &str, from: &str, hops: u32, chain: u64) {
+pub(crate) fn remote_wake(asker: &str, from: &str) {
     if !known_agent(asker) {
         return;
     }
     let wake = TurnOrigin {
         from: from.to_string(),
-        hops,
-        chain,
         ..TurnOrigin::default()
     };
-    if targeting::relay_exhausted(&wake) {
-        return;
-    }
     let Some(reply) = take_handoff_from(asker, from) else {
         return;
     };
@@ -8172,8 +8055,8 @@ pub(crate) fn turn_reopened(id: &str) {
     sync_waiting();
 }
 
-/// The origin of a turn that carries on `prev`'s work: the same asker, chain
-/// and hops, with a wake of its own. That wake comes back to the asker as a
+/// The origin of a turn that carries on `prev`'s work: the same asker, with a
+/// wake of its own. That wake comes back to the asker as a
 /// turn that answers no one, so the two cannot keep waking each other. None
 /// when `prev`'s reply went to no bot.
 fn continued_origin(prev: &TurnOrigin, id: &str) -> Option<TurnOrigin> {
@@ -8182,8 +8065,6 @@ fn continued_origin(prev: &TurnOrigin, id: &str) -> Option<TurnOrigin> {
         from: prev.from.clone(),
         reply_agent: prev.reply_agent.clone(),
         routine: prev.routine.clone(),
-        hops: prev.hops,
-        chain: prev.chain,
         ..TurnOrigin::default()
     })
 }
@@ -8361,14 +8242,12 @@ mod daemon_tests {
                     msg_id: "orphan-tell".into(),
                     from: "moon-mwdb3xx8".into(),
                     text: "없어진 말".into(),
-                    hops: 1,
                     wake_spent: false,
                     epoch: 1,
                     reply_agent: None,
                     routine: None,
                     skip_judgment: false,
                     watch_wake: false,
-                    chain: 0,
                 });
                 saved.turn = Some(saved_turn("이어가", TurnOrigin::user(), 1, 0));
             });
@@ -8476,7 +8355,6 @@ mod daemon_tests {
             let origin = TurnOrigin {
                 from: asker.clone(),
                 reply_agent: Some(asker.clone()),
-                hops: 2,
                 ..TurnOrigin::default()
             };
             let mut turn = saved_turn("[crew from:asker] 빼기 버그 고쳐 주세요", origin.clone(), 4, 0);
@@ -8631,11 +8509,9 @@ mod daemon_tests {
             assert_eq!(
                 turn.origin,
                 TurnOrigin {
-                    chain: turn.origin.chain,
                     ..TurnOrigin::user()
                 }
             );
-            assert_ne!(turn.origin.chain, 0, "the record keeps the turn's chain");
 
             tell_agent(&bot, &peer, "리뷰 부탁해요").unwrap();
             let after = load_waits(&bot).turn.expect("still running").after;
@@ -8853,21 +8729,6 @@ mod daemon_tests {
     }
 
     #[test]
-    fn relay_limit_refuses_the_delivery() {
-        let id = "test-relay-cap";
-        let origin = TurnOrigin {
-            from: "beta".into(),
-            hops: targeting::MAX_RELAY_HOPS + 1,
-            ..TurnOrigin::default()
-        };
-        let err = submit_delivery(id, "again?", true, None, origin)
-            .expect_err("a spent chain must not start another turn");
-        assert!(err.to_string().contains("relay limit"), "{err}");
-        // The chain stops without a line in the chat.
-        assert!(crate::transcript::messages(id).is_empty());
-    }
-
-    #[test]
     fn inbox_is_fifo() {
         let id = "test-inbox-fifo";
         clear_inbox(id);
@@ -8940,10 +8801,9 @@ mod daemon_tests {
             asker.clone(),
             crate::config::AgentConfig::new(asker.clone(), asker.clone(), vec!["cat".into()], None),
         );
-        let told = |hops: u32| TurnOrigin {
+        let told = || TurnOrigin {
             from: asker.clone(),
             reply_agent: Some(asker.clone()),
-            hops,
             ..TurnOrigin::default()
         };
 
@@ -8953,21 +8813,13 @@ mod daemon_tests {
         set_origin(&speaker, TurnOrigin::reply_to(&asker));
         assert!(!answers_a_bot(&speaker), "a reply copied to a chat that did not ask");
 
-        set_origin(&speaker, told(0));
+        set_origin(&speaker, told());
         assert!(answers_a_bot(&speaker));
         assert!(take_wake(&speaker).is_some());
         assert!(answers_a_bot(&speaker), "the wake is spent, the turn still answered a bot");
 
-        set_origin(&speaker, told(targeting::MAX_RELAY_HOPS));
-        assert!(
-            answers_a_bot(&speaker),
-            "a reply at the limit still wakes the asker"
-        );
-        set_origin(&speaker, told(targeting::MAX_RELAY_HOPS + 1));
-        assert!(!answers_a_bot(&speaker), "relayed too far: nobody is woken");
-
         configs().lock().unwrap().remove(&asker);
-        set_origin(&speaker, told(0));
+        set_origin(&speaker, told());
         assert!(!answers_a_bot(&speaker), "the asker is gone");
         take_origin(&speaker);
     }
@@ -9261,21 +9113,14 @@ mod daemon_tests {
             let _ = end_serial(&speaker);
             assert_eq!(handoff_rows(&asker), 1);
 
-            // Refused: the bots already relayed this chain too many times.
-            let spent = TurnOrigin {
-                from: asker.clone(),
-                hops: targeting::MAX_RELAY_HOPS,
-                ..TurnOrigin::default()
-            };
-            tell_agent_origin(
-                &speaker,
-                &asker,
-                "바위.",
-                Some(spent),
-                false,
-                &mut VecDeque::new(),
-            )
-            .unwrap_err();
+            // Refused: the asker's line is full.
+            for i in 0..MAX_INBOX {
+                enqueue_delivery(&asker, &i.to_string(), true, None, false, TurnOrigin::user(), &mut VecDeque::new())
+                    .unwrap();
+            }
+            let err = tell_agent_origin(&speaker, &asker, "바위.", None, false, &mut VecDeque::new())
+                .unwrap_err();
+            assert!(err.to_string().contains("inbox full"), "{err}");
             assert_eq!(handoff_rows(&asker), 1);
             assert!(
                 !told(&asker, "바위."),
@@ -9400,8 +9245,6 @@ mod daemon_tests {
             assert_eq!(item.text, format!("[crew handoff from:{speaker}]\n보"));
             assert_eq!(item.origin.from, speaker);
             assert_eq!(item.origin.reply_agent, None);
-            // The tell off the user message was the hop. Waking keeps it.
-            assert_eq!(item.origin.hops, 1);
             assert!(
                 take_handoffs(&asker).is_empty(),
                 "not again on the next prompt"
@@ -9418,175 +9261,12 @@ mod daemon_tests {
         });
     }
 
-    /// A lead tells three workers, hears each report, and tells the next stage.
-    /// The report wakes the lead without a hop, and new work for the same
-    /// worker is not a loop, so every stage up to the cap goes. The tell past
-    /// the cap is what stops.
-    #[test]
-    fn a_lead_assigns_past_two_stages_without_the_relay_limit() {
-        paths::testing::with_home("relay-stages", || {
-            paths::write_notifications_enabled(false);
-            let lead = test_id("lead");
-            let workers: Vec<String> = (0..3).map(|n| test_id(&format!("w{n}"))).collect();
-            claude_bot(&lead);
-            headless_status(&lead, AgentStatus::Working);
-            for id in &workers {
-                claude_bot(id);
-                headless_status(id, AgentStatus::Working);
-            }
-
-            let mut parent = TurnOrigin::user();
-            for stage in 1..=targeting::MAX_RELAY_HOPS {
-                // One stage tells every worker from the same turn, then hears
-                // the reports. The next stage is what adds a hop.
-                let mut reports = Vec::new();
-                for worker in &workers {
-                    tell_agent_origin(
-                        &lead,
-                        worker,
-                        &format!("stage {stage}"),
-                        Some(parent.clone()),
-                        false,
-                        &mut VecDeque::new(),
-                    )
-                    .unwrap_or_else(|err| {
-                        panic!("stage {stage} tell to {worker} hit the limit: {err}")
-                    });
-                    let item = inbox()
-                        .lock()
-                        .unwrap()
-                        .get_mut(worker)
-                        .and_then(|q| q.pop_front())
-                        .unwrap_or_else(|| panic!("stage {stage} did not reach {worker}"));
-                    assert_eq!(item.origin.hops, stage, "a tell is one hop");
-                    assert!(!targeting::relay_exhausted(&item.origin));
-                    assert_eq!(item.origin.reply_agent.as_deref(), Some(lead.as_str()));
-                    set_origin(worker, item.origin);
-                    enqueue_handoff(&lead, worker, &format!("done {stage}"), None);
-                    wake_asker(worker);
-                    let wake = inbox()
-                        .lock()
-                        .unwrap()
-                        .get_mut(&lead)
-                        .and_then(|q| q.pop_front())
-                        .unwrap_or_else(|| panic!("stage {stage} report did not wake the lead"));
-                    assert_eq!(
-                        wake.origin.hops, stage,
-                        "the report wakes the lead without a hop"
-                    );
-                    assert!(!targeting::relay_exhausted(&wake.origin));
-                    reports.push(wake.origin);
-                }
-                parent = reports.pop().expect("a report");
-                assert!(reports.iter().all(|origin| origin.hops == stage));
-            }
-
-            let err = tell_agent_origin(
-                &lead,
-                &workers[0],
-                "one more",
-                Some(parent),
-                false,
-                &mut VecDeque::new(),
-            )
-            .expect_err("the tell past the limit must not start");
-            assert!(err.to_string().contains("relay limit"), "{err}");
-            assert!(
-                inbox_is_empty(&workers[0]),
-                "a refused tell does not reach the worker"
-            );
-
-            headless_status(&lead, AgentStatus::Idle);
-            clear_inbox(&lead);
-            take_origin(&lead);
-            remove_agent(&lead).unwrap();
-            for id in &workers {
-                headless_status(id, AgentStatus::Idle);
-                clear_inbox(id);
-                take_origin(id);
-                remove_agent(id).unwrap();
-            }
-        });
-    }
-
-    /// Two bots tell each other new work and reports without the user, far
-    /// past the five round trips that used to stop them: all of it goes. Only
-    /// the cap stops the chain; both chats say so, and the command fails.
-    #[test]
-    fn two_bots_telling_each_other_go_on_until_the_cap() {
-        paths::testing::with_home("relay-back-and-forth", || {
-            paths::write_notifications_enabled(false);
-            let a = test_id("lead");
-            let b = test_id("dev");
-            for id in [&a, &b] {
-                claude_bot(id);
-                headless_status(id, AgentStatus::Working);
-            }
-
-            let mut from = a.clone();
-            let mut to = b.clone();
-            let mut parent = TurnOrigin {
-                chain: crate::relay::new_chain(),
-                ..TurnOrigin::user()
-            };
-            for hop in 1..=20u32 {
-                tell_agent_origin(
-                    &from,
-                    &to,
-                    &format!("{hop}단계 넘겨요"),
-                    Some(parent),
-                    false,
-                    &mut VecDeque::new(),
-                )
-                .unwrap_or_else(|err| panic!("tell {hop} was stopped: {err}"));
-                let item = inbox()
-                    .lock()
-                    .unwrap()
-                    .get_mut(&to)
-                    .and_then(|q| q.pop_front())
-                    .unwrap_or_else(|| panic!("tell {hop} did not queue"));
-                assert_eq!(item.origin.hops, hop, "tell {hop}");
-                parent = item.origin;
-                std::mem::swap(&mut from, &mut to);
-            }
-
-            // The chain at the cap: the next tell is one too many.
-            parent.hops = targeting::MAX_RELAY_HOPS;
-            let err = tell_agent_origin(
-                &from,
-                &to,
-                "한 번 더",
-                Some(parent),
-                false,
-                &mut VecDeque::new(),
-            )
-            .expect_err("a tell past the cap must stop");
-            assert!(err.to_string().contains("relay limit"), "{err}");
-            assert!(inbox_is_empty(&to), "the tell past the cap does not start");
-            for chat in [&from, &to] {
-                assert!(
-                    crate::transcript::messages(chat)
-                        .iter()
-                        .any(|m| m.from == "crew" && m.text.contains("상한") && m.text.contains("한 번 더")),
-                    "{chat} hears why and what did not go"
-                );
-            }
-
-            for id in [&a, &b] {
-                headless_status(id, AgentStatus::Idle);
-                clear_inbox(id);
-                take_origin(id);
-                remove_agent(id).unwrap();
-            }
-        });
-    }
-
     /// A bot that is mid-turn runs `crew tell` with what it already told that
-    /// teammate. The tell would wait for the turn to end, and fail silently
-    /// then. It fails now instead, so the bot can tell the user.
+    /// teammate. Crew does not count or stop tells between bots: both wait
+    /// for the turn to end, and no line says otherwise.
     #[test]
-    fn a_repeated_tell_fails_when_the_bot_runs_it() {
-        paths::testing::with_home("relay-repeat", || {
+    fn the_same_tell_twice_goes() {
+        paths::testing::with_home("tell-twice", || {
             paths::write_notifications_enabled(false);
             let a = test_id("lead");
             let b = test_id("worker");
@@ -9594,26 +9274,16 @@ mod daemon_tests {
                 claude_bot(id);
             }
             headless_status(&a, AgentStatus::Working);
-            let chain = crate::relay::new_chain();
-            set_origin(
-                &a,
-                TurnOrigin {
-                    chain,
-                    ..TurnOrigin::user()
-                },
-            );
-            crate::relay::note(chain, &a, &b, "빼기 버그 고쳐 주세요");
-
-            let err = tell_agent(&a, &b, "빼기 버그  고쳐 주세요")
-                .expect_err("the same tell again must stop");
-            assert!(err.to_string().contains("relay limit"), "{err}");
-            assert!(!tells_after(&a, &b), "nothing waits to go out later");
-            assert!(crate::transcript::messages(&b)
-                .iter()
-                .any(|m| m.from == "crew" && m.text.contains("되풀이")));
-
-            tell_agent(&a, &b, "이번엔 리뷰 부탁해요").expect("new work still goes");
+            set_origin(&a, TurnOrigin::user());
+            tell_agent(&a, &b, "빼기 버그 고쳐 주세요").expect("the first tell goes");
+            tell_agent(&a, &b, "빼기 버그  고쳐 주세요").expect("the same tell again goes too");
             assert!(tells_after(&a, &b));
+            for chat in [&a, &b] {
+                assert!(
+                    !crate::transcript::messages(chat).iter().any(|m| m.from == "crew"),
+                    "Crew stopped a tell in {chat}"
+                );
+            }
 
             headless_status(&a, AgentStatus::Idle);
             clear_serial_after(&a);
@@ -9622,21 +9292,6 @@ mod daemon_tests {
                 clear_inbox(id);
                 remove_agent(id).unwrap();
             }
-        });
-    }
-
-    /// A teammate on another PC sends the same tell again. The router does not
-    /// carry the chain, so it joins the one the two bots were already in.
-    #[test]
-    fn a_repeated_tell_from_another_pc_stops() {
-        paths::testing::with_home("relay-remote", || {
-            let bot = test_id("rep");
-            let rid = format!("team/{}", test_id("acc"));
-            let chain = crate::relay::new_chain();
-            crate::relay::note(chain, &rid, &bot, "같이 봐 주세요");
-            let err = remote_deliver(&bot, &rid, "같이 봐 주세요", 3)
-                .expect_err("the same tell from the same teammate stops");
-            assert!(err.to_string().contains("relay limit"), "{err}");
         });
     }
 
@@ -12776,7 +12431,6 @@ exec sleep 5"#,
             ))
             .unwrap();
             let running = TurnOrigin {
-            chain: crate::relay::new_chain(),
             ..TurnOrigin::reply_to("asker")
         };
             set_origin(&bot, running.clone());
@@ -13254,7 +12908,6 @@ exec sleep 5"#,
             }
             headless_status(&bot, AgentStatus::Working);
             let asked = |from: &str| TurnOrigin {
-                chain: crate::relay::new_chain(),
                 ..TurnOrigin::reply_to(from)
             };
             for (from, text) in [(&a, "미리보기 올렸어요"), (&b, "리뷰 끝"), (&a, "미리보기 다시 올렸어요")] {
@@ -13297,8 +12950,6 @@ exec sleep 5"#,
             let origin = TurnOrigin {
                 from: lead.clone(),
                 reply_agent: Some(lead.clone()),
-                hops: 1,
-                chain: crate::relay::new_chain(),
                 ..TurnOrigin::default()
             };
             set_origin(&worker, origin.clone());
@@ -14195,7 +13846,6 @@ exec sleep 1"#,
     fn a_failed_delivery_keeps_the_running_turn() {
         let id = test_id("unknown");
         let running = TurnOrigin {
-            chain: crate::relay::new_chain(),
             ..TurnOrigin::reply_to("asker")
         };
         set_origin(&id, running.clone());
@@ -17237,7 +16887,6 @@ sleep 1"#,
                     joins: false,
                     origin: TurnOrigin {
                         from: other.clone(),
-                        hops: 3,
                         wake_spent: true,
                         ..TurnOrigin::default()
                     },
@@ -17274,7 +16923,6 @@ sleep 1"#,
             let tells = recovered_tells().lock().unwrap().get(&bot).cloned();
             let tells = tells.unwrap();
             assert_eq!(tells.len(), 1);
-            assert_eq!(tells[0].origin.hops, 3);
             assert!(tells[0].origin.wake_spent);
             assert_eq!(tells[0].origin.from, other);
             assert!(inbox_texts(&bot).iter().all(|(text, _)| text != "이어서"));
@@ -17295,7 +16943,6 @@ sleep 1"#,
                 .get(&bot)
                 .cloned()
                 .unwrap();
-            assert_eq!(tells[0].origin.hops, 3);
             assert!(tells[0].origin.wake_spent);
 
             pump_inbox(&bot);
