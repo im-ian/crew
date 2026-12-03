@@ -24,6 +24,7 @@
     "allow-send-queued",
     "allow-approve-agent",
     "allow-answer-choice",
+    "allow-undo-answer",
     "allow-secret-answer",
     "allow-secret-list",
     "allow-secret-forget",

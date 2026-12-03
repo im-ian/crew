@@ -1130,6 +1130,10 @@ fn take_ask(choice_id: &str) -> Option<oneshot::Sender<Event>> {
     ask_waiters().lock().ok()?.remove(choice_id)
 }
 
+fn has_ask(choice_id: &str) -> bool {
+    ask_waiters().lock().is_ok_and(|map| map.contains_key(choice_id))
+}
+
 /// `crew ask` left before an answer: the card stays open, and its answer will
 /// go to the bot as a message. One that took the waiter just as it left is
 /// already in `rx`; closing first makes any later one find no waiter.
@@ -2076,7 +2080,24 @@ fn answer_choice(
         if card.closed_by_bot.is_some() {
             anyhow::bail!("the bot closed this card");
         }
-        anyhow::bail!("choice already resolved");
+        if card.delivery == Some(crate::protocol::AnswerDelivery::Held) {
+            anyhow::bail!("the answer is held; undo it first");
+        }
+        if closed || !take_back_queued(agent, card) {
+            if card.delivery == Some(crate::protocol::AnswerDelivery::Queued) {
+                anyhow::bail!("the bot already read the answer");
+            }
+            anyhow::bail!("choice already resolved");
+        }
+    }
+    // Text that sends nothing goes nowhere: a bot no longer waiting would get
+    // an empty line. A waiting `crew ask` still hears it.
+    if !closed && !has_ask(&card.id) {
+        let mut probe = card.clone();
+        crate::choice::apply_answers(&mut probe, &answers, &values, &others, false);
+        if crate::choice::format_answer(&probe).trim().is_empty() {
+            anyhow::bail!("nothing selected");
+        }
     }
     // Checked and copied before anything is answered, so a refused photo
     // leaves the card open.
@@ -2099,32 +2120,180 @@ fn answer_choice(
         }
         crate::transcript::set_choice(agent, message_id, updated.clone());
     }
-    if let Some(tx) = take_ask(&updated.id) {
-        let text = crate::choice::format_answer(&updated);
-        let ev = if closed {
-            Event::Error {
-                message: "choice closed".into(),
-            }
-        } else {
-            Event::Answered { text: text.clone() }
-        };
-        if tx.send(ev).is_ok() {
-            return Ok(());
-        }
-        if closed {
-            return Ok(());
-        }
-        return send_answer(agent, &crate::choice::format_answer_masked(&updated), &text);
-    }
     if closed {
+        // Closing is not held: the bot's ask ends at once.
+        if let Some(tx) = take_ask(&updated.id) {
+            let _ = tx.send(Event::Error {
+                message: "choice closed".into(),
+            });
+        }
         return Ok(());
     }
-    let text = crate::choice::format_answer(&updated);
-    if text.trim().is_empty() {
-        anyhow::bail!("nothing selected");
+    hold_answer(agent, message_id, updated);
+    Ok(())
+}
+
+/// How long a sent answer waits before it goes on, so the user can take it back.
+const ANSWER_HOLD: Duration = Duration::from_secs(10);
+
+#[cfg(test)]
+thread_local! {
+    /// Tests send at once unless one asks for a hold.
+    static TEST_HOLD: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+}
+
+fn answer_hold() -> Duration {
+    #[cfg(test)]
+    {
+        TEST_HOLD.with(|h| h.get())
     }
-    // The picker is for the human. Continue only the bot that asked.
-    send_answer(agent, &crate::choice::format_answer_masked(&updated), &text)
+    #[cfg(not(test))]
+    {
+        ANSWER_HOLD
+    }
+}
+
+/// Answers being held, by card id: the hold that will send each one.
+fn held_answers() -> &'static Mutex<HashMap<String, u64>> {
+    static HELD: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+    HELD.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Holds the card's answer for `ANSWER_HOLD`, then sends it. A newer hold of
+/// the same card, or an undo, leaves this one with nothing to send.
+fn hold_answer(agent: &str, message_id: &str, mut card: crate::protocol::ChoiceCard) {
+    static HOLDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let hold = HOLDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    card.delivery = Some(crate::protocol::AnswerDelivery::Held);
+    let wait = answer_hold();
+    card.held_until = Some(now_ms_u64() + wait.as_millis() as u64);
+    card.answer_row = None;
+    let card_id = card.id.clone();
+    crate::transcript::set_choice(agent, message_id, card);
+    if wait.is_zero() {
+        release_answer(agent, message_id);
+        return;
+    }
+    if let Ok(mut map) = held_answers().lock() {
+        map.insert(card_id.clone(), hold);
+    }
+    let (agent, message_id) = (agent.to_string(), message_id.to_string());
+    std::thread::spawn(move || {
+        std::thread::sleep(wait);
+        if take_hold(&card_id, Some(hold)) {
+            release_answer(&agent, &message_id);
+        }
+    });
+}
+
+/// Ends a hold. With `hold`, only that one; without, whichever is on.
+fn take_hold(card_id: &str, hold: Option<u64>) -> bool {
+    let Ok(mut map) = held_answers().lock() else {
+        return false;
+    };
+    match (map.get(card_id), hold) {
+        (Some(on), Some(want)) if *on != want => false,
+        (Some(_), _) => {
+            map.remove(card_id);
+            true
+        }
+        (None, _) => false,
+    }
+}
+
+/// The held answer goes on: to the bot's `crew ask` if it still waits, or
+/// else into the bot's line as a message, as a late answer does.
+fn release_answer(agent: &str, message_id: &str) {
+    let Some(mut card) = crate::transcript::choice_by_message(agent, message_id).and_then(|m| m.choice) else {
+        return;
+    };
+    if card.state != crate::protocol::ChoiceState::Answered
+        || card.delivery != Some(crate::protocol::AnswerDelivery::Held)
+    {
+        return;
+    }
+    card.held_until = None;
+    let text = crate::choice::format_answer(&card);
+    if let Some(tx) = take_ask(&card.id) {
+        if tx.send(Event::Answered { text: text.clone() }).is_ok() {
+            card.delivery = Some(crate::protocol::AnswerDelivery::Read);
+            crate::transcript::set_choice(agent, message_id, card);
+            return;
+        }
+    }
+    card.delivery = None;
+    if !text.trim().is_empty() {
+        // The picker is for the human. Continue only the bot that asked.
+        match send_answer(agent, &crate::choice::format_answer_masked(&card), &text) {
+            Ok(()) => {
+                card.delivery = Some(crate::protocol::AnswerDelivery::Queued);
+                card.answer_row = crate::transcript::messages(agent)
+                    .iter()
+                    .rev()
+                    .find(|m| m.answer)
+                    .map(|m| m.id.clone());
+            }
+            Err(err) => eprintln!("[crew] answer {agent}: {err:#}"),
+        }
+    }
+    crate::transcript::set_choice(agent, message_id, card);
+}
+
+/// The user takes back an answer still held: it never goes, and the card is
+/// open again.
+fn undo_answer(agent: &str, message_id: &str) -> anyhow::Result<()> {
+    let Some(mut card) = crate::transcript::choice_by_message(agent, message_id).and_then(|m| m.choice) else {
+        anyhow::bail!("no choice on that message");
+    };
+    if card.delivery != Some(crate::protocol::AnswerDelivery::Held) || !take_hold(&card.id, None) {
+        anyhow::bail!("the answer already went");
+    }
+    reopen(&mut card);
+    crate::transcript::set_choice(agent, message_id, card);
+    Ok(())
+}
+
+fn reopen(card: &mut crate::protocol::ChoiceCard) {
+    card.state = crate::protocol::ChoiceState::Pending;
+    card.delivery = None;
+    card.held_until = None;
+    card.answer_row = None;
+    for q in &mut card.questions {
+        q.answer_images.clear();
+    }
+}
+
+/// A changed answer while the old one still waits in the bot's line: the old
+/// one comes out of the line, and the card takes the new one.
+fn take_back_queued(agent: &str, card: &crate::protocol::ChoiceCard) -> bool {
+    if card.delivery != Some(crate::protocol::AnswerDelivery::Queued) {
+        return false;
+    }
+    card.answer_row
+        .as_deref()
+        .is_some_and(|row| cancel_queued(agent, row).is_ok())
+}
+
+/// Answers still held when the daemon stopped go on once the bots are up.
+/// Their `crew ask` is gone, so each goes as a message.
+fn release_held_answers() {
+    let held = crate::transcript::held_choices();
+    if held.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(5));
+        for (agent, message_id) in held {
+            release_answer(&agent, &message_id);
+        }
+    });
+}
+
+fn now_ms_u64() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 /// `/compact`, `/context`: a CLI command, which reads as one only when the
@@ -4445,6 +4614,7 @@ pub async fn run() -> anyhow::Result<()> {
         }
     }
     restore_transcripts(&cfg);
+    release_held_answers();
     {
         let mut map = agents().lock().expect("agents mutex");
         for agent_cfg in &cfg.agents {
@@ -5303,6 +5473,12 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             reason,
         } => match ask_close(&agent, id.as_deref(), last, &reason) {
             Ok((id, question)) => vec![Event::AskClosed { id, question }],
+            Err(err) => vec![Event::Error {
+                message: err.to_string(),
+            }],
+        },
+        Request::UndoAnswer { agent, message_id } => match undo_answer(&agent, &message_id) {
+            Ok(()) => vec![Event::Ok],
             Err(err) => vec![Event::Error {
                 message: err.to_string(),
             }],
@@ -11511,6 +11687,98 @@ EOF"#,
                 .expect("rx still open");
             ask_left(&bot, &choice_id, rx);
             assert_eq!(answers(&bot), 2, "an answer in flight was lost");
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// A sent answer is held: undone, the card opens again and the bot's
+    /// ask hears nothing; let go, the ask gets it and the card says read.
+    #[test]
+    fn a_held_answer_can_be_taken_back_until_it_goes() {
+        paths::testing::with_home("ask-hold", || {
+            let bot = test_id("ask-hold");
+            fake_bot(&bot, "");
+            TEST_HOLD.with(|h| h.set(Duration::from_secs(3600)));
+            let ask = AskQuestion {
+                question: "어느 쪽으로 갈까요?".into(),
+                options: vec!["A".into(), "B".into()],
+                ..AskQuestion::default()
+            };
+            let card = |choice_id: &str| {
+                crate::transcript::messages(&bot)
+                    .into_iter()
+                    .find(|m| m.choice.as_ref().is_some_and(|c| c.id == choice_id))
+                    .unwrap()
+            };
+            let (choice_id, mut rx) = start_ask(&bot, &[ask]).unwrap();
+            let row = card(&choice_id).id;
+
+            answer_choice(&bot, &row, vec![vec!["A".into()]], vec![], vec![], false, vec![], vec![]).unwrap();
+            let held = card(&choice_id).choice.unwrap();
+            assert_eq!(held.delivery, Some(crate::protocol::AnswerDelivery::Held));
+            assert!(held.held_until.is_some());
+            assert!(rx.try_recv().is_err(), "a held answer reached the bot");
+            // Not again while held.
+            assert!(answer_choice(&bot, &row, vec![vec!["B".into()]], vec![], vec![], false, vec![], vec![]).is_err());
+
+            undo_answer(&bot, &row).unwrap();
+            let open = card(&choice_id).choice.unwrap();
+            assert_eq!(open.state, crate::protocol::ChoiceState::Pending);
+            assert_eq!(open.delivery, None);
+            assert!(undo_answer(&bot, &row).is_err(), "nothing is held now");
+
+            answer_choice(&bot, &row, vec![vec!["B".into()]], vec![], vec![], false, vec![], vec![]).unwrap();
+            assert!(take_hold(&choice_id, None));
+            release_answer(&bot, &row);
+            match rx.try_recv() {
+                Ok(Event::Answered { text }) => assert!(text.contains('B'), "{text}"),
+                other => panic!("the ask got {other:?}"),
+            }
+            let read = card(&choice_id).choice.unwrap();
+            assert_eq!(read.delivery, Some(crate::protocol::AnswerDelivery::Read));
+            assert!(undo_answer(&bot, &row).is_err(), "a read answer came back");
+            TEST_HOLD.with(|h| h.set(Duration::ZERO));
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// An answer whose ask had gone goes in the bot's line; while it still
+    /// waits there, a changed answer takes its place.
+    #[test]
+    fn a_queued_answer_can_be_changed_while_it_waits() {
+        paths::testing::with_home("ask-queued", || {
+            let bot = test_id("ask-queued");
+            fake_bot(&bot, "");
+            let ask = AskQuestion {
+                question: "어느 쪽으로 갈까요?".into(),
+                options: vec!["A".into(), "B".into()],
+                ..AskQuestion::default()
+            };
+            let (choice_id, rx) = start_ask(&bot, &[ask]).unwrap();
+            ask_left(&bot, &choice_id, rx);
+            let row = crate::transcript::messages(&bot)
+                .into_iter()
+                .find(|m| m.choice.as_ref().is_some_and(|c| c.id == choice_id))
+                .unwrap()
+                .id;
+            answer_choice(&bot, &row, vec![vec!["A".into()]], vec![], vec![], false, vec![], vec![]).unwrap();
+            let sent = crate::transcript::choice_by_message(&bot, &row).unwrap().choice.unwrap();
+            assert_eq!(sent.delivery, Some(crate::protocol::AnswerDelivery::Queued));
+            let first = sent.answer_row.clone().expect("the answer's row");
+            let waiting = inbox()
+                .lock()
+                .unwrap()
+                .get(&bot)
+                .is_some_and(|q| q.iter().any(|d| d.msg_id.as_deref() == Some(first.as_str())));
+            if waiting {
+                answer_choice(&bot, &row, vec![vec!["B".into()]], vec![], vec![], false, vec![], vec![]).unwrap();
+                let now = crate::transcript::choice_by_message(&bot, &row).unwrap().choice.unwrap();
+                assert_ne!(now.answer_row.as_deref(), Some(first.as_str()));
+                assert!(crate::transcript::text_of(&bot, &first).is_none(), "the old answer stayed in line");
+            } else {
+                // Taken at once by an idle bot: it was read, and stays.
+                assert!(answer_choice(&bot, &row, vec![vec!["B".into()]], vec![], vec![], false, vec![], vec![]).is_err());
+            }
             remove_agent(&bot).unwrap();
         });
     }

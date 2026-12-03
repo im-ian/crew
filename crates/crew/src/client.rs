@@ -81,6 +81,7 @@ fn answer_timeout(req: &Request) -> Option<Duration> {
         | Request::SendQueued { .. }
         | Request::Approve { .. }
         | Request::AnswerChoice { .. }
+        | Request::UndoAnswer { .. }
         | Request::Search { .. }
         | Request::RemoteList
         | Request::RemoteSet { .. }
@@ -289,6 +290,7 @@ fn answers(req: &Request, ev: &Event) -> bool {
         | Request::Approve { .. }
         | Request::ShowFile { .. }
         | Request::AnswerChoice { .. }
+        | Request::UndoAnswer { .. }
         | Request::RemoteJoin { .. }
         | Request::RemoteSet { .. }
         | Request::RemoteLeave { .. } => matches!(ev, Event::Ok),

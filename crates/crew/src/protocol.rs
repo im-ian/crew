@@ -441,6 +441,12 @@ pub enum Request {
         last: bool,
         reason: String,
     },
+    /// Take back an answer still held, before it reaches the bot. The card
+    /// opens again.
+    UndoAnswer {
+        agent: String,
+        message_id: String,
+    },
     /// Pick, fill, or dismiss a pending choice card.
     AnswerChoice {
         agent: String,
@@ -1150,6 +1156,28 @@ pub struct ChoiceCard {
     /// The background under the title (`crew ask --about`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<String>,
+    /// Where the user's answer is on its way to the bot. None on a card
+    /// answered before this was kept, or closed: that one went at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<AnswerDelivery>,
+    /// While the answer is held: when it goes, in ms since the epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_until: Option<u64>,
+    /// The answer's row in the chat, once it went as a message. While that
+    /// row still waits in the bot's line, the answer can be changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_row: Option<String>,
+}
+
+/// A sent answer: held a few seconds so the user can undo it, then handed to
+/// the bot's waiting `crew ask` (read), or put in its line as a message
+/// (queued) when the ask had already gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnswerDelivery {
+    Held,
+    Queued,
+    Read,
 }
 
 /// Why a bot closed its own question card.

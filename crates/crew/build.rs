@@ -16,6 +16,7 @@ fn main() {
             "send_queued",
             "approve_agent",
             "answer_choice",
+            "undo_answer",
             "secret_answer",
             "secret_list",
             "secret_forget",

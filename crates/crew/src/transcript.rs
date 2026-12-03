@@ -1679,6 +1679,21 @@ pub fn choice_by_message(key: &str, message_id: &str) -> Option<ChatMessage> {
         .find(|m| m.id == message_id && m.choice.is_some())
 }
 
+/// Question cards whose answer was still held, by chat and row.
+pub fn held_choices() -> Vec<(String, String)> {
+    let Ok(map) = chats().lock() else {
+        return Vec::new();
+    };
+    map.iter()
+        .flat_map(|(key, chat)| {
+            chat.messages.iter().filter_map(move |m| {
+                let card = m.choice.as_ref()?;
+                (card.delivery == Some(crate::protocol::AnswerDelivery::Held)).then(|| (key.clone(), m.id.clone()))
+            })
+        })
+        .collect()
+}
+
 /// `agent`'s question cards that nobody has answered, oldest first.
 pub fn pending_choices(agent: &str) -> Vec<ChoiceCard> {
     messages(agent)

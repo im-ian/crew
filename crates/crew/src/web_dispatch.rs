@@ -45,6 +45,11 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let agent: String = arg(&args, "agent")?;
             ok(crate::desktop::stop_agent(agent)?)
         }
+        "undo_answer" => {
+            let agent: String = arg(&args, "agent")?;
+            let message_id: String = arg(&args, "messageId")?;
+            ok(crate::desktop::undo_answer(agent, message_id)?)
+        }
         "cancel_queued" => {
             let agent: String = arg(&args, "agent")?;
             let message_id: String = arg(&args, "messageId")?;
@@ -497,6 +502,7 @@ pub const NAMES: &[&str] = &[
     "send_queued",
     "approve_agent",
     "answer_choice",
+    "undo_answer",
     "secret_answer",
     "secret_list",
     "secret_forget",
