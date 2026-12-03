@@ -11421,6 +11421,47 @@ EOF"#,
         });
     }
 
+    /// A card answered while the bot works waits in the queue; 바로전송
+    /// sends it once, now, and its line stays in the chat (no longer queued,
+    /// still the card's answer), so the window can say it went.
+    #[test]
+    fn a_queued_card_answer_sent_now_reaches_the_bot_once_and_stays() {
+        paths::testing::with_home("answer-now", || {
+            let bot = test_id("answernow");
+            let log = paths::home_dir().join("prompts");
+            fake_bot_running(&bot, &hold_when(&log, "일해"));
+            wait_idle(&bot);
+            send_agent(&bot, "일해").unwrap();
+            eventually(Duration::from_secs(10), "the turn did not start", || agent_busy(&bot).unwrap_or(false));
+            let ask = AskQuestion {
+                question: "어느 쪽으로 갈까요?".into(),
+                options: vec!["A".into(), "B".into()],
+                ..AskQuestion::default()
+            };
+            let (choice_id, rx) = start_ask(&bot, &[ask]).unwrap();
+            ask_left(&bot, &choice_id, rx);
+            let card = crate::transcript::messages(&bot)
+                .into_iter()
+                .find(|m| m.choice.as_ref().is_some_and(|c| c.id == choice_id))
+                .unwrap();
+            answer_choice(&bot, &card.id, vec![vec![]], vec![], vec!["직접 쓴 답이에요".into()], false, vec![], vec![]).unwrap();
+            let row = crate::transcript::messages(&bot).into_iter().find(|m| m.answer).expect("the answer's line");
+            assert!(row.queued, "the bot is busy, so the answer waits");
+            assert!(row.text.contains("직접 쓴 답이에요"));
+
+            send_queued_now(&bot, &row.id).unwrap();
+            eventually(Duration::from_secs(10), "the answer never reached the bot", || {
+                fs::read_to_string(&log).is_ok_and(|l| l.contains("직접 쓴 답이에요"))
+            });
+            wait_idle(&bot);
+            let sent = fs::read_to_string(&log).unwrap();
+            assert_eq!(sent.matches("직접 쓴 답이에요").count(), 1, "{sent}");
+            let after = crate::transcript::messages(&bot).into_iter().find(|m| m.id == row.id).expect("the line was removed");
+            assert!(after.answer && !after.queued);
+            remove_agent(&bot).unwrap();
+        });
+    }
+
     /// A CLI stopped `crew ask` and the bot told the user the card had closed.
     /// The card stays open when `crew ask` leaves, and the answer goes to the
     /// bot as the card's answer, masked, even one that came just as it left.

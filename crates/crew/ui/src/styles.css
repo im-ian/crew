@@ -10195,3 +10195,16 @@ textarea.answer-long {
 @media (prefers-reduced-motion: reduce) {
   .choice-keys-row { transition: none; transform: none; }
 }
+
+/* A card's answer sent as a message of its own: a line, not the user's bubble. */
+.answer-line-wrap { display: flex; justify-content: center; margin: var(--space-6) 0; }
+.answer-line {
+  display: inline-flex; align-items: center; flex-wrap: wrap; justify-content: center; gap: 4px 8px; max-width: 100%;
+  padding: 4px 11px; border-radius: var(--radius-pill); background: color-mix(in srgb, var(--ink) 6%, transparent);
+  color: var(--muted); font-size: var(--text-sm);
+}
+.answer-line.is-waiting { color: var(--ink); }
+.answer-line-act {
+  border: 0; background: none; padding: 0; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer;
+}
+.answer-line-act:hover { text-decoration: underline; }

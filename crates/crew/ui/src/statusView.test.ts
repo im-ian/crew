@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { translate } from "./i18n";
-import { askingAmong, briefStatus, collapsedGroupMark, statusView, waitingFailed, waitingOn, waitingUserPhrase } from "./statusView";
+import { alsoWaiting, askingAmong, briefStatus, collapsedGroupMark, restingOn, statusView, waitingFailed, waitingList, waitingUserPhrase } from "./statusView";
 import type { AgentInfo, Group } from "./types";
 
 const ko = (
@@ -107,33 +107,43 @@ describe("briefStatus", () => {
 describe("waiting on other bots", () => {
   const asked = { waiting_on: ["designer", "acme/acc_1"] };
 
-  it("shows only while the bot rests, in the order it asked", () => {
-    expect(waitingOn(bot(asked))).toEqual(["designer", "acme/acc_1"]);
+  it("says waiting as the status word only while the bot rests, in the order it asked", () => {
+    expect(restingOn(bot(asked))).toEqual(["designer", "acme/acc_1"]);
     expect(statusView(bot(asked), NOW, ko)).toEqual({ tone: "waiting", text: "기다리는 중" });
     expect(briefStatus(bot(asked), ko)).toEqual({ tone: "waiting", text: "기다리는 중" });
+    expect(alsoWaiting(bot(asked), ko)).toBeNull();
   });
 
-  it("gives way to needs review and working, and says nothing once exited", () => {
+  it("gives the status word to needs review and working, and keeps the list while they last", () => {
     expect(statusView(bot({ ...asked, status: "blocked" }), NOW, ko)?.tone).toBe("blocked");
     expect(statusView(bot({ ...asked, status: "working" }), NOW, ko)?.tone).toBe("working");
     expect(statusView(bot({ ...asked, status: "exited" }), NOW, ko)?.tone).toBe("exited");
-    for (const status of ["blocked", "working", "exited"] as const) {
-      expect(waitingOn(bot({ ...asked, status }))).toEqual([]);
+    for (const status of ["blocked", "working"] as const) {
+      // A user's message sets it working; the bots it waits on stay listed.
+      expect(waitingList(bot({ ...asked, status }))).toEqual(["designer", "acme/acc_1"]);
+      expect(restingOn(bot({ ...asked, status }))).toEqual([]);
+      expect(alsoWaiting(bot({ ...asked, status }), ko)).toBe("기다리는 중 2");
     }
+    expect(alsoWaiting(bot({ waiting_on: ["designer"], status: "working" }), ko)).toBe("기다리는 중");
+    expect(waitingList(bot({ ...asked, status: "exited" }))).toEqual([]);
+    expect(waitingList(bot(asked))).toEqual(["designer", "acme/acc_1"]);
   });
 
   it("marks the bots whose turn failed, only among those waited on", () => {
     const failed = { waiting_on: ["designer", "dev"], waiting_failed: ["dev", "gone"] };
     expect(waitingFailed(bot(failed))).toEqual(["dev"]);
-    expect(waitingFailed(bot({ ...failed, status: "working" }))).toEqual([]);
+    expect(waitingFailed(bot({ ...failed, status: "working" }))).toEqual(["dev"]);
+    expect(waitingFailed(bot({ ...failed, status: "exited" }))).toEqual([]);
     expect(waitingFailed(bot(asked))).toEqual([]);
     expect(waitingFailed(null)).toEqual([]);
   });
 
   it("is plain idle with nobody to wait on", () => {
-    expect(waitingOn(bot())).toEqual([]);
-    expect(waitingOn(bot({ waiting_on: [] }))).toEqual([]);
-    expect(waitingOn(null)).toEqual([]);
+    expect(waitingList(bot())).toEqual([]);
+    expect(waitingList(bot({ waiting_on: [] }))).toEqual([]);
+    expect(waitingList(null)).toEqual([]);
+    expect(restingOn(null)).toEqual([]);
+    expect(alsoWaiting(bot({ status: "working" }), ko)).toBeNull();
     expect(briefStatus(bot({ waiting_on: [] }), ko).tone).toBe("idle");
   });
 });

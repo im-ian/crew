@@ -25,7 +25,7 @@ type Props = {
   /** An idle face follows the composer caret. */
   lookAtCaret?: boolean;
   /**
-   * Resting while bots it asked work on its request (`waitingOn`). The face
+   * Resting while bots it asked work on its request (`restingOn`). The face
    * plays it (`.avatar-face.is-waiting`); the avatar itself adds nothing.
    */
   waiting?: boolean;
