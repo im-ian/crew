@@ -753,6 +753,12 @@
           "markdownDescription": "Enables the set_window_active command without any pre-configured scope."
         },
         {
+          "description": "Enables the snooze_choice command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-snooze-choice",
+          "markdownDescription": "Enables the snooze_choice command without any pre-configured scope."
+        },
+        {
           "description": "Enables the stop_agent command without any pre-configured scope.",
           "type": "string",
           "const": "allow-stop-agent",
@@ -1363,6 +1369,12 @@
           "type": "string",
           "const": "deny-set-window-active",
           "markdownDescription": "Denies the set_window_active command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the snooze_choice command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-snooze-choice",
+          "markdownDescription": "Denies the snooze_choice command without any pre-configured scope."
         },
         {
           "description": "Denies the stop_agent command without any pre-configured scope.",

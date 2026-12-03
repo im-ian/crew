@@ -72,6 +72,8 @@ pub fn card_from_asks(asks: &[AskQuestion]) -> anyhow::Result<ChoiceCard> {
         delivery: None,
         held_until: None,
         answer_row: None,
+        snoozed_until: None,
+        resurfaced: false,
     })
 }
 
@@ -788,6 +790,8 @@ fn from_value(v: &Value) -> Option<ChoiceCard> {
         delivery: None,
         held_until: None,
         answer_row: None,
+        snoozed_until: None,
+        resurfaced: false,
     })
 }
 
@@ -1062,6 +1066,8 @@ fn split_lettered(text: &str) -> Option<(String, ChoiceCard)> {
             delivery: None,
             held_until: None,
             answer_row: None,
+            snoozed_until: None,
+            resurfaced: false,
         },
     ))
 }

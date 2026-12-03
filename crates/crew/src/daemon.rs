@@ -2291,6 +2291,83 @@ fn take_back_queued(agent: &str, card: &crate::protocol::ChoiceCard) -> bool {
         .is_some_and(|row| cancel_queued(agent, row).is_ok())
 }
 
+/// The user puts a waiting card off until `until`, or brings it back now.
+/// A bot still waiting on it in `crew ask` is let go with why; one that is
+/// not hears it as a note. The answer comes later as a message either way.
+fn snooze_choice(agent: &str, message_id: &str, until: Option<u64>, when: &str) -> anyhow::Result<()> {
+    let Some(mut card) = crate::transcript::choice_by_message(agent, message_id).and_then(|m| m.choice) else {
+        anyhow::bail!("no choice on that message");
+    };
+    if card.state != crate::protocol::ChoiceState::Pending {
+        anyhow::bail!("that card is no longer waiting");
+    }
+    let Some(until) = until.filter(|t| *t > now_ms_u64()) else {
+        // Back now: it is waiting again.
+        card.snoozed_until = None;
+        card.resurfaced = false;
+        crate::transcript::set_choice(agent, message_id, card);
+        return Ok(());
+    };
+    let first_time = card.snoozed_until.is_none();
+    card.snoozed_until = Some(until);
+    card.resurfaced = false;
+    let title = card
+        .title
+        .clone()
+        .or_else(|| card.questions.first().map(|q| q.question.clone()))
+        .unwrap_or_default();
+    let card_id = card.id.clone();
+    crate::transcript::set_choice(agent, message_id, card);
+    arm_snooze(agent, message_id, until);
+    let when = if when.trim().is_empty() { "later" } else { when.trim() };
+    let why = format!(
+        "The user put off your question card \"{title}\" until {when}. Crew asks them again then, and their answer comes as a message. Until then, do only work that does not depend on it."
+    );
+    if let Some(tx) = take_ask(&card_id) {
+        let _ = tx.send(Event::Error { message: why });
+    } else if first_time {
+        let _ = tell_fyi("user", agent, &why);
+    }
+    Ok(())
+}
+
+/// Brings the card back at `until`, unless it was answered, closed or put
+/// off again meanwhile.
+fn arm_snooze(agent: &str, message_id: &str, until: u64) {
+    let (agent, message_id) = (agent.to_string(), message_id.to_string());
+    std::thread::spawn(move || {
+        let wait = until.saturating_sub(now_ms_u64());
+        std::thread::sleep(Duration::from_millis(wait));
+        let Some(mut card) = crate::transcript::choice_by_message(&agent, &message_id).and_then(|m| m.choice) else {
+            return;
+        };
+        if card.state != crate::protocol::ChoiceState::Pending || card.snoozed_until != Some(until) {
+            return;
+        }
+        card.snoozed_until = None;
+        card.resurfaced = true;
+        let title = card
+            .title
+            .clone()
+            .or_else(|| card.questions.first().map(|q| q.question.clone()))
+            .unwrap_or_default();
+        crate::transcript::set_choice(&agent, &message_id, card);
+        let name = configs()
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&agent).map(|c| c.display_name().to_string()))
+            .unwrap_or_else(|| agent.clone());
+        crate::notify::question_due(&agent, &name, &title);
+    });
+}
+
+/// Cards put off when the daemon stopped wait out their time again.
+fn rearm_snoozes() {
+    for (agent, message_id, until) in crate::transcript::snoozed_choices() {
+        arm_snooze(&agent, &message_id, until);
+    }
+}
+
 /// Answers still held when the daemon stopped go on once the bots are up.
 /// Their `crew ask` is gone, so each goes as a message.
 fn release_held_answers() {
@@ -4632,6 +4709,7 @@ pub async fn run() -> anyhow::Result<()> {
     }
     restore_transcripts(&cfg);
     release_held_answers();
+    rearm_snoozes();
     {
         let mut map = agents().lock().expect("agents mutex");
         for agent_cfg in &cfg.agents {
@@ -5493,6 +5571,17 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             reason,
         } => match ask_close(&agent, id.as_deref(), last, &reason) {
             Ok((id, question)) => vec![Event::AskClosed { id, question }],
+            Err(err) => vec![Event::Error {
+                message: err.to_string(),
+            }],
+        },
+        Request::SnoozeChoice {
+            agent,
+            message_id,
+            until,
+            when,
+        } => match snooze_choice(&agent, &message_id, until, &when) {
+            Ok(()) => vec![Event::Ok],
             Err(err) => vec![Event::Error {
                 message: err.to_string(),
             }],
@@ -11747,6 +11836,57 @@ EOF"#,
                 .expect("rx still open");
             ask_left(&bot, &choice_id, rx);
             assert_eq!(answers(&bot), 2, "an answer in flight was lost");
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// A card put off leaves the waiting count and lets its `crew ask` go
+    /// with why; at its time it is back, marked as such.
+    #[test]
+    fn a_card_put_off_comes_back_at_its_time() {
+        paths::testing::with_home("ask-snooze", || {
+            let bot = test_id("ask-snooze");
+            fake_bot(&bot, "");
+            let ask = AskQuestion {
+                question: "회고는 언제 할까요?".into(),
+                options: vec!["목요일".into(), "금요일".into()],
+                ..AskQuestion::default()
+            };
+            let (choice_id, mut rx) = start_ask(&bot, &[ask]).unwrap();
+            let row = crate::transcript::messages(&bot)
+                .into_iter()
+                .find(|m| m.choice.as_ref().is_some_and(|c| c.id == choice_id))
+                .unwrap()
+                .id;
+            let card = || crate::transcript::choice_by_message(&bot, &row).unwrap().choice.unwrap();
+            assert!(crate::transcript::has_pending_choice(&bot));
+
+            let later = now_ms_u64() + 3_600_000;
+            snooze_choice(&bot, &row, Some(later), "내일 오전 9:00").unwrap();
+            assert_eq!(card().snoozed_until, Some(later));
+            assert!(!crate::transcript::has_pending_choice(&bot), "a card put off still counts as waiting");
+            match rx.try_recv() {
+                Ok(Event::Error { message }) => assert!(message.contains("내일 오전 9:00"), "{message}"),
+                other => panic!("the ask got {other:?}"),
+            }
+
+            // Back now.
+            snooze_choice(&bot, &row, None, "").unwrap();
+            assert_eq!(card().snoozed_until, None);
+            assert!(crate::transcript::has_pending_choice(&bot));
+
+            // Its time comes.
+            let soon = now_ms_u64() + 80;
+            snooze_choice(&bot, &row, Some(soon), "곧").unwrap();
+            std::thread::sleep(Duration::from_millis(600));
+            let back = card();
+            assert_eq!(back.snoozed_until, None);
+            assert!(back.resurfaced);
+            assert!(crate::transcript::has_pending_choice(&bot));
+
+            // An answered card is not put off.
+            answer_choice(&bot, &row, vec![vec![back.questions[0].options[0].id.clone()]], vec![], vec![], false, vec![], vec![]).unwrap();
+            assert!(snooze_choice(&bot, &row, Some(later), "x").is_err());
             remove_agent(&bot).unwrap();
         });
     }

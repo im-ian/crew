@@ -441,6 +441,17 @@ pub enum Request {
         last: bool,
         reason: String,
     },
+    /// Put a pending card off until `until` (ms since the epoch), or bring
+    /// it back now with `None`. `when` is how the user saw that time; the
+    /// bot is told it in those words.
+    SnoozeChoice {
+        agent: String,
+        message_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until: Option<u64>,
+        #[serde(default)]
+        when: String,
+    },
     /// Take back an answer still held, before it reaches the bot. The card
     /// opens again.
     UndoAnswer {
@@ -1167,6 +1178,13 @@ pub struct ChoiceCard {
     /// row still waits in the bot's line, the answer can be changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer_row: Option<String>,
+    /// The user put the card off until then, in ms since the epoch. Until
+    /// then it is not counted as waiting: no island, no ⌘G.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snoozed_until: Option<u64>,
+    /// The card came back from being put off, so it says so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resurfaced: bool,
 }
 
 /// A sent answer: held a few seconds so the user can undo it, then handed to
