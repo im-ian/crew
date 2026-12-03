@@ -126,7 +126,7 @@ describe("pictures on a question card", () => {
     ];
     const ids = [null, "A"];
     mount(<MediaPreview shots={shots} start={1} onClose={onClose} pick={{ label: "이걸로 고르기", can: (i) => ids[i] != null, onPick }} />);
-    expect(document.querySelector(".img-preview-title")?.textContent).toBe("A · 사월 호텔");
+    expect(document.querySelector(".img-preview-name")?.textContent).toBe("A · 사월 호텔");
     expect(document.querySelector(".img-preview-foot p")?.textContent).toBe("강남");
     act(() => (document.querySelector(".img-preview-pick") as HTMLElement).click());
     expect(onPick).toHaveBeenCalledWith(1);

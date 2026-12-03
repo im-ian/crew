@@ -26,6 +26,7 @@ import {
 } from "../imageZoom";
 import { fileName, type MediaKind } from "../markdown";
 import { isTypingTarget } from "../shortcuts";
+import { setPreviewNote } from "../previewNote";
 import { isWeb } from "../web";
 import { useT } from "../LocaleContext";
 import { Check, Copy, Download, ExternalLink, RotateCcw, RotateCw, Scan } from "../icons";
@@ -219,8 +220,9 @@ export function MediaPreview({
       () => {},
     );
   }, [shot, quarters]);
-  // The overlay stops at the chat bar, which stays put so a note about the
-  // picture can be typed without closing it. The bar grows with the draft.
+  // The chat bar is lifted over the scrim (styles.css) and stays where it is,
+  // so a note about the picture can be typed without closing it. The picture
+  // gives the bar the room it takes, and gives it back as the draft shrinks.
   useEffect(() => {
     const composer = document.querySelector<HTMLElement>(".chat-split > .composer:not(.split-standin)");
     const frame = document.getElementById("root") ?? document.documentElement;
@@ -246,6 +248,12 @@ export function MediaPreview({
       vv?.removeEventListener("scroll", apply);
     };
   }, []);
+  // The chat bar asks for a note about this file while it is open.
+  const fileLabel = shot ? (shot.path ? fileName(shot.path) : shot.alt) : "";
+  useEffect(() => {
+    setPreviewNote(fileLabel);
+    return () => setPreviewNote(null);
+  }, [fileLabel]);
   const zoom = useImageZoom(shot?.kind === "image" ? shot.src : null, stageRef, imgRef, turnedRef);
   useEffect(() => {
     closeRef.current?.focus();
@@ -339,34 +347,6 @@ export function MediaPreview({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      {shot.kind === "image" ? (
-        <img
-          ref={imgRef}
-          src={shot.src}
-          alt={shot.alt}
-          draggable={false}
-          className={
-            [zoom.view.scale > MIN_SCALE ? "is-zoomed" : "", quarters % 2 === 1 ? "is-turned" : ""]
-              .filter(Boolean)
-              .join(" ") || undefined
-          }
-          style={{
-            transform: `translate(${zoom.view.x}px, ${zoom.view.y}px) scale(${zoom.view.scale}) rotate(${quarters * 90}deg)`,
-          }}
-          onMouseDown={keep}
-          onDoubleClick={(e) => {
-            const zoomed = zoom.view.scale > MIN_SCALE;
-            zoom.onDoubleClick(e);
-            if (zoomed) setSpin({ src: shot.src, quarters: 0 });
-          }}
-        />
-      ) : null}
-      {shot.kind === "video" && !failed ? (
-        <video src={shot.src} controls autoPlay playsInline onError={() => setFailed(true)} onMouseDown={keep} />
-      ) : null}
-      {shot.kind === "audio" && !failed ? (
-        <audio src={shot.src} controls autoPlay onError={() => setFailed(true)} onMouseDown={keep} />
-      ) : null}
       <div className="img-preview-bar" onMouseDown={keep} onClick={keep}>
         {shot.kind === "image" ? (
           <>
@@ -440,9 +420,39 @@ export function MediaPreview({
           onClick={onClose}
         />
       </div>
-      {shot.alt && pick ? (
-        <div className="img-preview-title" onMouseDown={keep} onClick={keep}>
-          {shot.alt}
+      <div className="img-preview-cell">
+        {shot.kind === "image" ? (
+          <img
+            ref={imgRef}
+            src={shot.src}
+            alt={shot.alt}
+            draggable={false}
+            className={
+              [zoom.view.scale > MIN_SCALE ? "is-zoomed" : "", quarters % 2 === 1 ? "is-turned" : ""]
+                .filter(Boolean)
+                .join(" ") || undefined
+            }
+            style={{
+              transform: `translate(${zoom.view.x}px, ${zoom.view.y}px) scale(${zoom.view.scale}) rotate(${quarters * 90}deg)`,
+            }}
+            onMouseDown={keep}
+            onDoubleClick={(e) => {
+              const zoomed = zoom.view.scale > MIN_SCALE;
+              zoom.onDoubleClick(e);
+              if (zoomed) setSpin({ src: shot.src, quarters: 0 });
+            }}
+          />
+        ) : null}
+        {shot.kind === "video" && !failed ? (
+          <video src={shot.src} controls autoPlay playsInline onError={() => setFailed(true)} onMouseDown={keep} />
+        ) : null}
+        {shot.kind === "audio" && !failed ? (
+          <audio src={shot.src} controls autoPlay onError={() => setFailed(true)} onMouseDown={keep} />
+        ) : null}
+      </div>
+      {fileLabel ? (
+        <div className="img-preview-name" title={fileLabel} onMouseDown={keep} onClick={keep}>
+          {fileLabel}
         </div>
       ) : null}
       {shot.caption || (pick && pick.can(index)) ? (

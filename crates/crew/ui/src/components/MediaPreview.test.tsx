@@ -5,6 +5,8 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { translate } from "../i18n";
+import { readFileSync } from "node:fs";
+import { setPreviewNote } from "../previewNote";
 import { MediaPreview, composerInset, orientCanvas } from "./MediaPreview";
 
 const writeClipboardImage = vi.hoisted(() =>
@@ -249,7 +251,7 @@ describe("the picture preview", () => {
     expect(writeClipboardImage).not.toHaveBeenCalled();
   });
 
-  it("stops above a chat bar that sits on the bottom", () => {
+  it("leaves room for a chat bar that sits on the bottom, which the picture shrinks to fit", () => {
     host = document.createElement("div");
     host.id = "root";
     const split = document.createElement("div");
@@ -269,5 +271,57 @@ describe("the picture preview", () => {
     const preview = document.querySelector(".img-preview") as HTMLElement;
     expect(preview.classList.contains("has-composer")).toBe(true);
     expect(preview.style.getPropertyValue("--preview-composer")).toBe("100px");
+  });
+
+  it("names the file under the picture, from its path or else its alt, and asks the chat bar about it", () => {
+    mount(<MediaPreview shots={[shot, { src: "/b.png", alt: "저녁 노을", kind: "image" }]} start={0} onClose={() => {}} />);
+    expect(document.querySelector(".img-preview-name")?.textContent).toBe("a.png");
+    expect(document.querySelector(".img-preview-title")).toBeNull();
+    // The picture sits in its own room between the tools and the name.
+    expect(document.querySelector(".img-preview > .img-preview-bar + .img-preview-cell img")).not.toBeNull();
+    press("ArrowRight");
+    expect(document.querySelector(".img-preview-name")?.textContent).toBe("저녁 노을");
+  });
+
+  it("publishes the file's name for the chat bar while it is open, and takes it back on close", async () => {
+    const { usePreviewNote } = await import("../previewNote");
+    let noted: string | null = null;
+    function Probe() {
+      noted = usePreviewNote();
+      return null;
+    }
+    mount(
+      <>
+        <Probe />
+        <MediaPreview shots={[shot]} start={0} onClose={() => {}} />
+      </>,
+    );
+    expect(noted).toBe("a.png");
+    act(() => root?.render(<Probe />));
+    expect(noted).toBeNull();
+    setPreviewNote(null);
+  });
+});
+
+describe("the preview's layer", () => {
+  const css = readFileSync(`${process.cwd()}/src/styles.css`, "utf8");
+  const rule = (selector: string): string => {
+    const at = css.indexOf(selector + " {");
+    expect(at, selector).toBeGreaterThan(-1);
+    return css.slice(at, css.indexOf("}", at));
+  };
+
+  it("covers the whole window, with the chat bar lifted over the scrim instead of the scrim stopping short", () => {
+    const overlay = rule(".img-preview");
+    expect(overlay).toContain("inset: 0;");
+    expect(overlay).not.toMatch(/\bbottom:/);
+    expect(overlay).toContain("calc(var(--preview-composer, 0px) + 16px)");
+    const lift = rule("html:has(.img-preview.has-composer) .chat-split > .composer:not(.split-standin)");
+    expect(lift).toContain("position: relative;");
+    expect(lift).toMatch(/z-index: (8[1-9]|9\d);/);
+  });
+
+  it("keeps the mention and + menus over the picture", () => {
+    expect(css).toMatch(/html:has\(\.img-preview\.has-composer\) :is\(\.mention-menu, \.plus-menu\) \{\s*z-index: 90;/);
   });
 });
