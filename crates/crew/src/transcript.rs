@@ -297,24 +297,54 @@ pub fn last_ts(key: &str) -> u64 {
         .unwrap_or(0)
 }
 
-/// The bot's last message in its own chat, as words: not a tool call, a side
-/// chat, or a question card (whose fields may hold what the user typed).
+/// The bot's last message in its own chat, as words: a balloon the thread
+/// draws for the user (`in_the_chat`), not a question card, whose fields may
+/// hold what the user typed.
 pub fn last_reply_text(agent: &str) -> Option<String> {
     let map = chats().lock().ok()?;
     let chat = map.get(agent)?;
     chat.messages
         .iter()
+        .enumerate()
         .rev()
-        .find(|m| {
+        .find(|(i, m)| {
             m.role == crate::protocol::Role::Assistant
-                && m.kind.is_none()
-                && m.peer.is_none()
                 && m.choice.is_none()
-                && m.approval.is_none()
-                && !m.queued
+                && in_the_chat(m, i.checked_sub(1).map(|j| &chat.messages[j]))
                 && !m.text.trim().is_empty()
         })
-        .map(|m| m.text.clone())
+        .map(|(_, m)| m.text.clone())
+}
+
+/// Whether the thread draws this row in the conversation with the user, as a
+/// balloon of the bot's or of the user's own: what the channel list and a
+/// phone's notification may quote. Not here:
+///
+/// - a tool call, an approval, a file shown, or a compact note;
+/// - a note between bots (a `crew tell` it sent, one it received, a handoff
+///   or a progress report) and a talk with its subagent, which the thread
+///   folds into "주고받은 메시지";
+/// - a turn another bot asked for, which reads beside the chat;
+/// - Crew's own lines and any other system row;
+/// - a line still waiting to go out, and a card's answer, which the card shows;
+/// - an echo or leaked envelope the thread hides.
+///
+/// `is_news` is the unread dot's rule and is wider on purpose: a note the user
+/// has not seen is news. Quoting one under a bot's name says the bot said it.
+fn in_the_chat(msg: &ChatMessage, prev: Option<&ChatMessage>) -> bool {
+    if msg.queued
+        || msg.answer
+        || msg.peer.is_some()
+        || msg.kind.is_some()
+        || msg.approval.is_some()
+        || !matches!(msg.role, Role::User | Role::Assistant)
+    {
+        return false;
+    }
+    matches!(
+        crate::rows::classify_row(msg, prev, &[]),
+        crate::rows::RowClass::User | crate::rows::RowClass::Assistant
+    )
 }
 
 /// Said in this chat, not in a side chat. A turn another bot asked for answers
@@ -352,15 +382,16 @@ pub fn set_peer(agent: &str, peer: Option<String>) -> Option<String> {
 pub fn preview(agent: &str) -> Option<String> {
     let map = chats().lock().ok()?;
     let chat = map.get(agent)?;
-    // Newest balloon. A tool call is newer while it runs, and its text is the
-    // arguments (`{ "command": ... }`), which was showing in the channel list.
+    // The newest thing the thread shows in the conversation with the user: a
+    // balloon of the bot's or the user's, or a question card waiting there.
     // A row that still has nothing to quote is skipped, so the balloon before
     // it stays up. The scan stays on the stored rows: the roster asks for this
     // on every refresh, and cloning the whole chat only to quote one line
     // copied every message.
     let mut best: Option<(u64, String)> = None;
-    for msg in &chat.messages {
-        let Some(line) = preview_line(msg) else {
+    for (i, msg) in chat.messages.iter().enumerate() {
+        let prev = i.checked_sub(1).map(|j| &chat.messages[j]);
+        let Some(line) = preview_line(msg, prev) else {
             continue;
         };
         if best.as_ref().is_some_and(|(ts, _)| *ts > msg.ts) {
@@ -371,39 +402,54 @@ pub fn preview(agent: &str) -> Option<String> {
     best.map(|(_, line)| line)
 }
 
-/// What the channel list can quote from one row. Tool arguments and a bare
-/// JSON dump are not a sentence. A question on that row still is. A reply is
-/// several balloons; the list quotes the last one. A message still waiting
-/// has not gone out, so the line before it stays. A reply in a side chat was
-/// not said here.
-fn preview_line(msg: &ChatMessage) -> Option<String> {
-    // A card's answer is not drawn in the thread, so the list does not quote it.
-    if msg.queued || msg.answer || !is_news(msg) {
+/// What the channel list can quote from one row (`in_the_chat`). A card is
+/// quoted by its title: "질문: …". Tool arguments and a bare JSON dump are not a
+/// sentence. A reply is several balloons; the list quotes the last one.
+fn preview_line(msg: &ChatMessage, prev: Option<&ChatMessage>) -> Option<String> {
+    if let Some(card) = &msg.choice {
+        // A card on a tool call still waits on the user; one with nothing to
+        // ask has nothing to quote.
+        if msg.queued || msg.answer {
+            return None;
+        }
+        let first = card.questions.first()?;
+        // What the card decides (`crew ask --title`), else the first question's
+        // own heading, else the question itself.
+        let title = card
+            .title
+            .as_deref()
+            .map(one_line)
+            .filter(|t| !t.is_empty())
+            .or_else(|| first.header.as_deref().map(one_line).filter(|h| !h.is_empty()))
+            .unwrap_or_else(|| one_line(&first.question));
+        if title.is_empty() {
+            return None;
+        }
+        let label = if crate::paths::locale() == "en" { "Question" } else { "질문" };
+        return Some(clip_preview(&format!("{label}: {title}")));
+    }
+    if !in_the_chat(msg, prev) {
         return None;
     }
     let shown = crate::rows::display_text(msg);
     // The user's own row is one balloon, so it still starts at the beginning.
-    let mut t = if msg.role == Role::User {
+    let t = if msg.role == Role::User {
         one_line(&shown)
     } else {
         quote_last_balloon(&shown)
     };
     if t.is_empty() || (msg.role != Role::User && is_raw_payload(&t)) {
-        t = msg
-            .choice
-            .as_ref()
-            .and_then(|c| c.questions.first())
-            .map(|q| q.question.clone())
-            .unwrap_or_default();
-    }
-    if t.is_empty() || (msg.role != Role::User && is_raw_payload(&t)) {
         return None;
     }
+    Some(clip_preview(&t))
+}
+
+fn clip_preview(t: &str) -> String {
     let clipped: String = t.chars().take(48).collect();
     if t.chars().count() > 48 {
-        Some(format!("{clipped}…"))
+        format!("{clipped}…")
     } else {
-        Some(clipped)
+        clipped
     }
 }
 
@@ -3220,7 +3266,7 @@ mod tests {
                 "AskUserQuestion",
                 r#"{"questions":[{"question":"어느 쪽을 고를래?","options":[{"label":"A"},{"label":"B"}]}]}"#,
             );
-            assert_eq!(preview(&ask).as_deref(), Some("어느 쪽을 고를래?"));
+            assert_eq!(preview(&ask).as_deref(), Some("질문: 어느 쪽을 고를래?"));
 
             // An approval stuck on the command payload must not blank the list.
             let gated = format!("preview-gate-{n}");
@@ -3263,6 +3309,112 @@ mod tests {
 
     /// A message waiting to send is not the channel list's line. The one already
     /// in the chat stays, and the waiting text shows once it goes out.
+    /// What the list quotes is what the thread shows in the conversation with
+    /// the user. A `crew tell` the bot sent, a note it got back, a handoff or
+    /// progress report, a talk with its subagent, a routine's line and Crew's
+    /// own lines are how the bot worked: the thread folds them or draws them
+    /// as notices, so quoting one under the bot's name said something it never
+    /// said to the user. The phone's notification quotes the same rows.
+    #[test]
+    fn notes_between_bots_and_crews_own_lines_stay_out_of_the_channel_preview() {
+        crate::paths::testing::with_home("preview-notes", || {
+            let n = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let agent = format!("preview-notes-{n}");
+            let pause = || std::thread::sleep(Duration::from_millis(5));
+            push_user(&agent, "user", "확인할 것 정리해 줘");
+            begin_turn(&agent);
+            on_assistant_delta(&agent, "아직 확인이 필요한 것이 네 가지 있습니다.");
+            end_turn(&agent);
+            pause();
+
+            // Everything the bot did around that answer, each newer than it.
+            push_system(&agent, "to:dev", "PR #12를 리뷰해 줘. 먼저 테스트를 돌리고 아래를 확인해.", None);
+            pause();
+            push_system(&agent, "dev", "리뷰 끝났어요. 두 건 고쳤어요.", None);
+            pause();
+            push_handoff(&agent, "dev", "넘깁니다: 결과 원문 전체");
+            pause();
+            push_progress(&agent, "dev", "아직 작업 중이에요.");
+            pause();
+            push_subagent(&agent, "sub-1", "to:sub:reviewer", "서브에이전트에게 준 지시");
+            pause();
+            push_subagent(&agent, "sub-1", "sub:reviewer", "서브에이전트가 돌려준 결과");
+            pause();
+            push_routine(&agent, "standup", "아침 루틴을 돌려요");
+            pause();
+            push_system(&agent, "crew", "Claude 한도에 걸려 이 턴은 Gemini로 대신 돌렸어요", None);
+            assert_eq!(
+                preview(&agent).as_deref(),
+                Some("아직 확인이 필요한 것이 네 가지 있습니다."),
+                "a row the thread folds was quoted"
+            );
+            assert_eq!(
+                last_reply_text(&agent).as_deref(),
+                Some("아직 확인이 필요한 것이 네 가지 있습니다."),
+                "the phone's notification quoted another row than the list"
+            );
+
+            // What the user then says, or the bot answers, is newer and shown.
+            pause();
+            push_user(&agent, "user", "첫 번째부터 해 줘");
+            assert_eq!(preview(&agent).as_deref(), Some("첫 번째부터 해 줘"));
+            pause();
+            begin_turn(&agent);
+            on_assistant_delta(&agent, "네, 시작합니다.");
+            end_turn(&agent);
+            assert_eq!(preview(&agent).as_deref(), Some("네, 시작합니다."));
+            assert_eq!(last_reply_text(&agent).as_deref(), Some("네, 시작합니다."));
+
+            // A bot with notes and nothing said to the user quotes nothing.
+            let quiet = format!("preview-notes-only-{n}");
+            push_system(&quiet, "to:dev", "혼자 보낸 지시", None);
+            push_handoff(&quiet, "dev", "받은 결과");
+            assert_eq!(preview(&quiet), None);
+            assert_eq!(last_reply_text(&quiet), None);
+
+            drop_agent(&agent);
+            drop_agent(&quiet);
+        });
+    }
+
+    /// A question card is quoted by its title (the card's, else the question's
+    /// heading), not by the whole question.
+    #[test]
+    fn a_question_card_is_quoted_by_its_title() {
+        crate::paths::testing::with_home("preview-card-title", || {
+            let n = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let agent = format!("preview-card-{n}");
+            push_user(&agent, "user", "골라");
+            std::thread::sleep(Duration::from_millis(5));
+            begin_turn(&agent);
+            push_tool(
+                &agent,
+                Some("call-card"),
+                "AskUserQuestion",
+                r#"{"questions":[{"header":"진행 방식","question":"어느 쪽으로 진행할까요? 아래에서 하나를 고르세요.","options":[{"label":"A"},{"label":"B"}]}]}"#,
+            );
+            assert_eq!(preview(&agent).as_deref(), Some("질문: 진행 방식"));
+            // A title the bot gave the card (`crew ask --title`) says more.
+            let (id, mut card) = messages(&agent)
+                .into_iter()
+                .rev()
+                .find_map(|m| m.choice.map(|c| (m.id, c)))
+                .expect("the card");
+            card.title = Some("미리보기 규칙 정하기".into());
+            set_choice(&agent, &id, card);
+            assert_eq!(preview(&agent).as_deref(), Some("질문: 미리보기 규칙 정하기"));
+            // The card's fields may hold what the user typed: not read aloud.
+            assert_eq!(last_reply_text(&agent), None);
+            drop_agent(&agent);
+        });
+    }
+
     #[test]
     fn a_queued_message_stays_out_of_the_channel_preview() {
         crate::paths::testing::with_home("preview-queued", || {
