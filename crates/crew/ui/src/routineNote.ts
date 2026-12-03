@@ -2,7 +2,7 @@
 export function routineSwitchName(text: string): string | null {
   const line = text.trim();
   const ko = line.match(
-    /^[\u2018'](.+)[\u2019'] 루틴을 (?:켰|껐)습니다\.$/,
+    /^[\u2018'](.+)[\u2019'] 루틴을 (?:켰|껐)(?:어요|습니다)\.$/,
   );
   if (ko?.[1]) return ko[1];
   const en = line.match(

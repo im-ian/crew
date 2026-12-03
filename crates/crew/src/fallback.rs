@@ -514,13 +514,14 @@ pub fn label(program: &str) -> String {
     }
 }
 
-/// `로` or `으로` after the name, read the way it is said in Korean.
-fn ro(program: &str) -> &'static str {
-    match program {
-        // 그록, 코파일럿 end in a consonant.
-        "grok" | "copilot" => "으로",
-        _ => "로",
-    }
+/// Whether the name, said in Korean, ends in a consonant: 그록, 코파일럿.
+fn ends_in_consonant(program: &str) -> bool {
+    matches!(program, "grok" | "copilot")
+}
+
+/// `을` or `를` after the name, read the way it is said in Korean.
+fn eul(program: &str) -> &'static str {
+    if ends_in_consonant(program) { "을" } else { "를" }
 }
 
 /// `15:00` today, `11/14 09:00` on another day.
@@ -535,52 +536,34 @@ fn clock(at: i64, now: i64) -> Option<String> {
     }
 }
 
-/// The line above a reply that another AI wrote.
+/// The line above a reply that another AI wrote, and on a line of its own
+/// when the limit ends, if that is known.
 pub fn ran_on_note(locale: &str, from: &str, to: &str, limit: Limit) -> String {
     let reset = limit
         .known
         .then(|| clock(limit.until, now()))
         .flatten();
+    let (a, b) = (label(from), label(to));
     if locale == "en" {
-        let tail = reset.map(|t| format!(" · resets at {t}")).unwrap_or_default();
-        format!(
-            "{} hit its usage limit, so this turn ran on {} instead{tail}",
-            label(from),
-            label(to)
-        )
+        let tail = reset
+            .map(|t| format!("\nIt will try {a} again at {t}."))
+            .unwrap_or_default();
+        format!("{a} hit its usage limit, so {b} carries on.{tail}")
     } else {
-        let tail = reset.map(|t| format!(" · {t}에 풀려요")).unwrap_or_default();
-        format!(
-            "{} 한도에 걸려 이 턴은 {}{} 대신 돌렸어요{tail}",
-            label(from),
-            label(to),
-            ro(to)
-        )
+        let tail = reset
+            .map(|t| format!("\n{t}에 {a}{} 다시 시도할게요.", eul(from)))
+            .unwrap_or_default();
+        format!("{a} 한도 문제로 {b}{} 사용해 이어 진행할게요.{tail}", eul(to))
     }
 }
 
-/// What a turn says when its AI has no balance left and no other AI took it
-/// over: what happened, and the two ways out.
-pub fn balance_note(locale: &str, program: &str) -> String {
+/// The line, in place of an answer, when the turn could not run on any AI:
+/// its own is out of balance or its limit, and no other on the list took it.
+pub fn none_free_note(locale: &str) -> &'static str {
     if locale == "en" {
-        format!(
-            "{} is out of usage balance. Top it up, or switch this bot to another AI.",
-            label(program)
-        )
+        "No AI model is available, so this could not go on."
     } else {
-        format!(
-            "{} 사용 잔액이 다 떨어졌어요. 충전하거나 다른 AI로 바꿔 주세요.",
-            label(program)
-        )
-    }
-}
-
-/// The line when every AI on the list is out too, or none is installed.
-pub fn none_free_note(locale: &str, from: &str) -> String {
-    if locale == "en" {
-        format!("{} hit its usage limit, and no other AI on the list is free", label(from))
-    } else {
-        format!("{} 한도에 걸렸는데 대신 돌릴 AI가 없어요", label(from))
+        "사용할 수 있는 AI 모델이 없어 계속 진행하지 못했어요."
     }
 }
 
@@ -673,15 +656,9 @@ mod tests {
     }
 
     #[test]
-    fn the_balance_note_names_the_ai_and_the_way_out() {
-        assert_eq!(
-            balance_note("ko", "grok"),
-            "Grok 사용 잔액이 다 떨어졌어요. 충전하거나 다른 AI로 바꿔 주세요."
-        );
-        assert_eq!(
-            balance_note("en", "grok"),
-            "Grok is out of usage balance. Top it up, or switch this bot to another AI."
-        );
+    fn the_none_free_note_says_nothing_could_go_on() {
+        assert_eq!(none_free_note("ko"), "사용할 수 있는 AI 모델이 없어 계속 진행하지 못했어요.");
+        assert_eq!(none_free_note("en"), "No AI model is available, so this could not go on.");
     }
 
     fn pick(cli: &str, model: &str, effort: &str) -> Candidate {
@@ -797,18 +774,23 @@ mod tests {
         let limit = Limit { until: 0, known: false };
         assert_eq!(
             ran_on_note("ko", "grok", "claude", limit),
-            "Grok 한도에 걸려 이 턴은 Claude로 대신 돌렸어요"
+            "Grok 한도 문제로 Claude를 사용해 이어 진행할게요."
         );
         assert_eq!(
             ran_on_note("ko", "claude", "grok", limit),
-            "Claude 한도에 걸려 이 턴은 Grok으로 대신 돌렸어요"
+            "Claude 한도 문제로 Grok을 사용해 이어 진행할게요."
         );
         assert_eq!(
             ran_on_note("en", "codex", "agy", limit),
-            "Codex hit its usage limit, so this turn ran on Antigravity instead"
+            "Codex hit its usage limit, so Antigravity carries on."
         );
         let soon = Limit { until: now() + 60, known: true };
-        assert!(ran_on_note("ko", "grok", "claude", soon).contains("에 풀려요"));
+        let ko = ran_on_note("ko", "grok", "claude", soon);
+        let (first, second) = ko.split_once('\n').expect("a second line");
+        assert_eq!(first, "Grok 한도 문제로 Claude를 사용해 이어 진행할게요.");
+        assert!(second.ends_with("에 Grok을 다시 시도할게요."), "{second}");
+        let ko = ran_on_note("ko", "claude", "grok", soon);
+        assert!(ko.ends_with("에 Claude를 다시 시도할게요."), "{ko}");
     }
 
     #[test]

@@ -278,7 +278,7 @@ describe("a sent answer on its way", () => {
   it("counts down while held, and undo asks the daemon", () => {
     const onUndo = vi.fn();
     mount(<ChoiceCard card={sent({ delivery: "held", held_until: Date.now() + 8000 })} agents={bots} asker="bot-1" onAnswer={vi.fn()} onUndo={onUndo} />);
-    expect(status()).toContain("8초 안에 되돌릴 수 있어요");
+    expect(status()).toContain("8초 안에 내용을 수정할 수 있어요");
     click(".choice-status-btn");
     expect(onUndo).toHaveBeenCalledTimes(1);
   });

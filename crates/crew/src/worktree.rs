@@ -101,9 +101,9 @@ pub fn place_for(agent_id: &str, base: &Path) -> Place {
     match prepare(agent_id, base) {
         Ok(place) => place,
         Err(err) => {
-            // The shared checkout is what several bots edit at once. A failed
-            // worktree used to land there with only a log line.
-            show_worktree_failure(agent_id, &err);
+            // The shared checkout is what several bots edit at once, so a
+            // failed worktree does not land there. crew.log says why.
+            log_worktree_failure(agent_id, &err);
             Place {
                 cwd: unavailable_dir(agent_id),
                 isolated: None,
@@ -121,23 +121,9 @@ fn unavailable_dir(agent_id: &str) -> PathBuf {
     dir
 }
 
-fn show_worktree_failure(agent_id: &str, err: &anyhow::Error) {
+/// Only crew.log says so: the chat gets no line for it.
+fn log_worktree_failure(agent_id: &str, err: &anyhow::Error) {
     eprintln!("[crew] worktree {agent_id}: {err:#}");
-    static SHOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    let mut shown = SHOWN.lock().unwrap_or_else(|poison| poison.into_inner());
-    if shown.iter().any(|id| id == agent_id) {
-        return;
-    }
-    shown.push(agent_id.to_string());
-    drop(shown);
-    let text = if paths::locale() == "en" {
-        format!(
-            "Could not make a worktree for this bot ({err:#}). It is not using the shared checkout."
-        )
-    } else {
-        format!("이 봇의 워크트리를 만들지 못했어요 ({err:#}). 공유 체크아웃에서는 일하지 않아요.")
-    };
-    crate::transcript::push_system(agent_id, "crew", &text, None);
 }
 
 fn prepare(agent_id: &str, base: &Path) -> anyhow::Result<Place> {
@@ -1169,10 +1155,10 @@ mod tests {
                 std::fs::read_to_string(dir.join("keep.txt")).unwrap(),
                 "mine\n"
             );
-            let said = crate::transcript::messages("bot-blocked")
-                .iter()
-                .any(|m| m.text.contains("공유 체크아웃"));
-            assert!(said, "the chat should say the worktree was not made");
+            assert!(
+                crate::transcript::messages("bot-blocked").is_empty(),
+                "the chat got a line for the worktree: only crew.log says so"
+            );
             let _ = std::fs::remove_dir_all(&root);
         });
     }

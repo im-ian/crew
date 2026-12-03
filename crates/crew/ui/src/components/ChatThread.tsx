@@ -2300,7 +2300,7 @@ function RecommendedPill({ alone = false }: { alone?: boolean }) {
   return <span className={"choice-rec" + (alone ? " is-alone" : "")}>{t("thread.choiceRecommended")}</span>;
 }
 
-/** A sent answer the daemon holds: a ring that empties, and 되돌리기. */
+/** A sent answer the daemon holds: a ring that empties, and 수정 (it takes the answer back). */
 function AnswerHold({
   until,
   onUndo,
