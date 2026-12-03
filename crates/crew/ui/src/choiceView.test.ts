@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   allPicked,
-  answerLineHidden,
+  answerLineTitle,
   answerSummary,
   answeredOptionView,
   blankDraft,
@@ -155,17 +155,17 @@ describe("select all", () => {
   });
 });
 
-describe("answerLineHidden", () => {
-  it("hides a card's answer once it has gone to the bot", () => {
-    expect(answerLineHidden({ answer: true })).toBe(true);
+describe("answerLineTitle", () => {
+  it("names the card by its first question", () => {
+    expect(answerLineTitle("어느 쪽으로 갈까요? → A\n언제 할까요? → 내일")).toBe("어느 쪽으로 갈까요?");
   });
 
-  it("shows it while it waits, so it can be taken back", () => {
-    expect(answerLineHidden({ answer: true, queued: true })).toBe(false);
+  it("cuts a long question short", () => {
+    const long = "가".repeat(60);
+    expect(answerLineTitle(`${long} → 네`, 40)).toBe(`${"가".repeat(39)}…`);
   });
 
-  it("leaves a typed line alone", () => {
-    expect(answerLineHidden({})).toBe(false);
-    expect(answerLineHidden({ queued: true })).toBe(false);
+  it("takes a line with no arrow as it is", () => {
+    expect(answerLineTitle("직접 쓴 답")).toBe("직접 쓴 답");
   });
 });
