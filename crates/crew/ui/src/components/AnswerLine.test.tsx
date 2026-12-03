@@ -85,15 +85,19 @@ describe("AnswerLine", () => {
     expect(button("바로전송")).toBeUndefined();
   });
 
-  it("opens the answer: picks and typed words per question, secrets hidden, unanswered left out", () => {
-    mount(answer(false), card);
+  it("opens the card itself, as the thread draws it", () => {
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    act(() =>
+      root?.render(
+        <AnswerLine message={answer(false)} card={card} cardView={<div className="the-card">카드 그대로</div>} />,
+      ),
+    );
     act(() => host?.querySelector<HTMLButtonElement>(".answer-line-open")?.click());
     const modal = document.querySelector(".answer-modal");
     expect(modal?.textContent).toContain("배포 순서 · 내 답변");
-    expect(modal?.textContent).toContain("어느 쪽으로 갈까요?");
-    expect(modal?.textContent).toContain("B, 직접 쓴 답이에요, 비밀번호: ••••••");
-    expect(modal?.textContent).not.toContain("hunter2");
-    expect(modal?.textContent).not.toContain("건너뛴 질문");
+    expect(modal?.querySelector(".the-card")?.textContent).toBe("카드 그대로");
   });
 
   it("shows the line's own words when the card is not in the chat", () => {
