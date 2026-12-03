@@ -2304,6 +2304,8 @@ export function ChoiceCard({
   const questions = card.questions || [];
   const pending = card.state === "pending";
   const hasFields = questions.some((q) => (q.fields || []).length > 0);
+  const cardTitle = (card.title || "").trim();
+  const cardAbout = (card.about || "").trim();
   // A card left half answered picks up where it was when the chat opens again.
   const [start] = useState(
     () => (pending && readChoiceDraft(card.id)) || blankDraft(questions),
@@ -3099,6 +3101,24 @@ export function ChoiceCard({
     );
   }
 
+  // What the whole card decides, over every step: the title, where the step
+  // is in the stack, and the background once, under the title.
+  function cardHead(position: string | null, withAbout: boolean) {
+    const about = withAbout && card.state !== "closed" ? cardAbout : "";
+    if (!cardTitle && !about) return null;
+    return (
+      <div className="choice-card-head">
+        {cardTitle ? (
+          <div className="choice-card-title">
+            <strong>{cardTitle}</strong>
+            {position ? <span className="choice-card-step"> · {position}</span> : null}
+          </div>
+        ) : null}
+        {about ? <MdBody className="choice-about md" text={about} agents={NO_AGENTS} /> : null}
+      </div>
+    );
+  }
+
   if (stacked) {
     const behind = Math.min(total - 1 - step, STACK_BEHIND);
     const summary = (
@@ -3137,6 +3157,12 @@ export function ChoiceCard({
         ))}
         <div className="choice-card is-pending" ref={cardRef} tabIndex={-1} onKeyDown={onCardKey}>
           {fileInputEl}
+          {cardHead(
+            onSummary
+              ? t("thread.choiceReview")
+              : t("thread.choiceCardStep", { n: step + 1, total: questions.length }),
+            step === 0,
+          )}
           <div className="choice-steps">
             {questions.map(renderQuestion)}
             {summary}
@@ -3214,6 +3240,7 @@ export function ChoiceCard({
       onKeyDown={onCardKey}
     >
       {open ? fileInputEl : null}
+      {cardHead(null, true)}
       {questions.map(renderQuestion)}
       {status}
       {open && onAnswer ? (

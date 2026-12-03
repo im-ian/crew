@@ -313,3 +313,35 @@ describe("a sent answer on its way", () => {
     expect(status()).toContain("설계자에게 전해졌어요");
   });
 });
+
+describe("a question card's title", () => {
+  const titled = (id: string, state: ChoiceCardData["state"] = "pending"): ChoiceCardData => ({
+    id,
+    state,
+    title: "AI 한도 소진 표시 정하기",
+    about: "한도가 **다 찬** 봇을 어떻게 보일지 정해요.",
+    questions: [
+      { question: "어디에?", options: [{ id: "a", label: "목록" }, { id: "b", label: "머리" }], selected: state === "answered" ? ["a"] : [] },
+      { question: "언제?", options: [{ id: "t", label: "바로" }, { id: "m", label: "나중에" }], selected: state === "answered" ? ["t"] : [] },
+    ],
+  });
+  const head = () => host!.querySelector(".choice-card-title")?.textContent;
+  const about = () => host!.querySelector(".choice-about");
+
+  it("rides over every step of a stack, with the step, and the background once", () => {
+    mount(<ChoiceCard card={titled("title-1")} agents={[]} asker={null} onAnswer={vi.fn()} />);
+    expect(head()).toBe("AI 한도 소진 표시 정하기 · 2개 질문 중 1");
+    expect(about()?.textContent).toContain("다 찬");
+    click(".choice-step.is-next");
+    expect(head()).toBe("AI 한도 소진 표시 정하기 · 2개 질문 중 2");
+    expect(about()).toBeNull();
+    click(".choice-step.is-next");
+    expect(head()).toBe("AI 한도 소진 표시 정하기 · 확인");
+  });
+
+  it("stays on the answered card", () => {
+    mount(<ChoiceCard card={titled("title-2", "answered")} agents={[]} asker={null} />);
+    expect(head()).toBe("AI 한도 소진 표시 정하기");
+    expect(about()).not.toBeNull();
+  });
+});

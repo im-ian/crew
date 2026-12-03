@@ -3459,6 +3459,38 @@ button.sys-note:focus-visible {
   gap: var(--space-8);
   padding: var(--space-10) var(--space-12);
 }
+/* What the whole card decides: a quiet bar over every step, with where the
+   step is in the stack, and the background under it on the first. */
+.choice-card-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-8) var(--space-12);
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--chip) 35%, transparent);
+}
+.choice-card-title {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.choice-card-title strong {
+  color: var(--ink);
+  font-weight: 650;
+}
+.choice-card-step {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.choice-about.md {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+.choice-about.md p {
+  margin: 0;
+}
 .choice-title {
   flex: 1 1 auto;
   min-width: 0;
