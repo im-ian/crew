@@ -25,6 +25,7 @@ import type {
   Skill,
   TeamMemory,
   TextFile,
+  FileStamp,
 } from "./types";
 
 const modelLists = new Map<string, Promise<ModelList>>();
@@ -419,6 +420,9 @@ export const api = {
   openPath: (path: string) => invoke<void>("open_path", { path }),
   readTextFile: (path: string, near?: { base: string; rel: string }) =>
     invoke<TextFile>("read_text_file", { path, base: near?.base ?? null, rel: near?.rel ?? null }),
+  /** Whether a shown file is there, how big, and when it was last written. */
+  fileStamp: (path: string, near?: { base: string; rel: string }) =>
+    invoke<FileStamp>("file_stamp", { path, base: near?.base ?? null, rel: near?.rel ?? null }),
   openUrl: (url: string) => invoke<void>("open_url", { url }),
   setDockBadge: (count: number) => invoke<void>("set_dock_badge", { count }),
   setLocale: (locale: string) => invoke<void>("set_locale", { locale }),

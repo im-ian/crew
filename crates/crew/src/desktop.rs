@@ -1429,6 +1429,18 @@ pub(crate) fn read_text_file(
     crate::files::read_text_near(&path, base.as_deref(), rel.as_deref())
 }
 
+/// Whether the file a window shows is still there, how big, and when it was
+/// last written: what it polls to know the file changed. `base` and `rel` find
+/// the file as `read_text_file` does.
+#[tauri::command(async)]
+pub(crate) fn file_stamp(
+    path: String,
+    base: Option<String>,
+    rel: Option<String>,
+) -> crate::files::FileStamp {
+    crate::files::stamp_near(&path, base.as_deref(), rel.as_deref())
+}
+
 #[tauri::command(async)]
 pub(crate) fn open_path(path: String) -> Result<(), String> {
     let raw = path.trim();
@@ -1896,6 +1908,7 @@ pub fn run() -> anyhow::Result<()> {
             peek_pending_focus,
             take_pending_focus,
             read_text_file,
+            file_stamp,
             open_path,
             open_url,
             pick_folder,

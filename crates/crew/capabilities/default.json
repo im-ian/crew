@@ -80,6 +80,7 @@
     "allow-peek-pending-focus",
     "allow-take-pending-focus",
     "allow-read-text-file",
+    "allow-file-stamp",
     "allow-open-path",
     "allow-open-url",
     "allow-pick-folder",

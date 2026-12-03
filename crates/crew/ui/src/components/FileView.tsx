@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { api } from "../api";
+import { diffLines, markable, MARK_MS, useFileWatch } from "../fileLive";
 import type { FileTarget } from "../fileRef";
 import type { Token } from "../highlight";
 import { ExternalLink, FileText, ImageIcon, X } from "../icons";
@@ -27,6 +28,22 @@ export function fileErrorKey(err: unknown): MessageKey {
   if (msg.startsWith("folder")) return "file.folder";
   if (msg.startsWith("binary")) return "file.binary";
   return "file.failed";
+}
+
+/**
+ * The line at the top of the view, and how far under the top it starts: what
+ * a change keeps still. -1 at the very top, where new lines are rather seen.
+ */
+function anchorOf(body: HTMLElement | null, lines: string[]): { before: string[]; anchor: number; offset: number } {
+  const none = { before: lines, anchor: -1, offset: 0 };
+  if (!body || body.scrollTop <= 0) return none;
+  const rows = body.querySelectorAll<HTMLElement>(".file-row");
+  for (let i = 0; i < rows.length; i++) {
+    if (rows[i].offsetTop + rows[i].offsetHeight > body.scrollTop) {
+      return { before: lines, anchor: i, offset: rows[i].offsetTop - body.scrollTop };
+    }
+  }
+  return none;
 }
 
 /** A file's lines. A last newline ends the last line; it does not start one. */
@@ -164,15 +181,17 @@ function cellStyle(look: SheetLook | undefined, width: number | undefined): CSSP
   return style;
 }
 
-function FileMedia({ kind, path }: { kind: "image" | "video"; path: string }) {
+function FileMedia({ kind, path, version }: { kind: "image" | "video"; path: string; version: number }) {
   const t = useT();
   const [failed, setFailed] = useState(false);
-  useEffect(() => setFailed(false), [path]);
+  useEffect(() => setFailed(false), [path, version]);
   if (failed) {
     const key = missingReason(path) === "hidden" ? "file.hiddenAt" : "file.missingAt";
     return <p className="file-state">{t(key, { path })}</p>;
   }
-  const src = fileSrc(path);
+  // A changed file is a new address, or the webview shows the one it kept.
+  const base = fileSrc(path);
+  const src = version ? base.replace(/(#.*)?$/, (hash) => `${base.includes("?") ? "&" : "?"}v=${version}${hash}`) : base;
   return kind === "image" ? (
     <img className="file-media" src={src} alt={splitFilePath(path).name} onError={() => setFailed(true)} />
   ) : (
@@ -219,43 +238,88 @@ export function FileView({
     { state: "loading" } | { state: "ok"; book: SheetBook } | { state: "error"; key: MessageKey }
   >({ state: "loading" });
   const [sheetAt, setSheetAt] = useState(0);
+  const near = target.base && target.rel ? { base: target.base, rel: target.rel } : undefined;
+  // The file is looked at only while this view is on screen: the tab shown,
+  // the panel open, the bot open. Another tab, or none, is not.
+  const watch = useFileWatch(target.path, near);
+  const goneNow = useRef(false);
+  goneNow.current = watch.gone;
+  // The newest version of a file that is there: a deleted one keeps its last picture.
+  const mediaVersion = useRef(0);
+  if (!watch.gone) mediaVersion.current = watch.version;
+  const [marks, setMarks] = useState<{ changed: Set<number>; cuts: Set<number> } | null>(null);
+  // What is on screen, so a change reads as one (keeps place and marks lines), not a new file.
+  const shown = useRef<string | null>(null);
+  const shownSheet = useRef<string | null>(null);
+  const fileRef = useRef<TextFile | null>(null);
+  const pending = useRef<{ before: string[]; anchor: number; offset: number } | null>(null);
 
   useEffect(() => {
     if (!sheet) return;
+    const refresh = shownSheet.current === target.path;
+    if (refresh && goneNow.current) return;
     let gone = false;
-    setSheetLoad({ state: "loading" });
-    setSheetAt(0);
+    if (!refresh) {
+      setSheetLoad({ state: "loading" });
+      setSheetAt(0);
+    }
     const ctrl = new AbortController();
     fetch(fileSrc(target.path), { signal: ctrl.signal })
       .then(async (res) => {
         if (!res.ok) throw new Error(res.status === 404 ? "not found" : "failed");
         const bytes = new Uint8Array(await res.arrayBuffer());
         const book = await readSheet(bytes);
-        if (!gone) setSheetLoad({ state: "ok", book });
+        if (gone) return;
+        shownSheet.current = target.path;
+        setSheetLoad({ state: "ok", book });
       })
       .catch((err) => {
         if (gone || ctrl.signal.aborted) return;
+        // A file that went while it was shown keeps what was drawn.
+        if (refresh) return;
         setSheetLoad({ state: "error", key: String(err).includes("not found") ? "file.notFound" : "file.failed" });
       });
     return () => {
       gone = true;
       ctrl.abort();
     };
-  }, [sheet, target.path]);
+  }, [sheet, target.path, watch.version]);
 
   useEffect(() => {
     if (media || sheet) return;
+    const key = `${target.path}\0${target.base ?? ""}\0${target.rel ?? ""}`;
+    const refresh = shown.current === key;
+    if (refresh && goneNow.current) return;
     let gone = false;
-    setLoaded({ state: "loading" });
-    setTokens(null);
+    if (!refresh) {
+      shown.current = null;
+      fileRef.current = null;
+      pending.current = null;
+      setLoaded({ state: "loading" });
+      setTokens(null);
+      setMarks(null);
+    }
     api
-      .readTextFile(target.path, target.base && target.rel ? { base: target.base, rel: target.rel } : undefined)
-      .then((file) => !gone && setLoaded({ state: "ok", file }))
-      .catch((err) => !gone && setLoaded({ state: "error", key: fileErrorKey(err) }));
+      .readTextFile(target.path, near)
+      .then((file) => {
+        if (gone) return;
+        const before = refresh ? fileRef.current : null;
+        if (before && before.text === file.text && before.truncated === file.truncated) return;
+        if (before) pending.current = anchorOf(bodyRef.current, fileLines(before.text));
+        shown.current = key;
+        fileRef.current = file;
+        setLoaded({ state: "ok", file });
+      })
+      .catch((err) => {
+        // A file that went or broke while it was shown keeps what was drawn.
+        if (!gone && !refresh) setLoaded({ state: "error", key: fileErrorKey(err) });
+      });
     return () => {
       gone = true;
     };
-  }, [target.path, target.base, target.rel, media, sheet]);
+    // `near` is `base` and `rel`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [target.path, target.base, target.rel, media, sheet, watch.version]);
 
   const file = !media && !sheet && loaded.state === "ok" ? loaded.file : null;
   const lines = useMemo(() => (file ? fileLines(file.text) : []), [file]);
@@ -278,6 +342,21 @@ export function FileView({
   useLayoutEffect(() => {
     const body = bodyRef.current;
     if (!body || !file) return;
+    // The same file read again: keep the line the reader was on, mark what changed.
+    const was = pending.current;
+    pending.current = null;
+    if (was) {
+      const diff = markable(lines.length) && markable(was.before.length) ? diffLines(was.before, lines) : null;
+      if (was.anchor >= 0 && diff) {
+        const at = Math.min(diff.moved[was.anchor] ?? was.anchor, lines.length - 1);
+        const row = body.querySelector<HTMLElement>(`[data-line="${at + 1}"]`);
+        if (row) body.scrollTop = row.offsetTop - was.offset;
+      }
+      if (!diff || (diff.marked.size === 0 && diff.cuts.size === 0)) return;
+      setMarks({ changed: diff.marked, cuts: diff.cuts });
+      const id = window.setTimeout(() => setMarks(null), MARK_MS);
+      return () => window.clearTimeout(id);
+    }
     const row = target.line
       ? body.querySelector<HTMLElement>(`[data-line="${target.line}"]`)
       : null;
@@ -290,7 +369,13 @@ export function FileView({
     body.scrollTop = 0;
   }, [file, target.line]);
 
+  // The colors are of the text before a change until the new ones are made: a row whose text differs is plain.
+  const rowTokens = (i: number, line: string): Token[] | null => {
+    const row = tokens?.[i];
+    return row && row.map((tok) => tok.text).join("") === line ? row : null;
+  };
   const { name, dir } = splitFilePath(file?.path ?? target.path);
+  const shownSomething = media != null || (sheet ? sheetLoad.state === "ok" : file != null);
   const gutter = String(lines.length).length;
 
   return (
@@ -365,11 +450,11 @@ export function FileView({
         <div />
       )}
       <div
-        className={"file-body" + (media ? " is-media" : "") + (sheet ? " is-sheet" : "")}
+        className={"file-body" + (media ? " is-media" : "") + (watch.gone && shownSomething ? " is-gone" : "") + (sheet ? " is-sheet" : "")}
         style={sheet && sheetLoad.state === "ok" && sheetLoad.book.sheets.length > 1 ? { ["--sheet-tabs" as string]: "36px" } : undefined}
         ref={bodyRef}
       >
-        {media ? <FileMedia kind={media} path={target.path} /> : null}
+        {media ? <FileMedia kind={media} path={target.path} version={mediaVersion.current} /> : null}
         {sheet && sheetLoad.state === "loading" ? <p className="file-state">{t("file.loading")}</p> : null}
         {sheet && sheetLoad.state === "error" ? <p className="file-state">{t(sheetLoad.key)}</p> : null}
         {sheet && sheetLoad.state === "ok" ? (
@@ -389,15 +474,21 @@ export function FileView({
               return (
                 <div
                   key={i}
-                  className={"file-row" + (hit ? " is-target" : "") + (hit && flashing ? " flash" : "")}
+                  className={
+                    "file-row" +
+                    (hit ? " is-target" : "") +
+                    (hit && flashing ? " flash" : "") +
+                    (marks?.changed.has(i) ? " is-changed" : "") +
+                    (marks?.cuts.has(i) || (i === lines.length - 1 && marks?.cuts.has(lines.length)) ? " is-cut" : "")
+                  }
                   data-line={n}
                 >
                   <span className="file-num" aria-hidden>
                     {n}
                   </span>
                   <span className="file-src">
-                    {tokens
-                      ? tokens[i].map((tok, j) => (
+                    {rowTokens(i, line)
+                      ? rowTokens(i, line)!.map((tok, j) => (
                           <span
                             key={j}
                             style={{ ["--d" as string]: tok.dark, ["--l" as string]: tok.light }}
@@ -413,7 +504,11 @@ export function FileView({
           </div>
         ) : null}
       </div>
-      {file?.truncated ? (
+      {watch.gone && shownSomething ? (
+        <div className="peek-foot">
+          <p className="peek-note">{t("file.deleted")}</p>
+        </div>
+      ) : file?.truncated ? (
         <div className="peek-foot">
           <p className="peek-note">{t("file.truncated")}</p>
         </div>
