@@ -783,6 +783,12 @@
           "markdownDescription": "Enables the tell_message command without any pre-configured scope."
         },
         {
+          "description": "Enables the undo_answer command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-undo-answer",
+          "markdownDescription": "Enables the undo_answer command without any pre-configured scope."
+        },
+        {
           "description": "Denies the account_forget command without any pre-configured scope.",
           "type": "string",
           "const": "deny-account-forget",
@@ -1387,6 +1393,12 @@
           "type": "string",
           "const": "deny-tell-message",
           "markdownDescription": "Denies the tell_message command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the undo_answer command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-undo-answer",
+          "markdownDescription": "Denies the undo_answer command without any pre-configured scope."
         },
         {
           "description": "No features are enabled by default, as we believe\nthe clipboard can be inherently dangerous and it is \napplication specific if read and/or write access is needed.\n\nClipboard interaction needs to be explicitly enabled.\n",

@@ -335,6 +335,8 @@ export function ChatThread({
   // Work another bot asked for runs in the exchange with it; its run in the
   // thread says so, with the newest line, on the last run with that bot.
   const asked = askedWork(messages, currentAgent?.status === "working");
+  // Rows still waiting in the bot's line: a card's answer there can change.
+  const waitingRows = useMemo(() => new Set(messages.filter((m) => m.queued).map((m) => m.id)), [messages]);
   const askedRun = asked
     ? [...rows].reverse().find(
         (row) =>
@@ -850,6 +852,8 @@ export function ChatThread({
                     onAnswerChoice(m.from, m.id, answers, values, others, closed, attachments)
                 : undefined
             }
+            onUndoAnswer={onAnswerChoice ? () => api.undoAnswer(m.from, m.id) : undefined}
+            answerWaiting={!!m.choice?.answer_row && waitingRows.has(m.choice.answer_row)}
             onCancel={
               revise.cancel && onCancelQueued
                 ? () => onCancelQueued(m.id)
@@ -1719,6 +1723,8 @@ function Incoming({
   onSelectAgent,
   onApprove,
   onAnswerChoice,
+  onUndoAnswer,
+  answerWaiting = false,
   onReply,
   onJump,
   flash = false,
@@ -1743,6 +1749,8 @@ function Incoming({
     closed: boolean,
     attachments?: AnswerAttach[][],
   ) => void | Promise<void>;
+  onUndoAnswer?: () => void | Promise<void>;
+  answerWaiting?: boolean;
   onReply?: (target: ReplyTarget) => void;
   onJump?: (id: string) => void;
   flash?: boolean;
@@ -1913,6 +1921,8 @@ function Incoming({
             agents={agents}
             asker={agent?.id ?? null}
             onAnswer={onAnswerChoice}
+            onUndo={onUndoAnswer}
+            answerWaiting={answerWaiting}
           />
         ) : null}
         {m.secret ? (
@@ -2227,11 +2237,50 @@ function RecommendedPill({ alone = false }: { alone?: boolean }) {
   return <span className={"choice-rec" + (alone ? " is-alone" : "")}>{t("thread.choiceRecommended")}</span>;
 }
 
+/** A sent answer the daemon holds: a ring that empties, and 되돌리기. */
+function AnswerHold({ until, onUndo }: { until: number; onUndo?: () => void | Promise<void> }) {
+  const t = useT();
+  const left = () => Math.max(0, until - Date.now());
+  const [ms, setMs] = useState(left);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    const tick = window.setInterval(() => setMs(left()), 250);
+    return () => window.clearInterval(tick);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [until]);
+  const secs = Math.ceil(ms / 1000);
+  return (
+    <div className="choice-status">
+      <span
+        className="choice-hold-ring"
+        style={{ "--p": Math.min(1, ms / 10000) } as CSSProperties}
+        aria-hidden="true"
+      />
+      <span className="choice-status-text">{t("thread.answerHeld", { n: secs })}</span>
+      {onUndo ? (
+        <button
+          type="button"
+          className="choice-status-btn"
+          disabled={busy || ms <= 0}
+          onClick={() => {
+            setBusy(true);
+            void Promise.resolve(onUndo()).catch(() => undefined).finally(() => setBusy(false));
+          }}
+        >
+          {t("thread.answerUndo")}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 export function ChoiceCard({
   card,
   agents,
   asker,
   onAnswer,
+  onUndo,
+  answerWaiting = false,
 }: {
   card: ChoiceCardData;
   agents: AgentInfo[];
@@ -2244,6 +2293,10 @@ export function ChoiceCard({
     closed: boolean,
     attachments?: AnswerAttach[][],
   ) => void | Promise<void>;
+  /** Takes back an answer the daemon still holds. */
+  onUndo?: () => void | Promise<void>;
+  /** The answer went as a message that still waits in the bot's line. */
+  answerWaiting?: boolean;
 }) {
   const t = useT();
   const { locale } = useLocale();
@@ -2265,6 +2318,13 @@ export function ChoiceCard({
   // Kept with the draft, so leaving the chat and coming back keeps them.
   const [files, setFiles] = useState<AnswerFile[][]>(() => questions.map((_, i) => (start.files?.[i] as AnswerFile[]) || []));
   const [sent, setSent] = useState(false);
+  // Changing an answer that still waits in the bot's line: the card opens
+  // again with what was sent.
+  const [editing, setEditing] = useState(false);
+  // Undone, the card is open again.
+  useEffect(() => {
+    if (card.state === "pending") setSent(false);
+  }, [card.state]);
   // The question whose badges just came on together, for the staggered pop.
   const [cascade, setCascade] = useState<number | null>(null);
   useEffect(() => {
@@ -2272,7 +2332,7 @@ export function ChoiceCard({
     const done = window.setTimeout(() => setCascade(null), 600);
     return () => window.clearTimeout(done);
   }, [cascade]);
-  const open = pending && !sent;
+  const open = (pending || editing) && !sent;
   // Several questions are a stack: one in front, the rest as card edges
   // behind it, and a summary of every answer last. The card holds the size
   // of its largest step, so nothing moves as it turns. Answered, the card
@@ -2622,12 +2682,66 @@ export function ChoiceCard({
         closed,
         closed ? [] : files.map((row) => row.map((p) => ({ path: p.path, name: p.name }))),
       );
+      setEditing(false);
     } catch {
       setSent(false);
     }
   }
 
-  const closeButton = (
+  // Opens the sent answer again to change it, while it still waits in line.
+  function startEdit() {
+    setPicks(questions.map((q) => q.selected || []));
+    setOthers(questions.map((q) => q.other || ""));
+    setOthersOff(questions.map(() => false));
+    setValues(questions.map((q) => (q.fields || []).map((f) => f.value || "")));
+    setStep(0);
+    setTurn(null);
+    setSent(false);
+    setEditing(true);
+  }
+  const askerName = agents.find((a) => a.id === asker)?.name || "";
+  // "Read" shows only after the user saw it on its way, not on every old card.
+  const sawOnWay = useRef(false);
+  if (card.delivery === "held" || card.delivery === "queued") sawOnWay.current = true;
+  let status: ReactNode = null;
+  if (editing && open) {
+    status = (
+      <div className="choice-status">
+        <span className="choice-status-text">{t("thread.answerEditing")}</span>
+        <button type="button" className="choice-status-btn is-plain" onClick={() => setEditing(false)}>
+          {t("thread.answerKeep")}
+        </button>
+      </div>
+    );
+  } else if (!open && card.delivery === "held" && card.held_until) {
+    status = <AnswerHold until={card.held_until} onUndo={onUndo} />;
+  } else if (!open && card.delivery === "queued" && answerWaiting) {
+    status = (
+      <div className="choice-status">
+        <span className="choice-status-text">
+          {t("thread.answerWaiting", { name: askerName })}
+          <small>{t("thread.answerWaitingSub")}</small>
+        </span>
+        {onAnswer ? (
+          <button type="button" className="choice-status-btn" onClick={startEdit}>
+            {t("thread.answerEdit")}
+          </button>
+        ) : null}
+      </div>
+    );
+  } else if (!open && sawOnWay.current && (card.delivery === "read" || card.delivery === "queued")) {
+    status = (
+      <div className="choice-status is-quiet">
+        <span className="choice-status-ico">
+          <Check size={14} />
+        </span>
+        <span className="choice-status-text">{t("thread.answerRead", { name: askerName })}</span>
+      </div>
+    );
+  }
+
+  // An answer being changed is already sent: there is nothing to close.
+  const closeButton = editing ? null : (
     <button
       type="button"
       className="choice-x"
@@ -3027,6 +3141,7 @@ export function ChoiceCard({
             {questions.map(renderQuestion)}
             {summary}
           </div>
+          {status}
           {onAnswer ? (
             <div className="choice-foot is-steps">
               <button
@@ -3068,7 +3183,7 @@ export function ChoiceCard({
                   disabled={!fieldsReady}
                   onClick={submit}
                 >
-                  {t("thread.choiceSubmit")}
+                  {t(editing ? "thread.choiceResend" : "thread.choiceSubmit")}
                 </button>
               ) : (
                 <button
@@ -3100,6 +3215,7 @@ export function ChoiceCard({
     >
       {open ? fileInputEl : null}
       {questions.map(renderQuestion)}
+      {status}
       {open && onAnswer ? (
         <div className={"choice-foot" + (hasFields ? " is-form" : "")}>
           <button
@@ -3108,9 +3224,9 @@ export function ChoiceCard({
             disabled={!fieldsReady}
             onClick={submit}
           >
-            {t(hasFields ? "thread.choiceContinue" : "thread.choiceSubmit")}
+            {t(editing ? "thread.choiceResend" : hasFields ? "thread.choiceContinue" : "thread.choiceSubmit")}
           </button>
-          {hasFields ? (
+          {hasFields && !editing ? (
             <button
               type="button"
               className="choice-dismiss"
@@ -3138,6 +3254,8 @@ function Bubble({
   onSelectAgent,
   onApprove,
   onAnswerChoice,
+  onUndoAnswer,
+  answerWaiting = false,
   onCancel,
   onEdit,
   onSend,
@@ -3163,6 +3281,8 @@ function Bubble({
     closed: boolean,
     attachments?: AnswerAttach[][],
   ) => void | Promise<void>;
+  onUndoAnswer?: () => void | Promise<void>;
+  answerWaiting?: boolean;
   onCancel?: () => void;
   onEdit?: (text: string, reply: ReplyTarget | null) => void;
   onSend?: () => void;
@@ -3195,6 +3315,8 @@ function Bubble({
         onSelectAgent={onSelectAgent}
         onApprove={onApprove}
         onAnswerChoice={onAnswerChoice}
+        onUndoAnswer={onUndoAnswer}
+        answerWaiting={answerWaiting}
         onReply={onReply}
         onJump={onJump}
         flash={flash}

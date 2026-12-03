@@ -516,6 +516,12 @@ export type ChoiceCard = {
   title?: string | null;
   /** The background under the title (`crew ask --about`). */
   about?: string | null;
+  /** A sent answer on its way: held so it can be undone, waiting in the bot's line, or read. */
+  delivery?: "held" | "queued" | "read";
+  /** While held: when it goes, ms since the epoch. */
+  held_until?: number;
+  /** The answer's row once it went as a message; while that row waits, the answer can change. */
+  answer_row?: string;
 };
 
 /** A chat's rows from index `start` of `total`: the end of it, not all. */

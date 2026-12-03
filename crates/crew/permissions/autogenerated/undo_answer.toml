@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-undo-answer"
+description = "Enables the undo_answer command without any pre-configured scope."
+commands.allow = ["undo_answer"]
+
+[[permission]]
+identifier = "deny-undo-answer"
+description = "Denies the undo_answer command without any pre-configured scope."
+commands.deny = ["undo_answer"]

@@ -10213,3 +10213,60 @@ textarea.answer-long {
 .choice-option.choice-other.is-kept .choice-other-input {
   color: var(--muted);
 }
+
+/* A sent answer on its way: held (a ring that empties, and undo), waiting in
+   the bot's line (change it), or read. */
+.choice-status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-10);
+  padding: var(--space-8) var(--space-12);
+  border-top: 1px solid var(--line);
+  background: color-mix(in srgb, var(--chip) 45%, transparent);
+  font-size: var(--text-md);
+  color: var(--ink);
+}
+.choice-status.is-quiet {
+  background: transparent;
+  color: var(--muted);
+}
+.choice-status-text {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.4;
+}
+.choice-status-text small {
+  display: block;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+.choice-status-ico {
+  display: inline-flex;
+  color: var(--working);
+}
+.choice-status-btn {
+  flex: none;
+  height: 28px;
+  padding: 0 var(--space-12);
+  border: 0;
+  border-radius: 999px;
+  background: var(--chip);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
+.choice-status-btn:hover:not(:disabled) { background: var(--chip-hover); }
+.choice-status-btn:disabled { color: var(--faint); cursor: default; }
+.choice-status-btn.is-plain { background: transparent; color: var(--muted); font-weight: 500; }
+.choice-hold-ring {
+  --p: 1;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: conic-gradient(var(--working) calc(var(--p) * 360deg), var(--line) 0);
+  -webkit-mask: radial-gradient(circle, transparent 5.5px, #000 6px);
+  mask: radial-gradient(circle, transparent 5.5px, #000 6px);
+}

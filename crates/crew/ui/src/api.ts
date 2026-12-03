@@ -117,6 +117,8 @@ export const api = {
     invoke<void>("hold_message", { agent, text, id }),
   cancelHeld: (agent: string, id: string) => invoke<void>("cancel_held", { agent, id }),
   stopAgent: (agent: string) => invoke<void>("stop_agent", { agent }),
+  undoAnswer: (agent: string, messageId: string) =>
+    invoke<void>("undo_answer", { agent, messageId }),
   cancelQueued: (agent: string, messageId: string) =>
     invoke<void>("cancel_queued", { agent, messageId }),
   editQueued: (agent: string, messageId: string, text: string) =>
