@@ -16,7 +16,7 @@ import { askingAmong, waitingUserPhrase } from "../statusView";
 import { Avatar } from "./Avatar";
 
 type Props = {
-  /** The bots waited on, in the order they were asked (`waitingOn`). */
+  /** The bots waited on, in the order they were asked (`waitingList`). */
   ids: readonly string[];
   agents: readonly AgentInfo[];
   /** Of `ids`, the bots whose turn for this one failed (`waitingFailed`). */

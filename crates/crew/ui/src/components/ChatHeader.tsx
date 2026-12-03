@@ -6,7 +6,7 @@ import { isOnline, remoteLabel } from "../remote";
 import type { AgentInfo, CliKind, Group } from "../types";
 import { WhoButton } from "./WhoButton";
 import { Info, Menu, Users, X } from "../icons";
-import { statusView, waitingFailed, waitingOn } from "../statusView";
+import { statusView, waitingFailed, waitingList } from "../statusView";
 import { WaitStatus } from "./WaitingOn";
 
 type Props = {
@@ -138,7 +138,7 @@ export function ChatHeader({
           // still glows and folds out once that answer has this bot at work.
           <WaitStatus
             key={currentAgent.id}
-            ids={waitingOn(currentAgent)}
+            ids={waitingList(currentAgent)}
             failed={waitingFailed(currentAgent)}
             agents={agents}
             onOpen={onSelectAgent}
