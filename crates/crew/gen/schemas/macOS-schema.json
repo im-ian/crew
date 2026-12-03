@@ -435,6 +435,12 @@
           "markdownDescription": "Enables the mobile_status command without any pre-configured scope."
         },
         {
+          "description": "Enables the note_ui_error command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-note-ui-error",
+          "markdownDescription": "Enables the note_ui_error command without any pre-configured scope."
+        },
+        {
           "description": "Enables the open_path command without any pre-configured scope.",
           "type": "string",
           "const": "allow-open-path",
@@ -721,6 +727,12 @@
           "type": "string",
           "const": "allow-set-routine-enabled",
           "markdownDescription": "Enables the set_routine_enabled command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the set_secret_prefs command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-secret-prefs",
+          "markdownDescription": "Enables the set_secret_prefs command without any pre-configured scope."
         },
         {
           "description": "Enables the set_user_name command without any pre-configured scope.",
@@ -1023,6 +1035,12 @@
           "markdownDescription": "Denies the mobile_status command without any pre-configured scope."
         },
         {
+          "description": "Denies the note_ui_error command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-note-ui-error",
+          "markdownDescription": "Denies the note_ui_error command without any pre-configured scope."
+        },
+        {
           "description": "Denies the open_path command without any pre-configured scope.",
           "type": "string",
           "const": "deny-open-path",
@@ -1309,6 +1327,12 @@
           "type": "string",
           "const": "deny-set-routine-enabled",
           "markdownDescription": "Denies the set_routine_enabled command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_secret_prefs command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-secret-prefs",
+          "markdownDescription": "Denies the set_secret_prefs command without any pre-configured scope."
         },
         {
           "description": "Denies the set_user_name command without any pre-configured scope.",

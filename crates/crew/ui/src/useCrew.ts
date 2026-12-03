@@ -11,6 +11,7 @@ import {
 import { watchHoldsSend } from "./watchView";
 import { api, errMsg, newestOnly, oneAtATime } from "./api";
 import { missStreak } from "./connGrace";
+import { daemonReplaced, listHealth, mayReload } from "./listHealth";
 import {
   applyStop,
   heldFor,
@@ -120,6 +121,8 @@ const CACHED_CHATS = 8;
 
 /** How often the archived groups are read, for one put away elsewhere. */
 const ARCHIVED_SYNC_MS = 3000;
+/** When this window last reloaded itself for a bot list that never came (sessionStorage). */
+const STUCK_RELOAD_KEY = "crew.stuckReloadAt";
 
 export function useCrew() {
   const t = useT();
@@ -207,6 +210,10 @@ export function useCrew() {
   const pollPing = useRef(oneAtATime()).current;
   const pollList = useRef(oneAtATime()).current;
   const pingMisses = useRef(missStreak()).current;
+  const listState = useRef(listHealth()).current;
+  const daemonPid = useRef<number | null>(null);
+  const groupTries = useRef(0);
+  const notedAt = useRef(new Map<string, number>());
   const groupsRef = useRef<RailLayout>({ groups, ungrouped, order });
   groupsRef.current = order ? { groups, ungrouped, order } : { groups, ungrouped };
   const groupsLoaded = useRef(false);
@@ -1746,30 +1753,35 @@ export function useCrew() {
     }
   }
 
+  // The folder layout, once. A read that fails is tried again with the next
+  // ping; only after a few does the window go on without it, so a passing
+  // failure at start does not leave an empty layout in place for good.
+  const loadGroups = useRef(async () => {
+    if (groupsLoaded.current) return;
+    try {
+      const raw = await api.listGroups();
+      if (groupsLoaded.current) return;
+      const next = normalizeGroups(raw);
+      groupsLoaded.current = true;
+      groupsRef.current = next;
+      setGroups(next.groups);
+      setUngrouped(next.ungrouped);
+      setOrder(next.order);
+    } catch (err) {
+      groupTries.current += 1;
+      if (groupsLoaded.current || groupTries.current < 5) {
+        console.error("listGroups", err);
+        return;
+      }
+      groupsLoaded.current = true;
+      setGroups([]);
+      setUngrouped([]);
+    }
+    if (agentsRef.current.length) applyOpenAgent(agentsRef.current);
+  }).current;
+
   useEffect(() => {
-    let cancelled = false;
-    void api
-      .listGroups()
-      .then((raw) => {
-        if (cancelled || groupsLoaded.current) return;
-        const next = normalizeGroups(raw);
-        groupsLoaded.current = true;
-        groupsRef.current = next;
-        setGroups(next.groups);
-        setUngrouped(next.ungrouped);
-        setOrder(next.order);
-        if (agentsRef.current.length) applyOpenAgent(agentsRef.current);
-      })
-      .catch(() => {
-        if (cancelled || groupsLoaded.current) return;
-        groupsLoaded.current = true;
-        setGroups([]);
-        setUngrouped([]);
-        if (agentsRef.current.length) applyOpenAgent(agentsRef.current);
-      });
-    return () => {
-      cancelled = true;
-    };
+    void loadGroups();
   }, []);
 
   useEffect(() => {
@@ -1806,24 +1818,80 @@ export function useCrew() {
         console.error("refreshGroups", err);
       }
     }
+    /** Into crew.log, at most once a minute for each `what`. */
+    function noteUi(what: string, err: unknown) {
+      const now = Date.now();
+      if (now - (notedAt.current.get(what) ?? 0) < 60_000) return;
+      notedAt.current.set(what, now);
+      console.error(what, err);
+      void api.noteUiError(`${what}: ${errMsg(err)}`).catch(() => {});
+    }
+    /**
+     * The daemon answers and still no bot list lands: the page is stuck the
+     * way only a force-quit used to fix. Reload it, once in a while at most.
+     */
+    function reloadStuck() {
+      const now = Date.now();
+      let last: number | null = null;
+      try {
+        last = Number(sessionStorage.getItem(STUCK_RELOAD_KEY)) || null;
+      } catch {
+        /* no storage: still once per page */
+      }
+      if (!mayReload(last, now)) return;
+      try {
+        sessionStorage.setItem(STUCK_RELOAD_KEY, String(now));
+      } catch {
+        /* see above */
+      }
+      noteUi("stuck", `no bot list reached the window; reloading it (${listState.error() || "no error"})`);
+      window.location.reload();
+    }
     async function tickList() {
       const sent = Date.now();
+      let pid: number | null = null;
       try {
-        await api.daemonPing();
+        pid = (await api.daemonPing()) ?? null;
       } catch (err) {
+        listState.unanswered();
         if (pingMisses.miss(sent, Date.now())) lost(err);
         void refreshGroups();
         return;
       }
       if (cancelled) return;
       pingMisses.ok();
-      setConnected(true);
-      setConnDetail(t("conn.ok"));
+      const now = Date.now();
+      listState.answered(now);
+      // A new daemon (an update's restart): what was read from the old one
+      // is read again from this one.
+      if (daemonReplaced(daemonPid.current, pid)) {
+        listState.restart(now);
+        archivedSyncedAt.current = 0;
+        readSyncedAt.current = 0;
+      }
+      if (pid !== null) daemonPid.current = pid;
+      if (!groupsLoaded.current) void loadGroups();
+      // The ping owns the connection, but a list that keeps failing while it
+      // answers is said too: the window would otherwise sit empty, unexplained.
+      if (listState.failing(now)) {
+        setConnected(false);
+        setConnDetail(t("conn.listFailed", { error: listState.error() }));
+      } else {
+        setConnected(true);
+        setConnDetail(t("conn.ok"));
+      }
+      if (listState.stuck(now)) reloadStuck();
       // Not awaited: a list stuck on a daemon that stopped answering must not
       // hold the ping, which is what notices and brings a dead daemon back.
-      // The ping just answered, so a failed list is not a lost daemon. Put
-      // on the banner, a slow list or a bug in reading it said "cannot connect".
-      void pollList(refreshList).catch((err) => console.error("refreshList", err));
+      void pollList(async () => {
+        try {
+          await refreshList();
+          listState.landed();
+        } catch (err) {
+          listState.failed(Date.now(), errMsg(err));
+          noteUi("list", err);
+        }
+      });
       void refreshGroups();
       if (Date.now() - archivedSyncedAt.current > ARCHIVED_SYNC_MS) {
         archivedSyncedAt.current = Date.now();

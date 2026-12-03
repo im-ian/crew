@@ -26,6 +26,7 @@ fn main() {
             "get_messages",
             "get_messages_page",
             "daemon_ping",
+            "note_ui_error",
             "reset_agent",
             "set_agent",
             "set_agent_cli",

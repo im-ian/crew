@@ -518,17 +518,27 @@ fn ping_failure(err: String) -> String {
 // Async so a daemon start stays off the UI thread. The ping is what the window
 // polls, and it is the call that brings a dead daemon back. `get_messages`
 // polls faster and must keep failing without spawning.
+/// The daemon's pid when it answers: a new one is a new daemon (an update's
+/// restart), and the window loads everything again from it.
 #[tauri::command(async)]
-pub(crate) fn daemon_ping() -> Result<(), String> {
+pub(crate) fn daemon_ping() -> Result<Option<u32>, String> {
     match client::rpc_connected(Request::Ping) {
         Ok(Event::Pong) => {
             set_start_error(None);
-            Ok(())
+            Ok(crate::paths::read_pid())
         }
         Ok(Event::Error { message }) => Err(message),
         Ok(_) => Err("unexpected daemon response".into()),
         Err(err) => Err(ping_failure(err.to_string())),
     }
+}
+
+/// What went wrong in the window, into `crew.log`: its console is not kept
+/// anywhere a report can be read from.
+#[tauri::command]
+pub(crate) fn note_ui_error(text: String) {
+    let text: String = text.chars().take(500).collect();
+    crate::log::append(&format!("ui: {}", text.replace('\n', " ")));
 }
 
 #[tauri::command(async)]
@@ -1768,6 +1778,7 @@ pub fn run() -> anyhow::Result<()> {
             get_messages,
             get_messages_page,
             daemon_ping,
+            note_ui_error,
             reset_agent,
             set_agent,
             set_agent_cli,

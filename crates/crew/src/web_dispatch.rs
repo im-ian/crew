@@ -145,6 +145,10 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
         "daemon_ping" => {
             ok(crate::desktop::daemon_ping()?)
         }
+        "note_ui_error" => {
+            let text: String = arg(&args, "text")?;
+            ok(crate::desktop::note_ui_error(text))
+        }
         "reset_agent" => {
             let agent: String = arg(&args, "agent")?;
             let drop_routines: bool = arg(&args, "dropRoutines")?;
@@ -492,6 +496,7 @@ pub const NAMES: &[&str] = &[
     "get_messages",
     "get_messages_page",
     "daemon_ping",
+    "note_ui_error",
     "reset_agent",
     "set_agent",
     "set_agent_cli",
