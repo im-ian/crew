@@ -114,8 +114,13 @@ enum Cmd {
     /// --image (a path or an http(s) URL) belongs to the --option right
     /// before it, or else to the --question; --recommended marks the --option
     /// right before it. --type and the options after it set the --input right
-    /// before them. When another bot's answer or a chat has settled the
-    /// question, take the card back with `crew ask close [ID] --reason "..."`
+    /// before them. --field "key=value" adds a row to the --option right
+    /// before it. --optional right after an --input lets it stay empty,
+    /// anywhere else the --question. --if "N=label[,label]" asks the
+    /// --question only after question N got one of those picks. --title and
+    /// --about are the card's own. When another bot's answer or a chat has
+    /// settled the question, take the card back with
+    /// `crew ask close [ID] --reason "..."`
     #[command(after_help = ASK_KINDS_HELP)]
     Ask {
         #[arg(short, long)]
@@ -1493,7 +1498,9 @@ Input kinds: --type <kind> right after an --input, then its options.
   bot        a bot, --many, --groups (groups too)
              answer: 라벨: bot-x (이름), group:g1 (그룹)
 
-Example: crew ask -q \"몇 명이 와요?\" -i 인원 --type number --min 1 --max 10 --unit 명";
+Example: crew ask -q \"몇 명이 와요?\" -i 인원 --type number --min 1 --max 10 --unit 명
+A follow-up: crew ask --title \"알림 · 한도 소진 표시 정하기\" -q \"표시할까요?\" -o 네 -o 아니요
+             -q \"어디에 보일까요?\" --if \"1=네\" -o \"배지: 숫자 옆\" -o \"배너: 맨 위\"";
 
 fn ask_questions(m: &ArgMatches) -> anyhow::Result<Vec<AskQuestion>> {
     enum Part {

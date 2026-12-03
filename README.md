@@ -191,6 +191,8 @@ crew tell review 방금 패치 리뷰해줘
 crew tell --now review 잠깐 멈춰. 브랜치가 바뀌었어   # 지금 턴에 끼어들기
 crew tell --fyi review 배포는 금요일에 하지 않아요      # 다음 메시지와 함께 읽는 메모, 답 없음
 crew ask -q "머지할까요?" -o 네 -o 아니요              # 사용자에게 고르기 카드
+crew ask --title "배포 · 머지 정하기" -q "머지할까요?" -o 네 -o 아니요 -q "언제?" --if "1=네" -o 지금 -o 내일
+                                                      # 제목 붙은 카드, 2번은 1번에서 "네"일 때만 물어요
 crew ask close --reason "구현이 답을 줘서 해결됨"       # 다른 곳에서 해결된 내 카드를 닫기(사유가 카드에 남아요)
 crew show src/App.tsx:42                              # 채팅 옆에 파일 열기
 crew group add --name "리뷰" --bot review --bot impl
