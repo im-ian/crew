@@ -116,7 +116,8 @@ enum Cmd {
     /// right before it. --type and the options after it set the --input right
     /// before them. --field "key=value" adds a row to the --option right
     /// before it. --optional right after an --input lets it stay empty,
-    /// anywhere else the --question. --if "N=label[,label]" asks the
+    /// anywhere else the --question. An --input beside --options may stay
+    /// empty already; --required right after it makes it to be filled. --if "N=label[,label]" asks the
     /// --question only after question N got one of those picks. --title and
     /// --about are the card's own. When another bot's answer or a chat has
     /// settled the question, take the card back with
@@ -213,6 +214,14 @@ enum Cmd {
             action = clap::ArgAction::Append
         )]
         optional: Vec<bool>,
+        /// The --input right before it has to be filled, even beside options
+        #[arg(
+            long,
+            num_args = 0,
+            default_missing_value = "true",
+            action = clap::ArgAction::Append
+        )]
+        required: Vec<bool>,
         /// A row comparing the --option right before it: "key=value"
         #[arg(long = "field", value_name = "KEY=VALUE")]
         option_fields: Vec<String>,
@@ -1585,6 +1594,7 @@ fn ask_questions(m: &ArgMatches) -> anyhow::Result<Vec<AskQuestion>> {
         Recommended,
         Multi,
         Optional,
+        Required,
     }
     fn indexed(m: &ArgMatches, id: &str) -> Vec<(usize, String)> {
         match (m.indices_of(id), m.get_many::<String>(id)) {
@@ -1614,6 +1624,9 @@ fn ask_questions(m: &ArgMatches) -> anyhow::Result<Vec<AskQuestion>> {
     }
     if let Some(at) = m.indices_of("optional") {
         parts.extend(at.map(|i| (i, Part::Optional)));
+    }
+    if let Some(at) = m.indices_of("required") {
+        parts.extend(at.map(|i| (i, Part::Required)));
     }
     parts.extend(indexed(m, "kinds").into_iter().map(|(i, v)| (i, Part::Kind(v))));
     let settings: [(&str, &'static str); 9] = [
@@ -1799,9 +1812,22 @@ fn ask_questions(m: &ArgMatches) -> anyhow::Result<Vec<AskQuestion>> {
             }
             let ask = asks.last_mut().expect("one ask");
             match ask.input_specs.last_mut().filter(|_| after_input) {
+                Some(spec) if spec.required => {
+                    anyhow::bail!("crew ask: an --input is --optional or --required, not both")
+                }
                 Some(spec) => spec.optional = true,
                 None => ask.optional = true,
             }
+            continue;
+        }
+        if let Part::Required = part {
+            let Some(spec) = asks.last_mut().and_then(|a| a.input_specs.last_mut()).filter(|_| after_input) else {
+                anyhow::bail!("crew ask: --required goes right after the --input it makes required");
+            };
+            if spec.optional {
+                anyhow::bail!("crew ask: an --input is --optional or --required, not both");
+            }
+            spec.required = true;
             continue;
         }
         if let Part::Image(src) = part {
@@ -1858,6 +1884,7 @@ fn ask_questions(m: &ArgMatches) -> anyhow::Result<Vec<AskQuestion>> {
             | Part::Image(_)
             | Part::Recommended
             | Part::Optional
+            | Part::Required
             | Part::Field(_)
             | Part::If(_)
             | Part::Kind(_)
@@ -1934,7 +1961,7 @@ fn stray_ask_flag(arg: &str) -> String {
         "-q" | "--question" | "-o" | "--option" | "-i" | "--input" | "--hint" | "--image" | "--recommended"
         | "--type" | "--min" | "--max" | "--step" | "--unit" | "--default" | "--left" | "--right" | "--ticks"
         | "--accept" | "--many" | "--groups" | "--item" | "--title" | "--about"
-        | "--optional" | "--field" | "--if" => format!(
+        | "--optional" | "--required" | "--field" | "--if" => format!(
             "crew ask: {flag} came after a plain argument; pass the question with --question too"
         ),
         _ if flag.contains("timeout") || flag.contains("time-limit") => {
@@ -2512,6 +2539,15 @@ mod tests {
             .is_err());
         let err = card(&["crew", "ask", "Q", "A", "B", "--title", "T"]).unwrap_err();
         assert!(err.to_string().contains("--title came after a plain argument"), "{err}");
+    }
+
+    #[test]
+    fn required_marks_the_input_before_it_and_only_an_input() {
+        let got = asks(&["crew", "ask", "-q", "키?", "-o", "그대로", "-o", "새로", "-i", "새 Key ID", "--required"]).unwrap();
+        assert!(got[0].input_specs[0].required && !got[0].input_specs[0].optional);
+        assert!(asks(&["crew", "ask", "-q", "Q", "-o", "A", "--required"]).is_err());
+        assert!(asks(&["crew", "ask", "-q", "Q", "-i", "칸", "--required", "--optional"]).is_err());
+        assert!(asks(&["crew", "ask", "-q", "Q", "-i", "칸", "--optional", "--required"]).is_err());
     }
 
     #[test]

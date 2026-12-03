@@ -1087,6 +1087,11 @@ pub struct InputSpec {
     /// The user may leave it empty (`--optional` after the `--input`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
+    /// The user has to fill it (`--required` after the `--input`). Without
+    /// either mark, an input beside options may stay empty, and an input on
+    /// a question with no options has to be filled.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub required: bool,
 }
 
 impl InputSpec {
