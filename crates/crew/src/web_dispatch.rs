@@ -59,6 +59,11 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let note: String = arg::<Option<String>>(&args, "note")?.unwrap_or_default();
             ok(crate::desktop::hand_off_choice(agent, message_id, to, note)?)
         }
+        "send_held_now" => {
+            let agent: String = arg(&args, "agent")?;
+            let message_id: String = arg(&args, "messageId")?;
+            ok(crate::desktop::send_held_now(agent, message_id)?)
+        }
         "undo_answer" => {
             let agent: String = arg(&args, "agent")?;
             let message_id: String = arg(&args, "messageId")?;
@@ -523,6 +528,7 @@ pub const NAMES: &[&str] = &[
     "approve_agent",
     "answer_choice",
     "undo_answer",
+    "send_held_now",
     "snooze_choice",
     "hand_off_choice",
     "secret_answer",

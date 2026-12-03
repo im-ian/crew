@@ -476,6 +476,11 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decline: Option<String>,
     },
+    /// Send an answer still held now, without waiting out the hold.
+    SendHeldNow {
+        agent: String,
+        message_id: String,
+    },
     /// Take back an answer still held, before it reaches the bot. The card
     /// opens again.
     UndoAnswer {

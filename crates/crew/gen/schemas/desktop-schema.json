@@ -279,6 +279,12 @@
           "markdownDescription": "Enables the edit_routine command without any pre-configured scope."
         },
         {
+          "description": "Enables the file_stamp command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-file-stamp",
+          "markdownDescription": "Enables the file_stamp command without any pre-configured scope."
+        },
+        {
           "description": "Enables the file_states command without any pre-configured scope.",
           "type": "string",
           "const": "allow-file-states",
@@ -651,6 +657,12 @@
           "markdownDescription": "Enables the secret_update command without any pre-configured scope."
         },
         {
+          "description": "Enables the send_held_now command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-send-held-now",
+          "markdownDescription": "Enables the send_held_now command without any pre-configured scope."
+        },
+        {
           "description": "Enables the send_message command without any pre-configured scope.",
           "type": "string",
           "const": "allow-send-message",
@@ -901,6 +913,12 @@
           "type": "string",
           "const": "deny-edit-routine",
           "markdownDescription": "Denies the edit_routine command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the file_stamp command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-file-stamp",
+          "markdownDescription": "Denies the file_stamp command without any pre-configured scope."
         },
         {
           "description": "Denies the file_states command without any pre-configured scope.",
@@ -1273,6 +1291,12 @@
           "type": "string",
           "const": "deny-secret-update",
           "markdownDescription": "Denies the secret_update command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the send_held_now command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-send-held-now",
+          "markdownDescription": "Denies the send_held_now command without any pre-configured scope."
         },
         {
           "description": "Denies the send_message command without any pre-configured scope.",

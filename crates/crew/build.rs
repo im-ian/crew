@@ -17,6 +17,7 @@ fn main() {
             "approve_agent",
             "answer_choice",
             "undo_answer",
+            "send_held_now",
             "snooze_choice",
             "hand_off_choice",
             "secret_answer",
