@@ -730,6 +730,7 @@ mod tests {
             let card = |secret: bool| ChoiceCard {
                 id: "c".into(),
                 state: ChoiceState::Pending,
+                closed_by_bot: None,
                 questions: vec![crate::protocol::ChoiceQuestion {
                     question: "Q".into(),
                     header: None,

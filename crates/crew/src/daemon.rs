@@ -1939,6 +1939,75 @@ fn use_line(how: &str, target: &str, command: &str) -> crate::protocol::SecretUs
     }
 }
 
+/// A bot takes back its own question card (`crew ask close`). `id` names it;
+/// with none, the bot's one open card, or the newest of several when `last`.
+/// The card is closed with the reason, a `crew ask` still waiting on it ends
+/// saying so, and a user's late answer is refused. Returns the card's id and
+/// its first question.
+fn ask_close(
+    agent: &str,
+    id: Option<&str>,
+    last: bool,
+    reason: &str,
+) -> anyhow::Result<(String, String)> {
+    use crate::protocol::ChoiceState;
+    if !known_agent(agent) {
+        anyhow::bail!("unknown agent {agent}");
+    }
+    let reason = reason.trim();
+    if reason.is_empty() {
+        anyhow::bail!("say why the card is closed: --reason \"...\"");
+    }
+    let first = |c: &crate::protocol::ChoiceCard| {
+        c.questions.first().map(|q| q.question.clone()).unwrap_or_default()
+    };
+    let card = match id.map(str::trim).filter(|id| !id.is_empty()) {
+        Some(id) => {
+            let mine = crate::transcript::messages(agent)
+                .into_iter()
+                .filter_map(|m| m.choice)
+                .find(|c| c.id == id);
+            match mine {
+                None => anyhow::bail!("no question card {id} in your chat"),
+                Some(c) if c.state == ChoiceState::Answered => {
+                    anyhow::bail!("that card was already answered")
+                }
+                Some(c) if c.state == ChoiceState::Closed => {
+                    anyhow::bail!("that card is already closed")
+                }
+                Some(c) => c,
+            }
+        }
+        None => {
+            let mut open = crate::transcript::pending_choices(agent);
+            match open.len() {
+                0 => anyhow::bail!("you have no open question card"),
+                1 => open.remove(0),
+                _ if last => open.pop().expect("several"),
+                n => {
+                    let list: Vec<String> = open
+                        .iter()
+                        .map(|c| format!("  {}  {}", c.id, first(c)))
+                        .collect();
+                    anyhow::bail!(
+                        "{n} cards are open. Name one (`crew ask close <id>`) or take the newest (`--last`):\n{}",
+                        list.join("\n")
+                    );
+                }
+            }
+        }
+    };
+    let Some(updated) = crate::transcript::close_choice_by_bot(agent, &card.id, reason) else {
+        anyhow::bail!("that card is no longer open");
+    };
+    if let Some(tx) = take_ask(&updated.id) {
+        let _ = tx.send(Event::Error {
+            message: format!("The question card was closed: {reason}"),
+        });
+    }
+    Ok((updated.id.clone(), first(&updated)))
+}
+
 fn drop_ask(choice_id: &str) {
     let _ = ask_waiters().lock().ok().map(|mut m| m.remove(choice_id));
 }
@@ -1991,6 +2060,9 @@ fn answer_choice(
         anyhow::bail!("no choice on that message");
     };
     if card.state != crate::protocol::ChoiceState::Pending {
+        if card.closed_by_bot.is_some() {
+            anyhow::bail!("the bot closed this card");
+        }
         anyhow::bail!("choice already resolved");
     }
     // Checked and copied before anything is answered, so a refused photo
@@ -5172,6 +5244,17 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
         }
         Request::ShowFile { agent, path } => match show_file(&agent, &path) {
             Ok(()) => vec![Event::Ok],
+            Err(err) => vec![Event::Error {
+                message: err.to_string(),
+            }],
+        },
+        Request::AskClose {
+            agent,
+            id,
+            last,
+            reason,
+        } => match ask_close(&agent, id.as_deref(), last, &reason) {
+            Ok((id, question)) => vec![Event::AskClosed { id, question }],
             Err(err) => vec![Event::Error {
                 message: err.to_string(),
             }],
@@ -11353,6 +11436,115 @@ exec sleep 5"#,
             clear_inbox(&bot);
             take_origin(&bot);
             remove_agent(&bot).unwrap();
+        });
+    }
+
+    fn one_ask(q: &str) -> Vec<AskQuestion> {
+        vec![AskQuestion {
+            question: q.into(),
+            options: vec!["A".into(), "B".into()],
+            ..AskQuestion::default()
+        }]
+    }
+
+    fn card_state(bot: &str, id: &str) -> crate::protocol::ChoiceCard {
+        crate::transcript::messages(bot)
+            .into_iter()
+            .filter_map(|m| m.choice)
+            .find(|c| c.id == id)
+            .expect("the card is in the chat")
+    }
+
+    /// A bot takes back its own card: it shows closed with the reason, the
+    /// `crew ask` still waiting on it ends saying so, the user's late answer
+    /// is refused, and the question can be asked again.
+    #[test]
+    fn a_bot_closes_its_own_open_card() {
+        paths::testing::with_home("ask-close", || {
+            paths::write_notifications_enabled(false);
+            let bot = test_id("closer");
+            claude_bot(&bot);
+            let (id, mut rx) = start_ask(&bot, &one_ask("누가 맡을까요?")).unwrap();
+            assert_eq!(crate::transcript::pending_choices(&bot).len(), 1);
+
+            let (closed, question) = ask_close(&bot, None, false, " 구현이 답을 줘서 해결됨 ").unwrap();
+            assert_eq!((closed.as_str(), question.as_str()), (id.as_str(), "누가 맡을까요?"));
+            let card = card_state(&bot, &id);
+            assert_eq!(card.state, crate::protocol::ChoiceState::Closed);
+            assert_eq!(card.closed_by_bot.unwrap().reason, "구현이 답을 줘서 해결됨");
+            // Nothing waits on it any more: not a notice, not ⌘G, not a push.
+            assert!(crate::transcript::pending_choices(&bot).is_empty());
+            assert!(!crate::transcript::has_pending_question(&bot, "누가 맡을까요?"));
+
+            match rx.try_recv().expect("the waiting ask hears it") {
+                Event::Error { message } => assert!(message.contains("구현이 답을 줘서 해결됨"), "{message}"),
+                other => panic!("unexpected {other:?}"),
+            }
+
+            // The user answering it afterwards is refused, and nothing reaches the bot.
+            let msg = crate::transcript::messages(&bot)
+                .into_iter()
+                .find(|m| m.choice.as_ref().is_some_and(|c| c.id == id))
+                .unwrap();
+            let err = answer_choice(&bot, &msg.id, vec![vec!["A".into()]], vec![], vec![], false, vec![], vec![])
+                .unwrap_err();
+            assert!(err.to_string().contains("the bot closed this card"), "{err}");
+            assert!(inbox_is_empty(&bot));
+
+            // The same question may be asked again.
+            assert!(start_ask(&bot, &one_ask("누가 맡을까요?")).is_ok());
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// With several open cards a bare close does not guess: it lists them. An id
+    /// closes that one; `--last` the newest. Only a bot's own pending card counts.
+    #[test]
+    fn closing_a_card_names_it_when_there_are_several_and_only_takes_own_pending_ones() {
+        paths::testing::with_home("ask-close-many", || {
+            paths::write_notifications_enabled(false);
+            let [bot, other] = ["closer-a", "closer-b"].map(test_id);
+            claude_bot(&bot);
+            claude_bot(&other);
+            let (first, _rx1) = start_ask(&bot, &one_ask("첫째?")).unwrap();
+            let (second, _rx2) = start_ask(&bot, &one_ask("둘째?")).unwrap();
+            let (theirs, _rx3) = start_ask(&other, &one_ask("남의 것?")).unwrap();
+
+            let err = ask_close(&bot, None, false, "해결").unwrap_err().to_string();
+            assert!(err.contains(&first) && err.contains(&second) && err.contains("첫째?"), "{err}");
+            assert!(!err.contains(&theirs), "{err}");
+            assert_eq!(crate::transcript::pending_choices(&bot).len(), 2, "nothing was closed");
+
+            // Another bot's card, by id, is not there for this bot.
+            let err = ask_close(&bot, Some(&theirs), false, "해결").unwrap_err().to_string();
+            assert!(err.contains("no question card"), "{err}");
+            assert_eq!(card_state(&other, &theirs).state, crate::protocol::ChoiceState::Pending);
+
+            // The newest, then the named one.
+            assert_eq!(ask_close(&bot, None, true, "해결").unwrap().0, second);
+            assert_eq!(ask_close(&bot, Some(&first), false, "해결").unwrap().0, first);
+
+            // Already closed, already answered, nothing open, no reason.
+            let err = ask_close(&bot, Some(&first), false, "또").unwrap_err().to_string();
+            assert!(err.contains("already closed"), "{err}");
+            let err = ask_close(&bot, None, false, "또").unwrap_err().to_string();
+            assert!(err.contains("no open question card"), "{err}");
+            let msg = crate::transcript::messages(&other)
+                .into_iter()
+                .find(|m| m.choice.as_ref().is_some_and(|c| c.id == theirs))
+                .unwrap();
+            answer_choice(&other, &msg.id, vec![vec!["A".into()]], vec![], vec![], false, vec![], vec![]).ok();
+            let err = ask_close(&other, Some(&theirs), false, "해결").unwrap_err().to_string();
+            assert!(err.contains("already answered"), "{err}");
+            let (again, _rx4) = start_ask(&other, &one_ask("다시?")).unwrap();
+            let err = ask_close(&other, Some(&again), false, "  ").unwrap_err().to_string();
+            assert!(err.contains("--reason"), "{err}");
+            assert_eq!(card_state(&other, &again).state, crate::protocol::ChoiceState::Pending);
+
+            for id in [&bot, &other] {
+                clear_inbox(id);
+                remove_agent(id).unwrap();
+            }
         });
     }
 

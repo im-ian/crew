@@ -1621,6 +1621,45 @@ pub fn choice_by_message(key: &str, message_id: &str) -> Option<ChatMessage> {
         .find(|m| m.id == message_id && m.choice.is_some())
 }
 
+/// `agent`'s question cards that nobody has answered, oldest first.
+pub fn pending_choices(agent: &str) -> Vec<ChoiceCard> {
+    messages(agent)
+        .into_iter()
+        .filter_map(|m| m.choice)
+        .filter(|c| c.state == ChoiceState::Pending)
+        .collect()
+}
+
+/// The bot that asked takes its card back: it is closed, with the reason it
+/// gave. Only a card in `agent`'s own chat that is still waiting; `None`
+/// when there is none.
+pub fn close_choice_by_bot(agent: &str, choice_id: &str, reason: &str) -> Option<ChoiceCard> {
+    let mut closed: Option<(ChoiceCard, ChatMessage)> = None;
+    if let Ok(mut map) = chats().lock() {
+        if let Some(chat) = map.get_mut(agent) {
+            for m in chat.messages.iter_mut() {
+                let Some(card) = m.choice.as_mut() else {
+                    continue;
+                };
+                if card.id != choice_id || card.state != ChoiceState::Pending {
+                    continue;
+                }
+                card.state = ChoiceState::Closed;
+                card.closed_by_bot = Some(crate::protocol::BotClosed {
+                    reason: reason.to_string(),
+                });
+                closed = Some((card.clone(), m.clone()));
+            }
+            if closed.is_some() {
+                persist(agent, chat);
+            }
+        }
+    }
+    let (card, msg) = closed?;
+    emit_row(agent, msg);
+    Some(card)
+}
+
 pub fn close_pending_choices(agent: &str) -> Vec<String> {
     let ids: Vec<String> = messages(agent)
         .into_iter()

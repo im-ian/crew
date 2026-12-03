@@ -61,6 +61,7 @@ pub fn card_from_asks(asks: &[AskQuestion]) -> anyhow::Result<ChoiceCard> {
         id: String::new(),
         questions,
         state: ChoiceState::Pending,
+        closed_by_bot: None,
     })
 }
 
@@ -668,6 +669,7 @@ fn from_value(v: &Value) -> Option<ChoiceCard> {
         id: String::new(),
         questions: parsed,
         state: ChoiceState::Pending,
+        closed_by_bot: None,
     })
 }
 
@@ -930,6 +932,7 @@ fn split_lettered(text: &str) -> Option<(String, ChoiceCard)> {
                 other: String::new(),
             }],
             state: ChoiceState::Pending,
+            closed_by_bot: None,
         },
     ))
 }

@@ -2611,6 +2611,12 @@ export function ChoiceCard({
             <span className="choice-closed">{t("thread.choiceClosed")}</span>
           ) : null}
         </div>
+        {first && card.state === "closed" && card.closed_by_bot ? (
+          <p className="choice-closed-note">
+            {t("thread.choiceClosedByBot")}
+            {card.closed_by_bot.reason ? ` · ${card.closed_by_bot.reason}` : ""}
+          </p>
+        ) : null}
         {hint && card.state !== "closed" ? (
           <MdBody className="choice-hint md" text={hint} agents={NO_AGENTS} />
         ) : null}
