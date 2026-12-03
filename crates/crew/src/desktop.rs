@@ -170,6 +170,26 @@ pub(crate) fn snooze_choice(
 }
 
 #[tauri::command(async)]
+pub(crate) fn hand_off_choice(
+    agent: String,
+    message_id: String,
+    to: String,
+    note: String,
+) -> Result<(), String> {
+    match client::rpc(Request::HandOffChoice {
+        agent,
+        message_id,
+        to,
+        note,
+    }) {
+        Ok(Event::Ok) => Ok(()),
+        Ok(Event::Error { message }) => Err(message),
+        Ok(_) => Err("unexpected daemon response".into()),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+#[tauri::command(async)]
 pub(crate) fn undo_answer(agent: String, message_id: String) -> Result<(), String> {
     match client::rpc(Request::UndoAnswer { agent, message_id }) {
         Ok(Event::Ok) => Ok(()),
@@ -1822,6 +1842,7 @@ pub fn run() -> anyhow::Result<()> {
             answer_choice,
             undo_answer,
             snooze_choice,
+            hand_off_choice,
             secret_answer,
             secret_list,
             secret_forget,

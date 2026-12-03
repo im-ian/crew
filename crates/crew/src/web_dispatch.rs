@@ -52,6 +52,13 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let when: String = arg::<Option<String>>(&args, "when")?.unwrap_or_default();
             ok(crate::desktop::snooze_choice(agent, message_id, until, when)?)
         }
+        "hand_off_choice" => {
+            let agent: String = arg(&args, "agent")?;
+            let message_id: String = arg(&args, "messageId")?;
+            let to: String = arg::<Option<String>>(&args, "to")?.unwrap_or_default();
+            let note: String = arg::<Option<String>>(&args, "note")?.unwrap_or_default();
+            ok(crate::desktop::hand_off_choice(agent, message_id, to, note)?)
+        }
         "undo_answer" => {
             let agent: String = arg(&args, "agent")?;
             let message_id: String = arg(&args, "messageId")?;
@@ -511,6 +518,7 @@ pub const NAMES: &[&str] = &[
     "answer_choice",
     "undo_answer",
     "snooze_choice",
+    "hand_off_choice",
     "secret_answer",
     "secret_list",
     "secret_forget",
