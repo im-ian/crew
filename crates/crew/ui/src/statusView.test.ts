@@ -169,3 +169,29 @@ describe("a waited-on bot asking the user", () => {
     expect(statusView(bot({ waiting_on: ["designer"] }), NOW, ko)?.text).toBe("기다리는 중");
   });
 });
+
+describe("a bot out of its AI's plan", () => {
+  const asleep = bot({ asleep: { cli: "grok", until: 1_000_000_000 + 3600 } });
+
+  it("says it sleeps, which AI, and when it ends: and that is what tells it from an exited bot", () => {
+    const view = statusView(asleep, NOW, ko);
+    expect(view?.tone).toBe("asleep");
+    expect(view?.text).toMatch(/^잠듦 · grok 한도 · \d{2}:\d{2}에 풀림$|^잠듦 · grok 한도 · \d+\/\d+ \d{2}:\d{2}에 풀림$/);
+    expect(statusView(bot({ status: "exited" }), NOW, ko)?.text).toBe("종료됨");
+    expect(briefStatus(asleep, ko).tone).toBe("asleep");
+  });
+
+  it("is silent about it when the bot is busy: what it does comes first", () => {
+    expect(statusView({ ...asleep, status: "working" }, NOW, ko)?.tone).toBe("working");
+    expect(statusView({ ...asleep, status: "blocked" }, NOW, ko)?.tone).toBe("blocked");
+    expect(statusView({ ...asleep, status: "exited" }, NOW, ko)?.tone).toBe("exited");
+  });
+
+  it("names the AI that covers it", () => {
+    const covered = bot({ covered: { from: "grok", to: "claude" } });
+    expect(statusView(covered, NOW, ko)).toEqual({ tone: "covered", text: "grok 한도 → claude로 대체 중" });
+    expect(statusView(covered, NOW, translate.bind(null, "en") as typeof ko, "en")?.text).toBe(
+      "grok limit → running on claude",
+    );
+  });
+});

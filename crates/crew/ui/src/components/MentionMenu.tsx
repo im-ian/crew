@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, type CSSProperties } from "react";
 import { useBotLabel, useLabelGroups } from "../BotLabelContext";
 import { useT } from "../LocaleContext";
+import { asleepOf, restTag } from "../rest";
 import { groupLead } from "../groups";
 import { Hash, Star } from "../icons";
 import type { AgentInfo, Group } from "../types";
@@ -73,7 +74,9 @@ export function MentionMenu({
             type="button"
             role="option"
             aria-selected={i === active}
-            className={"mention-item" + (i === active ? " active" : "")}
+            className={
+              "mention-item" + (i === active ? " active" : "") + (asleepOf(a) ? " is-asleep" : "")
+            }
             onMouseDown={(e) => {
               e.preventDefault();
               onPick(a);
@@ -86,6 +89,7 @@ export function MentionMenu({
               src={a.avatar}
               shape={a.avatar_shape}
               color={a.avatar_color}
+              asleep={!!asleepOf(a)}
             />
             {leads.has(a.id) ? (
               <span className="lead-mark mention-lead" aria-hidden>
@@ -94,6 +98,9 @@ export function MentionMenu({
             ) : null}
             <span className="mention-name">{labelOf(a)}</span>
             {leads.has(a.id) ? <span className="sr-only">{t("sidebar.groupLead")}</span> : null}
+            {restTag(a, t) ? (
+              <span className={"mention-rest" + (asleepOf(a) ? "" : " is-covered")}>{restTag(a, t)}</span>
+            ) : null}
           </button>
         </Fragment>
       ))}

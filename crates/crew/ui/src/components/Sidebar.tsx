@@ -56,6 +56,7 @@ import { botLabel, botSearchText } from "../botLabel";
 import { listedHits, matchRuns } from "../searchView";
 import { PlanUsageButton } from "./PlanUsageBar";
 import { WaitTag } from "./WaitingOn";
+import { asleepLine, asleepOf, coveredLine, coveredOf } from "../rest";
 import { waitingFailed, waitingOn } from "../statusView";
 import {
   ChevronDown,
@@ -121,7 +122,7 @@ function applyRail(px: number) {
   document.documentElement.style.setProperty("--rail-w", `${px}px`);
 }
 
-type RailItem = {
+export type RailItem = {
   key: string;
   kind: Kind;
   id: string;
@@ -1756,7 +1757,7 @@ function SearchHitRow({
   );
 }
 
-function ItemRow({
+export function ItemRow({
   item,
   agents,
   compact,
@@ -1818,6 +1819,16 @@ function ItemRow({
   // greys out for it.
   const exited = a?.status === "exited";
   const waits = waitingOn(a);
+  // Out of its plan: the face sleeps, the row goes translucent, and the line
+  // under the name says which AI and when it ends. Covered by another AI it
+  // stays awake, with that AI's mark on its face and the same kind of line.
+  const asleep = asleepOf(a);
+  const covered = coveredOf(a);
+  const restLine = asleep
+    ? asleepLine(asleep, t)
+    : covered
+      ? coveredLine(covered, t, locale)
+      : "";
   const face = (
     <Avatar
       id={item.id}
@@ -1827,10 +1838,15 @@ function ItemRow({
       color={a?.avatar_color}
       badge={(lead && compact && exited ? undefined : a?.status) || undefined}
       status={a?.status}
+      asleep={!!asleep}
       waiting={waits.length > 0}
       overlay={
         remote ? (
           <span className={"badge remote-dot" + (online ? " is-on" : "")} />
+        ) : covered && !(lead && compact) ? (
+          <span className="cover-chip" aria-hidden>
+            {covered.to.slice(0, 1).toUpperCase()}
+          </span>
         ) : lead && compact ? (
           // The folded rail has no name to put the star beside.
           <span
@@ -1909,7 +1925,9 @@ function ItemRow({
             </time>
           ) : null}
         </div>
-        {item.preview ? (
+        {restLine ? (
+          <div className={"agent-preview rest-line" + (asleep ? " is-asleep" : " is-covered")}>{restLine}</div>
+        ) : item.preview ? (
           <div className="agent-preview">
             {/* The preview is this bot's chat, so its group is the one left off. */}
             <BotLabelProvider viewer={item.id}>
@@ -1927,6 +1945,7 @@ function ItemRow({
     (lead ? ` · ${t("sidebar.groupLead")}` : "") +
     (repLabel ? ` · ${repLabel}` : "") +
     (watches ? ` · ${t("sidebar.watchCount", { count: watches })}` : "") +
+    (restLine ? ` · ${restLine}` : "") +
     (drafting ? ` · ${t("sidebar.draft")}` : "");
   if (ghost) {
     return (
@@ -1941,6 +1960,7 @@ function ItemRow({
     (active ? " active" : shown ? " in-split" : "") +
     (unread ? " unread" : "") +
     (dragging ? " dragging" : "") +
+    (asleep ? " is-asleep" : "") +
     (online ? "" : " is-offline");
   const rowTitle = compact ? label : remote ? `${a?.remote}/${item.name}` : undefined;
   const onRowContext = (e: MouseEvent) => {

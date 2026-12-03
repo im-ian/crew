@@ -29,6 +29,11 @@ type Props = {
    * plays it (`.avatar-face.is-waiting`); the avatar itself adds nothing.
    */
   waiting?: boolean;
+  /**
+   * Its CLI used up its plan and it has no turn (`asleepOf`): the face of an
+   * exited bot, so it sleeps, and the avatar goes translucent. It gets no dot.
+   */
+  asleep?: boolean;
   /** Holds one working look. Only the catalog pages set it, the app draws one itself. */
   workLook?: WorkLook | null;
 };
@@ -93,6 +98,7 @@ export function Avatar({
   lookAtCaret = false,
   workLook = null,
   waiting = false,
+  asleep = false,
 }: Props) {
   const [broken, setBroken] = useState(false);
   useEffect(() => {
@@ -101,7 +107,7 @@ export function Avatar({
   const showImg = !!src && !broken;
   const showFace = !showImg && !letter;
   const face = showFace ? resolveFace(id, shape, color) : null;
-  const live = faceStatus(status, badge);
+  const live = asleep ? "exited" : faceStatus(status, badge);
   const drawn = useWorkLook(live === "working", id);
   const signal = useBotSignal(id);
   const lookAt = useCaret(lookAtCaret && showFace);
@@ -120,6 +126,7 @@ export function Avatar({
     showFace ? "has-face" : "",
     live === "working" ? "is-working" : "",
     live === "blocked" ? "is-blocked" : "",
+    asleep ? "is-asleep" : "",
     className,
   ]
     .filter(Boolean)
@@ -152,7 +159,7 @@ export function Avatar({
         <span className="avatar-letter">{letter || initialOf(name)}</span>
       ) : null}
       <StatusOrbit status={live} half="front" />
-      {statusDot(badge)}
+      {asleep ? null : statusDot(badge)}
       {overlay}
     </>
   );

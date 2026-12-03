@@ -171,7 +171,22 @@ export type AgentInfo = {
    * said. It was told so and not woken. Absent when none failed.
    */
   waiting_failed?: string[];
+  /**
+   * Its CLI is out of its plan, it has no turn, and no other AI on the list
+   * is free to take one: it rests until the limit is over.
+   */
+  asleep?: Asleep;
+  /** Its CLI is out of its plan, and its next turn runs on another AI. */
+  covered?: Covered;
+  /** Lines held for it to send once its CLI's limit is over. Not in the chat yet. */
+  held?: HeldLine[];
 };
+
+/** The CLI's program name (`grok`), and when its plan resets in unix seconds, if it said. */
+export type Asleep = { cli: string; until?: number };
+export type Covered = { from: string; to: string; until?: number };
+/** A line the user typed for a sleeping bot, kept to send when it wakes. `id` is the row it takes in the chat once sent. */
+export type HeldLine = { id: string; text: string; at: number };
 
 /** One task a bot left running after it answered. */
 export type Watch = {

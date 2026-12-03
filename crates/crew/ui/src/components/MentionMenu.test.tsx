@@ -90,3 +90,31 @@ describe("the @ menu's group lead", () => {
     expect(document.querySelector(".mention-item .sr-only")).toBeNull();
   });
 });
+
+describe("the @ menu's bots that are out of their AI's plan", () => {
+  const sleeper = { ...bot("zzz", "잠든 봇"), status: "idle", asleep: { cli: "grok", until: Math.floor(new Date(2099, 0, 1, 15, 0).getTime() / 1000) } } as AgentInfo;
+  const stand = { ...bot("std", "대체 중"), status: "idle", covered: { from: "grok", to: "claude" } } as AgentInfo;
+  const awake = bot("awake", "깨어 있는 봇");
+
+  it("dims a sleeping bot's row, sleeps its face, and says when it wakes", () => {
+    mount(<MentionMenu bots={[awake, sleeper, stand]} active={0} onPick={() => {}} />);
+    const [a, s, c] = rows();
+    expect(a.classList.contains("is-asleep")).toBe(false);
+    expect(a.querySelector(".mention-rest")).toBeNull();
+    expect(s.classList.contains("is-asleep")).toBe(true);
+    expect(s.querySelector(".avatar")?.classList.contains("is-asleep")).toBe(true);
+    expect(s.querySelector(".mention-rest")?.textContent).toBe("1/1 15:00에 풀림");
+    // Covered by another AI it is awake and says who stands in.
+    expect(c.classList.contains("is-asleep")).toBe(false);
+    expect(c.querySelector(".mention-rest.is-covered")?.textContent).toBe("claude로 대체");
+  });
+
+  it("still offers the sleeping bot: it is picked like any other", () => {
+    const onPick = vi.fn();
+    mount(<MentionMenu bots={[sleeper]} active={0} onPick={onPick} />);
+    act(() => {
+      rows()[0].dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    });
+    expect(onPick).toHaveBeenCalledWith(sleeper);
+  });
+});
