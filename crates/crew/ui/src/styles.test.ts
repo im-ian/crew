@@ -111,6 +111,28 @@ describe("styles.css", () => {
     const reduced = source.slice(source.indexOf("@media (prefers-reduced-motion: reduce)", source.indexOf("@keyframes avatar-snooze")));
     expect(reduced.slice(0, reduced.indexOf("}"))).toContain(".avatar-face.is-success,");
   });
+  it("fills a question card to the message column through 820px, then stops at 640px", () => {
+    // The thread is already the column's container, so a side panel or a split
+    // measures that column and not the window.
+    expect(source).toMatch(/\.thread\s*\{[^}]*container-type:\s*inline-size/);
+    expect(source).toMatch(/\.choice-card\s*\{[^}]*max-width:\s*min\(100%,\s*640px\)/);
+    expect(source).toMatch(/\.choice-stack\s*\{[^}]*max-width:\s*min\(100%,\s*640px\)/);
+    expect(source).not.toMatch(/\.choice-card\s*\{[^}]*560px/);
+    expect(source).not.toMatch(/\.choice-stack\s*\{[^}]*560px/);
+    const at = source.indexOf("@container (max-width: 820px)");
+    expect(at).toBeGreaterThan(0);
+    const narrow = source.slice(at, at + 800);
+    expect(narrow).toContain(".thread .channel-msg:has(.choice-card)");
+    expect(narrow).toContain(".choice-stack");
+    expect(narrow).toMatch(/width:\s*100%/);
+    expect(narrow).toMatch(/max-width:\s*none/);
+    // A phone column is under 820px, so the container rule fills it. The phone
+    // block does not put the 560px cap back.
+    const phone = source.slice(source.indexOf("@media (max-width: 640px), (hover: none) and (max-height: 500px) {\n  :root {"));
+    expect(phone).not.toMatch(/\.choice-card[^{]*\{[^}]*560px/);
+    expect(phone).not.toMatch(/\.choice-stack[^{]*\{[^}]*560px/);
+  });
+
   it("keeps the lead's star whole in the @ menu when a long name is cut", () => {
     expect(source).toMatch(/\.lead-mark\s*\{[^}]*flex-shrink:\s*0/);
     expect(source).toMatch(/\.mention-name\s*\{[^}]*text-overflow:\s*ellipsis/);

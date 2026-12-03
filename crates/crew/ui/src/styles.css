@@ -3251,11 +3251,12 @@ button.sys-note:focus-visible {
 .choice-card {
   margin-top: var(--space-8);
   /* max-content tells the message how wide the options want to be; the
-     clamp below then fills the message up to 560px. A bare percentage width
-     counts as nothing there, so long options stayed at the minimum. */
+     clamp below then fills the message up to 640px. A bare percentage width
+     counts as nothing there, so long options stayed at the minimum.
+     A message column of 820px or less drops the clamp (below). */
   width: max-content;
-  min-width: min(100%, 560px);
-  max-width: min(100%, 560px);
+  min-width: min(100%, 640px);
+  max-width: min(100%, 640px);
   border: 1px solid var(--line);
   border-radius: var(--radius-xl);
   background: var(--elevated);
@@ -3272,9 +3273,27 @@ button.sys-note:focus-visible {
   /* The same clamp as the card, so the edges behind it stay its width when
      a long answer on the summary step asks the message to grow. */
   width: max-content;
-  min-width: min(100%, 560px);
-  max-width: min(100%, 560px);
+  min-width: min(100%, 640px);
+  max-width: min(100%, 640px);
   padding-bottom: calc(var(--behind, 0) * 6px);
+}
+/* The column is already a container (.thread; a peeked row is a nearer one),
+   so this follows the message column, not the window. At 820px and under, a
+   question, an answered card, a secret card and a stack fill the column
+   beside the avatar. A comparison card drawn as .choice-card follows too.
+   Wider than that, the 640px clamp above stays and bubbles keep their width. */
+@container (max-width: 820px) {
+  .thread .channel-msg:has(.choice-card) {
+    flex: 1 1 auto;
+    max-width: none;
+    min-width: 0;
+  }
+  .choice-card,
+  .choice-stack {
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+  }
 }
 .choice-stack[data-behind="1"] { --behind: 1; }
 .choice-stack[data-behind="2"] { --behind: 2; }
