@@ -55,6 +55,13 @@ import {
   toggleLeadKept,
   type LeadKept,
 } from "./leadGroup";
+import {
+  dropPaneWidth,
+  PaneWidthContext,
+  setPaneWidth,
+  type PaneWidth,
+  type PaneWidths,
+} from "./paneWidth";
 import { X } from "./icons";
 import type { TFn } from "./i18n";
 import { focusComposerOnTab, isTypingTarget, shortcutId, tabPlace } from "./shortcuts";
@@ -246,6 +253,31 @@ export function App() {
     crew.selectedKind === "agent"
       ? shownLeadGroup(leadKept, crew.groups, crew.selected, !!file || !!peek)
       : null;
+  // The width each bot's panel was dragged to, until the user closes that
+  // panel. Another chat, another file or a smaller window does not drop it.
+  const [paneWidths, setPaneWidths] = useState<PaneWidths>({});
+  const widthBot = crew.selectedKind === "agent" ? crew.selected : null;
+  const paneWidth = useMemo<PaneWidth | null>(
+    () =>
+      widthBot
+        ? {
+            bot: widthBot,
+            width: paneWidths[widthBot] ?? null,
+            set: (px) => setPaneWidths((w) => setPaneWidth(w, widthBot, px)),
+          }
+        : null,
+    [widthBot, paneWidths],
+  );
+  const closing = useRef<{ bot: string | null; leadBehind: boolean }>({ bot: null, leadBehind: false });
+  closing.current = {
+    bot: widthBot,
+    leadBehind: !!(widthBot && shownLeadGroup(leadKept, crew.groups, widthBot, false)),
+  };
+  /** The user closed a file or a side chat. With no group pane under it, the panel is gone, and its width with it. */
+  const forgetPaneWidth = useCallback(() => {
+    const { bot, leadBehind } = closing.current;
+    if (bot && !leadBehind) setPaneWidths((w) => dropPaneWidth(w, bot));
+  }, []);
   const leadOpen = !!(paneGroup && crew.currentAgent);
   const leadPane = leadOpen ? crew.selected : null;
   const current = file ? file.list[file.at] ?? null : null;
@@ -574,6 +606,7 @@ export function App() {
   }
 
   function togglePeek(peer: string, focus: string[] = []) {
+    if (peek && peek.peer === peer && peek.focus[0] === focus[0]) forgetPaneWidth();
     setFile(null);
     setPeek((cur) =>
       cur && cur.peer === peer && cur.focus[0] === focus[0]
@@ -689,6 +722,7 @@ export function App() {
         if (peek || file) {
           setPeek(null);
           setFile(null);
+          forgetPaneWidth();
         } else if (leadPane) {
           closeLeadPane(leadPane);
         }
@@ -787,10 +821,12 @@ export function App() {
     setPeek(null);
     setFile(null);
     setLeadKept((kept) => toggleLeadKept(kept, crew.groups, id, leadPane === id));
+    if (leadPane === id) setPaneWidths((w) => dropPaneWidth(w, id));
   }
 
   function closeLeadPane(id: string) {
     setLeadKept((kept) => dropLeadKept(kept, id));
+    setPaneWidths((w) => dropPaneWidth(w, id));
   }
 
   /** The header's group button, for a bot that leads its sidebar group. */
@@ -1155,8 +1191,15 @@ export function App() {
             files={file.list}
             at={file.at}
             onPick={(at) => setFile((cur) => (cur ? { ...cur, at } : cur))}
-            onCloseTab={(at) => setFile((cur) => (cur ? closeFileTab(cur, at) : cur))}
-            onClose={() => setFile(null)}
+            onCloseTab={(at) => {
+              const next = closeFileTab(file, at);
+              setFile(next);
+              if (!next) forgetPaneWidth();
+            }}
+            onClose={() => {
+              setFile(null);
+              forgetPaneWidth();
+            }}
           />
         ) : null}
         {peek && crew.currentAgent ? (
@@ -1167,7 +1210,10 @@ export function App() {
             self={crew.currentAgent}
             messages={crew.messages}
             agents={crew.agents}
-            onClose={() => setPeek(null)}
+            onClose={() => {
+              setPeek(null);
+              forgetPaneWidth();
+            }}
           />
         ) : null}
       </main>
@@ -1369,7 +1415,7 @@ export function App() {
       viewer={crew.selectedKind === "agent" ? crew.selected : null}
     >
       <FileOpenContext.Provider value={fileCtx}>
-        {app}
+        <PaneWidthContext.Provider value={paneWidth}>{app}</PaneWidthContext.Provider>
       </FileOpenContext.Provider>
     </BotLabelProvider>
   );
