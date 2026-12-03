@@ -286,7 +286,8 @@ describe("a sent answer on its way", () => {
   it("opens again with what was sent while it waits in line, and sends the change", () => {
     const onAnswer = vi.fn();
     mount(<ChoiceCard card={sent({ delivery: "queued", answer_row: "r1" })} agents={bots} asker="bot-1" onAnswer={onAnswer} answerWaiting />);
-    expect(status()).toContain("설계자에게 아직 안 갔어요");
+    expect(status()).toContain("진행 중인 작업이 완료되면 질문 카드를 확인할게요");
+    expect(host!.querySelector(".choice-status-btn")?.textContent).toBe("수정");
     click(".choice-status-btn");
     expect(host!.querySelector(".choice-option.is-on .choice-label")?.textContent).toBe("새로 짜기");
     expect(host!.querySelector(".choice-x")).toBeNull();
@@ -301,7 +302,7 @@ describe("a sent answer on its way", () => {
     mount(<ChoiceCard card={sent({ delivery: "queued", answer_row: "r1" })} agents={bots} asker="bot-1" onAnswer={vi.fn()} answerWaiting />);
     click(".choice-status-btn");
     click(".choice-status-btn.is-plain");
-    expect(status()).toContain("아직 안 갔어요");
+    expect(status()).toContain("진행 중인 작업이 완료되면");
   });
 
   it("says read only after it was seen on its way", () => {
@@ -310,7 +311,7 @@ describe("a sent answer on its way", () => {
     const card = sent({ delivery: "held", held_until: Date.now() + 5000 });
     act(() => root?.render(<ChoiceCard card={card} agents={bots} asker="bot-1" onAnswer={vi.fn()} />));
     act(() => root?.render(<ChoiceCard card={{ ...card, delivery: "read", held_until: undefined }} agents={bots} asker="bot-1" onAnswer={vi.fn()} />));
-    expect(status()).toContain("설계자에게 전해졌어요");
+    expect(status()).toContain("설계자에게 전달했어요.");
   });
 });
 
@@ -681,13 +682,14 @@ describe("hand a card to another bot", () => {
         onHandOff={vi.fn()}
       />,
     );
-    expect(status()).toContain("디버거에게서 돌아왔어요");
+    expect(status()).toContain("디버거가 답변하지 못했어요.");
     expect(host!.querySelector(".choice-status small")?.textContent).toBe("로그 권한이 없어요");
     expect(host!.querySelector(".choice-card.is-handed")).toBeNull();
     expect(host!.querySelector(".choice-hand-btn")).not.toBeNull();
   });
 
   it("says which bot answered it", () => {
+    const open = vi.fn();
     mount(
       <ChoiceCard
         card={card({ state: "answered", answered_by: "dbg", questions: [{ question: "원인이 뭘까요?", options: [{ id: "b", label: "쿠키 도메인" }], selected: ["b"] }] })}
@@ -695,9 +697,15 @@ describe("hand a card to another bot", () => {
         asker="asker"
         onAnswer={vi.fn()}
         onHandOff={vi.fn()}
+        onOpenAgent={open}
       />,
     );
     expect(host!.textContent).toContain("디버거의 답을 설계자에게 보냈어요");
+    // Both bots are their mention chips, and a chip opens that bot's chat.
+    const chips = [...host!.querySelectorAll<HTMLButtonElement>(".choice-status .mention-chip")];
+    expect(chips.map((c) => c.dataset.mention)).toEqual(["dbg", "asker"]);
+    act(() => chips[0].click());
+    expect(open).toHaveBeenCalledWith("dbg");
   });
 });
 

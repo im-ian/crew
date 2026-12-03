@@ -72,7 +72,7 @@ const button = (text: string) =>
 describe("AnswerLine", () => {
   it("waits with send now and cancel while the bot is busy", () => {
     const { onSend, onCancel } = mount(answer(true));
-    expect(host?.textContent).toContain("어느 쪽으로 갈까요?의 답변을 보냈어요 · 대기 중");
+    expect(host?.textContent).toContain("지금 작업이 완료되면 \"어느 쪽으로 갈까요?\"의 답변을 확인할게요.");
     act(() => button("바로전송")?.click());
     act(() => button("취소")?.click());
     expect(onSend).toHaveBeenCalledTimes(1);

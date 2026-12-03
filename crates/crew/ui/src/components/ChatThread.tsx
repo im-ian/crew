@@ -73,7 +73,8 @@ import { fieldAnswer, readAnswer } from "../answerKinds";
 import { SecretCard } from "./SecretCard";
 import { AnswerLine } from "./AnswerLine";
 import { SecretEventLine } from "./SecretEventLine";
-import { MentionRunsView } from "./MentionChip";
+import { MentionChip, MentionRunsView } from "./MentionChip";
+import { koSubject } from "../island";
 import { focusField, MentionField } from "./MentionField";
 import { clockLabels, messageClockParts } from "../clock";
 import { threadFaceId } from "../threadFace";
@@ -1960,6 +1961,7 @@ function Incoming({
             onSnooze={onSnooze}
             onHandOff={onHandOff}
             answerWaiting={answerWaiting}
+            onOpenAgent={onSelectAgent}
           />
         ) : null}
         {m.secret ? (
@@ -2327,6 +2329,32 @@ function AnswerHold({ until, onUndo }: { until: number; onUndo?: () => void | Pr
   );
 }
 
+/**
+ * A sentence with bots in it, each drawn as its mention chip (face and name)
+ * that opens the bot's chat. `text` marks each bot as \u0000key\u0000.
+ */
+function BotChipsLine({
+  text,
+  bots,
+  names,
+  onOpen,
+}: {
+  text: string;
+  bots: Record<string, AgentInfo | undefined>;
+  names: Record<string, string>;
+  onOpen?: (id: string) => void;
+}) {
+  return (
+    <>
+      {text.split("\u0000").map((part, i) => {
+        if (i % 2 === 0) return part ? <span key={i}>{part}</span> : null;
+        const bot = bots[part];
+        return bot ? <MentionChip key={i} agent={bot} onClick={onOpen} /> : <span key={i}>{names[part] || ""}</span>;
+      })}
+    </>
+  );
+}
+
 export function ChoiceCard({
   card,
   agents,
@@ -2336,6 +2364,7 @@ export function ChoiceCard({
   onSnooze,
   onHandOff,
   answerWaiting = false,
+  onOpenAgent,
 }: {
   card: ChoiceCardData;
   agents: AgentInfo[];
@@ -2356,6 +2385,8 @@ export function ChoiceCard({
   onHandOff?: (to: string, note: string) => void | Promise<void>;
   /** The answer went as a message that still waits in the bot's line. */
   answerWaiting?: boolean;
+  /** Opens a bot's chat, from its chip on the card. */
+  onOpenAgent?: (id: string) => void;
 }) {
   const t = useT();
   const { locale } = useLocale();
@@ -2929,7 +2960,7 @@ export function ChoiceCard({
     status = (
       <div className="choice-status">
         <span className="choice-status-text">
-          {t("thread.answerWaiting", { name: askerName })}
+          {t("thread.answerWaiting")}
           <small>{t("thread.answerWaitingSub")}</small>
         </span>
         {onAnswer ? (
@@ -2955,7 +2986,7 @@ export function ChoiceCard({
           <Forward size={14} />
         </span>
         <span className="choice-status-text">
-          {t("hand.declined", { name: nameOf(card.declined.by) })}
+          {t("hand.declined", { who: locale === "ko" ? koSubject(nameOf(card.declined.by)) : nameOf(card.declined.by) })}
           {card.declined.reason ? <small>{card.declined.reason}</small> : null}
         </span>
       </div>
@@ -2965,9 +2996,13 @@ export function ChoiceCard({
   const byLine =
     !open && card.state === "answered" && card.answered_by ? (
       <div className="choice-status is-quiet">
-        {faceOf(card.answered_by)}
         <span className="choice-status-text">
-          {t("hand.answered", { name: nameOf(card.answered_by), asker: askerName })}
+          <BotChipsLine
+            text={t("hand.answered", { name: "\u0000name\u0000", asker: "\u0000asker\u0000" })}
+            bots={{ name: agents.find((a) => a.id === card.answered_by), asker: agents.find((a) => a.id === asker) }}
+            names={{ name: nameOf(card.answered_by), asker: askerName }}
+            onOpen={onOpenAgent}
+          />
         </span>
       </div>
     ) : null;
