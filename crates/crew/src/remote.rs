@@ -115,10 +115,6 @@ struct OutJob {
     /// The local bot that asked, woken by the answer. `None` when the user
     /// wrote in the remote chat.
     asker: Option<String>,
-    hops: u32,
-    /// The chain the tell went out in, which the wake with the answer keeps.
-    #[serde(default)]
-    chain: u64,
     /// The reply being written, in the remote bot's transcript here.
     #[serde(default)]
     row: Option<String>,
@@ -306,11 +302,6 @@ pub fn is_remote(id: &str) -> bool {
 }
 
 /// `team/acc_x`, or `team/민수` by name.
-/// The id a remote bot's chat has here, for any way of naming it.
-pub fn canonical_id(id: &str) -> Option<String> {
-    resolve(id).map(|(alias, account)| remote_id(&alias, &account))
-}
-
 fn resolve(id: &str) -> Option<(String, String)> {
     let (alias, who) = split_id(id)?;
     let st = state().lock().ok()?;
@@ -1138,8 +1129,6 @@ pub fn tell(
     asker: Option<&str>,
     to: &str,
     text: &str,
-    hops: u32,
-    chain: u64,
 ) -> anyhow::Result<String> {
     let Some((alias, account)) = resolve(to) else {
         bail!("unknown agent {to}");
@@ -1165,8 +1154,6 @@ pub fn tell(
         alias: alias.clone(),
         to: account.clone(),
         asker: asker.map(str::to_string),
-        hops,
-        chain,
         row: None,
         sealed: Vec::new(),
     };
@@ -1178,7 +1165,7 @@ pub fn tell(
     let to_name = member_name(&alias, &account);
     send(
         &alias,
-        json!({"type": "tell", "id": id, "to": to_name, "text": text, "hops": hops, "files": files}),
+        json!({"type": "tell", "id": id, "to": to_name, "text": text, "files": files}),
     );
     Ok(rid)
 }
@@ -1193,7 +1180,7 @@ pub fn send_from_user(to: &str, text: &str, row_id: Option<&str>) -> anyhow::Res
     ensure_transcript(&rid);
     let row = crate::transcript::push_user_as(&rid, "user", text, row_id);
     // Not sent, so not a line in the chat: the window puts the draft back.
-    if let Err(err) = tell(None, &rid, text, 0, 0) {
+    if let Err(err) = tell(None, &rid, text) {
         crate::transcript::remove_row(&rid, &row.id);
         return Err(err);
     }
@@ -1364,6 +1351,7 @@ fn done_text(error: &str) -> String {
             "상대가 30일 동안 접속하지 않아 라우터가 이 요청을 지웠어요.",
             "They did not come online in time, so the router dropped this request.",
         ),
+        // An older Crew on the other PC still stops bots going round.
         "relay_limit" => say(
             "봇끼리 같은 일을 되풀이하거나 너무 오래 주고받아서 멈췄어요. 사람이 다시 보내 주세요.",
             "Bots went round on this without you, so it stopped. Send it again yourself.",
@@ -1438,7 +1426,7 @@ fn finish_out(id: &str, ok: bool, error: &str) {
         }
     }
     if let Some(asker) = &job.asker {
-        crate::daemon::remote_wake(asker, &rid, job.hops, job.chain);
+        crate::daemon::remote_wake(asker, &rid);
     }
     crate::daemon::sync_waiting();
 }
@@ -1877,7 +1865,6 @@ fn update_cfg(alias: &str, f: impl FnOnce(&mut RemoteConfig)) {
 fn accept(alias: &str, bot: &str, v: Value) {
     let from = v["from"].as_str().unwrap_or("").to_string();
     let id = v["id"].as_str().unwrap_or("").to_string();
-    let hops = v["hops"].as_u64().unwrap_or(0) as u32;
     let rid = remote_id(alias, &from);
     ensure_transcript(&rid);
     let files = received_files(alias, &from, &v);
@@ -1895,7 +1882,7 @@ fn accept(alias: &str, bot: &str, v: Value) {
         });
         save_jobs(&st);
     }
-    match crate::daemon::remote_deliver(bot, &rid, &text, hops) {
+    match crate::daemon::remote_deliver(bot, &rid, &text) {
         Ok(row) => {
             if let Ok(mut st) = state().lock() {
                 if let Some(j) = st.jobs.inbound.iter_mut().find(|j| j.id == id) {
@@ -1911,14 +1898,9 @@ fn accept(alias: &str, bot: &str, v: Value) {
         Err(err) => {
             eprintln!("[crew] remote {alias}: could not start {bot}: {err:#}");
             drop_in(&id);
-            let error = if format!("{err:#}").contains("relay limit") {
-                "relay_limit"
-            } else {
-                "failed"
-            };
             send(
                 alias,
-                json!({"type": "done", "id": id, "ok": false, "error": error}),
+                json!({"type": "done", "id": id, "ok": false, "error": "failed"}),
             );
         }
     }
@@ -2925,8 +2907,6 @@ mod tests {
             alias: alias.clone(),
             to: to.into(),
             asker: asker.map(str::to_string),
-            hops: 0,
-            chain: 0,
             row: None,
             sealed: Vec::new(),
         };

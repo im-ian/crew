@@ -1,11 +1,3 @@
-/// How many `crew tell`s a single user message may set off, one after another.
-/// Each tell costs a real CLI turn, so this is the last stop on a chain that
-/// would run on forever; `relay` stops a bot repeating itself before that.
-/// The reply that wakes the bot waiting on a tell is not a hop. A team of
-/// eight working through ten rounds of hand-off and report is about 160
-/// tells, so 200 leaves real work room while a runaway chain still ends.
-pub const MAX_RELAY_HOPS: u32 = 200;
-
 /// Where a turn's reply should land after the speaker finishes. Saved with a
 /// turn in flight, so a restart can run that turn on with the same asker.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -14,9 +6,6 @@ pub struct TurnOrigin {
     pub from: String,
     pub reply_agent: Option<String>,
     pub routine: Option<String>,
-    /// `crew tell`s between this turn and the user message that started the chain.
-    /// A reply that wakes the asker keeps this count.
-    pub hops: u32,
     /// The turn's one wake of the bot waiting on it is used up, by the wake or
     /// by a stop. Output the turn leaves behind cannot wake that bot again.
     pub wake_spent: bool,
@@ -29,9 +18,6 @@ pub struct TurnOrigin {
     /// Crew started this turn because a compact cut the last one short. A
     /// compact that cuts this one short too gets no second such turn.
     pub compact_wake: bool,
-    /// The user message this turn goes back to (`relay::new_chain`). Every
-    /// tell and wake under it keeps it. 0 until the turn starts.
-    pub chain: u64,
 }
 
 impl TurnOrigin {
@@ -102,10 +88,8 @@ fn envelope_from(raw: &str) -> String {
 }
 
 /// Fold a sender's in-flight origin into a newly parsed envelope origin so a
-/// bot-to-bot tell still posts back to the bot who asked. The tell is one hop.
+/// bot-to-bot tell still posts back to the bot who asked.
 pub fn inherit_origin(parent: Option<&TurnOrigin>, mut child: TurnOrigin) -> TurnOrigin {
-    child.hops = parent.map(|p| p.hops + 1).unwrap_or(0);
-    child.chain = parent.map(|p| p.chain).unwrap_or(0);
     if child.reply_agent.is_none() {
         if let Some(agent) = parent.and_then(|p| p.reply_agent.clone()) {
             child.reply_agent = Some(agent);
@@ -146,11 +130,6 @@ pub fn waiting_asker(origin: &TurnOrigin, speaker: &str) -> Option<String> {
         .filter(|asker| *asker == origin.from)
 }
 
-/// A turn the user did not ask for, that has already been relayed too far.
-pub fn relay_exhausted(origin: &TurnOrigin) -> bool {
-    origin.hops > MAX_RELAY_HOPS
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,19 +142,6 @@ mod tests {
                 ..TurnOrigin::default()
             },
         )
-    }
-
-    #[test]
-    fn relay_hops_count_from_the_user_message() {
-        let start = inherit_origin(None, TurnOrigin::user());
-        assert_eq!(start.hops, 0);
-        let mut cur = start;
-        for n in 1..=MAX_RELAY_HOPS {
-            cur = bot_hop(&cur);
-            assert_eq!(cur.hops, n);
-            assert!(!relay_exhausted(&cur), "hop {n} should still run");
-        }
-        assert!(relay_exhausted(&bot_hop(&cur)));
     }
 
     #[test]
