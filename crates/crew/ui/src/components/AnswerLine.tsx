@@ -43,22 +43,28 @@ export function AnswerLine({
   const title = answerTitle(card, message.text);
   const waiting = !!message.queued;
   return (
-    <div className="answer-line-wrap" data-mid={message.id}>
-      <span className={"answer-line" + (waiting ? " is-waiting" : "")}>
-        <button type="button" className="answer-line-open" title={t("answer.line.open")} onClick={() => setOpen(true)}>
-          {t(waiting ? "answer.line.queued" : "answer.line.done", { title })}
+    // Drawn as the folded line of a handoff: a pill as long as its words,
+    // in the middle, that lights up under the pointer. No caret: pressing
+    // the words opens the answer.
+    <div className={"sent-answer" + (waiting ? " is-waiting" : "")} data-mid={message.id}>
+      <button
+        type="button"
+        className="sent-answer-open"
+        title={t("answer.line.open")}
+        onClick={() => setOpen(true)}
+      >
+        <span className="sent-answer-text">{t(waiting ? "answer.line.queued" : "answer.line.done", { title })}</span>
+      </button>
+      {waiting && onSend ? (
+        <button type="button" className="sent-answer-act" onClick={onSend}>
+          {t("thread.sendQueued")}
         </button>
-        {waiting && onSend ? (
-          <button type="button" className="answer-line-act" onClick={onSend}>
-            {t("thread.sendQueued")}
-          </button>
-        ) : null}
-        {waiting && onCancel ? (
-          <button type="button" className="answer-line-act" onClick={onCancel}>
-            {t("thread.cancelQueued")}
-          </button>
-        ) : null}
-      </span>
+      ) : null}
+      {waiting && onCancel ? (
+        <button type="button" className="sent-answer-act" onClick={onCancel}>
+          {t("thread.cancelQueued")}
+        </button>
+      ) : null}
       {open ? (
         <Modal open title={t("answer.modal.title", { title })} onClose={() => setOpen(false)} className="answer-modal">
           <div className="answer-modal-body">

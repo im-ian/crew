@@ -94,7 +94,7 @@ describe("AnswerLine", () => {
         <AnswerLine message={answer(false)} card={card} cardView={<div className="the-card">카드 그대로</div>} />,
       ),
     );
-    act(() => host?.querySelector<HTMLButtonElement>(".answer-line-open")?.click());
+    act(() => host?.querySelector<HTMLButtonElement>(".sent-answer-open")?.click());
     const modal = document.querySelector(".answer-modal");
     expect(modal?.textContent).toContain("배포 순서 · 내 답변");
     expect(modal?.querySelector(".the-card")?.textContent).toBe("카드 그대로");
@@ -102,7 +102,7 @@ describe("AnswerLine", () => {
 
   it("shows the line's own words when the card is not in the chat", () => {
     mount(answer(false));
-    act(() => host?.querySelector<HTMLButtonElement>(".answer-line-open")?.click());
+    act(() => host?.querySelector<HTMLButtonElement>(".sent-answer-open")?.click());
     expect(document.querySelector(".answer-modal")?.textContent).toContain("어느 쪽으로 갈까요? → 직접 쓴 답이에요");
   });
 });
