@@ -2258,6 +2258,12 @@ export function ChoiceCard({
   const [picks, setPicks] = useState<string[][]>(start.picks);
   const [values, setValues] = useState<string[][]>(start.values);
   const [others, setOthers] = useState<string[]>(start.others);
+  // A single pick's typed answer, kept but not chosen while an option is.
+  const [othersOff, setOthersOff] = useState<boolean[]>(() => start.othersOff || questions.map(() => false));
+  // What goes out: a kept-but-not-chosen typed answer stays home.
+  const chosenOthers = others.map((v, i) => (othersOff[i] ? "" : v));
+  // Kept with the draft, so leaving the chat and coming back keeps them.
+  const [files, setFiles] = useState<AnswerFile[][]>(() => questions.map((_, i) => (start.files?.[i] as AnswerFile[]) || []));
   const [sent, setSent] = useState(false);
   // The question whose badges just came on together, for the staggered pop.
   const [cascade, setCascade] = useState<number | null>(null);
@@ -2279,9 +2285,9 @@ export function ChoiceCard({
   const swipe = useRef({ swept: 0, until: 0 });
 
   useEffect(() => {
-    if (pending) keepChoiceDraft(card.id, questions, { picks, values, others, step });
+    if (pending) keepChoiceDraft(card.id, questions, { picks, values, others, othersOff, files, step });
     else dropChoiceDraft(card.id);
-  }, [card.id, pending, questions, picks, values, others, step]);
+  }, [card.id, pending, questions, picks, values, others, othersOff, files, step]);
 
   function go(next: number) {
     if (next === step || next < 0 || next >= total) return;
@@ -2308,7 +2314,7 @@ export function ChoiceCard({
   // A half-typed address or a number out of range holds the card until it is right.
   const fieldsReady = questions.every((q, qi) => (q.fields || []).every((f, fi) => fieldReady(f, (values[qi] || [])[fi] || "")));
 
-  function done(qi: number, nextPicks = picks, nextValues = values, nextOthers = others) {
+  function done(qi: number, nextPicks = picks, nextValues = values, nextOthers = chosenOthers) {
     if ((files[qi] || []).length) return true;
     return questionDone(questions[qi], nextPicks[qi], withDefaults(nextValues)[qi], nextOthers[qi]);
   }
@@ -2412,7 +2418,6 @@ export function ChoiceCard({
   // Files the user attaches to each question's answer: uploaded at once,
   // sent with it. A picture shows as a thumbnail, anything else as a chip.
   // A question with a secret field takes none.
-  const [files, setFiles] = useState<AnswerFile[][]>(() => questions.map(() => []));
   const [fileNotes, setFileNotes] = useState<string[]>(() => questions.map(() => ""));
   const fileInput = useRef<HTMLInputElement>(null);
   const fileFor = useRef(0);
@@ -2552,9 +2557,10 @@ export function ChoiceCard({
       return [id];
     });
     setPicks(next);
-    // One answer per single pick: an option replaces what was typed. Picking
-    // only selects; the answer goes out on the submit button.
-    if (!multi) setOthers(others.map((v, i) => (i === qi ? "" : v)));
+    // One answer per single pick: an option takes the place of what was
+    // typed, which stays in its row (not sent) for when the user goes back
+    // to it. Picking only selects; the answer goes out on the submit button.
+    if (!multi) setOthersOff((prev) => questions.map((_, i) => (i === qi ? true : !!prev[i])));
   }
 
   // "Select all" on a multi question: every option, or none once all are on.
@@ -2572,9 +2578,14 @@ export function ChoiceCard({
     if (!open || !onAnswer) return;
     setOthers((prev) => questions.map((_, i) => (i === qi ? next : prev[i] || "")));
     // Typing is the answer on a single pick, so the option it replaces lets go.
-    if (!questions[qi]?.multi && next.trim()) {
-      setPicks((prev) => prev.map((row, i) => (i === qi ? [] : row)));
-    }
+    if (!questions[qi]?.multi && next.trim()) chooseOther(qi);
+  }
+
+  // Back to the typed answer on a single pick: it is the answer again.
+  function chooseOther(qi: number) {
+    if (!open || !onAnswer || questions[qi]?.multi) return;
+    setOthersOff((prev) => questions.map((_, i) => (i === qi ? false : !!prev[i])));
+    setPicks((prev) => prev.map((row, i) => (i === qi ? [] : row)));
   }
 
   function setField(qi: number, fi: number, next: string) {
@@ -2592,7 +2603,7 @@ export function ChoiceCard({
 
   function submit() {
     if (!open || !onAnswer) return;
-    void send(picks, values, others, false);
+    void send(picks, values, chosenOthers, false);
   }
 
   async function send(
@@ -2662,6 +2673,8 @@ export function ChoiceCard({
         (card.state === "answered" && (q.multi || questions.length > 1)));
     const picked = (q.options || []).filter((o) => selected.includes(o.id));
     const other = pending ? others[qi] || "" : q.other || "";
+    // Kept in its row while an option is the pick: shown, not chosen.
+    const otherOn = !!other.trim() && !(pending && othersOff[qi]);
     // Below the options: an answer the bot did not list.
     const badge = otherBadge(q.options || []);
     // Per question, not per option: "A" beside "백오프" as a badge reads as
@@ -2870,9 +2883,13 @@ export function ChoiceCard({
               // picker on any click in the row.
               <div
                 className={
-                  "choice-option choice-other" + (other.trim() ? " is-on" : "")
+                  "choice-option choice-other" +
+                  (otherOn ? " is-on" : other.trim() ? " is-kept" : "")
                 }
-                onClick={(e) => focusField(e.currentTarget, e.target)}
+                onClick={(e) => {
+                  focusField(e.currentTarget, e.target);
+                  if (other.trim() && !otherOn) chooseOther(qi);
+                }}
               >
                 <span className="choice-badge">{badge}</span>
                 <span className={"choice-typed is-bare" + (fileOk ? " has-attach" : "")}>
@@ -2888,7 +2905,7 @@ export function ChoiceCard({
                   />
                   {fileOk ? attachButton(qi) : null}
                 </span>
-                {other.trim() ? (
+                {otherOn ? (
                   <span className="choice-check">
                     <Check size={14} />
                   </span>
@@ -2896,7 +2913,7 @@ export function ChoiceCard({
               </div>
             ) : null}
           </div>
-        ) : picked.length || other.trim() ? (
+        ) : picked.length || otherOn ? (
           <div className="choice-picked">
             {picked.map((o) => {
               const view = answeredOptionView(q.options || [], o);
@@ -2926,7 +2943,7 @@ export function ChoiceCard({
                 </div>
               );
             })}
-            {other.trim() ? (
+            {otherOn ? (
               <div className="choice-option is-on">
                 <span className="choice-badge">{badge}</span>
                 <span className="choice-copy">
@@ -2989,7 +3006,7 @@ export function ChoiceCard({
                 <span className="choice-sum-q">{(q.header || q.question || "").trim()}</span>
                 <span className="choice-sum-a">
                   {ok
-                    ? mentionText(answerSummary(q, picks[qi], values[qi], others[qi]), agents, labelGroups)
+                    ? mentionText(answerSummary(q, picks[qi], values[qi], chosenOthers[qi]), agents, labelGroups)
                     : t("thread.choiceUnanswered")}
                 </span>
               </button>

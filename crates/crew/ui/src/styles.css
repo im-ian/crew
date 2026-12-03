@@ -10208,3 +10208,8 @@ textarea.answer-long {
   border: 0; background: none; padding: 0; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer;
 }
 .answer-line-act:hover { text-decoration: underline; }
+
+/* A typed answer kept while an option is the pick: there, but not chosen. */
+.choice-option.choice-other.is-kept .choice-other-input {
+  color: var(--muted);
+}
