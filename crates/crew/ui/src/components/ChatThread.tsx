@@ -1963,6 +1963,7 @@ function Incoming({
             onHandOff={onHandOff}
             answerWaiting={answerWaiting}
             onOpenAgent={onSelectAgent}
+            foldable
           />
         ) : null}
         {m.secret ? (
@@ -2356,6 +2357,10 @@ function BotChipsLine({
   );
 }
 
+// Which answered cards the user unfolded or folded again, by card id. Memory
+// only: after a restart every answered card starts folded.
+const foldedCards = new Map<string, boolean>();
+
 export function ChoiceCard({
   card,
   agents,
@@ -2367,6 +2372,7 @@ export function ChoiceCard({
   answerWaiting = false,
   onOpenAgent,
   showAllOptions = false,
+  foldable = false,
 }: {
   card: ChoiceCardData;
   agents: AgentInfo[];
@@ -2394,6 +2400,8 @@ export function ChoiceCard({
    * line's modal). In the chat an answered card keeps only what was picked.
    */
   showAllOptions?: boolean;
+  /** In the chat: once answered and on its way, the card folds to one line. */
+  foldable?: boolean;
 }) {
   const t = useT();
   const { locale } = useLocale();
@@ -2402,6 +2410,10 @@ export function ChoiceCard({
   const pending = card.state === "pending";
   const hasFields = questions.some((q) => (q.fields || []).length > 0);
   const cardTitle = (card.title || "").trim();
+  // An answered card in the chat folds to one line once its answer is on its
+  // way (not while held, nor while it waits in line to be changed). Folded
+  // by default; each card keeps its own choice while the app runs.
+  const [folded, setFolded] = useState(() => foldedCards.get(card.id) ?? true);
   const cardAbout = (card.about || "").trim();
   // A card left half answered picks up where it was when the chat opens again.
   const [start] = useState(
@@ -3787,15 +3799,60 @@ export function ChoiceCard({
     );
   }
 
+  const canFold =
+    foldable &&
+    !open &&
+    card.state === "answered" &&
+    card.delivery !== "held" &&
+    !(card.delivery === "queued" && answerWaiting);
+  // Kept around an answered card from the start, so it folds with a short
+  // slide when its held answer goes on, not with a jump.
+  const foldWrap = foldable && card.state === "answered";
+  const foldTitle = cardTitle || (questions[0]?.header || questions[0]?.question || "").trim();
+  const foldSummary =
+    questions.length > 1
+      ? t("thread.choiceFoldMany", { n: questions.length })
+      : mentionText(
+          answerSummary(questions[0], questions[0]?.selected, (questions[0]?.fields || []).map((f) => f.value || ""), questions[0]?.other),
+          agents,
+          labelGroups,
+        );
+
   return (
     <>
     <div
-      className={"choice-card is-" + card.state + (handed ? " is-handed" : "") + (typing ? " is-typing" : "")}
+      className={
+        "choice-card is-" + card.state + (handed ? " is-handed" : "") + (typing ? " is-typing" : "") +
+        (canFold ? " is-foldable" + (folded ? " is-folded" : "") : "")
+      }
       ref={cardRef}
       tabIndex={open && onAnswer ? -1 : undefined}
       onKeyDown={onCardKey}
       {...typingProps}
     >
+      {canFold ? (
+        <button
+          type="button"
+          className="choice-fold"
+          aria-expanded={!folded}
+          onClick={() => {
+            const next = !folded;
+            foldedCards.set(card.id, next);
+            setFolded(next);
+          }}
+        >
+          <span className="choice-fold-ico">
+            <Check size={13} />
+          </span>
+          <span className="choice-fold-title">{foldTitle}</span>
+          {foldSummary ? <span className="choice-fold-sum">{foldSummary}</span> : null}
+          <span className="choice-fold-chev">
+            <ChevronDown size={14} />
+          </span>
+        </button>
+      ) : null}
+      <div className={foldWrap ? "choice-fold-body" : "choice-fold-plain"}>
+      <div className={foldWrap ? "choice-fold-inner" : "choice-fold-plain"} inert={canFold && folded ? true : undefined}>
       {open ? fileInputEl : null}
       {cardHead(null, true)}
       {path.map((qi) => renderQuestion(questions[qi], qi))}
@@ -3826,6 +3883,8 @@ export function ChoiceCard({
           {hasFields ? leftNote : null}
         </div>
       ) : null}
+      </div>
+      </div>
       {viewerEl}
     </div>
     {snoozeMenu}
