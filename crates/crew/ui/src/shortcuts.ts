@@ -6,6 +6,8 @@ export type Shortcut = {
   group: ShortcutGroup;
   /** Listed in help only. Not a key the app captures on its own. */
   showOnly?: boolean;
+  /** The key works, but the phone page has nothing for it, so its lists leave it out. */
+  desktopOnly?: boolean;
 };
 
 /** Shown in the help overlay, in order. Combos use Meta for ⌘/Ctrl. */
@@ -15,6 +17,8 @@ export const SHORTCUTS: Shortcut[] = [
   { id: "quick-switch", combo: "Meta+K", group: "nav" },
   { id: "search", combo: "Meta+F", group: "nav" },
   { id: "composer", combo: "Meta+J", group: "nav" },
+  // The island's "Go" (바로가기): G for Go. ⌘J is the composer's.
+  { id: "island-go", combo: "Meta+G", group: "nav", desktopOnly: true },
   // Tab focuses the composer only when it is not already focused. shortcutId leaves it alone.
   { id: "composerTab", combo: "Tab", group: "nav", showOnly: true },
   { id: "prev-chat", combo: "Meta+Alt+ArrowUp", group: "nav" },
@@ -206,6 +210,12 @@ export function formatCombo(combo: string, spaceLabel = "Space"): string[] {
   });
 }
 
+/** A shortcut's keys as one string, "⌘G", for a hint beside the control it drives. */
+export function shortcutLabel(id: string): string {
+  const s = SHORTCUTS.find((x) => x.id === id);
+  return s ? formatCombo(s.combo).join("") : "";
+}
+
 export function groupedShortcuts(): { group: ShortcutGroup; items: Shortcut[] }[] {
   const groups: { group: ShortcutGroup; items: Shortcut[] }[] = [];
   for (const s of SHORTCUTS) {
@@ -235,6 +245,8 @@ function selfCheck() {
     [{ key: "Enter", metaKey: true, shiftKey: true }, true, "steer"],
     [{ key: "ArrowDown", metaKey: true, altKey: true }, false, "next-chat"],
     [{ key: "ArrowDown", metaKey: true, shiftKey: true }, false, "bottom"],
+    [{ key: "g", metaKey: true }, false, "island-go"],
+    [{ key: "g", metaKey: true }, true, "island-go"],
     [{ key: "d", metaKey: true }, true, "split-row"],
     [{ key: "D", metaKey: true, shiftKey: true }, false, "split-col"],
   ];

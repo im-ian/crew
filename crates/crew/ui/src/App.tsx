@@ -64,6 +64,7 @@ import {
 } from "./paneWidth";
 import { X } from "./icons";
 import type { TFn } from "./i18n";
+import { jumpTarget } from "./island";
 import { focusComposerOnTab, isTypingTarget, shortcutId, tabPlace } from "./shortcuts";
 import { isWeb } from "./web";
 import { onOpenChat } from "./webPush";
@@ -755,6 +756,13 @@ export function App() {
         composerRef.current?.focus();
         return;
       }
+      if (id === "island-go") {
+        // The island's Go for the notice that most needs the user. It closes that bot's
+        // notices, so the next press takes the next one. With none, nothing happens.
+        const hit = jumpTarget(c.islands, new Set(c.agents.map((a) => a.id)));
+        if (hit) openFromIsland(hit.botId);
+        return;
+      }
       if (id === "attach") {
         composerRef.current?.attach();
         return;
@@ -816,6 +824,17 @@ export function App() {
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [helpOpen, settingsOpen, skillsOpen, templatesOpen, switchOpen, peek, file, leadPane, leaveOpen, updateAsk]);
+
+  /**
+   * The island's Go, by its button or ⌘G. The bot may already be open behind a
+   * blurred window; either way this answers it. Reads the live crew, since the
+   * key handler outlives the render it was made in.
+   */
+  function openFromIsland(id: string) {
+    const c = crewRef.current;
+    c.closeBotNotices(id);
+    c.selectAgent(id);
+  }
 
   function toggleLeadPane(id: string) {
     setPeek(null);
@@ -1396,11 +1415,7 @@ export function App() {
       <Island
         notices={crew.islands}
         agents={crew.agents}
-        onOpenBot={(id) => {
-          // The bot may already be open behind a blurred window; the click answers it either way.
-          crew.closeBotNotices(id);
-          crew.selectAgent(id);
-        }}
+        onOpenBot={openFromIsland}
         onClose={crew.closeIsland}
         onClearPile={crew.clearPile}
         onHold={crew.holdIsland}

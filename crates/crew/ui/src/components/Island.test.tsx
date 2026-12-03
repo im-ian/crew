@@ -85,6 +85,36 @@ describe("Island pile", () => {
   });
 });
 
+describe("the Go shortcut's hint", () => {
+  const island = (notices: IslandNotice[]) =>
+    renderToStaticMarkup(
+      <Island
+        notices={notices}
+        agents={agents}
+        onOpenBot={() => {}}
+        onClose={() => {}}
+        onClearPile={() => {}}
+        onHold={() => {}}
+        onRelease={() => {}}
+      />,
+    );
+  const keys = (html: string) => html.match(/<kbd class="island-key">⌘G<\/kbd>/g) ?? [];
+
+  it("sits on the pile's Go when the pile holds the notice the key takes", () => {
+    const html = pile([about(3, "dev", "success"), about(2, "arch", "question")]);
+    // The pile alone says nothing: the hint comes from the Island that knows the whole stack.
+    expect(keys(html)).toHaveLength(0);
+    const withPile = island([about(3, "dev", "success"), about(2, "arch", "question")]);
+    expect(keys(withPile)).toHaveLength(1);
+    expect(withPile).toMatch(/island-go[^>]*>바로가기<kbd class="island-key">⌘G/);
+  });
+
+  it("shows nothing for an app phrase, which has no Go", () => {
+    const phrase: IslandNotice = { seq: 1, stays: false, piled: false, kind: "ok", text: "복사했어요" };
+    expect(keys(island([phrase]))).toHaveLength(0);
+  });
+});
+
 describe("goFromPile", () => {
   it("opens the bot without laying the pile out", () => {
     const stop = vi.fn();

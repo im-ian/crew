@@ -4,6 +4,7 @@ import {
   focusComposerOnTab,
   groupedShortcuts,
   shortcutId,
+  shortcutLabel,
   tabPlace,
   tabPlaceOf,
   type TabGate,
@@ -122,5 +123,30 @@ describe("tabPlace", () => {
     }
     expect(tabPlace(new Node(".bubble") as unknown as EventTarget)).toBe("chat");
     expect(tabPlace(new Node("textarea") as unknown as EventTarget)).toBe("field");
+  });
+});
+
+describe("⌘G", () => {
+  it("goes to the island's notice, typing or not, and ctrl counts too", () => {
+    expect(shortcutId({ key: "g", metaKey: true }, false)).toBe("island-go");
+    expect(shortcutId({ key: "g", metaKey: true }, true)).toBe("island-go");
+    expect(shortcutId({ key: "G", ctrlKey: true }, true)).toBe("island-go");
+    expect(shortcutId({ key: "g" }, false)).toBeNull();
+    expect(shortcutId({ key: "g", metaKey: true, isComposing: true }, true)).toBeNull();
+  });
+
+  it("takes no other shortcut's combo, and ⌘J stays the composer's", () => {
+    expect(SHORTCUTS.filter((s) => s.combo === "Meta+G").map((s) => s.id)).toEqual(["island-go"]);
+    expect(SHORTCUTS.filter((s) => s.combo === "Meta+J").map((s) => s.id)).toEqual(["composer"]);
+    const combos = SHORTCUTS.filter((s) => !s.showOnly).map((s) => s.combo);
+    expect(new Set(combos).size).toBe(combos.length);
+  });
+
+  it("is listed under Go, left off the phone's list, and written ⌘G", () => {
+    const go = groupedShortcuts().find((g) => g.group === "nav")!;
+    const item = go.items.find((s) => s.id === "island-go");
+    expect(item?.desktopOnly).toBe(true);
+    expect(shortcutLabel("island-go")).toBe("⌘G");
+    expect(shortcutLabel("nope")).toBe("");
   });
 });
