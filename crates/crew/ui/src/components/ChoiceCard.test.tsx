@@ -345,3 +345,53 @@ describe("a question card's title", () => {
     expect(about()).not.toBeNull();
   });
 });
+
+describe("a question card's follow-ups", () => {
+  const branch = (id: string): ChoiceCardData => ({
+    id,
+    state: "pending",
+    questions: [
+      { question: "지금 배포할까요?", options: [{ id: "y", label: "네" }, { id: "n", label: "아니요" }] },
+      { question: "어느 서버?", options: [{ id: "dev", label: "dev" }, { id: "prod", label: "prod" }], when: [{ q: 0, any: ["네"] }] },
+      { question: "왜요?", options: [{ id: "qa", label: "QA 중" }, { id: "late", label: "늦어서" }], when: [{ q: 0, any: ["아니요"] }] },
+    ],
+  });
+  const front = () => host!.querySelector(".choice-q:not(.is-away)")!;
+  const dots = () => [...host!.querySelectorAll(".choice-dot")].map((d) => d.className.replace("choice-dot", "").trim());
+  const pick = (label: string) =>
+    act(() => {
+      [...front().querySelectorAll<HTMLElement>(".choice-option")].find((el) => el.textContent?.includes(label))!.click();
+    });
+
+  it("steps only through the path, with a dashed dot while more may come", () => {
+    mount(<ChoiceCard card={branch("branch-1")} agents={[]} asker={null} onAnswer={vi.fn()} />);
+    expect(host!.querySelectorAll(".choice-steps > .choice-q")).toHaveLength(2);
+    expect(dots()).toEqual(["is-here", "is-maybe", "is-summary"]);
+    // More may come: on to the next, not yet to the review.
+    expect(host!.querySelector(".choice-step.is-next")?.textContent).toBe("다음");
+    expect(host!.querySelector(".choice-dot.is-maybe")?.getAttribute("title")).toBe("답에 따라 질문이 더 나올 수 있어요");
+    pick("네");
+    expect(dots()).toEqual(["is-here is-done", "is-new", "is-summary"]);
+    click(".choice-step.is-next");
+    expect(front().querySelector(".choice-title")?.textContent).toBe("어느 서버?");
+    expect(front().querySelector(".choice-why")?.textContent).toBe("1번에서 ‘네’를 골라서 이어진 질문이에요");
+  });
+
+  it("lets go of a follow-up's answer when an earlier pick takes it off the path", () => {
+    const onAnswer = vi.fn();
+    mount(<ChoiceCard card={branch("branch-2")} agents={[]} asker={null} onAnswer={onAnswer} />);
+    pick("네");
+    click(".choice-step.is-next");
+    pick("prod");
+    click(".choice-step");
+    pick("아니요");
+    click(".choice-step.is-next");
+    expect(front().querySelector(".choice-title")?.textContent).toBe("왜요?");
+    pick("QA 중");
+    click(".choice-step.is-next");
+    expect([...host!.querySelectorAll(".choice-sum-q")].map((el) => el.textContent)).toEqual(["지금 배포할까요?", "왜요?"]);
+    click(".choice-submit");
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+    expect(onAnswer.mock.calls[0][0]).toEqual([["n"], [], ["qa"]]);
+  });
+});

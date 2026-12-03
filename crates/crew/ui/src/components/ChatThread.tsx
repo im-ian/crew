@@ -1,5 +1,6 @@
 import {
   forwardRef,
+  Fragment,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -87,6 +88,7 @@ import {
 } from "../virtualThread";
 import { firstUnreadId } from "../readCursors";
 import { cardKey } from "../choiceKeys";
+import { followsFrom, koObject, mayGrow, pathOf, shownQuestions } from "../choicePath";
 import { isTypingTarget } from "../shortcuts";
 import {
   JUMP_RISE_MS,
@@ -2340,11 +2342,24 @@ export function ChoiceCard({
   // of its largest step, so nothing moves as it turns. Answered, the card
   // lists them all again.
   const stacked = open && questions.length > 1;
+  // `step` is the question in front, by its place in the card; the summary
+  // is one past the last.
   const [step, setStep] = useState(() => Math.min(start.step, questions.length));
   const [turn, setTurn] = useState<"next" | "prev" | null>(null);
-  const total = questions.length + 1;
   const onSummary = step === questions.length;
   const swipe = useRef({ swept: 0, until: 0 });
+  // A follow-up (`when`) is asked only after an earlier pick that leads to
+  // it, as the daemon reads the card: only the questions on that path are
+  // stepped through, counted, summed up and sent.
+  const livePicks = pending ? picks : questions.map((q) => q.selected || []);
+  const shown = shownQuestions(questions, livePicks);
+  const path = pathOf(shown);
+  const pathKey = path.join(",");
+  // While an answer that leads on is still open, more may come.
+  const more = open && mayGrow(questions, picks, others);
+  const pos = onSummary ? path.length : path.indexOf(step);
+  const total = path.length + 1;
+  const stepAt = (k: number) => (k >= path.length ? questions.length : path[k]);
 
   useEffect(() => {
     if (pending) keepChoiceDraft(card.id, questions, { picks, values, others, othersOff, files, step });
@@ -2352,10 +2367,34 @@ export function ChoiceCard({
   }, [card.id, pending, questions, picks, values, others, othersOff, files, step]);
 
   function go(next: number) {
-    if (next === step || next < 0 || next >= total) return;
+    if (next === step || next < 0 || next > questions.length) return;
+    if (next < questions.length && !shown[next]) return;
     setTurn(next > step ? "next" : "prev");
     setStep(next);
   }
+  // One step on or back along the path.
+  function move(by: number) {
+    const k = pos + by;
+    if (k < 0 || k > path.length) return;
+    go(stepAt(k));
+  }
+  // A question in front that went off the path gives way to the one before it.
+  useEffect(() => {
+    if (onSummary || shown[step] !== false) return;
+    setStep([...path].reverse().find((i) => i < step) ?? path[0] ?? 0);
+  }, [pathKey, step]);
+  // Dots of questions an answer just brought on pop in.
+  const seenPath = useRef(path);
+  const [fresh, setFresh] = useState<number[]>([]);
+  useEffect(() => {
+    const was = seenPath.current;
+    seenPath.current = path;
+    const added = path.filter((i) => !was.includes(i));
+    setFresh((prev) => (added.length || prev.length ? added : prev));
+    if (!added.length) return;
+    const done = window.setTimeout(() => setFresh([]), 400);
+    return () => window.clearTimeout(done);
+  }, [pathKey]);
 
   // A two-finger swipe on a trackpad turns one step per gesture. Fingers
   // moving left bring the next one, as it comes in from the right.
@@ -2365,7 +2404,7 @@ export function ChoiceCard({
     if (Date.now() < s.until) return;
     s.swept += e.deltaX;
     if (Math.abs(s.swept) < SWIPE_FAR) return;
-    go(step + (s.swept > 0 ? 1 : -1));
+    move(s.swept > 0 ? 1 : -1);
     s.swept = 0;
     s.until = Date.now() + SWIPE_REST_MS;
   }
@@ -2383,7 +2422,7 @@ export function ChoiceCard({
 
   // Enter in a text box: on to the next card, or send a single question.
   function enter() {
-    if (stacked) go(step + 1);
+    if (stacked) move(1);
     else submit();
   }
 
@@ -2418,7 +2457,7 @@ export function ChoiceCard({
       otherBadge: options.length ? otherBadge(options) : null,
       summary: stacked && onSummary,
       stacked,
-      step,
+      step: pos,
       total,
     });
     if (!got) return;
@@ -2435,10 +2474,10 @@ export function ChoiceCard({
       box?.focus();
     } else if ("turn" in got) {
       keyTurn.current = true;
-      go(step + got.turn);
+      move(got.turn);
     } else if (stacked && !onSummary) {
       keyTurn.current = true;
-      go(step + 1);
+      move(1);
     } else if (fieldsReady && (stacked || done(0))) {
       submit();
     }
@@ -2516,6 +2555,26 @@ export function ChoiceCard({
     const refused = paths.slice(room).map((p) => ({ name: p.split("/").pop() || p, why: "tooMany" as const }));
     addFileRows(qi, got, refused);
   }
+  // An answer to a question that went off the path, after an earlier pick
+  // changed, is let go: it is not sent, and does not come back with the pick.
+  useEffect(() => {
+    if (!open) return;
+    const blank = blankDraft(questions);
+    const off = (i: number) => !shown[i];
+    const stray = questions.some(
+      (_, i) =>
+        off(i) &&
+        ((picks[i] || []).length > 0 ||
+          (others[i] || "").trim() !== "" ||
+          (values[i] || []).some((v, fi) => v !== (blank.values[i][fi] ?? "")) ||
+          (files[i] || []).length > 0),
+    );
+    if (!stray) return;
+    setPicks((prev) => prev.map((row, i) => (off(i) ? [] : row)));
+    setOthers((prev) => questions.map((_, i) => (off(i) ? "" : prev[i] || "")));
+    setValues((prev) => questions.map((_, i) => (off(i) ? blank.values[i] : prev[i] || blank.values[i])));
+    setFiles((prev) => prev.map((row, i) => (off(i) ? [] : row)));
+  }, [open, pathKey, picks, others, values, files]);
   function removeFile(qi: number, id: string) {
     setFiles((prev) => prev.map((row, i) => (i === qi ? row.filter((p) => p.id !== id) : row)));
   }
@@ -2676,13 +2735,16 @@ export function ChoiceCard({
   ) {
     if (!onAnswer) return;
     setSent(true);
+    // A question off the path goes back empty; the daemon drops it anyway.
+    const on = (i: number) => shown[i] !== false;
+    const filled = closed ? fieldValues : withDefaults(fieldValues);
     try {
       await onAnswer(
-        answers,
-        closed ? fieldValues : withDefaults(fieldValues),
-        typed,
+        questions.map((_, i) => (on(i) ? answers[i] || [] : [])),
+        questions.map((q, i) => (on(i) ? filled[i] || [] : (q.fields || []).map(() => ""))),
+        questions.map((_, i) => (on(i) ? typed[i] || "" : "")),
         closed,
-        closed ? [] : files.map((row) => row.map((p) => ({ path: p.path, name: p.name }))),
+        closed ? [] : files.map((row, i) => (on(i) ? row.map((p) => ({ path: p.path, name: p.name })) : [])),
       );
       setEditing(false);
     } catch {
@@ -2805,6 +2867,7 @@ export function ChoiceCard({
     // question, or on the one in front of the stack. A stack keeps it up
     // here even with text boxes, since its foot holds Back and Next.
     const first = stacked || qi === 0;
+    const follows = followsFrom(questions, livePicks, qi);
     return (
       <div
         className={"choice-q" + stepClass(qi)}
@@ -2845,6 +2908,15 @@ export function ChoiceCard({
           <p className="choice-closed-note">
             {t("thread.choiceClosedByBot")}
             {card.closed_by_bot.reason ? ` · ${card.closed_by_bot.reason}` : ""}
+          </p>
+        ) : null}
+        {follows && card.state !== "closed" ? (
+          <p className="choice-why">
+            {t("thread.choiceFollows", {
+              n: follows.n,
+              // Korean takes the label with its particle: ‘네’를, ‘새 창’을.
+              label: `‘${follows.label}’` + (locale === "ko" ? koObject(follows.label) : ""),
+            })}
           </p>
         ) : null}
         {hint && card.state !== "closed" ? (
@@ -3120,7 +3192,7 @@ export function ChoiceCard({
   }
 
   if (stacked) {
-    const behind = Math.min(total - 1 - step, STACK_BEHIND);
+    const behind = Math.min(path.length - pos + (more ? 1 : 0), STACK_BEHIND);
     const summary = (
       <div className={"choice-q" + stepClass(questions.length)} key="summary" {...awayProps(questions.length)}>
         <div className="choice-head">
@@ -3128,7 +3200,8 @@ export function ChoiceCard({
           {onAnswer ? closeButton : null}
         </div>
         <div className="choice-summary">
-          {questions.map((q, qi) => {
+          {path.map((qi) => {
+            const q = questions[qi];
             const ok = done(qi);
             return (
               <button
@@ -3160,11 +3233,13 @@ export function ChoiceCard({
           {cardHead(
             onSummary
               ? t("thread.choiceReview")
-              : t("thread.choiceCardStep", { n: step + 1, total: questions.length }),
-            step === 0,
+              : more
+                ? t("thread.choiceCardStepMore", { n: pos + 1 })
+                : t("thread.choiceCardStep", { n: pos + 1, total: path.length }),
+            pos === 0,
           )}
           <div className="choice-steps">
-            {questions.map(renderQuestion)}
+            {path.map((qi) => renderQuestion(questions[qi], qi))}
             {summary}
           </div>
           {status}
@@ -3173,32 +3248,38 @@ export function ChoiceCard({
               <button
                 type="button"
                 className="choice-step"
-                disabled={step === 0}
-                onClick={() => go(step - 1)}
+                disabled={pos <= 0}
+                onClick={() => move(-1)}
               >
                 <ChevronLeft size={14} />
                 {t("thread.choicePrev")}
               </button>
               <div className="choice-dots">
-                {Array.from({ length: total }, (_, i) => {
+                {Array.from({ length: total }, (_, k) => {
+                  const i = stepAt(k);
                   const isSummary = i === questions.length;
                   return (
-                    <button
-                      type="button"
-                      key={i}
-                      className={
-                        "choice-dot" +
-                        (i === step ? " is-here" : "") +
-                        (isSummary ? " is-summary" : done(i) ? " is-done" : "")
-                      }
-                      aria-label={
-                        isSummary
-                          ? t("thread.choiceSummary")
-                          : t("thread.choiceStep", { n: i + 1, total: questions.length })
-                      }
-                      aria-current={i === step ? "step" : undefined}
-                      onClick={() => go(i)}
-                    />
+                    <Fragment key={i}>
+                      {isSummary && more ? (
+                        <span className="choice-dot is-maybe" role="img" title={t("thread.choiceMaybe")} aria-label={t("thread.choiceMaybe")} />
+                      ) : null}
+                      <button
+                        type="button"
+                        className={
+                          "choice-dot" +
+                          (i === step ? " is-here" : "") +
+                          (isSummary ? " is-summary" : done(i) ? " is-done" : "") +
+                          (fresh.includes(i) ? " is-new" : "")
+                        }
+                        aria-label={
+                          isSummary
+                            ? t("thread.choiceSummary")
+                            : t("thread.choiceStep", { n: k + 1, total: path.length })
+                        }
+                        aria-current={i === step ? "step" : undefined}
+                        onClick={() => go(i)}
+                      />
+                    </Fragment>
                   );
                 })}
               </div>
@@ -3215,9 +3296,9 @@ export function ChoiceCard({
                 <button
                   type="button"
                   className="choice-step is-next"
-                  onClick={() => go(step + 1)}
+                  onClick={() => move(1)}
                 >
-                  {t(step === questions.length - 1 ? "thread.choiceReview" : "thread.choiceNext")}
+                  {t(pos === path.length - 1 && !more ? "thread.choiceReview" : "thread.choiceNext")}
                   <ChevronRight size={14} />
                 </button>
               )}
@@ -3241,7 +3322,7 @@ export function ChoiceCard({
     >
       {open ? fileInputEl : null}
       {cardHead(null, true)}
-      {questions.map(renderQuestion)}
+      {path.map((qi) => renderQuestion(questions[qi], qi))}
       {status}
       {open && onAnswer ? (
         <div className={"choice-foot" + (hasFields ? " is-form" : "")}>
