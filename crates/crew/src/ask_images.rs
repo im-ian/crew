@@ -731,6 +731,8 @@ mod tests {
                 id: "c".into(),
                 state: ChoiceState::Pending,
                 closed_by_bot: None,
+                title: None,
+                about: None,
                 questions: vec![crate::protocol::ChoiceQuestion {
                     question: "Q".into(),
                     header: None,
@@ -742,6 +744,8 @@ mod tests {
                     other: String::new(),
                     images: Vec::new(),
                     answer_images: Vec::new(),
+                    optional: false,
+                    when: Vec::new(),
                 }],
             };
             let s = |p: &Path| p.to_string_lossy().into_owned();

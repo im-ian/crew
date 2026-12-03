@@ -3,6 +3,7 @@ use serde_json::Value;
 
 use crate::protocol::{
     AskQuestion, ChoiceCard, ChoiceField, ChoiceOption, ChoiceQuestion, ChoiceState, FieldKind, InputSpec,
+    OptionField,
 };
 
 pub fn is_ask_tool(name: &str) -> bool {
@@ -39,11 +40,8 @@ pub fn card_from_cli(
         question: question.to_string(),
         options: options.to_vec(),
         inputs: inputs.to_vec(),
-        input_specs: Vec::new(),
         hint: hint.map(str::to_string),
-        multi: false,
-        images: Vec::new(),
-        recommended: Vec::new(),
+        ..AskQuestion::default()
     }])
 }
 
@@ -53,15 +51,24 @@ pub fn card_from_asks(asks: &[AskQuestion]) -> anyhow::Result<ChoiceCard> {
     if asks.is_empty() {
         bail!("ask needs a question");
     }
-    let questions = asks
+    let mut questions = asks
         .iter()
         .map(question_from_cli)
         .collect::<anyhow::Result<Vec<_>>>()?;
+    for i in 0..questions.len() {
+        let (earlier, rest) = questions.split_at_mut(i);
+        for c in &mut rest[0].when {
+            c.any = condition_labels(earlier, &asks[..i], c.q, &c.any)
+                .map_err(|why| anyhow::anyhow!("ask --if on question {}: {why}", i + 1))?;
+        }
+    }
     Ok(ChoiceCard {
         id: String::new(),
         questions,
         state: ChoiceState::Pending,
         closed_by_bot: None,
+        title: None,
+        about: None,
     })
 }
 
@@ -77,6 +84,19 @@ fn question_from_cli(ask: &AskQuestion) -> anyhow::Result<ChoiceQuestion> {
         };
         opt.recommended |= ask.recommended.contains(&i);
         opts.push(opt);
+    }
+    for f in &ask.option_fields {
+        let (key, value) = (f.key.trim(), f.value.trim());
+        let Some(opt) = opts.get_mut(f.option) else {
+            bail!("ask --field {key} is on no option: {question}");
+        };
+        if key.is_empty() || value.is_empty() {
+            bail!("ask --field on {} needs key=value", opt.label);
+        }
+        if opt.fields.iter().any(|o| o.key == key) {
+            bail!("ask option {} takes one --field {key}", opt.label);
+        }
+        opt.fields.push(OptionField { key: key.to_string(), value: value.to_string() });
     }
     let mut fields = Vec::new();
     for (i, raw) in ask.inputs.iter().enumerate() {
@@ -107,6 +127,9 @@ fn question_from_cli(ask: &AskQuestion) -> anyhow::Result<ChoiceQuestion> {
     Ok(ChoiceQuestion {
         images: Vec::new(),
         answer_images: Vec::new(),
+        optional: ask.optional,
+        // Checked against the earlier questions by `card_from_asks`.
+        when: ask.when.clone(),
         question: question.to_string(),
         header: None,
         hint,
@@ -116,6 +139,66 @@ fn question_from_cli(ask: &AskQuestion) -> anyhow::Result<ChoiceQuestion> {
         selected: Vec::new(),
         other: String::new(),
     })
+}
+
+/// The labels `any` names among the options of question `q`, as the card
+/// shows them: `--if` may name an option by its label or by all it was typed as.
+fn condition_labels(
+    earlier: &[ChoiceQuestion],
+    asks: &[AskQuestion],
+    q: usize,
+    any: &[String],
+) -> Result<Vec<String>, String> {
+    let Some(then) = earlier.get(q) else {
+        return Err(format!("{} is not an earlier question", q + 1));
+    };
+    if then.options.is_empty() {
+        return Err(format!("question {} has no --option to follow", q + 1));
+    }
+    let mut labels: Vec<String> = Vec::new();
+    for want in any.iter().map(|l| l.trim()).filter(|l| !l.is_empty()) {
+        let found = then
+            .options
+            .iter()
+            .zip(&asks[q].options)
+            .find(|(o, raw)| o.label == want || raw.trim() == want);
+        let Some((o, _)) = found else {
+            return Err(format!("{want} is not an option of question {}", q + 1));
+        };
+        if !labels.contains(&o.label) {
+            labels.push(o.label.clone());
+        }
+    }
+    if labels.is_empty() {
+        return Err("it names no option".into());
+    }
+    Ok(labels)
+}
+
+/// The label a `crew ask --option` shows: its text before `: ` or ` — `,
+/// without a recommendation mark.
+pub fn option_label(raw: &str) -> Option<String> {
+    parse_cli_option(raw, 0).map(|o| o.label)
+}
+
+/// Which questions are on the user's path: one with `--if` conditions only
+/// when each names an earlier question that is itself on the path and has
+/// one of its options picked. In order, so a chain follows from its start.
+pub fn shown_questions(questions: &[ChoiceQuestion]) -> Vec<bool> {
+    let mut shown: Vec<bool> = Vec::with_capacity(questions.len());
+    for q in questions {
+        let holds = q.when.iter().all(|c| {
+            let Some(then) = questions.get(c.q).filter(|_| shown.get(c.q).copied().unwrap_or(false)) else {
+                return false;
+            };
+            then.selected
+                .iter()
+                .filter_map(|id| then.options.iter().find(|o| &o.id == id))
+                .any(|o| c.any.contains(&o.label))
+        });
+        shown.push(holds);
+    }
+    shown
 }
 
 fn parse_cli_option(raw: &str, i: usize) -> Option<ChoiceOption> {
@@ -137,6 +220,7 @@ fn parse_cli_option(raw: &str, i: usize) -> Option<ChoiceOption> {
     };
     Some(ChoiceOption {
         image: None,
+        fields: Vec::new(),
         recommended: on_label || on_desc,
         id: letter_id(i),
         description: description.filter(|d| *d != label),
@@ -234,6 +318,10 @@ fn parse_cli_input(raw: &str, i: usize) -> Option<ChoiceField> {
 /// question was skipped rather than lost.
 const NO_ANSWER: &str = "(no answer)";
 
+/// What a question or input the bot let the user leave empty (`--optional`)
+/// reads as when they did.
+const LEFT_EMPTY: &str = "(비움)";
+
 pub fn format_answer(card: &ChoiceCard) -> String {
     format_answer_inner(card, false)
 }
@@ -245,18 +333,25 @@ pub fn format_answer_masked(card: &ChoiceCard) -> String {
 
 fn format_answer_inner(card: &ChoiceCard, mask: bool) -> String {
     let mut lines = Vec::new();
-    for q in &card.questions {
+    let shown = shown_questions(&card.questions);
+    // A question off the user's path was not asked: the bot does not read it.
+    for (q, _) in card.questions.iter().zip(&shown).filter(|(_, on)| **on) {
         let labels: Vec<String> = q
             .selected
             .iter()
             .filter_map(|id| q.options.iter().find(|o| &o.id == id).map(option_answer))
             .chain(Some(q.other.trim().to_string()).filter(|s| !s.is_empty()))
             .collect();
+        let filled = q.fields.iter().any(|f| !f.value.trim().is_empty());
+        // An optional input left empty is said, beside what was filled in.
         let fields: Vec<String> = q
             .fields
             .iter()
-            .filter(|f| !f.value.trim().is_empty())
-            .flat_map(|f| field_answer(f, mask))
+            .filter(|f| filled && (f.spec.optional || !f.value.trim().is_empty()))
+            .flat_map(|f| match f.value.trim().is_empty() {
+                true => vec![format!("{}: {LEFT_EMPTY}", f.label)],
+                false => field_answer(f, mask),
+            })
             .collect();
         // The bot reads an attached photo by its path.
         let photos: Vec<&str> = q
@@ -267,8 +362,12 @@ fn format_answer_inner(card: &ChoiceCard, mask: bool) -> String {
             .collect();
         let attached = (!photos.is_empty()).then(|| format!("attached: {}", photos.join(", ")));
         if labels.is_empty() && fields.is_empty() {
+            // A form whose every input may stay empty may stay empty too.
+            let optional = q.optional
+                || (q.options.is_empty() && !q.fields.is_empty() && q.fields.iter().all(|f| f.spec.optional));
             match attached {
                 Some(a) => lines.push(format!("{} → {a}", q.question)),
+                None if optional => lines.push(format!("{} → {LEFT_EMPTY}", q.question)),
                 None => lines.push(format!("{} → {NO_ANSWER}", q.question)),
             }
             continue;
@@ -355,8 +454,19 @@ pub fn apply_answers(
             }
         }
     }
-    // Nothing on a card is required: what the user left blank goes back as
-    // no answer, and the bot can ask again.
+    // An answer to a question off the user's path is left over from a pick
+    // they changed, and goes nowhere.
+    let shown = shown_questions(&card.questions);
+    for (q, _) in card.questions.iter_mut().zip(shown).filter(|(_, on)| !on) {
+        q.selected.clear();
+        q.other.clear();
+        for f in &mut q.fields {
+            f.value.clear();
+        }
+    }
+    // The daemon takes a card with a question left blank: what the user left
+    // blank goes back as no answer, and the bot can ask again. Marking what
+    // may stay empty (`--optional`) is for the card and the answer's words.
     card.state = ChoiceState::Answered;
 }
 
@@ -670,6 +780,8 @@ fn from_value(v: &Value) -> Option<ChoiceCard> {
         questions: parsed,
         state: ChoiceState::Pending,
         closed_by_bot: None,
+        title: None,
+        about: None,
     })
 }
 
@@ -717,6 +829,8 @@ fn parse_question(v: &Value) -> Option<ChoiceQuestion> {
     Some(ChoiceQuestion {
         images: Vec::new(),
         answer_images: Vec::new(),
+        optional: false,
+        when: Vec::new(),
         question: question.to_string(),
         header,
         hint,
@@ -788,6 +902,7 @@ fn parse_json_option(v: &Value, i: usize) -> Option<ChoiceOption> {
         let (s, recommended) = take_recommended(s);
         return Some(ChoiceOption {
             image: None,
+            fields: Vec::new(),
             recommended,
             id: id.clone(),
             label: id,
@@ -815,6 +930,7 @@ fn parse_json_option(v: &Value, i: usize) -> Option<ChoiceOption> {
     let label = if label.is_empty() { letter_id(i) } else { label };
     Some(ChoiceOption {
         image: None,
+        fields: Vec::new(),
         recommended: on_label || on_desc,
         id: letter_id(i),
         label,
@@ -922,6 +1038,8 @@ fn split_lettered(text: &str) -> Option<(String, ChoiceCard)> {
             questions: vec![ChoiceQuestion {
                 images: Vec::new(),
                 answer_images: Vec::new(),
+                optional: false,
+                when: Vec::new(),
                 question: question.to_string(),
                 header: None,
                 hint: None,
@@ -933,6 +1051,8 @@ fn split_lettered(text: &str) -> Option<(String, ChoiceCard)> {
             }],
             state: ChoiceState::Pending,
             closed_by_bot: None,
+            title: None,
+            about: None,
         },
     ))
 }
@@ -973,6 +1093,7 @@ fn parse_option_line(line: &str) -> Option<ChoiceOption> {
     };
     Some(ChoiceOption {
         image: None,
+        fields: Vec::new(),
         recommended,
         id: id.clone(),
         label: id,
@@ -1583,6 +1704,150 @@ mod tests {
             from_tool_detail(r#"{"question":"이름","inputs":[{"label":"이름"}]}"#).unwrap();
         apply_answers(&mut card, &[], &[vec!["Ada".into()]], &[], false);
         assert_eq!(format_answer(&card), "이름\n이름: Ada");
+    }
+
+    #[test]
+    fn what_may_stay_empty_reads_as_left_empty() {
+        let mut card = card_from_asks(&[
+            AskQuestion {
+                question: "연락처".into(),
+                inputs: vec!["이메일".into(), "메모".into()],
+                input_specs: vec![InputSpec::default(), InputSpec { optional: true, ..InputSpec::default() }],
+                ..AskQuestion::default()
+            },
+            AskQuestion {
+                question: "더 할 말?".into(),
+                options: vec!["A".into(), "B".into()],
+                optional: true,
+                ..AskQuestion::default()
+            },
+            AskQuestion {
+                question: "꼭 답할 것".into(),
+                options: vec!["A".into(), "B".into()],
+                ..AskQuestion::default()
+            },
+            AskQuestion {
+                question: "덧붙일 것".into(),
+                inputs: vec!["메모".into()],
+                input_specs: vec![InputSpec { optional: true, ..InputSpec::default() }],
+                ..AskQuestion::default()
+            },
+        ])
+        .unwrap();
+        assert!(card.questions[0].fields[1].spec.optional);
+        assert!(!card.questions[0].optional && card.questions[1].optional);
+        let line = serde_json::to_string(&card.questions[0]).unwrap();
+        assert_eq!(line.matches("optional").count(), 1, "{line}");
+        apply_answers(&mut card, &[], &[vec!["a@b.c".into(), " ".into()]], &[], false);
+        assert_eq!(
+            format_answer(&card),
+            "연락처\n이메일: a@b.c\n메모: (비움)\n더 할 말? → (비움)\n꼭 답할 것 → (no answer)\n덧붙일 것 → (비움)"
+        );
+    }
+
+    #[test]
+    fn option_fields_go_on_their_options_and_the_answer_stays_the_label() {
+        let field = |option: usize, key: &str, value: &str| crate::protocol::AskOptionField {
+            option,
+            key: key.into(),
+            value: value.into(),
+        };
+        let ask = AskQuestion {
+            question: "어떻게 보일까요?".into(),
+            options: vec!["배지만: 숫자 옆 배지".into(), "배너".into()],
+            option_fields: vec![field(0, " 비용 ", " 반나절 "), field(1, "비용", "하루")],
+            ..AskQuestion::default()
+        };
+        let mut card = card_from_asks(std::slice::from_ref(&ask)).unwrap();
+        let rows = |o: usize| card.questions[0].options[o].fields.clone();
+        assert_eq!(rows(0), vec![OptionField { key: "비용".into(), value: "반나절".into() }]);
+        assert_eq!(rows(1)[0].value, "하루");
+        apply_answers(&mut card, &[vec!["A".into()]], &[], &[], false);
+        assert_eq!(format_answer(&card), "어떻게 보일까요? → 배지만 — 숫자 옆 배지", "no rows in the answer");
+
+        // A request that skipped the CLI is checked too.
+        let off = AskQuestion { option_fields: vec![field(2, "비용", "x")], ..ask.clone() };
+        assert!(card_from_asks(&[off]).is_err());
+        let blank = AskQuestion { option_fields: vec![field(0, "비용", " ")], ..ask.clone() };
+        assert!(card_from_asks(&[blank]).is_err());
+        let twice = AskQuestion { option_fields: vec![field(0, "비용", "1"), field(0, "비용", "2")], ..ask };
+        assert!(card_from_asks(&[twice]).is_err());
+    }
+
+    /// Q1 네/아니요; Q2 only after 네; Q3 only after Q2's B or C; Q4 always.
+    fn chained_card() -> ChoiceCard {
+        let when = |q: usize, any: &[&str]| crate::protocol::Condition { q, any: any.iter().map(|s| s.to_string()).collect() };
+        let ask = |q: &str, options: &[&str], when: Vec<crate::protocol::Condition>| AskQuestion {
+            question: q.into(),
+            options: options.iter().map(|s| s.to_string()).collect(),
+            when,
+            ..AskQuestion::default()
+        };
+        card_from_asks(&[
+            ask("바꿀까요?", &["네", "아니요"], vec![]),
+            ask("어느 쪽으로?", &["A", "B: 배너", "C (추천)"], vec![when(0, &["네"])]),
+            ask("배너 문구는?", &["짧게", "길게"], vec![when(1, &["B", "C"])]),
+            ask("언제?", &["오늘", "내일"], vec![]),
+        ])
+        .unwrap()
+    }
+
+    fn pick(card: &ChoiceCard, answers: &[&str]) -> ChoiceCard {
+        let mut card = card.clone();
+        let answers: Vec<Vec<String>> = answers
+            .iter()
+            .map(|a| a.split(',').filter(|s| !s.is_empty()).map(str::to_string).collect())
+            .collect();
+        apply_answers(&mut card, &answers, &[], &[], false);
+        card
+    }
+
+    #[test]
+    fn a_follow_up_is_on_the_path_only_when_every_earlier_answer_fits() {
+        let card = chained_card();
+        assert_eq!(card.questions[2].when[0].any, vec!["B", "C"], "labels as the card shows them");
+        assert_eq!(shown_questions(&card.questions), vec![true, false, false, true], "nothing picked yet");
+        let on = |answers: &[&str]| shown_questions(&pick(&card, answers).questions);
+        assert_eq!(on(&["A", "B", "A", "A"]), vec![true, true, true, true]);
+        assert_eq!(on(&["A", "A", "A", "A"]), vec![true, true, false, true], "Q2's A does not lead to Q3");
+        // Q3 hangs on Q2, which hangs on Q1: 아니요 takes both off the path,
+        // even with a stray pick left on Q2.
+        assert_eq!(on(&["B", "B", "A", "A"]), vec![true, false, false, true]);
+
+        let mut both = chained_card();
+        both.questions[2].when.push(crate::protocol::Condition { q: 0, any: vec!["아니요".into()] });
+        assert_eq!(shown_questions(&pick(&both, &["A", "B"]).questions)[2], false, "every --if has to hold");
+    }
+
+    #[test]
+    fn an_answer_off_the_path_is_dropped_and_not_read_back() {
+        let card = pick(&chained_card(), &["B", "B", "A", "B"]);
+        assert!(card.questions[1].selected.is_empty() && card.questions[2].selected.is_empty());
+        assert_eq!(format_answer(&card), "바꿀까요? → 아니요\n언제? → 내일");
+        let card = pick(&chained_card(), &["A", "C", "", "A"]);
+        assert_eq!(
+            format_answer(&card),
+            "바꿀까요? → 네\n어느 쪽으로? → C\n배너 문구는? → (no answer)\n언제? → 오늘"
+        );
+    }
+
+    #[test]
+    fn a_condition_names_an_earlier_question_and_one_of_its_options() {
+        let ask = |when: crate::protocol::Condition| {
+            let mut asks = vec![
+                AskQuestion { question: "Q1".into(), options: vec!["A".into(), "B".into()], ..AskQuestion::default() },
+                AskQuestion { question: "Q2".into(), inputs: vec!["메모".into()], ..AskQuestion::default() },
+                AskQuestion { question: "Q3".into(), options: vec!["x".into(), "y".into()], ..AskQuestion::default() },
+            ];
+            asks[2].when.push(when);
+            card_from_asks(&asks)
+        };
+        let when = |q: usize, any: &[&str]| crate::protocol::Condition { q, any: any.iter().map(|s| s.to_string()).collect() };
+        assert!(ask(when(0, &["A"])).is_ok());
+        assert!(ask(when(2, &["x"])).is_err(), "itself");
+        assert!(ask(when(1, &["메모"])).is_err(), "no options");
+        assert!(ask(when(0, &["C"])).is_err(), "not an option");
+        assert!(ask(when(0, &[])).is_err(), "no option named");
     }
 
     #[test]

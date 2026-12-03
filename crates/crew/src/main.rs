@@ -114,8 +114,13 @@ enum Cmd {
     /// --image (a path or an http(s) URL) belongs to the --option right
     /// before it, or else to the --question; --recommended marks the --option
     /// right before it. --type and the options after it set the --input right
-    /// before them. When another bot's answer or a chat has settled the
-    /// question, take the card back with `crew ask close [ID] --reason "..."`
+    /// before them. --field "key=value" adds a row to the --option right
+    /// before it. --optional right after an --input lets it stay empty,
+    /// anywhere else the --question. --if "N=label[,label]" asks the
+    /// --question only after question N got one of those picks. --title and
+    /// --about are the card's own. When another bot's answer or a chat has
+    /// settled the question, take the card back with
+    /// `crew ask close [ID] --reason "..."`
     #[command(after_help = ASK_KINDS_HELP)]
     Ask {
         #[arg(short, long)]
@@ -199,6 +204,28 @@ enum Cmd {
             action = clap::ArgAction::Append
         )]
         multi: Vec<bool>,
+        /// Let the user leave the --input right before it empty; anywhere
+        /// else, the whole --question
+        #[arg(
+            long,
+            num_args = 0,
+            default_missing_value = "true",
+            action = clap::ArgAction::Append
+        )]
+        optional: Vec<bool>,
+        /// A row comparing the --option right before it: "key=value"
+        #[arg(long = "field", value_name = "KEY=VALUE")]
+        option_fields: Vec<String>,
+        /// Ask this --question only when an earlier one got one of these picks:
+        /// "N=label[,label…]", N counting questions from 1
+        #[arg(long = "if", value_name = "N=LABELS")]
+        when: Vec<String>,
+        /// The card's title, over all its questions: what is being decided
+        #[arg(long)]
+        title: Option<String>,
+        /// A line or two of background under the title
+        #[arg(long)]
+        about: Option<String>,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         rest: Vec<String>,
     },
@@ -629,7 +656,7 @@ fn run() -> anyhow::Result<()> {
         Some(Cmd::Secret(cmd)) => run_secret(cmd),
         Some(Cmd::Ask { .. }) => {
             let ask = matches.subcommand_matches("ask").expect("ask matches");
-            run_ask(ask_questions(ask)?)
+            run_ask(ask_card(ask)?)
         }
         Some(Cmd::Snapshot { agent }) => {
             client::ensure_daemon()?;
@@ -1353,10 +1380,10 @@ fn run_ask_close(args: &[String]) -> anyhow::Result<()> {
     }
 }
 
-fn run_ask(asks: Vec<AskQuestion>) -> anyhow::Result<()> {
+fn run_ask(card: AskCard) -> anyhow::Result<()> {
     connect_for_tell()?;
     let agent = require_agent_id(None, "ask")?;
-    let mut asks = asks.into_iter();
+    let mut asks = card.questions.into_iter();
     let first = asks.next().expect("ask_questions returns at least one");
     let cwd = std::env::current_dir().unwrap_or_default();
     let req = Request::Ask {
@@ -1375,6 +1402,10 @@ fn run_ask(asks: Vec<AskQuestion>) -> anyhow::Result<()> {
                 ..a
             })
             .collect(),
+        title: card.title,
+        about: card.about,
+        optional: first.optional,
+        option_fields: first.option_fields,
     };
     match client::ask_within(req, client::ASK_WAIT)? {
         client::AskOutcome::Answer(ev) => client::print_event(ev),
@@ -1385,6 +1416,30 @@ fn run_ask(asks: Vec<AskQuestion>) -> anyhow::Result<()> {
             Ok(())
         }
     }
+}
+
+/// What one `crew ask` puts on its card: a title and its background, then
+/// the questions.
+#[derive(Debug, Default, PartialEq)]
+struct AskCard {
+    title: Option<String>,
+    about: Option<String>,
+    questions: Vec<AskQuestion>,
+}
+
+/// `--title` and `--about` are the card's own, wherever they were typed.
+fn ask_card(m: &ArgMatches) -> anyhow::Result<AskCard> {
+    let text = |id: &str| -> anyhow::Result<Option<String>> {
+        match m.get_one::<String>(id) {
+            Some(v) if v.trim().is_empty() => anyhow::bail!("crew ask: --{id} needs a value"),
+            v => Ok(v.map(|v| v.trim().to_string())),
+        }
+    };
+    Ok(AskCard {
+        title: text("title")?,
+        about: text("about")?,
+        questions: ask_questions(m)?,
+    })
 }
 
 /// The questions of one `crew ask`, in the order they were typed. Each
@@ -1443,7 +1498,9 @@ Input kinds: --type <kind> right after an --input, then its options.
   bot        a bot, --many, --groups (groups too)
              answer: 라벨: bot-x (이름), group:g1 (그룹)
 
-Example: crew ask -q \"몇 명이 와요?\" -i 인원 --type number --min 1 --max 10 --unit 명";
+Example: crew ask -q \"몇 명이 와요?\" -i 인원 --type number --min 1 --max 10 --unit 명
+A follow-up: crew ask --title \"알림 · 한도 소진 표시 정하기\" -q \"표시할까요?\" -o 네 -o 아니요
+             -q \"어디에 보일까요?\" --if \"1=네\" -o \"배지: 숫자 옆\" -o \"배너: 맨 위\"";
 
 fn ask_questions(m: &ArgMatches) -> anyhow::Result<Vec<AskQuestion>> {
     enum Part {
@@ -1452,12 +1509,15 @@ fn ask_questions(m: &ArgMatches) -> anyhow::Result<Vec<AskQuestion>> {
         Input(String),
         Hint(String),
         Image(String),
+        Field(String),
+        If(String),
         Kind(String),
         /// An option of the --input before it: its flag, and its value
         /// unless it is a bare flag.
         Setting(&'static str, Option<String>),
         Recommended,
         Multi,
+        Optional,
     }
     fn indexed(m: &ArgMatches, id: &str) -> Vec<(usize, String)> {
         match (m.indices_of(id), m.get_many::<String>(id)) {
@@ -1466,12 +1526,14 @@ fn ask_questions(m: &ArgMatches) -> anyhow::Result<Vec<AskQuestion>> {
         }
     }
     let mut parts: Vec<(usize, Part)> = Vec::new();
-    let typed: [(&str, fn(String) -> Part); 5] = [
+    let typed: [(&str, fn(String) -> Part); 7] = [
         ("question", Part::Question),
         ("options", Part::Option),
         ("inputs", Part::Input),
         ("hint", Part::Hint),
         ("images", Part::Image),
+        ("option_fields", Part::Field),
+        ("when", Part::If),
     ];
     for (id, part) in typed {
         parts.extend(indexed(m, id).into_iter().map(|(i, v)| (i, part(v))));
@@ -1482,6 +1544,9 @@ fn ask_questions(m: &ArgMatches) -> anyhow::Result<Vec<AskQuestion>> {
     }
     if let Some(at) = m.indices_of("recommended") {
         parts.extend(at.map(|i| (i, Part::Recommended)));
+    }
+    if let Some(at) = m.indices_of("optional") {
+        parts.extend(at.map(|i| (i, Part::Optional)));
     }
     parts.extend(indexed(m, "kinds").into_iter().map(|(i, v)| (i, Part::Kind(v))));
     let settings: [(&str, &'static str); 9] = [
@@ -1598,6 +1663,80 @@ fn ask_questions(m: &ArgMatches) -> anyhow::Result<Vec<AskQuestion>> {
             }
             continue;
         }
+        if let Part::Field(raw) = part {
+            let option = asks
+                .last()
+                .filter(|a| after_option && !after_input && !a.options.is_empty())
+                .map(|a| a.options.len() - 1);
+            let Some(option) = option else {
+                anyhow::bail!("crew ask: --field goes right after the --option it describes");
+            };
+            let Some((key, value)) = raw
+                .split_once('=')
+                .map(|(k, v)| (k.trim(), v.trim()))
+                .filter(|(k, v)| !k.is_empty() && !v.is_empty())
+            else {
+                anyhow::bail!("crew ask: --field {raw} needs key=value, e.g. --field \"비용=하루\"");
+            };
+            let ask = asks.last_mut().expect("one ask");
+            if ask.option_fields.iter().any(|f| f.option == option && f.key == key) {
+                anyhow::bail!("crew ask: an option takes one --field {key}; {raw} is a second one");
+            }
+            ask.option_fields.push(protocol::AskOptionField {
+                option,
+                key: key.to_string(),
+                value: value.to_string(),
+            });
+            continue;
+        }
+        if let Part::If(raw) = part {
+            if asks.is_empty() {
+                asks.push(AskQuestion::default());
+            }
+            let at = asks.len();
+            let Some((n, labels)) = raw.split_once('=') else {
+                anyhow::bail!("crew ask: --if {raw} needs N=label, e.g. --if \"1=네\"");
+            };
+            let n = n.trim();
+            let Some(q) = n.parse::<usize>().ok().and_then(|n| n.checked_sub(1)) else {
+                anyhow::bail!("crew ask: --if {raw}: {n} is not a question number; they count from 1");
+            };
+            if q + 1 >= at {
+                anyhow::bail!("crew ask: --if {raw} is on question {at}; it can only follow an earlier question");
+            }
+            let options = &asks[q].options;
+            if options.is_empty() {
+                anyhow::bail!("crew ask: --if {raw}: question {n} has no --option to follow");
+            }
+            let mut any: Vec<String> = Vec::new();
+            for want in labels.split(',').map(str::trim).filter(|l| !l.is_empty()) {
+                let label = options
+                    .iter()
+                    .find_map(|o| choice::option_label(o).filter(|l| l == want || o.trim() == want));
+                let Some(label) = label else {
+                    anyhow::bail!("crew ask: --if {raw}: {want} is not an option of question {n}");
+                };
+                if !any.contains(&label) {
+                    any.push(label);
+                }
+            }
+            if any.is_empty() {
+                anyhow::bail!("crew ask: --if {raw} needs N=label, e.g. --if \"1=네\"");
+            }
+            asks[at - 1].when.push(protocol::Condition { q, any });
+            continue;
+        }
+        if let Part::Optional = part {
+            if asks.is_empty() {
+                asks.push(AskQuestion::default());
+            }
+            let ask = asks.last_mut().expect("one ask");
+            match ask.input_specs.last_mut().filter(|_| after_input) {
+                Some(spec) => spec.optional = true,
+                None => ask.optional = true,
+            }
+            continue;
+        }
         if let Part::Image(src) = part {
             let Some(ask) = asks.last_mut() else {
                 anyhow::bail!("crew ask: --image {src} comes before any --question or --option");
@@ -1648,9 +1787,14 @@ fn ask_questions(m: &ArgMatches) -> anyhow::Result<Vec<AskQuestion>> {
             }
             Part::Hint(v) => ask.hint = empty_to_none(v),
             Part::Multi => ask.multi = true,
-            Part::Question(_) | Part::Image(_) | Part::Recommended | Part::Kind(_) | Part::Setting(..) => {
-                unreachable!()
-            }
+            Part::Question(_)
+            | Part::Image(_)
+            | Part::Recommended
+            | Part::Optional
+            | Part::Field(_)
+            | Part::If(_)
+            | Part::Kind(_)
+            | Part::Setting(..) => unreachable!(),
         }
     }
     for ask in &mut asks {
@@ -1722,7 +1866,8 @@ fn stray_ask_flag(arg: &str) -> String {
     match flag {
         "-q" | "--question" | "-o" | "--option" | "-i" | "--input" | "--hint" | "--image" | "--recommended"
         | "--type" | "--min" | "--max" | "--step" | "--unit" | "--default" | "--left" | "--right" | "--ticks"
-        | "--accept" | "--many" | "--groups" | "--item" => format!(
+        | "--accept" | "--many" | "--groups" | "--item" | "--title" | "--about"
+        | "--optional" | "--field" | "--if" => format!(
             "crew ask: {flag} came after a plain argument; pass the question with --question too"
         ),
         _ if flag.contains("timeout") || flag.contains("time-limit") => {
@@ -2271,6 +2416,127 @@ mod tests {
         }
         many.extend(["-o", "A", "-o", "B"]);
         assert!(asks(&many).is_err());
+    }
+
+    #[test]
+    fn a_title_and_about_belong_to_the_card_wherever_they_are_typed() {
+        let card = |args: &[&str]| {
+            let m = Cli::command().try_get_matches_from(args).expect("parse");
+            ask_card(m.subcommand_matches("ask").expect("ask"))
+        };
+        let got = card(&[
+            "crew", "ask", "-q", "Q", "-o", "A", "--title", " AI 한도 소진 표시 정하기 ", "-o", "B",
+            "-q", "R", "-o", "x", "-o", "y", "--about", "지금은 표시가 없어요.",
+        ])
+        .unwrap();
+        assert_eq!(got.title.as_deref(), Some("AI 한도 소진 표시 정하기"));
+        assert_eq!(got.about.as_deref(), Some("지금은 표시가 없어요."));
+        assert_eq!(got.questions, vec![ask("Q", &["A", "B"]), ask("R", &["x", "y"])]);
+        let got = card(&["crew", "ask", "--title", "T", "-q", "Q", "-o", "A", "-o", "B"]).unwrap();
+        assert_eq!((got.title.as_deref(), got.about), (Some("T"), None));
+
+        let err = card(&["crew", "ask", "--title", "  ", "-q", "Q", "-o", "A", "-o", "B"]).unwrap_err();
+        assert_eq!(err.to_string(), "crew ask: --title needs a value");
+        let err = card(&["crew", "ask", "-q", "Q", "-o", "A", "-o", "B", "--about", ""]).unwrap_err();
+        assert_eq!(err.to_string(), "crew ask: --about needs a value");
+        // Once each.
+        assert!(Cli::command()
+            .try_get_matches_from(["crew", "ask", "--title", "a", "--title", "b", "-q", "Q", "-o", "A", "-o", "B"])
+            .is_err());
+        let err = card(&["crew", "ask", "Q", "A", "B", "--title", "T"]).unwrap_err();
+        assert!(err.to_string().contains("--title came after a plain argument"), "{err}");
+    }
+
+    #[test]
+    fn optional_marks_the_input_before_it_or_else_the_question() {
+        let got = asks(&[
+            "crew", "ask", "-q", "연락처", "-i", "이메일", "-i", "메모", "--type", "long", "--optional",
+            "-q", "더 할 말?", "--optional", "-o", "A", "-o", "B",
+            "-q", "어느 쪽?", "-o", "A", "-o", "B", "--optional",
+            "-q", "꼭", "-o", "A", "-o", "B",
+        ])
+        .unwrap();
+        let optional: Vec<bool> = got[0].input_specs.iter().map(|s| s.optional).collect();
+        assert_eq!(optional, vec![false, true]);
+        assert_eq!(got[0].input_specs[1].kind, protocol::FieldKind::Long);
+        let questions: Vec<bool> = got.iter().map(|a| a.optional).collect();
+        assert_eq!(questions, vec![false, true, true, false]);
+        // An optional text input is still sent, though it is otherwise plain.
+        let got = asks(&["crew", "ask", "-q", "Q", "-i", "메모", "--optional"]).unwrap();
+        assert!(got[0].input_specs[0].optional && !got[0].optional);
+    }
+
+    #[test]
+    fn a_field_compares_the_option_before_it() {
+        let got = asks(&[
+            "crew", "ask", "-q", "어떻게 보일까요?",
+            "-o", "배지만", "--field", "비용=반나절", "--recommended", "--field", " 눈에 띔 = 낮음 ",
+            "-o", "배너", "--field", "비용=하루",
+        ])
+        .unwrap();
+        let f = |option: usize, key: &str, value: &str| protocol::AskOptionField {
+            option,
+            key: key.into(),
+            value: value.into(),
+        };
+        assert_eq!(got[0].option_fields, vec![f(0, "비용", "반나절"), f(0, "눈에 띔", "낮음"), f(1, "비용", "하루")]);
+        assert_eq!(got[0].recommended, vec![0]);
+        // A value may hold an equals sign; only the first one splits.
+        let got = asks(&["crew", "ask", "-q", "Q", "-o", "A", "--field", "식=a=b", "-o", "B"]).unwrap();
+        assert_eq!(got[0].option_fields, vec![f(0, "식", "a=b")]);
+
+        assert_eq!(
+            ask_err(&["crew", "ask", "-q", "Q", "--field", "비용=하루", "-o", "A", "-o", "B"]),
+            "crew ask: --field goes right after the --option it describes"
+        );
+        assert_eq!(
+            ask_err(&["crew", "ask", "-q", "Q", "-o", "A", "-i", "메모", "--field", "비용=하루"]),
+            "crew ask: --field goes right after the --option it describes"
+        );
+        for bad in ["비용", "=하루", "비용=", " = "] {
+            assert_eq!(
+                ask_err(&["crew", "ask", "-q", "Q", "-o", "A", "--field", bad, "-o", "B"]),
+                format!("crew ask: --field {bad} needs key=value, e.g. --field \"비용=하루\"")
+            );
+        }
+        assert_eq!(
+            ask_err(&["crew", "ask", "-q", "Q", "-o", "A", "--field", "비용=1", "--field", "비용=2", "-o", "B"]),
+            "crew ask: an option takes one --field 비용; 비용=2 is a second one"
+        );
+    }
+
+    #[test]
+    fn if_asks_a_question_only_after_an_earlier_pick() {
+        let got = asks(&[
+            "crew", "ask",
+            "-q", "바꿀까요?", "-o", "네: 지금 바꿈", "-o", "아니요",
+            "-q", "어느 쪽으로?", "--if", "1=네", "-o", "A", "-o", "배너 (추천)", "-o", "C",
+            "-q", "문구는?", "-i", "문구", "--if", "2=배너 (추천), C", "--if", "1=네: 지금 바꿈",
+        ])
+        .unwrap();
+        let when = |q: usize, any: &[&str]| protocol::Condition { q, any: any.iter().map(|s| s.to_string()).collect() };
+        assert!(got[0].when.is_empty());
+        assert_eq!(got[1].when, vec![when(0, &["네"])]);
+        assert_eq!(got[2].when, vec![when(1, &["배너", "C"]), when(0, &["네"])]);
+
+        let base = ["crew", "ask", "-q", "Q1", "-o", "A", "-o", "B", "-q", "Q2", "-i", "메모", "-q", "Q3", "-o", "x", "-o", "y", "--if"];
+        let err = |cond: &str| {
+            let mut args = base.to_vec();
+            args.push(cond);
+            ask_err(&args)
+        };
+        assert_eq!(err("1"), "crew ask: --if 1 needs N=label, e.g. --if \"1=네\"");
+        assert_eq!(err("1= , "), "crew ask: --if 1= ,  needs N=label, e.g. --if \"1=네\"");
+        assert_eq!(err("0=A"), "crew ask: --if 0=A: 0 is not a question number; they count from 1");
+        assert_eq!(err("one=A"), "crew ask: --if one=A: one is not a question number; they count from 1");
+        assert_eq!(err("3=x"), "crew ask: --if 3=x is on question 3; it can only follow an earlier question");
+        assert_eq!(err("4=x"), "crew ask: --if 4=x is on question 3; it can only follow an earlier question");
+        assert_eq!(err("2=메모"), "crew ask: --if 2=메모: question 2 has no --option to follow");
+        assert_eq!(err("1=A,C"), "crew ask: --if 1=A,C: C is not an option of question 1");
+        assert_eq!(
+            ask_err(&["crew", "ask", "--if", "1=A", "-q", "Q1", "-o", "A", "-o", "B"]),
+            "crew ask: --if 1=A is on question 1; it can only follow an earlier question"
+        );
     }
 
     #[test]

@@ -2016,10 +2016,23 @@ fn start_ask(
     agent: &str,
     asks: &[AskQuestion],
 ) -> anyhow::Result<(String, oneshot::Receiver<Event>)> {
+    start_titled_ask(agent, asks, None, None)
+}
+
+/// `start_ask` for a card with a `--title` and `--about` over its questions.
+fn start_titled_ask(
+    agent: &str,
+    asks: &[AskQuestion],
+    title: Option<String>,
+    about: Option<String>,
+) -> anyhow::Result<(String, oneshot::Receiver<Event>)> {
     if !known_agent(agent) {
         anyhow::bail!("unknown agent {agent}");
     }
     let mut card = crate::choice::card_from_asks(asks)?;
+    let text = |s: Option<String>| s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    card.title = text(title);
+    card.about = text(about);
     if crate::transcript::has_pending_question(agent, &card.questions[0].question) {
         anyhow::bail!("this question is already waiting for an answer");
     }
@@ -2078,8 +2091,11 @@ fn answer_choice(
         anyhow::bail!("choice not found");
     };
     if photos.iter().any(|p| !p.is_empty()) {
-        for (q, got) in updated.questions.iter_mut().zip(photos) {
-            q.answer_images = got;
+        let shown = crate::choice::shown_questions(&updated.questions);
+        for ((q, got), on) in updated.questions.iter_mut().zip(photos).zip(shown) {
+            if on {
+                q.answer_images = got;
+            }
         }
         crate::transcript::set_choice(agent, message_id, updated.clone());
     }
@@ -4961,6 +4977,10 @@ async fn handle_client(
                     more,
                     images,
                     recommended,
+                    title,
+                    about,
+                    optional,
+                    option_fields,
                 } = req
                 {
                     let first = AskQuestion {
@@ -4972,9 +4992,13 @@ async fn handle_client(
                         multi,
                         images,
                         recommended,
+                        optional,
+                        option_fields,
+                        // The first question follows none before it.
+                        when: Vec::new(),
                     };
                     let asks: Vec<AskQuestion> = std::iter::once(first).chain(more).collect();
-                    match start_ask(&agent, &asks) {
+                    match start_titled_ask(&agent, &asks, title, about) {
                         Err(err) => {
                             write_event(
                                 &mut write,
@@ -11685,6 +11709,38 @@ exec sleep 5"#,
             .filter_map(|m| m.choice)
             .find(|c| c.id == id)
             .expect("the card is in the chat")
+    }
+
+    /// `--title` and `--about` sit on the card, and a phone's push names a
+    /// card still waiting by its title.
+    #[test]
+    fn a_card_keeps_its_title_and_about() {
+        paths::testing::with_home("ask-title", || {
+            paths::write_notifications_enabled(false);
+            let bot = test_id("titled");
+            claude_bot(&bot);
+            let (id, _rx) = start_titled_ask(
+                &bot,
+                &one_ask("어떻게 보일까요?"),
+                Some(" AI 한도 소진 표시 정하기 ".into()),
+                Some("   ".into()),
+            )
+            .unwrap();
+            let card = card_state(&bot, &id);
+            assert_eq!(card.title.as_deref(), Some("AI 한도 소진 표시 정하기"));
+            assert_eq!(card.about, None, "a blank about is none");
+            assert_eq!(
+                crate::transcript::pending_card_title(&bot).as_deref(),
+                Some("AI 한도 소진 표시 정하기")
+            );
+            let msg = crate::transcript::messages(&bot)
+                .into_iter()
+                .find(|m| m.choice.as_ref().is_some_and(|c| c.id == id))
+                .unwrap();
+            answer_choice(&bot, &msg.id, vec![vec!["A".into()]], vec![], vec![], false, vec![], vec![]).unwrap();
+            assert_eq!(crate::transcript::pending_card_title(&bot), None, "an answered card is not waiting");
+            remove_agent(&bot).unwrap();
+        });
     }
 
     /// A bot takes back its own card: it shows closed with the reason, the

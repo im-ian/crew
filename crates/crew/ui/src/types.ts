@@ -293,7 +293,12 @@ export type ChoiceOption = {
   image?: ChoiceImage | null;
   /** The asker recommends it: shown as a pill beside the label. */
   recommended?: boolean;
+  /** What the option comes to, row by row (`--field "기준=값"`), to compare options side by side. */
+  fields?: OptionField[];
 };
+
+/** One row of an option's comparison: a key such as 비용, and its value. */
+export type OptionField = { key: string; value: string };
 
 /** What the pictures of question cards take (Settings › Chat). */
 export type AskImageCache = {
@@ -350,6 +355,8 @@ export type ChoiceField = {
   groups?: boolean;
   /** Order: the items to put in order. */
   items?: string[];
+  /** The user may leave it empty (`--optional`); otherwise it is to be filled. */
+  optional?: boolean;
 };
 
 export type ChoiceQuestion = {
@@ -366,7 +373,14 @@ export type ChoiceQuestion = {
   images?: ChoiceImage[];
   /** Photos the user attached to their answer. */
   answer_images?: ChoiceImage[];
+  /** The user may leave it unanswered (`--optional`); otherwise it is to be answered. */
+  optional?: boolean;
+  /** Asked only when every condition holds (`--if`); otherwise off the user's path. */
+  when?: Condition[];
 };
+
+/** Question `q` (from 0, an earlier one) has one of the option labels `any` picked. */
+export type Condition = { q: number; any: string[] };
 
 /** Who may use a secret. `id` is the bot or group. */
 export type SecretScope = { kind: "bot"; id: string } | { kind: "group"; id: string } | { kind: "all" };
@@ -498,6 +512,10 @@ export type ChoiceCard = {
   state: ChoiceState;
   /** The bot that asked took the card back (`crew ask close`), with its reason. A card the user closed has none. */
   closed_by_bot?: { reason: string };
+  /** What the card decides (`crew ask --title`), above its questions. */
+  title?: string | null;
+  /** The background under the title (`crew ask --about`). */
+  about?: string | null;
 };
 
 /** A chat's rows from index `start` of `total`: the end of it, not all. */
