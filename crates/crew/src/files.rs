@@ -110,6 +110,53 @@ pub fn read_text_near(path: &str, base: Option<&str>, rel: Option<&str>) -> Resu
     }
 }
 
+/// What a file looks like from outside: enough to tell it changed without
+/// reading it. The window asks every second or so while a file is shown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileStamp {
+    /// A file is there (a folder, or nothing, is not).
+    pub exists: bool,
+    pub size: u64,
+    /// Last write, in milliseconds since the epoch.
+    pub mtime_ms: u64,
+}
+
+fn stamp_of(path: &Path) -> FileStamp {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return FileStamp::default();
+    };
+    if !meta.is_file() {
+        return FileStamp::default();
+    }
+    let mtime_ms = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as u64);
+    FileStamp {
+        exists: true,
+        size: meta.len(),
+        mtime_ms,
+    }
+}
+
+/// The stamp of the file `read_text_near` would read: at `path`, else the
+/// first file under `base` whose path ends in `rel`.
+pub fn stamp_near(path: &str, base: Option<&str>, rel: Option<&str>) -> FileStamp {
+    let first = stamp_of(&crate::paths::expand_tilde(path.trim()));
+    if first.exists {
+        return first;
+    }
+    let (Some(base), Some(rel)) = (base, rel) else {
+        return first;
+    };
+    match find_under(&crate::paths::expand_tilde(base), Path::new(rel)) {
+        Some(found) => stamp_of(&found),
+        None => first,
+    }
+}
+
 /// Folders a search for a bot's file does not go into: build output,
 /// dependencies, and anything hidden.
 const SKIP_DIRS: &[&str] = &["node_modules", "target", "dist", "build"];
@@ -221,6 +268,34 @@ mod tests {
         ));
         std::fs::create_dir_all(&d).unwrap();
         d.canonicalize().unwrap()
+    }
+
+    #[test]
+    fn a_stamp_changes_when_the_file_is_written_and_goes_when_it_is_removed() {
+        let d = dir();
+        let f = d.join("a.txt");
+        let path = f.display().to_string();
+        assert!(!stamp_near(&path, None, None).exists);
+        std::fs::write(&f, "one\n").unwrap();
+        let first = stamp_near(&path, None, None);
+        assert!(first.exists && first.size == 4 && first.mtime_ms > 0);
+        std::fs::write(&f, "one\ntwo\n").unwrap();
+        assert_ne!(stamp_near(&path, None, None), first);
+        // A folder is not a file.
+        assert!(!stamp_near(&d.display().to_string(), None, None).exists);
+        std::fs::remove_file(&f).unwrap();
+        assert!(!stamp_near(&path, None, None).exists);
+    }
+
+    #[test]
+    fn a_stamp_finds_the_file_under_base_like_a_read_does() {
+        let d = dir();
+        std::fs::create_dir_all(d.join("ui")).unwrap();
+        std::fs::write(d.join("ui/watch.html"), "x").unwrap();
+        let lost = d.join("watch.html").display().to_string();
+        assert!(!stamp_near(&lost, None, None).exists);
+        let near = stamp_near(&lost, Some(&d.display().to_string()), Some("watch.html"));
+        assert!(near.exists && near.size == 1);
     }
 
     #[test]

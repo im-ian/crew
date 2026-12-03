@@ -572,6 +572,15 @@ export type PendingAvatar = {
   name: string;
 };
 
+/** What `file_stamp` says of a file: enough to tell it changed without reading it. */
+export type FileStamp = {
+  /** A file is there. */
+  exists: boolean;
+  size: number;
+  /** Last write, in milliseconds since the epoch. */
+  mtimeMs: number;
+};
+
 /** A text file read for the panel beside the chat. */
 export type TextFile = {
   path: string;

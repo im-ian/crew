@@ -5831,6 +5831,34 @@ html.peek-resizing .peek-resize::after {
   0% { background: color-mix(in srgb, var(--working) 45%, transparent); }
   100% { background: color-mix(in srgb, var(--working) 16%, transparent); }
 }
+/* A file that changed while it was open: the lines it touched glow for a moment,
+   and a thin line sits where lines were taken out. */
+.file-row.is-changed,
+.file-row.is-changed .file-num {
+  animation: file-changed 1.7s var(--ease-out) both;
+}
+@keyframes file-changed {
+  0%, 35% { background: color-mix(in srgb, var(--working) 28%, var(--bg)); }
+  100% { background: color-mix(in srgb, var(--working) 0%, var(--bg)); }
+}
+.file-row.is-cut {
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--working) 60%, transparent);
+  animation: file-cut 1.7s var(--ease-out) both;
+}
+@keyframes file-cut {
+  0%, 35% { box-shadow: inset 0 1px 0 color-mix(in srgb, var(--working) 70%, transparent); }
+  100% { box-shadow: inset 0 1px 0 transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .file-row.is-changed,
+  .file-row.is-changed .file-num {
+    animation: none;
+    background: color-mix(in srgb, var(--working) 18%, var(--bg));
+  }
+}
+.file-body.is-gone {
+  opacity: 0.55;
+}
 .file-num {
   position: sticky;
   left: 0;

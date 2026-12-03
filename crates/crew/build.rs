@@ -72,6 +72,7 @@ fn main() {
             "peek_pending_focus",
             "take_pending_focus",
             "read_text_file",
+            "file_stamp",
             "open_path",
             "open_url",
             "pick_folder",
