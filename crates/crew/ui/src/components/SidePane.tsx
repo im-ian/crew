@@ -8,12 +8,15 @@ import {
   type ReactNode,
 } from "react";
 import { useT } from "../LocaleContext";
+import { usePaneWidth } from "../paneWidth";
 import { clampPeek, PEEK_MIN, peekMax } from "../peekWidth";
 
 /**
  * The panel beside the chat: a side chat between two bots, or a file. It
  * sits on the right of `main`, which keeps room for it through `--peek-w`,
- * and its left edge drags to widen it.
+ * and its left edge drags to widen it. The width the user drags to is kept
+ * for the bot whose chat it sits beside (`PaneWidthContext`), so another chat,
+ * another file or a narrower window gives it back, until the panel is closed.
  */
 export function SidePane({
   labelledBy,
@@ -29,7 +32,18 @@ export function SidePane({
 }) {
   const t = useT();
   const roomRef = useRef<HTMLDivElement>(null);
-  const [preferred, setPreferred] = useState<number | null>(null);
+  const kept = usePaneWidth();
+  const [preferred, setPreferred] = useState<number | null>(kept?.width ?? null);
+  // What a drag is at now, so letting go keeps that and not an older render's.
+  const latest = useRef(preferred);
+  latest.current = preferred;
+  // The panel can stay while the chat beside it changes (a group pane moving
+  // between two leads): it then takes the new bot's width.
+  const keptBot = kept?.bot;
+  useLayoutEffect(() => {
+    setPreferred(kept?.width ?? null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [keptBot]);
   const [mainW, setMainW] = useState(0);
   const [boxW, setBoxW] = useState(PEEK_MIN);
   const drag = useRef<{ startX: number; startW: number } | null>(null);
@@ -73,13 +87,19 @@ export function SidePane({
     roomRef.current?.focus();
   }, [focusKey]);
 
-  function setWidth(next: number | null) {
+  /** `keep: false` while a drag goes on: it is kept once, when it ends. */
+  function setWidth(next: number | null, keep = true) {
     if (next == null) {
       setPreferred(null);
+      latest.current = null;
+      if (keep) kept?.set(null);
       return;
     }
     const main = peekMain()?.clientWidth ?? mainW;
-    setPreferred(clampPeek(next, main));
+    const px = clampPeek(next, main);
+    setPreferred(px);
+    latest.current = px;
+    if (keep) kept?.set(px);
   }
 
   function onResizePointerDown(e: ReactPointerEvent<HTMLDivElement>) {
@@ -96,13 +116,14 @@ export function SidePane({
     const current = drag.current;
     if (!current) return;
     // The panel sits on the right, so dragging left widens it.
-    setWidth(current.startW - (e.clientX - current.startX));
+    setWidth(current.startW - (e.clientX - current.startX), false);
   }
 
   function onResizePointerUp(e: ReactPointerEvent<HTMLDivElement>) {
     if (!drag.current) return;
     drag.current = null;
     document.documentElement.classList.remove("peek-resizing");
+    kept?.set(latest.current);
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
     } catch {
