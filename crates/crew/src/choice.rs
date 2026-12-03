@@ -3,6 +3,7 @@ use serde_json::Value;
 
 use crate::protocol::{
     AskQuestion, ChoiceCard, ChoiceField, ChoiceOption, ChoiceQuestion, ChoiceState, FieldKind, InputSpec,
+    OptionField,
 };
 
 pub fn is_ask_tool(name: &str) -> bool {
@@ -77,6 +78,19 @@ fn question_from_cli(ask: &AskQuestion) -> anyhow::Result<ChoiceQuestion> {
         opt.recommended |= ask.recommended.contains(&i);
         opts.push(opt);
     }
+    for f in &ask.option_fields {
+        let (key, value) = (f.key.trim(), f.value.trim());
+        let Some(opt) = opts.get_mut(f.option) else {
+            bail!("ask --field {key} is on no option: {question}");
+        };
+        if key.is_empty() || value.is_empty() {
+            bail!("ask --field on {} needs key=value", opt.label);
+        }
+        if opt.fields.iter().any(|o| o.key == key) {
+            bail!("ask option {} takes one --field {key}", opt.label);
+        }
+        opt.fields.push(OptionField { key: key.to_string(), value: value.to_string() });
+    }
     let mut fields = Vec::new();
     for (i, raw) in ask.inputs.iter().enumerate() {
         let Some(mut field) = parse_cli_input(raw, i) else {
@@ -137,6 +151,7 @@ fn parse_cli_option(raw: &str, i: usize) -> Option<ChoiceOption> {
     };
     Some(ChoiceOption {
         image: None,
+        fields: Vec::new(),
         recommended: on_label || on_desc,
         id: letter_id(i),
         description: description.filter(|d| *d != label),
@@ -805,6 +820,7 @@ fn parse_json_option(v: &Value, i: usize) -> Option<ChoiceOption> {
         let (s, recommended) = take_recommended(s);
         return Some(ChoiceOption {
             image: None,
+            fields: Vec::new(),
             recommended,
             id: id.clone(),
             label: id,
@@ -832,6 +848,7 @@ fn parse_json_option(v: &Value, i: usize) -> Option<ChoiceOption> {
     let label = if label.is_empty() { letter_id(i) } else { label };
     Some(ChoiceOption {
         image: None,
+        fields: Vec::new(),
         recommended: on_label || on_desc,
         id: letter_id(i),
         label,
@@ -993,6 +1010,7 @@ fn parse_option_line(line: &str) -> Option<ChoiceOption> {
     };
     Some(ChoiceOption {
         image: None,
+        fields: Vec::new(),
         recommended,
         id: id.clone(),
         label: id,
@@ -1642,6 +1660,35 @@ mod tests {
             format_answer(&card),
             "연락처\n이메일: a@b.c\n메모: (비움)\n더 할 말? → (비움)\n꼭 답할 것 → (no answer)\n덧붙일 것 → (비움)"
         );
+    }
+
+    #[test]
+    fn option_fields_go_on_their_options_and_the_answer_stays_the_label() {
+        let field = |option: usize, key: &str, value: &str| crate::protocol::AskOptionField {
+            option,
+            key: key.into(),
+            value: value.into(),
+        };
+        let ask = AskQuestion {
+            question: "어떻게 보일까요?".into(),
+            options: vec!["배지만: 숫자 옆 배지".into(), "배너".into()],
+            option_fields: vec![field(0, " 비용 ", " 반나절 "), field(1, "비용", "하루")],
+            ..AskQuestion::default()
+        };
+        let mut card = card_from_asks(std::slice::from_ref(&ask)).unwrap();
+        let rows = |o: usize| card.questions[0].options[o].fields.clone();
+        assert_eq!(rows(0), vec![OptionField { key: "비용".into(), value: "반나절".into() }]);
+        assert_eq!(rows(1)[0].value, "하루");
+        apply_answers(&mut card, &[vec!["A".into()]], &[], &[], false);
+        assert_eq!(format_answer(&card), "어떻게 보일까요? → 배지만 — 숫자 옆 배지", "no rows in the answer");
+
+        // A request that skipped the CLI is checked too.
+        let off = AskQuestion { option_fields: vec![field(2, "비용", "x")], ..ask.clone() };
+        assert!(card_from_asks(&[off]).is_err());
+        let blank = AskQuestion { option_fields: vec![field(0, "비용", " ")], ..ask.clone() };
+        assert!(card_from_asks(&[blank]).is_err());
+        let twice = AskQuestion { option_fields: vec![field(0, "비용", "1"), field(0, "비용", "2")], ..ask };
+        assert!(card_from_asks(&[twice]).is_err());
     }
 
     #[test]

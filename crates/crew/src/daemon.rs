@@ -4977,6 +4977,7 @@ async fn handle_client(
                     title,
                     about,
                     optional,
+                    option_fields,
                 } = req
                 {
                     let first = AskQuestion {
@@ -4989,6 +4990,7 @@ async fn handle_client(
                         images,
                         recommended,
                         optional,
+                        option_fields,
                     };
                     let asks: Vec<AskQuestion> = std::iter::once(first).chain(more).collect();
                     match start_titled_ask(&agent, &asks, title, about) {

@@ -208,6 +208,9 @@ enum Cmd {
             action = clap::ArgAction::Append
         )]
         optional: Vec<bool>,
+        /// A row comparing the --option right before it: "key=value"
+        #[arg(long = "field", value_name = "KEY=VALUE")]
+        option_fields: Vec<String>,
         /// The card's title, over all its questions: what is being decided
         #[arg(long)]
         title: Option<String>,
@@ -1393,6 +1396,7 @@ fn run_ask(card: AskCard) -> anyhow::Result<()> {
         title: card.title,
         about: card.about,
         optional: first.optional,
+        option_fields: first.option_fields,
     };
     match client::ask_within(req, client::ASK_WAIT)? {
         client::AskOutcome::Answer(ev) => client::print_event(ev),
@@ -1494,6 +1498,7 @@ fn ask_questions(m: &ArgMatches) -> anyhow::Result<Vec<AskQuestion>> {
         Input(String),
         Hint(String),
         Image(String),
+        Field(String),
         Kind(String),
         /// An option of the --input before it: its flag, and its value
         /// unless it is a bare flag.
@@ -1509,12 +1514,13 @@ fn ask_questions(m: &ArgMatches) -> anyhow::Result<Vec<AskQuestion>> {
         }
     }
     let mut parts: Vec<(usize, Part)> = Vec::new();
-    let typed: [(&str, fn(String) -> Part); 5] = [
+    let typed: [(&str, fn(String) -> Part); 6] = [
         ("question", Part::Question),
         ("options", Part::Option),
         ("inputs", Part::Input),
         ("hint", Part::Hint),
         ("images", Part::Image),
+        ("option_fields", Part::Field),
     ];
     for (id, part) in typed {
         parts.extend(indexed(m, id).into_iter().map(|(i, v)| (i, part(v))));
@@ -1644,6 +1650,32 @@ fn ask_questions(m: &ArgMatches) -> anyhow::Result<Vec<AskQuestion>> {
             }
             continue;
         }
+        if let Part::Field(raw) = part {
+            let option = asks
+                .last()
+                .filter(|a| after_option && !after_input && !a.options.is_empty())
+                .map(|a| a.options.len() - 1);
+            let Some(option) = option else {
+                anyhow::bail!("crew ask: --field goes right after the --option it describes");
+            };
+            let Some((key, value)) = raw
+                .split_once('=')
+                .map(|(k, v)| (k.trim(), v.trim()))
+                .filter(|(k, v)| !k.is_empty() && !v.is_empty())
+            else {
+                anyhow::bail!("crew ask: --field {raw} needs key=value, e.g. --field \"비용=하루\"");
+            };
+            let ask = asks.last_mut().expect("one ask");
+            if ask.option_fields.iter().any(|f| f.option == option && f.key == key) {
+                anyhow::bail!("crew ask: an option takes one --field {key}; {raw} is a second one");
+            }
+            ask.option_fields.push(protocol::AskOptionField {
+                option,
+                key: key.to_string(),
+                value: value.to_string(),
+            });
+            continue;
+        }
         if let Part::Optional = part {
             if asks.is_empty() {
                 asks.push(AskQuestion::default());
@@ -1709,6 +1741,7 @@ fn ask_questions(m: &ArgMatches) -> anyhow::Result<Vec<AskQuestion>> {
             | Part::Image(_)
             | Part::Recommended
             | Part::Optional
+            | Part::Field(_)
             | Part::Kind(_)
             | Part::Setting(..) => unreachable!(),
         }
@@ -1783,7 +1816,7 @@ fn stray_ask_flag(arg: &str) -> String {
         "-q" | "--question" | "-o" | "--option" | "-i" | "--input" | "--hint" | "--image" | "--recommended"
         | "--type" | "--min" | "--max" | "--step" | "--unit" | "--default" | "--left" | "--right" | "--ticks"
         | "--accept" | "--many" | "--groups" | "--item" | "--title" | "--about"
-        | "--optional" => format!(
+        | "--optional" | "--field" => format!(
             "crew ask: {flag} came after a plain argument; pass the question with --question too"
         ),
         _ if flag.contains("timeout") || flag.contains("time-limit") => {
@@ -2380,6 +2413,45 @@ mod tests {
         // An optional text input is still sent, though it is otherwise plain.
         let got = asks(&["crew", "ask", "-q", "Q", "-i", "메모", "--optional"]).unwrap();
         assert!(got[0].input_specs[0].optional && !got[0].optional);
+    }
+
+    #[test]
+    fn a_field_compares_the_option_before_it() {
+        let got = asks(&[
+            "crew", "ask", "-q", "어떻게 보일까요?",
+            "-o", "배지만", "--field", "비용=반나절", "--recommended", "--field", " 눈에 띔 = 낮음 ",
+            "-o", "배너", "--field", "비용=하루",
+        ])
+        .unwrap();
+        let f = |option: usize, key: &str, value: &str| protocol::AskOptionField {
+            option,
+            key: key.into(),
+            value: value.into(),
+        };
+        assert_eq!(got[0].option_fields, vec![f(0, "비용", "반나절"), f(0, "눈에 띔", "낮음"), f(1, "비용", "하루")]);
+        assert_eq!(got[0].recommended, vec![0]);
+        // A value may hold an equals sign; only the first one splits.
+        let got = asks(&["crew", "ask", "-q", "Q", "-o", "A", "--field", "식=a=b", "-o", "B"]).unwrap();
+        assert_eq!(got[0].option_fields, vec![f(0, "식", "a=b")]);
+
+        assert_eq!(
+            ask_err(&["crew", "ask", "-q", "Q", "--field", "비용=하루", "-o", "A", "-o", "B"]),
+            "crew ask: --field goes right after the --option it describes"
+        );
+        assert_eq!(
+            ask_err(&["crew", "ask", "-q", "Q", "-o", "A", "-i", "메모", "--field", "비용=하루"]),
+            "crew ask: --field goes right after the --option it describes"
+        );
+        for bad in ["비용", "=하루", "비용=", " = "] {
+            assert_eq!(
+                ask_err(&["crew", "ask", "-q", "Q", "-o", "A", "--field", bad, "-o", "B"]),
+                format!("crew ask: --field {bad} needs key=value, e.g. --field \"비용=하루\"")
+            );
+        }
+        assert_eq!(
+            ask_err(&["crew", "ask", "-q", "Q", "-o", "A", "--field", "비용=1", "--field", "비용=2", "-o", "B"]),
+            "crew ask: an option takes one --field 비용; 비용=2 is a second one"
+        );
     }
 
     #[test]

@@ -949,6 +949,7 @@ mod tests {
                 title: None,
                 about: None,
                 optional: false,
+                option_fields: Vec::new(),
             }),
             Some(ASK_WAIT),
             "Ask waits on a person, then says the card is still open"
@@ -1027,6 +1028,7 @@ mod tests {
                     title: None,
                     about: None,
                     optional: false,
+                    option_fields: Vec::new(),
                 },
                 None,
             )
@@ -1063,6 +1065,7 @@ mod tests {
             title: None,
             about: None,
             optional: false,
+            option_fields: Vec::new(),
         };
         let line = |ev: Event| ev.to_line().expect("line");
         // A daemon that takes the question, then does `then` with the socket.

@@ -426,6 +426,9 @@ pub enum Request {
         /// The first question may be left unanswered (`--optional`).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         optional: bool,
+        /// The rows its options are compared by (`--field`).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        option_fields: Vec<AskOptionField>,
     },
     /// A bot takes back its own question card that has no answer yet, saying
     /// why (`crew ask close`). `id` names the card; without it the bot's one
@@ -839,6 +842,17 @@ pub struct ChoiceOption {
     /// The asker recommends it (`--recommended`, or `(추천)` at the label's end).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub recommended: bool,
+    /// What the option comes to, row by row (`--field "기준=값"`), so the
+    /// options can be compared side by side.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<OptionField>,
+}
+
+/// One row of an option's comparison: a key such as 비용, and its value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OptionField {
+    pub key: String,
+    pub value: String,
 }
 
 /// A picture on a question card. The daemon keeps its own copy under the
@@ -1060,6 +1074,17 @@ pub struct AskQuestion {
     /// The user may leave the question unanswered (`--optional`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
+    /// The `--field` rows typed after its options.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub option_fields: Vec<AskOptionField>,
+}
+
+/// A `--field "key=value"` as `crew ask` took it, on the option at `option`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskOptionField {
+    pub option: usize,
+    pub key: String,
+    pub value: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1551,6 +1576,7 @@ mod tests {
             title: None,
             about: None,
             optional: false,
+            option_fields: Vec::new(),
         };
         let line = req.to_line().unwrap();
         assert!(line.contains(r#""input_specs":[{},{"kind":"date"}]"#), "{line}");
@@ -1693,6 +1719,7 @@ mod tests {
             title: None,
             about: None,
             optional: false,
+            option_fields: Vec::new(),
         };
         let line = req.to_line().unwrap();
         assert!(line.contains("\"type\":\"ask\""));
@@ -1750,6 +1777,7 @@ mod tests {
             title: None,
             about: None,
             optional: false,
+            option_fields: Vec::new(),
         };
         let line = req.to_line().unwrap();
         let back: Request = serde_json::from_str(&line).unwrap();
@@ -1784,6 +1812,7 @@ mod tests {
             title: Some("AI 한도 소진 표시 정하기".into()),
             about: Some("지금은 아무 표시가 없어요.".into()),
             optional: false,
+            option_fields: Vec::new(),
         };
         let line = req.to_line().unwrap();
         match serde_json::from_str::<Request>(&line).unwrap() {
@@ -1831,6 +1860,33 @@ mod tests {
         let field: ChoiceField = serde_json::from_str(r#"{"id":"i1","label":"메모","optional":true}"#).unwrap();
         assert!(field.spec.optional);
         assert!(!serde_json::to_string(&AskQuestion::default()).unwrap().contains("optional"));
+    }
+
+    #[test]
+    fn option_fields_ride_on_the_ask_and_the_card_and_older_ones_have_none() {
+        let old = r#"{"id":"c1","questions":[{"question":"Q","options":[{"id":"A","label":"a"},{"id":"B","label":"b"}]}],"state":"pending"}"#;
+        let card: ChoiceCard = serde_json::from_str(old).unwrap();
+        assert!(card.questions[0].options[0].fields.is_empty());
+        assert!(!serde_json::to_string(&card).unwrap().contains("fields"));
+        let mut card = card;
+        card.questions[0].options[1].fields.push(OptionField { key: "비용".into(), value: "하루".into() });
+        let line = serde_json::to_string(&card).unwrap();
+        assert!(line.contains(r#""fields":[{"key":"비용","value":"하루"}]"#), "{line}");
+        assert_eq!(serde_json::from_str::<ChoiceCard>(&line).unwrap(), card);
+
+        let more = AskQuestion {
+            question: "Q".into(),
+            options: vec!["a".into(), "b".into()],
+            option_fields: vec![AskOptionField { option: 1, key: "비용".into(), value: "하루".into() }],
+            ..AskQuestion::default()
+        };
+        let line = serde_json::to_string(&more).unwrap();
+        assert!(line.contains(r#""option_fields":[{"option":1,"key":"비용","value":"하루"}]"#), "{line}");
+        assert_eq!(serde_json::from_str::<AskQuestion>(&line).unwrap(), more);
+        match serde_json::from_str::<Request>(r#"{"type":"ask","agent":"a","question":"Q","options":["A","B"]}"#).unwrap() {
+            Request::Ask { option_fields, .. } => assert!(option_fields.is_empty()),
+            other => panic!("unexpected {other:?}"),
+        }
     }
 
     #[test]

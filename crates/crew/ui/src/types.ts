@@ -293,7 +293,12 @@ export type ChoiceOption = {
   image?: ChoiceImage | null;
   /** The asker recommends it: shown as a pill beside the label. */
   recommended?: boolean;
+  /** What the option comes to, row by row (`--field "기준=값"`), to compare options side by side. */
+  fields?: OptionField[];
 };
+
+/** One row of an option's comparison: a key such as 비용, and its value. */
+export type OptionField = { key: string; value: string };
 
 /** What the pictures of question cards take (Settings › Chat). */
 export type AskImageCache = {
