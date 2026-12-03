@@ -745,6 +745,7 @@ mod tests {
                     images: Vec::new(),
                     answer_images: Vec::new(),
                     optional: false,
+                    when: Vec::new(),
                 }],
             };
             let s = |p: &Path| p.to_string_lossy().into_owned();

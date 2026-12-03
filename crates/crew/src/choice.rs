@@ -51,10 +51,17 @@ pub fn card_from_asks(asks: &[AskQuestion]) -> anyhow::Result<ChoiceCard> {
     if asks.is_empty() {
         bail!("ask needs a question");
     }
-    let questions = asks
+    let mut questions = asks
         .iter()
         .map(question_from_cli)
         .collect::<anyhow::Result<Vec<_>>>()?;
+    for i in 0..questions.len() {
+        let (earlier, rest) = questions.split_at_mut(i);
+        for c in &mut rest[0].when {
+            c.any = condition_labels(earlier, &asks[..i], c.q, &c.any)
+                .map_err(|why| anyhow::anyhow!("ask --if on question {}: {why}", i + 1))?;
+        }
+    }
     Ok(ChoiceCard {
         id: String::new(),
         questions,
@@ -121,6 +128,8 @@ fn question_from_cli(ask: &AskQuestion) -> anyhow::Result<ChoiceQuestion> {
         images: Vec::new(),
         answer_images: Vec::new(),
         optional: ask.optional,
+        // Checked against the earlier questions by `card_from_asks`.
+        when: ask.when.clone(),
         question: question.to_string(),
         header: None,
         hint,
@@ -130,6 +139,66 @@ fn question_from_cli(ask: &AskQuestion) -> anyhow::Result<ChoiceQuestion> {
         selected: Vec::new(),
         other: String::new(),
     })
+}
+
+/// The labels `any` names among the options of question `q`, as the card
+/// shows them: `--if` may name an option by its label or by all it was typed as.
+fn condition_labels(
+    earlier: &[ChoiceQuestion],
+    asks: &[AskQuestion],
+    q: usize,
+    any: &[String],
+) -> Result<Vec<String>, String> {
+    let Some(then) = earlier.get(q) else {
+        return Err(format!("{} is not an earlier question", q + 1));
+    };
+    if then.options.is_empty() {
+        return Err(format!("question {} has no --option to follow", q + 1));
+    }
+    let mut labels: Vec<String> = Vec::new();
+    for want in any.iter().map(|l| l.trim()).filter(|l| !l.is_empty()) {
+        let found = then
+            .options
+            .iter()
+            .zip(&asks[q].options)
+            .find(|(o, raw)| o.label == want || raw.trim() == want);
+        let Some((o, _)) = found else {
+            return Err(format!("{want} is not an option of question {}", q + 1));
+        };
+        if !labels.contains(&o.label) {
+            labels.push(o.label.clone());
+        }
+    }
+    if labels.is_empty() {
+        return Err("it names no option".into());
+    }
+    Ok(labels)
+}
+
+/// The label a `crew ask --option` shows: its text before `: ` or ` — `,
+/// without a recommendation mark.
+pub fn option_label(raw: &str) -> Option<String> {
+    parse_cli_option(raw, 0).map(|o| o.label)
+}
+
+/// Which questions are on the user's path: one with `--if` conditions only
+/// when each names an earlier question that is itself on the path and has
+/// one of its options picked. In order, so a chain follows from its start.
+pub fn shown_questions(questions: &[ChoiceQuestion]) -> Vec<bool> {
+    let mut shown: Vec<bool> = Vec::with_capacity(questions.len());
+    for q in questions {
+        let holds = q.when.iter().all(|c| {
+            let Some(then) = questions.get(c.q).filter(|_| shown.get(c.q).copied().unwrap_or(false)) else {
+                return false;
+            };
+            then.selected
+                .iter()
+                .filter_map(|id| then.options.iter().find(|o| &o.id == id))
+                .any(|o| c.any.contains(&o.label))
+        });
+        shown.push(holds);
+    }
+    shown
 }
 
 fn parse_cli_option(raw: &str, i: usize) -> Option<ChoiceOption> {
@@ -264,7 +333,9 @@ pub fn format_answer_masked(card: &ChoiceCard) -> String {
 
 fn format_answer_inner(card: &ChoiceCard, mask: bool) -> String {
     let mut lines = Vec::new();
-    for q in &card.questions {
+    let shown = shown_questions(&card.questions);
+    // A question off the user's path was not asked: the bot does not read it.
+    for (q, _) in card.questions.iter().zip(&shown).filter(|(_, on)| **on) {
         let labels: Vec<String> = q
             .selected
             .iter()
@@ -381,6 +452,16 @@ pub fn apply_answers(
                     f.value = typed_answer(&f.spec, v);
                 }
             }
+        }
+    }
+    // An answer to a question off the user's path is left over from a pick
+    // they changed, and goes nowhere.
+    let shown = shown_questions(&card.questions);
+    for (q, _) in card.questions.iter_mut().zip(shown).filter(|(_, on)| !on) {
+        q.selected.clear();
+        q.other.clear();
+        for f in &mut q.fields {
+            f.value.clear();
         }
     }
     // The daemon takes a card with a question left blank: what the user left
@@ -749,6 +830,7 @@ fn parse_question(v: &Value) -> Option<ChoiceQuestion> {
         images: Vec::new(),
         answer_images: Vec::new(),
         optional: false,
+        when: Vec::new(),
         question: question.to_string(),
         header,
         hint,
@@ -957,6 +1039,7 @@ fn split_lettered(text: &str) -> Option<(String, ChoiceCard)> {
                 images: Vec::new(),
                 answer_images: Vec::new(),
                 optional: false,
+                when: Vec::new(),
                 question: question.to_string(),
                 header: None,
                 hint: None,
@@ -1689,6 +1772,82 @@ mod tests {
         assert!(card_from_asks(&[blank]).is_err());
         let twice = AskQuestion { option_fields: vec![field(0, "비용", "1"), field(0, "비용", "2")], ..ask };
         assert!(card_from_asks(&[twice]).is_err());
+    }
+
+    /// Q1 네/아니요; Q2 only after 네; Q3 only after Q2's B or C; Q4 always.
+    fn chained_card() -> ChoiceCard {
+        let when = |q: usize, any: &[&str]| crate::protocol::Condition { q, any: any.iter().map(|s| s.to_string()).collect() };
+        let ask = |q: &str, options: &[&str], when: Vec<crate::protocol::Condition>| AskQuestion {
+            question: q.into(),
+            options: options.iter().map(|s| s.to_string()).collect(),
+            when,
+            ..AskQuestion::default()
+        };
+        card_from_asks(&[
+            ask("바꿀까요?", &["네", "아니요"], vec![]),
+            ask("어느 쪽으로?", &["A", "B: 배너", "C (추천)"], vec![when(0, &["네"])]),
+            ask("배너 문구는?", &["짧게", "길게"], vec![when(1, &["B", "C"])]),
+            ask("언제?", &["오늘", "내일"], vec![]),
+        ])
+        .unwrap()
+    }
+
+    fn pick(card: &ChoiceCard, answers: &[&str]) -> ChoiceCard {
+        let mut card = card.clone();
+        let answers: Vec<Vec<String>> = answers
+            .iter()
+            .map(|a| a.split(',').filter(|s| !s.is_empty()).map(str::to_string).collect())
+            .collect();
+        apply_answers(&mut card, &answers, &[], &[], false);
+        card
+    }
+
+    #[test]
+    fn a_follow_up_is_on_the_path_only_when_every_earlier_answer_fits() {
+        let card = chained_card();
+        assert_eq!(card.questions[2].when[0].any, vec!["B", "C"], "labels as the card shows them");
+        assert_eq!(shown_questions(&card.questions), vec![true, false, false, true], "nothing picked yet");
+        let on = |answers: &[&str]| shown_questions(&pick(&card, answers).questions);
+        assert_eq!(on(&["A", "B", "A", "A"]), vec![true, true, true, true]);
+        assert_eq!(on(&["A", "A", "A", "A"]), vec![true, true, false, true], "Q2's A does not lead to Q3");
+        // Q3 hangs on Q2, which hangs on Q1: 아니요 takes both off the path,
+        // even with a stray pick left on Q2.
+        assert_eq!(on(&["B", "B", "A", "A"]), vec![true, false, false, true]);
+
+        let mut both = chained_card();
+        both.questions[2].when.push(crate::protocol::Condition { q: 0, any: vec!["아니요".into()] });
+        assert_eq!(shown_questions(&pick(&both, &["A", "B"]).questions)[2], false, "every --if has to hold");
+    }
+
+    #[test]
+    fn an_answer_off_the_path_is_dropped_and_not_read_back() {
+        let card = pick(&chained_card(), &["B", "B", "A", "B"]);
+        assert!(card.questions[1].selected.is_empty() && card.questions[2].selected.is_empty());
+        assert_eq!(format_answer(&card), "바꿀까요? → 아니요\n언제? → 내일");
+        let card = pick(&chained_card(), &["A", "C", "", "A"]);
+        assert_eq!(
+            format_answer(&card),
+            "바꿀까요? → 네\n어느 쪽으로? → C\n배너 문구는? → (no answer)\n언제? → 오늘"
+        );
+    }
+
+    #[test]
+    fn a_condition_names_an_earlier_question_and_one_of_its_options() {
+        let ask = |when: crate::protocol::Condition| {
+            let mut asks = vec![
+                AskQuestion { question: "Q1".into(), options: vec!["A".into(), "B".into()], ..AskQuestion::default() },
+                AskQuestion { question: "Q2".into(), inputs: vec!["메모".into()], ..AskQuestion::default() },
+                AskQuestion { question: "Q3".into(), options: vec!["x".into(), "y".into()], ..AskQuestion::default() },
+            ];
+            asks[2].when.push(when);
+            card_from_asks(&asks)
+        };
+        let when = |q: usize, any: &[&str]| crate::protocol::Condition { q, any: any.iter().map(|s| s.to_string()).collect() };
+        assert!(ask(when(0, &["A"])).is_ok());
+        assert!(ask(when(2, &["x"])).is_err(), "itself");
+        assert!(ask(when(1, &["메모"])).is_err(), "no options");
+        assert!(ask(when(0, &["C"])).is_err(), "not an option");
+        assert!(ask(when(0, &[])).is_err(), "no option named");
     }
 
     #[test]

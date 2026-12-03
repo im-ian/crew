@@ -1077,6 +1077,19 @@ pub struct AskQuestion {
     /// The `--field` rows typed after its options.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub option_fields: Vec<AskOptionField>,
+    /// Asked only when earlier answers fit (`--if`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub when: Vec<Condition>,
+}
+
+/// One `--if "N=라벨[,라벨…]"`: question `q`, counted from 0 and before the
+/// one it is on, has one of `any` picked. Every condition on a question has
+/// to hold for it to be asked.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Condition {
+    pub q: usize,
+    /// Option labels.
+    pub any: Vec<String>,
 }
 
 /// A `--field "key=value"` as `crew ask` took it, on the option at `option`.
@@ -1115,6 +1128,10 @@ pub struct ChoiceQuestion {
     /// the question is to be answered.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
+    /// Asked only when earlier answers fit (`crew ask --if`); otherwise it
+    /// is off the user's path, and neither shown nor answered.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub when: Vec<Condition>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1887,6 +1904,33 @@ mod tests {
             Request::Ask { option_fields, .. } => assert!(option_fields.is_empty()),
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_follow_up_carries_its_conditions_and_an_older_question_has_none() {
+        let old = r#"{"id":"c1","questions":[{"question":"Q","options":[{"id":"A","label":"a"},{"id":"B","label":"b"}]}],"state":"pending"}"#;
+        let card: ChoiceCard = serde_json::from_str(old).unwrap();
+        assert!(card.questions[0].when.is_empty());
+        assert!(!serde_json::to_string(&card).unwrap().contains("when"));
+        let mut card = card;
+        card.questions.push(ChoiceQuestion {
+            question: "R".into(),
+            when: vec![Condition { q: 0, any: vec!["a".into(), "b".into()] }],
+            ..card.questions[0].clone()
+        });
+        let line = serde_json::to_string(&card).unwrap();
+        assert!(line.contains(r#""when":[{"q":0,"any":["a","b"]}]"#), "{line}");
+        assert_eq!(serde_json::from_str::<ChoiceCard>(&line).unwrap(), card);
+
+        let more = AskQuestion {
+            question: "R".into(),
+            options: vec!["x".into(), "y".into()],
+            when: vec![Condition { q: 0, any: vec!["a".into()] }],
+            ..AskQuestion::default()
+        };
+        let line = serde_json::to_string(&more).unwrap();
+        assert!(line.contains(r#""when":[{"q":0,"any":["a"]}]"#), "{line}");
+        assert_eq!(serde_json::from_str::<AskQuestion>(&line).unwrap(), more);
     }
 
     #[test]

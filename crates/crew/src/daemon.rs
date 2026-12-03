@@ -2091,8 +2091,11 @@ fn answer_choice(
         anyhow::bail!("choice not found");
     };
     if photos.iter().any(|p| !p.is_empty()) {
-        for (q, got) in updated.questions.iter_mut().zip(photos) {
-            q.answer_images = got;
+        let shown = crate::choice::shown_questions(&updated.questions);
+        for ((q, got), on) in updated.questions.iter_mut().zip(photos).zip(shown) {
+            if on {
+                q.answer_images = got;
+            }
         }
         crate::transcript::set_choice(agent, message_id, updated.clone());
     }
@@ -4991,6 +4994,8 @@ async fn handle_client(
                         recommended,
                         optional,
                         option_fields,
+                        // The first question follows none before it.
+                        when: Vec::new(),
                     };
                     let asks: Vec<AskQuestion> = std::iter::once(first).chain(more).collect();
                     match start_titled_ask(&agent, &asks, title, about) {

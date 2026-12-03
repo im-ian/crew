@@ -375,7 +375,12 @@ export type ChoiceQuestion = {
   answer_images?: ChoiceImage[];
   /** The user may leave it unanswered (`--optional`); otherwise it is to be answered. */
   optional?: boolean;
+  /** Asked only when every condition holds (`--if`); otherwise off the user's path. */
+  when?: Condition[];
 };
+
+/** Question `q` (from 0, an earlier one) has one of the option labels `any` picked. */
+export type Condition = { q: number; any: string[] };
 
 /** Who may use a secret. `id` is the bot or group. */
 export type SecretScope = { kind: "bot"; id: string } | { kind: "group"; id: string } | { kind: "all" };
