@@ -56,6 +56,7 @@ import {
   blankDraft,
   dropChoiceDraft,
   keepChoiceDraft,
+  compareRows,
   marksRequired,
   missingOf,
   type Need,
@@ -111,6 +112,7 @@ import { Avatar } from "./Avatar";
 import { ReplyQuote as SharedReplyQuote, quoteFrom } from "./ReplyQuote";
 import { CopyButton } from "./CopyButton";
 import { MdBody } from "./MdBody";
+import { ChoiceCompare } from "./ChoiceCompare";
 import { AnswerImages, ChoiceImages, ChoiceThumb, FileChip, questionShots } from "./ChoiceMedia";
 import { AttachPhotos } from "./AttachPhotos";
 import {
@@ -2914,6 +2916,9 @@ export function ChoiceCard({
     const short = shortLabels(q.options || []);
     // One option with a picture gives every row the picture's slot.
     const thumbs = optionsHaveImages(q);
+    // Options with rows to compare by stand side by side as a table while
+    // the card is open; answered, the pick reads as a row as ever.
+    const cmp = open ? compareRows(q) : null;
     // While open, an answer takes files, unless something on it is secret.
     const fileOk = open && !!onAnswer && takesFiles(q);
     const lastField = (q.options || []).length ? -1 : fields.length - 1;
@@ -3080,7 +3085,7 @@ export function ChoiceCard({
             })}
           </div>
         ) : null}
-        {showList && open && !thumbs && (q.options || []).length > SEARCH_OVER ? (
+        {showList && open && !thumbs && !cmp && (q.options || []).length > SEARCH_OVER ? (
           <div className={"choice-combo" + (needPick ? " is-need" : "")} data-need={needPick || undefined}>
             <OptionPick
               options={q.options || []}
@@ -3092,8 +3097,24 @@ export function ChoiceCard({
             />
           </div>
         ) : showList ? (
-          <div className={"choice-list" + (needPick ? " is-need" : "")} data-need={needPick || undefined}>
-            {(q.options || []).map((o, oi) => {
+          <>
+          {cmp ? (
+            <div className={"choice-compare" + (needPick ? " is-need" : "")} data-need={needPick || undefined}>
+              <ChoiceCompare
+                options={q.options || []}
+                keys={cmp.keys}
+                cell={cmp.cell}
+                selected={selected}
+                disabled={!open || !onAnswer}
+                onToggle={(id) => toggle(qi, id, !!q.multi)}
+              />
+            </div>
+          ) : null}
+          <div
+            className={"choice-list" + (needPick && !cmp ? " is-need" : "") + (cmp ? " is-under-cmp" : "")}
+            data-need={(needPick && !cmp) || undefined}
+          >
+            {cmp ? null : (q.options || []).map((o, oi) => {
               const view = optionView(o, oi, short);
               const on = selected.includes(o.id);
               return (
@@ -3172,6 +3193,7 @@ export function ChoiceCard({
               </div>
             ) : null}
           </div>
+          </>
         ) : picked.length || otherOn ? (
           <div className="choice-picked">
             {picked.map((o) => {

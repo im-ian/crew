@@ -487,3 +487,71 @@ describe("a question card's required answers", () => {
     expect(onAnswer.mock.calls[0][0]).toEqual([["a"], []]);
   });
 });
+
+describe("a question card's compare table", () => {
+  const field = (key: string, value: string) => ({ key, value });
+  const table = (id: string, multi = false): ChoiceCardData => ({
+    id,
+    state: "pending",
+    questions: [
+      {
+        question: "결제 모듈을 어떻게 할까요?",
+        multi,
+        options: [
+          { id: "a", label: "지금 구조 다듬기", fields: [field("시간", "3일"), field("위험", "낮음")] },
+          { id: "b", label: "새로 짜기", recommended: true, fields: [field("시간", "2주"), field("비용", "없음")] },
+          { id: "c", label: "외부 결제 서비스", fields: [field("위험", "높음")] },
+        ],
+      },
+    ],
+  });
+  const cells = () =>
+    [...host!.querySelectorAll(".choice-cmp tbody tr")].map((tr) => [...tr.children].map((c) => c.textContent));
+  const onCols = () => [...host!.querySelectorAll(".choice-cmp thead .is-on .choice-cmp-name")].map((el) => el.textContent);
+
+  it("draws options as columns and their rows in first-seen order, with — where one has none", () => {
+    mount(<ChoiceCard card={table("cmp-1")} agents={[]} asker={null} onAnswer={vi.fn()} />);
+    expect(host!.querySelector(".choice-list .choice-option:not(.choice-other)")).toBeNull();
+    expect(cells()).toEqual([
+      ["시간", "3일", "2주", "—"],
+      ["위험", "낮음", "—", "높음"],
+      ["비용", "—", "없음", "—"],
+    ]);
+    expect(host!.querySelectorAll(".choice-cmp thead .choice-rec")).toHaveLength(1);
+    // The typed answer stays under the table.
+    expect(host!.querySelector(".choice-other-input")).not.toBeNull();
+  });
+
+  it("picks a column from its head or any cell, by letter too, and sends it", () => {
+    const onAnswer = vi.fn();
+    mount(<ChoiceCard card={table("cmp-2")} agents={[]} asker={null} onAnswer={onAnswer} />);
+    click(".choice-cmp thead th:nth-child(3) .choice-cmp-head");
+    expect(onCols()).toEqual(["새로 짜기"]);
+    expect(host!.querySelectorAll(".choice-cmp tbody .is-on")).toHaveLength(3);
+    act(() => {
+      host!.querySelector<HTMLElement>(".choice-cmp tbody tr:nth-child(2) td:nth-child(4)")!.click();
+    });
+    expect(onCols()).toEqual(["외부 결제 서비스"]);
+    act(() => {
+      host!.querySelector(".choice-card")!.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyA", key: "a", bubbles: true, cancelable: true }));
+    });
+    expect(onCols()).toEqual(["지금 구조 다듬기"]);
+    click(".choice-submit");
+    expect(onAnswer.mock.calls[0][0]).toEqual([["a"]]);
+  });
+
+  it("toggles columns on a multi question, and keeps the list for an answered card", () => {
+    mount(<ChoiceCard card={table("cmp-3", true)} agents={[]} asker={null} onAnswer={vi.fn()} />);
+    click(".choice-cmp thead th:nth-child(2) .choice-cmp-head");
+    click(".choice-cmp thead th:nth-child(4) .choice-cmp-head");
+    expect(onCols()).toEqual(["지금 구조 다듬기", "외부 결제 서비스"]);
+    click(".choice-cmp thead th:nth-child(2) .choice-cmp-head");
+    expect(onCols()).toEqual(["외부 결제 서비스"]);
+    act(() => root?.unmount());
+    const answered = { ...table("cmp-4"), state: "answered" as const };
+    answered.questions = [{ ...answered.questions[0], selected: ["b"] }];
+    mount(<ChoiceCard card={answered} agents={[]} asker={null} />);
+    expect(host!.querySelector(".choice-cmp")).toBeNull();
+    expect(host!.querySelector(".choice-picked .choice-label")?.textContent).toBe("새로 짜기추천");
+  });
+});

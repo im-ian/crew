@@ -157,6 +157,22 @@ export function dropChoiceDraft(id: string) {
   drafts.delete(id);
 }
 
+/**
+ * A question whose options give rows to compare by (`--field`), two or more
+ * of them: the row keys in the order first seen, and each option's value per
+ * key ("" where it has none). Null when the options are a plain list.
+ */
+export function compareRows(q: ChoiceQuestion): { keys: string[]; cell: (optionId: string, key: string) => string } | null {
+  const options = q.options || [];
+  if (options.filter((o) => (o.fields || []).length).length < 2) return null;
+  if (options.some((o) => !!o.image)) return null;
+  const keys: string[] = [];
+  for (const o of options) for (const f of o.fields || []) if (!keys.includes(f.key)) keys.push(f.key);
+  const cell = (optionId: string, key: string) =>
+    (options.find((o) => o.id === optionId)?.fields || []).find((f) => f.key === key)?.value ?? "";
+  return { keys, cell };
+}
+
 /** Two options are one click each, so "select all" only shows from three up. */
 export function offersSelectAll(q: ChoiceQuestion): boolean {
   return !!q.multi && (q.options || []).length > 2;
