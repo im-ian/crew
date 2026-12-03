@@ -93,6 +93,7 @@ import {
 } from "../virtualThread";
 import { firstUnreadId } from "../readCursors";
 import { cardKey } from "../choiceKeys";
+import { foldLine, plainAnswer } from "../foldSummary";
 import { followsFrom, koObject, mayGrow, pathOf, shownQuestions } from "../choicePath";
 import { isSnoozed, snoozeWords } from "../snooze";
 import { SnoozeMenu } from "./SnoozeMenu";
@@ -3809,14 +3810,14 @@ export function ChoiceCard({
   // slide when its held answer goes on, not with a jump.
   const foldWrap = foldable && card.state === "answered";
   const foldTitle = cardTitle || (questions[0]?.header || questions[0]?.question || "").trim();
+  const foldSaid = foldLine(questions, (q) => mentionText(plainAnswer(q), agents, labelGroups));
+  // The answer quoted, and in Korean the particle after it: ‘새로 짜기’로.
   const foldSummary =
-    questions.length > 1
-      ? t("thread.choiceFoldMany", { n: questions.length })
-      : mentionText(
-          answerSummary(questions[0], questions[0]?.selected, (questions[0]?.fields || []).map((f) => f.value || ""), questions[0]?.other),
-          agents,
-          labelGroups,
-        );
+    foldSaid.key === "thread.choiceFoldOne"
+      ? t(foldSaid.key, {
+          answer: locale === "ko" ? `‘${foldSaid.vars.answer}’${foldSaid.vars.with}` : `“${foldSaid.vars.answer}”`,
+        })
+      : t(foldSaid.key, foldSaid.vars as Record<string, number>);
 
   return (
     <>

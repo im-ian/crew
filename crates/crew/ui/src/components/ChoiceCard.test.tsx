@@ -857,7 +857,7 @@ describe("an answered card in the chat", () => {
     mount(<ChoiceCard card={card} agents={[]} asker={null} onAnswer={vi.fn()} foldable />);
     expect(fold()?.getAttribute("aria-expanded")).toBe("false");
     expect(fold()?.textContent).toContain("결제 모듈 · 방식 정하기");
-    expect(fold()?.textContent).toContain("새로 짜기");
+    expect(fold()?.textContent).toContain("‘새로 짜기’로 답했어요");
     expect(host!.querySelector(".choice-card")?.classList.contains("is-folded")).toBe(true);
     click(".choice-fold");
     expect(fold()?.getAttribute("aria-expanded")).toBe("true");
@@ -886,7 +886,7 @@ describe("an answered card in the chat", () => {
       />,
     );
     expect(fold()?.textContent).toContain("1?");
-    expect(fold()?.textContent).toContain("질문 3개 · 답함");
+    expect(fold()?.textContent).toContain("3개의 질문 모두 답했어요.");
   });
 
   it("does not fold while held or while it waits in line, nor outside the chat", () => {
