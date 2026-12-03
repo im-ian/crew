@@ -18,6 +18,7 @@ fn main() {
             "answer_choice",
             "undo_answer",
             "snooze_choice",
+            "hand_off_choice",
             "secret_answer",
             "secret_list",
             "secret_forget",

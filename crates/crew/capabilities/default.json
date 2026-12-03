@@ -26,6 +26,7 @@
     "allow-answer-choice",
     "allow-undo-answer",
     "allow-snooze-choice",
+    "allow-hand-off-choice",
     "allow-secret-answer",
     "allow-secret-list",
     "allow-secret-forget",

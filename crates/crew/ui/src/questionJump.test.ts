@@ -162,6 +162,14 @@ describe("openQuestionIds", () => {
     expect(openQuestionIds(messages)).toEqual(["a", "d"]);
   });
 
+  it("skips a card handed to another bot", () => {
+    const handed = row("b", "pending");
+    if (handed.kind === "msg" && handed.msg.choice) handed.msg.choice.handed_to = "bot-2";
+    const rows = [row("a", "pending"), handed];
+    expect(openQuestionIds(rows.flatMap((r) => (r.kind === "msg" ? [r.msg] : [])))).toEqual(["a"]);
+    expect(pendingQuestionId(rows)).toBe("a");
+  });
+
   it("is empty when nothing waits", () => {
     const messages = [row("a", "answered"), row("b", null)].flatMap((r) => (r.kind === "msg" ? [r.msg] : []));
     expect(openQuestionIds(messages)).toEqual([]);

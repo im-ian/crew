@@ -1184,9 +1184,12 @@ fn same_pending_question(
     !want.is_empty() && want.iter().all(|t| have.iter().any(|h| h == t))
 }
 
-/// Open, and not put off until later: the user is being asked now.
+/// Open, not put off until later, and not handed to another bot: the user
+/// is being asked now.
 pub fn waiting_on_user(card: &ChoiceCard) -> bool {
-    card.state == ChoiceState::Pending && !card.snoozed_until.is_some_and(|until| until > now_ms())
+    card.state == ChoiceState::Pending
+        && !card.snoozed_until.is_some_and(|until| until > now_ms())
+        && card.handed_to.is_none()
 }
 
 /// Question cards the user put off, by chat and row, with when each comes back.
@@ -1697,6 +1700,24 @@ pub fn choice_by_message(key: &str, message_id: &str) -> Option<ChatMessage> {
         .into_iter()
         .rev()
         .find(|m| m.id == message_id && m.choice.is_some())
+}
+
+/// The question card with this id, in whichever chat it is: the chat, the
+/// card's row, and the card.
+pub fn choice_by_id(card_id: &str) -> Option<(String, String, ChoiceCard)> {
+    let map = chats().lock().ok()?;
+    let mut found: Vec<(String, String, ChoiceCard, bool)> = map
+        .iter()
+        .flat_map(|(key, chat)| {
+            chat.messages.iter().filter_map(move |m| {
+                let card = m.choice.as_ref().filter(|c| c.id == card_id)?;
+                Some((key.clone(), m.id.clone(), card.clone(), m.from == *key))
+            })
+        })
+        .collect();
+    // The asker's own chat, where the card was asked, before any copy.
+    found.sort_by_key(|f| !f.3);
+    found.into_iter().next().map(|(key, row, card, _)| (key, row, card))
 }
 
 /// Question cards whose answer was still held, by chat and row.

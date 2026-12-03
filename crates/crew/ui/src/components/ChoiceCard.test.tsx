@@ -594,3 +594,109 @@ describe("answer later", () => {
     expect(host!.querySelector(".choice-back-tag")?.textContent).toBe("미뤘던 질문");
   });
 });
+
+describe("hand a card to another bot", () => {
+  let n = 0;
+  const card = (over: Partial<ChoiceCardData> = {}): ChoiceCardData => ({
+    id: `hand-${++n}`,
+    state: "pending",
+    title: "로그인 오류 원인",
+    questions: [{ question: "원인이 뭘까요?", options: [{ id: "a", label: "토큰 만료" }, { id: "b", label: "쿠키 도메인" }] }],
+    ...over,
+  });
+  const bots = [
+    { id: "asker", name: "설계자" },
+    { id: "dbg", name: "디버거" },
+    { id: "rev", name: "리뷰어" },
+  ] as unknown as Parameters<typeof ChoiceCard>[0]["agents"];
+  const status = () => host!.querySelector(".choice-status")?.textContent || "";
+  function type(el: HTMLInputElement, value: string) {
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    act(() => {
+      set.call(el, value);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+
+  it("lists the other bots, and hands the card to the one picked with a note", () => {
+    const onHandOff = vi.fn();
+    mount(<ChoiceCard card={card()} agents={bots} asker="asker" onAnswer={vi.fn()} onHandOff={onHandOff} />);
+    click(".choice-hand-btn");
+    const names = () => [...host!.querySelectorAll(".choice-hand .mention-name")].map((e) => e.textContent);
+    expect(names()).toEqual(["디버거", "리뷰어"]);
+    type(host!.querySelector<HTMLInputElement>(".choice-hand input")!, "디버");
+    expect(names()).toEqual(["디버거"]);
+    act(() => {
+      host!.querySelector(".choice-hand .mention-item")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    });
+    expect(host!.querySelector(".choice-hand-to")?.textContent).toContain("디버거에게 넘겨요");
+    const note = host!.querySelector<HTMLInputElement>(".choice-hand-note")!;
+    type(note, "로그 보고 판단해 줘");
+    act(() => {
+      note.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(onHandOff).toHaveBeenCalledWith("dbg", "로그 보고 판단해 줘");
+    expect(host!.querySelector(".choice-hand")).toBeNull();
+  });
+
+  it("goes back to the list from the note step", () => {
+    const onHandOff = vi.fn();
+    mount(<ChoiceCard card={card()} agents={bots} asker="asker" onAnswer={vi.fn()} onHandOff={onHandOff} />);
+    click(".choice-hand-btn");
+    act(() => {
+      host!.querySelectorAll(".choice-hand .mention-item")[1].dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    });
+    click(".choice-hand .choice-status-btn.is-plain");
+    expect(host!.querySelector(".choice-hand .mention-menu")).not.toBeNull();
+    expect(onHandOff).not.toHaveBeenCalled();
+  });
+
+  it("rests the options while handed, and takes it back", () => {
+    const onHandOff = vi.fn();
+    const onAnswer = vi.fn();
+    mount(<ChoiceCard card={card({ handed_to: "dbg" })} agents={bots} asker="asker" onAnswer={onAnswer} onHandOff={onHandOff} />);
+    expect(host!.querySelector(".choice-card.is-handed")).not.toBeNull();
+    expect(status()).toContain("디버거에게 넘겼어요");
+    expect(status()).toContain("디버거의 답이 설계자에게 바로 가요.");
+    expect(host!.querySelector(".choice-hand-btn")).toBeNull();
+    expect(host!.querySelector(".choice-later")).toBeNull();
+    expect(host!.querySelector(".choice-submit")).toBeNull();
+    expect(host!.querySelector(".choice-q")?.hasAttribute("inert")).toBe(true);
+    const buttons = [...host!.querySelectorAll<HTMLButtonElement>(".choice-status-btn")];
+    expect(buttons.map((b) => b.textContent)).toEqual(["넘기기 취소", "내가 답하기"]);
+    act(() => buttons[0].click());
+    act(() => buttons[1].click());
+    expect(onHandOff).toHaveBeenNthCalledWith(1, "", "");
+    expect(onHandOff).toHaveBeenNthCalledWith(2, "", "");
+    expect(onAnswer).not.toHaveBeenCalled();
+  });
+
+  it("says a card came back, with why, and is open again", () => {
+    mount(
+      <ChoiceCard
+        card={card({ declined: { by: "dbg", reason: "로그 권한이 없어요" } })}
+        agents={bots}
+        asker="asker"
+        onAnswer={vi.fn()}
+        onHandOff={vi.fn()}
+      />,
+    );
+    expect(status()).toContain("디버거에게서 돌아왔어요");
+    expect(host!.querySelector(".choice-status small")?.textContent).toBe("로그 권한이 없어요");
+    expect(host!.querySelector(".choice-card.is-handed")).toBeNull();
+    expect(host!.querySelector(".choice-hand-btn")).not.toBeNull();
+  });
+
+  it("says which bot answered it", () => {
+    mount(
+      <ChoiceCard
+        card={card({ state: "answered", answered_by: "dbg", questions: [{ question: "원인이 뭘까요?", options: [{ id: "b", label: "쿠키 도메인" }], selected: ["b"] }] })}
+        agents={bots}
+        asker="asker"
+        onAnswer={vi.fn()}
+        onHandOff={vi.fn()}
+      />,
+    );
+    expect(host!.textContent).toContain("디버거의 답을 설계자에게 보냈어요");
+  });
+});

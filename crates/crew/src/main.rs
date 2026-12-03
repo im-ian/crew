@@ -229,6 +229,27 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         rest: Vec<String>,
     },
+    /// Answer a question card the user handed you from another bot: pick
+    /// with --pick (a letter or a label), fill an input with --value, or send
+    /// it back with --decline. Your answer goes straight to the bot that asked
+    #[command(after_help = ANSWER_HELP)]
+    Answer {
+        /// The card's id, from the `[crew handoff question … · card <id>]` line
+        card: String,
+        /// An option's letter (A, B…) or label, one per question in order.
+        /// `2=A` names question 2; `A,C` picks several on a multi question
+        #[arg(long = "pick", value_name = "OPTION")]
+        picks: Vec<String>,
+        /// Fill an input: "label=text"
+        #[arg(long = "value", value_name = "LABEL=TEXT")]
+        values: Vec<String>,
+        /// You can't answer it: send it back to the user, saying why
+        #[arg(long, value_name = "REASON", conflicts_with_all = ["picks", "values"])]
+        decline: Option<String>,
+        /// Your id. Defaults to $CREW_AGENT_ID
+        #[arg(long)]
+        from: Option<String>,
+    },
     /// Print the current PTY screen for an agent
     Snapshot { agent: String },
     /// Print the chat transcript for an agent
@@ -658,6 +679,13 @@ fn run() -> anyhow::Result<()> {
             let ask = matches.subcommand_matches("ask").expect("ask matches");
             run_ask(ask_card(ask)?)
         }
+        Some(Cmd::Answer {
+            card,
+            picks,
+            values,
+            decline,
+            from,
+        }) => run_answer(card, picks, values, decline, from),
         Some(Cmd::Snapshot { agent }) => {
             client::ensure_daemon()?;
             client::print_event(client::rpc(Request::Snapshot { agent })?)
@@ -1373,6 +1401,45 @@ fn run_ask_close(args: &[String]) -> anyhow::Result<()> {
     match client::rpc(req)? {
         Event::AskClosed { id, question } => {
             println!("Closed question card {id}: {question}");
+            Ok(())
+        }
+        Event::Error { message } => anyhow::bail!("{message}"),
+        other => client::print_event(other),
+    }
+}
+
+const ANSWER_HELP: &str = "\
+Examples:
+  crew answer c-7f3a --pick B
+  crew answer c-7f3a --pick A --pick \"2=쿠키 도메인\"
+  crew answer c-7f3a --pick A,C --value \"이유=로그에 401이 찍혀요\"
+  crew answer c-7f3a --decline \"로그 권한이 없어요\"
+
+Only a card the user handed you can be answered; the bot that asked gets your
+answer, marked as yours. You cannot hand it on to another bot.";
+
+/// `crew answer <card>`: a bot answers a card the user handed it.
+fn run_answer(
+    card: String,
+    picks: Vec<String>,
+    values: Vec<String>,
+    decline: Option<String>,
+    from: Option<String>,
+) -> anyhow::Result<()> {
+    connect_for_tell()?;
+    let from = client::tell_from(from);
+    if from == "user" {
+        anyhow::bail!("crew answer is for the bot a card was handed to (CREW_AGENT_ID, or --from)");
+    }
+    match client::rpc(Request::AnswerAs {
+        from,
+        card_id: card,
+        picks,
+        values,
+        decline,
+    })? {
+        Event::Answered { text } => {
+            println!("{text}");
             Ok(())
         }
         Event::Error { message } => anyhow::bail!("{message}"),

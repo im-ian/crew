@@ -452,6 +452,30 @@ pub enum Request {
         #[serde(default)]
         when: String,
     },
+    /// Hand a pending card of `agent`'s chat to the bot `to`, with the
+    /// user's `note`: that bot answers it with `crew answer`, straight to
+    /// `agent`. An empty `to` takes it back.
+    HandOffChoice {
+        agent: String,
+        message_id: String,
+        #[serde(default)]
+        to: String,
+        #[serde(default)]
+        note: String,
+    },
+    /// A bot answers a card the user handed it (`crew answer`): `picks` are
+    /// option letters or labels, `N=X` for question N; `values` are
+    /// `label=text`; `decline` sends it back to the user with why.
+    AnswerAs {
+        from: String,
+        card_id: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        picks: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        values: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        decline: Option<String>,
+    },
     /// Take back an answer still held, before it reaches the bot. The card
     /// opens again.
     UndoAnswer {
@@ -1185,6 +1209,26 @@ pub struct ChoiceCard {
     /// The card came back from being put off, so it says so.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub resurfaced: bool,
+    /// The bot the user handed the card to. Until it answers or sends it
+    /// back, the card is not waiting on the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handed_to: Option<String>,
+    /// What the user told that bot with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handed_note: Option<String>,
+    /// The bot that answered the card for the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_by: Option<String>,
+    /// The bot it was handed to sent it back, and why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declined: Option<HandDeclined>,
+}
+
+/// A handed card sent back by the bot it went to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandDeclined {
+    pub by: String,
+    pub reason: String,
 }
 
 /// A sent answer: held a few seconds so the user can undo it, then handed to

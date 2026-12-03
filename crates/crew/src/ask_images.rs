@@ -738,6 +738,10 @@ mod tests {
                 answer_row: None,
                 snoozed_until: None,
                 resurfaced: false,
+                handed_to: None,
+                handed_note: None,
+                answered_by: None,
+                declined: None,
                 questions: vec![crate::protocol::ChoiceQuestion {
                     question: "Q".into(),
                     header: None,

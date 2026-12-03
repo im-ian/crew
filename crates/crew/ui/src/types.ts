@@ -526,6 +526,14 @@ export type ChoiceCard = {
   snoozed_until?: number;
   /** Back from being put off. */
   resurfaced?: boolean;
+  /** The bot the user handed the card to; until it answers, the card is not waiting on the user. */
+  handed_to?: string;
+  /** What the user told that bot with it. */
+  handed_note?: string;
+  /** The bot that answered it for the user. */
+  answered_by?: string;
+  /** The bot it was handed to sent it back, and why. */
+  declined?: { by: string; reason: string };
 };
 
 /** A chat's rows from index `start` of `total`: the end of it, not all. */

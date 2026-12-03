@@ -83,6 +83,8 @@ fn answer_timeout(req: &Request) -> Option<Duration> {
         | Request::AnswerChoice { .. }
         | Request::UndoAnswer { .. }
         | Request::SnoozeChoice { .. }
+        | Request::HandOffChoice { .. }
+        | Request::AnswerAs { .. }
         | Request::Search { .. }
         | Request::RemoteList
         | Request::RemoteSet { .. }
@@ -262,6 +264,7 @@ fn answers(req: &Request, ev: &Event) -> bool {
         Request::RoutineRuns { .. } => matches!(ev, Event::RoutineRuns { .. }),
         Request::Ask { .. } | Request::SecretRequest { .. } => matches!(ev, Event::Answered { .. }),
         Request::AskClose { .. } => matches!(ev, Event::AskClosed { .. }),
+        Request::AnswerAs { .. } => matches!(ev, Event::Answered { .. }),
         Request::SecretList { .. } => matches!(ev, Event::Secrets { .. }),
         Request::SecretRun { .. } => matches!(ev, Event::SecretRan { .. }),
         Request::SecretUpdate { .. } | Request::SecretPut { .. } => matches!(ev, Event::Secret { .. }),
@@ -293,6 +296,7 @@ fn answers(req: &Request, ev: &Event) -> bool {
         | Request::AnswerChoice { .. }
         | Request::UndoAnswer { .. }
         | Request::SnoozeChoice { .. }
+        | Request::HandOffChoice { .. }
         | Request::RemoteJoin { .. }
         | Request::RemoteSet { .. }
         | Request::RemoteLeave { .. } => matches!(ev, Event::Ok),

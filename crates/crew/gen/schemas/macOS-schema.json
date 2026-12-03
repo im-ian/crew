@@ -339,6 +339,12 @@
           "markdownDescription": "Enables the get_snapshot command without any pre-configured scope."
         },
         {
+          "description": "Enables the hand_off_choice command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-hand-off-choice",
+          "markdownDescription": "Enables the hand_off_choice command without any pre-configured scope."
+        },
+        {
           "description": "Enables the hold_message command without any pre-configured scope.",
           "type": "string",
           "const": "allow-hold-message",
@@ -955,6 +961,12 @@
           "type": "string",
           "const": "deny-get-snapshot",
           "markdownDescription": "Denies the get_snapshot command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the hand_off_choice command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-hand-off-choice",
+          "markdownDescription": "Denies the hand_off_choice command without any pre-configured scope."
         },
         {
           "description": "Denies the hold_message command without any pre-configured scope.",

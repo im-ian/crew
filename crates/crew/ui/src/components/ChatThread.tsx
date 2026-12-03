@@ -95,6 +95,8 @@ import { cardKey } from "../choiceKeys";
 import { followsFrom, koObject, mayGrow, pathOf, shownQuestions } from "../choicePath";
 import { isSnoozed, snoozeWords } from "../snooze";
 import { SnoozeMenu } from "./SnoozeMenu";
+import { MentionMenu } from "./MentionMenu";
+import { mentionCandidates } from "./mentionEditor";
 import { isTypingTarget } from "../shortcuts";
 import {
   JUMP_RISE_MS,
@@ -107,7 +109,7 @@ import {
   type JumpFrame,
   type JumpMode,
 } from "../questionJump";
-import { Check, ChevronDown, Clock, ChevronLeft, ChevronRight, ChevronUp, CircleHelp, FileText, Plus, Reply, X } from "../icons";
+import { Check, ChevronDown, Clock, ChevronLeft, ChevronRight, ChevronUp, CircleHelp, FileText, Forward, Plus, Reply, Search, X } from "../icons";
 import { parseFileRef, sameFile, useFileOpen, workDir } from "../fileRef";
 import { splitFilePath } from "./FileView";
 import { Avatar } from "./Avatar";
@@ -864,6 +866,7 @@ export function ChatThread({
             }
             onUndoAnswer={onAnswerChoice ? () => api.undoAnswer(m.from, m.id) : undefined}
             onSnooze={onAnswerChoice ? (until, when) => api.snoozeChoice(m.from, m.id, until, when) : undefined}
+            onHandOff={onAnswerChoice ? (to, note) => api.handOffChoice(m.from, m.id, to, note) : undefined}
             answerWaiting={!!m.choice?.answer_row && waitingRows.has(m.choice.answer_row)}
             onCancel={
               revise.cancel && onCancelQueued
@@ -1736,6 +1739,7 @@ function Incoming({
   onAnswerChoice,
   onUndoAnswer,
   onSnooze,
+  onHandOff,
   answerWaiting = false,
   onReply,
   onJump,
@@ -1763,6 +1767,7 @@ function Incoming({
   ) => void | Promise<void>;
   onUndoAnswer?: () => void | Promise<void>;
   onSnooze?: (until: number | null, when: string) => void | Promise<void>;
+  onHandOff?: (to: string, note: string) => void | Promise<void>;
   answerWaiting?: boolean;
   onReply?: (target: ReplyTarget) => void;
   onJump?: (id: string) => void;
@@ -1936,6 +1941,7 @@ function Incoming({
             onAnswer={onAnswerChoice}
             onUndo={onUndoAnswer}
             onSnooze={onSnooze}
+            onHandOff={onHandOff}
             answerWaiting={answerWaiting}
           />
         ) : null}
@@ -2311,6 +2317,7 @@ export function ChoiceCard({
   onAnswer,
   onUndo,
   onSnooze,
+  onHandOff,
   answerWaiting = false,
 }: {
   card: ChoiceCardData;
@@ -2328,6 +2335,8 @@ export function ChoiceCard({
   onUndo?: () => void | Promise<void>;
   /** Puts the card off until a time (`when` in words), or back now with null. */
   onSnooze?: (until: number | null, when: string) => void | Promise<void>;
+  /** Hands the card to the bot `to`, with a note; an empty `to` takes it back. */
+  onHandOff?: (to: string, note: string) => void | Promise<void>;
   /** The answer went as a message that still waits in the bot's line. */
   answerWaiting?: boolean;
 }) {
@@ -2368,6 +2377,9 @@ export function ChoiceCard({
     return () => window.clearTimeout(done);
   }, [cascade]);
   const open = (pending || editing) && !sent;
+  // Handed to another bot: its answer goes straight to the asker, so the
+  // options rest until it answers, sends the card back, or the user takes it.
+  const handed = pending && !editing && !sent && !!card.handed_to;
   // Several questions are a stack: one in front, the rest as card edges
   // behind it, and a summary of every answer last. The card holds the size
   // of its largest step, so nothing moves as it turns. Answered, the card
@@ -2469,7 +2481,7 @@ export function ChoiceCard({
   }, [step]);
   const frontQ = stacked ? step : 0;
   function onCardKey(e: ReactKeyboardEvent<HTMLDivElement>) {
-    if (!open || !onAnswer || e.defaultPrevented || e.nativeEvent.isComposing) return;
+    if (!open || !onAnswer || handed || e.defaultPrevented || e.nativeEvent.isComposing) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const target = e.target as HTMLElement;
     if (isTypingTarget(target)) {
@@ -2518,7 +2530,7 @@ export function ChoiceCard({
     const short = shortLabels(options);
     return options.map((o, i) => optionView(o, i, short).badge);
   })();
-  const keysHint = open && onAnswer ? (
+  const keysHint = open && onAnswer && !handed ? (
     <div className="choice-keys" aria-hidden="true">
       <div className="choice-keys-row">
         {keyBadges.length ? (
@@ -2833,8 +2845,53 @@ export function ChoiceCard({
   // "Read" shows only after the user saw it on its way, not on every old card.
   const sawOnWay = useRef(false);
   if (card.delivery === "held" || card.delivery === "queued") sawOnWay.current = true;
+  const botOf = (id: string) => agents.find((a) => a.id === id);
+  const nameOf = (id: string) => botOf(id)?.name || id;
+  const faceOf = (id: string) => {
+    const a = botOf(id);
+    return (
+      <Avatar
+        className="choice-status-face"
+        id={id}
+        name={a?.name || id}
+        src={a?.avatar}
+        shape={a?.avatar_shape}
+        color={a?.avatar_color}
+      />
+    );
+  };
+  // Takes a handed card back; 내가 답하기 then brings the keys to it.
+  function takeBack(mine: boolean) {
+    if (!onHandOff) return;
+    void Promise.resolve(onHandOff("", ""))
+      .then(() => {
+        if (mine) cardRef.current?.focus({ preventScroll: true });
+      })
+      .catch(() => undefined);
+  }
   let status: ReactNode = null;
-  if (editing && open) {
+  if (handed && card.handed_to) {
+    const name = nameOf(card.handed_to);
+    status = (
+      <div className="choice-status is-handed">
+        {faceOf(card.handed_to)}
+        <span className="choice-status-text">
+          {t("hand.handed", { name })}
+          <small>{t("hand.handedSub", { name, asker: askerName })}</small>
+        </span>
+        {onHandOff ? (
+          <>
+            <button type="button" className="choice-status-btn is-plain" onClick={() => takeBack(false)}>
+              {t("hand.cancel")}
+            </button>
+            <button type="button" className="choice-status-btn" onClick={() => takeBack(true)}>
+              {t("hand.mine")}
+            </button>
+          </>
+        ) : null}
+      </div>
+    );
+  } else if (editing && open) {
     status = (
       <div className="choice-status">
         <span className="choice-status-text">{t("thread.answerEditing")}</span>
@@ -2868,7 +2925,29 @@ export function ChoiceCard({
         <span className="choice-status-text">{t("thread.answerRead", { name: askerName })}</span>
       </div>
     );
+  } else if (open && pending && card.declined) {
+    status = (
+      <div className="choice-status is-quiet">
+        <span className="choice-status-ico is-muted">
+          <Forward size={14} />
+        </span>
+        <span className="choice-status-text">
+          {t("hand.declined", { name: nameOf(card.declined.by) })}
+          {card.declined.reason ? <small>{card.declined.reason}</small> : null}
+        </span>
+      </div>
+    );
   }
+  // A bot the card was handed to answered it; beside the answer's own way.
+  const byLine =
+    !open && card.state === "answered" && card.answered_by ? (
+      <div className="choice-status is-quiet">
+        {faceOf(card.answered_by)}
+        <span className="choice-status-text">
+          {t("hand.answered", { name: nameOf(card.answered_by), asker: askerName })}
+        </span>
+      </div>
+    ) : null;
 
   // 나중에: put off until a time; the card folds to one line until then.
   const [snoozeOpen, setSnoozeOpen] = useState(false);
@@ -2900,6 +2979,139 @@ export function ChoiceCard({
     </button>
   );
 
+  // 다른 봇에게: pick a bot (its group first), add a note, hand it over.
+  const [handStep, setHandStep] = useState<"off" | "pick" | "note">("off");
+  const [handQuery, setHandQuery] = useState("");
+  const [handActive, setHandActive] = useState(0);
+  const [handTo, setHandTo] = useState<AgentInfo | null>(null);
+  const [handNote, setHandNote] = useState("");
+  useEffect(() => {
+    if (!open || handed) setHandStep("off");
+  }, [open, handed]);
+  const handList =
+    handStep === "pick"
+      ? mentionCandidates(
+          agents.filter((a) => !a.remote),
+          labelGroups,
+          handQuery.trim(),
+          asker,
+        )
+      : { bots: [], near: 0 };
+  function pickHand(a: AgentInfo) {
+    setHandTo(a);
+    setHandNote("");
+    setHandStep("note");
+  }
+  function handOff() {
+    if (!onHandOff || !handTo) return;
+    setHandStep("off");
+    void Promise.resolve(onHandOff(handTo.id, handNote.trim())).catch(() => undefined);
+  }
+  function handKeys(e: ReactKeyboardEvent<HTMLInputElement>) {
+    if (e.nativeEvent.isComposing) return;
+    const n = handList.bots.length;
+    if ((e.key === "ArrowDown" || e.key === "ArrowUp") && n) {
+      e.preventDefault();
+      setHandActive((a) => (a + (e.key === "ArrowDown" ? 1 : n - 1)) % n);
+    } else if (e.key === "Enter" && n) {
+      e.preventDefault();
+      pickHand(handList.bots[Math.min(handActive, n - 1)]);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      setHandStep("off");
+    }
+  }
+  const handButton = (
+    <button
+      type="button"
+      className="choice-later choice-hand-btn"
+      aria-expanded={handStep !== "off"}
+      onClick={() => {
+        setHandQuery("");
+        setHandActive(0);
+        setHandStep((v) => (v === "off" ? "pick" : "off"));
+      }}
+    >
+      <Forward size={14} />
+      <span>{t("hand.button")}</span>
+    </button>
+  );
+  const [toBefore, toAfter] = t("hand.to", { name: "\u0000" }).split("\u0000");
+  const handPanel =
+    handStep === "off" || !onHandOff ? null : handStep === "note" && handTo ? (
+      <div className="choice-hand">
+        <div className="choice-hand-to">
+          <span className="choice-hand-arrow">
+            <Forward size={14} />
+          </span>
+          {faceOf(handTo.id)}
+          <span>
+            {toBefore}
+            <b>{handTo.name || handTo.id}</b>
+            {toAfter}
+          </span>
+        </div>
+        <input
+          className="textin choice-hand-note"
+          autoFocus
+          value={handNote}
+          placeholder={t("hand.notePh")}
+          aria-label={t("hand.notePh")}
+          onChange={(e) => setHandNote(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === "Enter") {
+              e.preventDefault();
+              handOff();
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              setHandStep("off");
+            }
+          }}
+        />
+        <div className="choice-hand-acts">
+          <button type="button" className="choice-status-btn is-plain" onClick={() => setHandStep("pick")}>
+            {t("hand.other")}
+          </button>
+          <button type="button" className="choice-status-btn is-primary" onClick={handOff}>
+            {t("hand.go")}
+          </button>
+        </div>
+      </div>
+    ) : (
+      <div className="choice-hand">
+        <div className="answer-pickbox">
+          <span className="choice-hand-search">
+            <Search size={14} />
+          </span>
+          <input
+            autoFocus
+            value={handQuery}
+            placeholder={t("hand.search")}
+            aria-label={t("hand.search")}
+            onChange={(e) => {
+              setHandQuery(e.target.value);
+              setHandActive(0);
+            }}
+            onKeyDown={handKeys}
+          />
+        </div>
+        {handList.bots.length ? (
+          <MentionMenu
+            className="answer-menu"
+            bots={handList.bots}
+            near={handList.near}
+            active={Math.min(handActive, handList.bots.length - 1)}
+            onPick={pickHand}
+          />
+        ) : (
+          <p className="choice-hand-empty">{t("hand.none")}</p>
+        )}
+      </div>
+    );
+
   // An answer being changed is already sent: there is nothing to close.
   const closeButton = editing ? null : (
     <button
@@ -2921,7 +3133,7 @@ export function ChoiceCard({
   }
   function awayProps(i: number) {
     const away = stacked && i !== step;
-    return { inert: away, "aria-hidden": away || undefined };
+    return { inert: away || handed, "aria-hidden": away || undefined };
   }
 
   function renderQuestion(q: ChoiceQuestion, qi: number) {
@@ -3005,12 +3217,14 @@ export function ChoiceCard({
             {open && (q.options || []).length ? <RequiredMark optional={!!q.optional} mixed={mixed} /> : null}
           </div>
           {first && card.resurfaced && open ? <span className="choice-back-tag">{t("snooze.back")}</span> : null}
-          {first && open && onAnswer && onSnooze && !editing ? snoozeButton : null}
-          {first && open && onAnswer && (stacked || !hasFields) ? closeButton : null}
+          {first && open && onAnswer && onHandOff && !editing && !handed ? handButton : null}
+          {first && open && onAnswer && onSnooze && !editing && !handed ? snoozeButton : null}
+          {first && open && onAnswer && !handed && (stacked || !hasFields) ? closeButton : null}
           {first && card.state === "closed" ? (
             <span className="choice-closed">{t("thread.choiceClosed")}</span>
           ) : null}
         </div>
+        {qi === frontQ ? handPanel : null}
         {first && card.state === "closed" && card.closed_by_bot ? (
           <p className="choice-closed-note">
             {t("thread.choiceClosedByBot")}
@@ -3411,7 +3625,7 @@ export function ChoiceCard({
         {Array.from({ length: behind }, (_, i) => (
           <div className="choice-layer" key={i} style={{ "--layer": i + 1 } as CSSProperties} />
         ))}
-        <div className="choice-card is-pending" ref={cardRef} tabIndex={-1} onKeyDown={onCardKey}>
+        <div className={"choice-card is-pending" + (handed ? " is-handed" : "")} ref={cardRef} tabIndex={-1} onKeyDown={onCardKey}>
           {fileInputEl}
           {cardHead(
             onSummary
@@ -3426,6 +3640,7 @@ export function ChoiceCard({
             {summary}
           </div>
           {status}
+          {byLine}
           {onAnswer ? (
             <div className="choice-foot is-steps">
               <button
@@ -3473,7 +3688,7 @@ export function ChoiceCard({
                   <button
                     type="button"
                     className="choice-submit"
-                    disabled={!fieldsReady}
+                    disabled={!fieldsReady || handed}
                     aria-disabled={left > 0 || undefined}
                     onClick={submit}
                   >
@@ -3504,7 +3719,7 @@ export function ChoiceCard({
   return (
     <>
     <div
-      className={"choice-card is-" + card.state}
+      className={"choice-card is-" + card.state + (handed ? " is-handed" : "")}
       ref={cardRef}
       tabIndex={open && onAnswer ? -1 : undefined}
       onKeyDown={onCardKey}
@@ -3513,7 +3728,8 @@ export function ChoiceCard({
       {cardHead(null, true)}
       {path.map((qi) => renderQuestion(questions[qi], qi))}
       {status}
-      {open && onAnswer ? (
+      {byLine}
+      {open && onAnswer && !handed ? (
         <div className={"choice-foot" + (hasFields ? " is-form" : "")}>
           {hasFields ? null : leftNote}
           <button
@@ -3557,6 +3773,7 @@ function Bubble({
   onAnswerChoice,
   onUndoAnswer,
   onSnooze,
+  onHandOff,
   answerWaiting = false,
   onCancel,
   onEdit,
@@ -3585,6 +3802,7 @@ function Bubble({
   ) => void | Promise<void>;
   onUndoAnswer?: () => void | Promise<void>;
   onSnooze?: (until: number | null, when: string) => void | Promise<void>;
+  onHandOff?: (to: string, note: string) => void | Promise<void>;
   answerWaiting?: boolean;
   onCancel?: () => void;
   onEdit?: (text: string, reply: ReplyTarget | null) => void;
@@ -3620,6 +3838,7 @@ function Bubble({
         onAnswerChoice={onAnswerChoice}
         onUndoAnswer={onUndoAnswer}
         onSnooze={onSnooze}
+        onHandOff={onHandOff}
         answerWaiting={answerWaiting}
         onReply={onReply}
         onJump={onJump}

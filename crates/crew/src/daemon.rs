@@ -2009,6 +2009,13 @@ fn ask_close(
             message: format!("The question card was closed: {reason}"),
         });
     }
+    if let Some(handed) = card.handed_to.as_deref() {
+        let _ = tell_fyi(
+            "user",
+            handed,
+            &format!("{} closed its question card {}, so do not answer it with `crew answer`.", bot_name(agent), card.id),
+        );
+    }
     Ok((updated.id.clone(), first(&updated)))
 }
 
@@ -2070,6 +2077,23 @@ fn answer_choice(
     attachments: Vec<Vec<String>>,
     attachment_names: Vec<Vec<String>>,
 ) -> anyhow::Result<()> {
+    answer_choice_by(agent, message_id, answers, values, others, closed, attachments, attachment_names, None)
+}
+
+/// `by`: the bot the user handed the card to answers it (`crew answer`);
+/// None is the user.
+#[allow(clippy::too_many_arguments)]
+fn answer_choice_by(
+    agent: &str,
+    message_id: &str,
+    answers: Vec<Vec<String>>,
+    values: Vec<Vec<String>>,
+    others: Vec<String>,
+    closed: bool,
+    attachments: Vec<Vec<String>>,
+    attachment_names: Vec<Vec<String>>,
+    by: Option<&str>,
+) -> anyhow::Result<()> {
     let Some(msg) = crate::transcript::choice_by_message(agent, message_id) else {
         anyhow::bail!("no choice on that message");
     };
@@ -2106,6 +2130,7 @@ fn answer_choice(
     } else {
         crate::ask_images::answer_files(card, &attachments, &attachment_names)?
     };
+    let handed = card.handed_to.clone();
     let Some(mut updated) =
         crate::transcript::resolve_choice(agent, &card.id, &answers, &values, &others, closed)
     else {
@@ -2118,7 +2143,23 @@ fn answer_choice(
                 q.answer_images = got;
             }
         }
-        crate::transcript::set_choice(agent, message_id, updated.clone());
+    }
+    updated.handed_to = None;
+    updated.answered_by = by.map(str::to_string);
+    crate::transcript::set_choice(agent, message_id, updated.clone());
+    // The user answered a card they had handed on: the bot it went to is
+    // let off.
+    if let Some(handed) = handed.filter(|h| by != Some(h.as_str())) {
+        let what = if closed { "closed" } else { "answered" };
+        let _ = tell_fyi(
+            "user",
+            &handed,
+            &format!(
+                "The user {what} {}'s question card {} themselves, so you no longer need to answer it.",
+                bot_name(agent),
+                updated.id
+            ),
+        );
     }
     if closed {
         // Closing is not held: the bot's ask ends at once.
@@ -2213,7 +2254,7 @@ fn release_answer(agent: &str, message_id: &str) {
         return;
     }
     card.held_until = None;
-    let text = crate::choice::format_answer(&card);
+    let text = answer_for_asker(&card, false);
     if let Some(tx) = take_ask(&card.id) {
         if tx.send(Event::Answered { text: text.clone() }).is_ok() {
             card.delivery = Some(crate::protocol::AnswerDelivery::Read);
@@ -2224,7 +2265,7 @@ fn release_answer(agent: &str, message_id: &str) {
     card.delivery = None;
     if !text.trim().is_empty() {
         // The picker is for the human. Continue only the bot that asked.
-        match send_answer(agent, &crate::choice::format_answer_masked(&card), &text) {
+        match send_answer(agent, &answer_for_asker(&card, true), &text) {
             Ok(()) => {
                 card.delivery = Some(crate::protocol::AnswerDelivery::Queued);
                 card.answer_row = crate::transcript::messages(agent)
@@ -2270,8 +2311,26 @@ fn reopen_card_of_answer(agent: &str, row: &str) {
     }
 }
 
+/// The answer as the bot that asked reads it: from a bot the user handed the
+/// card to, it says so.
+fn answer_for_asker(card: &crate::protocol::ChoiceCard, mask: bool) -> String {
+    let text = if mask {
+        crate::choice::format_answer_masked(card)
+    } else {
+        crate::choice::format_answer(card)
+    };
+    match card.answered_by.as_deref() {
+        Some(by) if !text.trim().is_empty() => format!(
+            "{text}\n(answered by {} — the user handed this question to them)",
+            bot_name(by)
+        ),
+        _ => text,
+    }
+}
+
 fn reopen(card: &mut crate::protocol::ChoiceCard) {
     card.state = crate::protocol::ChoiceState::Pending;
+    card.answered_by = None;
     card.delivery = None;
     card.held_until = None;
     card.answer_row = None;
@@ -2366,6 +2425,297 @@ fn rearm_snoozes() {
     for (agent, message_id, until) in crate::transcript::snoozed_choices() {
         arm_snooze(&agent, &message_id, until);
     }
+}
+
+fn bot_name(id: &str) -> String {
+    agent_config(id)
+        .map(|c| c.display_name().to_string())
+        .unwrap_or_else(|| id.to_string())
+}
+
+/// The user hands `agent`'s waiting card to the bot `to`, which hears the
+/// question as a tell from the user and answers it with `crew answer`,
+/// straight to `agent`. An empty `to` takes it back.
+fn hand_off_choice(agent: &str, message_id: &str, to: &str, note: &str) -> anyhow::Result<()> {
+    let Some(card) = crate::transcript::choice_by_message(agent, message_id).and_then(|m| m.choice) else {
+        anyhow::bail!("no choice on that message");
+    };
+    if card.state != crate::protocol::ChoiceState::Pending {
+        anyhow::bail!("that card is no longer waiting");
+    }
+    let to = to.trim();
+    let was = card.handed_to.clone();
+    let asker = bot_name(agent);
+    let mut next = card.clone();
+    if to.is_empty() {
+        let Some(was) = was else {
+            return Ok(());
+        };
+        next.handed_to = None;
+        next.handed_note = None;
+        crate::transcript::set_choice(agent, message_id, next);
+        let _ = tell_fyi(
+            "user",
+            &was,
+            &format!("The user took back {asker}'s question card {}, so do not answer it with `crew answer`.", card.id),
+        );
+        return Ok(());
+    }
+    if to == agent {
+        anyhow::bail!("{asker} asked this question; pick another bot");
+    }
+    if crate::remote::split_id(to).is_some() || !known_agent(to) {
+        anyhow::bail!("{to} is not a bot on this PC");
+    }
+    let note = note.trim();
+    next.handed_to = Some(to.to_string());
+    next.handed_note = Some(note.to_string()).filter(|n| !n.is_empty());
+    next.declined = None;
+    next.snoozed_until = None;
+    next.resurfaced = false;
+    // Set before the tell, so a bot that answers at once finds it handed.
+    crate::transcript::set_choice(agent, message_id, next.clone());
+    if let Err(err) = tell_with("user", to, &handoff_text(&next, &asker, note), false) {
+        crate::transcript::set_choice(agent, message_id, card);
+        return Err(err);
+    }
+    if let Some(was) = was.filter(|w| w != to) {
+        let _ = tell_fyi(
+            "user",
+            &was,
+            &format!("The user handed {asker}'s question card {} to another bot, so do not answer it.", next.id),
+        );
+    }
+    Ok(())
+}
+
+/// What the bot a card is handed to reads: who handed it and whose it is,
+/// the user's note, the questions with their options as `A. label`, and how
+/// to answer.
+fn handoff_text(card: &crate::protocol::ChoiceCard, asker: &str, note: &str) -> String {
+    let user = crate::paths::user_name();
+    let id = &card.id;
+    let mut s = format!(
+        "[crew handoff question from:{} · card {id}]\nThe user handed you {asker}'s question. Your answer goes straight to {asker}.\n",
+        user.as_deref().unwrap_or("user")
+    );
+    if !note.is_empty() {
+        s.push_str(&format!("{}: {note}\n", user.as_deref().unwrap_or("The user")));
+    }
+    let text = |t: &Option<String>| t.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
+    if let Some(title) = text(&card.title) {
+        s.push_str(&format!("\n{title}\n"));
+    }
+    if let Some(about) = text(&card.about) {
+        s.push_str(&format!("{about}\n"));
+    }
+    let many = card.questions.len() > 1;
+    for (i, q) in card.questions.iter().enumerate() {
+        let mut head = if many {
+            format!("{}. {}", i + 1, q.question.trim())
+        } else {
+            q.question.trim().to_string()
+        };
+        if q.multi {
+            head.push_str(" (several allowed)");
+        }
+        if q.optional {
+            head.push_str(" (optional)");
+        }
+        for c in &q.when {
+            head.push_str(&format!(" (only if question {} is {})", c.q + 1, c.any.join(" or ")));
+        }
+        s.push_str(&format!("\n{head}\n"));
+        if let Some(hint) = text(&q.hint) {
+            s.push_str(&format!("{hint}\n"));
+        }
+        for (k, o) in q.options.iter().enumerate() {
+            match o.description.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+                Some(d) => s.push_str(&format!("{}. {} — {d}\n", option_letter(k), o.label)),
+                None => s.push_str(&format!("{}. {}\n", option_letter(k), o.label)),
+            }
+        }
+        for f in &q.fields {
+            s.push_str(&format!("- input: {}\n", f.label));
+        }
+    }
+    let has_options = card.questions.iter().any(|q| !q.options.is_empty());
+    let has_fields = card.questions.iter().any(|q| !q.fields.is_empty());
+    let mut how = Vec::new();
+    if has_options {
+        how.push(if many {
+            "one --pick per question, in order; --pick 2=A names question 2".to_string()
+        } else {
+            "--pick takes the option's letter or label".to_string()
+        });
+        if card.questions.iter().any(|q| q.multi) {
+            how.push("--pick A,C picks several".to_string());
+        }
+    }
+    if has_fields {
+        how.push("--value \"label=text\" fills an input".to_string());
+    }
+    let example = if has_options { "--pick <letter>" } else { "--value \"label=text\"" };
+    s.push_str(&format!(
+        "\nAnswer: crew answer {id} {example}\n({})\nIf you can't: crew answer {id} --decline \"reason\"",
+        how.join("; ")
+    ));
+    s
+}
+
+/// An option's letter, as the card's badge shows it.
+fn option_letter(i: usize) -> char {
+    (b'A' + (i % 26) as u8) as char
+}
+
+/// `crew answer`'s `--pick`s and `--value`s as the card's answers: option
+/// ids and field values, question by question.
+fn picks_to_answers(
+    card: &crate::protocol::ChoiceCard,
+    picks: &[String],
+    values: &[String],
+) -> anyhow::Result<(Vec<Vec<String>>, Vec<Vec<String>>)> {
+    let qs = &card.questions;
+    let mut answers: Vec<Vec<String>> = vec![Vec::new(); qs.len()];
+    let mut vals: Vec<Vec<String>> = qs
+        .iter()
+        .map(|q| q.fields.iter().map(|f| f.value.clone()).collect())
+        .collect();
+    let mut next = 0;
+    for raw in picks {
+        let raw = raw.trim();
+        let named = raw
+            .split_once('=')
+            .and_then(|(n, what)| Some((n.trim().parse::<usize>().ok()?, what.trim())));
+        let (qi, what) = match named {
+            Some((0, _)) => anyhow::bail!("questions count from 1: --pick 1=A"),
+            Some((n, what)) => (n - 1, what),
+            None => match (next..qs.len()).find(|&i| !qs[i].options.is_empty()) {
+                Some(qi) => (qi, raw),
+                None => anyhow::bail!("more --pick than questions with options"),
+            },
+        };
+        let Some(q) = qs.get(qi) else {
+            anyhow::bail!("there is no question {}: the card has {}", qi + 1, qs.len());
+        };
+        if q.options.is_empty() {
+            anyhow::bail!("question {} has no options; fill it with --value \"label=text\"", qi + 1);
+        }
+        let ids = pick_options(q, qi, what)?;
+        if !q.multi && ids.len() > 1 {
+            anyhow::bail!("question {} takes one pick", qi + 1);
+        }
+        answers[qi] = ids;
+        next = qi + 1;
+    }
+    for raw in values {
+        let Some((key, text)) = raw.split_once('=') else {
+            anyhow::bail!("--value takes \"label=text\", got \"{raw}\"");
+        };
+        let key = key.trim().to_lowercase();
+        let all: Vec<(usize, usize, &str)> = qs
+            .iter()
+            .enumerate()
+            .flat_map(|(qi, q)| q.fields.iter().enumerate().map(move |(fi, f)| (qi, fi, f.label.as_str())))
+            .collect();
+        let by_label = all.iter().find(|(_, _, label)| label.trim().to_lowercase() == key);
+        let by_index = || {
+            let n: usize = key.strip_prefix('i')?.parse().ok()?;
+            all.get(n.checked_sub(1)?)
+        };
+        let Some(&(qi, fi, _)) = by_label.or_else(by_index) else {
+            if all.is_empty() {
+                anyhow::bail!("this card has no inputs to fill");
+            }
+            let labels: Vec<&str> = all.iter().map(|(_, _, l)| *l).collect();
+            anyhow::bail!("no input \"{}\" on the card. Its inputs: {}", key, labels.join(", "));
+        };
+        vals[qi][fi] = text.trim().to_string();
+    }
+    Ok((answers, vals))
+}
+
+/// One `--pick`'s options in question `q`: a letter (A, B…) or a label,
+/// either case, several with commas on a multi question.
+fn pick_options(q: &crate::protocol::ChoiceQuestion, qi: usize, what: &str) -> anyhow::Result<Vec<String>> {
+    let find = |tok: &str| -> Option<String> {
+        let tok = tok.trim();
+        let mut chars = tok.chars();
+        if let (Some(c), None) = (chars.next(), chars.next()) {
+            if c.is_ascii_alphabetic() {
+                let i = (c.to_ascii_uppercase() as u8 - b'A') as usize;
+                if let Some(o) = q.options.get(i) {
+                    return Some(o.id.clone());
+                }
+            }
+        }
+        let low = tok.to_lowercase();
+        q.options
+            .iter()
+            .find(|o| o.label.trim().to_lowercase() == low || o.id == tok)
+            .map(|o| o.id.clone())
+    };
+    // A label may hold a comma of its own.
+    if let Some(id) = find(what) {
+        return Ok(vec![id]);
+    }
+    let mut ids = Vec::new();
+    for tok in what.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+        match find(tok) {
+            Some(id) if !ids.contains(&id) => ids.push(id),
+            Some(_) => {}
+            None => {
+                let list: Vec<String> = q
+                    .options
+                    .iter()
+                    .enumerate()
+                    .map(|(k, o)| format!("{}. {}", option_letter(k), o.label))
+                    .collect();
+                anyhow::bail!("no option \"{tok}\" in question {}. Its options: {}", qi + 1, list.join(", "));
+            }
+        }
+    }
+    if ids.is_empty() {
+        anyhow::bail!("--pick needs an option's letter or label");
+    }
+    Ok(ids)
+}
+
+/// `crew answer`: the bot a card was handed to answers it, which goes on to
+/// the bot that asked as the user's answer would (held first), or sends it
+/// back to the user with why. What it returns is said to that bot.
+fn answer_as(
+    from: &str,
+    card_id: &str,
+    picks: &[String],
+    values: &[String],
+    decline: Option<&str>,
+) -> anyhow::Result<String> {
+    let from = from.trim();
+    let card_id = card_id.trim();
+    let Some((agent, row, mut card)) = crate::transcript::choice_by_id(card_id) else {
+        anyhow::bail!("no question card {card_id}");
+    };
+    if card.state != crate::protocol::ChoiceState::Pending || card.handed_to.as_deref() != Some(from) {
+        anyhow::bail!("that card was not handed to you");
+    }
+    let asker = bot_name(&agent);
+    if let Some(reason) = decline {
+        card.handed_to = None;
+        card.handed_note = None;
+        card.declined = Some(crate::protocol::HandDeclined {
+            by: from.to_string(),
+            reason: reason.trim().to_string(),
+        });
+        crate::transcript::set_choice(&agent, &row, card);
+        return Ok(format!("Sent card {card_id} back to the user; {asker} waits for their answer."));
+    }
+    if picks.is_empty() && values.is_empty() {
+        anyhow::bail!("answer with --pick or --value, or send it back with --decline \"reason\"");
+    }
+    let (answers, vals) = picks_to_answers(&card, picks, values)?;
+    answer_choice_by(&agent, &row, answers, vals, Vec::new(), false, Vec::new(), Vec::new(), Some(from))?;
+    Ok(format!("Answered card {card_id}; it goes to {asker}."))
 }
 
 /// Answers still held when the daemon stopped go on once the bots are up.
@@ -5582,6 +5932,29 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             when,
         } => match snooze_choice(&agent, &message_id, until, &when) {
             Ok(()) => vec![Event::Ok],
+            Err(err) => vec![Event::Error {
+                message: err.to_string(),
+            }],
+        },
+        Request::HandOffChoice {
+            agent,
+            message_id,
+            to,
+            note,
+        } => match hand_off_choice(&agent, &message_id, &to, &note) {
+            Ok(()) => vec![Event::Ok],
+            Err(err) => vec![Event::Error {
+                message: err.to_string(),
+            }],
+        },
+        Request::AnswerAs {
+            from,
+            card_id,
+            picks,
+            values,
+            decline,
+        } => match answer_as(&from, &card_id, &picks, &values, decline.as_deref()) {
+            Ok(text) => vec![Event::Answered { text }],
             Err(err) => vec![Event::Error {
                 message: err.to_string(),
             }],
@@ -11838,6 +12211,185 @@ EOF"#,
             assert_eq!(answers(&bot), 2, "an answer in flight was lost");
             remove_agent(&bot).unwrap();
         });
+    }
+
+    /// A card handed to another bot leaves the waiting count; that bot
+    /// hears the question, and its answer reaches the asker's `crew ask`,
+    /// saying who answered.
+    #[test]
+    fn a_handed_card_is_answered_by_the_bot_it_went_to() {
+        paths::testing::with_home("hand-answer", || {
+            let bot = test_id("hand-asker");
+            let helper = test_id("hand-helper");
+            let other = test_id("hand-other");
+            for b in [&bot, &helper, &other] {
+                fake_bot(b, "");
+            }
+            let ask = AskQuestion {
+                question: "로그인 오류 원인이 뭘까요?".into(),
+                options: vec!["토큰 만료".into(), "쿠키 도메인: 서브도메인에서 쿠키가 안 실림".into()],
+                ..AskQuestion::default()
+            };
+            let (choice_id, mut rx) = start_ask(&bot, &[ask]).unwrap();
+            let row = crate::transcript::messages(&bot)
+                .into_iter()
+                .find(|m| m.choice.as_ref().is_some_and(|c| c.id == choice_id))
+                .unwrap()
+                .id;
+            let card = || crate::transcript::choice_by_message(&bot, &row).unwrap().choice.unwrap();
+
+            assert!(hand_off_choice(&bot, &row, &bot, "").is_err(), "handed to the bot that asked");
+            assert!(hand_off_choice(&bot, &row, "nobody-here", "").is_err());
+            hand_off_choice(&bot, &row, &helper, "로그 보고 판단해 줘").unwrap();
+            assert_eq!(card().handed_to.as_deref(), Some(helper.as_str()));
+            assert_eq!(card().handed_note.as_deref(), Some("로그 보고 판단해 줘"));
+            assert!(!crate::transcript::has_pending_choice(&bot), "a handed card still counts as waiting");
+            let told = crate::transcript::messages(&helper)
+                .into_iter()
+                .map(|m| m.text)
+                .find(|t| t.contains("[crew handoff question"))
+                .expect("the helper heard the question");
+            assert!(told.contains(&format!("card {choice_id}]")), "{told}");
+            assert!(told.contains("로그 보고 판단해 줘"), "{told}");
+            assert!(told.contains("B. 쿠키 도메인 — 서브도메인에서 쿠키가 안 실림"), "{told}");
+            assert!(told.contains(&format!("crew answer {choice_id} --pick")), "{told}");
+            assert!(told.contains("--decline"), "{told}");
+
+            // Only the bot it was handed to answers it.
+            let refused = answer_as(&other, &choice_id, &["A".into()], &[], None).unwrap_err();
+            assert_eq!(refused.to_string(), "that card was not handed to you");
+            assert!(answer_as(&helper, &choice_id, &["Z".into()], &[], None).is_err());
+            assert_eq!(card().handed_to.as_deref(), Some(helper.as_str()), "a bad pick let it go");
+
+            answer_as(&helper, &choice_id, &["b".into()], &[], None).unwrap();
+            match rx.try_recv() {
+                Ok(Event::Answered { text }) => {
+                    assert!(text.contains("쿠키 도메인"), "{text}");
+                    assert!(text.contains("(answered by"), "{text}");
+                    assert!(text.contains("the user handed this question to them"), "{text}");
+                }
+                other => panic!("the ask got {other:?}"),
+            }
+            let done = card();
+            assert_eq!(done.state, crate::protocol::ChoiceState::Answered);
+            assert_eq!(done.answered_by.as_deref(), Some(helper.as_str()));
+            assert_eq!(done.handed_to, None);
+            assert!(answer_as(&helper, &choice_id, &["A".into()], &[], None).is_err(), "answered twice");
+            for b in [&bot, &helper, &other] {
+                remove_agent(b).unwrap();
+            }
+        });
+    }
+
+    /// The bot a card went to can send it back, and the user can take it
+    /// back or answer it themselves; each time the card waits on the user.
+    #[test]
+    fn a_handed_card_comes_back_to_the_user() {
+        paths::testing::with_home("hand-back", || {
+            let bot = test_id("hand-back-asker");
+            let helper = test_id("hand-back-helper");
+            fake_bot(&bot, "");
+            fake_bot(&helper, "");
+            let ask = AskQuestion {
+                question: "어느 쪽으로 갈까요?".into(),
+                options: vec!["왼쪽".into(), "오른쪽".into()],
+                ..AskQuestion::default()
+            };
+            let (choice_id, mut rx) = start_ask(&bot, &[ask]).unwrap();
+            let row = crate::transcript::messages(&bot)
+                .into_iter()
+                .find(|m| m.choice.as_ref().is_some_and(|c| c.id == choice_id))
+                .unwrap()
+                .id;
+            let card = || crate::transcript::choice_by_message(&bot, &row).unwrap().choice.unwrap();
+            let heard = |what: &str| {
+                crate::transcript::messages(&helper)
+                    .iter()
+                    .any(|m| m.text.contains(what) && m.text.contains(&choice_id))
+            };
+
+            // Sent back, with why.
+            hand_off_choice(&bot, &row, &helper, "").unwrap();
+            answer_as(&helper, &choice_id, &[], &[], Some("로그 권한이 없어요")).unwrap();
+            let back = card();
+            assert_eq!(back.handed_to, None);
+            let declined = back.declined.expect("why it came back");
+            assert_eq!((declined.by.as_str(), declined.reason.as_str()), (helper.as_str(), "로그 권한이 없어요"));
+            assert!(crate::transcript::has_pending_choice(&bot));
+            assert!(rx.try_recv().is_err(), "the asker heard something");
+
+            // Handed again, then taken back.
+            hand_off_choice(&bot, &row, &helper, "").unwrap();
+            assert_eq!(card().declined, None);
+            hand_off_choice(&bot, &row, "", "").unwrap();
+            assert_eq!(card().handed_to, None);
+            assert!(crate::transcript::has_pending_choice(&bot));
+            assert!(heard("took back"), "the helper was not told");
+            assert!(answer_as(&helper, &choice_id, &["A".into()], &[], None).is_err());
+
+            // Handed again, and the user answers it themselves.
+            hand_off_choice(&bot, &row, &helper, "").unwrap();
+            answer_choice(&bot, &row, vec![vec!["A".into()]], vec![], vec![], false, vec![], vec![]).unwrap();
+            let done = card();
+            assert_eq!(done.handed_to, None);
+            assert_eq!(done.answered_by, None);
+            assert!(heard("themselves"), "the helper was not let off");
+            match rx.try_recv() {
+                Ok(Event::Answered { text }) => assert!(!text.contains("answered by"), "{text}"),
+                other => panic!("the ask got {other:?}"),
+            }
+            remove_agent(&bot).unwrap();
+            remove_agent(&helper).unwrap();
+        });
+    }
+
+    /// `crew answer --pick` takes a letter or a label in either case, `N=X`
+    /// for question N, commas on a multi question; `--value` fills by label.
+    #[test]
+    fn crew_answer_picks_by_letter_label_and_question() {
+        let card = crate::choice::card_from_asks(&[
+            AskQuestion {
+                question: "원인?".into(),
+                options: vec!["토큰 만료".into(), "Cookie domain".into()],
+                ..AskQuestion::default()
+            },
+            AskQuestion {
+                question: "어디?".into(),
+                options: vec!["dev".into(), "stage".into(), "prod".into()],
+                multi: true,
+                inputs: vec!["이유".into()],
+                ..AskQuestion::default()
+            },
+        ])
+        .unwrap();
+        let ids = |q: usize, labels: &[&str]| -> Vec<String> {
+            labels
+                .iter()
+                .map(|l| card.questions[q].options.iter().find(|o| o.label == *l).unwrap().id.clone())
+                .collect()
+        };
+        let pick = |p: &[&str]| picks_to_answers(&card, &p.iter().map(|s| s.to_string()).collect::<Vec<_>>(), &[]);
+
+        let (a, _) = pick(&["b", "C"]).unwrap();
+        assert_eq!(a, vec![ids(0, &["Cookie domain"]), ids(1, &["prod"])]);
+        let (a, _) = pick(&["cookie DOMAIN"]).unwrap();
+        assert_eq!(a[0], ids(0, &["Cookie domain"]));
+        let (a, _) = pick(&["2=A", "1=토큰 만료"]).unwrap();
+        assert_eq!(a, vec![ids(0, &["토큰 만료"]), ids(1, &["dev"])]);
+        let (a, _) = pick(&["2=a, stage"]).unwrap();
+        assert_eq!(a[1], ids(1, &["dev", "stage"]));
+
+        let bad = pick(&["D"]).unwrap_err().to_string();
+        assert!(bad.contains("no option \"D\" in question 1"), "{bad}");
+        assert!(bad.contains("A. 토큰 만료, B. Cookie domain"), "{bad}");
+        assert!(pick(&["A,B"]).unwrap_err().to_string().contains("takes one pick"));
+        assert!(pick(&["3=A"]).unwrap_err().to_string().contains("no question 3"));
+
+        let (_, v) = picks_to_answers(&card, &[], &["이유=로그에 401".into()]).unwrap();
+        assert_eq!(v[1], vec!["로그에 401".to_string()]);
+        let (_, v) = picks_to_answers(&card, &[], &["i1=x".into()]).unwrap();
+        assert_eq!(v[1], vec!["x".to_string()]);
+        assert!(picks_to_answers(&card, &[], &["없는칸=x".into()]).unwrap_err().to_string().contains("Its inputs: 이유"));
     }
 
     /// A card put off leaves the waiting count and lets its `crew ask` go

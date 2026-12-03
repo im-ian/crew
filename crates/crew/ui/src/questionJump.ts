@@ -81,7 +81,7 @@ export function jumpFrames(from: JumpMode, to: JumpMode, reduce = false): JumpFr
 
 /** Questions in this chat still waiting for the user, oldest first. */
 export function openQuestionIds(messages: readonly ChatMessage[]): string[] {
-  return messages.filter((m) => m.choice?.state === "pending" && !isSnoozed(m.choice)).map((m) => m.id);
+  return messages.filter((m) => m.choice?.state === "pending" && !isSnoozed(m.choice) && !m.choice.handed_to).map((m) => m.id);
 }
 
 /** Where the keys go in an open question card: its first answer control in view. */
@@ -100,7 +100,7 @@ export function questionFocusTarget(card: ParentNode): HTMLElement | null {
 export function pendingQuestionId(rows: readonly ThreadRow[]): string | null {
   for (let i = rows.length - 1; i >= 0; i--) {
     const row = rows[i];
-    if (row.kind === "msg" && row.msg.choice?.state === "pending" && !isSnoozed(row.msg.choice)) return row.msg.id;
+    if (row.kind === "msg" && row.msg.choice?.state === "pending" && !isSnoozed(row.msg.choice) && !row.msg.choice.handed_to) return row.msg.id;
   }
   return null;
 }
