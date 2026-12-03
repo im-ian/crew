@@ -744,3 +744,56 @@ describe("the keys hint while typing", () => {
     expect(card.classList.contains("is-typing")).toBe(false);
   });
 });
+
+describe("an answered card shown read only (the answer line's modal)", () => {
+  const answered: ChoiceCardData = {
+    id: "ask-9",
+    state: "answered",
+    title: "배포 순서",
+    about: "이번 주 배포를 정해요",
+    delivery: "queued",
+    questions: [
+      {
+        question: "어느 쪽으로 갈까요?",
+        options: [
+          { id: "A", label: "첫째" },
+          { id: "B", label: "둘째" },
+        ],
+        selected: ["B"],
+      },
+      {
+        question: "접속 정보",
+        options: [],
+        fields: [
+          { id: "u", label: "아이디", value: "deploy-bot" },
+          { id: "p", label: "비밀번호", value: "hunter2", secret: true },
+        ],
+      },
+    ],
+  };
+
+  it("shows its head, every question and option, marks the pick, hides secrets, and takes nothing", () => {
+    mount(<ChoiceCard card={answered} agents={[]} asker={null} />);
+    const text = host!.textContent ?? "";
+    expect(text).toContain("배포 순서");
+    expect(text).toContain("이번 주 배포를 정해요");
+    expect(text).toContain("어느 쪽으로 갈까요?");
+    expect(text).toContain("접속 정보");
+    expect(text).toContain("첫째");
+    expect(text).toContain("둘째");
+    expect(text).not.toContain("hunter2");
+    // The secret stays a password field; nothing on the card is live: no
+    // field to type in, no way to change or send it.
+    const secret = host!.querySelector<HTMLInputElement>("#ask-9-1-p");
+    expect(secret?.type).toBe("password");
+    expect(secret?.disabled).toBe(true);
+    expect(host!.querySelector("#ask-9-1-u")?.getAttribute("contenteditable")).toBe("false");
+    expect(host!.querySelector("input:not([disabled]), textarea:not([disabled])")).toBeNull();
+    expect(host!.querySelector(".choice-submit")).toBeNull();
+  });
+
+  it("says an answer still in the bot's line waits, not that it was read", () => {
+    mount(<ChoiceCard card={answered} agents={[]} asker={null} answerWaiting />);
+    expect(host!.textContent).not.toContain("이제 고칠 수 없어요");
+  });
+});

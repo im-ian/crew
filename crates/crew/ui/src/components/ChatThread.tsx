@@ -824,12 +824,29 @@ export function ChatThread({
       node = m.secret_event ? (
         <SecretEventLine event={m.secret_event} />
       ) : m.answer ? (
-        <AnswerLine
-          message={m}
-          card={messages.find((x) => x.choice?.answer_row === m.id)?.choice ?? null}
-          onSend={revise.cancel && onSendQueued ? () => onSendQueued(m.id) : undefined}
-          onCancel={revise.cancel && onCancelQueued ? () => onCancelQueued(m.id) : undefined}
-        />
+        (() => {
+          const cardMsg = messages.find((x) => x.choice?.answer_row === m.id);
+          return (
+            <AnswerLine
+              message={m}
+              card={cardMsg?.choice ?? null}
+              // The card as it was answered, read only: no callbacks, so
+              // nothing on it can be picked, typed, undone or handed on.
+              cardView={
+                cardMsg?.choice ? (
+                  <ChoiceCard
+                    card={cardMsg.choice}
+                    agents={agents}
+                    asker={cardMsg.from || null}
+                    answerWaiting={!!m.queued}
+                  />
+                ) : null
+              }
+              onSend={revise.cancel && onSendQueued ? () => onSendQueued(m.id) : undefined}
+              onCancel={revise.cancel && onCancelQueued ? () => onCancelQueued(m.id) : undefined}
+            />
+          );
+        })()
       ) :
         m.role === "system" && m.from !== "user" ? (
           <SystemOrIncoming
