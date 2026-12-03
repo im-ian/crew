@@ -729,3 +729,18 @@ describe("the keys hint", () => {
     expect(hint.nextElementSibling?.classList.contains("choice-foot")).toBe(true);
   });
 });
+
+describe("the keys hint while typing", () => {
+  it("goes while a text box on the card has the keys, and comes back with Esc", () => {
+    mount(<ChoiceCard card={{ ...pending([{ question: "어느 쪽?", options: [{ id: "a", label: "다듬기" }, { id: "b", label: "새로 짜기" }] }]), id: "typing-1" }} agents={[]} asker={null} onAnswer={vi.fn()} />);
+    const card = host!.querySelector(".choice-card")!;
+    const box = host!.querySelector<HTMLElement>(".choice-other-input")!;
+    act(() => box.focus());
+    expect(card.classList.contains("is-typing")).toBe(true);
+    act(() => {
+      box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(document.activeElement).toBe(card);
+    expect(card.classList.contains("is-typing")).toBe(false);
+  });
+});

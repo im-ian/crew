@@ -10400,7 +10400,8 @@ textarea.answer-long {
 
 /* Keys on a question card: a ring while the keys are on it, and a hint line
    inside the card, over its foot, as wide as the card: one line, cut with an
-   ellipsis. It opens only while the keys are on the card, and a narrow
+   ellipsis. It opens only while the keys are on the card, not while one of
+   its text boxes takes them, and a narrow
    thread or a touch screen has none. */
 .choice-card.is-pending:focus-visible,
 .choice-card.is-pending:has(:focus-visible) {
@@ -10451,6 +10452,8 @@ textarea.answer-long {
   padding-top: var(--space-6);
   padding-bottom: var(--space-6);
 }
+/* While a text box on the card takes the keys, the letters type there. */
+.choice-card.is-typing .choice-keys { display: none; }
 @container (max-width: 480px) {
   .choice-keys { display: none; }
 }
