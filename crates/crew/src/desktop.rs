@@ -117,6 +117,28 @@ pub(crate) fn send_message(
     }
 }
 
+/// Keep a line for a sleeping bot, to send once its AI's limit is over.
+#[tauri::command(async)]
+pub(crate) fn hold_message(agent: String, text: String, id: Option<String>) -> Result<(), String> {
+    match client::rpc(Request::HoldSend { agent, text, id }) {
+        Ok(Event::Ok) => Ok(()),
+        Ok(Event::Error { message }) => Err(message),
+        Ok(_) => Err("unexpected daemon response".into()),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+/// Take back a line held for a sleeping bot.
+#[tauri::command(async)]
+pub(crate) fn cancel_held(agent: String, id: String) -> Result<(), String> {
+    match client::rpc(Request::CancelHeld { agent, id }) {
+        Ok(Event::Ok) => Ok(()),
+        Ok(Event::Error { message }) => Err(message),
+        Ok(_) => Err("unexpected daemon response".into()),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
 #[tauri::command(async)]
 pub(crate) fn stop_agent(agent: String) -> Result<(), String> {
     match client::rpc(Request::Interrupt { agent }) {
@@ -1760,6 +1782,8 @@ pub fn run() -> anyhow::Result<()> {
         .invoke_handler(tauri::generate_handler![
             list_agents,
             send_message,
+            hold_message,
+            cancel_held,
             stop_agent,
             cancel_queued,
             edit_queued,

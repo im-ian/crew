@@ -11,6 +11,7 @@ mod daemon;
 mod desktop;
 mod escape_layer;
 mod fallback;
+mod held;
 mod files;
 mod group_archive;
 mod groups;

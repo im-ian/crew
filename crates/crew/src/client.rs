@@ -54,6 +54,8 @@ fn answer_timeout(req: &Request) -> Option<Duration> {
         Request::AskImageCache { .. }
         | Request::List
         | Request::Send { .. }
+        | Request::HoldSend { .. }
+        | Request::CancelHeld { .. }
         | Request::Tell { .. }
         | Request::ShowFile { .. }
         | Request::Input { .. }
@@ -276,6 +278,8 @@ fn answers(req: &Request, ev: &Event) -> bool {
         }
         Request::Shutdown => matches!(ev, Event::Shutdown | Event::Ok),
         Request::Send { .. }
+        | Request::HoldSend { .. }
+        | Request::CancelHeld { .. }
         | Request::Input { .. }
         | Request::Resize { .. }
         | Request::Interrupt { .. }

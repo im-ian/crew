@@ -145,6 +145,19 @@ pub enum Request {
     },
     List,
     Subscribe,
+    /// Keep a line the user typed for a sleeping bot, and send it once the
+    /// bot's CLI is out of its limit. It joins the chat then, not before.
+    HoldSend {
+        agent: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
+    /// Take a held line back. It is dropped; the window still has the text.
+    CancelHeld {
+        agent: String,
+        id: String,
+    },
     Send {
         agent: String,
         text: String,
@@ -689,6 +702,49 @@ pub struct AgentInfo {
     /// stay until this bot's next turn, or until it asks them again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waiting_failed: Vec<String>,
+    /// Its CLI is out of its plan, it has no turn, and no other AI on the
+    /// default list is free to take one: it rests until the limit is over.
+    /// A bot with a turn running, waiting on the user, or exited is never
+    /// asleep, and one another AI covers is `covered`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asleep: Option<Asleep>,
+    /// Its CLI is out of its plan, and its next turn runs on another AI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub covered: Option<Covered>,
+    /// Lines the user asked to hand over once its CLI's limit is over. They
+    /// are not in the chat yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<HeldSend>,
+}
+
+/// A bot resting because its CLI used up its plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Asleep {
+    /// The CLI's program name: `grok`, `claude`, `codex`.
+    pub cli: String,
+    /// Unix seconds the plan resets, when it said. Without it the CLI is tried
+    /// again every ten minutes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+}
+
+/// A bot whose own CLI is out of its plan, and whose next turn runs on `to`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Covered {
+    pub from: String,
+    pub to: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+}
+
+/// A line the user typed for a bot that was asleep, kept to send when it wakes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldSend {
+    /// The row id the line takes in the chat once it is sent.
+    pub id: String,
+    pub text: String,
+    /// When it was held, in ms since the epoch.
+    pub at: u64,
 }
 
 /// One task a bot left running after it answered.
