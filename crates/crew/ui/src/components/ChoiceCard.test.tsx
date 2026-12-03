@@ -700,3 +700,32 @@ describe("hand a card to another bot", () => {
     expect(host!.textContent).toContain("디버거의 답을 설계자에게 보냈어요");
   });
 });
+
+describe("the keys hint", () => {
+  it("sits inside the card, over its foot, so it takes the card's width", () => {
+    mount(<ChoiceCard card={{ ...pending([{ question: "어느 쪽?", options: [{ id: "a", label: "다듬기" }, { id: "b", label: "새로 짜기" }] }]), id: "hint-1" }} agents={[]} asker={null} onAnswer={vi.fn()} />);
+    const hint = host!.querySelector(".choice-keys")!;
+    expect(hint.parentElement?.classList.contains("choice-card")).toBe(true);
+    expect(hint.nextElementSibling?.classList.contains("choice-foot")).toBe(true);
+  });
+
+  it("sits inside a stack's card too", () => {
+    mount(
+      <ChoiceCard
+        card={{
+          ...pending([
+            { question: "1?", options: [{ id: "a", label: "다듬기" }, { id: "b", label: "새로 짜기" }] },
+            { question: "2?", options: [{ id: "c", label: "오늘 오후" }, { id: "d", label: "내일 아침" }] },
+          ]),
+          id: "hint-2",
+        }}
+        agents={[]}
+        asker={null}
+        onAnswer={vi.fn()}
+      />,
+    );
+    const hint = host!.querySelector(".choice-keys")!;
+    expect(hint.closest(".choice-card")).not.toBeNull();
+    expect(hint.nextElementSibling?.classList.contains("choice-foot")).toBe(true);
+  });
+});

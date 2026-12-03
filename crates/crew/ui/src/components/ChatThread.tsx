@@ -3641,6 +3641,7 @@ export function ChoiceCard({
           </div>
           {status}
           {byLine}
+          {keysHint}
           {onAnswer ? (
             <div className="choice-foot is-steps">
               <button
@@ -3710,7 +3711,6 @@ export function ChoiceCard({
         </div>
         {viewerEl}
       </div>
-      {keysHint}
       {snoozeMenu}
       </>
     );
@@ -3729,6 +3729,7 @@ export function ChoiceCard({
       {path.map((qi) => renderQuestion(questions[qi], qi))}
       {status}
       {byLine}
+      {keysHint}
       {open && onAnswer && !handed ? (
         <div className={"choice-foot" + (hasFields ? " is-form" : "")}>
           {hasFields ? null : leftNote}
@@ -3755,7 +3756,6 @@ export function ChoiceCard({
       ) : null}
       {viewerEl}
     </div>
-    {keysHint}
     {snoozeMenu}
     </>
   );
