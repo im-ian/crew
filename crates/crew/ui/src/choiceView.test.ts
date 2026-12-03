@@ -8,6 +8,8 @@ import {
   draftTouched,
   dropChoiceDraft,
   keepChoiceDraft,
+  marksRequired,
+  missingOf,
   offersSelectAll,
   otherBadge,
   questionDone,
@@ -69,7 +71,7 @@ describe("questionDone", () => {
     expect(questionDone(pick, [], [], "   ")).toBe(false);
   });
 
-  it("counts any filled box, since none is required", () => {
+  it("counts any filled box as something given", () => {
     expect(questionDone(form)).toBe(false);
     expect(questionDone(form, [], ["", "메모만"])).toBe(true);
     expect(questionDone(form, [], ["ada", ""])).toBe(true);
@@ -170,5 +172,37 @@ describe("answerLineTitle", () => {
 
   it("takes a line with no arrow as it is", () => {
     expect(answerLineTitle("직접 쓴 답")).toBe("직접 쓴 답");
+  });
+});
+
+describe("missingOf", () => {
+  const q: ChoiceQuestion = {
+    question: "배포",
+    options: [{ id: "A", label: "dev" }],
+    fields: [
+      { id: "b", label: "브랜치", value: "" },
+      { id: "m", label: "메모", value: "", optional: true },
+    ],
+  };
+
+  it("needs a pick and every field that is not optional", () => {
+    expect(missingOf(q)).toEqual(["pick", 0]);
+    expect(missingOf(q, ["A"], ["main", ""])).toEqual([]);
+    expect(missingOf(q, [], ["  ", ""], "직접")).toEqual([0]);
+    expect(missingOf(q, [], ["main"], "", 1)).toEqual([]);
+  });
+
+  it("needs nothing of an optional question", () => {
+    expect(missingOf({ question: "알릴 곳", optional: true, options: [{ id: "A", label: "메일" }] })).toEqual([]);
+  });
+});
+
+describe("marksRequired", () => {
+  const pick = (optional?: boolean): ChoiceQuestion => ({ question: "?", optional, options: [{ id: "A", label: "네" }] });
+  it("marks only a card that mixes required and optional", () => {
+    expect(marksRequired([pick(), pick()])).toBe(false);
+    expect(marksRequired([pick(true), pick(true)])).toBe(false);
+    expect(marksRequired([pick(), pick(true)])).toBe(true);
+    expect(marksRequired([{ question: "폼", options: [], fields: [{ id: "a", label: "a" }, { id: "b", label: "b", optional: true }] }])).toBe(true);
   });
 });

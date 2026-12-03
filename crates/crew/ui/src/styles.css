@@ -4262,6 +4262,12 @@ button.choice-option:active:not(:disabled) .choice-badge {
 .choice-dot.is-summary {
   border-radius: 2px;
 }
+/* A question a send found something missing on. */
+.choice-dot.is-bad,
+.choice-dot.is-bad.is-done {
+  border-color: var(--blocked);
+  background: transparent;
+}
 /* More may come once an answer that leads on is in: a dashed dot, not a step. */
 .choice-dot.is-maybe {
   width: 9px;
@@ -4293,6 +4299,68 @@ button.choice-option:active:not(:disabled) .choice-badge {
   background: var(--btn-disabled);
   color: var(--btn-disabled-ink);
   cursor: default;
+}
+/* Waiting on what is required, it looks off but still takes a press: the
+   press shows what is missing instead of doing nothing. */
+.choice-submit[aria-disabled="true"],
+.choice-foot.is-form .choice-submit[aria-disabled="true"] {
+  background: var(--btn-disabled);
+  color: var(--btn-disabled-ink);
+  filter: none;
+}
+.choice-left {
+  align-self: center;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+.choice-left.is-bad {
+  color: var(--blocked);
+}
+/* After a label: what may stay empty, and, on a card with both, what may not. */
+.choice-opt {
+  margin-left: var(--space-4);
+  color: var(--faint);
+  font-size: var(--text-sm);
+  font-weight: 400;
+}
+.choice-req {
+  margin-left: var(--space-2);
+  color: var(--blocked);
+  font-weight: 700;
+}
+/* What a send found missing: a red edge, a line under it, one short shake. */
+.choice-field.is-need .textin,
+.choice-field.is-need .answer-trigger,
+.choice-field.is-need .answer-num,
+.choice-field.is-need .answer-pickbox,
+.choice-combo.is-need .answer-trigger {
+  border-color: var(--blocked);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--blocked) 16%, transparent);
+}
+.choice-list.is-need > .choice-option:not(.is-on) {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--blocked) 60%, transparent);
+}
+.choice-need {
+  margin: 0;
+  color: var(--blocked);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
+.choice-q > .choice-need {
+  margin-top: calc(-1 * var(--space-6));
+  padding: 0 var(--space-12) var(--space-12);
+}
+.is-shake {
+  animation: choice-shake 0.32s ease;
+}
+@keyframes choice-shake {
+  20% { transform: translateX(-4px); }
+  45% { transform: translateX(4px); }
+  70% { transform: translateX(-2px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .is-shake { animation: none; }
 }
 .choice-submit:hover:not(:disabled) {
   filter: brightness(1.08);
@@ -10199,7 +10267,8 @@ textarea.answer-long {
 }
 @media (prefers-reduced-motion: reduce) { .answer-order-row { transition: none !important; } }
 /* In place of the option rows, with their edges. */
-.choice-q > .answer-combo { padding: 0 var(--space-12) var(--space-12); }
+.choice-q > .answer-combo,
+.choice-q > .choice-combo { padding: 0 var(--space-12) var(--space-12); }
 
 /* Keys on a question card: a ring while the keys are on it, and a hint line
    under it that takes no room, so nothing in the thread moves. */

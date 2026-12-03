@@ -395,3 +395,95 @@ describe("a question card's follow-ups", () => {
     expect(onAnswer.mock.calls[0][0]).toEqual([["n"], [], ["qa"]]);
   });
 });
+
+describe("a question card's required answers", () => {
+  const form = (id: string): ChoiceCardData => ({
+    id,
+    state: "pending",
+    questions: [
+      {
+        question: "배포 정보를 알려 주세요",
+        options: [],
+        fields: [
+          { id: "b", label: "브랜치", value: "" },
+          { id: "w", label: "배포 시각", value: "" },
+          { id: "m", label: "메모", value: "", optional: true },
+        ],
+      },
+    ],
+  });
+  const labels = () => [...host!.querySelectorAll(".choice-field-label")].map((el) => el.textContent);
+
+  it("marks * only when the card mixes required and optional", () => {
+    mount(<ChoiceCard card={form("req-1")} agents={[]} asker={null} onAnswer={vi.fn()} />);
+    expect(labels()).toEqual(["브랜치*필수", "배포 시각*필수", "메모(선택)"]);
+    act(() => root?.unmount());
+    mount(
+      <ChoiceCard
+        card={{ id: "req-2", state: "pending", questions: [{ question: "어느 쪽?", options: [{ id: "a", label: "왼쪽" }] }, { question: "언제?", options: [{ id: "t", label: "오늘" }] }] }}
+        agents={[]}
+        asker={null}
+        onAnswer={vi.fn()}
+      />,
+    );
+    expect(host!.querySelector(".choice-req, .choice-opt")).toBeNull();
+  });
+
+  it("holds the send while a required field is empty, and marks it on a press", () => {
+    const onAnswer = vi.fn();
+    mount(<ChoiceCard card={form("req-3")} agents={[]} asker={null} onAnswer={onAnswer} />);
+    const send = host!.querySelector<HTMLButtonElement>(".choice-submit")!;
+    expect(send.disabled).toBe(false);
+    expect(send.getAttribute("aria-disabled")).toBe("true");
+    expect(host!.querySelector(".choice-left")?.textContent).toBe("필수 2칸 남음");
+    expect(host!.querySelector(".choice-need")).toBeNull();
+    click(".choice-submit");
+    expect(onAnswer).not.toHaveBeenCalled();
+    const marked = [...host!.querySelectorAll(".choice-field.is-need")];
+    expect(marked).toHaveLength(2);
+    expect(marked[0].querySelector(".choice-need")?.textContent).toBe("꼭 채워 주세요");
+    expect(marked[0].classList.contains("is-shake")).toBe(true);
+    expect(document.activeElement).toBe(marked[0].querySelector(".choice-input"));
+    expect(host!.querySelector(".choice-left")?.classList.contains("is-bad")).toBe(true);
+  });
+
+  it("still closes without anything filled", () => {
+    const onAnswer = vi.fn();
+    mount(<ChoiceCard card={form("req-4")} agents={[]} asker={null} onAnswer={onAnswer} />);
+    click(".choice-dismiss");
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+    expect(onAnswer.mock.calls[0][3]).toBe(true);
+  });
+
+  it("goes to the first question left open on a stack, and reds its dot", () => {
+    const onAnswer = vi.fn();
+    const card: ChoiceCardData = {
+      id: "req-5",
+      state: "pending",
+      questions: [
+        { question: "어느 쪽?", options: [{ id: "a", label: "왼쪽" }, { id: "b", label: "오른쪽" }] },
+        { question: "알릴 곳", optional: true, options: [{ id: "m", label: "메일" }] },
+      ],
+    };
+    mount(<ChoiceCard card={card} agents={[]} asker={null} onAnswer={onAnswer} />);
+    expect(host!.querySelector(".choice-q:not(.is-away) .choice-title .choice-opt")).toBeNull();
+    click(".choice-step.is-next");
+    expect(host!.querySelector(".choice-q:not(.is-away) .choice-title")?.textContent).toBe("알릴 곳(선택)");
+    click(".choice-step.is-next");
+    expect([...host!.querySelectorAll(".choice-sum-a")].map((el) => el.textContent)).toEqual(["아직 안 정함", "(비움)"]);
+    click(".choice-submit");
+    expect(onAnswer).not.toHaveBeenCalled();
+    const front = host!.querySelector(".choice-q:not(.is-away)")!;
+    expect(front.querySelector(".choice-title")?.textContent).toBe("어느 쪽?*필수");
+    expect(front.querySelector(".choice-list.is-need")).not.toBeNull();
+    expect(front.querySelector(".choice-need")?.textContent).toBe("꼭 골라 주세요");
+    expect(host!.querySelector(".choice-dot")?.classList.contains("is-bad")).toBe(true);
+    expect(document.activeElement).toBe(front.querySelector(".choice-option"));
+    click(".choice-q:not(.is-away) .choice-option");
+    click(".choice-step.is-next");
+    click(".choice-step.is-next");
+    click(".choice-submit");
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+    expect(onAnswer.mock.calls[0][0]).toEqual([["a"], []]);
+  });
+});

@@ -33,8 +33,8 @@ export function otherBadge(options: ChoiceOption[]): string {
 }
 
 /**
- * Whether the user gave this question anything. Nothing is required: a card
- * can go back with questions left blank, and they read as no answer.
+ * Whether the user gave this question anything. What it still needs before
+ * the card can go is [`missingOf`]'s.
  */
 export function questionDone(
   q: ChoiceQuestion,
@@ -44,6 +44,42 @@ export function questionDone(
 ): boolean {
   const picked = (q.options || []).length > 0 && (picks.length > 0 || other.trim() !== "");
   return picked || values.some((v) => v.trim() !== "");
+}
+
+/** A question's part that is still to be filled: its options (`"pick"`), or a field by its place. */
+export type Need = "pick" | number;
+
+/**
+ * What a question still needs before the card can go. An answer is required
+ * unless the bot marked it optional: an option picked or typed (or a file
+ * attached), and every field filled. `values` are as they would be sent, a
+ * typed field's default already in.
+ */
+export function missingOf(
+  q: ChoiceQuestion,
+  picks: string[] = [],
+  values: string[] = [],
+  other = "",
+  files = 0,
+): Need[] {
+  const need: Need[] = [];
+  if ((q.options || []).length && !q.optional && !picks.length && !other.trim() && !files) need.push("pick");
+  (q.fields || []).forEach((f, fi) => {
+    if (!f.optional && !(values[fi] || "").trim()) need.push(fi);
+  });
+  return need;
+}
+
+/**
+ * Whether the card has both answers it needs and answers that may stay empty.
+ * Only then are the needed ones marked; the optional ones always say so.
+ */
+export function marksRequired(questions: ChoiceQuestion[]): boolean {
+  const optional = questions.flatMap((q) => [
+    ...((q.options || []).length ? [!!q.optional] : []),
+    ...(q.fields || []).map((f) => !!f.optional),
+  ]);
+  return optional.includes(true) && optional.includes(false);
 }
 
 /** One question's answer as one line, for the summary card. Secrets stay hidden. */

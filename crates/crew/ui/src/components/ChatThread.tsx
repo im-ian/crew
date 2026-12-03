@@ -15,7 +15,7 @@ import {
 import { ARRIVE_MS, OPEN_SLACK_MS, playArrive, useArriving } from "../arrive";
 import { useLocale, useT } from "../LocaleContext";
 import { useBotLabel, useLabelGroups } from "../BotLabelContext";
-import type { TFn } from "../i18n";
+import type { MessageKey, TFn } from "../i18n";
 import { pictureQuote, type ReplyTarget } from "../reply";
 import { PictureQuote } from "./PictureQuote";
 import { splitReply } from "../reply";
@@ -56,6 +56,9 @@ import {
   blankDraft,
   dropChoiceDraft,
   keepChoiceDraft,
+  marksRequired,
+  missingOf,
+  type Need,
   questionDone,
   readChoiceDraft,
   shortLabels,
@@ -2233,6 +2236,22 @@ const SWIPE_REST_MS = 550;
 // the line, and the box grows with what is written.
 
 
+/**
+ * After a question's or a field's label: "(선택)" where it may stay empty,
+ * and a red * where it may not, only on a card that has both.
+ */
+function RequiredMark({ optional, mixed }: { optional: boolean; mixed: boolean }) {
+  const t = useT();
+  if (optional) return <span className="choice-opt">{t("thread.choiceOptional")}</span>;
+  if (!mixed) return null;
+  return (
+    <span className="choice-req" title={t("thread.choiceRequired")}>
+      <span aria-hidden="true">*</span>
+      <span className="sr-only">{t("thread.choiceRequired")}</span>
+    </span>
+  );
+}
+
 /** The asker's recommendation on an option: a small amber pill after its label. */
 function RecommendedPill({ alone = false }: { alone?: boolean }) {
   const t = useT();
@@ -2356,7 +2375,7 @@ export function ChoiceCard({
   const path = pathOf(shown);
   const pathKey = path.join(",");
   // While an answer that leads on is still open, more may come.
-  const more = open && mayGrow(questions, picks, others);
+  const more = open && mayGrow(questions, picks, chosenOthers);
   const pos = onSummary ? path.length : path.indexOf(step);
   const total = path.length + 1;
   const stepAt = (k: number) => (k >= path.length ? questions.length : path[k]);
@@ -2478,7 +2497,7 @@ export function ChoiceCard({
     } else if (stacked && !onSummary) {
       keyTurn.current = true;
       move(1);
-    } else if (fieldsReady && (stacked || done(0))) {
+    } else if (fieldsReady) {
       submit();
     }
   }
@@ -2722,8 +2741,43 @@ export function ChoiceCard({
     );
   }
 
+  // What is still to be filled, question by question, on the path.
+  const filledNow = withDefaults(values);
+  const missing = (qi: number): Need[] =>
+    open ? missingOf(questions[qi], picks[qi], filledNow[qi], chosenOthers[qi], (files[qi] || []).length) : [];
+  const left = path.reduce((n, qi) => n + missing(qi).length, 0);
+  // Required marks only when the card mixes them with optional ones.
+  const mixed = marksRequired(questions);
+  // A send with something required left empty marks what is missing, and
+  // goes to the first of it, instead of going.
+  const [tried, setTried] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const needs = (qi: number): Need[] => (tried ? missing(qi) : []);
+  useEffect(() => {
+    const el = cardRef.current;
+    if (!attempt || !el) return;
+    const marked = [...el.querySelectorAll<HTMLElement>("[data-need]")].filter((n) => !n.closest("[inert]"));
+    for (const n of marked) {
+      n.classList.remove("is-shake");
+      void n.offsetWidth;
+      n.classList.add("is-shake");
+    }
+    marked[0]
+      ?.querySelector<HTMLElement>(
+        "input:not([type='hidden']):not(:disabled), textarea, [contenteditable='true'], button:not(:disabled)",
+      )
+      ?.focus();
+  }, [attempt]);
+
   function submit() {
-    if (!open || !onAnswer) return;
+    if (!open || !onAnswer || !fieldsReady) return;
+    const first = path.find((qi) => missing(qi).length > 0);
+    if (first !== undefined) {
+      setTried(true);
+      if (stacked) go(first);
+      setAttempt((n) => n + 1);
+      return;
+    }
     void send(picks, values, chosenOthers, false);
   }
 
@@ -2868,6 +2922,9 @@ export function ChoiceCard({
     // here even with text boxes, since its foot holds Back and Next.
     const first = stacked || qi === 0;
     const follows = followsFrom(questions, livePicks, qi);
+    const qNeeds = needs(qi);
+    const needPick = qNeeds.includes("pick");
+    const needLine = (key: MessageKey) => <p className="choice-need">{t(key)}</p>;
     return (
       <div
         className={"choice-q" + stepClass(qi)}
@@ -2898,7 +2955,10 @@ export function ChoiceCard({
         }
       >
         <div className="choice-head">
-          <div className="choice-title">{header}</div>
+          <div className="choice-title">
+            {header}
+            {open && (q.options || []).length ? <RequiredMark optional={!!q.optional} mixed={mixed} /> : null}
+          </div>
           {first && open && onAnswer && (stacked || !hasFields) ? closeButton : null}
           {first && card.state === "closed" ? (
             <span className="choice-closed">{t("thread.choiceClosed")}</span>
@@ -2942,12 +3002,15 @@ export function ChoiceCard({
             {shownFields.map(({ f, fi }) => {
               const id = `${card.id}-${qi}-${f.id || fi}`;
               // A typed field (a day, a time, a number…) draws its own control; answered, it reads in words.
+              const need = qNeeds.includes(fi);
+              const mark = open ? <RequiredMark optional={!!f.optional} mixed={mixed} /> : null;
               if (drawsKind(f)) {
                 const labelId = `${id}-label`;
                 return (
-                  <div className="choice-field" key={f.id || fi}>
+                  <div className={"choice-field" + (need ? " is-need" : "")} data-need={need || undefined} key={f.id || fi}>
                     <span className="choice-field-label" id={labelId}>
                       {f.label}
+                      {mark}
                     </span>
                     {open && onAnswer ? (
                       <AnswerField
@@ -2963,17 +3026,22 @@ export function ChoiceCard({
                     ) : (
                       <span className="choice-answered-value">{readAnswer(f, fieldValues[fi] || "", locale)}</span>
                     )}
+                    {need ? needLine("thread.choiceNeedFill") : null}
                   </div>
                 );
               }
               return (
                 <label
-                  className="choice-field"
+                  className={"choice-field" + (need ? " is-need" : "")}
+                  data-need={need || undefined}
                   key={f.id || fi}
                   htmlFor={id}
                   onClick={(e) => focusField(e.currentTarget, e.target)}
                 >
-                  <span className="choice-field-label">{f.label}</span>
+                  <span className="choice-field-label">
+                    {f.label}
+                    {mark}
+                  </span>
                   {f.secret ? (
                     <input
                       id={id}
@@ -3006,22 +3074,25 @@ export function ChoiceCard({
                       {fileOk && fi === lastField ? attachButton(qi) : null}
                     </span>
                   )}
+                  {need ? needLine("thread.choiceNeedFill") : null}
                 </label>
               );
             })}
           </div>
         ) : null}
         {showList && open && !thumbs && (q.options || []).length > SEARCH_OVER ? (
-          <OptionPick
-            options={q.options || []}
-            selected={selected}
-            multi={!!q.multi}
-            disabled={!onAnswer}
-            label={header}
-            onToggle={(id) => toggle(qi, id, !!q.multi)}
-          />
+          <div className={"choice-combo" + (needPick ? " is-need" : "")} data-need={needPick || undefined}>
+            <OptionPick
+              options={q.options || []}
+              selected={selected}
+              multi={!!q.multi}
+              disabled={!onAnswer}
+              label={header}
+              onToggle={(id) => toggle(qi, id, !!q.multi)}
+            />
+          </div>
         ) : showList ? (
-          <div className="choice-list">
+          <div className={"choice-list" + (needPick ? " is-need" : "")} data-need={needPick || undefined}>
             {(q.options || []).map((o, oi) => {
               const view = optionView(o, oi, short);
               const on = selected.includes(o.id);
@@ -3146,6 +3217,7 @@ export function ChoiceCard({
             ) : null}
           </div>
         ) : null}
+        {needPick ? needLine("thread.choiceNeedPick") : null}
         {open && (files[qi] || []).length ? (
           <div className="choice-files">
             {files[qi].some((f) => f.image) ? (
@@ -3191,6 +3263,11 @@ export function ChoiceCard({
     );
   }
 
+  // How much is still to be filled, beside the send button that waits on it.
+  const leftNote = left ? (
+    <span className={"choice-left" + (tried ? " is-bad" : "")}>{t("thread.choiceLeft", { n: left })}</span>
+  ) : null;
+
   if (stacked) {
     const behind = Math.min(path.length - pos + (more ? 1 : 0), STACK_BEHIND);
     const summary = (
@@ -3203,18 +3280,22 @@ export function ChoiceCard({
           {path.map((qi) => {
             const q = questions[qi];
             const ok = done(qi);
+            // Left empty where it may be, it reads as the bot will get it.
+            const leftEmpty = !ok && !missing(qi).length;
             return (
               <button
                 type="button"
                 key={q.question + qi}
-                className={"choice-sum-row" + (ok ? "" : " is-missing")}
+                className={"choice-sum-row" + (ok || leftEmpty ? "" : " is-missing")}
                 onClick={() => go(qi)}
               >
                 <span className="choice-sum-q">{(q.header || q.question || "").trim()}</span>
                 <span className="choice-sum-a">
                   {ok
                     ? mentionText(answerSummary(q, picks[qi], values[qi], chosenOthers[qi]), agents, labelGroups)
-                    : t("thread.choiceUnanswered")}
+                    : leftEmpty
+                      ? t("thread.choiceLeftEmpty")
+                      : t("thread.choiceUnanswered")}
                 </span>
               </button>
             );
@@ -3269,6 +3350,7 @@ export function ChoiceCard({
                           "choice-dot" +
                           (i === step ? " is-here" : "") +
                           (isSummary ? " is-summary" : done(i) ? " is-done" : "") +
+                          (!isSummary && needs(i).length ? " is-bad" : "") +
                           (fresh.includes(i) ? " is-new" : "")
                         }
                         aria-label={
@@ -3284,14 +3366,18 @@ export function ChoiceCard({
                 })}
               </div>
               {onSummary ? (
-                <button
-                  type="button"
-                  className="choice-submit"
-                  disabled={!fieldsReady}
-                  onClick={submit}
-                >
-                  {t(editing ? "thread.choiceResend" : "thread.choiceSubmit")}
-                </button>
+                <>
+                  {leftNote}
+                  <button
+                    type="button"
+                    className="choice-submit"
+                    disabled={!fieldsReady}
+                    aria-disabled={left > 0 || undefined}
+                    onClick={submit}
+                  >
+                    {t(editing ? "thread.choiceResend" : "thread.choiceSubmit")}
+                  </button>
+                </>
               ) : (
                 <button
                   type="button"
@@ -3326,10 +3412,12 @@ export function ChoiceCard({
       {status}
       {open && onAnswer ? (
         <div className={"choice-foot" + (hasFields ? " is-form" : "")}>
+          {hasFields ? null : leftNote}
           <button
             type="button"
             className="choice-submit"
             disabled={!fieldsReady}
+            aria-disabled={left > 0 || undefined}
             onClick={submit}
           >
             {t(editing ? "thread.choiceResend" : hasFields ? "thread.choiceContinue" : "thread.choiceSubmit")}
@@ -3343,6 +3431,7 @@ export function ChoiceCard({
               {t("thread.choiceDismiss")}
             </button>
           ) : null}
+          {hasFields ? leftNote : null}
         </div>
       ) : null}
       {viewerEl}
