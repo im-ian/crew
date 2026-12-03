@@ -840,6 +840,7 @@ export function ChatThread({
                     agents={agents}
                     asker={cardMsg.from || null}
                     answerWaiting={!!m.queued}
+                    showAllOptions
                   />
                 ) : null
               }
@@ -2365,6 +2366,7 @@ export function ChoiceCard({
   onHandOff,
   answerWaiting = false,
   onOpenAgent,
+  showAllOptions = false,
 }: {
   card: ChoiceCardData;
   agents: AgentInfo[];
@@ -2387,6 +2389,11 @@ export function ChoiceCard({
   answerWaiting?: boolean;
   /** Opens a bot's chat, from its chip on the card. */
   onOpenAgent?: (id: string) => void;
+  /**
+   * Answered, show every option with the picked ones marked (the answer
+   * line's modal). In the chat an answered card keeps only what was picked.
+   */
+  showAllOptions?: boolean;
 }) {
   const t = useT();
   const { locale } = useLocale();
@@ -3214,7 +3221,7 @@ export function ChoiceCard({
     const showList =
       (q.options || []).length > 0 &&
       (open ||
-        (card.state === "answered" && (q.multi || questions.length > 1)));
+        (card.state === "answered" && (showAllOptions || q.multi || questions.length > 1)));
     const picked = (q.options || []).filter((o) => selected.includes(o.id));
     const other = pending ? others[qi] || "" : q.other || "";
     // Kept in its row while an option is the pick: shown, not chosen.
