@@ -3,7 +3,7 @@
  */
 import { deflateRawSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { isSheetPath, readSheet } from "./sheet";
+import { isSheetPath, pickSheet, readSheet, type SheetBook } from "./sheet";
 
 function zip(files: Record<string, Uint8Array | string>, deflate: string[] = []): Uint8Array {
   const enc = new TextEncoder();
@@ -231,5 +231,22 @@ describe("readSheet", () => {
       underline: true,
       size: 10,
     });
+  });
+});
+
+describe("pickSheet", () => {
+  const book = (...names: string[]): SheetBook => ({
+    sheets: names.map((name) => ({ name, rows: [], looks: [], merges: [], widths: [], heights: [], cut: false })),
+  });
+
+  it("is the first sheet when nothing was open, and the same sheet wherever it now sits", () => {
+    expect(pickSheet(book("A", "B", "C"), null)).toBe(0);
+    expect(pickSheet(book("A", "B", "C"), "B")).toBe(1);
+    expect(pickSheet(book("C", "A", "B"), "B")).toBe(2);
+  });
+
+  it("is the first sheet when the one that was open is gone or renamed", () => {
+    expect(pickSheet(book("A", "C"), "B")).toBe(0);
+    expect(pickSheet(book("A", "B2", "C"), "B")).toBe(0);
   });
 });

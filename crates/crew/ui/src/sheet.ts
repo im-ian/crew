@@ -45,6 +45,18 @@ export type Sheet = {
 
 export type SheetBook = { sheets: Sheet[] };
 
+/**
+ * Which sheet to show of `book` when the reader was on the one named `name`:
+ * that one wherever it now sits, else the first. A tab is kept by its name, so
+ * a file that was written again (sheets moved, one renamed or dropped) does
+ * not move the reader to another sheet.
+ */
+export function pickSheet(book: SheetBook, name: string | null): number {
+  if (name == null) return 0;
+  const at = book.sheets.findIndex((sheet) => sheet.name === name);
+  return at < 0 ? 0 : at;
+}
+
 export function isSheetPath(path: string): boolean {
   return /\.xls[xm]$/i.test(path);
 }
