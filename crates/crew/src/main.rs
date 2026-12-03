@@ -199,6 +199,15 @@ enum Cmd {
             action = clap::ArgAction::Append
         )]
         multi: Vec<bool>,
+        /// Let the user leave the --input right before it empty; anywhere
+        /// else, the whole --question
+        #[arg(
+            long,
+            num_args = 0,
+            default_missing_value = "true",
+            action = clap::ArgAction::Append
+        )]
+        optional: Vec<bool>,
         /// The card's title, over all its questions: what is being decided
         #[arg(long)]
         title: Option<String>,
@@ -1383,6 +1392,7 @@ fn run_ask(card: AskCard) -> anyhow::Result<()> {
             .collect(),
         title: card.title,
         about: card.about,
+        optional: first.optional,
     };
     match client::ask_within(req, client::ASK_WAIT)? {
         client::AskOutcome::Answer(ev) => client::print_event(ev),
@@ -1490,6 +1500,7 @@ fn ask_questions(m: &ArgMatches) -> anyhow::Result<Vec<AskQuestion>> {
         Setting(&'static str, Option<String>),
         Recommended,
         Multi,
+        Optional,
     }
     fn indexed(m: &ArgMatches, id: &str) -> Vec<(usize, String)> {
         match (m.indices_of(id), m.get_many::<String>(id)) {
@@ -1514,6 +1525,9 @@ fn ask_questions(m: &ArgMatches) -> anyhow::Result<Vec<AskQuestion>> {
     }
     if let Some(at) = m.indices_of("recommended") {
         parts.extend(at.map(|i| (i, Part::Recommended)));
+    }
+    if let Some(at) = m.indices_of("optional") {
+        parts.extend(at.map(|i| (i, Part::Optional)));
     }
     parts.extend(indexed(m, "kinds").into_iter().map(|(i, v)| (i, Part::Kind(v))));
     let settings: [(&str, &'static str); 9] = [
@@ -1630,6 +1644,17 @@ fn ask_questions(m: &ArgMatches) -> anyhow::Result<Vec<AskQuestion>> {
             }
             continue;
         }
+        if let Part::Optional = part {
+            if asks.is_empty() {
+                asks.push(AskQuestion::default());
+            }
+            let ask = asks.last_mut().expect("one ask");
+            match ask.input_specs.last_mut().filter(|_| after_input) {
+                Some(spec) => spec.optional = true,
+                None => ask.optional = true,
+            }
+            continue;
+        }
         if let Part::Image(src) = part {
             let Some(ask) = asks.last_mut() else {
                 anyhow::bail!("crew ask: --image {src} comes before any --question or --option");
@@ -1680,9 +1705,12 @@ fn ask_questions(m: &ArgMatches) -> anyhow::Result<Vec<AskQuestion>> {
             }
             Part::Hint(v) => ask.hint = empty_to_none(v),
             Part::Multi => ask.multi = true,
-            Part::Question(_) | Part::Image(_) | Part::Recommended | Part::Kind(_) | Part::Setting(..) => {
-                unreachable!()
-            }
+            Part::Question(_)
+            | Part::Image(_)
+            | Part::Recommended
+            | Part::Optional
+            | Part::Kind(_)
+            | Part::Setting(..) => unreachable!(),
         }
     }
     for ask in &mut asks {
@@ -1754,7 +1782,8 @@ fn stray_ask_flag(arg: &str) -> String {
     match flag {
         "-q" | "--question" | "-o" | "--option" | "-i" | "--input" | "--hint" | "--image" | "--recommended"
         | "--type" | "--min" | "--max" | "--step" | "--unit" | "--default" | "--left" | "--right" | "--ticks"
-        | "--accept" | "--many" | "--groups" | "--item" | "--title" | "--about" => format!(
+        | "--accept" | "--many" | "--groups" | "--item" | "--title" | "--about"
+        | "--optional" => format!(
             "crew ask: {flag} came after a plain argument; pass the question with --question too"
         ),
         _ if flag.contains("timeout") || flag.contains("time-limit") => {
@@ -2332,6 +2361,25 @@ mod tests {
             .is_err());
         let err = card(&["crew", "ask", "Q", "A", "B", "--title", "T"]).unwrap_err();
         assert!(err.to_string().contains("--title came after a plain argument"), "{err}");
+    }
+
+    #[test]
+    fn optional_marks_the_input_before_it_or_else_the_question() {
+        let got = asks(&[
+            "crew", "ask", "-q", "연락처", "-i", "이메일", "-i", "메모", "--type", "long", "--optional",
+            "-q", "더 할 말?", "--optional", "-o", "A", "-o", "B",
+            "-q", "어느 쪽?", "-o", "A", "-o", "B", "--optional",
+            "-q", "꼭", "-o", "A", "-o", "B",
+        ])
+        .unwrap();
+        let optional: Vec<bool> = got[0].input_specs.iter().map(|s| s.optional).collect();
+        assert_eq!(optional, vec![false, true]);
+        assert_eq!(got[0].input_specs[1].kind, protocol::FieldKind::Long);
+        let questions: Vec<bool> = got.iter().map(|a| a.optional).collect();
+        assert_eq!(questions, vec![false, true, true, false]);
+        // An optional text input is still sent, though it is otherwise plain.
+        let got = asks(&["crew", "ask", "-q", "Q", "-i", "메모", "--optional"]).unwrap();
+        assert!(got[0].input_specs[0].optional && !got[0].optional);
     }
 
     #[test]

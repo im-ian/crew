@@ -423,6 +423,9 @@ pub enum Request {
         /// A line or two under the title (`--about`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         about: Option<String>,
+        /// The first question may be left unanswered (`--optional`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        optional: bool,
     },
     /// A bot takes back its own question card that has no answer yet, saying
     /// why (`crew ask close`). `id` names the card; without it the bot's one
@@ -1021,6 +1024,9 @@ pub struct InputSpec {
     /// The things an order field puts in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<String>,
+    /// The user may leave it empty (`--optional` after the `--input`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
 }
 
 impl InputSpec {
@@ -1051,6 +1057,9 @@ pub struct AskQuestion {
     /// Indexes of the options typed with `--recommended` after them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recommended: Vec<usize>,
+    /// The user may leave the question unanswered (`--optional`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1077,6 +1086,10 @@ pub struct ChoiceQuestion {
     /// Photos the user attached to their answer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub answer_images: Vec<ChoiceImage>,
+    /// The user may leave it unanswered (`crew ask --optional`). Without it
+    /// the question is to be answered.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1537,6 +1550,7 @@ mod tests {
             recommended: Vec::new(),
             title: None,
             about: None,
+            optional: false,
         };
         let line = req.to_line().unwrap();
         assert!(line.contains(r#""input_specs":[{},{"kind":"date"}]"#), "{line}");
@@ -1678,6 +1692,7 @@ mod tests {
             recommended: Vec::new(),
             title: None,
             about: None,
+            optional: false,
         };
         let line = req.to_line().unwrap();
         assert!(line.contains("\"type\":\"ask\""));
@@ -1734,6 +1749,7 @@ mod tests {
             recommended: Vec::new(),
             title: None,
             about: None,
+            optional: false,
         };
         let line = req.to_line().unwrap();
         let back: Request = serde_json::from_str(&line).unwrap();
@@ -1767,6 +1783,7 @@ mod tests {
             recommended: Vec::new(),
             title: Some("AI 한도 소진 표시 정하기".into()),
             about: Some("지금은 아무 표시가 없어요.".into()),
+            optional: false,
         };
         let line = req.to_line().unwrap();
         match serde_json::from_str::<Request>(&line).unwrap() {
@@ -1792,6 +1809,28 @@ mod tests {
         card.about = Some("배경".into());
         let back: ChoiceCard = serde_json::from_str(&serde_json::to_string(&card).unwrap()).unwrap();
         assert_eq!(back, card);
+    }
+
+    #[test]
+    fn what_may_stay_empty_is_marked_and_an_older_ask_is_all_required() {
+        let old = r#"{"type":"ask","agent":"a","question":"Q","options":[],"inputs":["메모"],"more":[{"question":"R","options":["A","B"]}]}"#;
+        match serde_json::from_str::<Request>(old).unwrap() {
+            Request::Ask { optional, more, .. } => assert!(!optional && !more[0].optional),
+            other => panic!("unexpected {other:?}"),
+        }
+        let more = AskQuestion {
+            question: "R".into(),
+            inputs: vec!["메모".into()],
+            input_specs: vec![InputSpec { optional: true, ..InputSpec::default() }],
+            optional: true,
+            ..AskQuestion::default()
+        };
+        let line = serde_json::to_string(&more).unwrap();
+        assert!(line.contains(r#""input_specs":[{"optional":true}]"#), "{line}");
+        assert_eq!(serde_json::from_str::<AskQuestion>(&line).unwrap(), more);
+        let field: ChoiceField = serde_json::from_str(r#"{"id":"i1","label":"메모","optional":true}"#).unwrap();
+        assert!(field.spec.optional);
+        assert!(!serde_json::to_string(&AskQuestion::default()).unwrap().contains("optional"));
     }
 
     #[test]

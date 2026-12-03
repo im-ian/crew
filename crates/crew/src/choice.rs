@@ -39,11 +39,8 @@ pub fn card_from_cli(
         question: question.to_string(),
         options: options.to_vec(),
         inputs: inputs.to_vec(),
-        input_specs: Vec::new(),
         hint: hint.map(str::to_string),
-        multi: false,
-        images: Vec::new(),
-        recommended: Vec::new(),
+        ..AskQuestion::default()
     }])
 }
 
@@ -109,6 +106,7 @@ fn question_from_cli(ask: &AskQuestion) -> anyhow::Result<ChoiceQuestion> {
     Ok(ChoiceQuestion {
         images: Vec::new(),
         answer_images: Vec::new(),
+        optional: ask.optional,
         question: question.to_string(),
         header: None,
         hint,
@@ -236,6 +234,10 @@ fn parse_cli_input(raw: &str, i: usize) -> Option<ChoiceField> {
 /// question was skipped rather than lost.
 const NO_ANSWER: &str = "(no answer)";
 
+/// What a question or input the bot let the user leave empty (`--optional`)
+/// reads as when they did.
+const LEFT_EMPTY: &str = "(비움)";
+
 pub fn format_answer(card: &ChoiceCard) -> String {
     format_answer_inner(card, false)
 }
@@ -254,11 +256,16 @@ fn format_answer_inner(card: &ChoiceCard, mask: bool) -> String {
             .filter_map(|id| q.options.iter().find(|o| &o.id == id).map(option_answer))
             .chain(Some(q.other.trim().to_string()).filter(|s| !s.is_empty()))
             .collect();
+        let filled = q.fields.iter().any(|f| !f.value.trim().is_empty());
+        // An optional input left empty is said, beside what was filled in.
         let fields: Vec<String> = q
             .fields
             .iter()
-            .filter(|f| !f.value.trim().is_empty())
-            .flat_map(|f| field_answer(f, mask))
+            .filter(|f| filled && (f.spec.optional || !f.value.trim().is_empty()))
+            .flat_map(|f| match f.value.trim().is_empty() {
+                true => vec![format!("{}: {LEFT_EMPTY}", f.label)],
+                false => field_answer(f, mask),
+            })
             .collect();
         // The bot reads an attached photo by its path.
         let photos: Vec<&str> = q
@@ -269,8 +276,12 @@ fn format_answer_inner(card: &ChoiceCard, mask: bool) -> String {
             .collect();
         let attached = (!photos.is_empty()).then(|| format!("attached: {}", photos.join(", ")));
         if labels.is_empty() && fields.is_empty() {
+            // A form whose every input may stay empty may stay empty too.
+            let optional = q.optional
+                || (q.options.is_empty() && !q.fields.is_empty() && q.fields.iter().all(|f| f.spec.optional));
             match attached {
                 Some(a) => lines.push(format!("{} → {a}", q.question)),
+                None if optional => lines.push(format!("{} → {LEFT_EMPTY}", q.question)),
                 None => lines.push(format!("{} → {NO_ANSWER}", q.question)),
             }
             continue;
@@ -357,8 +368,9 @@ pub fn apply_answers(
             }
         }
     }
-    // Nothing on a card is required: what the user left blank goes back as
-    // no answer, and the bot can ask again.
+    // The daemon takes a card with a question left blank: what the user left
+    // blank goes back as no answer, and the bot can ask again. Marking what
+    // may stay empty (`--optional`) is for the card and the answer's words.
     card.state = ChoiceState::Answered;
 }
 
@@ -721,6 +733,7 @@ fn parse_question(v: &Value) -> Option<ChoiceQuestion> {
     Some(ChoiceQuestion {
         images: Vec::new(),
         answer_images: Vec::new(),
+        optional: false,
         question: question.to_string(),
         header,
         hint,
@@ -926,6 +939,7 @@ fn split_lettered(text: &str) -> Option<(String, ChoiceCard)> {
             questions: vec![ChoiceQuestion {
                 images: Vec::new(),
                 answer_images: Vec::new(),
+                optional: false,
                 question: question.to_string(),
                 header: None,
                 hint: None,
@@ -1589,6 +1603,45 @@ mod tests {
             from_tool_detail(r#"{"question":"이름","inputs":[{"label":"이름"}]}"#).unwrap();
         apply_answers(&mut card, &[], &[vec!["Ada".into()]], &[], false);
         assert_eq!(format_answer(&card), "이름\n이름: Ada");
+    }
+
+    #[test]
+    fn what_may_stay_empty_reads_as_left_empty() {
+        let mut card = card_from_asks(&[
+            AskQuestion {
+                question: "연락처".into(),
+                inputs: vec!["이메일".into(), "메모".into()],
+                input_specs: vec![InputSpec::default(), InputSpec { optional: true, ..InputSpec::default() }],
+                ..AskQuestion::default()
+            },
+            AskQuestion {
+                question: "더 할 말?".into(),
+                options: vec!["A".into(), "B".into()],
+                optional: true,
+                ..AskQuestion::default()
+            },
+            AskQuestion {
+                question: "꼭 답할 것".into(),
+                options: vec!["A".into(), "B".into()],
+                ..AskQuestion::default()
+            },
+            AskQuestion {
+                question: "덧붙일 것".into(),
+                inputs: vec!["메모".into()],
+                input_specs: vec![InputSpec { optional: true, ..InputSpec::default() }],
+                ..AskQuestion::default()
+            },
+        ])
+        .unwrap();
+        assert!(card.questions[0].fields[1].spec.optional);
+        assert!(!card.questions[0].optional && card.questions[1].optional);
+        let line = serde_json::to_string(&card.questions[0]).unwrap();
+        assert_eq!(line.matches("optional").count(), 1, "{line}");
+        apply_answers(&mut card, &[], &[vec!["a@b.c".into(), " ".into()]], &[], false);
+        assert_eq!(
+            format_answer(&card),
+            "연락처\n이메일: a@b.c\n메모: (비움)\n더 할 말? → (비움)\n꼭 답할 것 → (no answer)\n덧붙일 것 → (비움)"
+        );
     }
 
     #[test]

@@ -350,6 +350,8 @@ export type ChoiceField = {
   groups?: boolean;
   /** Order: the items to put in order. */
   items?: string[];
+  /** The user may leave it empty (`--optional`); otherwise it is to be filled. */
+  optional?: boolean;
 };
 
 export type ChoiceQuestion = {
@@ -366,6 +368,8 @@ export type ChoiceQuestion = {
   images?: ChoiceImage[];
   /** Photos the user attached to their answer. */
   answer_images?: ChoiceImage[];
+  /** The user may leave it unanswered (`--optional`); otherwise it is to be answered. */
+  optional?: boolean;
 };
 
 /** Who may use a secret. `id` is the bot or group. */

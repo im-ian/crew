@@ -1583,6 +1583,7 @@ async fn ask_trust(alias: String, bot: String, v: Value) {
         multi: false,
         images: Vec::new(),
         recommended: Vec::new(),
+        ..AskQuestion::default()
     };
     let answer = match crate::daemon::open_ask(&bot, &[ask]) {
         Ok((card, rx)) => {
@@ -1813,6 +1814,7 @@ async fn ask_hand_on(
         multi: false,
         images: Vec::new(),
         recommended: Vec::new(),
+        ..AskQuestion::default()
     };
     let picked = match crate::daemon::open_ask(&rep, &[ask]) {
         Ok((card, rx)) => {
