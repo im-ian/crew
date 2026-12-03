@@ -404,6 +404,17 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         recommended: Vec<usize>,
     },
+    /// A bot takes back its own question card that has no answer yet, saying
+    /// why (`crew ask close`). `id` names the card; without it the bot's one
+    /// open card is closed (`last` closes the newest of several).
+    AskClose {
+        agent: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default)]
+        last: bool,
+        reason: String,
+    },
     /// Pick, fill, or dismiss a pending choice card.
     AnswerChoice {
         agent: String,
@@ -559,6 +570,11 @@ pub enum Event {
         agent: String,
         archive: String,
         drop_routines: bool,
+    },
+    /// A bot's question card was closed by that bot (`crew ask close`).
+    AskClosed {
+        id: String,
+        question: String,
     },
     Told {
         from: String,
@@ -1006,6 +1022,16 @@ pub struct ChoiceCard {
     pub questions: Vec<ChoiceQuestion>,
     #[serde(default)]
     pub state: ChoiceState,
+    /// Set when the bot that asked took the card back (`crew ask close`). A
+    /// card the user closed has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_by_bot: Option<BotClosed>,
+}
+
+/// Why a bot closed its own question card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotClosed {
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1646,6 +1672,30 @@ mod tests {
                 assert_eq!(more[0].question, "어느 서버?");
                 assert_eq!(more[0].options, vec!["dev", "prod"]);
                 assert!(more[0].multi);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_card_the_bot_closed_carries_why_and_an_older_card_reads_as_before() {
+        let old = r#"{"id":"c1","questions":[{"question":"Q","options":[],"fields":[]}],"state":"closed"}"#;
+        let card: ChoiceCard = serde_json::from_str(old).unwrap();
+        assert!(card.closed_by_bot.is_none());
+        // A card the user closed gets nothing new written.
+        assert!(!serde_json::to_string(&card).unwrap().contains("closed_by_bot"));
+
+        let mut card = card;
+        card.closed_by_bot = Some(BotClosed { reason: "구현이 답을 줘서".into() });
+        let back: ChoiceCard = serde_json::from_str(&serde_json::to_string(&card).unwrap()).unwrap();
+        assert_eq!(back.closed_by_bot.unwrap().reason, "구현이 답을 줘서");
+
+        let req = Request::AskClose { agent: "a".into(), id: None, last: true, reason: "해결".into() };
+        let line = req.to_line().unwrap();
+        assert!(!line.contains("\"id\""), "{line}");
+        match serde_json::from_str::<Request>(&line).unwrap() {
+            Request::AskClose { id, last, reason, .. } => {
+                assert_eq!((id, last, reason.as_str()), (None, true, "해결"));
             }
             other => panic!("unexpected {other:?}"),
         }

@@ -42,7 +42,8 @@ fn answer_timeout(req: &Request) -> Option<Duration> {
         // A push or a slow API: the helper's own limit, and a little more.
         Request::SecretRun { .. } => Some(crate::secret_tools::RUN_LIMIT + Duration::from_secs(30)),
         Request::Subscribe => None,
-        Request::SecretAnswer { .. }
+        Request::AskClose { .. }
+        | Request::SecretAnswer { .. }
         | Request::SecretList { .. }
         | Request::SecretForget { .. }
         | Request::SecretUpdate { .. }
@@ -256,6 +257,7 @@ fn answers(req: &Request, ev: &Event) -> bool {
         Request::Reset { .. } => matches!(ev, Event::Reset { .. } | Event::Ok),
         Request::RoutineRuns { .. } => matches!(ev, Event::RoutineRuns { .. }),
         Request::Ask { .. } | Request::SecretRequest { .. } => matches!(ev, Event::Answered { .. }),
+        Request::AskClose { .. } => matches!(ev, Event::AskClosed { .. }),
         Request::SecretList { .. } => matches!(ev, Event::Secrets { .. }),
         Request::SecretRun { .. } => matches!(ev, Event::SecretRan { .. }),
         Request::SecretUpdate { .. } | Request::SecretPut { .. } => matches!(ev, Event::Secret { .. }),
@@ -323,7 +325,7 @@ const ASK_GRACE: Duration = Duration::from_secs(2);
 /// What `crew ask` says when `ASK_WAIT` runs out. Leaving closes only this
 /// connection; the daemon keeps the card, and the answer goes to the bot as a
 /// message of its own.
-pub const ASK_STILL_OPEN: &str = "No answer yet. The card is still open in the chat. When the user picks, their answer comes to you as a new message. Do not run crew ask again for this question, and do not say the card closed. End your turn now.";
+pub const ASK_STILL_OPEN: &str = "No answer yet. The card is still open in the chat. When the user picks, their answer comes to you as a new message. Do not run crew ask again for this question, and do not say the card closed. If something else settles it first, take the card back with `crew ask close --reason \"...\"`. End your turn now.";
 
 /// What `crew secret request` says when `ASK_WAIT` runs out.
 pub const SECRET_STILL_OPEN: &str = "No answer yet. The secret card is still open in the chat. When the user fills it in, a message tells you it is ready. Do not run crew secret request again for it. End your turn now.";

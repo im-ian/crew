@@ -97,3 +97,38 @@ describe("a question card's file attach", () => {
     expect(spy).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("a question card its bot took back", () => {
+  const closedByBot = (reason: string): ChoiceCardData => ({
+    id: "ask-1",
+    state: "closed",
+    closed_by_bot: { reason },
+    questions: [{ question: "어느 쪽?", options: [{ id: "A", label: "첫째" }] }],
+  });
+
+  it("is closed, takes no answer, and says the bot closed it and why", () => {
+    const onAnswer = vi.fn();
+    mount(<ChoiceCard card={closedByBot("구현이 답을 줘서 해결됨")} agents={[]} asker={null} onAnswer={onAnswer} />);
+    const card = host!.querySelector(".choice-card")!;
+    expect(card.classList.contains("is-closed")).toBe(true);
+    expect(host!.querySelector(".choice-closed")?.textContent).toBe("닫힘");
+    expect(host!.querySelector(".choice-closed-note")?.textContent).toBe("봇이 닫았어요 · 구현이 답을 줘서 해결됨");
+    // Nothing to submit, nothing to close, no free-text row.
+    expect(host!.querySelector(".choice-submit")).toBeNull();
+    expect(host!.querySelector(".choice-close")).toBeNull();
+    expect(host!.querySelector(".choice-other-input")).toBeNull();
+    expect(onAnswer).not.toHaveBeenCalled();
+  });
+
+  it("says only that the bot closed it when it gave no reason", () => {
+    mount(<ChoiceCard card={closedByBot("")} agents={[]} asker={null} onAnswer={() => {}} />);
+    expect(host!.querySelector(".choice-closed-note")?.textContent).toBe("봇이 닫았어요");
+  });
+
+  it("shows a card the user closed as before, with no note", () => {
+    const card: ChoiceCardData = { ...closedByBot(""), closed_by_bot: undefined };
+    mount(<ChoiceCard card={card} agents={[]} asker={null} onAnswer={() => {}} />);
+    expect(host!.querySelector(".choice-closed")?.textContent).toBe("닫힘");
+    expect(host!.querySelector(".choice-closed-note")).toBeNull();
+  });
+});

@@ -113,7 +113,8 @@ enum Cmd {
     /// --image (a path or an http(s) URL) belongs to the --option right
     /// before it, or else to the --question; --recommended marks the --option
     /// right before it. --type and the options after it set the --input right
-    /// before them
+    /// before them. When another bot's answer or a chat has settled the
+    /// question, take the card back with `crew ask close [ID] --reason "..."`
     #[command(after_help = ASK_KINDS_HELP)]
     Ask {
         #[arg(short, long)]
@@ -590,6 +591,12 @@ fn main() {
 }
 
 fn run() -> anyhow::Result<()> {
+    // `crew ask close` is not one of `crew ask`'s own arguments (a question
+    // may be any word), so it is read before them.
+    let argv: Vec<String> = std::env::args().collect();
+    if argv.get(1).map(String::as_str) == Some("ask") && argv.get(2).map(String::as_str) == Some("close") {
+        return run_ask_close(&argv[3..]);
+    }
     let matches = Cli::command().get_matches();
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|err| err.exit());
     match cli.cmd {
@@ -1292,6 +1299,57 @@ fn secret_row(s: &crate::secrets::SecretInfo) -> String {
         row.push_str(&format!(" · {}", s.domains.join(", ")));
     }
     row
+}
+
+/// `crew ask close [ID] [--last] --reason "..."`: the bot takes back a
+/// question card of its own that nobody has answered.
+fn ask_close_command() -> clap::Command {
+    clap::Command::new("crew ask close")
+        .about("Close a question card of yours that has no answer yet, saying why")
+        .after_help(
+            "Use it when something else has settled the question, such as another bot's \
+             answer. The card shows as closed with your reason, and the user can no longer \
+             answer it. A card that was already answered or closed, or that is not yours, \
+             is an error. With several open cards, name one by its ID or take the newest \
+             with --last.",
+        )
+        .arg(clap::Arg::new("id").value_name("ID").help("The card's id (an error lists them when several are open)"))
+        .arg(
+            clap::Arg::new("last")
+                .long("last")
+                .action(clap::ArgAction::SetTrue)
+                .help("Close the newest open card"),
+        )
+        .arg(
+            clap::Arg::new("reason")
+                .long("reason")
+                .required(true)
+                .value_name("TEXT")
+                .help("Why, e.g. \"the implementer already answered\""),
+        )
+        .arg(clap::Arg::new("agent").long("agent").value_name("ID").help("Agent id. Defaults to $CREW_AGENT_ID"))
+}
+
+fn run_ask_close(args: &[String]) -> anyhow::Result<()> {
+    let m = ask_close_command()
+        .try_get_matches_from(std::iter::once("crew ask close".to_string()).chain(args.iter().cloned()))
+        .unwrap_or_else(|err| err.exit());
+    connect_for_tell()?;
+    let agent = require_agent_id(m.get_one::<String>("agent").cloned(), "ask close")?;
+    let req = Request::AskClose {
+        agent,
+        id: m.get_one::<String>("id").cloned(),
+        last: m.get_flag("last"),
+        reason: m.get_one::<String>("reason").cloned().unwrap_or_default(),
+    };
+    match client::rpc(req)? {
+        Event::AskClosed { id, question } => {
+            println!("Closed question card {id}: {question}");
+            Ok(())
+        }
+        Event::Error { message } => anyhow::bail!("{message}"),
+        other => client::print_event(other),
+    }
 }
 
 fn run_ask(asks: Vec<AskQuestion>) -> anyhow::Result<()> {
@@ -2108,6 +2166,22 @@ mod tests {
             last_activity: None,
         });
         assert_eq!(row, "GITHUB_PW · GitHub 비밀번호 · bot/b1 · kept, with a Keychain copy · github.com");
+    }
+
+    #[test]
+    fn ask_close_takes_a_reason_and_optionally_an_id_or_last() {
+        let parse = |args: &[&str]| {
+            ask_close_command().try_get_matches_from(std::iter::once("crew ask close").chain(args.iter().copied()))
+        };
+        let m = parse(&["--reason", "구현이 답을 줘서 해결됨"]).unwrap();
+        assert_eq!(m.get_one::<String>("reason").unwrap(), "구현이 답을 줘서 해결됨");
+        assert!(m.get_one::<String>("id").is_none() && !m.get_flag("last"));
+        let m = parse(&["card-1", "--reason", "해결"]).unwrap();
+        assert_eq!(m.get_one::<String>("id").unwrap(), "card-1");
+        assert!(parse(&["--last", "--reason", "해결"]).unwrap().get_flag("last"));
+        // The reason is not optional: the card has to say why.
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["card-1"]).is_err());
     }
 
     fn asks(args: &[&str]) -> anyhow::Result<Vec<AskQuestion>> {
