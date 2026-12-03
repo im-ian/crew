@@ -10503,18 +10503,22 @@ textarea.answer-long {
   .choice-keys, .choice-keys-row { transition: none; }
 }
 
-/* A card's answer sent as a message of its own: a line, not the user's bubble. */
-.answer-line-wrap { display: flex; justify-content: center; margin: var(--space-6) 0; }
-.answer-line {
-  display: inline-flex; align-items: center; flex-wrap: wrap; justify-content: center; gap: 4px 8px; max-width: 100%;
-  padding: 4px 11px; border-radius: var(--radius-pill); background: color-mix(in srgb, var(--ink) 6%, transparent);
-  color: var(--muted); font-size: var(--text-sm);
+/* A card's answer sent as a message of its own: the folded line of a handoff
+   (.xfer-label.is-toggle), as long as its words, in the middle. */
+.sent-answer {
+  align-self: center; display: inline-flex; align-items: center; gap: var(--space-2);
+  max-width: 92%; min-width: 0; margin: var(--space-6) auto; padding: 0 var(--space-20);
+  box-sizing: border-box;
 }
-.answer-line.is-waiting { color: var(--ink); }
-.answer-line-act {
-  border: 0; background: none; padding: 0; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer;
+.sent-answer-open, .sent-answer-act {
+  display: inline-flex; align-items: center; min-width: 0; border: 0; border-radius: var(--radius-pill);
+  background: transparent; padding: var(--space-2) var(--space-8); font: inherit;
+  font-size: var(--text-md); line-height: 1.2; color: var(--muted); cursor: pointer;
 }
-.answer-line-act:hover { text-decoration: underline; }
+.sent-answer-open:hover, .sent-answer-act:hover { color: var(--ink); background: var(--chip); }
+.sent-answer-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.sent-answer.is-waiting .sent-answer-open { color: var(--ink); }
+.sent-answer-act { flex: none; font-weight: 600; color: var(--ink); }
 
 /* A typed answer kept while an option is the pick: there, but not chosen. */
 .choice-option.choice-other.is-kept .choice-other-input {
@@ -10577,14 +10581,18 @@ textarea.answer-long {
   -webkit-mask: radial-gradient(circle, transparent 5.5px, #000 6px);
   mask: radial-gradient(circle, transparent 5.5px, #000 6px);
 }
-.answer-line-open {
-  border: 0; background: none; padding: 0; color: inherit; font: inherit; cursor: pointer; text-align: center;
-}
-.answer-line-open:hover { color: var(--ink); text-decoration: underline; }
-.answer-modal-body { display: flex; flex-direction: column; gap: var(--space-12, 12px); max-height: 70vh; overflow: auto; }
-/* The answered card in the modal fills it, without the chat column's margins. */
+/* The modal's body is the card's container: its own queries read the
+   modal's width. Nothing in it goes wider than the modal; a comparison table
+   scrolls sideways in its own box (.choice-cmp-wrap). */
 .answer-modal { width: min(820px, 94vw); }
-.answer-modal-body .choice-card { margin: 0; max-width: none; }
+.answer-modal-body {
+  display: flex; flex-direction: column; gap: var(--space-12, 12px); max-height: 70vh;
+  overflow-x: hidden; overflow-y: auto; min-width: 0; container-type: inline-size;
+}
+.answer-modal-body .choice-card,
+.answer-modal-body .choice-stack { margin: 0; width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; }
+.answer-modal-body .choice-card { overflow-wrap: anywhere; }
+.answer-modal-body .choice-card img { max-width: 100%; }
 .answer-modal-row { display: flex; flex-direction: column; gap: 4px; }
 .answer-modal-q { color: var(--muted); font-size: var(--text-sm); }
 .answer-modal-a { color: var(--ink); white-space: pre-wrap; word-break: break-word; }
