@@ -498,6 +498,10 @@ export type ChoiceCard = {
   state: ChoiceState;
   /** The bot that asked took the card back (`crew ask close`), with its reason. A card the user closed has none. */
   closed_by_bot?: { reason: string };
+  /** What the card decides (`crew ask --title`), above its questions. */
+  title?: string | null;
+  /** The background under the title (`crew ask --about`). */
+  about?: string | null;
 };
 
 /** A chat's rows from index `start` of `total`: the end of it, not all. */

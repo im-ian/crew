@@ -1150,6 +1150,18 @@ pub fn has_pending_choice(agent: &str) -> bool {
     })
 }
 
+/// The title of the newest card in `agent`'s chat still waiting for the user,
+/// when it has one (`crew ask --title`).
+pub fn pending_card_title(agent: &str) -> Option<String> {
+    let map = chats().lock().ok()?;
+    map.get(agent)?.messages.iter().rev().find_map(|m| {
+        m.choice
+            .as_ref()
+            .filter(|c| c.state == ChoiceState::Pending)
+            .and_then(|c| c.title.clone())
+    })
+}
+
 /// The user already has this question open, so another ask must not add a card.
 pub fn has_pending_question(agent: &str, question: &str) -> bool {
     let want = question.trim();

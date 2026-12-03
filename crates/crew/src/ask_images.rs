@@ -731,6 +731,8 @@ mod tests {
                 id: "c".into(),
                 state: ChoiceState::Pending,
                 closed_by_bot: None,
+                title: None,
+                about: None,
                 questions: vec![crate::protocol::ChoiceQuestion {
                     question: "Q".into(),
                     header: None,

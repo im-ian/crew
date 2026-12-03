@@ -416,6 +416,13 @@ pub enum Request {
         /// Options of the first question typed with `--recommended`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         recommended: Vec<usize>,
+        /// The card's title (`--title`): what is being decided, over all its
+        /// questions.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        /// A line or two under the title (`--about`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        about: Option<String>,
     },
     /// A bot takes back its own question card that has no answer yet, saying
     /// why (`crew ask close`). `id` names the card; without it the bot's one
@@ -1082,6 +1089,12 @@ pub struct ChoiceCard {
     /// card the user closed has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed_by_bot: Option<BotClosed>,
+    /// What the card decides (`crew ask --title`), above its questions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The background under the title (`crew ask --about`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
 }
 
 /// Why a bot closed its own question card.
@@ -1522,6 +1535,8 @@ mod tests {
             more: Vec::new(),
             images: Vec::new(),
             recommended: Vec::new(),
+            title: None,
+            about: None,
         };
         let line = req.to_line().unwrap();
         assert!(line.contains(r#""input_specs":[{},{"kind":"date"}]"#), "{line}");
@@ -1661,6 +1676,8 @@ mod tests {
             more: Vec::new(),
             images: Vec::new(),
             recommended: Vec::new(),
+            title: None,
+            about: None,
         };
         let line = req.to_line().unwrap();
         assert!(line.contains("\"type\":\"ask\""));
@@ -1715,6 +1732,8 @@ mod tests {
             }],
             images: Vec::new(),
             recommended: Vec::new(),
+            title: None,
+            about: None,
         };
         let line = req.to_line().unwrap();
         let back: Request = serde_json::from_str(&line).unwrap();
@@ -1731,6 +1750,48 @@ mod tests {
             }
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_title_and_about_ride_on_the_ask_and_the_card() {
+        let req = Request::Ask {
+            agent: "a".into(),
+            question: "Q".into(),
+            options: vec!["A".into(), "B".into()],
+            inputs: Vec::new(),
+            input_specs: Vec::new(),
+            hint: None,
+            multi: false,
+            more: Vec::new(),
+            images: Vec::new(),
+            recommended: Vec::new(),
+            title: Some("AI 한도 소진 표시 정하기".into()),
+            about: Some("지금은 아무 표시가 없어요.".into()),
+        };
+        let line = req.to_line().unwrap();
+        match serde_json::from_str::<Request>(&line).unwrap() {
+            Request::Ask { title, about, .. } => {
+                assert_eq!(title.as_deref(), Some("AI 한도 소진 표시 정하기"));
+                assert_eq!(about.as_deref(), Some("지금은 아무 표시가 없어요."));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        // An older CLI sends neither, and an untitled ask writes neither.
+        match serde_json::from_str::<Request>(r#"{"type":"ask","agent":"a","question":"Q","options":["A","B"]}"#).unwrap() {
+            Request::Ask { title, about, .. } => assert_eq!((title, about), (None, None)),
+            other => panic!("unexpected {other:?}"),
+        }
+
+        let old = r#"{"id":"c1","questions":[{"question":"Q","options":[]}],"state":"pending"}"#;
+        let card: ChoiceCard = serde_json::from_str(old).unwrap();
+        assert_eq!((card.title.as_deref(), card.about.as_deref()), (None, None));
+        let line = serde_json::to_string(&card).unwrap();
+        assert!(!line.contains("title") && !line.contains("about"), "{line}");
+        let mut card = card;
+        card.title = Some("정하기".into());
+        card.about = Some("배경".into());
+        let back: ChoiceCard = serde_json::from_str(&serde_json::to_string(&card).unwrap()).unwrap();
+        assert_eq!(back, card);
     }
 
     #[test]

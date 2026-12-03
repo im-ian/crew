@@ -129,7 +129,9 @@ pub fn maybe_status_notify(
         agent: agent_id.to_string(),
         title: name.to_string(),
         status: body.clone(),
-        preview: crate::transcript::last_reply_text(agent_id)
+        // A card left waiting says what it decides better than the reply.
+        preview: crate::transcript::pending_card_title(agent_id)
+            .or_else(|| crate::transcript::last_reply_text(agent_id))
             .as_deref()
             .and_then(crate::webpush::preview_text),
         event,

@@ -199,6 +199,12 @@ enum Cmd {
             action = clap::ArgAction::Append
         )]
         multi: Vec<bool>,
+        /// The card's title, over all its questions: what is being decided
+        #[arg(long)]
+        title: Option<String>,
+        /// A line or two of background under the title
+        #[arg(long)]
+        about: Option<String>,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         rest: Vec<String>,
     },
@@ -629,7 +635,7 @@ fn run() -> anyhow::Result<()> {
         Some(Cmd::Secret(cmd)) => run_secret(cmd),
         Some(Cmd::Ask { .. }) => {
             let ask = matches.subcommand_matches("ask").expect("ask matches");
-            run_ask(ask_questions(ask)?)
+            run_ask(ask_card(ask)?)
         }
         Some(Cmd::Snapshot { agent }) => {
             client::ensure_daemon()?;
@@ -1353,10 +1359,10 @@ fn run_ask_close(args: &[String]) -> anyhow::Result<()> {
     }
 }
 
-fn run_ask(asks: Vec<AskQuestion>) -> anyhow::Result<()> {
+fn run_ask(card: AskCard) -> anyhow::Result<()> {
     connect_for_tell()?;
     let agent = require_agent_id(None, "ask")?;
-    let mut asks = asks.into_iter();
+    let mut asks = card.questions.into_iter();
     let first = asks.next().expect("ask_questions returns at least one");
     let cwd = std::env::current_dir().unwrap_or_default();
     let req = Request::Ask {
@@ -1375,6 +1381,8 @@ fn run_ask(asks: Vec<AskQuestion>) -> anyhow::Result<()> {
                 ..a
             })
             .collect(),
+        title: card.title,
+        about: card.about,
     };
     match client::ask_within(req, client::ASK_WAIT)? {
         client::AskOutcome::Answer(ev) => client::print_event(ev),
@@ -1385,6 +1393,30 @@ fn run_ask(asks: Vec<AskQuestion>) -> anyhow::Result<()> {
             Ok(())
         }
     }
+}
+
+/// What one `crew ask` puts on its card: a title and its background, then
+/// the questions.
+#[derive(Debug, Default, PartialEq)]
+struct AskCard {
+    title: Option<String>,
+    about: Option<String>,
+    questions: Vec<AskQuestion>,
+}
+
+/// `--title` and `--about` are the card's own, wherever they were typed.
+fn ask_card(m: &ArgMatches) -> anyhow::Result<AskCard> {
+    let text = |id: &str| -> anyhow::Result<Option<String>> {
+        match m.get_one::<String>(id) {
+            Some(v) if v.trim().is_empty() => anyhow::bail!("crew ask: --{id} needs a value"),
+            v => Ok(v.map(|v| v.trim().to_string())),
+        }
+    };
+    Ok(AskCard {
+        title: text("title")?,
+        about: text("about")?,
+        questions: ask_questions(m)?,
+    })
 }
 
 /// The questions of one `crew ask`, in the order they were typed. Each
@@ -1722,7 +1754,7 @@ fn stray_ask_flag(arg: &str) -> String {
     match flag {
         "-q" | "--question" | "-o" | "--option" | "-i" | "--input" | "--hint" | "--image" | "--recommended"
         | "--type" | "--min" | "--max" | "--step" | "--unit" | "--default" | "--left" | "--right" | "--ticks"
-        | "--accept" | "--many" | "--groups" | "--item" => format!(
+        | "--accept" | "--many" | "--groups" | "--item" | "--title" | "--about" => format!(
             "crew ask: {flag} came after a plain argument; pass the question with --question too"
         ),
         _ if flag.contains("timeout") || flag.contains("time-limit") => {
@@ -2271,6 +2303,35 @@ mod tests {
         }
         many.extend(["-o", "A", "-o", "B"]);
         assert!(asks(&many).is_err());
+    }
+
+    #[test]
+    fn a_title_and_about_belong_to_the_card_wherever_they_are_typed() {
+        let card = |args: &[&str]| {
+            let m = Cli::command().try_get_matches_from(args).expect("parse");
+            ask_card(m.subcommand_matches("ask").expect("ask"))
+        };
+        let got = card(&[
+            "crew", "ask", "-q", "Q", "-o", "A", "--title", " AI 한도 소진 표시 정하기 ", "-o", "B",
+            "-q", "R", "-o", "x", "-o", "y", "--about", "지금은 표시가 없어요.",
+        ])
+        .unwrap();
+        assert_eq!(got.title.as_deref(), Some("AI 한도 소진 표시 정하기"));
+        assert_eq!(got.about.as_deref(), Some("지금은 표시가 없어요."));
+        assert_eq!(got.questions, vec![ask("Q", &["A", "B"]), ask("R", &["x", "y"])]);
+        let got = card(&["crew", "ask", "--title", "T", "-q", "Q", "-o", "A", "-o", "B"]).unwrap();
+        assert_eq!((got.title.as_deref(), got.about), (Some("T"), None));
+
+        let err = card(&["crew", "ask", "--title", "  ", "-q", "Q", "-o", "A", "-o", "B"]).unwrap_err();
+        assert_eq!(err.to_string(), "crew ask: --title needs a value");
+        let err = card(&["crew", "ask", "-q", "Q", "-o", "A", "-o", "B", "--about", ""]).unwrap_err();
+        assert_eq!(err.to_string(), "crew ask: --about needs a value");
+        // Once each.
+        assert!(Cli::command()
+            .try_get_matches_from(["crew", "ask", "--title", "a", "--title", "b", "-q", "Q", "-o", "A", "-o", "B"])
+            .is_err());
+        let err = card(&["crew", "ask", "Q", "A", "B", "--title", "T"]).unwrap_err();
+        assert!(err.to_string().contains("--title came after a plain argument"), "{err}");
     }
 
     #[test]
