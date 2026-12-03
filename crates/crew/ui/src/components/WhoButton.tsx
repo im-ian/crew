@@ -5,7 +5,7 @@ import { NAME_CLICK_MS } from "../rename";
 import type { AgentInfo } from "../types";
 import { Avatar } from "./Avatar";
 import { asleepOf } from "../rest";
-import { waitingOn } from "../statusView";
+import { restingOn } from "../statusView";
 import { RenameField } from "./RenameField";
 
 type Props = {
@@ -95,7 +95,7 @@ export function WhoButton({
           letter={letter}
           status={agent?.status}
           asleep={!!asleepOf(agent)}
-          waiting={waitingOn(agent).length > 0}
+          waiting={restingOn(agent).length > 0}
         />
       ) : null}
       {editing && onRename ? (

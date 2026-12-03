@@ -5,7 +5,7 @@ import { Star, Users } from "../icons";
 import { CloseButton } from "./CloseButton";
 import { useLocale, useT } from "../LocaleContext";
 import { mentionRuns } from "../mentions";
-import { askingAmong, briefStatus, waitingOn, waitingUserPhrase } from "../statusView";
+import { alsoWaiting, askingAmong, briefStatus, restingOn, waitingUserPhrase } from "../statusView";
 import type { AgentInfo, Group } from "../types";
 import { Avatar } from "./Avatar";
 import { MentionRunsView } from "./MentionChip";
@@ -82,10 +82,13 @@ function GroupBotRow({
   const labelGroups = useLabelGroups();
   const name = bot.name || bot.id;
   const status = briefStatus(bot, t, locale);
+  const also = alsoWaiting(bot, t);
   const statusText =
     status.tone === "waiting"
-      ? (waitingUserPhrase(askingAmong(waitingOn(bot), agents), t) ?? status.text)
-      : status.text;
+      ? (waitingUserPhrase(askingAmong(restingOn(bot), agents), t) ?? status.text)
+      : also
+        ? `${status.text} · ${also}`
+        : status.text;
   const ts = bot.last_ts || 0;
   const stamp = listStamp(ts, locale);
   const runs = useMemo(
@@ -107,7 +110,7 @@ function GroupBotRow({
         color={bot.avatar_color}
         badge={bot.status}
         status={bot.status}
-        waiting={waitingOn(bot).length > 0}
+        waiting={restingOn(bot).length > 0}
       />
       <div className="rail-row-text">
         <div className="agent-name">

@@ -57,7 +57,7 @@ import { listedHits, matchRuns } from "../searchView";
 import { PlanUsageButton } from "./PlanUsageBar";
 import { WaitTag } from "./WaitingOn";
 import { asleepLine, asleepOf, coveredLine, coveredOf } from "../rest";
-import { waitingFailed, waitingOn } from "../statusView";
+import { restingOn, waitingFailed, waitingList } from "../statusView";
 import {
   ChevronDown,
   Columns2,
@@ -1818,7 +1818,7 @@ export function ItemRow({
   // On the folded rail the star takes the corner the exited dot uses, and
   // greys out for it.
   const exited = a?.status === "exited";
-  const waits = waitingOn(a);
+  const waits = waitingList(a);
   // Out of its plan: the face sleeps, the row goes translucent, and the line
   // under the name says which AI and when it ends. Covered by another AI it
   // stays awake, with that AI's mark on its face and the same kind of line.
@@ -1839,7 +1839,7 @@ export function ItemRow({
       badge={(lead && compact && exited ? undefined : a?.status) || undefined}
       status={a?.status}
       asleep={!!asleep}
-      waiting={waits.length > 0}
+      waiting={restingOn(a).length > 0}
       overlay={
         remote ? (
           <span className={"badge remote-dot" + (online ? " is-on" : "")} />

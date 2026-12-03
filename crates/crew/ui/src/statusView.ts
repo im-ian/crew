@@ -43,12 +43,37 @@ export function briefStatus(agent: AgentInfo, t: TFn, locale = "ko"): StatusView
 }
 
 /**
- * The bots `agent` waits on, as the screen shows it: only while it rests.
- * Needs review and working say more about it, and an exited bot says nothing.
+ * The bots `agent` waits on, for the lists that name them (the header's
+ * chips, the sidebar's, the quick switcher, the lead's pane): whatever it is
+ * doing meanwhile. A user's message that sets it working does not end the
+ * wait, and the chips used to vanish for that turn and come back after it.
+ * An exited bot says nothing.
  */
-export function waitingOn(agent: AgentInfo | null | undefined): string[] {
+export function waitingList(agent: AgentInfo | null | undefined): string[] {
+  if (!agent || agent.status === "exited") return [];
+  return agent.waiting_on ?? [];
+}
+
+/**
+ * The bots `agent` waits on while it rests, for what only a resting bot
+ * shows: the waiting face, and "기다리는 중" as its one status word. Working
+ * and needs review say more about it then.
+ */
+export function restingOn(agent: AgentInfo | null | undefined): string[] {
   if (!agent || agent.status !== "idle") return [];
   return agent.waiting_on ?? [];
+}
+
+/**
+ * "기다리는 중 4" beside a bot's other status word, when it is working or
+ * needs review and still waits on bots. Null when it rests (the waiting word
+ * is its status then) or waits on none.
+ */
+export function alsoWaiting(agent: AgentInfo | null | undefined, t: TFn): string | null {
+  if (!agent || agent.status === "idle") return null;
+  const n = waitingList(agent).length;
+  if (!n) return null;
+  return n > 1 ? `${t("header.statusWaiting")} ${n}` : t("header.statusWaiting");
 }
 
 /**
@@ -82,9 +107,9 @@ export function waitingUserPhrase(
   return t("header.waitingUserMore", { name, n: asking.length - 1 });
 }
 
-/** Of `waitingOn`, the bots whose turn for it failed. */
+/** Of `waitingList`, the bots whose turn for it failed. */
 export function waitingFailed(agent: AgentInfo | null | undefined): string[] {
-  const ids = waitingOn(agent);
+  const ids = waitingList(agent);
   return (agent?.waiting_failed ?? []).filter((id) => ids.includes(id));
 }
 
@@ -133,6 +158,6 @@ function wordFor(agent: AgentInfo, t: TFn, locale: string): StatusView | null {
   if (asleep) return { tone: "asleep", text: asleepLine(asleep, t) };
   const covered = coveredOf(agent);
   if (covered) return { tone: "covered", text: coveredLine(covered, t, locale) };
-  if (waitingOn(agent).length) return { tone: "waiting", text: t("header.statusWaiting") };
+  if (restingOn(agent).length) return { tone: "waiting", text: t("header.statusWaiting") };
   return null;
 }

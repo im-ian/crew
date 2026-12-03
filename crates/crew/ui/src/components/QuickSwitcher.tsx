@@ -5,7 +5,7 @@ import { asleepOf } from "../rest";
 import { Search } from "../icons";
 import { imeKey, stepIndex, switchSections, type SwitchSection } from "../quickSwitch";
 import type { AgentInfo, Group } from "../types";
-import { askingAmong, statusView, waitingOn, waitingUserPhrase } from "../statusView";
+import { alsoWaiting, askingAmong, restingOn, statusView, waitingUserPhrase } from "../statusView";
 import { Avatar } from "./Avatar";
 
 type Props = {
@@ -153,7 +153,7 @@ export function QuickSwitcher({ agents, groups, order, recent, current, onPick, 
                         ? {
                             ...viewed,
                             text:
-                              waitingUserPhrase(askingAmong(waitingOn(a), agents), t) ?? viewed.text,
+                              waitingUserPhrase(askingAmong(restingOn(a), agents), t) ?? viewed.text,
                           }
                         : viewed;
                     const here = a.id === current;
@@ -181,7 +181,7 @@ export function QuickSwitcher({ agents, groups, order, recent, current, onPick, 
                           badge={a.status || undefined}
                           status={a.status}
                           asleep={!!asleepOf(a)}
-                          waiting={waitingOn(a).length > 0}
+                          waiting={restingOn(a).length > 0}
                         />
                         <span className="quick-switch-name">{a.name || a.id}</span>
                         {/* Under a folder heading the folder goes without saying. */}
@@ -192,6 +192,11 @@ export function QuickSwitcher({ agents, groups, order, recent, current, onPick, 
                           {status ? (
                             <span className={"head-status is-" + status.tone}>
                               <span className="head-status-text">{status.text}</span>
+                            </span>
+                          ) : null}
+                          {alsoWaiting(a, t) ? (
+                            <span className="head-status is-waiting">
+                              <span className="head-status-text">{alsoWaiting(a, t)}</span>
                             </span>
                           ) : null}
                           {here ? <span className="quick-switch-here">{t("switch.current")}</span> : null}
