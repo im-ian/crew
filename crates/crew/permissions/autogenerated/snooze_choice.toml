@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-snooze-choice"
+description = "Enables the snooze_choice command without any pre-configured scope."
+commands.allow = ["snooze_choice"]
+
+[[permission]]
+identifier = "deny-snooze-choice"
+description = "Denies the snooze_choice command without any pre-configured scope."
+commands.deny = ["snooze_choice"]

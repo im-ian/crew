@@ -736,6 +736,8 @@ mod tests {
                 delivery: None,
                 held_until: None,
                 answer_row: None,
+                snoozed_until: None,
+                resurfaced: false,
                 questions: vec![crate::protocol::ChoiceQuestion {
                     question: "Q".into(),
                     header: None,

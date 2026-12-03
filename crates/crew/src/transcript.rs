@@ -1184,6 +1184,26 @@ fn same_pending_question(
     !want.is_empty() && want.iter().all(|t| have.iter().any(|h| h == t))
 }
 
+/// Open, and not put off until later: the user is being asked now.
+pub fn waiting_on_user(card: &ChoiceCard) -> bool {
+    card.state == ChoiceState::Pending && !card.snoozed_until.is_some_and(|until| until > now_ms())
+}
+
+/// Question cards the user put off, by chat and row, with when each comes back.
+pub fn snoozed_choices() -> Vec<(String, String, u64)> {
+    let Ok(map) = chats().lock() else {
+        return Vec::new();
+    };
+    map.iter()
+        .flat_map(|(key, chat)| {
+            chat.messages.iter().filter_map(move |m| {
+                let card = m.choice.as_ref().filter(|c| c.state == ChoiceState::Pending)?;
+                Some((key.clone(), m.id.clone(), card.snoozed_until?))
+            })
+        })
+        .collect()
+}
+
 /// A card is open and waiting for the user's answer.
 pub fn has_pending_choice(agent: &str) -> bool {
     let Ok(map) = chats().lock() else {
@@ -1192,7 +1212,7 @@ pub fn has_pending_choice(agent: &str) -> bool {
     map.get(agent).is_some_and(|chat| {
         chat.messages
             .iter()
-            .any(|m| m.choice.as_ref().is_some_and(|c| c.state == ChoiceState::Pending))
+            .any(|m| m.choice.as_ref().is_some_and(waiting_on_user))
     })
 }
 
@@ -1203,7 +1223,7 @@ pub fn pending_card_title(agent: &str) -> Option<String> {
     map.get(agent)?.messages.iter().rev().find_map(|m| {
         m.choice
             .as_ref()
-            .filter(|c| c.state == ChoiceState::Pending)
+            .filter(|c| waiting_on_user(c))
             .and_then(|c| c.title.clone())
     })
 }

@@ -555,3 +555,42 @@ describe("a question card's compare table", () => {
     expect(host!.querySelector(".choice-picked .choice-label")?.textContent).toBe("새로 짜기추천");
   });
 });
+
+describe("answer later", () => {
+  let n = 0;
+  const card = (over: Partial<ChoiceCardData> = {}): ChoiceCardData => ({
+    id: `later-${++n}`,
+    state: "pending",
+    title: "회고 정하기",
+    questions: [{ question: "회고는 언제?", options: [{ id: "a", label: "목요일 오후" }, { id: "b", label: "금요일 오전" }] }],
+    ...over,
+  });
+
+  it("puts the card off from its head", () => {
+    const onSnooze = vi.fn();
+    mount(<ChoiceCard card={card()} agents={[]} asker={null} onAnswer={vi.fn()} onSnooze={onSnooze} />);
+    click(".choice-later");
+    const rows = [...document.querySelectorAll<HTMLElement>(".snooze-row")];
+    expect(rows.map((r) => r.textContent)).toContain(rows[rows.length - 1].textContent);
+    act(() => rows[0].click());
+    expect(onSnooze).toHaveBeenCalledTimes(1);
+    const [until, when] = onSnooze.mock.calls[0];
+    expect(until).toBeGreaterThan(Date.now());
+    expect(when).toMatch(/오늘|내일/);
+  });
+
+  it("folds to one line while put off, and comes back now", () => {
+    const onSnooze = vi.fn();
+    mount(<ChoiceCard card={card({ snoozed_until: Date.now() + 3_600_000 })} agents={[]} asker={null} onAnswer={vi.fn()} onSnooze={onSnooze} />);
+    expect(host!.querySelector(".choice-card.is-snoozed .choice-title")?.textContent).toBe("회고 정하기");
+    expect(host!.querySelector(".choice-option")).toBeNull();
+    expect(host!.textContent).toContain("에 다시 알려요");
+    click(".choice-status-btn:not(.is-plain)");
+    expect(onSnooze).toHaveBeenCalledWith(null, "");
+  });
+
+  it("says a card is back from being put off", () => {
+    mount(<ChoiceCard card={card({ resurfaced: true })} agents={[]} asker={null} onAnswer={vi.fn()} onSnooze={vi.fn()} />);
+    expect(host!.querySelector(".choice-back-tag")?.textContent).toBe("미뤘던 질문");
+  });
+});

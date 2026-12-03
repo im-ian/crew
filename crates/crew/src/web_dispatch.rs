@@ -45,6 +45,13 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let agent: String = arg(&args, "agent")?;
             ok(crate::desktop::stop_agent(agent)?)
         }
+        "snooze_choice" => {
+            let agent: String = arg(&args, "agent")?;
+            let message_id: String = arg(&args, "messageId")?;
+            let until: Option<u64> = arg(&args, "until")?;
+            let when: String = arg::<Option<String>>(&args, "when")?.unwrap_or_default();
+            ok(crate::desktop::snooze_choice(agent, message_id, until, when)?)
+        }
         "undo_answer" => {
             let agent: String = arg(&args, "agent")?;
             let message_id: String = arg(&args, "messageId")?;
@@ -503,6 +510,7 @@ pub const NAMES: &[&str] = &[
     "approve_agent",
     "answer_choice",
     "undo_answer",
+    "snooze_choice",
     "secret_answer",
     "secret_list",
     "secret_forget",

@@ -93,6 +93,8 @@ import {
 import { firstUnreadId } from "../readCursors";
 import { cardKey } from "../choiceKeys";
 import { followsFrom, koObject, mayGrow, pathOf, shownQuestions } from "../choicePath";
+import { isSnoozed, snoozeWords } from "../snooze";
+import { SnoozeMenu } from "./SnoozeMenu";
 import { isTypingTarget } from "../shortcuts";
 import {
   JUMP_RISE_MS,
@@ -105,7 +107,7 @@ import {
   type JumpFrame,
   type JumpMode,
 } from "../questionJump";
-import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleHelp, FileText, Plus, Reply, X } from "../icons";
+import { Check, ChevronDown, Clock, ChevronLeft, ChevronRight, ChevronUp, CircleHelp, FileText, Plus, Reply, X } from "../icons";
 import { parseFileRef, sameFile, useFileOpen, workDir } from "../fileRef";
 import { splitFilePath } from "./FileView";
 import { Avatar } from "./Avatar";
@@ -861,6 +863,7 @@ export function ChatThread({
                 : undefined
             }
             onUndoAnswer={onAnswerChoice ? () => api.undoAnswer(m.from, m.id) : undefined}
+            onSnooze={onAnswerChoice ? (until, when) => api.snoozeChoice(m.from, m.id, until, when) : undefined}
             answerWaiting={!!m.choice?.answer_row && waitingRows.has(m.choice.answer_row)}
             onCancel={
               revise.cancel && onCancelQueued
@@ -1732,6 +1735,7 @@ function Incoming({
   onApprove,
   onAnswerChoice,
   onUndoAnswer,
+  onSnooze,
   answerWaiting = false,
   onReply,
   onJump,
@@ -1758,6 +1762,7 @@ function Incoming({
     attachments?: AnswerAttach[][],
   ) => void | Promise<void>;
   onUndoAnswer?: () => void | Promise<void>;
+  onSnooze?: (until: number | null, when: string) => void | Promise<void>;
   answerWaiting?: boolean;
   onReply?: (target: ReplyTarget) => void;
   onJump?: (id: string) => void;
@@ -1930,6 +1935,7 @@ function Incoming({
             asker={agent?.id ?? null}
             onAnswer={onAnswerChoice}
             onUndo={onUndoAnswer}
+            onSnooze={onSnooze}
             answerWaiting={answerWaiting}
           />
         ) : null}
@@ -2304,6 +2310,7 @@ export function ChoiceCard({
   asker,
   onAnswer,
   onUndo,
+  onSnooze,
   answerWaiting = false,
 }: {
   card: ChoiceCardData;
@@ -2319,6 +2326,8 @@ export function ChoiceCard({
   ) => void | Promise<void>;
   /** Takes back an answer the daemon still holds. */
   onUndo?: () => void | Promise<void>;
+  /** Puts the card off until a time (`when` in words), or back now with null. */
+  onSnooze?: (until: number | null, when: string) => void | Promise<void>;
   /** The answer went as a message that still waits in the bot's line. */
   answerWaiting?: boolean;
 }) {
@@ -2861,6 +2870,36 @@ export function ChoiceCard({
     );
   }
 
+  // 나중에: put off until a time; the card folds to one line until then.
+  const [snoozeOpen, setSnoozeOpen] = useState(false);
+  const snoozeAnchor = useRef<HTMLButtonElement>(null);
+  const [snoozedWhen, setSnoozedWhen] = useState("");
+  const snoozed = isSnoozed(card);
+  const snoozeMenu = snoozeOpen && onSnooze ? (
+    <SnoozeMenu
+      anchor={snoozeAnchor}
+      onClose={() => setSnoozeOpen(false)}
+      onPick={(until, when) => {
+        setSnoozeOpen(false);
+        setSnoozedWhen(when);
+        void Promise.resolve(onSnooze(until, when)).catch(() => undefined);
+      }}
+    />
+  ) : null;
+  const snoozeButton = (
+    <button
+      type="button"
+      ref={snoozeAnchor}
+      className="choice-later"
+      aria-haspopup="dialog"
+      aria-expanded={snoozeOpen}
+      onClick={() => setSnoozeOpen((v) => !v)}
+    >
+      <Clock size={14} />
+      <span>{t("snooze.later")}</span>
+    </button>
+  );
+
   // An answer being changed is already sent: there is nothing to close.
   const closeButton = editing ? null : (
     <button
@@ -2965,6 +3004,8 @@ export function ChoiceCard({
             {header}
             {open && (q.options || []).length ? <RequiredMark optional={!!q.optional} mixed={mixed} /> : null}
           </div>
+          {first && card.resurfaced && open ? <span className="choice-back-tag">{t("snooze.back")}</span> : null}
+          {first && open && onAnswer && onSnooze && !editing ? snoozeButton : null}
           {first && open && onAnswer && (stacked || !hasFields) ? closeButton : null}
           {first && card.state === "closed" ? (
             <span className="choice-closed">{t("thread.choiceClosed")}</span>
@@ -3291,6 +3332,44 @@ export function ChoiceCard({
     <span className={"choice-left" + (tried ? " is-bad" : "")}>{t("thread.choiceLeft", { n: left })}</span>
   ) : null;
 
+  if (snoozed && onSnooze) {
+    const title = (card.title || questions[0]?.header || questions[0]?.question || "").trim();
+    const back = new Date(card.snoozed_until || 0);
+    const when = snoozedWhen || snoozeWords(back, new Date(), locale);
+    return (
+      <div className="choice-card is-snoozed" ref={cardRef}>
+        <div className="choice-head">
+          <div className="choice-title">{title}</div>
+          <span className="choice-later-tag">
+            <Clock size={12} />
+            {t("snooze.tag")}
+          </span>
+        </div>
+        <div className="choice-status is-quiet">
+          <span className="choice-status-ico is-muted">
+            <Clock size={14} />
+          </span>
+          <span className="choice-status-text">
+            {t("snooze.until", { when })}
+            <small>{t("snooze.untilSub")}</small>
+          </span>
+          <button
+            type="button"
+            ref={snoozeAnchor}
+            className="choice-status-btn is-plain"
+            onClick={() => setSnoozeOpen(true)}
+          >
+            {t("snooze.change")}
+          </button>
+          <button type="button" className="choice-status-btn" onClick={() => void Promise.resolve(onSnooze(null, "")).catch(() => undefined)}>
+            {t("snooze.now")}
+          </button>
+        </div>
+        {snoozeMenu}
+      </div>
+    );
+  }
+
   if (stacked) {
     const behind = Math.min(path.length - pos + (more ? 1 : 0), STACK_BEHIND);
     const summary = (
@@ -3417,6 +3496,7 @@ export function ChoiceCard({
         {viewerEl}
       </div>
       {keysHint}
+      {snoozeMenu}
       </>
     );
   }
@@ -3460,6 +3540,7 @@ export function ChoiceCard({
       {viewerEl}
     </div>
     {keysHint}
+    {snoozeMenu}
     </>
   );
 }
@@ -3475,6 +3556,7 @@ function Bubble({
   onApprove,
   onAnswerChoice,
   onUndoAnswer,
+  onSnooze,
   answerWaiting = false,
   onCancel,
   onEdit,
@@ -3502,6 +3584,7 @@ function Bubble({
     attachments?: AnswerAttach[][],
   ) => void | Promise<void>;
   onUndoAnswer?: () => void | Promise<void>;
+  onSnooze?: (until: number | null, when: string) => void | Promise<void>;
   answerWaiting?: boolean;
   onCancel?: () => void;
   onEdit?: (text: string, reply: ReplyTarget | null) => void;
@@ -3536,6 +3619,7 @@ function Bubble({
         onApprove={onApprove}
         onAnswerChoice={onAnswerChoice}
         onUndoAnswer={onUndoAnswer}
+        onSnooze={onSnooze}
         answerWaiting={answerWaiting}
         onReply={onReply}
         onJump={onJump}

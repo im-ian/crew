@@ -142,6 +142,32 @@ pub fn maybe_status_notify(
     notify("Crew", &body);
 }
 
+pub fn question_due_body(name: &str, lang: &str) -> String {
+    if lang == "en" {
+        format!("{name}'s question you put off is back")
+    } else {
+        format!("{name}의 미뤘던 질문이에요")
+    }
+}
+
+/// A question card the user put off is back: told as a new question is.
+pub fn question_due(agent_id: &str, name: &str, title: &str) {
+    let body = question_due_body(name, &paths::locale());
+    write_focus("agent", agent_id, &body, "question", name);
+    crate::webpush::fan_out(crate::webpush::Notice {
+        agent: agent_id.to_string(),
+        title: name.to_string(),
+        status: body.clone(),
+        preview: crate::webpush::preview_text(title),
+        event: "question",
+    });
+    // Tests never pop a notice on the Mac they run on.
+    if cfg!(test) || paths::ui_is_live() {
+        return;
+    }
+    notify("Crew", &body);
+}
+
 pub fn focus_path() -> PathBuf {
     paths::home_dir().join("pending-focus.json")
 }
