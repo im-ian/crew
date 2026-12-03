@@ -10524,3 +10524,11 @@ textarea.answer-long {
   -webkit-mask: radial-gradient(circle, transparent 5.5px, #000 6px);
   mask: radial-gradient(circle, transparent 5.5px, #000 6px);
 }
+.answer-line-open {
+  border: 0; background: none; padding: 0; color: inherit; font: inherit; cursor: pointer; text-align: center;
+}
+.answer-line-open:hover { color: var(--ink); text-decoration: underline; }
+.answer-modal-body { display: flex; flex-direction: column; gap: var(--space-12, 12px); max-height: 60vh; overflow: auto; }
+.answer-modal-row { display: flex; flex-direction: column; gap: 4px; }
+.answer-modal-q { color: var(--muted); font-size: var(--text-sm); }
+.answer-modal-a { color: var(--ink); white-space: pre-wrap; word-break: break-word; }

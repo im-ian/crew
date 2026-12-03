@@ -822,6 +822,7 @@ export function ChatThread({
       ) : m.answer ? (
         <AnswerLine
           message={m}
+          card={messages.find((x) => x.choice?.answer_row === m.id)?.choice ?? null}
           onSend={revise.cancel && onSendQueued ? () => onSendQueued(m.id) : undefined}
           onCancel={revise.cancel && onCancelQueued ? () => onCancelQueued(m.id) : undefined}
         />

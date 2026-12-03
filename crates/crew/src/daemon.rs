@@ -2253,6 +2253,23 @@ fn undo_answer(agent: &str, message_id: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The user took a card's answer back out of the bot's line: the card is open
+/// again, or it would go on saying the answer went. Only the user's own
+/// cancel; a changed answer takes the old one out itself and answers anew.
+fn reopen_card_of_answer(agent: &str, row: &str) {
+    let found = crate::transcript::messages(agent).into_iter().rev().find(|m| {
+        m.choice
+            .as_ref()
+            .is_some_and(|c| c.answer_row.as_deref() == Some(row))
+    });
+    if let Some(msg) = found {
+        if let Some(mut card) = msg.choice {
+            reopen(&mut card);
+            crate::transcript::set_choice(agent, &msg.id, card);
+        }
+    }
+}
+
 fn reopen(card: &mut crate::protocol::ChoiceCard) {
     card.state = crate::protocol::ChoiceState::Pending;
     card.delivery = None;
@@ -5357,7 +5374,10 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             }],
         },
         Request::CancelQueued { agent, message_id } => match cancel_queued(&agent, &message_id) {
-            Ok(()) => vec![Event::Ok],
+            Ok(()) => {
+                reopen_card_of_answer(&agent, &message_id);
+                vec![Event::Ok]
+            }
             Err(err) => vec![Event::Error {
                 message: err.to_string(),
             }],
@@ -11600,6 +11620,46 @@ EOF"#,
     /// A card answered while the bot works waits in the queue; 바로전송
     /// sends it once, now, and its line stays in the chat (no longer queued,
     /// still the card's answer), so the window can say it went.
+    /// The user cancels a card's answer that waits in the bot's line: the
+    /// line goes, and the card is open again, not saying the answer went.
+    #[test]
+    fn cancelling_a_waiting_answer_opens_its_card_again() {
+        paths::testing::with_home("answer-cancel", || {
+            let bot = test_id("answercancel");
+            let log = paths::home_dir().join("prompts");
+            fake_bot_running(&bot, &hold_when(&log, "일해"));
+            wait_idle(&bot);
+            send_agent(&bot, "일해").unwrap();
+            eventually(Duration::from_secs(10), "the turn did not start", || agent_busy(&bot).unwrap_or(false));
+            let ask = AskQuestion {
+                question: "어느 쪽으로 갈까요?".into(),
+                options: vec!["A".into(), "B".into()],
+                ..AskQuestion::default()
+            };
+            let (choice_id, rx) = start_ask(&bot, &[ask]).unwrap();
+            ask_left(&bot, &choice_id, rx);
+            let card_row = |bot: &str| {
+                crate::transcript::messages(bot)
+                    .into_iter()
+                    .find(|m| m.choice.as_ref().is_some_and(|c| c.id == choice_id))
+                    .unwrap()
+            };
+            answer_choice(&bot, &card_row(&bot).id, vec![vec!["A".into()]], vec![], vec![], false, vec![], vec![]).unwrap();
+            eventually(Duration::from_secs(10), "the answer never queued", || {
+                card_row(&bot).choice.unwrap().delivery == Some(crate::protocol::AnswerDelivery::Queued)
+            });
+            let row = card_row(&bot).choice.unwrap().answer_row.expect("the answer's line");
+            let (shutdown, _) = tokio::sync::watch::channel(false);
+            let out = dispatch(Request::CancelQueued { agent: bot.clone(), message_id: row.clone() }, &shutdown);
+            assert!(matches!(&out[..], [Event::Ok]), "{out:?}");
+            let card = card_row(&bot).choice.unwrap();
+            assert_eq!(card.state, crate::protocol::ChoiceState::Pending);
+            assert_eq!((card.delivery, card.answer_row), (None, None));
+            assert!(crate::transcript::messages(&bot).iter().all(|m| m.id != row));
+            remove_agent(&bot).unwrap();
+        });
+    }
+
     #[test]
     fn a_queued_card_answer_sent_now_reaches_the_bot_once_and_stays() {
         paths::testing::with_home("answer-now", || {
