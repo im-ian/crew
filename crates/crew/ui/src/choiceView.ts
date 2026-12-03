@@ -1,4 +1,4 @@
-import type { ChoiceOption, ChoiceQuestion } from "./types";
+import type { ChoiceField, ChoiceOption, ChoiceQuestion } from "./types";
 
 export function shortLabels(options: ChoiceOption[]): boolean {
   return options.every((o) => (o.label || "").trim().length <= 3);
@@ -55,6 +55,17 @@ export type Need = "pick" | number;
  * attached), and every field filled. `values` are as they would be sent, a
  * typed field's default already in.
  */
+/**
+ * Whether an input may stay empty. Marked `--required` or `--optional`, as
+ * marked. Unmarked, an input beside options is extra (the pick answers the
+ * question) and may stay empty; one on a question with no options has to be
+ * filled. Older cards read the same way.
+ */
+export function fieldOptional(q: ChoiceQuestion, f: ChoiceField): boolean {
+  if (f.required) return false;
+  return !!f.optional || (q.options || []).length > 0;
+}
+
 export function missingOf(
   q: ChoiceQuestion,
   picks: string[] = [],
@@ -65,7 +76,7 @@ export function missingOf(
   const need: Need[] = [];
   if ((q.options || []).length && !q.optional && !picks.length && !other.trim() && !files) need.push("pick");
   (q.fields || []).forEach((f, fi) => {
-    if (!f.optional && !(values[fi] || "").trim()) need.push(fi);
+    if (!fieldOptional(q, f) && !(values[fi] || "").trim()) need.push(fi);
   });
   return need;
 }
@@ -77,7 +88,7 @@ export function missingOf(
 export function marksRequired(questions: ChoiceQuestion[]): boolean {
   const optional = questions.flatMap((q) => [
     ...((q.options || []).length ? [!!q.optional] : []),
-    ...(q.fields || []).map((f) => !!f.optional),
+    ...(q.fields || []).map((f) => fieldOptional(q, f)),
   ]);
   return optional.includes(true) && optional.includes(false);
 }

@@ -9,6 +9,7 @@ import {
   dropChoiceDraft,
   keepChoiceDraft,
   marksRequired,
+  fieldOptional,
   missingOf,
   offersSelectAll,
   otherBadge,
@@ -180,10 +181,19 @@ describe("missingOf", () => {
     question: "배포",
     options: [{ id: "A", label: "dev" }],
     fields: [
-      { id: "b", label: "브랜치", value: "" },
+      { id: "b", label: "브랜치", value: "", required: true },
       { id: "m", label: "메모", value: "", optional: true },
     ],
   };
+
+  it("lets an unmarked input beside options stay empty, and needs one on its own", () => {
+    const beside: ChoiceQuestion = { question: "키", options: [{ id: "A", label: "그대로" }], fields: [{ id: "k", label: "새 Key ID", value: "" }] };
+    expect(missingOf(beside, ["A"], [""])).toEqual([]);
+    expect(fieldOptional(beside, beside.fields![0])).toBe(true);
+    const alone: ChoiceQuestion = { question: "이름", options: [], fields: [{ id: "n", label: "이름", value: "" }] };
+    expect(missingOf(alone, [], [""])).toEqual([0]);
+    expect(fieldOptional(alone, alone.fields![0])).toBe(false);
+  });
 
   it("needs a pick and every field that is not optional", () => {
     expect(missingOf(q)).toEqual(["pick", 0]);

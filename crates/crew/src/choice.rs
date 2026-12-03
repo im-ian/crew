@@ -328,6 +328,18 @@ fn parse_cli_input(raw: &str, i: usize) -> Option<ChoiceField> {
 const NO_ANSWER: &str = "(no answer)";
 
 /// What a question or input the bot let the user leave empty (`--optional`)
+/// Whether an input may stay empty. Marked `--required` or `--optional`, as
+/// marked. Unmarked, an input beside options is extra (the pick answers the
+/// question) and may stay empty; one on a question with no options is the
+/// answer, so it has to be filled. Older cards, made before `required`, read
+/// the same way.
+pub fn field_optional(q: &ChoiceQuestion, f: &ChoiceField) -> bool {
+    if f.spec.required {
+        return false;
+    }
+    f.spec.optional || !q.options.is_empty()
+}
+
 /// reads as when they did.
 const LEFT_EMPTY: &str = "(비움)";
 
@@ -356,7 +368,7 @@ fn format_answer_inner(card: &ChoiceCard, mask: bool) -> String {
         let fields: Vec<String> = q
             .fields
             .iter()
-            .filter(|f| filled && (f.spec.optional || !f.value.trim().is_empty()))
+            .filter(|f| filled && (field_optional(q, f) || !f.value.trim().is_empty()))
             .flat_map(|f| match f.value.trim().is_empty() {
                 true => vec![format!("{}: {LEFT_EMPTY}", f.label)],
                 false => field_answer(f, mask),
@@ -373,7 +385,7 @@ fn format_answer_inner(card: &ChoiceCard, mask: bool) -> String {
         if labels.is_empty() && fields.is_empty() {
             // A form whose every input may stay empty may stay empty too.
             let optional = q.optional
-                || (q.options.is_empty() && !q.fields.is_empty() && q.fields.iter().all(|f| f.spec.optional));
+                || (q.options.is_empty() && !q.fields.is_empty() && q.fields.iter().all(|f| field_optional(q, f)));
             match attached {
                 Some(a) => lines.push(format!("{} → {a}", q.question)),
                 None if optional => lines.push(format!("{} → {LEFT_EMPTY}", q.question)),
@@ -1172,6 +1184,33 @@ fn ids_consecutive(opts: &[ChoiceOption]) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    /// An input beside options is extra unless marked required; on its own
+    /// it is the answer. An older card with neither mark reads the same way.
+    #[test]
+    fn an_input_beside_options_may_stay_empty_unless_required() {
+        let field = |optional: bool, required: bool| ChoiceField {
+            id: "i1".into(),
+            label: "새 Key ID".into(),
+            value: String::new(),
+            secret: false,
+            spec: InputSpec { optional, required, ..InputSpec::default() },
+        };
+        let mut q = ChoiceQuestion {
+            question: "키?".into(),
+            options: vec![ChoiceOption { id: "a".into(), label: "그대로".into(), description: None, image: None, recommended: false, fields: vec![] }],
+            ..serde_json::from_str::<ChoiceQuestion>(r#"{"question":"x"}"#).unwrap()
+        };
+        assert!(field_optional(&q, &field(false, false)));
+        assert!(!field_optional(&q, &field(false, true)));
+        q.options.clear();
+        assert!(!field_optional(&q, &field(false, false)));
+        assert!(field_optional(&q, &field(true, false)));
+        // The old card, before `required`, from its JSON.
+        let old: ChoiceField = serde_json::from_str(r#"{"id":"i1","label":"새 Key ID"}"#).unwrap();
+        assert!(!old.spec.required);
+    }
+
     use super::*;
 
     /// A one-question card with one field of `kind` holding `value`.
