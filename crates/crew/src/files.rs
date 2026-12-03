@@ -205,14 +205,19 @@ fn read_text_capped(raw: &str, cap: u64) -> Result<TextFile, String> {
 mod tests {
     use super::*;
 
+    /// A folder no other test has: the clock alone is not enough, since two
+    /// tests starting in the same microsecond got one folder and one test
+    /// removed the other's files.
     fn dir() -> PathBuf {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let d = std::env::temp_dir().join(format!(
-            "crew-files-{}-{}",
+            "crew-files-{}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_nanos())
-                .unwrap_or(0)
+                .unwrap_or(0),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&d).unwrap();
         d.canonicalize().unwrap()
