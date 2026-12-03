@@ -4665,12 +4665,27 @@ button.choice-option:active:not(:disabled) .choice-badge {
   /* A draft that gets longer takes room from the picture, and gives it back, in one smooth step. */
   transition: padding-bottom 0.2s var(--ease-out);
 }
-/* The window's chat bar rides over the scrim, where it already is. The bar
-   behind it clears so the pill floats on the dimmed window. */
+/* The window's chat bar rides over the scrim, and the bar behind it clears
+   so the pill floats on the dimmed window. */
 html:has(.img-preview.has-composer) .chat-split > .composer:not(.split-standin) {
   position: relative;
   z-index: 85;
   background: transparent;
+}
+/* On a computer it also moves to the window's middle, the axis the tools,
+   the picture and its name are on, at the width it had (read by MediaPreview
+   before it moves; a split half's narrow bar gets a readable 480px), and no
+   wider than the picture's room. It goes back to its column when the preview
+   closes. A phone's bar is already the screen wide. */
+@media (min-width: 641px) and (not ((hover: none) and (max-height: 500px))) {
+  html:has(.img-preview.has-composer) .chat-split > .composer:not(.split-standin) {
+    position: fixed;
+    left: 50%;
+    bottom: 0;
+    transform: translateX(-50%);
+    box-sizing: border-box;
+    width: min(max(var(--preview-composer-w, 100%), 480px), calc(100vw - 56px));
+  }
 }
 /* A mention or + menu pops up out of the bar, into the picture. It has to paint over the scrim. */
 html:has(.img-preview.has-composer) :is(.mention-menu, .plus-menu) {
