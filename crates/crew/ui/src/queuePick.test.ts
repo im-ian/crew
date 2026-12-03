@@ -60,3 +60,14 @@ describe("waitingEdit", () => {
     expect(waitingEdit("그냥", [], t)).toEqual({ body: "그냥", reply: null });
   });
 });
+
+describe("waitingEdit of a reply to a picture", () => {
+  it("opens it with the picture's quote on it, to be sent as it was", () => {
+    const t = makeT("ko", "나", false) as TFn;
+    const text = "[crew reply:pic-1 from:picture]\n/Users/me/a.png\n\n여기 고쳐 줘";
+    expect(waitingEdit(text, [], t)).toEqual({
+      body: "여기 고쳐 줘",
+      reply: { id: "pic-1", from: "picture", who: "", text: "/Users/me/a.png" },
+    });
+  });
+});

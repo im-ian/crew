@@ -26,7 +26,7 @@ import {
 } from "../imageZoom";
 import { fileName, type MediaKind } from "../markdown";
 import { isTypingTarget } from "../shortcuts";
-import { setPreviewNote } from "../previewNote";
+import { setPreviewSubject } from "../previewNote";
 import { isWeb } from "../web";
 import { useT } from "../LocaleContext";
 import { Check, Copy, Download, ExternalLink, RotateCcw, RotateCw, Scan } from "../icons";
@@ -258,10 +258,11 @@ export function MediaPreview({
   }, []);
   // The chat bar asks for a note about this file while it is open.
   const fileLabel = shot ? (shot.path ? fileName(shot.path) : shot.alt) : "";
+  const fileRef = shot ? (shot.path ?? (/^https?:\/\//i.test(shot.src) ? shot.src : shot.alt)) : "";
   useEffect(() => {
-    setPreviewNote(fileLabel);
-    return () => setPreviewNote(null);
-  }, [fileLabel]);
+    setPreviewSubject({ name: fileLabel, ref: fileRef });
+    return () => setPreviewSubject(null);
+  }, [fileLabel, fileRef]);
   const zoom = useImageZoom(shot?.kind === "image" ? shot.src : null, stageRef, imgRef, turnedRef);
   useEffect(() => {
     closeRef.current?.focus();
