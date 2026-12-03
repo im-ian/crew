@@ -805,3 +805,38 @@ describe("an answered card shown read only (the answer line's modal)", () => {
     expect(host!.textContent).not.toContain("이제 고칠 수 없어요");
   });
 });
+
+describe("an answered one-question card", () => {
+  const one: ChoiceCardData = {
+    id: "ask-10",
+    state: "answered",
+    questions: [
+      {
+        question: "어느 쪽?",
+        options: [
+          { id: "A", label: "첫째" },
+          { id: "B", label: "둘째" },
+          { id: "C", label: "셋째" },
+        ],
+        selected: ["B"],
+      },
+    ],
+  };
+
+  it("keeps only the pick in the chat", () => {
+    mount(<ChoiceCard card={one} agents={[]} asker={null} />);
+    const text = host!.textContent ?? "";
+    expect(text).toContain("둘째");
+    expect(text).not.toContain("첫째");
+    expect(text).not.toContain("셋째");
+  });
+
+  it("shows every option with the pick marked when asked to (the answer's modal)", () => {
+    mount(<ChoiceCard card={one} agents={[]} asker={null} showAllOptions />);
+    const text = host!.textContent ?? "";
+    for (const label of ["첫째", "둘째", "셋째"]) expect(text).toContain(label);
+    const on = [...host!.querySelectorAll(".choice-option.is-on")].map((el) => el.textContent ?? "");
+    expect(on).toHaveLength(1);
+    expect(on[0]).toContain("둘째");
+  });
+});
