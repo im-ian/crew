@@ -91,13 +91,11 @@ describe("orientCanvas", () => {
 });
 
 describe("composerInset", () => {
-  it("keeps the bar that sits on the bottom edge", () => {
-    expect(composerInset({ bottom: 800 }, { top: 700, bottom: 800 })).toBe(100);
-  });
-
-  it("leaves a bar in the middle of a split covered", () => {
-    expect(composerInset({ bottom: 800 }, { top: 300, bottom: 400 })).toBe(0);
-    expect(composerInset({ bottom: 800 }, null)).toBe(0);
+  it("is the height of the bar, which sits on the window's bottom edge while the preview is open", () => {
+    expect(composerInset({ top: 700, bottom: 800 })).toBe(100);
+    // Whichever half of a split it was under, it is lifted to the bottom, so it takes its own height.
+    expect(composerInset({ top: 300, bottom: 400 })).toBe(100);
+    expect(composerInset(null)).toBe(0);
   });
 });
 
@@ -271,6 +269,31 @@ describe("the picture preview", () => {
     const preview = document.querySelector(".img-preview") as HTMLElement;
     expect(preview.classList.contains("has-composer")).toBe(true);
     expect(preview.style.getPropertyValue("--preview-composer")).toBe("100px");
+    // The width the bar had is kept for when it moves to the middle, and let go on close.
+    expect(document.documentElement.style.getPropertyValue("--preview-composer-w")).toBe("800px");
+    act(() => root?.render(<div />));
+    expect(document.documentElement.style.getPropertyValue("--preview-composer-w")).toBe("");
+  });
+
+  it("lifts the bar of a split's top half too, which now sits at the bottom whichever half it was under", () => {
+    host = document.createElement("div");
+    host.id = "root";
+    const split = document.createElement("div");
+    split.className = "chat-split";
+    const composer = document.createElement("form");
+    composer.className = "composer";
+    split.appendChild(composer);
+    const mountPoint = document.createElement("div");
+    host.append(split, mountPoint);
+    document.body.appendChild(host);
+    vi.spyOn(composer, "getBoundingClientRect").mockReturnValue(box(300, 400));
+    root = createRoot(mountPoint);
+    act(() => {
+      root?.render(<MediaPreview shots={[shot]} start={0} onClose={() => {}} />);
+    });
+    const preview = document.querySelector(".img-preview") as HTMLElement;
+    expect(preview.classList.contains("has-composer")).toBe(true);
+    expect(preview.style.getPropertyValue("--preview-composer")).toBe("100px");
   });
 
   it("names the file under the picture, from its path or else its alt, and asks the chat bar about it", () => {
@@ -319,6 +342,24 @@ describe("the preview's layer", () => {
     const lift = rule("html:has(.img-preview.has-composer) .chat-split > .composer:not(.split-standin)");
     expect(lift).toContain("position: relative;");
     expect(lift).toMatch(/z-index: (8[1-9]|9\d);/);
+  });
+
+  it("puts the chat bar on the same middle axis as the tools, the picture and its name", () => {
+    // The overlay centres its rows on the window's middle...
+    const overlay = rule(".img-preview");
+    expect(overlay).toContain("justify-items: center;");
+    expect(overlay).toContain("inset: 0;");
+    // ...and on a computer the bar is moved to that middle, at the width it had.
+    const at = css.indexOf("@media (min-width: 641px) and (not ((hover: none) and (max-height: 500px))) {");
+    expect(at).toBeGreaterThan(-1);
+    const block = css.slice(at, css.indexOf("\n}\n", at));
+    expect(block).toContain("html:has(.img-preview.has-composer) .chat-split > .composer:not(.split-standin)");
+    expect(block).toContain("position: fixed;");
+    expect(block).toContain("left: 50%;");
+    expect(block).toContain("transform: translateX(-50%);");
+    expect(block).toContain("width: min(max(var(--preview-composer-w, 100%), 480px), calc(100vw - 56px));");
+    // The window's middle is the overlay's padding box, with the same 28px at each side.
+    expect(overlay).toMatch(/padding: 16px 28px /);
   });
 
   it("keeps the mention and + menus over the picture", () => {

@@ -65,17 +65,14 @@ function openOut(shot: Shot) {
 }
 
 /**
- * How far the preview stops above the window's bottom, so the chat bar stays
- * in view. A composer that is not sitting on that edge (the top half of a
- * split) is left covered: lifting the whole preview to it would hide the
- * lower half.
+ * How much room the chat bar takes at the bottom of the window while a
+ * preview is open: the bar is lifted over the scrim, centred and on the
+ * bottom edge whichever half of a split it belongs to, so the picture keeps
+ * its own height clear of it. Zero when the page has no bar.
  */
-export function composerInset(
-  frame: { bottom: number },
-  composer: { top: number; bottom: number } | null,
-): number {
-  if (!composer || composer.bottom < frame.bottom - 8) return 0;
-  return Math.max(0, Math.round(frame.bottom - composer.top));
+export function composerInset(composer: { top: number; bottom: number } | null): number {
+  if (!composer) return 0;
+  return Math.max(0, Math.round(composer.bottom - composer.top));
 }
 
 /**
@@ -182,6 +179,7 @@ export function MediaPreview({
   const t = useT();
   const closeRef = useRef<HTMLButtonElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  const keptWidth = useRef<number | null>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const [index, setIndex] = useState(start);
   // A later `start` is another thumbnail. Arrow keys move `index` only, so a
@@ -220,16 +218,25 @@ export function MediaPreview({
       () => {},
     );
   }, [shot, quarters]);
-  // The chat bar is lifted over the scrim (styles.css) and stays where it is,
-  // so a note about the picture can be typed without closing it. The picture
+  // The chat bar is lifted over the scrim and moved to the window's middle
+  // (styles.css), the one axis the tools, the picture and its name sit on, so
+  // a note about the picture can be typed without closing it. It keeps the
+  // width it had (`--preview-composer-w`, read before it moves). The picture
   // gives the bar the room it takes, and gives it back as the draft shrinks.
   useEffect(() => {
     const composer = document.querySelector<HTMLElement>(".chat-split > .composer:not(.split-standin)");
     const frame = document.getElementById("root") ?? document.documentElement;
+    const root = document.documentElement;
+    // Read once, before the bar is moved: afterwards its width is the one this
+    // sets. A second run of this effect (React's checks) keeps the first read.
+    if (composer && keptWidth.current == null && !stageRef.current?.classList.contains("has-composer")) {
+      keptWidth.current = Math.round(composer.getBoundingClientRect().width);
+    }
+    if (keptWidth.current != null) root.style.setProperty("--preview-composer-w", `${keptWidth.current}px`);
     const apply = () => {
       const stage = stageRef.current;
       if (!stage) return;
-      const inset = composerInset(frame.getBoundingClientRect(), composer?.getBoundingClientRect() ?? null);
+      const inset = composerInset(composer?.getBoundingClientRect() ?? null);
       stage.style.setProperty("--preview-composer", `${inset}px`);
       stage.classList.toggle("has-composer", inset > 0);
     };
@@ -243,6 +250,7 @@ export function MediaPreview({
     vv?.addEventListener("scroll", apply);
     return () => {
       ro.disconnect();
+      root.style.removeProperty("--preview-composer-w");
       window.removeEventListener("resize", apply);
       vv?.removeEventListener("resize", apply);
       vv?.removeEventListener("scroll", apply);
