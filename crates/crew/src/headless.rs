@@ -1244,7 +1244,7 @@ fn run_turn(
         result
     };
     // A balance that ran out is said as such, not as the CLI's "Internal error".
-    let result = say_balance(result, &program);
+    let result = say_balance(result);
     if on_fallback {
         let (failed, hold) = show_result(&session, result);
         close_turn(&session, generation, turn, failed, hold);
@@ -1393,7 +1393,10 @@ fn show_outcome_error(session: &Arc<HeadlessSession>, outcome: &TurnOutcome) {
         .map(strip_tui_noise)
         .filter(|err| !err.is_empty());
     if let Some(err) = error {
-        if outcome.got_text {
+        if outcome.crew_line {
+            crate::daemon::note_turn_failed(&session.id, true);
+            crate::transcript::push_system(&session.id, "crew", &err, None);
+        } else if outcome.got_text {
             // After the answer, such as grok stopping the CI watch it
             // said it would report on. Silence read as still watching.
             let row = crate::transcript::push_system(&session.id, "crew", &err, None);
@@ -1514,25 +1517,39 @@ fn note_limit_hit(program: &str, result: &anyhow::Result<TurnOutcome>) -> crate:
 }
 
 /// A turn that said nothing because the account's balance ran out: its error
-/// becomes the line that says so and what to do, in place of the CLI's own
+/// becomes Crew's line that no AI could go on, in place of the CLI's own
 /// ("Internal error: {…402…}"). Anything else is left as it was.
-fn say_balance(result: anyhow::Result<TurnOutcome>, program: &str) -> anyhow::Result<TurnOutcome> {
+fn say_balance(result: anyhow::Result<TurnOutcome>) -> anyhow::Result<TurnOutcome> {
     match result {
-        Ok(mut outcome)
+        Ok(outcome)
             if !outcome.got_text
                 && outcome.error.as_deref().is_some_and(crate::fallback::is_balance_error) =>
         {
-            outcome.error = Some(crate::fallback::balance_note(&crate::paths::locale(), program));
-            Ok(outcome)
+            Ok(none_free(outcome.session_id))
         }
         other => other,
     }
 }
 
+/// The turn no AI could run: a failed turn whose error is Crew's line.
+fn none_free(session_id: Option<String>) -> TurnOutcome {
+    TurnOutcome {
+        session_id,
+        got_text: false,
+        error: Some(crate::fallback::none_free_note(&crate::paths::locale()).to_string()),
+        crew_line: true,
+        compacted: false,
+        watched: Vec::new(),
+        subagents: false,
+    }
+}
+
 /// Runs the turn on the AIs after the bot's own, in the list's order, until
 /// one is not out of its limit. Each says so above its answer. None when the
-/// list has no other AI to try; `say_none` notes that when the bot's own CLI
-/// has already failed.
+/// list has no other AI to try, or none was free and the bot's own CLI may
+/// still try (`say_none` false). When every one tried ran out, or none was
+/// free after the bot's own CLI failed, the turn ends on Crew's line that no
+/// AI could go on.
 #[allow(clippy::too_many_arguments)]
 fn run_on_fallback(
     session: &Arc<HeadlessSession>,
@@ -1554,7 +1571,7 @@ fn run_on_fallback(
     let locale = crate::paths::locale();
     let mut from = cfg.binary_name();
     let mut from_limit = limit;
-    let mut last = None;
+    let mut tried = false;
     for (_, fb) in candidates {
         let program = fb.binary_name();
         if crate::fallback::limited(&program).is_some() {
@@ -1584,14 +1601,12 @@ fn run_on_fallback(
             return Some(result);
         }
         from_limit = note_limit_hit(&program, &result);
-        last = Some(say_balance(result, &program));
+        tried = true;
         from = program;
     }
-    if last.is_none() && say_none {
-        let note = crate::fallback::none_free_note(&locale, &from);
-        crate::transcript::push_system(&session.id, "crew", &note, None);
-    }
-    last
+    // Every AI tried ran out too, or none was free when the bot's own CLI
+    // already failed: the turn ends on the line that no AI could go on.
+    (tried || say_none).then(|| Ok(none_free(None)))
 }
 
 /// One turn on `fb`, a copy of the bot with another AI's command: a fresh
@@ -1844,6 +1859,8 @@ struct TurnOutcome {
     session_id: Option<String>,
     got_text: bool,
     error: Option<String>,
+    /// The error is Crew's own line, shown as one rather than as the answer.
+    crew_line: bool,
     /// The CLI compacted the session during this turn.
     compacted: bool,
     /// What the CLI still ran after its reply when it exited.
@@ -2127,6 +2144,7 @@ fn spawn_and_stream(
         session_id: state.session_id,
         got_text: state.got_text,
         error,
+        crew_line: false,
         compacted: state.compacted,
         watched,
         subagents: false,

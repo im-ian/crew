@@ -7,6 +7,10 @@ describe("routineSwitchName", () => {
       "노션 이슈 처리",
     );
     expect(routineSwitchName("‘아침’ 루틴을 켰습니다.")).toBe("아침");
+    expect(routineSwitchName("‘아침’ 루틴을 켰어요.")).toBe("아침");
+    expect(routineSwitchName("‘노션 이슈 처리’ 루틴을 껐어요.")).toBe(
+      "노션 이슈 처리",
+    );
     expect(routineSwitchName("Turned off the “Notion issues” routine.")).toBe(
       "Notion issues",
     );

@@ -911,9 +911,9 @@ fn finish_halted_turn(id: &str) {
 
 fn unheard_line() -> &'static str {
     if crate::paths::locale() == "en" {
-        "The CLI is not responding."
+        "The bot did not respond."
     } else {
-        "CLI가 응답하지 않습니다"
+        "봇이 응답하지 않았어요."
     }
 }
 
@@ -942,21 +942,16 @@ pub(crate) fn retry_unheard(id: &str, flight: headless::InFlight) {
         park_unheard_again(id, flight);
         return;
     }
-    let line = if crate::paths::locale() == "en" {
-        "The CLI did not answer in its last session. Sending again in a new one."
-    } else {
-        "CLI가 이전 세션에서 응답하지 않아 새 세션으로 다시 보냅니다"
-    };
-    send_again_on_new_session(id, flight, line);
+    send_again_on_new_session(id, flight, "did not answer in its last session");
 }
 
-/// The prompt goes back to the front, ready to start again on a new session,
-/// and the chat says why.
-fn send_again_on_new_session(id: &str, flight: headless::InFlight, line: &str) {
+/// The prompt goes back to the front, ready to start again on a new session.
+/// The chat says nothing: the user sees the same turn go on. crew.log says why.
+fn send_again_on_new_session(id: &str, flight: headless::InFlight, why: &str) {
+    eprintln!("[crew] {id}: the CLI {why}, sending again in a new session");
     requeue_unanswered(id, flight);
     unpark_prefix(id);
     finish_halted_turn(id);
-    crate::transcript::push_system(id, "crew", line, None);
 }
 
 /// Whether a prompt whose session the CLI could not open may go again. Once
@@ -970,28 +965,18 @@ pub(crate) fn claim_lost_retry(id: &str, msg_ids: &[String], text: &str) -> bool
 /// front to start again on a new session. What waits on this turn keeps
 /// waiting: it is the same turn, sent again.
 pub(crate) fn retry_lost_session(id: &str, flight: headless::InFlight) {
-    let line = if crate::paths::locale() == "en" {
-        "The CLI could not open its last session. Sending again in a new one."
-    } else {
-        "CLI가 이전 세션을 열지 못해 새 세션으로 다시 보냅니다"
-    };
-    send_again_on_new_session(id, flight, line);
+    send_again_on_new_session(id, flight, "could not open its last session");
 }
 
 /// The turn failed on a transient error with nothing said, and gave its
 /// prompt back with the retry claimed. It goes again from the front, on the
 /// same session. What waits on this turn keeps waiting: it is the same turn.
 pub(crate) fn retry_failed_turn(id: &str, flight: headless::InFlight, error: &str) {
-    let error = error_line(error);
-    let line = if crate::paths::locale() == "en" {
-        format!("The CLI hit an error that may pass. Sending once more: {error}")
-    } else {
-        format!("CLI가 일시 오류를 냈어요. 한 번 다시 보내요: {error}")
-    };
+    // The chat says nothing: the user sees the same turn go on.
+    eprintln!("[crew] {id}: the CLI hit an error that may pass, sending once more: {}", error_line(error));
     requeue_unanswered(id, flight);
     unpark_prefix(id);
     finish_halted_turn(id);
-    crate::transcript::push_system(id, "crew", &line, None);
 }
 
 /// The one retry was used. Leave the prompt parked and say so once.
@@ -3645,12 +3630,19 @@ fn undelivered(from: &str, to: &str, err: &anyhow::Error) {
     if !known_agent(from) {
         return;
     }
-    let line = if crate::paths::locale() == "en" {
-        format!("A crew tell to @{to} could not be delivered: {err}")
+    crate::transcript::push_system(from, "crew", &undelivered_line(to, &err.to_string()), None);
+}
+
+/// A message that could not reach `to`, and on the next line why.
+fn undelivered_line(to: &str, why: &str) -> String {
+    let name = agent_config(to)
+        .map(|cfg| cfg.display_name().to_string())
+        .unwrap_or_else(|| to.to_string());
+    if crate::paths::locale() == "en" {
+        format!("Could not deliver the message to {name}.\n{why}")
     } else {
-        format!("@{to} 에게 보낸 crew tell을 전달하지 못했어요: {err}")
-    };
-    crate::transcript::push_system(from, "crew", &line, None);
+        format!("{name}에게 메시지를 전달하지 못했어요.\n{why}")
+    }
 }
 
 /// A tell the relay rules held back. `relay_check` already said so in both
@@ -4680,17 +4672,17 @@ fn resume_prompt(turn: &SavedTurn) -> String {
 
 fn resumed_line(locale: &str) -> &'static str {
     if locale == "en" {
-        "Crew restarted during this turn. Sending it again to pick up where it stopped."
+        "Crew shut down and the work was cut off. It carries on from where it stopped."
     } else {
-        "Crew가 다시 켜지면서 끊긴 작업을 이어서 하도록 다시 보냈어요"
+        "Crew가 종료되어 작업이 끊겼었어요. 끊긴 부분부터 이어서 진행할게요."
     }
 }
 
 fn gave_up_line(locale: &str) -> &'static str {
     if locale == "en" {
-        "Crew restarted during this turn several times in a row, so it is not sent again."
+        "Crew shut down too often, so the work was not resumed. Say so to resume it."
     } else {
-        "Crew가 다시 켜질 때마다 끊긴 작업이라 더는 다시 보내지 않아요"
+        "Crew가 자주 종료되어 작업을 재개하지 않았어요. 작업을 재개하려면 말씀해 주세요."
     }
 }
 
@@ -4947,12 +4939,10 @@ fn restart_watch_text(what: &[String]) -> String {
     )
 }
 
+/// Said the same way as a turn sent on after a restart: to the user it is
+/// the same work going on.
 fn restart_watch_line(locale: &str) -> &'static str {
-    if locale == "en" {
-        "Crew restarted and stopped this bot's background work. Waking it once to check on it."
-    } else {
-        "Crew가 다시 켜지면서 이 봇의 백그라운드 작업이 멈춰, 확인하도록 한 번 깨웠어요"
-    }
+    resumed_line(locale)
 }
 
 /// The one turn a bot gets after a restart ended the background work its last
@@ -6594,7 +6584,7 @@ fn tick_held() {
     for (agent, held) in due {
         if let Err(err) = send_user_line(&agent, &held.text, &held.text, false, false, Some(&held.id)) {
             eprintln!("[crew] held line for {agent}: {err:#}");
-            let note = format!("전달하지 못한 메시지예요: {} ({err})", held.text);
+            let note = undelivered_line(&agent, &format!("{err:#}"));
             crate::transcript::push_system(&agent, "crew", &note, None);
         }
     }
@@ -7886,8 +7876,8 @@ fn note_routine_switch(id: &str, name: &str, enabled: bool) {
     let line = match (crate::paths::locale() == "en", enabled) {
         (true, true) => format!("Turned on the “{name}” routine."),
         (true, false) => format!("Turned off the “{name}” routine."),
-        (false, true) => format!("‘{name}’ 루틴을 켰습니다."),
-        (false, false) => format!("‘{name}’ 루틴을 껐습니다."),
+        (false, true) => format!("‘{name}’ 루틴을 켰어요."),
+        (false, false) => format!("‘{name}’ 루틴을 껐어요."),
     };
     let msg = crate::transcript::push_system(id, "crew", &line, None);
     let note = crate::protocol::system_envelope(&format!(
@@ -8850,7 +8840,7 @@ mod daemon_tests {
             assert!(said().is_empty(), "a CLI pause says nothing");
             flip(true, true);
             flip(true, true); // already on, so nothing moved
-            assert_eq!(said(), ["‘아침’ 루틴을 켰습니다."]);
+            assert_eq!(said(), ["‘아침’ 루틴을 켰어요."]);
 
             configs().lock().unwrap().remove(&bot);
             crate::transcript::drop_agent(&bot);
@@ -10019,10 +10009,10 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
             });
             wait_idle(&worker);
             assert!(
-                crate::transcript::messages(&worker)
+                !crate::transcript::messages(&worker)
                     .iter()
                     .any(|m| m.role == Role::System && m.text.contains("Internal server error")),
-                "the retry was not said"
+                "the retry was said in the chat"
             );
             let rows: Vec<_> = crate::transcript::messages(&asker)
                 .into_iter()
@@ -10347,7 +10337,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
             eventually(Duration::from_secs(5), "the stall was not reported", || {
                 crate::transcript::messages(&bot)
                     .iter()
-                    .any(|m| m.role == Role::System && m.text == "CLI가 응답하지 않습니다")
+                    .any(|m| m.role == Role::System && m.text == "봇이 응답하지 않았어요.")
             });
             assert_eq!(queued_text(&bot), ["하나"]);
             assert!(!agent_busy(&bot).unwrap(), "the stall left the bot working");
@@ -10435,10 +10425,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
                     .any(|m| m.text.contains("No conversation found")),
                 "the lost session's error reached the chat"
             );
-            assert!(system_said(
-                &bot,
-                "CLI가 이전 세션을 열지 못해 새 세션으로 다시 보냅니다"
-            ));
+            assert!(crew_lines(&bot).is_empty(), "{:?}", crew_lines(&bot));
             assert!(!turn_failed(&bot));
             assert_ne!(
                 headless::load_session(&bot).as_deref(),
@@ -10472,10 +10459,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
             std::thread::sleep(Duration::from_millis(300));
             let sent = fs::read_to_string(&log).unwrap();
             assert_eq!(sent.matches("하나").count(), 1, "{sent}");
-            assert!(!system_said(
-                &bot,
-                "CLI가 이전 세션을 열지 못해 새 세션으로 다시 보냅니다"
-            ));
+            assert!(crew_lines(&bot).is_empty(), "{:?}", crew_lines(&bot));
             remove_agent(&bot).unwrap();
         });
     }
@@ -10543,6 +10527,15 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
             .any(|m| m.role == Role::System && m.text == line)
     }
 
+    /// The lines Crew itself put in the bot's chat.
+    fn crew_lines(id: &str) -> Vec<String> {
+        crate::transcript::messages(id)
+            .iter()
+            .filter(|m| m.role == Role::System && m.from == "crew")
+            .map(|m| m.text.clone())
+            .collect()
+    }
+
     /// A resumed session that never answers (grok waiting on a background task
     /// its last process left) hangs every later resume too. The watch drops
     /// that session and sends the same prompt once more on a new one.
@@ -10569,11 +10562,8 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
             assert_eq!(tries.len(), 2, "{sent}");
             assert!(tries[0].starts_with("resume:"), "{sent}");
             assert!(tries[1].starts_with("fresh:"), "{sent}");
-            assert!(system_said(
-                &bot,
-                "CLI가 이전 세션에서 응답하지 않아 새 세션으로 다시 보냅니다"
-            ));
-            assert!(!system_said(&bot, "CLI가 응답하지 않습니다"));
+            assert!(crew_lines(&bot).is_empty(), "{:?}", crew_lines(&bot));
+            assert!(!system_said(&bot, "봇이 응답하지 않았어요."));
             assert!(queued_text(&bot).is_empty(), "{:?}", queued_text(&bot));
             assert_ne!(
                 headless::load_session(&bot).as_deref(),
@@ -10606,17 +10596,14 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
             eventually(
                 Duration::from_secs(5),
                 "the second stall was not reported",
-                || system_said(&bot, "CLI가 응답하지 않습니다"),
+                || system_said(&bot, "봇이 응답하지 않았어요."),
             );
             assert_eq!(queued_text(&bot), ["하나"]);
             assert!(!agent_busy(&bot).unwrap(), "the stall left the bot working");
             std::thread::sleep(Duration::from_millis(900));
             let sent = fs::read_to_string(&log).unwrap();
             assert_eq!(sent.matches("하나").count(), 2, "{sent}");
-            assert!(system_said(
-                &bot,
-                "CLI가 이전 세션에서 응답하지 않아 새 세션으로 다시 보냅니다"
-            ));
+            assert_eq!(crew_lines(&bot), ["봇이 응답하지 않았어요."]);
             remove_agent(&bot).unwrap();
         });
     }
@@ -10655,12 +10642,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
                 assistant_texts(&bot).len() == before + 2
             });
             wait_idle(&bot);
-            for line in [
-                "CLI가 응답하지 않습니다",
-                "CLI가 이전 세션에서 응답하지 않아 새 세션으로 다시 보냅니다",
-            ] {
-                assert!(!system_said(&bot, line), "a finished turn's watch stopped the next one: {line}");
-            }
+            assert!(!system_said(&bot, "봇이 응답하지 않았어요."), "a finished turn's watch stopped the next one");
             // It ran once, not stopped and sent again.
             let sent = fs::read_to_string(&log).unwrap();
             assert_eq!(sent.matches("slow two").count(), 1, "{sent}");
@@ -10702,7 +10684,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
             eventually(Duration::from_secs(10), "the turn never hung", || flag.exists());
             ring_output_watch(&bot);
             eventually(Duration::from_secs(5), "the stall was not reported", || {
-                system_said(&bot, "CLI가 응답하지 않습니다")
+                system_said(&bot, "봇이 응답하지 않았어요.")
             });
             assert_eq!(headless::load_session(&bot), None, "the unheard session was kept");
             // The next line takes the parked one along, on a new session.
@@ -10744,7 +10726,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
             eventually(Duration::from_secs(10), "the first tell never hung", || flag.exists());
             ring_output_watch(&bot);
             eventually(Duration::from_secs(5), "the stall was not reported", || {
-                system_said(&bot, "CLI가 응답하지 않습니다")
+                system_said(&bot, "봇이 응답하지 않았어요.")
             });
             assert!(inbox_front_parked(&bot), "the tell was not parked");
             // The bot is busy when the next tell comes, so it waits in line.
@@ -10796,7 +10778,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
             assert_eq!(tries.len(), 2, "{sent}");
             assert!(tries[0].starts_with("resume:") && tries[1].starts_with("fresh:"), "{sent}");
             assert!(tries[1].contains("어제 시킨 일"), "no recap: {sent}");
-            assert!(system_said(&bot, "CLI가 이전 세션을 열지 못해 새 세션으로 다시 보냅니다"));
+            assert!(crew_lines(&bot).is_empty(), "{:?}", crew_lines(&bot));
             assert!(!crate::transcript::messages(&bot).iter().any(|m| m.text.contains("No conversation found")));
             assert!(!turn_failed(&bot));
 
@@ -10833,7 +10815,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
             assert!(queued_text(&bot).is_empty(), "an answered prompt came back");
             assert!(!crate::transcript::messages(&bot)
                 .iter()
-                .any(|m| m.text == "CLI가 응답하지 않습니다"));
+                .any(|m| m.text == "봇이 응답하지 않았어요."));
             wait_idle(&bot);
             remove_agent(&bot).unwrap();
         });
@@ -10863,7 +10845,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
             assert!(queued_text(&bot).is_empty());
             assert!(!crate::transcript::messages(&bot)
                 .iter()
-                .any(|m| m.text == "CLI가 응답하지 않습니다"));
+                .any(|m| m.text == "봇이 응답하지 않았어요."));
             interrupt_turn(&bot).unwrap();
             wait_idle(&bot);
             remove_agent(&bot).unwrap();
@@ -11255,7 +11237,7 @@ esac; done ;; esac"#
             let rows = crate::transcript::messages(&bot);
             let note = rows
                 .iter()
-                .position(|m| m.from == "crew" && m.text.starts_with("Claude 한도에 걸려 이 턴은 Gemini로 대신 돌렸어요"))
+                .position(|m| m.from == "crew" && m.text.starts_with("Claude 한도 문제로 Gemini를 사용해 이어 진행할게요."))
                 .expect("no note that Gemini answered");
             let answer = rows
                 .iter()
@@ -11448,13 +11430,13 @@ EOF"#,
             wait_idle(&bot);
             let rows = crate::transcript::messages(&bot);
             assert!(
-                rows.iter().any(|m| m.role == Role::Assistant
-                    && m.text == "Claude 사용 잔액이 다 떨어졌어요. 충전하거나 다른 AI로 바꿔 주세요."),
+                rows.iter().any(|m| m.role == Role::System
+                    && m.text == "사용할 수 있는 AI 모델이 없어 계속 진행하지 못했어요."),
                 "the balance note is missing: {:?}",
                 rows.iter().map(|m| m.text.as_str()).collect::<Vec<_>>()
             );
             assert!(
-                !rows.iter().any(|m| m.text.contains("일시 오류") || m.text.contains("402")),
+                !rows.iter().any(|m| m.role == Role::Assistant || m.text.contains("402")),
                 "it was sent again, or the raw error was shown"
             );
             let info = list_agents().into_iter().find(|a| a.id == bot).unwrap();
@@ -14929,10 +14911,7 @@ while IFS= read -r line; do handle "$line"; done"#,
             assert!(lines[1].contains("--resume"), "{log}");
             assert!(!lines[2].contains("--resume"), "{log}");
             assert!(lines[2].contains("--session-id"), "{log}");
-            assert!(system_said(
-                &bot,
-                "CLI가 이전 세션을 열지 못해 새 세션으로 다시 보냅니다"
-            ));
+            assert!(crew_lines(&bot).is_empty(), "{:?}", crew_lines(&bot));
             assert!(
                 !crate::transcript::messages(&bot)
                     .iter()
@@ -15392,10 +15371,7 @@ done
                     .contains(&format!("could not open session s-{first}"))),
                 "the lost session's error reached the chat"
             );
-            assert!(system_said(
-                &bot,
-                "CLI가 이전 세션을 열지 못해 새 세션으로 다시 보냅니다"
-            ));
+            assert!(crew_lines(&bot).is_empty(), "{:?}", crew_lines(&bot));
             assert_eq!(
                 acp_methods(&stdin)
                     .iter()
@@ -16614,8 +16590,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s1"}}' '{{"type"
                 crate::transcript::messages(&lead)
                     .iter()
                     .any(|m| m.from == "crew"
-                        && m.text.contains("@gone-bot")
-                        && m.text.contains("전달하지 못했어요")),
+                        && m.text.starts_with("gone-bot에게 메시지를 전달하지 못했어요.\n")),
                 "an undelivered tell went quietly"
             );
             for id in [&lead, &worker] {
@@ -17056,7 +17031,7 @@ sleep 1"#,
                 take_followers(&bot).is_empty(),
                 "a follower from the stopped turn attached"
             );
-            assert!(!system_said(&bot, "CLI가 응답하지 않습니다"));
+            assert!(!system_said(&bot, "봇이 응답하지 않았어요."));
             remove_agent(&bot).unwrap();
         });
     }
@@ -17204,11 +17179,8 @@ sleep 1"#,
                 resumed: true,
             };
             retry_unheard(&bot, flight());
-            assert!(system_said(
-                &bot,
-                "CLI가 이전 세션에서 응답하지 않아 새 세션으로 다시 보냅니다"
-            ));
-            assert!(!system_said(&bot, "CLI가 응답하지 않습니다"));
+            assert!(crew_lines(&bot).is_empty(), "{:?}", crew_lines(&bot));
+            assert!(!system_said(&bot, "봇이 응답하지 않았어요."));
             assert_eq!(inbox_texts(&bot), [("하나".into(), false)]);
 
             retry_unheard(&bot, flight());
@@ -17216,15 +17188,10 @@ sleep 1"#,
 
             assert_eq!(inbox_texts(&bot), [("하나".into(), true)]);
             assert_eq!(queued_text(&bot), ["하나"]);
-            let again = crate::transcript::messages(&bot)
-                .iter()
-                .filter(|m| m.text == "CLI가 이전 세션에서 응답하지 않아 새 세션으로 다시 보냅니다")
-                .count();
             let parked = crate::transcript::messages(&bot)
                 .iter()
-                .filter(|m| m.text == "CLI가 응답하지 않습니다")
+                .filter(|m| m.text == "봇이 응답하지 않았어요.")
                 .count();
-            assert_eq!(again, 1);
             assert_eq!(parked, 1);
             crate::transcript::drop_agent(&bot);
             drop_waits(&bot);

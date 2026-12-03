@@ -3401,7 +3401,7 @@ mod tests {
             pause();
             push_routine(&agent, "standup", "아침 루틴을 돌려요");
             pause();
-            push_system(&agent, "crew", "Claude 한도에 걸려 이 턴은 Gemini로 대신 돌렸어요", None);
+            push_system(&agent, "crew", "Claude 한도 문제로 Gemini를 사용해 이어 진행할게요.", None);
             assert_eq!(
                 preview(&agent).as_deref(),
                 Some("아직 확인이 필요한 것이 네 가지 있습니다."),
