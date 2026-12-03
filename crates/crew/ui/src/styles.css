@@ -3459,6 +3459,38 @@ button.sys-note:focus-visible {
   gap: var(--space-8);
   padding: var(--space-10) var(--space-12);
 }
+/* What the whole card decides: a quiet bar over every step, with where the
+   step is in the stack, and the background under it on the first. */
+.choice-card-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-8) var(--space-12);
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--chip) 35%, transparent);
+}
+.choice-card-title {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.choice-card-title strong {
+  color: var(--ink);
+  font-weight: 650;
+}
+.choice-card-step {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.choice-about.md {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+.choice-about.md p {
+  margin: 0;
+}
 .choice-title {
   flex: 1 1 auto;
   min-width: 0;
@@ -4050,6 +4082,14 @@ button.choice-option:active:not(:disabled) .choice-badge {
 .choice-hint.md p {
   margin: 0;
 }
+/* A follow-up says which earlier pick led to it, under its title. */
+.choice-why {
+  margin: calc(-1 * var(--space-4)) 0 0;
+  padding: 0 var(--space-12) var(--space-8);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
 .choice-hint.md code {
   font-family: var(--mono);
   font-size: 0.92em;
@@ -4222,6 +4262,29 @@ button.choice-option:active:not(:disabled) .choice-badge {
 .choice-dot.is-summary {
   border-radius: 2px;
 }
+/* A question a send found something missing on. */
+.choice-dot.is-bad,
+.choice-dot.is-bad.is-done {
+  border-color: var(--blocked);
+  background: transparent;
+}
+/* More may come once an answer that leads on is in: a dashed dot, not a step. */
+.choice-dot.is-maybe {
+  width: 9px;
+  height: 9px;
+  border: 1px dashed var(--muted);
+  cursor: default;
+}
+/* Questions an answer just brought on pop in. */
+.choice-dot.is-new {
+  animation: choice-dot-in 0.3s var(--ease-out);
+}
+@keyframes choice-dot-in {
+  from { transform: scale(0); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .choice-dot.is-new { animation: none; }
+}
 .choice-submit {
   border: 0;
   border-radius: var(--radius-sm);
@@ -4236,6 +4299,196 @@ button.choice-option:active:not(:disabled) .choice-badge {
   background: var(--btn-disabled);
   color: var(--btn-disabled-ink);
   cursor: default;
+}
+/* Waiting on what is required, it looks off but still takes a press: the
+   press shows what is missing instead of doing nothing. */
+.choice-submit[aria-disabled="true"],
+.choice-foot.is-form .choice-submit[aria-disabled="true"] {
+  background: var(--btn-disabled);
+  color: var(--btn-disabled-ink);
+  filter: none;
+}
+.choice-left {
+  align-self: center;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+.choice-left.is-bad {
+  color: var(--blocked);
+}
+/* After a label: what may stay empty, and, on a card with both, what may not. */
+.choice-opt {
+  margin-left: var(--space-4);
+  color: var(--faint);
+  font-size: var(--text-sm);
+  font-weight: 400;
+}
+.choice-req {
+  margin-left: var(--space-2);
+  color: var(--blocked);
+  font-weight: 700;
+}
+/* Options side by side: a column each, a row per thing they are compared
+   by. The row names stay at the left; the columns scroll under them and
+   stop one column at a time. A pick tints its whole column. */
+.choice-compare {
+  padding: 0 var(--space-12) var(--space-10);
+}
+.choice-cmp-wrap {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory;
+  scroll-padding-left: var(--cmp-key, 0px);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+}
+.choice-cmp {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--text-md);
+}
+.choice-cmp th,
+.choice-cmp td {
+  padding: var(--space-8) var(--space-10);
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: middle;
+}
+.choice-cmp tbody tr:last-child th,
+.choice-cmp tbody tr:last-child td {
+  border-bottom: 0;
+}
+.choice-cmp-key {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  width: 1%;
+  border-right: 1px solid var(--line);
+  background: var(--elevated);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.choice-cmp-col,
+.choice-cmp-cell {
+  min-width: 118px;
+  scroll-snap-align: start;
+  cursor: pointer;
+  transition: background-color var(--dur) var(--ease);
+}
+.choice-cmp thead .choice-cmp-col {
+  padding: 0;
+  vertical-align: top;
+}
+.choice-cmp-head {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-4);
+  width: 100%;
+  margin: 0;
+  padding: var(--space-8) var(--space-10);
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.choice-cmp-head:disabled {
+  cursor: default;
+}
+.choice-cmp-head:focus-visible {
+  outline: 2px solid var(--working);
+  outline-offset: -2px;
+}
+.choice-cmp-top {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 22px;
+}
+.choice-cmp-name {
+  font-size: var(--text-md);
+  font-weight: 650;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.choice-cmp-cell {
+  color: var(--ink);
+  line-height: 1.4;
+}
+.choice-cmp-cell.is-none {
+  color: var(--faint);
+}
+.choice-cmp .is-hot {
+  background: var(--hover);
+}
+.choice-cmp .is-on {
+  background: color-mix(in srgb, var(--working) 12%, transparent);
+}
+.choice-cmp .is-on.is-hot {
+  background: color-mix(in srgb, var(--working) 16%, transparent);
+}
+.choice-cmp thead .is-on {
+  box-shadow: inset 0 2px 0 var(--working);
+}
+.choice-cmp .is-on .choice-badge {
+  background: var(--working);
+  color: var(--on-ink);
+}
+@container (max-width: 500px) {
+  .choice-cmp-col,
+  .choice-cmp-cell { min-width: 128px; }
+}
+.choice-cmp-swipe {
+  margin: var(--space-6) 0 0;
+  color: var(--faint);
+  font-size: var(--text-xs);
+}
+.choice-compare.is-need .choice-cmp-wrap {
+  border-color: var(--blocked);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--blocked) 16%, transparent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .choice-cmp-col,
+  .choice-cmp-cell { transition: none; }
+}
+/* What a send found missing: a red edge, a line under it, one short shake. */
+.choice-field.is-need .textin,
+.choice-field.is-need .answer-trigger,
+.choice-field.is-need .answer-num,
+.choice-field.is-need .answer-pickbox,
+.choice-combo.is-need .answer-trigger {
+  border-color: var(--blocked);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--blocked) 16%, transparent);
+}
+.choice-list.is-need > .choice-option:not(.is-on) {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--blocked) 60%, transparent);
+}
+.choice-need {
+  margin: 0;
+  color: var(--blocked);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
+.choice-q > .choice-need {
+  margin-top: calc(-1 * var(--space-6));
+  padding: 0 var(--space-12) var(--space-12);
+}
+.is-shake {
+  animation: choice-shake 0.32s ease;
+}
+@keyframes choice-shake {
+  20% { transform: translateX(-4px); }
+  45% { transform: translateX(4px); }
+  70% { transform: translateX(-2px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .is-shake { animation: none; }
 }
 .choice-submit:hover:not(:disabled) {
   filter: brightness(1.08);
@@ -10142,7 +10395,8 @@ textarea.answer-long {
 }
 @media (prefers-reduced-motion: reduce) { .answer-order-row { transition: none !important; } }
 /* In place of the option rows, with their edges. */
-.choice-q > .answer-combo { padding: 0 var(--space-12) var(--space-12); }
+.choice-q > .answer-combo,
+.choice-q > .choice-combo { padding: 0 var(--space-12) var(--space-12); }
 
 /* Keys on a question card: a ring while the keys are on it, and a hint line
    under it that takes no room, so nothing in the thread moves. */
