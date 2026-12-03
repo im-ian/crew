@@ -3375,11 +3375,15 @@ button.sys-note:focus-visible {
 .choice-steps {
   display: grid;
 }
-/* A tall step scrolls inside the card instead of stretching every step. */
+/* A tall step scrolls inside the card instead of stretching every step.
+   The window decides how tall: the old 360px, 60% of the window, and no
+   more than 720px. A comparison and a question picture sit in this step,
+   so they get the room too. A single card, an answered card and a secret
+   card were never capped. */
 .choice-steps > .choice-q {
   grid-area: 1 / 1;
   border-top: 0;
-  max-height: 360px;
+  max-height: clamp(360px, 60vh, 720px);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -3389,6 +3393,13 @@ button.sys-note:focus-visible {
   top: 0;
   z-index: 1;
   background: var(--elevated);
+}
+/* A short phone is under the 360px floor once the header and the composer
+   are on screen, so the step stops at 70% of the screen. */
+@media (max-width: 640px), (hover: none) and (max-height: 500px) {
+  .choice-steps > .choice-q {
+    max-height: min(clamp(360px, 60vh, 720px), 70dvh);
+  }
 }
 .choice-steps > .choice-q.is-away {
   visibility: hidden;
