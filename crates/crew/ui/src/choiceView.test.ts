@@ -107,6 +107,8 @@ describe("choice drafts", () => {
       picks: [[], []],
       values: [[], ["ada"]],
       others: ["", ""],
+      othersOff: [false, false],
+      files: [[], []],
       step: 0,
     });
     expect(draftTouched(questions, blankDraft(questions))).toBe(false);
@@ -117,6 +119,7 @@ describe("choice drafts", () => {
     expect(draftTouched(questions, { ...blank, picks: [["B"], []] })).toBe(true);
     expect(draftTouched(questions, { ...blank, values: [[], ["kim"]] })).toBe(true);
     expect(draftTouched(questions, { ...blank, others: ["직접", ""] })).toBe(true);
+    expect(draftTouched(questions, { ...blank, files: [[{ id: "f", name: "a.png", path: "/a.png" }], []] })).toBe(true);
     expect(draftTouched(questions, { ...blank, step: 2 })).toBe(false);
   });
 

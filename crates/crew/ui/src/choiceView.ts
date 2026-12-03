@@ -70,6 +70,11 @@ export type ChoiceDraft = {
   picks: string[][];
   values: string[][];
   others: string[];
+  /** On a single pick, a typed answer kept while an option is chosen instead:
+   * it stays in its row, and is not sent. */
+  othersOff?: boolean[];
+  /** Files attached to each question's answer. */
+  files?: { id: string; name: string; path: string; image?: boolean; preview?: string; size?: number }[][];
   step: number;
 };
 
@@ -79,6 +84,8 @@ export function blankDraft(questions: ChoiceQuestion[]): ChoiceDraft {
     picks: questions.map((q) => q.selected || []),
     values: questions.map((q) => (q.fields || []).map((f) => f.value || "")),
     others: questions.map((q) => q.other || ""),
+    othersOff: questions.map(() => false),
+    files: questions.map(() => []),
     step: 0,
   };
 }
@@ -92,7 +99,8 @@ export function draftTouched(questions: ChoiceQuestion[], draft: ChoiceDraft): b
     (_, i) =>
       !same(draft.picks[i], blank.picks[i]) ||
       !same(draft.values[i], blank.values[i]) ||
-      (draft.others[i] || "") !== blank.others[i],
+      (draft.others[i] || "") !== blank.others[i] ||
+      (draft.files?.[i] || []).length > 0,
   );
 }
 

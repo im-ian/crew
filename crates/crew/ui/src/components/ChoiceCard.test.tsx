@@ -192,3 +192,72 @@ describe("question card keys", () => {
     expect(document.activeElement?.classList.contains("choice-other-input")).toBe(true);
   });
 });
+
+describe("a typed answer beside the options", () => {
+  let n = 0;
+  const own = (multi = false): ChoiceCardData =>
+    pending([{ question: "어느 쪽?", multi, options: [{ id: "a", label: "다듬기" }, { id: "b", label: "새로 짜기" }] }]);
+  const withId = (c: ChoiceCardData) => ({ ...c, id: `typed-${++n}` });
+  const typed = () => host!.querySelector<HTMLElement>(".choice-other-input")!;
+  function type(text: string) {
+    act(() => {
+      const box = typed();
+      box.focus();
+      box.textContent = text;
+      box.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    });
+  }
+  const options = () => [...host!.querySelectorAll<HTMLElement>(".choice-option:not(.choice-other)")];
+
+  it("stays when an option is picked on a single question, comes back as the answer, and is not sent meanwhile", () => {
+    const onAnswer = vi.fn();
+    mount(<ChoiceCard card={withId(own())} agents={[]} asker={null} onAnswer={onAnswer} />);
+    type("셋 다 아님");
+    act(() => options()[1].click());
+    expect(typed().textContent).toBe("셋 다 아님");
+    expect(host!.querySelector(".choice-other")?.classList.contains("is-on")).toBe(false);
+    click(".choice-submit");
+    expect(onAnswer.mock.calls[0][0]).toEqual([["b"]]);
+    expect(onAnswer.mock.calls[0][2]).toEqual([""]);
+  });
+
+  it("is the answer again when its row is pressed", () => {
+    const onAnswer = vi.fn();
+    mount(<ChoiceCard card={withId(own())} agents={[]} asker={null} onAnswer={onAnswer} />);
+    type("셋 다 아님");
+    act(() => options()[0].click());
+    click(".choice-other");
+    expect(host!.querySelector(".choice-other")?.classList.contains("is-on")).toBe(true);
+    expect(options().some((o) => o.classList.contains("is-on"))).toBe(false);
+    click(".choice-submit");
+    expect(onAnswer.mock.calls[0][0]).toEqual([[]]);
+    expect(onAnswer.mock.calls[0][2]).toEqual(["셋 다 아님"]);
+  });
+
+  it("stays chosen beside the options on a multi question", () => {
+    const onAnswer = vi.fn();
+    mount(<ChoiceCard card={withId(own(true))} agents={[]} asker={null} onAnswer={onAnswer} />);
+    type("하나 더");
+    act(() => options()[0].click());
+    expect(host!.querySelector(".choice-other")?.classList.contains("is-on")).toBe(true);
+    click(".choice-submit");
+    expect(onAnswer.mock.calls[0][0]).toEqual([["a"]]);
+    expect(onAnswer.mock.calls[0][2]).toEqual(["하나 더"]);
+  });
+
+  it("survives the card being drawn again", async () => {
+    const card = withId(own());
+    mount(<ChoiceCard card={card} agents={[]} asker={null} onAnswer={vi.fn()} />);
+    type("셋 다 아님");
+    act(() => options()[1].click());
+    act(() => root?.unmount());
+    root = createRoot(host!);
+    // The box draws its text a microtask after the commit.
+    await act(async () => {
+      root?.render(<ChoiceCard card={card} agents={[]} asker={null} onAnswer={vi.fn()} />);
+      await Promise.resolve();
+    });
+    expect(typed().textContent).toBe("셋 다 아님");
+    expect(options()[1].classList.contains("is-on")).toBe(true);
+  });
+});
