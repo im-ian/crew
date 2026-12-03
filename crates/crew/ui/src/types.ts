@@ -357,6 +357,8 @@ export type ChoiceField = {
   items?: string[];
   /** The user may leave it empty (`--optional`); otherwise it is to be filled. */
   optional?: boolean;
+  /** Has to be filled (`--required`), even beside options. */
+  required?: boolean;
 };
 
 export type ChoiceQuestion = {

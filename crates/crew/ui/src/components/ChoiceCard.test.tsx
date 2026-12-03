@@ -946,3 +946,34 @@ describe("a held answer sent now", () => {
     expect(document.activeElement?.textContent).toBe("바로 보내기");
   });
 });
+
+describe("an input beside options", () => {
+  it("may stay empty once an option is picked, and says (선택)", () => {
+    const onAnswer = vi.fn();
+    mount(
+      <ChoiceCard
+        card={{
+          id: "beside-1",
+          state: "pending",
+          questions: [
+            {
+              question: "키를 어떻게 할까요?",
+              options: [{ id: "a", label: "그대로 쓰기" }, { id: "b", label: "새로 만들기" }],
+              fields: [{ id: "k", label: "새 Key ID(새로 만들었을 때만)", value: "" }],
+            },
+          ],
+        }}
+        agents={[]}
+        asker={null}
+        onAnswer={onAnswer}
+      />,
+    );
+    expect(host!.textContent).toContain("(선택)");
+    click(".choice-option:not(.choice-other)");
+    const submit = host!.querySelector<HTMLButtonElement>(".choice-submit")!;
+    expect(submit.getAttribute("aria-disabled")).toBeNull();
+    expect(host!.textContent).not.toContain("필수 1칸 남음");
+    click(".choice-submit");
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+  });
+});

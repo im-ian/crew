@@ -51,6 +51,7 @@ import {
   otherBadge,
   allPicked,
   answerSummary,
+  fieldOptional,
   offersSelectAll,
   toggleAll,
   blankDraft,
@@ -3386,7 +3387,7 @@ export function ChoiceCard({
               const id = `${card.id}-${qi}-${f.id || fi}`;
               // A typed field (a day, a time, a number…) draws its own control; answered, it reads in words.
               const need = qNeeds.includes(fi);
-              const mark = open ? <RequiredMark optional={!!f.optional} mixed={mixed} /> : null;
+              const mark = open ? <RequiredMark optional={fieldOptional(q, f)} mixed={mixed} /> : null;
               if (drawsKind(f)) {
                 const labelId = `${id}-label`;
                 return (
