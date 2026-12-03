@@ -114,4 +114,8 @@ describe("styles.css", () => {
     expect(source).toMatch(/\.mention-name\s*\{[^}]*text-overflow:\s*ellipsis/);
     expect(source).toMatch(/\.mention-item \.mention-lead\s*\{[^}]*margin-right:\s*-4px/);
   });
+  it("writes the island's key hint small and quiet beside Go, not as a button of its own", () => {
+    expect(source).toMatch(/\.island-key\s*\{[^}]*margin-left:\s*6px/);
+    expect(source).toMatch(/\.island-key\s*\{[^}]*background:\s*none/);
+  });
 });

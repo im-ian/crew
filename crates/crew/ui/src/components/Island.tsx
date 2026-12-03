@@ -9,10 +9,12 @@ import {
 } from "react";
 import { resolveFace } from "../avatar";
 import { Check, ChevronDown, ChevronUp, X } from "../icons";
-import { isAppTone, koSubject, mostPressing, pilePreview, type IslandNotice } from "../island";
+import { isAppTone, jumpTarget, koSubject, mostPressing, pilePreview, type IslandNotice } from "../island";
 import { useLocale } from "../LocaleContext";
 import { useBotLabel } from "../BotLabelContext";
+import { shortcutLabel } from "../shortcuts";
 import type { AgentInfo } from "../types";
+import { isWeb } from "../web";
 import { BotFace } from "./BotFace";
 
 type Props = {
@@ -102,6 +104,21 @@ function useRowWidth(deps: unknown[]): [RefObject<HTMLDivElement | null>, number
 }
 
 /**
+ * The "Go" button, with the key that presses it from the keyboard when this
+ * is the notice that key takes. The phone page has no such key to show.
+ */
+function GoLabel({ hint }: { hint: boolean }) {
+  const { t } = useLocale();
+  const keys = hint && !isWeb() ? shortcutLabel("island-go") : "";
+  return (
+    <>
+      {t("island.go")}
+      {keys ? <kbd className="island-key">{keys}</kbd> : null}
+    </>
+  );
+}
+
+/**
  * The pile's "Go" opens the bot its row shows, the way a notice's own row
  * does, and keeps the click from also laying the pile out.
  */
@@ -141,6 +158,8 @@ export function Island({
   const [pileOpen, setPileOpen] = useState(false);
   // An app phrase never sits in the pile, including one already folded in.
   const piled = notices.filter((n) => n.piled && !isAppTone(n.kind));
+  // The notice the Go shortcut takes next; its button wears the key.
+  const target = jumpTarget(notices, new Set(agents.map((a) => a.id)));
 
   useEffect(() => {
     const rows = notices.filter((n) => !n.piled);
@@ -165,6 +184,7 @@ export function Island({
       notice={notice}
       leaving={leaving}
       agents={agents}
+      hint={target?.seq === notice.seq}
       onOpenBot={onOpenBot}
       onClose={() => onClose(notice.seq)}
       onGone={() => gone(notice.seq)}
@@ -180,6 +200,7 @@ export function Island({
         <IslandPile
           notices={piled}
           agents={agents}
+          hintSeq={target?.seq ?? null}
           onOpenBot={onOpenBot}
           open={pileOpen}
           onToggle={() => setPileOpen((o) => !o)}
@@ -216,6 +237,7 @@ function PileFace({ bot }: { bot: AgentInfo }) {
 export function IslandPile({
   notices,
   agents,
+  hintSeq = null,
   onOpenBot,
   open,
   onToggle,
@@ -223,6 +245,8 @@ export function IslandPile({
 }: {
   notices: IslandNotice[];
   agents: AgentInfo[];
+  /** The notice the Go shortcut takes next. When the pile shows it, its Go wears the key. */
+  hintSeq?: number | null;
   onOpenBot: (id: string) => void;
   open: boolean;
   onToggle: () => void;
@@ -305,7 +329,7 @@ export function IslandPile({
                 className="island-go"
                 onClick={(e) => goFromPile(e, bot.id, onOpenBot)}
               >
-                {t("island.go")}
+                <GoLabel hint={preview?.lead.seq === hintSeq} />
               </button>
             ) : null}
             <span className="island-chev">{open ? <ChevronUp size={15} /> : <ChevronDown size={15} />}</span>
@@ -337,6 +361,7 @@ function IslandPill({
   notice,
   leaving,
   agents,
+  hint,
   onOpenBot,
   onClose,
   onGone,
@@ -346,6 +371,8 @@ function IslandPill({
   notice: IslandNotice;
   leaving: boolean;
   agents: AgentInfo[];
+  /** This is the notice the Go shortcut takes next. */
+  hint: boolean;
   onOpenBot: (id: string) => void;
   onClose: () => void;
   onGone: () => void;
@@ -448,7 +475,7 @@ function IslandPill({
                 if (e.button === 0) e.preventDefault();
               }}
             >
-              {t("island.go")}
+              <GoLabel hint={hint} />
             </button>
           ) : null}
           {stays ? (

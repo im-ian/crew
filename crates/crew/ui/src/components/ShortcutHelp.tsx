@@ -29,7 +29,7 @@ export function ShortcutList() {
           <h4>{t(`shortcut.group.${g.group}` as MessageKey)}</h4>
           <ul>
             {g.items
-              .filter((s) => !(s.showOnly && isWeb()))
+              .filter((s) => !((s.showOnly || s.desktopOnly) && isWeb()))
               .map((s) => (
                 <li key={s.id}>
                   <span className="shortcut-label">

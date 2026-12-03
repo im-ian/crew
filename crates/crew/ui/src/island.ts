@@ -179,6 +179,21 @@ export function pilePreview(
   return lead ? { lead, others: notices.length - 1 } : null;
 }
 
+/**
+ * The notice the island's Go shortcut takes: the bot notice that most needs
+ * the user, the newest of those that need it as much. Opening that bot closes
+ * its notices, so the key walks down the list. Null when no bot notice has a
+ * bot left in `botIds` (an app phrase has nothing to open).
+ */
+export function jumpTarget(
+  notices: readonly IslandNotice[],
+  botIds: ReadonlySet<string>,
+): (IslandNotice & { botId: string }) | null {
+  const bots = notices.filter((n) => "botId" in n);
+  const hit = pilePreview(bots, (n) => "botId" in n && botIds.has(n.botId))?.lead;
+  return hit && "botId" in hit ? hit : null;
+}
+
 /** An app phrase (done, careful, broken). It is not a bot notice, so it never joins the pile. */
 export function isAppTone(kind: IslandNotice["kind"]): kind is PlainTone {
   return kind === "ok" || kind === "warn" || kind === "error";

@@ -10,6 +10,7 @@ import {
   withoutAppPile,
   byRank,
   mostPressing,
+  jumpTarget,
   pilePreview,
   pushNotice,
   type IslandNotice,
@@ -307,5 +308,41 @@ describe("pilePreview", () => {
     const pile = [about(3, "a", "success"), about(2, "b", "question"), about(1, "c", "blocked")];
     const left = pile.filter((n) => n.seq !== 2);
     expect(pilePreview(left)?.lead.seq).toBe(1);
+  });
+});
+
+describe("jumpTarget", () => {
+  const about = (seq: number, botId: string, kind: IslandNotice["kind"], piled = true): IslandNotice =>
+    ({ seq, stays: true, piled, kind, botId }) as IslandNotice;
+  const live = new Set(["arch", "dbg", "dev", "des"]);
+
+  it("takes what most needs the user, the newest of equals, rows and pile alike", () => {
+    // Newest first. A fresh success row does not outrank an older question in the pile.
+    const stack = [
+      about(9, "dev", "success", false),
+      about(8, "arch", "question"),
+      about(7, "dbg", "blocked"),
+      about(6, "des", "question"),
+    ];
+    expect(jumpTarget(stack, live)).toBe(stack[1]);
+  });
+
+  it("walks down the list as each bot's notices close", () => {
+    let stack = [about(4, "dev", "success"), about(3, "arch", "failure"), about(2, "dbg", "blocked")];
+    const order: string[] = [];
+    for (let hit = jumpTarget(stack, live); hit; hit = jumpTarget(stack, live)) {
+      order.push(hit.botId);
+      // Opening a bot closes its notices.
+      stack = stack.filter((n) => !("botId" in n && n.botId === hit.botId));
+    }
+    expect(order).toEqual(["dbg", "arch", "dev"]);
+  });
+
+  it("leaves out app phrases and bots gone from the list, and gives up when nothing is left", () => {
+    const phrase: IslandNotice = { seq: 5, stays: false, piled: false, kind: "error", text: "복사 실패" };
+    const stack = [phrase, about(2, "gone", "question"), about(1, "dev", "success")];
+    expect(jumpTarget(stack, live)).toBe(stack[2]);
+    expect(jumpTarget([phrase, stack[1]], live)).toBeNull();
+    expect(jumpTarget([], live)).toBeNull();
   });
 });
