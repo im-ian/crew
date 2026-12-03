@@ -8,7 +8,7 @@ import { CloseButton } from "./CloseButton";
 import { useT } from "../LocaleContext";
 import type { MessageKey } from "../locales";
 import { isPictureHref, mediaKind, missingReason } from "../markdown";
-import { isSheetPath, readSheet, SHEET_COLS, SHEET_ROWS, type SheetBook, type SheetLook } from "../sheet";
+import { isSheetPath, pickSheet, readSheet, SHEET_COLS, SHEET_ROWS, type SheetBook, type SheetLook } from "../sheet";
 import { fileSrc } from "../transport";
 import type { TextFile } from "../types";
 import { SidePane } from "./SidePane";
@@ -237,7 +237,12 @@ export function FileView({
   const [sheetLoad, setSheetLoad] = useState<
     { state: "loading" } | { state: "ok"; book: SheetBook } | { state: "error"; key: MessageKey }
   >({ state: "loading" });
-  const [sheetAt, setSheetAt] = useState(0);
+  // The sheet the reader is on, by name: a file written again may move or drop sheets.
+  const [sheetName, setSheetName] = useState<string | null>(null);
+  const sheetNameNow = useRef<string | null>(null);
+  sheetNameNow.current = sheetName;
+  // A sheet that was dropped puts the reader on the first one, at its top.
+  const sheetToTop = useRef(false);
   const near = target.base && target.rel ? { base: target.base, rel: target.rel } : undefined;
   // The file is looked at only while this view is on screen: the tab shown,
   // the panel open, the bot open. Another tab, or none, is not.
@@ -261,7 +266,7 @@ export function FileView({
     let gone = false;
     if (!refresh) {
       setSheetLoad({ state: "loading" });
-      setSheetAt(0);
+      setSheetName(null);
     }
     const ctrl = new AbortController();
     fetch(fileSrc(target.path), { signal: ctrl.signal })
@@ -271,6 +276,10 @@ export function FileView({
         const book = await readSheet(bytes);
         if (gone) return;
         shownSheet.current = target.path;
+        const kept = refresh ? sheetNameNow.current : null;
+        const at = pickSheet(book, kept);
+        sheetToTop.current = kept != null && book.sheets[at]?.name !== kept;
+        setSheetName(book.sheets[at]?.name ?? null);
         setSheetLoad({ state: "ok", book });
       })
       .catch((err) => {
@@ -284,6 +293,14 @@ export function FileView({
       ctrl.abort();
     };
   }, [sheet, target.path, watch.version]);
+
+  useLayoutEffect(() => {
+    if (!sheetToTop.current) return;
+    sheetToTop.current = false;
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
+  }, [sheetLoad]);
+
+  const sheetAt = sheetLoad.state === "ok" ? pickSheet(sheetLoad.book, sheetName) : 0;
 
   useEffect(() => {
     if (media || sheet) return;
@@ -460,8 +477,8 @@ export function FileView({
         {sheet && sheetLoad.state === "ok" ? (
           <SheetView
             book={sheetLoad.book}
-            at={Math.min(sheetAt, sheetLoad.book.sheets.length - 1)}
-            onPick={setSheetAt}
+            at={sheetAt}
+            onPick={(i) => setSheetName(sheetLoad.book.sheets[i]?.name ?? null)}
           />
         ) : null}
         {!media && !sheet && loaded.state === "loading" ? <p className="file-state">{t("file.loading")}</p> : null}
@@ -513,7 +530,7 @@ export function FileView({
           <p className="peek-note">{t("file.truncated")}</p>
         </div>
       ) : null}
-      {sheet && sheetLoad.state === "ok" && sheetLoad.book.sheets[Math.min(sheetAt, sheetLoad.book.sheets.length - 1)]?.cut ? (
+      {sheet && sheetLoad.state === "ok" && sheetLoad.book.sheets[sheetAt]?.cut ? (
         <div className="peek-foot">
           <p className="peek-note">{t("file.sheetCut", { rows: SHEET_ROWS, cols: SHEET_COLS })}</p>
         </div>
