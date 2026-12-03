@@ -2480,6 +2480,12 @@ export function ChoiceCard({
     if (el) (questionFocusTarget(el) ?? el).focus({ preventScroll: true });
   }, [step]);
   const frontQ = stacked ? step : 0;
+  // A text box on the card has the keys: its letters type, so the hint goes.
+  const [typing, setTyping] = useState(false);
+  const typingProps = {
+    onFocusCapture: (e: { target: EventTarget }) => setTyping(isTypingTarget(e.target)),
+    onBlurCapture: () => setTyping(false),
+  };
   function onCardKey(e: ReactKeyboardEvent<HTMLDivElement>) {
     if (!open || !onAnswer || handed || e.defaultPrevented || e.nativeEvent.isComposing) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -3625,7 +3631,13 @@ export function ChoiceCard({
         {Array.from({ length: behind }, (_, i) => (
           <div className="choice-layer" key={i} style={{ "--layer": i + 1 } as CSSProperties} />
         ))}
-        <div className={"choice-card is-pending" + (handed ? " is-handed" : "")} ref={cardRef} tabIndex={-1} onKeyDown={onCardKey}>
+        <div
+          className={"choice-card is-pending" + (handed ? " is-handed" : "") + (typing ? " is-typing" : "")}
+          ref={cardRef}
+          tabIndex={-1}
+          onKeyDown={onCardKey}
+          {...typingProps}
+        >
           {fileInputEl}
           {cardHead(
             onSummary
@@ -3719,10 +3731,11 @@ export function ChoiceCard({
   return (
     <>
     <div
-      className={"choice-card is-" + card.state + (handed ? " is-handed" : "")}
+      className={"choice-card is-" + card.state + (handed ? " is-handed" : "") + (typing ? " is-typing" : "")}
       ref={cardRef}
       tabIndex={open && onAnswer ? -1 : undefined}
       onKeyDown={onCardKey}
+      {...typingProps}
     >
       {open ? fileInputEl : null}
       {cardHead(null, true)}
