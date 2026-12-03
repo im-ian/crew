@@ -900,3 +900,49 @@ describe("an answered card in the chat", () => {
     expect(fold()).toBeNull();
   });
 });
+
+describe("a held answer sent now", () => {
+  let n = 0;
+  const one = (over: Partial<ChoiceCardData> = {}): ChoiceCardData => ({
+    id: `now-${++n}`,
+    state: "pending",
+    questions: [{ question: "어느 쪽?", options: [{ id: "a", label: "다듬기" }, { id: "b", label: "새로 짜기" }] }],
+    ...over,
+  });
+
+  it("offers 바로 보내기 as the main button beside 수정, and sends now on a press", () => {
+    const onSendNow = vi.fn();
+    const onUndo = vi.fn();
+    mount(<ChoiceCard card={one({ state: "answered", delivery: "held", held_until: Date.now() + 8000, questions: [{ question: "어느 쪽?", options: [{ id: "b", label: "새로 짜기" }], selected: ["b"] }] })} agents={[]} asker={null} onAnswer={vi.fn()} onUndo={onUndo} onSendNow={onSendNow} />);
+    const now = host!.querySelector<HTMLButtonElement>(".choice-status-btn.is-primary")!;
+    expect(now.textContent).toBe("바로 보내기");
+    act(() => now.click());
+    expect(onSendNow).toHaveBeenCalledTimes(1);
+    expect(onUndo).not.toHaveBeenCalled();
+  });
+
+  it("gives the keys to 바로 보내기 when the answer went with Enter", () => {
+    const card = one();
+    mount(<ChoiceCard card={card} agents={[]} asker={null} onAnswer={vi.fn()} onUndo={vi.fn()} onSendNow={vi.fn()} />);
+    const el = host!.querySelector(".choice-card")!;
+    act(() => {
+      el.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyB", key: "b", bubbles: true, cancelable: true }));
+    });
+    act(() => {
+      el.dispatchEvent(new KeyboardEvent("keydown", { code: "Enter", key: "Enter", bubbles: true, cancelable: true }));
+    });
+    act(() =>
+      root?.render(
+        <ChoiceCard
+          card={{ ...card, state: "answered", delivery: "held", held_until: Date.now() + 9000, questions: [{ ...card.questions[0], selected: ["b"] }] }}
+          agents={[]}
+          asker={null}
+          onAnswer={vi.fn()}
+          onUndo={vi.fn()}
+          onSendNow={vi.fn()}
+        />,
+      ),
+    );
+    expect(document.activeElement?.textContent).toBe("바로 보내기");
+  });
+});

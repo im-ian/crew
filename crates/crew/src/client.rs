@@ -82,6 +82,7 @@ fn answer_timeout(req: &Request) -> Option<Duration> {
         | Request::Approve { .. }
         | Request::AnswerChoice { .. }
         | Request::UndoAnswer { .. }
+        | Request::SendHeldNow { .. }
         | Request::SnoozeChoice { .. }
         | Request::HandOffChoice { .. }
         | Request::AnswerAs { .. }
@@ -295,6 +296,7 @@ fn answers(req: &Request, ev: &Event) -> bool {
         | Request::ShowFile { .. }
         | Request::AnswerChoice { .. }
         | Request::UndoAnswer { .. }
+        | Request::SendHeldNow { .. }
         | Request::SnoozeChoice { .. }
         | Request::HandOffChoice { .. }
         | Request::RemoteJoin { .. }

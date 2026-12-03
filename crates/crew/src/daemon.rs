@@ -2280,6 +2280,19 @@ fn release_answer(agent: &str, message_id: &str) {
     crate::transcript::set_choice(agent, message_id, card);
 }
 
+/// The user sends an answer still held now: the hold ends, and it goes on
+/// the way it would have at the end of the hold.
+fn send_held_now(agent: &str, message_id: &str) -> anyhow::Result<()> {
+    let Some(card) = crate::transcript::choice_by_message(agent, message_id).and_then(|m| m.choice) else {
+        anyhow::bail!("no choice on that message");
+    };
+    if card.delivery != Some(crate::protocol::AnswerDelivery::Held) || !take_hold(&card.id, None) {
+        anyhow::bail!("the answer already went");
+    }
+    release_answer(agent, message_id);
+    Ok(())
+}
+
 /// The user takes back an answer still held: it never goes, and the card is
 /// open again.
 fn undo_answer(agent: &str, message_id: &str) -> anyhow::Result<()> {
@@ -5955,6 +5968,12 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             decline,
         } => match answer_as(&from, &card_id, &picks, &values, decline.as_deref()) {
             Ok(text) => vec![Event::Answered { text }],
+            Err(err) => vec![Event::Error {
+                message: err.to_string(),
+            }],
+        },
+        Request::SendHeldNow { agent, message_id } => match send_held_now(&agent, &message_id) {
+            Ok(()) => vec![Event::Ok],
             Err(err) => vec![Event::Error {
                 message: err.to_string(),
             }],
@@ -12439,6 +12458,41 @@ EOF"#,
             // An answered card is not put off.
             answer_choice(&bot, &row, vec![vec![back.questions[0].options[0].id.clone()]], vec![], vec![], false, vec![], vec![]).unwrap();
             assert!(snooze_choice(&bot, &row, Some(later), "x").is_err());
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// A held answer sent now goes at once, and can no longer be undone or
+    /// sent again.
+    #[test]
+    fn a_held_answer_can_be_sent_at_once() {
+        paths::testing::with_home("ask-send-now", || {
+            let bot = test_id("ask-now");
+            fake_bot(&bot, "");
+            TEST_HOLD.with(|h| h.set(Duration::from_secs(3600)));
+            let ask = AskQuestion {
+                question: "어느 쪽으로 갈까요?".into(),
+                options: vec!["A".into(), "B".into()],
+                ..AskQuestion::default()
+            };
+            let (choice_id, mut rx) = start_ask(&bot, &[ask]).unwrap();
+            let row = crate::transcript::messages(&bot)
+                .into_iter()
+                .find(|m| m.choice.as_ref().is_some_and(|c| c.id == choice_id))
+                .unwrap()
+                .id;
+            answer_choice(&bot, &row, vec![vec!["B".into()]], vec![], vec![], false, vec![], vec![]).unwrap();
+            assert!(rx.try_recv().is_err(), "a held answer reached the bot");
+            send_held_now(&bot, &row).unwrap();
+            match rx.try_recv() {
+                Ok(Event::Answered { text }) => assert!(text.contains('B'), "{text}"),
+                other => panic!("the ask got {other:?}"),
+            }
+            let card = crate::transcript::choice_by_message(&bot, &row).unwrap().choice.unwrap();
+            assert_eq!(card.delivery, Some(crate::protocol::AnswerDelivery::Read));
+            assert!(send_held_now(&bot, &row).is_err(), "sent twice");
+            assert!(undo_answer(&bot, &row).is_err(), "undone after it went");
+            TEST_HOLD.with(|h| h.set(Duration::ZERO));
             remove_agent(&bot).unwrap();
         });
     }

@@ -25,6 +25,7 @@
     "allow-approve-agent",
     "allow-answer-choice",
     "allow-undo-answer",
+    "allow-send-held-now",
     "allow-snooze-choice",
     "allow-hand-off-choice",
     "allow-secret-answer",

@@ -122,6 +122,8 @@ export const api = {
     invoke<void>("snooze_choice", { agent, messageId, until, when }),
   handOffChoice: (agent: string, messageId: string, to: string, note: string) =>
     invoke<void>("hand_off_choice", { agent, messageId, to, note }),
+  sendHeldNow: (agent: string, messageId: string) =>
+    invoke<void>("send_held_now", { agent, messageId }),
   undoAnswer: (agent: string, messageId: string) =>
     invoke<void>("undo_answer", { agent, messageId }),
   cancelQueued: (agent: string, messageId: string) =>
