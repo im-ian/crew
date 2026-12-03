@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type RefObject,
   type WheelEvent as ReactWheelEvent,
@@ -84,11 +85,14 @@ import {
   VIRTUAL_THRESHOLD,
 } from "../virtualThread";
 import { firstUnreadId } from "../readCursors";
+import { cardKey } from "../choiceKeys";
+import { isTypingTarget } from "../shortcuts";
 import {
   JUMP_RISE_MS,
   jumpFrames,
   jumpMode,
   pendingQuestionId,
+  questionFocusTarget,
   questionJumpDir,
   type AskJump,
   type JumpFrame,
@@ -2308,6 +2312,96 @@ export function ChoiceCard({
     else submit();
   }
 
+  // Keys on the card itself (outside a text box): a badge's letter or its
+  // number picks, / types, Enter goes on or sends, Tab turns the stack.
+  // After a turn by keys, they stay on the question in front.
+  const keyTurn = useRef(false);
+  useEffect(() => {
+    if (!keyTurn.current) return;
+    keyTurn.current = false;
+    const el = cardRef.current;
+    if (el) (questionFocusTarget(el) ?? el).focus({ preventScroll: true });
+  }, [step]);
+  const frontQ = stacked ? step : 0;
+  function onCardKey(e: ReactKeyboardEvent<HTMLDivElement>) {
+    if (!open || !onAnswer || e.defaultPrevented || e.nativeEvent.isComposing) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const target = e.target as HTMLElement;
+    if (isTypingTarget(target)) {
+      // Out of the box, back to the card; the next Esc leaves the card.
+      if (e.key === "Escape") {
+        e.preventDefault();
+        cardRef.current?.focus({ preventScroll: true });
+      }
+      return;
+    }
+    const q = questions[frontQ];
+    const options = onSummary && stacked ? [] : q?.options || [];
+    const short = shortLabels(options);
+    const got = cardKey(e, {
+      badges: options.map((o, i) => optionView(o, i, short).badge),
+      otherBadge: options.length ? otherBadge(options) : null,
+      summary: stacked && onSummary,
+      stacked,
+      step,
+      total,
+    });
+    if (!got) return;
+    // Enter keeps its own use on the card's buttons (이전, 보내기, a dot…).
+    if ("enter" in got && target !== cardRef.current && !target.closest(".choice-option:not(.choice-other)")) return;
+    e.preventDefault();
+    if ("pick" in got) {
+      const o = options[got.pick];
+      if (o) toggle(frontQ, o.id, !!q?.multi);
+    } else if ("other" in got) {
+      const box = [...(cardRef.current?.querySelectorAll<HTMLElement>(".choice-other-input[contenteditable='true']") || [])].find(
+        (el) => !el.closest("[inert]"),
+      );
+      box?.focus();
+    } else if ("turn" in got) {
+      keyTurn.current = true;
+      go(step + got.turn);
+    } else if (stacked && !onSummary) {
+      keyTurn.current = true;
+      go(step + 1);
+    } else if (fieldsReady && (stacked || done(0))) {
+      submit();
+    }
+  }
+  const keyBadges = (() => {
+    const options = stacked && onSummary ? [] : questions[frontQ]?.options || [];
+    const short = shortLabels(options);
+    return options.map((o, i) => optionView(o, i, short).badge);
+  })();
+  const keysHint = open && onAnswer ? (
+    <div className="choice-keys" aria-hidden="true">
+      <div className="choice-keys-row">
+        {keyBadges.length ? (
+          <span>
+            {/* Letter badges (A, B…) are keys too; a short label as its badge is not. */}
+            {keyBadges.every((b) => /^[A-Za-z]$/.test(b)) ? (
+              <>
+                <kbd>{keyBadges[0]}</kbd>–<kbd>{keyBadges[keyBadges.length - 1]}</kbd> {t("thread.keysOr")}{" "}
+              </>
+            ) : null}
+            <kbd>1</kbd>–<kbd>{Math.min(keyBadges.length, 9)}</kbd> {t("thread.keysPick")}
+          </span>
+        ) : null}
+        <span>
+          <kbd>Enter</kbd> {t(stacked && !onSummary ? "thread.keysNext" : "thread.keysSend")}
+        </span>
+        {stacked ? (
+          <span>
+            <kbd>Tab</kbd> <kbd>⇧Tab</kbd> {t("thread.keysMove")}
+          </span>
+        ) : null}
+        <span>
+          <kbd>Esc</kbd> {t("thread.keysLeave")}
+        </span>
+      </div>
+    </div>
+  ) : null;
+
   // Files the user attaches to each question's answer: uploaded at once,
   // sent with it. A picture shows as a thumbnail, anything else as a chip.
   // A question with a secret field takes none.
@@ -2898,11 +2992,12 @@ export function ChoiceCard({
       </div>
     );
     return (
+      <>
       <div className="choice-stack" data-behind={behind} onWheel={onStackWheel}>
         {Array.from({ length: behind }, (_, i) => (
           <div className="choice-layer" key={i} style={{ "--layer": i + 1 } as CSSProperties} />
         ))}
-        <div className="choice-card is-pending" ref={cardRef}>
+        <div className="choice-card is-pending" ref={cardRef} tabIndex={-1} onKeyDown={onCardKey}>
           {fileInputEl}
           <div className="choice-steps">
             {questions.map(renderQuestion)}
@@ -2966,11 +3061,19 @@ export function ChoiceCard({
         </div>
         {viewerEl}
       </div>
+      {keysHint}
+      </>
     );
   }
 
   return (
-    <div className={"choice-card is-" + card.state} ref={cardRef}>
+    <>
+    <div
+      className={"choice-card is-" + card.state}
+      ref={cardRef}
+      tabIndex={open && onAnswer ? -1 : undefined}
+      onKeyDown={onCardKey}
+    >
       {open ? fileInputEl : null}
       {questions.map(renderQuestion)}
       {open && onAnswer ? (
@@ -2996,6 +3099,8 @@ export function ChoiceCard({
       ) : null}
       {viewerEl}
     </div>
+    {keysHint}
+    </>
   );
 }
 

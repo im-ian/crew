@@ -132,3 +132,63 @@ describe("a question card its bot took back", () => {
     expect(host!.querySelector(".choice-closed-note")).toBeNull();
   });
 });
+
+describe("question card keys", () => {
+  // Each test its own card id: an open card keeps a draft under its id.
+  let n = 0;
+  const own = (c: ChoiceCardData): ChoiceCardData => ({ ...c, id: `keys-${++n}` });
+  const two0 = pending([
+    { question: "어느 방식?", options: [{ id: "a", label: "다듬기" }, { id: "b", label: "새로 짜기" }, { id: "c", label: "그대로" }] },
+    { question: "언제?", options: [{ id: "t", label: "오늘 오후" }, { id: "m", label: "내일 아침" }] },
+  ]);
+  const two = () => own(two0);
+  function press(code: string, key: string, at?: Element | null, shiftKey = false) {
+    const target = at ?? host!.querySelector(".choice-card")!;
+    act(() => {
+      target.dispatchEvent(new KeyboardEvent("keydown", { code, key, shiftKey, bubbles: true, cancelable: true }));
+    });
+  }
+  const front = () => host!.querySelector(".choice-q:not(.is-away)")!;
+  const on = () => [...front().querySelectorAll(".choice-option.is-on .choice-label")].map((el) => el.textContent);
+
+  it("picks by letter or number, goes on with Enter, and sends from the summary", () => {
+    const onAnswer = vi.fn();
+    mount(<ChoiceCard card={two()} agents={[]} asker={null} onAnswer={onAnswer} />);
+    press("KeyB", "ㅠ");
+    expect(on()).toEqual(["새로 짜기"]);
+    press("Digit3", "3");
+    expect(on()).toEqual(["그대로"]);
+    press("Enter", "Enter");
+    expect(front().querySelector(".choice-title")?.textContent).toBe("언제?");
+    press("KeyA", "a");
+    press("Tab", "Tab");
+    expect(front().querySelector(".choice-summary")).not.toBeNull();
+    press("Tab", "Tab", null, true);
+    expect(on()).toEqual(["오늘 오후"]);
+    press("Tab", "Tab");
+    press("Enter", "Enter");
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+    expect(onAnswer.mock.calls[0][0]).toEqual([["c"], ["t"]]);
+  });
+
+  it("leaves keys alone inside a text box, and Esc there returns to the card", () => {
+    mount(<ChoiceCard card={two()} agents={[]} asker={null} onAnswer={vi.fn()} />);
+    const box = front().querySelector<HTMLElement>(".choice-other-input")!;
+    press("KeyB", "b", box);
+    expect(on()).toEqual([]);
+    press("Escape", "Escape", box);
+    expect(document.activeElement).toBe(host!.querySelector(".choice-card"));
+  });
+
+  it("picks a short label, its own badge, by number", () => {
+    mount(<ChoiceCard card={own(pending([{ question: "배포?", options: [{ id: "y", label: "네" }, { id: "n", label: "아니요" }] }]))} agents={[]} asker={null} onAnswer={vi.fn()} />);
+    press("Digit2", "2");
+    expect([...host!.querySelectorAll(".choice-option.is-on .choice-badge")].map((el) => el.textContent)).toEqual(["아니요"]);
+  });
+
+  it("goes to the typed answer with a slash", () => {
+    mount(<ChoiceCard card={two()} agents={[]} asker={null} onAnswer={vi.fn()} />);
+    press("Slash", "/");
+    expect(document.activeElement?.classList.contains("choice-other-input")).toBe(true);
+  });
+});
