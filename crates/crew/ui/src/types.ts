@@ -522,6 +522,10 @@ export type ChoiceCard = {
   held_until?: number;
   /** The answer's row once it went as a message; while that row waits, the answer can change. */
   answer_row?: string;
+  /** Put off by the user until then, ms since the epoch. */
+  snoozed_until?: number;
+  /** Back from being put off. */
+  resurfaced?: boolean;
 };
 
 /** A chat's rows from index `start` of `total`: the end of it, not all. */
