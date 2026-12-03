@@ -264,7 +264,10 @@ export const api = {
   /** What question-card pictures take; with `purge`, first clear those of cards no longer waiting. */
   askImageCache: (purge = false, olderThanDays: number | null = null) =>
     invoke<AskImageCache>("ask_image_cache", { purge, olderThanDays }),
-  daemonPing: () => invoke<void>("daemon_ping"),
+  /** The daemon's pid when it answers: a new one means it was replaced. */
+  daemonPing: () => invoke<number | null>("daemon_ping"),
+  /** Something the window could not do, into crew.log. */
+  noteUiError: (text: string) => invoke<void>("note_ui_error", { text }),
   resetAgent: (agent: string, dropRoutines: boolean) =>
     invoke<string>("reset_agent", { agent, dropRoutines }),
   setAgent: (args: {

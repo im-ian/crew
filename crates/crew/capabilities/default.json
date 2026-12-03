@@ -34,6 +34,7 @@
     "allow-get-messages",
     "allow-get-messages-page",
     "allow-daemon-ping",
+    "allow-note-ui-error",
     "allow-reset-agent",
     "allow-set-agent",
     "allow-set-agent-cli",

@@ -4765,12 +4765,22 @@ fn shutdown_agents() {
         Ok(mut map) => map.drain().map(|(_, v)| v).collect(),
         Err(_) => return,
     };
-    for live in list {
-        match live {
-            LiveAgent::Headless(session) => cut_off(&session),
-            pty => pty.kill(),
+    stop_all(list, |live| match live {
+        LiveAgent::Headless(session) => cut_off(&session),
+        pty => pty.kill(),
+    });
+}
+
+/// Every bot's CLI is told to stop at once, and they share one grace period.
+/// One after another, a few CLIs that took their three seconds each kept the
+/// daemon past `stop_daemon`'s wait, and an update's restart killed it.
+fn stop_all<T: Send>(list: Vec<T>, stop: impl Fn(T) + Sync) {
+    let stop = &stop;
+    std::thread::scope(|scope| {
+        for live in list {
+            scope.spawn(move || stop(live));
         }
-    }
+    });
 }
 
 fn log_debug() -> bool {
@@ -12888,6 +12898,21 @@ exec sleep 1"#,
             .filter(|m| m.role == Role::Assistant)
             .map(|m| m.text)
             .collect()
+    }
+
+    /// Bots stop together, sharing one grace period, not one after another.
+    #[test]
+    fn stopping_bots_shares_one_grace_period() {
+        let started = Instant::now();
+        let stopped = Mutex::new(0);
+        stop_all((0..6).collect::<Vec<u32>>(), |_| {
+            // A CLI that takes its time to save and go.
+            std::thread::sleep(Duration::from_millis(500));
+            *stopped.lock().unwrap() += 1;
+        });
+        let took = started.elapsed();
+        assert_eq!(*stopped.lock().unwrap(), 6);
+        assert!(took < Duration::from_millis(1500), "one after another: {took:?}");
     }
 
     /// A turn that ends with background work running (a deploy it waits on)
