@@ -673,6 +673,15 @@ export function Clock(props: Props) {
   );
 }
 
+export function Forward(props: Props) {
+  return (
+    <Icon {...props}>
+      <path d="m15 17 5-5-5-5" />
+      <path d="M4 18v-2a4 4 0 0 1 4-4h12" />
+    </Icon>
+  );
+}
+
 export function Moon(props: Props) {
   return (
     <Icon {...props}>

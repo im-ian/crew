@@ -10628,3 +10628,65 @@ textarea.answer-long {
   font-size: var(--text-sm);
   cursor: pointer;
 }
+
+/* 다른 봇에게: the head button's panel (search, the mention list, a note),
+   a card handed on (its options rest), and the lines for sent back and
+   answered by a bot. */
+.choice-hand {
+  display: grid;
+  gap: var(--space-8);
+  margin: 0 var(--space-12) var(--space-10);
+  padding: var(--space-8);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--bg);
+}
+.choice-hand .answer-pickbox { min-height: 36px; cursor: text; }
+.choice-hand .answer-pickbox input { font-size: var(--text-md); }
+.choice-hand-search { display: inline-flex; color: var(--muted); }
+.choice-hand .mention-menu.answer-menu {
+  max-height: 220px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.choice-hand-empty {
+  margin: 0;
+  padding: var(--space-6) var(--space-10);
+  color: var(--muted);
+  font-size: var(--text-md);
+}
+.choice-hand-to {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-width: 0;
+  font-size: var(--text-md);
+  color: var(--ink);
+}
+.choice-hand-to b { font-weight: 650; }
+.choice-hand-arrow { display: inline-flex; color: var(--muted); }
+.choice-hand-note { width: 100%; box-sizing: border-box; font-size: var(--text-md); }
+.choice-hand-acts { display: flex; justify-content: flex-end; gap: var(--space-6); }
+.choice-status-btn.is-primary { background: var(--working); color: var(--on-ink); }
+.choice-status-btn.is-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--working) 88%, var(--ink));
+}
+.choice-status-face {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  font-size: 10px;
+}
+.choice-card.is-handed .choice-list,
+.choice-card.is-handed .choice-fields,
+.choice-card.is-handed .answer-combo,
+.choice-card.is-handed .choice-hint,
+.choice-card.is-handed .choice-images {
+  opacity: 0.5;
+}
+@media (max-width: 500px) {
+  .choice-status.is-handed { flex-wrap: wrap; }
+  .choice-status.is-handed .choice-status-text { flex-basis: calc(100% - 32px); }
+  .choice-status.is-handed .choice-status-btn:first-of-type { margin-left: auto; }
+}
