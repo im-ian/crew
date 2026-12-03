@@ -55,6 +55,7 @@ import {
   toggleLeadKept,
   type LeadKept,
 } from "./leadGroup";
+import { keepPanels, restorePanels, type PanelsKept } from "./panelsKept";
 import {
   dropPaneWidth,
   PaneWidthContext,
@@ -486,12 +487,22 @@ export function App() {
   }, []);
 
   // Layout effects, in this order: a switch shuts the panel before the next
-  // one opens, with no frame painted between.
+  // one opens, with no frame painted between. A file or a side chat the user
+  // left open comes back with that chat, at the same width (`paneWidths`),
+  // until they close it. The group pane is the lead's to keep the same way.
+  // `file` and `peek` here are still the ones of the chat just left.
+  const panelsKept = useRef<PanelsKept>(new Map());
+  const panelsOf = useRef<{ bot: string | null }>({ bot: null });
   useLayoutEffect(() => {
-    setPeek(null);
-    setFile(null);
-    // The group pane is the lead's to keep: it shows again with that chat.
+    const left = panelsOf.current.bot;
+    if (left) panelsKept.current = keepPanels(panelsKept.current, left, { file, peek });
+    const bot = crew.selectedKind === "agent" ? crew.selected : null;
+    panelsOf.current = { bot };
+    const back = restorePanels(panelsKept.current, bot, (id) => crew.agents.some((a) => a.id === id));
+    setFile(back.file);
+    setPeek(back.peek);
     autoFor.current = null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [crew.selected, crew.selectedKind]);
 
   useEffect(() => {
