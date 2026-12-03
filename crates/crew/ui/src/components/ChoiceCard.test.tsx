@@ -713,7 +713,7 @@ describe("the keys hint", () => {
   it("sits inside the card, over its foot, so it takes the card's width", () => {
     mount(<ChoiceCard card={{ ...pending([{ question: "어느 쪽?", options: [{ id: "a", label: "다듬기" }, { id: "b", label: "새로 짜기" }] }]), id: "hint-1" }} agents={[]} asker={null} onAnswer={vi.fn()} />);
     const hint = host!.querySelector(".choice-keys")!;
-    expect(hint.parentElement?.classList.contains("choice-card")).toBe(true);
+    expect(hint.closest(".choice-card")).not.toBeNull();
     expect(hint.nextElementSibling?.classList.contains("choice-foot")).toBe(true);
   });
 
@@ -838,5 +838,65 @@ describe("an answered one-question card", () => {
     const on = [...host!.querySelectorAll(".choice-option.is-on")].map((el) => el.textContent ?? "");
     expect(on).toHaveLength(1);
     expect(on[0]).toContain("둘째");
+  });
+});
+
+describe("an answered card in the chat", () => {
+  let n = 0;
+  const answered = (over: Partial<ChoiceCardData> = {}): ChoiceCardData => ({
+    id: `fold-${++n}`,
+    state: "answered",
+    title: "결제 모듈 · 방식 정하기",
+    questions: [{ question: "어떻게 고칠까요?", options: [{ id: "a", label: "다듬기" }, { id: "b", label: "새로 짜기" }], selected: ["b"] }],
+    ...over,
+  });
+  const fold = () => host!.querySelector<HTMLButtonElement>(".choice-fold");
+
+  it("folds to one line with its title and what was answered, and opens and folds on a press", () => {
+    const card = answered();
+    mount(<ChoiceCard card={card} agents={[]} asker={null} onAnswer={vi.fn()} foldable />);
+    expect(fold()?.getAttribute("aria-expanded")).toBe("false");
+    expect(fold()?.textContent).toContain("결제 모듈 · 방식 정하기");
+    expect(fold()?.textContent).toContain("새로 짜기");
+    expect(host!.querySelector(".choice-card")?.classList.contains("is-folded")).toBe(true);
+    click(".choice-fold");
+    expect(fold()?.getAttribute("aria-expanded")).toBe("true");
+    expect(host!.querySelector(".choice-card")?.classList.contains("is-folded")).toBe(false);
+    // Kept per card: drawn again, it is still open.
+    act(() => root?.unmount());
+    root = createRoot(host!);
+    act(() => root?.render(<ChoiceCard card={card} agents={[]} asker={null} onAnswer={vi.fn()} foldable />));
+    expect(fold()?.getAttribute("aria-expanded")).toBe("true");
+    click(".choice-fold");
+    expect(fold()?.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("says how many questions a card had", () => {
+    mount(
+      <ChoiceCard
+        card={answered({ title: undefined, questions: [
+          { question: "1?", options: [{ id: "a", label: "다듬기" }], selected: ["a"] },
+          { question: "2?", options: [{ id: "b", label: "오늘 오후" }], selected: ["b"] },
+          { question: "3?", options: [{ id: "c", label: "나만" }], selected: ["c"] },
+        ] })}
+        agents={[]}
+        asker={null}
+        onAnswer={vi.fn()}
+        foldable
+      />,
+    );
+    expect(fold()?.textContent).toContain("1?");
+    expect(fold()?.textContent).toContain("질문 3개 · 답함");
+  });
+
+  it("does not fold while held or while it waits in line, nor outside the chat", () => {
+    mount(<ChoiceCard card={answered({ delivery: "held", held_until: Date.now() + 8000 })} agents={[]} asker={null} onAnswer={vi.fn()} foldable />);
+    expect(fold()).toBeNull();
+    act(() => root?.render(<ChoiceCard card={answered({ delivery: "queued", answer_row: "r" })} agents={[]} asker={null} onAnswer={vi.fn()} foldable answerWaiting />));
+    expect(fold()).toBeNull();
+    act(() => root?.render(<ChoiceCard card={answered()} agents={[]} asker={null} showAllOptions />));
+    expect(fold()).toBeNull();
+    act(() => root?.render(<ChoiceCard card={{ ...answered(), state: "pending" }} agents={[]} asker={null} onAnswer={vi.fn()} foldable />));
+    expect(fold()).toBeNull();
   });
 });

@@ -10754,3 +10754,61 @@ textarea.answer-long {
   .choice-status.is-handed .choice-status-text { flex-basis: calc(100% - 32px); }
   .choice-status.is-handed .choice-status-btn:first-of-type { margin-left: auto; }
 }
+
+/* An answered card in the chat, folded to one low line: its title, what was
+   answered, and a chevron. Pressed, the card opens under it as it was. */
+.choice-card.is-foldable { overflow: hidden; }
+.choice-fold {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  width: 100%;
+  min-height: 36px;
+  padding: var(--space-6) var(--space-12);
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--text-md);
+  text-align: left;
+  cursor: pointer;
+}
+.choice-fold:hover { background: var(--hover); }
+.choice-fold:focus-visible { outline: 2px solid color-mix(in srgb, var(--ink) 40%, transparent); outline-offset: -2px; }
+.choice-fold-ico { flex: none; display: inline-flex; color: var(--working); }
+.choice-fold-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--ink);
+  font-weight: 600;
+}
+.choice-fold-sum {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.choice-fold-sum::before { content: "· "; }
+.choice-fold-chev {
+  flex: none;
+  margin-left: auto;
+  display: inline-flex;
+  transition: transform var(--dur) var(--ease-out);
+}
+.choice-fold[aria-expanded="true"] .choice-fold-chev { transform: rotate(180deg); }
+.choice-fold-body {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows 0.22s var(--ease-out);
+}
+.choice-card.is-folded .choice-fold-body { grid-template-rows: 0fr; }
+.choice-fold-inner { min-height: 0; overflow: hidden; }
+.choice-card.is-foldable:not(.is-folded) .choice-fold { border-bottom: 1px solid var(--line); }
+.choice-fold-plain { display: contents; }
+@media (prefers-reduced-motion: reduce) {
+  .choice-fold-body, .choice-fold-chev { transition: none; }
+}
