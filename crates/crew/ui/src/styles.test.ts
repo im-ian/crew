@@ -120,4 +120,14 @@ describe("styles.css", () => {
     expect(source).toMatch(/\.island-key\s*\{[^}]*margin-left:\s*6px/);
     expect(source).toMatch(/\.island-key\s*\{[^}]*background:\s*none/);
   });
+  it("makes a bot that is out of its AI's plan translucent, and lets it come back over 0.8s", () => {
+    expect(source).toMatch(/:root\s*\{[^}]*--sleep-fade:\s*0\.6;/);
+    expect(source).toMatch(/html\[data-theme="light"\]\s*\{[^}]*--sleep-fade:\s*0\.72;/);
+    expect(source).toMatch(/\.avatar\s*\{[^}]*transition:\s*opacity 0\.8s/);
+    expect(source).toMatch(/\.avatar\.is-asleep\s*\{\s*opacity:\s*var\(--sleep-fade\)/);
+    expect(source).toMatch(/\.rail-row\.is-asleep \.agent-name-text[^{]*\{\s*opacity:\s*var\(--sleep-fade\)/);
+    // Said in words, with no dot, and not made a new colour.
+    expect(source).toMatch(/\.head-status\.is-asleep::before\s*\{\s*display:\s*none/);
+    expect(source).not.toMatch(/--sleep:\s*#/);
+  });
 });

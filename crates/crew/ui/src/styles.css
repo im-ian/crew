@@ -28,6 +28,8 @@
   --user: #3a424e;
   --idle: #30d158;
   --working: #0a84ff;
+  /* How translucent a bot that used up its AI's plan looks (its face and name). */
+  --sleep-fade: 0.6;
   --blocked: #ff453a;
   --exited: #636366;
   --lead: #ffd60a;
@@ -157,6 +159,7 @@ html[data-theme="light"] {
   --user: #d9e4f5;
   --idle: #248a3d;
   --working: #0071e3;
+  --sleep-fade: 0.72;
   --blocked: #d70015;
   --exited: #8e8e93;
   --lead: #f0b400;
@@ -941,7 +944,11 @@ html[data-glass] .rail-row { --in-split-under: transparent; }
   letter-spacing: -0.02em;
   user-select: none;
   flex-shrink: 0;
+  /* A bot that wakes comes back to full over this, not at once. */
+  transition: opacity 0.8s ease;
 }
+/* Out of its AI's plan: the exited face (closed eyes, Zs), seen through. */
+.avatar.is-asleep { opacity: var(--sleep-fade); }
 button.avatar {
   border: 0;
   padding: 0;
@@ -1790,6 +1797,74 @@ button.avatar {
 .badge.remote-dot { background: var(--exited); }
 .badge.remote-dot.is-on { background: var(--idle); }
 .rail-row.is-offline .avatar { opacity: 0.5; }
+.agent-name-text,
+.mention-name,
+.who-name { transition: opacity 0.8s ease; }
+.rail-row.is-asleep .agent-name-text,
+.mention-item.is-asleep .mention-name,
+.who-name.is-asleep { opacity: var(--sleep-fade); }
+/* The line under a name that says why it sleeps, or who stands in. Not dimmed. */
+.agent-preview.rest-line { color: var(--muted); }
+.agent-preview.rest-line.is-covered { color: var(--working); }
+/* The AI standing in for a bot whose own is out of its plan: its first letter on the face. */
+.cover-chip {
+  position: absolute;
+  top: -4px;
+  right: -6px;
+  z-index: 3;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--working);
+  color: #fff;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+  box-shadow: 0 0 0 2px var(--rail);
+}
+.rail-row.active .cover-chip { box-shadow: 0 0 0 2px var(--active); }
+.mention-rest {
+  margin-left: auto;
+  padding-left: var(--space-10);
+  color: var(--muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+.mention-rest.is-covered { color: var(--working); }
+/* Lines kept for a sleeping bot, above the composer: not in the chat yet. */
+.held-strip {
+  margin: var(--space-8) var(--content-pad) 0;
+  padding: var(--space-8) var(--space-12);
+  border-radius: var(--radius-lg);
+  background: var(--field);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+.held-title { font-weight: 600; margin-bottom: var(--space-4); }
+.held-line { display: flex; align-items: center; gap: var(--space-8); }
+.held-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+}
+.held-cancel {
+  flex-shrink: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+  padding: var(--space-4) var(--space-6);
+  border-radius: var(--radius-sm);
+}
+.held-cancel:hover { background: var(--hover); color: var(--ink); }
+/* Send now and send when it resets sit together, apart from cancel. */
+.rest-send-go { display: inline-flex; gap: var(--space-8); }
 .rail-row.is-offline .agent-name-text { color: var(--muted); }
 /* The router's own link, after its alias. */
 .remote-conn {
@@ -2133,6 +2208,10 @@ header .who-name {
 }
 .head-status.is-blocked { color: var(--blocked); }
 .head-status.is-exited { color: var(--faint); }
+/* Asleep says why in words and has no dot: a bot that exited has the dot and says nothing of a limit. */
+.head-status.is-asleep { color: var(--muted); }
+.head-status.is-asleep::before { display: none; }
+.head-status.is-covered { color: var(--working); }
 .head-empty {
   color: var(--muted);
   font-size: var(--text-lg);

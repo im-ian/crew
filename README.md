@@ -145,6 +145,7 @@ curl -fsSL https://raw.githubusercontent.com/im-ian/crew/main/scripts/install-ma
 **앱**
 
 - 설정 옆 사용량 버튼에서 Claude / Grok / Codex / Antigravity 플랜의 한도 사용률을 봐요. 80%를 넘으면 빨간 점이 붙어요
+- AI 플랜 한도를 다 쓰면 그 AI를 쓰는 봇(지금 턴이 없는 봇)이 종료 얼굴로 잠들고 반투명해져요. 줄에 `잠듦 · grok 한도 · 15:00에 풀림`이 보이고, 그 봇에게 쓰려 하면 풀릴 때 전달할지 물어요. 대체 AI가 맡을 수 있는 봇은 잠들지 않아요
 - 설정 > 일반 > 기본 AI. 새 봇 창이 이 AI로 시작하고, `⌘⇧N`은 이 AI로 포커스된 그룹에 봇을 바로 만들어요
 - 워크트리마다 빌드 결과물(Cargo `target/`)을 따로 두고, 쉬는 봇의 것과 일주일간 안 쓴 예전 공유 캐시는 저절로 지워 디스크를 돌려받아요. 자세한 건 [docs/how-it-works.md](docs/how-it-works.md)에 있어요
 - 대화 폭(전체/좁게), 얼굴만 남게 접히는 사이드바

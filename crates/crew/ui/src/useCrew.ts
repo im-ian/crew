@@ -33,6 +33,8 @@ import { loadLastChat, pickOpenAgent, saveLastChat } from "./lastChat";
 import { loadNotify } from "./notifyPref";
 import { loadNoticeKeep } from "./noticeKeepPref";
 import { publishBotSignals, publishBotUnread } from "./botSignals";
+import { asleepOf, wokeBots } from "./rest";
+import { needsRestAsk, type RestAsk, type RestChoice } from "./restSend";
 import {
   botNotices,
   byRank,
@@ -195,6 +197,10 @@ export function useCrew() {
   newBotOpenRef.current = newBotOpen;
   const ctxOpenRef = useRef(ctx.open);
   ctxOpenRef.current = ctx.open;
+  // Bots that were asleep in the last list, to say when their limit ends.
+  const sleepers = useRef(new Map<string, string>());
+  const [restAsk, setRestAsk] = useState<RestAsk | null>(null);
+  const restResolve = useRef<((choice: RestChoice) => void) | null>(null);
   const agentsRef = useRef(agents);
   const quickBusy = useRef(false);
   agentsRef.current = agents;
@@ -487,6 +493,10 @@ export function useCrew() {
   // What the bots just did, for the island. Not the bot whose chat is in
   // front of the user: they see it there already.
   function noticeBots(list: AgentInfo[]) {
+    // An AI's limit ended: its sleeping bots woke. One word for all of them.
+    const { woke, next } = wokeBots(sleepers.current, list);
+    sleepers.current = next;
+    for (const w of woke) showToast(t("rest.woke", { ai: w.cli, n: String(w.n) }), "ok");
     const { notices, snaps } = botNotices(botSnaps.current, list, Date.now());
     botSnaps.current = snaps;
     const sel = selectedRef.current;
@@ -1182,9 +1192,59 @@ export function useCrew() {
     void fetchAbove(highlightId);
   }, [highlightId, selected, messagesFor]);
 
+  /** Asks about a line for a sleeping bot; resolves when the user picks. */
+  function askRest(agent: string, asleep: RestAsk["asleep"]): Promise<RestChoice> {
+    // A second line while the question is open takes the first one back.
+    restResolve.current?.("cancel");
+    return new Promise<RestChoice>((resolve) => {
+      restResolve.current = resolve;
+      setRestAsk({ agent, asleep });
+    });
+  }
+
+  function answerRest(choice: RestChoice) {
+    const resolve = restResolve.current;
+    restResolve.current = null;
+    setRestAsk(null);
+    resolve?.(choice);
+  }
+
+  /** Keep a line for a sleeping bot; it joins the chat when the bot wakes. */
+  async function holdLine(agent: string, raw: string): Promise<boolean> {
+    sendSeq.current += 1;
+    try {
+      await api.holdMessage(agent, raw, sendRowId(sendSeq.current, Date.now()));
+      await refreshList();
+      return true;
+    } catch (err) {
+      showError(err);
+      return false;
+    }
+  }
+
+  async function cancelHeld(id: string) {
+    const { id: sel } = selectedRef.current;
+    if (!sel) return;
+    try {
+      await api.cancelHeld(sel, id);
+    } catch (err) {
+      // Sent in the meantime: the list below says so.
+      showError(err);
+    }
+    await refreshList();
+  }
+
   async function onSend(raw: string, steer = false): Promise<boolean> {
     const { id: sel } = selectedRef.current;
     if (!sel) return false;
+    // Its AI is out of its plan and nothing else can take the turn: ask first.
+    // The composer cleared the line already; a "no" puts it back.
+    const asleep = asleepOf(agentsRef.current.find((a) => a.id === sel));
+    if (needsRestAsk(asleep)) {
+      const choice = await askRest(sel, asleep);
+      if (choice === "cancel") return false;
+      if (choice === "later") return holdLine(sel, raw);
+    }
     sendSeq.current += 1;
     const now = Date.now();
     const held: HeldSend = {
@@ -2160,6 +2220,9 @@ export function useCrew() {
     focusGroup: setPinnedGroup,
     itemGroupId,
     onSend,
+    restAsk,
+    answerRest,
+    cancelHeld,
     stopAgent,
     cancelQueued,
     editQueued,

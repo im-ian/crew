@@ -8,6 +8,8 @@ fn main() {
         Attributes::new().app_manifest(AppManifest::new().commands(&[
             "list_agents",
             "send_message",
+            "hold_message",
+            "cancel_held",
             "stop_agent",
             "cancel_queued",
             "edit_queued",

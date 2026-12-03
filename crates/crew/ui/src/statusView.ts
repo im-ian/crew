@@ -1,10 +1,19 @@
 import { groupLead, parseItemKey } from "./groups";
 import type { TFn } from "./i18n";
 import type { AgentInfo, Group } from "./types";
+import { asleepLine, asleepOf, coveredLine, coveredOf } from "./rest";
 import { showsWatch, watchLabel } from "./watchView";
 
 /** Which colour a status word takes: `.head-status.is-<tone>`. */
-export type StatusTone = "working" | "watching" | "blocked" | "exited" | "waiting" | "idle";
+export type StatusTone =
+  | "working"
+  | "watching"
+  | "blocked"
+  | "exited"
+  | "waiting"
+  | "idle"
+  | "asleep"
+  | "covered";
 
 export type StatusView = { tone: StatusTone; text: string };
 
@@ -13,19 +22,24 @@ export type StatusView = { tone: StatusTone; text: string };
  * A watch names what it watches; a teammate's bot with a question open is
  * waiting on its owner, not on this user.
  */
-export function statusView(agent: AgentInfo | null | undefined, now: number, t: TFn): StatusView | null {
+export function statusView(
+  agent: AgentInfo | null | undefined,
+  now: number,
+  t: TFn,
+  locale = "ko",
+): StatusView | null {
   if (!agent) return null;
   if (showsWatch(agent)) return { tone: "watching", text: watchLabel(agent, now, t) };
-  return wordFor(agent, t);
+  return wordFor(agent, t, locale);
 }
 
 /**
  * One short word for a row in a list: idle reads as such, and a watch drops
  * what it watches, which the bot's own header still shows.
  */
-export function briefStatus(agent: AgentInfo, t: TFn): StatusView {
+export function briefStatus(agent: AgentInfo, t: TFn, locale = "ko"): StatusView {
   if (showsWatch(agent)) return { tone: "watching", text: t("header.statusWatchingNew") };
-  return wordFor(agent, t) ?? { tone: "idle", text: t("header.statusIdle") };
+  return wordFor(agent, t, locale) ?? { tone: "idle", text: t("header.statusIdle") };
 }
 
 /**
@@ -108,11 +122,17 @@ export function collapsedGroupMark(
   return { tone: attention > 0 ? "blocked" : "working", working, attention };
 }
 
-function wordFor(agent: AgentInfo, t: TFn): StatusView | null {
+function wordFor(agent: AgentInfo, t: TFn, locale: string): StatusView | null {
   if (agent.remote && agent.asking) return { tone: "blocked", text: t("header.statusOwner") };
   if (agent.status === "working") return { tone: "working", text: t("header.statusWorking") };
   if (agent.status === "blocked") return { tone: "blocked", text: t("header.statusBlocked") };
   if (agent.status === "exited") return { tone: "exited", text: t("header.statusExited") };
+  // Out of its plan. The line says which AI and when it ends, so an exited
+  // bot, which says nothing of the kind, is not mistaken for one that sleeps.
+  const asleep = asleepOf(agent);
+  if (asleep) return { tone: "asleep", text: asleepLine(asleep, t) };
+  const covered = coveredOf(agent);
+  if (covered) return { tone: "covered", text: coveredLine(covered, t, locale) };
   if (waitingOn(agent).length) return { tone: "waiting", text: t("header.statusWaiting") };
   return null;
 }

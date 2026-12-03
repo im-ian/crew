@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { handleBackdropPointerDown } from "../dialogLayer";
-import { useT } from "../LocaleContext";
+import { useLocale } from "../LocaleContext";
+import { asleepOf } from "../rest";
 import { Search } from "../icons";
 import { imeKey, stepIndex, switchSections, type SwitchSection } from "../quickSwitch";
 import type { AgentInfo, Group } from "../types";
@@ -26,7 +27,7 @@ type Props = {
  * sections, Enter opens the bot's chat, Escape or a click outside closes it.
  */
 export function QuickSwitcher({ agents, groups, order, recent, current, onPick, onClose }: Props) {
-  const t = useT();
+  const { t, locale } = useLocale();
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -146,7 +147,7 @@ export function QuickSwitcher({ agents, groups, order, recent, current, onPick, 
                   {section.rows.map((row, at) => {
                     const i = first + at;
                     const a = row.agent;
-                    const viewed = statusView(a, now, t);
+                    const viewed = statusView(a, now, t, locale);
                     const status =
                       viewed?.tone === "waiting"
                         ? {
@@ -179,6 +180,7 @@ export function QuickSwitcher({ agents, groups, order, recent, current, onPick, 
                           color={a.avatar_color}
                           badge={a.status || undefined}
                           status={a.status}
+                          asleep={!!asleepOf(a)}
                           waiting={waitingOn(a).length > 0}
                         />
                         <span className="quick-switch-name">{a.name || a.id}</span>

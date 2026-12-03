@@ -1,0 +1,90 @@
+/**
+ * @vitest-environment happy-dom
+ */
+import { act, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { translate } from "../i18n";
+import type { AgentInfo } from "../types";
+import { ItemRow, type RailItem } from "./Sidebar";
+
+vi.mock("../LocaleContext", () => {
+  const t = (key: Parameters<typeof translate>[1], vars?: Parameters<typeof translate>[2]) =>
+    translate("ko", key, vars);
+  return { useLocale: () => ({ locale: "ko", t }), useT: () => t };
+});
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let root: Root | undefined;
+let host: HTMLDivElement | undefined;
+
+function mount(node: ReactNode) {
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  act(() => root?.render(node));
+}
+
+afterEach(() => {
+  act(() => root?.unmount());
+  host?.remove();
+  root = undefined;
+  host = undefined;
+  document.body.innerHTML = "";
+});
+
+const bot = (over: Partial<AgentInfo> = {}): AgentInfo =>
+  ({ id: "dev", name: "개발자", status: "idle", cmd: [], cwd: "", routines: [], ...over }) as AgentInfo;
+
+function row(agent: AgentInfo, preview = "PR 올렸어요", over: { active?: boolean; compact?: boolean } = {}) {
+  const item: RailItem = { key: `agent:${agent.id}`, kind: "agent", id: agent.id, name: agent.name, preview, agent };
+  mount(<ItemRow item={item} agents={[agent]} {...over} />);
+  return document.querySelector<HTMLElement>(".rail-row")!;
+}
+
+describe("a sidebar row for a bot out of its AI's plan", () => {
+  it("is translucent, sleeps, says why instead of the last message, and has no dot", () => {
+    const r = row(bot({ asleep: { cli: "grok" } }));
+    expect(r.classList.contains("is-asleep")).toBe(true);
+    expect(r.querySelector(".avatar")?.classList.contains("is-asleep")).toBe(true);
+    expect(r.querySelector(".avatar svg.avatar-face")?.classList.contains("is-exited")).toBe(true);
+    expect(r.querySelector(".agent-preview")?.textContent).toBe("잠듦 · grok 한도 · 풀리는 시각 확인 중");
+    expect(r.querySelector(".badge")).toBeNull();
+    expect(r.textContent).not.toContain("PR 올렸어요");
+  });
+
+  it("says when its limit ends, when that is known", () => {
+    const until = Math.floor(new Date(2099, 5, 2, 15, 0).getTime() / 1000);
+    const r = row(bot({ asleep: { cli: "grok", until } }));
+    expect(r.querySelector(".agent-preview")?.textContent).toBe("잠듦 · grok 한도 · 6/2 15:00에 풀림");
+  });
+
+  it("stays awake when another AI covers it: its mark on the face, and who stands in", () => {
+    const r = row(bot({ covered: { from: "grok", to: "claude" } }));
+    expect(r.classList.contains("is-asleep")).toBe(false);
+    expect(r.querySelector(".avatar svg.avatar-face")?.classList.contains("is-idle")).toBe(true);
+    expect(r.querySelector(".cover-chip")?.textContent).toBe("C");
+    const line = r.querySelector(".agent-preview");
+    expect(line?.textContent).toBe("grok 한도 → claude로 대체 중");
+    expect(line?.classList.contains("is-covered")).toBe(true);
+  });
+
+  it("is the usual row for a bot with no limit: its last message, nothing else", () => {
+    const r = row(bot());
+    expect(r.classList.contains("is-asleep")).toBe(false);
+    expect(r.querySelector(".cover-chip")).toBeNull();
+    expect(r.querySelector(".agent-preview")?.textContent).toBe("PR 올렸어요");
+  });
+
+  it("leaves a working bot alone even with the daemon's mark: a turn is what it shows", () => {
+    const r = row(bot({ status: "working", asleep: { cli: "grok" } }));
+    expect(r.classList.contains("is-asleep")).toBe(false);
+    expect(r.querySelector(".agent-preview")?.textContent).toBe("PR 올렸어요");
+  });
+
+  it("a folded rail names the reason in the row's label, where there is no line", () => {
+    const r = row(bot({ asleep: { cli: "grok" } }), "", { compact: true });
+    expect(r.getAttribute("aria-label")).toContain("잠듦 · grok 한도");
+  });
+});

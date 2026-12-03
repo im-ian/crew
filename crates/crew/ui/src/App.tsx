@@ -23,7 +23,9 @@ import { ShortcutHelp } from "./components/ShortcutHelp";
 import { QuickSwitcher } from "./components/QuickSwitcher";
 import { loadRecent, pushRecent, saveRecent } from "./quickSwitch";
 import { Sidebar } from "./components/Sidebar";
+import { HeldStrip } from "./components/HeldStrip";
 import { Island } from "./components/Island";
+import { RestSendDialog } from "./components/RestSendDialog";
 import {
   adjacentChat,
   chatOrder,
@@ -1135,6 +1137,9 @@ export function App() {
         >
           {renderSlot(0)}
           {view ? renderSlot(1) : null}
+          {crew.selectedKind === "agent" ? (
+            <HeldStrip lines={crew.currentAgent?.held ?? []} onCancel={(id) => void crew.cancelHeld(id)} />
+          ) : null}
           <Composer
             ref={composerRef}
             agents={crew.agents}
@@ -1437,6 +1442,7 @@ export function App() {
           onClose={() => setSwitchOpen(false)}
         />
       ) : null}
+      <RestSendDialog ask={crew.restAsk} onAnswer={crew.answerRest} />
       <Island
         notices={crew.islands}
         agents={crew.agents}

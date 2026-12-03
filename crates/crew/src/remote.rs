@@ -2566,6 +2566,9 @@ pub fn agent_infos() -> Vec<AgentInfo> {
                 work_dir: None,
                 waiting_on: Vec::new(),
                 waiting_failed: Vec::new(),
+                asleep: None,
+                covered: None,
+                held: Vec::new(),
             });
         }
     }

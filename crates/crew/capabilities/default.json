@@ -16,6 +16,8 @@
     "core:webview:allow-set-webview-zoom",
     "allow-list-agents",
     "allow-send-message",
+    "allow-hold-message",
+    "allow-cancel-held",
     "allow-stop-agent",
     "allow-cancel-queued",
     "allow-edit-queued",

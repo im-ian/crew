@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::Instant;
 
 /// How long a limit with no known reset keeps its CLI aside before the next
 /// turn tries it again.
@@ -48,6 +50,7 @@ pub fn save(list: &[Candidate]) -> anyhow::Result<()> {
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, serde_json::to_string_pretty(list)?)?;
     fs::rename(&tmp, &path)?;
+    changed();
     Ok(())
 }
 
@@ -127,6 +130,14 @@ pub struct Limit {
 
 static LIMITS: Mutex<Option<HashMap<String, Limit>>> = Mutex::new(None);
 
+/// Bumped whenever a limit or the AI list changes, so a cached [`Rest`] is
+/// read again at once and not after its time is up.
+static CHANGES: AtomicU64 = AtomicU64::new(0);
+
+fn changed() {
+    CHANGES.fetch_add(1, Ordering::Relaxed);
+}
+
 fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -153,6 +164,8 @@ pub fn note_limited(program: &str, reset: Option<i64>) -> Limit {
         .filter(|old| old.known && old.until > fresh.until);
     let limit = kept.unwrap_or(fresh);
     map.insert(program.to_string(), limit);
+    drop(guard);
+    changed();
     limit
 }
 
@@ -164,6 +177,7 @@ pub fn clear_limited(program: &str) {
     }
     drop(guard);
     crate::usage::clear_out_of_balance(program);
+    changed();
 }
 
 /// Whether this CLI is still out: what a turn ran into, or a plan reading
@@ -181,6 +195,61 @@ pub fn limited(program: &str) -> Option<Limit> {
         return noted;
     }
     crate::usage::full_until(program, now).map(|until| Limit { until, known: true })
+}
+
+/// What a CLI being out of its plan means for an idle bot that runs on it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Rest {
+    /// Not out of its plan.
+    Awake,
+    /// Out of its plan, and no other AI on the list is free: it rests until
+    /// the limit is over.
+    Asleep(Limit),
+    /// Out of its plan, and its next turn runs on `to`.
+    Covered { to: String, limit: Limit },
+}
+
+/// How long the list is trusted. Reading the plan files can scan Codex's
+/// sessions, and the window asks for the bot list every second or two.
+const REST_FRESH_SECS: u64 = 5;
+
+type Rests = HashMap<String, (Instant, u64, Rest)>;
+static RESTS: Mutex<Option<Rests>> = Mutex::new(None);
+
+/// What `program`'s limit means for a bot that is idle and runs on it.
+/// `sample` is any bot on that program: the AIs it could move to are the same
+/// for each of them. Kept for a few seconds, and read again when a limit
+/// is noted or lifted or the list changes.
+pub fn rest_of(program: &str, sample: &AgentConfig) -> Rest {
+    let seen = CHANGES.load(Ordering::Relaxed);
+    {
+        let guard = RESTS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, gen, rest)) = guard.as_ref().and_then(|m| m.get(program)) {
+            if *gen == seen && at.elapsed().as_secs() < REST_FRESH_SECS {
+                return rest.clone();
+            }
+        }
+    }
+    let rest = compute_rest(program, sample);
+    let mut guard = RESTS.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .get_or_insert_with(HashMap::new)
+        .insert(program.to_string(), (Instant::now(), seen, rest.clone()));
+    rest
+}
+
+fn compute_rest(program: &str, sample: &AgentConfig) -> Rest {
+    let Some(limit) = limited(program) else {
+        return Rest::Awake;
+    };
+    let free = candidates_for(sample)
+        .into_iter()
+        .map(|(_, fb)| fb.binary_name())
+        .find(|p| limited(p).is_none());
+    match free {
+        Some(to) => Rest::Covered { to, limit },
+        None => Rest::Asleep(limit),
+    }
 }
 
 /// What a CLI prints when its plan or the API turns a turn away for its
@@ -768,5 +837,58 @@ mod tests {
         assert_eq!(cfg.model.as_deref(), Some("opus"));
         assert_eq!(cfg.effort, Some(Effort::High));
         assert_eq!(cfg.id, "b");
+    }
+    #[test]
+    fn an_idle_bot_sleeps_when_no_other_ai_is_free_and_is_covered_when_one_is() {
+        crate::paths::testing::with_home("rest", || {
+            // Names no real CLI uses, so other tests' limits are not read.
+            let bin = crate::paths::home_dir().join("claude-rest-test");
+            fs::write(&bin, "#!/bin/sh\n").unwrap();
+            save(&[Candidate {
+                cli: "claude".into(),
+                model: String::new(),
+                effort: String::new(),
+                cmd: bin.display().to_string(),
+            }])
+            .unwrap();
+            let bot = AgentConfig::new("b".into(), "b".into(), vec!["grok-rest-test".into()], None);
+            assert_eq!(rest_of("grok-rest-test", &bot), Rest::Awake);
+
+            let reset = now() + 3600;
+            note_limited("grok-rest-test", Some(reset));
+            match rest_of("grok-rest-test", &bot) {
+                Rest::Covered { to, limit } => {
+                    assert_eq!(to, "claude-rest-test");
+                    assert_eq!((limit.until, limit.known), (reset, true));
+                }
+                other => panic!("expected the other AI to cover it, got {other:?}"),
+            }
+
+            // The other AI is out too: nobody can take a turn, so it sleeps.
+            note_limited("claude-rest-test", None);
+            match rest_of("grok-rest-test", &bot) {
+                Rest::Asleep(limit) => assert!(limit.known && limit.until == reset),
+                other => panic!("expected it to sleep, got {other:?}"),
+            }
+
+            // The limit lifts: awake at once, not after the cache runs out.
+            clear_limited("grok-rest-test");
+            clear_limited("claude-rest-test");
+            assert_eq!(rest_of("grok-rest-test", &bot), Rest::Awake);
+        });
+    }
+
+    #[test]
+    fn a_sleeping_bot_without_a_known_reset_says_so() {
+        crate::paths::testing::with_home("rest-unknown", || {
+            let bot = AgentConfig::new("b".into(), "b".into(), vec!["grok-rest-unknown".into()], None);
+            note_limited("grok-rest-unknown", None);
+            // No list was ever saved: no AI can cover it.
+            match rest_of("grok-rest-unknown", &bot) {
+                Rest::Asleep(limit) => assert!(!limit.known, "a guess is not a reset"),
+                other => panic!("expected it to sleep, got {other:?}"),
+            }
+            clear_limited("grok-rest-unknown");
+        });
     }
 }

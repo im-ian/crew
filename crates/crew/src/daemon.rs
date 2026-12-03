@@ -4732,6 +4732,7 @@ fn spawn_routine_ticker() {
         .name("crew-routines".into())
         .spawn(|| loop {
             tick_routines();
+            tick_held();
             std::thread::sleep(Duration::from_secs(15));
             if EVENTS.get().is_none() {
                 return;
@@ -5103,6 +5104,29 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
                 Err(err) => vec![Event::Error {
                     message: err.to_string(),
                 }],
+            }
+        }
+        Request::HoldSend { text, .. } if crate::secrets::found_in(&text).is_some() => {
+            let name = crate::secrets::found_in(&text).unwrap_or_default();
+            vec![Event::Error {
+                message: format!(
+                    "This message holds the value of secret {name}, so it was not kept. Bots use secrets by name."
+                ),
+            }]
+        }
+        Request::HoldSend { agent, text, id } => match hold_send(&agent, &text, id.as_deref()) {
+            Ok(()) => vec![Event::Ok],
+            Err(err) => vec![Event::Error {
+                message: err.to_string(),
+            }],
+        },
+        Request::CancelHeld { agent, id } => {
+            if crate::held::cancel(&agent, &id) {
+                vec![Event::Ok]
+            } else {
+                vec![Event::Error {
+                    message: "that message is no longer held".into(),
+                }]
             }
         }
         Request::Send { text, .. } if crate::secrets::found_in(&text).is_some() => {
@@ -5611,6 +5635,9 @@ fn list_agents() -> Vec<AgentInfo> {
                 work_dir: Some(s.cwd().display().to_string()),
                 waiting_on: Vec::new(),
                 waiting_failed: Vec::new(),
+                asleep: None,
+                covered: None,
+                held: Vec::new(),
             }
         })
         .collect();
@@ -5630,7 +5657,9 @@ fn list_agents() -> Vec<AgentInfo> {
         a.failed = turn_failed(&a.id);
         a.asking = crate::transcript::has_pending_choice(&a.id);
         a.for_bot = answers_a_bot(&a.id);
+        a.held = crate::held::of(&a.id);
     }
+    mark_rests(&mut list);
     list.extend(crate::remote::agent_infos());
     // Read only when the setting is on: the window asks for this list often.
     if paths::lead_only_notify() {
@@ -5640,6 +5669,37 @@ fn list_agents() -> Vec<AgentInfo> {
         }
     }
     list
+}
+
+/// Which idle bots rest because their CLI used up its plan, and which another
+/// AI covers. Read outside the agent and config locks: it may read plan files.
+/// A bot with a turn, a question, or a stopped CLI is never marked: it shows
+/// what it is doing, and a terminal bot has no turns to turn away.
+fn mark_rests(list: &mut [AgentInfo]) {
+    use crate::fallback::Rest;
+    use std::collections::HashMap;
+    let mut by_program: HashMap<String, Rest> = HashMap::new();
+    for a in list.iter_mut() {
+        if a.status != AgentStatus::Idle || a.asking || a.cmd.is_empty() || !is_headless(&a.id) {
+            continue;
+        }
+        let sample = crate::config::AgentConfig::new(a.id.clone(), a.name.clone(), a.cmd.clone(), None);
+        let program = sample.binary_name();
+        let rest = by_program
+            .entry(program.clone())
+            .or_insert_with(|| crate::fallback::rest_of(&program, &sample))
+            .clone();
+        let until = |limit: crate::fallback::Limit| limit.known.then_some(limit.until);
+        match rest {
+            Rest::Awake => {}
+            Rest::Asleep(limit) => {
+                a.asleep = Some(crate::protocol::Asleep { cli: program, until: until(limit) });
+            }
+            Rest::Covered { to, limit } => {
+                a.covered = Some(crate::protocol::Covered { from: program, to, until: until(limit) });
+            }
+        }
+    }
 }
 
 fn all_snapshots() -> Vec<Event> {
@@ -5789,6 +5849,54 @@ fn send_user_line(
         }
     }
     started
+}
+
+/// Keep a line the user typed for a sleeping bot. It is sent once the bot's
+/// CLI is out of its limit (`tick_held`). Only a bot that chats can hold one.
+fn hold_send(id: &str, text: &str, row_id: Option<&str>) -> anyhow::Result<()> {
+    if text.trim().is_empty() {
+        anyhow::bail!("an empty message cannot be held");
+    }
+    if crate::remote::is_remote(id) {
+        anyhow::bail!("a teammate's bot cannot hold a message");
+    }
+    ensure_accepts_turn(id)?;
+    if !is_headless(id) {
+        anyhow::bail!("agent {id} has no turns to hold a message for");
+    }
+    crate::held::add(id, text, row_id);
+    Ok(())
+}
+
+/// Hand over the held lines whose bot's CLI is out of its limit again, and
+/// drop those of a bot that is gone. A line the bot refuses (it exited) is
+/// said in its chat, not lost without a word.
+fn tick_held() {
+    use crate::held::Turn;
+    let due = crate::held::take_due(|id| {
+        let program = {
+            let cfgs = match configs().lock() {
+                Ok(c) => c,
+                Err(_) => return Turn::Wait,
+            };
+            match cfgs.get(id) {
+                Some(cfg) => cfg.binary_name(),
+                None => return Turn::Drop,
+            }
+        };
+        if crate::fallback::limited(&program).is_some() {
+            Turn::Wait
+        } else {
+            Turn::Send
+        }
+    });
+    for (agent, held) in due {
+        if let Err(err) = send_user_line(&agent, &held.text, &held.text, false, false, Some(&held.id)) {
+            eprintln!("[crew] held line for {agent}: {err:#}");
+            let note = format!("전달하지 못한 메시지예요: {} ({err})", held.text);
+            crate::transcript::push_system(&agent, "crew", &note, None);
+        }
+    }
 }
 
 fn ensure_accepts_turn(id: &str) -> anyhow::Result<()> {
@@ -6614,6 +6722,7 @@ fn remove_agent(id: &str) -> anyhow::Result<()> {
     crate::headless::clear_session(id);
     crate::headless::clear_recap(id);
     clear_inbox(id);
+    crate::held::forget(id);
     drop_waits(id);
     // Before the kill, which would otherwise put a silent prompt back.
     forget_prompt(id);
@@ -10495,6 +10604,129 @@ EOF"#,
             assert!(crate::fallback::since(&bot).is_none(), "the missed turns were kept");
             assert!(crate::fallback::limited("claude").is_none());
             remove_agent(&bot).unwrap();
+        });
+    }
+
+    const OK_TURN: &str = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"hi there"}]}}
+{"type":"result","subtype":"success","is_error":false,"result":"hi there"}"#;
+
+    fn secs_from_now(n: u64) -> i64 {
+        (std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + n) as i64
+    }
+
+    /// A bot whose CLI used up its plan rests when no other AI on the list
+    /// can take a turn, and is covered when one can. Only an idle bot is
+    /// marked: one at work, asking, or exited shows what it is doing.
+    #[test]
+    fn a_bot_out_of_its_plan_sleeps_unless_another_ai_covers_it() {
+        use std::os::unix::fs::PermissionsExt;
+        paths::testing::with_home("rest-list", || {
+            let bot = test_id("rester");
+            fake_bot(&bot, OK_TURN);
+            crate::fallback::save(&[]).unwrap();
+            let info = || list_agents().into_iter().find(|a| a.id == bot).unwrap();
+            let a = info();
+            assert!(a.asleep.is_none() && a.covered.is_none(), "a bot with no limit rests");
+
+            let reset = secs_from_now(3600);
+            crate::fallback::note_limited("claude", Some(reset));
+            let a = info();
+            assert_eq!(
+                a.asleep,
+                Some(crate::protocol::Asleep { cli: "claude".into(), until: Some(reset) })
+            );
+            assert!(a.covered.is_none());
+
+            // A free AI on the list covers its turns, so it does not sleep.
+            let gemini = paths::home_dir().join("gemini");
+            fs::write(&gemini, "#!/bin/sh\necho hi\n").unwrap();
+            fs::set_permissions(&gemini, fs::Permissions::from_mode(0o755)).unwrap();
+            crate::fallback::save(&[crate::fallback::Candidate {
+                cli: "gemini".into(),
+                model: String::new(),
+                effort: String::new(),
+                cmd: gemini.display().to_string(),
+            }])
+            .unwrap();
+            let a = info();
+            assert!(a.asleep.is_none(), "a covered bot slept");
+            let cover = a.covered.expect("no cover named");
+            assert_eq!((cover.from.as_str(), cover.to.as_str()), ("claude", "gemini"));
+            assert_eq!(cover.until, Some(reset));
+
+            // Its status and a card say it is busy: nothing marks it.
+            let busy = |status: &str, asking: bool| -> AgentInfo {
+                serde_json::from_value(serde_json::json!({
+                    "id": bot, "name": "b", "status": status, "cmd": ["claude"], "cwd": "", "asking": asking,
+                }))
+                .unwrap()
+            };
+            crate::fallback::save(&[]).unwrap();
+            let mut others = vec![busy("working", false), busy("blocked", false), busy("exited", false), busy("idle", true)];
+            mark_rests(&mut others);
+            assert!(
+                others.iter().all(|a| a.asleep.is_none() && a.covered.is_none()),
+                "a bot that is not resting was marked asleep"
+            );
+
+            // Out with no reset time: asleep, and the list says it is a guess.
+            crate::fallback::clear_limited("claude");
+            crate::fallback::note_limited("claude", None);
+            assert_eq!(info().asleep.map(|a| a.until), Some(None));
+
+            crate::fallback::clear_limited("claude");
+            assert!(info().asleep.is_none(), "it stayed asleep after the limit was over");
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// A line typed for a sleeping bot is kept, not sent. Once the limit is
+    /// over it is sent under the row id the window drew it with; a line taken
+    /// back is never sent.
+    #[test]
+    fn a_line_held_for_a_sleeping_bot_is_sent_when_its_limit_is_over() {
+        paths::testing::with_home("held-flow", || {
+            let bot = test_id("sleeper");
+            fake_bot(&bot, OK_TURN);
+            crate::fallback::save(&[]).unwrap();
+            crate::fallback::note_limited("claude", Some(secs_from_now(3600)));
+            let info = || list_agents().into_iter().find(|a| a.id == bot).unwrap();
+            let said = |text: &str| crate::transcript::messages(&bot).iter().any(|m| m.text == text);
+
+            assert!(hold_send(&bot, "  ", None).is_err());
+            assert!(hold_send("nobody-here", "hi", None).is_err());
+            hold_send(&bot, "when you wake", Some("u-held")).unwrap();
+            hold_send(&bot, "never mind", Some("u-back")).unwrap();
+            let held: Vec<_> = info().held.into_iter().map(|h| (h.id, h.text)).collect();
+            assert_eq!(
+                held,
+                [("u-held".to_string(), "when you wake".to_string()), ("u-back".to_string(), "never mind".to_string())]
+            );
+
+            // Still out of its plan: nothing moves, and the chat has no line.
+            tick_held();
+            assert_eq!(info().held.len(), 2);
+            assert!(!said("when you wake") && !said("never mind"));
+
+            // The user takes one back.
+            assert!(crate::held::cancel(&bot, "u-back"));
+
+            crate::fallback::clear_limited("claude");
+            tick_held();
+            wait_idle(&bot);
+            let rows = crate::transcript::messages(&bot);
+            assert!(
+                rows.iter().any(|m| m.id == "u-held" && m.text == "when you wake"),
+                "the held line did not join the chat under its row id"
+            );
+            assert!(!said("never mind"), "a line taken back was sent");
+            assert!(info().held.is_empty());
+            remove_agent(&bot).unwrap();
+            assert!(crate::held::of(&bot).is_empty());
         });
     }
 

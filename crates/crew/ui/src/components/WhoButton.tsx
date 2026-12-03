@@ -4,6 +4,7 @@ import { useT } from "../LocaleContext";
 import { NAME_CLICK_MS } from "../rename";
 import type { AgentInfo } from "../types";
 import { Avatar } from "./Avatar";
+import { asleepOf } from "../rest";
 import { waitingOn } from "../statusView";
 import { RenameField } from "./RenameField";
 
@@ -93,6 +94,7 @@ export function WhoButton({
           color={agent?.avatar_color}
           letter={letter}
           status={agent?.status}
+          asleep={!!asleepOf(agent)}
           waiting={waitingOn(agent).length > 0}
         />
       ) : null}
@@ -110,7 +112,7 @@ export function WhoButton({
         />
       ) : (
         <span
-          className="who-name"
+          className={"who-name" + (asleepOf(agent) ? " is-asleep" : "")}
           onClick={onRename ? onNameClick : undefined}
           onDoubleClick={onRename ? onNameDoubleClick : undefined}
         >

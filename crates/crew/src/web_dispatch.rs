@@ -30,6 +30,17 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let id: Option<String> = arg(&args, "id")?;
             ok(crate::desktop::send_message(agent, text, steer, id)?)
         }
+        "hold_message" => {
+            let agent: String = arg(&args, "agent")?;
+            let text: String = arg(&args, "text")?;
+            let id: Option<String> = arg(&args, "id")?;
+            ok(crate::desktop::hold_message(agent, text, id)?)
+        }
+        "cancel_held" => {
+            let agent: String = arg(&args, "agent")?;
+            let id: String = arg(&args, "id")?;
+            ok(crate::desktop::cancel_held(agent, id)?)
+        }
         "stop_agent" => {
             let agent: String = arg(&args, "agent")?;
             ok(crate::desktop::stop_agent(agent)?)
@@ -478,6 +489,8 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
 pub const NAMES: &[&str] = &[
     "list_agents",
     "send_message",
+    "hold_message",
+    "cancel_held",
     "stop_agent",
     "cancel_queued",
     "edit_queued",
