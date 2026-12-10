@@ -333,11 +333,13 @@ fn take(src: &str, dir: &Path, n: usize) -> anyhow::Result<ChoiceImage> {
 pub const MAX_ANSWER_FILE: u64 = 100 * 1024 * 1024;
 
 /// A file name as a user gave it, made safe to keep: the last part only, no
-/// separators or control characters, not hidden, not too long.
+/// separators or control characters, no marks that turn or hide text (so
+/// `invoice\u{202E}fdp.app` cannot read as a PDF), not hidden, not too long.
 pub fn safe_name(raw: &str) -> String {
     let last = raw.rsplit(['/', '\\']).next().unwrap_or("");
     let mut name: String = last
         .chars()
+        .filter(|c| !turns_or_hides_text(*c))
         .map(|c| if c.is_control() || matches!(c, ':' | '/' | '\\') { '_' } else { c })
         .collect();
     name = name.trim().trim_start_matches('.').to_string();
@@ -354,6 +356,12 @@ pub fn safe_name(raw: &str) -> String {
     } else {
         name
     }
+}
+
+/// A mark that draws nothing but turns the text after it around or hides
+/// it: the bidi controls, zero-width characters and the byte-order mark.
+fn turns_or_hides_text(c: char) -> bool {
+    matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}')
 }
 
 /// The files a user attached to their answers, one list a question: a file
@@ -791,6 +799,8 @@ mod tests {
         assert_eq!(safe_name("C:\\x\\a b.pdf"), "a b.pdf");
         assert_eq!(safe_name(".bashrc"), "bashrc");
         assert_eq!(safe_name("a\u{0}\nb.txt"), "a__b.txt");
+        assert_eq!(safe_name("invoice\u{202E}fdp.app"), "invoicefdp.app");
+        assert_eq!(safe_name("a\u{200B}b\u{2066}c\u{FEFF}.txt"), "abc.txt");
         assert_eq!(safe_name(""), "file");
         assert!(safe_name(&format!("{}.pdf", "가".repeat(200))).ends_with("….pdf"));
         assert_eq!(strip_stamp("2026-11-30T02-46-46Z-a_png"), "a_png");

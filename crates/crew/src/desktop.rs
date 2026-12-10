@@ -1519,10 +1519,13 @@ pub(crate) fn open_path(path: String) -> Result<(), String> {
     if !p.exists() {
         return Err(format!("file not found: {}", p.display()));
     }
-    std::process::Command::new("open")
-        .arg(&p)
-        .status()
-        .map_err(|e| e.to_string())?;
+    // A file that would run something (a `.terminal`, an app, a script with
+    // an executable bit) is shown in Finder, never opened from a chat line.
+    let mut open = std::process::Command::new("open");
+    if crate::quarantine::runs_when_opened(&p) {
+        open.arg("-R");
+    }
+    open.arg(&p).status().map_err(|e| e.to_string())?;
     Ok(())
 }
 
