@@ -46,6 +46,17 @@ function anchorOf(body: HTMLElement | null, lines: string[]): { before: string[]
   return none;
 }
 
+/**
+ * Where a file that was not found was looked for, home as `~`: the path, and
+ * for one a bot wrote relative, the folders under the one it works in.
+ */
+export function lookedIn(target: FileTarget): { path: string; under?: boolean }[] {
+  const home = (p: string) => p.replace(/^\/Users\/[^/]+/, "~");
+  const places: { path: string; under?: boolean }[] = [{ path: home(target.path) }];
+  if (target.base && target.rel) places.push({ path: home(target.base), under: true });
+  return places;
+}
+
 /** A file's lines. A last newline ends the last line; it does not start one. */
 export function fileLines(text: string): string[] {
   const lines = text.split("\n");
@@ -483,6 +494,19 @@ export function FileView({
         ) : null}
         {!media && !sheet && loaded.state === "loading" ? <p className="file-state">{t("file.loading")}</p> : null}
         {!media && !sheet && loaded.state === "error" ? <p className="file-state">{t(loaded.key)}</p> : null}
+        {(!media && !sheet && loaded.state === "error" && loaded.key === "file.notFound") ||
+        (sheet && sheetLoad.state === "error" && sheetLoad.key === "file.notFound") ? (
+          <div className="file-looked">
+            <p>{t("file.lookedIn")}</p>
+            <ul>
+              {lookedIn(target).map((place) => (
+                <li key={place.path + (place.under ? "/" : "")}>
+                  <bdi>{place.under ? t("file.lookedUnder", { dir: place.path }) : place.path}</bdi>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
         {file ? (
           <div className="file-code" style={{ ["--gutter" as string]: `${gutter}ch` }}>
             {lines.map((line, i) => {

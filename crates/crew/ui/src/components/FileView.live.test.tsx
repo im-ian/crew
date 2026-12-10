@@ -175,6 +175,45 @@ describe("a file that changes while it is open", () => {
     expect(reads).not.toHaveBeenCalled();
   });
 
+  it("says a file that was never there is not found, where it looked, and not that it was deleted", async () => {
+    disk.exists = false;
+    host = document.createElement("main");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root?.render(
+        <FileView
+          files={[{ path: "/Users/me/GitHub/images/a.ts", base: "/Users/me/GitHub", rel: "images/a.ts" }]}
+          at={0}
+          onPick={() => {}}
+          onCloseTab={() => {}}
+          onClose={() => {}}
+        />,
+      );
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(host.textContent).toContain("파일을 찾을 수 없어요");
+    expect(host.textContent).not.toContain("파일이 삭제됐어요");
+    const places = [...host.querySelectorAll(".file-looked li")].map((li) => li.textContent);
+    expect(places).toEqual(["~/GitHub/images/a.ts", "~/GitHub 아래 폴더들"]);
+    // It turns up later: it is read, with no word of a deletion.
+    await change(() => {
+      disk.exists = true;
+      disk.text = "here\n";
+    });
+    expect(text()).toEqual(["here"]);
+    expect(host.textContent).not.toContain("파일이 삭제됐어요");
+  });
+
+  it("does not call a picture that was never there deleted", async () => {
+    disk.exists = false;
+    await mount("/tmp/live/never.png");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(host!.textContent).not.toContain("파일이 삭제됐어요");
+  });
+
   it("stops looking when the panel is closed", async () => {
     disk.text = "one\n";
     await mount();

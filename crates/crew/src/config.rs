@@ -1389,8 +1389,13 @@ pub fn team_rules_for(
         ask_minutes = crate::client::ASK_WAIT.as_secs() / 60
     ));
     s.push_str(
-        "To show the user a file, actually run `crew show <path>` (`:<line>` opens a text or code file at that line); it opens beside the chat, a picture or a video in a viewer there. To put a picture or a video in your reply, write `![what it shows](absolute path or URL)`; several in a row become one album. Name a file in a reply as `path:line` in inline code; the user can click it to open it beside the chat. Write a file's absolute path: a relative one is read from your working folder, wherever you made the file. A file under a hidden folder (a name starting with a dot, like `~/.grok`) is never shown, so copy it out first, for example to `/tmp`.\n",
+        "Every file path you write in a reply is absolute (`/Users/me/app/shots/diff.png`, never `shots/diff.png` or `images/diff.png`): the user opens it from the chat, which reads a relative one from your working folder, wherever you made the file, and finds nothing. To show the user a file, actually run `crew show <absolute path>` (`:<line>` opens a text or code file at that line); it opens beside the chat, a picture or a video in a viewer there. To put a picture or a video in your reply, write `![what it shows](absolute path or URL)`; several in a row become one album. Name a file in a reply as `path:line` in inline code; the user can click it to open it beside the chat. A file under a hidden folder (a name starting with a dot, like `~/.grok`) is never shown, so copy it out first, for example to `/tmp`.\n",
     );
+    if agent.binary_name() == "grok" {
+        s.push_str(
+            "A picture you attach in your own session (its `images/` folder) stays in grok: the user sees only the path you write. Show the file where it is, by its absolute path.\n",
+        );
+    }
     s.push_str(&format!(
         "Your memory survives chat resets. It is under `{MEMORY_HEADING}` at the end of these instructions (absent while empty); a change between turns comes in a `[crew system]` note, and `crew memory show` prints it. Keep your own notes there, not in other memory files or tools; what every bot shares belongs in shared memory. When you learn something later chats need (the user's name, preferences, a decision) or the user asks you to remember it, actually run `crew memory append <<'EOF'` with one short line, then `EOF`. To correct or forget something, run `crew memory show`, then `crew memory set <<'EOF'` with the whole new memory; it replaces everything. Always pass the text in a quoted heredoc like this, so the shell leaves `$` and backticks alone. A schedule is a routine, not a memory. Do not save what is already there, one-off chatter, or passwords, tokens and other secrets. Do not only claim you remembered.\n",
     ));
@@ -3951,8 +3956,15 @@ mod tests {
     fn team_rules_say_to_link_files_by_absolute_path() {
         let alpha = AgentConfig::new("alpha".into(), "Alpha".into(), vec!["grok".into()], None);
         let rules = team_rules(&alpha, &[alpha.clone()]);
-        assert!(rules.contains("Write a file's absolute path"), "{rules}");
+        assert!(rules.contains("Every file path you write in a reply is absolute"), "{rules}");
+        assert!(rules.contains("`crew show <absolute path>`"), "{rules}");
         assert!(rules.contains("hidden folder"), "{rules}");
+        // grok's own session pictures are its alone; other CLIs are not told about them.
+        assert!(rules.contains("its `images/` folder"), "{rules}");
+        let codex = AgentConfig::new("c".into(), "C".into(), vec!["codex".into()], None);
+        let rules = team_rules(&codex, &[codex.clone()]);
+        assert!(rules.contains("Every file path you write in a reply is absolute"), "{rules}");
+        assert!(!rules.contains("its `images/` folder"), "{rules}");
     }
 
     /// A capture sent as a plain link stayed a link the user had to open: the

@@ -20,7 +20,8 @@ export function stampKey(stamp: FileStamp): string {
 /**
  * Watches the file a panel shows while it is on screen. `version` goes up each
  * time the file changed (and settled) since it was last looked at, and `gone`
- * is true while it is not there; the caller reads again on a new `version`.
+ * is true while a file that was there is not: one never found is not gone,
+ * only missing, and says so where it is drawn; the caller reads again on a new `version`.
  * Nothing is asked while the window is hidden, and the first look after it
  * comes back catches whatever happened meanwhile.
  */
@@ -37,6 +38,12 @@ export function useFileWatch(
     let off = false;
     let settle = 0;
     last.current = null;
+    // Whether the file was there at some look: only then can it be gone.
+    let seen = false;
+    const goneNow = (key: string) => {
+      if (key !== "gone") seen = true;
+      return key === "gone" && seen;
+    };
     setState({ version: 0, gone: false });
     const look = async (): Promise<string | null> => {
       try {
@@ -52,7 +59,7 @@ export function useFileWatch(
       if (key == null) return;
       if (last.current == null) {
         last.current = key;
-        setState((s) => ({ ...s, gone: key === "gone" }));
+        setState((s) => ({ ...s, gone: goneNow(key) }));
         return;
       }
       if (key === last.current) return;
@@ -64,7 +71,7 @@ export function useFileWatch(
         // Still moving: `last` stays, so the next look finds the change again.
         if (again !== key) return;
         last.current = key;
-        setState((s) => ({ version: s.version + 1, gone: key === "gone" }));
+        setState((s) => ({ version: s.version + 1, gone: goneNow(key) }));
       }, SETTLE_MS);
     };
     void tick();

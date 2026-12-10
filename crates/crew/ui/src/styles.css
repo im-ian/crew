@@ -5867,6 +5867,20 @@ html.peek-resizing .peek-resize::after {
     background: color-mix(in srgb, var(--working) 18%, var(--bg));
   }
 }
+/* Where a file that was not found was looked for, under the sentence that says so. */
+.file-looked {
+  margin: calc(-1 * var(--space-8)) var(--space-16) 0;
+  color: var(--faint);
+  font-size: var(--text-sm);
+}
+.file-looked p {
+  margin: 0 0 var(--space-4);
+}
+.file-looked ul {
+  margin: 0;
+  padding-left: var(--space-16);
+  overflow-wrap: anywhere;
+}
 .file-body.is-gone {
   opacity: 0.55;
 }
