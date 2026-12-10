@@ -1237,6 +1237,7 @@ export function App() {
         ) : null}
         {file && crew.currentAgent ? (
           <FileView
+            agent={crew.currentAgent.id}
             files={file.list}
             at={file.at}
             onPick={(at) => setFile((cur) => (cur ? { ...cur, at } : cur))}

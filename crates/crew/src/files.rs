@@ -46,6 +46,21 @@ pub fn resolve_show(raw: &str, cwd: &Path) -> Result<(PathBuf, Option<u32>), Str
     Err(format!("not found: {}", whole.display()))
 }
 
+/// A path written from a folder, not from the root or home.
+pub fn is_relative(raw: &str) -> bool {
+    let raw = raw.trim();
+    !raw.is_empty() && !raw.starts_with('/') && !raw.starts_with('~')
+}
+
+/// `raw` without a trailing `:<line>` (or `:<line>:<col>`), and the line.
+pub fn split_show_line(raw: &str) -> (&str, Option<u32>) {
+    let raw = raw.trim();
+    match split_line(raw) {
+        Some((base, line)) => (base, Some(line)),
+        None => (raw, None),
+    }
+}
+
 /// What a file row says: the path, and `:<line>` when there is one.
 pub fn row_text(path: &Path, line: Option<u32>) -> String {
     match line {
@@ -165,7 +180,7 @@ const FIND_DEPTH: usize = 6;
 const FIND_ENTRIES: usize = 20_000;
 
 /// The shallowest file under `base` whose path ends in `rel`, by whole parts.
-fn find_under(base: &Path, rel: &Path) -> Option<PathBuf> {
+pub(crate) fn find_under(base: &Path, rel: &Path) -> Option<PathBuf> {
     if rel.is_absolute() || rel.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
         return None;
     }

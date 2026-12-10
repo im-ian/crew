@@ -192,7 +192,18 @@ function cellStyle(look: SheetLook | undefined, width: number | undefined): CSSP
   return style;
 }
 
-function FileMedia({ kind, path, version }: { kind: "image" | "video"; path: string; version: number }) {
+function FileMedia({
+  kind,
+  path,
+  version,
+  onMissing,
+}: {
+  kind: "image" | "video";
+  path: string;
+  version: number;
+  /** It did not load: the panel may look for it elsewhere. */
+  onMissing?: () => void;
+}) {
   const t = useT();
   const [failed, setFailed] = useState(false);
   useEffect(() => setFailed(false), [path, version]);
@@ -204,7 +215,11 @@ function FileMedia({ kind, path, version }: { kind: "image" | "video"; path: str
   const base = fileSrc(path);
   const src = version ? base.replace(/(#.*)?$/, (hash) => `${base.includes("?") ? "&" : "?"}v=${version}${hash}`) : base;
   return kind === "image" ? (
-    <img className="file-media" src={src} alt={splitFilePath(path).name} onError={() => setFailed(true)} />
+    <img className="file-media" src={src} alt={splitFilePath(path).name} onError={() => {
+        setFailed(true);
+        onMissing?.();
+      }}
+    />
   ) : (
     // No autoplay: the first frame and the player's own play button.
     <video
@@ -213,7 +228,10 @@ function FileMedia({ kind, path, version }: { kind: "image" | "video"; path: str
       controls
       playsInline
       preload="metadata"
-      onError={() => setFailed(true)}
+      onError={() => {
+        setFailed(true);
+        onMissing?.();
+      }}
     />
   );
 }
@@ -229,16 +247,30 @@ export function FileView({
   onPick,
   onCloseTab,
   onClose,
+  agent,
 }: {
   files: FileTarget[];
   at: number;
+  /** The bot whose chat the panel is beside: where a lost relative path is looked for. */
+  agent?: string;
   onPick: (at: number) => void;
   /** Drops tab `at` from the panel. The file row in the thread stays. */
   onCloseTab: (at: number) => void;
   onClose: () => void;
 }) {
   const t = useT();
-  const target = files[at] ?? files[0];
+  // The file as the bot wrote it, and as found: a relative path that was not
+  // under the bot's folder may be found from the folders its chat and tool
+  // calls name. The panel then shows the real path.
+  const written = files[at] ?? files[0];
+  const writtenKey = `${written.path}\0${written.base ?? ""}\0${written.rel ?? ""}`;
+  const [moved, setMoved] = useState<{ key: string; path: string } | null>(null);
+  const target: FileTarget =
+    moved && moved.key === writtenKey ? { path: moved.path, line: written.line } : written;
+  const [search, setSearch] = useState<
+    { key: string; state: "looking" } | { key: string; state: "done"; found: string[]; looked: string[] } | null
+  >(null);
+  const [mediaMissing, setMediaMissing] = useState<string | null>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const [loaded, setLoaded] = useState<Loaded>({ state: "loading" });
   const [tokens, setTokens] = useState<Token[][] | null>(null);
@@ -397,6 +429,36 @@ export function FileView({
     body.scrollTop = 0;
   }, [file, target.line]);
 
+  const missing =
+    (!media && !sheet && loaded.state === "error" && loaded.key === "file.notFound") ||
+    (sheet && sheetLoad.state === "error" && sheetLoad.key === "file.notFound") ||
+    (media != null && mediaMissing === target.path);
+  const lookFor = missing && target === written && written.rel && agent ? written.rel : null;
+  useEffect(() => {
+    if (!lookFor || !agent) return;
+    if (search?.key === writtenKey) return;
+    let gone = false;
+    setSearch({ key: writtenKey, state: "looking" });
+    api
+      .locateFile(agent, lookFor, written.base)
+      .then((found) => {
+        if (gone) return;
+        setSearch({ key: writtenKey, state: "done", found: found.found, looked: found.looked });
+        if (found.found.length === 1) setMoved({ key: writtenKey, path: found.found[0] });
+      })
+      .catch(() => !gone && setSearch({ key: writtenKey, state: "done", found: [], looked: [] }));
+    return () => {
+      gone = true;
+    };
+    // `search` is read only to not ask twice for one file.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lookFor, agent, writtenKey, written.base]);
+  const searched = search?.key === writtenKey ? search : null;
+  const places: { path: string; under?: boolean }[] =
+    searched?.state === "done" && searched.looked.length
+      ? [{ path: lookedIn(written)[0].path }, ...searched.looked.map((dir) => ({ path: dir, under: true }))]
+      : lookedIn(written);
+
   // The colors are of the text before a change until the new ones are made: a row whose text differs is plain.
   const rowTokens = (i: number, line: string): Token[] | null => {
     const row = tokens?.[i];
@@ -482,7 +544,12 @@ export function FileView({
         style={sheet && sheetLoad.state === "ok" && sheetLoad.book.sheets.length > 1 ? { ["--sheet-tabs" as string]: "36px" } : undefined}
         ref={bodyRef}
       >
-        {media ? <FileMedia kind={media} path={target.path} version={mediaVersion.current} /> : null}
+        {media ? <FileMedia
+            kind={media}
+            path={target.path}
+            version={mediaVersion.current}
+            onMissing={() => setMediaMissing(target.path)}
+          /> : null}
         {sheet && sheetLoad.state === "loading" ? <p className="file-state">{t("file.loading")}</p> : null}
         {sheet && sheetLoad.state === "error" ? <p className="file-state">{t(sheetLoad.key)}</p> : null}
         {sheet && sheetLoad.state === "ok" ? (
@@ -494,12 +561,26 @@ export function FileView({
         ) : null}
         {!media && !sheet && loaded.state === "loading" ? <p className="file-state">{t("file.loading")}</p> : null}
         {!media && !sheet && loaded.state === "error" ? <p className="file-state">{t(loaded.key)}</p> : null}
-        {(!media && !sheet && loaded.state === "error" && loaded.key === "file.notFound") ||
-        (sheet && sheetLoad.state === "error" && sheetLoad.key === "file.notFound") ? (
+        {missing && searched?.state === "looking" ? <p className="file-looked">{t("file.looking")}</p> : null}
+        {missing && searched?.state === "done" && searched.found.length > 1 ? (
+          <div className="file-looked file-found">
+            <p>{t("file.foundMany")}</p>
+            <ul>
+              {searched.found.map((path) => (
+                <li key={path}>
+                  <button type="button" onClick={() => setMoved({ key: writtenKey, path })} title={path}>
+                    <bdi>{path.replace(/^\/Users\/[^/]+/, "~")}</bdi>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+        {missing && (!media || searched?.state === "done") && searched?.state !== "looking" && !(searched?.state === "done" && searched.found.length > 1) ? (
           <div className="file-looked">
             <p>{t("file.lookedIn")}</p>
             <ul>
-              {lookedIn(target).map((place) => (
+              {places.map((place) => (
                 <li key={place.path + (place.under ? "/" : "")}>
                   <bdi>{place.under ? t("file.lookedUnder", { dir: place.path }) : place.path}</bdi>
                 </li>

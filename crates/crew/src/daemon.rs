@@ -5649,6 +5649,9 @@ fn event_line(ev: &Event) -> anyhow::Result<String> {
 fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Event> {
     match req {
         Request::Ping => vec![Event::Pong],
+        Request::LocateFile { agent, rel, base } => vec![Event::Located {
+            located: locate_file(&agent, &rel, base.as_deref()),
+        }],
         Request::AskImageCache {
             purge,
             older_than_days,
@@ -7953,6 +7956,22 @@ fn show_file(agent: &str, path: &str) -> anyhow::Result<()> {
     }
     crate::transcript::push_file(agent, path.trim());
     Ok(())
+}
+
+/// Where `agent`'s file written as `rel` may be: from `base`, the bot's
+/// folders (its worktree and the folder it is set to), the folders its last
+/// messages name, and where its recent tool calls worked.
+fn locate_file(agent: &str, rel: &str, base: Option<&str>) -> crate::locate::Located {
+    let mut own: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(cwd) = agents().lock().ok().and_then(|m| m.get(agent).map(|s| s.cwd())) {
+        own.push(cwd);
+    }
+    if let Some(cfg) = configs().lock().ok().and_then(|m| m.get(agent).cloned()) {
+        own.push(crate::config::Config::default_cwd(&cfg));
+    }
+    let base = base.filter(|b| !b.trim().is_empty()).map(crate::paths::expand_tilde);
+    let bases = crate::locate::bases_for(agent, base.as_deref(), &own);
+    crate::locate::search(rel, &bases)
 }
 
 fn known_agent(id: &str) -> bool {

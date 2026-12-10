@@ -400,6 +400,12 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let rel: Option<String> = arg(&args, "rel")?;
             ok(crate::desktop::file_stamp(path, base, rel))
         }
+        "locate_file" => {
+            let agent: String = arg(&args, "agent")?;
+            let rel: String = arg(&args, "rel")?;
+            let base: Option<String> = arg(&args, "base")?;
+            ok(crate::desktop::locate_file(agent, rel, base)?)
+        }
         "path_kinds" => {
             let paths: Vec<String> = arg(&args, "paths")?;
             ok(crate::desktop::path_kinds(paths))
@@ -585,6 +591,7 @@ pub const NAMES: &[&str] = &[
     "take_pending_focus",
     "read_text_file",
     "file_stamp",
+    "locate_file",
     "path_kinds",
     "file_states",
     "ask_image_cache",
