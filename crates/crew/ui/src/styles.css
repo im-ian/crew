@@ -8604,6 +8604,25 @@ html[data-glass] .dialog.quick-switch-box {
   color: var(--muted);
 }
 .head-status.is-waiting::before { flex: 0 0 auto; }
+/* Only the dots and the chips: the words would say what they already show. */
+.head-status.is-waiting.is-quiet::before { display: none; }
+/* Working, needs review, watching or asleep, then the bots it waits on: two
+   statuses side by side, with room between so they do not read as one. */
+.head-identity .head-status + .head-status { margin-left: var(--space-10); }
+/* That first status takes its own width and leaves the rest to the chips,
+   instead of half the row (a phone) or all of it (watching). */
+.head-identity .head-status:has(+ .head-status.is-waiting) {
+  flex: 0 1 auto;
+  min-width: 0;
+  /* A long one (watching, asleep) is cut, not wrapped onto a row of its own. */
+  max-width: 45%;
+  overflow: hidden;
+}
+.head-identity .head-status:has(+ .head-status.is-waiting) .head-status-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .head-status.is-waiting .head-status-text { flex: 0 0 auto; }
 .head-status.is-waiting .head-status-text b {
   margin-left: 4px;

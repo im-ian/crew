@@ -257,15 +257,22 @@ export function WaitStatus({ ids, agents, onOpen, failed }: StatusProps) {
   if (!chips.length) return null;
   const count = liveIds(chips).length;
   const userLine = waitingUserPhrase(askingAmong(ids, agents), t);
+  // The chips say who it waits on, so the header puts no "기다리는 중 N" (nor
+  // its dot) before them; a reader still hears it. One of them asking the
+  // user is something to do, and that line stays.
   return (
     <span
-      className={"head-status is-waiting" + (ids.length ? "" : " is-ending")}
+      className={"head-status is-waiting" + (userLine ? "" : " is-quiet") + (ids.length ? "" : " is-ending")}
       style={cycleStyle(chips)}
     >
-      <span className="head-status-text">
-        {userLine ?? t("header.statusWaiting")}
-        {!userLine && count > 1 ? <b>{count}</b> : null}
-      </span>
+      {userLine ? (
+        <span className="head-status-text">{userLine}</span>
+      ) : (
+        <span className="sr-only">
+          {t("header.statusWaiting")}
+          {count > 1 ? ` ${count}` : ""}
+        </span>
+      )}
       <Relay />
       <span className="wait-scroll" ref={scroll}>
         <ChipList chips={chips} agents={agents} refFor={refFor} withName onOpen={onOpen} failed={failed} />
