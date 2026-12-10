@@ -428,7 +428,15 @@ type Props = {
   onStartRenameGroup: (id: string) => void;
   onRenameAgent: (id: string, name: string) => void;
   onRenameDone: () => void;
-  onMove: (kind: Kind, id: string, groupId: string | null, beforeKey?: string | null) => void;
+  /** `then` runs once the move is made: at once, or after the user says yes
+      to moving a group's lead out of it (never, if they cancel). */
+  onMove: (
+    kind: Kind,
+    id: string,
+    groupId: string | null,
+    beforeKey?: string | null,
+    then?: () => void,
+  ) => void;
   onReorderGroup: (id: string, beforeId: string | null) => void;
   unread?: string[];
   /** Agent ids whose composer still holds unsent text. */
@@ -851,10 +859,13 @@ export function Sidebar({
       return;
     }
     if (t.remote) {
-      keepRemoteLayout(placeRep(remoteLayout, sections, t.remote, parsed.id, beforeId));
+      const remote = t.remote;
+      const place = () => keepRemoteLayout(placeRep(remoteLayout, sections, remote, parsed.id, beforeId));
       // Out of its folder too: a folder is who a representative hands work to.
       if (groups.some((g) => g.items.includes(d.key))) {
-        onMoveRef.current(parsed.kind, parsed.id, null, null);
+        onMoveRef.current(parsed.kind, parsed.id, null, null, place);
+      } else {
+        place();
       }
       return;
     }
@@ -863,13 +874,12 @@ export function Sidebar({
       t.beforeKey && isRemoteKey(t.beforeKey)
         ? localBefore(shownKeys, t.beforeKey, localKeySet)
         : t.beforeKey;
-    onMoveRef.current(parsed.kind, parsed.id, t.groupId, before);
-    if (t.into && t.groupId) {
-      const collapsed = document.querySelector(
-        `[data-rail-group="${t.groupId}"] .group-head.collapsed`,
-      );
-      if (collapsed) onToggleGroupRef.current(t.groupId);
-    }
+    const into = t.into ? t.groupId : null;
+    onMoveRef.current(parsed.kind, parsed.id, t.groupId, before, () => {
+      if (!into) return;
+      const collapsed = document.querySelector(`[data-rail-group="${into}"] .group-head.collapsed`);
+      if (collapsed) onToggleGroupRef.current(into);
+    });
   }
 
   function beginDrag(

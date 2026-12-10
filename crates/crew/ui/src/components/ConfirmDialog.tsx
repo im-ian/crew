@@ -16,6 +16,9 @@ type Props = {
   archiving?: { name: string; bots: number; routines: number; working: number } | null;
   /** The archived group being deleted for good. */
   deleting?: { name: string; bots: number } | null;
+  /** A group's lead being moved out of it: `to` is the group it goes to,
+      null when it leaves every group or goes to a new one (`newGroup`). */
+  movingLead?: { bot: string; from: string; to: string | null; newGroup: boolean } | null;
 };
 
 export function ConfirmDialog({
@@ -27,6 +30,7 @@ export function ConfirmDialog({
   leaving = null,
   archiving = null,
   deleting = null,
+  movingLead = null,
 }: Props) {
   const t = useT();
   const [drop, setDrop] = useState(false);
@@ -72,6 +76,17 @@ export function ConfirmDialog({
     });
     ok = t("confirm.deleteArchived.ok");
     okClass = "danger";
+    showToggle = false;
+  } else if (kind === "move-lead") {
+    const vars = { bot: movingLead?.bot ?? "", from: movingLead?.from ?? "", to: movingLead?.to ?? "" };
+    const out = !movingLead?.newGroup && !movingLead?.to;
+    title = t("confirm.moveLead.title");
+    body = movingLead?.newGroup
+      ? t("confirm.moveLead.bodyNew", vars)
+      : out
+        ? t("confirm.moveLead.bodyOut", vars)
+        : t("confirm.moveLead.bodyTo", vars);
+    ok = out ? t("confirm.moveLead.out") : t("confirm.moveLead.ok");
     showToggle = false;
   } else if (kind === "remove-group") {
     title = t("confirm.removeGroup.title");

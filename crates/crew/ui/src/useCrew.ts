@@ -64,6 +64,7 @@ import {
   groupCwd,
   focusedGroupId,
   groupIdOf,
+  leadLeft,
   itemKey,
   layoutChanged,
   applyOrder,
@@ -129,6 +130,18 @@ const ARCHIVED_SYNC_MS = 3000;
 /** When this window last reloaded itself for a bot list that never came (sessionStorage). */
 const STUCK_RELOAD_KEY = "crew.stuckReloadAt";
 
+/** A move that takes a group's lead out of it, held for the user's yes. */
+type LeadMove = {
+  kind: Kind;
+  id: string;
+  to: string | null;
+  beforeKey?: string | null;
+  /** Into a group made for it. */
+  newGroup: boolean;
+  /** What the move brings along (the sidebar's), done only with it. */
+  then?: () => void;
+};
+
 export function useCrew() {
   const t = useT();
   const [agents, setAgents] = useState<AgentInfo[]>([]);
@@ -148,6 +161,8 @@ export function useCrew() {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [confirmKind, setConfirmKind] = useState<ConfirmKind>("reset");
   const [confirmId, setConfirmId] = useState<string | null>(null);
+  /** A group's lead the user is moving out of it, until they say so. */
+  const [leadMove, setLeadMove] = useState<LeadMove | null>(null);
   const [newBotOpen, setNewBotOpen] = useState(false);
   const [newBotPlace, setNewBotPlace] = useState<string | null>(null);
   const [newGroupOpen, setNewGroupOpen] = useState(false);
@@ -994,6 +1009,45 @@ export function useCrew() {
     const dest = groupCwd(current.groups.find((g) => g.id === groupId));
     const prev = groupCwd(current.groups.find((g) => g.id === fromId));
     if (dest && dest !== prev) pinCwd(id, dest);
+  }
+
+  /** Every move the user makes goes through here: one that takes a group's
+      lead out of it waits for a yes, and leaves that group with no lead. */
+  function askMove(
+    kind: Kind,
+    id: string,
+    groupId: string | null,
+    beforeKey?: string | null,
+    then?: () => void,
+  ) {
+    if (leadLeft(groupsRef.current.groups, kind, id, groupId)) {
+      setLeadMove({ kind, id, to: groupId, beforeKey, newGroup: false, then });
+      return;
+    }
+    moveToGroup(kind, id, groupId, beforeKey);
+    then?.();
+  }
+
+  /** A new group, with the bot it is made for, asked first as `askMove`. */
+  function askNewGroup(withItem?: { kind: Kind; id: string } | null) {
+    if (withItem && leadLeft(groupsRef.current.groups, withItem.kind, withItem.id, null)) {
+      setLeadMove({ kind: withItem.kind, id: withItem.id, to: null, newGroup: true });
+      return;
+    }
+    createGroup(withItem);
+  }
+
+  function confirmLeadMove() {
+    const move = leadMove;
+    setLeadMove(null);
+    if (!move) return;
+    if (move.newGroup) createGroup({ kind: move.kind, id: move.id });
+    else moveToGroup(move.kind, move.id, move.to, move.beforeKey);
+    move.then?.();
+  }
+
+  function cancelLeadMove() {
+    setLeadMove(null);
   }
 
   function reorderGroup(id: string, beforeId: string | null) {
@@ -2226,12 +2280,22 @@ export function useCrew() {
     showSplitMenu,
     showGroupMenu,
     hideCtx,
-    createGroup,
+    createGroup: askNewGroup,
     renameGroup,
     removeGroup,
     archived,
     restoreArchivedGroup,
-    moveToGroup,
+    moveToGroup: askMove,
+    leadMoving: leadMove
+      ? {
+          bot: agents.find((a) => a.id === leadMove.id)?.name ?? leadMove.id,
+          from: leadLeft(groups, leadMove.kind, leadMove.id, leadMove.to)?.name ?? "",
+          to: leadMove.to ? (groups.find((g) => g.id === leadMove.to)?.name ?? null) : null,
+          newGroup: leadMove.newGroup,
+        }
+      : null,
+    confirmLeadMove,
+    cancelLeadMove,
     reorderGroup,
     toggleGroup,
     setLead,

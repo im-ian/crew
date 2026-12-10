@@ -143,6 +143,16 @@ export function groupLead(group: Group): string | null {
   return lead;
 }
 
+/** The group bot `id` leads, when moving it to the group `to` takes it out
+    of there and so leaves that group with no lead. `to` is null for out of
+    every group, or into a group made for it. */
+export function leadLeft(groups: Group[], kind: Kind, id: string, to: string | null): Group | null {
+  if (kind !== "agent") return null;
+  const from = groups.find((g) => g.items.includes(itemKey("agent", id)));
+  if (!from || from.id === to || groupLead(from) !== id) return null;
+  return from;
+}
+
 /** Make `botId` lead its group, or clear the lead with null. A bot outside
     the group cannot lead it. */
 export function setGroupLead(

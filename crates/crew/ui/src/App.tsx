@@ -1389,6 +1389,13 @@ export function App() {
         }}
       />
       <ConfirmDialog
+        open={!!crew.leadMoving}
+        kind="move-lead"
+        movingLead={crew.leadMoving}
+        onCancel={crew.cancelLeadMove}
+        onConfirm={() => crew.confirmLeadMove()}
+      />
+      <ConfirmDialog
         open={leaveOpen}
         kind="leave-remote"
         leaving={{
