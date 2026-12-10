@@ -371,6 +371,8 @@ function LongField({
         }}
         className="textin answer-long"
         rows={3}
+        // Return breaks the line here everywhere; the card's button goes on.
+        enterKeyHint="enter"
         value={value}
         disabled={disabled}
         aria-labelledby={labelId}
