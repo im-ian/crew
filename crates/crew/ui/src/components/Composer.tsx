@@ -18,7 +18,7 @@ import { isWeb, uploadFailure, webUpload } from "../web";
 import { readFileData } from "../fileData";
 import { fileExt, FILE_DROP } from "../answerFiles";
 import type { AskPick } from "./AskHoldDialog";
-import { enterAction } from "../composerEnter";
+import { enterAction, enterBreaksLine, enterHint, useEnterBreaksLine } from "../composerEnter";
 import { fitInput } from "../composerFit";
 import { GroupChip, MentionChip } from "./MentionChip";
 import { MentionMenu } from "./MentionMenu";
@@ -130,6 +130,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   const groups = useLabelGroups();
   const inputRef = useRef<HTMLDivElement>(null);
   const composing = useRef(false);
+  // Return breaks the line on a phone; its keyboard says so.
+  const phoneEnter = useEnterBreaksLine();
   const [mention, setMention] = useState<MentionQuery | null>(null);
   const [mentionIdx, setMentionIdx] = useState(0);
   const [empty, setEmpty] = useState(true);
@@ -948,6 +950,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
           contentEditable
           role="textbox"
           aria-multiline="true"
+          enterKeyHint={enterHint(phoneEnter)}
           data-placeholder={
             watching
               ? t("composer.watching")
@@ -1071,7 +1074,10 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
               setReply(null);
               return;
             }
-            const enter = enterAction(e);
+            const enter = enterAction(e, enterBreaksLine());
+            // A phone's return: the editor breaks the line, after the keyboard
+            // finishes any syllable it is composing. The send button sends.
+            if (enter === "native") return;
             if (enter === "steer") {
               e.preventDefault();
               if (canSteer) pendingSteer.current = true;

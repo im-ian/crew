@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { enterBreaksLine, enterHint, useEnterBreaksLine } from "../composerEnter";
 import { createPortal } from "react-dom";
 import { useBotLabel, useLabelGroups } from "../BotLabelContext";
 import { groupCandidates, mentionRuns } from "../mentions";
@@ -48,6 +49,7 @@ export function MentionField({
   onEnter: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const phoneEnter = useEnterBreaksLine();
   const menuRef = useRef<HTMLDivElement>(null);
   // What the box says now, so a value it sent up is not drawn over the caret.
   const shown = useRef<string | null>(null);
@@ -169,6 +171,7 @@ export function MentionField({
         suppressContentEditableWarning
         role="textbox"
         aria-multiline="true"
+        enterKeyHint={enterHint(phoneEnter)}
         aria-disabled={disabled || undefined}
         data-placeholder={placeholder}
         onInput={() => {
@@ -216,6 +219,10 @@ export function MentionField({
               return;
             }
           }
+          // A phone's return breaks the line like the composer's: the editor
+          // does it (after any syllable being composed), and the card's own
+          // button goes on.
+          if (e.key === "Enter" && enterBreaksLine() && !e.metaKey && !e.ctrlKey) return;
           if (e.key === "Enter" && e.shiftKey) {
             e.preventDefault();
             document.execCommand("insertLineBreak");
