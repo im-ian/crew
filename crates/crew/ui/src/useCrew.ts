@@ -33,6 +33,7 @@ import { loadLastChat, pickOpenAgent, saveLastChat } from "./lastChat";
 import { loadNotify } from "./notifyPref";
 import { loadNoticeKeep } from "./noticeKeepPref";
 import { publishBotSignals, publishBotUnread } from "./botSignals";
+import { splashDone, splashStage, splashStep } from "./splash";
 import { asleepOf, wokeBots } from "./rest";
 import { needsRestAsk, type RestAsk, type RestChoice } from "./restSend";
 import {
@@ -134,6 +135,8 @@ export function useCrew() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   // Right after a switch, `messages` are still the last chat's.
   const [messagesFor, setMessagesFor] = useState<string | null>(null);
+  // The first bot list is in: the splash moves on to the chat.
+  const [listed, setListed] = useState(false);
   const [query, setQuery] = useState("");
   const [stick, setStick] = useState(true);
   const [connected, setConnected] = useState<boolean | null>(null);
@@ -1082,6 +1085,7 @@ export function useCrew() {
   const refreshList = useCallback(async () => {
     const list = await listAgents();
     if (!list) return;
+    setListed(true);
     // Before the list state, so a face sees its status and signal together.
     publishBotSignals(list);
     noticeBots(list);
@@ -1177,6 +1181,14 @@ export function useCrew() {
 
   /** The reader reached the top: the page before this one. */
   const loadOlder = useCallback(() => void fetchAbove(null), [fetchAbove]);
+
+  // The splash index.html drew follows loading: the daemon answers, the list
+  // lands, the open chat's rows are in. The connection banner sends it away.
+  const splashAt = splashStep({ connected, listed, selected, messagesFor });
+  useEffect(() => {
+    if (splashAt === "done") splashDone();
+    else if (splashAt !== 0) splashStage(splashAt);
+  }, [splashAt]);
 
   // A chat opened before shows its rows at once; the poll brings it up to date.
   useLayoutEffect(() => {
