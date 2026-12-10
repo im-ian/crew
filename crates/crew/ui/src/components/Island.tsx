@@ -56,6 +56,33 @@ function noticeView(
     const said = t(`island.${notice.kind}`);
     const face = resolveFace(bot.id, bot.avatar_shape, bot.avatar_color);
     const who = locale === "ko" ? koSubject(name) : name;
+    // A question names its card ("설계자 · 스플래시 끝 장면 정하기"): what is
+    // asked says more than that something was. A card with nothing to call it
+    // keeps the sentence. The row cuts a long one; the title holds it all.
+    const card = notice.kind === "question" ? questionTitle(bot) : "";
+    const lead = bot.avatar ? (
+      <img className="island-img" src={bot.avatar} alt="" />
+    ) : (
+      <BotFace
+        id={bot.id}
+        shape={face.shape}
+        color={face.color}
+        className="island-face"
+        status={notice.kind === "blocked" ? "blocked" : "idle"}
+        mood={notice.kind === "blocked" ? null : notice.kind}
+      />
+    );
+    if (card) {
+      return {
+        lead,
+        words: (
+          <>
+            <b>{name}</b> <span>· {card}</span>
+          </>
+        ),
+        full: `${name} · ${card}`,
+      };
+    }
     return {
       lead: bot.avatar ? (
         <img className="island-img" src={bot.avatar} alt="" />
@@ -79,6 +106,12 @@ function noticeView(
   }
   const text = "text" in notice ? notice.text : "";
   return { lead: <span className="island-dot" />, words: text, full: text };
+}
+
+/** What a question notice calls the bot's open card, or "" when it has nothing to go by. */
+export function questionTitle(bot: Pick<AgentInfo, "asking" | "ask_title"> | null): string {
+  if (!bot?.asking) return "";
+  return (bot.ask_title ?? "").replace(/\s+/g, " ").trim();
 }
 
 /**
@@ -281,6 +314,7 @@ export function IslandPile({
     preview?.lead.seq,
     bot?.id,
     bot?.avatar,
+    bot?.ask_title,
     faces.map((f) => f.id).join(),
     locale,
     open,
@@ -403,7 +437,7 @@ function IslandPill({
   const name = bot ? labelOf(bot) : "";
 
   // Open exactly as wide as what it says.
-  const [rowRef, width] = useRowWidth([notice, name, locale, bot?.avatar, !!bot]);
+  const [rowRef, width] = useRowWidth([notice, name, locale, bot?.avatar, !!bot, bot?.ask_title]);
 
   // The pointer only holds the island while it can be pointed at. Folding
   // away, gone, or the window put aside sends no mouseleave, so let go here.

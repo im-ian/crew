@@ -6361,6 +6361,7 @@ fn list_agents() -> Vec<AgentInfo> {
                 headless: cfg.is_some_and(|c| c.headless),
                 failed: false,
                 asking: false,
+                ask_title: None,
                 for_bot: false,
                 finish_quiet: false,
                 remote: None,
@@ -6391,6 +6392,9 @@ fn list_agents() -> Vec<AgentInfo> {
         a.last_ts = crate::transcript::last_ts(&a.id);
         a.failed = turn_failed(&a.id);
         a.asking = crate::transcript::has_pending_choice(&a.id);
+        if a.asking {
+            a.ask_title = crate::transcript::pending_card_label(&a.id);
+        }
         a.for_bot = answers_a_bot(&a.id);
         a.held = crate::held::of(&a.id);
     }
@@ -12673,12 +12677,16 @@ exec sleep 5"#,
                 crate::transcript::pending_card_title(&bot).as_deref(),
                 Some("AI 한도 소진 표시 정하기")
             );
+            // The bot list names the open card for the titlebar notice.
+            let listed = || list_agents().into_iter().find(|a| a.id == bot).unwrap();
+            assert_eq!(listed().ask_title.as_deref(), Some("AI 한도 소진 표시 정하기"));
             let msg = crate::transcript::messages(&bot)
                 .into_iter()
                 .find(|m| m.choice.as_ref().is_some_and(|c| c.id == id))
                 .unwrap();
             answer_choice(&bot, &msg.id, vec![vec!["A".into()]], vec![], vec![], false, vec![], vec![]).unwrap();
             assert_eq!(crate::transcript::pending_card_title(&bot), None, "an answered card is not waiting");
+            assert_eq!(listed().ask_title, None, "an answered card still named");
             remove_agent(&bot).unwrap();
         });
     }

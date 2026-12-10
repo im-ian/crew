@@ -2542,6 +2542,7 @@ pub fn agent_infos() -> Vec<AgentInfo> {
                 headless: true,
                 failed: false,
                 asking: online && m.status == "asking",
+                ask_title: None,
                 for_bot: false,
                 finish_quiet: false,
                 remote: Some(link.cfg.alias.clone()),
