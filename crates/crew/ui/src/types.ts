@@ -143,6 +143,11 @@ export type AgentInfo = {
   /** A question card is open and waiting for the user. */
   asking?: boolean;
   /**
+   * While `asking`: what that card is called. Its title (`crew ask --title`),
+   * else its first question's heading, else that question; one line.
+   */
+  ask_title?: string;
+  /**
    * Its turn, the running one or the last, answers a bot waiting on it. That
    * bot finishes in its own chat, so this one's end is no news for the user.
    */

@@ -412,19 +412,7 @@ fn preview_line(msg: &ChatMessage, prev: Option<&ChatMessage>) -> Option<String>
         if msg.queued || msg.answer {
             return None;
         }
-        let first = card.questions.first()?;
-        // What the card decides (`crew ask --title`), else the first question's
-        // own heading, else the question itself.
-        let title = card
-            .title
-            .as_deref()
-            .map(one_line)
-            .filter(|t| !t.is_empty())
-            .or_else(|| first.header.as_deref().map(one_line).filter(|h| !h.is_empty()))
-            .unwrap_or_else(|| one_line(&first.question));
-        if title.is_empty() {
-            return None;
-        }
+        let title = card_label(card)?;
         let label = if crate::paths::locale() == "en" { "Question" } else { "질문" };
         return Some(clip_preview(&format!("{label}: {title}")));
     }
@@ -1222,6 +1210,40 @@ pub fn has_pending_choice(agent: &str) -> bool {
 
 /// The title of the newest card in `agent`'s chat still waiting for the user,
 /// when it has one (`crew ask --title`).
+/// What a card is called: what it decides (`crew ask --title`), else its
+/// first question's own heading, else that question. One line. The channel
+/// list and the window's titlebar notice name a card by this.
+pub fn card_label(card: &ChoiceCard) -> Option<String> {
+    let first = card.questions.first();
+    [
+        card.title.as_deref(),
+        first.and_then(|q| q.header.as_deref()),
+        first.map(|q| q.question.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .map(one_line)
+    .find(|t| !t.is_empty())
+}
+
+/// `card_label` of the newest card in `agent`'s chat still waiting for the
+/// user, cut to a length a notice can hold.
+pub fn pending_card_label(agent: &str) -> Option<String> {
+    let map = chats().lock().ok()?;
+    let card = map
+        .get(agent)?
+        .messages
+        .iter()
+        .rev()
+        .find_map(|m| m.choice.as_ref().filter(|c| waiting_on_user(c)))?;
+    let label = card_label(card)?;
+    Some(if label.chars().count() > 120 {
+        label.chars().take(119).collect::<String>() + "…"
+    } else {
+        label
+    })
+}
+
 pub fn pending_card_title(agent: &str) -> Option<String> {
     let map = chats().lock().ok()?;
     map.get(agent)?.messages.iter().rev().find_map(|m| {
@@ -3483,6 +3505,8 @@ mod tests {
                 r#"{"questions":[{"header":"진행 방식","question":"어느 쪽으로 진행할까요? 아래에서 하나를 고르세요.","options":[{"label":"A"},{"label":"B"}]}]}"#,
             );
             assert_eq!(preview(&agent).as_deref(), Some("질문: 진행 방식"));
+            // The titlebar notice names the card the same way, without "질문:".
+            assert_eq!(pending_card_label(&agent).as_deref(), Some("진행 방식"));
             // A title the bot gave the card (`crew ask --title`) says more.
             let (id, mut card) = messages(&agent)
                 .into_iter()
@@ -3492,6 +3516,18 @@ mod tests {
             card.title = Some("미리보기 규칙 정하기".into());
             set_choice(&agent, &id, card);
             assert_eq!(preview(&agent).as_deref(), Some("질문: 미리보기 규칙 정하기"));
+            assert_eq!(pending_card_label(&agent).as_deref(), Some("미리보기 규칙 정하기"));
+            // A title the notice cannot hold is cut, with the rest left out.
+            let (id, mut card) = messages(&agent)
+                .into_iter()
+                .rev()
+                .find_map(|m| m.choice.map(|c| (m.id, c)))
+                .expect("the card");
+            card.title = Some("가".repeat(200));
+            set_choice(&agent, &id, card);
+            let cut = pending_card_label(&agent).unwrap();
+            assert_eq!(cut.chars().count(), 120);
+            assert!(cut.ends_with('…'));
             // The card's fields may hold what the user typed: not read aloud.
             assert_eq!(last_reply_text(&agent), None);
             drop_agent(&agent);
