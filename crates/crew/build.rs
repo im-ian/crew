@@ -118,6 +118,7 @@ fn main() {
             "mobile_revoke",
             "mobile_device_push",
             "mobile_set_https",
+            "mobile_password",
             "set_window_active",
         ])),
     )

@@ -120,6 +120,7 @@
     "allow-mobile-revoke",
     "allow-mobile-device-push",
     "allow-mobile-set-https",
+    "allow-mobile-password",
     "allow-set-window-active",
     "updater:allow-check",
     "updater:allow-download",

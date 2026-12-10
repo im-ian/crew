@@ -1,6 +1,8 @@
 /** What the daemon says of mobile access (`mobile_status`). */
 export type MobileStatus = {
   enabled: boolean;
+  /** A new phone gives the connection password beside the code. */
+  password?: boolean;
   port: number;
   /** Where a phone opens Crew. The MagicDNS name first, when there is one. */
   urls: string[];

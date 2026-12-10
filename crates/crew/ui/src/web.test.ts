@@ -120,7 +120,7 @@ describe("webInvoke", () => {
     const unknown = fakeFetch(() => json(401, { error: "connect this device first" }));
     await expect(webInvoke("list_agents", {}, unknown.fetch)).rejects.toThrow(UNPAIRED);
     expect(getUnpairedReason()).toBe("expired");
-    expect(await pairDevice("123456", fakeFetch(() => json(200, { device: "iPhone" })).fetch)).toBe("paired");
+    expect(await pairDevice("123456", undefined, fakeFetch(() => json(200, { device: "iPhone" })).fetch)).toBe("paired");
     expect(getUnpairedReason()).toBeNull();
   });
 
@@ -249,7 +249,7 @@ describe("pairDevice", () => {
   it("sends the trimmed code and counts the device paired", async () => {
     setPairState("unpaired");
     const { fetch, calls } = fakeFetch(() => json(200, {}));
-    expect(await pairDevice("  AB12 ", fetch)).toBe("paired");
+    expect(await pairDevice("  AB12 ", undefined, fetch)).toBe("paired");
     expect(calls[0].url).toBe("/api/pair");
     expect(JSON.parse(String(calls[0].init.body))).toMatchObject({ code: "AB12" });
     expect(getPairState()).toBe("paired");
@@ -258,7 +258,7 @@ describe("pairDevice", () => {
   it("calls a refused code wrong", async () => {
     for (const status of [400, 401, 403]) {
       const { fetch } = fakeFetch(() => json(status, { error: "bad code" }));
-      expect(await pairDevice("0000", fetch)).toBe("wrong");
+      expect(await pairDevice("0000", undefined, fetch)).toBe("wrong");
     }
   });
 
@@ -266,17 +266,30 @@ describe("pairDevice", () => {
     const fetch = vi.fn(async () => {
       throw new TypeError("Failed to fetch");
     }) as unknown as typeof globalThis.fetch;
-    expect(await pairDevice("0000", fetch)).toBe("unreachable");
+    expect(await pairDevice("0000", undefined, fetch)).toBe("unreachable");
   });
 
   it("tells too many tries from a wrong code", async () => {
     const { fetch } = fakeFetch(() => json(429, { error: "too many tries" }));
-    expect(await pairDevice("0000", fetch)).toBe("tooMany");
+    expect(await pairDevice("0000", undefined, fetch)).toBe("tooMany");
+  });
+
+  it("sends the password, and reads what the laptop says of it", async () => {
+    const { fetch, calls } = fakeFetch(() => json(200, {}));
+    expect(await pairDevice("123456", "open sesame", fetch)).toBe("paired");
+    expect(JSON.parse(String(calls[0].init.body))).toMatchObject({ code: "123456", password: "open sesame" });
+    const asked = fakeFetch(() => json(401, { error: "password needed", password: "needed" }));
+    expect(await pairDevice("123456", undefined, asked.fetch)).toBe("needPassword");
+    expect(JSON.parse(String(asked.calls[0].init.body))).not.toHaveProperty("password");
+    const wrong = fakeFetch(() => json(401, { error: "wrong password", password: "wrong", retryAfter: 30 }));
+    expect(await pairDevice("123456", "x", wrong.fetch)).toEqual({ wrongPassword: true, wait: 30 });
+    const held = fakeFetch(() => json(429, { error: "too many wrong passwords", password: "wait", retryAfter: 120 }));
+    expect(await pairDevice("123456", "x", held.fetch)).toEqual({ passwordWait: 120 });
   });
 
   it("passes on any other error", async () => {
     const { fetch } = fakeFetch(() => json(500, { error: "router down" }));
-    expect(await pairDevice("0000", fetch)).toEqual({ error: "router down" });
+    expect(await pairDevice("0000", undefined, fetch)).toEqual({ error: "router down" });
   });
 
   it("names the device for the laptop's list", () => {

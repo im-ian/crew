@@ -145,7 +145,8 @@ export function MobileSettings({ active }: { active: boolean }) {
               <p className="field-hint">{t("mobile.httpsWaiting")}</p>
             )
           ) : null}
-          <Field label={t("mobile.pair")} hint={t("mobile.pairHint")}>
+          <PasswordField status={status} busy={busy} run={run} />
+          <Field label={t("mobile.pair")} hint={status.password ? t("mobile.pairHintPassword") : t("mobile.pairHint")}>
             {pair ? (
               <div className="mobile-pair">
                 <div
@@ -217,6 +218,121 @@ export function MobileSettings({ active }: { active: boolean }) {
         </>
       ) : null}
     </div>
+  );
+}
+
+/** At least this many characters; the daemon says the same. */
+export const PASSWORD_MIN = 6;
+
+/**
+ * The connection password: off, or on with a way to change it. Turning it on
+ * or changing it opens a small form, with a choice to disconnect the phones
+ * connected now so each one gives the new password.
+ */
+function PasswordField({
+  status,
+  busy,
+  run,
+}: {
+  status: MobileStatus;
+  busy: boolean;
+  run: (task: () => Promise<MobileStatus | void>) => Promise<void>;
+}) {
+  const t = useT();
+  const on = !!status.password;
+  const [editing, setEditing] = useState(false);
+  const [password, setPassword] = useState("");
+  const [again, setAgain] = useState("");
+  const [drop, setDrop] = useState(false);
+  const devices = status.devices.length;
+
+  function close() {
+    setEditing(false);
+    setPassword("");
+    setAgain("");
+    setDrop(false);
+  }
+
+  const short = password.length > 0 && [...password].length < PASSWORD_MIN;
+  const differ = again.length > 0 && again !== password;
+  const ready = [...password].length >= PASSWORD_MIN && again === password;
+
+  return (
+    <Field label={t("mobile.password")} hint={on ? t("mobile.passwordHintOn") : t("mobile.passwordHint")}>
+      <div className="mobile-password-row">
+        <Seg
+          value={on || editing ? "on" : "off"}
+          options={[
+            { value: "on", label: t("templateEdit.on") },
+            { value: "off", label: t("templateEdit.off") },
+          ]}
+          onChange={(v) => {
+            if (v === "on") {
+              if (!on) setEditing(true);
+              return;
+            }
+            if (editing && !on) return close();
+            close();
+            void run(() => api.mobilePassword(null, false));
+          }}
+        />
+        {on && !editing ? (
+          <button type="button" className="ghost sm" disabled={busy} onClick={() => setEditing(true)}>
+            {t("mobile.passwordChange")}
+          </button>
+        ) : null}
+      </div>
+      {editing ? (
+        <form
+          className="mobile-password-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!ready || busy) return;
+            void run(async () => {
+              const next = await api.mobilePassword(password, drop);
+              close();
+              return next;
+            });
+          }}
+        >
+          <input
+            type="password"
+            className="textin"
+            aria-label={on ? t("mobile.passwordNew") : t("mobile.password")}
+            placeholder={on ? t("mobile.passwordNew") : t("mobile.password")}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            autoComplete="new-password"
+            autoFocus
+          />
+          <input
+            type="password"
+            className="textin"
+            aria-label={t("mobile.passwordAgain")}
+            placeholder={t("mobile.passwordAgain")}
+            value={again}
+            onChange={(e) => setAgain(e.target.value)}
+            autoComplete="new-password"
+          />
+          {short ? <p className="field-hint mobile-error">{t("mobile.passwordShort", { n: String(PASSWORD_MIN) })}</p> : null}
+          {!short && differ ? <p className="field-hint mobile-error">{t("mobile.passwordDiffer")}</p> : null}
+          {devices ? (
+            <label className="mobile-password-drop">
+              <input type="checkbox" checked={drop} onChange={(e) => setDrop(e.target.checked)} />
+              <span>{t("mobile.passwordDrop", { n: String(devices) })}</span>
+            </label>
+          ) : null}
+          <div className="mobile-password-actions">
+            <button type="button" className="ghost sm" onClick={close}>
+              {t("mobile.passwordCancel")}
+            </button>
+            <button type="submit" className="primary sm" disabled={!ready || busy}>
+              {t("mobile.passwordSave")}
+            </button>
+          </div>
+        </form>
+      ) : null}
+    </Field>
   );
 }
 

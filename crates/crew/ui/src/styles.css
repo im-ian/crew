@@ -9034,6 +9034,43 @@ button.wait-chip:focus-visible {
   .ng-dialog .ng-bots .ng-ai { grid-column: 2; margin-top: -6px; }
 }
 
+/* Settings › Mobile access: the connection password and its small form. */
+/* The on/off switch spans the field like every other one; Change sits under it. */
+.mobile-password-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-8);
+}
+.mobile-password-row > button {
+  align-self: flex-start;
+}
+.mobile-password-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  margin-top: var(--space-8);
+}
+.mobile-password-form .field-hint {
+  margin: 0;
+}
+.mobile-password-drop {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-8);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+.mobile-password-drop input {
+  margin-top: 2px;
+}
+.mobile-password-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-8);
+}
+
 /* Pairing a phone: the only screen before the app, on a phone only. */
 .pair-screen {
   min-height: 100dvh;
@@ -9069,6 +9106,11 @@ button.wait-chip:focus-visible {
   letter-spacing: 0.08em;
   text-align: center;
   padding: 12px;
+}
+/* A password reads as typed, not as a spaced-out code. */
+.pair-input.is-password {
+  letter-spacing: normal;
+  text-align: left;
 }
 .pair-error {
   margin: 0;
