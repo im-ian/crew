@@ -10,6 +10,7 @@ import type { MessageKey } from "../locales";
 import { isPictureHref, mediaKind, missingReason } from "../markdown";
 import { isSheetPath, pickSheet, readSheet, SHEET_COLS, SHEET_ROWS, type SheetBook, type SheetLook } from "../sheet";
 import { fileSrc } from "../transport";
+import { refusalKey, retryCopy, useShownMedia } from "../hiddenMedia";
 import type { TextFile } from "../types";
 import { SidePane } from "./SidePane";
 
@@ -206,20 +207,26 @@ function FileMedia({
 }) {
   const t = useT();
   const [failed, setFailed] = useState(false);
+  // Under a hidden folder: the Mac's copy, asked for again when the file changes.
+  const shown = useShownMedia(path, version);
   useEffect(() => setFailed(false), [path, version]);
-  if (failed) {
-    const key = missingReason(path) === "hidden" ? "file.hiddenAt" : "file.missingAt";
-    return <p className="file-state">{t(key, { path })}</p>;
-  }
+  if (shown.state === "refused") return <p className="file-state">{t(refusalKey(shown.reason), { path })}</p>;
+  if (shown.state === "pending") return null;
+  if (failed) return <p className="file-state">{t(refusalKey(missingReason(path)), { path })}</p>;
+  const fail = () => {
+    if (shown.state === "copy" && retryCopy(path, version)) return;
+    setFailed(true);
+    onMissing?.();
+  };
   // A changed file is a new address, or the webview shows the one it kept.
-  const base = fileSrc(path);
-  const src = version ? base.replace(/(#.*)?$/, (hash) => `${base.includes("?") ? "&" : "?"}v=${version}${hash}`) : base;
+  // A copy is a new file when its source changes.
+  const base = fileSrc(shown.state === "copy" ? shown.path : path);
+  const src =
+    version && shown.state !== "copy"
+      ? base.replace(/(#.*)?$/, (hash) => `${base.includes("?") ? "&" : "?"}v=${version}${hash}`)
+      : base;
   return kind === "image" ? (
-    <img className="file-media" src={src} alt={splitFilePath(path).name} onError={() => {
-        setFailed(true);
-        onMissing?.();
-      }}
-    />
+    <img className="file-media" src={src} alt={splitFilePath(path).name} onError={fail} />
   ) : (
     // No autoplay: the first frame and the player's own play button.
     <video
@@ -228,10 +235,7 @@ function FileMedia({
       controls
       playsInline
       preload="metadata"
-      onError={() => {
-        setFailed(true);
-        onMissing?.();
-      }}
+      onError={fail}
     />
   );
 }

@@ -8,6 +8,7 @@ import { translate } from "../i18n";
 import { readFileSync } from "node:fs";
 import { setPreviewSubject } from "../previewNote";
 import { MediaPreview, composerInset, orientCanvas } from "./MediaPreview";
+import { primeShownMedia, resetShownMedia } from "../hiddenMedia";
 
 const writeClipboardImage = vi.hoisted(() =>
   vi.fn(async (picture: Promise<{ width: number; height: number }>) => {
@@ -17,6 +18,10 @@ const writeClipboardImage = vi.hoisted(() =>
 const canWriteClipboardImage = vi.hoisted(() => vi.fn(() => true));
 
 vi.mock("../clipboard", () => ({ writeClipboardImage, canWriteClipboardImage }));
+vi.mock("../transport", async (real) => ({
+  ...(await real<typeof import("../transport")>()),
+  fileSrc: (path: string) => `asset://localhost${path}`,
+}));
 vi.mock("../LocaleContext", () => {
   const t = (key: Parameters<typeof translate>[1], vars?: Parameters<typeof translate>[2]) =>
     translate("ko", key, vars);
@@ -66,6 +71,7 @@ afterEach(() => {
   document.body.innerHTML = "";
   writeClipboardImage.mockClear();
   canWriteClipboardImage.mockReturnValue(true);
+  resetShownMedia();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -364,5 +370,25 @@ describe("the preview's layer", () => {
 
   it("keeps the mention and + menus over the picture", () => {
     expect(css).toMatch(/html:has\(\.img-preview\.has-composer\) :is\(\.mention-menu, \.plus-menu\) \{\s*z-index: 90;/);
+  });
+});
+
+describe("a picture under a hidden folder in the preview", () => {
+  const path = "/Users/me/proj/.claude/artifacts/shot.png";
+
+  it("shows the copy the Mac made", () => {
+    primeShownMedia(path, { path: "/crew/uploads/hidden-media/abc.png" });
+    mount(<MediaPreview shots={[{ src: "asset://x/shot.png", alt: "", kind: "image", path }]} start={0} onClose={() => {}} />);
+    const img = document.querySelector<HTMLImageElement>(".img-preview-cell img");
+    expect(img?.getAttribute("src")).toBe("asset://localhost/crew/uploads/hidden-media/abc.png");
+  });
+
+  it("says why it cannot be shown, without a picture or a way to open it", () => {
+    primeShownMedia(path, { reason: "sensitive" });
+    mount(<MediaPreview shots={[{ src: "asset://x/shot.png", alt: "", kind: "image", path }]} start={0} onClose={() => {}} />);
+    expect(document.querySelector(".img-preview-cell img")).toBeNull();
+    const fail = document.querySelector(".img-preview-fail");
+    expect(fail?.textContent).toContain(`민감한 폴더 안이라 보여 줄 수 없어요: ${path}`);
+    expect(fail?.querySelector("button")).toBeNull();
   });
 });

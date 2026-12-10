@@ -9632,6 +9632,36 @@ html.kb-open {
   color: color-mix(in srgb, currentColor 62%, transparent);
   overflow-wrap: anywhere;
 }
+/* A picture under a hidden folder holds its place while the Mac copies it. */
+.md-img-wait {
+  display: inline-block;
+  width: 160px;
+  max-width: 100%;
+  height: 110px;
+  border-radius: 18px;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  vertical-align: top;
+}
+.md-shot > .md-img-wait {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 12px;
+}
+.md-media-video.md-img-wait {
+  width: 320px;
+  height: 180px;
+}
+/* In an album the note keeps the cell's size; its title has the whole path. */
+.md-shot > .md-missing {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  padding: var(--space-4) var(--space-6);
+  border-radius: 12px;
+  font-size: var(--text-sm);
+}
 
 /* iOS zooms the page into a field it focuses when the field's text is under
    16px. A browser on a touch screen (a phone at any width, unfolded or on its

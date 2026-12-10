@@ -285,6 +285,12 @@ export const api = {
     linkStateMap(await invoke<LinkState[]>("link_states", { urls })),
   /** Whether each file is there, is not, or is somewhere the archive cannot show files from, by path. */
   fileStates: async (paths: string[]) => fileStateMap(paths, await invoke<string[]>("file_states", { paths })),
+  /**
+   * Where to load each picture or video from: the path itself, or for one
+   * under a hidden folder a copy the Mac makes in Crew's home; or why it
+   * cannot be shown (`{ reason }`). In the order asked.
+   */
+  mediaPaths: (paths: string[]) => invoke<unknown[]>("media_paths", { paths }),
   /** What question-card pictures take; with `purge`, first clear those of cards no longer waiting. */
   askImageCache: (purge = false, olderThanDays: number | null = null) =>
     invoke<AskImageCache>("ask_image_cache", { purge, olderThanDays }),
