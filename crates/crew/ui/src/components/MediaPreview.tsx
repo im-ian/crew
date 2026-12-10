@@ -28,6 +28,8 @@ import { fileName, type MediaKind } from "../markdown";
 import { isTypingTarget } from "../shortcuts";
 import { setPreviewSubject } from "../previewNote";
 import { isWeb } from "../web";
+import { fileSrc } from "../transport";
+import { refusalKey, useShownMedia } from "../hiddenMedia";
 import { useT } from "../LocaleContext";
 import { Check, Copy, Download, ExternalLink, RotateCcw, RotateCw, Scan } from "../icons";
 import { CloseButton } from "./CloseButton";
@@ -191,7 +193,13 @@ export function MediaPreview({
   }
   const [failed, setFailed] = useState(false);
   const [spin, setSpin] = useState<{ src: string; quarters: number } | null>(null);
-  const shot = shots[index] ?? shots[0];
+  const asked = shots[index] ?? shots[0];
+  // A picture or video under a hidden folder is shown from the Mac's copy.
+  const shown = useShownMedia(asked?.kind === "audio" ? null : asked?.path);
+  const copy = shown.state === "copy" ? shown.path : null;
+  const shot = useMemo(() => (asked && copy ? { ...asked, src: fileSrc(copy) } : asked), [asked, copy]);
+  const refused = shown.state === "refused" ? shown.reason : null;
+  const waiting = shown.state === "pending" || refused != null;
   const quarters = shot && spin?.src === shot.src ? spin.quarters : 0;
   const turnedRef = useRef(false);
   turnedRef.current = quarters % 2 === 1;
@@ -430,7 +438,7 @@ export function MediaPreview({
         />
       </div>
       <div className="img-preview-cell">
-        {shot.kind === "image" ? (
+        {shot.kind === "image" && !waiting ? (
           <img
             ref={imgRef}
             src={shot.src}
@@ -452,7 +460,7 @@ export function MediaPreview({
             }}
           />
         ) : null}
-        {shot.kind === "video" && !failed ? (
+        {shot.kind === "video" && !failed && !waiting ? (
           <video src={shot.src} controls autoPlay playsInline onError={() => setFailed(true)} onMouseDown={keep} />
         ) : null}
         {shot.kind === "audio" && !failed ? (
@@ -481,10 +489,10 @@ export function MediaPreview({
           ) : null}
         </div>
       ) : null}
-      {failed ? (
+      {failed || refused ? (
         <div className="img-preview-fail" onMouseDown={keep}>
-          <p>{t("media.cantPlay")}</p>
-          {shot.path ? (
+          <p>{refused && shot.path ? t(refusalKey(refused), { path: shot.path }) : t("media.cantPlay")}</p>
+          {shot.path && !refused ? (
             <button type="button" onClick={() => void api.openPath(shot.path!)}>
               {t("media.openApp")}
             </button>

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-hidden-media-cache"
+description = "Enables the hidden_media_cache command without any pre-configured scope."
+commands.allow = ["hidden_media_cache"]
+
+[[permission]]
+identifier = "deny-hidden-media-cache"
+description = "Denies the hidden_media_cache command without any pre-configured scope."
+commands.deny = ["hidden_media_cache"]

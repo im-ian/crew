@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-media-paths"
+description = "Enables the media_paths command without any pre-configured scope."
+commands.allow = ["media_paths"]
+
+[[permission]]
+identifier = "deny-media-paths"
+description = "Denies the media_paths command without any pre-configured scope."
+commands.deny = ["media_paths"]

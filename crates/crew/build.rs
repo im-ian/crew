@@ -84,6 +84,8 @@ fn main() {
             "pick_folder",
             "path_kinds",
             "file_states",
+            "media_paths",
+            "hidden_media_cache",
             "ask_image_cache",
             "link_states",
             "get_pins",

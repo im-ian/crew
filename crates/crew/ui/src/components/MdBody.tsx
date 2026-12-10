@@ -35,6 +35,8 @@ import { CornerDownRight, Play, Terminal } from "../icons";
 import { GALLERY_CAP, galleryExtra } from "../imageAlbum";
 import { CopyButton } from "./CopyButton";
 import { MediaPreview, type Shot } from "./MediaPreview";
+import { fileSrc } from "../transport";
+import { refusalKey, retryCopy, useShownMedia, type MediaRefusal } from "../hiddenMedia";
 import { GroupChip, MentionChip } from "./MentionChip";
 
 const TAGS = new Set([
@@ -452,7 +454,7 @@ function mediaLabel(name: string, href: string): string {
 
 function MediaCard({
   kind,
-  src,
+  src: written,
   name,
   path,
   onOpen,
@@ -465,6 +467,11 @@ function MediaCard({
 }) {
   const t = useT();
   const [posterFailed, setPosterFailed] = useState(false);
+  // A video under a hidden folder plays from the copy the Mac makes.
+  const shown = useShownMedia(kind === "video" ? path : null);
+  const src = shown.state === "copy" ? fileSrc(shown.path) : written;
+  if (path && shown.state === "refused") return <MissingNote path={path} name={name} reason={shown.reason} />;
+  if (shown.state === "pending") return <span className="md-media md-media-video md-img-wait" aria-busy="true" />;
   const open = () => onOpen([{ src, alt: name, kind, path }], 0);
   const label = name ? `${t("media.play")}: ${name}` : t("media.play");
   const press = (e: { preventDefault: () => void; stopPropagation: () => void }) => {
@@ -562,23 +569,53 @@ function AlbumImage({
 /**
  * A picture. One on this Mac that does not load becomes a note saying which
  * file and where it was looked for, not a broken-image icon: a bot that wrote
- * a path relative to another folder, or under a hidden one, then shows why.
+ * a path relative to another folder then shows why. One under a hidden folder
+ * is shown from the copy the Mac makes, or a note says why it cannot be.
  */
 function LocalImg({
   path,
   name,
   ...img
 }: { path: string | null; name: string } & React.ImgHTMLAttributes<HTMLImageElement>) {
+  const shown = useShownMedia(path);
+  const src = shown.state === "copy" ? fileSrc(shown.path) : img.src;
   const [failed, setFailed] = useState(false);
-  useEffect(() => setFailed(false), [img.src]);
+  useEffect(() => setFailed(false), [src]);
+  if (path && shown.state === "refused") return <MissingNote path={path} name={name} reason={shown.reason} />;
+  // The copy is a moment away: hold its place, not a broken picture.
+  if (shown.state === "pending") return <span className="md-img-wait" aria-busy="true" aria-label={name} />;
   if (failed && path) return <MissingNote path={path} name={name} />;
-  return <img {...img} onError={path ? () => setFailed(true) : undefined} />;
+  return (
+    <img
+      {...img}
+      src={src}
+      onError={
+        path
+          ? () => {
+              // A copy cleared in Settings is made again, once.
+              if (shown.state === "copy" && retryCopy(path)) return;
+              setFailed(true);
+            }
+          : undefined
+      }
+    />
+  );
 }
 
-/** Where a file on this Mac was looked for, when it was not there. */
-function MissingNote({ path, name, inline = false }: { path: string; name?: string; inline?: boolean }) {
+/** Where a file on this Mac was looked for, and why it is not shown. */
+function MissingNote({
+  path,
+  name,
+  inline = false,
+  reason,
+}: {
+  path: string;
+  name?: string;
+  inline?: boolean;
+  reason?: MediaRefusal;
+}) {
   const t = useT();
-  const why = missingReason(path) === "hidden" ? t("file.hiddenAt", { path }) : t("file.missingAt", { path });
+  const why = t(refusalKey(reason ?? missingReason(path)), { path });
   return (
     <span className={"md-missing" + (inline ? " is-inline" : "")} role="note" title={path}>
       {name ? <span className="md-missing-name">{name}</span> : null}
