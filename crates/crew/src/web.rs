@@ -1128,6 +1128,29 @@ pub(crate) fn shown_under<'a>(path: &'a Path, roots: &[PathBuf]) -> Option<&'a P
     path.strip_prefix(root).ok()
 }
 
+/// What in the Crew home a file may be shown from: attachments and the copies
+/// Crew makes (`uploads/`), the bots' worktrees and remote work folders, and
+/// avatars. The rest of it is Crew's own (`tls/`, `mobile-devices.json`,
+/// `webpush-vapid.json`, transcripts …) and never shown.
+pub(crate) const SHOWN_IN_CREW_HOME: &[&str] = &["uploads", "worktrees", "remote-work", "avatars"];
+
+/// Whether `path` is in the Crew home outside [`SHOWN_IN_CREW_HOME`], as
+/// written and with links followed.
+pub(crate) fn crew_own(path: &Path) -> bool {
+    let home = crate::paths::home_dir();
+    let mut homes = vec![home.clone()];
+    if let Ok(real) = home.canonicalize() {
+        homes.push(real);
+    }
+    homes.iter().any(|h| match path.strip_prefix(h) {
+        Ok(rest) => match rest.components().next() {
+            Some(first) => !SHOWN_IN_CREW_HOME.iter().any(|ok| first.as_os_str() == *ok),
+            None => true,
+        },
+        Err(_) => false,
+    })
+}
+
 pub(crate) fn is_hidden(rest: &Path) -> bool {
     rest.components()
         .any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
@@ -1146,7 +1169,7 @@ pub(crate) fn is_sensitive(path: &Path) -> bool {
 /// lead out.
 pub(crate) fn file_allowed(path: &Path) -> Option<PathBuf> {
     let real = path.canonicalize().ok()?;
-    if !real.is_file() || is_sensitive(&real) {
+    if !real.is_file() || is_sensitive(&real) || crew_own(&real) {
         return None;
     }
     let roots: Vec<PathBuf> = file_roots()
@@ -1193,7 +1216,7 @@ pub(crate) fn file_state(path: &Path) -> FileState {
     let mut roots = file_roots();
     roots.extend(roots.clone().iter().filter_map(|r| r.canonicalize().ok()));
     match shown_under(&written, &roots) {
-        Some(rest) if !is_hidden(rest) && !is_sensitive(&written) => {}
+        Some(rest) if !is_hidden(rest) && !is_sensitive(&written) && !crew_own(&written) => {}
         _ => return FileState::Blocked,
     }
     let Ok(real) = path.canonicalize() else {
@@ -1204,7 +1227,7 @@ pub(crate) fn file_state(path: &Path) -> FileState {
         .filter_map(|r| r.canonicalize().ok())
         .collect();
     match shown_under(&real, &canon) {
-        Some(rest) if !is_hidden(rest) && !is_sensitive(&real) => {}
+        Some(rest) if !is_hidden(rest) && !is_sensitive(&real) && !crew_own(&real) => {}
         _ => return FileState::Blocked,
     }
     if real.is_file() {
@@ -2148,6 +2171,51 @@ mod tests {
                 content_type(Path::new("/manifest.webmanifest")),
                 "application/manifest+json"
             );
+        });
+    }
+
+    /// The Crew home holds Crew's own keys and logs next to what the chat
+    /// shows. Only attachments, worktrees, remote work folders and avatars
+    /// are shown from it, by `/api/file` and every window command.
+    #[test]
+    fn crews_own_files_are_never_shown() {
+        paths::testing::with_home("web-crew-own", || {
+            let home = paths::home_dir();
+            let own = [
+                home.join("tls/key.pem"),
+                home.join("mobile-devices.json"),
+                home.join("webpush-vapid.json"),
+                home.join("transcripts/bot.jsonl"),
+                home.join("crew.log"),
+                home.join("tls/shot.png"),
+            ];
+            let shown = [
+                home.join("uploads/pic.png"),
+                home.join("uploads/asks/card.png"),
+                home.join("worktrees/repo/bot/src/main.rs"),
+                home.join("remote-work/srv/notes.md"),
+            ];
+            for f in own.iter().chain(shown.iter()) {
+                fs::create_dir_all(f.parent().unwrap()).unwrap();
+                fs::write(f, b"\x89PNG\r\n\x1a\n secret").unwrap();
+            }
+            // A link from an attachment into Crew's own part.
+            let link = home.join("uploads/key.png");
+            std::os::unix::fs::symlink(home.join("tls/key.pem"), &link).unwrap();
+            for f in own.iter().chain([&link]) {
+                assert!(file_allowed(f).is_none(), "{}", f.display());
+                assert_eq!(file_state(f), FileState::Blocked, "{}", f.display());
+                assert!(crate::hidden_media::shown_path(f).is_err(), "{}", f.display());
+                let p = f.display().to_string();
+                assert!(crate::desktop::read_text_file(p.clone(), None, None).is_err(), "{p}");
+                assert!(!crate::desktop::file_stamp(p.clone(), None, None).exists, "{p}");
+                let err = run_command("read_text_file", serde_json::json!({ "path": p })).unwrap().unwrap_err();
+                assert!(!err.contains("secret"), "{err}");
+            }
+            for f in &shown {
+                assert!(file_allowed(f).is_some(), "{}", f.display());
+                assert_eq!(file_state(f), FileState::Exists, "{}", f.display());
+            }
         });
     }
 
