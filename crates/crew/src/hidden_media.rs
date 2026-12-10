@@ -259,8 +259,9 @@ fn shown_path_in(path: &Path, cache: &Path, homes: &[PathBuf]) -> Result<PathBuf
         .filter_map(|r| r.canonicalize().ok())
         .collect();
     let rest = crate::web::shown_under(&real, &roots).ok_or(Refusal::Hidden)?;
-    // A link that leads into one is refused the same.
-    if is_sensitive(&real, homes) {
+    // A link that leads into one is refused the same, and so is Crew's own
+    // part of its home (`tls/`, `mobile-devices.json` …).
+    if is_sensitive(&real, homes) || crate::web::crew_own(&real) {
         return Err(Refusal::Sensitive);
     }
     let meta = fs::metadata(&real).map_err(|_| Refusal::Missing)?;
@@ -353,8 +354,13 @@ mod tests {
         6, 0, 0, 0,
     ];
 
+    /// A folder the tests work in, inside the test's Crew home where files
+    /// are shown from (its `worktrees/`, as a bot's would be): the rest of the
+    /// Crew home is Crew's own and never shown.
     fn home() -> PathBuf {
-        crate::paths::home_dir().canonicalize().unwrap()
+        let work = crate::paths::home_dir().join("worktrees");
+        fs::create_dir_all(&work).unwrap();
+        work.canonicalize().unwrap()
     }
 
     fn put(path: &Path, bytes: &[u8]) {
