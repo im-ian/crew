@@ -1795,7 +1795,10 @@ fn run_secret(
                 .into_iter()
                 .find(|a| a.pass_name == pass_name && a.scope == info.scope);
             let login = match (user, &account) {
-                (Some(u), _) => take(u, "git", &host)?.to_string(),
+                (Some(u), _) => {
+                    allowed(u, &host)?;
+                    take(u, "git", &host)?.to_string()
+                }
                 (None, Some(a)) => a.user.clone(),
                 (None, None) => "x-access-token".into(),
             };
@@ -1871,7 +1874,23 @@ fn run_fill(agent: &str, args: &[String], with: Option<&str>, user: Option<&str>
             .map(|(_, v)| v)
     };
     let login = match (user, &account) {
-        (Some(u), _) => Some(take(u)?.to_string()),
+        (Some(u), _) => {
+            let user_info = visible
+                .iter()
+                .find(|i| i.name == u)
+                .with_context(|| format!("no secret {u} for {agent}: ask for it with crew secret request {u}"))?;
+            if user_info.domains.is_empty() {
+                anyhow::bail!("{u} has no site it may be used on; the user adds one in Settings");
+            }
+            if !domain_allowed(&user_info.domains, &plan.host) {
+                anyhow::bail!(
+                    "{u} may be used on {} only, not {}; the user can add it in Settings",
+                    user_info.domains.join(", "),
+                    plan.host
+                );
+            }
+            Some(take(u)?.to_string())
+        }
         (None, Some(a)) => Some(a.user.clone()),
         (None, None) => None,
     };
@@ -5034,24 +5053,26 @@ impl Drop for HeldDaemon {
 
 pub async fn run() -> anyhow::Result<()> {
     paths::ensure_home()?;
-    crate::log::install();
+    // A daemon that finds another running says so before stderr goes to the
+    // log through a pipe: it exits before that pipe is read, and its error
+    // would be said nowhere. It goes in crew.log too, written directly.
+    let already = |at: PathBuf| {
+        let line = format!("[crew] daemon already running ({}); this one exits", at.display());
+        crate::log::append(&line);
+        anyhow::anyhow!("daemon already running ({})", at.display())
+    };
     let mut held = match paths::try_daemon_lock() {
         Ok(Some(lock)) => HeldDaemon {
             _lock: lock,
             pid_written: false,
         },
-        Ok(None) => anyhow::bail!(
-            "daemon already running ({})",
-            paths::lock_path().display()
-        ),
+        Ok(None) => return Err(already(paths::lock_path())),
         Err(err) => return Err(err),
     };
     if paths::is_socket_live() {
-        anyhow::bail!(
-            "daemon already running ({})",
-            paths::socket_path().display()
-        );
+        return Err(already(paths::socket_path()));
     }
+    crate::log::install();
     paths::remove_stale_socket();
     // Before the slow restore, so a second start sees a live pid and waits
     // instead of spawning. The lock is what actually keeps it out.
@@ -5082,7 +5103,9 @@ pub async fn run() -> anyhow::Result<()> {
                         eprintln!(
                             "[crew] spawned {} -> {} ({})",
                             live.id(),
-                            agent_cfg.spawn_cmd_with(false, &cfg.agents).join(" "),
+                            // The program only: a command's arguments can
+                            // hold a key the user typed (`--api-key …`).
+                            agent_cfg.spawn_cmd_with(false, &cfg.agents).first().map(String::as_str).unwrap_or(""),
                             live.cwd().display()
                         );
                     } else {
@@ -11705,6 +11728,30 @@ fi"#,
             assert!(run_secret(&bot, "git", &["push".into()], "", None, None).is_err());
             assert!(run_secret(&bot, "git", &["config".into(), "x".into()], "", Some("LOCAL_TOKEN"), None).is_err());
             assert!(run_secret(&bot, "rm", &[], "", None, None).is_err());
+            // A --user secret goes only to its own sites, as --with does.
+            crate::secrets::with_store(|s, v| {
+                s.put(
+                    crate::secrets::NewSecret {
+                        name: "ELSEWHERE_KEY".into(),
+                        about: None,
+                        scope: crate::secrets::Scope::Bot(bot.clone()),
+                        storage: crate::secrets::Storage::Memory,
+                        keychain: false,
+                        domains: vec!["example.com".into()],
+                        value: zeroize::Zeroizing::new("elsewhere-value-81".into()),
+                        shown: false,
+                        account: None,
+                        agent: None,
+                    },
+                    0,
+                    v,
+                )
+            })
+            .unwrap();
+            let err = run_secret(&bot, "git", &["push".into()], "", Some("LOCAL_TOKEN"), Some("ELSEWHERE_KEY"))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("ELSEWHERE_KEY may be used on example.com only"), "{err}");
 
             // The next turn starts a line of its own.
             turn_ended(&bot);

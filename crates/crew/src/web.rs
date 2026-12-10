@@ -211,21 +211,12 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-pub(crate) fn random_bytes(n: usize) -> Vec<u8> {
+/// `n` random bytes from the system. A failure is an error: a pairing code,
+/// a device token or a key made from a stand-in could be guessed.
+pub(crate) fn random_bytes(n: usize) -> anyhow::Result<Vec<u8>> {
     let mut buf = vec![0u8; n];
-    if let Ok(mut f) = fs::File::open("/dev/urandom") {
-        if f.read_exact(&mut buf).is_ok() {
-            return buf;
-        }
-    }
-    // Not reached on macOS. Still not a constant.
-    let seed = format!("{:?}{}", Instant::now(), std::process::id());
-    Sha256::digest(seed.as_bytes())
-        .iter()
-        .cycle()
-        .take(n)
-        .copied()
-        .collect()
+    getrandom::fill(&mut buf).map_err(|e| anyhow::anyhow!("no random bytes from the system: {e}"))?;
+    Ok(buf)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -890,7 +881,7 @@ pub fn new_pair_code() -> anyhow::Result<Value> {
     if !s.enabled {
         anyhow::bail!("mobile access is off");
     }
-    let n = u32::from_le_bytes(random_bytes(4).try_into().unwrap_or([0; 4])) % 1_000_000;
+    let n = u32::from_le_bytes(random_bytes(4)?.try_into().unwrap_or([0; 4])) % 1_000_000;
     let code = format!("{n:06}");
     if let Ok(mut st) = state().lock() {
         st.code = Some(PairCode {
@@ -1011,6 +1002,8 @@ enum PairError {
     Wrong,
     /// The list of devices cannot be read. Adding one would write it over.
     Unreadable,
+    /// The system gave no random bytes for the token.
+    NoRandom,
 }
 
 /// Trade a code for a device token. A code is used once.
@@ -1042,9 +1035,12 @@ fn pair_replacing(code: &str, name: &str, old_token: Option<&str>) -> Result<Str
         }
         return Err(PairError::Wrong);
     }
+    let (Ok(token), Ok(id)) = (random_bytes(32), random_bytes(6)) else {
+        return Err(PairError::NoRandom);
+    };
     st.code = None;
     drop(st);
-    let token = hex(&random_bytes(32));
+    let token = hex(&token);
     let Some(mut list) = devices_to_change() else {
         return Err(PairError::Unreadable);
     };
@@ -1057,7 +1053,7 @@ fn pair_replacing(code: &str, name: &str, old_token: Option<&str>) -> Result<Str
             device.last_seen = now;
         }
         None => list.push(Device {
-            id: hex(&random_bytes(6)),
+            id: hex(&id),
             name: name.to_string(),
             hash: hash_token(&token),
             created: now,
@@ -1766,6 +1762,7 @@ fn pair_request(req: &mut Request) -> Reply {
             500,
             "the list of connected devices could not be read; nothing was changed",
         ),
+        Err(PairError::NoRandom) => error(500, "the Mac gave no random bytes for a token; try again"),
     }
 }
 

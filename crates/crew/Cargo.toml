@@ -15,6 +15,10 @@ base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 libc = "0.2"
+# Random bytes from the system; a failure is an error, never a guessable stand-in.
+getrandom = "0.3"
+# Public suffixes (github.io, co.kr), refused as a site a secret may go to.
+psl = "2"
 portable-pty = "0.9"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 serde = { version = "1", features = ["derive"] }

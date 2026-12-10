@@ -81,9 +81,11 @@ crew secret curl NAME --header "Authorization: Bearer {NAME}" -- <curl 인자>
 
 - **`crew secret curl`** (구현): 봇은 값 자리에 `{{NAME}}`을 쓴다. 예: `crew secret curl -sS -H "Authorization: Bearer {{API_KEY}}" https://api.example.com/v1/me`
   - 받는 옵션은 `-X -H -d --data-raw --data-binary --data-urlencode --json -u -A --max-time --connect-timeout --url -s -S -f -i -I -G --fail-with-body --compressed`, URL 하나뿐이다.
-  - `-o`·`-v`·`--trace`·`-K`·`-L`·`-k`·`--libcurl`·`@파일` 데이터처럼 값을 파일에 쓰거나 다른 곳으로 보낼 수 있는 옵션은 거절한다. URL의 호스트에는 `{{}}`를 못 쓴다.
+  - `-o`·`-v`·`--trace`·`-K`·`-L`·`-k`·`--libcurl`·`@파일` 데이터처럼 값을 파일에 쓰거나 다른 곳으로 보낼 수 있는 옵션은 거절한다. `-H @파일`·`--data-urlencode 이름@파일`처럼 파일을 읽는 형태도 거절한다.
+  - `{{}}`는 `-H`·`-u`에만 쓴다. 본문(`-d`·`--json` 등)과 URL(쿼리 포함)에 넣으면 거절한다: 보낸 내용을 다시 보여 주는 사이트(gist, 이슈, 검색)를 거치면 값이 봇에게 돌아가기 때문이다.
   - https만 받는다(`localhost`·`127.0.0.1`만 http 허용).
-  - 쓰인 시크릿마다 허용 도메인에 그 호스트가 있어야 한다(하위 도메인 포함). 없으면 거절하고 설정에서 추가하라고 알린다.
+  - 쓰인 시크릿마다 허용 도메인에 그 호스트가 있어야 한다(하위 도메인 포함). 없으면 거절하고 설정에서 추가하라고 알린다. `--user` 시크릿(git·fill)도 같은 확인을 거친다.
+  - 허용 도메인에는 한 단어(`com`)와 공개 접미사(`github.io`, `co.kr`)를 받지 않는다. 그 아래 모든 사이트로 값이 갈 수 있어서다. `localhost`와 IP 주소는 받는다.
   - 값은 `curl -q -K -`의 stdin 설정으로만 넣는다(따옴표·줄바꿈 이스케이프, 명령줄·환경 변수·파일에 없음). 깨끗한 환경에서 실행한다.
 - **`crew secret git --with NAME [--user NAME_ID] clone|fetch|pull|push|ls-remote …`** (구현)
   - 아이디는 `--with`가 계정 비밀번호면 그 계정의 아이디, 아니면 `--user` 시크릿, 둘 다 없으면 `x-access-token`(토큰용)이다.

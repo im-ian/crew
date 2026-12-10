@@ -158,14 +158,30 @@ pub fn is_public(ip: IpAddr) -> bool {
                 || (a == 100 && (64..128).contains(&b))
                 // Benchmarking and the reserved 240/4.
                 || (a == 198 && (b == 18 || b == 19))
+                // IETF protocol assignments 192.0.0.0/24, 6to4 relay 192.88.99.0/24.
+                || (a == 192 && b == 0 && v4.octets()[2] == 0)
+                || (a == 192 && b == 88 && v4.octets()[2] == 99)
                 || a >= 240)
         }
         IpAddr::V6(v6) => {
             if let Some(v4) = v6.to_ipv4_mapped() {
                 return is_public(IpAddr::V4(v4));
             }
-            let first = v6.segments()[0];
+            let seg = v6.segments();
+            let first = seg[0];
+            // 6to4 2002::/16 carries an IPv4 address: as good as that address.
+            if first == 0x2002 {
+                let v4 = std::net::Ipv4Addr::new((seg[1] >> 8) as u8, seg[1] as u8, (seg[2] >> 8) as u8, seg[2] as u8);
+                return is_public(IpAddr::V4(v4));
+            }
             !(v6.is_loopback()
+                // IPv4-compatible ::/96, which reaches an IPv4 address.
+                || seg[..6].iter().all(|&s| s == 0)
+                // NAT64 64:ff9b::/96 and 64:ff9b:1::/48, a way into IPv4.
+                || (first == 0x0064 && seg[1] == 0xff9b)
+                // Teredo 2001::/32, and the old site local fec0::/10.
+                || (first == 0x2001 && seg[1] == 0)
+                || (first & 0xffc0) == 0xfec0
                 || v6.is_unspecified()
                 || v6.is_multicast()
                 // Unique local fc00::/7 and link local fe80::/10.
@@ -234,7 +250,12 @@ fn fetch(url: &str, out: &Path) -> anyhow::Result<()> {
             IpAddr::V4(v4) => v4.to_string(),
         };
         let pinned = format!("{}:{}:{}", host.trim_start_matches('[').trim_end_matches(']'), port, ip);
+        // `-q` first: no ~/.curlrc. No environment and no proxy, so the
+        // address pinned with --resolve is the one connected to.
         let res = Command::new("/usr/bin/curl")
+            .env_clear()
+            .arg("-q")
+            .args(["--noproxy", "*"])
             .args(["-sS", "--proto", "=http,https", "--max-redirs", "0", "--connect-timeout", "5"])
             .args(["--max-time", &left.as_secs().max(1).to_string()])
             .args(["--max-filesize", &MAX_BYTES.to_string()])
@@ -665,14 +686,16 @@ mod tests {
 
     #[test]
     fn fetches_only_from_public_addresses() {
-        for ip in ["127.0.0.1", "10.1.2.3", "172.16.0.9", "192.168.1.1", "169.254.169.254", "100.101.1.2", "0.0.0.0", "224.0.0.1", "255.255.255.255"] {
+        for ip in ["127.0.0.1", "10.1.2.3", "172.16.0.9", "192.168.1.1", "169.254.169.254", "100.101.1.2", "0.0.0.0", "224.0.0.1", "255.255.255.255", "192.0.0.8", "192.88.99.1"] {
             assert!(!is_public(ip.parse().unwrap()), "{ip}");
         }
-        for ip in ["::1", "fd7a:115c:a1e0::1", "fe80::1", "::ffff:127.0.0.1", "::ffff:192.168.0.1", "2001:db8::1"] {
+        for ip in ["::1", "fd7a:115c:a1e0::1", "fe80::1", "::ffff:127.0.0.1", "::ffff:192.168.0.1", "2001:db8::1", "::127.0.0.1", "64:ff9b::a9fe:a9fe", "64:ff9b:1::1", "2001::1", "fec0::1", "2002:7f00:1::1", "2002:c0a8:101::1"] {
             assert!(!is_public(ip.parse().unwrap()), "{ip}");
         }
         assert!(is_public(IpAddr::V4(Ipv4Addr::new(93, 184, 215, 14))));
         assert!(is_public(IpAddr::V6(Ipv6Addr::new(0x2606, 0x2800, 0x21f, 0xcb07, 0x6820, 0x80da, 0xaf6b, 0x8b2c))));
+        // 6to4 of a public IPv4 address is as public as it.
+        assert!(is_public("2002:5db8:d70e::1".parse().unwrap()));
     }
 
     #[test]

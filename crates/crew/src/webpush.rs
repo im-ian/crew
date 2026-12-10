@@ -97,7 +97,7 @@ fn vapid_key() -> anyhow::Result<SecretKey> {
         Err(_) => {
             let key = loop {
                 // A random scalar outside the curve's order is refused; try again.
-                if let Ok(k) = SecretKey::from_slice(&crate::web::random_bytes(32)) {
+                if let Ok(k) = SecretKey::from_slice(&crate::web::random_bytes(32)?) {
                     break k;
                 }
             };
@@ -246,12 +246,12 @@ pub fn send(sub: &Subscription, payload: &serde_json::Value) -> anyhow::Result<S
     let ua_public = B64.decode(sub.p256dh.trim_end_matches('='))?;
     let auth = B64.decode(sub.auth.trim_end_matches('='))?;
     let local = loop {
-        if let Ok(k) = SecretKey::from_slice(&crate::web::random_bytes(32)) {
+        if let Ok(k) = SecretKey::from_slice(&crate::web::random_bytes(32)?) {
             break k;
         }
     };
     let mut salt = [0u8; 16];
-    salt.copy_from_slice(&crate::web::random_bytes(16));
+    salt.copy_from_slice(&crate::web::random_bytes(16)?);
     let body = encrypt(&plain, &ua_public, &auth, &local, &salt)?;
     plain.fill(0);
     let authorization = vapid_header(&sub.endpoint, &vapid_key()?, now_secs())?;
@@ -321,6 +321,9 @@ pub fn push_due(notifications_on: bool, window_active: bool) -> bool {
 
 /// `text` cut to `PREVIEW_CHARS` characters on one line, code blocks dropped.
 pub fn preview_text(text: &str) -> Option<String> {
+    // Masked whole, before lines are joined and cut: a value cut in two or
+    // a key over several lines would not be found in the preview.
+    let text = crate::secrets::redact(text);
     let mut out = String::new();
     let mut in_fence = false;
     for line in text.lines() {
@@ -503,6 +506,37 @@ mod tests {
         assert_eq!(p.chars().count(), PREVIEW_CHARS);
         assert!(p.ends_with('…'));
         assert_eq!(preview_text("```\nonly code\n```"), None);
+    }
+
+    /// A secret is masked before the preview is cut: half of it at the cut
+    /// would no longer be found.
+    #[test]
+    fn a_preview_masks_a_secret_before_it_is_cut() {
+        crate::paths::testing::with_home("push-preview-secret", || {
+            let value = "preview-secret-value-0123456789";
+            crate::secrets::with_store(|s, v| {
+                s.put(
+                    crate::secrets::NewSecret {
+                        name: "PREVIEW_KEY".into(),
+                        about: None,
+                        scope: crate::secrets::Scope::All,
+                        storage: crate::secrets::Storage::Memory,
+                        keychain: false,
+                        domains: vec!["example.com".into()],
+                        value: zeroize::Zeroizing::new(value.into()),
+                        shown: false,
+                        account: None,
+                        agent: None,
+                    },
+                    0,
+                    v,
+                )
+            })
+            .unwrap();
+            let text = format!("{}{value}", "가".repeat(PREVIEW_CHARS - 10));
+            let p = preview_text(&text).unwrap();
+            assert!(!p.contains("preview-s"), "{p}");
+        });
     }
 
     #[test]
