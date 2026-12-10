@@ -29,10 +29,10 @@ import type { NoticeKeep } from "../island";
 import type { ThemePref } from "../theme";
 import type { UpdaterApi } from "../updater";
 import type { AgentInfo, Group, RemoteInfo } from "../types";
-import { Globe, Info, KeyRound, Keyboard, MessageSquare, Monitor, SlidersHorizontal, Smartphone } from "../icons";
+import { Globe, HardDrive, Info, KeyRound, Keyboard, MessageSquare, Monitor, SlidersHorizontal, Smartphone } from "../icons";
 import { MobileSettings } from "./MobileSettings";
 import { WebPushSettings } from "./WebPushSettings";
-import { AskImageSettings } from "./AskImageSettings";
+import { StorageSettings } from "./StorageSettings";
 import { Field } from "./Field";
 import { Modal } from "./Modal";
 import { AiList } from "./AiList";
@@ -67,7 +67,7 @@ type Props = {
   onAddRemote: () => void;
 };
 
-type Section = "general" | "display" | "chat" | "secrets" | "remote" | "mobile" | "shortcuts" | "about";
+type Section = "general" | "display" | "chat" | "storage" | "secrets" | "remote" | "mobile" | "shortcuts" | "about";
 
 const LANGS: { value: Locale; label: string }[] = [
   { value: "ko", label: "한글" },
@@ -175,6 +175,7 @@ export function SettingsPane({
     { id: "general", label: t("settings.group.general"), icon: <SlidersHorizontal /> },
     { id: "display", label: t("settings.group.display"), icon: <Monitor /> },
     { id: "chat", label: t("settings.group.chat"), icon: <MessageSquare /> },
+    { id: "storage", label: t("settings.group.storage"), icon: <HardDrive /> },
     { id: "secrets", label: t("settings.group.secrets"), icon: <KeyRound /> },
     { id: "remote", label: t("settings.group.remote"), icon: <Globe /> },
     // The phone does not hand out access to itself.
@@ -434,7 +435,10 @@ export function SettingsPane({
                 </button>
               </Field>
               <p className="apply-note">{t("settings.skills.note")}</p>
-              <AskImageSettings active={open && section === "chat"} />
+            </div>
+          ) : section === "storage" ? (
+            <div className="form-stack">
+              <StorageSettings active={open && section === "storage"} />
             </div>
           ) : section === "secrets" ? (
             <SecretSettings agents={agents} groups={groups} />

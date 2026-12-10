@@ -291,6 +291,9 @@ export const api = {
    * cannot be shown (`{ reason }`). In the order asked.
    */
   mediaPaths: (paths: string[]) => invoke<unknown[]>("media_paths", { paths }),
+  /** What the copies of hidden-folder pictures take; with `purge`, first clear them (they are made again when shown). */
+  hiddenMediaCache: (purge = false, olderThanDays: number | null = null) =>
+    invoke<AskImageCache>("hidden_media_cache", { purge, olderThanDays }),
   /** What question-card pictures take; with `purge`, first clear those of cards no longer waiting. */
   askImageCache: (purge = false, olderThanDays: number | null = null) =>
     invoke<AskImageCache>("ask_image_cache", { purge, olderThanDays }),

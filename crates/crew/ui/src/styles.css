@@ -9058,7 +9058,12 @@ button.wait-chip:focus-visible {
   font-size: 16px;
 }
 
-/* Settings › Chat: the pictures question cards keep. */
+/* Settings › Storage: what each of Crew's stores keeps, one after another. */
+.storage-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-16);
+}
 .ask-image-size {
   color: var(--muted);
   font-size: var(--text-md);
