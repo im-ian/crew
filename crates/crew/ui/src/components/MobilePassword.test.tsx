@@ -1,6 +1,8 @@
 /**
  * @vitest-environment happy-dom
  */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -178,6 +180,25 @@ function answer(...replies: Array<{ status: number; body: unknown }>) {
   );
   return sent;
 }
+
+describe("Settings › Mobile access › connected devices", () => {
+  it("puts each name over its time in one shrinking block, so a long name never runs under the time", async () => {
+    const long = "대호의 아주 아주 긴 이름을 가진 iPad Pro 12.9형 (6세대) Safari";
+    calls.status = status({ devices: [{ id: "d1", name: long, created: 1, lastSeen: 1 } as MobileStatus["devices"][number]] });
+    await mount(<MobileSettings active />);
+    const row = host!.querySelector(".mobile-devices li")!;
+    const who = row.querySelector(":scope > .mobile-device-who")!;
+    expect(who.querySelector(".mobile-device-name")!.textContent).toBe(long);
+    expect(who.querySelector(".mobile-device-name")!.getAttribute("title")).toBe(long);
+    expect(who.querySelector("small")).not.toBeNull();
+    // Three columns: the name block, the notification switch, Disconnect.
+    expect(row.children.length).toBe(3);
+    const css = readFileSync(resolve(__dirname, "../styles.css"), "utf8");
+    expect(css).toMatch(/\.mobile-devices li \{[^}]*grid-template-columns: minmax\(0, 1fr\) auto auto;/);
+    expect(css).toMatch(/\.mobile-device-name \{[^}]*text-overflow: ellipsis;[^}]*white-space: nowrap;/);
+    expect(css).toMatch(/\.mobile-device-who \{[^}]*min-width: 0;/);
+  });
+});
 
 describe("the phone's connect screen with a password", () => {
   beforeEach(() => setPairState("unknown"));

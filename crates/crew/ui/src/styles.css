@@ -9674,8 +9674,20 @@ html.kb-open {
 .mobile-code b { font-size: 28px; letter-spacing: 0.12em; font-variant-numeric: tabular-nums; }
 .mobile-code small { color: var(--muted); font-size: var(--text-xs); }
 .mobile-devices { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-.mobile-devices li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; gap: 10px; }
-.mobile-device-push { display: inline-flex; align-items: center; gap: 6px; }
+.mobile-devices li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 10px; }
+/* Name over its last-used time; a long name ends in an ellipsis, never under the time. */
+.mobile-device-who { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.mobile-device-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mobile-device-who small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A phone-wide pane: the name and time get the whole first line, the
+   switch and Disconnect sit under them on the right. */
+@media (max-width: 520px) {
+  .mobile-devices { gap: 12px; }
+  .mobile-devices li { grid-template-columns: minmax(0, 1fr) auto; row-gap: 6px; }
+  .mobile-device-who { grid-column: 1 / -1; }
+  .mobile-devices li > .mobile-device-push { justify-self: end; }
+}
+.mobile-device-push { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .web-push { display: flex; flex-direction: column; gap: var(--space-8, 8px); }
 .web-push-warn { color: var(--warn, var(--muted)); }
 .mobile-devices small { color: var(--muted); font-size: var(--text-xs); }
