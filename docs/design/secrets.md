@@ -90,8 +90,12 @@ crew secret curl NAME --header "Authorization: Bearer {NAME}" -- <curl 인자>
 - **`crew secret git --with NAME [--user NAME_ID] clone|fetch|pull|push|ls-remote …`** (구현)
   - 아이디는 `--with`가 계정 비밀번호면 그 계정의 아이디, 아니면 `--user` 시크릿, 둘 다 없으면 `x-access-token`(토큰용)이다.
   - Crew가 git을 직접 돌린다. `-c credential.helper=`로 저장소·전역 helper를 비우고, Crew helper 하나만 둔다. 이 helper는 git이 묻는 호스트(포트 뗌)가 허용 도메인일 때만 fd 3 파이프의 자격 증명을 내준다.
-  - `core.hooksPath=/dev/null`, `http.sslVerify=true`, `http.proxy=` 등으로 저장소 설정이 끼어들 길을 막는다.
-  - `-c`·`--config`·`--upload-pack`·`--receive-pack`·`--exec`·`-u`·`ext::`는 거절한다.
+  - git이 띄우는 프로그램은 fd 3을 물려받는다. 그래서 git이 다른 프로그램을 하나도 띄우지 않을 때만 돌린다.
+    - 전역·시스템 설정은 읽지 않는다(`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`). merge 커밋용 `user.name`·`user.email`만 Crew가 읽어 `-c`로 넘긴다. 전역 설정의 LFS 필터도 꺼지므로 LFS 파일은 포인터로 받는다.
+    - 실행 전에 저장소 설정(local·worktree, include 포함)을 `git config --list`로 읽어, 안전 목록(`core.bare`, `remote.*.url`, `branch.*.merge`, `user.*` 등)에 없는 키가 하나라도 있으면 돌리지 않고 그 키 이름을 알려 준다. filter·fsmonitor·include·`http.<url>.*`·`url.*.insteadOf`·`remote.*.uploadpack`·`credential.helper`가 여기서 걸린다. 설정이 읽히지 않으면 돌리지 않는다.
+    - `-c`로 `core.hooksPath=/dev/null`, `core.fsmonitor=false`, `http.sslVerify=true`, `http.proxy=`, `protocol.allow=never` + `protocol.https.allow=always`(허용 도메인이 `localhost`·`127.0.0.1`뿐일 때만 http도), 서브모듈 재귀 끔.
+    - 남는 틈: 확인과 실행 사이에 봇이 설정을 바꾸는 경합. 이건 H1(데몬이 봇을 확인)과 별개로 남는다.
+  - 옵션은 명령마다 허용 목록만 받는다(`push -u --force-with-lease --tags`, `fetch --depth --prune`, `clone --depth -b --single-branch` 등). git은 긴 옵션 줄임(`--upl`)과 붙여 쓴 짧은 옵션 값(`-c…`, `-u…`)을 받으므로 거절 목록으로는 막을 수 없다. `-u`는 push에서만 받는다(clone에서는 프로그램 지정). `::`가 든 인자도 거절한다.
 - 둘 다 출력(stdout·stderr)은 가린 뒤 봇에게 돌려주고, 종료 코드도 그대로 전한다. 실행은 최대 10분이다.
 - 대화 줄: 쓸 때마다 `used` 줄의 `uses[]`에 `running`으로 넣고, 끝나면 `ok`/`failed`, note(실패면 stderr 마지막 줄 또는 `exit N`), 가린 개수를 채운다. 한 턴의 사용은 한 줄에 모이고, 턴이 끝나면 다음 사용은 새 줄이 된다. 계정이면 이름 대신 사이트·아이디로 남는다.
 

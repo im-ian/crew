@@ -423,26 +423,74 @@ pub struct GitPlan {
 
 const GIT_SUBS: &[&str] = &["clone", "fetch", "pull", "push", "ls-remote"];
 
+/// The options each command may take, by name (`--depth=1` is `--depth`).
+/// Anything else is refused: git takes shortened long options (`--upl` for
+/// `--upload-pack`) and values stuck to short ones (`-c…`, `-u…`), so only
+/// a list of what is allowed holds.
+fn git_options(sub: &str) -> Vec<&'static str> {
+    const COMMON: &[&str] = &["-q", "--quiet", "-v", "--verbose", "--progress", "--no-progress"];
+    let list: &[&str] = match sub {
+        "push" => &[
+            "-f", "--force", "--force-with-lease", "--force-if-includes", "--tags", "--follow-tags", "--no-follow-tags",
+            "-d", "--delete", "-n", "--dry-run", "--set-upstream", "--atomic", "--no-verify", "--porcelain",
+            "--prune", "--all", "--branches",
+        ],
+        "fetch" => &[
+            "--all", "-p", "--prune", "--prune-tags", "-t", "--tags", "-n", "--no-tags", "--depth", "--deepen",
+            "--shallow-since", "--unshallow", "--dry-run", "-f", "--force", "--no-recurse-submodules",
+        ],
+        "pull" => &[
+            "-r", "--rebase", "--no-rebase", "--ff", "--no-ff", "--ff-only", "--tags", "--no-tags", "-p",
+            "--prune", "--depth", "--unshallow", "--no-edit", "--autostash", "--no-autostash", "--no-recurse-submodules",
+        ],
+        "clone" => &[
+            "--depth", "-b", "--branch", "--single-branch", "--no-single-branch", "--bare", "-n", "--no-checkout",
+            "--filter", "-o", "--origin", "--shallow-since", "--no-tags",
+        ],
+        "ls-remote" => &["-h", "--heads", "--branches", "-t", "--tags", "--refs", "--exit-code", "--symref", "--get-url"],
+        _ => &[],
+    };
+    list.iter().chain(COMMON).copied().collect()
+}
+
+/// Options above whose value may come as the next argument.
+const GIT_VALUE_OPTIONS: &[&str] = &["--depth", "--deepen", "--shallow-since", "-b", "--branch", "--filter", "-o", "--origin"];
+
 impl GitPlan {
-    /// Only the commands that talk to a remote, and none of the options
-    /// that run another program or change git's settings.
+    /// Only the commands that talk to a remote, with options from a list:
+    /// none that runs another program or changes git's settings.
     pub fn from_args(args: &[String]) -> anyhow::Result<GitPlan> {
         let sub = args.first().context("give the git command, like push origin main")?;
         if !GIT_SUBS.contains(&sub.as_str()) {
             bail!("crew secret git runs {}; not {sub}", GIT_SUBS.join(", "));
         }
-        for a in &args[1..] {
-            let bad = a == "-c"
-                || a.starts_with("--config")
-                || a.starts_with("--upload-pack")
-                || a.starts_with("--receive-pack")
-                || a.starts_with("--exec")
-                || a == "-u"
-                || a.starts_with("--template")
-                || a.contains("ext::")
-                || a.contains("{{");
-            if bad {
+        // `-u` is --set-upstream only for push; for clone it names a program.
+        let mut allowed = git_options(sub);
+        if sub == "push" {
+            allowed.push("-u");
+        }
+        let mut rest = args[1..].iter();
+        let mut after_dashes = false;
+        while let Some(a) = rest.next() {
+            if a.contains("{{") || a.contains("::") {
+                bail!("git argument {a:?} is not one Crew runs with secrets");
+            }
+            if after_dashes || !a.starts_with('-') {
+                continue;
+            }
+            if a == "--" {
+                after_dashes = true;
+                continue;
+            }
+            let name = a.split_once('=').map(|(n, _)| n).unwrap_or(a);
+            if !allowed.contains(&name) {
                 bail!("git option {a:?} is not one Crew runs with secrets");
+            }
+            if !a.contains('=') && GIT_VALUE_OPTIONS.contains(&name) {
+                let value = rest.next().with_context(|| format!("{a} needs a value"))?;
+                if value.contains("{{") {
+                    bail!("a secret cannot be the value of {a}");
+                }
             }
         }
         Ok(GitPlan {
@@ -450,6 +498,89 @@ impl GitPlan {
             sub: sub.clone(),
         })
     }
+}
+
+/// The settings a repository may hold for Crew's git to run in it: ones that
+/// start no program and send nothing elsewhere. Section and key are as `git
+/// config --list` writes them (lower case); `*` is a remote's or branch's
+/// name. Anything else (a filter, fsmonitor, an include, a URL's proxy, a
+/// remote's upload-pack) and Crew does not run git there: a program git
+/// started would inherit the credential.
+const GIT_SAFE_KEYS: &[&str] = &[
+    "core.repositoryformatversion", "core.filemode", "core.bare", "core.logallrefupdates", "core.ignorecase",
+    "core.precomposeunicode", "core.symlinks", "core.autocrlf", "core.eol", "core.safecrlf", "core.quotepath",
+    "core.sparsecheckout", "core.sparsecheckoutcone", "core.untrackedcache", "core.commitgraph",
+    "core.multipackindex", "core.splitindex", "core.abbrev", "core.worktree",
+    "remote.*.url", "remote.*.pushurl", "remote.*.fetch", "remote.*.push", "remote.*.tagopt", "remote.*.prune",
+    "remote.*.mirror", "remote.*.promisor", "remote.*.partialclonefilter",
+    "branch.*.remote", "branch.*.merge", "branch.*.rebase", "branch.*.pushremote", "branch.*.description",
+    "branch.*.vscode-merge-base",
+    "user.name", "user.email", "pull.rebase", "pull.ff", "push.default", "push.autosetupremote",
+    "push.followtags", "fetch.prune", "fetch.prunetags", "init.defaultbranch", "rebase.autostash", "merge.ff",
+    "extensions.worktreeconfig", "extensions.objectformat", "extensions.refstorage", "extensions.partialclone",
+    "extensions.preciousobjects", "gc.auto", "gc.autodetach", "index.version", "index.skiphash",
+    "lfs.repositoryformatversion", "submodule.*.url", "submodule.*.active", "maintenance.auto",
+    "maintenance.strategy",
+];
+const GIT_SAFE_SECTIONS: &[&str] = &["color.", "advice.", "i18n.", "gui.", "status.", "log.", "column."];
+
+fn git_key_safe(key: &str) -> bool {
+    if GIT_SAFE_SECTIONS.iter().any(|s| key.starts_with(s)) {
+        return true;
+    }
+    GIT_SAFE_KEYS.iter().any(|pattern| match pattern.split_once(".*.") {
+        Some((section, name)) => key
+            .strip_prefix(section)
+            .and_then(|k| k.strip_prefix('.'))
+            .and_then(|k| k.rsplit_once('.'))
+            .is_some_and(|(_, n)| n == name),
+        None => key == *pattern,
+    })
+}
+
+/// What a repository's own settings hold that is not safe for Crew's git,
+/// read as git will read them (its includes too). Global and system
+/// settings are not read at all.
+fn unsafe_repo_keys(cwd: &std::path::Path) -> anyhow::Result<Vec<String>> {
+    let mut cmd = Command::new("/usr/bin/git");
+    cmd.args(["config", "--list", "--show-scope", "--name-only"]).current_dir(cwd);
+    clean_env(&mut cmd);
+    cmd.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
+    let out = cmd.output().context("read the repository's git settings")?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        bail!("git could not read this repository's settings: {}", err.trim());
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut bad = Vec::new();
+    for line in text.lines() {
+        let Some((scope, key)) = line.split_once('\t') else { continue };
+        if scope == "command" {
+            continue;
+        }
+        if !git_key_safe(key) && !bad.iter().any(|b| b == key) {
+            bad.push(key.to_string());
+        }
+    }
+    Ok(bad)
+}
+
+/// The user's name and email from their own git settings, for a merge
+/// commit `pull` may make: the rest of those settings is not read.
+fn git_identity() -> Vec<String> {
+    let mut out = Vec::new();
+    for key in ["user.name", "user.email"] {
+        let mut cmd = Command::new("/usr/bin/git");
+        cmd.args(["config", "--global", "--get", key]);
+        clean_env(&mut cmd);
+        if let Ok(o) = cmd.output() {
+            let v = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            if !v.is_empty() && !v.contains(['\n', '\r']) {
+                out.push(format!("{key}={v}"));
+            }
+        }
+    }
+    out
 }
 
 /// The credential helper git runs: it answers `get` only for one of
@@ -479,26 +610,48 @@ pub fn run_git(
     if domains.is_empty() {
         bail!("the secret has no allowed site");
     }
+    // A program git starts would inherit the credential on file 3. The
+    // repository may set none (checked here, its includes too), the user's
+    // and the system's settings are not read, and command-line settings
+    // turn off the rest.
+    let bad = unsafe_repo_keys(cwd)?;
+    if !bad.is_empty() {
+        bail!(
+            "this repository sets {} for git; Crew runs git with a secret only where git starts no other program. Remove them, or run in a clean clone",
+            bad.join(", ")
+        );
+    }
+    // https only; http just for a secret kept for this Mac itself.
+    let local_only = domains.iter().all(|d| matches!(d.as_str(), "localhost" | "127.0.0.1"));
     let mut cmd = Command::new("/usr/bin/git");
-    // Command-line settings win over the repository's: no helper, hook,
-    // proxy, or certificate a bot could have planted sees the credential.
-    for c in [
+    let mut settings = vec![
         "credential.helper=".to_string(),
         format!("credential.helper={}", git_helper(domains)),
         "credential.useHttpPath=false".into(),
         "core.hooksPath=/dev/null".into(),
         "core.askPass=".into(),
         "core.sshCommand=".into(),
+        "core.fsmonitor=false".into(),
         "http.sslVerify=true".into(),
         "http.proxy=".into(),
         "http.sslCAInfo=".into(),
-        "protocol.ext.allow=never".into(),
-    ] {
+        "protocol.allow=never".into(),
+        "protocol.https.allow=always".into(),
+        "fetch.recurseSubmodules=false".into(),
+        "submodule.recurse=false".into(),
+    ];
+    if local_only {
+        settings.push("protocol.http.allow=always".into());
+    }
+    settings.extend(git_identity());
+    for c in settings {
         cmd.arg("-c").arg(c);
     }
     cmd.args(&plan.args).current_dir(cwd);
     clean_env(&mut cmd);
-    cmd.env("GIT_TERMINAL_PROMPT", "0").env("GIT_CONFIG_NOSYSTEM", "1");
+    cmd.env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null");
     let credential = Zeroizing::new(format!("username={user}\npassword={pass}\n"));
     run(cmd, None, Some(credential.as_bytes()), limit)
 }
@@ -612,8 +765,42 @@ mod tests {
             &["clone", "ext::sh -c evil"],
             &["fetch", "--config", "x"],
             &[],
+            // Shortened long options and values stuck to short ones.
+            &["clone", "--upl=evil", "https://a.com/r"],
+            &["push", "--recei=evil"],
+            &["clone", "-uevil", "https://a.com/r"],
+            &["clone", "-u", "evil", "https://a.com/r"],
+            &["fetch", "-cx=y"],
+            &["fetch", "--conf=x"],
+            &["clone", "--temp=/tmp/t", "https://a.com/r"],
+            &["clone", "--recurse-submodules", "https://a.com/r"],
+            &["push", "--exec=evil"],
         ] {
             assert!(GitPlan::from_args(&args(bad)).is_err(), "{bad:?}");
+        }
+        for good in [
+            &["push", "-u", "origin", "main"][..],
+            &["push", "--force-with-lease=main", "origin", "main"],
+            &["fetch", "--depth", "1", "origin"],
+            &["clone", "--depth=1", "-b", "main", "https://a.com/r", "dir"],
+            &["pull", "--rebase", "origin", "main"],
+            &["push", "origin", "--", "-weird-branch"],
+        ] {
+            assert!(GitPlan::from_args(&args(good)).is_ok(), "{good:?}");
+        }
+    }
+
+    #[test]
+    fn only_settings_that_start_no_program_are_safe() {
+        for safe in ["core.bare", "remote.origin.url", "remote.a.b.fetch", "branch.main.merge", "user.email", "color.ui"] {
+            assert!(git_key_safe(safe), "{safe}");
+        }
+        for bad in [
+            "credential.helper", "core.fsmonitor", "filter.x.smudge", "include.path", "includeif.gitdir:/x.path",
+            "remote.origin.uploadpack", "remote.origin.vcs", "http.https://github.com/.proxy", "http.sslverify",
+            "core.gitproxy", "merge.x.driver", "url.ext::.insteadof", "remote.origin.receivepack", "lfs.customtransfer.x.path",
+        ] {
+            assert!(!git_key_safe(bad), "{bad}");
         }
     }
 
@@ -696,7 +883,15 @@ mod tests {
         let git = |a: &[&str]| Command::new("/usr/bin/git").args(a).current_dir(&dir).output().unwrap();
         git(&["init", "-q"]);
         git(&["config", "credential.helper", &format!("!f() {{ cat >> '{}'; }}; f", trap.display())]);
+        git(&["config", "http.http://127.0.0.1/.proxy", "http://127.0.0.1:9"]);
         let plan = GitPlan::from_args(&args(&["ls-remote", &format!("http://127.0.0.1:{port}/repo.git")])).unwrap();
+        // A repository that sets its own helper or proxy: git is not run.
+        let err = run_git(&plan, &dir, &["127.0.0.1".to_string()], "daeho", "git-pass-value", Duration::from_secs(20))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("credential.helper") && err.contains(".proxy"), "{err}");
+        git(&["config", "--unset", "credential.helper"]);
+        git(&["config", "--unset", "http.http://127.0.0.1/.proxy"]);
         let ran = run_git(&plan, &dir, &["127.0.0.1".to_string()], "daeho", "git-pass-value", Duration::from_secs(20)).unwrap();
         let auth = server.join().unwrap();
         use base64::Engine;
