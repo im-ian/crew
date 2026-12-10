@@ -103,11 +103,6 @@ function CacheRow({ item, active }: { item: CacheItem; active: boolean }) {
             : "…"}
         </span>
       </div>
-      {cache && cache.open_files ? (
-        <p className="apply-note">
-          {t("settings.askImages.open", { files: cache.open_files, size: byteSize(cache.open_bytes) })}
-        </p>
-      ) : null}
       <div className="ask-image-clear">
         <Select
           ariaLabel={t(item.label)}
@@ -123,7 +118,13 @@ function CacheRow({ item, active }: { item: CacheItem; active: boolean }) {
           {t("settings.storage.clear")}
         </button>
       </div>
-      <p className="apply-note">{t(item.note)}</p>
+      {/* Every word about the store sits under its controls, in one place. */}
+      <p className="apply-note">
+        {t(item.note)}
+        {cache && cache.open_files
+          ? " " + t("settings.askImages.open", { files: cache.open_files, size: byteSize(cache.open_bytes) })
+          : ""}
+      </p>
       {note ? <p className="apply-note">{note}</p> : null}
       {error ? <p className="field-hint mobile-error">{error}</p> : null}
     </div>
