@@ -61,6 +61,7 @@ fn main() {
             "restore_group",
             "delete_archived_group",
             "plan_usage",
+            "refresh_plan_usage",
             "list_models",
             "get_fallback_ais",
             "set_fallback_ais",

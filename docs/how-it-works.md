@@ -112,14 +112,14 @@ Claude, Grok, Antigravity가 상주일 때는 이 문단을 넣지 않아요. �
 
 사용량 버튼은 로컬에서 읽을 수 있는 값만 써요. API 키를 등록해야 하는 AI는 넣지 않아요.
 
-| CLI | 읽는 곳 |
-| --- | --- |
-| Claude | Crew가 돌린 Claude 턴이 알려 준 한도 |
-| Grok | `~/.grok/logs` |
-| Codex | `~/.codex/sessions` |
-| Antigravity | `agy -p /usage` (5분 캐시) |
+| CLI | 읽는 곳 | 새로고침 |
+| --- | --- | --- |
+| Claude | Crew가 돌린 Claude 턴이 알려 준 한도 | `claude -p /usage` (TZ=UTC로 돌려 초기화 시각을 읽어요) |
+| Grok | `~/.grok/logs` | 모델 요청 없이 물을 방법이 없어 로그를 다시 읽어요 |
+| Codex | `~/.codex/sessions` | `codex app-server`의 `account/rateLimits/read` |
+| Antigravity | `agy -p /usage` (5분 캐시) | 캐시 없이 `agy -p /usage` |
 
-마지막으로 읽은 값은 `$CREW_HOME/plan-usage-*.json`에 남겨요.
+마지막으로 읽은 값은 `$CREW_HOME/plan-usage-*.json`에 남겨요. 사용량 창의 새로고침 버튼은 위 명령을 모두 한꺼번에 다시 돌려요. 어느 것도 모델 요청을 쓰지 않아요. 새로 읽은 값은 그 파일에 남기고, 못 읽은 CLI는 이전 값을 그대로 둔 채 짧게 알려요. CLI마다 60초까지 기다려요.
 
 ## 로그인
 
