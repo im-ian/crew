@@ -1,15 +1,9 @@
 {
   "identifier": "default",
-  "description": "Main window talks to the local crew daemon",
-  "windows": ["main"],
-  "remote": {
-    "urls": [
-      "http://127.0.0.1:1420",
-      "http://127.0.0.1:1420/*",
-      "http://localhost:1420",
-      "http://localhost:1420/*"
-    ]
-  },
+  "description": "The main window's commands. A debug build adds the same for the Vite dev server (ui_dev.rs); a release build gives no other address any of them.",
+  "windows": [
+    "main"
+  ],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",

@@ -45,6 +45,12 @@ crates/crew/src/     Rust: CLI, 데몬, 헤드리스/PTY, Tauri 커맨드
 crates/crew/ui/src/  React 19 UI
 ```
 
+## 창의 보안 설정
+
+- **CSP**(`tauri.conf.json` `app.security.csp`): 스크립트는 앱 번들 것만 돌아요(`script-src 'self'`). `index.html`의 인라인 스크립트는 Tauri가 빌드 때 해시를 넣어 줘요. 그래서 인라인 스크립트를 고치면 다시 빌드해야 하고, `eval`·`new Function`·`onclick=` 같은 이벤트 속성은 쓰지 않아요. 스타일은 KaTeX·스플래시가 style 속성을 써서 `'unsafe-inline'`을 두고, Tauri가 스타일에 nonce를 넣지 않게 했어요(`dangerousDisableAssetCspModification: ["style-src"]`, nonce가 있으면 `'unsafe-inline'`이 무시돼요). 그림·영상은 `asset:`·`data:`·`blob:`·웹 주소, 요청은 `ipc:`·`asset:`·https만 받아요. 새 출처가 필요하면 여기에 더하고 `desktop.rs`의 `the_window_keeps_to_its_csp_and_asset_scope`를 같이 봐요.
+- **asset 범위**: 사용자 홈과 임시 폴더예요. 숨김 폴더는 안 맞고(`requireLiteralLeadingDot`), 키체인과 Crew 홈 바로 아래 파일·Crew 자신의 폴더(`tls`, `secret-sessions`, `transcripts` …)는 막아요. Crew 홈에서는 `/api/file`과 같이 `uploads`·`worktrees`·`remote-work`·`avatars`만 보여요. Crew 홈에 새 폴더를 만들면 막을지 정해 deny에 더해요.
+- **권한**(`capabilities/default.json`): 창 `main`의 앱 주소에만 줘요. 디버그 빌드는 Vite dev 서버(`127.0.0.1:1420`)에 같은 권한을 실행 중에 더해요(`ui_dev.rs`). 릴리즈 빌드에서는 그 주소에 뜬 페이지가 updater·재시작·시크릿 명령을 못 불러요.
+
 ## 패키징과 릴리스
 
 macOS `.app` / `.dmg`는 `./scripts/build-macos.sh`로 만들어요. 서명 키가 없으면 업데이터 아티팩트 없이 호스트 아키텍처 번들만 나와요.

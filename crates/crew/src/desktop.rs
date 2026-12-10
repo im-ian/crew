@@ -2106,6 +2106,34 @@ mod tests {
         }
     }
 
+    /// The window runs only the app's own scripts, and the asset protocol shows
+    /// of the Crew home only what `/api/file` shows: no keys, settings or logs.
+    #[test]
+    fn the_window_keeps_to_its_csp_and_asset_scope() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let sec = &conf["app"]["security"];
+        let script = sec["csp"]["script-src"].as_str().expect("a CSP");
+        assert!(!script.contains("unsafe-inline") && !script.contains("unsafe-eval"), "{script}");
+        assert_eq!(sec["csp"]["object-src"], "'none'");
+        assert_eq!(sec["csp"]["frame-ancestors"], "'none'");
+        let deny: Vec<&str> = sec["assetProtocol"]["scope"]["deny"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d.as_str().unwrap())
+            .collect();
+        let crew = "$HOME/Library/Application Support/crew";
+        assert!(deny.contains(&format!("{crew}/*").as_str()), "the Crew home's own files");
+        for dir in ["tls", "secret-sessions", "transcripts", "cli-sessions"] {
+            assert!(deny.contains(&format!("{crew}/{dir}/**").as_str()), "{dir}");
+        }
+        for shown in crate::web::SHOWN_IN_CREW_HOME {
+            assert!(!deny.iter().any(|d| d.contains(&format!("/crew/{shown}"))), "{shown} is shown");
+        }
+        assert!(deny.contains(&"$HOME/Library/Keychains/**"));
+        assert_eq!(sec["assetProtocol"]["scope"]["requireLiteralLeadingDot"], true);
+    }
+
     /// A window and a phone read the alert switches from the daemon's files, and
     /// the two setters write them: one value, whoever changed it last.
     #[test]

@@ -55,8 +55,20 @@ pub fn attach(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let window = app
         .get_webview_window("main")
         .ok_or("main window missing")?;
+    app.add_capability(dev_capability()?)?;
     window.navigate(DEV_URL.parse()?)?;
     Ok(())
+}
+
+/// The main window's own capability, for the page Vite serves. Only a debug
+/// build adds it: a release build answers no address but its own, so a page
+/// on this port in a release cannot update the app, restart it or read secrets.
+fn dev_capability() -> Result<String, serde_json::Error> {
+    let mut cap: serde_json::Value =
+        serde_json::from_str(include_str!("../capabilities/default.json"))?;
+    cap["identifier"] = "dev-server".into();
+    cap["remote"] = serde_json::json!({ "urls": [DEV_URL, format!("{DEV_URL}/*")] });
+    serde_json::to_string(&cap)
 }
 
 fn port_open() -> bool {
@@ -91,6 +103,17 @@ fn http_ok(head: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::http_ok;
+
+    /// The dev server gets the main window's commands, and only in this file.
+    #[test]
+    fn the_dev_server_has_the_windows_commands() {
+        let cap: serde_json::Value = serde_json::from_str(&super::dev_capability().unwrap()).unwrap();
+        let main: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
+        assert_eq!(cap["permissions"], main["permissions"]);
+        assert_eq!(cap["remote"]["urls"][0], super::DEV_URL);
+        assert!(main.get("remote").is_none(), "a release build answers no other address");
+    }
 
     #[test]
     fn accepts_http_200() {
