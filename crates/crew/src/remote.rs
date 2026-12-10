@@ -1269,12 +1269,9 @@ fn received_files(alias: &str, from: &str, v: &Value) -> Vec<PathBuf> {
         .join(paths::safe_agent_id(from));
     let mut out = Vec::new();
     for f in files {
-        let name = f["name"].as_str().unwrap_or("file");
-        let name = Path::new(name)
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .filter(|n| !n.starts_with('.') && !n.is_empty())
-            .unwrap_or_else(|| "file".into());
+        // The sender's name, kept to one plain part: no separators, control
+        // or bidi characters, not hidden.
+        let name = crate::ask_images::safe_name(f["name"].as_str().unwrap_or("file"));
         let Some(bytes) = f["data"]
             .as_str()
             .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok())
@@ -1300,6 +1297,8 @@ fn received_files(alias: &str, from: &str, v: &Value) -> Vec<PathBuf> {
             n += 1;
         }
         if fs::write(&path, &bytes).is_ok() {
+            // From someone else, as a download is: Gatekeeper asks before it runs.
+            crate::quarantine::mark(&path);
             out.push(path);
         }
     }
@@ -3037,6 +3036,28 @@ mod tests {
         let p = preview(&long);
         assert_eq!(p.chars().count(), 161);
         assert!(p.ends_with('…'));
+    }
+
+    /// A teammate's file is kept under a plain name, marked as downloaded.
+    #[test]
+    fn a_teammates_file_keeps_a_plain_name_and_the_quarantine_mark() {
+        crate::paths::testing::with_home("remote-received", || {
+            let data = base64::engine::general_purpose::STANDARD.encode(b"x");
+            let v = json!({"files": [
+                {"name": "../../invoice\u{202E}fdp.app", "data": data},
+                {"name": ".hidden\n.terminal", "data": data},
+            ]});
+            let files = received_files("team", "bot", &v);
+            let names: Vec<String> = files.iter().map(|f| f.file_name().unwrap().to_string_lossy().into_owned()).collect();
+            assert_eq!(names, ["invoicefdp.app", "hidden_.terminal"]);
+            assert!(files.iter().all(|f| f.starts_with(paths::home_dir().join("uploads/remote/team/bot"))));
+            assert!(crate::quarantine::runs_when_opened(&files[1]));
+            #[cfg(target_os = "macos")]
+            for f in &files {
+                let out = std::process::Command::new("xattr").arg("-p").arg("com.apple.quarantine").arg(f).output().unwrap();
+                assert!(String::from_utf8_lossy(&out.stdout).contains(";Crew;"), "{}", f.display());
+            }
+        });
     }
 
     #[test]

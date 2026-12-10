@@ -18,6 +18,7 @@ mod group_archive;
 mod groups;
 mod headless;
 mod interrupt;
+mod quarantine;
 mod log;
 mod login;
 #[cfg(target_os = "macos")]
