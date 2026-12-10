@@ -2,6 +2,10 @@
 members = ["crates/crew"]
 resolver = "2"
 
+[patch.crates-io]
+# crates.io tiny_http 0.12 links rustls 0.20 (RUSTSEC-2024-0336).
+tiny_http = { path = "crates/tiny_http" }
+
 [workspace.package]
 version = "0.16.2"
 edition = "2021"

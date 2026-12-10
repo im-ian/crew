@@ -1,0 +1,29 @@
+[package]
+name = "tiny_http"
+version = "0.12.0"
+edition = "2018"
+license = "MIT OR Apache-2.0"
+description = "Low level HTTP server library, with rustls 0.23"
+publish = false
+
+# Vendored from tiny_http 0.12.0 so the phone's https listener can use rustls
+# 0.23. The crates.io release still depends on rustls 0.20, which loops on a
+# close_notify during the handshake (RUSTSEC-2024-0336). Only src/ssl/rustls.rs
+# and this manifest differ from that release. Pinned to the rustls already in
+# the Crew lockfile.
+
+[dependencies]
+ascii = "1.0"
+chunked_transfer = "1"
+httpdate = "1.0.2"
+log = "0.4.4"
+openssl = { version = "0.10", optional = true }
+rustls = { version = "=0.23.44", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = { version = "2.2", optional = true }
+zeroize = { version = "1", optional = true }
+
+[features]
+default = []
+ssl = ["ssl-openssl"]
+ssl-openssl = ["openssl", "zeroize"]
+ssl-rustls = ["rustls", "rustls-pemfile", "zeroize"]
