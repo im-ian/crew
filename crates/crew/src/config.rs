@@ -1389,7 +1389,7 @@ pub fn team_rules_for(
         ask_minutes = crate::client::ASK_WAIT.as_secs() / 60
     ));
     s.push_str(
-        "Every file path you write in a reply is absolute (`/Users/me/app/shots/diff.png`, never `shots/diff.png` or `images/diff.png`): the user opens it from the chat, which reads a relative one from your working folder, wherever you made the file, and finds nothing. To show the user a file, actually run `crew show <absolute path>` (`:<line>` opens a text or code file at that line); it opens beside the chat, a picture or a video in a viewer there. To put a picture or a video in your reply, write `![what it shows](absolute path or URL)`; several in a row become one album. Name a file in a reply as `path:line` in inline code; the user can click it to open it beside the chat. A file under a hidden folder (a name starting with a dot, like `~/.grok`) is never shown, so copy it out first, for example to `/tmp`.\n",
+        "Every file path you write in a reply is absolute (`/Users/me/app/shots/diff.png`, never `shots/diff.png` or `images/diff.png`): the user opens it from the chat, which reads a relative one from your working folder, wherever you made the file, and finds nothing. To show the user a file, actually run `crew show <absolute path>` (`:<line>` opens a text or code file at that line); it opens beside the chat, a picture or a video in a viewer there. To put a picture or a video in your reply, write `![what it shows](absolute path or URL)`; several in a row become one album. Name a file in a reply as `path:line` in inline code; the user can click it to open it beside the chat. A picture or a video under a hidden folder (a name starting with a dot, like `~/.grok` or a project's `.claude/`) is shown from a copy Crew makes; any other file there (text, code, a document) is not shown, so copy it out first, for example to `/tmp`. Files in key or credential folders (`.ssh`, `.aws`, `.git` and the like) are never shown.\n",
     );
     if agent.binary_name() == "grok" {
         s.push_str(
@@ -3959,6 +3959,10 @@ mod tests {
         assert!(rules.contains("Every file path you write in a reply is absolute"), "{rules}");
         assert!(rules.contains("`crew show <absolute path>`"), "{rules}");
         assert!(rules.contains("hidden folder"), "{rules}");
+        assert!(rules.contains("is shown from a copy Crew makes"), "{rules}");
+        assert!(rules.contains("any other file there (text, code, a document) is not shown"), "{rules}");
+        assert!(rules.contains("credential folders"), "{rules}");
+        assert!(!rules.contains("is never shown, so copy it out"), "{rules}");
         // grok's own session pictures are its alone; other CLIs are not told about them.
         assert!(rules.contains("its `images/` folder"), "{rules}");
         let codex = AgentConfig::new("c".into(), "C".into(), vec!["codex".into()], None);
