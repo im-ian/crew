@@ -6,3 +6,8 @@ resolver = "2"
 version = "0.16.2"
 edition = "2021"
 license = "MIT"
+
+# `crew secret fill` hashes node, Playwright and its browser (a few hundred
+# MB) before each sign-in: unoptimized, that took two minutes.
+[profile.dev.package.sha2]
+opt-level = 3
