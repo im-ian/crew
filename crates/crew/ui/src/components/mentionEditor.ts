@@ -135,6 +135,30 @@ export function isEditorEmpty(el: HTMLElement): boolean {
   return !el.innerText.replace(/\u00a0/g, " ").trim();
 }
 
+/**
+ * Empties an editor that holds only what WebKit leaves behind: a `<br>`, an
+ * empty `<div>`, a zero-width space. The field draws its empty line itself
+ * (`::before`), so a leftover `<br>` made a second one, with the placeholder
+ * on top and the caret below it. Typed spaces, chips and pictures stay.
+ * True when something was removed; a focused field keeps its caret.
+ */
+export function clearLeftovers(el: HTMLElement): boolean {
+  if (!el.firstChild || el.querySelector("[data-mention], [data-group], img")) return false;
+  if ((el.textContent ?? "").replace(/[\u200b\ufeff]/g, "") !== "") return false;
+  el.replaceChildren();
+  if (el.ownerDocument.activeElement === el) {
+    const sel = el.ownerDocument.getSelection();
+    if (sel) {
+      const range = el.ownerDocument.createRange();
+      range.setStart(el, 0);
+      range.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+  }
+  return true;
+}
+
 export function serializeEditor(root: HTMLElement): string {
   let s = "";
   function walk(node: Node): void {

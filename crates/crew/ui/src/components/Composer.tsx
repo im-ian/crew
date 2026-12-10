@@ -26,6 +26,7 @@ import {
   caretTextContext,
   insertChip,
   isEditorEmpty,
+  clearLeftovers,
   mentionBefore,
   mentionCandidates,
   renderChip,
@@ -259,6 +260,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
 
   function refreshEmpty() {
     const el = inputRef.current;
+    // Not mid-composition: the IME's own nodes are not leftovers yet.
+    if (el && !composing.current) clearLeftovers(el);
     setEmpty(!el || isEditorEmpty(el));
   }
 
@@ -370,6 +373,12 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     setAttaches((prev) => {
       revokePreview(prev.find((a) => a.id === id));
       return prev.filter((a) => a.id !== id);
+    });
+    // The field may have been left with a `<br>` and the row's height; set
+    // both again once the attachment is gone from the screen.
+    requestAnimationFrame(() => {
+      refreshEmpty();
+      fit();
     });
   }
 
