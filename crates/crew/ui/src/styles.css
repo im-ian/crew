@@ -9064,6 +9064,10 @@ button.wait-chip:focus-visible {
   flex-direction: column;
   gap: var(--space-16);
 }
+/* A store's name and its size span the row, the size at the right edge over
+   the clear button, not at a switch row's 340px. */
+.settings-body .storage-list .settings-notify { max-width: none; }
+.storage-list .ask-image-size { margin-left: auto; text-align: right; }
 .ask-image-size {
   color: var(--muted);
   font-size: var(--text-md);
