@@ -2,6 +2,7 @@ use clap::{ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand}
 
 mod ask_images;
 mod avatar;
+mod caller;
 mod choice;
 mod client;
 mod codex_rollout;

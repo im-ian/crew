@@ -1974,6 +1974,7 @@ fn spawn_and_stream(
     let mut child = cmd
         .spawn()
         .with_context(|| format!("spawn {} ({})", session.id, argv.join(" ")))?;
+    crate::caller::note_bot(child.id(), &session.id);
     let stdout = child.stdout.take().context("take stdout")?;
     let stderr = child.stderr.take();
     let cancelled = {
