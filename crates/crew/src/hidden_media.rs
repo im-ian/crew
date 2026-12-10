@@ -209,7 +209,7 @@ pub fn is_sensitive(path: &Path, homes: &[PathBuf]) -> bool {
 }
 
 /// The user's home, as written and with its links followed.
-fn user_homes() -> Vec<PathBuf> {
+pub(crate) fn user_homes() -> Vec<PathBuf> {
     let mut homes = Vec::new();
     if let Ok(home) = std::env::var("HOME") {
         let home = PathBuf::from(home);

@@ -1133,11 +1133,20 @@ pub(crate) fn is_hidden(rest: &Path) -> bool {
         .any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
 }
 
-/// Where `/api/file` may read: the Crew home, the user's home and the temp
-/// folders, and inside them nothing hidden (`.ssh`, `.aws`, `.git` …).
+/// A folder that holds keys or credentials (`~/Library/Keychains`, `.ssh` …),
+/// by the list hidden pictures are refused by.
+pub(crate) fn is_sensitive(path: &Path) -> bool {
+    crate::hidden_media::is_sensitive(path, &crate::hidden_media::user_homes())
+}
+
+/// Where `/api/file`, and every window command that reads a file or says
+/// whether one is there, may read: the Crew home, the user's home and the temp
+/// folders, and inside them nothing hidden (`.ssh`, `.aws`, `.git` …) and no
+/// folder of keys or credentials. Links are followed first, so one cannot
+/// lead out.
 pub(crate) fn file_allowed(path: &Path) -> Option<PathBuf> {
     let real = path.canonicalize().ok()?;
-    if !real.is_file() {
+    if !real.is_file() || is_sensitive(&real) {
         return None;
     }
     let roots: Vec<PathBuf> = file_roots()
@@ -1184,7 +1193,7 @@ pub(crate) fn file_state(path: &Path) -> FileState {
     let mut roots = file_roots();
     roots.extend(roots.clone().iter().filter_map(|r| r.canonicalize().ok()));
     match shown_under(&written, &roots) {
-        Some(rest) if !is_hidden(rest) => {}
+        Some(rest) if !is_hidden(rest) && !is_sensitive(&written) => {}
         _ => return FileState::Blocked,
     }
     let Ok(real) = path.canonicalize() else {
@@ -1195,7 +1204,7 @@ pub(crate) fn file_state(path: &Path) -> FileState {
         .filter_map(|r| r.canonicalize().ok())
         .collect();
     match shown_under(&real, &canon) {
-        Some(rest) if !is_hidden(rest) => {}
+        Some(rest) if !is_hidden(rest) && !is_sensitive(&real) => {}
         _ => return FileState::Blocked,
     }
     if real.is_file() {
@@ -1703,6 +1712,23 @@ pub fn run_command(cmd: &str, args: Value) -> Option<Result<Value, String>> {
             crate::paths::write_locale(locale);
             Some(Ok(Value::Null))
         }
+        // What a dropped path is: the phone learns nothing of a place files
+        // are not shown from.
+        "path_kinds" => {
+            let paths: Vec<String> = serde_json::from_value(args["paths"].clone()).unwrap_or_default();
+            let kinds: Vec<&str> = paths
+                .iter()
+                .map(|p| {
+                    let path = crate::paths::expand_tilde(p.trim());
+                    if file_state(&path) == FileState::Blocked {
+                        "missing"
+                    } else {
+                        crate::desktop::path_kinds(vec![p.clone()]).into_iter().next().unwrap_or("missing")
+                    }
+                })
+                .collect();
+            Some(Ok(serde_json::json!(kinds)))
+        }
         "pick_folder" | "open_path" | "open_url" | "relaunch_app" => Some(Err(format!(
             "{cmd} opens something on the Mac and is not available from the phone"
         ))),
@@ -1964,6 +1990,70 @@ mod tests {
             revoke(&id).unwrap();
             assert!(device_for(&token).is_none(), "a removed device is out");
             stop_all();
+        });
+    }
+
+    /// A phone reached any file through the window commands: `read_text_file`
+    /// read `~/.ssh` before anything looked at the path. Every command that
+    /// reads a file, or says whether one is there, now keeps `/api/file`'s rule,
+    /// from the window and from the phone alike.
+    #[test]
+    fn window_commands_read_only_what_the_file_rule_shows() {
+        paths::testing::with_home("web-guard", || {
+            let root = std::env::temp_dir().join(format!("crew-guard-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            let ok = root.join("work/src/main.rs");
+            let ssh = root.join(".ssh/id_ed25519");
+            let aws = root.join("proj/.aws/credentials");
+            let keychain = root.join("Library/Keychains/login.keychain-db");
+            for f in [&ok, &ssh, &aws, &keychain] {
+                fs::create_dir_all(f.parent().unwrap()).unwrap();
+                fs::write(f, "secret\n").unwrap();
+            }
+            fs::write(&ok, "fn main() {}\n").unwrap();
+            // Links that lead into a refused place, or out of the allowed ones.
+            let to_key = root.join("work/key.txt");
+            let to_etc = root.join("work/hosts.txt");
+            std::os::unix::fs::symlink(&ssh, &to_key).unwrap();
+            std::os::unix::fs::symlink("/etc/hosts", &to_etc).unwrap();
+            let s = |p: &std::path::Path| p.display().to_string();
+            let refused = [s(&ssh), s(&aws), s(&keychain), s(&to_key), s(&to_etc), "/etc/hosts".to_string()];
+
+            // The window.
+            let read = crate::desktop::read_text_file(s(&ok), None, None).expect("a file in a work folder");
+            assert_eq!(read.text, "fn main() {}\n");
+            assert!(crate::desktop::file_stamp(s(&ok), None, None).exists);
+            for path in &refused {
+                let err = crate::desktop::read_text_file(path.clone(), None, None).unwrap_err();
+                assert!(err.starts_with("blocked") || err.starts_with("not found"), "{path}: {err}");
+                assert!(!err.contains("secret"), "{path}");
+                assert!(!crate::desktop::file_stamp(path.clone(), None, None).exists, "{path}");
+                let saved = crate::desktop::save_to_downloads(Some(path.clone()), "x".into(), None);
+                assert!(saved.unwrap_err().starts_with("blocked"), "{path}");
+            }
+            // A relative path found under the bot's folder keeps the rule too.
+            let near = crate::desktop::read_text_file(s(&root.join("nope/id_ed25519")), Some(s(&root)), Some("id_ed25519".into()));
+            assert!(near.is_err(), "the key is not found from the bot's folder");
+
+            // The phone, through the same dispatch `/api/invoke` uses.
+            let read = run_command("read_text_file", serde_json::json!({ "path": s(&ok) })).unwrap().unwrap();
+            assert_eq!(read["text"], "fn main() {}\n");
+            for path in &refused {
+                let err = run_command("read_text_file", serde_json::json!({ "path": path })).unwrap().unwrap_err();
+                assert!(!err.contains("secret"), "{path}: {err}");
+                let stamp = run_command("file_stamp", serde_json::json!({ "path": path })).unwrap().unwrap();
+                assert_eq!(stamp["exists"], false, "{path}");
+                let saved = run_command("save_to_downloads", serde_json::json!({ "path": path, "name": "x" })).unwrap();
+                assert!(saved.is_err(), "{path}");
+            }
+            let kinds = run_command("path_kinds", serde_json::json!({ "paths": [s(&ok), s(&root.join(".ssh")), s(&ssh)] }))
+                .unwrap()
+                .unwrap();
+            assert_eq!(kinds, serde_json::json!(["file", "missing", "missing"]));
+            // `/api/file` refuses a credentials folder that is not hidden.
+            assert!(file_allowed(&keychain).is_none());
+            assert!(file_allowed(&ok).is_some());
+            let _ = fs::remove_dir_all(&root);
         });
     }
 

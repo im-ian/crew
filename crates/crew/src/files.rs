@@ -102,8 +102,19 @@ fn split_line(raw: &str) -> Option<(&str, u32)> {
 }
 
 /// Up to `MAX_READ` bytes of a text file. Errors start with `not found: `,
-/// `folder: `, or `binary: `, so the window can say which.
+/// `folder: `, `binary: `, or `blocked: `, so the window can say which. Only
+/// a file `/api/file` would show is read (see `web::file_allowed`): the
+/// window and a phone ask through here, and a hidden or credentials folder,
+/// or a place outside the homes and temp folders, is refused before the disk
+/// is looked at.
 pub fn read_text(raw: &str) -> Result<TextFile, String> {
+    let path = crate::paths::expand_tilde(raw.trim());
+    if !path.is_absolute() {
+        return Err(format!("not found: {}", path.display()));
+    }
+    if crate::web::file_state(&path) == crate::web::FileState::Blocked {
+        return Err(format!("blocked: {}", path.display()));
+    }
     read_text_capped(raw, MAX_READ)
 }
 
@@ -138,6 +149,10 @@ pub struct FileStamp {
 }
 
 fn stamp_of(path: &Path) -> FileStamp {
+    // One that may not be shown is not there, so its size and time say nothing.
+    if crate::web::file_state(path) != crate::web::FileState::Exists {
+        return FileStamp::default();
+    }
     let Ok(meta) = std::fs::metadata(path) else {
         return FileStamp::default();
     };

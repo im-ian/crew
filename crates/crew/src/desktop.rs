@@ -1694,7 +1694,10 @@ pub(crate) fn save_to_downloads(
         Bytes(Vec<u8>),
     }
     let source = if let Some(path) = path.filter(|p| !p.is_empty()) {
-        let src = std::path::PathBuf::from(path);
+        // Only what `/api/file` shows: a phone asks through here too, and a
+        // copy in Downloads would be served from there.
+        let src = crate::web::file_allowed(&crate::paths::expand_tilde(&path))
+            .ok_or_else(|| format!("blocked: {path}"))?;
         let meta = std::fs::metadata(&src).map_err(|e| e.to_string())?;
         if !meta.is_file() {
             return Err("not a file".into());
