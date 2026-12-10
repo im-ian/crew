@@ -78,6 +78,8 @@ impl Settings {
 
 /// The https port beside the http one (47823), for web notifications.
 const DEFAULT_HTTPS_PORT: u16 = 47824;
+/// A paired phone's token, in seconds. The same length as its cookie.
+const DEVICE_MAX_AGE: u64 = 31_536_000;
 /// How often a running https listener asks Tailscale for a fresher
 /// certificate (Let's Encrypt's last 90 days; `tailscale cert` renews near the end).
 const CERT_REFRESH: Duration = Duration::from_secs(24 * 60 * 60);
@@ -98,6 +100,24 @@ pub struct Device {
     /// Where this device's browser takes web notifications, if it asked to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push: Option<DevicePush>,
+    /// Unix seconds after which this token is refused. 0 on a record written
+    /// before expiry existed: then it lasts a year from `created`.
+    #[serde(default)]
+    pub expires: u64,
+}
+
+/// When `device`'s token stops working. A missing `expires` is a year from
+/// the day it paired, not from the last visit.
+fn device_deadline(device: &Device) -> u64 {
+    if device.expires == 0 {
+        device.created.saturating_add(DEVICE_MAX_AGE)
+    } else {
+        device.expires
+    }
+}
+
+fn device_live(device: &Device, now: u64) -> bool {
+    now <= device_deadline(device)
 }
 
 /// A device browser's push subscription, and how it wants notifications.
@@ -478,8 +498,12 @@ enum PeerCheck {
 
 /// What `owner` (the Tailscale login of this Mac) and `login` (the peer's, as
 /// `whois` says) come to. A login that cannot be read is no answer, not a
-/// stranger.
-fn owner_verdict(owner: Option<&str>, login: Option<&str>) -> PeerCheck {
+/// stranger. A tagged node (`tag:…`) is not this person's phone, even when
+/// `whois` still names the owner.
+fn owner_verdict(owner: Option<&str>, login: Option<&str>, tagged: bool) -> PeerCheck {
+    if tagged {
+        return PeerCheck::No;
+    }
     match (owner, login) {
         // A tagged device is no person's, so never this Mac's user.
         (_, Some(TAGGED_LOGIN)) => PeerCheck::No,
@@ -488,6 +512,13 @@ fn owner_verdict(owner: Option<&str>, login: Option<&str>) -> PeerCheck {
         (Some(_), Some(_)) => PeerCheck::No,
         _ => PeerCheck::Unknown,
     }
+}
+
+/// `whois --json`: the peer's login, and whether the node carries a tag.
+fn whois_verdict(owner: Option<&str>, whois: &Value) -> PeerCheck {
+    let login = whois["UserProfile"]["LoginName"].as_str();
+    let tagged = whois["Node"]["Tags"].as_array().is_some_and(|tags| !tags.is_empty());
+    owner_verdict(owner, login, tagged)
 }
 
 /// Whether a request may be answered at all, given the peer check. A peer
@@ -516,9 +547,10 @@ fn tailnet_peer_check(ip: IpAddr) -> PeerCheck {
     let Some(owner) = known_tailnet().and_then(|t| t.owner) else {
         return if tailscale_cli().is_none() { PeerCheck::Yes } else { PeerCheck::Unknown };
     };
-    let login = tailscale_json(&["whois", "--json", &ip.to_string()])
-        .and_then(|v| v["UserProfile"]["LoginName"].as_str().map(str::to_string));
-    let verdict = owner_verdict(Some(&owner), login.as_deref());
+    let verdict = match tailscale_json(&["whois", "--json", &ip.to_string()]) {
+        Some(v) => whois_verdict(Some(&owner), &v),
+        None => PeerCheck::Unknown,
+    };
     // Only an answer is kept; a question that failed is asked again.
     if verdict != PeerCheck::Unknown {
         if let Ok(mut st) = state().lock() {
@@ -1008,10 +1040,13 @@ pub fn push_gone(id: &str, endpoint: &str) {
     });
 }
 
-/// Devices that take web notifications now, by id.
+/// Devices that take web notifications now, by id. An expired token's
+/// subscription is not posted to.
 pub fn push_targets() -> Vec<(String, DevicePush)> {
+    let now = now_secs();
     load_devices()
         .into_iter()
+        .filter(|d| device_live(d, now))
         .filter_map(|d| d.push.filter(|p| p.enabled).map(|p| (d.id, p)))
         .collect()
 }
@@ -1118,6 +1153,7 @@ fn pair_with(
             device.hash = hash_token(&token);
             device.name = name.to_string();
             device.last_seen = now;
+            device.expires = now.saturating_add(DEVICE_MAX_AGE);
         }
         None => list.push(Device {
             id: hex(&id),
@@ -1126,6 +1162,7 @@ fn pair_with(
             created: now,
             last_seen: now,
             push: None,
+            expires: now.saturating_add(DEVICE_MAX_AGE),
         }),
     }
     save_devices(&list).map_err(|_| PairError::Locked)?;
@@ -1139,13 +1176,15 @@ const DEVICE_IDLE_LIMIT: u64 = 30 * 24 * 3600;
 /// Why a token opens nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NoDevice {
-    /// No cookie, or a token this Mac does not know.
+    /// No cookie, a token this Mac does not know, or one past its year.
     Unknown,
     /// Its device was not used for `DEVICE_IDLE_LIMIT`; it is gone now.
     Expired,
 }
 
-/// The paired device this token belongs to.
+/// The paired device this token belongs to. A token past its year is refused,
+/// the same as one this Mac never issued. A phone idle for 30 days is told
+/// why and dropped from the list.
 fn device_for(token: &str) -> Option<Device> {
     device_or_why(token).ok()
 }
@@ -1164,15 +1203,21 @@ fn device_or_why(token: &str) -> Result<Device, NoDevice> {
         }
         return Err(NoDevice::Expired);
     }
-    let found = &mut list[at];
+    if !device_live(&list[at], now) {
+        return Err(NoDevice::Unknown);
+    }
     // Written at most hourly, so a busy phone does not rewrite the file.
-    if now.saturating_sub(found.last_seen) > 3600 {
-        found.last_seen = now;
-        let d = found.clone();
+    // A record with no expiry is stamped on the next visit that is still
+    // inside its year, and that year then runs from this visit.
+    let stamp = list[at].expires == 0 || now.saturating_sub(list[at].last_seen) > 3600;
+    if stamp {
+        list[at].last_seen = now;
+        list[at].expires = now.saturating_add(DEVICE_MAX_AGE);
+        let d = list[at].clone();
         let _ = save_devices(&list);
         return Ok(d);
     }
-    Ok(found.clone())
+    Ok(list[at].clone())
 }
 
 fn device_name(user_agent: &str) -> String {
@@ -1551,7 +1596,7 @@ fn peer_check(addr: Option<&SocketAddr>) -> PeerCheck {
 /// opens the app, so a year runs from the last visit, not from pairing.
 fn device_cookie(token: &str, secure: bool) -> String {
     let secure = if secure { "; Secure" } else { "" };
-    format!("{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000{secure}")
+    format!("{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={DEVICE_MAX_AGE}{secure}")
 }
 
 /// The header only the app's own pages put on a request that changes
@@ -2906,16 +2951,22 @@ mod tests {
     #[test]
     fn a_peer_tailscale_could_not_vouch_for_gets_the_app_and_its_own_session_but_never_pairing() {
         // Who whois names against whose Mac this is.
-        assert_eq!(owner_verdict(Some("a@x"), Some("a@x")), PeerCheck::Yes);
-        assert_eq!(owner_verdict(Some("a@x"), Some("b@x")), PeerCheck::No);
+        assert_eq!(owner_verdict(Some("a@x"), Some("a@x"), false), PeerCheck::Yes);
+        assert_eq!(owner_verdict(Some("a@x"), Some("b@x"), false), PeerCheck::No);
         // No answer is not a stranger.
-        assert_eq!(owner_verdict(Some("a@x"), None), PeerCheck::Unknown);
-        assert_eq!(owner_verdict(None, Some("a@x")), PeerCheck::Unknown);
-        assert_eq!(owner_verdict(None, None), PeerCheck::Unknown);
+        assert_eq!(owner_verdict(Some("a@x"), None, false), PeerCheck::Unknown);
+        assert_eq!(owner_verdict(None, Some("a@x"), false), PeerCheck::Unknown);
+        assert_eq!(owner_verdict(None, None, false), PeerCheck::Unknown);
         // A tagged peer is nobody's; a tagged owner vouches for nobody.
-        assert_eq!(owner_verdict(Some("a@x"), Some("tagged-devices")), PeerCheck::No);
-        assert_eq!(owner_verdict(Some("tagged-devices"), Some("tagged-devices")), PeerCheck::No);
-        assert_eq!(owner_verdict(Some("tagged-devices"), Some("a@x")), PeerCheck::Unknown);
+        assert_eq!(owner_verdict(Some("a@x"), Some("tagged-devices"), false), PeerCheck::No);
+        assert_eq!(owner_verdict(Some("tagged-devices"), Some("tagged-devices"), false), PeerCheck::No);
+        assert_eq!(owner_verdict(Some("tagged-devices"), Some("a@x"), false), PeerCheck::Unknown);
+        // A tag is not this person's phone, even when the login matches.
+        let tagged = json!({"Node": {"Tags": ["tag:server"]}, "UserProfile": {"LoginName": "a@x"}});
+        assert_eq!(whois_verdict(Some("a@x"), &tagged), PeerCheck::No);
+        let plain = json!({"Node": {"Tags": []}, "UserProfile": {"LoginName": "a@x"}});
+        assert_eq!(whois_verdict(Some("a@x"), &plain), PeerCheck::Yes);
+        assert_eq!(whois_verdict(Some("a@x"), &json!({"Node": {}})), PeerCheck::Unknown);
         for (is_api, is_pair, paired) in [(false, false, false), (true, false, true), (true, true, true)] {
             assert!(admitted(PeerCheck::Yes, is_api, is_pair, paired));
             assert!(!admitted(PeerCheck::No, is_api, is_pair, paired));
@@ -2925,6 +2976,38 @@ mod tests {
         assert!(unknown(true, false, true), "the API with a paired device's cookie");
         assert!(!unknown(true, false, false), "the API without one");
         assert!(!unknown(true, true, true), "pairing, even from a paired device");
+    }
+
+    /// The cookie's year is also the server's. A token that has not been used
+    /// for a year is refused. One written before expiry existed lasts a year
+    /// from the day it paired, then the next visit inside that year starts a
+    /// new year.
+    #[test]
+    fn a_device_token_expires_a_year_after_it_was_last_used() {
+        paths::testing::with_home("web-expire", || {
+            save_settings(&Settings { enabled: true, port: Some(0), loopback: true, ..Default::default() }).unwrap();
+            let code = || new_pair_code().unwrap()["code"].as_str().unwrap().to_string();
+            let token = pair(&code(), "iPhone").unwrap();
+            let fresh = device_for(&token).unwrap();
+            assert!(fresh.expires >= fresh.created.saturating_add(DEVICE_MAX_AGE) - 5);
+            let mut list = load_devices();
+            list[0].expires = 0;
+            list[0].created = 1_000;
+            list[0].last_seen = 1_000;
+            save_devices(&list).unwrap();
+            assert!(device_for(&token).is_none(), "a year from pairing has passed");
+
+            let again = pair(&code(), "iPhone").unwrap();
+            let now = now_secs();
+            let mut list = load_devices();
+            let idx = list.iter().position(|d| d.hash == hash_token(&again)).unwrap();
+            list[idx].expires = 0;
+            list[idx].created = now.saturating_sub(1_000);
+            list[idx].last_seen = now;
+            save_devices(&list).unwrap();
+            let stamped = device_for(&again).unwrap();
+            assert!(stamped.expires >= now.saturating_add(DEVICE_MAX_AGE) - 5);
+        });
     }
 
     /// A phone is not turned away as unknown because the device list could not

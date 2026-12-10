@@ -726,7 +726,10 @@ fn recap_of(msgs: &[ChatMessage]) -> Option<String> {
         if msg.queued || is_work(msg) {
             continue;
         }
-        let text = crate::rows::display_text(msg);
+        // The next CLI reads this file. A live secret is masked first, the
+        // same way a saved transcript line is.
+        let shown = crate::rows::display_text(msg);
+        let text = crate::secrets::redact(&shown);
         if text.is_empty() {
             continue;
         }

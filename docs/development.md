@@ -12,7 +12,7 @@ cd crew
 
 이미 켜 둔 셸에서 실행하면 그 PATH의 Rust와 Node를 써요. Rust가 없으면 rustup으로, Node가 없고 Homebrew가 있으면 `brew install node`로 설치해요. Xcode Command Line Tools가 없으면 설치 창을 띄우고 끝나니, 설치가 끝난 뒤 같은 명령을 다시 실행해요. 바이너리 위치는 `CREW_BIN_DIR`로 바꿀 수 있어요. 릴리스 설치 스크립트가 만들어 둔 `~/.local/bin/crew` 링크가 있으면, 그 링크는 소스 빌드 바이너리로 바뀌어요.
 
-`build.rs`가 `crates/crew/ui`에서 `npm install`과 `npm run build`를 실행해요. 첫 빌드는 Node 의존성 때문에 시간이 좀 더 걸려요.
+`build.rs`가 `crates/crew/ui`에서 `npm ci`와 `npm run build`를 실행해요. `package-lock.json`이 있어야 하고, 첫 빌드는 Node 의존성 때문에 시간이 좀 더 걸려요.
 
 체크아웃 없이 바이너리만 받으려면:
 
@@ -55,6 +55,6 @@ crates/crew/ui/src/  React 19 UI
 
 macOS `.app` / `.dmg`는 `./scripts/build-macos.sh`로 만들어요. 서명 키가 없으면 업데이터 아티팩트 없이 호스트 아키텍처 번들만 나와요.
 
-GitHub에 `vX.Y.Z` 태그를 올리면 Release 워크플로가 Apple Silicon·Intel DMG와 업데이터 `latest.json`을 게시해요. `Cargo.toml`, `crates/crew/tauri.conf.json`, `crates/crew/ui/package.json`의 버전이 태그와 같아야 해요. 업데이터 서명을 쓰려면 저장소 Secrets에 `TAURI_SIGNING_PRIVATE_KEY`가 있어야 해요. Apple Developer ID 서명과 공증은 [릴리스와 macOS 서명](release.md)에 있어요. 키가 없으면 지금처럼 ad-hoc으로 빌드해요.
+GitHub에 `vX.Y.Z` 태그를 올리면 Release 워크플로가 Apple Silicon·Intel DMG와 업데이터 `latest.json`을 게시해요. `Cargo.toml`, `crates/crew/tauri.conf.json`, `crates/crew/ui/package.json`의 버전이 태그와 같아야 해요. 업데이터 서명을 쓰려면 저장소 Secrets에 `TAURI_SIGNING_PRIVATE_KEY`가 있어야 해요. Apple Developer ID 서명과 공증은 [릴리스와 macOS 서명](release.md)에 있어요. 그 여섯 Secrets가 없으면 태그 릴리스는 멈춰요. 로컬 `scripts/build-macos.sh`만 키 없이 ad-hoc으로 빌드해요.
 
 README 그림은 `docs/readme/render.sh`로 다시 만들어요. 화면 세 장은 실제 앱을 데모 데이터로 띄워 찍어요(`crates/crew/ui/src/readme.tsx`, Vite 127.0.0.1:1430). 데모 봇이나 대화를 바꾸려면 그 파일을 고쳐요. 상단 그림은 `docs/readme/hero.html`이에요.

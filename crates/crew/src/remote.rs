@@ -247,24 +247,12 @@ fn save_configs(st: &State) {
     }
 }
 
-/// The tokens are in it, so only the owner reads it.
+/// The tokens are in it, so only the owner reads it. The temp name is not followed.
 fn write_private(path: &Path, text: &str) -> anyhow::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("tmp");
-    {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        f.write_all(text.as_bytes())?;
-    }
-    fs::rename(&tmp, path)?;
+    crate::paths::write_atomic(path, text.as_bytes())?;
     Ok(())
 }
 

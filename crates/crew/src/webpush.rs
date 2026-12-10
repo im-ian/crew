@@ -58,27 +58,33 @@ const PUSH_SERVICES: &[&str] = &[
     "notify.windows.com",
 ];
 
-/// `https://host[:port]/…` → `host`, lower case. No user name allowed.
+/// `https://host/…` → `host`, lower case. A user, a port, or an IP is
+/// refused, so the VAPID audience stays `https://host`.
 fn push_host(endpoint: &str) -> Option<String> {
-    let rest = endpoint.strip_prefix("https://")?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    if authority.contains('@') {
+    if endpoint.len() > 2048 {
         return None;
     }
-    let host = authority.split(':').next()?.trim_end_matches('.').to_ascii_lowercase();
+    let rest = endpoint.strip_prefix("https://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty() || authority.contains('@') || authority.contains(':') {
+        return None;
+    }
+    if authority.parse::<std::net::IpAddr>().is_ok() {
+        return None;
+    }
+    let host = authority.trim_end_matches('.').to_ascii_lowercase();
     (!host.is_empty()).then_some(host)
 }
 
 impl Subscription {
     /// A subscription whose keys and address can be used. Only the browsers'
-    /// own push services, over https: the daemon posts to this address, and
-    /// a connected device must not be able to point it anywhere else (a
-    /// service inside the network).
+    /// own push services, over https, with no user, port, or IP: the daemon
+    /// posts to this address, and a connected device must not point it
+    /// anywhere else.
     pub fn check(&self) -> anyhow::Result<()> {
-        if !self.endpoint.starts_with("https://") || self.endpoint.len() > 2048 {
-            bail!("a push endpoint is an https address");
-        }
-        let host = push_host(&self.endpoint).unwrap_or_default();
+        let Some(host) = push_host(&self.endpoint) else {
+            bail!("a push endpoint is an https address of a known push service");
+        };
         if !PUSH_SERVICES.iter().any(|s| host == *s || host.ends_with(&format!(".{s}"))) {
             bail!("{host} is not a browser's push service");
         }
@@ -141,19 +147,12 @@ fn vapid_key() -> anyhow::Result<SecretKey> {
     Ok(key)
 }
 
-/// Write a file only this user can read.
+/// Write a file only this user can read. The temp name is not followed.
 pub(crate) fn write_private(path: &std::path::Path, bytes: &[u8]) -> anyhow::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let tmp = path.with_extension("tmp");
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
-    std::fs::rename(&tmp, path)?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    crate::paths::write_atomic(path, bytes)?;
     Ok(())
 }
 
@@ -510,7 +509,33 @@ mod tests {
             assert!(Subscription { endpoint: bad.into(), ..good.clone() }.check().is_err(), "{bad}");
         }
         assert!(Subscription { auth: "AAAA".into(), ..good.clone() }.check().is_err());
-        assert!(Subscription { p256dh: "AAAA".into(), ..good }.check().is_err());
+        assert!(Subscription { p256dh: "AAAA".into(), ..good.clone() }.check().is_err());
+        for endpoint in [
+            "https://evil.example/push",
+            "https://web.push.apple.com.evil.com/x",
+            "https://user@web.push.apple.com/x",
+            "https://web.push.apple.com:8443/x",
+            "https://127.0.0.1/x",
+            "https://localhost/x",
+            "https://[::1]/x",
+        ] {
+            assert!(
+                Subscription { endpoint: endpoint.into(), ..good.clone() }.check().is_err(),
+                "{endpoint}"
+            );
+        }
+        assert!(Subscription {
+            endpoint: "https://updates.push.services.mozilla.com/wpush/abc".into(),
+            ..good.clone()
+        }
+        .check()
+        .is_ok());
+        assert!(Subscription {
+            endpoint: "https://wns2-pn1p.notify.windows.com/w/?token=1".into(),
+            ..good
+        }
+        .check()
+        .is_ok());
     }
 
     fn notice() -> Notice {

@@ -1184,25 +1184,17 @@ fn guarded(i: &SecretInfo) -> (&Scope, &Vec<String>, &Option<String>, &Option<St
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
+        // Session cookies sit beside the bot's folder. The directory itself
+        // is this user only, including one an older build left at 0755.
+        if dir.file_name().is_some_and(|name| name == "secret-sessions") {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        }
     }
-    // A temporary file of its own (`secrets.json.tmp`, `secrets.enc.tmp`),
-    // made new: a link left in its place is not followed.
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    let _ = std::fs::remove_file(&tmp);
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
-    std::fs::rename(&tmp, path)?;
+    // Unique temp name, not followed if that name is a symlink.
+    crate::paths::write_atomic(path, bytes)?;
     Ok(())
 }
 

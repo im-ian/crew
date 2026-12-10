@@ -75,6 +75,14 @@ if ! command -v npm >/dev/null 2>&1; then
   exit 1
 fi
 
+ui="crates/crew/ui"
+if [[ ! -f "$ui/package-lock.json" ]]; then
+  echo "error: ${ui}/package-lock.json is required so npm ci can install the UI" >&2
+  exit 1
+fi
+echo "Installing UI dependencies..."
+(cd "$ui" && npm ci)
+
 echo "Building Crew..."
 cargo build --release --locked -p crew
 artifact="$(
