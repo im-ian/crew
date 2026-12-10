@@ -415,6 +415,10 @@ export const api = {
     invoke<{ id: string; bots: number; slot?: number | null }>("restore_group", { id }),
   deleteArchivedGroup: (id: string) => invoke<unknown>("delete_archived_group", { id }),
   planUsage: (clis: string[]) => invoke<PlanUsage[]>("plan_usage", { clis }),
+  /** Ask each CLI again now. `failed`: those that could not be asked; their
+      last reading is in `usage` as before. */
+  refreshPlanUsage: (clis: string[]) =>
+    invoke<{ usage: PlanUsage[]; failed: string[] }>("refresh_plan_usage", { clis }),
   setGroups: (groups: Group[]) => invoke<void>("set_groups", { groups }),
   searchCrew: (query: string) => invoke<SearchHit[]>("search_crew", { query }),
   listSkills: () => invoke<Skill[]>("list_skills"),

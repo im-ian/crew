@@ -344,6 +344,10 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let clis: Vec<String> = arg(&args, "clis")?;
             ok(crate::desktop::plan_usage(clis))
         }
+        "refresh_plan_usage" => {
+            let clis: Vec<String> = arg(&args, "clis")?;
+            ok(crate::desktop::refresh_plan_usage(clis))
+        }
         "list_models" => {
             let cli: String = arg(&args, "cli")?;
             ok(crate::desktop::list_models(cli)?)
@@ -604,6 +608,7 @@ pub const NAMES: &[&str] = &[
     "restore_group",
     "delete_archived_group",
     "plan_usage",
+    "refresh_plan_usage",
     "list_models",
     "get_fallback_ais",
     "set_fallback_ais",

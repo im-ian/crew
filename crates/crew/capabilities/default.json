@@ -63,6 +63,7 @@
     "allow-restore-group",
     "allow-delete-archived-group",
     "allow-plan-usage",
+    "allow-refresh-plan-usage",
     "allow-list-models",
     "allow-get-fallback-ais",
     "allow-set-fallback-ais",
