@@ -746,7 +746,7 @@ fn give_back_lost(session: &Arc<HeadlessSession>, generation: u64, error: &str) 
     eprintln!(
         "[crew] {}: lost session, sending again: {}",
         session.id,
-        error.trim()
+        crate::login::mask(error.trim())
     );
     // The CLI already exited on its error and was reaped; its pid may name
     // another process by now, so it is not signalled.
@@ -1550,7 +1550,7 @@ fn give_back_failed(session: &Arc<HeadlessSession>, generation: u64, error: &str
         }
         claim_turn(&mut inner)
     };
-    eprintln!("[crew] {}: transient error, sending again: {}", session.id, error.trim());
+    eprintln!("[crew] {}: transient error, sending again: {}", session.id, crate::login::mask(error.trim()));
     drop(pulled.child);
     if let Some(flight) = pulled.unheard {
         crate::daemon::retry_failed_turn(&session.id, flight, error);

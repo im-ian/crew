@@ -87,14 +87,17 @@ pub fn auth_suspect(text: &str) -> bool {
     HINTS.iter().any(|h| lower.contains(h))
 }
 
-/// `text` with anything that may be a token or a key hidden: long runs of
-/// key characters, and what follows `Bearer`.
+/// `text` with anything that may be a token or a key hidden: runs of key
+/// characters long enough to be one, what follows `Bearer`, `token=` and the
+/// like, and the password in `scheme://user:pass@host`.
 pub fn mask(text: &str) -> String {
     let text = crate::secrets::redact(text);
     let mut out = String::with_capacity(text.len());
     let mut run = String::new();
     let flush = |run: &mut String, out: &mut String| {
-        if run.chars().count() >= 20 {
+        let n = run.chars().count();
+        let mixed = run.chars().any(|c| c.is_ascii_digit()) && run.chars().any(|c| c.is_ascii_alphabetic());
+        if n >= 20 || (n >= 12 && mixed) {
             out.push_str("[hidden]");
         } else {
             out.push_str(run);
@@ -102,7 +105,7 @@ pub fn mask(text: &str) -> String {
         run.clear();
     };
     for c in text.chars() {
-        if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '=' | '+' | '/') {
+        if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '=' | '+' | '/' | '%') {
             run.push(c);
         } else {
             flush(&mut run, &mut out);
@@ -110,13 +113,63 @@ pub fn mask(text: &str) -> String {
         }
     }
     flush(&mut run, &mut out);
-    let lower = out.to_lowercase();
-    if let Some(at) = lower.find("bearer ") {
-        let end = at + "bearer ".len();
-        let rest = &out[end..];
-        let stop = rest.find(char::is_whitespace).unwrap_or(rest.len());
-        out = format!("{}[hidden]{}", &out[..end], &rest[stop..]);
+    hide_userinfo(&hide_after_keys(&out))
+}
+
+/// What follows `Bearer `, `token=` and the like, up to the next space or
+/// quote, every time. ASCII lowercase keeps the byte places of `text`.
+fn hide_after_keys(text: &str) -> String {
+    const KEYS: &[&str] = &[
+        "bearer ", "basic ", "token=", "token:", "token\":\"", "api_key=", "apikey=", "api-key:",
+        "password=", "passwd=", "secret=", "key=",
+    ];
+    let lower = text.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < text.len() {
+        let hit = KEYS.iter().find(|k| lower[i..].starts_with(*k));
+        match hit {
+            Some(k) => {
+                let start = i + k.len();
+                let rest = &text[start..];
+                let stop = rest.find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '&' | ';')).unwrap_or(rest.len());
+                out.push_str(&text[i..start]);
+                if stop > 0 && &rest[..stop] != "[hidden]" {
+                    out.push_str("[hidden]");
+                } else {
+                    out.push_str(&rest[..stop]);
+                }
+                i = start + stop;
+            }
+            None => {
+                let c = text[i..].chars().next().unwrap_or(' ');
+                out.push(c);
+                i += c.len_utf8();
+            }
+        }
     }
+    out
+}
+
+/// `scheme://user:pass@host` with the password hidden.
+fn hide_userinfo(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("://") {
+        let after = at + 3;
+        out.push_str(&rest[..after]);
+        rest = &rest[after..];
+        let auth_end = rest.find(|c: char| c == '/' || c.is_whitespace()).unwrap_or(rest.len());
+        if let Some(amp) = rest[..auth_end].rfind('@') {
+            if let Some(colon) = rest[..amp].find(':') {
+                out.push_str(&rest[..colon + 1]);
+                out.push_str("[hidden]");
+                rest = &rest[amp..];
+                continue;
+            }
+        }
+    }
+    out.push_str(rest);
     out
 }
 
@@ -272,6 +325,9 @@ pub fn start(program: &str, cmd0: &str) -> anyhow::Result<()> {
     for arg in argv.iter().skip(1) {
         builder.arg(arg);
     }
+    // The Crew home may not be made yet (a first start, a test's home): a
+    // folder that is not there fails the start as "no such file".
+    let _ = paths::ensure_home();
     builder.cwd(paths::home_dir());
     builder.env("TERM", "xterm-256color");
     builder.env("PATH", paths::enriched_path());
@@ -463,6 +519,17 @@ mod tests {
         assert!(!masked.contains("AbCdEfGh"), "{masked}");
         assert!(!masked.contains("abc.def"), "{masked}");
         assert!(masked.starts_with("auth failed for [hidden]"), "{masked}");
+        // Every Bearer, keys after `token=`, a short mixed key, a URL's password.
+        let masked = mask("Bearer one1 then bearer two2; token=abc&x=1 key k3y9Ab12cd34 https://me:pw@host/x");
+        for gone in ["one1", "two2", "abc", "k3y9Ab12cd34", "pw@"] {
+            assert!(!masked.contains(gone), "{gone}: {masked}");
+        }
+        assert!(masked.contains("https://me:[hidden]@host/x"), "{masked}");
+        // Characters whose lowercase is longer do not move where it cuts.
+        let odd = mask("İİİ Kelvin \u{212A} Bearer zz-secret-9 after");
+        assert!(!odd.contains("zz-secret-9") && odd.ends_with(" after"), "{odd}");
+        // Ordinary words stay.
+        assert_eq!(mask("you are not logged in. run claude auth login"), "you are not logged in. run claude auth login");
     }
 
     #[test]
@@ -499,7 +566,8 @@ mod tests {
         std::fs::set_permissions(&script, perm).unwrap();
         start(program, script.to_str().unwrap()).unwrap();
         let wait = |want: &dyn Fn(&str, State) -> bool| {
-            for _ in 0..100 {
+            // Generous: with the whole suite running, a pty can be slow.
+            for _ in 0..500 {
                 if let Some((text, state)) = screen(program) {
                     if want(&text, state) {
                         return;
