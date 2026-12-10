@@ -47,7 +47,7 @@
   - `web_push_subscribe(subscription, preview)` / `web_push_unsubscribe`: 부른 기기(쿠키의 기기 토큰) 항목에 저장·삭제. 창(이 Mac)에서는 기기가 없으니 거절.
   - `web_push_test`: 부른 기기에 시험 알림.
   - `mobile_device_push(id, on)`: 데스크톱 기기 목록에서 기기별 알림 끄기·켜기(구독은 남기고 보내지 않음).
-- https 47824: 설정이 켜져 있고 `CertDomains`에 이 Mac 이름이 있으면 `tailscale cert`로 Crew 홈에 인증서·키(0600)를 받고 그 이름 주소에 TLS로 들어요. 시작할 때와 하루 한 번 다시 받아 바뀌면 바꿔 끼워요. 실패하면 https만 끄고 로그와 설정에 이유를 보여요. http 47823은 늘 그대로예요.
+- https 47824: 설정이 켜져 있고 `CertDomains`에 이 Mac 이름이 있으면 `tailscale cert`로 Crew 홈에 인증서·키(0600)를 받고 그 이름 주소에 rustls 0.23으로 들어요. 시작할 때와 하루 한 번 다시 받아 바뀌면 바꿔 끼워요. 실패하면 https만 끄고 로그와 설정에 이유를 보여요. http 47823은 늘 그대로예요.
 
 ### 웹 UI
 

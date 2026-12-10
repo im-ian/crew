@@ -34,6 +34,8 @@ tauri = { version = "2", features = ["protocol-asset", "macos-private-api"] }
 tauri-plugin-clipboard-manager = "~2.3.2"
 tauri-plugin-process = "2"
 tauri-plugin-updater = "2"
+# TLS is the in-tree tiny_http (crates/tiny_http): rustls 0.23, not the
+# crates.io build's rustls 0.20 (RUSTSEC-2024-0336).
 tiny_http = { version = "0.12", features = ["ssl-rustls"] }
 tokio = { version = "1", features = ["full"] }
 tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-native-roots"] }
