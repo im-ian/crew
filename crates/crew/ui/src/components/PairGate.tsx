@@ -4,6 +4,7 @@ import { splashDone } from "../splash";
 import {
   checkSession,
   getPairState,
+  getUnpairedReason,
   pairCodeFromUrl,
   pairDevice,
   subscribePair,
@@ -48,6 +49,7 @@ export function PairGate({ children }: { children: ReactNode }) {
 
 function PairScreen({ first }: { first: PairResult | null }) {
   const t = useT();
+  const reason = useSyncExternalStore(subscribePair, getUnpairedReason);
   // The phone has to be connected first: nothing is loading, so the splash goes.
   useEffect(() => splashDone(), []);
   const [code, setCode] = useState("");
@@ -73,7 +75,9 @@ function PairScreen({ first }: { first: PairResult | null }) {
         ? t("pair.unreachable")
         : result && typeof result === "object"
           ? t("pair.failed", { error: result.error })
-          : null;
+          : reason === "expired"
+            ? t("pair.expired")
+            : null;
 
   return (
     <div className="pair-screen" role="main">

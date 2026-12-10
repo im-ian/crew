@@ -48,12 +48,39 @@ pub struct Subscription {
     pub auth: String,
 }
 
+/// The push services of Safari, Chrome and Edge's FCM, Firefox, and
+/// Windows, and the hosts under them.
+const PUSH_SERVICES: &[&str] = &[
+    "push.apple.com",
+    "fcm.googleapis.com",
+    "android.googleapis.com",
+    "push.services.mozilla.com",
+    "notify.windows.com",
+];
+
+/// `https://host[:port]/…` → `host`, lower case. No user name allowed.
+fn push_host(endpoint: &str) -> Option<String> {
+    let rest = endpoint.strip_prefix("https://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.contains('@') {
+        return None;
+    }
+    let host = authority.split(':').next()?.trim_end_matches('.').to_ascii_lowercase();
+    (!host.is_empty()).then_some(host)
+}
+
 impl Subscription {
-    /// A subscription whose keys and address can be used. Only https push
-    /// services: the daemon posts to this address.
+    /// A subscription whose keys and address can be used. Only the browsers'
+    /// own push services, over https: the daemon posts to this address, and
+    /// a connected device must not be able to point it anywhere else (a
+    /// service inside the network).
     pub fn check(&self) -> anyhow::Result<()> {
         if !self.endpoint.starts_with("https://") || self.endpoint.len() > 2048 {
             bail!("a push endpoint is an https address");
+        }
+        let host = push_host(&self.endpoint).unwrap_or_default();
+        if !PUSH_SERVICES.iter().any(|s| host == *s || host.ends_with(&format!(".{s}"))) {
+            bail!("{host} is not a browser's push service");
         }
         let key = B64.decode(self.p256dh.trim_end_matches('=')).context("p256dh")?;
         PublicKey::from_sec1_bytes(&key).map_err(|_| anyhow!("p256dh is not a P-256 key"))?;
@@ -466,6 +493,22 @@ mod tests {
         };
         assert!(good.check().is_ok());
         assert!(Subscription { endpoint: "http://x/y".into(), ..good.clone() }.check().is_err());
+        for other in [
+            "https://web.push.apple.com/QG-a",
+            "https://updates.push.services.mozilla.com/wpush/v2/x",
+            "https://wns2-par02p.notify.windows.com/w/?token=x",
+        ] {
+            assert!(Subscription { endpoint: other.into(), ..good.clone() }.check().is_ok(), "{other}");
+        }
+        for bad in [
+            "https://192.168.0.1/push",
+            "https://intranet.local/x",
+            "https://fcm.googleapis.com.evil.io/x",
+            "https://user@fcm.googleapis.com/x",
+            "https://evilpush.apple.com.example/x",
+        ] {
+            assert!(Subscription { endpoint: bad.into(), ..good.clone() }.check().is_err(), "{bad}");
+        }
         assert!(Subscription { auth: "AAAA".into(), ..good.clone() }.check().is_err());
         assert!(Subscription { p256dh: "AAAA".into(), ..good }.check().is_err());
     }

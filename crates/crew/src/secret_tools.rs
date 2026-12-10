@@ -310,53 +310,58 @@ pub struct Ran {
 /// Run `cmd`, give it `input` on stdin (and `fd3` as file 3), and wait at
 /// most `limit`. Nothing it was given is left behind.
 fn run(mut cmd: Command, input: Option<&[u8]>, fd3: Option<&[u8]>, limit: Duration) -> anyhow::Result<Ran> {
-    cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+    // What the helper is given goes into pipes made in the child, after the
+    // fork: a pipe made here would be open, for a moment, to any other
+    // process the daemon starts meanwhile (no `pipe2` on macOS). A pipe holds
+    // this much before a write waits, and nothing reads until exec.
+    const IN_CHILD: usize = 8 * 1024;
+    let small_input = input.filter(|i| i.len() <= IN_CHILD);
+    if fd3.is_some_and(|f| f.len() > IN_CHILD) {
+        bail!("the credential is too long");
+    }
+    let mut feed: Vec<(libc::c_int, Zeroizing<Vec<u8>>)> = Vec::new();
+    if let Some(i) = small_input {
+        feed.push((0, Zeroizing::new(i.to_vec())));
+    }
+    if let Some(f) = fd3 {
+        feed.push((3, Zeroizing::new(f.to_vec())));
+    }
+    cmd.stdin(if input.is_some() && small_input.is_none() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let pipe3 = match fd3 {
-        Some(_) => {
-            let mut fds = [0; 2];
-            if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-                bail!("pipe for the credential");
-            }
-            // Close-on-exec: any other process started meanwhile must not
-            // hold the write end, or the helper's read never ends.
-            for fd in fds {
-                unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
-            }
-            Some(fds)
-        }
-        None => None,
-    };
-    if let Some([read, write]) = pipe3 {
+    if !feed.is_empty() {
         // SAFETY: only async-signal-safe calls between fork and exec.
         unsafe {
             cmd.pre_exec(move || {
-                // The copy at 3 is the one git's helper reads; dup2 leaves it
-                // open across exec, and a read end already at 3 is opened up.
-                if read == 3 {
-                    libc::fcntl(3, libc::F_SETFD, 0);
-                } else if libc::dup2(read, 3) < 0 {
-                    return Err(std::io::Error::last_os_error());
+                for (target, bytes) in &feed {
+                    let mut fds = [0; 2];
+                    if libc::pipe(fds.as_mut_ptr()) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    let [read, write] = fds;
+                    let mut done = 0;
+                    while done < bytes.len() {
+                        let n = libc::write(write, bytes[done..].as_ptr() as *const libc::c_void, bytes.len() - done);
+                        if n <= 0 {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                        done += n as usize;
+                    }
+                    libc::close(write);
+                    if read != *target {
+                        if libc::dup2(read, *target) < 0 {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                        libc::close(read);
+                    }
                 }
-                let _ = write;
                 Ok(())
             });
         }
     }
     let spawned = cmd.spawn();
-    if let Some([read, write]) = pipe3 {
-        unsafe { libc::close(read) };
-        if spawned.is_ok() {
-            // Small enough for the pipe's buffer, so this does not wait.
-            let mut file = unsafe { <std::fs::File as std::os::unix::io::FromRawFd>::from_raw_fd(write) };
-            let _ = file.write_all(fd3.unwrap_or_default());
-        } else {
-            unsafe { libc::close(write) };
-        }
-    }
     let mut child = spawned.context("start the helper")?;
-    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+    if let (Some(input), Some(mut stdin)) = (input.filter(|_| small_input.is_none()), child.stdin.take()) {
         let _ = stdin.write_all(input);
     }
     let mut stdout = child.stdout.take().context("stdout")?;

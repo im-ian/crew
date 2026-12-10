@@ -15,6 +15,7 @@ import {
   checkSession,
   deviceName,
   getPairState,
+  getUnpairedReason,
   isWeb,
   pairCodeFromUrl,
   pairDevice,
@@ -108,6 +109,19 @@ describe("webInvoke", () => {
     const { fetch } = fakeFetch(() => json(401, { error: "pair first" }));
     await expect(webInvoke("list_agents", {}, fetch)).rejects.toThrow(UNPAIRED);
     expect(getPairState()).toBe("unpaired");
+  });
+
+  it("keeps why an expired device was turned away until it pairs again", async () => {
+    setPairState("paired");
+    const expired = fakeFetch(() => json(401, { error: "not used for 30 days", reason: "expired" }));
+    await expect(webInvoke("list_agents", {}, expired.fetch)).rejects.toThrow(UNPAIRED);
+    expect(getUnpairedReason()).toBe("expired");
+    // The next call is only unknown to the laptop: the reason stays.
+    const unknown = fakeFetch(() => json(401, { error: "connect this device first" }));
+    await expect(webInvoke("list_agents", {}, unknown.fetch)).rejects.toThrow(UNPAIRED);
+    expect(getUnpairedReason()).toBe("expired");
+    expect(await pairDevice("123456", fakeFetch(() => json(200, { device: "iPhone" })).fetch)).toBe("paired");
+    expect(getUnpairedReason()).toBeNull();
   });
 
   it("reads a network failure as the laptop being gone", async () => {

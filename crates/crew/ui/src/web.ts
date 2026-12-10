@@ -47,6 +47,34 @@ export function setPairState(next: PairState) {
   for (const fn of pairListeners) fn();
 }
 
+/**
+ * Why the laptop last turned this device away, when it said: `expired` is a
+ * device not used for 30 days, which connects again with a new code.
+ */
+export type UnpairedReason = "expired" | null;
+
+let unpairedReason: UnpairedReason = null;
+
+export function getUnpairedReason(): UnpairedReason {
+  return unpairedReason;
+}
+
+/** A 401: unpaired, with the reason the laptop gave, if any. */
+async function turnedAway(res: Response): Promise<void> {
+  let reason: UnpairedReason = null;
+  try {
+    const body = (await res.clone().json()) as { reason?: unknown };
+    if (body?.reason === "expired") reason = "expired";
+  } catch {
+    // No JSON: no reason given.
+  }
+  // An expired device's next call is only unknown: keep the first reason.
+  if (reason || pairState !== "unpaired") unpairedReason = reason;
+  setPairState("unpaired");
+  // The reason can change while the state stays unpaired.
+  for (const fn of pairListeners) fn();
+}
+
 export function subscribePair(fn: () => void): () => void {
   pairListeners.add(fn);
   return () => pairListeners.delete(fn);
@@ -137,7 +165,7 @@ export async function webInvoke<T>(
     fetchFn,
   );
   if (res.status === 401) {
-    setPairState("unpaired");
+    await turnedAway(res);
     throw new Error(UNPAIRED);
   }
   if (!res.ok) throw await failure(res);
@@ -160,7 +188,7 @@ export async function webUpload(file: Blob, name: string, fetchFn: Fetch = fetch
     fetchFn,
   );
   if (res.status === 401) {
-    setPairState("unpaired");
+    await turnedAway(res);
     throw new Error(UNPAIRED);
   }
   if (res.status === 413) throw new Error(TOO_LARGE);
@@ -192,7 +220,7 @@ export async function checkSession(fetchFn: Fetch = fetch): Promise<PairState | 
   } catch {
     return "unreachable";
   }
-  if (res.status === 401) setPairState("unpaired");
+  if (res.status === 401) await turnedAway(res);
   else if (res.ok) setPairState("paired");
   return getPairState();
 }
@@ -228,6 +256,7 @@ export async function pairDevice(code: string, fetchFn: Fetch = fetch): Promise<
     return "unreachable";
   }
   if (res.ok) {
+    unpairedReason = null;
     setPairState("paired");
     return "paired";
   }
