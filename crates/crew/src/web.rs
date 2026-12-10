@@ -325,6 +325,9 @@ fn cert_domain_ok(status: &Value, name: &str) -> bool {
         .is_some_and(|a| a.iter().any(|d| d.as_str().is_some_and(|d| d.eq_ignore_ascii_case(name))))
 }
 
+/// The login Tailscale gives every tagged device.
+const TAGGED_LOGIN: &str = "tagged-devices";
+
 fn parse_status(v: &Value) -> Tailnet {
     let me = &v["Self"];
     let ips = me["TailscaleIPs"]
@@ -335,10 +338,16 @@ fn parse_status(v: &Value) -> Tailnet {
         .as_str()
         .map(|s| s.trim_end_matches('.').to_string())
         .filter(|s| !s.is_empty());
+    // A tagged Mac belongs to no person: Tailscale gives every tagged device
+    // one user, so "the same user" would be every tagged server and never
+    // the owner's phone. No owner: phones are not paired, and only a device
+    // token already given opens the API.
+    let tagged = me["Tags"].as_array().is_some_and(|t| !t.is_empty());
     let owner = me["UserID"]
         .as_u64()
         .map(|id| id.to_string())
-        .and_then(|id| v["User"][&id]["LoginName"].as_str().map(str::to_string));
+        .and_then(|id| v["User"][&id]["LoginName"].as_str().map(str::to_string))
+        .filter(|login| !tagged && login != TAGGED_LOGIN);
     Tailnet { ips, dns, owner }
 }
 
@@ -472,6 +481,9 @@ enum PeerCheck {
 /// stranger.
 fn owner_verdict(owner: Option<&str>, login: Option<&str>) -> PeerCheck {
     match (owner, login) {
+        // A tagged device is no person's, so never this Mac's user.
+        (_, Some(TAGGED_LOGIN)) => PeerCheck::No,
+        (Some(TAGGED_LOGIN), _) => PeerCheck::Unknown,
         (Some(owner), Some(login)) if owner == login => PeerCheck::Yes,
         (Some(_), Some(_)) => PeerCheck::No,
         _ => PeerCheck::Unknown,
@@ -2309,6 +2321,13 @@ mod tests {
         assert_eq!(t.dns.as_deref(), Some("mac.tail1.ts.net"));
         assert_eq!(t.owner.as_deref(), Some("ada@example.com"));
         assert_eq!(t.ips.len(), 2);
+        // A tagged Mac has no owner to compare phones with.
+        let tagged: Value = serde_json::from_str(
+            r#"{"Self":{"DNSName":"mac.tail1.ts.net.","TailscaleIPs":["100.111.145.71"],"UserID":2147455555,"Tags":["tag:server"]},
+                "User":{"2147455555":{"LoginName":"tagged-devices"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(parse_status(&tagged).owner, None);
     }
 
     #[test]
@@ -2764,6 +2783,10 @@ mod tests {
         assert_eq!(owner_verdict(Some("a@x"), None), PeerCheck::Unknown);
         assert_eq!(owner_verdict(None, Some("a@x")), PeerCheck::Unknown);
         assert_eq!(owner_verdict(None, None), PeerCheck::Unknown);
+        // A tagged peer is nobody's; a tagged owner vouches for nobody.
+        assert_eq!(owner_verdict(Some("a@x"), Some("tagged-devices")), PeerCheck::No);
+        assert_eq!(owner_verdict(Some("tagged-devices"), Some("tagged-devices")), PeerCheck::No);
+        assert_eq!(owner_verdict(Some("tagged-devices"), Some("a@x")), PeerCheck::Unknown);
         for (is_api, is_pair, paired) in [(false, false, false), (true, false, true), (true, true, true)] {
             assert!(admitted(PeerCheck::Yes, is_api, is_pair, paired));
             assert!(!admitted(PeerCheck::No, is_api, is_pair, paired));
