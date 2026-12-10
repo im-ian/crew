@@ -1114,6 +1114,38 @@ fn write_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A small file in the Crew home that only this daemon could have written:
+/// sealed with the key of `secrets.enc`, its name bound in, so neither a file
+/// a bot wrote nor another sealed file put in its place opens. `None` when
+/// there is none, or it does not open.
+pub fn read_sealed(name: &str) -> Option<Zeroizing<Vec<u8>>> {
+    let bytes = std::fs::read(crate::paths::home_dir().join(name)).ok()?;
+    let key = store_key(vault(), false).ok()?;
+    if bytes.len() < 12 {
+        return None;
+    }
+    let plain = Aes256Gcm::new_from_slice(&key[..])
+        .ok()?
+        .decrypt(
+            Nonce::from_slice(&bytes[..12]),
+            aes_gcm::aead::Payload { msg: &bytes[12..], aad: name.as_bytes() },
+        )
+        .ok()?;
+    Some(Zeroizing::new(plain))
+}
+
+/// Writes what [`read_sealed`] reads.
+pub fn write_sealed(name: &str, plain: &[u8]) -> anyhow::Result<()> {
+    let key = store_key(vault(), true)?;
+    let mut nonce = [0u8; 12];
+    random(&mut nonce)?;
+    let sealed = Aes256Gcm::new_from_slice(&key[..])
+        .map_err(|_| anyhow::anyhow!("secrets key"))?
+        .encrypt(Nonce::from_slice(&nonce), aes_gcm::aead::Payload { msg: plain, aad: name.as_bytes() })
+        .map_err(|_| anyhow::anyhow!("seal {name}"))?;
+    write_private(&crate::paths::home_dir().join(name), &[nonce.to_vec(), sealed].concat())
+}
+
 /// Where a sign-in with `name` keeps its session (cookies and storage, for
 /// Playwright's `storageState`): in the Crew home, outside any bot's
 /// folder, and deleted with the secret.

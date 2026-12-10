@@ -1839,6 +1839,216 @@ fn run_secret(
     }
 }
 
+/// How long `crew secret fill` waits for the user to let Crew sign in with
+/// new tools. That and the sign-in fit in the client's wait for `SecretRun`.
+const FILL_TRUST_WAIT: Duration = Duration::from_secs(8 * 60);
+
+fn fill_trust_wait() -> Duration {
+    #[cfg(test)]
+    {
+        TEST_TRUST_WAIT.with(|w| w.get())
+    }
+    #[cfg(not(test))]
+    {
+        FILL_TRUST_WAIT
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_TRUST_WAIT: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::from_secs(10)) };
+}
+
+/// The question of the card that asks it, in each language: only the user
+/// answers it, never a bot it is handed to.
+const FILL_TRUST_QUESTIONS: [&str; 2] = ["이 도구로 로그인할까요?", "Sign in with these tools?"];
+
+pub(crate) fn is_fill_trust_card(card: &crate::protocol::ChoiceCard) -> bool {
+    card.questions
+        .first()
+        .is_some_and(|q| FILL_TRUST_QUESTIONS.contains(&q.question.trim()))
+}
+
+/// A card asking the user to let Crew sign in with `tools`, and its answer.
+struct FillTrust {
+    agent: String,
+    tools: Vec<crate::secret_login::Tool>,
+    state: Mutex<TrustState>,
+    heard: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct TrustState {
+    /// `Some(true)`: the user let Crew use them (and they are pinned).
+    answer: Option<bool>,
+    /// `crew secret fill` calls waiting on it now. With none, an answer goes
+    /// to the bot as a message, so it knows to run it again.
+    waiting: usize,
+}
+
+/// Open tool cards, by card id.
+fn fill_trusts() -> &'static Mutex<HashMap<String, Arc<FillTrust>>> {
+    static TRUSTS: OnceLock<Mutex<HashMap<String, Arc<FillTrust>>>> = OnceLock::new();
+    TRUSTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// What the card shows of each tool: its role, path and hash, and whether
+/// it is new or changed since the user last let Crew use it.
+fn fill_trust_lines(tools: &[crate::secret_login::Tool], pinned: &[crate::secret_login::Tool], ko: bool) -> String {
+    tools
+        .iter()
+        .map(|t| {
+            let name = match (t.role.as_str(), ko) {
+                ("node", _) => "node",
+                ("playwright", _) => "Playwright",
+                ("browser", true) => "브라우저",
+                ("browser", false) => "Browser",
+                (other, _) => other,
+            };
+            let was = pinned.iter().find(|p| p.role == t.role);
+            let mark = match (was, ko) {
+                (Some(p), _) if p == t => "",
+                (Some(_), true) => " · 바뀜",
+                (Some(_), false) => " · changed",
+                (None, true) => " · 처음",
+                (None, false) => " · new",
+            };
+            format!("- **{name}**{mark}: `{}`\n  sha256 `{}`", t.path.display(), t.hash)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The tool card for `tools` in `agent`'s chat: one already open for the
+/// same tools, or a new one. An older one (other tools, or from before the
+/// daemon restarted, with nobody waiting on it) is closed first.
+fn fill_trust_card(
+    agent: &str,
+    host: &str,
+    tools: &[crate::secret_login::Tool],
+    pinned: &[crate::secret_login::Tool],
+) -> anyhow::Result<Arc<FillTrust>> {
+    let mut trusts = fill_trusts().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(open) = trusts.values().find(|t| t.agent == agent && t.tools == tools) {
+        return Ok(open.clone());
+    }
+    for card in crate::transcript::pending_choices(agent) {
+        if !is_fill_trust_card(&card) {
+            continue;
+        }
+        let reason = "the sign-in tools changed";
+        if crate::transcript::close_choice_by_bot(agent, &card.id, reason).is_some() {
+            if let Some(tx) = take_ask(&card.id) {
+                let _ = tx.send(Event::Error { message: reason.into() });
+            }
+        }
+        trusts.remove(&card.id);
+    }
+    let ko = paths::locale() == "ko";
+    let lines = fill_trust_lines(tools, pinned, ko);
+    let (title, about, hint, options) = if ko {
+        (
+            "secret fill · 로그인 도구 확인",
+            format!(
+                "`crew secret fill`로 {host}에 로그인하려고 해요. Crew는 아이디와 비밀번호를 아래 프로그램에 넘겨요. 봇도 바꿀 수 있는 폴더에 있어서, 처음 쓰거나 바뀌었을 때 확인을 받아요."
+            ),
+            format!("{lines}\n\n직접 설치한 게 맞으면 믿고 쓰세요. 이 해시로 고정하고, 바뀌면 다시 물어요."),
+            vec![
+                "믿고 쓰기: 이 해시로 고정하고 로그인해요".to_string(),
+                "쓰지 않기: 로그인하지 않아요".to_string(),
+            ],
+        )
+    } else {
+        (
+            "secret fill · Sign-in tools",
+            format!(
+                "`crew secret fill` wants to sign in to {host}. Crew hands the id and password to the programs below. They are in folders a bot can change too, so Crew asks the first time and whenever one changes."
+            ),
+            format!("{lines}\n\nIf you installed these yourself, trust them. Crew pins these hashes and asks again if one changes."),
+            vec![
+                "Trust: pin these hashes and sign in".to_string(),
+                "Don't: no sign-in".to_string(),
+            ],
+        )
+    };
+    let ask = AskQuestion {
+        question: FILL_TRUST_QUESTIONS[usize::from(!ko)].to_string(),
+        options,
+        hint: Some(hint),
+        ..Default::default()
+    };
+    let (card_id, rx) = start_titled_ask(agent, &[ask], Some(title.to_string()), Some(about))?;
+    let trust = Arc::new(FillTrust {
+        agent: agent.to_string(),
+        tools: tools.to_vec(),
+        state: Mutex::new(TrustState::default()),
+        heard: std::sync::Condvar::new(),
+    });
+    trusts.insert(card_id.clone(), trust.clone());
+    drop(trusts);
+    let waiter = trust.clone();
+    std::thread::spawn(move || {
+        let ev = rx.blocking_recv();
+        // Picked by the user: the first option, on a card no bot answered.
+        let trusted = matches!(ev, Ok(Event::Answered { .. }))
+            && crate::transcript::choice_by_id(&card_id).is_some_and(|(_, _, card)| {
+                card.answered_by.is_none()
+                    && card.questions.first().is_some_and(|q| {
+                        q.options.first().is_some_and(|o| q.selected == [o.id.clone()])
+                    })
+            });
+        let trusted = trusted
+            && match crate::secret_login::pin_tools(&waiter.tools) {
+                Ok(()) => true,
+                Err(err) => {
+                    eprintln!("[crew] secret fill tools: {err:#}");
+                    false
+                }
+            };
+        if let Ok(mut trusts) = fill_trusts().lock() {
+            trusts.remove(&card_id);
+        }
+        let mut state = waiter.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.answer = Some(trusted);
+        let nobody = state.waiting == 0;
+        drop(state);
+        waiter.heard.notify_all();
+        if nobody {
+            if let Ok(ev) = ev {
+                late_answer(&waiter.agent, &card_id, ev);
+            }
+        }
+    });
+    Ok(trust)
+}
+
+/// `crew secret fill` signs in only with tools the user let it use. New or
+/// changed ones are shown on a card in the bot's chat, and the fill waits
+/// for the answer.
+fn confirm_fill_tools(agent: &str, host: &str, tools: &[crate::secret_login::Tool]) -> anyhow::Result<()> {
+    let pinned = crate::secret_login::pinned_tools();
+    if crate::secret_login::unpinned(tools, &pinned).is_empty() {
+        return Ok(());
+    }
+    let trust = fill_trust_card(agent, host, tools, &pinned)?;
+    let mut state = trust.state.lock().unwrap_or_else(|e| e.into_inner());
+    state.waiting += 1;
+    let (mut state, _) = trust
+        .heard
+        .wait_timeout_while(state, fill_trust_wait(), |s| s.answer.is_none())
+        .unwrap_or_else(|e| e.into_inner());
+    state.waiting -= 1;
+    match state.answer {
+        Some(true) => Ok(()),
+        Some(false) => anyhow::bail!(
+            "the user did not let Crew sign in with these tools (node, Playwright, browser), so nothing was typed"
+        ),
+        None => anyhow::bail!(
+            "the user has not yet said on the card in your chat whether Crew may sign in with these tools. Their answer comes to you as a message; run crew secret fill again once they trust them"
+        ),
+    }
+}
+
 /// `crew secret fill`: sign in to a site in a headless browser with a
 /// login's id and password, keep the session for the bot, and say how it
 /// went in its chat by the site and id.
@@ -1865,6 +2075,8 @@ fn run_fill(agent: &str, args: &[String], with: Option<&str>, user: Option<&str>
         );
     }
     let pw = find_playwright()?;
+    let tools = crate::secret_login::toolchain(&pw)?;
+    confirm_fill_tools(agent, &plan.host, &tools)?;
     let account = crate::secrets::read_store(|s| s.all_accounts())
         .into_iter()
         .find(|a| a.pass_name == pass_name && a.scope == info.scope);
@@ -2508,6 +2720,9 @@ fn hand_off_choice(agent: &str, message_id: &str, to: &str, note: &str) -> anyho
     if card.state != crate::protocol::ChoiceState::Pending {
         anyhow::bail!("that card is no longer waiting");
     }
+    if is_fill_trust_card(&card) && !to.trim().is_empty() {
+        anyhow::bail!("only you can let Crew sign in with these tools");
+    }
     let to = to.trim();
     let was = card.handed_to.clone();
     let asker = bot_name(agent);
@@ -2763,6 +2978,9 @@ fn answer_as(
     };
     if card.state != crate::protocol::ChoiceState::Pending || card.handed_to.as_deref() != Some(from) {
         anyhow::bail!("that card was not handed to you");
+    }
+    if is_fill_trust_card(&card) {
+        anyhow::bail!("only the user answers the card about the sign-in tools");
     }
     let asker = bot_name(&agent);
     if let Some(reason) = decline {
@@ -12015,6 +12233,78 @@ fi"#,
             assert_eq!((card.delivery, card.answer_row), (None, None));
             assert!(crate::transcript::messages(&bot).iter().all(|m| m.id != row));
             remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// `crew secret fill` asks the user, on a card that shows each tool's path
+    /// and hash, before it signs in with tools it has not been let use; a
+    /// yes pins them, a change asks again, a no types nothing.
+    #[test]
+    fn a_fill_signs_in_only_with_tools_the_user_let_it_use() {
+        paths::testing::with_home("fill-tools", || {
+            let bot = test_id("filltools");
+            let helper = test_id("filltools-help");
+            fake_bot(&bot, "");
+            fake_bot(&helper, "");
+            let tool = |role: &str, hash: &str| crate::secret_login::Tool {
+                role: role.into(),
+                path: PathBuf::from(format!("/opt/{role}")),
+                hash: hash.into(),
+            };
+            let tools = vec![tool("node", "n1"), tool("playwright", "p1"), tool("browser", "b1")];
+            let open_card = |bot: &str| {
+                crate::transcript::messages(bot).into_iter().rev().find(|m| {
+                    m.choice.as_ref().is_some_and(|c| {
+                        is_fill_trust_card(c) && c.state == crate::protocol::ChoiceState::Pending
+                    })
+                })
+            };
+            let fill = |tools: Vec<crate::secret_login::Tool>| {
+                let bot = bot.clone();
+                std::thread::spawn(move || confirm_fill_tools(&bot, "github.com", &tools))
+            };
+            let pick = |row: &str, option: &str| {
+                answer_choice(&bot, row, vec![vec![option.into()]], vec![], vec![], false, vec![], vec![]).unwrap();
+            };
+
+            let filling = fill(tools.clone());
+            eventually(Duration::from_secs(10), "no card about the tools", || open_card(&bot).is_some());
+            let row = open_card(&bot).unwrap();
+            let hint = row.choice.as_ref().unwrap().questions[0].hint.clone().unwrap();
+            assert!(hint.contains("`/opt/node`") && hint.contains("sha256 `n1`"), "{hint}");
+            assert!(hint.contains("**브라우저** · 처음"), "{hint}");
+            assert!(hand_off_choice(&bot, &row.id, &helper, "").is_err(), "a bot may answer it");
+            pick(&row.id, "A");
+            filling.join().unwrap().unwrap();
+            assert_eq!(crate::secret_login::pinned_tools(), tools);
+            confirm_fill_tools(&bot, "github.com", &tools).unwrap();
+            assert!(open_card(&bot).is_none(), "asked again about pinned tools");
+
+            // The browser changed: asked again, and a no signs in with nothing.
+            let mut changed = tools.clone();
+            changed[2].hash = "b2".into();
+            let filling = fill(changed.clone());
+            eventually(Duration::from_secs(10), "no card about the change", || open_card(&bot).is_some());
+            let row = open_card(&bot).unwrap();
+            let hint = row.choice.as_ref().unwrap().questions[0].hint.clone().unwrap();
+            assert!(hint.contains("**브라우저** · 바뀜") && hint.contains("**node**: "), "{hint}");
+            pick(&row.id, "B");
+            assert!(filling.join().unwrap().is_err());
+            assert_eq!(crate::secret_login::pinned_tools(), tools, "a no pinned the change");
+
+            // Not answered in time: the fill stops, the card stays, and a
+            // later yes still pins them.
+            TEST_TRUST_WAIT.with(|w| w.set(Duration::from_millis(200)));
+            let gave_up = confirm_fill_tools(&bot, "github.com", &changed).unwrap_err();
+            TEST_TRUST_WAIT.with(|w| w.set(Duration::from_secs(10)));
+            assert!(gave_up.to_string().contains("has not yet said"), "{gave_up}");
+            let row = open_card(&bot).expect("the card closed");
+            pick(&row.id, "A");
+            eventually(Duration::from_secs(10), "a late yes was not pinned", || {
+                crate::secret_login::pinned_tools() == changed
+            });
+            remove_agent(&bot).unwrap();
+            remove_agent(&helper).unwrap();
         });
     }
 
