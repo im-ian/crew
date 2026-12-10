@@ -3,12 +3,13 @@ import { createPortal } from "react-dom";
 import { useLocale } from "../LocaleContext";
 import { api } from "../api";
 import type { MessageKey, TFn } from "../i18n";
-import { Gauge } from "../icons";
+import { Gauge, RotateCw } from "../icons";
 import {
   agoLabel,
   anyWarn,
   usageClis,
   usageColumns,
+  usageLabel,
   usageRows,
   type UsageRow,
 } from "../planUsage";
@@ -41,6 +42,11 @@ export function PlanUsageButton({ agents }: { agents: AgentInfo[] }) {
   const [open, setOpen] = useState(false);
   const btn = useRef<HTMLButtonElement>(null);
   const hide = useRef<number | undefined>(undefined);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState("");
+  /** The CLIs asked about now: a refresh for others that ends late is dropped. */
+  const keyRef = useRef(key);
+  keyRef.current = key;
 
   useEffect(() => {
     if (!key) {
@@ -69,6 +75,29 @@ export function PlanUsageButton({ agents }: { agents: AgentInfo[] }) {
 
   useEffect(() => () => window.clearTimeout(hide.current), []);
 
+  /** Ask every CLI again now. One that could not be asked keeps its last
+      reading, and is named in a short line. */
+  const refresh = () => {
+    if (refreshing) return;
+    const asked = key;
+    setRefreshing(true);
+    setRefreshError("");
+    api
+      .refreshPlanUsage(asked.split(","))
+      .then((r) => {
+        if (keyRef.current !== asked) return;
+        setUsage(r.usage);
+        setNow(Date.now());
+        if (r.failed.length) {
+          setRefreshError(t("usage.refreshFailed", { clis: r.failed.map(usageLabel).join(", ") }));
+        }
+      })
+      .catch(() => {
+        if (keyRef.current === asked) setRefreshError(t("usage.refreshError"));
+      })
+      .finally(() => setRefreshing(false));
+  };
+
   if (!key) return null;
   const rows = usageRows(usage, now, t);
   const show = () => {
@@ -95,6 +124,7 @@ export function PlanUsageButton({ agents }: { agents: AgentInfo[] }) {
         onBlur={later}
         onClick={() => {
           setHover(false);
+          setRefreshError("");
           setOpen(true);
         }}
       >
@@ -119,8 +149,31 @@ export function PlanUsageButton({ agents }: { agents: AgentInfo[] }) {
             document.body,
           )
         : null}
-      <Modal open={open} title={t("usage.detailTitle")} onClose={() => setOpen(false)} className="plan-usage-modal">
+      <Modal
+        open={open}
+        title={t("usage.detailTitle")}
+        onClose={() => setOpen(false)}
+        className="plan-usage-modal"
+        aside={
+          <button
+            type="button"
+            className="dialog-help plan-usage-refresh"
+            title={refreshing ? t("usage.refreshing") : t("usage.refreshLabel")}
+            aria-label={refreshing ? t("usage.refreshing") : t("usage.refreshLabel")}
+            aria-busy={refreshing}
+            disabled={refreshing}
+            onClick={refresh}
+          >
+            <RotateCw size={18} className={refreshing ? "spin" : undefined} aria-hidden="true" />
+          </button>
+        }
+      >
         <PlanUsageDetail rows={rows} now={now} t={t} locale={locale} />
+        {refreshError ? (
+          <p role="alert" className="plan-usage-error">
+            {refreshError}
+          </p>
+        ) : null}
         <div className="actions">
           <button type="button" className="primary" onClick={() => setOpen(false)}>
             {t("usage.close")}

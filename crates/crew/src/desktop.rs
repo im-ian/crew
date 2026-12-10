@@ -519,6 +519,13 @@ pub(crate) fn plan_usage(clis: Vec<String>) -> Vec<crate::usage::PlanUsage> {
     crate::usage::snapshot(&clis)
 }
 
+/// The usage window's refresh: each CLI is asked again now, which runs it,
+/// so off the main thread.
+#[tauri::command(async)]
+pub(crate) fn refresh_plan_usage(clis: Vec<String>) -> crate::usage::Refreshed {
+    crate::usage::refresh(&clis)
+}
+
 #[tauri::command]
 pub(crate) fn list_groups() -> Result<Vec<SidebarGroup>, String> {
     crate::groups::load().map_err(|e| e.to_string())
@@ -2007,6 +2014,7 @@ pub fn run() -> anyhow::Result<()> {
             restore_group,
             delete_archived_group,
             plan_usage,
+            refresh_plan_usage,
             list_models,
             get_fallback_ais,
             set_fallback_ais,

@@ -6,6 +6,12 @@
 //! the log was trimmed or removed. Codex
 //! writes its windows to each session file, which are read as is. Antigravity
 //! prints a report on `agy -p /usage`, which is run at most every few minutes.
+//!
+//! The user can ask for the numbers now ([`refresh`]): Claude prints its own
+//! on `claude -p /usage`, Codex answers `account/rateLimits/read` in its app
+//! server, and Antigravity runs its report again. None of these spends a
+//! model request. Grok has no way to be asked without one, so its log is read
+//! again.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -128,6 +134,288 @@ pub fn snapshot(clis: &[String]) -> Vec<PlanUsage> {
         out.extend(usage);
     }
     out
+}
+
+/// What [`refresh`] brought back: every CLI's reading, as [`snapshot`] gives
+/// them, and the CLIs that could not be asked again (their last reading stays).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Refreshed {
+    pub usage: Vec<PlanUsage>,
+    pub failed: Vec<String>,
+}
+
+/// How long one CLI may take to answer a refresh.
+const LIVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The user asked for the numbers now: each CLI is asked again, all at once,
+/// and what it says is kept as its latest reading.
+pub fn refresh(clis: &[String]) -> Refreshed {
+    let mut asked: Vec<&str> = Vec::new();
+    for cli in clis.iter().map(|c| c.trim()) {
+        if !cli.is_empty() && !asked.contains(&cli) {
+            asked.push(cli);
+        }
+    }
+    let failed = std::thread::scope(|scope| {
+        let runs: Vec<_> = asked
+            .iter()
+            .map(|cli| {
+                let cli = *cli;
+                scope.spawn(move || {
+                    let fresh = match cli {
+                        "claude" => fetch_claude().map(|u| keep(&claude_store(), &u)),
+                        "codex" => fetch_codex().map(|u| keep(&codex_store(), &u)),
+                        "agy" => run_agy_usage()
+                            .and_then(|v| parse_agy_report(&v, now()))
+                            .map(|u| keep(&agy_store(), &u)),
+                        // Asked only by a model turn: its log is read again below.
+                        _ => Some(()),
+                    };
+                    fresh.is_none().then(|| cli.to_string())
+                })
+            })
+            .collect();
+        runs.into_iter().filter_map(|r| r.join().ok().flatten()).collect()
+    });
+    Refreshed { usage: snapshot(clis), failed }
+}
+
+/// A reading kept as the CLI's latest, written whole or not at all.
+fn keep(path: &Path, usage: &PlanUsage) {
+    let Ok(text) = serde_json::to_string(usage) else {
+        return;
+    };
+    let tmp = path.with_extension("json.tmp");
+    if fs::write(&tmp, text).is_ok() {
+        let _ = fs::rename(&tmp, path);
+    }
+}
+
+/// Runs a CLI in a throwaway folder and gives back what it printed, or
+/// nothing when it failed or ran past `limit`. `input` goes to its stdin,
+/// which stays open until it ends or `done` says the output is enough.
+fn run_live(
+    mut cmd: std::process::Command,
+    input: &str,
+    limit: std::time::Duration,
+    done: impl Fn(&str) -> bool,
+) -> Option<String> {
+    use std::io::{BufRead, Write};
+    use std::process::Stdio;
+    static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("crew-usage-{}-{n}", std::process::id()));
+    fs::create_dir_all(&dir).ok()?;
+    let child = cmd
+        .current_dir(&dir)
+        .env("PATH", crate::paths::enriched_path())
+        .env("BROWSER", "/usr/bin/false")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn();
+    let Ok(mut child) = child else {
+        let _ = fs::remove_dir_all(&dir);
+        return None;
+    };
+    let mut stdin = child.stdin.take();
+    if let Some(w) = stdin.as_mut() {
+        let _ = w.write_all(input.as_bytes());
+        let _ = w.flush();
+    }
+    if input.is_empty() {
+        stdin = None;
+    }
+    let stdout = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stdout).lines() {
+            match line {
+                Ok(line) => {
+                    if tx.send(Some(line)).is_err() {
+                        return;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        let _ = tx.send(None);
+    });
+    let deadline = std::time::Instant::now() + limit;
+    let mut out = String::new();
+    let mut ended = false;
+    while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+        match rx.recv_timeout(left) {
+            Ok(Some(line)) => {
+                out.push_str(&line);
+                out.push('\n');
+                if done(&out) {
+                    break;
+                }
+            }
+            Ok(None) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                ended = true;
+                break;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+        }
+    }
+    drop(stdin);
+    let ok = if ended {
+        child.wait().is_ok_and(|s| s.success())
+    } else {
+        let _ = child.kill();
+        let _ = child.wait();
+        done(&out)
+    };
+    let _ = fs::remove_dir_all(&dir);
+    ok.then_some(out)
+}
+
+/// `claude -p /usage` prints the plan without a model request. Its reset
+/// times are written in the zone it runs in, so it runs in UTC.
+fn fetch_claude() -> Option<PlanUsage> {
+    let mut cmd = std::process::Command::new(crate::paths::resolve_program("claude"));
+    cmd.args(["-p", "/usage", "--output-format", "json", "--setting-sources", "", "--no-session-persistence"])
+        .env("TZ", "UTC");
+    let out = run_live(cmd, "", LIVE_TIMEOUT, |_| false)?;
+    let v: Value = serde_json::from_str(out.trim()).ok()?;
+    if v.get("is_error").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    parse_claude_usage(v.get("result")?.as_str()?, now())
+}
+
+/// The lines of `/usage` Crew reads: `Current session: 12% used · resets
+/// 3pm (UTC)` and `Current week (all models): 21% used · resets Dec 17 at
+/// 1am (UTC)`. A week of one model alone is left out.
+fn parse_claude_usage(text: &str, now: i64) -> Option<PlanUsage> {
+    let mut windows = Vec::new();
+    for line in text.lines().map(str::trim) {
+        let minutes = if line.starts_with("Current session") {
+            FIVE_HOURS
+        } else if line.starts_with("Current week (all models)") || line.starts_with("Current week:") {
+            WEEK
+        } else {
+            continue;
+        };
+        let Some((_, rest)) = line.split_once(':') else {
+            continue;
+        };
+        let Some((percent, after)) = rest.split_once("% used") else {
+            continue;
+        };
+        let Ok(used) = percent.trim().parse::<f64>() else {
+            continue;
+        };
+        let resets_at = after
+            .split_once("resets ")
+            .and_then(|(_, when)| when.strip_suffix("(UTC)"))
+            .and_then(|when| parse_reset_utc(when.trim(), now));
+        windows.push(Window::new(used, resets_at, minutes));
+    }
+    PlanUsage::of("claude", windows, Some(now), Vec::new())
+}
+
+/// `Dec 17 at 1am`, `Dec 17, 2027 at 1:30pm`, `3pm`: the next such moment,
+/// in UTC, from `now`.
+fn parse_reset_utc(when: &str, now: i64) -> Option<i64> {
+    let (date, time) = match when.rsplit_once(" at ") {
+        Some((d, t)) => (Some(d.trim()), t.trim()),
+        None => (None, when.trim()),
+    };
+    let (clock, pm) = if let Some(c) = time.strip_suffix("pm") {
+        (c, true)
+    } else {
+        (time.strip_suffix("am")?, false)
+    };
+    let (h, m) = match clock.split_once(':') {
+        Some((h, m)) => (h.parse::<i64>().ok()?, m.parse::<i64>().ok()?),
+        None => (clock.parse::<i64>().ok()?, 0),
+    };
+    if !(1..=12).contains(&h) || !(0..60).contains(&m) {
+        return None;
+    }
+    let secs = ((h % 12) + if pm { 12 } else { 0 }) * 3600 + m * 60;
+    let today = now.div_euclid(86_400);
+    let Some(date) = date else {
+        let at = today * 86_400 + secs;
+        return Some(if at < now { at + 86_400 } else { at });
+    };
+    let (md, year) = match date.split_once(',') {
+        Some((md, y)) => (md.trim(), Some(y.trim().parse::<i64>().ok()?)),
+        None => (date, None),
+    };
+    let (mon, day) = md.split_once(' ')?;
+    let month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        .iter()
+        .position(|n| mon.starts_with(n))? as i64
+        + 1;
+    let day: i64 = day.trim().parse().ok()?;
+    let this_year = {
+        // The civil year of `today`, by trying the years around it.
+        let mut y = 1970 + today / 365;
+        while days_from_civil(y, 1, 1) > today {
+            y -= 1;
+        }
+        while days_from_civil(y + 1, 1, 1) <= today {
+            y += 1;
+        }
+        y
+    };
+    let at = |y: i64| days_from_civil(y, month, day) * 86_400 + secs;
+    Some(match year {
+        Some(y) => at(y),
+        // A reset is ahead: a date already past this year is next year's.
+        None if at(this_year) < now - 86_400 => at(this_year + 1),
+        None => at(this_year),
+    })
+}
+
+fn codex_store() -> PathBuf {
+    crate::paths::home_dir().join("plan-usage-codex.json")
+}
+
+/// Codex's app server answers `account/rateLimits/read` from the account,
+/// without a model request.
+fn fetch_codex() -> Option<PlanUsage> {
+    let mut cmd = std::process::Command::new(crate::paths::resolve_program("codex"));
+    cmd.arg("app-server");
+    let input = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"crew","version":"1"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"initialized"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"account/rateLimits/read"}"#,
+        "",
+    ]
+    .join("\n");
+    let answered = |out: &str| out.lines().any(|l| l.contains(r#""id":2"#));
+    let out = run_live(cmd, &input, LIVE_TIMEOUT, answered)?;
+    let reply = out
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|v| v.get("id").and_then(Value::as_i64) == Some(2))?;
+    parse_codex_limits(reply.pointer("/result/rateLimits")?, now())
+}
+
+/// `{primary, secondary}`, each `{usedPercent, windowDurationMins, resetsAt}`.
+fn parse_codex_limits(limits: &Value, now: i64) -> Option<PlanUsage> {
+    let mut windows = Vec::new();
+    for (key, minutes_by_default) in [("primary", FIVE_HOURS), ("secondary", WEEK)] {
+        let Some(w) = limits.get(key).filter(|w| w.is_object()) else {
+            continue;
+        };
+        let Some(used) = w.get("usedPercent").and_then(Value::as_f64) else {
+            continue;
+        };
+        let minutes = w
+            .get("windowDurationMins")
+            .and_then(Value::as_f64)
+            .filter(|m| *m > 0.0)
+            .map_or(minutes_by_default, |m| m as u32);
+        windows.push(Window::new(used, w.get("resetsAt").and_then(Value::as_f64).map(|s| s as i64), minutes));
+    }
+    PlanUsage::of("codex", windows, Some(now), Vec::new())
 }
 
 fn claude_store() -> PathBuf {
@@ -427,6 +715,18 @@ fn parse_grok_line(v: &Value) -> Option<PlanUsage> {
 /// Codex writes its windows into each session's `token_count` events. The
 /// newest session that has them is the latest reading.
 fn codex_usage() -> Option<PlanUsage> {
+    let session = codex_session_usage();
+    // A refresh asked the account itself; the newer of the two shows.
+    let asked = fs::read_to_string(codex_store())
+        .ok()
+        .and_then(|text| serde_json::from_str::<PlanUsage>(&text).ok());
+    match (session, asked) {
+        (Some(a), Some(b)) => Some(if b.captured_at > a.captured_at { b } else { a }),
+        (a, b) => a.or(b),
+    }
+}
+
+fn codex_session_usage() -> Option<PlanUsage> {
     let root = codex_home()?;
     let mut files = Vec::new();
     collect_jsonl(&root.join("sessions"), 4, &mut files);
@@ -518,12 +818,7 @@ fn agy_usage() -> Option<PlanUsage> {
     }
     match run_agy_usage().and_then(|v| parse_agy_report(&v, now())) {
         Some(fresh) => {
-            if let Ok(text) = serde_json::to_string(&fresh) {
-                let tmp = agy_store().with_extension("json.tmp");
-                if fs::write(&tmp, text).is_ok() {
-                    let _ = fs::rename(&tmp, agy_store());
-                }
-            }
+            keep(&agy_store(), &fresh);
             Some(fresh)
         }
         None => kept,
@@ -729,6 +1024,102 @@ fn user_home() -> Option<PathBuf> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// 2026-12-10 08:48:00 UTC.
+    const DEC10: i64 = 1_796_892_480;
+
+    #[test]
+    fn claudes_usage_report_is_read_line_by_line() {
+        let text = "You are currently using your subscription to power your Claude Code usage\n\n\
+            Current session: 12% used · resets 3pm (UTC)\n\
+            Current week (all models): 21% used · resets Dec 17 at 1am (UTC)\n\
+            Current week (Fable): 0% used · resets Dec 17 at 1am (UTC)\n\n\
+            Last 24h · 8525 requests · 135 sessions\n  96%  Run fewer sessions at once\n";
+        let u = parse_claude_usage(text, DEC10).unwrap();
+        assert_eq!(u.captured_at, Some(DEC10));
+        assert_eq!(u.windows.len(), 2, "{u:?}");
+        let session = u.window(FIVE_HOURS).unwrap();
+        assert_eq!(session.used_percent, 12.0);
+        assert_eq!(session.resets_at, Some(days_from_civil(2026, 12, 10) * 86_400 + 15 * 3600));
+        let week = u.window(WEEK).unwrap();
+        assert_eq!(week.used_percent, 21.0);
+        assert_eq!(week.resets_at, Some(days_from_civil(2026, 12, 17) * 86_400 + 3600));
+        assert!(parse_claude_usage("Not logged in · Please run /login", DEC10).is_none());
+    }
+
+    #[test]
+    fn a_reset_time_is_the_next_one_ahead() {
+        let day = |y, m, d| days_from_civil(y, m, d) * 86_400;
+        // Earlier today has passed: it is tomorrow's.
+        assert_eq!(parse_reset_utc("8am", DEC10), Some(day(2026, 12, 11) + 8 * 3600));
+        assert_eq!(parse_reset_utc("12:30pm", DEC10), Some(day(2026, 12, 10) + 12 * 3600 + 1800));
+        assert_eq!(parse_reset_utc("12am", DEC10), Some(day(2026, 12, 11)));
+        // A date already gone this year is next year's.
+        assert_eq!(parse_reset_utc("Jan 3 at 9pm", DEC10), Some(day(2027, 1, 3) + 21 * 3600));
+        assert_eq!(parse_reset_utc("Jan 3, 2028 at 9pm", DEC10), Some(day(2028, 1, 3) + 21 * 3600));
+        assert_eq!(parse_reset_utc("tomorrow", DEC10), None);
+        assert_eq!(parse_reset_utc("13pm", DEC10), None);
+    }
+
+    #[test]
+    fn codexs_app_server_answer_is_its_windows() {
+        let limits = json!({
+            "primary": {"usedPercent": 100, "windowDurationMins": 43200, "resetsAt": 1798939499},
+            "secondary": null,
+            "planType": "go"
+        });
+        let u = parse_codex_limits(&limits, DEC10).unwrap();
+        assert_eq!(u.windows, vec![Window::new(100.0, Some(1798939499), 43200)]);
+        assert_eq!(u.captured_at, Some(DEC10));
+        assert!(parse_codex_limits(&json!({"primary": null}), DEC10).is_none());
+    }
+
+    /// What a refresh asked of Codex shows until a session says something newer.
+    #[test]
+    fn codex_shows_the_newer_of_its_sessions_and_a_refresh() {
+        crate::paths::testing::with_home("usage-codex", || {
+            let codex = crate::paths::home_dir().join("codex");
+            std::fs::create_dir_all(codex.join("sessions/2026/12/10")).unwrap();
+            std::env::set_var("CODEX_HOME", &codex);
+            let line = json!({"timestamp": "2026-12-10T08:00:00Z", "payload": {"rate_limits": {"primary": {"used_percent": 40.0, "window_minutes": 300}}}});
+            std::fs::write(codex.join("sessions/2026/12/10/a.jsonl"), format!("{line}\n")).unwrap();
+            assert_eq!(codex_usage().unwrap().windows[0].used_percent, 40.0);
+            keep(&codex_store(), &PlanUsage::of("codex", vec![Window::new(55.0, None, 300)], Some(DEC10), Vec::new()).unwrap());
+            assert_eq!(codex_usage().unwrap().windows[0].used_percent, 55.0);
+            keep(&codex_store(), &PlanUsage::of("codex", vec![Window::new(5.0, None, 300)], Some(1), Vec::new()).unwrap());
+            assert_eq!(codex_usage().unwrap().windows[0].used_percent, 40.0, "an older refresh won");
+            std::env::remove_var("CODEX_HOME");
+        });
+    }
+
+    /// A CLI Crew cannot ask (or one not there) is said to have failed, and
+    /// Grok, which has no way to be asked, is read again instead.
+    #[test]
+    fn a_refresh_names_the_clis_it_could_not_ask() {
+        crate::paths::testing::with_home("usage-refresh", || {
+            let r = refresh(&["grok".into(), "grok".into(), "nobody".into(), " ".into()]);
+            assert!(r.failed.is_empty(), "{r:?}");
+        });
+    }
+
+    /// The CLIs on this Mac asked for real: `CREW_LIVE_USAGE=claude,codex,agy`.
+    #[test]
+    fn a_live_refresh_asks_each_cli() {
+        let Ok(list) = std::env::var("CREW_LIVE_USAGE") else {
+            return;
+        };
+        let clis: Vec<String> = list.split(',').map(str::to_string).collect();
+        crate::paths::testing::with_home("usage-live", || {
+            let started = std::time::Instant::now();
+            let r = refresh(&clis);
+            eprintln!("refresh in {:?}: {r:#?}", started.elapsed());
+            assert!(r.failed.is_empty(), "{r:?}");
+            for cli in &clis {
+                let u = r.usage.iter().find(|u| &u.cli == cli).expect("no reading");
+                assert!(u.captured_at.unwrap() > now() - 120, "{cli} is not fresh: {u:?}");
+            }
+        });
+    }
 
     /// A reading kept before windows carried their length still shows.
     #[test]

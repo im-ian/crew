@@ -11,6 +11,11 @@ const LABELS: Record<string, string> = {
   agy: "Antigravity",
 };
 
+/** How the usage window names a CLI. */
+export function usageLabel(cli: string): string {
+  return LABELS[cli] ?? cli;
+}
+
 /** A window this full shows as a warning. */
 export const WARN_PERCENT = 80;
 

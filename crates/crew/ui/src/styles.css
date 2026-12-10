@@ -528,6 +528,9 @@ html.peek-resizing * {
 .plan-usage-line.warn .plan-usage-meter > span { background: var(--blocked); }
 .plan-usage-line-sub { font-size: 11px; color: var(--faint); min-height: 1em; }
 .plan-usage-source, .plan-usage-note { margin: 0; font-size: 11px; color: var(--faint); }
+/* Over `.dialog p`, which would grey it out. */
+.dialog .plan-usage-error { margin: var(--space-12, 12px) 0 0; font-size: 12px; color: var(--blocked); }
+.plan-usage-refresh:disabled { cursor: progress; opacity: 1; }
 .plan-usage {
   flex-shrink: 0;
   display: grid;
