@@ -468,6 +468,7 @@ html.peek-resizing * {
 .archived-acts .ghost.sm { padding: 3px 8px; font-size: var(--text-xs); }
 .ghost.danger-text { color: var(--blocked); }
 .confirm-working { color: var(--blocked); font-weight: 600; }
+.confirm-note { color: var(--muted); }
 .rail-foot {
   flex-shrink: 0;
   display: flex;
