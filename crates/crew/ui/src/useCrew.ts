@@ -2290,8 +2290,6 @@ export function useCrew() {
       ? {
           bot: agents.find((a) => a.id === leadMove.id)?.name ?? leadMove.id,
           from: leadLeft(groups, leadMove.kind, leadMove.id, leadMove.to)?.name ?? "",
-          to: leadMove.to ? (groups.find((g) => g.id === leadMove.to)?.name ?? null) : null,
-          newGroup: leadMove.newGroup,
         }
       : null,
     confirmLeadMove,

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { useT } from "../LocaleContext";
+import { useLocale } from "../LocaleContext";
+import { koTopic } from "../koParticle";
 import type { ConfirmKind } from "../types";
 import { Modal } from "./Modal";
 
@@ -16,9 +17,8 @@ type Props = {
   archiving?: { name: string; bots: number; routines: number; working: number } | null;
   /** The archived group being deleted for good. */
   deleting?: { name: string; bots: number } | null;
-  /** A group's lead being moved out of it: `to` is the group it goes to,
-      null when it leaves every group or goes to a new one (`newGroup`). */
-  movingLead?: { bot: string; from: string; to: string | null; newGroup: boolean } | null;
+  /** A group's lead being moved out of it, and the group it leads. */
+  movingLead?: { bot: string; from: string } | null;
 };
 
 export function ConfirmDialog({
@@ -32,7 +32,7 @@ export function ConfirmDialog({
   deleting = null,
   movingLead = null,
 }: Props) {
-  const t = useT();
+  const { locale, t } = useLocale();
   const [drop, setDrop] = useState(false);
 
   useEffect(() => {
@@ -44,6 +44,8 @@ export function ConfirmDialog({
   let ok = t("confirm.reset.ok");
   let okClass = "primary";
   let showToggle = true;
+  /** A short second line under the body. */
+  let note = "";
 
   if (kind === "remove") {
     title = t("confirm.remove.title");
@@ -78,15 +80,13 @@ export function ConfirmDialog({
     okClass = "danger";
     showToggle = false;
   } else if (kind === "move-lead") {
-    const vars = { bot: movingLead?.bot ?? "", from: movingLead?.from ?? "", to: movingLead?.to ?? "" };
-    const out = !movingLead?.newGroup && !movingLead?.to;
+    const bot = movingLead?.bot ?? "";
+    const group = movingLead?.from ?? "";
     title = t("confirm.moveLead.title");
-    body = movingLead?.newGroup
-      ? t("confirm.moveLead.bodyNew", vars)
-      : out
-        ? t("confirm.moveLead.bodyOut", vars)
-        : t("confirm.moveLead.bodyTo", vars);
-    ok = out ? t("confirm.moveLead.out") : t("confirm.moveLead.ok");
+    // Korean puts the name's own 은/는 on it: "설계자는", "디자인팀은".
+    body = t("confirm.moveLead.body", { bot: locale === "ko" ? koTopic(bot) : bot, group });
+    note = t("confirm.moveLead.note", { group });
+    ok = t("confirm.moveLead.ok");
     showToggle = false;
   } else if (kind === "remove-group") {
     title = t("confirm.removeGroup.title");
@@ -99,6 +99,7 @@ export function ConfirmDialog({
   return (
     <Modal open={open} title={title} onClose={onCancel} closeButton={false}>
       <p>{body}</p>
+      {note ? <p className="confirm-note">{note}</p> : null}
       {kind === "archive-group" && archiving && archiving.working > 0 ? (
         <p role="alert" className="confirm-working">
           {t("confirm.archiveGroup.working", { n: String(archiving.working) })}

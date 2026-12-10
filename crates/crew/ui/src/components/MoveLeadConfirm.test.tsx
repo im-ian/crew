@@ -42,14 +42,14 @@ const click = (el: Element | undefined) => {
   });
 };
 
-function moving(to: string | null, newGroup = false) {
+function moving(bot: string, from = "Crew") {
   const onCancel = vi.fn();
   const onConfirm = vi.fn();
   mount(
     <ConfirmDialog
       open
       kind="move-lead"
-      movingLead={{ bot: "설계자", from: "Crew", to, newGroup }}
+      movingLead={{ bot, from }}
       onCancel={onCancel}
       onConfirm={onConfirm}
     />,
@@ -58,27 +58,19 @@ function moving(to: string | null, newGroup = false) {
 }
 
 describe("the confirm window for moving a group's lead", () => {
-  it("says the group it leaves has no lead", () => {
-    moving("Ops");
-    const text = document.body.textContent ?? "";
-    expect(text).toContain("대표 봇을 옮길까요?");
-    expect(text).toContain("설계자 봇은 Crew 그룹의 대표예요. Ops 그룹으로 옮기면 Crew 그룹은 대표가 없어져요.");
+  it("asks once more, with the particle the name takes", () => {
+    moving("설계자");
+    const paras = [...document.querySelectorAll("p")].map((p) => p.textContent);
+    expect(paras).toEqual(["설계자는 Crew의 대표 봇이에요. 정말 옮길까요?", "옮기면 Crew의 대표는 비어요."]);
     expect(document.querySelector("input[type=checkbox]")).toBeNull();
-  });
-
-  it("says so for a bot taken out of its group, or into a new one", () => {
-    moving(null);
-    expect(document.body.textContent).toContain("그룹에서 빼면 Crew 그룹은 대표가 없어져요.");
-    expect(button("빼기")).toBeTruthy();
     act(() => root?.unmount());
     document.body.innerHTML = "";
-    moving(null, true);
-    expect(document.body.textContent).toContain("새 그룹으로 옮기면 Crew 그룹은 대표가 없어져요.");
-    expect(button("옮기기")).toBeTruthy();
+    moving("디자인팀", "Ops");
+    expect(document.body.textContent).toContain("디자인팀은 Ops의 대표 봇이에요. 정말 옮길까요?");
   });
 
   it("moves only on yes; cancel does nothing else", () => {
-    const { onCancel, onConfirm } = moving("Ops");
+    const { onCancel, onConfirm } = moving("설계자");
     click(button("취소"));
     expect(onCancel).toHaveBeenCalledTimes(1);
     expect(onConfirm).not.toHaveBeenCalled();
@@ -87,8 +79,9 @@ describe("the confirm window for moving a group's lead", () => {
   });
 
   it("has the English words too", () => {
-    expect(translate("en", "confirm.moveLead.bodyTo", { bot: "Lead", from: "Crew", to: "Ops" })).toBe(
-      "Lead leads Crew. Move it to Ops and Crew has no lead. You can pick one again with Make group lead in a bot's menu.",
+    expect(translate("en", "confirm.moveLead.body", { bot: "Lead", group: "Crew" })).toBe(
+      "Lead is the lead of Crew. Move it anyway?",
     );
+    expect(translate("en", "confirm.moveLead.note", { group: "Crew" })).toBe("Crew will be left without a lead.");
   });
 });
