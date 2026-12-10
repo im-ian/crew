@@ -4093,9 +4093,11 @@ button.choice-option:active:not(:disabled) .choice-badge {
 .choice-hint.md p {
   margin: 0;
 }
-/* A follow-up says which earlier pick led to it, under its title. */
+/* A follow-up says which earlier pick led to it, under its title. No
+   negative margin: in a stack the title bar is sticky and painted, and a line
+   pulled up under it lost the tops of its letters. */
 .choice-why {
-  margin: calc(-1 * var(--space-4)) 0 0;
+  margin: 0;
   padding: 0 var(--space-12) var(--space-8);
   color: var(--muted);
   font-size: var(--text-sm);
