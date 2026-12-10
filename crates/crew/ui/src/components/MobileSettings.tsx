@@ -182,8 +182,13 @@ export function MobileSettings({ active }: { active: boolean }) {
               <ul className="mobile-devices">
                 {status.devices.map((d) => (
                   <li key={d.id}>
-                    <span>{d.name}</span>
-                    <small>{new Date((d.lastSeen || d.created) * 1000).toLocaleString()}</small>
+                    {/* The name, cut short when long, and when it was last used under it. */}
+                    <div className="mobile-device-who">
+                      <span className="mobile-device-name" title={d.name}>
+                        {d.name}
+                      </span>
+                      <small>{new Date((d.lastSeen || d.created) * 1000).toLocaleString()}</small>
+                    </div>
                     {d.push ? (
                       <label className="mobile-device-push" title={t("webPush.title")}>
                         <input
