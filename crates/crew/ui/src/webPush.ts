@@ -74,7 +74,7 @@ async function pushCall(what: string, body: unknown, fetchFn: Fetch): Promise<Pu
   const res = await fetchFn(`/api/push/${what}`, {
     method: "POST",
     credentials: "same-origin",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "x-crew": "1" },
     body: JSON.stringify(body ?? {}),
   });
   const text = await res.text();

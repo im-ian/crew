@@ -1436,8 +1436,52 @@ fn peer_check(addr: Option<&SocketAddr>) -> PeerCheck {
 
 /// The device cookie as the server sets it. Sent again when a paired phone
 /// opens the app, so a year runs from the last visit, not from pairing.
-fn device_cookie(token: &str) -> String {
-    format!("{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000")
+fn device_cookie(token: &str, secure: bool) -> String {
+    let secure = if secure { "; Secure" } else { "" };
+    format!("{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000{secure}")
+}
+
+/// The header only the app's own pages put on a request that changes
+/// something. A page elsewhere cannot add it without a CORS preflight, which
+/// this server never answers, so a forged form or fetch never gets through.
+pub(crate) const APP_HEADER: &str = "X-Crew";
+
+/// Whether a request that changes something came from this server's own
+/// page: not from another site (or another port on the same host) riding the
+/// device cookie. `Err` is why it was refused.
+fn own_page_write(
+    origin: Option<&str>,
+    fetch_site: Option<&str>,
+    app_header: Option<&str>,
+    content_type: Option<&str>,
+    host: Option<&str>,
+    secure: bool,
+    upload: bool,
+) -> Result<(), &'static str> {
+    if let Some(site) = fetch_site {
+        if !site.eq_ignore_ascii_case("same-origin") {
+            return Err("not from this page");
+        }
+    }
+    if let Some(origin) = origin {
+        let scheme = if secure { "https" } else { "http" };
+        let own = host.map(|h| format!("{scheme}://{h}"));
+        if !own.is_some_and(|own| own.eq_ignore_ascii_case(origin.trim_end_matches('/'))) {
+            return Err("not from this page");
+        }
+    }
+    if app_header.map(str::trim) != Some("1") {
+        return Err("not from the app");
+    }
+    let kind = content_type
+        .and_then(|c| c.split(';').next())
+        .map(|c| c.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let want = if upload { "application/octet-stream" } else { "application/json" };
+    if kind != want {
+        return Err("wrong content type");
+    }
+    Ok(())
 }
 
 /// Whether a rejected request is worth a line in the log now: once in ten
@@ -1502,6 +1546,23 @@ fn handle(mut req: Request) {
         let _ = req.respond(error(421, "unknown host"));
         return;
     }
+    // Everything that changes something is a POST under /api/: it has to come
+    // from this server's own page.
+    if path.starts_with("/api/") && method == Method::Post {
+        let refused = own_page_write(
+            request_header(&req, "Origin"),
+            request_header(&req, "Sec-Fetch-Site"),
+            request_header(&req, APP_HEADER),
+            request_header(&req, "Content-Type"),
+            request_header(&req, "Host"),
+            req.secure(),
+            path == "/api/upload",
+        );
+        if let Err(why) = refused {
+            let _ = req.respond(error(403, why));
+            return;
+        }
+    }
     if path == "/api/pair" && method == Method::Post {
         let reply = pair_request(&mut req);
         let _ = req.respond(reply);
@@ -1518,7 +1579,7 @@ fn handle(mut req: Request) {
         if path == "/api/session" {
             let mut reply = json_reply(200, &json!({ "device": device.name }));
             if let Some(token) = token.as_deref() {
-                reply = reply.with_header(header("Set-Cookie", &device_cookie(token)));
+                reply = reply.with_header(header("Set-Cookie", &device_cookie(token, req.secure())));
             }
             let _ = req.respond(reply);
             return;
@@ -1635,7 +1696,13 @@ fn static_reply(path: &str) -> Reply {
         .with_header(header("Content-Type", ctype))
         .with_header(header("Cache-Control", cache))
         .with_header(header("X-Content-Type-Options", "nosniff"))
+        // No other page may hold the app in a frame and steer taps on it.
+        .with_header(header("Content-Security-Policy", NO_FRAMING))
+        .with_header(header("X-Frame-Options", "DENY"))
 }
+
+/// The CSP that keeps every page here out of another site's frame.
+const NO_FRAMING: &str = "frame-ancestors 'none'";
 
 fn read_body(req: &mut Request, limit: u64) -> Result<Vec<u8>, Reply> {
     if req.body_length().is_some_and(|n| n as u64 > limit) {
@@ -1669,7 +1736,7 @@ fn pair_request(req: &mut Request) -> Reply {
     let old = cookie_token(req);
     match pair_replacing(code, &name, old.as_deref()) {
         Ok(token) => json_reply(200, &json!({ "device": name }))
-            .with_header(header("Set-Cookie", &device_cookie(&token))),
+            .with_header(header("Set-Cookie", &device_cookie(&token, req.secure()))),
         Err(PairError::Wrong) => error(403, "wrong or expired code"),
         Err(PairError::Locked) => error(429, "too many wrong codes; make a new one on the Mac"),
         Err(PairError::Unreadable) => error(
@@ -1882,7 +1949,8 @@ fn file_request(req: Request, url: &str) {
         header("Cache-Control", "private, max-age=300"),
         header("X-Content-Type-Options", "nosniff"),
         // A file shown from here never runs script, whatever it holds.
-        header("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; sandbox"),
+        header("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; sandbox; frame-ancestors 'none'"),
+        header("X-Frame-Options", "DENY"),
     ];
     // A file a user attached to an answer is handed over, not shown: only a
     // picture or a PDF opens in the browser, never a page or an SVG on its own.
@@ -2169,7 +2237,15 @@ mod tests {
         )
     }
 
+    /// A write as the app's own page sends it: its header and content type.
     fn post(addr: SocketAddr, path: &str, extra: &str, body: &[u8]) -> (u16, String, Vec<u8>) {
+        let kind = if path.starts_with("/api/upload") { "application/octet-stream" } else { "application/json" };
+        let app = if extra.contains("Content-Type") { "X-Crew: 1\r\n".to_string() } else { format!("X-Crew: 1\r\nContent-Type: {kind}\r\n") };
+        post_raw(addr, path, &format!("{app}{extra}"), body)
+    }
+
+    /// A POST with exactly the headers given, for what a page elsewhere sends.
+    fn post_raw(addr: SocketAddr, path: &str, extra: &str, body: &[u8]) -> (u16, String, Vec<u8>) {
         let mut raw = format!(
             "POST {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: {}\r\n{extra}\r\n",
             body.len()
@@ -2177,6 +2253,48 @@ mod tests {
         .into_bytes();
         raw.extend_from_slice(body);
         http(addr, &raw)
+    }
+
+    /// A write that did not come from this server's own page is refused:
+    /// another origin (another port on the same host too), a cross-site
+    /// fetch, a missing app header, a form's content type.
+    #[test]
+    fn own_page_write_refuses_what_another_page_sends() {
+        let ok = |origin: Option<&str>, site: Option<&str>, app: Option<&str>, kind: Option<&str>| {
+            own_page_write(origin, site, app, kind, Some("crew.tailnet.ts.net:47824"), true, false)
+        };
+        let json = Some("application/json");
+        assert!(ok(Some("https://crew.tailnet.ts.net:47824"), Some("same-origin"), Some("1"), json).is_ok());
+        assert!(ok(None, None, Some("1"), Some("application/json; charset=utf-8")).is_ok());
+        // Another site, or the same host on another port or scheme.
+        assert!(ok(Some("https://evil.example"), None, Some("1"), json).is_err());
+        assert!(ok(Some("https://crew.tailnet.ts.net:8080"), None, Some("1"), json).is_err());
+        assert!(ok(Some("http://crew.tailnet.ts.net:47824"), None, Some("1"), json).is_err());
+        assert!(ok(Some("null"), None, Some("1"), json).is_err());
+        // No Origin, but the browser says it came from elsewhere.
+        assert!(ok(None, Some("cross-site"), Some("1"), json).is_err());
+        assert!(ok(None, Some("same-site"), Some("1"), json).is_err());
+        // What a form or a plain fetch can send without a preflight.
+        assert!(ok(None, None, None, json).is_err());
+        assert!(ok(None, None, Some("1"), Some("text/plain")).is_err());
+        assert!(ok(None, None, Some("1"), Some("application/x-www-form-urlencoded")).is_err());
+        assert!(ok(None, None, Some("1"), None).is_err());
+        // An upload is the file's bytes.
+        let up = |kind: &str| own_page_write(None, None, Some("1"), Some(kind), Some("localhost"), false, true);
+        assert!(up("application/octet-stream").is_ok());
+        assert!(up("multipart/form-data; boundary=x").is_err());
+    }
+
+    /// The device cookie is Secure when it goes out over https.
+    #[test]
+    fn the_device_cookie_is_secure_over_https() {
+        let plain = device_cookie("t", false);
+        let tls = device_cookie("t", true);
+        for c in [&plain, &tls] {
+            assert!(c.contains("HttpOnly") && c.contains("SameSite=Strict"), "{c}");
+        }
+        assert!(!plain.contains("Secure"));
+        assert!(tls.ends_with("; Secure"));
     }
 
     /// A phone's whole first visit, over a real socket: the app, pairing,
@@ -2207,8 +2325,13 @@ mod tests {
                 .to_ip()
                 .unwrap();
 
-            let (code, _, body) = get(addr, "/", "");
+            let (code, head, body) = get(addr, "/", "");
             assert_eq!(code, 200);
+            let lower = head.to_ascii_lowercase();
+            assert!(
+                lower.contains("frame-ancestors 'none'") && lower.contains("x-frame-options: deny"),
+                "no other page may frame the app: {head}"
+            );
             let html = String::from_utf8(body).unwrap();
             assert!(
                 html.find("/crew-web.js").unwrap() < html.find("/assets/app.js").unwrap(),
@@ -2269,6 +2392,28 @@ mod tests {
             let (code, _, body) = get(addr, "/api/session", &auth);
             assert_eq!(code, 200);
             assert!(String::from_utf8(body).unwrap().contains("iPhone"));
+            // A page elsewhere riding the device cookie gets nothing done.
+            assert_eq!(post_raw(addr, "/api/invoke/list_templates", &format!("Content-Type: application/json\r\n{auth}"), b"{}").0, 403, "no app header");
+            assert_eq!(
+                post_raw(addr, "/api/invoke/list_templates", &format!("X-Crew: 1\r\nContent-Type: text/plain\r\n{auth}"), b"{}").0,
+                403,
+                "a form's content type"
+            );
+            assert_eq!(
+                post(addr, "/api/invoke/list_templates", &format!("Origin: http://evil.example\r\n{auth}"), b"{}").0,
+                403,
+                "another origin"
+            );
+            assert_eq!(
+                post(addr, "/api/invoke/list_templates", &format!("Sec-Fetch-Site: cross-site\r\n{auth}"), b"{}").0,
+                403,
+                "a cross-site fetch"
+            );
+            assert_eq!(
+                post(addr, "/api/invoke/list_templates", &format!("Origin: http://localhost\r\nSec-Fetch-Site: same-origin\r\n{auth}"), b"{}").0,
+                200,
+                "the app's own page"
+            );
             let (code, _, body) = post(addr, "/api/invoke/list_templates", &auth, b"{}");
             assert_eq!(code, 200);
             let v: Value = serde_json::from_slice(&body).unwrap();
@@ -2310,6 +2455,7 @@ mod tests {
             assert!(lower.contains("content-type: image/svg+xml"), "{head}");
             assert!(lower.contains("x-content-type-options: nosniff"), "{head}");
             assert!(lower.contains("default-src 'none'") && lower.contains("sandbox"), "{head}");
+            assert!(lower.contains("frame-ancestors 'none'"), "{head}");
             assert!(lower.contains("content-disposition: attachment"), "an SVG on its own is handed over: {head}");
             // A page a user attached is handed over too; a PDF opens.
             let page = paths::home_dir().join("uploads/asks/1-x/2-보고서.html");
