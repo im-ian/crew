@@ -22,6 +22,7 @@ jobs:
   frontend:
     name: Build shared frontend bundle
     runs-on: ubuntu-latest
+    environment: release
     timeout-minutes: 10
     outputs:
       release_commit: ${{ steps.release_source.outputs.commit }}
@@ -109,6 +110,7 @@ jobs:
     name: Build macOS bundles + updater signatures
     runs-on: macos-latest
     needs: frontend
+    environment: release
     timeout-minutes: 60
     strategy:
       fail-fast: false

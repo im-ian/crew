@@ -4,7 +4,7 @@
 
 ## Developer ID 서명과 공증
 
-저장소 Secrets에 아래 여섯 개가 **모두** 있어야 태그 릴리스가 Apple Developer ID로 서명하고 Apple 공증을 받아요. **하나도 없거나 일부만** 있으면 그 릴리스는 멈춰요. 일부만 있으면 빠진 이름을 알려 줘요. 서명 없는 앱은 태그로 나가지 않아요. 개발 중인 맥에서 `scripts/build-macos.sh`는 이 Secrets 없이 ad-hoc으로 빌드해요.
+environment `release`에 아래 여섯 개가 **모두** 있어야 태그 릴리스가 Apple Developer ID로 서명하고 Apple 공증을 받아요. **하나도 없거나 일부만** 있으면 그 릴리스는 멈춰요. 일부만 있으면 빠진 이름을 알려 줘요. 서명 없는 앱은 태그로 나가지 않아요. 개발 중인 맥에서 `scripts/build-macos.sh`는 이 Secrets 없이 ad-hoc으로 빌드해요.
 
 | Secret | 값 |
 | --- | --- |
@@ -48,16 +48,28 @@
 
 ```sh
 repo=im-ian/crew
-base64 -i DeveloperID.p12 | gh secret set APPLE_CERTIFICATE --repo "$repo"
-gh secret set APPLE_CERTIFICATE_PASSWORD --repo "$repo"   # 프롬프트에 암호
-gh secret set APPLE_SIGNING_IDENTITY --repo "$repo"       # 프롬프트에 Developer ID Application: 이름 (3Q67WDU8Z3)
-gh secret set APPLE_API_ISSUER --repo "$repo"             # 프롬프트에 Issuer ID
-gh secret set APPLE_API_KEY --repo "$repo"                # 프롬프트에 Key ID
-gh secret set APPLE_API_KEY_P8 --repo "$repo" < AuthKey_XXXXXXXXXX.p8
-gh secret list --repo "$repo"                             # 여섯 개 이름이 보이는지
+env=release
+base64 -i DeveloperID.p12 | gh secret set APPLE_CERTIFICATE --env "$env" --repo "$repo"
+gh secret set APPLE_CERTIFICATE_PASSWORD --env "$env" --repo "$repo"   # 프롬프트에 암호
+gh secret set APPLE_SIGNING_IDENTITY --env "$env" --repo "$repo"       # 프롬프트에 Developer ID Application: 이름 (3Q67WDU8Z3)
+gh secret set APPLE_API_ISSUER --env "$env" --repo "$repo"             # 프롬프트에 Issuer ID
+gh secret set APPLE_API_KEY --env "$env" --repo "$repo"                # 프롬프트에 Key ID
+gh secret set APPLE_API_KEY_P8 --env "$env" --repo "$repo" < AuthKey_XXXXXXXXXX.p8
+gh secret list --env "$env" --repo "$repo"                             # 여섯 개 이름이 보이는지
 ```
 
 넣은 뒤에는 `.p12`와 `.p8`을 안전한 곳에 두거나 지워요. `.p8`은 다시 받을 수 없으니 잃어버리면 키를 새로 만들어 `APPLE_API_KEY`·`APPLE_API_KEY_P8`을 바꿔요.
+
+### 보호된 environment와 키 교체
+
+서명 시크릿을 읽는 작업은 `frontend`와 `build`뿐이에요. 둘 다 environment `release`에서 돌아요. 태그를 올리면 그 작업은 GitHub Actions에서 im-ian이 **승인 버튼**을 누를 때까지 기다려요. 릴리스를 올리는 작업(`release`)은 `GITHUB_TOKEN`만 쓰므로 이 environment에 넣지 않아요.
+
+시크릿은 이 environment에 둬요. 저장소 시크릿으로 남아 있으면, 이 environment를 쓰지 않는 다른 워크플로가 그 값을 읽을 수 있어요. 위 여섯 개와 업데이터 키 `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, 이렇게 여덟 개를 environment로 복사한 뒤 저장소 사본을 지워요. 복사하기 전에는 승인 뒤에 저장소 시크릿으로 넘어가므로, 승인만으로는 그 틈이 닫히지 않아요. 값은 API로 다시 읽을 수 없으니, 가진 사람만 복사할 수 있어요.
+
+키를 바꿀 때도 environment의 그 이름만 다시 넣고, 저장소에 같은 이름이 남아 있으면 지워요.
+
+- Apple 인증서나 `.p8`은 위의 "키 만들기"로 새로 만들어요. `.p8`은 다시 받을 수 없어요.
+- 업데이터 키는 `TAURI_SIGNING_PRIVATE_KEY`와 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`를 바꾸고, 그 공개 키를 `crates/crew/tauri.conf.json`의 `plugins.updater.pubkey`에 같은 버전으로 넣어요. 이미 설치된 앱은 빌드에 들어 있던 공개 키로 업데이트를 확인하므로, 새 키로 서명한 업데이트는 그 공개 키가 들어 있는 버전부터 받아요.
 
 ### 확인
 
@@ -80,4 +92,4 @@ gh secret list --repo "$repo"                             # 여섯 개 이름이
 - macOS는 서명이 바뀐 앱을 다른 앱처럼 볼 수 있어요. 서명된 첫 버전으로 업데이트하면 알림 같은 권한을 한 번 다시 물을 수 있어요.
 - 앱 안 업데이터는 Tauri 업데이터 서명으로 확인해서, ad-hoc 버전에서 서명된 버전으로도 그대로 업데이트돼요.
 - 0.15.1부터 서명·공증된 릴리스가 나가서 README 설치 절의 `xattr` 안내와 `scripts/install-macos.sh`의 quarantine 제거는 정리했어요. README는 0.15.0 이하를 직접 받는 경우에만 `xattr`을 한 줄로 남겨요. 설치 스크립트는 `releases/latest`만 받으니 지금은 늘 서명본이고, 받은 앱이 Gatekeeper(`spctl --assess --type execute`)에서 `source=Notarized Developer ID`로 통과하는지 기존 앱을 바꾸기 전과 설치한 뒤에 확인해요. 통과하지 못하면(서명 없이 나간 릴리스가 `latest`가 된 경우) 이유를 말하고 멈춰요.
-- 여섯 Secrets를 지우면 다음 태그 릴리스는 서명 없이 나가지 않고 멈춰요. 로컬 `scripts/build-macos.sh`만 ad-hoc으로 빌드해요.
+- environment `release`의 서명 시크릿(저장소에 남은 사본이 있으면 그 사본까지)을 지우면 다음 태그 릴리스는 서명 없이 나가지 않고 멈춰요. 로컬 `scripts/build-macos.sh`만 ad-hoc으로 빌드해요.
