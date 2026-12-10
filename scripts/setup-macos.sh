@@ -32,24 +32,7 @@ if ! command -v cargo >/dev/null 2>&1 && [[ -f "$cargo_env" ]]; then
   source "$cargo_env"
 fi
 if ! command -v cargo >/dev/null 2>&1; then
-  echo "Installing Rust..."
-  if [[ ! -x /usr/bin/curl ]]; then
-    echo "error: /usr/bin/curl is required to install Rust" >&2
-    exit 1
-  fi
-  /usr/bin/curl --proto '=https' --proto-redir '=https' --tlsv1.2 \
-    --fail --show-error --silent --location \
-    --connect-timeout 15 --max-time 60 --max-filesize 2097152 \
-    https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
-  if [[ ! -f "$cargo_env" ]]; then
-    echo "error: Rust installed but ${cargo_env} is missing" >&2
-    exit 1
-  fi
-  # shellcheck disable=SC1090
-  source "$cargo_env"
-fi
-if ! command -v cargo >/dev/null 2>&1; then
-  echo "error: cargo is not on PATH" >&2
+  echo "error: cargo is not on PATH. Install Rust from https://rustup.rs, then run this script again." >&2
   exit 1
 fi
 
