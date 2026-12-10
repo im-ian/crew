@@ -326,9 +326,10 @@ pub fn start(program: &str, cmd0: &str) -> anyhow::Result<()> {
         builder.arg(arg);
     }
     // The Crew home may not be made yet (a first start, a test's home): a
-    // folder that is not there fails the start as "no such file".
-    let _ = paths::ensure_home();
-    builder.cwd(paths::home_dir());
+    // folder that is not there fails the start as "no such file". The home
+    // is read once, so the folder made is the one the login starts in.
+    let home = paths::ensure_home().context("make the Crew home")?;
+    builder.cwd(&home);
     builder.env("TERM", "xterm-256color");
     builder.env("PATH", paths::enriched_path());
     let pair = NativePtySystem::default()
@@ -554,12 +555,19 @@ mod tests {
         assert_eq!(needed_line("en", "codex"), "Codex needs you to log in.");
     }
 
+    /// In a Crew home of its own, held for the whole login: the pty starts
+    /// in the Crew home, and another test that points `CREW_HOME` elsewhere
+    /// and deletes it would leave the login no folder to start in.
     #[test]
     fn a_login_runs_in_a_pty_and_ends_on_its_exit() {
+        crate::paths::testing::with_home("login", a_login_runs_in_a_pty);
+    }
+
+    fn a_login_runs_in_a_pty() {
         let program = "test-login-sh";
         forget(program);
         // A stand-in that asks for a code and exits on it.
-        let script = std::env::temp_dir().join(format!("crew-login-{}.sh", std::process::id()));
+        let script = paths::home_dir().join("login.sh");
         std::fs::write(&script, "#!/bin/sh\necho 'Paste code:'\nread code\n[ \"$code\" = ok ] && exit 0\nexit 1\n").unwrap();
         let mut perm = std::fs::metadata(&script).unwrap().permissions();
         std::os::unix::fs::PermissionsExt::set_mode(&mut perm, 0o755);
