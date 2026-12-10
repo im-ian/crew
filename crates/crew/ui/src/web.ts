@@ -93,7 +93,9 @@ async function send(
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), waitMs);
   try {
-    return await fetchFn(url, { ...init, credentials: "same-origin", signal: stop.signal });
+    // X-Crew marks the app's own requests; the server refuses a write without it.
+    const headers = { ...(init.headers as Record<string, string> | undefined), "x-crew": "1" };
+    return await fetchFn(url, { ...init, headers, credentials: "same-origin", signal: stop.signal });
   } catch {
     // A network error and a timeout read the same to the person holding
     // the phone: the laptop is not there.

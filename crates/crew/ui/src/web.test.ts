@@ -76,6 +76,8 @@ describe("webInvoke", () => {
     expect(calls[0].url).toBe("/api/invoke/list_agents");
     expect(calls[0].init.method).toBe("POST");
     expect(calls[0].init.credentials).toBe("same-origin");
+    // The server refuses a write without the app's header or JSON type.
+    expect(calls[0].init.headers).toMatchObject({ "content-type": "application/json", "x-crew": "1" });
     expect(JSON.parse(String(calls[0].init.body))).toEqual({ all: true });
     expect(getPairState()).toBe("paired");
   });
