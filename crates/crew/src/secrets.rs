@@ -347,7 +347,7 @@ pub trait Vault: Send + Sync {
     fn list(&self) -> anyhow::Result<Vec<(String, Option<String>)>>;
 }
 
-/// The login Keychain, service `Crew Secret`, on this Mac only (not
+/// The login Keychain, service `Crew Secret` (see `service_for`), on this Mac only (not
 /// synchronized to iCloud).
 pub struct Keychain {
     pub service: String,
@@ -355,10 +355,43 @@ pub struct Keychain {
 
 impl Default for Keychain {
     fn default() -> Self {
+        let home = crate::paths::home_dir();
+        let default = user_home().map(|h| h.join("Library/Application Support/crew"));
         Keychain {
-            service: KEYCHAIN_SERVICE.into(),
+            service: service_for(&home, default.as_deref()),
         }
     }
+}
+
+/// The Keychain service for a Crew home. The usual home keeps
+/// `Crew Secret`, the name its items have always had; any other home (a
+/// `CREW_HOME` a bot may set) gets a service of its own, so a daemon started
+/// there finds no key and no copy of the user's secrets.
+fn service_for(home: &Path, default: Option<&Path>) -> String {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let home = real(home);
+    if default.is_some_and(|d| real(d) == home) {
+        return KEYCHAIN_SERVICE.into();
+    }
+    use sha2::Digest;
+    let hash = sha2::Sha256::digest(home.as_os_str().as_encoded_bytes());
+    let short: String = hash[..6].iter().map(|b| format!("{b:02x}")).collect();
+    format!("{KEYCHAIN_SERVICE} {short}")
+}
+
+/// The user's home from the user database, not `$HOME`, which a caller sets.
+fn user_home() -> Option<PathBuf> {
+    let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut buf = vec![0 as libc::c_char; 4096];
+    let mut out: *mut libc::passwd = std::ptr::null_mut();
+    // SAFETY: every pointer is to a buffer of the given size, owned here.
+    let rc = unsafe { libc::getpwuid_r(libc::getuid(), &mut pwd, buf.as_mut_ptr(), buf.len(), &mut out) };
+    if rc != 0 || out.is_null() || pwd.pw_dir.is_null() {
+        return None;
+    }
+    let dir = unsafe { std::ffi::CStr::from_ptr(pwd.pw_dir) };
+    use std::os::unix::ffi::OsStrExt;
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(dir.to_bytes())))
 }
 
 #[cfg(target_os = "macos")]
@@ -937,20 +970,36 @@ impl Store {
             }
         };
         let mut unread = false;
-        let sealed = if index.kept.iter().any(|i| i.storage == Storage::Saved) {
+        let sealed = if index.kept.iter().any(|i| i.storage == Storage::Saved) || files.sealed.exists() {
             match open_sealed(&files.sealed, vault) {
-                Ok(map) => map,
+                Ok(sealed) => sealed,
                 Err(err) => {
                     eprintln!("[crew] secrets: {err:#}");
                     unread = true;
-                    HashMap::new()
+                    Sealed::default()
                 }
             }
         } else {
-            HashMap::new()
+            Sealed::default()
         };
+        // Which secrets there are, and where each may be used: the sealed
+        // copy when there is one. The index is only a list for reading.
+        let sealed_infos = sealed.infos.is_some();
+        let kept = match sealed.infos {
+            Some(infos) => {
+                for i in &index.kept {
+                    let same = infos.iter().any(|s| s.name == i.name && guarded(s) == guarded(i));
+                    if !same {
+                        eprintln!("[crew] secrets: secrets.json was changed for {}; the sealed copy is used", i.name);
+                    }
+                }
+                infos
+            }
+            None => index.kept,
+        };
+        let sealed = sealed.values;
         let mut store = Store { unread, ..Store::default() };
-        for mut info in index.kept.into_iter().filter(|i| i.storage == Storage::Saved) {
+        for mut info in kept.into_iter().filter(|i| i.storage == Storage::Saved) {
             let key = account(&info.scope, &info.name);
             // Deleted in Keychain Access: Crew's own copy goes on.
             info.keychain = info.keychain && copies.contains_key(&key);
@@ -967,7 +1016,9 @@ impl Store {
             }
         }
         for (key, comment) in copies {
-            if key == STORE_KEY_ACCOUNT || store.entries.iter().any(|e| e.account() == key) {
+            // Brought back from its own copy only with no sealed list to go
+            // by (a Crew home deleted): a sealed list names all there are.
+            if sealed_infos || key == STORE_KEY_ACCOUNT || store.entries.iter().any(|e| e.account() == key) {
                 continue;
             }
             let Some(mut info) = comment.and_then(|c| serde_json::from_str::<SecretInfo>(&c).ok()) else {
@@ -1003,16 +1054,22 @@ impl Store {
         let index = Index {
             kept: self.entries.iter().filter(|e| e.kept()).map(|e| e.info.clone()).collect(),
         };
-        let saved: HashMap<String, &str> = self
+        let saved: HashMap<String, String> = self
             .entries
             .iter()
             .filter(|e| e.kept())
-            .map(|e| (e.account(), e.value.as_str()))
+            .map(|e| (e.account(), e.value.to_string()))
             .collect();
         if saved.is_empty() {
             let _ = std::fs::remove_file(&files.sealed);
         } else {
-            let plain = Zeroizing::new(serde_json::to_vec(&saved)?);
+            let sealed = SealedV2 { v: 2, values: saved, infos: index.kept.clone() };
+            let plain = Zeroizing::new(serde_json::to_vec(&sealed)?);
+            // The values' copies in `sealed` are wiped as it goes.
+            let SealedV2 { values, .. } = sealed;
+            for (_, mut v) in values {
+                zeroize::Zeroize::zeroize(&mut v);
+            }
             write_private(&files.sealed, &seal(&plain, &*store_key(vault, true)?)?)?;
         }
         write_private(&files.index, &serde_json::to_vec_pretty(&index)?)
@@ -1081,37 +1138,63 @@ fn unseal(bytes: &[u8], key: &[u8; 32]) -> anyhow::Result<Zeroizing<Vec<u8>>> {
     Ok(Zeroizing::new(plain))
 }
 
-fn open_sealed(path: &Path, vault: &dyn Vault) -> anyhow::Result<HashMap<String, Zeroizing<String>>> {
+/// What `secrets.enc` holds. Since v2, also each kept secret's info
+/// (scope, sites, account): sealed with the values, so editing
+/// `secrets.json` cannot move a secret to another bot or another site.
+#[derive(Default)]
+struct Sealed {
+    values: HashMap<String, Zeroizing<String>>,
+    /// `None` for a file written before v2: its infos come from the index
+    /// once more, and the next save seals them.
+    infos: Option<Vec<SecretInfo>>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SealedV2 {
+    v: u32,
+    values: HashMap<String, String>,
+    infos: Vec<SecretInfo>,
+}
+
+fn open_sealed(path: &Path, vault: &dyn Vault) -> anyhow::Result<Sealed> {
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Sealed::default()),
         Err(err) => return Err(err).context("read secrets.enc"),
     };
     let plain = unseal(&bytes, &*store_key(vault, false)?)?;
-    let map: HashMap<String, String> = serde_json::from_slice(&plain).context("secrets.enc")?;
-    Ok(map.into_iter().map(|(k, v)| (k, Zeroizing::new(v))).collect())
+    let json: serde_json::Value = serde_json::from_slice(&plain).context("secrets.enc")?;
+    if json.get("v").is_some() {
+        let v2: SealedV2 = serde_json::from_value(json).context("secrets.enc")?;
+        return Ok(Sealed {
+            values: v2.values.into_iter().map(|(k, v)| (k, Zeroizing::new(v))).collect(),
+            infos: Some(v2.infos),
+        });
+    }
+    let map: HashMap<String, String> = serde_json::from_value(json).context("secrets.enc")?;
+    Ok(Sealed {
+        values: map.into_iter().map(|(k, v)| (k, Zeroizing::new(v))).collect(),
+        infos: None,
+    })
+}
+
+/// The parts of an info that say where and by whom a secret may be used.
+fn guarded(i: &SecretInfo) -> (&Scope, &Vec<String>, &Option<String>, &Option<String>) {
+    (&i.scope, &i.domains, &i.account, &i.shown)
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
+        // Session cookies sit beside the bot's folder. The directory itself
+        // is this user only, including one an older build left at 0755.
+        if dir.file_name().is_some_and(|name| name == "secret-sessions") {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        }
     }
-    // A temporary file of its own (`secrets.json.tmp`, `secrets.enc.tmp`),
-    // made new: a link left in its place is not followed.
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    let _ = std::fs::remove_file(&tmp);
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
-    std::fs::rename(&tmp, path)?;
+    // Unique temp name, not followed if that name is a symlink.
+    crate::paths::write_atomic(path, bytes)?;
     Ok(())
 }
 
@@ -1561,6 +1644,79 @@ pub(crate) mod tests {
         back.save(&files, &v).unwrap();
         assert!(files.sealed.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Who may use a kept secret, and where, is sealed with it: an edited
+    /// `secrets.json` moves it to no other bot and no other site.
+    #[test]
+    fn an_edited_index_does_not_change_who_or_where() {
+        let (dir, files) = temp_files(line!());
+        let v = FakeVault::default();
+        let mut s = Store::default();
+        let mut one = new("SITE_PW", "site-value-1", Scope::Bot("b1".into()), Storage::Saved, false);
+        one.domains = vec!["github.com".into()];
+        s.put(one, 0, &v).unwrap();
+        s.save(&files, &v).unwrap();
+        let text = std::fs::read_to_string(&files.index).unwrap();
+        let edited = text
+            .replace("github.com", "evil.example")
+            .replace(r#""kind": "bot""#, r#""kind": "all""#);
+        assert_ne!(text, edited);
+        std::fs::write(&files.index, edited).unwrap();
+        let back = Store::load(&files, &v);
+        let all = back.all();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].scope, Scope::Bot("b1".into()));
+        assert_eq!(all[0].domains, vec!["github.com".to_string()]);
+        assert!(back.visible("b2", None).is_empty());
+        // A secret taken out of the index is still there.
+        std::fs::write(&files.index, r#"{"kept":[]}"#).unwrap();
+        assert_eq!(Store::load(&files, &v).all().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A `secrets.enc` from before it held the infos still opens, by the
+    /// index, and the next save seals the infos too.
+    #[test]
+    fn a_store_sealed_the_old_way_still_opens() {
+        let (dir, files) = temp_files(line!());
+        let v = FakeVault::default();
+        let mut s = Store::default();
+        s.put(new("OLD_PW", "old-way-value", Scope::Bot("b1".into()), Storage::Saved, false), 0, &v).unwrap();
+        s.save(&files, &v).unwrap();
+        let old: HashMap<String, String> = [("bot/b1/OLD_PW".to_string(), "old-way-value".to_string())].into();
+        let plain = serde_json::to_vec(&old).unwrap();
+        std::fs::write(&files.sealed, seal(&plain, &*store_key(&v, false).unwrap()).unwrap()).unwrap();
+        let mut back = Store::load(&files, &v);
+        let (_, got) = back.take_for_use("b1", None, "OLD_PW", "t", None, 1).unwrap();
+        assert_eq!(got.as_str(), "old-way-value");
+        back.save(&files, &v).unwrap();
+        let opened = open_sealed(&files.sealed, &v).unwrap();
+        assert_eq!(opened.infos.unwrap()[0].name, "OLD_PW");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The usual Crew home keeps the Keychain items it always had; another
+    /// home has its own, so a daemon a bot starts there finds none of them.
+    #[test]
+    fn the_keychain_service_is_the_homes_own() {
+        let base = std::env::temp_dir().join(format!("crew-service-{}", std::process::id()));
+        let usual = base.join("Library/Application Support/crew");
+        std::fs::create_dir_all(&usual).unwrap();
+        assert_eq!(service_for(&usual, Some(&usual)), "Crew Secret");
+        // The same folder by another path is still the usual home.
+        let again = base.join("Library/Application Support/../Application Support/crew");
+        assert_eq!(service_for(&again, Some(&usual)), "Crew Secret");
+        let other = base.join("other");
+        let theirs = service_for(&other, Some(&usual));
+        assert!(theirs.starts_with("Crew Secret ") && theirs.len() == "Crew Secret ".len() + 12, "{theirs}");
+        assert_eq!(theirs, service_for(&other, Some(&usual)));
+        assert_ne!(theirs, service_for(&base.join("third"), Some(&usual)));
+        assert_ne!(service_for(&usual, None), "Crew Secret");
+        // The usual home is found from the user database, not from `$HOME`.
+        let home = user_home().unwrap();
+        assert!(home.is_absolute());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

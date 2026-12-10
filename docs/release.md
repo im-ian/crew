@@ -4,7 +4,7 @@
 
 ## Developer ID 서명과 공증
 
-저장소 Secrets에 아래 여섯 개가 **모두** 있으면 다음 릴리스부터 Apple Developer ID로 서명하고 Apple 공증을 받아요. **하나도 없으면** 지금처럼 ad-hoc으로 빌드해요. **일부만** 있으면 릴리스가 멈추고 빠진 이름을 알려 줘요. 반쯤 넣은 키로 서명 안 된 앱이 나가지 않게 하려는 거예요.
+저장소 Secrets에 아래 여섯 개가 **모두** 있어야 태그 릴리스가 Apple Developer ID로 서명하고 Apple 공증을 받아요. **하나도 없거나 일부만** 있으면 그 릴리스는 멈춰요. 일부만 있으면 빠진 이름을 알려 줘요. 서명 없는 앱은 태그로 나가지 않아요. 개발 중인 맥에서 `scripts/build-macos.sh`는 이 Secrets 없이 ad-hoc으로 빌드해요.
 
 | Secret | 값 |
 | --- | --- |
@@ -61,7 +61,7 @@ gh secret list --repo "$repo"                             # 여섯 개 이름이
 
 ### 확인
 
-- 다음 릴리스 로그의 "Check macOS signing secrets" 단계에 `macOS signing: signed`가 나와요. `unsigned`면 Secrets가 하나도 없는 거고, 일부만 있으면 그 단계가 빠진 이름을 대며 멈춰요.
+- 다음 릴리스 로그의 "Check macOS signing secrets" 단계에 `macOS signing: signed`가 나와요. `unsigned`이거나 일부만 있으면 그 단계가 릴리스를 멈춰요. 일부만 있으면 빠진 이름을 대요.
 - 공증은 키를 넣은 뒤 첫 릴리스에서 처음 실제로 돌아요. 그 실행에서 "Notarize disk image + verify signatures" 단계가 통과하는지 봐요.
 - 받은 DMG에서 확인하려면 `spctl -a -vv -t open --context context:primary-signature Crew_*.dmg`와 `spctl -a -vv /Applications/Crew.app`이 `accepted`, `source=Notarized Developer ID`를 보여요.
 
@@ -80,4 +80,4 @@ gh secret list --repo "$repo"                             # 여섯 개 이름이
 - macOS는 서명이 바뀐 앱을 다른 앱처럼 볼 수 있어요. 서명된 첫 버전으로 업데이트하면 알림 같은 권한을 한 번 다시 물을 수 있어요.
 - 앱 안 업데이터는 Tauri 업데이터 서명으로 확인해서, ad-hoc 버전에서 서명된 버전으로도 그대로 업데이트돼요.
 - 0.15.1부터 서명·공증된 릴리스가 나가서 README 설치 절의 `xattr` 안내와 `scripts/install-macos.sh`의 quarantine 제거는 정리했어요. README는 0.15.0 이하를 직접 받는 경우에만 `xattr`을 한 줄로 남겨요. 설치 스크립트는 `releases/latest`만 받으니 지금은 늘 서명본이고, 받은 앱이 Gatekeeper(`spctl --assess --type execute`)에서 `source=Notarized Developer ID`로 통과하는지 기존 앱을 바꾸기 전과 설치한 뒤에 확인해요. 통과하지 못하면(서명 없이 나간 릴리스가 `latest`가 된 경우) 이유를 말하고 멈춰요.
-- 서명을 끄려면 여섯 Secrets를 모두 지워요. 다음 릴리스부터 ad-hoc으로 돌아가요.
+- 여섯 Secrets를 지우면 다음 태그 릴리스는 서명 없이 나가지 않고 멈춰요. 로컬 `scripts/build-macos.sh`만 ad-hoc으로 빌드해요.

@@ -67,8 +67,9 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "commit=$head_commit" >> "$GITHUB_OUTPUT"
 
-      # All Apple secrets set: sign with the Developer ID and notarize. None:
-      # an ad-hoc build, as before. Some: stop, naming the missing ones.
+      # Every Apple secret set: sign with the Developer ID and notarize.
+      # None, or only some: stop. A tag release does not ship an ad-hoc
+      # build. Local scripts/build-macos.sh still builds without them.
       - name: Check macOS signing secrets
         id: macos_sign
         env:
@@ -82,6 +83,10 @@ jobs:
           set -euo pipefail
           mode=$(node scripts/macos-signing.mjs check)
           echo "macOS signing: $mode"
+          if [[ "$mode" != "signed" ]]; then
+            echo "a tag release needs every Apple signing secret (got ${mode})" >&2
+            exit 1
+          fi
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
 
       - name: Install JS deps

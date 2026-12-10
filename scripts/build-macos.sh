@@ -4,7 +4,7 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
-(cd crates/crew/ui && npm install && npm run build)
+(cd crates/crew/ui && npm ci && npm run build)
 export SKIP_UI_BUILD=1
 
 cd crates/crew

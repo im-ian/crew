@@ -41,7 +41,7 @@
 
 ### 데몬
 
-- `webpush.rs`: VAPID 키 만들기·읽기, RFC 8291 암호화(ECDH P-256 → HKDF → AES-128-GCM, 레코드 하나), RFC 8292 VAPID 헤더, 보내기(시스템 `curl`로 POST, 404·410이면 그 구독을 지움).
+- `webpush.rs`: VAPID 키 만들기·읽기, RFC 8291 암호화(ECDH P-256 → HKDF → AES-128-GCM, 레코드 하나), RFC 8292 VAPID 헤더, 보내기(시스템 `curl`로 POST, 404·410이면 그 구독을 지움). endpoint는 https이고 사용자·포트·IP가 없으며, 호스트가 Apple(`web.push.apple.com`)·FCM(`fcm.googleapis.com`)·Mozilla(`updates.push.services.mozilla.com`)·Windows(`notify.windows.com`과 그 하위)일 때만 보낸다.
 - 명령(웹·창 공통, `web_dispatch`):
   - `web_push_key`: 공개 키(구독할 때 `applicationServerKey`).
   - `web_push_subscribe(subscription, preview)` / `web_push_unsubscribe`: 부른 기기(쿠키의 기기 토큰) 항목에 저장·삭제. 창(이 Mac)에서는 기기가 없으니 거절.

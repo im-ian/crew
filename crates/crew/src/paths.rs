@@ -744,15 +744,32 @@ pub fn group_memory_path(group_id: &str) -> PathBuf {
         .join(format!("{}.md", safe_agent_id(group_id)))
 }
 
+/// A new file at `path`, mode 0600. A symlink already there is not followed
+/// and not removed: the open fails and the other end stays as it was.
+pub fn write_created(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    file.write_all(data)?;
+    file.sync_all()?;
+    Ok(())
+}
+
 /// Whole or not at all, for a file another process may read mid-write. One
-/// temp name per write, since daemon threads write too.
+/// temp name per write, since daemon threads write too. The temp name is not
+/// followed if it is a symlink.
 pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".{}-{n}.tmp", std::process::id()));
     let tmp = path.with_file_name(name);
-    fs::write(&tmp, data)?;
+    write_created(&tmp, data)?;
     fs::rename(&tmp, path).inspect_err(|_| {
         let _ = fs::remove_file(&tmp);
     })
@@ -884,6 +901,31 @@ mod tests {
         let (b, file) = create_fresh_file(&dir, "사진.png").unwrap();
         drop(file);
         assert_eq!(b, dir.join("사진 2.png"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A planted symlink is left alone. The bytes go to a new 0600 file.
+    #[test]
+    fn a_private_write_does_not_follow_a_symlink() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = std::env::temp_dir().join(format!(
+            "crew-nofollow-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let stolen = dir.join("stolen");
+        fs::write(&stolen, b"keep").unwrap();
+        let link = dir.join("link");
+        symlink(&stolen, &link).unwrap();
+        assert!(write_created(&link, b"new").is_err());
+        assert_eq!(fs::read(&stolen).unwrap(), b"keep");
+        assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+        let dest = dir.join("out");
+        write_atomic(&dest, b"one").unwrap();
+        write_atomic(&dest, b"two").unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"two");
+        assert_eq!(fs::metadata(&dest).unwrap().permissions().mode() & 0o777, 0o600);
         let _ = fs::remove_dir_all(&dir);
     }
 

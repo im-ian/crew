@@ -442,6 +442,10 @@ pub fn sign_in(
 ) -> anyhow::Result<LoginResult> {
     if let Some(dir) = state_path.parent() {
         std::fs::create_dir_all(dir)?;
+        // The session file holds cookies. Its directory is this user only,
+        // including one an older build left world-readable.
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     }
     let input = Zeroizing::new(serde_json::to_string(&serde_json::json!({
         "module": pw.module,
