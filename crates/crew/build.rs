@@ -155,8 +155,11 @@ fn build_frontend() {
     if !ui.join("package.json").exists() {
         panic!("React UI package.json missing at {}", ui.display());
     }
+    if !ui.join("package-lock.json").exists() {
+        panic!("package-lock.json missing at {}; npm ci needs it", ui.display());
+    }
 
-    npm(ui, &["install"]);
+    npm(ui, &["ci"]);
     npm(ui, &["run", "build"]);
 
     let dist = ui.join("dist/index.html");

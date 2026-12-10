@@ -5270,6 +5270,9 @@ impl Drop for HeldDaemon {
 }
 
 pub async fn run() -> anyhow::Result<()> {
+    // Files this process creates are this user's. launchd and a shell can
+    // hand down a mask that lets another account read a secret or a session.
+    let _ = unsafe { libc::umask(0o077) };
     paths::ensure_home()?;
     // A daemon that finds another running says so before stderr goes to the
     // log through a pipe: it exits before that pipe is read, and its error

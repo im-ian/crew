@@ -74,19 +74,19 @@ crew secret curl NAME --header "Authorization: Bearer {NAME}" -- <curl 인자>
   - 다른 사용자가 바꿀 수 있는 도구는 쓰지 않는다: 파일·폴더와 그 위 폴더들이 내 것이나 root 것이고, 그룹·다른 사용자 쓰기 권한이 없어야 한다(root의 sticky 폴더는 예외). 폴더 밖을 가리키는 링크도 거부한다. 브라우저는 모듈이 짝으로 적은 headless shell 빌드가 캐시에 있으면 그것, 없으면 최신을 늘 `executablePath`로 지정해 띄운다.
   - 스크립트는 파일로 쓰지 않고 `node -e`로 넘긴다(임시 폴더의 파일은 미리 놓이거나 바뀔 수 있다). 값은 그대로 stdin이다.
   - 남은 한계: 카드 답은 아직 데몬 소켓으로 오므로 같은 사용자로 도는 프로세스가 흉내 낼 수 있다(소켓 신원 작업에서 앱 전용 경로로 옮긴다). 해시를 잰 뒤 실행하기까지의 짧은 틈도 남는다.
-  - Crew의 스크립트(임시 파일, 값 없음, 실행 뒤 삭제)가 stdin으로 아이디·비밀번호를 받는다. 헤드리스 Chromium으로 페이지를 열고, 아이디·비밀번호 칸을 찾아(아이디 먼저 받는 두 단계 로그인 포함) 채운 뒤 제출한다. 비밀번호를 치기 직전에 페이지 호스트를 다시 확인한다.
+  - Crew의 스크립트(`node -e`, 값 없음)가 stdin으로 아이디·비밀번호를 받는다. 헤드리스 Chromium으로 페이지를 열고, 아이디·비밀번호 칸을 찾아(아이디 먼저 받는 두 단계 로그인 포함) 채운 뒤 제출한다. 비밀번호를 치기 직전에 페이지 호스트를 다시 확인한다.
   - 판정
     - 2단계 인증 칸이나 문구가 보이면 `pending`/`needs_2fa`, 캡차면 `pending`/`captcha`.
     - 비밀번호 칸이 남아 있으면 `failed`. 오류 문구(`[role=alert]` 등)가 틀렸다는 뜻이면 `wrong_credentials`, 아니면 `unknown`이고 원문은 `reason_text`.
     - 시간 초과는 `timeout`, 다른 사이트로 가 버리거나 비밀번호 칸이 없으면 `site_error`.
     - 그 밖에는 `ok`.
-  - 성공하면 세션(Playwright `storageState`, 쿠키 포함)을 Crew 홈 `secret-sessions/<범위>__<이름>.json`(0600, 봇 폴더 밖)에 두고 경로를 봇에게 알려 준다. 시크릿이 지워질 때(1회용은 턴이 끝날 때) 같이 지운다. 이 파일은 봇이 읽어야 쓸 수 있으니, 쿠키가 봇에게 보이는 것은 막지 못한다.
+  - 성공하면 세션(Playwright `storageState`, 쿠키 포함)을 Crew 홈 `secret-sessions`(0700) 안의 `<범위>__<이름>.json`(0600, 봇 폴더 밖)에 두고 경로를 봇에게 알려 준다. 시크릿이 지워질 때(1회용은 턴이 끝날 때) 같이 지운다. 이 파일은 봇이 읽어야 쓸 수 있으니, 쿠키가 봇에게 보이는 것은 막지 못한다.
   - 대화 줄: `login_ok`·`login_failed`·`login_pending`. 사이트·아이디로 남고, `reason`·`reason_text`가 붙는다. `uses[0]`에는 시작 페이지, 명령(`crew secret fill --with …`), 도착한 페이지나 실패 이유가 들어간다.
 
 - **`crew secret curl`** (구현): 봇은 값 자리에 `{{NAME}}`을 쓴다. 예: `crew secret curl -sS -H "Authorization: Bearer {{API_KEY}}" https://api.example.com/v1/me`
   - 받는 옵션은 `-X -H -d --data-raw --data-binary --data-urlencode --json -u -A --max-time --connect-timeout --url -s -S -f -i -I -G --fail-with-body --compressed`, URL 하나뿐이다.
-  - `-o`·`-v`·`--trace`·`-K`·`-L`·`-k`·`--libcurl`·`@파일` 데이터처럼 값을 파일에 쓰거나 다른 곳으로 보낼 수 있는 옵션은 거절한다. `-H @파일`·`--data-urlencode 이름@파일`처럼 파일을 읽는 형태도 거절한다.
-  - `{{}}`는 `-H`·`-u`에만 쓴다. 본문(`-d`·`--json` 등)과 URL(쿼리 포함)에 넣으면 거절한다: 보낸 내용을 다시 보여 주는 사이트(gist, 이슈, 검색)를 거치면 값이 봇에게 돌아가기 때문이다.
+  - `-o`·`-v`·`--trace`·`-K`·`-L`·`-k`·`--libcurl`·`@파일` 데이터처럼 값을 파일에 쓰거나 다른 곳으로 보낼 수 있는 옵션은 거절한다. `-H @파일`·`--data-urlencode 이름@파일`처럼 파일을 읽는 형태도 거절한다. `--data-urlencode 이름=내용`은 내용에 `@`가 있어도 받는다.
+  - `{{}}`는 `-H`·`-u`에만 쓴다. 본문(`-d`·`--json` 등)과 URL(쿼리와 호스트 포함)에 넣으면 거절한다: 보낸 내용을 다시 보여 주는 사이트(gist, 이슈, 검색)를 거치면 값이 봇에게 돌아가기 때문이다.
   - https만 받는다(`localhost`·`127.0.0.1`만 http 허용).
   - 쓰인 시크릿마다 허용 도메인에 그 호스트가 있어야 한다(하위 도메인 포함). 없으면 거절하고 설정에서 추가하라고 알린다. `--user` 시크릿(git·fill)도 같은 확인을 거친다.
   - 허용 도메인에는 한 단어(`com`)와 공개 접미사(`github.io`, `co.kr`)를 받지 않는다. 그 아래 모든 사이트로 값이 갈 수 있어서다. `localhost`와 IP 주소는 받는다.

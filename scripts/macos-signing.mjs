@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // Whether a release is signed with an Apple Developer ID and notarized.
 //
-// All of the secrets below set: signed and notarized. None: an ad-hoc build,
-// as before. Some but not all: the release stops and names the missing ones,
-// so a half-set key never ships an ad-hoc build by mistake.
+// All of the secrets below set: signed and notarized. None: `unsigned`.
+// A tag release stops on `unsigned` (release.yml). A local
+// scripts/build-macos.sh still builds without these secrets.
+// Some but not all: this check throws and names the missing ones.
 //
 //   node scripts/macos-signing.mjs check   # prints `signed` or `unsigned`
 //
@@ -28,7 +29,7 @@ export function signingMode(env) {
   const missing = SIGNING_SECRETS.filter((name) => !set.includes(name));
   throw new Error(
     `macOS signing is half set up: ${set.join(", ")} set, but ${missing.join(", ")} missing. ` +
-      "Set all of them to sign and notarize, or none to build ad-hoc.",
+      "Set all of them. A tag release does not ship without them.",
   );
 }
 

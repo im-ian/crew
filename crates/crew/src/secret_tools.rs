@@ -159,8 +159,15 @@ impl CurlPlan {
                 let value = args.get(i).with_context(|| format!("{arg} needs a value"))?;
                 i += 1;
                 let value = value.as_str();
+                if conf == "header" && value.starts_with('@') {
+                    bail!("{arg} reads a file; give the header itself");
+                }
                 if conf.starts_with("data") || conf == "json" {
-                    if value.starts_with('@') {
+                    // `--data-urlencode name@file` reads a file. `name=content`
+                    // does not, even when the content itself contains `@`.
+                    let file = value.starts_with('@')
+                        || (conf == "data-urlencode" && value.contains('@') && !value.contains('='));
+                    if file {
                         bail!("{arg} reads a file; give the data itself");
                     }
                     // `name@file` reads a file too.
@@ -739,6 +746,9 @@ mod tests {
             &["-K", "cfg", "https://a.com"],
             &["--libcurl", "x.c", "https://a.com"],
             &["-d", "@secret.txt", "https://a.com"],
+            &["-H", "@headers.txt", "https://a.com"],
+            &["--data-urlencode", "@secret.txt", "https://a.com"],
+            &["--data-urlencode", "token@secret.txt", "https://a.com"],
             &["-sv", "https://a.com"],
             &["https://a.com", "https://b.com"],
             &["http://a.com"],
@@ -755,6 +765,7 @@ mod tests {
             assert!(CurlPlan::from_args(&args(bad)).is_err(), "{bad:?}");
         }
         assert_eq!(CurlPlan::from_args(&args(&["http://127.0.0.1:8080/x"])).unwrap().host, "127.0.0.1");
+        assert!(CurlPlan::from_args(&args(&["--data-urlencode", "note=a@b", "https://a.com"])).is_ok());
         assert_eq!(CurlPlan::from_args(&args(&["-I", "https://a.com"])).unwrap().method, "HEAD");
         assert_eq!(CurlPlan::from_args(&args(&["-G", "-d", "a=1", "https://a.com"])).unwrap().method, "GET");
     }

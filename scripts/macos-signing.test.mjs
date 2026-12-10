@@ -9,7 +9,7 @@ const all = Object.fromEntries(SIGNING_SECRETS.map((name) => [name, "value"]));
 const script = fileURLToPath(new URL("./macos-signing.mjs", import.meta.url));
 
 describe("signingMode", () => {
-  it("builds ad-hoc with no secrets, as before", () => {
+  it("reports unsigned when no Apple secrets are set", () => {
     assert.equal(signingMode({}), "unsigned");
     assert.equal(signingMode(Object.fromEntries(SIGNING_SECRETS.map((n) => [n, ""]))), "unsigned");
     // A secret GitHub does not have comes through as an empty string.
