@@ -28,6 +28,7 @@ export function fileErrorKey(err: unknown): MessageKey {
   if (msg.startsWith("not found")) return "file.notFound";
   if (msg.startsWith("folder")) return "file.folder";
   if (msg.startsWith("binary")) return "file.binary";
+  if (msg.startsWith("blocked")) return "file.blocked";
   return "file.failed";
 }
 

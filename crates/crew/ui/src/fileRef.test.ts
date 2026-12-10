@@ -126,6 +126,7 @@ describe("the file panel", () => {
     expect(fileErrorKey("not found: /x")).toBe("file.notFound");
     expect(fileErrorKey("folder: /x")).toBe("file.folder");
     expect(fileErrorKey("binary: /x")).toBe("file.binary");
+    expect(fileErrorKey("blocked: /Users/me/.ssh/id_ed25519")).toBe("file.blocked");
     expect(fileErrorKey(new Error("boom"))).toBe("file.failed");
   });
 });
