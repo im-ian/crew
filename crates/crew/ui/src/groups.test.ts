@@ -21,6 +21,7 @@ import {
   groupWorktree,
   settleLeads,
   groupLead,
+  leadLeft,
   toPersist,
   visibleUngroupedKeys,
   withGroupAt,
@@ -548,5 +549,30 @@ describe("archiveSummary", () => {
     const g = group("g", ["agent:a", "agent:b", "agent:c", "agent:e", "agent:gone"]);
     expect(archiveSummary(g, bots)).toEqual({ bots: 3, routines: 3, working: 2 });
     expect(archiveSummary(null, bots)).toEqual({ bots: 0, routines: 0, working: 0 });
+  });
+});
+
+describe("moving a group's lead out of it", () => {
+  const groups: Group[] = [
+    { id: "g1", name: "Crew", collapsed: false, items: ["agent:lead", "agent:dev"], lead: "lead" },
+    { id: "g2", name: "Ops", collapsed: false, items: ["agent:ops"] },
+  ];
+
+  it("names the group left with no lead, wherever the lead goes", () => {
+    expect(leadLeft(groups, "agent", "lead", "g2")?.name).toBe("Crew");
+    // Out of every group, or into a group made for it.
+    expect(leadLeft(groups, "agent", "lead", null)?.name).toBe("Crew");
+  });
+
+  it("asks nothing for a move inside its group, or of a bot that leads nothing", () => {
+    expect(leadLeft(groups, "agent", "lead", "g1")).toBeNull();
+    expect(leadLeft(groups, "agent", "dev", "g2")).toBeNull();
+    expect(leadLeft(groups, "agent", "ops", null)).toBeNull();
+    expect(leadLeft(groups, "agent", "loose", "g1")).toBeNull();
+  });
+
+  it("goes by who leads now, not a lead left behind", () => {
+    const stale: Group[] = [{ ...groups[0], items: ["agent:dev"] }];
+    expect(leadLeft(stale, "agent", "lead", null)).toBeNull();
   });
 });
