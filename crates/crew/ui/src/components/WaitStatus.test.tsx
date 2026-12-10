@@ -69,8 +69,10 @@ describe("the chat header's wait", () => {
     expect(status().querySelector(".sr-only")).toBeNull();
   });
 
-  it("drops the dot only in the quiet header, in CSS", () => {
+  it("drops the dot only in the quiet header, and keeps room after another status, in CSS", () => {
     const css = readFileSync(resolve(__dirname, "../styles.css"), "utf8");
     expect(css).toMatch(/\.head-status\.is-waiting\.is-quiet::before\s*\{\s*display:\s*none/);
+    expect(css).toMatch(/\.head-identity \.head-status \+ \.head-status\s*\{\s*margin-left:\s*var\(--space-10\)/);
+    expect(css).toMatch(/\.head-identity \.head-status:has\(\+ \.head-status\.is-waiting\)\s*\{\s*flex:\s*0 1 auto/);
   });
 });
