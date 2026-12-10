@@ -11966,9 +11966,21 @@ fi"#,
                     assert!(!String::from_utf8_lossy(&bytes).contains("once-key-value-1"), "{}", entry.path().display());
                 }
             }
-            // The turn ends: they go.
+            // A value that got into the chat (here, and in another bot's).
+            let other = test_id("secret-once-other");
+            fake_bot(&other, "");
+            crate::transcript::push_crew_line(&bot, "the key is once-key-value-1", crate::protocol::MessageKind::Login);
+            crate::transcript::push_crew_line(&other, "got b25jZS1rZXktdmFsdWUtMQ", crate::protocol::MessageKind::Login);
+            // The turn ends: they go, and the chats in memory lose them too,
+            // so a later write cannot put them on disk.
             turn_ended(&bot);
             assert!(crate::secrets::read_store(|s| s.visible(&bot, None)).is_empty());
+            for who in [&bot, &other] {
+                let all = serde_json::to_string(&crate::transcript::messages(who)).unwrap();
+                assert!(!all.contains("once-key-value-1") && !all.contains("b25jZS1rZXktdmFsdWUtMQ"), "{all}");
+                assert!(all.contains(crate::secrets::MASK), "{all}");
+            }
+            remove_agent(&other).unwrap();
             remove_agent(&bot).unwrap();
         });
     }
