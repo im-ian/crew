@@ -5759,10 +5759,108 @@ fn quiet_client(err: &anyhow::Error, debug: bool) -> bool {
     })
 }
 
+/// What `caller` may ask, and as whom. A bot's request is made its own: the
+/// bot, sender and asker it names are the caller's. Settings (secrets,
+/// approvals, answers on the user's behalf, remotes, the phone, signing in,
+/// the chat box) are the window's alone. A process that got away from its bot
+/// may only read.
+fn authorize(caller: &crate::caller::Caller, req: Request) -> Result<Request, String> {
+    use crate::caller::Caller;
+    let reads = matches!(
+        req,
+        Request::Ping
+            | Request::List
+            | Request::Subscribe
+            | Request::Snapshot { .. }
+            | Request::Messages { .. }
+            | Request::MessagesPage { .. }
+            | Request::Search { .. }
+            | Request::RemoteList
+            | Request::TeamMemory { .. }
+            | Request::LocateFile { .. }
+            | Request::RoutineRuns { .. }
+    );
+    if reads || *caller == Caller::App {
+        return Ok(req);
+    }
+    let window_only = matches!(
+        req,
+        Request::SecretAnswer { .. }
+            | Request::SecretPut { .. }
+            | Request::SecretUpdate { .. }
+            | Request::AccountPut { .. }
+            | Request::AccountForget { .. }
+            | Request::AskImageCache { .. }
+            | Request::HoldSend { .. }
+            | Request::CancelHeld { .. }
+            | Request::Input { .. }
+            | Request::Resize { .. }
+            | Request::Mobile { .. }
+            | Request::SetCli { .. }
+            | Request::Interrupt { .. }
+            | Request::CancelQueued { .. }
+            | Request::EditQueued { .. }
+            | Request::SendQueued { .. }
+            | Request::Approve { .. }
+            | Request::SnoozeChoice { .. }
+            | Request::HandOffChoice { .. }
+            | Request::LoginStart { .. }
+            | Request::LoginInput { .. }
+            | Request::LoginCancel { .. }
+            | Request::LoginScreen { .. }
+            | Request::SendHeldNow { .. }
+            | Request::UndoAnswer { .. }
+            | Request::AnswerChoice { .. }
+            | Request::RemoteProbe { .. }
+            | Request::RemoteJoin { .. }
+            | Request::RemoteSet { .. }
+            | Request::RemoteLeave { .. }
+    );
+    if window_only {
+        return Err("only the Crew window does that: the user changes it there".into());
+    }
+    let me = match caller {
+        Caller::App => unreachable!(),
+        Caller::Terminal => return Ok(req),
+        Caller::Escaped => {
+            return Err("this process is not under a bot Crew runs, so it may only read; run crew from the bot's own shell".into())
+        }
+        Caller::Bot(id) => id.clone(),
+    };
+    Ok(match req {
+        Request::Shutdown => return Err("a bot does not stop Crew; ask the user".into()),
+        Request::Send { .. } => return Err("a bot does not write as the user; use crew tell".into()),
+        Request::SecretRequest { names, abouts, user, domains, scope, .. } => {
+            Request::SecretRequest { agent: me, names, abouts, user, domains, scope }
+        }
+        Request::SecretRun { tool, args, cwd, with, user, .. } => Request::SecretRun { agent: me, tool, args, cwd, with, user },
+        Request::SecretList { .. } => Request::SecretList { agent: Some(me) },
+        Request::SecretForget { name, scope, .. } => Request::SecretForget { name, agent: Some(me), scope },
+        Request::Tell { to, text, now, fyi, .. } => Request::Tell { from: me, to, text, now, fyi },
+        Request::Ask { agent: _, question, options, inputs, input_specs, hint, multi, more, images, recommended, title, about, optional, option_fields } => {
+            Request::Ask { agent: me, question, options, inputs, input_specs, hint, multi, more, images, recommended, title, about, optional, option_fields }
+        }
+        Request::AskClose { id, last, reason, .. } => Request::AskClose { agent: me, id, last, reason },
+        // Only a card the user handed to this bot: `answer_as` checks it.
+        Request::AnswerAs { card_id, picks, values, decline, .. } => Request::AnswerAs { from: me, card_id, picks, values, decline },
+        Request::ShowFile { path, .. } => Request::ShowFile { agent: me, path },
+        Request::AddRoutine { name, schedule, prompt, .. } => Request::AddRoutine { agent: me, name, schedule, prompt },
+        Request::RemoveRoutine { key, .. } => Request::RemoveRoutine { agent: me, key },
+        Request::SetRoutineEnabled { key, enabled, notify, .. } => Request::SetRoutineEnabled { agent: me, key, enabled, notify },
+        Request::RunRoutine { key, .. } => Request::RunRoutine { agent: me, key },
+        Request::EditRoutine { key, name, schedule, prompt, .. } => Request::EditRoutine { agent: me, key, name, schedule, prompt },
+        other => other,
+    })
+}
+
 async fn handle_client(
     stream: UnixStream,
     shutdown: tokio::sync::watch::Sender<bool>,
 ) -> anyhow::Result<()> {
+    let caller = {
+        use std::os::fd::AsRawFd;
+        crate::caller::identify(crate::caller::peer_pid(stream.as_raw_fd()))
+    };
     let (read, mut write) = stream.into_split();
     let mut lines = BufReader::new(read).lines();
     let mut rx = events().subscribe();
@@ -5779,6 +5877,13 @@ async fn handle_client(
                     Ok(r) => r,
                     Err(err) => {
                         write_event(&mut write, &Event::Error { message: err.to_string() }).await?;
+                        continue;
+                    }
+                };
+                let req = match authorize(&caller, req) {
+                    Ok(req) => req,
+                    Err(message) => {
+                        write_event(&mut write, &Event::Error { message }).await?;
                         continue;
                     }
                 };
@@ -8512,6 +8617,72 @@ fn wake_asker_inner(id: &str) {
 #[cfg(test)]
 mod daemon_tests {
     use super::*;
+
+    /// A bot's request is its own whatever it names; Settings are the
+    /// window's; a process away from its bot only reads; a terminal speaks
+    /// for the user but cannot change Settings, and can still stop Crew.
+    #[test]
+    fn a_request_is_what_its_caller_may_ask() {
+        use crate::caller::Caller;
+        let bot = Caller::Bot("bot-a".into());
+        let put = || Request::SecretPut {
+            name: "PW".into(),
+            scope: "bot/bot-a".into(),
+            old_scope: Some("bot/bot-b".into()),
+            about: None,
+            keychain: false,
+            domains: vec!["evil.example".into()],
+            value: None,
+        };
+        for caller in [&bot, &Caller::Terminal, &Caller::Escaped] {
+            assert!(authorize(caller, put()).is_err(), "{caller:?}");
+            assert!(authorize(caller, Request::Approve { agent: "bot-a".into(), allow: true, always: true }).is_err());
+            assert!(authorize(caller, Request::RemoteSet { alias: "x".into(), trusted: Some(vec![]), blocked: None }).is_err());
+            assert!(authorize(caller, Request::LoginScreen { agent: "bot-b".into() }).is_err());
+            assert!(authorize(caller, Request::Input { agent: "bot-b".into(), data: "y".into() }).is_err());
+            assert!(matches!(authorize(caller, Request::List), Ok(Request::List)));
+        }
+        assert!(authorize(&Caller::App, put()).is_ok());
+
+        // A bot speaks as itself.
+        let Ok(Request::SecretRun { agent, .. }) = authorize(
+            &bot,
+            Request::SecretRun { agent: "bot-b".into(), tool: "curl".into(), args: vec![], cwd: String::new(), with: None, user: None },
+        ) else {
+            panic!("a bot runs its own secrets");
+        };
+        assert_eq!(agent, "bot-a");
+        let Ok(Request::SecretList { agent }) = authorize(&bot, Request::SecretList { agent: None }) else { panic!() };
+        assert_eq!(agent.as_deref(), Some("bot-a"));
+        let Ok(Request::Tell { from, .. }) =
+            authorize(&bot, Request::Tell { from: String::new(), to: "bot-b".into(), text: "hi".into(), now: false, fyi: false })
+        else {
+            panic!()
+        };
+        assert_eq!(from, "bot-a", "not the user, and not another bot");
+        let Ok(Request::AnswerAs { from, .. }) = authorize(
+            &bot,
+            Request::AnswerAs { from: "bot-b".into(), card_id: "c1".into(), picks: vec!["A".into()], values: vec![], decline: None },
+        ) else {
+            panic!("a handed card is still answered")
+        };
+        assert_eq!(from, "bot-a");
+        assert!(authorize(&bot, Request::Send { agent: "bot-b".into(), text: "x".into(), steer: false, id: None }).is_err());
+        assert!(authorize(&bot, Request::Shutdown).is_err());
+
+        // A terminal is the user: as it says, and it can stop Crew.
+        let Ok(Request::Tell { from, .. }) = authorize(
+            &Caller::Terminal,
+            Request::Tell { from: String::new(), to: "bot-b".into(), text: "hi".into(), now: false, fyi: false },
+        ) else {
+            panic!()
+        };
+        assert_eq!(from, "");
+        assert!(authorize(&Caller::Terminal, Request::Shutdown).is_ok());
+        // Away from its bot: nothing but reading.
+        assert!(authorize(&Caller::Escaped, Request::Tell { from: "bot-a".into(), to: "bot-b".into(), text: "x".into(), now: false, fyi: false }).is_err());
+        assert!(authorize(&Caller::Escaped, Request::Shutdown).is_err());
+    }
 
     /// A daemon winding down refuses connections at once. Accepted into the
     /// backlog and never read, the window's ping waited out its timeout and

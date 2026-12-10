@@ -77,6 +77,9 @@ pub fn spawn(
         .slave
         .spawn_command(builder)
         .with_context(|| format!("spawn {} ({})", cfg.id, argv.join(" ")))?;
+    if let Some(pid) = child.process_id() {
+        crate::caller::note_bot(pid, &cfg.id);
+    }
     drop(pair.slave);
 
     let reader = pair.master.try_clone_reader().context("clone pty reader")?;
