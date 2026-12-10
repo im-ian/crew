@@ -549,7 +549,7 @@ fn open_paths() -> std::collections::HashSet<PathBuf> {
     open
 }
 
-fn walk(dir: &Path, out: &mut Vec<(PathBuf, u64, SystemTime)>) {
+pub(crate) fn walk(dir: &Path, out: &mut Vec<(PathBuf, u64, SystemTime)>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -591,7 +591,7 @@ pub fn purge(older_than_days: Option<u32>) -> CacheStats {
     purge_in(&asks_dir(), &open_paths(), older_than_days, SystemTime::now())
 }
 
-fn purge_in(
+pub(crate) fn purge_in(
     root: &Path,
     open: &std::collections::HashSet<PathBuf>,
     older_than_days: Option<u32>,

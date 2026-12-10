@@ -1103,7 +1103,7 @@ fn device_name(user_agent: &str) -> String {
 
 /// The places a file may be shown from: the Crew home, the user's home and
 /// the temp folders.
-fn file_roots() -> Vec<PathBuf> {
+pub(crate) fn file_roots() -> Vec<PathBuf> {
     let mut roots = vec![
         crate::paths::home_dir(),
         PathBuf::from("/tmp"),
@@ -1120,7 +1120,7 @@ fn file_roots() -> Vec<PathBuf> {
 
 /// The part of `path` under the deepest of `roots` that holds it, or None when
 /// no root does. Nothing hidden is under it (`.ssh`, `.aws`, `.git` …).
-fn shown_under<'a>(path: &'a Path, roots: &[PathBuf]) -> Option<&'a Path> {
+pub(crate) fn shown_under<'a>(path: &'a Path, roots: &[PathBuf]) -> Option<&'a Path> {
     let root = roots
         .iter()
         .filter(|r| path.starts_with(r))
@@ -1128,7 +1128,7 @@ fn shown_under<'a>(path: &'a Path, roots: &[PathBuf]) -> Option<&'a Path> {
     path.strip_prefix(root).ok()
 }
 
-fn is_hidden(rest: &Path) -> bool {
+pub(crate) fn is_hidden(rest: &Path) -> bool {
     rest.components()
         .any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
 }
@@ -1830,7 +1830,9 @@ fn file_request(req: Request, url: &str) {
         return;
     };
     // The window sends a path as a bot wrote it, `~/…` included.
-    let Some(real) = file_allowed(&crate::paths::expand_tilde(&raw)) else {
+    let asked = crate::paths::expand_tilde(&raw);
+    // A picture or video under a hidden folder is served from Crew's copy.
+    let Some(real) = file_allowed(&asked).or_else(|| crate::hidden_media::shown_path(&asked).ok()) else {
         let _ = req.respond(error(404, "not found"));
         return;
     };

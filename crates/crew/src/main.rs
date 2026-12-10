@@ -12,6 +12,7 @@ mod desktop;
 mod escape_layer;
 mod fallback;
 mod held;
+mod hidden_media;
 mod files;
 mod group_archive;
 mod groups;

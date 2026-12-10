@@ -1586,6 +1586,32 @@ pub(crate) fn file_states(paths: Vec<String>) -> Vec<crate::web::FileState> {
         .collect()
 }
 
+/// Where the chat loads each picture or video from (`~` expanded): the path
+/// itself, or for one under a hidden folder a copy Crew makes in its home; or
+/// why it cannot be shown. Same length and order as `paths`.
+#[tauri::command(async)]
+pub(crate) fn media_paths(paths: Vec<String>) -> Vec<crate::hidden_media::MediaPath> {
+    paths
+        .iter()
+        .map(|p| crate::hidden_media::shown_path(&crate::paths::expand_tilde(p.trim())).into())
+        .collect()
+}
+
+/// How much the copies of pictures and videos from hidden folders take, after
+/// removing them when `purge` (only ones not shown for `older_than_days`, when
+/// given). A chat makes a copy again when it shows the picture.
+#[tauri::command(async)]
+pub(crate) fn hidden_media_cache(
+    purge: bool,
+    older_than_days: Option<u32>,
+) -> crate::protocol::AskImageCache {
+    if purge {
+        crate::hidden_media::purge(older_than_days)
+    } else {
+        crate::hidden_media::cache_stats()
+    }
+}
+
 /// How much the pictures of question cards take, after removing those of
 /// cards no longer waiting when `purge` (only ones older than
 /// `older_than_days`, when given).
@@ -1988,6 +2014,8 @@ pub fn run() -> anyhow::Result<()> {
             pick_folder,
             path_kinds,
             file_states,
+            media_paths,
+            hidden_media_cache,
             ask_image_cache,
             link_states,
             get_pins,

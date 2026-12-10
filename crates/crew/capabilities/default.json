@@ -92,6 +92,8 @@
     "allow-pick-folder",
     "allow-path-kinds",
     "allow-file-states",
+    "allow-media-paths",
+    "allow-hidden-media-cache",
     "allow-ask-image-cache",
     "allow-link-states",
     "allow-get-pins",

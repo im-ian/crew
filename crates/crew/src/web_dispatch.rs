@@ -431,6 +431,15 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let paths: Vec<String> = arg(&args, "paths")?;
             ok(crate::desktop::file_states(paths))
         }
+        "media_paths" => {
+            let paths: Vec<String> = arg(&args, "paths")?;
+            ok(crate::desktop::media_paths(paths))
+        }
+        "hidden_media_cache" => {
+            let purge: bool = arg(&args, "purge")?;
+            let older_than_days: Option<u32> = arg(&args, "olderThanDays")?;
+            ok(crate::desktop::hidden_media_cache(purge, older_than_days))
+        }
         "ask_image_cache" => {
             let purge: bool = arg(&args, "purge")?;
             let older_than_days: Option<u32> = arg(&args, "olderThanDays")?;
@@ -615,6 +624,8 @@ pub const NAMES: &[&str] = &[
     "locate_file",
     "path_kinds",
     "file_states",
+    "media_paths",
+    "hidden_media_cache",
     "ask_image_cache",
     "link_states",
     "get_pins",

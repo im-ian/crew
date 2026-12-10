@@ -351,6 +351,12 @@
           "markdownDescription": "Enables the hand_off_choice command without any pre-configured scope."
         },
         {
+          "description": "Enables the hidden_media_cache command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-hidden-media-cache",
+          "markdownDescription": "Enables the hidden_media_cache command without any pre-configured scope."
+        },
+        {
           "description": "Enables the hold_message command without any pre-configured scope.",
           "type": "string",
           "const": "allow-hold-message",
@@ -445,6 +451,12 @@
           "type": "string",
           "const": "allow-mark-read",
           "markdownDescription": "Enables the mark_read command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the media_paths command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-media-paths",
+          "markdownDescription": "Enables the media_paths command without any pre-configured scope."
         },
         {
           "description": "Enables the mobile_device_push command without any pre-configured scope.",
@@ -1017,6 +1029,12 @@
           "markdownDescription": "Denies the hand_off_choice command without any pre-configured scope."
         },
         {
+          "description": "Denies the hidden_media_cache command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-hidden-media-cache",
+          "markdownDescription": "Denies the hidden_media_cache command without any pre-configured scope."
+        },
+        {
           "description": "Denies the hold_message command without any pre-configured scope.",
           "type": "string",
           "const": "deny-hold-message",
@@ -1111,6 +1129,12 @@
           "type": "string",
           "const": "deny-mark-read",
           "markdownDescription": "Denies the mark_read command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the media_paths command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-media-paths",
+          "markdownDescription": "Denies the media_paths command without any pre-configured scope."
         },
         {
           "description": "Denies the mobile_device_push command without any pre-configured scope.",
