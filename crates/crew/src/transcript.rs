@@ -2538,6 +2538,25 @@ pub fn archive_and_clear(agent: &str, archive_dir: &Path) -> anyhow::Result<()> 
     Ok(())
 }
 
+/// Every chat in memory run through `mask`: a message it changes is put
+/// back as masked. For values that stop being looked for (a one-off secret
+/// gone with its turn), so the chat never holds them when it is written.
+pub fn scrub(mask: &dyn Fn(&mut serde_json::Value)) {
+    let Ok(mut map) = chats().lock() else { return };
+    for chat in map.values_mut() {
+        for m in chat.messages.iter_mut() {
+            let Ok(mut v) = serde_json::to_value(&*m) else { continue };
+            let before = v.clone();
+            mask(&mut v);
+            if v != before {
+                if let Ok(masked) = serde_json::from_value::<ChatMessage>(v) {
+                    *m = masked;
+                }
+            }
+        }
+    }
+}
+
 fn redact_secrets(m: &mut ChatMessage) {
     let Some(card) = m.choice.as_mut() else {
         return;

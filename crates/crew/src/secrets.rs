@@ -636,19 +636,20 @@ impl Store {
 
     /// `agent`'s turn ended: what it was given only for that turn goes.
     pub fn end_turn(&mut self, agent: &str) -> Vec<String> {
+        self.take_turn_ones(agent).entries.into_iter().map(|e| e.info.name).collect()
+    }
+
+    /// `end_turn`, giving back what went: its values are masked in the chats
+    /// still in memory before they are dropped.
+    fn take_turn_ones(&mut self, agent: &str) -> Store {
         let scope = Scope::Bot(agent.into());
-        let mut gone = Vec::new();
-        self.entries.retain(|e| {
-            let once = !e.kept() && e.info.scope == scope;
-            if once {
-                gone.push(e.info.name.clone());
-            }
-            !once
-        });
-        for name in &gone {
-            drop_session(&scope, name);
+        let (gone, kept): (Vec<Entry>, Vec<Entry>) =
+            std::mem::take(&mut self.entries).into_iter().partition(|e| !e.kept() && e.info.scope == scope);
+        self.entries = kept;
+        for e in &gone {
+            drop_session(&scope, &e.info.name);
         }
-        gone
+        Store { entries: gone, ..Store::default() }
     }
 
     /// Keep a Keychain copy, or drop it. An account does it as one.
@@ -1212,11 +1213,21 @@ pub fn read_store<T>(f: impl FnOnce(&Store) -> T) -> T {
 
 /// `agent`'s turn ended: its one-off secrets go.
 pub fn end_turn(agent: &str) -> Vec<String> {
-    let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
-    if s.is_empty() {
-        return Vec::new();
+    let gone = {
+        let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
+        if s.is_empty() {
+            return Vec::new();
+        }
+        s.take_turn_ones(agent)
+    };
+    if !gone.is_empty() {
+        // A value that got into a chat is masked on disk only while it is
+        // live. The chats in memory are written again later (a reply sealed
+        // after the turn, a compaction), so they lose it now, with the store's
+        // lock let go: writing a chat takes that lock.
+        crate::transcript::scrub(&|v| redact_json_with(&gone, v));
     }
-    s.end_turn(agent)
+    gone.entries.into_iter().map(|e| e.info.name).collect()
 }
 
 /// `text` with every live value masked. Cheap when there are none.
