@@ -19,6 +19,7 @@ mod group_archive;
 mod groups;
 mod headless;
 mod interrupt;
+mod mobile_password;
 mod quarantine;
 mod log;
 mod login;

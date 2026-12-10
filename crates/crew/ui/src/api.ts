@@ -498,6 +498,12 @@ export const api = {
   mobileRevoke: (id: string) => invoke<MobileStatus>("mobile_revoke", { id }),
   /** https on the Tailscale name (port 47824), for a phone's web notifications. */
   mobileSetHttps: (on: boolean) => invoke<MobileStatus>("mobile_set_https", { on }),
+  /**
+   * Set or change (a password) or turn off (null) the password a new phone
+   * gives with its code. `dropDevices` disconnects the phones connected now.
+   */
+  mobilePassword: (password: string | null, on: boolean, dropDevices: boolean) =>
+    invoke<MobileStatus>("mobile_password", { password, on, dropDevices }),
   /** Stop or resume web notifications to one connected device. */
   mobileDevicePush: (id: string, on: boolean) => invoke<MobileStatus>("mobile_device_push", { id, on }),
   /** The Mac's window is (or is no longer) the one in front: phones stay quiet meanwhile. */

@@ -1790,6 +1790,16 @@ fn mobile_revoke(id: String) -> Result<serde_json::Value, String> {
     mobile("revoke", Some(id))
 }
 
+/// Set or change (`password`, which turns it on) the password a new phone
+/// gives with its connection code, or turn the saved one on or off (`None`,
+/// `on`). `drop_devices` disconnects the phones
+/// already connected. The window's alone: a phone has no `mobile_` command.
+#[tauri::command(async)]
+fn mobile_password(password: Option<String>, on: bool, drop_devices: bool) -> Result<serde_json::Value, String> {
+    let arg = serde_json::json!({ "password": password, "on": on, "dropDevices": drop_devices });
+    mobile("password", Some(arg.to_string()))
+}
+
 /// Listen with https on the Tailscale name too (port 47824), so a phone can
 /// take web notifications. http stays as it is.
 #[tauri::command(async)]
@@ -2054,6 +2064,7 @@ pub fn run() -> anyhow::Result<()> {
             mobile_revoke,
             mobile_device_push,
             mobile_set_https,
+            mobile_password,
             set_window_active
         ])
         .run(context())

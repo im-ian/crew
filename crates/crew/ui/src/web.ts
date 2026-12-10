@@ -233,10 +233,24 @@ export function deviceName(userAgent: string): string {
   return "Browser";
 }
 
-export type PairResult = "paired" | "wrong" | "tooMany" | "unreachable" | { error: string };
+export type PairResult =
+  | "paired"
+  | "wrong"
+  | "tooMany"
+  | "unreachable"
+  /** The code is right and the laptop asks for its password too. */
+  | "needPassword"
+  /** The password is wrong; `wait` seconds before the next try (0: now). */
+  | { wrongPassword: true; wait: number }
+  /** Too many wrong passwords: try again in `wait` seconds. */
+  | { passwordWait: number }
+  | { error: string };
 
-/** Trade the code the laptop shows for this device's cookie. */
-export async function pairDevice(code: string, fetchFn: Fetch = fetch): Promise<PairResult> {
+/**
+ * Trade the code the laptop shows (and its password, when it asks for one)
+ * for this device's cookie.
+ */
+export async function pairDevice(code: string, password?: string, fetchFn: Fetch = fetch): Promise<PairResult> {
   let res: Response;
   try {
     res = await send(
@@ -247,6 +261,7 @@ export async function pairDevice(code: string, fetchFn: Fetch = fetch): Promise<
         body: JSON.stringify({
           code: code.trim(),
           name: deviceName(typeof navigator === "undefined" ? "" : navigator.userAgent),
+          ...(password ? { password } : null),
         }),
       },
       CALL_WAIT_MS,
@@ -259,6 +274,15 @@ export async function pairDevice(code: string, fetchFn: Fetch = fetch): Promise<
     unpairedReason = null;
     setPairState("paired");
     return "paired";
+  }
+  if (res.status === 401 || res.status === 429) {
+    const body = (await res.clone().json().catch(() => null)) as
+      | { password?: string; retryAfter?: number }
+      | null;
+    const wait = Math.max(0, Number(body?.retryAfter) || 0);
+    if (body?.password === "needed") return "needPassword";
+    if (body?.password === "wrong") return { wrongPassword: true, wait };
+    if (body?.password === "wait") return { passwordWait: Math.max(1, wait) };
   }
   if (res.status === 400 || res.status === 401 || res.status === 403) return "wrong";
   if (res.status === 429) return "tooMany";

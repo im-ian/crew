@@ -877,6 +877,8 @@ pub fn status() -> Value {
             "error": https_error,
         },
         "enabled": s.enabled,
+        "password": crate::mobile_password::is_on(),
+        "passwordSaved": crate::mobile_password::is_saved(),
         "port": s.port(),
         "urls": if s.enabled { urls(s.port()) } else { Vec::new() },
         "tailnet": tailnet(),
@@ -922,6 +924,24 @@ pub fn new_pair_code() -> anyhow::Result<Value> {
         "url": link,
         "qrSvg": svg,
     }))
+}
+
+/// Set or change the password a new phone gives with its code (which turns
+/// it on), or with none given turn the saved one on or off. `drop_devices`
+/// disconnects every phone already connected, so each one connects again with
+/// the password; otherwise they stay as they are.
+pub fn set_password(password: Option<&str>, on: bool, drop_devices: bool) -> anyhow::Result<Value> {
+    match password {
+        Some(p) => crate::mobile_password::set(p)?,
+        None => crate::mobile_password::turn(on)?,
+    }
+    if drop_devices {
+        if devices_to_change().is_none() {
+            anyhow::bail!("the password is saved, but the list of connected devices could not be read; nothing was disconnected");
+        }
+        save_devices(&[])?;
+    }
+    Ok(status())
 }
 
 pub fn revoke(id: &str) -> anyhow::Result<Value> {
@@ -1016,6 +1036,13 @@ enum PairError {
     Unreadable,
     /// The system gave no random bytes for the token.
     NoRandom,
+    /// The code is right, and a password is set: the phone asks for it. The
+    /// code is kept for that try.
+    NeedPassword,
+    /// The password is wrong; the next try waits this long.
+    WrongPassword(Duration),
+    /// Too many wrong passwords: not checked; try again after this long.
+    PasswordWait(Duration),
 }
 
 /// Trade a code for a device token. A code is used once.
@@ -1028,15 +1055,43 @@ fn pair(code: &str, name: &str) -> Result<String, PairError> {
 /// instead of a second one beside it, so Settings does not fill up with the
 /// same phone.
 fn pair_replacing(code: &str, name: &str, old_token: Option<&str>) -> Result<String, PairError> {
+    pair_with(code, name, old_token, None, None)
+}
+
+/// `pair_replacing`, with the password the phone gave and where it is. With
+/// a password set, a right code alone answers `NeedPassword` and keeps the
+/// code; the token comes only with the right password too.
+fn pair_with(
+    code: &str,
+    name: &str,
+    old_token: Option<&str>,
+    password: Option<&str>,
+    addr: Option<IpAddr>,
+) -> Result<String, PairError> {
+    let code_ok = |st: &State| {
+        st.code
+            .as_ref()
+            .is_some_and(|c| c.expires > Instant::now() && c.code == code.trim())
+    };
     let mut st = state().lock().map_err(|_| PairError::Locked)?;
     st.fails.retain(|t| t.elapsed() < FAIL_WINDOW);
     if st.fails.len() as u32 >= FAIL_LIMIT {
         return Err(PairError::Locked);
     }
-    let good = st
-        .code
-        .as_ref()
-        .is_some_and(|c| c.expires > Instant::now() && c.code == code.trim());
+    if code_ok(&st) && crate::mobile_password::is_on() {
+        let Some(given) = password.filter(|p| !p.is_empty()) else {
+            return Err(PairError::NeedPassword);
+        };
+        // The check is slow on purpose: not under the server's lock.
+        drop(st);
+        match crate::mobile_password::check(given, addr) {
+            crate::mobile_password::Check::Right => {}
+            crate::mobile_password::Check::Wrong(wait) => return Err(PairError::WrongPassword(wait)),
+            crate::mobile_password::Check::Wait(wait) => return Err(PairError::PasswordWait(wait)),
+        }
+        st = state().lock().map_err(|_| PairError::Locked)?;
+    }
+    let good = code_ok(&st);
     if !good {
         st.fails.push(Instant::now());
         if let Some(c) = st.code.as_mut() {
@@ -1803,10 +1858,21 @@ fn pair_request(req: &mut Request) -> Reply {
         .map(|s| s.chars().take(40).collect())
         .unwrap_or_else(|| device_name(ua));
     let old = cookie_token(req);
-    match pair_replacing(code, &name, old.as_deref()) {
+    let password = v["password"].as_str();
+    let addr = req.remote_addr().map(|a| a.ip());
+    match pair_with(code, &name, old.as_deref(), password, addr) {
         Ok(token) => json_reply(200, &json!({ "device": name }))
             .with_header(header("Set-Cookie", &device_cookie(&token, req.secure()))),
         Err(PairError::Wrong) => error(403, "wrong or expired code"),
+        Err(PairError::NeedPassword) => json_reply(401, &json!({ "error": "password needed", "password": "needed" })),
+        Err(PairError::WrongPassword(wait)) => json_reply(
+            401,
+            &json!({ "error": "wrong password", "password": "wrong", "retryAfter": wait.as_secs() }),
+        ),
+        Err(PairError::PasswordWait(wait)) => json_reply(
+            429,
+            &json!({ "error": "too many wrong passwords", "password": "wait", "retryAfter": wait.as_secs().max(1) }),
+        ),
         Err(PairError::Locked) => error(429, "too many wrong codes; make a new one on the Mac"),
         Err(PairError::Unreadable) => error(
             500,
@@ -2141,6 +2207,58 @@ mod tests {
             assert_eq!(device_or_why(&idle).unwrap_err(), NoDevice::Expired);
             assert!(load_devices().is_empty(), "the expired device is gone");
             assert_eq!(device_or_why(&idle).unwrap_err(), NoDevice::Unknown);
+            stop_all();
+        });
+    }
+
+    /// With a password set, a right code alone does not connect: the phone is
+    /// asked for the password, the code waits for it, and only both give a
+    /// token. Phones already connected stay unless asked to go.
+    #[test]
+    fn a_password_stands_beside_the_code() {
+        paths::testing::with_home("web-pair-password", || {
+            save_settings(&Settings { enabled: true, port: Some(0), loopback: true, ..Default::default() }).unwrap();
+            let code = || new_pair_code().unwrap()["code"].as_str().unwrap().to_string();
+            let before = pair(&code(), "old iPhone").unwrap();
+            assert_eq!(status()["password"], false);
+
+            set_password(Some("open sesame"), true, false).unwrap();
+            assert_eq!(status()["password"], true);
+            assert!(device_for(&before).is_some(), "a phone already connected stays");
+            let ip: IpAddr = "100.64.0.7".parse().unwrap();
+            let c = code();
+            assert_eq!(pair_with(&c, "iPad", None, None, Some(ip)), Err(PairError::NeedPassword));
+            assert_eq!(pair_with(&c, "iPad", None, Some(""), Some(ip)), Err(PairError::NeedPassword));
+            assert_eq!(
+                pair_with(&c, "iPad", None, Some("nope"), Some(ip)),
+                Err(PairError::WrongPassword(Duration::ZERO))
+            );
+            // A wrong code is a wrong code, whatever the password.
+            assert_eq!(pair_with("000000x", "iPad", None, Some("open sesame"), Some(ip)), Err(PairError::Wrong));
+            // The code waited for the password.
+            let token = pair_with(&c, "iPad", None, Some("open sesame"), Some(ip)).unwrap();
+            assert_eq!(device_for(&token).unwrap().name, "iPad");
+            assert_eq!(pair_with(&c, "again", None, Some("open sesame"), Some(ip)), Err(PairError::Wrong), "used once");
+            // Reconnecting after the token ran out asks for it too.
+            assert_eq!(pair_with(&code(), "iPad", Some(&token), None, Some(ip)), Err(PairError::NeedPassword));
+
+            // Changing it can disconnect every phone.
+            set_password(Some("new password"), true, true).unwrap();
+            assert!(load_devices().is_empty());
+            assert!(device_for(&before).is_none() && device_for(&token).is_none());
+
+            // Off: the code alone connects again, and the password is kept.
+            set_password(None, false, false).unwrap();
+            assert_eq!((status()["password"].clone(), status()["passwordSaved"].clone()), (json!(false), json!(true)));
+            assert!(pair_with(&code(), "Android", None, None, Some(ip)).is_ok());
+            // On again: the same password, no new one.
+            set_password(None, true, false).unwrap();
+            assert_eq!(status()["password"], true);
+            let c = code();
+            assert_eq!(pair_with(&c, "Pixel", None, None, Some(ip)), Err(PairError::NeedPassword));
+            assert!(pair_with(&c, "Pixel", None, Some("new password"), Some(ip)).is_ok());
+            set_password(None, false, false).unwrap();
+            assert!(set_password(Some("short"), true, false).is_err());
             stop_all();
         });
     }
@@ -2501,12 +2619,23 @@ mod tests {
                 .unwrap()
                 .to_string();
             assert_eq!(post(addr, "/api/pair", "", br#"{"code":"123"}"#).0, 403);
+            // With a password: the right code alone is asked for it, a wrong
+            // one is told so, and the code waits for the right one.
+            set_password(Some("open sesame"), true, false).unwrap();
+            let (code, _, body) = post(addr, "/api/pair", "", format!(r#"{{"code":"{pin}"}}"#).as_bytes());
+            let v: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!((code, v["password"].as_str()), (401, Some("needed")));
+            let (code, _, body) = post(addr, "/api/pair", "", format!(r#"{{"code":"{pin}","password":"nope"}}"#).as_bytes());
+            let v: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!((code, v["password"].as_str()), (401, Some("wrong")));
+            assert_eq!(v["retryAfter"], 0);
             let (code, head, _) = post(
                 addr,
                 "/api/pair",
                 "User-Agent: Mozilla (iPhone)\r\n",
-                format!(r#"{{"code":"{pin}"}}"#).as_bytes(),
+                format!(r#"{{"code":"{pin}","password":"open sesame"}}"#).as_bytes(),
             );
+            set_password(None, false, false).unwrap();
             assert_eq!(code, 200);
             let cookie_line = head
                 .lines()

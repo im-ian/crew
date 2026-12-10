@@ -477,6 +477,12 @@
           "markdownDescription": "Enables the mobile_pair command without any pre-configured scope."
         },
         {
+          "description": "Enables the mobile_password command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-mobile-password",
+          "markdownDescription": "Enables the mobile_password command without any pre-configured scope."
+        },
+        {
           "description": "Enables the mobile_revoke command without any pre-configured scope.",
           "type": "string",
           "const": "allow-mobile-revoke",
@@ -1153,6 +1159,12 @@
           "type": "string",
           "const": "deny-mobile-pair",
           "markdownDescription": "Denies the mobile_pair command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the mobile_password command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-mobile-password",
+          "markdownDescription": "Denies the mobile_password command without any pre-configured scope."
         },
         {
           "description": "Denies the mobile_revoke command without any pre-configured scope.",

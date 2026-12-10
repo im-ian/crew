@@ -21,7 +21,7 @@ import {
 export function PairGate({ children }: { children: ReactNode }) {
   const state = useSyncExternalStore(subscribePair, getPairState);
   const [checked, setChecked] = useState(false);
-  const [first, setFirst] = useState<PairResult | null>(null);
+  const [first, setFirst] = useState<{ result: PairResult; code: string } | null>(null);
 
   useEffect(() => {
     let gone = false;
@@ -30,7 +30,8 @@ export function PairGate({ children }: { children: ReactNode }) {
       if (code) {
         window.history.replaceState(null, "", withoutPairCode(window.location.href));
         const result = await pairDevice(code);
-        if (!gone && result !== "paired") setFirst(result);
+        // Asked for the password: the QR's code is kept for that try.
+        if (!gone && result !== "paired") setFirst({ result, code });
       }
       // A laptop that does not answer is the connection banner's to show,
       // inside the app.
@@ -47,37 +48,47 @@ export function PairGate({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
-function PairScreen({ first }: { first: PairResult | null }) {
+function PairScreen({ first }: { first: { result: PairResult; code: string } | null }) {
   const t = useT();
   const reason = useSyncExternalStore(subscribePair, getUnpairedReason);
   // The phone has to be connected first: nothing is loading, so the splash goes.
   useEffect(() => splashDone(), []);
   const [code, setCode] = useState("");
+  const [password, setPassword] = useState("");
+  // The laptop asked for its password: the code stays, and the password is next.
+  const [asked, setAsked] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<PairResult | null>(first);
+  const [result, setResult] = useState<PairResult | null>(null);
 
-  useEffect(() => setResult(first), [first]);
+  useEffect(() => {
+    if (!first) return;
+    if (first.result === "needPassword") {
+      setCode(first.code);
+      setAsked(true);
+      setResult(null);
+    } else {
+      setResult(first.result);
+    }
+  }, [first]);
 
   async function submit() {
-    if (busy || !code.trim()) return;
+    if (busy || !code.trim() || (asked && !password)) return;
     setBusy(true);
-    const next = await pairDevice(code);
+    const next = await pairDevice(code, asked ? password : undefined);
     setBusy(false);
-    if (next !== "paired") setResult(next);
+    if (next === "paired") return;
+    if (next === "needPassword") {
+      setAsked(true);
+      setResult(null);
+      return;
+    }
+    // A wrong code or a spent one: back to the code, and its password again.
+    if (next === "wrong") {
+      setAsked(false);
+      setPassword("");
+    }
+    setResult(next);
   }
-
-  const message =
-    result === "wrong"
-      ? t("pair.wrong")
-      : result === "tooMany"
-        ? t("pair.tooMany")
-        : result === "unreachable"
-        ? t("pair.unreachable")
-        : result && typeof result === "object"
-          ? t("pair.failed", { error: result.error })
-          : reason === "expired"
-            ? t("pair.expired")
-            : null;
 
   return (
     <div className="pair-screen" role="main">
@@ -89,30 +100,78 @@ function PairScreen({ first }: { first: PairResult | null }) {
         }}
       >
         <h1 className="pair-title">{t("pair.title")}</h1>
-        <p className="pair-note">{t("pair.note")}</p>
-        <label className="pair-label" htmlFor="pair-code">
-          {t("pair.code")}
-        </label>
-        <input
-          id="pair-code"
-          className="textin pair-input"
-          value={code}
-          onChange={(e) => setCode(e.target.value)}
-          autoComplete="one-time-code"
-          autoCapitalize="characters"
-          autoCorrect="off"
-          spellCheck={false}
-          autoFocus
-        />
-        {message ? (
+        <p className="pair-note">{asked ? t("pair.passwordNote") : t("pair.note")}</p>
+        {asked ? (
+          <>
+            <label className="pair-label" htmlFor="pair-password">
+              {t("pair.password")}
+            </label>
+            <input
+              id="pair-password"
+              type="password"
+              className="textin pair-input is-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              autoComplete="current-password"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              autoFocus
+            />
+          </>
+        ) : (
+          <>
+            <label className="pair-label" htmlFor="pair-code">
+              {t("pair.code")}
+            </label>
+            <input
+              id="pair-code"
+              className="textin pair-input"
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+              autoComplete="one-time-code"
+              autoCapitalize="characters"
+              autoCorrect="off"
+              spellCheck={false}
+              autoFocus
+            />
+          </>
+        )}
+        {result || reason === "expired" ? (
           <p className="pair-error" role="alert">
-            {message}
+            {result ? pairMessage(result, t) : t("pair.expired")}
           </p>
         ) : null}
-        <button type="submit" className="primary pair-submit" disabled={busy || !code.trim()}>
+        <button
+          type="submit"
+          className="primary pair-submit"
+          disabled={busy || !code.trim() || (asked && !password)}
+        >
           {busy ? t("pair.busy") : t("pair.submit")}
         </button>
       </form>
     </div>
   );
+}
+
+/** What the screen says of a try that did not connect. */
+export function pairMessage(result: PairResult, t: ReturnType<typeof useT>): string | null {
+  if (result === "wrong") return t("pair.wrong");
+  if (result === "tooMany") return t("pair.tooMany");
+  if (result === "unreachable") return t("pair.unreachable");
+  if (result === "paired" || result === "needPassword") return null;
+  if ("wrongPassword" in result) {
+    return result.wait > 0
+      ? t("pair.passwordWrongWait", { time: waitText(result.wait, t) })
+      : t("pair.passwordWrong");
+  }
+  if ("passwordWait" in result) return t("pair.passwordWait", { time: waitText(result.passwordWait, t) });
+  return t("pair.failed", { error: result.error });
+}
+
+/** Seconds as the screen says them: 30초, 2분, 1시간. */
+export function waitText(seconds: number, t: ReturnType<typeof useT>): string {
+  if (seconds < 60) return t("pair.seconds", { n: String(Math.max(1, Math.ceil(seconds))) });
+  if (seconds < 3600) return t("pair.minutes", { n: String(Math.ceil(seconds / 60)) });
+  return t("pair.hours", { n: String(Math.ceil(seconds / 3600)) });
 }
