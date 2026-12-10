@@ -331,10 +331,10 @@ enum SecretCmd {
         agent: Option<String>,
     },
     /// Run curl with secrets: write {{NAME}} where a value goes, like
-    /// -H "Authorization: Bearer {{API_KEY}}". Crew puts the values in as it
-    /// runs, only for the sites they allow, and masks them in what comes
-    /// back. Options that could save or resend them (-o, -v, -L, -k, …) are
-    /// refused
+    /// -H "Authorization: Bearer {{API_KEY}}". A value goes in -H or -u only,
+    /// not in the body or the URL. Crew puts the values in as it runs, only
+    /// for the sites they allow, and masks them in what comes back. Options
+    /// that could save or resend them (-o, -v, -L, -k, …) are refused
     Curl {
         #[arg(long)]
         agent: Option<String>,

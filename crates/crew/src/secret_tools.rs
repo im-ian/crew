@@ -163,7 +163,20 @@ impl CurlPlan {
                     if value.starts_with('@') {
                         bail!("{arg} reads a file; give the data itself");
                     }
+                    // `name@file` reads a file too.
+                    if conf == "data-urlencode" && value.split('=').next().is_some_and(|n| n.contains('@')) {
+                        bail!("{arg} reads a file; give the data itself");
+                    }
                     has_data = true;
+                }
+                if conf == "header" && value.trim_start().starts_with('@') {
+                    bail!("{arg} reads a file; give the header itself");
+                }
+                // A secret goes in a header or as the login. In the body or
+                // the URL, a site that shows what it was sent (a gist, an
+                // issue, a search) would show the value to the bot.
+                if !matches!(conf, "header" | "user") && value.contains("{{") {
+                    bail!("a secret goes in -H or -u only, not in {arg}");
                 }
                 if conf == "request" {
                     if value.contains("{{") {
@@ -206,6 +219,9 @@ impl CurlPlan {
             url = Some(parse_template(arg)?);
         }
         let url = url.context("give the URL")?;
+        if url.iter().any(|p| matches!(p, Part::Name(_))) {
+            bail!("a secret goes in -H or -u only, not in the URL");
+        }
         let written: String = url
             .iter()
             .map(|p| match p {
@@ -536,20 +552,22 @@ mod tests {
             "-sS",
             "-H",
             "Authorization: Bearer {{API_KEY}}",
+            "-u",
+            "me:{{PW}}",
             "-d",
             "{\"q\":1}",
-            "https://api.example.com/v1/me?u={{PW}}",
+            "https://api.example.com/v1/me",
         ]))
         .unwrap();
         assert_eq!((plan.host.as_str(), plan.method.as_str()), ("api.example.com", "POST"));
-        assert_eq!(plan.names(), vec!["PW".to_string(), "API_KEY".to_string()]);
+        assert_eq!(plan.names(), vec!["API_KEY".to_string(), "PW".to_string()]);
         let config = plan.config(&values).unwrap();
         assert_eq!(
             config.as_str(),
-            "silent\nshow-error\nheader = \"Authorization: Bearer key-\\\"1\\\"\\nX: y\"\ndata = \"{\\\"q\\\":1}\"\nurl = \"https://api.example.com/v1/me?u=p@ss\"\n"
+            "silent\nshow-error\nheader = \"Authorization: Bearer key-\\\"1\\\"\\nX: y\"\nuser = \"me:p@ss\"\ndata = \"{\\\"q\\\":1}\"\nurl = \"https://api.example.com/v1/me\"\n"
         );
         // Every line is one option: the value's line break stayed escaped.
-        assert_eq!(config.lines().count(), 5);
+        assert_eq!(config.lines().count(), 6);
     }
 
     #[test]
@@ -570,6 +588,11 @@ mod tests {
             &["https://user:{{PW}}@a.com"],
             &["-X", "{{PW}}", "https://a.com"],
             &["-H", "X: y"],
+            &["-H", "@headers.txt", "https://a.com"],
+            &["--data-urlencode", "q@secret.txt", "https://a.com"],
+            &["-d", "token={{PW}}", "https://a.com"],
+            &["--json", "{\"t\":\"{{PW}}\"}", "https://a.com"],
+            &["https://a.com/?key={{PW}}"],
         ] {
             assert!(CurlPlan::from_args(&args(bad)).is_err(), "{bad:?}");
         }

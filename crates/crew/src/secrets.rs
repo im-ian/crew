@@ -219,10 +219,18 @@ pub fn clean_domain(text: &str) -> anyhow::Result<String> {
     Ok(host.to_string())
 }
 
+/// The sites a secret may go to, each a domain a single owner holds: not
+/// one word (`com`) and not a public suffix (`github.io`, `co.kr`), which
+/// would let the value go to any site under it. `localhost` and addresses
+/// are a site of their own.
 pub fn clean_domains(list: &[String]) -> anyhow::Result<Vec<String>> {
     let mut out = Vec::new();
     for d in list {
         let d = clean_domain(d)?;
+        let own = d == "localhost" || d.parse::<std::net::IpAddr>().is_ok() || psl::domain_str(&d).is_some();
+        if !own {
+            bail!("domain {d:?} is shared by many sites; name the site itself, like github.com or me.github.io");
+        }
         if !out.contains(&d) {
             out.push(d);
         }
@@ -252,11 +260,58 @@ fn variants(value: &str) -> Vec<Zeroizing<String>> {
         Zeroizing::new(b.iter().map(|x| format!("{x:02X}")).collect()),
     ];
     if let Ok(json) = serde_json::to_string(value) {
-        out.push(Zeroizing::new(json[1..json.len() - 1].to_string()));
+        let inner = &json[1..json.len() - 1];
+        out.push(Zeroizing::new(inner.to_string()));
+        // `\/`, and `\u0026` for `&`, `<`, `>` as Go writes JSON.
+        out.push(Zeroizing::new(inner.replace('/', "\\/")));
+        let go: String = inner
+            .chars()
+            .map(|c| match c {
+                '&' | '<' | '>' => format!("\\u{:04x}", c as u32),
+                c => c.to_string(),
+            })
+            .collect();
+        out.push(Zeroizing::new(go));
+    }
+    // Percent-encoded with small hex, and a form's `+` for a space.
+    out.push(Zeroizing::new(lower_percent(&url_encode(value))));
+    out.push(Zeroizing::new(url_encode(value).replace("%20", "+")));
+    // Base64 of the value with other bytes around it (`Basic user:pass`):
+    // the characters that come from the value alone, at each of the three
+    // places it can start in a block of three bytes.
+    for engine in [&base64::engine::general_purpose::STANDARD_NO_PAD, &base64::engine::general_purpose::URL_SAFE_NO_PAD] {
+        for lead in 0..3usize {
+            let mut buf = Zeroizing::new(vec![0u8; lead]);
+            buf.extend_from_slice(b);
+            let whole = buf.len() / 3 * 3;
+            let enc = Zeroizing::new(base64::Engine::encode(engine, &buf[..whole]));
+            let skip = [0, 2, 3][lead];
+            if enc.len() > skip {
+                out.push(Zeroizing::new(enc[skip..].to_string()));
+            }
+        }
     }
     out.retain(|v| v.chars().count() >= MIN_REDACT);
     out.sort_by_key(|v| std::cmp::Reverse(v.len()));
     out.dedup_by(|a, b| a.as_str() == b.as_str());
+    out
+}
+
+/// `%2F` written `%2f`.
+fn lower_percent(encoded: &str) -> String {
+    let mut out = String::with_capacity(encoded.len());
+    let mut left = 0;
+    for c in encoded.chars() {
+        if c == '%' {
+            left = 2;
+            out.push(c);
+        } else if left > 0 {
+            left -= 1;
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
     out
 }
 
@@ -440,6 +495,10 @@ impl Files {
 #[derive(Default)]
 pub struct Store {
     entries: Vec<Entry>,
+    /// `secrets.enc` was there and did not open (the Keychain locked, or
+    /// its key gone). Saving moves it aside first instead of writing over
+    /// the values it still holds.
+    unread: bool,
 }
 
 /// A secret to save, from a card or Settings.
@@ -876,18 +935,20 @@ impl Store {
                 HashMap::new()
             }
         };
+        let mut unread = false;
         let sealed = if index.kept.iter().any(|i| i.storage == Storage::Saved) {
             match open_sealed(&files.sealed, vault) {
                 Ok(map) => map,
                 Err(err) => {
                     eprintln!("[crew] secrets: {err:#}");
+                    unread = true;
                     HashMap::new()
                 }
             }
         } else {
             HashMap::new()
         };
-        let mut store = Store::default();
+        let mut store = Store { unread, ..Store::default() };
         for mut info in index.kept.into_iter().filter(|i| i.storage == Storage::Saved) {
             let key = account(&info.scope, &info.name);
             // Deleted in Keychain Access: Crew's own copy goes on.
@@ -923,7 +984,21 @@ impl Store {
         store
     }
 
-    pub fn save(&self, files: &Files, vault: &dyn Vault) -> anyhow::Result<()> {
+    pub fn save(&mut self, files: &Files, vault: &dyn Vault) -> anyhow::Result<()> {
+        if self.unread {
+            // Kept beside, never written over: once the Keychain opens it
+            // again, the values in it can be brought back.
+            let at = now_ms();
+            for path in [&files.sealed, &files.index] {
+                if path.exists() {
+                    let mut aside = path.as_os_str().to_owned();
+                    aside.push(format!(".unread-{at}"));
+                    std::fs::rename(path, &aside).with_context(|| format!("keep {} aside", path.display()))?;
+                    eprintln!("[crew] secrets: {} did not open; kept as {}", path.display(), PathBuf::from(&aside).display());
+                }
+            }
+            self.unread = false;
+        }
         let index = Index {
             kept: self.entries.iter().filter(|e| e.kept()).map(|e| e.info.clone()).collect(),
         };
@@ -1022,11 +1097,15 @@ fn write_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("tmp");
+    // A temporary file of its own (`secrets.json.tmp`, `secrets.enc.tmp`),
+    // made new: a link left in its place is not followed.
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let _ = std::fs::remove_file(&tmp);
     let mut f = std::fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(0o600)
         .open(&tmp)?;
     f.write_all(bytes)?;
@@ -1232,6 +1311,13 @@ pub(crate) mod tests {
         assert_eq!(clean_domain("user@github.com:443").unwrap(), "github.com");
         assert!(clean_domain("").is_err());
         assert!(clean_domain("a b").is_err());
+        let one = |d: &str| clean_domains(&[d.to_string()]);
+        for shared in ["com", "github.io", "co.kr", "kr"] {
+            assert!(one(shared).is_err(), "{shared}");
+        }
+        for own in ["github.com", "me.github.io", "naver.co.kr", "localhost", "127.0.0.1", "app.internal"] {
+            assert_eq!(one(own).unwrap(), vec![own.to_string()]);
+        }
         let d = vec!["github.com".to_string()];
         assert!(domain_allowed(&d, "github.com"));
         assert!(domain_allowed(&d, "api.github.com"));
@@ -1255,6 +1341,17 @@ pub(crate) mod tests {
             assert_eq!(s.redact(&line), format!("before {MASK} after"), "{text}");
             assert_eq!(s.found_in(&line).as_deref(), Some("GITHUB_PW"));
         }
+        // Written as JSON with `\/`, percent-encoded with small hex or `+`.
+        let slash = json[1..json.len() - 1].replace('/', "\\/");
+        for text in [slash, lower_percent(&url_encode(value)), url_encode(value).replace("%20", "+")] {
+            assert_eq!(s.redact(&format!("before {text} after")), format!("before {MASK} after"), "{text}");
+        }
+        // Inside base64 with other bytes ahead of it, at each offset.
+        for lead in ["me:", "ab:", "x:", "Bearer "] {
+            let basic = base64::engine::general_purpose::STANDARD.encode(format!("{lead}{value}"));
+            assert!(s.found_in(&basic).is_some(), "{lead}");
+            assert!(s.redact(&basic).contains(MASK), "{lead}");
+        }
         assert_eq!(s.redact("nothing here"), "nothing here");
         let (_, n) = s.redact_counted(&format!("{value} and {value}"));
         assert_eq!(n, 2);
@@ -1267,6 +1364,15 @@ pub(crate) mod tests {
         let info = s.put(new("PIN", "1234", Scope::All, Storage::Memory, false), 0, &v).unwrap();
         assert!(info.short);
         assert_eq!(s.redact("call 1234"), "call 1234");
+    }
+
+    #[test]
+    fn a_value_go_wrote_as_json_is_masked() {
+        let v = FakeVault::default();
+        let mut s = Store::default();
+        s.put(new("Q", "a&b<c>d-long-enough", Scope::All, Storage::Memory, false), 0, &v).unwrap();
+        let go = r"a\u0026b\u003cc\u003ed-long-enough";
+        assert_eq!(s.redact(go), MASK);
     }
 
     #[test]
@@ -1321,6 +1427,32 @@ pub(crate) mod tests {
         assert_eq!(s.redact("once-value-1"), "once-value-1");
         let back = Store::load(&files, &v);
         assert_eq!(back.visible("b1", None).into_iter().map(|i| i.name).collect::<Vec<_>>(), vec!["KEPT_PW".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The key of `secrets.enc` gone from the Keychain: the next save keeps
+    /// the old file aside instead of writing a new key's file over it.
+    #[test]
+    fn a_store_that_did_not_open_is_kept_aside_not_written_over() {
+        let (dir, files) = temp_files(line!());
+        let v = FakeVault::default();
+        let mut s = Store::default();
+        s.put(new("OLD_PW", "old-value-1", Scope::All, Storage::Saved, false), 0, &v).unwrap();
+        s.save(&files, &v).unwrap();
+        let old = std::fs::read(&files.sealed).unwrap();
+        v.delete(STORE_KEY_ACCOUNT).unwrap();
+        let mut back = Store::load(&files, &v);
+        assert!(back.all().is_empty());
+        back.put(new("NEW_PW", "new-value-1", Scope::All, Storage::Saved, false), 0, &v).unwrap();
+        back.save(&files, &v).unwrap();
+        let aside: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.to_string_lossy().contains("secrets.enc.unread-"))
+            .collect();
+        assert_eq!(aside.len(), 1, "{aside:?}");
+        assert_eq!(std::fs::read(&aside[0]).unwrap(), old);
+        assert_eq!(Store::load(&files, &v).all().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
