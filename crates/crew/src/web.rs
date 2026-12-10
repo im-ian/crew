@@ -1065,20 +1065,47 @@ fn pair_replacing(code: &str, name: &str, old_token: Option<&str>) -> Result<Str
     Ok(token)
 }
 
+/// A device not seen for this long is let go: its token is refused, and the
+/// phone connects again with a new code.
+const DEVICE_IDLE_LIMIT: u64 = 30 * 24 * 3600;
+
+/// Why a token opens nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoDevice {
+    /// No cookie, or a token this Mac does not know.
+    Unknown,
+    /// Its device was not used for `DEVICE_IDLE_LIMIT`; it is gone now.
+    Expired,
+}
+
 /// The paired device this token belongs to.
 fn device_for(token: &str) -> Option<Device> {
+    device_or_why(token).ok()
+}
+
+fn device_or_why(token: &str) -> Result<Device, NoDevice> {
     let hash = hash_token(token);
     let mut list = load_devices();
-    let found = list.iter_mut().find(|d| d.hash == hash)?;
+    let Some(at) = list.iter().position(|d| d.hash == hash) else {
+        return Err(NoDevice::Unknown);
+    };
     let now = now_secs();
+    if now.saturating_sub(list[at].last_seen) > DEVICE_IDLE_LIMIT {
+        let gone = list.remove(at);
+        if save_devices(&list).is_ok() {
+            eprintln!("[crew] mobile: {} ({}) was not used for 30 days; it connects again with a new code", gone.name, gone.id);
+        }
+        return Err(NoDevice::Expired);
+    }
+    let found = &mut list[at];
     // Written at most hourly, so a busy phone does not rewrite the file.
     if now.saturating_sub(found.last_seen) > 3600 {
         found.last_seen = now;
         let d = found.clone();
         let _ = save_devices(&list);
-        return Some(d);
+        return Ok(d);
     }
-    Some(found.clone())
+    Ok(found.clone())
 }
 
 fn device_name(user_agent: &str) -> String {
@@ -1589,11 +1616,22 @@ fn handle(mut req: Request) {
     }
     if path.starts_with("/api/") {
         let token = cookie_token(&req);
-        let device = token.as_deref().and_then(device_for);
-        let Some(device) = device else {
-            note_unauthorized(&req, token.as_deref());
-            let _ = req.respond(error(401, "connect this device first"));
-            return;
+        let device = token.as_deref().map_or(Err(NoDevice::Unknown), device_or_why);
+        let device = match device {
+            Ok(device) => device,
+            Err(NoDevice::Unknown) => {
+                note_unauthorized(&req, token.as_deref());
+                let _ = req.respond(error(401, "connect this device first"));
+                return;
+            }
+            Err(NoDevice::Expired) => {
+                // The phone says why, and how to connect again.
+                let _ = req.respond(json_reply(
+                    401,
+                    &json!({ "error": "this device was not used for 30 days; connect it again", "reason": "expired" }),
+                ));
+                return;
+            }
         };
         if path == "/api/session" {
             let mut reply = json_reply(200, &json!({ "device": device.name }));
@@ -2077,6 +2115,20 @@ mod tests {
             let id = load_devices()[0].id.clone();
             revoke(&id).unwrap();
             assert!(device_for(&token).is_none(), "a removed device is out");
+
+            // Not used for 30 days: refused as expired, and let go.
+            let code = new_pair_code().unwrap()["code"].as_str().unwrap().to_string();
+            let idle = pair(&code, "iPad").unwrap();
+            let mut list = load_devices();
+            list[0].last_seen = now_secs() - DEVICE_IDLE_LIMIT + 3600;
+            save_devices(&list).unwrap();
+            assert!(device_or_why(&idle).is_ok(), "29 days is still in");
+            let mut list = load_devices();
+            list[0].last_seen = now_secs() - DEVICE_IDLE_LIMIT - 1;
+            save_devices(&list).unwrap();
+            assert_eq!(device_or_why(&idle).unwrap_err(), NoDevice::Expired);
+            assert!(load_devices().is_empty(), "the expired device is gone");
+            assert_eq!(device_or_why(&idle).unwrap_err(), NoDevice::Unknown);
             stop_all();
         });
     }

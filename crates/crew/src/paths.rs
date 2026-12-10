@@ -14,9 +14,18 @@ pub fn home_dir() -> PathBuf {
     PathBuf::from(home).join("Library/Application Support/crew")
 }
 
+/// The Crew home, made if missing, and open to its owner only: chats, keys,
+/// sessions and logs under it are the user's, whatever mode each file got.
+/// Not a umask: that would reach the files bots make in the user's folders.
 pub fn ensure_home() -> anyhow::Result<PathBuf> {
     let dir = home_dir();
     fs::create_dir_all(&dir)?;
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(meta) = fs::metadata(&dir) {
+        if meta.permissions().mode() & 0o077 != 0 {
+            let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+        }
+    }
     Ok(dir)
 }
 
@@ -817,6 +826,19 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Crew home is its owner's alone, even when it was made open.
+    #[test]
+    fn the_home_is_open_to_its_owner_only() {
+        testing::with_home("home-mode", || {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = home_dir();
+            fs::create_dir_all(&dir).unwrap();
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+            ensure_home().unwrap();
+            assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        });
+    }
 
     /// Two pastes in one second keep both pictures.
     #[test]
