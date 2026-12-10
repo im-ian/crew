@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useT } from "../LocaleContext";
+import { splashDone } from "../splash";
 import {
   checkSession,
   getPairState,
@@ -47,6 +48,8 @@ export function PairGate({ children }: { children: ReactNode }) {
 
 function PairScreen({ first }: { first: PairResult | null }) {
   const t = useT();
+  // The phone has to be connected first: nothing is loading, so the splash goes.
+  useEffect(() => splashDone(), []);
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<PairResult | null>(first);
