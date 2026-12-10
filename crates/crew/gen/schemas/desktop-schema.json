@@ -411,6 +411,30 @@
           "markdownDescription": "Enables the list_templates command without any pre-configured scope."
         },
         {
+          "description": "Enables the login_cancel command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-login-cancel",
+          "markdownDescription": "Enables the login_cancel command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the login_input command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-login-input",
+          "markdownDescription": "Enables the login_input command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the login_screen command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-login-screen",
+          "markdownDescription": "Enables the login_screen command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the login_start command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-login-start",
+          "markdownDescription": "Enables the login_start command without any pre-configured scope."
+        },
+        {
           "description": "Enables the lookup_skill command without any pre-configured scope.",
           "type": "string",
           "const": "allow-lookup-skill",
@@ -759,6 +783,12 @@
           "markdownDescription": "Enables the set_routine_enabled command without any pre-configured scope."
         },
         {
+          "description": "Enables the set_secret_prefs command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-secret-prefs",
+          "markdownDescription": "Enables the set_secret_prefs command without any pre-configured scope."
+        },
+        {
           "description": "Enables the set_user_name command without any pre-configured scope.",
           "type": "string",
           "const": "allow-set-user-name",
@@ -1045,6 +1075,30 @@
           "type": "string",
           "const": "deny-list-templates",
           "markdownDescription": "Denies the list_templates command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the login_cancel command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-login-cancel",
+          "markdownDescription": "Denies the login_cancel command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the login_input command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-login-input",
+          "markdownDescription": "Denies the login_input command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the login_screen command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-login-screen",
+          "markdownDescription": "Denies the login_screen command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the login_start command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-login-start",
+          "markdownDescription": "Denies the login_start command without any pre-configured scope."
         },
         {
           "description": "Denies the lookup_skill command without any pre-configured scope.",
@@ -1393,6 +1447,12 @@
           "type": "string",
           "const": "deny-set-routine-enabled",
           "markdownDescription": "Denies the set_routine_enabled command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_secret_prefs command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-secret-prefs",
+          "markdownDescription": "Denies the set_secret_prefs command without any pre-configured scope."
         },
         {
           "description": "Denies the set_user_name command without any pre-configured scope.",

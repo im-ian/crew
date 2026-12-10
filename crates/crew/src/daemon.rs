@@ -964,6 +964,58 @@ pub(crate) fn retry_lost_session(id: &str, flight: headless::InFlight) {
     send_again_on_new_session(id, flight, "could not open its last session");
 }
 
+/// `agent`'s CLI and the command that runs it, for its login.
+fn login_cli(agent: &str) -> anyhow::Result<(String, String)> {
+    let cfg = agent_config(agent).ok_or_else(|| unknown_agent(agent))?;
+    let program = cfg.binary_name();
+    let cmd0 = cfg
+        .cmd
+        .iter()
+        .find(|arg| std::path::Path::new(arg).file_name().is_some_and(|f| f.to_string_lossy() == program))
+        .cloned()
+        .unwrap_or_else(|| program.clone());
+    Ok((program, cmd0))
+}
+
+/// Whether `id`'s turns wait for its CLI's login: they do unless another AI
+/// on its list is free to take them.
+fn waits_for_login(id: &str) -> bool {
+    let Some(cfg) = agent_config(id) else {
+        return false;
+    };
+    if cfg.uses_pty() || !crate::login::needed(&cfg.binary_name()) {
+        return false;
+    }
+    !crate::fallback::candidates_for(&cfg)
+        .iter()
+        .any(|(_, fb)| crate::fallback::limited(&fb.binary_name()).is_none())
+}
+
+/// The turn failed for its CLI's sign-in. Its prompt goes back to the front,
+/// queued, and starts once the login worked (`resume_after_login`).
+pub(crate) fn wait_for_login(id: &str, flight: headless::InFlight) {
+    eprintln!("[crew] {id}: the CLI needs a login, the message waits");
+    requeue_unanswered(id, flight);
+    unpark_prefix(id);
+    finish_halted_turn(id);
+}
+
+/// `program` is signed in again: its bots start what waited.
+pub(crate) fn resume_after_login(program: &str) {
+    let ids: Vec<String> = configs()
+        .lock()
+        .map(|map| {
+            map.values()
+                .filter(|cfg| cfg.binary_name() == program)
+                .map(|cfg| cfg.id.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    for id in ids {
+        pump_inbox_inner(&id);
+    }
+}
+
 /// The turn failed on a transient error with nothing said, and gave its
 /// prompt back with the retry claimed. It goes again from the front, on the
 /// same session. What waits on this turn keeps waiting: it is the same turn.
@@ -3019,6 +3071,10 @@ fn pump_inbox_inner(id: &str) {
             }
             return;
         }
+    }
+    // Its CLI needs a login: what is queued waits for it.
+    if waits_for_login(id) {
+        return;
     }
     // Claimed before the pop, so two pumps cannot start this bot's queue out
     // of order.
@@ -5919,6 +5975,36 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
                 message: err.to_string(),
             }],
         },
+        Request::LoginStart { agent } => match login_cli(&agent) {
+            Ok((program, cmd0)) => match crate::login::start(&program, &cmd0) {
+                Ok(()) => vec![Event::Ok],
+                Err(err) => vec![Event::Error { message: format!("{err:#}") }],
+            },
+            Err(err) => vec![Event::Error { message: err.to_string() }],
+        },
+        Request::LoginInput { agent, data } => {
+            match login_cli(&agent).and_then(|(program, _)| crate::login::input(&program, &data)) {
+                Ok(()) => vec![Event::Ok],
+                Err(err) => vec![Event::Error { message: err.to_string() }],
+            }
+        }
+        Request::LoginCancel { agent } => match login_cli(&agent) {
+            Ok((program, _)) => {
+                crate::login::cancel(&program);
+                vec![Event::Ok]
+            }
+            Err(err) => vec![Event::Error { message: err.to_string() }],
+        },
+        Request::LoginScreen { agent } => match login_cli(&agent) {
+            Ok((program, _)) => {
+                let (text, state) = match crate::login::screen(&program) {
+                    Some((text, state)) => (text, format!("{state:?}").to_lowercase()),
+                    None => (String::new(), "none".into()),
+                };
+                vec![Event::LoginScreen { cli: program, text, state }]
+            }
+            Err(err) => vec![Event::Error { message: err.to_string() }],
+        },
         Request::SendHeldNow { agent, message_id } => match send_held_now(&agent, &message_id) {
             Ok(()) => vec![Event::Ok],
             Err(err) => vec![Event::Error {
@@ -6285,6 +6371,7 @@ fn list_agents() -> Vec<AgentInfo> {
                 waiting_failed: Vec::new(),
                 asleep: None,
                 covered: None,
+                login: None,
                 held: Vec::new(),
             }
         })
@@ -6325,6 +6412,15 @@ fn list_agents() -> Vec<AgentInfo> {
 /// what it is doing, and a terminal bot has no turns to turn away.
 fn mark_rests(list: &mut [AgentInfo]) {
     use crate::fallback::Rest;
+    for a in list.iter_mut() {
+        if a.cmd.is_empty() || !is_headless(&a.id) {
+            continue;
+        }
+        let program = crate::config::AgentConfig::new(a.id.clone(), a.name.clone(), a.cmd.clone(), None).binary_name();
+        if crate::login::needed(&program) {
+            a.login = Some(program);
+        }
+    }
     use std::collections::HashMap;
     let mut by_program: HashMap<String, Rest> = HashMap::new();
     for a in list.iter_mut() {
@@ -11117,6 +11213,80 @@ EOF"#,
             assert!(info.failed, "the turn went unmarked");
             assert!(crate::fallback::limited("claude").is_some(), "its CLI was not set aside");
             crate::fallback::clear_limited("claude");
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// The CLI's sign-in ran out. The chat gets Crew's login line, not the
+    /// CLI's error as an answer; the message waits, and so does the next one.
+    /// Once the login worked the line folds and what waited goes.
+    #[test]
+    fn a_signed_out_cli_waits_for_its_login_then_sends_again() {
+        paths::testing::with_home("login-wait", || {
+            crate::login::forget("claude");
+            let bot = test_id("signed-out");
+            let flag = paths::home_dir().join("signed-in");
+            fake_bot_running(
+                &bot,
+                &format!(
+                    r#"if [ -e '{}' ]; then
+cat <<'EOF'
+{{"type":"assistant","message":{{"content":[{{"type":"text","text":"done"}}]}}}}
+{{"type":"result","subtype":"success","is_error":false,"result":"done"}}
+EOF
+else
+cat <<'EOF'
+{{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate: this login reached its time limit and cannot be renewed. Run claude auth login to sign in again."}}
+EOF
+fi"#,
+                    flag.display()
+                ),
+            );
+            crate::fallback::save(&[]).unwrap();
+            send_agent(&bot, "하나").unwrap();
+            eventually(Duration::from_secs(10), "the login line never came", || {
+                crate::transcript::messages(&bot)
+                    .iter()
+                    .any(|m| m.kind == Some(crate::protocol::MessageKind::Login))
+            });
+            wait_idle(&bot);
+            let rows = crate::transcript::messages(&bot);
+            let line = rows.iter().find(|m| m.kind == Some(crate::protocol::MessageKind::Login)).unwrap().clone();
+            assert_eq!(line.text, "Claude 로그인이 필요해요.");
+            assert!(
+                !rows.iter().any(|m| m.role == Role::Assistant || m.text.contains("Failed to authenticate")),
+                "the CLI's error was shown: {:?}",
+                rows.iter().map(|m| m.text.as_str()).collect::<Vec<_>>()
+            );
+            assert!(crate::login::needed("claude"));
+            assert!(rows.iter().any(|m| m.text == "하나" && m.queued), "the message does not wait");
+
+            // Another message waits too: no turn starts while it is signed out.
+            send_agent(&bot, "둘").unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(!agent_busy(&bot).unwrap());
+            let lines = crate::transcript::messages(&bot)
+                .iter()
+                .filter(|m| m.kind == Some(crate::protocol::MessageKind::Login))
+                .count();
+            assert_eq!(lines, 1, "one line for the chat");
+
+            fs::write(&flag, "").unwrap();
+            crate::login::finish_for_test("claude");
+            eventually(Duration::from_secs(10), "what waited never went", || {
+                crate::transcript::messages(&bot)
+                    .iter()
+                    .any(|m| m.role == Role::Assistant && m.text == "done")
+            });
+            wait_idle(&bot);
+            let rows = crate::transcript::messages(&bot);
+            let folded = rows.iter().find(|m| m.id == line.id).unwrap();
+            assert_eq!(folded.kind, Some(crate::protocol::MessageKind::LoginDone));
+            assert_eq!(folded.text, "Claude에 다시 로그인했어요.");
+            assert!(!crate::login::needed("claude"));
+            let sent = fs::read_to_string(paths::home_dir().join("prompt")).unwrap();
+            assert!(sent.contains("하나") && sent.contains("둘"), "{sent}");
+            crate::login::forget("claude");
             remove_agent(&bot).unwrap();
         });
     }

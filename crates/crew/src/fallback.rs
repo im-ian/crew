@@ -536,6 +536,22 @@ fn clock(at: i64, now: i64) -> Option<String> {
     }
 }
 
+/// `로` or `으로` after the name.
+fn ro(program: &str) -> &'static str {
+    if ends_in_consonant(program) { "으로" } else { "로" }
+}
+
+/// The line above a reply another AI wrote because the bot's own CLI is
+/// signed out.
+pub fn logged_out_note(locale: &str, from: &str, to: &str) -> String {
+    let (a, b) = (label(from), label(to));
+    if locale == "en" {
+        format!("{a} is logged out, so {b} carries on.")
+    } else {
+        format!("{a} 로그인이 풀려 {b}{} 이어 진행할게요.", ro(to))
+    }
+}
+
 /// The line above a reply that another AI wrote, and on a line of its own
 /// when the limit ends, if that is known.
 pub fn ran_on_note(locale: &str, from: &str, to: &str, limit: Limit) -> String {
@@ -653,6 +669,13 @@ mod tests {
         ] {
             assert!(!is_balance_error(text), "{text}");
         }
+    }
+
+    #[test]
+    fn the_logged_out_note_names_both_ais() {
+        assert_eq!(logged_out_note("ko", "claude", "grok"), "Claude 로그인이 풀려 Grok으로 이어 진행할게요.");
+        assert_eq!(logged_out_note("ko", "grok", "claude"), "Grok 로그인이 풀려 Claude로 이어 진행할게요.");
+        assert_eq!(logged_out_note("en", "codex", "agy"), "Codex is logged out, so Antigravity carries on.");
     }
 
     #[test]

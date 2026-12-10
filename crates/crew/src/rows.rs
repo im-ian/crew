@@ -138,7 +138,7 @@ pub fn classify_row(
             // How the turn went, like a tool call: not said to anyone.
             MessageKind::Tool | MessageKind::File => RowClass::Tool,
             // Crew's own line, like any other it writes.
-            MessageKind::Compact => RowClass::Received,
+            MessageKind::Compact | MessageKind::Login | MessageKind::LoginDone => RowClass::Received,
         };
     }
     match msg.role {

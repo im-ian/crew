@@ -176,6 +176,8 @@ export type AgentInfo = {
    * is free to take one: it rests until the limit is over.
    */
   asleep?: Asleep;
+  /** Its CLI needs a login: the CLI's name. */
+  login?: string | null;
   /** Its CLI is out of its plan, and its next turn runs on another AI. */
   covered?: Covered;
   /** Lines held for it to send once its CLI's limit is over. Not in the chat yet. */
@@ -266,7 +268,11 @@ export type MessageKind =
   | "tool"
   | "compact"
   /** `crew show`: the text is the file's path, `:line` when one was given. */
-  | "file";
+  | "file"
+  /** Crew's line that the bot's CLI needs a login, with the login button. */
+  | "login"
+  /** That line once the login worked. */
+  | "login_done";
 export type ApprovalState = "pending" | "allowed" | "denied";
 export type ChoiceState = "pending" | "answered" | "closed";
 

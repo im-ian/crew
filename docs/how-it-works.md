@@ -106,6 +106,22 @@ Claude, Grok, Antigravity가 상주일 때는 이 문단을 넣지 않아요. �
 
 마지막으로 읽은 값은 `$CREW_HOME/plan-usage-*.json`에 남겨요.
 
+## 로그인
+
+봇의 CLI가 로그인이 풀려(만료·로그아웃) 턴이 실패하면, 그 오류를 봇 답으로 보여 주지 않아요. 채팅에 `{AI} 로그인이 필요해요.` 줄과 [로그인] 버튼이 남고, 메시지는 대기열에서 기다려요. 같은 CLI를 쓰는 봇은 같은 로그인을 쓰므로(봇마다 설정 폴더가 따로 있지 않아요) CLI 단위로 묶어요. 알림 섬·Mac 알림·웹 푸시는 CLI마다 한 번만 가요. 로그인이 끝날 때까지 그 CLI 봇들은 턴을 시작하지 않아요. 대신 돌릴 AI가 있으면 한도 때와 같은 길로 `{A} 로그인이 풀려 {B}로 이어 진행할게요.`를 남기고 그 AI로 이어 가요.
+
+[로그인]을 누르면 Crew가 그 CLI의 로그인 명령을 pty로 돌리고, 창에 그 화면을 그대로 보여 줘요. 링크는 눌러서 열 수 있고, 코드는 입력칸에 적어 넣어요. Enter·↑·↓·Esc 버튼도 있어요. 화면은 그리기만 하고 채팅·crew.log 어디에도 남기지 않아요.
+
+| CLI | 로그인 명령 | 성공 확인 |
+| --- | --- | --- |
+| claude | `claude auth login` | 종료 코드 0, `claude auth status --json`의 `loggedIn` |
+| grok | `grok login` | 종료 코드 0 |
+| codex | `codex login` | 종료 코드 0, `codex login status` |
+| opencode | `opencode auth login` | 종료 코드 0 |
+| agy · gemini · copilot | 로그인 명령이 없어 CLI 자체를 띄워요. 그 화면에서 로그인한 뒤 CLI를 닫아요 | 종료 코드 0 |
+
+성공하면 줄이 `{AI}에 다시 로그인했어요.`로 접히고, 기다리던 메시지가 다시 가요. 로그인 오류인지는 CLI가 내는 문구로 판별해요(`crate::login::is_auth_error`). 두 claude 프로세스가 토큰을 함께 갱신하다 난 오류는 저절로 풀리니 제외해요. 로그인과 관련 있어 보이지만 아는 문구가 아닌 실패는 `[crew] auth? {cli}: …` 줄로 crew.log에 남겨요. 토큰·키처럼 보이는 값은 가려요.
+
 ## 첫 실행
 
 `agents.json`이 아직 없으면 저장소의 [`agents.example.json`](../agents.example.json)을 복사해서 시작해요. 예시 로스터는 `grok`(`grok --always-approve`)과 `shell`(`cat`) 두 봇이에요. `examples` 블록의 Claude / Codex는 참고용이라 자동으로 등록되지는 않아요.

@@ -45,30 +45,6 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let agent: String = arg(&args, "agent")?;
             ok(crate::desktop::stop_agent(agent)?)
         }
-        "snooze_choice" => {
-            let agent: String = arg(&args, "agent")?;
-            let message_id: String = arg(&args, "messageId")?;
-            let until: Option<u64> = arg(&args, "until")?;
-            let when: String = arg::<Option<String>>(&args, "when")?.unwrap_or_default();
-            ok(crate::desktop::snooze_choice(agent, message_id, until, when)?)
-        }
-        "hand_off_choice" => {
-            let agent: String = arg(&args, "agent")?;
-            let message_id: String = arg(&args, "messageId")?;
-            let to: String = arg::<Option<String>>(&args, "to")?.unwrap_or_default();
-            let note: String = arg::<Option<String>>(&args, "note")?.unwrap_or_default();
-            ok(crate::desktop::hand_off_choice(agent, message_id, to, note)?)
-        }
-        "send_held_now" => {
-            let agent: String = arg(&args, "agent")?;
-            let message_id: String = arg(&args, "messageId")?;
-            ok(crate::desktop::send_held_now(agent, message_id)?)
-        }
-        "undo_answer" => {
-            let agent: String = arg(&args, "agent")?;
-            let message_id: String = arg(&args, "messageId")?;
-            ok(crate::desktop::undo_answer(agent, message_id)?)
-        }
         "cancel_queued" => {
             let agent: String = arg(&args, "agent")?;
             let message_id: String = arg(&args, "messageId")?;
@@ -101,6 +77,47 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let attachments: Option<Vec<Vec<String>>> = arg(&args, "attachments")?;
             let attachment_names: Option<Vec<Vec<String>>> = arg(&args, "attachmentNames")?;
             ok(crate::desktop::answer_choice(agent, message_id, answers, closed, values, others, attachments, attachment_names)?)
+        }
+        "undo_answer" => {
+            let agent: String = arg(&args, "agent")?;
+            let message_id: String = arg(&args, "messageId")?;
+            ok(crate::desktop::undo_answer(agent, message_id)?)
+        }
+        "send_held_now" => {
+            let agent: String = arg(&args, "agent")?;
+            let message_id: String = arg(&args, "messageId")?;
+            ok(crate::desktop::send_held_now(agent, message_id)?)
+        }
+        "login_start" => {
+            let agent: String = arg(&args, "agent")?;
+            ok(crate::desktop::login_start(agent)?)
+        }
+        "login_input" => {
+            let agent: String = arg(&args, "agent")?;
+            let data: String = arg(&args, "data")?;
+            ok(crate::desktop::login_input(agent, data)?)
+        }
+        "login_cancel" => {
+            let agent: String = arg(&args, "agent")?;
+            ok(crate::desktop::login_cancel(agent)?)
+        }
+        "login_screen" => {
+            let agent: String = arg(&args, "agent")?;
+            ok(crate::desktop::login_screen(agent)?)
+        }
+        "snooze_choice" => {
+            let agent: String = arg(&args, "agent")?;
+            let message_id: String = arg(&args, "messageId")?;
+            let until: Option<u64> = arg(&args, "until")?;
+            let when: String = arg(&args, "when")?;
+            ok(crate::desktop::snooze_choice(agent, message_id, until, when)?)
+        }
+        "hand_off_choice" => {
+            let agent: String = arg(&args, "agent")?;
+            let message_id: String = arg(&args, "messageId")?;
+            let to: String = arg(&args, "to")?;
+            let note: String = arg(&args, "note")?;
+            ok(crate::desktop::hand_off_choice(agent, message_id, to, note)?)
         }
         "secret_answer" => {
             let agent: String = arg(&args, "agent")?;
@@ -535,6 +552,10 @@ pub const NAMES: &[&str] = &[
     "answer_choice",
     "undo_answer",
     "send_held_now",
+    "login_start",
+    "login_input",
+    "login_cancel",
+    "login_screen",
     "snooze_choice",
     "hand_off_choice",
     "secret_answer",

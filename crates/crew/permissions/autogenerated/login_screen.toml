@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-login-screen"
+description = "Enables the login_screen command without any pre-configured scope."
+commands.allow = ["login_screen"]
+
+[[permission]]
+identifier = "deny-login-screen"
+description = "Denies the login_screen command without any pre-configured scope."
+commands.deny = ["login_screen"]

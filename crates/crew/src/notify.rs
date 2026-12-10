@@ -168,6 +168,23 @@ pub fn question_due(agent_id: &str, name: &str, title: &str) {
     notify("Crew", &body);
 }
 
+/// A CLI's sign-in ran out: told once for every bot on it, opening `agent`'s
+/// chat, where the line with the login button is.
+pub fn login_needed(agent_id: &str, name: &str, body: &str) {
+    write_focus("agent", agent_id, body, "login", name);
+    crate::webpush::fan_out(crate::webpush::Notice {
+        agent: agent_id.to_string(),
+        title: name.to_string(),
+        status: body.to_string(),
+        preview: None,
+        event: "login",
+    });
+    if cfg!(test) || paths::ui_is_live() {
+        return;
+    }
+    notify("Crew", body);
+}
+
 pub fn focus_path() -> PathBuf {
     paths::home_dir().join("pending-focus.json")
 }

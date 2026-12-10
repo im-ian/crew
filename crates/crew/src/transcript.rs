@@ -1856,6 +1856,32 @@ fn push_role(
     commit_row(agent, msg, expect)
 }
 
+/// Crew's own line of `kind`. It opens no turn.
+pub fn push_crew_line(agent: &str, text: &str, kind: MessageKind) -> ChatMessage {
+    push_role(agent, Role::System, "crew", text, false, Some(kind), None)
+}
+
+/// Row `id` becomes `kind` and reads `text`, persisted and pushed to the window.
+pub fn set_kind_text(agent: &str, id: &str, kind: MessageKind, text: &str) {
+    let msg = {
+        let Ok(mut map) = chats().lock() else {
+            return;
+        };
+        let Some(chat) = map.get_mut(agent) else {
+            return;
+        };
+        let Some(m) = chat.messages.iter_mut().rev().find(|m| m.id == id) else {
+            return;
+        };
+        m.kind = Some(kind);
+        m.text = text.to_string();
+        let msg = m.clone();
+        persist(agent, chat);
+        msg
+    };
+    emit(agent, msg);
+}
+
 /// A question card's answer, going on to the bot as the user's line. The card
 /// already shows it, so the thread does not draw this row again.
 pub fn push_answer(agent: &str, text: &str) -> ChatMessage {
