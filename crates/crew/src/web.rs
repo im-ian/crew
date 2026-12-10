@@ -865,7 +865,8 @@ pub fn status() -> Value {
             "error": https_error,
         },
         "enabled": s.enabled,
-        "password": crate::mobile_password::is_set(),
+        "password": crate::mobile_password::is_on(),
+        "passwordSaved": crate::mobile_password::is_saved(),
         "port": s.port(),
         "urls": if s.enabled { urls(s.port()) } else { Vec::new() },
         "tailnet": tailnet(),
@@ -913,13 +914,14 @@ pub fn new_pair_code() -> anyhow::Result<Value> {
     }))
 }
 
-/// Set, change or turn off the password a new phone gives with its code.
-/// `drop_devices` disconnects every phone already connected, so each one
-/// connects again with the new password; otherwise they stay as they are.
-pub fn set_password(password: Option<&str>, drop_devices: bool) -> anyhow::Result<Value> {
+/// Set or change the password a new phone gives with its code (which turns
+/// it on), or with none given turn the saved one on or off. `drop_devices`
+/// disconnects every phone already connected, so each one connects again with
+/// the password; otherwise they stay as they are.
+pub fn set_password(password: Option<&str>, on: bool, drop_devices: bool) -> anyhow::Result<Value> {
     match password {
         Some(p) => crate::mobile_password::set(p)?,
-        None => crate::mobile_password::clear()?,
+        None => crate::mobile_password::turn(on)?,
     }
     if drop_devices {
         if devices_to_change().is_none() {
@@ -1064,7 +1066,7 @@ fn pair_with(
     if st.fails.len() as u32 >= FAIL_LIMIT {
         return Err(PairError::Locked);
     }
-    if code_ok(&st) && crate::mobile_password::is_set() {
+    if code_ok(&st) && crate::mobile_password::is_on() {
         let Some(given) = password.filter(|p| !p.is_empty()) else {
             return Err(PairError::NeedPassword);
         };
@@ -2208,7 +2210,7 @@ mod tests {
             let before = pair(&code(), "old iPhone").unwrap();
             assert_eq!(status()["password"], false);
 
-            set_password(Some("open sesame"), false).unwrap();
+            set_password(Some("open sesame"), true, false).unwrap();
             assert_eq!(status()["password"], true);
             assert!(device_for(&before).is_some(), "a phone already connected stays");
             let ip: IpAddr = "100.64.0.7".parse().unwrap();
@@ -2229,15 +2231,22 @@ mod tests {
             assert_eq!(pair_with(&code(), "iPad", Some(&token), None, Some(ip)), Err(PairError::NeedPassword));
 
             // Changing it can disconnect every phone.
-            set_password(Some("new password"), true).unwrap();
+            set_password(Some("new password"), true, true).unwrap();
             assert!(load_devices().is_empty());
             assert!(device_for(&before).is_none() && device_for(&token).is_none());
 
-            // Off: the code alone connects again.
-            set_password(None, false).unwrap();
-            assert_eq!(status()["password"], false);
+            // Off: the code alone connects again, and the password is kept.
+            set_password(None, false, false).unwrap();
+            assert_eq!((status()["password"].clone(), status()["passwordSaved"].clone()), (json!(false), json!(true)));
             assert!(pair_with(&code(), "Android", None, None, Some(ip)).is_ok());
-            assert!(set_password(Some("short"), false).is_err());
+            // On again: the same password, no new one.
+            set_password(None, true, false).unwrap();
+            assert_eq!(status()["password"], true);
+            let c = code();
+            assert_eq!(pair_with(&c, "Pixel", None, None, Some(ip)), Err(PairError::NeedPassword));
+            assert!(pair_with(&c, "Pixel", None, Some("new password"), Some(ip)).is_ok());
+            set_password(None, false, false).unwrap();
+            assert!(set_password(Some("short"), true, false).is_err());
             stop_all();
         });
     }
@@ -2593,7 +2602,7 @@ mod tests {
             assert_eq!(post(addr, "/api/pair", "", br#"{"code":"123"}"#).0, 403);
             // With a password: the right code alone is asked for it, a wrong
             // one is told so, and the code waits for the right one.
-            set_password(Some("open sesame"), false).unwrap();
+            set_password(Some("open sesame"), true, false).unwrap();
             let (code, _, body) = post(addr, "/api/pair", "", format!(r#"{{"code":"{pin}"}}"#).as_bytes());
             let v: Value = serde_json::from_slice(&body).unwrap();
             assert_eq!((code, v["password"].as_str()), (401, Some("needed")));
@@ -2607,7 +2616,7 @@ mod tests {
                 "User-Agent: Mozilla (iPhone)\r\n",
                 format!(r#"{{"code":"{pin}","password":"open sesame"}}"#).as_bytes(),
             );
-            set_password(None, false).unwrap();
+            set_password(None, false, false).unwrap();
             assert_eq!(code, 200);
             let cookie_line = head
                 .lines()

@@ -14,7 +14,7 @@ vi.mock("../LocaleContext", () => {
   return { useLocale: () => ({ locale: lang.locale, t }), useT: () => t };
 });
 
-const calls = vi.hoisted(() => ({ password: [] as [string | null, boolean][], status: null as unknown }));
+const calls = vi.hoisted(() => ({ password: [] as [string | null, boolean, boolean][], status: null as unknown }));
 vi.mock("../api", async (load) => {
   const real = await load<typeof import("../api")>();
   return {
@@ -22,10 +22,12 @@ vi.mock("../api", async (load) => {
     api: {
       ...real.api,
       mobileStatus: vi.fn(async () => calls.status),
-      mobilePassword: vi.fn(async (password: string | null, drop: boolean) => {
-        calls.password.push([password, drop]);
+      // Like the daemon: a password sets it and turns it on; none turns the saved one on or off.
+      mobilePassword: vi.fn(async (password: string | null, on: boolean, drop: boolean) => {
+        calls.password.push([password, on, drop]);
         const s = calls.status as MobileStatus;
-        calls.status = { ...s, password: password !== null, devices: drop ? [] : s.devices };
+        const saved = password !== null || !!s.passwordSaved;
+        calls.status = { ...s, password: saved && on, passwordSaved: saved, devices: drop ? [] : s.devices };
         return calls.status;
       }),
     },
@@ -78,8 +80,10 @@ const status = (over: Partial<MobileStatus> = {}): MobileStatus => ({
   ...over,
 });
 
-const segButton = (label: string) =>
-  [...host!.querySelectorAll<HTMLElement>(".mobile-password-row button")].find((b) => b.textContent === label)!;
+const toggle = () => host!.querySelector<HTMLInputElement>("#mobile-password-on")!;
+const form = () => host!.querySelector(".mobile-password-form");
+const submit = () => host!.querySelector<HTMLButtonElement>(".mobile-password-form button[type=submit]")!;
+const button = (label: string) => [...host!.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label);
 
 describe("Settings › Mobile access › connection password", () => {
   beforeEach(() => {
@@ -87,42 +91,78 @@ describe("Settings › Mobile access › connection password", () => {
     calls.status = status();
   });
 
-  it("turns on through a form that checks the length and the second entry, and can disconnect every phone", async () => {
+  it("is a switch; on with none set asks for one twice, and can disconnect every phone", async () => {
     await mount(<MobileSettings active />);
     expect(host!.textContent).toContain("연결 비밀번호");
-    expect(host!.querySelector(".mobile-password-form")).toBeNull();
-    act(() => segButton("켬").click());
+    expect(toggle().getAttribute("role")).toBe("switch");
+    expect(toggle().checked).toBe(false);
+    expect(form()).toBeNull();
+    act(() => toggle().click());
+    expect(toggle().checked).toBe(true);
     const [first, again] = host!.querySelectorAll<HTMLInputElement>(".mobile-password-form input[type=password]");
-    const save = () => host!.querySelector<HTMLButtonElement>(".mobile-password-form button[type=submit]")!;
     type(first, "12345");
     expect(host!.textContent).toContain("6자 이상");
-    expect(save().disabled).toBe(true);
+    expect(submit().disabled).toBe(true);
     type(first, "open sesame");
     type(again, "open sesamE");
     expect(host!.textContent).toContain("두 비밀번호가 달라요");
-    expect(save().disabled).toBe(true);
+    expect(submit().disabled).toBe(true);
     type(again, "open sesame");
     expect(host!.textContent).toContain("연결된 기기 1개 모두 끊기");
     act(() => host!.querySelector<HTMLInputElement>(".mobile-password-drop input")!.click());
-    await act(async () => save().click());
-    expect(calls.password).toEqual([["open sesame", true]]);
-    expect(host!.querySelector(".mobile-password-form")).toBeNull();
-    expect(host!.textContent).toContain("비밀번호 바꾸기");
+    await act(async () => submit().click());
+    expect(calls.password).toEqual([["open sesame", true, true]]);
+    expect(form()).toBeNull();
+    expect(toggle().checked).toBe(true);
+    expect(button("비밀번호 바꾸기")).toBeTruthy();
   });
 
-  it("keeps the phones by default, changes the password, and turns off at once", async () => {
-    calls.status = status({ password: true });
+  it("cancelling the first password leaves the switch off", async () => {
     await mount(<MobileSettings active />);
-    const change = [...host!.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "비밀번호 바꾸기")!;
-    act(() => change.click());
+    act(() => toggle().click());
+    expect(form()).not.toBeNull();
+    act(() => button("취소")!.click());
+    expect(form()).toBeNull();
+    expect(toggle().checked).toBe(false);
+    // Turning the switch back off is a cancel too, and tells the daemon nothing.
+    act(() => toggle().click());
+    act(() => toggle().click());
+    expect(toggle().checked).toBe(false);
+    expect(calls.password).toEqual([]);
+  });
+
+  it("off keeps the password: changing it shows only when on, and on again uses the saved one", async () => {
+    calls.status = status({ password: true, passwordSaved: true });
+    await mount(<MobileSettings active />);
+    act(() => button("비밀번호 바꾸기")!.click());
     const [first, again] = host!.querySelectorAll<HTMLInputElement>(".mobile-password-form input[type=password]");
     type(first, "battery staple");
     type(again, "battery staple");
-    await act(async () => host!.querySelector<HTMLButtonElement>(".mobile-password-form button[type=submit]")!.click());
-    expect(calls.password).toEqual([["battery staple", false]]);
-    await act(async () => segButton("끔").click());
-    expect(calls.password[calls.password.length - 1]).toEqual([null, false]);
-    expect(host!.textContent).not.toContain("비밀번호 바꾸기");
+    await act(async () => submit().click());
+    expect(calls.password).toEqual([["battery staple", true, false]]);
+
+    await act(async () => toggle().click());
+    expect(calls.password[calls.password.length - 1]).toEqual([null, false, false]);
+    expect(toggle().checked).toBe(false);
+    expect(button("비밀번호 바꾸기")).toBeUndefined();
+    expect(host!.textContent).toContain("정해 둔 비밀번호를 그대로 써요");
+
+    // On again with phones connected: no password asked, only whether they go.
+    act(() => toggle().click());
+    expect(host!.querySelectorAll(".mobile-password-form input[type=password]").length).toBe(0);
+    expect(host!.textContent).toContain("연결된 기기 1개 모두 끊기");
+    await act(async () => submit().click());
+    expect(calls.password[calls.password.length - 1]).toEqual([null, true, false]);
+    expect(toggle().checked).toBe(true);
+  });
+
+  it("on again with no phone connected turns on at once", async () => {
+    calls.status = status({ password: false, passwordSaved: true, devices: [] });
+    await mount(<MobileSettings active />);
+    await act(async () => toggle().click());
+    expect(calls.password).toEqual([[null, true, false]]);
+    expect(form()).toBeNull();
+    expect(toggle().checked).toBe(true);
   });
 });
 

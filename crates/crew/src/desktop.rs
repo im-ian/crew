@@ -1790,12 +1790,13 @@ fn mobile_revoke(id: String) -> Result<serde_json::Value, String> {
     mobile("revoke", Some(id))
 }
 
-/// Set, change (`password`) or turn off (`None`) the password a new phone
-/// gives with its connection code. `drop_devices` disconnects the phones
+/// Set or change (`password`, which turns it on) the password a new phone
+/// gives with its connection code, or turn the saved one on or off (`None`,
+/// `on`). `drop_devices` disconnects the phones
 /// already connected. The window's alone: a phone has no `mobile_` command.
 #[tauri::command(async)]
-fn mobile_password(password: Option<String>, drop_devices: bool) -> Result<serde_json::Value, String> {
-    let arg = serde_json::json!({ "password": password, "dropDevices": drop_devices });
+fn mobile_password(password: Option<String>, on: bool, drop_devices: bool) -> Result<serde_json::Value, String> {
+    let arg = serde_json::json!({ "password": password, "on": on, "dropDevices": drop_devices });
     mobile("password", Some(arg.to_string()))
 }
 

@@ -1,5 +1,6 @@
 //! The password a new phone gives, beside the connection code, before it gets
-//! a device token. Off unless set in Settings › Mobile access. Kept as an
+//! a device token. Off unless turned on in Settings › Mobile access. Turning
+//! it off keeps the hash, so turning it on again needs no new password. Kept as an
 //! argon2id hash with its own salt (`mobile-password.json`, 0600), checked in
 //! constant time, and wrong tries wait longer and longer: per address and
 //! across the daemon.
@@ -30,6 +31,13 @@ const FORGET_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 struct Stored {
     /// The PHC string: algorithm, parameters, salt and hash.
     hash: String,
+    /// Whether new phones are asked for it. Off keeps the hash for later.
+    #[serde(default = "yes")]
+    on: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn path() -> PathBuf {
@@ -42,11 +50,21 @@ fn stored() -> Option<Stored> {
 }
 
 /// Whether a new phone has to give the password.
-pub fn is_set() -> bool {
+pub fn is_on() -> bool {
+    stored().is_some_and(|s| s.on)
+}
+
+/// Whether a password was ever set, on or off: turning it on needs none new.
+pub fn is_saved() -> bool {
     stored().is_some()
 }
 
-/// Set or change the password. The old one stops working at once.
+fn save(s: &Stored) -> anyhow::Result<()> {
+    crate::paths::ensure_home()?;
+    crate::webpush::write_private(&path(), &serde_json::to_vec_pretty(s)?)
+}
+
+/// Set or change the password, and turn it on. The old one stops working at once.
 pub fn set(password: &str) -> anyhow::Result<()> {
     let n = password.chars().count();
     if n < MIN_LEN {
@@ -61,20 +79,27 @@ pub fn set(password: &str) -> anyhow::Result<()> {
         .hash_password(password.as_bytes(), &salt)
         .map_err(|e| anyhow::anyhow!("could not hash the password: {e}"))?
         .to_string();
-    crate::paths::ensure_home()?;
-    crate::webpush::write_private(&path(), &serde_json::to_vec_pretty(&Stored { hash })?)?;
+    save(&Stored { hash, on: true })?;
     if let Ok(mut f) = fails().lock() {
         *f = Fails::default();
     }
     Ok(())
 }
 
-/// Turn the password off: new phones connect with the code alone again.
-pub fn clear() -> anyhow::Result<()> {
-    match std::fs::remove_file(path()) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-        _ => Ok(()),
+/// Turn the saved password on or off. Off, new phones connect with the code
+/// alone, and the hash stays for turning it on again.
+pub fn turn(on: bool) -> anyhow::Result<()> {
+    let Some(mut s) = stored() else {
+        if on {
+            anyhow::bail!("set a password first");
+        }
+        return Ok(());
+    };
+    if s.on != on {
+        s.on = on;
+        save(&s)?;
     }
+    Ok(())
 }
 
 /// Whether `given` is the password. The hash is compared in constant time.
@@ -187,7 +212,8 @@ mod tests {
     fn the_password_is_kept_as_a_salted_hash_and_checked() {
         crate::paths::testing::with_home("mobile-password", || {
             reset();
-            assert!(!is_set());
+            assert!(!is_on() && !is_saved());
+            assert!(turn(true).is_err(), "nothing to turn on yet");
             assert!(set("12345").is_err(), "too short");
             set("correct horse").unwrap();
             let raw = std::fs::read_to_string(path()).unwrap();
@@ -207,9 +233,13 @@ mod tests {
             assert!(matches!(check("wrong", Some(ip)), Check::Wrong(_)));
             set("battery staple").unwrap();
             assert!(matches!(check("correct horse", Some(ip)), Check::Wrong(_)), "the old one stops");
-            clear().unwrap();
-            assert!(!is_set());
-            assert!(matches!(check("battery staple", Some(ip)), Check::Wrong(_)), "none set: nothing matches");
+            // Off keeps the hash; on again takes the same password.
+            turn(false).unwrap();
+            assert!(!is_on() && is_saved());
+            assert!(std::fs::read_to_string(path()).unwrap().contains("$argon2id$"));
+            turn(true).unwrap();
+            assert!(is_on());
+            assert_eq!(check("battery staple", Some(ip)), Check::Right);
             reset();
         });
     }

@@ -225,9 +225,10 @@ export function MobileSettings({ active }: { active: boolean }) {
 export const PASSWORD_MIN = 6;
 
 /**
- * The connection password: off, or on with a way to change it. Turning it on
- * or changing it opens a small form, with a choice to disconnect the phones
- * connected now so each one gives the new password.
+ * The connection password: a switch like every other setting. Turning it on
+ * with none set asks for one (twice); with one saved it turns on as it was.
+ * Off keeps the saved one. Turning it on or changing it offers to disconnect
+ * the phones connected now, so each one gives the password.
  */
 function PasswordField({
   status,
@@ -240,82 +241,101 @@ function PasswordField({
 }) {
   const t = useT();
   const on = !!status.password;
-  const [editing, setEditing] = useState(false);
+  const saved = !!status.passwordSaved;
+  // What the small form under the switch is for, if it is open.
+  const [mode, setMode] = useState<null | "new" | "change" | "resume">(null);
   const [password, setPassword] = useState("");
   const [again, setAgain] = useState("");
   const [drop, setDrop] = useState(false);
   const devices = status.devices.length;
 
   function close() {
-    setEditing(false);
+    setMode(null);
     setPassword("");
     setAgain("");
     setDrop(false);
   }
 
+  function toggle(next: boolean) {
+    if (!next) {
+      const pending = mode !== null && mode !== "change";
+      close();
+      if (on && !pending) void run(() => api.mobilePassword(null, false, false));
+      return;
+    }
+    if (!saved) return setMode("new");
+    // With phones connected, ask whether they go; with none, just turn it on.
+    if (devices) return setMode("resume");
+    void run(() => api.mobilePassword(null, true, false));
+  }
+
+  const asks = mode === "new" || mode === "change";
   const short = password.length > 0 && [...password].length < PASSWORD_MIN;
   const differ = again.length > 0 && again !== password;
-  const ready = [...password].length >= PASSWORD_MIN && again === password;
+  const ready = asks ? [...password].length >= PASSWORD_MIN && again === password : mode === "resume";
+  const hint = on ? t("mobile.passwordHintOn") : saved ? t("mobile.passwordHintSaved") : t("mobile.passwordHint");
 
   return (
-    <Field label={t("mobile.password")} hint={on ? t("mobile.passwordHintOn") : t("mobile.passwordHint")}>
-      <div className="mobile-password-row">
-        <Seg
-          value={on || editing ? "on" : "off"}
-          options={[
-            { value: "on", label: t("templateEdit.on") },
-            { value: "off", label: t("templateEdit.off") },
-          ]}
-          onChange={(v) => {
-            if (v === "on") {
-              if (!on) setEditing(true);
-              return;
-            }
-            if (editing && !on) return close();
-            close();
-            void run(() => api.mobilePassword(null, false));
-          }}
+    <div className="field-block mobile-password">
+      <div className="settings-notify">
+        <label className="field" htmlFor="mobile-password-on">
+          {t("mobile.password")}
+        </label>
+        <input
+          id="mobile-password-on"
+          type="checkbox"
+          role="switch"
+          className="switch"
+          checked={on || mode === "new" || mode === "resume"}
+          disabled={busy}
+          title={on ? t("common.on") : t("common.off")}
+          onChange={(e) => toggle(e.target.checked)}
         />
-        {on && !editing ? (
-          <button type="button" className="ghost sm" disabled={busy} onClick={() => setEditing(true)}>
-            {t("mobile.passwordChange")}
-          </button>
-        ) : null}
       </div>
-      {editing ? (
+      <p className="field-hint">{hint}</p>
+      {on && mode === null ? (
+        <button type="button" className="ghost sm mobile-password-change" disabled={busy} onClick={() => setMode("change")}>
+          {t("mobile.passwordChange")}
+        </button>
+      ) : null}
+      {mode ? (
         <form
           className="mobile-password-form"
           onSubmit={(e) => {
             e.preventDefault();
             if (!ready || busy) return;
             void run(async () => {
-              const next = await api.mobilePassword(password, drop);
+              const next = await api.mobilePassword(asks ? password : null, true, drop);
               close();
               return next;
             });
           }}
         >
-          <input
-            type="password"
-            className="textin"
-            aria-label={on ? t("mobile.passwordNew") : t("mobile.password")}
-            placeholder={on ? t("mobile.passwordNew") : t("mobile.password")}
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            autoComplete="new-password"
-            autoFocus
-          />
-          <input
-            type="password"
-            className="textin"
-            aria-label={t("mobile.passwordAgain")}
-            placeholder={t("mobile.passwordAgain")}
-            value={again}
-            onChange={(e) => setAgain(e.target.value)}
-            autoComplete="new-password"
-          />
-          {short ? <p className="field-hint mobile-error">{t("mobile.passwordShort", { n: String(PASSWORD_MIN) })}</p> : null}
-          {!short && differ ? <p className="field-hint mobile-error">{t("mobile.passwordDiffer")}</p> : null}
+          {asks ? (
+            <>
+              <input
+                type="password"
+                className="textin"
+                aria-label={on ? t("mobile.passwordNew") : t("mobile.password")}
+                placeholder={on ? t("mobile.passwordNew") : t("mobile.password")}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                autoComplete="new-password"
+                autoFocus
+              />
+              <input
+                type="password"
+                className="textin"
+                aria-label={t("mobile.passwordAgain")}
+                placeholder={t("mobile.passwordAgain")}
+                value={again}
+                onChange={(e) => setAgain(e.target.value)}
+                autoComplete="new-password"
+              />
+              {short ? <p className="field-hint mobile-error">{t("mobile.passwordShort", { n: String(PASSWORD_MIN) })}</p> : null}
+              {!short && differ ? <p className="field-hint mobile-error">{t("mobile.passwordDiffer")}</p> : null}
+            </>
+          ) : null}
           {devices ? (
             <label className="mobile-password-drop">
               <input type="checkbox" checked={drop} onChange={(e) => setDrop(e.target.checked)} />
@@ -327,12 +347,12 @@ function PasswordField({
               {t("mobile.passwordCancel")}
             </button>
             <button type="submit" className="primary sm" disabled={!ready || busy}>
-              {t("mobile.passwordSave")}
+              {asks ? t("mobile.passwordSave") : t("mobile.passwordTurnOn")}
             </button>
           </div>
         </form>
       ) : null}
-    </Field>
+    </div>
   );
 }
 

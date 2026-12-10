@@ -6511,10 +6511,15 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
                 "push_off" => crate::web::push_enabled(arg.as_deref().unwrap_or_default(), false),
                 "https_on" => crate::web::set_https(true),
                 "https_off" => crate::web::set_https(false),
-                // `arg` is `{"password": "…" | null, "dropDevices": bool}`.
+                // `arg` is `{"password": "…" | null, "on": bool, "dropDevices": bool}`:
+                // a password sets it and turns it on; none turns the saved one on or off.
                 "password" => {
                     let v: serde_json::Value = serde_json::from_str(arg.as_deref().unwrap_or("{}")).unwrap_or_default();
-                    crate::web::set_password(v["password"].as_str(), v["dropDevices"].as_bool().unwrap_or(false))
+                    crate::web::set_password(
+                        v["password"].as_str(),
+                        v["on"].as_bool().unwrap_or(false),
+                        v["dropDevices"].as_bool().unwrap_or(false),
+                    )
                 }
                 other => Err(anyhow::anyhow!("unknown mobile action {other}")),
             };

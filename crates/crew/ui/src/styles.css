@@ -9035,15 +9035,13 @@ button.wait-chip:focus-visible {
 }
 
 /* Settings › Mobile access: the connection password and its small form. */
-/* The on/off switch spans the field like every other one; Change sits under it. */
-.mobile-password-row {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: var(--space-8);
+/* A switch like every other setting; Change sits under its words. */
+.mobile-password .settings-notify .field {
+  margin: 0;
 }
-.mobile-password-row > button {
+.mobile-password-change {
   align-self: flex-start;
+  margin-top: var(--space-8);
 }
 .mobile-password-form {
   display: flex;
