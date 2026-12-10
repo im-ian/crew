@@ -8604,6 +8604,8 @@ html[data-glass] .dialog.quick-switch-box {
   color: var(--muted);
 }
 .head-status.is-waiting::before { flex: 0 0 auto; }
+/* Only the dots and the chips: the words would say what they already show. */
+.head-status.is-waiting.is-quiet::before { display: none; }
 .head-status.is-waiting .head-status-text { flex: 0 0 auto; }
 .head-status.is-waiting .head-status-text b {
   margin-left: 4px;
