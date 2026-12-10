@@ -22,6 +22,7 @@ mod log;
 mod macos_escape;
 mod memory;
 mod link_state;
+mod locate;
 mod models;
 mod nerd_font;
 mod nl_routine;
@@ -1204,7 +1205,16 @@ fn connect_for_tell() -> anyhow::Result<()> {
 fn run_show(path: String, agent: Option<String>) -> anyhow::Result<()> {
     let agent = require_agent_id(agent, "show")?;
     let cwd = std::env::current_dir()?;
-    let (file, line) = files::resolve_show(&path, &cwd).map_err(anyhow::Error::msg)?;
+    let (file, line) = match files::resolve_show(&path, &cwd) {
+        Ok(found) => found,
+        // A relative path not under the shell's folder: the daemon looks
+        // from the folders the bot's chat and recent tool calls name.
+        Err(err) if err.starts_with("not found") && files::is_relative(&path) => {
+            connect_for_tell()?;
+            show_elsewhere(&agent, &path, &cwd, &err)?
+        }
+        Err(err) => anyhow::bail!(err),
+    };
     let text = files::row_text(&file, line);
     connect_for_tell()?;
     match client::rpc(Request::ShowFile {
@@ -1216,6 +1226,37 @@ fn run_show(path: String, agent: Option<String>) -> anyhow::Result<()> {
             println!("ok {text}");
             Ok(())
         }
+    }
+}
+
+/// `crew show` of a relative path that is not under `cwd`: the one place the
+/// daemon finds it, or why not, with the places it found it in or looked.
+fn show_elsewhere(
+    agent: &str,
+    raw: &str,
+    cwd: &std::path::Path,
+    not_found: &str,
+) -> anyhow::Result<(std::path::PathBuf, Option<u32>)> {
+    let (rel, line) = files::split_show_line(raw);
+    let located = match client::rpc(Request::LocateFile {
+        agent: agent.to_string(),
+        rel: rel.to_string(),
+        base: Some(cwd.display().to_string()),
+    })? {
+        Event::Located { located } => located,
+        Event::Error { message } => anyhow::bail!(message),
+        _ => anyhow::bail!("unexpected daemon response"),
+    };
+    match located.found.as_slice() {
+        [one] => Ok((std::path::PathBuf::from(one), line)),
+        [] => anyhow::bail!(
+            "{not_found}\nalso looked under: {}",
+            located.looked.join(", ")
+        ),
+        many => anyhow::bail!(
+            "{rel} is in more than one place; run `crew show` again with one of these absolute paths:\n{}",
+            many.join("\n")
+        ),
     }
 }
 

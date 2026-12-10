@@ -1439,6 +1439,22 @@ pub(crate) fn read_text_file(
     crate::files::read_text_near(&path, base.as_deref(), rel.as_deref())
 }
 
+/// Where a file `agent` wrote as the relative path `rel` may be, when it is
+/// not under `base`: the files found that may be shown, and where it looked.
+#[tauri::command(async)]
+pub(crate) fn locate_file(
+    agent: String,
+    rel: String,
+    base: Option<String>,
+) -> Result<crate::locate::Located, String> {
+    match client::rpc(Request::LocateFile { agent, rel, base }) {
+        Ok(Event::Located { located }) => Ok(located),
+        Ok(Event::Error { message }) => Err(message),
+        Ok(_) => Err("unexpected daemon response".into()),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
 /// Whether the file a window shows is still there, how big, and when it was
 /// last written: what it polls to know the file changed. `base` and `rel` find
 /// the file as `read_text_file` does.
@@ -1920,6 +1936,7 @@ pub fn run() -> anyhow::Result<()> {
             take_pending_focus,
             read_text_file,
             file_stamp,
+            locate_file,
             open_path,
             open_url,
             pick_folder,

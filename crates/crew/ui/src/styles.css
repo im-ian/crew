@@ -5881,6 +5881,18 @@ html.peek-resizing .peek-resize::after {
   padding-left: var(--space-16);
   overflow-wrap: anywhere;
 }
+.file-found button {
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.file-found button:hover {
+  text-decoration: underline;
+}
 .file-body.is-gone {
   opacity: 0.55;
 }

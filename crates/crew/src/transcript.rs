@@ -937,6 +937,7 @@ pub fn set_text(agent: &str, id: &str, text: &str) {
 /// One row per tool call. `call_id` is the CLI's id for the call: later events
 /// for the same id fill the same card in instead of stacking another row.
 pub fn push_tool(agent: &str, call_id: Option<&str>, name: &str, detail: &str) -> ChatMessage {
+    crate::locate::note_tool(agent, detail);
     let pinned_ask = is_pinned_ask(agent, call_id);
     if crate::choice::is_ask_tool(name) || pinned_ask {
         if let Some(card) = crate::choice::from_tool_detail(detail) {

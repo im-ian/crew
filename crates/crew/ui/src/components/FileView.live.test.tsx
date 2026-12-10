@@ -6,14 +6,25 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { translate } from "../i18n";
 
-const disk = { text: "", exists: true, mtime: 1 };
+const disk: { text: string; exists: boolean; mtime: number; only?: Record<string, string> } = {
+  text: "",
+  exists: true,
+  mtime: 1,
+};
 const reads = vi.fn();
 const stamps = vi.fn();
+const locate = vi.fn();
 
 vi.mock("../api", () => ({
   api: {
     readTextFile: (path: string) => {
       reads(path);
+      // `only`: the files there are, by path; any other is not found.
+      if (disk.only) {
+        if (!(path in disk.only)) return Promise.reject("not found: " + path);
+        const text = disk.only[path];
+        return Promise.resolve({ path, text, size: text.length, truncated: false });
+      }
       if (!disk.exists) return Promise.reject("not found: " + path);
       return Promise.resolve({ path, text: disk.text, size: disk.text.length, truncated: false });
     },
@@ -22,6 +33,7 @@ vi.mock("../api", () => ({
       return Promise.resolve({ exists: disk.exists, size: disk.text.length, mtimeMs: disk.mtime });
     },
     openPath: () => Promise.resolve(),
+    locateFile: (agent: string, rel: string, base?: string) => Promise.resolve(locate(agent, rel, base)),
   },
 }));
 vi.mock("../transport", async (real) => ({
@@ -47,7 +59,8 @@ beforeEach(() => {
   vi.useFakeTimers();
   reads.mockClear();
   stamps.mockClear();
-  Object.assign(disk, { text: "", exists: true, mtime: 1 });
+  Object.assign(disk, { text: "", exists: true, mtime: 1, only: undefined });
+  locate.mockReset();
   Object.defineProperty(HTMLElement.prototype, "offsetTop", {
     configurable: true,
     get(this: HTMLElement) {
@@ -212,6 +225,63 @@ describe("a file that changes while it is open", () => {
       await vi.advanceTimersByTimeAsync(3000);
     });
     expect(host!.textContent).not.toContain("파일이 삭제됐어요");
+  });
+
+  describe("a relative path that is not under the bot's folder", () => {
+    const written = { path: "/Users/me/GitHub/images/a.ts", base: "/Users/me/GitHub", rel: "images/a.ts" };
+    async function open() {
+      host = document.createElement("main");
+      document.body.appendChild(host);
+      root = createRoot(host);
+      await act(async () => {
+        root?.render(
+          <FileView agent="pm" files={[written]} at={0} onPick={() => {}} onCloseTab={() => {}} onClose={() => {}} />,
+        );
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    }
+    const dirLine = () => host!.querySelector(".file-dir")?.textContent;
+
+    it("is looked for from the bot's other folders, and opened where it is found, its real path in the head", async () => {
+      disk.only = { "/Users/me/GitHub/wt/art/images/a.ts": "found\n" };
+      locate.mockReturnValue({ found: ["/Users/me/GitHub/wt/art/images/a.ts"], looked: ["~/GitHub", "~/GitHub/wt/art"] });
+      await open();
+      expect(locate).toHaveBeenCalledWith("pm", "images/a.ts", "/Users/me/GitHub");
+      expect(text()).toEqual(["found"]);
+      expect(dirLine()).toBe("~/GitHub/wt/art/images");
+      expect(host!.textContent).not.toContain("찾을 수 없어요");
+    });
+
+    it("lets the user pick when it is in more than one place", async () => {
+      disk.only = { "/tmp/b/images/a.ts": "from b\n" };
+      locate.mockReturnValue({ found: ["/tmp/a/images/a.ts", "/tmp/b/images/a.ts"], looked: ["/tmp/a", "/tmp/b"] });
+      await open();
+      const picks = [...host!.querySelectorAll<HTMLButtonElement>(".file-found button")];
+      expect(picks.map((b) => b.textContent)).toEqual(["/tmp/a/images/a.ts", "/tmp/b/images/a.ts"]);
+      await act(async () => {
+        picks[1].click();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(text()).toEqual(["from b"]);
+      expect(dirLine()).toBe("/tmp/b/images");
+      expect(locate).toHaveBeenCalledTimes(1);
+    });
+
+    it("says where it looked when it is nowhere it may be shown from", async () => {
+      disk.only = {};
+      locate.mockReturnValue({ found: [], looked: ["~/GitHub", "~/GitHub/wt/art"] });
+      await open();
+      expect(host!.textContent).toContain("파일을 찾을 수 없어요");
+      const places = [...host!.querySelectorAll(".file-looked li")].map((li) => li.textContent);
+      expect(places).toEqual(["~/GitHub/images/a.ts", "~/GitHub 아래 폴더들", "~/GitHub/wt/art 아래 폴더들"]);
+      expect(host!.textContent).not.toContain("파일이 삭제됐어요");
+    });
+
+    it("is not looked for when the bot wrote it absolute", async () => {
+      disk.only = {};
+      await mount("/tmp/live/missing.ts");
+      expect(locate).not.toHaveBeenCalled();
+    });
   });
 
   it("stops looking when the panel is closed", async () => {

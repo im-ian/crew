@@ -422,6 +422,9 @@ export const api = {
   openPath: (path: string) => invoke<void>("open_path", { path }),
   readTextFile: (path: string, near?: { base: string; rel: string }) =>
     invoke<TextFile>("read_text_file", { path, base: near?.base ?? null, rel: near?.rel ?? null }),
+  /** Where a file a bot wrote as `rel` may be, when it is not under `base`. */
+  locateFile: (agent: string, rel: string, base?: string) =>
+    invoke<{ found: string[]; looked: string[] }>("locate_file", { agent, rel, base: base ?? null }),
   /** Whether a shown file is there, how big, and when it was last written. */
   fileStamp: (path: string, near?: { base: string; rel: string }) =>
     invoke<FileStamp>("file_stamp", { path, base: near?.base ?? null, rel: near?.rel ?? null }),

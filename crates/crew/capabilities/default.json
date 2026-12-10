@@ -82,6 +82,7 @@
     "allow-take-pending-focus",
     "allow-read-text-file",
     "allow-file-stamp",
+    "allow-locate-file",
     "allow-open-path",
     "allow-open-url",
     "allow-pick-folder",

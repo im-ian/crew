@@ -137,6 +137,14 @@ pub enum Request {
     /// How much the pictures of question cards take; with `purge`, first
     /// remove those of cards no longer waiting (only the ones older than
     /// `older_than_days`, when given).
+    /// Where a file `agent` named by the relative path `rel` may be, when it
+    /// is not under `base` (the folder it was read from): see `locate`.
+    LocateFile {
+        agent: String,
+        rel: String,
+        #[serde(default)]
+        base: Option<String>,
+    },
     AskImageCache {
         #[serde(default)]
         purge: bool,
@@ -589,6 +597,9 @@ pub enum Event {
     },
     AskImageCache {
         cache: AskImageCache,
+    },
+    Located {
+        located: crate::locate::Located,
     },
     Ok,
     Cloned {
