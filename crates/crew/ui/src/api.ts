@@ -108,6 +108,13 @@ export function oneAtATime() {
   };
 }
 
+/** A login Crew runs for a bot's CLI: its screen now, and how it stands. */
+export type LoginScreen = {
+  cli: string;
+  text: string;
+  state: "none" | "running" | "done" | "failed" | "cancelled";
+};
+
 export const api = {
   listAgents: () => invoke<AgentInfo[]>("list_agents"),
   /** `id` is the row id the window drew the line under; the daemon's row keeps it. */
@@ -122,6 +129,10 @@ export const api = {
     invoke<void>("snooze_choice", { agent, messageId, until, when }),
   handOffChoice: (agent: string, messageId: string, to: string, note: string) =>
     invoke<void>("hand_off_choice", { agent, messageId, to, note }),
+  loginStart: (agent: string) => invoke<void>("login_start", { agent }),
+  loginInput: (agent: string, data: string) => invoke<void>("login_input", { agent, data }),
+  loginCancel: (agent: string) => invoke<void>("login_cancel", { agent }),
+  loginScreen: (agent: string) => invoke<LoginScreen>("login_screen", { agent }),
   sendHeldNow: (agent: string, messageId: string) =>
     invoke<void>("send_held_now", { agent, messageId }),
   undoAnswer: (agent: string, messageId: string) =>

@@ -484,6 +484,23 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decline: Option<String>,
     },
+    /// Run the login of `agent`'s CLI in a pty. One already running stays.
+    LoginStart {
+        agent: String,
+    },
+    /// Keys typed into that login.
+    LoginInput {
+        agent: String,
+        data: String,
+    },
+    /// Stop that login.
+    LoginCancel {
+        agent: String,
+    },
+    /// What that login shows now (`Event::LoginScreen`).
+    LoginScreen {
+        agent: String,
+    },
     /// Send an answer still held now, without waiting out the hold.
     SendHeldNow {
         agent: String,
@@ -638,6 +655,13 @@ pub enum Event {
         agent: String,
         messages: Vec<ChatMessage>,
     },
+    /// A login's screen as text, and how it stands: running, done, failed,
+    /// cancelled, or none before one ran. Never stored.
+    LoginScreen {
+        cli: String,
+        text: String,
+        state: String,
+    },
     /// `messages` are the chat's rows from index `start` of `total`.
     MessagesPage {
         agent: String,
@@ -781,6 +805,9 @@ pub struct AgentInfo {
     /// Its CLI is out of its plan, and its next turn runs on another AI.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub covered: Option<Covered>,
+    /// Its CLI needs a login (`crate::login`): the CLI's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<String>,
     /// Lines the user asked to hand over once its CLI's limit is over. They
     /// are not in the chat yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -868,6 +895,10 @@ pub enum MessageKind {
     /// A file the bot showed with `crew show`. The text is its absolute path,
     /// with `:<line>` when it opens at a line. The window draws it beside the chat.
     File,
+    /// Crew's line that the bot's CLI needs a login, with the button that runs it.
+    Login,
+    /// That line once the login worked: folded, with no button.
+    LoginDone,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

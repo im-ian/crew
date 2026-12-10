@@ -62,6 +62,10 @@ fn answer_timeout(req: &Request) -> Option<Duration> {
         | Request::Input { .. }
         | Request::Resize { .. }
         | Request::Snapshot { .. }
+        | Request::LoginStart { .. }
+        | Request::LoginInput { .. }
+        | Request::LoginCancel { .. }
+        | Request::LoginScreen { .. }
         | Request::Messages { .. }
         | Request::MessagesPage { .. }
         | Request::AddAgent { .. }
@@ -250,6 +254,10 @@ fn answers(req: &Request, ev: &Event) -> bool {
         Request::Tell { .. } => matches!(ev, Event::Told { .. } | Event::Ok),
         Request::Snapshot { .. } => matches!(ev, Event::Snapshot { .. }),
         Request::Messages { .. } => matches!(ev, Event::Messages { .. }),
+        Request::LoginScreen { .. } => matches!(ev, Event::LoginScreen { .. }),
+        Request::LoginStart { .. } | Request::LoginInput { .. } | Request::LoginCancel { .. } => {
+            matches!(ev, Event::Ok)
+        }
         Request::MessagesPage { .. } => matches!(ev, Event::MessagesPage { .. }),
         Request::CloneAgent { .. } => {
             matches!(ev, Event::Cloned { .. } | Event::Ok | Event::Agents { .. })

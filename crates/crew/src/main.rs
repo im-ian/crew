@@ -18,6 +18,7 @@ mod groups;
 mod headless;
 mod interrupt;
 mod log;
+mod login;
 #[cfg(target_os = "macos")]
 mod macos_escape;
 mod memory;

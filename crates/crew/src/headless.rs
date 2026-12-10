@@ -1026,8 +1026,12 @@ fn run_turn(
     let own_only = crate::daemon::is_slash_command(&prompt);
     // Its CLI is still out of its limit: the turn goes straight to the next
     // AI on the list. With none free it tries its own CLI after all.
+    // Signed out, it goes the same way; its own CLI waits for the login.
+    let why = crate::fallback::limited(&program)
+        .map(Why::Limit)
+        .or_else(|| crate::login::needed(&program).then_some(Why::LoggedOut));
     if !own_only {
-        if let Some(limit) = crate::fallback::limited(&program) {
+        if let Some(why) = why {
             let fell = run_on_fallback(
                 &session,
                 &cfg,
@@ -1038,7 +1042,7 @@ fn run_turn(
                 &mut turn,
                 &cwd,
                 place.isolated.as_ref(),
-                limit,
+                why,
                 false,
             );
             if let Some(result) = fell {
@@ -1208,6 +1212,47 @@ fn run_turn(
     let limit_hit = !own_only
         && matches!(&result, Ok(o) if !o.got_text
             && o.error.as_deref().is_some_and(crate::fallback::is_limit_error));
+    // Signed out: the message waits for the login, or runs on the next AI.
+    let auth_hit = matches!(&result, Ok(o) if !o.got_text
+        && o.error.as_deref().is_some_and(|e| crate::login::is_auth_error(&program, e)));
+    if auth_hit {
+        crate::login::note_needed(&session.id, &program, cfg.display_name());
+        if !own_only {
+            if let Some(fell) = run_on_fallback(
+                &session,
+                &cfg,
+                &roster,
+                &original_prompt,
+                generation,
+                &skip_rows,
+                &mut turn,
+                &cwd,
+                place.isolated.as_ref(),
+                Why::LoggedOut,
+                false,
+            ) {
+                if created_id.is_some() {
+                    if let Ok(mut inner) = session.inner.lock() {
+                        inner.session_id = None;
+                    }
+                }
+                if is_stale(&session, generation) {
+                    crate::transcript::end_turn_gen(&session.id, Some(turn));
+                    return;
+                }
+                let (failed, hold) = show_result(&session, say_balance(fell));
+                close_turn(&session, generation, turn, failed, hold);
+                return;
+            }
+        }
+        if give_back_for_login(&session, generation) {
+            return;
+        }
+        if is_stale(&session, generation) {
+            crate::transcript::end_turn_gen(&session.id, Some(turn));
+            return;
+        }
+    }
     let mut on_fallback = false;
     let result = if limit_hit {
         let limit = note_limit_hit(&program, &result);
@@ -1221,7 +1266,7 @@ fn run_turn(
             &mut turn,
             &cwd,
             place.isolated.as_ref(),
-            limit,
+            Why::Limit(limit),
             true,
         ) {
             Some(fell) => {
@@ -1288,6 +1333,15 @@ fn run_turn(
                 if is_stale(&session, generation) {
                     crate::transcript::end_turn_gen(&session.id, Some(turn));
                     return;
+                }
+            }
+            // A sign-in error Crew does not know yet: crew.log keeps it, masked,
+            // so its words can be added.
+            if failed {
+                if let Some(err) = outcome.error.as_deref() {
+                    if !crate::login::is_auth_error(&program, err) && crate::login::auth_suspect(err) {
+                        eprintln!("[crew] auth? {program}: {}", crate::login::mask(err.trim()));
+                    }
                 }
             }
             // A transient error with nothing said goes once more before the
@@ -1455,6 +1509,28 @@ pub(crate) fn is_transient_error(text: &str) -> bool {
     })
 }
 
+/// The turn failed for its CLI's sign-in: the prompt goes back to the front
+/// and waits for the login. `false` when the turn is no longer this one.
+fn give_back_for_login(session: &Arc<HeadlessSession>, generation: u64) -> bool {
+    let pulled = {
+        let Ok(mut inner) = session.inner.lock() else {
+            return false;
+        };
+        if inner.generation != generation || inner.in_flight.is_none() {
+            return false;
+        }
+        claim_turn(&mut inner)
+    };
+    drop(pulled.child);
+    if let Some(flight) = pulled.unheard {
+        crate::daemon::wait_for_login(&session.id, flight);
+    }
+    if pulled.live.is_some() {
+        live::close(session);
+    }
+    true
+}
+
 /// The turn failed on a transient error with nothing said: the prompt goes
 /// once more, at the front, on the same session. What waits on the turn
 /// keeps waiting. `false` when that one retry is used up, or the turn is no
@@ -1544,6 +1620,14 @@ fn none_free(session_id: Option<String>) -> TurnOutcome {
     }
 }
 
+/// Why a turn runs on another AI: the bot's own CLI is out of its limit, or
+/// signed out.
+#[derive(Clone, Copy)]
+enum Why {
+    Limit(crate::fallback::Limit),
+    LoggedOut,
+}
+
 /// Runs the turn on the AIs after the bot's own, in the list's order, until
 /// one is not out of its limit. Each says so above its answer. None when the
 /// list has no other AI to try, or none was free and the bot's own CLI may
@@ -1561,7 +1645,7 @@ fn run_on_fallback(
     turn: &mut u64,
     cwd: &std::path::Path,
     isolated: Option<&crate::worktree::Isolated>,
-    limit: crate::fallback::Limit,
+    why: Why,
     say_none: bool,
 ) -> Option<anyhow::Result<TurnOutcome>> {
     let candidates = crate::fallback::candidates_for(cfg);
@@ -1570,14 +1654,17 @@ fn run_on_fallback(
     }
     let locale = crate::paths::locale();
     let mut from = cfg.binary_name();
-    let mut from_limit = limit;
+    let mut why = why;
     let mut tried = false;
     for (_, fb) in candidates {
         let program = fb.binary_name();
         if crate::fallback::limited(&program).is_some() {
             continue;
         }
-        let note = crate::fallback::ran_on_note(&locale, &from, &program, from_limit);
+        let note = match why {
+            Why::Limit(limit) => crate::fallback::ran_on_note(&locale, &from, &program, limit),
+            Why::LoggedOut => crate::fallback::logged_out_note(&locale, &from, &program),
+        };
         let row = crate::transcript::push_system(&session.id, "crew", &note, None);
         // The bot's own session is told what it missed when it answers again,
         // from the message this turn answers on.
@@ -1600,7 +1687,7 @@ fn run_on_fallback(
             }
             return Some(result);
         }
-        from_limit = note_limit_hit(&program, &result);
+        why = Why::Limit(note_limit_hit(&program, &result));
         tried = true;
         from = program;
     }

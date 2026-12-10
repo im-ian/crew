@@ -1,3 +1,4 @@
+import { LoginLine } from "./LoginLine";
 import {
   forwardRef,
   Fragment,
@@ -864,6 +865,7 @@ export function ChatThread({
             onPeek={onPeek}
             flash={flash}
             onOpenRoutines={onOpenRoutines}
+            chatAgent={currentAgent?.id ?? null}
           />
         ) : (
           <Bubble
@@ -1482,7 +1484,10 @@ function SystemOrIncoming({
   flash = false,
   showChip = true,
   onOpenRoutines,
+  chatAgent = null,
 }: {
+  /** The bot whose chat this is. */
+  chatAgent?: string | null;
   message: ChatMessage;
   agents: AgentInfo[];
   selectedKind: Kind;
@@ -1517,6 +1522,11 @@ function SystemOrIncoming({
   if (from === "crew") {
     // A note the daemon wrote about the conversation itself, not a bot speaking.
     const text = displayText(m);
+    if (m.kind === "login" || m.kind === "login_done") {
+      return (
+        <LoginLine agent={chatAgent} text={text} done={m.kind === "login_done"} flash={flash} id={m.id} />
+      );
+    }
     // Switching a routine in the sheet leaves this sentence. It opens that sheet.
     if (routineSwitchName(text) && onOpenRoutines) {
       return (

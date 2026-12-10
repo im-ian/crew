@@ -1,3 +1,5 @@
+import { newlySignedOut } from "./loginNotice";
+import { cliLabel } from "./options";
 import type { AnswerAttach } from "./answerFiles";
 import {
   useCallback,
@@ -202,6 +204,7 @@ export function useCrew() {
   ctxOpenRef.current = ctx.open;
   // Bots that were asleep in the last list, to say when their limit ends.
   const sleepers = useRef(new Map<string, string>());
+  const signedOut = useRef(new Set<string>());
   const [restAsk, setRestAsk] = useState<RestAsk | null>(null);
   const restResolve = useRef<((choice: RestChoice) => void) | null>(null);
   const agentsRef = useRef(agents);
@@ -500,6 +503,10 @@ export function useCrew() {
     const { woke, next } = wokeBots(sleepers.current, list);
     sleepers.current = next;
     for (const w of woke) showToast(t("rest.woke", { ai: w.cli, n: String(w.n) }), "ok");
+    // A CLI's sign-in ran out: one word for all its bots.
+    const out = newlySignedOut(signedOut.current, list);
+    signedOut.current = out.next;
+    for (const cli of out.fresh) showToast(t("login.island", { ai: cliLabel(cli as CliKind, t) }), "warn");
     const { notices, snaps } = botNotices(botSnaps.current, list, Date.now());
     botSnaps.current = snaps;
     const sel = selectedRef.current;

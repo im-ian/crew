@@ -2552,6 +2552,7 @@ pub fn agent_infos() -> Vec<AgentInfo> {
                 waiting_failed: Vec::new(),
                 asleep: None,
                 covered: None,
+                login: None,
                 held: Vec::new(),
             });
         }
