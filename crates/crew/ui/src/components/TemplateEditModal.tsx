@@ -23,6 +23,7 @@ import { ModelPicker } from "./ModelPicker";
 import { Seg } from "./Seg";
 import { Select } from "./Select";
 import { TEMPLATE_FACE, TemplateFace } from "./TemplateFace";
+import { pressWokeWindow } from "../press";
 
 type Props = {
   open: boolean;
@@ -97,7 +98,8 @@ export function TemplateEditModal({
   const shown = drag ? moveAi(order, drag.from, drag.to) : order;
 
   function grab(e: ReactPointerEvent<HTMLButtonElement>, index: number) {
-    if (e.button !== 0) return;
+    // The press that brings the window to the front is not a drag.
+    if (e.button !== 0 || pressWokeWindow()) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
     const mids = rows.current.slice(0, tpl.bots.length).map((row) => {
@@ -110,6 +112,11 @@ export function TemplateEditModal({
 
   function slide(e: ReactPointerEvent<HTMLButtonElement>) {
     if (!drag) return;
+    // The button is up and its release went elsewhere: nothing moves.
+    if ((e.buttons & 1) === 0) {
+      setDrag(null);
+      return;
+    }
     const to = dropIndex(drag.mids, e.clientY, drag.from);
     if (to !== drag.to) setDrag({ ...drag, to });
   }
@@ -224,6 +231,7 @@ export function TemplateEditModal({
                         onPointerMove={slide}
                         onPointerUp={release}
                         onPointerCancel={() => setDrag(null)}
+            onLostPointerCapture={() => setDrag(null)}
                         onDragStart={(e) => e.preventDefault()}
                       >
                         <GripVertical size={14} />

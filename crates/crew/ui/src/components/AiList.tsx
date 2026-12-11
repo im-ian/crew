@@ -4,6 +4,7 @@ import { ChevronDown, ChevronUp, GripVertical, Plus, X } from "../icons";
 import { useT } from "../LocaleContext";
 import { CLIS } from "../options";
 import { ModelPicker } from "./ModelPicker";
+import { pressWokeWindow } from "../press";
 
 type Props = {
   list: AiChoice[];
@@ -38,7 +39,8 @@ export function AiList({ list, active, onChange }: Props) {
   }
 
   function grab(e: ReactPointerEvent<HTMLButtonElement>, index: number) {
-    if (e.button !== 0) return;
+    // The press that brings the window to the front is not a drag.
+    if (e.button !== 0 || pressWokeWindow()) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
     const mids = rows.current.slice(0, list.length).map((row) => {
@@ -50,6 +52,11 @@ export function AiList({ list, active, onChange }: Props) {
 
   function slide(e: ReactPointerEvent<HTMLButtonElement>) {
     if (!drag) return;
+    // The button is up and its release went elsewhere: nothing moves.
+    if ((e.buttons & 1) === 0) {
+      setDrag(null);
+      return;
+    }
     const to = dropIndex(drag.mids, e.clientY, drag.from);
     if (to !== drag.to) setDrag({ ...drag, to });
   }
@@ -82,6 +89,7 @@ export function AiList({ list, active, onChange }: Props) {
             onPointerMove={slide}
             onPointerUp={release}
             onPointerCancel={() => setDrag(null)}
+            onLostPointerCapture={() => setDrag(null)}
             onDragStart={(e) => e.preventDefault()}
           >
             <GripVertical size={14} />
