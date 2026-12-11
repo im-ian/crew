@@ -5693,6 +5693,19 @@ fn tick_routines() {
 
 fn fire_routine(agent: &str, name: &str, prompt: &str) -> anyhow::Result<()> {
     ensure_accepts_turn(agent)?;
+    // The last run has not started yet: a second copy behind it would only
+    // do the same work twice. A run that started, or subagents it left, do
+    // not count: this one waits its turn as before.
+    if routine_waiting(agent, name) {
+        let line = if crate::paths::locale() == "en" {
+            format!("Skipped the “{name}” routine: its last run is still waiting to start.")
+        } else {
+            format!("‘{name}’ 루틴의 이전 실행이 아직 시작 전이라 이번 실행은 건너뛰었어요.")
+        };
+        crate::transcript::push_system(agent, "crew", &line, None);
+        eprintln!("[crew] routine {agent}/{name}: skipped, the last run still waits");
+        return Ok(());
+    }
     let msg = crate::transcript::push_routine(agent, name, prompt);
     let envelope = crate::protocol::routine_envelope(name, prompt);
     submit_delivery(
@@ -5704,6 +5717,15 @@ fn fire_routine(agent: &str, name: &str, prompt: &str) -> anyhow::Result<()> {
     )?;
     eprintln!("[crew] routine {agent}/{name}");
     Ok(())
+}
+
+/// A run of routine `name` is in `agent`'s inbox, not started yet.
+fn routine_waiting(agent: &str, name: &str) -> bool {
+    inbox().lock().is_ok_and(|map| {
+        map.get(agent).is_some_and(|q| {
+            q.iter().any(|item| item.origin.routine.as_deref() == Some(name))
+        })
+    })
 }
 
 fn mark_routine_run(target: &str, key: &str, minute_key: &str) -> anyhow::Result<()> {
@@ -15701,6 +15723,52 @@ done
 
     /// A stop cancels the grok turn and leaves the process up, with what it
     /// runs in the background. The next prompt goes to the same process.
+    /// A routine whose last run is still waiting in line is skipped, with a
+    /// line in the chat. Once that run has started, the next one queues.
+    #[test]
+    fn a_routine_whose_last_run_still_waits_is_skipped() {
+        paths::testing::with_home("routine-skip", || {
+            let bot = test_id("routineskip");
+            fake_acp(&bot, "grok", &["--always-approve"]);
+            wait_idle(&bot);
+            send_agent(&bot, "hang on").unwrap();
+            eventually(Duration::from_secs(5), "the turn never spoke", || {
+                turn_heard(&bot)
+            });
+            let waiting = |name: &str| {
+                inbox()
+                    .lock()
+                    .unwrap()
+                    .get(&bot)
+                    .map_or(0, |q| q.iter().filter(|i| i.origin.routine.as_deref() == Some(name)).count())
+            };
+            fire_routine(&bot, "점검", "check-a").unwrap();
+            fire_routine(&bot, "점검", "check-b").unwrap();
+            fire_routine(&bot, "다른 일", "other-c").unwrap();
+            assert_eq!(waiting("점검"), 1);
+            assert_eq!(waiting("다른 일"), 1);
+            let skipped = crate::transcript::messages(&bot)
+                .into_iter()
+                .filter(|m| m.text.contains("이번 실행은 건너뛰었어요"))
+                .count();
+            assert_eq!(skipped, 1);
+            // The run that waited starts once the turn is stopped; the next
+            // one queues behind it.
+            interrupt_turn(&bot).unwrap();
+            eventually(Duration::from_secs(10), "the waiting run never started", || {
+                waiting("점검") == 0
+            });
+            fire_routine(&bot, "점검", "check-d").unwrap();
+            let skipped = crate::transcript::messages(&bot)
+                .into_iter()
+                .filter(|m| m.text.contains("이번 실행은 건너뛰었어요"))
+                .count();
+            assert_eq!(skipped, 1, "a run behind one that started was skipped");
+            wait_idle(&bot);
+            remove_agent(&bot).unwrap();
+        });
+    }
+
     #[test]
     fn a_stop_cancels_the_grok_turn_and_keeps_the_process() {
         paths::testing::with_home("acp-stop", || {
