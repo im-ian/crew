@@ -70,6 +70,7 @@ import {
   Settings,
   Star,
 } from "../icons";
+import { followPress, pressWokeWindow } from "../press";
 
 const RAIL_DEFAULT = 232;
 const RAIL_MIN = 176;
@@ -166,8 +167,6 @@ type RailDrag = DragGeom &
     | { kind: "item"; key: string; item: RailItem }
     | { kind: "group"; key: string; groupName: string; collapsed: boolean }
   );
-
-const DRAG_THRESHOLD = 6;
 
 function lineAt(rect: DOMRect, before: boolean, inset: number) {
   return {
@@ -893,82 +892,74 @@ export function Sidebar({
     // A press on the label hits the text node, which has no closest().
     const hit = e.target instanceof Element ? e.target : e.currentTarget;
     if (hit.closest("input, textarea, a")) return;
+    // The press that brings the window to the front only picks the row.
+    if (pressWokeWindow()) return;
+    // A press still followed (its release never came) is let go first.
+    if (dragRef.current) endDrag(false);
     const rowEl = e.currentTarget;
-    const originX = e.clientX;
-    const originY = e.clientY;
+    const pointerId = e.pointerId;
     dragRef.current = pending;
     didDrag.current = false;
 
     // A bot carried past the rail goes to the chat, not between the rows.
     const bot = onChatDragRef.current ? dragBotId(pending) : null;
     let overChat = false;
-    const onMovePtr = (ev: PointerEvent) => {
-      const cur = dragRef.current;
-      if (!cur || ev.pointerId !== e.pointerId) return;
-      const dx = ev.clientX - originX;
-      const dy = ev.clientY - originY;
-      if (!cur.armed) {
-        if (Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
-        cur.armed = true;
-        didDrag.current = true;
-        document.documentElement.classList.add("rail-dragging");
-        try {
-          rowEl.setPointerCapture(e.pointerId);
-        } catch {
-          /* already released */
-        }
-      }
-      ev.preventDefault();
-      const next: RailDrag = {
-        ...cur,
-        x: ev.clientX,
-        y: ev.clientY,
-        armed: true,
-      };
-      dragRef.current = next;
-      setDrag(next);
-      const wasOver = overChat;
-      overChat = !!bot && chatAt(ev.clientX, ev.clientY);
-      if (overChat || wasOver) {
-        onChatDragRef.current?.(overChat ? bot : null, ev.clientX, ev.clientY, false);
-      }
-      if (!overChat) autoScrollLists(ev.clientY);
-      const target = overChat ? null : locate(ev.clientX, ev.clientY);
-      dropRef.current = target;
-      setDrop(target);
-      if (target?.kind === "item") {
-        queueExpand(target.groupId, target.into);
-      } else {
-        clearExpandTimer();
-      }
-    };
-    const onUp = (ev: PointerEvent) => {
-      if (ev.pointerId !== e.pointerId) return;
-      const armed = !!dragRef.current?.armed;
-      const dropped = armed && overChat ? bot : null;
-      endDrag(armed);
-      if (overChat) onChatDragRef.current?.(dropped, ev.clientX, ev.clientY, true);
-      if (armed) window.setTimeout(() => {
-        didDrag.current = false;
-      }, 0);
-    };
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") {
-        ev.preventDefault();
-        if (overChat) onChatDragRef.current?.(null, 0, 0, true);
-        endDrag(false);
-      }
-    };
-    window.addEventListener("pointermove", onMovePtr);
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
-    window.addEventListener("keydown", onKey);
-    stopListen.current = () => {
-      window.removeEventListener("pointermove", onMovePtr);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
-      window.removeEventListener("keydown", onKey);
-    };
+    stopListen.current = followPress(
+      { pointerId, x: e.clientX, y: e.clientY },
+      {
+        arm() {
+          const cur = dragRef.current;
+          if (cur) cur.armed = true;
+          didDrag.current = true;
+          document.documentElement.classList.add("rail-dragging");
+          try {
+            rowEl.setPointerCapture(pointerId);
+          } catch {
+            /* already released */
+          }
+        },
+        move(ev) {
+          const cur = dragRef.current;
+          if (!cur) return;
+          ev.preventDefault();
+          const next: RailDrag = {
+            ...cur,
+            x: ev.clientX,
+            y: ev.clientY,
+            armed: true,
+          };
+          dragRef.current = next;
+          setDrag(next);
+          const wasOver = overChat;
+          overChat = !!bot && chatAt(ev.clientX, ev.clientY);
+          if (overChat || wasOver) {
+            onChatDragRef.current?.(overChat ? bot : null, ev.clientX, ev.clientY, false);
+          }
+          if (!overChat) autoScrollLists(ev.clientY);
+          const target = overChat ? null : locate(ev.clientX, ev.clientY);
+          dropRef.current = target;
+          setDrop(target);
+          if (target?.kind === "item") {
+            queueExpand(target.groupId, target.into);
+          } else {
+            clearExpandTimer();
+          }
+        },
+        drop(ev, armed) {
+          const dropped = armed && overChat ? bot : null;
+          endDrag(armed);
+          if (overChat) onChatDragRef.current?.(dropped, ev.clientX, ev.clientY, true);
+          if (armed) window.setTimeout(() => {
+            didDrag.current = false;
+          }, 0);
+        },
+        // Esc, a press given up, the window left or the button found up: nothing lands.
+        cancel() {
+          if (overChat) onChatDragRef.current?.(null, 0, 0, true);
+          endDrag(false);
+        },
+      },
+    );
   }
 
   function onRowPointerDown(e: ReactPointerEvent<HTMLButtonElement>, item: RailItem) {
