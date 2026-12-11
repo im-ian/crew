@@ -1128,8 +1128,8 @@ fn read_turn(
             // prompt is still open only seals its own bubble.
             let pending_own = ctx.own && user_turn_pending(session, generation);
             if state.got_text && !pending_own {
-                let waiting =
-                    ctx.proto == Proto::Claude && claude_still_waiting(session, ctx.serial);
+                let waiting = (ctx.proto == Proto::Claude && claude_still_waiting(session, ctx.serial))
+                    || grok_subagents_out(ctx.proto, &state);
                 end_turn_early(session, generation, *turn, waiting);
             }
             break;
@@ -1175,7 +1175,8 @@ fn read_turn(
         crew_line: false,
         compacted: state.compacted,
         watched: Vec::new(),
-        subagents: ctx.proto == Proto::Claude && claude_still_waiting(session, ctx.serial),
+        subagents: (ctx.proto == Proto::Claude && claude_still_waiting(session, ctx.serial))
+            || grok_subagents_out(ctx.proto, &state),
     };
     if matches!(ctx.proto, Proto::Acp(_)) {
         keep_grok_state(session, ctx.serial, state.next_turn());
@@ -1184,6 +1185,57 @@ fn read_turn(
         unheard: !heard,
         outcome,
     }
+}
+
+/// grok's subagents still running: a spawn not done yet, or one it put in
+/// the background. The bot is working until they report, as with Claude.
+fn grok_subagents_out(proto: Proto, state: &ParseState) -> bool {
+    proto == Proto::Acp(AcpCli::Grok)
+        && (!state.open_subagents.is_empty() || !state.background_calls.is_empty())
+}
+
+/// How long grok gets to open the reply it starts once its last subagent
+/// reports. That reply ends the work; only without one does the bot go idle
+/// here, so a waiting send cannot land in the middle of it.
+const GROK_REPORT_WAIT: Duration = if cfg!(test) {
+    Duration::from_secs(1)
+} else {
+    Duration::from_secs(5)
+};
+
+/// grok's last subagent reported between turns. A bot that showed working
+/// only for it goes idle, and what waited for it goes now, unless grok's own
+/// reply to the report took over first.
+fn release_after_grok_subagents(session: &Arc<HeadlessSession>, serial: u64) {
+    let session = Arc::clone(session);
+    let _ = std::thread::Builder::new()
+        .name(format!("crew-grok-report-{}", session.id))
+        .spawn(move || {
+            std::thread::sleep(GROK_REPORT_WAIT);
+            let released = session.inner.lock().ok().is_some_and(|mut inner| {
+                let inner = &mut *inner;
+                let Some(live) = inner.live.as_ref().filter(|l| l.serial == serial) else {
+                    return false;
+                };
+                let still_out = live
+                    .grok_state
+                    .as_ref()
+                    .is_some_and(|state| grok_subagents_out(live.proto, state));
+                if still_out || !live.turns.is_empty() || inner.user_turns > 0 || inner.turn_running() {
+                    return false;
+                }
+                if inner.status != AgentStatus::Working {
+                    return false;
+                }
+                inner.status = AgentStatus::Idle;
+                inner.seq += 1;
+                true
+            });
+            if released {
+                crate::daemon::emit_agent_frame(&session.id);
+                crate::daemon::pump_inbox(&session.id);
+            }
+        });
 }
 
 /// The Claude subagents this process still has out, after the reply.
@@ -2134,8 +2186,13 @@ fn route(session: &Arc<HeadlessSession>, serial: u64, proto: Proto, line: String
         }
     }
     if let (Some(mut state), Some(line)) = (between, line.as_deref()) {
+        let out = grok_subagents_out(proto, &state);
         note_sealed_grok_child(session, &mut state, line);
+        let done = out && !grok_subagents_out(proto, &state);
         keep_grok_state(session, serial, state);
+        if done {
+            release_after_grok_subagents(session, serial);
+        }
     }
     if let Some((rx, generation, ctx)) = start {
         let turn_session = Arc::clone(session);
@@ -2212,7 +2269,11 @@ fn run_unprompted(
     crate::daemon::remote_turn_over(&session.id);
     if let Ok(mut inner) = session.inner.lock() {
         settle(&mut inner, generation);
-        if inner.status != AgentStatus::Exited && inner.status != AgentStatus::Blocked {
+        // Another subagent grok left is still out: the bot keeps working.
+        if inner.status != AgentStatus::Exited
+            && inner.status != AgentStatus::Blocked
+            && !outcome.subagents
+        {
             inner.status = AgentStatus::Idle;
         }
         inner.last_output = Instant::now();
@@ -2281,10 +2342,24 @@ fn exited(session: &HeadlessSession, serial: u64, stderr: Option<JoinHandle<Stri
     };
     let status = live.child.wait().ok();
     let stderr = stderr.and_then(|h| h.join().ok()).unwrap_or_default();
+    let open = !live.turns.is_empty();
     if let Some(front) = live.turns.pop_front() {
         let _ = front.tx.send(LiveLine::Exit(status, stderr));
     }
+    // Working only for the subagents it ran: they went with it.
+    let released = !open
+        && session.inner.lock().is_ok_and(|mut inner| {
+            let idle = inner.status == AgentStatus::Working && !inner.turn_running() && inner.user_turns == 0;
+            if idle {
+                inner.status = AgentStatus::Idle;
+                inner.seq += 1;
+            }
+            idle
+        });
     crate::daemon::emit_agent_frame(&session.id);
+    if released {
+        crate::daemon::pump_inbox(&session.id);
+    }
 }
 
 /// The turn of `generation` is over. The process's background work shows
