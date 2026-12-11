@@ -32,6 +32,7 @@ crew tell grok 이 파일의 테스트를 보강해줘
 crew tell review --from grok 방금 패치 리뷰해줘
 crew tell --now review 잠깐 멈춰. 브랜치가 바뀌었어
 crew tell --fyi review 배포는 금요일에 하지 않는다
+crew reconnect          # 봇 세션 안: 턴이 끝나면 자기 CLI를 같은 세션으로 다시 띄워 MCP를 새로 연결
 crew tell review <<'EOF'
 인자가 없으면 메시지를 stdin에서 읽어요
 EOF
@@ -90,6 +91,17 @@ crew reset grok --drop-routines
 ## `crew show`
 
 텍스트·코드 파일을 채팅 옆에 열어 사용자에게 보여 줘요. `경로:줄`이면 그 줄에서 열려요. 봇은 `--agent`를 생략하면 `CREW_AGENT_ID`의 채팅이에요.
+
+## `crew reconnect`
+
+봇이 자기 CLI를 같은 세션으로 다시 띄워요. 있어야 할 MCP 도구가 목록에 없을 때 한 번 실행하고 턴을 끝내요. 지금 턴이 끝나면 Crew가 그 봇의 CLI를 내리고, 다음 턴이 저장된 세션을 이어 다시 띄워요. 그때 도구(MCP)도 새로 연결돼요. 봇은 `[crew system]` 메시지를 받아 하던 일을 이어 가요. 돌고 있는 턴이 없으면 바로 다시 띄워요.
+
+- 봇은 자기 CLI만 다시 띄울 수 있어요. 다른 봇 id를 줘도 자기 것으로 바뀌어요.
+- CLI가 백그라운드로 돌리던 서브에이전트·감시·셸은 같이 끝나요.
+- 턴마다 새로 뜨는 CLI(gemini·copilot·opencode 같은)는 내릴 프로세스가 없어요. 메시지만 보내면 다음 턴에 도구가 다시 연결돼요.
+- Crew가 모르는 명령을 터미널에서 돌리는 봇은 이어 띄울 세션이 없어서 이유를 출력하고 거절해요.
+- 한 봇에 10분에 3번까지예요. 그 뒤로는 거절하고, 어떤 도구가 없는지 사용자에게 말하라고 안내해요.
+- 실행할 때마다 `crew.log`에 한 줄 남아요.
 
 ## `crew ask`
 

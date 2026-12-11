@@ -507,6 +507,38 @@ pub fn forget_session(session: &HeadlessSession) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Stop the CLI kept up between turns, keeping its session, so the next turn
+/// starts it again and it connects its tools anew. A bot that showed working
+/// only for what that process ran goes idle. `false` when no turn may be
+/// running: the caller waits for it to end. `ending` is the end of a turn,
+/// whose own count still stands until it returns.
+pub fn restart_cli(session: &Arc<HeadlessSession>, ending: bool) -> bool {
+    {
+        let Ok(inner) = session.inner.lock() else {
+            return false;
+        };
+        if inner.turn_running() || (!ending && inner.user_turns > 0) {
+            return false;
+        }
+    }
+    live::close(session);
+    if let Ok(mut inner) = session.inner.lock() {
+        if inner.status == AgentStatus::Working && !inner.turn_running() {
+            inner.status = AgentStatus::Idle;
+            inner.seq += 1;
+        }
+    }
+    true
+}
+
+/// A turn is running, or about to start.
+pub fn turn_busy(session: &HeadlessSession) -> bool {
+    session
+        .inner
+        .lock()
+        .is_ok_and(|inner| inner.turn_running() || inner.user_turns > 0)
+}
+
 /// Stop the turn and the CLI kept up between turns, and drop the session.
 pub fn kill(session: &Arc<HeadlessSession>) {
     halt(session);

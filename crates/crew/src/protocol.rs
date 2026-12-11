@@ -394,6 +394,11 @@ pub enum Request {
         #[serde(default)]
         always: bool,
     },
+    /// `agent`'s CLI goes and starts again on the same session once its turn
+    /// ends, so it connects its tools (MCP) anew, then hears it may go on.
+    Reconnect {
+        agent: String,
+    },
     /// Show the user a text or code file beside `agent`'s chat. `path` is
     /// absolute, with `:<line>` when it opens at a line.
     ShowFile {
@@ -619,6 +624,13 @@ pub enum Event {
         located: crate::locate::Located,
     },
     Ok,
+    /// What `Request::Reconnect` set in motion.
+    Reconnecting {
+        /// Started again already: the bot had no turn running.
+        now: bool,
+        /// The CLI starts anew every turn, so there was no process to stop.
+        fresh_each_turn: bool,
+    },
     Cloned {
         id: String,
     },

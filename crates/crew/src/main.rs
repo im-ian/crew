@@ -113,6 +113,15 @@ enum Cmd {
         #[arg(long)]
         agent: Option<String>,
     },
+    /// Start your own CLI again on the same session once this turn ends, so
+    /// its tools (MCP) connect anew. Run it once when an MCP tool you should
+    /// have is missing, then end your turn. What the CLI runs in the
+    /// background (subagents, watches) stops with it.
+    Reconnect {
+        /// Agent id. Defaults to $CREW_AGENT_ID.
+        #[arg(long)]
+        agent: Option<String>,
+    },
     /// Ask the human user to pick or type in this chat; print their answer.
     /// Repeat --question for more questions on one card: each --option,
     /// --input, --hint and --multi belongs to the --question before it.
@@ -688,6 +697,7 @@ fn run() -> anyhow::Result<()> {
             message,
         }) => run_tell(to, from, now, fyi, message),
         Some(Cmd::Show { path, agent }) => run_show(path, agent),
+        Some(Cmd::Reconnect { agent }) => run_reconnect(agent),
         Some(Cmd::Secret(cmd)) => run_secret(cmd),
         Some(Cmd::Ask { .. }) => {
             let ask = matches.subcommand_matches("ask").expect("ask matches");
@@ -1205,6 +1215,36 @@ fn connect_for_tell() -> anyhow::Result<()> {
     } else {
         client::ensure_daemon()
     }
+}
+
+fn run_reconnect(agent: Option<String>) -> anyhow::Result<()> {
+    let agent = require_agent_id(agent, "reconnect")?;
+    connect_for_tell()?;
+    match client::rpc(Request::Reconnect { agent: agent.clone() })? {
+        Event::Error { message } => anyhow::bail!(message),
+        Event::Reconnecting { now, fresh_each_turn } => {
+            println!("{}", reconnect_text(&agent, now, fresh_each_turn));
+            Ok(())
+        }
+        _ => anyhow::bail!("the daemon did not say whether {agent} starts again"),
+    }
+}
+
+fn reconnect_text(agent: &str, now: bool, fresh_each_turn: bool) -> String {
+    if fresh_each_turn {
+        return format!(
+            "ok {agent}: this CLI starts anew every turn, so its tools connect again on the next one. Crew sends that turn once this one ends. End your turn now."
+        );
+    }
+    let when = if now {
+        "Crew stopped your CLI and starts it again on the same session now"
+    } else {
+        "Once this turn ends, Crew stops your CLI and starts it again on the same session"
+    };
+    let end = if now { "" } else { " End your turn now." };
+    format!(
+        "ok {agent}: {when}, so its tools (MCP) connect anew, and a [crew system] note tells you to go on. Anything it runs in the background (subagents, watches, shells) stops with it.{end}"
+    )
 }
 
 fn run_show(path: String, agent: Option<String>) -> anyhow::Result<()> {

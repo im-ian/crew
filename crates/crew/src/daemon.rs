@@ -5869,6 +5869,8 @@ fn authorize(caller: &crate::caller::Caller, req: Request) -> Result<Request, St
         // Only a card the user handed to this bot: `answer_as` checks it.
         Request::AnswerAs { card_id, picks, values, decline, .. } => Request::AnswerAs { from: me, card_id, picks, values, decline },
         Request::ShowFile { path, .. } => Request::ShowFile { agent: me, path },
+        // A bot starts only its own CLI again.
+        Request::Reconnect { .. } => Request::Reconnect { agent: me },
         Request::AddRoutine { name, schedule, prompt, .. } => Request::AddRoutine { agent: me, name, schedule, prompt },
         Request::RemoveRoutine { key, .. } => Request::RemoveRoutine { agent: me, key },
         Request::SetRoutineEnabled { key, enabled, notify, .. } => Request::SetRoutineEnabled { agent: me, key, enabled, notify },
@@ -6295,6 +6297,12 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
                 Err(err) => vec![Event::Error { message: err.to_string() }],
             }
         }
+        Request::Reconnect { agent } => match request_reconnect(&agent) {
+            Ok(event) => vec![event],
+            Err(err) => vec![Event::Error {
+                message: err.to_string(),
+            }],
+        },
         Request::ShowFile { agent, path } => match show_file(&agent, &path) {
             Ok(()) => vec![Event::Ok],
             Err(err) => vec![Event::Error {
@@ -8591,6 +8599,100 @@ pub(crate) fn turn_ended(id: &str) {
     if let Ok(mut rows) = use_rows().lock() {
         rows.remove(id);
     }
+    run_pending_reconnect(id, true);
+}
+
+/// How many times a bot may start its CLI again within `RECONNECT_WINDOW`.
+/// A tool that stays gone after that is the user's to look at.
+const RECONNECT_LIMIT: usize = 3;
+const RECONNECT_WINDOW: Duration = Duration::from_secs(10 * 60);
+
+fn reconnect_times() -> &'static Mutex<HashMap<String, Vec<Instant>>> {
+    static TIMES: OnceLock<Mutex<HashMap<String, Vec<Instant>>>> = OnceLock::new();
+    TIMES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Bots whose CLI starts again once their turn ends.
+fn reconnect_pending() -> &'static Mutex<HashSet<String>> {
+    static PENDING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    PENDING.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// `crew reconnect`: `id`'s CLI goes and starts again on the same session
+/// once its turn ends, so it connects its MCP tools anew, and then hears that
+/// it may go on. Right away when no turn is running.
+fn request_reconnect(id: &str) -> anyhow::Result<Event> {
+    let live = agents()
+        .lock()
+        .expect("agents mutex")
+        .get(id)
+        .cloned()
+        .with_context(|| format!("unknown agent {id}"))?;
+    let session = match live {
+        LiveAgent::Headless(session) => session,
+        LiveAgent::Pty(_) => anyhow::bail!(
+            "{id} runs its own command in a terminal, not a CLI Crew knows, so Crew cannot start it again on the same session"
+        ),
+    };
+    let fresh_each_turn = !clone_agent_cfg(id)?.live_cli();
+    let count = {
+        let mut times = reconnect_times().lock().expect("reconnect mutex");
+        let list = times.entry(id.to_string()).or_default();
+        list.retain(|at| at.elapsed() < RECONNECT_WINDOW);
+        if list.len() >= RECONNECT_LIMIT {
+            eprintln!("[crew] reconnect {id}: refused, {RECONNECT_LIMIT} in the last 10 minutes");
+            anyhow::bail!(
+                "{id} already reconnected {RECONNECT_LIMIT} times in the last 10 minutes; tell the user which tool is missing instead of trying again"
+            );
+        }
+        list.push(Instant::now());
+        list.len()
+    };
+    reconnect_pending()
+        .lock()
+        .expect("reconnect mutex")
+        .insert(id.to_string());
+    eprintln!("[crew] reconnect {id}: asked ({count}/{RECONNECT_LIMIT})");
+    let now = !headless::turn_busy(&session) && run_pending_reconnect(id, false);
+    Ok(Event::Reconnecting {
+        now,
+        fresh_each_turn,
+    })
+}
+
+/// Start `id`'s CLI again if it asked to and no turn is running. `true` when
+/// it did. `ending` is called as a turn ends.
+fn run_pending_reconnect(id: &str, ending: bool) -> bool {
+    if !reconnect_pending()
+        .lock()
+        .is_ok_and(|set| set.contains(id))
+    {
+        return false;
+    }
+    let Some(LiveAgent::Headless(session)) = agents().lock().ok().and_then(|map| map.get(id).cloned())
+    else {
+        reconnect_pending().lock().ok().map(|mut set| set.remove(id));
+        return false;
+    };
+    if !headless::restart_cli(&session, ending) {
+        return false;
+    }
+    reconnect_pending().lock().ok().map(|mut set| set.remove(id));
+    eprintln!("[crew] reconnect {id}: its CLI starts again on the same session");
+    let line = if crate::paths::locale() == "en" {
+        "Started this bot's CLI again to connect its tools anew."
+    } else {
+        "도구를 다시 연결하려고 이 봇의 CLI를 다시 띄웠어요."
+    };
+    let msg = crate::transcript::push_system(id, "crew", line, None);
+    let note = crate::protocol::system_envelope(
+        "Your CLI started again on the same session, so its tools (MCP) are connected anew. Go on with what you were doing. Anything it ran in the background stopped with it. If a tool you need is still missing, tell the user which one instead of running crew reconnect again.",
+    );
+    emit_agent_frame(id);
+    if let Err(err) = submit_delivery(id, &note, true, Some(msg.id), TurnOrigin::user()) {
+        eprintln!("[crew] reconnect {id}: {err:#}");
+    }
+    true
 }
 
 /// A bot that asked `id` with `crew tell` is waiting on the answer, so the
@@ -8695,6 +8797,10 @@ mod daemon_tests {
             panic!()
         };
         assert_eq!(from, "bot-a", "not the user, and not another bot");
+        let Ok(Request::Reconnect { agent }) = authorize(&bot, Request::Reconnect { agent: "bot-b".into() }) else {
+            panic!("a bot starts its own CLI again");
+        };
+        assert_eq!(agent, "bot-a", "a bot restarts only its own CLI");
         let Ok(Request::AnswerAs { from, .. }) = authorize(
             &bot,
             Request::AnswerAs { from: "bot-b".into(), card_id: "c1".into(), picks: vec!["A".into()], values: vec![], decline: None },
@@ -15428,6 +15534,7 @@ while IFS= read -r line; do
       say "The subagent is done."
       answer "$id" '{"stopReason":"end_turn"}' ;;
     *stray*) say "answer $n from $$"; answer "$id" '{"stopReason":"end_turn"}'; ( sleep 0.5; say "a stray word" ) & ;;
+    *slow*) say "slow start"; sleep 1; say " answer $n from $$"; answer "$id" '{"stopReason":"end_turn"}' ;;
     *bgkid*)
       upd '"sessionUpdate":"tool_call","toolCallId":"c3","title":"spawn_subagent","rawInput":{"description":"Slow kid","prompt":"Take a while."},"_meta":{"x.ai/tool":{"name":"spawn_subagent"}}'
       note '"sessionUpdate":"subagent_spawned","subagent_id":"kid-2","child_session_id":"kid-2","description":"Slow kid"'
@@ -15741,6 +15848,69 @@ done
                 loaded[0].pointer("/params/sessionId").unwrap(),
                 &format!("s-{first}")
             );
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// `crew reconnect` during a turn: once it ends, grok goes, starts again
+    /// on the same session, and hears it may go on. Three in ten minutes, no
+    /// more.
+    #[test]
+    fn a_bot_starts_its_cli_again_to_reconnect_its_tools() {
+        paths::testing::with_home("acp-reconnect", || {
+            let bot = test_id("acpreconnect");
+            let (starts, stdin) = fake_acp(&bot, "grok", &["--always-approve"]);
+            wait_idle(&bot);
+            send_agent(&bot, "slow one").unwrap();
+            eventually(Duration::from_secs(5), "the turn never spoke", || turn_heard(&bot));
+            let first = started_pids(&starts)[0].clone();
+            let Event::Reconnecting { now, fresh_each_turn } = request_reconnect(&bot).unwrap() else {
+                panic!("no answer to the reconnect");
+            };
+            assert!(!now && !fresh_each_turn, "it should wait for the turn");
+            assert!(pid_alive(&first), "the turn was cut");
+            eventually(Duration::from_secs(10), "the note never came", || {
+                started_pids(&starts).len() == 2
+                    && assistant_texts(&bot).len() == 2
+            });
+            wait_idle(&bot);
+            let pids = started_pids(&starts);
+            assert!(!pid_alive(&first), "the old grok stayed");
+            assert_eq!(
+                acp_requests(&stdin, "session/load")[0].pointer("/params/sessionId").unwrap(),
+                &format!("s-{first}"),
+                "not the same session"
+            );
+            let note = prompt_text(acp_requests(&stdin, "session/prompt").last().unwrap());
+            assert!(note.contains("[crew system]") && note.contains("tools (MCP) are connected anew"), "{note}");
+            assert!(
+                crate::transcript::messages(&bot)
+                    .iter()
+                    .any(|m| m.text.contains("도구를 다시 연결하려고")),
+                "no line in the chat"
+            );
+            assert!(assistant_texts(&bot)[1].ends_with(&format!("from {}", pids[1])));
+            // Idle: right away. Then the limit.
+            let Event::Reconnecting { now, .. } = request_reconnect(&bot).unwrap() else { panic!() };
+            assert!(now);
+            wait_idle(&bot);
+            request_reconnect(&bot).unwrap();
+            wait_idle(&bot);
+            let err = request_reconnect(&bot).unwrap_err().to_string();
+            assert!(err.contains("3 times in the last 10 minutes"), "{err}");
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// A bot on a terminal command Crew does not know has no session to
+    /// start again on, and is told so.
+    #[test]
+    fn a_terminal_bot_cannot_reconnect() {
+        paths::testing::with_home("pty-reconnect", || {
+            let bot = test_id("ptyreconnect");
+            insert_spawned_agent(AgentConfig::new(bot.clone(), bot.clone(), vec!["cat".into()], None)).unwrap();
+            let err = request_reconnect(&bot).unwrap_err().to_string();
+            assert!(err.contains("not a CLI Crew knows"), "{err}");
             remove_agent(&bot).unwrap();
         });
     }
