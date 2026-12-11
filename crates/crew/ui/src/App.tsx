@@ -69,6 +69,7 @@ import { X } from "./icons";
 import type { TFn } from "./i18n";
 import { jumpTarget } from "./island";
 import { focusComposerOnTab, isTypingTarget, shortcutId, tabPlace } from "./shortcuts";
+import { fileViewTakesKey } from "./fileFind";
 import { isWeb } from "./web";
 import { onOpenChat } from "./webPush";
 import { popoverIsOpen } from "./usePopover";
@@ -709,6 +710,8 @@ export function App() {
       }
       const c = crewRef.current;
       if (c.confirmOpen) return;
+      // The file panel finds in its file with ⌘F, ⌘G and Esc while the focus is in it.
+      if (fileViewTakesKey(e)) return;
       // ⌘J focuses this same composer, caret at the end of the draft.
       // The active split half is the open chat, so this is that half's field.
       if (

@@ -5926,9 +5926,94 @@ html.peek-resizing .peek-resize::after {
 html[data-theme="light"] .file-src span {
   color: var(--l, inherit);
 }
-/* The panel's rows with tabs for files shown together (an empty row without). */
+/* The panel's rows: the tabs for files shown together and the find bar
+   share one (empty without either). */
 .file-view {
   grid-template-rows: var(--titlebar) auto auto minmax(0, 1fr) auto;
+}
+.file-bars {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* Find in the file: one field like the sidebar's search, the count, and its buttons. */
+.file-find {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0 var(--content-pad) var(--space-8);
+  padding: 0 var(--space-4) 0 var(--space-10);
+  height: var(--control-h);
+  border-radius: var(--radius-md);
+  background: var(--field);
+  color: var(--muted);
+}
+.file-find:focus-within {
+  background: var(--line);
+}
+.file-find-icon {
+  flex: none;
+  color: var(--faint);
+}
+.file-find-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--ink);
+  padding: 0 var(--space-6);
+  font-size: var(--text-md);
+}
+.file-find-input::placeholder { color: var(--faint); }
+.file-find-count {
+  flex: none;
+  padding: 0 var(--space-6);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.file-find-count.is-none { color: var(--blocked); }
+.file-find-btn {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.file-find-btn:hover:not(:disabled) {
+  background: var(--active);
+  color: var(--ink);
+}
+.file-find-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.file-find-btn.is-on,
+.head-action.is-on {
+  background: color-mix(in srgb, var(--working) 22%, transparent);
+  color: var(--ink);
+}
+/* Every hit, and the one the reader is on darker. Where the WebView has no
+   CSS highlights, the line of that one is tinted instead. */
+::highlight(crew-find) {
+  background-color: color-mix(in srgb, #f5c518 38%, transparent);
+  color: inherit;
+}
+::highlight(crew-find-now) {
+  background-color: #f5a524;
+  color: #111;
+}
+.file-row.is-found {
+  background: color-mix(in srgb, var(--working) 10%, transparent);
 }
 .file-tabs {
   display: flex;
@@ -9391,8 +9476,17 @@ html.kb-open {
   .composer-input,
   .textin,
   .search,
-  .quick-switch-input {
+  .quick-switch-input,
+  .file-find-input {
     font-size: max(16px, 1em);
+  }
+  /* Find in a file: buttons a finger can hit. */
+  .file-find {
+    height: 40px;
+  }
+  .file-find-btn {
+    width: 34px;
+    height: 34px;
   }
   /* The row keeps its buttons at the bottom, so a taller message grows up.
      One line has to be as tall as the 36px buttons, the text in its middle:

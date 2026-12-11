@@ -27,6 +27,18 @@ function Icon({ size = 16, children, ...rest }: Props) {
   );
 }
 
+/** Lucide `case-sensitive`: find that tells capitals from small letters. */
+export function CaseSensitive(props: Props) {
+  return (
+    <Icon {...props}>
+      <path d="m3 15 4-8 4 8" />
+      <path d="M4 13h6" />
+      <circle cx="18" cy="12" r="3" />
+      <path d="M21 9v6" />
+    </Icon>
+  );
+}
+
 export function Terminal(props: Props) {
   return (
     <Icon {...props}>

@@ -22,12 +22,15 @@ export function SidePane({
   labelledBy,
   focusKey,
   className,
+  onKeyDown,
   children,
 }: {
   labelledBy: string;
   /** Takes the focus when this changes, so Escape and the keys reach the panel. */
   focusKey: string;
   className?: string;
+  /** Keys pressed anywhere in the panel, before they reach the app. */
+  onKeyDown?: (e: ReactKeyboardEvent<HTMLDivElement>) => void;
   children: ReactNode;
 }) {
   const t = useT();
@@ -160,6 +163,7 @@ export function SidePane({
       role="complementary"
       aria-labelledby={labelledBy}
       tabIndex={-1}
+      onKeyDown={onKeyDown}
     >
       {children}
       <div
