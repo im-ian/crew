@@ -1,9 +1,19 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import {
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
 import { api } from "../api";
 import { diffLines, markable, MARK_MS, useFileWatch } from "../fileLive";
 import type { FileTarget } from "../fileRef";
 import type { Token } from "../highlight";
-import { ExternalLink, FileText, ImageIcon, X } from "../icons";
+import { CaseSensitive, ChevronDown, ChevronUp, ExternalLink, FileText, ImageIcon, Search, X } from "../icons";
+import { FIND_MAX, findHits, findKey, hitFrom, type FindHit } from "../fileFind";
 import { CloseButton } from "./CloseButton";
 import { useT } from "../LocaleContext";
 import type { MessageKey } from "../locales";
@@ -246,6 +256,115 @@ function FileMedia({
  * its line. A spreadsheet is its cells. Files a bot showed together are tabs;
  * `at` is the one shown.
  */
+/** The CSS highlight registry, where the WebView has one. */
+function highlightRegistry(): { set(name: string, h: unknown): void; delete(name: string): void } | null {
+  const reg = (globalThis.CSS as unknown as { highlights?: unknown } | undefined)?.highlights;
+  const Ctor = (globalThis as { Highlight?: unknown }).Highlight;
+  return reg && typeof Ctor === "function" ? (reg as { set(name: string, h: unknown): void; delete(name: string): void }) : null;
+}
+
+/** Where `row` is in the panel's body, from the top of what scrolls. */
+function topIn(body: HTMLElement, row: HTMLElement): number {
+  return row.offsetParent === body ? row.offsetTop : row.offsetTop - body.offsetTop;
+}
+
+/** The first line on screen in the panel's body. */
+function topLine(body: HTMLElement): number {
+  const row = body.querySelector<HTMLElement>(".file-row");
+  if (!row) return 0;
+  return Math.max(0, Math.floor((body.scrollTop - topIn(body, row)) / (row.offsetHeight || 20)));
+}
+
+/** The lines on screen in the panel's body, with a screenful either side. */
+function linesNear(body: HTMLElement): [number, number] {
+  const row = body.querySelector<HTMLElement>(".file-row");
+  const h = row?.offsetHeight || 20;
+  const top = topLine(body);
+  const page = Math.ceil((body.clientHeight || 800) / h);
+  return [Math.max(0, top - page), top + 2 * page];
+}
+
+/** The index of the first hit on `line` or after, by halves. */
+function firstHitOn(hits: FindHit[], line: number): number {
+  let lo = 0;
+  let hi = hits.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (hits[mid].line < line) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/** The text from `start` to `end` of `el`, across the colored spans in it. */
+export function rangeIn(el: Element, start: number, end: number): Range | null {
+  const doc = el.ownerDocument;
+  const walk = doc.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  const range = doc.createRange();
+  let at = 0;
+  let begun = false;
+  for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+    const len = node.textContent?.length ?? 0;
+    if (!begun && start <= at + len) {
+      range.setStart(node, start - at);
+      begun = true;
+    }
+    if (begun && end <= at + len) {
+      range.setEnd(node, end - at);
+      return range;
+    }
+    at += len;
+  }
+  return null;
+}
+
+/** One line of the file. Kept as it was while only the find around it changes. */
+const FileRow = memo(function FileRow({
+  n,
+  line,
+  tokens,
+  target,
+  flash,
+  changed,
+  cut,
+}: {
+  n: number;
+  line: string;
+  tokens: Token[] | undefined;
+  target: boolean;
+  flash: boolean;
+  changed: boolean;
+  cut: boolean;
+}) {
+  // The colors are of the text before a change until the new ones are made: a row whose text differs is plain.
+  const colored = tokens && tokens.map((tok) => tok.text).join("") === line ? tokens : null;
+  return (
+    <div
+      className={
+        "file-row" +
+        (target ? " is-target" : "") +
+        (target && flash ? " flash" : "") +
+        (changed ? " is-changed" : "") +
+        (cut ? " is-cut" : "")
+      }
+      data-line={n}
+    >
+      <span className="file-num" aria-hidden>
+        {n}
+      </span>
+      <span className="file-src">
+        {colored
+          ? colored.map((tok, j) => (
+              <span key={j} style={{ ["--d" as string]: tok.dark, ["--l" as string]: tok.light }}>
+                {tok.text}
+              </span>
+            ))
+          : line || "\u200b"}
+      </span>
+    </div>
+  );
+});
+
 export function FileView({
   files,
   at,
@@ -464,17 +583,193 @@ export function FileView({
       ? [{ path: lookedIn(written)[0].path }, ...searched.looked.map((dir) => ({ path: dir, under: true }))]
       : lookedIn(written);
 
-  // The colors are of the text before a change until the new ones are made: a row whose text differs is plain.
-  const rowTokens = (i: number, line: string): Token[] | null => {
-    const row = tokens?.[i];
-    return row && row.map((tok) => tok.text).join("") === line ? row : null;
-  };
   const { name, dir } = splitFilePath(file?.path ?? target.path);
   const shownSomething = media != null || (sheet ? sheetLoad.state === "ok" : file != null);
   const gutter = String(lines.length).length;
 
+  // The lines, made again only when they or their marks change: finding and
+  // stepping through hits leave them as they are, however long the file.
+  const code = useMemo(
+    () =>
+      file ? (
+        <div className="file-code" style={{ ["--gutter" as string]: `${gutter}ch` }}>
+          {lines.map((line, i) => (
+            <FileRow
+              key={i}
+              n={i + 1}
+              line={line}
+              tokens={tokens?.[i]}
+              target={target.line === i + 1}
+              flash={flashing && target.line === i + 1}
+              changed={!!marks?.changed.has(i)}
+              cut={!!(marks?.cuts.has(i) || (i === lines.length - 1 && marks?.cuts.has(lines.length)))}
+            />
+          ))}
+        </div>
+      ) : null,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [file, lines, tokens, target.line, flashing, marks, gutter],
+  );
+
+  // Find in the file: what is looked for, the hit the reader is on, and a
+  // count that moves to it again when the same hit is asked for twice.
+  const [find, setFind] = useState<{ query: string; matchCase: boolean } | null>(null);
+  // The hit the reader is on, with the hits it is of: a stale one counts as none.
+  const [pick, setPick] = useState<{ hits: FindHit[]; at: number } | null>(null);
+  const [reveal, setReveal] = useState(0);
+  const [focusFind, setFocusFind] = useState(0);
+  const findInput = useRef<HTMLInputElement>(null);
+  const query = find?.query ?? "";
+  const matchCase = find?.matchCase ?? false;
+  const hits: FindHit[] = useMemo(
+    () => (file && query ? findHits(lines, query, matchCase) : []),
+    [file, lines, query, matchCase],
+  );
+  const findAt = pick && pick.hits === hits ? pick.at : -1;
+  const hit = hits[findAt] as FindHit | undefined;
+
+  // A new query, or the file changing under it, starts from the first hit in view.
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    setPick({ hits, at: hitFrom(hits, body ? topLine(body) : 0) });
+  }, [hits]);
+
+  useEffect(() => {
+    if (!focusFind) return;
+    findInput.current?.focus();
+    findInput.current?.select();
+  }, [focusFind]);
+
+  // Every hit marked, the one the reader is on darker. The CSS highlights leave
+  // the colored spans and React's rows as they are. Only the hits near what is
+  // on screen are marked, again as it scrolls, so a file with thousands of
+  // hits types and steps as fast as one with a few.
+  useLayoutEffect(() => {
+    const reg = highlightRegistry();
+    const body = bodyRef.current;
+    if (!reg || !body || !hits.length) return;
+    const Ctor = (globalThis as unknown as { Highlight: new () => { add(r: Range): void } }).Highlight;
+    const srcs = body.querySelectorAll(".file-src");
+    let shown = "";
+    let frame = 0;
+    const paint = () => {
+      frame = 0;
+      const [from, to] = linesNear(body);
+      const key = `${from}:${to}`;
+      if (key === shown) return;
+      shown = key;
+      const all = new Ctor();
+      for (let i = firstHitOn(hits, from); i < hits.length && hits[i].line <= to; i++) {
+        const h = hits[i];
+        const src = srcs[h.line];
+        const r = src ? rangeIn(src, h.start, h.end) : null;
+        if (r) all.add(r);
+      }
+      reg.set("crew-find", all);
+    };
+    paint();
+    const onScroll = () => {
+      if (!frame) frame = requestAnimationFrame(paint);
+    };
+    body.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      if (frame) cancelAnimationFrame(frame);
+      body.removeEventListener("scroll", onScroll);
+      reg.delete("crew-find");
+    };
+  }, [hits, tokens]);
+
+  useLayoutEffect(() => {
+    const reg = highlightRegistry();
+    const src = hit ? bodyRef.current?.querySelectorAll(".file-src")[hit.line] : null;
+    const r = hit && src ? rangeIn(src, hit.start, hit.end) : null;
+    // Without CSS highlights its line is tinted instead. Only then: on a long
+    // file a class on a row costs a restyle the highlight does not.
+    const row = reg ? null : src?.closest(".file-row");
+    row?.classList.add("is-found");
+    const Ctor = (globalThis as unknown as { Highlight: new () => { add(r: Range): void; priority: number } }).Highlight;
+    if (reg && r) {
+      const now = new Ctor();
+      now.priority = 1;
+      now.add(r);
+      reg.set("crew-find-now", now);
+    }
+    return () => {
+      row?.classList.remove("is-found");
+      reg?.delete("crew-find-now");
+    };
+  }, [hit, code]);
+
+  // The hit the reader is on comes into view: down to its line, then across
+  // to it, back to the start of the line when it fits there.
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    if (!body || !hit) return;
+    const row = body.querySelector<HTMLElement>(`[data-line="${hit.line + 1}"]`);
+    if (!row) return;
+    const top = topIn(body, row);
+    if (top < body.scrollTop || top + row.offsetHeight > body.scrollTop + body.clientHeight) {
+      body.scrollTop = top - body.clientHeight / 2 + row.offsetHeight / 2;
+    }
+    const src = row.querySelector(".file-src");
+    const box = src ? rangeIn(src, hit.start, hit.end)?.getBoundingClientRect() : null;
+    if (!box || (!box.width && !box.height)) return;
+    const view = body.getBoundingClientRect();
+    // The line numbers stay put on the left and cover what scrolls under them.
+    const num = row.querySelector(".file-num")?.getBoundingClientRect().width ?? 0;
+    const x = box.left - view.left + body.scrollLeft;
+    if (x < body.scrollLeft + num || x + box.width > body.scrollLeft + view.width) {
+      body.scrollLeft = x + box.width <= view.width - 16 ? 0 : x - num - (view.width - num) / 3;
+    }
+  }, [hit, reveal]);
+
+  function openFind() {
+    if (!file) return;
+    if (!find) {
+      // A word picked in the file is what is looked for.
+      const sel = window.getSelection();
+      const picked = sel && !sel.isCollapsed && bodyRef.current?.contains(sel.anchorNode) ? sel.toString() : "";
+      setFind({ query: picked && !picked.includes("\n") ? picked : "", matchCase: false });
+    }
+    setFocusFind((n) => n + 1);
+  }
+
+  function closeFind() {
+    setFind(null);
+    setPick(null);
+    bodyRef.current?.closest<HTMLElement>(".peek-room")?.focus();
+  }
+
+  function step(by: 1 | -1) {
+    if (!hits.length) return;
+    setPick((p) => ({ hits, at: p?.hits === hits && p.at >= 0 ? (p.at + by + hits.length) % hits.length : 0 }));
+    setReveal((n) => n + 1);
+  }
+
+  function onKey(e: ReactKeyboardEvent<HTMLDivElement>) {
+    if (!file || e.nativeEvent.isComposing) return;
+    const what = findKey(e, !!find, e.target === findInput.current);
+    if (!what) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (what === "open") openFind();
+    else if (what === "close") closeFind();
+    else step(what === "next" ? 1 : -1);
+  }
+
+  const count = !query
+    ? ""
+    : hits.length
+      ? `${Math.max(findAt, 0) + 1}/${hits.length}${hits.length >= FIND_MAX ? "+" : ""}`
+      : t("file.findNone");
+
   return (
-    <SidePane labelledBy="file-title" focusKey={`${target.path}:${target.line ?? ""}`} className="file-view">
+    <SidePane
+      labelledBy="file-title"
+      focusKey={`${target.path}:${target.line ?? ""}`}
+      className="file-view"
+      onKeyDown={onKey}
+    >
       <div className="titlebar-align" data-tauri-drag-region />
       <header className="peek-head file-head" data-tauri-drag-region="deep">
         {media ? <ImageIcon className="file-head-icon" size={16} /> : <FileText className="file-head-icon" size={16} />}
@@ -489,6 +784,18 @@ export function FileView({
             </p>
           ) : null}
         </div>
+        {file ? (
+          <button
+            type="button"
+            className={"head-action" + (find ? " is-on" : "")}
+            title={t("file.findTitle")}
+            aria-label={t("file.find")}
+            aria-pressed={!!find}
+            onClick={() => (find ? closeFind() : openFind())}
+          >
+            <Search />
+          </button>
+        ) : null}
         <button
           type="button"
           className="head-action"
@@ -500,6 +807,7 @@ export function FileView({
         </button>
         <CloseButton label={t("file.close")} onClick={onClose} />
       </header>
+      <div className="file-bars">
       {files.length > 1 ? (
         <div className="file-tabs" role="tablist" aria-label={t("file.tabs")}>
           {/* `fileTabs` keeps one tab per path and line, so the key is unique. */}
@@ -541,11 +849,79 @@ export function FileView({
             );
           })}
         </div>
-      ) : (
-        <div />
-      )}
+      ) : null}
+      {find && file ? (
+        <div className="file-find" role="search">
+          <Search className="file-find-icon" size={14} />
+          <input
+            ref={findInput}
+            className="file-find-input"
+            type="text"
+            value={query}
+            placeholder={t("file.find")}
+            aria-label={t("file.findField")}
+            autoComplete="off"
+            autoCapitalize="off"
+            autoCorrect="off"
+            spellCheck={false}
+            enterKeyHint="search"
+            onChange={(e) => setFind({ query: e.target.value, matchCase })}
+          />
+          <span
+            className={"file-find-count" + (query && !hits.length ? " is-none" : "")}
+            aria-live="polite"
+            aria-label={hits.length ? t("file.findCount", { at: Math.max(findAt, 0) + 1, n: hits.length }) : count}
+          >
+            {count}
+          </span>
+          <button
+            type="button"
+            className={"file-find-btn" + (matchCase ? " is-on" : "")}
+            title={t("file.findCase")}
+            aria-label={t("file.findCase")}
+            aria-pressed={matchCase}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setFind({ query, matchCase: !matchCase })}
+          >
+            <CaseSensitive size={15} />
+          </button>
+          <button
+            type="button"
+            className="file-find-btn"
+            title={t("file.findPrev")}
+            aria-label={t("file.findPrev")}
+            disabled={!hits.length}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => step(-1)}
+          >
+            <ChevronUp size={15} />
+          </button>
+          <button
+            type="button"
+            className="file-find-btn"
+            title={t("file.findNext")}
+            aria-label={t("file.findNext")}
+            disabled={!hits.length}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => step(1)}
+          >
+            <ChevronDown size={15} />
+          </button>
+          <button
+            type="button"
+            className="file-find-btn"
+            title={t("file.findClose")}
+            aria-label={t("file.findClose")}
+            onClick={closeFind}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      ) : null}
+      </div>
       <div
-        className={"file-body" + (media ? " is-media" : "") + (watch.gone && shownSomething ? " is-gone" : "") + (sheet ? " is-sheet" : "")}
+        className={"file-body"
+ + (media ? " is-media" : "") + (watch.gone && shownSomething ? " is-gone" : "") + (sheet ? " is-sheet" : "")}
         style={sheet && sheetLoad.state === "ok" && sheetLoad.book.sheets.length > 1 ? { ["--sheet-tabs" as string]: "36px" } : undefined}
         ref={bodyRef}
       >
@@ -593,43 +969,7 @@ export function FileView({
             </ul>
           </div>
         ) : null}
-        {file ? (
-          <div className="file-code" style={{ ["--gutter" as string]: `${gutter}ch` }}>
-            {lines.map((line, i) => {
-              const n = i + 1;
-              const hit = target.line === n;
-              return (
-                <div
-                  key={i}
-                  className={
-                    "file-row" +
-                    (hit ? " is-target" : "") +
-                    (hit && flashing ? " flash" : "") +
-                    (marks?.changed.has(i) ? " is-changed" : "") +
-                    (marks?.cuts.has(i) || (i === lines.length - 1 && marks?.cuts.has(lines.length)) ? " is-cut" : "")
-                  }
-                  data-line={n}
-                >
-                  <span className="file-num" aria-hidden>
-                    {n}
-                  </span>
-                  <span className="file-src">
-                    {rowTokens(i, line)
-                      ? rowTokens(i, line)!.map((tok, j) => (
-                          <span
-                            key={j}
-                            style={{ ["--d" as string]: tok.dark, ["--l" as string]: tok.light }}
-                          >
-                            {tok.text}
-                          </span>
-                        ))
-                      : line || "​"}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        ) : null}
+        {code}
       </div>
       {watch.gone && shownSomething ? (
         <div className="peek-foot">
