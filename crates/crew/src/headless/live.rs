@@ -298,6 +298,7 @@ pub(super) fn run_turn(
             Written::Stale => anyhow::bail!("turn cancelled"),
             Written::Failed if reused => {
                 // Gone since its last turn, before this one could reach it.
+                eprintln!("[crew] {}: the prompt did not reach {}; starting it again", session.id, launch.proto.name());
                 close(session);
                 fresh = true;
                 continue;
@@ -317,6 +318,7 @@ pub(super) fn run_turn(
         };
         let read = read_turn(session, &rx, generation, turn, &ctx);
         if read.unheard && reused && !fresh && !is_stale(session, generation) {
+            eprintln!("[crew] {}: {} said nothing to the prompt; starting it again", session.id, launch.proto.name());
             fresh = true;
             continue;
         }
@@ -359,6 +361,14 @@ fn claim(
                     && (live.proto == Proto::Claude || live.acp_session.is_some())
                     && matches!(live.child.try_wait(), Ok(None))
             });
+        if !keep {
+            if let Some(live) = inner.live.as_mut() {
+                // A process going away takes what it runs in the background
+                // with it, so crew.log says why.
+                let why = replace_reason(live, launch, fresh);
+                eprintln!("[crew] {}: starting {} again: {why}", session.id, launch.proto.name());
+            }
+        }
         if keep {
             let live = inner.live.as_mut().expect("kept");
             let (prompt_id, end) = live.prompt_end();
@@ -460,6 +470,54 @@ fn claim(
         return Err(err).context("spawn the live CLI reader");
     }
     Ok(claimed)
+}
+
+/// Why the process kept from an earlier turn is not the one this turn
+/// writes to. Names what changed, never its value: argv holds the model and
+/// the session id is enough to tell two apart.
+fn replace_reason(live: &mut LiveCli, launch: &Launch, fresh: bool) -> String {
+    if fresh {
+        return "it did not take the last prompt".into();
+    }
+    if live.proto != launch.proto {
+        return "another CLI".into();
+    }
+    if !matches!(live.child.try_wait(), Ok(None)) {
+        return "it exited".into();
+    }
+    let (was, now) = (&live.started, &launch.started);
+    let mut what = Vec::new();
+    if was.argv != now.argv {
+        // A flag and a short value only: a long one is a system prompt.
+        let short = |args: &[String], other: &[String]| -> Vec<String> {
+            args.iter()
+                .filter(|a| !other.contains(a))
+                .map(|a| if a.chars().count() > 60 { "<long value>".to_string() } else { a.clone() })
+                .collect()
+        };
+        what.push(format!(
+            "argv {:?} -> {:?}",
+            short(&was.argv, &now.argv),
+            short(&now.argv, &was.argv)
+        ));
+    }
+    if was.cwd != now.cwd {
+        what.push(format!("folder {} -> {}", was.cwd.display(), now.cwd.display()));
+    }
+    if was.session_id != now.session_id {
+        what.push(format!("session {:?} -> {:?}", was.session_id, now.session_id));
+    }
+    if was.setup != now.setup {
+        what.push("session setup".into());
+    }
+    if live.proto != Proto::Claude && live.acp_session.is_none() {
+        what.push("its session never opened".into());
+    }
+    if what.is_empty() {
+        "unknown".into()
+    } else {
+        what.join(", ")
+    }
 }
 
 impl LiveCli {
