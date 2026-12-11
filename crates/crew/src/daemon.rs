@@ -15406,6 +15406,21 @@ while IFS= read -r line; do
       say "The subagent is done."
       answer "$id" '{"stopReason":"end_turn"}' ;;
     *stray*) say "answer $n from $$"; answer "$id" '{"stopReason":"end_turn"}'; ( sleep 0.5; say "a stray word" ) & ;;
+    *bgkid*)
+      upd '"sessionUpdate":"tool_call","toolCallId":"c3","title":"spawn_subagent","rawInput":{"description":"Slow kid","prompt":"Take a while."},"_meta":{"x.ai/tool":{"name":"spawn_subagent"}}'
+      note '"sessionUpdate":"subagent_spawned","subagent_id":"kid-2","child_session_id":"kid-2","description":"Slow kid"'
+      upd '"sessionUpdate":"tool_call_update","toolCallId":"c3","status":"completed","content":[{"type":"content","content":{"type":"text","text":"started in the background"}}]'
+      ( i=0; while [ $i -lt 40 ]; do say "kid word $i " kid-2; sleep 0.05; i=$((i+1)); done
+        note '"sessionUpdate":"turn_completed","prompt_id":"kid-p2","stop_reason":"end_turn"' kid-2
+        note '"sessionUpdate":"subagent_finished","subagent_id":"kid-2","child_session_id":"kid-2","status":"completed","output":"kid done"'
+        say "kid-2 reported."
+        note '"sessionUpdate":"turn_completed","prompt_id":"subagent-completed-kid-2","stop_reason":"end_turn"'
+        i=0; while [ $i -lt 60 ]; do say "kid3 word $i " kid-3; sleep 0.05; i=$((i+1)); done ) &
+      note '"sessionUpdate":"subagent_spawned","subagent_id":"kid-3","child_session_id":"kid-3","description":"Slower kid"'
+      sleep 1
+      say "A helper is on it."
+      note '"sessionUpdate":"turn_completed","prompt_id":"p-bg","stop_reason":"end_turn"'
+      answer "$id" '{"stopReason":"end_turn"}' ;;
     *) say "answer $n from $$"; answer "$id" '{"stopReason":"end_turn"}' ;;
     esac
     case "$p" in *die*) exit 0 ;; esac ;;
@@ -15604,6 +15619,40 @@ done
                 .filter(|m| m.kind == Some(crate::protocol::MessageKind::Tool))
                 .count();
             assert_eq!(cards, 0, "the spawn showed as a tool card");
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// A subagent grok left running when it answered talks between turns.
+    /// The next send goes to the same process, so the subagent goes on.
+    #[test]
+    fn a_send_while_a_grok_subagent_runs_keeps_the_process() {
+        paths::testing::with_home("acp-bgkid", || {
+            let bot = test_id("acpbgkid");
+            let (starts, stdin) = fake_acp(&bot, "grok", &["--always-approve"]);
+            wait_idle(&bot);
+            send_agent(&bot, "bgkid please").unwrap();
+            std::thread::sleep(Duration::from_millis(500));
+            send_agent(&bot, "second").unwrap();
+            eventually(Duration::from_secs(10), "kid-2 never reported", || {
+                told(&bot, "kid-2 reported.")
+            });
+            std::thread::sleep(Duration::from_millis(300));
+            send_agent(&bot, "third").unwrap();
+            let pid = started_pids(&starts)[0].clone();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while assistant_texts(&bot).iter().filter(|t| t.starts_with("answer ")).count() < 2 {
+                assert!(
+                    Instant::now() < deadline,
+                    "no second answer: {:?} starts {:?} stdin {:?}",
+                    assistant_texts(&bot),
+                    started_pids(&starts),
+                    acp_methods(&stdin)
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            std::thread::sleep(Duration::from_secs(2));
+            assert_eq!(started_pids(&starts), [pid.clone()], "{:?}", acp_methods(&stdin));
             remove_agent(&bot).unwrap();
         });
     }
