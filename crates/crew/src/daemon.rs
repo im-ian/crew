@@ -15431,7 +15431,7 @@ while IFS= read -r line; do
     *bgkid*)
       upd '"sessionUpdate":"tool_call","toolCallId":"c3","title":"spawn_subagent","rawInput":{"description":"Slow kid","prompt":"Take a while."},"_meta":{"x.ai/tool":{"name":"spawn_subagent"}}'
       note '"sessionUpdate":"subagent_spawned","subagent_id":"kid-2","child_session_id":"kid-2","description":"Slow kid"'
-      upd '"sessionUpdate":"tool_call_update","toolCallId":"c3","status":"completed","content":[{"type":"content","content":{"type":"text","text":"started in the background"}}]'
+      upd '"sessionUpdate":"tool_call_update","toolCallId":"c3","status":"completed","content":[{"type":"content","content":{"type":"text","text":"Subagent started in the background.\nsubagent_id: kid-2"}}]'
       ( i=0; while [ $i -lt 40 ]; do say "kid word $i " kid-2; sleep 0.05; i=$((i+1)); done
         note '"sessionUpdate":"turn_completed","prompt_id":"kid-p2","stop_reason":"end_turn"' kid-2
         note '"sessionUpdate":"subagent_finished","subagent_id":"kid-2","child_session_id":"kid-2","status":"completed","output":"kid done"'
@@ -15641,6 +15641,30 @@ done
                 .filter(|m| m.kind == Some(crate::protocol::MessageKind::Tool))
                 .count();
             assert_eq!(cards, 0, "the spawn showed as a tool card");
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// grok answered and left a subagent running in the background. The bot
+    /// shows working until the subagent reports, and a send waits for it.
+    #[test]
+    fn a_grok_bot_works_while_its_subagent_runs() {
+        paths::testing::with_home("acp-bgwork", || {
+            let bot = test_id("acpbgwork");
+            fake_acp(&bot, "grok", &["--always-approve"]);
+            wait_idle(&bot);
+            send_agent(&bot, "bgkid please").unwrap();
+            eventually(Duration::from_secs(5), "no answer", || told(&bot, "A helper is on it."));
+            assert!(agent_busy(&bot).unwrap(), "idle while the subagent runs");
+            send_agent(&bot, "next one").unwrap();
+            assert_eq!(queued_text(&bot), ["next one"], "the send did not wait");
+            eventually(Duration::from_secs(10), "never idle after the subagent", || {
+                told(&bot, "kid-2 reported.") && !agent_busy(&bot).unwrap()
+            });
+            eventually(Duration::from_secs(10), "the send never went", || {
+                assistant_texts(&bot).iter().any(|t| t.starts_with("answer "))
+            });
+            wait_idle(&bot);
             remove_agent(&bot).unwrap();
         });
     }
