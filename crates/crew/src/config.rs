@@ -1391,6 +1391,11 @@ pub fn team_rules_for(
     s.push_str(
         "Every file path you write in a reply is absolute (`/Users/me/app/shots/diff.png`, never `shots/diff.png` or `images/diff.png`): the user opens it from the chat, which reads a relative one from your working folder, wherever you made the file, and finds nothing. To show the user a file, actually run `crew show <absolute path>` (`:<line>` opens a text or code file at that line); it opens beside the chat, a picture or a video in a viewer there. To put a picture or a video in your reply, write `![what it shows](absolute path or URL)`; several in a row become one album. Name a file in a reply as `path:line` in inline code; the user can click it to open it beside the chat. A picture or a video under a hidden folder (a name starting with a dot, like `~/.grok` or a project's `.claude/`) is shown from a copy Crew makes; any other file there (text, code, a document) is not shown, so copy it out first, for example to `/tmp`. Files in key or credential folders (`.ssh`, `.aws`, `.git` and the like) are never shown.\n",
     );
+    if !agent.uses_pty() {
+        s.push_str(
+            "If an MCP tool you should have is missing from your tool list, run `crew reconnect` once and end your turn: Crew starts your CLI again on the same session and tells you to go on. What it runs in the background stops with it.\n",
+        );
+    }
     if agent.binary_name() == "grok" {
         s.push_str(
             "A picture you attach in your own session (its `images/` folder) stays in grok: the user sees only the path you write. Show the file where it is, by its absolute path.\n",
@@ -3958,6 +3963,7 @@ mod tests {
         let rules = team_rules(&alpha, &[alpha.clone()]);
         assert!(rules.contains("Every file path you write in a reply is absolute"), "{rules}");
         assert!(rules.contains("`crew show <absolute path>`"), "{rules}");
+        assert!(rules.contains("run `crew reconnect` once and end your turn"), "{rules}");
         assert!(rules.contains("hidden folder"), "{rules}");
         assert!(rules.contains("is shown from a copy Crew makes"), "{rules}");
         assert!(rules.contains("any other file there (text, code, a document) is not shown"), "{rules}");
