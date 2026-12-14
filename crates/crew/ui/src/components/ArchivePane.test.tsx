@@ -8,14 +8,18 @@ import { translate } from "../i18n";
 import type { AgentInfo, ChatMessage } from "../types";
 import { ArchivePane } from "./ArchivePane";
 
-const { openPath } = vi.hoisted(() => ({ openPath: vi.fn(async (_path: string) => undefined) }));
+const { openPath, missing } = vi.hoisted(() => ({
+  openPath: vi.fn(async (_path: string) => undefined),
+  missing: new Set<string>(),
+}));
 
 vi.mock("../api", () => ({
   api: {
     archivePins: async () => [],
     setArchivePin: async () => [],
     githubStates: async () => ({}),
-    fileStates: async () => ({}),
+    fileStates: async (paths: string[]) =>
+      Object.fromEntries(paths.map((p) => [p, missing.has(p) ? "missing" : "exists"])),
     openPath: (path: string) => openPath(path),
     openUrl: async () => undefined,
     getMessages: async () => [],
@@ -49,6 +53,7 @@ afterEach(() => {
   host = undefined;
   document.body.innerHTML = "";
   openPath.mockClear();
+  missing.clear();
 });
 
 const click = (el: Element) => {
@@ -145,5 +150,36 @@ describe("the archive opens pictures in Crew's preview", () => {
     if (!open) throw new Error("no open button");
     click(open);
     expect(openPath).toHaveBeenCalledWith("/tmp/notes.md");
+  });
+});
+
+describe("a file that is gone from the archive", () => {
+  it("shows an icon instead of the words, which stay as its name", async () => {
+    missing.add("/tmp/a.png");
+    missing.add("/tmp/notes.md");
+    await mount(pane());
+    const tab = (name: string) => {
+      const found = button(name);
+      if (!found) throw new Error(`no ${name} tab`);
+      click(found);
+    };
+
+    tab("이미지 2");
+    const [gone, kept] = ["a.png", "b.png"].map((name) =>
+      [...document.querySelectorAll(".archive-shot")].find((el) => el.textContent?.includes(name))!,
+    );
+    expect(gone.textContent).toBe("a.png");
+    expect(gone.querySelector(".archive-shot-gone svg")).not.toBeNull();
+    expect(gone.getAttribute("aria-label")).toBe("a.png · 없어졌어요");
+    expect(gone.getAttribute("title")).toBe("없어졌어요\n/tmp/a.png");
+    expect(kept.querySelector(".archive-shot-gone")).toBeNull();
+    expect(kept.getAttribute("aria-label")).toBe("b.png");
+
+    tab("파일 4");
+    const notes = row("notes.md")!;
+    expect(notes.textContent).not.toContain("없어졌어요");
+    expect(notes.querySelector(".archive-icon")?.getAttribute("aria-label")).toBe("없어졌어요");
+    expect(notes.querySelector(".archive-icon")?.getAttribute("title")).toBe("없어졌어요");
+    expect(row("clip.mp4")?.querySelector(".archive-icon")?.hasAttribute("aria-label")).toBe(false);
   });
 });
