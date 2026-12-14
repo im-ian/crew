@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::paths;
@@ -24,8 +24,52 @@ pub fn set_seal_hook(hook: fn(&str, &ChatMessage)) {
     let _ = SEAL_HOOK.set(hook);
 }
 
+/// A chat's rows. Every change goes through `DerefMut`, which gives the rows
+/// a new `rev`, so what the channel list quotes from them (`Summary`) is
+/// worked out again only after a change, not on every refresh.
+#[derive(Default)]
+struct Rows {
+    list: Vec<ChatMessage>,
+    rev: u64,
+}
+
+/// Unique across chats and over a reset, so a summary never matches rows it
+/// was not taken from.
+static ROWS_REV: AtomicU64 = AtomicU64::new(1);
+
+impl Rows {
+    fn new(list: Vec<ChatMessage>) -> Self {
+        Self { list, rev: ROWS_REV.fetch_add(1, Ordering::Relaxed) }
+    }
+}
+
+impl std::ops::Deref for Rows {
+    type Target = Vec<ChatMessage>;
+    fn deref(&self) -> &Vec<ChatMessage> {
+        &self.list
+    }
+}
+
+impl std::ops::DerefMut for Rows {
+    fn deref_mut(&mut self) -> &mut Vec<ChatMessage> {
+        self.rev = ROWS_REV.fetch_add(1, Ordering::Relaxed);
+        &mut self.list
+    }
+}
+
+impl<'a> IntoIterator for &'a Rows {
+    type Item = &'a ChatMessage;
+    type IntoIter = std::slice::Iter<'a, ChatMessage>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.list.iter()
+    }
+}
+
 struct AgentChat {
-    messages: Vec<ChatMessage>,
+    messages: Rows,
+    /// What the channel list shows of this chat, for the rows as they were
+    /// at `Summary::rev`.
+    summary: Option<Summary>,
     expecting: bool,
     pending_idx: Option<usize>,
     last_byte: Instant,
@@ -57,7 +101,8 @@ struct AgentChat {
 impl AgentChat {
     fn empty() -> Self {
         Self {
-            messages: Vec::new(),
+            messages: Rows::new(Vec::new()),
+            summary: None,
             expecting: false,
             pending_idx: None,
             last_byte: Instant::now(),
@@ -98,6 +143,9 @@ fn persist_path(key: &str) -> std::path::PathBuf {
 }
 
 fn load_key(key: &str, path: &Path) {
+    // Rows not yet saved are newer than the file.
+    let _disk = disk();
+    flush_locked(key);
     let mut messages = Vec::new();
     if let Ok(file) = File::open(path) {
         for line in BufReader::new(file).lines().map_while(Result::ok) {
@@ -114,7 +162,8 @@ fn load_key(key: &str, path: &Path) {
         map.insert(
             key.to_string(),
             AgentChat {
-                messages,
+                messages: Rows::new(messages),
+                summary: None,
                 expecting: false,
                 pending_idx: None,
                 last_byte: Instant::now(),
@@ -145,12 +194,12 @@ pub fn drop_agent(agent: &str) {
 /// The chat leaves memory and stays on disk, as when a bot is put away with its
 /// group. `load_agent` brings it back.
 pub fn unload_agent(agent: &str) {
-    let Ok(mut map) = chats().lock() else {
+    let _disk = disk();
+    let Some(chat) = chats().lock().ok().and_then(|mut map| map.remove(agent)) else {
         return;
     };
-    if let Some(chat) = map.remove(agent) {
-        persist(agent, &chat);
-    }
+    forget_dirty(agent);
+    write_rows(&persist_path(agent), &chat.messages);
 }
 
 /// Removal is final: forget the chat and its file, so an id reused by a
@@ -160,10 +209,12 @@ pub fn unload_agent(agent: &str) {
 /// `load_agent` on where a key's file lives. The guard is held across the
 /// unlink so a concurrent push cannot write a file that this call then deletes.
 fn drop_key(key: &str, path: &Path) {
+    let _disk = disk();
     let Ok(mut map) = chats().lock() else {
         return;
     };
     map.remove(key);
+    forget_dirty(key);
     if let Err(err) = fs::remove_file(path) {
         if err.kind() != std::io::ErrorKind::NotFound {
             // Swallowing this would show an empty chat now and replay the
@@ -199,7 +250,7 @@ pub fn copy_chat(src: &str, dst: &str) {
     // Older than anything the copy has said: they go first.
     let mut all = rows;
     all.append(&mut chat.messages);
-    chat.messages = all;
+    *chat.messages = all;
     persist(dst, chat);
 }
 
@@ -283,18 +334,86 @@ pub fn messages(agent: &str) -> Vec<ChatMessage> {
 /// Scans under the lock. Cloning the transcript here only to read `ts` copied
 /// every message each time the channel list refreshed.
 pub fn last_ts(key: &str) -> u64 {
-    let Ok(map) = chats().lock() else {
-        return 0;
-    };
-    let Some(chat) = map.get(key) else {
-        return 0;
-    };
-    chat.messages
-        .iter()
-        .filter(|m| is_news(m))
-        .map(|m| m.ts)
-        .max()
-        .unwrap_or(0)
+    with_summary(key, None, |s| s.last_ts).unwrap_or(0)
+}
+
+/// What the channel list shows of one chat: its quote, when it last got news,
+/// and the card waiting on the user. Taken in one pass, and kept until the
+/// rows change, so the roster, which the window and phones ask for often,
+/// holds the chats lock only to copy it. Working it out for every chat on
+/// every refresh held the lock for seconds, and every bot's output waited.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Summary {
+    pub preview: Option<String>,
+    pub last_ts: u64,
+    pub asking: bool,
+    pub ask_title: Option<String>,
+    /// The rows this was taken from (`Rows::rev`), in which language, and
+    /// until when: a card put off until then comes back to wait on the user.
+    rev: u64,
+    en: bool,
+    until: u64,
+}
+
+/// `key`'s summary, worked out again when its rows changed, the language is
+/// another (`en`, None for either), or a card put off has come back.
+fn with_summary<R>(key: &str, en: Option<bool>, f: impl FnOnce(&Summary) -> R) -> Option<R> {
+    let mut map = chats().lock().ok()?;
+    let chat = map.get_mut(key)?;
+    let now = now_ms();
+    let fresh = chat.summary.as_ref().is_some_and(|s| {
+        s.rev == chat.messages.rev && en.is_none_or(|en| en == s.en) && now < s.until
+    });
+    if !fresh {
+        let en = en.unwrap_or_else(|| crate::paths::locale() == "en");
+        chat.summary = Some(summarize(&chat.messages, chat.messages.rev, en, now));
+    }
+    chat.summary.as_ref().map(f)
+}
+
+/// The channel list's view of `agent`'s chat (`Summary`).
+pub fn summary(agent: &str, en: bool) -> Summary {
+    with_summary(agent, Some(en), Summary::clone).unwrap_or_default()
+}
+
+fn summarize(rows: &[ChatMessage], rev: u64, en: bool, now: u64) -> Summary {
+    let mut out = Summary { rev, en, until: u64::MAX, ..Summary::default() };
+    let mut card: Option<&ChoiceCard> = None;
+    for m in rows {
+        if is_news(m) {
+            out.last_ts = out.last_ts.max(m.ts);
+        }
+        let Some(c) = m.choice.as_ref() else { continue };
+        if c.state == ChoiceState::Pending && c.handed_to.is_none() {
+            match c.snoozed_until {
+                Some(t) if t > now => out.until = out.until.min(t),
+                _ => card = Some(c),
+            }
+        }
+    }
+    out.asking = card.is_some();
+    out.ask_title = card.and_then(card_label).map(|label| {
+        if label.chars().count() > 120 {
+            label.chars().take(119).collect::<String>() + "…"
+        } else {
+            label
+        }
+    });
+    // The newest row by time the thread quotes, the later one on a tie. From
+    // the end, a row no newer than the one found cannot win, so only the few
+    // rows written out of order are looked at closely.
+    let mut best: Option<u64> = None;
+    for (i, msg) in rows.iter().enumerate().rev() {
+        if best.is_some_and(|ts| msg.ts <= ts) {
+            continue;
+        }
+        let prev = i.checked_sub(1).map(|j| &rows[j]);
+        if let Some(line) = preview_line(msg, prev, en) {
+            best = Some(msg.ts);
+            out.preview = Some(line);
+        }
+    }
+    out
 }
 
 /// The bot's last message in its own chat, as words: a balloon the thread
@@ -380,32 +499,18 @@ pub fn set_peer(agent: &str, peer: Option<String>) -> Option<String> {
 }
 
 pub fn preview(agent: &str) -> Option<String> {
-    let map = chats().lock().ok()?;
-    let chat = map.get(agent)?;
     // The newest thing the thread shows in the conversation with the user: a
     // balloon of the bot's or the user's, or a question card waiting there.
     // A row that still has nothing to quote is skipped, so the balloon before
-    // it stays up. The scan stays on the stored rows: the roster asks for this
-    // on every refresh, and cloning the whole chat only to quote one line
-    // copied every message.
-    let mut best: Option<(u64, String)> = None;
-    for (i, msg) in chat.messages.iter().enumerate() {
-        let prev = i.checked_sub(1).map(|j| &chat.messages[j]);
-        let Some(line) = preview_line(msg, prev) else {
-            continue;
-        };
-        if best.as_ref().is_some_and(|(ts, _)| *ts > msg.ts) {
-            continue;
-        }
-        best = Some((msg.ts, line));
-    }
-    best.map(|(_, line)| line)
+    // it stays up.
+    let en = crate::paths::locale() == "en";
+    with_summary(agent, Some(en), |s| s.preview.clone()).flatten()
 }
 
 /// What the channel list can quote from one row (`in_the_chat`). A card is
 /// quoted by its title: "질문: …". Tool arguments and a bare JSON dump are not a
 /// sentence. A reply is several balloons; the list quotes the last one.
-fn preview_line(msg: &ChatMessage, prev: Option<&ChatMessage>) -> Option<String> {
+fn preview_line(msg: &ChatMessage, prev: Option<&ChatMessage>, en: bool) -> Option<String> {
     if let Some(card) = &msg.choice {
         // A card on a tool call still waits on the user; one with nothing to
         // ask has nothing to quote.
@@ -413,7 +518,7 @@ fn preview_line(msg: &ChatMessage, prev: Option<&ChatMessage>) -> Option<String>
             return None;
         }
         let title = card_label(card)?;
-        let label = if crate::paths::locale() == "en" { "Question" } else { "질문" };
+        let label = if en { "Question" } else { "질문" };
         return Some(clip_preview(&format!("{label}: {title}")));
     }
     if !in_the_chat(msg, prev) {
@@ -1201,14 +1306,7 @@ pub fn snoozed_choices() -> Vec<(String, String, u64)> {
 
 /// A card is open and waiting for the user's answer.
 pub fn has_pending_choice(agent: &str) -> bool {
-    let Ok(map) = chats().lock() else {
-        return false;
-    };
-    map.get(agent).is_some_and(|chat| {
-        chat.messages
-            .iter()
-            .any(|m| m.choice.as_ref().is_some_and(waiting_on_user))
-    })
+    with_summary(agent, None, |s| s.asking).unwrap_or(false)
 }
 
 /// The title of the newest card in `agent`'s chat still waiting for the user,
@@ -1232,19 +1330,7 @@ pub fn card_label(card: &ChoiceCard) -> Option<String> {
 /// `card_label` of the newest card in `agent`'s chat still waiting for the
 /// user, cut to a length a notice can hold.
 pub fn pending_card_label(agent: &str) -> Option<String> {
-    let map = chats().lock().ok()?;
-    let card = map
-        .get(agent)?
-        .messages
-        .iter()
-        .rev()
-        .find_map(|m| m.choice.as_ref().filter(|c| waiting_on_user(c)))?;
-    let label = card_label(card)?;
-    Some(if label.chars().count() > 120 {
-        label.chars().take(119).collect::<String>() + "…"
-    } else {
-        label
-    })
+    with_summary(agent, None, |s| s.ask_title.clone()).flatten()
 }
 
 pub fn pending_card_title(agent: &str) -> Option<String> {
@@ -2524,6 +2610,8 @@ pub fn sealed_result(agent: &str, id: &str) -> Option<String> {
 
 pub fn archive_and_clear(agent: &str, archive_dir: &Path) -> anyhow::Result<()> {
     seal_now(agent);
+    let _disk = disk();
+    flush_locked(agent);
     let src = paths::transcript_path(agent);
     fs::create_dir_all(archive_dir)?;
     if src.exists() {
@@ -2534,6 +2622,7 @@ pub fn archive_and_clear(agent: &str, archive_dir: &Path) -> anyhow::Result<()> 
     if let Ok(mut map) = chats().lock() {
         map.insert(agent.to_string(), AgentChat::empty());
     }
+    forget_dirty(agent);
     if let Some(parent) = src.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -2582,15 +2671,97 @@ fn stored_line(m: &ChatMessage, masking: bool) -> serde_json::Result<String> {
     serde_json::to_string(&v)
 }
 
-fn persist(agent: &str, chat: &AgentChat) {
-    let path = persist_path(agent);
+/// Chats whose file is behind their rows, each with the file it goes to,
+/// taken when the change was made: a test's home may be another by then.
+fn dirty() -> &'static (Mutex<HashMap<String, PathBuf>>, Condvar) {
+    static DIRTY: OnceLock<(Mutex<HashMap<String, PathBuf>>, Condvar)> = OnceLock::new();
+    DIRTY.get_or_init(|| (Mutex::new(HashMap::new()), Condvar::new()))
+}
+
+/// Held across every write, copy, read and unlink of a chat's file, so the
+/// writer never puts back a file a removal just took away.
+static DISK: Mutex<()> = Mutex::new(());
+
+/// How long changes gather before the writer saves them: a turn's tool calls
+/// come many a second.
+const WRITE_DELAY: Duration = Duration::from_millis(200);
+
+fn disk() -> std::sync::MutexGuard<'static, ()> {
+    DISK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// `agent`'s file is to catch up with its rows. The writer thread saves it a
+/// moment later, outside the chats lock. Writing the whole file here, under
+/// that lock, on every tool call held every other chat and the roster up
+/// for as long as a big transcript took to write, many times a second.
+fn persist(agent: &str, _chat: &AgentChat) {
+    static WRITER: OnceLock<()> = OnceLock::new();
+    WRITER.get_or_init(|| {
+        let _ = std::thread::Builder::new()
+            .name("crew-transcript-writer".into())
+            .spawn(|| loop {
+                {
+                    let (set, ready) = dirty();
+                    let mut set = set.lock().unwrap_or_else(|e| e.into_inner());
+                    while set.is_empty() {
+                        set = ready.wait(set).unwrap_or_else(|e| e.into_inner());
+                    }
+                }
+                std::thread::sleep(WRITE_DELAY);
+                flush();
+            });
+    });
+    let (set, ready) = dirty();
+    if let Ok(mut set) = set.lock() {
+        set.insert(agent.to_string(), persist_path(agent));
+        ready.notify_one();
+    }
+}
+
+/// Save every chat whose file is behind, now. For the daemon on its way
+/// down, and for tests that read a file.
+pub fn flush() {
+    let keys: Vec<String> = match dirty().0.lock() {
+        Ok(set) => set.keys().cloned().collect(),
+        Err(_) => return,
+    };
+    for key in keys {
+        let _disk = disk();
+        flush_locked(&key);
+    }
+}
+
+/// `flush` for one chat, with `DISK` held. The rows are copied under the
+/// chats lock and written after it is let go.
+fn flush_locked(key: &str) {
+    let Some(path) = dirty().0.lock().ok().and_then(|mut set| set.remove(key)) else {
+        return;
+    };
+    let rows = chats()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(key).map(|chat| chat.messages.list.clone()));
+    if let Some(rows) = rows {
+        write_rows(&path, &rows);
+    }
+}
+
+fn forget_dirty(key: &str) {
+    if let Ok(mut set) = dirty().0.lock() {
+        set.remove(key);
+    }
+}
+
+/// The whole file at once, through a temporary file, so a reader or a crash
+/// never finds half of it.
+fn write_rows(path: &Path, rows: &[ChatMessage]) {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
     let mut out = String::new();
     // Values of live secrets never reach the disk (docs/design/secrets.md).
     let masking = crate::secrets::active();
-    for m in &chat.messages {
+    for m in rows {
         let mut stored = m.clone();
         redact_secrets(&mut stored);
         if let Ok(line) = stored_line(&stored, masking) {
@@ -2598,7 +2769,12 @@ fn persist(agent: &str, chat: &AgentChat) {
             out.push('\n');
         }
     }
-    let _ = fs::write(path, out);
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    if fs::write(&tmp, out).is_ok() && fs::rename(&tmp, path).is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
 }
 
 fn emit(agent: &str, message: ChatMessage) {
@@ -2801,6 +2977,156 @@ mod tests {
 
     use super::*;
 
+    /// `chats` transcripts of `rows` rows each, about 1 KB a row like a real
+    /// one, loaded from their files. Their keys.
+    fn big_chats(tag: &str, chats: usize, rows: usize) -> Vec<String> {
+        let body = "작업한 내용을 정리했어요. ".repeat(20);
+        (0..chats)
+            .map(|c| {
+                let key = format!("{tag}-{c}");
+                let mut out = String::new();
+                for i in 0..rows {
+                    let (role, kind) = match i % 3 {
+                        0 => ("user", serde_json::Value::Null),
+                        1 => ("assistant", serde_json::Value::Null),
+                        _ => ("system", serde_json::json!("tool")),
+                    };
+                    let row = serde_json::json!({
+                        "id": format!("{key}-{i}"), "role": role, "from": "a",
+                        "text": format!("{body}\n\n{i}번째 줄이에요. {body}"),
+                        "ts": 1_000 + i as u64, "kind": kind,
+                    });
+                    out.push_str(&row.to_string());
+                    out.push('\n');
+                }
+                let path = paths::transcript_path(&key);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(&path, out).unwrap();
+                load_agent(&key);
+                key
+            })
+            .collect()
+    }
+
+    /// How long the channel list's read of every chat takes while `busy` of
+    /// them make tool calls as fast as they can: (slowest, median) in ms, and
+    /// how many tool calls went in meanwhile.
+    fn roster_under_load(keys: &[String], busy: usize, rounds: usize) -> (u128, u128, usize) {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Arc;
+        let stop = Arc::new(AtomicBool::new(false));
+        let workers: Vec<_> = keys[..busy]
+            .iter()
+            .map(|key| {
+                let (key, stop) = (key.clone(), stop.clone());
+                std::thread::spawn(move || {
+                    let mut n = 0;
+                    while !stop.load(Ordering::Relaxed) {
+                        push_tool(&key, Some(&format!("call-{n}")), "Bash", "cargo test");
+                        n += 1;
+                        // Hundreds a second per bot: far more than a CLI makes.
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    n
+                })
+            })
+            .collect();
+        let mut took = Vec::new();
+        for _ in 0..rounds {
+            let started = Instant::now();
+            for key in keys {
+                std::hint::black_box((
+                    preview(key),
+                    last_ts(key),
+                    has_pending_choice(key),
+                    pending_card_label(key),
+                ));
+            }
+            took.push(started.elapsed().as_millis());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        stop.store(true, Ordering::Relaxed);
+        let pushed = workers.into_iter().map(|w| w.join().unwrap()).sum();
+        took.sort();
+        (*took.last().unwrap(), took[took.len() / 2], pushed)
+    }
+
+    /// The roster stays quick with big chats while bots work: it used to wait
+    /// on each tool call writing its bot's whole file under the chats lock,
+    /// and read every row of every chat on every refresh.
+    #[test]
+    fn the_roster_stays_quick_beside_big_busy_chats() {
+        crate::paths::testing::with_home("roster", || {
+            let keys = big_chats("roster", 6, 4_000);
+            let (slowest, median, pushed) = roster_under_load(&keys, 3, 20);
+            eprintln!("roster: slowest {slowest} ms, median {median} ms, {pushed} tool calls");
+            assert!(slowest < 300, "the roster took {slowest} ms");
+            assert!(pushed > 0);
+        });
+    }
+
+    /// The roster's copy of a chat is taken again once a card put off comes
+    /// back, though no row changed, and once a row changes.
+    #[test]
+    fn the_roster_sees_a_card_come_back_and_a_new_row() {
+        crate::paths::testing::with_home("summary", || {
+            let key = unique("summary");
+            let until = now_ms() + 300;
+            let row = serde_json::json!({
+                "id": "card", "role": "assistant", "from": "a", "text": "", "ts": 1_000,
+                "choice": {"id": "c", "title": "배포할까요?", "questions": [], "state": "pending", "snoozed_until": until},
+            });
+            let path = paths::transcript_path(&key);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, format!("{row}\n")).unwrap();
+            load_agent(&key);
+            assert!(!has_pending_choice(&key), "put off for now");
+            assert_eq!(summary(&key, false).ask_title, None);
+            std::thread::sleep(Duration::from_millis(400));
+            assert!(has_pending_choice(&key), "back without a new row");
+            assert_eq!(pending_card_label(&key).as_deref(), Some("배포할까요?"));
+            assert_eq!(preview(&key).as_deref(), Some("질문: 배포할까요?"));
+            assert_eq!(summary(&key, true).preview.as_deref(), Some("Question: 배포할까요?"));
+            push_user(&key, "user", "지금 볼게요");
+            let after = summary(&key, false);
+            assert_eq!(after.preview.as_deref(), Some("지금 볼게요"));
+            assert!(after.last_ts > 1_000);
+            drop_agent(&key);
+        });
+    }
+
+    /// A chat removed before the writer got to it stays removed: the writer
+    /// does not put its file back.
+    #[test]
+    fn a_removed_chat_is_not_written_back() {
+        crate::paths::testing::with_home("unwritten", || {
+            let key = unique("unwritten");
+            push_user(&key, "user", "곧 지울 봇");
+            let path = paths::transcript_path(&key);
+            drop_agent(&key);
+            std::thread::sleep(WRITE_DELAY * 3);
+            flush();
+            assert!(!path.exists(), "the writer wrote a removed chat back");
+            // One that stays is written within a moment, whole.
+            push_user(&key, "user", "새 봇");
+            std::thread::sleep(WRITE_DELAY * 3);
+            let saved = fs::read_to_string(&path).unwrap_or_default();
+            assert_eq!(saved.lines().count(), 1, "{saved}");
+            drop_agent(&key);
+        });
+    }
+
+    /// The real size: `cargo test --release roster_bench -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn roster_bench() {
+        crate::paths::testing::with_home("rbench", || {
+            let keys = big_chats("rbench", 8, 10_000);
+            let (slowest, median, pushed) = roster_under_load(&keys, 4, 30);
+            eprintln!("roster bench: slowest {slowest} ms, median {median} ms, {pushed} tool calls");
+        });
+    }
+
     fn unique(prefix: &str) -> String {
         format!(
             "{prefix}-{}",
@@ -2840,6 +3166,7 @@ mod tests {
             assert!(again.ts > first.ts && third.ts > again.ts, "touched");
             assert_eq!(rows[0].ts, third.ts);
             // Kept on disk the same way.
+            flush();
             let saved = std::fs::read_to_string(paths::transcript_path(agent)).expect("saved");
             assert_eq!(saved.matches("\"kind\":\"file\"").count(), 1, "{saved}");
             drop_agent(agent);
@@ -2885,6 +3212,7 @@ mod tests {
                     .unwrap_or(0)
             );
             push_user(agent, "user", "old session");
+            flush();
             let path = paths::transcript_path(agent);
             assert!(path.exists(), "transcript should persist");
             drop_agent(agent);
