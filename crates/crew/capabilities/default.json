@@ -33,6 +33,7 @@
     "allow-secret-put",
     "allow-account-put",
     "allow-account-forget",
+    "allow-account-pick-forget",
     "allow-tell-message",
     "allow-get-snapshot",
     "allow-get-messages",

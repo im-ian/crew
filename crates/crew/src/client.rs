@@ -49,7 +49,8 @@ fn answer_timeout(req: &Request) -> Option<Duration> {
         | Request::SecretUpdate { .. }
         | Request::SecretPut { .. }
         | Request::AccountPut { .. }
-        | Request::AccountForget { .. } => Some(ANSWER_TIMEOUT),
+        | Request::AccountForget { .. }
+        | Request::AccountPickForget { .. } => Some(ANSWER_TIMEOUT),
         Request::Ping => Some(PING_TIMEOUT),
         Request::AskImageCache { .. }
         | Request::LocateFile { .. }
@@ -282,7 +283,10 @@ fn answers(req: &Request, ev: &Event) -> bool {
         Request::SecretRun { .. } => matches!(ev, Event::SecretRan { .. }),
         Request::SecretUpdate { .. } | Request::SecretPut { .. } => matches!(ev, Event::Secret { .. }),
         Request::AccountPut { .. } => matches!(ev, Event::Account { .. }),
-        Request::SecretAnswer { .. } | Request::SecretForget { .. } | Request::AccountForget { .. } => {
+        Request::SecretAnswer { .. }
+        | Request::SecretForget { .. }
+        | Request::AccountForget { .. }
+        | Request::AccountPickForget { .. } => {
             matches!(ev, Event::Ok)
         }
         Request::Search { .. } => matches!(ev, Event::Search { .. }),

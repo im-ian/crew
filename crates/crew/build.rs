@@ -31,6 +31,7 @@ fn main() {
             "secret_put",
             "account_put",
             "account_forget",
+            "account_pick_forget",
             "tell_message",
             "get_snapshot",
             "get_messages",

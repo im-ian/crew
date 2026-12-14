@@ -520,6 +520,14 @@ export type AccountInfo = {
   last_activity?: SecretActivity | null;
 };
 
+/** "This bot uses this account on this site from now on", picked on a card. */
+export type AccountPick = {
+  agent: string;
+  site: string;
+  /** The account's `key`. */
+  account: string;
+};
+
 export type ChoiceCard = {
   id: string;
   questions: ChoiceQuestion[];
@@ -548,6 +556,8 @@ export type ChoiceCard = {
   answered_by?: string;
   /** The bot it was handed to sent it back, and why. */
   declined?: { by: string; reason: string };
+  /** A card Crew asks of the user itself: it is not handed to a bot. */
+  crew_only?: boolean;
 };
 
 /** A chat's rows from index `start` of `total`: the end of it, not all. */
