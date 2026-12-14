@@ -343,13 +343,14 @@ html.peek-resizing * {
   min-height: var(--chrome-h);
   padding: 0 var(--space-12);
 }
-.search-row .icon-btn,
-.search-row .search {
+.search-row .icon-btn {
   width: var(--chrome-h);
   height: var(--chrome-h);
 }
-.search-row .search {
-  width: auto;
+/* The rail's search is the app's search field, as tall as the buttons beside it. */
+.search-row .rail-search {
+  flex: 1;
+  --search-h: var(--chrome-h);
 }
 .icon-btn {
   width: var(--control-h);
@@ -372,21 +373,45 @@ html.peek-resizing * {
 .icon-btn:hover { background: var(--line); }
 .icon-btn.is-on { background: var(--active); }
 .icon-btn:active { transform: scale(0.94); }
-.search {
-  flex: 1;
+/* The app's one search field: a magnifier, then the words, in a round box on
+   the field color. The rail's, the secrets' and the archive's all use it;
+   --search-h sets the height where a row needs another. */
+.search-field {
+  position: relative;
+  display: flex;
+  align-items: center;
   min-width: 0;
-  height: var(--control-h);
-  background: var(--field);
-  border: 0;
-  color: var(--ink);
-  padding: 0 var(--space-10);
-  font-size: var(--text-md);
-  border-radius: var(--radius-md);
-  outline: none;
 }
-.search::placeholder { color: var(--faint); }
-.search:hover { background: color-mix(in srgb, var(--field) 55%, var(--line)); }
-.search:focus { background: var(--line); }
+.search-field > svg {
+  position: absolute;
+  left: 11px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--muted);
+  pointer-events: none;
+}
+.search-field > input {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  height: var(--search-h, var(--btn-h-sm));
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0 var(--space-12) 0 32px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--field);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-md);
+  outline: none;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.search-field > input::placeholder { color: var(--faint); }
+.search-field > input:hover { border-color: var(--field-hover); }
+.search-field > input:focus { border-color: var(--field-focus); }
+.search-field > input::-webkit-search-decoration { -webkit-appearance: none; }
 .rail-lists {
   flex: 1;
   overflow: auto;
@@ -1951,8 +1976,9 @@ aside.folded .search-row {
   padding: 0 var(--rail-pad);
 }
 /* Out of sight but still focusable, so ⌘F reaches it and opens the rail. */
-aside.folded .search-row .search {
+aside.folded .search-row .rail-search {
   position: absolute;
+  overflow: hidden;
   width: 1px;
   height: 1px;
   padding: 0;
@@ -9560,7 +9586,7 @@ html.kb-open {
   /* Below 16px iOS zooms the page into a field it focuses. */
   .composer-input,
   .textin,
-  .search,
+  .search-field > input,
   .quick-switch-input,
   .file-find-input {
     font-size: max(16px, 1em);
@@ -10159,12 +10185,7 @@ html.is-web.is-standalone[data-theme="light"]::after {
 /* A filter under the sheet's tabs is a row of pills like the secrets tabs: a
    tab row under a tab row does not sit in the well. */
 .seg[data-cols="3"] { grid-template-columns: repeat(3, 1fr); }
-.archive-search {
-  display: flex; align-items: center; gap: var(--space-8);
-  padding: 0 var(--space-10); border: 1px solid var(--line); border-radius: var(--radius-md);
-  color: var(--muted);
-}
-.archive-search .textin { border: 0; background: transparent; padding-left: 0; flex: 1; min-width: 0; }
+.archive-search { --search-h: var(--control-h); }
 .archive-label { margin-top: var(--space-4); }
 .archive-list { display: flex; flex-direction: column; gap: var(--space-6); }
 .archive-item {
@@ -10340,13 +10361,7 @@ html[data-theme="light"] .archive-badge.is-open { color: #1a7f37; }
 .vault-tabs button:hover, .pill-tabs button:hover { color: var(--ink); }
 .vault-tabs button.on, .pill-tabs button.on { background: var(--chip); color: var(--ink); font-weight: 600; }
 .vault-actions { display: flex; align-items: center; gap: var(--space-8); }
-.vault-search { position: relative; display: block; }
-.vault-search svg { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--muted); }
-.vault-search input {
-  width: 170px; height: var(--btn-h-sm); box-sizing: border-box; padding: 0 10px 0 30px;
-  border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--field);
-  color: var(--ink); font: inherit; font-size: var(--text-md);
-}
+.vault-search { width: 170px; }
 .vault-new { position: relative; }
 .vault-new-btn {
   display: inline-flex; align-items: center; gap: 4px; height: var(--btn-h-sm); padding: 0 12px;
