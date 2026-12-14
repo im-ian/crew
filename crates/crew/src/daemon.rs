@@ -4796,12 +4796,85 @@ fn notify_from_frame(ev: &Event) {
         map.insert(agent.clone(), *status);
         prev
     };
-    let running = working_in_background(agent);
+    let waits = *status == AgentStatus::Idle
+        && finish_waits(agent, &waiting_map().remove(agent).unwrap_or_default());
+    // A wait ends with the reply's own turn, or on the ticker. An idle frame
+    // in between, with the tell or the reply still on its way, says nothing.
+    let in_between = *status == AgentStatus::Idle
+        && prev != AgentStatus::Working
+        && team_held().lock().is_ok_and(|set| set.contains(agent));
+    if waits {
+        team_held().lock().ok().map(|mut set| set.insert(agent.clone()));
+    } else if matches!(*status, AgentStatus::Idle | AgentStatus::Exited) && !in_between {
+        team_held().lock().ok().map(|mut set| set.remove(agent));
+    }
+    let running = waits || in_between || working_in_background(agent);
+    note_owed(agent, prev, *status, running);
     let (prev, next) = match finish_step(&mut held_finishes().lock().expect("held finishes"), agent, prev, *status, running) {
         Some(step) => step,
         None => return,
     };
     say_status(agent, prev, next);
+}
+
+/// Held finishes that wait for a teammate.
+fn team_held() -> &'static Mutex<HashSet<String>> {
+    static HELD: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    HELD.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// Whether `id`'s finish waits for work it handed to teammates: a `crew
+/// tell`, not `--fyi`, whose answer has not come. `waiting_on` is the bot's
+/// row of `waiting_map`. A turn that failed, or that left the user a question
+/// card, is news now.
+fn finish_waits(id: &str, waiting_on: &[String]) -> bool {
+    let held = held_finishes().lock().is_ok_and(|h| h.contains(id));
+    let failed = failed_waits_of(id);
+    let waits = waiting_on.iter().any(|bot| !failed.contains(bot))
+        || tell_deferred(id)
+        // Held, and the answer is queued for this bot's next turn.
+        || held && !inbox_is_empty(id);
+    waits && !turn_failed(id) && !crate::transcript::has_pending_choice(id)
+}
+
+/// Whether a `crew tell` from `id` waits for its turn to end before it goes.
+fn tell_deferred(id: &str) -> bool {
+    serial_board().lock().is_ok_and(|board| {
+        board.queues.values().flatten().any(|job| {
+            let SerialKind::Tell { from, .. } = &job.kind;
+            from == id
+        })
+    })
+}
+
+/// Held finishes the user is owed: the turn that was held was not one a bot
+/// waited on. A teammate that reports with `crew tell` makes the turn that
+/// ends the wait look like one, and its finish is still the user's.
+fn owed_finishes() -> &'static Mutex<HashSet<String>> {
+    static OWED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    OWED.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn finish_owed(id: &str) -> bool {
+    owed_finishes().lock().is_ok_and(|set| set.contains(id))
+}
+
+fn note_owed(agent: &str, prev: AgentStatus, next: AgentStatus, running: bool) {
+    use AgentStatus::{Idle, Working};
+    if next == Working && prev != Working {
+        // A new turn with nothing held starts with nothing owed.
+        let held = held_finishes().lock().is_ok_and(|h| h.contains(agent));
+        if !held {
+            owed_finishes().lock().ok().map(|mut set| set.remove(agent));
+        }
+    } else if next == Idle && prev == Working && running && !answers_a_bot(agent) {
+        owed_finishes().lock().ok().map(|mut set| set.insert(agent.to_string()));
+    }
+}
+
+/// Whether this turn's end is for another bot, not for the user.
+fn finish_for_a_bot(id: &str) -> bool {
+    answers_a_bot(id) && !finish_owed(id)
 }
 
 /// Tell the user how `agent`'s status changed, past the usual checks.
@@ -4811,14 +4884,15 @@ fn say_status(agent: &str, prev: AgentStatus, next: AgentStatus) {
         .ok()
         .and_then(|m| m.get(agent).map(|c| c.display_name().to_string()))
         .unwrap_or_else(|| agent.to_string());
-    let waited = answers_a_bot(agent);
+    let waited = finish_for_a_bot(agent);
     let interrupted = agent_interrupted(agent);
     crate::notify::maybe_status_notify(agent, &name, prev, next, interrupted || waited);
 }
 
 /// Bots whose turn ended with background work still running (a CI watch, a
-/// deploy it waits on). Their "done" waits until that work is over: the
-/// result is what the user is waiting for, not the turn that started it.
+/// deploy it waits on) or with a teammate yet to answer. Their "done" waits
+/// until that is over: the result is what the user is waiting for, not the
+/// turn that started it.
 fn held_finishes() -> &'static Mutex<HashSet<String>> {
     static HELD: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
     HELD.get_or_init(|| Mutex::new(HashSet::new()))
@@ -4853,21 +4927,34 @@ fn finish_step(
 }
 
 /// A held finish whose work ended without a frame (a kept-up CLI's task that
-/// never showed in the watch, and no result turn): said from the ticker.
-fn release_held_finishes() {
+/// never showed in the watch, and no result turn, or a teammate that is gone
+/// and will not answer): said from the ticker. `ready` holds the bots that
+/// were over on the tick before: a finish is said on the second, so the
+/// moment between a wait ending and the reply starting its turn says nothing.
+fn release_held_finishes(ready: &mut HashSet<String>) {
     let held: Vec<String> = match held_finishes().lock() {
         Ok(h) if !h.is_empty() => h.iter().cloned().collect(),
         _ => return,
     };
+    let mut waiting = waiting_map();
     for agent in held {
         let status = live_status(&agent);
         if status.is_err() {
             held_finishes().lock().map(|mut h| h.remove(&agent)).ok();
             continue;
         }
-        if status.ok() != Some(AgentStatus::Idle) || working_in_background(&agent) {
+        if status.ok() != Some(AgentStatus::Idle)
+            || working_in_background(&agent)
+            || finish_waits(&agent, &waiting.remove(&agent).unwrap_or_default())
+        {
+            ready.remove(&agent);
             continue;
         }
+        if ready.insert(agent.clone()) {
+            continue;
+        }
+        ready.remove(&agent);
+        team_held().lock().ok().map(|mut set| set.remove(&agent));
         let was_held = held_finishes().lock().map(|mut h| h.remove(&agent)).unwrap_or(false);
         if was_held {
             say_status(&agent, AgentStatus::Working, AgentStatus::Idle);
@@ -6279,9 +6366,10 @@ fn close_listener(listener: UnixListener, path: &std::path::Path, bound: (u64, u
 }
 
 fn spawn_status_ticker() {
+    let mut ready = HashSet::new();
     std::thread::Builder::new()
         .name("crew-status".into())
-        .spawn(|| loop {
+        .spawn(move || loop {
             std::thread::sleep(Duration::from_millis(400));
             let list: Vec<LiveAgent> = match agents().lock() {
                 Ok(map) => map.values().cloned().collect(),
@@ -6336,7 +6424,7 @@ fn spawn_status_ticker() {
                     crate::worktree::note_build_use(&session.cwd);
                 }
             }
-            release_held_finishes();
+            release_held_finishes(&mut ready);
         })
         .expect("status ticker");
 }
@@ -7632,6 +7720,7 @@ fn list_agents() -> Vec<AgentInfo> {
                 ask_title: None,
                 for_bot: false,
                 finish_quiet: false,
+                awaiting: false,
                 remote: None,
                 remote_online: false,
                 watch: s.watch(),
@@ -7666,7 +7755,8 @@ fn list_agents() -> Vec<AgentInfo> {
         if a.asking {
             a.ask_title = chat.ask_title;
         }
-        a.for_bot = answers_a_bot(&a.id);
+        a.for_bot = finish_for_a_bot(&a.id);
+        a.awaiting = finish_waits(&a.id, &a.waiting_on);
         a.held = crate::held::of(&a.id);
     }
     mark_rests(&mut list);
@@ -17024,6 +17114,114 @@ while IFS= read -r line; do :; done"#,
                 assert!(crate::notify::take_focus().is_none(), "done was said twice");
                 assert!(!held_finishes().lock().unwrap().contains(&bot));
                 remove_agent(&bot).unwrap();
+            });
+        }
+    }
+
+    /// A lead that hands work to a teammate is not done: that is said once,
+    /// when the answer has come and the turn it starts is over. The answer is
+    /// the teammate's reply, or a `crew tell` back. A `--fyi` waits for
+    /// nothing, and a teammate that is gone or fails is not waited for.
+    #[test]
+    fn done_waits_for_teammates() {
+        for case in ["reply", "tell-back", "gone", "failed", "fyi"] {
+            paths::testing::with_home("team-done", || {
+                crate::transcript::set_seal_hook(on_assistant_sealed);
+                let [lead, dev] = ["teamlead", "teamdev"].map(test_id);
+                let dir = paths::home_dir();
+                let [lead_go, dev_go, dev_again] = ["lead-go", "dev-go", "dev-again"].map(|f| dir.join(f));
+                let wait = |gate: &std::path::Path| {
+                    format!(
+                        "i=0; while [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done",
+                        gate.display()
+                    )
+                };
+                let end = if case == "failed" {
+                    r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"boom"}"#
+                } else {
+                    r#"{"type":"assistant","message":{"content":[{"type":"text","text":"개발 끝"}]}}
+{"type":"result","subtype":"success","result":"개발 끝"}"#
+                };
+                // One script for both bots. The teammate's later turns stay
+                // open, so its own finish does not cover the lead's.
+                let body = format!(
+                    r#"case "$CREW_AGENT_ID" in
+{dev}) case "$last" in *"해 줘"*) ;; *) {again}; exit 0 ;; esac; {go_dev}; cat <<'EOF'
+{{"type":"system","subtype":"init","session_id":"d1"}}
+{end}
+EOF
+;;
+*) {go_lead}; cat <<'EOF'
+{{"type":"system","subtype":"init","session_id":"l1"}}
+{{"type":"assistant","message":{{"content":[{{"type":"text","text":"네"}}]}}}}
+{{"type":"result","subtype":"success","result":"네"}}
+EOF
+;;
+esac"#,
+                    again = wait(&dev_again),
+                    go_dev = wait(&dev_go),
+                    go_lead = wait(&lead_go),
+                );
+                fake_bot_running(&lead, &body);
+                fake_bot_running(&dev, &body);
+                // The status ticker, and idle frames from anywhere, meanwhile.
+                let ready = std::cell::RefCell::new(HashSet::new());
+                let tick = || {
+                    emit_agent_frame(&lead);
+                    release_held_finishes(&mut ready.borrow_mut());
+                    std::thread::sleep(Duration::from_millis(100));
+                };
+                let listed = |id: &str| list_agents().into_iter().find(|a| a.id == id).unwrap();
+                let done_said = || {
+                    crate::notify::peek_focus().is_some_and(|f| f.id == lead && f.event == "done")
+                };
+                let _ = crate::notify::take_focus();
+
+                send_agent(&lead, "나눠 줘").unwrap();
+                eventually(Duration::from_secs(10), "the lead never started", || agent_busy(&lead).unwrap());
+                if case == "fyi" {
+                    tell_fyi(&lead, &dev, "알아만 둬").unwrap();
+                } else {
+                    tell_agent(&lead, &dev, "해 줘").unwrap();
+                }
+                fs::write(&lead_go, "").unwrap();
+                wait_idle(&lead);
+                if case == "fyi" {
+                    eventually(Duration::from_secs(10), "a note alone holds nothing", done_said);
+                } else {
+                    eventually(Duration::from_secs(10), "the tell never went", || agent_busy(&dev).unwrap());
+                    (0..12).for_each(|_| tick());
+                    assert!(!done_said(), "{case}: done was said before the teammate answered");
+                    let row = listed(&lead);
+                    assert!(row.awaiting && !row.for_bot, "{case}: the window is not told it waits");
+
+                    match case {
+                        "gone" => remove_agent(&dev).unwrap(),
+                        "tell-back" => {
+                            tell_agent(&dev, &lead, "다 됐어요").unwrap();
+                            fs::write(&dev_go, "").unwrap();
+                        }
+                        _ => fs::write(&dev_go, "").unwrap(),
+                    }
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    while !done_said() {
+                        assert!(Instant::now() < deadline, "{case}: done was never said");
+                        tick();
+                    }
+                    let row = listed(&lead);
+                    assert!(!row.awaiting && !row.for_bot, "{case}: the window still holds it");
+                }
+                let _ = crate::notify::take_focus();
+                (0..12).for_each(|_| tick());
+                assert!(!done_said(), "{case}: done was said twice");
+                assert!(!held_finishes().lock().unwrap().contains(&lead), "{case}");
+
+                fs::write(&dev_go, "").unwrap();
+                fs::write(&dev_again, "").unwrap();
+                remove_agent(&lead).unwrap();
+                if case != "gone" {
+                    remove_agent(&dev).unwrap();
+                }
             });
         }
     }
