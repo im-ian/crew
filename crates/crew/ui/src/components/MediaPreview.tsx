@@ -26,13 +26,20 @@ import {
 } from "../imageZoom";
 import { fileName, type MediaKind } from "../markdown";
 import { isTypingTarget } from "../shortcuts";
-import { onPreviewClose, setPreviewSubject } from "../previewNote";
+import { onPreviewClose, setPreviewMark, setPreviewSubject } from "../previewNote";
+import {
+  clientToImagePx,
+  markedDataUrl,
+  regionBox,
+  spanBox,
+  type PictureRegion,
+} from "../pictureRegions";
 import { isWeb } from "../web";
 import { fileSrc } from "../transport";
 import { refusalKey, useShownMedia } from "../hiddenMedia";
 import { useT } from "../LocaleContext";
 import { fileAttrs } from "../fileMenu";
-import { Check, Copy, Download, ExternalLink, RotateCcw, RotateCw, Scan } from "../icons";
+import { Check, Copy, Download, ExternalLink, RotateCcw, RotateCw, Scan, SquareDashed } from "../icons";
 import { CloseButton } from "./CloseButton";
 
 export type Shot = {
@@ -51,6 +58,20 @@ export type ShotPick = {
   can: (index: number) => boolean;
   onPick: (index: number) => void;
 };
+
+function regionStyle(box: PictureRegion, natural: { w: number; h: number }): {
+  left: string;
+  top: string;
+  width: string;
+  height: string;
+} {
+  return {
+    left: `${(box.x / natural.w) * 100}%`,
+    top: `${(box.y / natural.h) * 100}%`,
+    width: `${(box.w / natural.w) * 100}%`,
+    height: `${(box.h / natural.h) * 100}%`,
+  };
+}
 
 function downloadName(shot: Shot): string {
   if (shot.path) return fileName(shot.path);
@@ -173,11 +194,18 @@ export function MediaPreview({
   start,
   onClose,
   pick,
+  reply = true,
 }: {
   shots: Shot[];
   start: number;
   onClose: () => void;
   pick?: ShotPick;
+  /**
+   * The chat bar under the picture, for a note about it. Off when the picture
+   * is a thumbnail of the user's own unsent attachment: there is nothing to
+   * reply to, and no region to mark.
+   */
+  reply?: boolean;
 }) {
   const t = useT();
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -233,6 +261,7 @@ export function MediaPreview({
   // width it had (`--preview-composer-w`, read before it moves). The picture
   // gives the bar the room it takes, and gives it back as the draft shrinks.
   useEffect(() => {
+    if (!reply) return;
     const composer = document.querySelector<HTMLElement>(".chat-split > .composer:not(.split-standin)");
     const frame = document.getElementById("root") ?? document.documentElement;
     const root = document.documentElement;
@@ -264,14 +293,16 @@ export function MediaPreview({
       vv?.removeEventListener("resize", apply);
       vv?.removeEventListener("scroll", apply);
     };
-  }, []);
-  // The chat bar asks for a note about this file while it is open.
+  }, [reply]);
+  // The chat bar asks for a note about this file while it is open. An unsent
+  // attachment's thumbnail does not ask: the bar stays behind the scrim.
   const fileLabel = shot ? (shot.path ? fileName(shot.path) : shot.alt) : "";
   const fileRef = shot ? (shot.path ?? (/^https?:\/\//i.test(shot.src) ? shot.src : shot.alt)) : "";
   useEffect(() => {
+    if (!reply) return;
     setPreviewSubject({ name: fileLabel, ref: fileRef });
     return () => setPreviewSubject(null);
-  }, [fileLabel, fileRef]);
+  }, [reply, fileLabel, fileRef]);
   // A note sent from the chat bar under this picture closes it. The bar asks
   // only after the daemon took the message, so a failed send leaves it up.
   const close = useRef(onClose);
@@ -339,6 +370,48 @@ export function MediaPreview({
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [onClose, shot, index, shots.length, zoom, copyPicture]);
+  const [selecting, setSelecting] = useState(false);
+  const [regions, setRegions] = useState<PictureRegion[]>([]);
+  const [draft, setDraft] = useState<PictureRegion | null>(null);
+  const [natural, setNatural] = useState({ w: 0, h: 0 });
+  // A new picture drops the boxes. They belong to the pixels of the one open.
+  useEffect(() => {
+    setRegions([]);
+    setDraft(null);
+    setNatural({ w: 0, h: 0 });
+    const img = imgRef.current;
+    if (!img) return;
+    const read = () => {
+      if (img.naturalWidth > 0) setNatural({ w: img.naturalWidth, h: img.naturalHeight });
+    };
+    read();
+    img.addEventListener("load", read);
+    return () => img.removeEventListener("load", read);
+  }, [shot?.src]);
+  // The chat bar reads these when the note is sent, and draws them onto a copy.
+  useEffect(() => {
+    if (!reply || shot?.kind !== "image" || !regions.length || natural.w <= 0) {
+      setPreviewMark(null);
+      return;
+    }
+    const list = regions;
+    const width = natural.w;
+    const height = natural.h;
+    setPreviewMark({
+      width,
+      height,
+      regions: list,
+      save: async () => {
+        const img = imgRef.current;
+        if (!img) throw new Error("image");
+        const data = markedDataUrl(img, list, width, height);
+        const path = await api.saveUpload("regions.png", data);
+        if (!path) throw new Error("save");
+        return path;
+      },
+    });
+    return () => setPreviewMark(null);
+  }, [reply, shot?.kind, regions, natural]);
   if (!shot) return null;
   const rotate = (delta: number) => {
     setSpin({ src: shot.src, quarters: (quarters + delta + 4) % 4 });
@@ -350,6 +423,47 @@ export function MediaPreview({
     shot.alt ||
     (shot.kind === "video" ? t("media.video") : shot.kind === "audio" ? t("media.audio") : t("image.preview"));
   const keep = (e: { stopPropagation: () => void }) => e.stopPropagation();
+  const drawing = reply && selecting && shot.kind === "image" && !waiting;
+  // A drag while Select is on draws a box in the picture's own pixels. Space
+  // still pans, and a press on a number does not start a box.
+  const onSelectDown = (e: ReactPointerEvent<HTMLSpanElement>) => {
+    if (!drawing || e.button !== 0 || zoom.space) return;
+    if ((e.target as HTMLElement).closest("button")) return;
+    const img = imgRef.current;
+    if (!img || natural.w <= 0) return;
+    const size = { width: natural.w, height: natural.h };
+    const start = clientToImagePx(img.getBoundingClientRect(), size, e.clientX, e.clientY, quarters);
+    if (!start) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const host = e.currentTarget;
+    try {
+      host.setPointerCapture(e.pointerId);
+    } catch {
+      /* a test document has no capture */
+    }
+    const id = e.pointerId;
+    const at = (ev: PointerEvent) =>
+      clientToImagePx(img.getBoundingClientRect(), size, ev.clientX, ev.clientY, quarters);
+    const move = (ev: PointerEvent) => {
+      if (ev.pointerId !== id) return;
+      const point = at(ev);
+      if (point) setDraft(spanBox(start, point));
+    };
+    const up = (ev: PointerEvent) => {
+      if (ev.pointerId !== id) return;
+      host.removeEventListener("pointermove", move);
+      host.removeEventListener("pointerup", up);
+      host.removeEventListener("pointercancel", up);
+      const point = at(ev) ?? start;
+      const box = regionBox(start, point);
+      setDraft(null);
+      if (box) setRegions((list) => [...list, box]);
+    };
+    host.addEventListener("pointermove", move);
+    host.addEventListener("pointerup", up);
+    host.addEventListener("pointercancel", up);
+  };
   return createPortal(
     <div
       ref={stageRef}
@@ -357,7 +471,9 @@ export function MediaPreview({
         "img-preview" +
         (zoom.live ? " is-live" : "") +
         (zoom.space ? " is-space" : "") +
-        (zoom.view.scale > MIN_SCALE ? " is-zoomed" : "")
+        (zoom.view.scale > MIN_SCALE ? " is-zoomed" : "") +
+        (drawing ? " is-selecting" : "") +
+        (reply ? "" : " no-reply")
       }
       role="dialog"
       aria-modal="true"
@@ -401,6 +517,18 @@ export function MediaPreview({
             >
               <Scan size={16} />
             </button>
+            {reply && !waiting ? (
+              <button
+                type="button"
+                className={selecting ? "is-on" : undefined}
+                aria-pressed={selecting}
+                aria-label={t("image.select")}
+                title={t("image.select")}
+                onClick={() => setSelecting((on) => !on)}
+              >
+                <SquareDashed size={16} />
+              </button>
+            ) : null}
             <span className="img-preview-gap" aria-hidden="true" />
           </>
         ) : null}
@@ -445,27 +573,54 @@ export function MediaPreview({
       </div>
       <div className="img-preview-cell">
         {shot.kind === "image" && !waiting ? (
-          <img
-            ref={imgRef}
-            {...fileAttrs(shot.path ? { path: shot.path } : null)}
-            src={shot.src}
-            alt={shot.alt}
-            draggable={false}
-            className={
-              [zoom.view.scale > MIN_SCALE ? "is-zoomed" : "", quarters % 2 === 1 ? "is-turned" : ""]
-                .filter(Boolean)
-                .join(" ") || undefined
-            }
+          <span
+            className="img-preview-frame"
             style={{
               transform: `translate(${zoom.view.x}px, ${zoom.view.y}px) scale(${zoom.view.scale}) rotate(${quarters * 90}deg)`,
             }}
-            onMouseDown={keep}
-            onDoubleClick={(e) => {
-              const zoomed = zoom.view.scale > MIN_SCALE;
-              zoom.onDoubleClick(e);
-              if (zoomed) setSpin({ src: shot.src, quarters: 0 });
-            }}
-          />
+            onPointerDown={onSelectDown}
+          >
+            <img
+              ref={imgRef}
+              {...fileAttrs(shot.path ? { path: shot.path } : null)}
+              src={shot.src}
+              alt={shot.alt}
+              draggable={false}
+              className={
+                [zoom.view.scale > MIN_SCALE ? "is-zoomed" : "", quarters % 2 === 1 ? "is-turned" : ""]
+                  .filter(Boolean)
+                  .join(" ") || undefined
+              }
+              onMouseDown={keep}
+              onDoubleClick={(e) => {
+                if (drawing) return;
+                const zoomed = zoom.view.scale > MIN_SCALE;
+                zoom.onDoubleClick(e);
+                if (zoomed) setSpin({ src: shot.src, quarters: 0 });
+              }}
+            />
+            {natural.w > 0
+              ? regions.map((box, i) => (
+                  <span key={i} className="img-region" style={regionStyle(box, natural)}>
+                    <button
+                      type="button"
+                      className="img-region-n"
+                      aria-label={t("image.regionRemove", { n: String(i + 1) })}
+                      onClick={() => setRegions((list) => list.filter((_, at) => at !== i))}
+                    >
+                      {i + 1}
+                    </button>
+                  </span>
+                ))
+              : null}
+            {natural.w > 0 && draft ? (
+              <span className="img-region" style={regionStyle(draft, natural)}>
+                <span className="img-region-n" aria-hidden="true" style={{ pointerEvents: "none" }}>
+                  {regions.length + 1}
+                </span>
+              </span>
+            ) : null}
+          </span>
         ) : null}
         {shot.kind === "video" && !failed && !waiting ? (
           <video {...fileAttrs(shot.path ? { path: shot.path } : null)} src={shot.src} controls autoPlay playsInline onError={() => setFailed(true)} onMouseDown={keep} />
@@ -598,9 +753,21 @@ function useImageZoom(
       const stage = stageRef.current;
       if (!img || !stage) return { x: 0, y: 0 };
       const r = stage.getBoundingClientRect();
+      // The frame around the picture is positioned, so the picture's offset is
+      // only within that frame. Walk up to the stage; a transform does not
+      // move offsetLeft, which is what the zoom math wants.
+      let x = img.offsetWidth / 2;
+      let y = img.offsetHeight / 2;
+      let node: HTMLElement | null = img;
+      while (node && node !== stage) {
+        x += node.offsetLeft;
+        y += node.offsetTop;
+        const parent: Element | null = node.offsetParent;
+        node = parent instanceof HTMLElement ? parent : null;
+      }
       return {
-        x: clientX - (r.left + img.offsetLeft + img.offsetWidth / 2),
-        y: clientY - (r.top + img.offsetTop + img.offsetHeight / 2),
+        x: clientX - (r.left + x),
+        y: clientY - (r.top + y),
       };
     },
     [imgRef, stageRef],

@@ -1,0 +1,110 @@
+/** A rectangle on a picture, in the picture's own pixels. */
+export type PictureRegion = { x: number; y: number; w: number; h: number };
+
+export type ImagePoint = { x: number; y: number };
+
+type Box = { left: number; top: number; width: number; height: number };
+
+/**
+ * A screen point, in the picture's own pixels. The box is the picture's
+ * border box as drawn, rotation included. Quarters is the preview's clockwise
+ * turn. Null when the point misses the picture.
+ */
+export function clientToImagePx(
+  box: Box,
+  natural: { width: number; height: number },
+  clientX: number,
+  clientY: number,
+  quarters: number,
+): ImagePoint | null {
+  if (box.width <= 0 || box.height <= 0 || natural.width <= 0 || natural.height <= 0) return null;
+  const q = ((quarters % 4) + 4) % 4;
+  const dx = clientX - (box.left + box.width / 2);
+  const dy = clientY - (box.top + box.height / 2);
+  const rad = (-q * Math.PI) / 2;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const lx = dx * cos - dy * sin;
+  const ly = dx * sin + dy * cos;
+  const swap = q % 2 === 1;
+  const dispW = swap ? box.height : box.width;
+  const dispH = swap ? box.width : box.height;
+  const u = (lx + dispW / 2) / dispW;
+  const v = (ly + dispH / 2) / dispH;
+  if (u < -0.001 || v < -0.001 || u > 1.001 || v > 1.001) return null;
+  return {
+    x: clamp(u, natural.width),
+    y: clamp(v, natural.height),
+  };
+}
+
+function clamp(unit: number, size: number): number {
+  return Math.min(size, Math.max(0, unit * size));
+}
+
+/** The box a drag spans, even a tiny one, so the rubber band can follow. */
+export function spanBox(a: ImagePoint, b: ImagePoint): PictureRegion {
+  return {
+    x: Math.round(Math.min(a.x, b.x)),
+    y: Math.round(Math.min(a.y, b.y)),
+    w: Math.round(Math.abs(a.x - b.x)),
+    h: Math.round(Math.abs(a.y - b.y)),
+  };
+}
+
+/** A drag that is too small to be a region. */
+export function regionBox(a: ImagePoint, b: ImagePoint): PictureRegion | null {
+  const box = spanBox(a, b);
+  if (box.w < 2 || box.h < 2) return null;
+  return box;
+}
+
+/** What the bot reads after the picture quote: size, each box, and the marked copy. */
+export function regionNote(width: number, height: number, regions: PictureRegion[], marked: string): string {
+  const lines = [`image ${Math.round(width)}x${Math.round(height)}`];
+  regions.forEach((r, i) => {
+    lines.push(`${i + 1}: x=${Math.round(r.x)} y=${Math.round(r.y)} w=${Math.round(r.w)} h=${Math.round(r.h)}`);
+  });
+  lines.push(`marked: ${marked.trim()}`);
+  return lines.join("\n");
+}
+
+const MARK = "#3b82f6";
+
+/** Blue boxes and a numbered circle on each top-right corner, in picture pixels. */
+export function paintRegions(ctx: CanvasRenderingContext2D, regions: PictureRegion[], width: number, height: number): void {
+  const stroke = Math.max(2, Math.round(Math.min(width, height) * 0.004));
+  const radius = Math.max(14, Math.round(Math.min(width, height) * 0.02));
+  ctx.lineWidth = stroke;
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = MARK;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = `700 ${Math.round(radius * 1.15)}px sans-serif`;
+  for (let i = 0; i < regions.length; i++) {
+    const r = regions[i];
+    ctx.strokeStyle = MARK;
+    ctx.strokeRect(r.x + stroke / 2, r.y + stroke / 2, Math.max(0, r.w - stroke), Math.max(0, r.h - stroke));
+    ctx.fillStyle = MARK;
+    ctx.beginPath();
+    ctx.arc(r.x + r.w, r.y, radius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#fff";
+    ctx.fillText(String(i + 1), r.x + r.w, r.y);
+  }
+}
+
+/** The picture with the numbered boxes drawn on it, as a PNG data URL. */
+export function markedDataUrl(img: CanvasImageSource, regions: PictureRegion[], width: number, height: number): string {
+  if (width <= 0 || height <= 0) throw new Error("empty");
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("no canvas");
+  ctx.drawImage(img, 0, 0, width, height);
+  paintRegions(ctx, regions, width, height);
+  const url = canvas.toDataURL("image/png");
+  if (!url.startsWith("data:image/")) throw new Error("png");
+  return url;
+}

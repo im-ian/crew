@@ -127,7 +127,7 @@ describe("the archive opens pictures in Crew's preview", () => {
     const turn = preview()?.querySelector("[aria-label='왼쪽으로 돌리기']");
     if (!turn) throw new Error("no rotate button");
     click(turn);
-    expect(preview()?.querySelector("img")?.style.transform).toContain("rotate(270deg)");
+    expect(preview()?.querySelector(".img-preview-frame")?.getAttribute("style")).toContain("rotate(270deg)");
     const out = preview()?.querySelector("[aria-label='외부 프로그램으로 보기']");
     if (!out) throw new Error("no external button");
     click(out);
