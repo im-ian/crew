@@ -1251,18 +1251,20 @@ fn ask_left(agent: &str, choice_id: &str, mut rx: oneshot::Receiver<Event>) {
 /// message, masked and marked as the card's answer, as one with no waiter
 /// does. So does the user closing the card, which cancels what it asked.
 fn late_answer(agent: &str, choice_id: &str, ev: Event) {
-    let card = || {
+    let row = || {
         crate::transcript::messages(agent)
             .into_iter()
             .rev()
-            .find_map(|m| m.choice.filter(|c| c.id == choice_id))
+            .find(|m| m.choice.as_ref().is_some_and(|c| c.id == choice_id))
     };
+    let card = || row().and_then(|m| m.choice);
+    let closed = matches!(&ev, Event::Error { .. }) && card().is_some_and(|c| c.closed_by_user);
     let (shown, text) = match ev {
         Event::Answered { text } => {
             let shown = card().map(|c| crate::choice::format_answer_masked(&c)).unwrap_or_else(|| text.clone());
             (shown, text)
         }
-        Event::Error { message } if card().is_some_and(|c| c.closed_by_user) => {
+        Event::Error { message } if closed => {
             let text = format!("[crew] {message}");
             if let Some(row) = card().and_then(|c| c.close_row) {
                 if let Err(err) = send_noted(agent, &row, &message, &text) {
@@ -1276,7 +1278,21 @@ fn late_answer(agent: &str, choice_id: &str, ev: Event) {
     };
     if let Err(err) = send_answer(agent, &shown, &text) {
         eprintln!("[crew] late answer {agent}: {err:#}");
+    } else if closed {
+        if let Some((id, mut card)) = row().and_then(|m| Some((m.id, m.choice?))) {
+            card.close_row = last_answer_row(agent);
+            crate::transcript::set_choice(agent, &id, card);
+        }
     }
+}
+
+/// The answer line last put in `agent`'s chat.
+fn last_answer_row(agent: &str) -> Option<String> {
+    crate::transcript::messages(agent)
+        .into_iter()
+        .rev()
+        .find(|m| m.answer)
+        .map(|m| m.id)
 }
 
 /// A card's title, or its first question.
@@ -1316,6 +1332,40 @@ fn closed_line(card: &crate::protocol::ChoiceCard, set_aside: bool, note: &str) 
         (true, true) => format!("사용자가 카드에 답하지 않고 메시지를 보냈어요: {what}. 이어서 오는 메시지를 따르세요."),
         (false, true) => format!("The user sent a message instead of answering the card: {what}. Go by that message."),
     }
+}
+
+/// `closed_line` for a secret card.
+fn secret_closed_line(card: &crate::protocol::SecretCard, note: &str) -> String {
+    let names: Vec<&str> = card.fields.iter().map(|f| f.name.as_str()).chain(card.user.as_deref()).collect();
+    let ko = paths::locale() == "ko";
+    let names = names.join(if ko { ", " } else { " and " });
+    match (ko, note.is_empty()) {
+        (true, false) => format!(
+            "사용자가 {names} 카드를 입력하지 않고 닫고 이렇게 말했어요:\n{note}\n이 카드는 다시 요청하지 말고, 이 말에 따라 진행하세요."
+        ),
+        (false, false) => format!(
+            "The user closed the card for {names} without entering it and said:\n{note}\nDo not request it again; go by what they said."
+        ),
+        (true, true) => format!(
+            "사용자가 {names} 카드를 입력하지 않고 닫았어요. 이 일은 취소로 받아들이고 진행하지 마세요. 다시 요청하지도 마세요."
+        ),
+        (false, true) => format!(
+            "The user closed the card for {names} without entering it. Take that as cancelling what it was for: do not go on with it, and do not ask again."
+        ),
+    }
+}
+
+/// The message that tells `agent` of the card close line `row` carries, with
+/// `words` left on it. `None` for a line that carries none.
+fn close_notice(agent: &str, row: &str, words: &str) -> Option<String> {
+    let line = crate::transcript::messages(agent).iter().rev().find_map(|m| {
+        if let Some(card) = m.choice.as_ref().filter(|c| c.close_row.as_deref() == Some(row)) {
+            return Some(closed_line(card, false, words));
+        }
+        let card = m.secret.as_ref().filter(|c| c.close_row.as_deref() == Some(row))?;
+        Some(secret_closed_line(card, words))
+    })?;
+    Some(format!("[crew] {line}"))
 }
 
 /// What a bot asked for with `crew secret request`.
@@ -1469,6 +1519,7 @@ fn start_secret(call: &mut SecretCall, agent: &str, asked: SecretAsk) -> anyhow:
         keychain: false,
         state: crate::protocol::SecretCardState::Pending,
         short: Vec::new(),
+        close_row: None,
     };
     let msg = crate::transcript::attach_secret(agent, card);
     let Some(card) = msg.secret else {
@@ -1495,41 +1546,22 @@ fn answer_secret(agent: &str, message_id: &str, typed: SecretTyped, closed: bool
     let names: Vec<String> = card.fields.iter().map(|f| f.name.clone()).chain(card.user.clone()).collect();
     if closed {
         card.state = SecretCardState::Closed;
-        crate::transcript::set_secret(agent, message_id, card.clone());
         let note = typed.note.trim();
-        let said = (!note.is_empty()).then(|| crate::transcript::push_user(agent, "user", note).id);
-        let line = if !note.is_empty() {
-            if paths::locale() == "ko" {
-                format!(
-                    "사용자가 {} 카드를 입력하지 않고 닫고 이렇게 말했어요:\n{note}\n이 카드는 다시 요청하지 말고, 이 말에 따라 진행하세요.",
-                    names.join(", ")
-                )
-            } else {
-                format!(
-                    "The user closed the card for {} without entering it and said:\n{note}\nDo not request it again; go by what they said.",
-                    names.join(" and ")
-                )
-            }
-        } else if paths::locale() == "ko" {
-            format!(
-                "사용자가 {} 카드를 입력하지 않고 닫았어요. 이 일은 취소로 받아들이고 진행하지 마세요. 다시 요청하지도 마세요.",
-                names.join(", ")
-            )
-        } else {
-            format!(
-                "The user closed the card for {} without entering it. Take that as cancelling what it was for: do not go on with it, and do not ask again.",
-                names.join(" and ")
-            )
-        };
+        card.close_row = (!note.is_empty()).then(|| crate::transcript::push_user(agent, "user", note).id);
+        crate::transcript::set_secret(agent, message_id, card.clone());
+        let line = secret_closed_line(&card, note);
         if let Some(tx) = take_ask(&card.id) {
             if tx.send(Event::Error { message: line.clone() }).is_ok() {
                 return Ok(());
             }
         }
-        return match said {
-            Some(row) => send_noted(agent, &row, &line, &format!("[crew] {line}")),
-            None => send_answer(agent, &line, &line),
-        };
+        if let Some(row) = &card.close_row {
+            return send_noted(agent, row, &line, &format!("[crew] {line}"));
+        }
+        send_answer(agent, &line, &line)?;
+        card.close_row = last_answer_row(agent);
+        crate::transcript::set_secret(agent, message_id, card);
+        return Ok(());
     }
     if typed.values.len() != card.fields.len() {
         anyhow::bail!("the card has {} values; {} came", card.fields.len(), typed.values.len());
@@ -3166,11 +3198,7 @@ fn send_on(agent: &str, message_id: &str, mut card: crate::protocol::ChoiceCard)
         match send_answer(agent, &answer_for_asker(&card, true), &text) {
             Ok(()) => {
                 card.delivery = Some(crate::protocol::AnswerDelivery::Queued);
-                card.answer_row = crate::transcript::messages(agent)
-                    .iter()
-                    .rev()
-                    .find(|m| m.answer)
-                    .map(|m| m.id.clone());
+                card.answer_row = last_answer_row(agent);
             }
             Err(err) => eprintln!("[crew] answer {agent}: {err:#}"),
         }
@@ -4206,6 +4234,32 @@ fn cancel_queued(id: &str, msg_id: &str) -> anyhow::Result<()> {
     crate::transcript::remove_row(id, msg_id);
     forget_wait(id, msg_id);
     release(item.then);
+    Ok(())
+}
+
+/// The user takes back their own waiting line. From one that carries a card's
+/// close they take back only the line and their words: the card stays closed,
+/// so its place keeps the plain notice, with no row left to take back.
+fn cancel_by_user(id: &str, msg_id: &str) -> anyhow::Result<()> {
+    let Some(notice) = close_notice(id, msg_id, "") else {
+        cancel_queued(id, msg_id)?;
+        reopen_card_of_answer(id, msg_id);
+        return Ok(());
+    };
+    {
+        let mut map = inbox()
+            .lock()
+            .map_err(|_| anyhow::anyhow!("inbox lock poisoned"))?;
+        let item = map
+            .get_mut(id)
+            .and_then(|q| q.iter_mut().find(|d| d.msg_id.as_deref() == Some(msg_id)))
+            .context("that message is no longer waiting")?;
+        item.msg_id = None;
+        item.text = notice;
+    }
+    settle_handoff(id, msg_id, false);
+    crate::transcript::remove_row(id, msg_id);
+    forget_wait(id, msg_id);
     Ok(())
 }
 
@@ -5743,7 +5797,9 @@ fn restore_waiting(cfg: &Config) {
                     continue;
                 }
                 let parked = saved.parked.iter().any(|parked| parked == &message.id);
-                let text = crate::config::with_mention_hint(&message.text, id, roster);
+                let words = if message.answer { "" } else { message.text.as_str() };
+                let text = close_notice(id, &message.id, words).unwrap_or_else(|| message.text.clone());
+                let text = crate::config::with_mention_hint(&text, id, roster);
                 front.push_back(PendingDelivery {
                     text,
                     newline: true,
@@ -6950,11 +7006,8 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
                 message: err.to_string(),
             }],
         },
-        Request::CancelQueued { agent, message_id } => match cancel_queued(&agent, &message_id) {
-            Ok(()) => {
-                reopen_card_of_answer(&agent, &message_id);
-                vec![Event::Ok]
-            }
+        Request::CancelQueued { agent, message_id } => match cancel_by_user(&agent, &message_id) {
+            Ok(()) => vec![Event::Ok],
             Err(err) => vec![Event::Error {
                 message: err.to_string(),
             }],
@@ -14292,6 +14345,98 @@ fi"#,
             eventually(Duration::from_secs(10), "the words never reached the bot", || turns() == 3);
             quiet();
             assert_eq!((turns(), answer_rows(&bot), lines("그냥 건너뛰어")), (3, 0, 1));
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// The user takes back the waiting line a card's close left: the words go,
+    /// and the bot still hears that the card was closed, once.
+    #[test]
+    fn a_taken_back_close_line_still_closes_the_card_for_the_bot() {
+        paths::testing::with_home("card-note-cancel", || {
+            let bot = test_id("unnoted");
+            let log = paths::home_dir().join("prompts");
+            fake_bot_running(&bot, &format!("printf '%s|' \"$last\" >> '{}'", log.display()));
+            wait_idle(&bot);
+            headless_status(&bot, AgentStatus::Working);
+            let (stop, _) = tokio::sync::watch::channel(false);
+            let close = |question: &str, note: &str| {
+                let (id, rx) = start_ask(&bot, &one_ask(question)).unwrap();
+                ask_left(&bot, &id, rx);
+                let row = crate::transcript::messages(&bot)
+                    .into_iter()
+                    .find(|m| m.choice.as_ref().is_some_and(|c| c.id == id))
+                    .unwrap();
+                answer_choice_by(&bot, &row.id, vec![], vec![], vec![], true, vec![], vec![], None, false, note).unwrap();
+            };
+            let close_secret = |name: &str, note: &str| {
+                let SecretStart::Opened(id, rx) = ask_secret(&bot, name) else {
+                    panic!("a card should open");
+                };
+                ask_left(&bot, &id, rx);
+                let typed = SecretTyped { note: note.into(), ..typed("", "") };
+                answer_secret(&bot, &secret_row(&bot, &id).id, typed, true).unwrap();
+            };
+            let waiting = || {
+                crate::transcript::messages(&bot)
+                    .into_iter()
+                    .filter(|m| m.queued)
+                    .map(|m| m.id)
+                    .collect::<Vec<_>>()
+            };
+            let take_back = || {
+                let rows = waiting();
+                assert_eq!(rows.len(), 1, "one line should wait");
+                let req = Request::CancelQueued {
+                    agent: bot.clone(),
+                    message_id: rows[0].clone(),
+                };
+                assert!(matches!(dispatch(req.clone(), &stop)[..], [Event::Ok]));
+                assert!(crate::transcript::messages(&bot).iter().all(|m| m.id != rows[0]));
+                // There is no line left to take the notice back with.
+                assert!(matches!(dispatch(req, &stop)[..], [Event::Error { .. }]));
+            };
+
+            close("지울까요?", "이 말은 빼");
+            take_back();
+            close("올릴까요?", "");
+            take_back();
+            close_secret("WORDS_PW", "이 말도 빼");
+            take_back();
+            close_secret("EMPTY_PW", "");
+            take_back();
+
+            headless_status(&bot, AgentStatus::Idle);
+            pump_inbox_inner(&bot);
+            eventually(Duration::from_secs(10), "the notices never reached the bot", || {
+                fs::read_to_string(&log).is_ok_and(|l| l.contains("EMPTY_PW"))
+            });
+            wait_idle(&bot);
+            let sent = fs::read_to_string(&log).unwrap();
+            for notice in [
+                "[crew] 사용자가 카드를 닫았어요: 지울까요?.",
+                "[crew] 사용자가 카드를 닫았어요: 올릴까요?.",
+                "[crew] 사용자가 WORDS_PW, WORDS_PW_USER 카드를 입력하지 않고 닫았어요.",
+                "[crew] 사용자가 EMPTY_PW, EMPTY_PW_USER 카드를 입력하지 않고 닫았어요.",
+            ] {
+                assert_eq!(sent.matches(notice).count(), 1, "{notice}: {sent}");
+            }
+            assert!(!sent.contains("이 말은 빼") && !sent.contains("이 말도 빼"), "{sent}");
+
+            // A restart keeps a waiting line, and what it says of the card.
+            headless_status(&bot, AgentStatus::Working);
+            close("보낼까요?", "남길 말");
+            clear_inbox(&bot);
+            let agent = configs().lock().unwrap().get(&bot).cloned().unwrap();
+            restore_waiting(&Config { agents: vec![agent] });
+            headless_status(&bot, AgentStatus::Idle);
+            pump_inbox_inner(&bot);
+            eventually(Duration::from_secs(10), "the words never reached the bot", || {
+                fs::read_to_string(&log).is_ok_and(|l| l.contains("남길 말"))
+            });
+            wait_idle(&bot);
+            let sent = fs::read_to_string(&log).unwrap();
+            assert!(sent.contains("[crew] 사용자가 '보낼까요?' 카드를 닫고 이렇게 말했어요:\n남길 말"), "{sent}");
             remove_agent(&bot).unwrap();
         });
     }
