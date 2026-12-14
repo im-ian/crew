@@ -2375,19 +2375,43 @@ function AnswerHold({
     setBusy(true);
     void Promise.resolve(fn()).catch(() => undefined).finally(() => setBusy(false));
   };
+  // Counts the times the window came back: the ring was held meanwhile, the wait was not.
+  const [back, setBack] = useState(0);
   useEffect(() => {
-    const tick = window.setInterval(() => setMs(left()), 250);
-    return () => window.clearInterval(tick);
+    let timer = 0;
+    const tick = () => {
+      window.clearTimeout(timer);
+      const now = left();
+      setMs(now);
+      // Again when the number on screen next changes.
+      if (now > 0) timer = window.setTimeout(tick, now % 1000 || 1000);
+    };
+    const resync = () => {
+      if (document.hidden) return;
+      tick();
+      setBack((n) => n + 1);
+    };
+    tick();
+    window.addEventListener("focus", resync);
+    document.addEventListener("visibilitychange", resync);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", resync);
+      document.removeEventListener("visibilitychange", resync);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [until]);
+  // Where the ring starts, read once for each ring: a running animation given a
+  // new delay would count the time already gone twice.
+  const ring = useMemo(
+    () => ({ animationDuration: `${total}ms`, animationDelay: `${Math.min(0, left() - total)}ms` }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [until, total, back],
+  );
   const secs = Math.ceil(ms / 1000);
   return (
     <div className="choice-status">
-      <span
-        className="choice-hold-ring"
-        style={{ "--p": Math.min(1, ms / total) } as CSSProperties}
-        aria-hidden="true"
-      />
+      <span key={`${until}-${back}`} className="choice-hold-ring" style={ring} aria-hidden="true" />
       <span className="choice-status-text">{t("thread.answerHeld", { n: secs })}</span>
       {onUndo ? (
         <button

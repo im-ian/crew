@@ -10946,15 +10946,29 @@ textarea.answer-long {
 .choice-status-btn:hover:not(:disabled) { background: var(--chip-hover); }
 .choice-status-btn:disabled { color: var(--faint); cursor: default; }
 .choice-status-btn.is-plain { background: transparent; color: var(--muted); font-weight: 500; }
+/* The part of the wait left, 1 to 0. */
+@property --hold-p {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
 .choice-hold-ring {
-  --p: 1;
   flex: none;
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  background: conic-gradient(var(--working) calc(var(--p) * 360deg), var(--line) 0);
+  background: conic-gradient(var(--working) calc(var(--hold-p) * 360deg), var(--line) 0);
   -webkit-mask: radial-gradient(circle, transparent 5.5px, #000 6px);
   mask: radial-gradient(circle, transparent 5.5px, #000 6px);
+  /* Empties over the wait; AnswerHold sets its length and where it starts. */
+  animation: choice-hold 10s linear forwards;
+}
+@keyframes choice-hold {
+  from { --hold-p: 1; }
+  to { --hold-p: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .choice-hold-ring { animation: none; }
 }
 /* The modal's body is the card's container: its own queries read the
    modal's width. Nothing in it goes wider than the modal; a comparison table
@@ -11512,4 +11526,9 @@ html.is-away .wait-chip.is-entering {
 html.is-away .avatar-face.is-success,
 html.is-away .wait-chip.is-leaving {
   animation-play-state: running !important;
+}
+/* The held answer's ring rests too; AnswerHold draws it anew at the right place
+   when the window is back. */
+html.is-away .choice-hold-ring {
+  animation-play-state: paused;
 }

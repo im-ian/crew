@@ -1040,14 +1040,42 @@ describe("an answered card in the chat", () => {
   it("empties the held ring over the wait the card was held for", () => {
     vi.useFakeTimers();
     try {
-      const ring = () => host!.querySelector<HTMLElement>(".choice-hold-ring")!.style.getPropertyValue("--p");
+      const ring = () => {
+        const { animationDuration, animationDelay } = host!.querySelector<HTMLElement>(".choice-hold-ring")!.style;
+        return `${animationDuration} ${animationDelay}`;
+      };
       mount(<ChoiceCard card={answered({ delivery: "held", held_until: Date.now() + 1500, hold_ms: 3000 })} agents={[]} asker={null} />);
-      expect(ring()).toBe("0.5");
+      expect(ring()).toBe("3000ms -1500ms");
       // A card from a daemon that sends no length was held ten seconds.
       act(() => root?.unmount());
       root = createRoot(host!);
       act(() => root?.render(<ChoiceCard card={answered({ delivery: "held", held_until: Date.now() + 2500 })} agents={[]} asker={null} />));
-      expect(ring()).toBe("0.25");
+      expect(ring()).toBe("10000ms -7500ms");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("counts the held seconds on their boundaries, and redraws the ring only for a window come back", () => {
+    vi.useFakeTimers();
+    try {
+      mount(<ChoiceCard card={answered({ delivery: "held", held_until: Date.now() + 2500, hold_ms: 3000 })} agents={[]} asker={null} />);
+      const text = () => host!.querySelector(".choice-status-text")!.textContent;
+      const ring = () => host!.querySelector<HTMLElement>(".choice-hold-ring")!;
+      const first = ring();
+      expect(text()).toContain("3");
+      act(() => void vi.advanceTimersByTime(499));
+      expect(text()).toContain("3");
+      act(() => void vi.advanceTimersByTime(1));
+      expect(text()).toContain("2");
+      act(() => void vi.advanceTimersByTime(1000));
+      expect(text()).toContain("1");
+      // The count does not touch the ring: its animation runs on by itself.
+      expect(ring()).toBe(first);
+      expect(ring().style.animationDelay).toBe("-500ms");
+      act(() => void window.dispatchEvent(new Event("focus")));
+      expect(ring()).not.toBe(first);
+      expect(ring().style.animationDelay).toBe("-2000ms");
     } finally {
       vi.useRealTimers();
     }
