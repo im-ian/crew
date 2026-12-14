@@ -20,7 +20,9 @@ vi.mock("../api", async (load) => {
     { name: "인사하기", body: "안녕이라고 해" },
     { name: "weekly", body: "recap" },
   ];
-  return { ...real, api: { ...real.api, listSkills: vi.fn(async () => skills) } };
+  // The daemon keeps a skill to its bots; this stands in for it.
+  const theirs: Skill[] = [{ name: "review", body: "look", about: "diff를 읽고 문제만 말해요" }];
+  return { ...real, api: { ...real.api, listSkills: vi.fn(async (bot?: string) => (bot === "b" ? theirs : skills)) } };
 });
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -46,15 +48,19 @@ afterEach(() => {
 
 const bots = [{ id: "a", name: "개발자", status: "idle", cmd: [], cwd: "", routines: [] } as unknown as AgentInfo];
 
+function show(bot: string) {
+  act(() =>
+    root?.render(
+      <Composer agents={bots} selected={bot} selectedKind="agent" placeholder="메시지" onSend={vi.fn(async () => true)} />,
+    ),
+  );
+}
+
 function composer() {
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
-  act(() =>
-    root?.render(
-      <Composer agents={bots} selected="a" selectedKind="agent" placeholder="메시지" onSend={vi.fn(async () => true)} />,
-    ),
-  );
+  show("a");
   return document.querySelector<HTMLElement>(".composer-input")!;
 }
 
@@ -122,5 +128,19 @@ describe("the / list", () => {
     await type(box, "/");
     await key(box, "Escape");
     expect(listed()).toEqual([]);
+  });
+});
+
+describe("the / list of a bot", () => {
+  it("offers only that bot's skills, with what each is for", async () => {
+    const box = composer();
+    await type(box, "/");
+    expect(listed()).toEqual(["/인사하기", "/weekly"]);
+    expect(document.querySelector(".skill-about")).toBeNull();
+    await type(box, "");
+    show("b");
+    await type(box, "/");
+    expect(listed()).toEqual(["/review"]);
+    expect(document.querySelector(".skill-about")?.textContent).toBe("diff를 읽고 문제만 말해요");
   });
 });
