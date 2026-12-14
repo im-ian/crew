@@ -32,6 +32,7 @@ fn main() {
             "account_put",
             "account_forget",
             "account_pick_forget",
+            "site_icon",
             "tell_message",
             "get_snapshot",
             "get_messages",

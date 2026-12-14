@@ -1328,6 +1328,46 @@ pub struct ChoiceCard {
     /// the words they left, or the answer line of a close without any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close_row: Option<String>,
+    /// Crew asking which account a bot uses on a site: the window draws the
+    /// accounts as a list of their own, and the answer is still the
+    /// questions' (the account, then whether to keep it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<AccountAsk>,
+}
+
+/// What an account card shows. Ids and notes only: never a password.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct AccountAsk {
+    /// The site the bot's command talks to: `github.com`.
+    pub site: String,
+    /// What asks: `git`, `fill` (a sign-in), or `request` (a login asked for).
+    pub tool: String,
+    /// The command as the bot ran it, values only by name: `git push origin main`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// In the order of the first question's options.
+    pub accounts: Vec<AccountChoice>,
+    /// The first question ends with "a new account".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub offer_new: bool,
+    /// When the command waiting on the card stops waiting, in ms since the
+    /// epoch. An answer after that still reaches the bot, as a message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<u64>,
+}
+
+/// One account on an account card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct AccountChoice {
+    /// The login id, which may be shown.
+    pub user: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
+    /// The bots' name for its password, shown small.
+    pub pass_name: String,
+    /// When a bot last used it, in ms since the epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_at: Option<u64>,
 }
 
 /// A handed card sent back by the bot it went to.
@@ -1694,6 +1734,34 @@ pub fn attach_after_marker(prompt: &str, extra: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_account_view_rides_on_its_card_and_a_plain_card_has_none() {
+        let mut card: ChoiceCard =
+            serde_json::from_value(serde_json::json!({"id": "c", "questions": [], "state": "pending"})).unwrap();
+        let plain = serde_json::to_value(&card).unwrap();
+        assert!(plain.get("account").is_none());
+        card.account = Some(AccountAsk {
+            site: "github.com".into(),
+            tool: "git".into(),
+            command: Some("git push origin main".into()),
+            accounts: vec![AccountChoice {
+                user: "ada-lee".into(),
+                about: Some("personal".into()),
+                pass_name: "GITHUB_PW".into(),
+                used_at: Some(5),
+            }],
+            offer_new: false,
+            until: Some(9),
+        });
+        let v = serde_json::to_value(&card).unwrap();
+        assert_eq!(v["account"]["site"], "github.com");
+        assert_eq!(v["account"]["accounts"][0]["used_at"], 5);
+        assert_eq!(v["account"]["until"], 9);
+        assert!(v["account"].get("offer_new").is_none());
+        let back: ChoiceCard = serde_json::from_value(v).unwrap();
+        assert_eq!(back.account, card.account);
+    }
+
 
     #[test]
     fn a_card_from_before_pictures_still_reads_and_one_with_them_round_trips() {

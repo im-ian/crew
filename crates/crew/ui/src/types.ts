@@ -560,6 +560,34 @@ export type ChoiceCard = {
   declined?: { by: string; reason: string };
   /** A card Crew asks of the user itself: it is not handed to a bot. */
   crew_only?: boolean;
+  /** Crew's own "which account" card: drawn as an account picker. Never holds a password. */
+  account?: AccountAsk | null;
+};
+
+/**
+ * What an account card asks. Its first question's options are `accounts` in
+ * order, then "new account" when `offer_new`; the second is "keep this pick".
+ */
+export type AccountAsk = {
+  site: string;
+  /** `git`, or `login` for a sign-in. */
+  tool: string;
+  /** The command that waits on it (`git push origin main`), masked. */
+  command?: string | null;
+  accounts: AccountChoice[];
+  offer_new?: boolean;
+  /** When the waiting command stops waiting, ms since the epoch. The card stays open after. */
+  until?: number | null;
+};
+
+/** One account on the card: its id, never its password. */
+export type AccountChoice = {
+  user: string;
+  about?: string | null;
+  /** The bots' name for the password. */
+  pass_name: string;
+  /** Last used, ms since the epoch. */
+  used_at?: number | null;
 };
 
 /** A chat's rows from index `start` of `total`: the end of it, not all. */
