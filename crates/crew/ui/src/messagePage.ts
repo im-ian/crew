@@ -4,7 +4,12 @@ import type { ChatMessage, MessagesPage } from "./types";
  * Where a chat's loaded rows start in its transcript, and how many rows the
  * transcript had when last asked. The window holds rows `start..total`.
  */
-export type PageWindow = { start: number; total: number };
+export type PageWindow = {
+  start: number;
+  total: number;
+  /** What named the rows when the end was last asked for. */
+  rev?: string;
+};
 
 /** A card or an approval that still waits on the user. */
 export function waiting(m: ChatMessage): boolean {
@@ -33,11 +38,11 @@ export function mergeTail(
   page: MessagesPage,
 ): { rows: ChatMessage[]; win: PageWindow } {
   if (!win || page.start <= win.start || page.start - win.start > rows.length) {
-    return { rows: page.messages, win: { start: page.start, total: page.total } };
+    return { rows: page.messages, win: { start: page.start, total: page.total, rev: page.rev } };
   }
   return {
     rows: rows.slice(0, page.start - win.start).concat(page.messages),
-    win: { start: win.start, total: page.total },
+    win: { start: win.start, total: page.total, rev: page.rev },
   };
 }
 

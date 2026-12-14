@@ -595,6 +595,10 @@ export type MessagesPage = {
   messages: ChatMessage[];
   start: number;
   total: number;
+  /** Names the chat's rows as they are now. A daemon from before sends none. */
+  rev?: string;
+  /** The rows are the ones the `rev` asked with named: none came. */
+  unchanged?: boolean;
 };
 
 export type ChatMessage = {
