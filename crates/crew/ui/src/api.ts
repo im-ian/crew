@@ -274,6 +274,8 @@ export const api = {
       tail: number;
       need?: string | null;
       sinceTs?: number | null;
+      /** The `rev` of the rows held: unchanged ones come back as such. */
+      rev?: string | null;
     },
   ) =>
     invoke<MessagesPage>("get_messages_page", {
@@ -283,6 +285,7 @@ export const api = {
       tail: page.tail,
       need: page.need ?? null,
       sinceTs: page.sinceTs ?? null,
+      rev: page.rev ?? null,
     }),
   /**
    * How far each chat has been read, on any device (the window or a paired
