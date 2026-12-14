@@ -151,6 +151,13 @@ describe("the archive opens pictures in Crew's preview", () => {
     click(open);
     expect(openPath).toHaveBeenCalledWith("/tmp/notes.md");
   });
+
+  it("gives the time a column of its own beside the buttons, off the text's lines", async () => {
+    await mount(pane());
+    click(button("파일 4")!);
+    const notes = row("notes.md")!;
+    expect(notes.querySelector(":scope > .archive-when + .archive-actions")).not.toBeNull();
+  });
 });
 
 describe("a file that is gone from the archive", () => {
