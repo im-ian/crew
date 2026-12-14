@@ -165,6 +165,9 @@ describe("styles.css", () => {
     expect(phone).toMatch(/\.composer-input\s*\{[^}]*min-height:\s*36px/);
     expect(phone).toMatch(/padding-top:\s*max\(3px, calc\(\(36px - 1\.4em\) \/ 2\)\)/);
     expect(phone).toMatch(/padding-bottom:\s*max\(3px, calc\(\(36px - 1\.4em\) \/ 2\)\)/);
+    // Answering a card folds the field to that same one line, desktop and phone.
+    expect(desktop).toMatch(/\.composer-input\.is-resting\s*\{[^}]*max-height:\s*var\(--control-h\)/);
+    expect(phone).toMatch(/\.composer-input\.is-resting\s*\{[^}]*max-height:\s*36px/);
   });
 
   it("plays the success dance a few times, never as a loop, then stops for the calm smile", () => {

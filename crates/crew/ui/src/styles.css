@@ -6954,6 +6954,12 @@ button.mention-chip:active {
   white-space: pre-wrap;
   word-break: break-word;
 }
+/* Answering a question card: one line, so a tall draft does not cover the card.
+   The words stay; focusing the field grows it again. */
+.composer-input.is-resting {
+  max-height: var(--control-h);
+  overflow: hidden;
+}
 .composer-box button[type="submit"] {
   width: var(--control-h);
   height: var(--control-h);
@@ -9744,6 +9750,10 @@ html.kb-open {
     min-height: 36px;
     padding-top: max(3px, calc((36px - 1.4em) / 2));
     padding-bottom: max(3px, calc((36px - 1.4em) / 2));
+  }
+  /* The phone's one line is the 36px button, not the desktop 32px. */
+  .composer-input.is-resting {
+    max-height: 36px;
   }
 
   /* Side panels (file view, peeked chat, a lead's group) fill the screen. */

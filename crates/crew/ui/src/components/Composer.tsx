@@ -21,7 +21,7 @@ import { thumbSrc } from "../answerFiles";
 import { fileExt, FILE_DROP } from "../answerFiles";
 import type { AskPick } from "./AskHoldDialog";
 import { enterAction, enterBreaksLine, enterHint, useEnterBreaksLine } from "../composerEnter";
-import { fitInput } from "../composerFit";
+import { fitInput, focusWentToCard, foldInput } from "../composerFit";
 import { GroupChip, MentionChip } from "./MentionChip";
 import { MentionMenu } from "./MentionMenu";
 import {
@@ -139,6 +139,10 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   const groups = useLabelGroups();
   const inputRef = useRef<HTMLDivElement>(null);
   const composing = useRef(false);
+  // A tall draft sits at one line while the user answers a question card.
+  const restingRef = useRef(false);
+  const cardPress = useRef(false);
+  const [resting, setResting] = useState(false);
   // Return breaks the line on a phone; its keyboard says so.
   const phoneEnter = useEnterBreaksLine();
   const [mention, setMention] = useState<MentionQuery | null>(null);
@@ -273,8 +277,65 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
 
   function fit() {
     const el = inputRef.current;
-    if (el) fitInput(el);
+    if (!el) return;
+    // Growing now would cover the card again. The draft is still in the field.
+    if (restingRef.current) {
+      foldInput(el);
+      return;
+    }
+    fitInput(el);
   }
+
+  // Folding on the press would move the option out from under the finger,
+  // because the tall field grows up and shrinking it moves the card. The click
+  // answers first; the field sits down after. A key moving focus has no press.
+  useEffect(() => {
+    function rest() {
+      restingRef.current = true;
+      setResting(true);
+      const el = inputRef.current;
+      if (!el) return;
+      el.classList.add("is-resting");
+      foldInput(el);
+      // The phone keyboard stays up while this field keeps focus, and covers the card.
+      if (document.activeElement === el) el.blur();
+    }
+    function wake() {
+      if (!restingRef.current) return;
+      restingRef.current = false;
+      setResting(false);
+      const el = inputRef.current;
+      if (!el) return;
+      el.classList.remove("is-resting");
+      fitInput(el);
+    }
+    function onPointerDown(e: PointerEvent) {
+      if (focusWentToCard(e.target)) cardPress.current = true;
+    }
+    function onFocusIn(e: FocusEvent) {
+      const t = e.target;
+      if (!(t instanceof Element)) return;
+      if (t === inputRef.current || (inputRef.current && t.closest(".composer-input") === inputRef.current)) {
+        cardPress.current = false;
+        wake();
+        return;
+      }
+      if (focusWentToCard(t) && !cardPress.current) rest();
+    }
+    function onClick(e: MouseEvent) {
+      const onCard = focusWentToCard(e.target);
+      cardPress.current = false;
+      if (onCard) rest();
+    }
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("focusin", onFocusIn);
+    document.addEventListener("click", onClick);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("focusin", onFocusIn);
+      document.removeEventListener("click", onClick);
+    };
+  }, []);
 
   function refreshEmpty() {
     const el = inputRef.current;
@@ -537,6 +598,12 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     setMention(null);
     setSlash(null);
     closePlus();
+    // The card the user was answering is this chat's. The next draft shows whole.
+    if (restingRef.current) {
+      restingRef.current = false;
+      el?.classList.remove("is-resting");
+      setResting(false);
+    }
     refreshEmpty();
     fit();
   }, [chatKey]);
@@ -1008,7 +1075,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
         ) : null}
         <div
           ref={inputRef}
-          className={"composer-input" + (empty ? " is-empty" : "")}
+          className={"composer-input" + (empty ? " is-empty" : "") + (resting ? " is-resting" : "")}
           contentEditable
           role="textbox"
           aria-multiline="true"
