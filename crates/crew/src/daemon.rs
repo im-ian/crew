@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -1262,7 +1263,7 @@ fn secret_ready_line(names: &[String], info: &crate::secrets::SecretInfo) -> Str
     )
 }
 
-fn start_secret(agent: &str, asked: SecretAsk) -> anyhow::Result<SecretStart> {
+fn start_secret(call: &mut SecretCall, agent: &str, asked: SecretAsk) -> anyhow::Result<SecretStart> {
     use crate::secrets::{check_name, clean_domains, Scope};
     if !known_agent(agent) {
         anyhow::bail!("unknown agent {agent}");
@@ -1312,7 +1313,7 @@ fn start_secret(agent: &str, asked: SecretAsk) -> anyhow::Result<SecretStart> {
         let accounts = accounts_for(agent, host);
         if accounts.len() > 1 {
             let until = Instant::now() + card_wait();
-            if let Some(a) = pick_account(agent, "request", host, &accounts, true, until)? {
+            if let Some(a) = pick_account(agent, "request", host, &accounts, true, until, call)? {
                 let visible = crate::secrets::read_store(|s| s.visible(agent, group.as_deref()));
                 let info = visible.iter().find(|i| i.name == a.pass_name).context("the picked account is gone")?;
                 return Ok(SecretStart::Ready(login_ready_line(host, &a.user_name, &a.pass_name, info)));
@@ -1751,6 +1752,7 @@ fn secret_who(agent: &str, group: Option<&str>, names: &[String]) -> SecretWho {
 /// values it names where their sites allow, and give back what came out,
 /// masked. Said in the bot's chat as a use.
 fn run_secret(
+    call: &mut SecretCall,
     agent: &str,
     tool: &str,
     args: &[String],
@@ -1764,7 +1766,7 @@ fn run_secret(
         anyhow::bail!("unknown agent {agent}");
     }
     if tool == "fill" {
-        return run_fill(agent, args, with, user);
+        return run_fill(call, agent, args, with, user);
     }
     let group = secret_group(agent);
     let visible = crate::secrets::read_store(|s| s.visible(agent, group.as_deref()));
@@ -1823,7 +1825,7 @@ fn run_secret(
                 None if user.is_some() => anyhow::bail!("--user goes with --with"),
                 None => {
                     let host = plan.remote_host(&dir)?;
-                    let picked = account_for(agent, "git", &host, Instant::now() + card_wait())?;
+                    let picked = account_for(agent, "git", &host, Instant::now() + card_wait(), call)?;
                     (picked.pass_name, Some(host))
                 }
             };
@@ -1907,53 +1909,150 @@ thread_local! {
     static TEST_CARD_WAIT: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::from_secs(10)) };
 }
 
+/// How often a wait on a card looks whether its command is still there.
+const LEFT_CHECK: Duration = Duration::from_millis(100);
+
 /// What the user said on a card Crew asked itself, and the `crew secret`
-/// calls waiting on it.
+/// calls that wait on it or have it.
 struct CardAnswer<A> {
-    /// The answer, and how many wait for it now.
-    state: Mutex<(Option<A>, usize)>,
+    state: Mutex<CardState<A>>,
     heard: std::sync::Condvar,
+}
+
+struct CardState<A> {
+    answer: Option<A>,
+    /// Commands waiting for the answer, or holding it and not yet done.
+    holding: usize,
+    /// The user's answer as the bot's message (agent, card, event), until a
+    /// command's output has brought it to the bot.
+    untold: Option<(String, String, Event)>,
+}
+
+impl<A> CardState<A> {
+    /// The message to send now: with no command left to bring the answer.
+    fn owed(&mut self) -> Option<(String, String, Event)> {
+        if self.holding == 0 {
+            self.untold.take()
+        } else {
+            None
+        }
+    }
+}
+
+fn send_owed(owed: Option<(String, String, Event)>) {
+    if let Some((agent, card_id, ev)) = owed {
+        late_answer(&agent, &card_id, ev);
+    }
 }
 
 impl<A> Default for CardAnswer<A> {
     fn default() -> Self {
         Self {
-            state: Mutex::new((None, 0)),
+            state: Mutex::new(CardState {
+                answer: None,
+                holding: 0,
+                untold: None,
+            }),
             heard: std::sync::Condvar::new(),
         }
     }
 }
 
-impl<A: Clone> CardAnswer<A> {
-    fn wait_until(&self, until: Instant) -> Option<A> {
+impl<A: Clone + Send + 'static> CardAnswer<A> {
+    /// The answer, waited for until `until` or until `call`'s client is
+    /// gone. A command that gets it holds it in `call` until it is done.
+    fn wait_until(self: &Arc<Self>, until: Instant, call: &mut SecretCall) -> Option<A> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.1 += 1;
-        let left = until.saturating_duration_since(Instant::now());
-        let (mut state, _) = self
-            .heard
-            .wait_timeout_while(state, left, |s| s.0.is_none())
-            .unwrap_or_else(|e| e.into_inner());
-        state.1 -= 1;
-        state.0.clone()
+        state.holding += 1;
+        while state.answer.is_none() && !call.left() {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            state = self
+                .heard
+                .wait_timeout(state, left.min(LEFT_CHECK))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        let answer = state.answer.clone().filter(|_| !call.left());
+        drop(state);
+        // Without an answer the hold is let go here.
+        let hold = Hold { card: self.clone(), told: false };
+        if answer.is_some() {
+            call.held.push(hold);
+        }
+        answer
     }
 
-    /// Hands `answer` to whoever waits. `false`: nobody does, so the bot is
-    /// to be told with a message.
-    fn give(&self, answer: A) -> bool {
+    fn give(&self, answer: A, message: Option<(String, String, Event)>) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.0 = Some(answer);
-        let waiting = state.1 > 0;
+        state.answer = Some(answer);
+        state.untold = message;
+        let owed = state.owed();
         drop(state);
         self.heard.notify_all();
-        waiting
+        send_owed(owed);
+    }
+}
+
+trait Held: Send + Sync {
+    fn release(&self, told: bool);
+}
+
+impl<A: Send> Held for CardAnswer<A> {
+    fn release(&self, told: bool) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.holding -= 1;
+        if told {
+            state.untold = None;
+        }
+        let owed = state.owed();
+        drop(state);
+        send_owed(owed);
+    }
+}
+
+/// One command's hold on a card's answer. Let go untold, with no other
+/// holder, the answer goes to the bot as a message.
+struct Hold {
+    card: Arc<dyn Held>,
+    told: bool,
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.card.release(self.told);
+    }
+}
+
+/// A `crew secret` command the daemon runs for a bot: whether the process
+/// that asked is gone (a bot's shell may give up on it first), and the card
+/// answers it got.
+#[derive(Default)]
+struct SecretCall {
+    left: Arc<AtomicBool>,
+    held: Vec<Hold>,
+}
+
+impl SecretCall {
+    fn left(&self) -> bool {
+        self.left.load(Ordering::SeqCst)
+    }
+
+    /// The command's output reached the bot, so it knows what the user said.
+    fn told(mut self) {
+        for hold in &mut self.held {
+            hold.told = true;
+        }
     }
 }
 
 /// Waits for a card of Crew's own apart from the request that opened it, so
 /// its answer counts however late it comes. `read` makes of it what the
 /// waiting commands get, given the card when the user answered it (never a
-/// bot). With nobody waiting, the answer also goes to the bot as a message,
-/// so it knows to run the command again.
+/// bot). When no command's output brings the answer to the bot, it goes as a
+/// message, so the bot knows to run the command again.
 fn watch_card<A: Clone + Send + Sync + 'static>(
     agent: &str,
     card_id: String,
@@ -1974,11 +2073,11 @@ fn watch_card<A: Clone + Send + Sync + 'static>(
             Ok(Event::Error { message }) => (None, message.clone()),
             _ => (None, "the card closed".into()),
         };
-        if !answer.give(read(card, &said)) {
-            if let Ok(ev) = ev {
-                late_answer(&agent, &card_id, ev);
-            }
-        }
+        let message = match ev {
+            Ok(ev @ Event::Answered { .. }) => Some((agent, card_id, ev)),
+            _ => None,
+        };
+        answer.give(read(card, &said), message);
     });
 }
 
@@ -2137,13 +2236,14 @@ fn confirm_fill_tools(
     host: &str,
     tools: &[crate::secret_login::Tool],
     until: Instant,
+    call: &mut SecretCall,
 ) -> anyhow::Result<()> {
     let pinned = crate::secret_login::pinned_tools();
     if crate::secret_login::unpinned(tools, &pinned).is_empty() {
         return Ok(());
     }
     let trust = fill_trust_card(agent, host, tools, &pinned)?;
-    match trust.answer.wait_until(until) {
+    match trust.answer.wait_until(until, call) {
         Some(true) => Ok(()),
         Some(false) => anyhow::bail!(
             "the user did not let Crew sign in with these tools (node, Playwright, browser), so nothing was typed"
@@ -2164,14 +2264,20 @@ fn accounts_for(agent: &str, host: &str) -> Vec<crate::secrets::AccountInfo> {
 
 /// The account a `crew secret fill` or `git` without `--with` uses: the only
 /// one on the site, or the one the user says.
-fn account_for(agent: &str, tool: &str, host: &str, until: Instant) -> anyhow::Result<crate::secrets::AccountInfo> {
+fn account_for(
+    agent: &str,
+    tool: &str,
+    host: &str,
+    until: Instant,
+    call: &mut SecretCall,
+) -> anyhow::Result<crate::secrets::AccountInfo> {
     let accounts = accounts_for(agent, host);
     if accounts.is_empty() {
         anyhow::bail!(
             "no account for {host} that {agent} may use: name the password with --with (crew secret list), or ask for a login with crew secret request"
         );
     }
-    pick_account(agent, tool, host, &accounts, false, until)?.context("no account was picked")
+    pick_account(agent, tool, host, &accounts, false, until, call)?.context("no account was picked")
 }
 
 #[derive(Clone)]
@@ -2333,6 +2439,7 @@ fn pick_account(
     accounts: &[crate::secrets::AccountInfo],
     offer_new: bool,
     until: Instant,
+    call: &mut SecretCall,
 ) -> anyhow::Result<Option<crate::secrets::AccountInfo>> {
     if let Some(kept) = crate::account_pick::remembered(agent, host, accounts) {
         return Ok(Some(kept));
@@ -2346,7 +2453,7 @@ fn pick_account(
     } else {
         "the command again with --with <the password name they picked>"
     };
-    match open.answer.wait_until(until) {
+    match open.answer.wait_until(until, call) {
         Some(AccountAnswer::Use(key)) => accounts
             .iter()
             .find(|a| a.key == key)
@@ -2366,7 +2473,13 @@ fn pick_account(
 /// `crew secret fill`: sign in to a site in a headless browser with a
 /// login's id and password, keep the session for the bot, and say how it
 /// went in its chat by the site and id.
-fn run_fill(agent: &str, args: &[String], with: Option<&str>, user: Option<&str>) -> anyhow::Result<Event> {
+fn run_fill(
+    call: &mut SecretCall,
+    agent: &str,
+    args: &[String],
+    with: Option<&str>,
+    user: Option<&str>,
+) -> anyhow::Result<Event> {
     use crate::secret_login::{find_playwright, sign_in, FillPlan, LOGIN_LIMIT};
     use crate::secrets::{domain_allowed, now_ms};
     let plan = FillPlan::from_args(args)?;
@@ -2374,7 +2487,7 @@ fn run_fill(agent: &str, args: &[String], with: Option<&str>, user: Option<&str>
     let pass_name = match with {
         Some(name) => name.to_string(),
         None if user.is_some() => anyhow::bail!("--user goes with --with"),
-        None => account_for(agent, "fill", &plan.host, until)?.pass_name,
+        None => account_for(agent, "fill", &plan.host, until, call)?.pass_name,
     };
     let pass_name = pass_name.as_str();
     let group = secret_group(agent);
@@ -2396,7 +2509,7 @@ fn run_fill(agent: &str, args: &[String], with: Option<&str>, user: Option<&str>
     }
     let pw = find_playwright()?;
     let tools = crate::secret_login::toolchain(&pw)?;
-    confirm_fill_tools(agent, &plan.host, &tools, until)?;
+    confirm_fill_tools(agent, &plan.host, &tools, until, call)?;
     let account = crate::secrets::read_store(|s| s.all_accounts())
         .into_iter()
         .find(|a| a.pass_name == pass_name && a.scope == info.scope);
@@ -6252,17 +6365,32 @@ async fn handle_client(
                     subscribed = true;
                 }
                 if let Request::SecretRun { agent, tool, args, cwd, with, user } = req {
+                    let mut call = SecretCall::default();
+                    let left = call.left.clone();
                     // A push can take minutes: off the runtime's threads.
-                    let ran = tokio::task::spawn_blocking(move || {
-                        run_secret(&agent, &tool, &args, &cwd, with.as_deref(), user.as_deref())
-                    })
-                    .await;
-                    let ev = match ran {
-                        Ok(Ok(ev)) => ev,
-                        Ok(Err(err)) => Event::Error { message: err.to_string() },
-                        Err(err) => Event::Error { message: format!("helper: {err}") },
+                    let mut task = tokio::task::spawn_blocking(move || {
+                        let ran = run_secret(&mut call, &agent, &tool, &args, &cwd, with.as_deref(), user.as_deref());
+                        (ran, call)
+                    });
+                    // The client says nothing more: a read that ends is it gone.
+                    let ran = tokio::select! {
+                        ran = &mut task => ran,
+                        _ = lines.next_line() => {
+                            left.store(true, Ordering::SeqCst);
+                            task.await
+                        }
                     };
-                    write_event(&mut write, &ev).await?;
+                    let (ev, call) = match ran {
+                        Ok((Ok(ev), call)) => (ev, Some(call)),
+                        Ok((Err(err), call)) => (Event::Error { message: err.to_string() }, Some(call)),
+                        Err(err) => (Event::Error { message: format!("helper: {err}") }, None),
+                    };
+                    let wrote = write_event(&mut write, &ev).await;
+                    // Dropped untold, a card answer it got goes to the bot as a message.
+                    if let Some(call) = call.filter(|c| wrote.is_ok() && !c.left()) {
+                        call.told();
+                    }
+                    wrote?;
                     continue;
                 }
                 if let Request::SecretRequest {
@@ -6279,18 +6407,46 @@ async fn handle_client(
                     // It may wait on a card asking which account: off the
                     // runtime's threads.
                     let bot = agent.clone();
-                    let started = tokio::task::spawn_blocking(move || start_secret(&bot, asked))
-                        .await
-                        .unwrap_or_else(|err| Err(anyhow::anyhow!("helper: {err}")));
+                    let mut call = SecretCall::default();
+                    let left = call.left.clone();
+                    let mut task = tokio::task::spawn_blocking(move || {
+                        let started = start_secret(&mut call, &bot, asked);
+                        (started, call)
+                    });
+                    let started = tokio::select! {
+                        started = &mut task => started,
+                        _ = lines.next_line() => {
+                            left.store(true, Ordering::SeqCst);
+                            task.await
+                        }
+                    };
+                    let (started, call) = match started {
+                        Ok((started, call)) => (started, Some(call)),
+                        Err(err) => (Err(anyhow::anyhow!("helper: {err}")), None),
+                    };
+                    // As for `SecretRun`: a picked account is told by what is
+                    // written here, or by a message.
+                    let call = call.filter(|c| !c.left());
+                    let told = |wrote: &anyhow::Result<()>, call: Option<SecretCall>| {
+                        if let Some(call) = call.filter(|_| wrote.is_ok()) {
+                            call.told();
+                        }
+                    };
                     match started {
                         Err(err) => {
-                            write_event(&mut write, &Event::Error { message: err.to_string() }).await?;
+                            let wrote = write_event(&mut write, &Event::Error { message: err.to_string() }).await;
+                            told(&wrote, call);
+                            wrote?;
                         }
                         Ok(SecretStart::Ready(text)) => {
-                            write_event(&mut write, &Event::Answered { text }).await?;
+                            let wrote = write_event(&mut write, &Event::Answered { text }).await;
+                            told(&wrote, call);
+                            wrote?;
                         }
                         Ok(SecretStart::Opened(card_id, mut rx)) => {
-                            let opened = write_event(&mut write, &Event::Ok).await.is_ok();
+                            let wrote = write_event(&mut write, &Event::Ok).await;
+                            told(&wrote, call);
+                            let opened = wrote.is_ok();
                             tokio::select! {
                                 ev = &mut rx, if opened => {
                                     let ev = ev.unwrap_or_else(|_| Event::Error {
@@ -12238,6 +12394,7 @@ fi"#,
 
     fn ask_secret(bot: &str, name: &str) -> SecretStart {
         start_secret(
+            &mut SecretCall::default(),
             bot,
             SecretAsk {
                 names: vec![name.into()],
@@ -12406,6 +12563,7 @@ fi"#,
             let bot = test_id("secret-once");
             fake_bot(&bot, "");
             let SecretStart::Opened(card_id, rx) = start_secret(
+                &mut SecretCall::default(),
                 &bot,
                 SecretAsk {
                     names: vec!["API_KEY".into(), "API_SECRET".into()],
@@ -12480,7 +12638,7 @@ fi"#,
         paths::testing::with_home("secret-login", || {
             let bot = test_id("secret-login");
             fake_bot(&bot, "");
-            assert!(start_secret(&bot, SecretAsk { names: vec!["X_PW".into()], abouts: vec![], user: Some("X_ID".into()), domains: vec![], scope: None, new: false }).is_err());
+            assert!(start_secret(&mut SecretCall::default(), &bot, SecretAsk { names: vec!["X_PW".into()], abouts: vec![], user: Some("X_ID".into()), domains: vec![], scope: None, new: false }).is_err());
             crate::secrets::with_store(|s, v| {
                 s.put_account(
                     crate::secrets::NewAccount {
@@ -12593,7 +12751,7 @@ fi"#,
                 .map(|a| a.to_string())
                 .collect();
             for _ in 0..2 {
-                let Event::SecretRan { code, stdout, .. } = run_secret(&bot, "curl", &args, "", None, None).unwrap() else {
+                let Event::SecretRan { code, stdout, .. } = run_secret(&mut SecretCall::default(), &bot, "curl", &args, "", None, None).unwrap() else {
                     panic!("no run");
                 };
                 assert_eq!(code, 0);
@@ -12618,15 +12776,15 @@ fi"#,
 
             // Not its site: refused, nothing sent, no use.
             let elsewhere: Vec<String> = ["-H", "X-Token: {{LOCAL_TOKEN}}", "https://example.com/"].iter().map(|a| a.to_string()).collect();
-            let err = run_secret(&bot, "curl", &elsewhere, "", None, None).unwrap_err().to_string();
+            let err = run_secret(&mut SecretCall::default(), &bot, "curl", &elsewhere, "", None, None).unwrap_err().to_string();
             assert!(err.contains("127.0.0.1 only, not example.com"), "{err}");
             // A name it does not have, and a command with no name at all.
-            assert!(run_secret(&bot, "curl", &["-H".into(), "X: {{NOPE}}".into(), "https://a.com".into()], "", None, None).is_err());
-            assert!(run_secret(&bot, "curl", &["https://a.com".into()], "", None, None).is_err());
+            assert!(run_secret(&mut SecretCall::default(), &bot, "curl", &["-H".into(), "X: {{NOPE}}".into(), "https://a.com".into()], "", None, None).is_err());
+            assert!(run_secret(&mut SecretCall::default(), &bot, "curl", &["https://a.com".into()], "", None, None).is_err());
             // git needs --with, and runs only remote commands.
-            assert!(run_secret(&bot, "git", &["push".into()], "", None, None).is_err());
-            assert!(run_secret(&bot, "git", &["config".into(), "x".into()], "", Some("LOCAL_TOKEN"), None).is_err());
-            assert!(run_secret(&bot, "rm", &[], "", None, None).is_err());
+            assert!(run_secret(&mut SecretCall::default(), &bot, "git", &["push".into()], "", None, None).is_err());
+            assert!(run_secret(&mut SecretCall::default(), &bot, "git", &["config".into(), "x".into()], "", Some("LOCAL_TOKEN"), None).is_err());
+            assert!(run_secret(&mut SecretCall::default(), &bot, "rm", &[], "", None, None).is_err());
             // A --user secret goes only to its own sites, as --with does.
             crate::secrets::with_store(|s, v| {
                 s.put(
@@ -12647,14 +12805,14 @@ fi"#,
                 )
             })
             .unwrap();
-            let err = run_secret(&bot, "git", &["push".into()], "", Some("LOCAL_TOKEN"), Some("ELSEWHERE_KEY"))
+            let err = run_secret(&mut SecretCall::default(), &bot, "git", &["push".into()], "", Some("LOCAL_TOKEN"), Some("ELSEWHERE_KEY"))
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("ELSEWHERE_KEY may be used on example.com only"), "{err}");
 
             // The next turn starts a line of its own.
             turn_ended(&bot);
-            assert!(run_secret(&bot, "curl", &args, "", None, None).is_err(), "a one-off is gone with its turn");
+            assert!(run_secret(&mut SecretCall::default(), &bot, "curl", &args, "", None, None).is_err(), "a one-off is gone with its turn");
             remove_agent(&bot).unwrap();
         });
     }
@@ -12695,11 +12853,11 @@ fi"#,
             };
             put("right-pass-123");
             let fill = |url: &str| -> anyhow::Result<Event> {
-                run_secret(&bot, "fill", &["--url".into(), url.into()], "", Some("SITE_PW"), None)
+                run_secret(&mut SecretCall::default(), &bot, "fill", &["--url".into(), url.into()], "", Some("SITE_PW"), None)
             };
             let err = fill("https://example.com/login").unwrap_err().to_string();
             assert!(err.contains("127.0.0.1 only, not example.com"), "{err}");
-            assert!(run_secret(&bot, "fill", &["--url".into(), "https://a.com".into()], "", None, None).is_err());
+            assert!(run_secret(&mut SecretCall::default(), &bot, "fill", &["--url".into(), "https://a.com".into()], "", None, None).is_err());
             if std::env::var("CREW_PLAYWRIGHT").is_err() {
                 remove_agent(&bot).unwrap();
                 return;
@@ -12804,6 +12962,7 @@ fi"#,
             fake_bot(&bot, "");
             let ask = |name: &str, scope: Option<&str>, domain: &str| {
                 start_secret(
+                    &mut SecretCall::default(),
                     &bot,
                     SecretAsk {
                         names: vec![name.into()],
@@ -12819,7 +12978,7 @@ fi"#,
             assert!(ask("GOOD_PW", Some("group"), "github.com").is_err());
             assert!(ask("GOOD_PW", Some("everyone"), "github.com").is_err());
             assert!(ask("GOOD_PW", None, "not a domain").is_err());
-            assert!(start_secret("no-such-bot", SecretAsk { names: vec!["GOOD_PW".into()], abouts: vec![], user: None, domains: vec![], scope: None, new: false }).is_err());
+            assert!(start_secret(&mut SecretCall::default(), "no-such-bot", SecretAsk { names: vec!["GOOD_PW".into()], abouts: vec![], user: None, domains: vec![], scope: None, new: false }).is_err());
             let SecretStart::Opened(card_id, _rx) = ask("GOOD_PW", Some("all"), "github.com").unwrap() else {
                 panic!("a card should open");
             };
@@ -12832,8 +12991,8 @@ fi"#,
             two.values.push(crate::protocol::SecretValue::new("not-asked-for"));
             assert!(answer_secret(&bot, &row.id, two, false).is_err(), "a value for a row the card does not have");
             // Two names with --user, or a name twice, are refused.
-            assert!(start_secret(&bot, SecretAsk { names: vec!["A_PW".into(), "B_PW".into()], abouts: vec![], user: Some("A_ID".into()), domains: vec![], scope: None, new: false }).is_err());
-            assert!(start_secret(&bot, SecretAsk { names: vec!["A_PW".into(), "A_PW".into()], abouts: vec![], user: None, domains: vec![], scope: None, new: false }).is_err());
+            assert!(start_secret(&mut SecretCall::default(), &bot, SecretAsk { names: vec!["A_PW".into(), "B_PW".into()], abouts: vec![], user: Some("A_ID".into()), domains: vec![], scope: None, new: false }).is_err());
+            assert!(start_secret(&mut SecretCall::default(), &bot, SecretAsk { names: vec!["A_PW".into(), "A_PW".into()], abouts: vec![], user: None, domains: vec![], scope: None, new: false }).is_err());
             let mut bad_storage = typed("value-123456", "");
             bad_storage.user_value = None;
             bad_storage.storage = "cloud".into();
@@ -12943,7 +13102,7 @@ fi"#,
             };
             let fill = |tools: Vec<crate::secret_login::Tool>| {
                 let bot = bot.clone();
-                std::thread::spawn(move || confirm_fill_tools(&bot, "github.com", &tools, Instant::now() + card_wait()))
+                std::thread::spawn(move || confirm_fill_tools(&bot, "github.com", &tools, Instant::now() + card_wait(), &mut SecretCall::default()))
             };
             let pick = |row: &str, option: &str| {
                 answer_choice(&bot, row, vec![vec![option.into()]], vec![], vec![], false, vec![], vec![]).unwrap();
@@ -12959,7 +13118,7 @@ fi"#,
             pick(&row.id, "A");
             filling.join().unwrap().unwrap();
             assert_eq!(crate::secret_login::pinned_tools(), tools);
-            confirm_fill_tools(&bot, "github.com", &tools, Instant::now() + card_wait()).unwrap();
+            confirm_fill_tools(&bot, "github.com", &tools, Instant::now() + card_wait(), &mut SecretCall::default()).unwrap();
             assert!(open_card(&bot).is_none(), "asked again about pinned tools");
 
             // The browser changed: asked again, and a no signs in with nothing.
@@ -12977,7 +13136,8 @@ fi"#,
             // Not answered in time: the fill stops, the card stays, and a
             // later yes still pins them.
             TEST_CARD_WAIT.with(|w| w.set(Duration::from_millis(200)));
-            let gave_up = confirm_fill_tools(&bot, "github.com", &changed, Instant::now() + card_wait()).unwrap_err();
+            let gave_up = confirm_fill_tools(&bot, "github.com", &changed, Instant::now() + card_wait(), &mut SecretCall::default())
+                .unwrap_err();
             TEST_CARD_WAIT.with(|w| w.set(Duration::from_secs(10)));
             assert!(gave_up.to_string().contains("has not yet said"), "{gave_up}");
             let row = open_card(&bot).expect("the card closed");
@@ -13027,8 +13187,11 @@ fi"#,
             let ask = |host: &'static str| {
                 let bot = bot.clone();
                 std::thread::spawn(move || {
-                    account_for(&bot, "fill", host, Instant::now() + Duration::from_secs(10))
-                        .map(|a| a.pass_name)
+                    let mut call = SecretCall::default();
+                    let got = account_for(&bot, "fill", host, Instant::now() + Duration::from_secs(10), &mut call)
+                        .map(|a| a.pass_name);
+                    call.told();
+                    got
                 })
             };
             // One account on the site: nothing to ask.
@@ -13076,7 +13239,8 @@ fi"#,
             // stops, the card stays, and a later "always" still counts.
             crate::account_pick::forget(&bot, "pick.example.com").unwrap();
             TEST_CARD_WAIT.with(|w| w.set(Duration::from_millis(200)));
-            let gave_up = account_for(&bot, "git", "pick.example.com", Instant::now() + card_wait()).unwrap_err();
+            let gave_up = account_for(&bot, "git", "pick.example.com", Instant::now() + card_wait(), &mut SecretCall::default())
+                .unwrap_err();
             TEST_CARD_WAIT.with(|w| w.set(Duration::from_secs(10)));
             assert!(gave_up.to_string().contains("has not yet picked"), "{gave_up}");
             pick("A", "B");
@@ -13092,7 +13256,9 @@ fi"#,
             let request = |new: bool| {
                 let bot = bot.clone();
                 std::thread::spawn(move || {
-                    start_secret(
+                    let mut call = SecretCall::default();
+                    let started = start_secret(
+                        &mut call,
                         &bot,
                         SecretAsk {
                             names: vec!["SITE_PW".into()],
@@ -13102,7 +13268,9 @@ fi"#,
                             scope: None,
                             new,
                         },
-                    )
+                    );
+                    call.told();
+                    started
                 })
             };
             let asking = request(false);
@@ -13126,6 +13294,168 @@ fi"#,
             assert!(crate::account_pick::list(&crate::secrets::read_store(|s| s.accounts()))
                 .iter()
                 .all(|p| p.agent != bot));
+        });
+    }
+
+    /// A bot's shell may give up on `crew secret` while its card waits. The
+    /// answer then goes to the bot as a message, once; an answer a command's
+    /// output brought is not said again.
+    #[test]
+    fn a_card_answer_whose_command_is_gone_goes_to_the_bot_once() {
+        paths::testing::with_home("card-left", || {
+            let bot = test_id("cardleft");
+            fake_bot(&bot, "");
+            for stem in ["HOME", "WORK"] {
+                let new = crate::secrets::NewAccount {
+                    domains: vec!["left.example.com".into()],
+                    about: None,
+                    scope: crate::secrets::Scope::Bot(bot.clone()),
+                    storage: crate::secrets::Storage::Saved,
+                    keychain: false,
+                    user_name: Some(format!("{stem}_ID")),
+                    user: stem.to_lowercase(),
+                    pass_name: Some(format!("{stem}_PW")),
+                    pass: Some(zeroize::Zeroizing::new(format!("pw-of-{stem}-9x"))),
+                    agent: None,
+                };
+                crate::secrets::with_store(|s, v| s.put_account(new, None, 0, v)).unwrap();
+            }
+            let open_card = || {
+                crate::transcript::messages(&bot).into_iter().rev().find(|m| {
+                    m.choice
+                        .as_ref()
+                        .is_some_and(|c| c.crew_only && c.state == crate::protocol::ChoiceState::Pending)
+                })
+            };
+            let wait_card = || {
+                eventually(Duration::from_secs(10), "no card", || open_card().is_some());
+                open_card().unwrap()
+            };
+            let pick = |row: &str, answers: &[&str]| {
+                let answers = answers.iter().map(|a| vec![a.to_string()]).collect();
+                answer_choice(&bot, row, answers, vec![], vec![], false, vec![], vec![]).unwrap();
+            };
+            // The answer rows: what the bot was sent as a message.
+            let told = || {
+                crate::transcript::messages(&bot).into_iter().filter(|m| m.answer).map(|m| m.text).collect::<Vec<_>>()
+            };
+            let said = |n: usize| {
+                eventually(Duration::from_secs(10), "the answer never reached the bot", || told().len() >= n);
+                std::thread::sleep(Duration::from_millis(300));
+                assert_eq!(told().len(), n, "{:?}", told());
+            };
+
+            // Over the daemon's socket, as `crew secret` does.
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let _guard = rt.enter();
+            let path = paths::home_dir().join("s.sock");
+            let listener = UnixListener::bind(&path).unwrap();
+            let (stop, _) = tokio::sync::watch::channel(false);
+            rt.spawn(async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    tokio::spawn(handle_client(stream, stop.clone()));
+                }
+            });
+            let send = |req: Request| {
+                let mut conn = std::os::unix::net::UnixStream::connect(&path).unwrap();
+                writeln!(conn, "{}", req.to_line().unwrap()).unwrap();
+                conn
+            };
+            let fill = || Request::SecretRun {
+                agent: bot.clone(),
+                tool: "fill".into(),
+                args: vec!["--url".into(), "https://left.example.com/login".into()],
+                cwd: String::new(),
+                with: None,
+                user: None,
+            };
+            let login = || Request::SecretRequest {
+                agent: bot.clone(),
+                names: vec!["SITE_PW".into()],
+                abouts: vec![],
+                user: Some("SITE_ID".into()),
+                domains: vec!["left.example.com".into()],
+                scope: None,
+                new: false,
+            };
+
+            for (n, request) in [fill(), login()].into_iter().enumerate() {
+                let conn = send(request);
+                let row = wait_card();
+                drop(conn);
+                let card = row.choice.as_ref().unwrap().id.clone();
+                let ask = account_asks().lock().unwrap().get(&card).cloned().unwrap();
+                eventually(Duration::from_secs(5), "a command that is gone waits on", || {
+                    ask.answer.state.lock().unwrap().holding == 0
+                });
+                pick(&row.id, &["B", "A"]);
+                said(n + 1);
+                assert!(told()[n].contains("WORK_PW"), "{:?}", told());
+            }
+
+            // The command is there to say it: no message besides.
+            let conn = send(login());
+            pick(&wait_card().id, &["B", "A"]);
+            conn.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let mut line = String::new();
+            std::io::BufRead::read_line(&mut std::io::BufReader::new(&conn), &mut line).unwrap();
+            assert!(line.contains("WORK_ID and WORK_PW"), "{line}");
+            said(2);
+            drop(conn);
+
+            // Two commands on one card: one gone and one told says nothing
+            // more; both gone says it once.
+            let waiting = |left: Arc<AtomicBool>| {
+                let bot = bot.clone();
+                std::thread::spawn(move || {
+                    let mut call = SecretCall { left, ..Default::default() };
+                    let until = Instant::now() + Duration::from_secs(10);
+                    let got = account_for(&bot, "fill", "left.example.com", until, &mut call);
+                    (got.is_ok(), call)
+                })
+            };
+            let (first, second) = (waiting(Arc::default()), waiting(Arc::default()));
+            let row = wait_card();
+            std::thread::sleep(Duration::from_millis(200));
+            pick(&row.id, &["A", "A"]);
+            let (got, call) = first.join().unwrap();
+            assert!(got);
+            drop(call);
+            let (got, call) = second.join().unwrap();
+            assert!(got);
+            call.told();
+            said(2);
+            let (first, second) = (waiting(Arc::default()), waiting(Arc::default()));
+            let row = wait_card();
+            std::thread::sleep(Duration::from_millis(200));
+            pick(&row.id, &["A", "A"]);
+            drop(first.join().unwrap().1);
+            drop(second.join().unwrap().1);
+            said(3);
+
+            // The card about sign-in tools is waited on the same way.
+            let tools = vec![crate::secret_login::Tool {
+                role: "node".into(),
+                path: PathBuf::from("/opt/node"),
+                hash: "left".into(),
+            }];
+            let left = Arc::new(AtomicBool::new(false));
+            let trusting = {
+                let (bot, tools, left) = (bot.clone(), tools.clone(), left.clone());
+                std::thread::spawn(move || {
+                    let mut call = SecretCall { left, ..Default::default() };
+                    let until = Instant::now() + Duration::from_secs(10);
+                    confirm_fill_tools(&bot, "left.example.com", &tools, until, &mut call)
+                })
+            };
+            let row = wait_card();
+            left.store(true, Ordering::SeqCst);
+            assert!(trusting.join().unwrap().is_err(), "a gone command waits on");
+            said(3);
+            pick(&row.id, &["A"]);
+            said(4);
+            assert_eq!(crate::secret_login::pinned_tools(), tools);
+            remove_agent(&bot).unwrap();
         });
     }
 
