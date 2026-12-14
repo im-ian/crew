@@ -245,8 +245,8 @@ pub fn bases_for(agent: &str, base: Option<&Path>, own: &[PathBuf]) -> Vec<PathB
     for dir in own {
         add(dir.clone());
     }
-    let messages = crate::transcript::messages(agent);
-    for msg in messages.iter().rev().take(RECENT_MESSAGES) {
+    let messages = crate::transcript::last_rows(agent, RECENT_MESSAGES);
+    for msg in messages.iter().rev() {
         for dir in message_dirs(&msg.text, base) {
             add(dir);
         }
