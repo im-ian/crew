@@ -70,6 +70,21 @@ type Hooks = {
   maxOf?: (el: HTMLElement) => number;
 };
 
+/**
+ * One line, the height of the buttons beside it. A tall draft stays in the
+ * field; only the box sits down, so a question card under it can be read.
+ */
+export function foldInput(el: HTMLElement) {
+  const view = el.ownerDocument?.defaultView;
+  const raw = view ? parseFloat(view.getComputedStyle(el).minHeight) : NaN;
+  if (Number.isFinite(raw) && raw > 0) el.style.height = `${raw}px`;
+}
+
+/** The press or the focus landed on a question card. */
+export function focusWentToCard(target: EventTarget | null): boolean {
+  return target instanceof Element && !!target.closest(".choice-card");
+}
+
 /** Size the box to its content, keep its scroll, and keep the caret in view. */
 export function fitInput(el: HTMLElement, hooks: Hooks = {}) {
   const kept = el.scrollTop;
