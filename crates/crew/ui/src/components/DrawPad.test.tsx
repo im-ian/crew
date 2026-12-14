@@ -4,7 +4,7 @@
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { blank, commit, placePicture, redo, undo, type Item } from "../drawModel";
+import { blank, bounds, commit, itemAt, moveItem, placePicture, redo, resizeTo, undo, type Item, type Text } from "../drawModel";
 import { translate } from "../i18n";
 import type { AgentInfo } from "../types";
 import { Composer } from "./Composer";
@@ -107,6 +107,22 @@ function key(k: string, more: KeyboardEventInit = {}) {
   });
 }
 
+function type(value: string) {
+  const box = document.querySelector<HTMLTextAreaElement>(".draw-text-edit")!;
+  const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+  act(() => {
+    set.call(box, value);
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+function boxKey(k: string, more: KeyboardEventInit = {}) {
+  const box = document.querySelector<HTMLTextAreaElement>(".draw-text-edit")!;
+  act(() => {
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...more }));
+  });
+}
+
 function pointer(type: string, x: number, y: number) {
   const ev = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 });
   Object.assign(ev, { pointerId: 1, pointerType: "mouse" });
@@ -139,7 +155,7 @@ const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 const mod = mac ? { metaKey: true } : { ctrlKey: true };
 
 describe("the drawing model", () => {
-  const dot: Item = { kind: "stroke", tool: "pen", color: "#000", width: 2, points: [1, 1] };
+  const dot: Item = { kind: "stroke", id: "dot", tool: "pen", color: "#000", width: 2, points: [1, 1] };
 
   it("steps back and forward through changes, and a new change drops what was undone", () => {
     let h = commit(blank(), { ...blank().now, items: [dot] });
@@ -168,6 +184,36 @@ describe("the drawing model", () => {
     expect(fit.x).toBe(60);
     const small = placePicture(used, 200, 100);
     expect([small.w, small.h]).toEqual([200, 100]);
+  });
+});
+
+describe("picking and moving items", () => {
+  const pen: Item = { kind: "stroke", id: "s", tool: "pen", color: "#000", width: 4, points: [100, 100, 200, 100, 200, 200] };
+  const rub: Item = { kind: "stroke", id: "e", tool: "eraser", color: "#000", width: 28, points: [150, 100, 150, 110] };
+  const arrow: Item = { kind: "arrow", id: "a", color: "#000", width: 4, x1: 400, y1: 400, x2: 500, y2: 500 };
+  const words: Text = { kind: "text", id: "t", text: "hi", color: "#000", size: 32, x: 600, y: 50, w: 40, h: 40 };
+
+  it("finds an item by its line, not the empty space its corners span, and passes over eraser marks", () => {
+    expect(itemAt([pen], 150, 103)?.id).toBe("s");
+    expect(itemAt([pen], 150, 150)).toBeNull();
+    expect(itemAt([pen, rub], 150, 104)?.id).toBe("s");
+    expect(itemAt([arrow], 450, 452)?.id).toBe("a");
+    expect(itemAt([arrow], 450, 480)).toBeNull();
+    expect(itemAt([words], 620, 70)?.id).toBe("t");
+    expect(itemAt([pen, arrow], 1000, 1000)).toBeNull();
+  });
+
+  it("moves a stroke, a shape and words alike, and keeps the box of each", () => {
+    expect(moveItem(pen, 10, 20)).toMatchObject({ points: [110, 120, 210, 120, 210, 220] });
+    expect(moveItem(arrow, -5, 5)).toMatchObject({ x1: 395, y1: 405, x2: 495, y2: 505 });
+    expect(moveItem(words, 1, 2)).toMatchObject({ x: 601, y: 52 });
+    expect(bounds(pen)).toEqual({ x: 98, y: 98, w: 104, h: 104 });
+  });
+
+  it("makes words larger by their corner, keeping their shape", () => {
+    const big = resizeTo(words, 80) as Text;
+    expect(big.size).toBe(64);
+    expect(big.w).toBeGreaterThan(words.w);
   });
 });
 
@@ -241,6 +287,67 @@ describe("DrawPad", () => {
     const file = onAttach.mock.calls[0][0] as File;
     expect(file.type).toBe("image/png");
     expect(file.name).toMatch(/^drawing-\d{8}-\d{6}\.png$/);
+  });
+
+  it("types words where the page is clicked, and Enter puts them on the page", () => {
+    mount(<DrawPad onCancel={() => {}} onAttach={() => {}} />);
+    key("t");
+    expect(tool("text").getAttribute("aria-pressed")).toBe("true");
+    expect(tool("text").title).toBe("텍스트 (T)");
+    pointer("pointerdown", 300, 200);
+    const box = document.querySelector<HTMLTextAreaElement>(".draw-text-edit")!;
+    expect(box).not.toBeNull();
+    expect(document.activeElement).toBe(box);
+    // Letters go to the box, not to the tool keys.
+    key("p");
+    expect(tool("text").getAttribute("aria-pressed")).toBe("true");
+    type("안녕");
+    boxKey("Enter");
+    expect(document.querySelector(".draw-text-edit")).toBeNull();
+    expect(attachButton().disabled).toBe(false);
+    act(() => button("실행 취소").click());
+    expect(attachButton().disabled).toBe(true);
+  });
+
+  it("drops the words being typed on Escape and keeps the pad open", () => {
+    mount(<DrawPad onCancel={() => {}} onAttach={() => {}} />);
+    key("t");
+    pointer("pointerdown", 300, 200);
+    type("draft");
+    boxKey("Escape");
+    expect(document.querySelector(".draw-text-edit")).toBeNull();
+    expect(document.querySelector(".draw-sheet")).not.toBeNull();
+    expect(document.querySelector(".draw-ask")).toBeNull();
+    expect(attachButton().disabled).toBe(true);
+  });
+
+  it("opens placed words again on a double-click with the select tool", () => {
+    mount(<DrawPad onCancel={() => {}} onAttach={() => {}} />);
+    key("t");
+    pointer("pointerdown", 300, 200);
+    type("memo");
+    boxKey("Enter");
+    key("v");
+    act(() => {
+      canvas().dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true, clientX: 305, clientY: 200 }));
+    });
+    expect(document.querySelector<HTMLTextAreaElement>(".draw-text-edit")?.value).toBe("memo");
+  });
+
+  it("moves a drawn line with the select tool as one step, and Delete takes it off", () => {
+    mount(<DrawPad onCancel={() => {}} onAttach={() => {}} />);
+    stroke([100, 100], [200, 100]);
+    key("v");
+    stroke([150, 100], [150, 200]);
+    // The move is a step of its own: undoing it leaves the line.
+    act(() => button("실행 취소").click());
+    expect(attachButton().disabled).toBe(false);
+    act(() => button("다시 실행").click());
+    // Picked again where it went, and removed.
+    pointer("pointerdown", 150, 200);
+    pointer("pointerup", 150, 200);
+    key("Delete");
+    expect(attachButton().disabled).toBe(true);
   });
 
   it("closes at once when nothing is drawn, and asks before throwing a drawing away", () => {
