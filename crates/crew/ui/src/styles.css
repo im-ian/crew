@@ -11527,8 +11527,3 @@ html.is-away .avatar-face.is-success,
 html.is-away .wait-chip.is-leaving {
   animation-play-state: running !important;
 }
-/* The held answer's ring rests too; AnswerHold draws it anew at the right place
-   when the window is back. */
-html.is-away .choice-hold-ring {
-  animation-play-state: paused;
-}
