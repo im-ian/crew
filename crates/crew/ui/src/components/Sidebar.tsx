@@ -1329,6 +1329,8 @@ function SidebarView({
       <div className="search-row" data-tauri-drag-region="deep">
         {/* A folded rail keeps the field in the tree so ⌘F can still reach
             it; focusing it opens the rail. */}
+        <label className="search-field rail-search">
+        <Search size={14} />
         <input
           ref={searchRef}
           className="search"
@@ -1351,6 +1353,7 @@ function SidebarView({
             if (folded) setFolded(false, true);
           }}
         />
+        </label>
         {folded ? (
           <button
             type="button"
@@ -1358,7 +1361,8 @@ function SidebarView({
             title={t("sidebar.searchTitle")}
             aria-label={t("sidebar.search")}
             onClick={(e) =>
-              e.currentTarget.parentElement
+              e.currentTarget
+                .closest(".search-row")
                 ?.querySelector<HTMLInputElement>(".search")
                 ?.focus()
             }

@@ -298,10 +298,11 @@ export function ArchivePane({
           </button>
         ))}
       </div>
-      <label className="archive-search">
-        <Search size={15} />
+      <label className="search-field archive-search">
+        <Search size={14} />
         <input
-          className="textin"
+          type="search"
+          aria-label={t("archive.search")}
           placeholder={t("archive.search")}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
