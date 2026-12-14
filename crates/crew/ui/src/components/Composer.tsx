@@ -278,7 +278,9 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     if (composing.current) return;
     const ctx = caretTextContext(inputRef.current);
     if (!ctx) {
+      // An emptied field leaves the caret outside any text: no word to finish.
       setMention(null);
+      setSlash(null);
       return;
     }
     const before = ctx.node.textContent?.slice(0, ctx.offset) ?? "";
@@ -1014,7 +1016,11 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
             if (queuePick) onQueuePick?.(null);
           }}
           onClick={scanMention}
-          onKeyUp={scanMention}
+          onKeyUp={(e) => {
+            // The Escape that shut a list must not scan it open again.
+            if (e.key !== "Escape") scanMention();
+          }}
+          onBlur={() => setSlash(null)}
           onCompositionStart={() => {
             composing.current = true;
             // The placeholder goes as the first letter starts, not a frame

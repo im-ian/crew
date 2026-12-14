@@ -11378,6 +11378,25 @@ textarea.answer-long {
   cursor: crosshair;
 }
 .draw-canvas.is-select { cursor: default; }
+.draw-canvas.is-text { cursor: text; }
+/* Words being typed, in place and at the size they will have on the page:
+   no box of their own, only a dashed edge to show where they go. */
+.draw-text-edit {
+  position: absolute;
+  box-sizing: content-box;
+  min-width: 1em;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: 1px dashed #0b84f3;
+  outline-offset: 3px;
+  border-radius: 0;
+  background: transparent;
+  resize: none;
+  overflow: hidden;
+  white-space: pre;
+  caret-color: currentColor;
+}
 .draw-empty {
   position: absolute;
   inset: 0;
