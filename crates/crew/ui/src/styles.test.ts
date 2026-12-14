@@ -12,6 +12,15 @@ const source = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
  * the phone got the desktop layout. Comments and strings are skipped.
  */
 describe("styles.css", () => {
+  it("sets every tab row and segment in the same well", () => {
+    const rule = (sel: string) => source.match(new RegExp(`^\\${sel} \\{[^}]*\\}`, "m"))?.[0] ?? "";
+    for (const sel of [".seg", ".pane-tabs", ".vault-tabs"]) {
+      expect(rule(sel), sel).toContain("background: var(--track);");
+      expect(rule(sel), sel).toContain("1px solid var(--track-line)");
+    }
+    expect(rule(".settings-nav")).toContain("background: var(--track-deep);");
+  });
+
   it("closes every block it opens", () => {
     const css = source
       .replace(/\/\*[\s\S]*?\*\//g, "")
