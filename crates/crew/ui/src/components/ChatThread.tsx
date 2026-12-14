@@ -71,7 +71,8 @@ import {
 } from "../choiceView";
 import { routineSwitchName } from "../routineNote";
 import { queueActions, userLineAppearance } from "../sendGate";
-import { isSelfMentionDelivery, mentionRuns, mentionText } from "../mentions";
+import { isSelfMentionDelivery, mentionRuns, mentionText, sameMentionAgents } from "../mentions";
+import { memoHandlers, sameFields, useKept } from "../memoProps";
 import { AnswerField, drawsKind, fieldReady } from "./AnswerField";
 import { OptionPick, SEARCH_OVER } from "./AnswerPicks";
 import { fieldAnswer, readAnswer } from "../answerKinds";
@@ -164,6 +165,8 @@ function indexOfRow(list: readonly ThreadRow[], id: string | null | undefined): 
   return list.findIndex((row) => rowHas(row, id));
 }
 
+const NO_ROWS: ThreadRow[] = [];
+
 /** One empty list, so a hint is not parsed again on every render. */
 const NO_AGENTS: AgentInfo[] = [];
 
@@ -171,6 +174,8 @@ const NO_AGENTS: AgentInfo[] = [];
 function isPinned(row: ThreadRow): boolean {
   return row.kind === "msg" && !!row.msg.queued;
 }
+
+export const ChatThread = memoHandlers(ChatThreadView);
 
 function MsgSlot({
   id,
@@ -293,7 +298,7 @@ type Props = {
   split?: boolean;
 };
 
-export function ChatThread({
+function ChatThreadView({
   messages,
   agents,
   selected,
@@ -346,12 +351,15 @@ export function ChatThread({
   const settledRef = useRef(false);
   // The reader has taken the scroll over: stop putting the divider back.
   const movedRef = useRef(false);
-  const visible = visibleMessages(messages, showTools, selected);
-  const all = threadRows(visible, agents);
+  // Rows and their clock lines are remade when lines change, not on each
+  // preview a working bot writes: which lines are a teammate's needs only ids.
+  const faces = useKept(agents, sameMentionAgents);
+  const visible = useMemo(() => visibleMessages(messages, showTools, selected), [messages, showTools, selected]);
+  const all = useMemo(() => threadRows(visible, faces), [visible, faces]);
   // A bot that has only talked with other bots has no conversation here: the
   // thread stays empty, and its side chat opens beside it (`sideOnlyPeer`).
   const direct = all.some((row) => row.kind === "msg" || row.kind === "files");
-  const rows = direct ? all : [];
+  const rows = direct ? all : NO_ROWS;
   // Work another bot asked for runs in the exchange with it; its run in the
   // thread says so, with the newest line, on the last run with that bot.
   const asked = askedWork(messages, currentAgent?.status === "working");
@@ -365,7 +373,9 @@ export function ChatThread({
       )
     : undefined;
   // Keyed by row id, not by index: a filter or an inserted row would slide a
-  // parallel array and stamp the wrong stretch.
+  // parallel array and stamp the wrong stretch. A clock line names its day, so
+  // it is remade when the day turns.
+  const day = new Date().toDateString();
   const clocks = useMemo(() => {
     const stamps = rows.map(momentStamp);
     const labels = clockLabels(stamps, locale);
@@ -374,7 +384,7 @@ export function ChatThread({
       if (labels[i]) map.set(rowKey(row), { ts: stamps[i], label: labels[i] });
     });
     return map;
-  }, [rows, locale]);
+  }, [rows, locale, day]);
   const openAgent =
     onSelectAgent &&
     ((id: string) => {
@@ -1761,7 +1771,7 @@ function useDotsLeave(caret: boolean): {
   };
 }
 
-function Incoming({
+function IncomingView({
   message: m,
   agent,
   who,
@@ -2006,6 +2016,19 @@ function Incoming({
     </div>
   );
 }
+
+/** What a balloon draws of its bot: not the preview or time that change while it works. */
+function sameSpeaker(a: AgentInfo | null, b: AgentInfo | null): boolean {
+  if (!a || !b) return a === b;
+  return sameMentionAgents([a], [b]) && a.status === b.status && a.work_dir === b.work_dir && a.cwd === b.cwd;
+}
+
+const Incoming = memoHandlers(IncomingView, {
+  message: sameFields,
+  agent: sameSpeaker,
+  // A question card lists the bots it can be handed to, with their state.
+  agents: (a, b, props) => (props.message.choice ? a === b : sameMentionAgents(a, b)),
+});
 
 function NoteGroup({
   items,

@@ -22,7 +22,9 @@ import {
 } from "../groups";
 import type { AgentInfo, ArchivedGroup, Group, Kind, RemoteInfo, SearchHit } from "../types";
 import { listStamp } from "../clock";
-import { mentionRuns, mentionText } from "../mentions";
+import { mentionRuns, mentionText, sameMentionAgents } from "../mentions";
+import { memoHandlers } from "../memoProps";
+import { sameValue } from "../stableList";
 import { foldsAt, numberDuplicateNames, RAIL_FOLDED } from "../rail";
 import {
   isOnline,
@@ -490,7 +492,7 @@ function orderItems(items: RailItem[], order: string[], locale: string): RailIte
   return out.concat(rest);
 }
 
-export function Sidebar({
+function SidebarView({
   agents,
   remotes = [],
   archived = [],
@@ -539,6 +541,7 @@ export function Sidebar({
   // Rows move with a mouse; a finger only scrolls the rail (beginDrag).
   const touch = useTouch();
   const { locale } = useLocale();
+  const day = new Date().toDateString();
   // Rebuilding the list numbers every duplicate name and re-sorts each group;
   // a drag re-renders this on every pointermove and none of it can change.
   // Where routers and their bots sit is this PC's, so it is kept here.
@@ -1099,6 +1102,7 @@ export function Sidebar({
     const lead = groupLead(group);
     const row = (item: RailItem) => (
       <ItemRow
+        day={day}
         key={item.key}
         item={item}
         compact={folded}
@@ -1197,6 +1201,7 @@ export function Sidebar({
         data-rail-section={item.key}
       >
         <ItemRow
+          day={day}
           item={item}
           compact={folded}
           agents={agents}
@@ -1233,6 +1238,7 @@ export function Sidebar({
       >
         {ungroupedItems.map((item) => (
           <ItemRow
+            day={day}
             key={item.key}
             item={item}
             compact={folded}
@@ -1291,6 +1297,7 @@ export function Sidebar({
         {hidden ? null : items.length ? (
           items.map((item) => (
             <ItemRow
+              day={day}
               key={item.key}
               item={item}
               compact={folded}
@@ -1510,6 +1517,7 @@ export function Sidebar({
                   </div>
                 ) : (
                   <ItemRow
+                    day={day}
                     item={drag.kind === "item" ? drag.item : looseByKey.get(drag.key)!}
                     agents={agents}
                     compact={folded}
@@ -1528,6 +1536,26 @@ export function Sidebar({
     </aside>
   );
 }
+
+export const Sidebar = memoHandlers(SidebarView);
+
+/** Two rows of one bot that draw the same line. */
+function sameItem(a: RailItem, b: RailItem): boolean {
+  return (
+    a.key === b.key &&
+    a.name === b.name &&
+    a.preview === b.preview &&
+    a.ordinal === b.ordinal &&
+    sameValue(a.agent, b.agent)
+  );
+}
+
+// A working bot's preview and time change many times a second: only its own row draws again.
+export const ItemRow = memoHandlers(ItemRowView, {
+  item: sameItem,
+  // A row reads the other bots for their names and faces; one that waits reads their state too.
+  agents: (a, b, row) => (waitingList(row.item.agent).length ? a === b : sameMentionAgents(a, b)),
+});
 
 function GroupHead({
   group,
@@ -1778,7 +1806,7 @@ function SearchHitRow({
   );
 }
 
-export function ItemRow({
+function ItemRowView({
   item,
   agents,
   compact,
@@ -1791,6 +1819,7 @@ export function ItemRow({
   renaming,
   represents = [],
   lead = false,
+  day: _day,
   onSelect,
   onContextMenu,
   onPointerDown,
@@ -1804,6 +1833,8 @@ export function ItemRow({
   represents?: string[];
   /** Leads its sidebar group: a star on the face. */
   lead?: boolean;
+  /** Today's date: a row drawn yesterday says its time anew. */
+  day?: string;
   /** The folded rail: the face alone, the name on hover. */
   compact?: boolean;
   active?: boolean;
