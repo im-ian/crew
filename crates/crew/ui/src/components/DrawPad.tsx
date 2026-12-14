@@ -2,20 +2,30 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPoi
 import { createPortal } from "react-dom";
 import {
   blank,
+  bounds,
   COLORS,
   commit,
-  pictureAt,
+  FONT,
+  itemAt,
+  LINE_HEIGHT,
+  measureText,
+  moveItem,
   placePicture,
   redo,
   removeItem,
   render,
   replaceItem,
+  resizable,
+  resizeTo,
+  TEXT_SIZES,
   touched,
+  uid,
   undo,
   WIDTHS,
   type History,
   type Item,
   type Picture,
+  type Text,
   type Tool,
 } from "../drawModel";
 import {
@@ -29,6 +39,7 @@ import {
   Redo2,
   Square,
   Trash2,
+  Type,
   Undo2,
   X,
 } from "../icons";
@@ -44,6 +55,7 @@ const TOOLS: { id: Tool; key: string; label: MessageKey; icon: typeof Pencil }[]
   { id: "arrow", key: "a", label: "draw.tool.arrow", icon: ArrowUpRight },
   { id: "rect", key: "r", label: "draw.tool.rect", icon: Square },
   { id: "ellipse", key: "o", label: "draw.tool.ellipse", icon: Circle },
+  { id: "text", key: "t", label: "draw.tool.text", icon: Type },
 ];
 
 const SIZE_LABELS: MessageKey[] = ["draw.size.thin", "draw.size.medium", "draw.size.thick"];
@@ -56,7 +68,7 @@ const COLOR_LABELS: Record<(typeof COLORS)[number]["id"], MessageKey> = {
   purple: "draw.color.purple",
 };
 
-/** The handle that resizes a picture, in screen pixels. */
+/** The handle that resizes a picture or words, in screen pixels. */
 const HANDLE = 14;
 /** The largest side of the attached PNG. */
 const EXPORT_MAX = 3200;
@@ -88,8 +100,11 @@ function stamp(d = new Date()): string {
 
 type Drag =
   | { kind: "ink"; item: Item }
-  | { kind: "move"; pic: Picture; dx: number; dy: number; moved: Picture }
-  | { kind: "resize"; pic: Picture; moved: Picture };
+  | { kind: "move"; item: Item; x: number; y: number; moved: Item }
+  | { kind: "resize"; item: Picture | Text; moved: Item };
+
+/** Words being typed: new ones (no id) or ones on the page being changed. */
+type Editing = { id: string | null; x: number; y: number; text: string; color: string; size: number };
 
 /**
  * The drawing pad: a white page to sketch on, with pictures pasted or dropped
@@ -108,6 +123,11 @@ export function DrawPad({ onCancel, onAttach }: { onCancel: () => void; onAttach
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [dropping, setDropping] = useState(false);
+  const [editing, setEditing] = useState<Editing | null>(null);
+  const editingRef = useRef<Editing | null>(null);
+  editingRef.current = editing;
+  const textBox = useRef<HTMLTextAreaElement>(null);
+  const [scale, setScale] = useState(1);
   const canvas = useRef<HTMLCanvasElement>(null);
   const ink = useRef<HTMLCanvasElement | null>(null);
   const pictures = useRef(new Map<string, HTMLImageElement>());
@@ -131,24 +151,30 @@ export function DrawPad({ onCancel, onAttach }: { onCancel: () => void; onAttach
     const d = drag.current;
     let items = page.items;
     if (d?.kind === "ink") items = [...items, d.item];
-    else if (d) items = items.map((it) => (it.kind === "image" && it.id === d.pic.id ? d.moved : it));
+    else if (d) items = items.map((it) => (it.id === d.item.id ? d.moved : it));
+    // Words being changed show in their box, not twice.
+    if (editing?.id) items = items.filter((it) => it.id !== editing.id);
     render(ctx, { ...page, items }, pictures.current, ink.current.getContext("2d"));
-    const sel = items.find((it): it is Picture => it.kind === "image" && it.id === selected);
+    const sel = items.find((it) => it.id === selected);
     if (sel && tool === "select") {
       const unit = page.w / (el.getBoundingClientRect().width || page.w);
+      const b = bounds(sel);
+      const pad = 4 * unit;
       ctx.save();
       ctx.strokeStyle = "#0b84f3";
       ctx.lineWidth = 2 * unit;
       ctx.setLineDash([6 * unit, 4 * unit]);
-      ctx.strokeRect(sel.x, sel.y, sel.w, sel.h);
+      ctx.strokeRect(b.x - pad, b.y - pad, b.w + pad * 2, b.h + pad * 2);
       ctx.setLineDash([]);
-      ctx.fillStyle = "#ffffff";
-      const hs = HANDLE * unit;
-      ctx.fillRect(sel.x + sel.w - hs / 2, sel.y + sel.h - hs / 2, hs, hs);
-      ctx.strokeRect(sel.x + sel.w - hs / 2, sel.y + sel.h - hs / 2, hs, hs);
+      if (resizable(sel)) {
+        ctx.fillStyle = "#ffffff";
+        const hs = HANDLE * unit;
+        ctx.fillRect(b.x + b.w - hs / 2, b.y + b.h - hs / 2, hs, hs);
+        ctx.strokeRect(b.x + b.w - hs / 2, b.y + b.h - hs / 2, hs, hs);
+      }
       ctx.restore();
     }
-  }, [page, selected, tool]);
+  }, [page, selected, tool, editing]);
 
   useEffect(paint);
 
@@ -160,7 +186,7 @@ export function DrawPad({ onCancel, onAttach }: { onCancel: () => void; onAttach
       try {
         const src = await readAsDataUrl(file);
         const img = await loadImage(src);
-        const id = `pic-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const id = uid("pic");
         pictures.current.set(id, img);
         setHistory((h) => {
           const at = placePicture(h.now, img.naturalWidth || img.width, img.naturalHeight || img.height);
@@ -192,7 +218,8 @@ export function DrawPad({ onCancel, onAttach }: { onCancel: () => void; onAttach
   }, []);
   {
     const onKey = (e: KeyboardEvent) => {
-      if (e.isComposing) return;
+      // The box being typed in keeps its own keys.
+      if (e.isComposing || editingRef.current) return;
       const mod = mac ? e.metaKey : e.ctrlKey;
       if (asking) {
         if (e.key === "Escape") {
@@ -237,12 +264,54 @@ export function DrawPad({ onCancel, onAttach }: { onCancel: () => void; onAttach
     };
     const onPaste = (e: ClipboardEvent) => {
       const files = Array.from(e.clipboardData?.files ?? []).filter((f) => f.type.startsWith("image/"));
+      // Words pasted into the box being typed in stay words.
+      if (editingRef.current && !files.length) return;
       e.preventDefault();
       e.stopPropagation();
       if (files.length) void addPictures(files);
     };
     keys.current = { key: onKey, paste: onPaste };
   }
+
+  function startEditing(next: Editing, at: HTMLCanvasElement) {
+    setScale((at.getBoundingClientRect().width || page.w) / page.w);
+    setSelected(next.id);
+    setEditing(next);
+  }
+
+  /** Puts the typed words on the page (or takes them off, emptied). */
+  function finishEditing() {
+    const ed = editingRef.current;
+    if (!ed) return;
+    editingRef.current = null;
+    setEditing(null);
+    const text = ed.text.replace(/\s+$/, "");
+    if (!text) {
+      if (ed.id) {
+        const id = ed.id;
+        apply((h) => commit(h, removeItem(h.now, id)));
+      }
+      setSelected(null);
+      return;
+    }
+    const item: Text = { kind: "text", id: ed.id ?? uid("text"), text, color: ed.color, size: ed.size, x: ed.x, y: ed.y, ...measureText(text, ed.size) };
+    apply((h) => commit(h, ed.id ? replaceItem(h.now, item) : { ...h.now, items: [...h.now.items, item] }));
+    setSelected(item.id);
+  }
+
+  function cancelEditing() {
+    editingRef.current = null;
+    setEditing(null);
+  }
+
+  useEffect(() => {
+    if (!editing) return;
+    const el = textBox.current;
+    if (el && document.activeElement !== el) {
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    }
+  }, [editing]);
 
   function close() {
     if (touched(history)) setAsking(true);
@@ -260,18 +329,36 @@ export function DrawPad({ onCancel, onAttach }: { onCancel: () => void; onAttach
     if (e.button !== 0 && e.pointerType === "mouse") return;
     e.currentTarget.setPointerCapture?.(e.pointerId);
     const [x, y] = point(e);
+    // A click away from the words being typed puts them down, and does no more.
+    if (editingRef.current) {
+      e.preventDefault();
+      finishEditing();
+      return;
+    }
+    const r = e.currentTarget.getBoundingClientRect();
+    const unit = page.w / (r.width || page.w);
     if (tool === "select") {
-      const r = e.currentTarget.getBoundingClientRect();
-      const unit = page.w / (r.width || page.w);
-      const sel = page.items.find((it): it is Picture => it.kind === "image" && it.id === selected);
+      const sel = page.items.find((it) => it.id === selected);
       const hs = HANDLE * unit;
-      if (sel && Math.abs(x - (sel.x + sel.w)) <= hs && Math.abs(y - (sel.y + sel.h)) <= hs) {
-        drag.current = { kind: "resize", pic: sel, moved: sel };
-        return;
+      if (sel && resizable(sel)) {
+        const b = bounds(sel);
+        if (Math.abs(x - (b.x + b.w)) <= hs && Math.abs(y - (b.y + b.h)) <= hs) {
+          drag.current = { kind: "resize", item: sel, moved: sel };
+          return;
+        }
       }
-      const hit = pictureAt(page.items, x, y);
+      const hit = itemAt(page.items, x, y, 6 * unit);
       setSelected(hit?.id ?? null);
-      if (hit) drag.current = { kind: "move", pic: hit, dx: x - hit.x, dy: y - hit.y, moved: hit };
+      if (hit) drag.current = { kind: "move", item: hit, x, y, moved: hit };
+      redraw((n) => n + 1);
+      return;
+    }
+    if (tool === "text") {
+      // On words: change them. Elsewhere: new words where the click was.
+      e.preventDefault();
+      const hit = itemAt(page.items, x, y, 4 * unit);
+      if (hit?.kind === "text") startEditing({ id: hit.id, x: hit.x, y: hit.y, text: hit.text, color: hit.color, size: hit.size }, e.currentTarget);
+      else startEditing({ id: null, x, y: y - (TEXT_SIZES[size] * LINE_HEIGHT) / 2, text: "", color, size: TEXT_SIZES[size] }, e.currentTarget);
       return;
     }
     setSelected(null);
@@ -280,6 +367,7 @@ export function DrawPad({ onCancel, onAttach }: { onCancel: () => void; onAttach
         kind: "ink",
         item: {
           kind: "stroke",
+          id: uid("ink"),
           tool,
           color: tool === "highlighter" ? highlight : color,
           width: WIDTHS[tool][size],
@@ -287,7 +375,7 @@ export function DrawPad({ onCancel, onAttach }: { onCancel: () => void; onAttach
         },
       };
     } else {
-      drag.current = { kind: "ink", item: { kind: tool, color, width: WIDTHS.pen[size], x1: x, y1: y, x2: x, y2: y } };
+      drag.current = { kind: "ink", item: { kind: tool, id: uid("ink"), color, width: WIDTHS.pen[size], x1: x, y1: y, x2: x, y2: y } };
     }
     redraw((n) => n + 1);
   }
@@ -299,7 +387,7 @@ export function DrawPad({ onCancel, onAttach }: { onCancel: () => void; onAttach
     if (d.kind === "ink") {
       const it = d.item;
       if (it.kind === "stroke") it.points.push(x, y);
-      else if (it.kind !== "image") {
+      else if (it.kind !== "image" && it.kind !== "text") {
         let x2 = x;
         let y2 = y;
         // Shift: a straight line keeps to 45°, a box is square.
@@ -321,11 +409,10 @@ export function DrawPad({ onCancel, onAttach }: { onCancel: () => void; onAttach
         it.y2 = y2;
       }
     } else if (d.kind === "move") {
-      d.moved = { ...d.pic, x: Math.round(x - d.dx), y: Math.round(y - d.dy) };
+      d.moved = moveItem(d.item, Math.round(x - d.x), Math.round(y - d.y));
     } else {
-      // Keeps the picture's shape.
-      const w = Math.max(24, x - d.pic.x);
-      d.moved = { ...d.pic, w: Math.round(w), h: Math.round((w * d.pic.h) / d.pic.w) };
+      // Keeps the shape: a picture's sides, or words' size.
+      d.moved = resizeTo(d.item, x - d.item.x);
     }
     redraw((n) => n + 1);
   }
@@ -336,11 +423,12 @@ export function DrawPad({ onCancel, onAttach }: { onCancel: () => void; onAttach
     if (!d) return;
     if (d.kind === "ink") {
       const it = d.item;
-      const empty = it.kind !== "stroke" && it.kind !== "image" && Math.hypot(it.x2 - it.x1, it.y2 - it.y1) < 2;
+      const empty =
+        it.kind !== "stroke" && it.kind !== "image" && it.kind !== "text" && Math.hypot(it.x2 - it.x1, it.y2 - it.y1) < 2;
       if (!empty) apply((h) => commit(h, { ...h.now, items: [...h.now.items, it] }));
-    } else if (d.moved !== d.pic) {
+    } else if (d.moved !== d.item) {
       const moved = d.moved;
-      apply((h) => commit(h, replaceItem(h.now, moved.id, moved)));
+      apply((h) => commit(h, replaceItem(h.now, moved)));
     }
     redraw((n) => n + 1);
   }
@@ -375,7 +463,7 @@ export function DrawPad({ onCancel, onAttach }: { onCancel: () => void; onAttach
   const undoKey = mac ? "⌘Z" : "Ctrl+Z";
   const redoKey = mac ? "⇧⌘Z" : "Ctrl+Y";
   const inkTool = tool === "pen" || tool === "highlighter" || tool === "eraser";
-  const sizeOf = inkTool ? WIDTHS[tool] : WIDTHS.pen;
+  const sizeOf = inkTool ? WIDTHS[tool] : tool === "text" ? TEXT_SIZES : WIDTHS.pen;
   const shownColor = tool === "highlighter" ? highlight : color;
   const pickColor = (v: string) => (tool === "highlighter" ? setHighlight(v) : setColor(v));
 
@@ -510,8 +598,54 @@ export function DrawPad({ onCancel, onAttach }: { onCancel: () => void; onAttach
               onPointerMove={onMove}
               onPointerUp={onUp}
               onPointerCancel={onUp}
+              onDoubleClick={(e) => {
+                // Double-click words with the select tool to change them.
+                if (tool !== "select" || editingRef.current) return;
+                const [x, y] = point(e as unknown as ReactPointerEvent<HTMLCanvasElement>);
+                const unit = page.w / (e.currentTarget.getBoundingClientRect().width || page.w);
+                const hit = itemAt(page.items, x, y, 4 * unit);
+                if (hit?.kind === "text") startEditing({ id: hit.id, x: hit.x, y: hit.y, text: hit.text, color: hit.color, size: hit.size }, e.currentTarget);
+              }}
             />
-            {!page.items.length && !drag.current ? <p className="draw-empty">{t("draw.empty")}</p> : null}
+            {editing ? (
+              <textarea
+                ref={textBox}
+                className="draw-text-edit"
+                aria-label={t("draw.text.label")}
+                rows={1}
+                value={editing.text}
+                spellCheck={false}
+                style={{
+                  left: `${(editing.x / page.w) * 100}%`,
+                  top: `${(editing.y / page.h) * 100}%`,
+                  maxWidth: `${((page.w - editing.x) / page.w) * 100}%`,
+                  fontSize: editing.size * scale,
+                  lineHeight: LINE_HEIGHT,
+                  fontFamily: FONT,
+                  color: editing.color,
+                  // The words' measured box, an em wider for the caret.
+                  width: (measureText(editing.text || " ", editing.size).w + editing.size) * scale,
+                  height: measureText(editing.text || " ", editing.size).h * scale,
+                }}
+                onChange={(e) => {
+                  const text = e.target.value;
+                  setEditing((ed) => (ed ? { ...ed, text } : ed));
+                }}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) return;
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    finishEditing();
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    cancelEditing();
+                  }
+                }}
+                onBlur={finishEditing}
+              />
+            ) : null}
+            {!page.items.length && !drag.current && !editing ? <p className="draw-empty">{t("draw.empty")}</p> : null}
           </div>
         </div>
         <div className="draw-foot">
