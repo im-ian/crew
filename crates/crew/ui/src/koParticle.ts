@@ -14,3 +14,18 @@ export function koTopic(name: string): string {
   if (/[013678bcdgklmnptx]$/i.test(last)) return word + "은";
   return word + "는";
 }
+
+/**
+ * "설계자와", "디자인팀과": the "with" particle that follows a name. It goes by
+ * the last thing read aloud, so trailing emoji and punctuation are skipped
+ * ("민준 🎨" → 과); a name with no letter or digit takes "와(과)". Latin letters
+ * and digits go by how the end is read in Korean: a final d or x is read with
+ * a vowel (클라우드, 코덱스), so both take 와.
+ */
+export function koAnd(name: string): "과" | "와" | "와(과)" {
+  const last = name.replace(/[^\p{L}\p{N}]+$/u, "").slice(-1);
+  if (!last) return "와(과)";
+  const code = last.charCodeAt(0);
+  if (code >= 0xac00 && code <= 0xd7a3) return (code - 0xac00) % 28 ? "과" : "와";
+  return /[013678bcgklmnpt]/i.test(last) ? "과" : "와";
+}

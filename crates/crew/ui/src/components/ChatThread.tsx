@@ -15,6 +15,7 @@ import {
 } from "react";
 import { ARRIVE_MS, OPEN_SLACK_MS, playArrive, useArriving } from "../arrive";
 import { useLocale, useT } from "../LocaleContext";
+import { koAnd } from "../koParticle";
 import { useBotLabel, useLabelGroups } from "../BotLabelContext";
 import type { MessageKey, TFn } from "../i18n";
 import { pictureQuote, type ReplyTarget } from "../reply";
@@ -36,6 +37,7 @@ import {
   dotsAfter,
   momentStamp,
   notePeers,
+  type NotePeer,
   oneCompactNote,
   rowTs,
   runPeer,
@@ -2029,6 +2031,7 @@ function NoteGroup({
 }) {
   const t = useT();
   const labelOf = useBotLabel();
+  const { locale } = useLocale();
   const [open, setOpen] = useState(false);
   const hit = items.some((m) => m.id === highlightId);
   const groups = notePeers(items, agents);
@@ -2039,10 +2042,12 @@ function NoteGroup({
   const show = (foldsHere && open) || hit;
   if (groups.length === 0) return null;
 
-  // The whole chip is one button: the count, the face and the name all open
-  // that bot's side chat. Going to the bot itself is the sidebar's job.
-  const stacked = groups.length > 1;
-  function chip(peerId: string, msgs: ChatMessage[]) {
+  // The row reads as one sentence with a chip per bot in it: "설계자, 개발자와
+  // 대화했어요", "Talked with 설계자 and 개발자". Each chip opens that bot's side
+  // chat; going to the bot itself is the sidebar's job. How many messages a
+  // chip holds is in its tooltip.
+  const [lead, tail] = t("thread.talkedWith").split("{names}").map((s) => s.trimEnd());
+  function chip({ peerId, msgs }: NotePeer, index: number) {
     const agent = agents.find((a) => a.id === peerId) ?? null;
     const side =
       onPeek && !peerId.startsWith("#")
@@ -2051,24 +2056,32 @@ function NoteGroup({
     const peeking = peekFocus === msgs[0].id;
     const who = displayWho(peerId, agent, t, labelOf);
     const count = t("thread.noteRun", { n: msgs.length });
+    const last = index === groups.length - 1;
+    // Korean puts a comma after every name but the last; English says "and"
+    // before the last one instead.
+    const before = index === 0 ? lead : last && locale === "en" ? t("thread.talkedAnd") : "";
+    const after = last
+      ? (locale === "ko" ? koAnd(who) : "") + tail
+      : locale === "en" && index === groups.length - 2 ? "" : ",";
     return (
-      <button
-        type="button"
-        key={peerId}
-        className={"note-run-head" + (peeking ? " is-peeking" : "")}
-        aria-expanded={side ? peeking : show}
-        aria-label={count + ", " + who}
-        title={who}
-        onClick={side ?? (() => setOpen((v) => !v))}
-      >
-        <ChevronDown className="note-caret" size={12} />
-        <span className="note-run-count">{stacked ? msgs.length : count}</span>
-        <WhoLabel
-          agent={agent ?? subagentFace(peerId, t)}
-          who={who}
-          fallbackId={peerId}
-        />
-      </button>
+      <span key={peerId} className="note-run-item">
+        {before ? <span className="note-run-word is-before">{before}</span> : null}
+        <button
+          type="button"
+          className={"note-run-head" + (peeking ? " is-peeking" : "")}
+          aria-expanded={side ? peeking : show}
+          aria-label={who + ", " + count}
+          title={who + " · " + count}
+          onClick={side ?? (() => setOpen((v) => !v))}
+        >
+          <WhoLabel
+            agent={agent ?? subagentFace(peerId, t)}
+            who={who}
+            fallbackId={peerId}
+          />
+        </button>
+        {after ? <span className="note-run-word">{after}</span> : null}
+      </span>
     );
   }
 
@@ -2087,18 +2100,12 @@ function NoteGroup({
         labelOf,
       )
     : "";
-  // One bot keeps the old chip. Several bots share the phrase and stack one
-  // under another, each chip opening that bot's side chat. A room has none,
-  // so its chip unfolds the whole run here. The list and the first chip stay
-  // mounted when a second bot joins, so focus and an open note survive it.
+  // The list and the first chip stay mounted when a second bot joins, so focus
+  // and an open note survive it. A room has no side chat, so its chip unfolds
+  // the whole run here.
   return (
     <div className={"note-run" + (queued ? " queued" : "")}>
-      <div className={"note-run-list" + (stacked ? " is-stacked" : "")}>
-        {stacked ? (
-          <span className="note-run-label">{t("thread.notePeers")}</span>
-        ) : null}
-        {groups.map((g) => chip(g.peerId, g.msgs))}
-      </div>
+      <div className="note-run-list">{groups.map(chip)}</div>
       {live !== undefined && liveGroup ? (
         <button
           type="button"
