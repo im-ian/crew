@@ -42,8 +42,14 @@ use crate::paths;
 static PREPARE: Mutex<()> = Mutex::new(());
 
 /// A per-bot `target/` written this recently is still in use, even when the
-/// bot already looks idle. Long enough for cargo to take its lock.
+/// bot already looks idle. Cargo drops `.cargo-lock` between two commands.
+/// A bot still waiting on background work is busy and is not judged here.
 const BUILD_CACHE_GRACE: Duration = Duration::from_secs(2 * 60);
+
+/// How far under a build directory a recent write still counts. Cargo puts
+/// the files at `debug/deps/<crate>` and `debug/.fingerprint/<pkg>/<file>`,
+/// and creating one updates that directory rather than `target/` itself.
+const BUILD_CACHE_WRITE_DEPTH: u32 = 4;
 
 /// A shared cache no bot has used for this long is rebuilt on the next build.
 const BUILD_CACHE_STALE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -499,8 +505,9 @@ pub fn format_bytes(bytes: u64) -> String {
 
 /// Drop build caches that are safe to rebuild.
 ///
-/// `busy` is the agents in a turn. Their `target/` stays, and so does a
-/// private directory this turn is using in place of a shared-cache symlink.
+/// `busy` is the agents in a turn or still waiting on background work they
+/// started. Their `target/` stays, and so does a private directory this turn
+/// is using in place of a shared-cache symlink.
 /// A directory whose `.cargo-lock` is held stays too. An idle symlink to the
 /// old shared cache is removed and not followed. The shared directory stays
 /// while a worktree still points at it.
@@ -807,19 +814,34 @@ fn shared_is_fresh(dir: &Path, now: SystemTime, stale: Duration) -> bool {
 
 fn written_since(dir: &Path, now: SystemTime, window: Duration) -> bool {
     let cutoff = now.checked_sub(window).unwrap_or(UNIX_EPOCH);
-    let recent = |path: &Path| {
-        fs::symlink_metadata(path)
-            .and_then(|meta| meta.modified())
-            .map(|when| when >= cutoff)
-            .unwrap_or(true)
+    written_since_at(dir, cutoff, BUILD_CACHE_WRITE_DEPTH)
+}
+
+/// A path that cannot be read counts as recent. Deleting past it would be a guess.
+fn written_since_at(path: &Path, cutoff: SystemTime, depth: u32) -> bool {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(_) => return true,
     };
-    if recent(dir) {
+    if meta.modified().map(|when| when >= cutoff).unwrap_or(true) {
         return true;
     }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return true;
+    if depth == 0 || !meta.file_type().is_dir() {
+        return false;
+    }
+    let entries = match fs::read_dir(path) {
+        Ok(entries) => entries,
+        Err(_) => return true,
     };
-    entries.flatten().any(|entry| recent(&entry.path()))
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return true;
+        };
+        if written_since_at(&entry.path(), cutoff, depth - 1) {
+            return true;
+        }
+    }
+    false
 }
 
 fn is_real_dir(path: &Path) -> bool {
@@ -1258,6 +1280,7 @@ mod tests {
             std::fs::write(target.join("debug").join("lib.rlib"), vec![7u8; 64]).unwrap();
             age(&target, 3600);
             age(&target.join("debug"), 3600);
+            age(&target.join("debug").join("lib.rlib"), 3600);
             std::fs::create_dir_all(&shared_cache).unwrap();
             std::fs::write(shared_cache.join("lib.rlib"), b"stay").unwrap();
             touch_stamp(&shared_cache);
@@ -1272,6 +1295,7 @@ mod tests {
             std::fs::write(other_target.join("debug").join("lib.rlib"), vec![7u8; 32]).unwrap();
             age(&other_target, 3600);
             age(&other_target.join("debug"), 3600);
+            age(&other_target.join("debug").join("lib.rlib"), 3600);
 
             let removed = sweep_at(
                 &HashSet::new(),
@@ -1393,6 +1417,7 @@ mod tests {
                 std::fs::write(dir.join("debug").join("lib.rlib"), vec![7u8; 64]).unwrap();
                 age(dir, 3600);
                 age(&dir.join("debug"), 3600);
+                age(&dir.join("debug").join("lib.rlib"), 3600);
             }
             let fresh = paths::home_dir()
                 .join("worktrees")
@@ -1423,6 +1448,39 @@ mod tests {
         });
     }
 
+    /// Cargo writes under `debug/deps` and does not touch `target/` or
+    /// `debug/`. That gap, with no `.cargo-lock` held, used to look idle.
+    #[test]
+    fn sweep_keeps_a_target_written_under_deps() {
+        paths::testing::with_home("wt-deep", || {
+            let target = paths::home_dir()
+                .join("worktrees")
+                .join("repo-1")
+                .join("bot-idle")
+                .join("target");
+            let deps = target.join("debug").join("deps");
+            std::fs::create_dir_all(&deps).unwrap();
+            let artifact = deps.join("lib.rlib");
+            std::fs::write(&artifact, vec![7u8; 32]).unwrap();
+            age(&target, 3600);
+            age(&target.join("debug"), 3600);
+            age(&deps, 3600);
+
+            let grace = Duration::from_secs(60);
+            let removed = sweep_at(&HashSet::new(), SystemTime::now(), grace, grace);
+            assert!(removed.iter().all(|item| item.path != target));
+            assert!(
+                artifact.is_file(),
+                "a recent artifact under deps stays through the gap between cargo commands"
+            );
+
+            age(&artifact, 3600);
+            let removed = sweep_at(&HashSet::new(), SystemTime::now(), grace, grace);
+            assert!(removed.iter().any(|item| item.path == target));
+            assert!(!target.exists(), "the same tree is swept once the write is old");
+        });
+    }
+
     #[test]
     fn sweep_leaves_a_target_cargo_has_locked() {
         paths::testing::with_home("wt-lock", || {
@@ -1436,6 +1494,7 @@ mod tests {
             let lock = File::create(target.join(".cargo-lock")).unwrap();
             age(&target, 3600);
             age(&target.join("debug"), 3600);
+            age(&target.join("debug").join("lib.rlib"), 3600);
             age(&target.join(".cargo-lock"), 3600);
             let rc = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
             assert_eq!(rc, 0);
@@ -1824,6 +1883,7 @@ mod tests {
             std::fs::write(private.join("debug").join("lib.rlib"), vec![3u8; 32]).unwrap();
             age(&private, 3600);
             age(&private.join("debug"), 3600);
+            age(&private.join("debug").join("lib.rlib"), 3600);
 
             let removed = sweep_at(
                 &HashSet::new(),

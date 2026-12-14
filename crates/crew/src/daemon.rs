@@ -6219,6 +6219,10 @@ pub fn on_pty_exit(agent: &str) {
     crate::transcript::seal_agent(agent);
 }
 
+/// A turn, a question for the user, or background work the bot left running.
+/// The last one is the "waiting on N background task" line: the reply is
+/// already out, so `turn_running` is false, and the build cache is still in
+/// use. A lock that cannot be taken counts as busy, so the sweep skips it.
 fn agent_is_busy(live: &LiveAgent) -> bool {
     match live.status() {
         AgentStatus::Working | AgentStatus::Blocked => return true,
@@ -6228,7 +6232,7 @@ fn agent_is_busy(live: &LiveAgent) -> bool {
         LiveAgent::Headless(session) => session
             .inner
             .lock()
-            .map(|inner| inner.turn_running())
+            .map(|inner| inner.turn_running() || headless::has_background_work(&inner))
             .unwrap_or(true),
         LiveAgent::Pty(_) => false,
     }
@@ -9631,6 +9635,101 @@ mod daemon_tests {
                 .map(|d| d.as_nanos())
                 .unwrap_or(0)
         )
+    }
+
+    /// The turn is over (`turn_running` is false, status is idle) but the bot
+    /// is the one the "waiting on N background task" line describes. Its old
+    /// `target/` stays. An idle bot with nothing running still loses its own.
+    #[test]
+    fn sweep_keeps_the_target_of_a_bot_waiting_on_background_work() {
+        paths::testing::with_home("sweep-wait", || {
+            let id = test_id("wait");
+            let cwd = paths::home_dir().join("src");
+            fs::create_dir_all(&cwd).unwrap();
+            let cfg = AgentConfig::new(
+                id.clone(),
+                "개발자".into(),
+                vec!["/bin/echo".into()],
+                Some(cwd.display().to_string()),
+            );
+            let session = headless::open(&cfg, 80, 24, true).unwrap();
+            agents()
+                .lock()
+                .unwrap()
+                .insert(id.clone(), LiveAgent::Headless(session.clone()));
+            let _forget = ForgetAgent(id.clone());
+
+            let target = paths::home_dir()
+                .join("worktrees")
+                .join("repo-1")
+                .join(paths::safe_agent_id(&id))
+                .join("target");
+            let artifact = target.join("debug").join("deps").join("lib.rlib");
+            fs::create_dir_all(artifact.parent().unwrap()).unwrap();
+            fs::write(&artifact, vec![9u8; 32]).unwrap();
+            let idle = paths::home_dir()
+                .join("worktrees")
+                .join("repo-1")
+                .join("bot-idle")
+                .join("target");
+            let idle_artifact = idle.join("debug").join("lib.rlib");
+            fs::create_dir_all(idle_artifact.parent().unwrap()).unwrap();
+            fs::write(&idle_artifact, vec![1u8; 16]).unwrap();
+            age_path(&target, 3600);
+            age_path(&target.join("debug"), 3600);
+            age_path(&target.join("debug").join("deps"), 3600);
+            age_path(&artifact, 3600);
+            age_path(&idle, 3600);
+            age_path(&idle.join("debug"), 3600);
+            age_path(&idle_artifact, 3600);
+
+            {
+                let mut inner = session.inner.lock().unwrap();
+                assert!(
+                    !inner.turn_running(),
+                    "the turn has ended before the sweep"
+                );
+                assert_eq!(inner.status, AgentStatus::Idle);
+                inner.watch.push(crate::protocol::Watch {
+                    what: "cargo test".into(),
+                    since: 1,
+                });
+            }
+            assert!(
+                busy_agent_ids().unwrap().contains(&id),
+                "waiting on background work is busy"
+            );
+            reap_build_caches();
+            assert!(
+                artifact.is_file(),
+                "a finished turn with background work keeps its target"
+            );
+            assert!(!idle.exists(), "an idle bot's old target is still swept");
+
+            session.inner.lock().unwrap().watch.clear();
+            assert!(!busy_agent_ids().unwrap().contains(&id));
+            reap_build_caches();
+            assert!(
+                !target.exists(),
+                "once the background work is gone the old target is swept"
+            );
+        });
+    }
+
+    fn age_path(path: &std::path::Path, secs: u64) {
+        let when = std::time::SystemTime::now() - Duration::from_secs(secs);
+        let file = fs::File::open(path).expect("open to set mtime");
+        file.set_modified(when).unwrap();
+    }
+
+    struct ForgetAgent(String);
+
+    impl Drop for ForgetAgent {
+        fn drop(&mut self) {
+            if let Ok(mut map) = agents().lock() {
+                map.remove(&self.0);
+            }
+        }
     }
 
     #[test]
