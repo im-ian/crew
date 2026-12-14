@@ -134,6 +134,17 @@ describe("SecretSettings", () => {
     expect(dialog?.getAttribute("data-mode")).toBe("view");
   });
 
+  it("turns the Keychain copy on from its words, in the shared switch row", async () => {
+    await mount(<SecretSettings agents={agents} groups={[]} />);
+    act(() => document.querySelector<HTMLButtonElement>(".vault-row")?.click());
+    act(() => button("편집")?.click());
+    const label = document.querySelector<HTMLLabelElement>(".vm-dialog .settings-notify > label.field")!;
+    expect(label.textContent).toBe("맥 키체인에도 저장");
+    act(() => label.click());
+    await act(async () => button("저장")?.click());
+    expect(calls.accountPut).toHaveBeenCalledWith(expect.objectContaining({ keychain: true }));
+  });
+
   it("adds an account named from its site", async () => {
     await mount(<SecretSettings agents={agents} groups={[]} />);
     act(() => button("새 항목")?.click());

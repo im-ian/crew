@@ -33,7 +33,7 @@ import { Globe, HardDrive, Info, KeyRound, Keyboard, MessageSquare, Monitor, Sli
 import { MobileSettings } from "./MobileSettings";
 import { WebPushSettings } from "./WebPushSettings";
 import { StorageSettings } from "./StorageSettings";
-import { Field } from "./Field";
+import { Field, SwitchRow } from "./Field";
 import { Modal } from "./Modal";
 import { AiList } from "./AiList";
 import { RemoteSettings, type RemoteChange } from "./RemoteSettings";
@@ -240,40 +240,26 @@ export function SettingsPane({
                 <Seg value={locale} options={LANGS} onChange={setLocale} />
               </Field>
               <p className="apply-note">{t("settings.language.note")}</p>
-              <div className="settings-notify">
-                <label className="field" htmlFor="settings-notify">
-                  {t("settings.notifications")}
-                </label>
-                <input
-                  id="settings-notify"
-                  type="checkbox"
-                  role="switch"
-                  className="switch"
-                  checked={notify}
-                  title={notify ? t("common.on") : t("common.off")}
-                  onChange={(e) => void changeNotify(e.target.checked)}
-                />
-              </div>
+              <SwitchRow
+                id="settings-notify"
+                label={t("settings.notifications")}
+                checked={notify}
+                title={notify ? t("common.on") : t("common.off")}
+                onChange={(e) => void changeNotify(e.target.checked)}
+              />
               <p className="apply-note">
                 {notify
                   ? t("settings.notifications.note.on")
                   : t("settings.notifications.note.off")}
               </p>
-              <div className="settings-notify">
-                <label className="field" htmlFor="settings-lead-only">
-                  {t("settings.leadOnly")}
-                </label>
-                <input
-                  id="settings-lead-only"
-                  type="checkbox"
-                  role="switch"
-                  className="switch"
-                  checked={leadOnly}
-                  disabled={!notify}
-                  title={leadOnly ? t("common.on") : t("common.off")}
-                  onChange={(e) => void changeLeadOnlyNotify(e.target.checked)}
-                />
-              </div>
+              <SwitchRow
+                id="settings-lead-only"
+                label={t("settings.leadOnly")}
+                checked={leadOnly}
+                disabled={!notify}
+                title={leadOnly ? t("common.on") : t("common.off")}
+                onChange={(e) => void changeLeadOnlyNotify(e.target.checked)}
+              />
               <p className="apply-note">
                 {leadOnly ? t("settings.leadOnly.note.on") : t("settings.leadOnly.note.off")}
               </p>

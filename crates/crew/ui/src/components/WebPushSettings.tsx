@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { errMsg } from "../api";
 import { useT } from "../LocaleContext";
+import { SwitchRow } from "./Field";
 import {
   disablePush,
   enablePush,
@@ -59,44 +60,30 @@ export function WebPushSettings({ active }: { active: boolean }) {
 
   return (
     <div className="web-push">
-      <div className="settings-notify">
-        <label className="field" htmlFor="settings-web-push">
-          {t("webPush.title")}
-        </label>
-        <input
-          id="settings-web-push"
-          type="checkbox"
-          role="switch"
-          className="switch"
-          checked={on}
-          disabled={busy || support !== "ok" || (denied && !on)}
-          title={on ? t("common.on") : t("common.off")}
-          // The permission prompt only comes on a tap, so this runs in the handler.
-          onChange={(e) =>
-            void run(() => (e.target.checked ? enablePush(state?.preview ?? true) : disablePush()))
-          }
-        />
-      </div>
+      <SwitchRow
+        id="settings-web-push"
+        label={t("webPush.title")}
+        checked={on}
+        disabled={busy || support !== "ok" || (denied && !on)}
+        title={on ? t("common.on") : t("common.off")}
+        // The permission prompt only comes on a tap, so this runs in the handler.
+        onChange={(e) =>
+          void run(() => (e.target.checked ? enablePush(state?.preview ?? true) : disablePush()))
+        }
+      />
       <p className="apply-note">{why || t("webPush.hint")}</p>
       {on && state && !state.notifications ? <p className="apply-note web-push-warn">{t("webPush.macOff")}</p> : null}
       {on && state && !state.enabled ? <p className="apply-note web-push-warn">{t("webPush.deviceOff")}</p> : null}
       {on && state ? (
         <>
-          <div className="settings-notify">
-            <label className="field" htmlFor="settings-web-push-preview">
-              {t("webPush.preview")}
-            </label>
-            <input
-              id="settings-web-push-preview"
-              type="checkbox"
-              role="switch"
-              className="switch"
-              checked={state.preview}
-              disabled={busy}
-              title={state.preview ? t("common.on") : t("common.off")}
-              onChange={(e) => void run(() => setPushPreview(e.target.checked))}
-            />
-          </div>
+          <SwitchRow
+            id="settings-web-push-preview"
+            label={t("webPush.preview")}
+            checked={state.preview}
+            disabled={busy}
+            title={state.preview ? t("common.on") : t("common.off")}
+            onChange={(e) => void run(() => setPushPreview(e.target.checked))}
+          />
           <p className="apply-note">{t("webPush.previewNote")}</p>
           <div>
             <button

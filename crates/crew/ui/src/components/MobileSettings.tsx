@@ -10,7 +10,7 @@ import {
   type MobileStatus,
 } from "../mobileAccess";
 import { CopyButton } from "./CopyButton";
-import { Field } from "./Field";
+import { Field, SwitchRow } from "./Field";
 import { Seg } from "./Seg";
 
 /**
@@ -282,21 +282,14 @@ function PasswordField({
 
   return (
     <div className="field-block mobile-password">
-      <div className="settings-notify">
-        <label className="field" htmlFor="mobile-password-on">
-          {t("mobile.password")}
-        </label>
-        <input
-          id="mobile-password-on"
-          type="checkbox"
-          role="switch"
-          className="switch"
-          checked={on || mode === "new" || mode === "resume"}
-          disabled={busy}
-          title={on ? t("common.on") : t("common.off")}
-          onChange={(e) => toggle(e.target.checked)}
-        />
-      </div>
+      <SwitchRow
+        id="mobile-password-on"
+        label={t("mobile.password")}
+        checked={on || mode === "new" || mode === "resume"}
+        disabled={busy}
+        title={on ? t("common.on") : t("common.off")}
+        onChange={(e) => toggle(e.target.checked)}
+      />
       <p className="field-hint">{hint}</p>
       {on && mode === null ? (
         <button type="button" className="ghost sm mobile-password-change" disabled={busy} onClick={() => setMode("change")}>
