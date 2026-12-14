@@ -811,6 +811,10 @@ pub struct AgentInfo {
     /// still does (`notify::finish_quiet`).
     #[serde(default, skip_serializing_if = "is_false")]
     pub finish_quiet: bool,
+    /// Its finish waits for a teammate it gave work to with `crew tell`, or
+    /// for that answer to start its turn: it is not done yet.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub awaiting: bool,
     /// The router alias of a bot on another PC. Its id is `<alias>/<account>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<String>,
