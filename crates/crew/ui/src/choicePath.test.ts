@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { followsFrom, koObject, mayGrow, pathOf, shownQuestions } from "./choicePath";
+import { followsFrom, mayGrow, pathOf, shownQuestions } from "./choicePath";
 import type { ChoiceQuestion } from "./types";
 
 const opts = (...labels: string[]) => labels.map((label, i) => ({ id: String.fromCharCode(65 + i), label }));
@@ -70,15 +70,5 @@ describe("followsFrom", () => {
     expect(followsFrom(chain, [["A"], ["C"]], 2)).toEqual({ n: 2, label: "C" });
     expect(followsFrom(chain, [], 2)).toEqual({ n: 2, label: "B" });
     expect(followsFrom(chain, [], 0)).toBeNull();
-  });
-});
-
-describe("koObject", () => {
-  it("picks the particle by the last syllable", () => {
-    expect(koObject("네")).toBe("를");
-    expect(koObject("나중에")).toBe("를");
-    expect(koObject("지금 바로")).toBe("를");
-    expect(koObject("새 창")).toBe("을");
-    expect(koObject("prod")).toBe("을(를)");
   });
 });

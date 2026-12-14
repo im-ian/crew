@@ -74,10 +74,3 @@ export function followsFrom(
   const label = c.any.find((l) => picked.includes(l)) ?? c.any[0] ?? "";
   return { n: c.q + 1, label };
 }
-
-/** The Korean object particle for a word: 을 after a final consonant, 를 after a vowel. */
-export function koObject(word: string): string {
-  const last = word.trim().charCodeAt(word.trim().length - 1);
-  if (!(last >= 0xac00 && last <= 0xd7a3)) return "을(를)";
-  return (last - 0xac00) % 28 ? "을" : "를";
-}

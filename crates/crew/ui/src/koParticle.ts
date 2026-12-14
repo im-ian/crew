@@ -1,31 +1,72 @@
 /**
- * "설계자는", "개발팀은", "Claude는", "Grok은": a name with the topic
- * particle. Hangul by its last syllable's final consonant; Latin letters
- * and digits by how the end is read aloud, as `koWith` does (Grok 그록은,
- * Claude 클로드는, bot1 일은, bot2 이는).
+ * Korean particles after a name or a word the app did not write: a bot, a user
+ * id, a choice label. All of them go by how its end is read aloud.
  */
-export function koTopic(name: string): string {
-  const word = name.trim();
-  const last = word.slice(-1);
-  const code = last.charCodeAt(0);
-  if (code >= 0xac00 && code <= 0xd7a3) return word + ((code - 0xac00) % 28 ? "은" : "는");
-  // 0 영, 1 일, 3 삼, 6 육, 7 칠, 8 팔 end in a consonant; so do words that
-  // end in b, c, d, g, k, l, m, n, p, t, x.
-  if (/[013678bcdgklmnptx]$/i.test(last)) return word + "은";
-  return word + "는";
-}
+
+type Ending = "vowel" | "rieul" | "consonant";
 
 /**
- * "설계자와", "디자인팀과": the "with" particle that follows a name. It goes by
- * the last thing read aloud, so trailing emoji and punctuation are skipped
- * ("민준 🎨" → 과); a name with no letter or digit takes "와(과)". Latin letters
- * and digits go by how the end is read in Korean: a final d or x is read with
- * a vowel (클라우드, 코덱스), so both take 와.
+ * How `word` ends when read: in a vowel, in ㄹ, or in another consonant. Trailing
+ * emoji and punctuation are skipped ("민준 🎨" ends as 민준 does). Null when there
+ * is nothing this can read, so the particle shows both forms.
+ *
+ * Latin spelling is a guess by the usual Korean reading; a word like "Chrome"
+ * (크롬) it gets wrong.
  */
-export function koAnd(name: string): "과" | "와" | "와(과)" {
-  const last = name.replace(/[^\p{L}\p{N}]+$/u, "").slice(-1);
-  if (!last) return "와(과)";
+function ending(word: string): Ending | null {
+  const read = word.normalize("NFC").replace(/[^\p{L}\p{N}%]+$/u, "");
+  const last = read.slice(-1);
   const code = last.charCodeAt(0);
-  if (code >= 0xac00 && code <= 0xd7a3) return (code - 0xac00) % 28 ? "과" : "와";
-  return /[013678bcgklmnpt]/i.test(last) ? "과" : "와";
+  if (code >= 0xac00 && code <= 0xd7a3) {
+    const final = (code - 0xac00) % 28;
+    return final === 0 ? "vowel" : final === 8 ? "rieul" : "consonant";
+  }
+  // 퍼센트
+  if (last === "%") return "vowel";
+  // 1 일, 7 칠, 8 팔; 0 영, 3 삼, 6 육; 이, 사, 오, 구
+  if (/[178]/.test(last)) return "rieul";
+  if (/[036]/.test(last)) return "consonant";
+  if (/[2459]/.test(last)) return "vowel";
+  if (!/[a-z]/i.test(last)) return null;
+  // Said letter by letter (DB, PR, SDK): only 엘, 알, 엠 and 엔 end in a consonant.
+  if (/(?<![A-Za-z])(?:[A-Z]{1,2}|[B-DF-HJ-NP-TV-Z]+)$/.test(read)) {
+    return /[LR]$/.test(last) ? "rieul" : /[MN]$/.test(last) ? "consonant" : "vowel";
+  }
+  // 테스트, 에이전트, 스크립트, 데스크, 점프: read with a vowel after the t, k or p.
+  if (/(?:[flmnrsx][tkp]|[chp]t)$/i.test(read)) return "vowel";
+  if (/l$/i.test(last)) return "rieul";
+  // A final d or x is read with a vowel (클라우드, 코덱스).
+  return /[bcgkmnpt]$/i.test(last) ? "consonant" : "vowel";
+}
+
+function pick<T extends string>(word: string, consonant: T, vowel: T, both: T): T {
+  const end = ending(word);
+  return end === null ? both : end === "vowel" ? vowel : consonant;
+}
+
+/** "설계자와", "디자인팀과": the particle alone. */
+export function koAnd(name: string): "과" | "와" | "와(과)" {
+  return pick<"과" | "와" | "와(과)">(name, "과", "와", "와(과)");
+}
+
+/** "설계자는", "디자인팀은", "Grok은": the name with its topic particle. */
+export function koTopic(name: string): string {
+  const word = name.trim();
+  return word + pick(word, "은", "는", "은(는)");
+}
+
+/** "탈리가", "민준이": the name with its subject particle. */
+export function koSubject(name: string): string {
+  return name + pick(name, "이", "가", "이(가)");
+}
+
+/** 을 or 를, alone, for a word quoted before it. */
+export function koObject(word: string): string {
+  return pick(word, "을", "를", "을(를)");
+}
+
+/** 으로 or 로, alone. ㄹ takes 로, as a vowel does. */
+export function koWith(word: string): string {
+  const end = ending(word);
+  return end === null ? "(으)로" : end === "consonant" ? "으로" : "로";
 }

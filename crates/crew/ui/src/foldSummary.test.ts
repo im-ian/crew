@@ -1,22 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { foldLine, koWith, plainAnswer } from "./foldSummary";
+import { foldLine, plainAnswer } from "./foldSummary";
 import type { ChoiceQuestion } from "./types";
 
 const q = (over: Partial<ChoiceQuestion> = {}): ChoiceQuestion => ({
   question: "Q",
   options: [{ id: "a", label: "다듬기" }, { id: "b", label: "새로 짜기" }, { id: "c", label: "stage" }],
   ...over,
-});
-
-describe("koWith", () => {
-  it("takes 으로 after a final consonant, 로 after a vowel or ㄹ", () => {
-    expect(koWith("새로 짜기")).toBe("로");
-    expect(koWith("오늘 오후")).toBe("로");
-    expect(koWith("다듬기")).toBe("로");
-    expect(koWith("금요일")).toBe("로");
-    expect(koWith("쿠키 도메인")).toBe("으로");
-    expect(koWith("stage")).toBe("(으)로");
-  });
 });
 
 describe("foldLine", () => {

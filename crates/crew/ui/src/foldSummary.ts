@@ -1,19 +1,11 @@
 // The one line a folded answered card says about its answer.
 import { pathOf, shownQuestions } from "./choicePath";
 import { answerSummary, questionDone } from "./choiceView";
+import { koWith } from "./koParticle";
 import type { ChoiceQuestion } from "./types";
 
 /** Longest answer quoted on the line, in characters, before an ellipsis. */
 const QUOTE_MAX = 24;
-
-/** 으로 after a final consonant other than ㄹ, 로 after a vowel or ㄹ. */
-export function koWith(word: string): string {
-  const w = word.trim();
-  const last = w.charCodeAt(w.length - 1);
-  if (!(last >= 0xac00 && last <= 0xd7a3)) return "(으)로";
-  const tail = (last - 0xac00) % 28;
-  return tail === 0 || tail === 8 ? "로" : "으로";
-}
 
 function clip(text: string): string {
   const t = text.replace(/\s+/g, " ").trim();
