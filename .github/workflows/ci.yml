@@ -68,5 +68,13 @@ jobs:
         with:
           toolchain: stable
 
+      # `cargo test` sets cfg(test), so a helper that exists only for tests
+      # still compiles there while the app does not. Build the bins first,
+      # in this same debug profile, and the tests reuse that target cache.
+      # A release build would compile the dependencies again and run the
+      # frontend build script.
+      - name: App build
+        run: cargo build --locked -p crew --bins
+
       - name: Test
         run: cargo test --locked -p crew
