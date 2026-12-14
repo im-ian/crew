@@ -66,6 +66,7 @@ import {
   Ellipsis,
   LayoutTemplate,
   Layers,
+  ListTodo,
   Plus,
   Rows2,
   Search,
@@ -1885,6 +1886,13 @@ function ItemRowView({
     : covered
       ? coveredLine(covered, t)
       : "";
+  const taskText = (a?.task ?? "").trim();
+  // While this bot is at the work, the line under the name is that work.
+  // Asleep or covered still says why. Idle, it is the last message again.
+  const onTask =
+    taskText.length > 0 &&
+    !restLine &&
+    (a?.status === "working" || a?.status === "blocked" || watches > 0);
   const face = (
     <Avatar
       id={item.id}
@@ -1982,6 +1990,11 @@ function ItemRowView({
         </div>
         {restLine ? (
           <div className={"agent-preview rest-line" + (asleep ? " is-asleep" : " is-covered")}>{restLine}</div>
+        ) : onTask ? (
+          <div className="agent-preview task-line" title={taskText}>
+            <ListTodo size={12} />
+            <span>{taskText}</span>
+          </div>
         ) : item.preview ? (
           <div className="agent-preview">
             {/* The preview is this bot's chat, so its group is the one left off. */}
@@ -2000,7 +2013,7 @@ function ItemRowView({
     (lead ? ` · ${t("sidebar.groupLead")}` : "") +
     (repLabel ? ` · ${repLabel}` : "") +
     (watches ? ` · ${t("sidebar.watchCount", { count: watches })}` : "") +
-    (restLine ? ` · ${restLine}` : "") +
+    (restLine ? ` · ${restLine}` : onTask ? ` · ${taskText}` : "") +
     (drafting ? ` · ${t("sidebar.draft")}` : "");
   if (ghost) {
     return (

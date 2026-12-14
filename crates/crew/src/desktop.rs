@@ -499,6 +499,7 @@ pub(crate) fn tell_message(from: Option<String>, to: String, text: String) -> Re
         text,
         now: false,
         fyi: false,
+        summary: None,
     }) {
         Ok(Event::Told { .. }) | Ok(Event::Ok) => Ok(()),
         Ok(Event::Error { message }) => Err(message),

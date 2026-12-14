@@ -203,6 +203,10 @@ pub enum Request {
         /// no turn, and nothing answers it.
         #[serde(default, skip_serializing_if = "is_false")]
         fyi: bool,
+        /// `crew tell --summary`: one line for what the teammate is doing now.
+        /// Empty, and Crew keeps the tell's first sentence instead.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
     },
     Input {
         agent: String,
@@ -808,6 +812,10 @@ pub struct AgentInfo {
     pub routines: Vec<Routine>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<String>,
+    /// One line for the work a teammate just handed this bot. About 40
+    /// characters. Gone once that result is in and nothing else is running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub last_ts: u64,
     /// Unknown command that chats, instead of a long-lived terminal.
@@ -1981,6 +1989,7 @@ mod tests {
             text: "hi".into(),
             now: false,
             fyi: false,
+            summary: None,
         };
         let line = req.to_line().unwrap();
         assert!(line.contains("\"type\":\"tell\""));

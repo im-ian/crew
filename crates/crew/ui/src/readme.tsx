@@ -235,6 +235,16 @@ if (shot === "archive") {
   );
 }
 
+// `?shot=task`: a working bot's current tell, on the rail, in the lead's
+// member list, and under @. The open chat leads the group, so the people
+// button is there.
+if (shot === "task") {
+  const crew = groups.find((g) => g.id === "g-crew");
+  if (crew) crew.lead = "impl";
+  const review = agents.find((a) => a.id === "review");
+  if (review) review.task = "입력칸을 한 줄로 접고 카드가 가리지 않게 맞춰 두기";
+}
+
 // The App opens the first bot in the list.
 const first =
   shot === "routines" ? "brief" : shot === "remote-handon" ? "rep" : remoteShot ? "acme/acc_k3j9x0" : "impl";

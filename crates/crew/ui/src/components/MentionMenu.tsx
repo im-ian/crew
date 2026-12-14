@@ -98,6 +98,11 @@ export function MentionMenu({
               </span>
             ) : null}
             <span className="mention-name">{labelOf(a)}</span>
+            {(a.task || "").trim() ? (
+              <span className="mention-task" title={(a.task || "").trim()}>
+                {(a.task || "").trim()}
+              </span>
+            ) : null}
             {leads.has(a.id) ? <span className="sr-only">{t("sidebar.groupLead")}</span> : null}
             {restTag(a, t) ? (
               <span className={"mention-rest" + (asleepOf(a) ? "" : " is-covered")}>{restTag(a, t)}</span>
