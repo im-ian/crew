@@ -73,11 +73,12 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let answers: Vec<Vec<String>> = arg(&args, "answers")?;
             let closed: bool = arg(&args, "closed")?;
             let set_aside: Option<bool> = arg(&args, "setAside")?;
+            let note: Option<String> = arg(&args, "note")?;
             let values: Option<Vec<Vec<String>>> = arg(&args, "values")?;
             let others: Option<Vec<String>> = arg(&args, "others")?;
             let attachments: Option<Vec<Vec<String>>> = arg(&args, "attachments")?;
             let attachment_names: Option<Vec<Vec<String>>> = arg(&args, "attachmentNames")?;
-            ok(crate::desktop::answer_choice(agent, message_id, answers, closed, set_aside, values, others, attachments, attachment_names)?)
+            ok(crate::desktop::answer_choice(agent, message_id, answers, closed, set_aside, note, values, others, attachments, attachment_names)?)
         }
         "undo_answer" => {
             let agent: String = arg(&args, "agent")?;
@@ -130,7 +131,8 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let keychain: bool = arg(&args, "keychain")?;
             let domains: Vec<Vec<String>> = arg(&args, "domains")?;
             let closed: bool = arg(&args, "closed")?;
-            ok(crate::desktop::secret_answer(agent, message_id, values, user_value, scope, storage, keychain, domains, closed)?)
+            let note: Option<String> = arg(&args, "note")?;
+            ok(crate::desktop::secret_answer(agent, message_id, values, user_value, scope, storage, keychain, domains, closed, note)?)
         }
         "secret_list" => {
             ok(crate::desktop::secret_list()?)

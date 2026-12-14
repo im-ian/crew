@@ -7,6 +7,7 @@ import { useLocale, useT } from "../LocaleContext";
 import type { MessageKey } from "../locales";
 import { cardChoice, cardScopes, envFill, looksLikeEnv } from "../secrets";
 import type { SecretCard as SecretCardData } from "../types";
+import { cardIsClosing, CloseCardDialog, keepCloseNote } from "./CloseCardDialog";
 import { Seg } from "./Seg";
 
 const SCOPE_KEY: Record<SecretCardData["scope"], MessageKey> = {
@@ -49,6 +50,7 @@ export function SecretCard({
   const [error, setError] = useState("");
   const [pasted, setPasted] = useState("");
   const inputs = useRef<(HTMLInputElement | null)[]>([]);
+  const [askClose, setAskClose] = useState(() => cardIsClosing(card.id));
 
   const sites = [...new Set(fields.flatMap((f) => f.domains))];
   const site = sites[0] ?? "";
@@ -89,7 +91,7 @@ export function SecretCard({
 
   const ready = values.every((v) => v.length > 0) && (!card.user || user.trim().length > 0) && !sending;
 
-  async function answer(closed: boolean) {
+  async function answer(closed: boolean, note = "") {
     if (sending) return;
     if (!closed && !ready) return;
     setSending(true);
@@ -102,11 +104,16 @@ export function SecretCard({
         userValue: closed || !card.user ? null : user.trim(),
         ...cardChoice(card, { keep, keychain, scope }),
         closed,
+        ...(note ? { note } : {}),
       });
       setValues(fields.map(() => ""));
     } catch (err) {
       setError(t("secret.failed", { error: errMsg(err) }));
       setSending(false);
+      if (closed) {
+        keepCloseNote(card.id, note);
+        setAskClose(true);
+      }
     }
   }
 
@@ -158,7 +165,7 @@ export function SecretCard({
             className="choice-x"
             aria-label={t("secret.deny")}
             title={t("secret.deny")}
-            onClick={() => void answer(true)}
+            onClick={() => setAskClose(true)}
           >
             <X size={14} />
           </button>
@@ -274,13 +281,23 @@ export function SecretCard({
         {error ? <p className="secret-error" role="alert">{error}</p> : null}
       </div>
       <div className="choice-foot">
-        <button type="button" className="secret-deny" disabled={sending} onClick={() => void answer(true)}>
+        <button type="button" className="secret-deny" disabled={sending} onClick={() => setAskClose(true)}>
           {t("secret.deny")}
         </button>
         <button type="submit" className="choice-submit" disabled={!ready}>
           {t("secret.send")}
         </button>
       </div>
+      {askClose ? (
+        <CloseCardDialog
+          cardId={card.id}
+          onCancel={() => setAskClose(false)}
+          onClose={(note) => {
+            setAskClose(false);
+            void answer(true, note);
+          }}
+        />
+      ) : null}
     </form>
   );
 }

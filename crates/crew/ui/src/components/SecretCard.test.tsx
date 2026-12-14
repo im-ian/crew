@@ -165,7 +165,22 @@ describe("SecretCard", () => {
   it("closes the card without values when declined", async () => {
     mount(<SecretCard card={tokens} agentId="b1" messageId="m1" asker="인프라" />);
     await act(async () => host?.querySelector<HTMLButtonElement>(".secret-deny")?.click());
+    expect(secretAnswer).not.toHaveBeenCalled();
+    await act(async () => document.querySelector<HTMLButtonElement>(".close-card-actions .primary")?.click());
     expect(secretAnswer).toHaveBeenCalledWith(expect.objectContaining({ values: ["", ""], closed: true, userValue: null }));
+  });
+
+  it("sends the words left on closing", async () => {
+    mount(<SecretCard card={{ ...tokens, id: "noted" }} agentId="b1" messageId="m1" asker="인프라" />);
+    await act(async () => host?.querySelector<HTMLButtonElement>(".choice-x")?.click());
+    const box = document.querySelector<HTMLTextAreaElement>(".close-card-note")!;
+    const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+    act(() => {
+      set.call(box, "토큰 없이 해 줘");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => document.querySelector<HTMLButtonElement>(".close-card-actions .primary")?.click());
+    expect(secretAnswer).toHaveBeenCalledWith(expect.objectContaining({ closed: true, note: "토큰 없이 해 줘" }));
   });
 
   it("offers no group when the bot is in none", () => {

@@ -1707,7 +1707,8 @@ A follow-up: crew ask --title \"알림 · 한도 소진 표시 정하기\" -q \"
              -q \"어디에 보일까요?\" --if \"1=네\" -o \"배지: 숫자 옆\" -o \"배너: 맨 위\"
 
 A card the user closes is a cancel: the command, or a message, says so. Do
-not go on with what it asked about, and do not ask it again.
+not go on with what it asked about, and do not ask it again. When they leave
+words on closing it, go by those words instead.
 
 The card closes too when the user stops your turn or cuts into it: no answer
 comes, and your next message says so. A teammate's `crew tell --now` or a

@@ -307,6 +307,7 @@ pub(crate) fn answer_choice(
     answers: Vec<Vec<String>>,
     closed: bool,
     set_aside: Option<bool>,
+    note: Option<String>,
     values: Option<Vec<Vec<String>>>,
     others: Option<Vec<String>>,
     attachments: Option<Vec<Vec<String>>>,
@@ -320,6 +321,7 @@ pub(crate) fn answer_choice(
         others: others.unwrap_or_default(),
         closed,
         set_aside: set_aside.unwrap_or(false),
+        note: note.unwrap_or_default(),
         attachments: attachments.unwrap_or_default(),
         attachment_names: attachment_names.unwrap_or_default(),
     }) {
@@ -371,6 +373,7 @@ pub(crate) fn secret_answer(
     keychain: bool,
     domains: Vec<Vec<String>>,
     closed: bool,
+    note: Option<String>,
 ) -> Result<(), String> {
     secret_ok(client::rpc(Request::SecretAnswer {
         agent,
@@ -382,6 +385,7 @@ pub(crate) fn secret_answer(
         keychain,
         domains,
         closed,
+        note: note.unwrap_or_default(),
     }))
 }
 
