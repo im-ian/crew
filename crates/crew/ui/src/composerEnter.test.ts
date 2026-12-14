@@ -4,8 +4,8 @@ import { enterAction, enterHint } from "./composerEnter";
 describe("enterAction", () => {
   it("sends on Enter, and ⌘Enter or Ctrl+Enter sends over a question", () => {
     expect(enterAction({ key: "Enter" })).toBe("send");
-    expect(enterAction({ key: "Enter", metaKey: true })).toBe("send-anyway");
-    expect(enterAction({ key: "Enter", ctrlKey: true })).toBe("send-anyway");
+    expect(enterAction({ key: "Enter", metaKey: true })).toBe("send");
+    expect(enterAction({ key: "Enter", ctrlKey: true })).toBe("send");
   });
 
   it("keeps ⌘⇧Enter as steer and ⇧Enter as a new line", () => {
@@ -26,7 +26,7 @@ describe("enterAction on a phone", () => {
   });
 
   it("keeps ⌘Enter and ⌘⇧Enter for a keyboard plugged into it", () => {
-    expect(enterAction({ key: "Enter", metaKey: true }, true)).toBe("send-anyway");
+    expect(enterAction({ key: "Enter", metaKey: true }, true)).toBe("send");
     expect(enterAction({ key: "Enter", ctrlKey: true, shiftKey: true }, true)).toBe("steer");
     expect(enterAction({ key: "a" }, true)).toBe(null);
   });

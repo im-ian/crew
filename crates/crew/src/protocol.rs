@@ -549,8 +549,8 @@ pub enum Request {
         others: Vec<String>,
         #[serde(default)]
         closed: bool,
-        /// With `closed`: set aside for a message the user sends past the
-        /// card ("send anyway"), not a cancel of what it asked.
+        /// With `closed`: sent by older windows for a message past the card.
+        /// The card stays open.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         set_aside: bool,
         /// With `closed`: words the user left with it, for the bot to go by.

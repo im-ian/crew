@@ -118,6 +118,15 @@ describe("Enter on a desktop", () => {
     expect(onSend).toHaveBeenCalled();
   });
 
+  it("sends at once on ⌘Enter too: an open question does not hold it", async () => {
+    device(false);
+    const { box, onSend } = composer();
+    enter(box, { metaKey: true });
+    await act(async () => {});
+    expect(onSend.mock.calls).toEqual([["안녕", false]]);
+    expect(document.querySelector("[role='dialog']")).toBeNull();
+  });
+
   it("goes on from a card's typed answer", () => {
     device(false);
     const onEnter = vi.fn();

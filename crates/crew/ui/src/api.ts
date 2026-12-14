@@ -178,8 +178,6 @@ export const api = {
     values?: string[][];
     others?: string[];
     closed: boolean;
-    /** With `closed`: set aside for a message sent past the card, not a cancel. */
-    setAside?: boolean;
     /** With `closed`: words the user left with it, for the bot to go by. */
     note?: string;
     /** Files attached to each question's answer: where they are, and the names the user saw. */
@@ -192,7 +190,6 @@ export const api = {
       values: args.values ?? [],
       others: args.others ?? [],
       closed: args.closed,
-      setAside: args.setAside ?? false,
       note: args.note ?? "",
       attachments: (args.attachments ?? []).map((row) => row.map((a) => a.path)),
       attachmentNames: (args.attachments ?? []).map((row) => row.map((a) => a.name)),

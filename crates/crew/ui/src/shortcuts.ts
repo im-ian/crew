@@ -124,7 +124,7 @@ export type TabGate = {
 };
 
 const TAB_FIELD = "input, textarea, select, [contenteditable='true'], [role='textbox']";
-const TAB_QUESTION = ".choice-card, .ask-hold";
+const TAB_QUESTION = ".choice-card";
 const TAB_MODAL = ".modal, .overlay, [role='dialog'], [aria-modal='true']";
 const TAB_MENU = ".ctx, [role='menu'], .mention-menu, .plus-menu, [data-popover-open]";
 const TAB_CHROME = ".composer, .split-standin, .peek-room, .file-view, .lead-pane";

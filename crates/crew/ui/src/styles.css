@@ -8810,19 +8810,17 @@ textarea.textin.close-card-note {
   resize: none;
 }
 
-/* Key hints on the buttons of the "question still waiting" and close-card dialogs. */
+/* Key hints on the buttons of the close-card dialog. */
 /* A touch screen has no ⌘ key to hint at. */
 @media (pointer: coarse) {
   .close-card-actions kbd { display: none; }
 }
-.close-card-actions button,
-.ask-hold-actions button {
+.close-card-actions button {
   display: inline-flex;
   align-items: center;
   gap: var(--space-8);
 }
-.close-card-actions kbd,
-.ask-hold-actions kbd {
+.close-card-actions kbd {
   padding: var(--space-2) var(--space-6);
   border-radius: 5px;
   background: rgba(127, 127, 127, 0.18);

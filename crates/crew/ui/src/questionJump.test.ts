@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   jumpFrames,
   jumpMode,
-  openQuestionIds,
   pendingQuestionId,
   questionJumpDir,
 } from "./questionJump";
@@ -155,23 +154,10 @@ describe("questionJumpDir", () => {
   });
 });
 
-describe("openQuestionIds", () => {
-  it("lists every question still waiting, oldest first", () => {
-    const rows = [row("a", "pending"), row("b", "answered"), row("c", null), row("d", "pending"), row("e", "closed")];
-    const messages = rows.flatMap((r) => (r.kind === "msg" ? [r.msg] : []));
-    expect(openQuestionIds(messages)).toEqual(["a", "d"]);
-  });
-
+describe("pendingQuestionId", () => {
   it("skips a card handed to another bot", () => {
     const handed = row("b", "pending");
     if (handed.kind === "msg" && handed.msg.choice) handed.msg.choice.handed_to = "bot-2";
-    const rows = [row("a", "pending"), handed];
-    expect(openQuestionIds(rows.flatMap((r) => (r.kind === "msg" ? [r.msg] : [])))).toEqual(["a"]);
-    expect(pendingQuestionId(rows)).toBe("a");
-  });
-
-  it("is empty when nothing waits", () => {
-    const messages = [row("a", "answered"), row("b", null)].flatMap((r) => (r.kind === "msg" ? [r.msg] : []));
-    expect(openQuestionIds(messages)).toEqual([]);
+    expect(pendingQuestionId([row("a", "pending"), handed])).toBe("a");
   });
 });
