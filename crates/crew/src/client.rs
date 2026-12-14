@@ -544,11 +544,36 @@ fn recent_spawn_failure() -> Option<anyhow::Error> {
     }
 }
 
+/// How long a daemon found usable is taken as still usable. The window asks
+/// for the bot list and the open chat up to ten times a second, and each
+/// check opened a socket and read the version file. A daemon that went in
+/// that moment fails the request, and the next one after it starts it again.
+const USABLE_FOR: Duration = Duration::from_secs(1);
+
+/// The socket last found usable, and when. Per socket: another home is
+/// another daemon.
+fn recently_usable() -> std::sync::MutexGuard<'static, Option<(std::path::PathBuf, Instant)>> {
+    static AT: std::sync::OnceLock<Mutex<Option<(std::path::PathBuf, Instant)>>> =
+        std::sync::OnceLock::new();
+    AT.get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
 pub fn ensure_daemon() -> anyhow::Result<()> {
-    if daemon_usable() {
-        clear_spawn_failure();
+    let sock = paths::socket_path();
+    let fresh = recently_usable()
+        .as_ref()
+        .is_some_and(|(at_sock, at)| *at_sock == sock && at.elapsed() < USABLE_FOR);
+    if fresh {
         return Ok(());
     }
+    if daemon_usable() {
+        clear_spawn_failure();
+        *recently_usable() = Some((sock, Instant::now()));
+        return Ok(());
+    }
+    *recently_usable() = None;
     if running_as_agent() {
         // A bot must not spawn a daemon. During a restart the socket is down
         // while the new process still holds the lock, so wait it out instead

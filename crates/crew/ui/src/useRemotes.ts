@@ -2,8 +2,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, newestOnly, oneAtATime } from "./api";
 import { normalizeRemotes } from "./remote";
 import type { RemoteInfo } from "./types";
+import { usePageHidden } from "./usePageHidden";
 
 const POLL_MS = 2000;
+/** With no remote, or nobody looking, only a new one can change the list,
+ * and adding one here asks again at once. */
+const QUIET_POLL_MS = 15_000;
 
 /**
  * Routers this PC is signed up to. The daemon has no push for them, so this
@@ -32,11 +36,13 @@ export function useRemotes() {
     setRemotes(clean);
   }, []);
 
+  const hidden = usePageHidden();
+  const quiet = hidden || remotes.length === 0;
   useEffect(() => {
     void refresh();
-    const id = window.setInterval(() => void poll(refresh), POLL_MS);
+    const id = window.setInterval(() => void poll(refresh), quiet ? QUIET_POLL_MS : POLL_MS);
     return () => window.clearInterval(id);
-  }, [refresh]);
+  }, [refresh, quiet]);
 
   return { remotes, refreshRemotes: refresh };
 }
