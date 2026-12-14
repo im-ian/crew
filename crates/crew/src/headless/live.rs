@@ -2265,12 +2265,13 @@ fn run_unprompted(
         }
     }
     crate::transcript::end_turn_gen(&session.id, Some(turn));
-    if is_stale(&session, generation) {
-        return;
-    }
-    if user_turn_pending(&session, generation) || own_turn_open(&session) {
-        crate::daemon::emit_agent_frame(&session.id);
-        return;
+    match prompt_after_own(&session, generation) {
+        After::Stale => return,
+        After::Settles => {
+            crate::daemon::emit_agent_frame(&session.id);
+            return;
+        }
+        After::Mine => {}
     }
     crate::daemon::note_turn_failed(&session.id, failed);
     crate::daemon::remote_turn_over(&session.id);
@@ -2289,6 +2290,39 @@ fn run_unprompted(
     crate::daemon::emit_agent_frame(&session.id);
     crate::daemon::turn_ended(&session.id);
     crate::daemon::pump_inbox(&session.id);
+}
+
+/// Who ends the work once a turn the CLI opened itself is over.
+enum After {
+    /// A stop or a new session took the turn.
+    Stale,
+    /// A prompt still open, or another turn of the CLI's, ends it.
+    Settles,
+    /// Nothing else will: this turn settles the bot.
+    Mine,
+}
+
+/// A prompt counted with no sink is either on its way to the CLI, and then
+/// it opens one, or already settled and letting go, and then nothing would
+/// end the turn this one leaves open. So it waits to see which.
+fn prompt_after_own(session: &HeadlessSession, generation: u64) -> After {
+    loop {
+        let Ok(inner) = session.inner.lock() else {
+            return After::Stale;
+        };
+        if inner.generation != generation {
+            return After::Stale;
+        }
+        let sink_open = inner.live.as_ref().is_some_and(|live| !live.turns.is_empty());
+        if sink_open {
+            return After::Settles;
+        }
+        if inner.user_turns == 0 {
+            return After::Mine;
+        }
+        drop(inner);
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// The CLI asked Crew for something. Crew asks nobody: a bot that may not
@@ -2804,11 +2838,23 @@ mod tests {
                 "a start with no sink waited"
             );
             route(&bare, serial, Proto::Codex, completed_line("th", "alone"));
+            // The prompt counted has no sink yet: it may still open one, so
+            // the bot stays working while it is counted.
+            std::thread::sleep(Duration::from_millis(200));
+            {
+                let inner = bare.inner.lock().unwrap();
+                assert!(inner.user_turns > 0);
+                assert!(inner.live_turn);
+                assert_eq!(inner.status, AgentStatus::Working);
+            }
+            // It let go without one, as a prompt that already settled does:
+            // nothing else would end the turn, so this one does.
+            bare.inner.lock().unwrap().user_turns = 0;
             wait_own(&bare);
             {
                 let inner = bare.inner.lock().unwrap();
-                assert!(inner.live_turn);
-                assert_eq!(inner.status, AgentStatus::Working);
+                assert!(!inner.live_turn);
+                assert_eq!(inner.status, AgentStatus::Idle);
             }
             let (session, serial, rx) = codex_session("th", false);
             let _guard = KillChild(Arc::clone(&session));
