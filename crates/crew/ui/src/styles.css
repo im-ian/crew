@@ -10130,9 +10130,8 @@ html.is-web.is-standalone[data-theme="light"]::after {
 /* 보관함, the bot info sheet's third tab: the links and files its chat
    brought up. Rows are cards like a routine's; the switch is a .seg. */
 .archive { display: flex; flex-direction: column; gap: var(--space-12); }
-/* A filter under the sheet's tabs stays light: a tab row under a tab row does
-   not sit in the well. */
-.seg.archive-seg { background: var(--bg); border-color: var(--line); }
+/* A filter under the sheet's tabs is a row of pills like the secrets tabs: a
+   tab row under a tab row does not sit in the well. */
 .seg[data-cols="3"] { grid-template-columns: repeat(3, 1fr); }
 .archive-search {
   display: flex; align-items: center; gap: var(--space-8);
@@ -10293,14 +10292,16 @@ html[data-theme="light"] .archive-badge.is-open { color: #1a7f37; }
 /* Settings › 시크릿: tabs, search and one list; the rest in a dialog. */
 .vault { display: grid; gap: var(--space-12); }
 .vault-top { display: flex; align-items: center; justify-content: space-between; gap: var(--space-10); flex-wrap: wrap; }
-.vault-tabs { display: flex; gap: 2px; }
-.vault-tabs button {
+/* Pill tabs: a tab row under another (the secrets tabs, the archive's
+   filter). Only the picked one is filled; there is no box around the row. */
+.vault-tabs, .pill-tabs { display: flex; gap: 2px; }
+.vault-tabs button, .pill-tabs button {
   border: 0; background: transparent; color: var(--muted); font: inherit; font-size: var(--text-md);
   padding: 6px 11px; border-radius: var(--radius-pill); cursor: pointer; white-space: nowrap;
 }
-.vault-tabs button span { color: var(--faint); margin-left: 3px; }
-.vault-tabs button:hover { color: var(--ink); }
-.vault-tabs button.on { background: var(--chip); color: var(--ink); font-weight: 600; }
+.vault-tabs button span, .pill-tabs button span { color: var(--faint); margin-left: 3px; }
+.vault-tabs button:hover, .pill-tabs button:hover { color: var(--ink); }
+.vault-tabs button.on, .pill-tabs button.on { background: var(--chip); color: var(--ink); font-weight: 600; }
 .vault-actions { display: flex; align-items: center; gap: var(--space-8); }
 .vault-search { position: relative; display: block; }
 .vault-search svg { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--muted); }

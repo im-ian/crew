@@ -19,9 +19,10 @@ describe("styles.css", () => {
       expect(rule(sel), sel).toContain("1px solid var(--track-line)");
     }
     expect(rule(".settings-nav")).toContain("background: var(--track-deep);");
-    // The secrets tabs, a sheet's names and the archive's filter.
+    // The secrets tabs, a sheet's names and the archive's filter: pills, no well.
     for (const sel of [".vault-tabs", ".file-sheets"]) expect(rule(sel), sel).not.toContain("--track");
-    expect(source).toContain(".seg.archive-seg { background: var(--bg); border-color: var(--line); }");
+    expect(source).toContain(".vault-tabs, .pill-tabs { display: flex; gap: 2px; }");
+    expect(source).not.toContain("archive-seg");
   });
 
   it("closes every block it opens", () => {
