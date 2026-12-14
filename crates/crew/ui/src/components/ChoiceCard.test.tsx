@@ -588,7 +588,8 @@ describe("a question card's required answers", () => {
     expect(onAnswer).not.toHaveBeenCalled();
     const dialog = document.querySelector(".dialog.empty-required")!;
     expect(dialog.querySelector("h3")?.textContent).toBe("필수 질문이 비어 있어요");
-    expect(dialog.querySelector("p")?.textContent).toBe("필수 질문을 입력하지 않았어요. 그래도 진행할까요?");
+    expect(dialog.querySelector("p")?.textContent).toBe("필수 질문을 입력하지 않았어요. 그래도 보낼까요?");
+    expect(dialog.querySelector(".primary")?.textContent).toBe("보내기");
     expect(host!.querySelector(".choice-need")).toBeNull();
     act(() => dialog.querySelector<HTMLButtonElement>(".ghost")!.click());
     expect(document.querySelector(".dialog")).toBeNull();

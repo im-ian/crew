@@ -677,8 +677,8 @@ export const KO = {
   "thread.peekResize": "사이드 채팅 너비 조절",
 
   "choice.emptyRequired.title": "필수 질문이 비어 있어요",
-  "choice.emptyRequired.body": "필수 질문을 입력하지 않았어요. 그래도 진행할까요?",
-  "choice.emptyRequired.go": "진행",
+  "choice.emptyRequired.body": "필수 질문을 입력하지 않았어요. 그래도 보낼까요?",
+  "choice.emptyRequired.go": "보내기",
   "closeCard.title": "카드 닫기",
   "closeCard.body": "카드를 닫는 이유를 설명할 수 있어요.",
   "closeCard.placeholder": "봇에게 남길 말 (선택)",
