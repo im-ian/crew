@@ -110,7 +110,13 @@ export function FeedbackLessons({ agent, fb, open }: { agent: string; fb: BotFee
     };
   }, [open, agent, fb]);
 
-  const run = (op: () => Promise<BotFeedback>) => void changeLessons(agent, op).catch(() => {});
+  const [failed, setFailed] = useState(false);
+  // The daemon refuses a change past its rules (80 characters, 3 pins, 8 lines
+  // all pinned or the user's own); say so rather than leave it unchanged.
+  const run = (op: () => Promise<BotFeedback>) => {
+    setFailed(false);
+    void changeLessons(agent, op).catch(() => setFailed(true));
+  };
   const day = (ts: number) => {
     const d = new Date(ts);
     return d.toDateString() === new Date().toDateString()
@@ -215,6 +221,11 @@ export function FeedbackLessons({ agent, fb, open }: { agent: string; fb: BotFee
         </span>
       </div>
       <p className="apply-note lessons-note">{t("feedback.lesson.note")}</p>
+      {failed ? (
+        <p className="apply-note is-error" role="alert">
+          {t("feedback.lesson.failed")}
+        </p>
+      ) : null}
       {editing === "new" ? (
         <div className="lesson-row is-editing">
           <LessonEdit

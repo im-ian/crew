@@ -91,6 +91,18 @@ afterEach(() => {
 });
 
 describe("the lessons the bot reads", () => {
+  it("says so when the daemon refuses a change", async () => {
+    await mount();
+    const { api } = await import("../api");
+    const pin = api.feedbackLessonPin;
+    api.feedbackLessonPin = async () => {
+      throw "too many pins";
+    };
+    await click(rows()[1].querySelector('[aria-label="고정"]'));
+    expect(document.querySelector('.lessons [role="alert"]')?.textContent).toContain("바꾸지 못했어요");
+    api.feedbackLessonPin = pin;
+  });
+
   it("lists the lines it reads, pinned first, and leaves out waiting and dropped ones", async () => {
     await mount();
     expect(rows().map((r) => r.querySelector(".lesson-text")?.textContent)).toEqual([
