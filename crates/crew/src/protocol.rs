@@ -1321,8 +1321,8 @@ pub struct ChoiceCard {
     /// took it back, its turn was stopped, or a message was sent past it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub closed_by_user: bool,
-    /// The user's line left with the close, under the card. It carries the
-    /// close to a bot no longer waiting.
+    /// The chat line that carries the user's close of this card to the bot:
+    /// the words they left, or the answer line of a close without any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close_row: Option<String>,
 }
@@ -1499,6 +1499,9 @@ pub struct SecretCard {
     /// looks for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub short: Vec<String>,
+    /// As `ChoiceCard::close_row`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close_row: Option<String>,
 }
 
 /// A line in a chat about a secret: `saved`, `deleted`, `updated`, `used`,
