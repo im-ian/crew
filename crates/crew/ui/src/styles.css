@@ -2204,6 +2204,8 @@ header .who-name {
   background: currentColor;
 }
 .head-status.is-working { color: var(--working); }
+/* The dot alone, with a little room around it for the pointer to find. */
+.head-status.is-dot { padding: var(--space-4); margin: calc(-1 * var(--space-4)); }
 /* What it watches can be long. It takes only the room the name and the
    model line leave, so it is what gets cut. */
 .head-status.is-watching {
