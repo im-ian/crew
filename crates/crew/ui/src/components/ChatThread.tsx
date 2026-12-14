@@ -31,6 +31,7 @@ import type {
 } from "../types";
 import { resolveFace } from "../avatar";
 import { isMediaBlock, splitBubbles } from "../bubbles";
+import { chatAlbum, mediaKey, partKey, PictureAlbumProvider, proseKey } from "../pictureAlbum";
 import { messageDefinitions } from "../markdown";
 import { displayWho, noteRef, subagentFace } from "../peek";
 import {
@@ -357,6 +358,10 @@ function ChatThreadView({
   // preview a working bot writes: which lines are a teammate's needs only ids.
   const faces = useKept(agents, sameMentionAgents);
   const visible = useMemo(() => visibleMessages(messages, showTools, selected), [messages, showTools, selected]);
+  const album = useMemo(
+    () => chatAlbum(visible, { agents, current: currentAgent, sideNotes: !!onPeek }),
+    [visible, agents, currentAgent, onPeek],
+  );
   const all = useMemo(() => threadRows(visible, faces), [visible, faces]);
   // A bot that has only talked with other bots has no conversation here: the
   // thread stays empty, and its side chat opens beside it (`sideOnlyPeer`).
@@ -1060,6 +1065,7 @@ function ChatThreadView({
   }
 
   return (
+    <PictureAlbumProvider album={album}>
     <div className="thread-wrap">
       <div
         className="thread"
@@ -1136,6 +1142,7 @@ function ChatThreadView({
         onQuestion={jumpToQuestion}
       />
     </div>
+    </PictureAlbumProvider>
   );
 }
 
@@ -1917,6 +1924,7 @@ function IncomingView({
                 agents={agents}
                 onMention={onSelectAgent}
                 baseDir={workDir(agent)}
+                albumKey={mediaKey(m.id, i)}
               />
             ))}
           </div>
@@ -1948,6 +1956,7 @@ function IncomingView({
                 agents={agents}
                 onMention={onSelectAgent}
                 baseDir={workDir(agent)}
+                albumKey={partKey(m.id, i)}
                 lead={
                   quoteInside && reply && i === 0 ? (
                     <ReplyQuote reply={reply} agents={agents} onJump={onJump} />
@@ -4318,6 +4327,7 @@ function Bubble({
                 agents={agents}
                 onMention={onSelectAgent}
                 baseDir={workDir(currentAgent)}
+                albumKey={mediaKey(m.id, i)}
               />
             ))}
           </div>
@@ -4330,6 +4340,7 @@ function Bubble({
               agents={agents}
               onMention={onSelectAgent}
               baseDir={workDir(currentAgent)}
+              albumKey={proseKey(m.id)}
               lead={
                 quoteInside && reply ? (
                   <ReplyQuote reply={reply} agents={agents} onJump={onJump} />
