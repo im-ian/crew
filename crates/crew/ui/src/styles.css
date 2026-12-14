@@ -1115,8 +1115,11 @@ button.avatar {
     avatar-mark-pop 0.5s cubic-bezier(0.34, 1.56, 0.64, 1) both,
     avatar-mark-bob 1.4s ease-in-out 0.5s infinite;
 }
-.avatar-face.is-idle .avatar-gaze,
-.avatar-face.is-happy .avatar-gaze,
+/* A resting face moves its eyes only where it is being looked at: the open bot's
+   row, the header, its info and empty chat, and under the pointer. :where() keeps
+   these rules as strong as the ones that follow expect. */
+:where(.rail-row.active, .rail-row.in-split, .rail-row:hover, header, .info-hero, .empty-chat, .avatar:hover)
+  .avatar-face:is(.is-idle, .is-happy) .avatar-gaze,
 .avatar-face.is-working .avatar-gaze {
   animation: avatar-gaze 7.2s ease-in-out infinite;
   animation-delay: calc(var(--avatar-phase, 0) * -1s);
@@ -1157,7 +1160,9 @@ button.avatar {
 .avatar-face.is-gaze-settled.is-working .avatar-gaze {
   animation-delay: 0s;
 }
-.avatar-face.is-idle .avatar-blink,
+/* Blinks follow the eyes: a resting face's only on the open bot and on hover. */
+:where(.rail-row.active, .rail-row.in-split, .rail-row:hover, header, .info-hero, .empty-chat, .avatar:hover)
+  .avatar-face.is-idle .avatar-blink,
 .avatar-face.is-working .avatar-blink,
 .avatar-face.is-blocked .avatar-blink {
   animation: avatar-blink 5.6s ease-in-out infinite;
@@ -1287,6 +1292,8 @@ button.avatar {
 /* The sun, moon and blossom faces move through crew-avatar's `crew-cel-*` rules
    (imported at the top). They read `--crew-avatar-phase`, Crew's `--avatar-phase`. */
 .avatar-face { --crew-avatar-phase: var(--avatar-phase, 0); }
+/* Their loops run only while the bot rests or works. */
+.avatar-face:not(.is-idle, .is-working) [class*="crew-cel-"] { animation: none; }
 /* Working looks. WorkProps draws the props over the avatar box and BotFace adds
    `look-*`, so the face keeps its size. The gaze rules yield while the pointer
    is on the face, so hover still steers the eyes. */
@@ -1555,36 +1562,15 @@ button.avatar {
 }
 /* Working: two satellites on a hoop that tilts to a new angle every few seconds.
    orbitRoll.ts writes --orbit-rot (the plane's turn), --orbit-k (how flat it looks)
-   and --orbit-r (how far out it sits) on the avatar, and the avatar glides to each.
-   A bead is as tall as it is wide divided by --orbit-k, so the flattening renders it
-   round. Without a roll the registered defaults give the plain tilted hoop; keep them
-   in step with ORBIT_REST in orbitRoll.ts. The var() fallbacks are the same rest
-   hoop, for a WebView that cannot register the properties (it then steps between
-   rolls instead of gliding). */
-@property --orbit-rot {
-  syntax: "<angle>";
-  inherits: true;
-  initial-value: 0deg;
-}
-@property --orbit-k {
-  syntax: "<number>";
-  inherits: true;
-  initial-value: 0.42;
-}
-@property --orbit-r {
-  syntax: "<number>";
-  inherits: true;
-  initial-value: 0.15;
-}
-.avatar.is-working {
-  transition:
-    --orbit-rot 2.6s ease-in-out,
-    --orbit-k 2.6s ease-in-out,
-    --orbit-r 2.6s ease-in-out;
-}
+   and --orbit-r (how far out it sits) on the avatar, and the hoop glides to each.
+   The glide is `transform`, `translate` and `scale` only, so it lays nothing out.
+   A bead has the rest hoop's shape (ORBIT_REST's k, 0.42) and is stretched by what
+   the hoop has flattened since, so the flattening renders it round. The var()
+   fallbacks are the rest hoop; keep them in step with ORBIT_REST in orbitRoll.ts. */
 .avatar-orbit.is-working {
-  inset: calc(var(--orbit-pad) - var(--orbit-r, 0.15) * var(--orbit-ref, 40px));
+  inset: calc(var(--orbit-pad) - 0.15 * var(--orbit-ref, 40px));
   transform: rotate(var(--orbit-rot, 0deg)) scaleY(var(--orbit-k, 0.42));
+  transition: transform 2.6s ease-in-out;
 }
 .avatar-orbit.is-working i,
 .avatar-orbit.is-working b {
@@ -1593,8 +1579,20 @@ button.avatar {
 .avatar-orbit.is-working b {
   --bead: var(--orbit-bead, 4.5px);
   width: var(--bead);
-  height: calc(var(--bead) / var(--orbit-k, 0.42));
-  margin: calc(var(--bead) / var(--orbit-k, 0.42) * -0.5) 0 0 calc(var(--bead) * -0.5);
+  height: calc(var(--bead) / 0.42);
+  margin: calc(var(--bead) / -0.84) 0 0 calc(var(--bead) * -0.5);
+  translate: 0 calc((0.15 - var(--orbit-r, 0.15)) * var(--orbit-ref, 40px));
+  scale: 1 calc(0.42 / var(--orbit-k, 0.42));
+  /* The stretch is 1/k, so it takes its own easing to undo the flattening all
+     the way through a glide (counterEase in orbitRoll.ts). */
+  transition:
+    translate 2.6s ease-in-out,
+    scale 2.6s var(--orbit-counter-ease, ease-in-out);
+}
+/* A face that joins starts on the hoop the others are on (orbitRoll.ts). */
+.avatar[data-orbit-join] .avatar-orbit,
+.avatar[data-orbit-join] .avatar-orbit b {
+  transition: none;
 }
 .avatar-orbit.is-working.is-back b {
   --bead: calc(var(--orbit-bead, 4.5px) * 0.72);
@@ -1629,7 +1627,7 @@ button.avatar {
   animation-delay: calc(var(--avatar-phase, 0) * -0.2s);
 }
 @keyframes avatar-hoop {
-  to { transform: rotate(360deg); }
+  to { rotate: 360deg; }
 }
 @keyframes avatar-hoop-back {
   0%, 22% { opacity: 1; }
@@ -11443,4 +11441,30 @@ textarea.answer-long {
   .draw-btn { width: 36px; height: 36px; }
   .draw-foot-hint { display: none; }
   .draw-foot { justify-content: flex-end; padding-bottom: calc(var(--space-10) + env(safe-area-inset-bottom)); }
+}
+
+/* Nobody is looking (away.ts): the loops hold their frame. Motion that plays once
+   is left to run, or what arrives meanwhile would stay unseen. */
+html.is-away .avatar *,
+html.is-away .avatar *::before,
+html.is-away .avatar-face,
+html.is-away .avatar-face *,
+html.is-away .group-fold-dot,
+html.is-away .bubble.streaming::after,
+html.is-away .queue-dots i,
+html.is-away .note-live-dot,
+html.is-away .spin,
+html.is-away .wait-relay i,
+html.is-away .wait-chip {
+  animation-play-state: paused !important;
+}
+/* These play once ahead of their loop, or only once. */
+html.is-away .avatar-mark-pop,
+html.is-away .avatar-face.is-failure,
+html.is-away .wait-chip.is-entering {
+  animation-play-state: running, paused !important;
+}
+html.is-away .avatar-face.is-success,
+html.is-away .wait-chip.is-leaving {
+  animation-play-state: running !important;
 }
