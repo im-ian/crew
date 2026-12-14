@@ -17042,6 +17042,29 @@ while IFS= read -r line; do handle "$line"; done"#,
         });
     }
 
+    /// The Claude kept up between turns is the bot's own process: what it
+    /// runs may write as that bot (crew tell, ask, memory), not only read.
+    #[test]
+    fn the_cli_kept_up_between_turns_speaks_as_its_bot() {
+        paths::testing::with_home("live-caller", || {
+            let bot = test_id("livecaller");
+            let (starts, _) = fake_live_claude(&bot);
+            wait_idle(&bot);
+            send_agent(&bot, "who am i").unwrap();
+            eventually(Duration::from_secs(5), "no answer", || {
+                assistant_texts(&bot).len() == 1
+            });
+            let pid: i32 = started_pids(&starts)[0].parse().expect("a pid");
+            assert_eq!(
+                crate::caller::identify(Some(pid)),
+                crate::caller::Caller::Bot(bot.clone()),
+                "the kept-up CLI may only read"
+            );
+            wait_idle(&bot);
+            remove_agent(&bot).unwrap();
+        });
+    }
+
     /// A Claude process that went away between turns is started again for the
     /// next one, on the session it had.
     #[test]
