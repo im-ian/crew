@@ -8,6 +8,10 @@ import { WhoButton } from "./WhoButton";
 import { Info, Menu, Users, X } from "../icons";
 import { statusView, waitingFailed, waitingList } from "../statusView";
 import { WaitStatus } from "./WaitingOn";
+import type { StatusTone } from "../statusView";
+
+/** The header states that are one word, shown as their colored dot alone. */
+const DOT_ONLY: ReadonlySet<StatusTone> = new Set(["working", "blocked", "exited"]);
 
 type Props = {
   currentAgent: AgentInfo | null;
@@ -126,12 +130,23 @@ export function ChatHeader({
           </span>
         ) : null}
         {status && status.tone !== "waiting" ? (
-          <span
-            className={"head-status is-" + status.tone}
-            title={status.text}
-          >
-            <span className="head-status-text">{status.text}</span>
-          </span>
+          DOT_ONLY.has(status.tone) ? (
+            // A one-word state is the dot alone: its color already says it,
+            // and the word stays for the pointer and for screen readers.
+            <span
+              className={"head-status is-" + status.tone + " is-dot"}
+              role="img"
+              title={status.text}
+              aria-label={status.text}
+            />
+          ) : (
+            <span
+              className={"head-status is-" + status.tone}
+              title={status.text}
+            >
+              <span className="head-status-text">{status.text}</span>
+            </span>
+          )
         ) : null}
         {currentAgent ? (
           // Mounted whatever the status, so the chip of the bot that answered
