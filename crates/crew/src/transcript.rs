@@ -2721,6 +2721,9 @@ fn persist(agent: &str, _chat: &AgentChat) {
 /// Save every chat whose file is behind, now. For the daemon on its way
 /// down, and for tests that read a file.
 pub fn flush() {
+    // A write the writer thread has begun took its chat off the dirty list
+    // already: wait for it to end, or this returns before that file is out.
+    drop(disk());
     let keys: Vec<String> = match dirty().0.lock() {
         Ok(set) => set.keys().cloned().collect(),
         Err(_) => return,
