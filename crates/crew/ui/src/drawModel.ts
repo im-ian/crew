@@ -1,12 +1,14 @@
 // The drawing pad's picture as data: a white page of a size, and what is on
 // it, in the order it was put there. Pictures go under the ink, so the eraser
 // takes off ink and leaves a pasted screenshot as it was. Every change is a
-// new page, so undo and redo are steps through a list.
+// new page, so undo and redo are steps through a list. Every item has an id,
+// so the select tool can pick, move and remove any of them.
 
-export type Tool = "select" | "pen" | "highlighter" | "eraser" | "line" | "arrow" | "rect" | "ellipse";
+export type Tool = "select" | "pen" | "highlighter" | "eraser" | "line" | "arrow" | "rect" | "ellipse" | "text";
 
 export type Stroke = {
   kind: "stroke";
+  id: string;
   tool: "pen" | "highlighter" | "eraser";
   color: string;
   width: number;
@@ -16,6 +18,7 @@ export type Stroke = {
 
 export type Shape = {
   kind: "line" | "arrow" | "rect" | "ellipse";
+  id: string;
   color: string;
   width: number;
   x1: number;
@@ -35,7 +38,23 @@ export type Picture = {
   h: number;
 };
 
-export type Item = Stroke | Shape | Picture;
+/** Typed words: lines from the top-left corner, measured when placed. */
+export type Text = {
+  kind: "text";
+  id: string;
+  text: string;
+  color: string;
+  /** Font size in page units. */
+  size: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+};
+
+export type Item = Stroke | Shape | Picture | Text;
+
+export type Box = { x: number; y: number; w: number; h: number };
 
 export type Page = { w: number; h: number; items: Item[] };
 
@@ -77,6 +96,42 @@ export const WIDTHS: Record<"pen" | "highlighter" | "eraser", [number, number, n
   eraser: [12, 28, 56],
 };
 
+/** Font sizes for the text tool, small to large. */
+export const TEXT_SIZES: [number, number, number] = [20, 32, 48];
+export const LINE_HEIGHT = 1.25;
+export const FONT = '-apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Segoe UI", sans-serif';
+
+let seq = 0;
+export function uid(prefix = "it"): string {
+  seq += 1;
+  return `${prefix}-${Date.now().toString(36)}-${seq}`;
+}
+
+let measurer: CanvasRenderingContext2D | null | undefined;
+/** The box typed words take, measured with the page's font. */
+export function measureText(text: string, size: number): { w: number; h: number } {
+  const lines = text.split("\n");
+  if (measurer === undefined) {
+    try {
+      measurer = typeof document !== "undefined" ? document.createElement("canvas").getContext("2d") : null;
+    } catch {
+      measurer = null;
+    }
+  }
+  let w = 0;
+  for (const line of lines) {
+    let lw: number | undefined;
+    if (measurer) {
+      measurer.font = `${size}px ${FONT}`;
+      lw = measurer.measureText?.(line)?.width;
+    }
+    // No canvas to measure with (tests): about half an em a letter, a full one for Hangul.
+    if (typeof lw !== "number") lw = [...line].reduce((n, ch) => n + (/[\u1100-\uffdc]/.test(ch) ? 1 : 0.6), 0) * size;
+    w = Math.max(w, lw);
+  }
+  return { w: Math.ceil(Math.max(w, size * 0.5)), h: Math.ceil(lines.length * size * LINE_HEIGHT) };
+}
+
 export const COLORS = [
   { id: "black", value: "#1f2328" },
   { id: "red", value: "#e5484d" },
@@ -106,21 +161,83 @@ export function placePicture(page: Page, iw: number, ih: number): { page: Page; 
   return { page, x: Math.round((w - pw) / 2), y: Math.round((h - ph) / 2), w: pw, h: ph };
 }
 
-/** The top picture under the point, if any. */
-export function pictureAt(items: Item[], x: number, y: number): Picture | null {
+/** The box an item covers, its line width included. */
+export function bounds(it: Item): Box {
+  if (it.kind === "image" || it.kind === "text") return { x: it.x, y: it.y, w: it.w, h: it.h };
+  const pad = it.width / 2;
+  let xs: number[];
+  let ys: number[];
+  if (it.kind === "stroke") {
+    xs = it.points.filter((_, i) => i % 2 === 0);
+    ys = it.points.filter((_, i) => i % 2 === 1);
+  } else {
+    xs = [it.x1, it.x2];
+    ys = [it.y1, it.y2];
+  }
+  const x = Math.min(...xs) - pad;
+  const y = Math.min(...ys) - pad;
+  return { x, y, w: Math.max(...xs) + pad - x, h: Math.max(...ys) + pad - y };
+}
+
+function nearSegment(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len = dx * dx + dy * dy;
+  const t = len ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len)) : 0;
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+/**
+ * The top item under the point, `slop` page units around a line counting as
+ * on it. A line is hit along its length, a box, a ring, words or a picture
+ * anywhere inside. Eraser marks are not things to pick.
+ */
+export function itemAt(items: Item[], x: number, y: number, slop = 6): Item | null {
   for (let i = items.length - 1; i >= 0; i--) {
     const it = items[i];
-    if (it.kind === "image" && x >= it.x && x <= it.x + it.w && y >= it.y && y <= it.y + it.h) return it;
+    if (it.kind === "stroke") {
+      if (it.tool === "eraser") continue;
+      const p = it.points;
+      const reach = it.width / 2 + slop;
+      if (p.length === 2 && Math.hypot(x - p[0], y - p[1]) <= reach) return it;
+      for (let j = 0; j + 3 < p.length; j += 2) if (nearSegment(x, y, p[j], p[j + 1], p[j + 2], p[j + 3]) <= reach) return it;
+    } else if (it.kind === "line" || it.kind === "arrow") {
+      if (nearSegment(x, y, it.x1, it.y1, it.x2, it.y2) <= it.width / 2 + slop) return it;
+    } else {
+      const b = bounds(it);
+      if (x >= b.x - slop && x <= b.x + b.w + slop && y >= b.y - slop && y <= b.y + b.h + slop) return it;
+    }
   }
   return null;
 }
 
-export function replaceItem(page: Page, id: string, next: Picture): Page {
-  return { ...page, items: page.items.map((it) => (it.kind === "image" && it.id === id ? next : it)) };
+/** The item moved by dx, dy. */
+export function moveItem<T extends Item>(it: T, dx: number, dy: number): T {
+  if (it.kind === "stroke") return { ...it, points: it.points.map((v, i) => v + (i % 2 === 0 ? dx : dy)) };
+  if (it.kind === "image" || it.kind === "text") return { ...it, x: it.x + dx, y: it.y + dy };
+  const s = it as Shape;
+  return { ...s, x1: s.x1 + dx, y1: s.y1 + dy, x2: s.x2 + dx, y2: s.y2 + dy } as T;
+}
+
+/** Whether an item has a corner to resize it by: pictures and words. */
+export function resizable(it: Item): it is Picture | Text {
+  return it.kind === "image" || it.kind === "text";
+}
+
+/** A picture or words made `w` wide, keeping their shape. */
+export function resizeTo(it: Picture | Text, w: number): Picture | Text {
+  const nw = Math.max(24, w);
+  if (it.kind === "image") return { ...it, w: Math.round(nw), h: Math.round((nw * it.h) / it.w) };
+  const size = Math.max(8, Math.round((it.size * nw) / it.w));
+  return { ...it, size, ...measureText(it.text, size) };
+}
+
+export function replaceItem(page: Page, next: Item): Page {
+  return { ...page, items: page.items.map((it) => (it.id === next.id ? next : it)) };
 }
 
 export function removeItem(page: Page, id: string): Page {
-  return { ...page, items: page.items.filter((it) => !(it.kind === "image" && it.id === id)) };
+  return { ...page, items: page.items.filter((it) => it.id !== id) };
 }
 
 /** Draws the page: white, the pictures, then the ink on a layer of its own. */
@@ -157,8 +274,18 @@ export function render(
   ctx.restore();
 }
 
-function drawInk(ctx: CanvasRenderingContext2D, it: Stroke | Shape) {
+function drawInk(ctx: CanvasRenderingContext2D, it: Stroke | Shape | Text) {
   ctx.save();
+  if (it.kind === "text") {
+    ctx.fillStyle = it.color;
+    ctx.font = `${it.size}px ${FONT}`;
+    ctx.textBaseline = "top";
+    // Half the leading above each line, as the box it was typed in sets it.
+    const lead = ((LINE_HEIGHT - 1) * it.size) / 2;
+    it.text.split("\n").forEach((line, i) => ctx.fillText(line, it.x, it.y + lead + i * it.size * LINE_HEIGHT));
+    ctx.restore();
+    return;
+  }
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
   ctx.lineWidth = it.width;
