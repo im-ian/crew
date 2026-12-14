@@ -11226,7 +11226,8 @@ textarea.answer-long {
 .acct-check.is-on { background: var(--working); box-shadow: none; }
 .acct-wait { color: var(--muted); font-size: var(--text-sm); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .acct-wait.is-late { white-space: normal; max-width: 220px; text-align: right; }
-.acct-send { flex: none; border: 0; border-radius: var(--radius-sm); padding: var(--space-6) var(--space-12); background: var(--working); color: var(--on-ink); font: inherit; font-weight: var(--btn-weight, 600); font-size: var(--text-md); cursor: pointer; min-width: 112px; }
+.acct-send { flex: none; border: 0; border-radius: var(--radius-sm); padding: var(--space-6) var(--space-10); background: var(--working); color: var(--on-ink); font: inherit; font-size: var(--text-md); cursor: pointer; }
+.acct-send:hover:not(:disabled) { filter: brightness(1.08); }
 .acct-send:disabled { background: var(--btn-disabled); color: var(--btn-disabled-ink); cursor: default; }
 /* Answered or closed: one line, the card's width. */
 .acct-done { display: flex; align-items: center; gap: var(--space-10); padding: var(--space-10) var(--space-12); }
