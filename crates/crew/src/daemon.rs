@@ -4312,18 +4312,23 @@ fn edit_queued(id: &str, msg_id: &str, text: &str) -> anyhow::Result<()> {
         let Some(item) = item else {
             anyhow::bail!("that message is no longer waiting");
         };
+        // The line a card's close left shows only the user's words; the bot
+        // gets them inside the notice that the card was closed.
+        let sent_as = |words: &str| close_notice(id, msg_id, words).unwrap_or_else(|| words.to_string());
         // Only a row that shows all the bot will get: not a choice answer with
         // its secrets masked, nor a note the daemon wrote. The hint is optional.
         let old = crate::transcript::text_of(id, msg_id).filter(|old| {
-            let hinted = crate::config::with_mention_hint(old, id, &roster);
-            item.origin == TurnOrigin::user() && (item.text == *old || item.text == hinted)
+            let plain = sent_as(old);
+            let hinted = crate::config::with_mention_hint(&plain, id, &roster);
+            item.origin == TurnOrigin::user() && (item.text == plain || item.text == hinted)
         });
         if old.is_none() {
             anyhow::bail!("that message can't be edited");
         }
-        item.text = crate::config::with_mention_hint(text, id, &roster);
+        let new = sent_as(text);
+        item.text = crate::config::with_mention_hint(&new, id, &roster);
         // A line that went alone, a steer or a command, stays alone.
-        item.joins &= !is_slash_command(text);
+        item.joins &= !is_slash_command(&new);
     }
     // Off the inbox lock: it writes a file.
     crate::transcript::set_text(id, msg_id, text);
@@ -14485,6 +14490,66 @@ fi"#,
             wait_idle(&bot);
             let sent = fs::read_to_string(&log).unwrap();
             assert!(sent.contains("[crew] 사용자가 '보낼까요?' 카드를 닫고 이렇게 말했어요:\n남길 말"), "{sent}");
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// The waiting line shows only the words left on the card, so editing it
+    /// changes those words; the bot still hears that the card was closed.
+    #[test]
+    fn a_waiting_close_line_takes_an_edit_of_its_words() {
+        paths::testing::with_home("card-note-edit", || {
+            let bot = test_id("renoted");
+            let log = paths::home_dir().join("prompts");
+            fake_bot_running(&bot, &format!("printf '%s|' \"$last\" >> '{}'", log.display()));
+            wait_idle(&bot);
+            headless_status(&bot, AgentStatus::Working);
+            let (id, rx) = start_ask(&bot, &one_ask("지울까요?")).unwrap();
+            ask_left(&bot, &id, rx);
+            let row = crate::transcript::messages(&bot)
+                .into_iter()
+                .find(|m| m.choice.as_ref().is_some_and(|c| c.id == id))
+                .unwrap();
+            answer_choice_by(&bot, &row.id, vec![], vec![], vec![], true, vec![], vec![], None, false, "처음 말").unwrap();
+            let SecretStart::Opened(secret_id, rx) = ask_secret(&bot, "EDITED_PW") else {
+                panic!("a card should open");
+            };
+            ask_left(&bot, &secret_id, rx);
+            let typed_note = SecretTyped { note: "처음 비밀".into(), ..typed("", "") };
+            answer_secret(&bot, &secret_row(&bot, &secret_id).id, typed_note, true).unwrap();
+            let line = |words: &str| {
+                crate::transcript::messages(&bot)
+                    .into_iter()
+                    .find(|m| m.queued && m.text == words)
+                    .expect("the waiting line")
+                    .id
+            };
+
+            let choice_line = line("처음 말");
+            edit_queued(&bot, &choice_line, "고친 말").unwrap();
+            assert_eq!(line("고친 말"), choice_line);
+            edit_queued(&bot, &line("처음 비밀"), "/고친 비밀").unwrap();
+            // The answer line of an empty close has nothing of the user's to edit.
+            let (id, rx) = start_ask(&bot, &one_ask("올릴까요?")).unwrap();
+            ask_left(&bot, &id, rx);
+            let row = crate::transcript::messages(&bot)
+                .into_iter()
+                .find(|m| m.choice.as_ref().is_some_and(|c| c.id == id))
+                .unwrap();
+            answer_choice_by(&bot, &row.id, vec![], vec![], vec![], true, vec![], vec![], None, false, "").unwrap();
+            let pill = crate::transcript::messages(&bot).into_iter().find(|m| m.queued && m.answer).unwrap();
+            assert!(edit_queued(&bot, &pill.id, "딴말").is_err());
+
+            headless_status(&bot, AgentStatus::Idle);
+            pump_inbox_inner(&bot);
+            eventually(Duration::from_secs(10), "the lines never reached the bot", || {
+                fs::read_to_string(&log).is_ok_and(|l| l.contains("올릴까요?"))
+            });
+            wait_idle(&bot);
+            let sent = fs::read_to_string(&log).unwrap();
+            assert!(sent.contains("[crew] 사용자가 '지울까요?' 카드를 닫고 이렇게 말했어요:\n고친 말\n"), "{sent}");
+            assert!(sent.contains("EDITED_PW_USER 카드를 입력하지 않고 닫고 이렇게 말했어요:\n/고친 비밀\n"), "{sent}");
+            assert!(!sent.contains("처음"), "{sent}");
             remove_agent(&bot).unwrap();
         });
     }
