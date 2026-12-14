@@ -173,6 +173,7 @@ export function QuickSwitcher({ agents, groups, order, recent, current, onPick, 
                         onClick={() => pick(i)}
                       >
                         <Avatar
+                          noTrack
                           id={a.id}
                           name={a.name || a.id}
                           src={a.avatar}

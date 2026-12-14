@@ -19,6 +19,7 @@ export function MentionChip({ agent, onClick, label: given }: Props) {
     <>
       <Avatar
         as="span"
+        noTrack
         className="mention-chip-avatar"
         id={agent.id}
         name={label}

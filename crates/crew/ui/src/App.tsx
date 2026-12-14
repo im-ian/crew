@@ -1424,7 +1424,12 @@ export function App() {
           if (leaveAlias) void crew.leaveRemote(leaveAlias);
         }}
       />
-      <SkillsPane open={skillsOpen} onClose={() => setSkillsOpen(false)} />
+      <SkillsPane
+        open={skillsOpen}
+        onClose={() => setSkillsOpen(false)}
+        agents={crew.agents}
+        groups={crew.groups}
+      />
       <UpdateConfirm
         bots={updateAsk}
         onCancel={() => setUpdateAsk(0)}
