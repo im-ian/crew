@@ -46,6 +46,7 @@ mod search;
 mod secret_login;
 mod secret_tools;
 mod secrets;
+mod site_icon;
 mod skills;
 mod targeting;
 mod templates;

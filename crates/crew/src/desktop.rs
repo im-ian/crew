@@ -478,6 +478,13 @@ pub(crate) fn account_pick_forget(agent: String, site: String) -> Result<(), Str
     secret_ok(client::rpc(Request::AccountPickForget { agent, site }))
 }
 
+/// A site's own icon as a `data:` URL, or None (the view draws its initial).
+/// Only the host goes out, to that host; see `site_icon`.
+#[tauri::command(async)]
+pub(crate) fn site_icon(host: String) -> Option<String> {
+    crate::site_icon::data_url(&host)
+}
+
 #[tauri::command(async)]
 pub(crate) fn account_forget(key: String) -> Result<(), String> {
     secret_ok(client::rpc(Request::AccountForget { key }))
@@ -2015,6 +2022,7 @@ pub fn run() -> anyhow::Result<()> {
             account_put,
             account_forget,
             account_pick_forget,
+            site_icon,
             tell_message,
             get_snapshot,
             get_messages,
