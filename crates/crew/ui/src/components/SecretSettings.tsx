@@ -130,7 +130,7 @@ export function SecretSettings({ agents, groups }: { agents: AgentInfo[]; groups
           ))}
         </div>
         <div className="vault-actions">
-          <label className="vault-search">
+          <label className="search-field vault-search">
             <Search size={14} />
             <input
               type="search"
