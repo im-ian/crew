@@ -2,6 +2,7 @@
 // /readme.html. The real App runs on made-up bots, so a screenshot shows the
 // app as it is. Production builds only bundle index.html, so this never ships.
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import type { BotFeedback } from "./api";
 import type { AgentInfo, ChatMessage, Group, PlanUsage, RemoteInfo, RemoteServer } from "./types";
 import fontPrefSource from "./fontPref.ts?raw";
 import fontPrefTestSource from "./fontPref.test.ts?raw";
@@ -243,6 +244,7 @@ localStorage.clear();
 localStorage.setItem("crew.theme", params.get("theme") === "light" ? "light" : "dark");
 // Only the reviewer and the server bot wait to be read. The daemon keeps
 // these marks too (`get_read_marks`), and says the same.
+const mockFeedback = new Map<string, BotFeedback>();
 const readMarks = { "agent:design": now, "agent:brief": now, "agent:impl": now };
 localStorage.setItem("crew.read", JSON.stringify(readMarks));
 localStorage.setItem("crew.locale", "ko");
@@ -281,6 +283,20 @@ mockIPC(
       }
       case "get_group_memory": return "";
       case "get_pins": return ["https://github.com/acme/app/pull/131"];
+      case "feedback_get": return mockFeedback.get(String(a.agent)) ?? { marks: [] };
+      case "feedback_rate": {
+        const agent = String(a.agent);
+        const id = String(a.id);
+        const fb = mockFeedback.get(agent) ?? { marks: [] };
+        const marks = fb.marks.filter((m) => m.id !== id);
+        if (a.up !== null && a.up !== undefined) {
+          const up = Boolean(a.up);
+          marks.push({ id, up, reason: up ? "" : String(a.reason ?? ""), quote: String(a.quote ?? ""), ts: Date.now() });
+        }
+        const next = { ...fb, marks };
+        mockFeedback.set(agent, next);
+        return next;
+      }
       case "link_states": {
         const known: Record<string, { kind: string; state: string; title: string }> = {
           "https://github.com/acme/app/pull/128": { kind: "pr", state: "merged", title: "Fold the sidebar down to faces" },

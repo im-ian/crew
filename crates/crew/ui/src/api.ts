@@ -117,6 +117,30 @@ export type LoginScreen = {
   state: "none" | "running" | "done" | "failed" | "cancelled";
 };
 
+/** One thumbs up or down the user left on a bot's reply (feedback.rs). */
+export type FeedbackMark = {
+  id: string;
+  up: boolean;
+  reason?: string;
+  quote?: string;
+  ts: number;
+  lesson?: string | null;
+};
+
+/** A line the bot keeps from the user's feedback. */
+export type FeedbackLesson = {
+  id: string;
+  keep: boolean;
+  text: string;
+  count: number;
+  last: number;
+  pinned?: boolean;
+  own?: boolean;
+  dropped?: boolean;
+};
+
+export type BotFeedback = { marks: FeedbackMark[]; lessons?: FeedbackLesson[] };
+
 export const api = {
   listAgents: () => invoke<AgentInfo[]>("list_agents"),
   /** `id` is the row id the window drew the line under; the daemon's row keeps it. */
@@ -299,6 +323,14 @@ export const api = {
   archivePins: (agent: string) => invoke<string[]>("get_pins", { agent }),
   setArchivePin: (agent: string, key: string, pinned: boolean) =>
     invoke<string[]>("set_pin", { agent, key, pinned }),
+  /** What the user thought of a bot's replies: their marks and the lessons drawn from them. */
+  feedbackGet: (agent: string) => invoke<BotFeedback>("feedback_get", { agent }),
+  /**
+   * Leaves a thumbs up or down on one reply, or (`up: null`) takes it back.
+   * A down may say why; `quote` is the start of the reply, for the record.
+   */
+  feedbackRate: (agent: string, id: string, up: boolean | null, reason: string, quote: string) =>
+    invoke<BotFeedback>("feedback_rate", { agent, id, up, reason, quote }),
   /** GitHub PRs and issues `gh` could read, by address. Others are left out. */
   githubStates: async (urls: string[]) =>
     linkStateMap(await invoke<LinkState[]>("link_states", { urls })),

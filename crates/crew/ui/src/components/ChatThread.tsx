@@ -79,6 +79,7 @@ import { fieldAnswer, readAnswer } from "../answerKinds";
 import { cardIsClosing, CloseCardDialog, keepCloseNote } from "./CloseCardDialog";
 import { AccountCard } from "./AccountCard";
 import { SecretCard } from "./SecretCard";
+import { RateButtons, RateMark, ReasonAsk } from "./Feedback";
 import { AnswerLine } from "./AnswerLine";
 import { SecretEventLine } from "./SecretEventLine";
 import { MentionChip, MentionRunsView } from "./MentionChip";
@@ -1847,6 +1848,16 @@ function IncomingView({
   // The quote opens the first balloon, so it reads as part of this answer.
   // A picture comes before the balloons, so then the quote stands above it.
   const quoteInside = !!reply && !media.length && parts.length > 0 && !pendingAsk;
+  // 👍 👎 go on a finished bot reply, on its last balloon with words.
+  let rateAt = -1;
+  if (m.role === "assistant" && agent && !caret && !queued && !m.choice) {
+    for (let i = parts.length - 1; i >= 0; i--) {
+      if (parts[i].trim()) {
+        rateAt = i;
+        break;
+      }
+    }
+  }
   return (
     <div
       className={
@@ -1976,7 +1987,18 @@ function IncomingView({
                         ? () => onReply(makeReply({ ...m, text: copy }, agents, t))
                         : undefined
                     }
+                    rate={
+                      i === rateAt && agent ? (
+                        <RateButtons agent={agent.id} id={m.id} text={body} />
+                      ) : undefined
+                    }
                   />
+                ) : null}
+                {i === rateAt && agent ? (
+                  <>
+                    <RateMark agent={agent.id} id={m.id} text={body} />
+                    <ReasonAsk agent={agent.id} id={m.id} />
+                  </>
                 ) : null}
               </div>
             );
@@ -4416,10 +4438,13 @@ export function MsgActions({
   copy,
   ts = 0,
   onReply,
+  rate,
 }: {
   copy?: string;
   ts?: number;
   onReply?: () => void;
+  /** 👍 👎 at the chip's end, on a finished bot reply. */
+  rate?: ReactNode;
 }) {
   const { locale } = useLocale();
   const { day, time } = messageClockParts(ts, locale);
@@ -4434,6 +4459,7 @@ export function MsgActions({
       ) : null}
       {copy ? <CopyButton text={copy} /> : null}
       {onReply ? <ReplyButton onClick={onReply} /> : null}
+      {rate}
     </div>
   );
 }
