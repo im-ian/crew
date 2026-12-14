@@ -237,9 +237,9 @@ export function ArchivePane({
             {/* On the meta line: after a title cut at two lines it was cut too. */}
             {gh ? <span className={`archive-badge is-${gh.state}`}>{t(`archive.state.${gh.state}`)}</span> : null}
             <span className="archive-where">{note ? `${what} · ${note}` : what}</span>
-            <span className="archive-when">{when(item.ts)}</span>
           </div>
         </div>
+        <span className="archive-when">{when(item.ts)}</span>
         <div className="archive-actions" onDoubleClick={(e) => e.stopPropagation()}>
           <button
             type="button"
