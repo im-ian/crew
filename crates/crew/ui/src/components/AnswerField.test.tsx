@@ -122,7 +122,7 @@ describe("number", () => {
     expect(last).toBe("10");
     expect(q<HTMLButtonElement>('[aria-label="더하기"]')?.disabled).toBe(true);
     type(q<HTMLInputElement>(".answer-num input"), "42");
-    expect(q(".answer-say")?.textContent).toBe("1~10명 사이로 써 주세요.");
+    expect(q(".answer-say")?.textContent).toBe("1~10명 사이의 값이어야 해요.");
     expect(fieldReady(field, "42")).toBe(false);
     expect(fieldReady(field, "4")).toBe(true);
   });
@@ -150,7 +150,7 @@ describe("url and email", () => {
     type(box, "jthefloor.co");
     expect(q(".answer-say")).toBeNull();
     act(() => box?.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
-    expect(q(".answer-say")?.textContent).toBe("https://로 시작하는 주소를 써 주세요.");
+    expect(q(".answer-say")?.textContent).toBe("https://로 시작하는 주소여야 해요.");
     expect(fieldReady({ id: "e", label: "e", kind: "email" }, "a@b")).toBe(false);
   });
 });
