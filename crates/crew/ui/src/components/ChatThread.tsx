@@ -76,7 +76,7 @@ import { memoHandlers, sameFields, useKept } from "../memoProps";
 import { AnswerField, drawsKind, fieldReady } from "./AnswerField";
 import { OptionPick, SEARCH_OVER } from "./AnswerPicks";
 import { fieldAnswer, readAnswer } from "../answerKinds";
-import { cardIsClosing, CloseCardDialog, keepCloseNote } from "./CloseCardDialog";
+import { cardIsClosing, CloseCardDialog, EmptyRequiredDialog, keepCloseNote } from "./CloseCardDialog";
 import { AccountCard } from "./AccountCard";
 import { SecretCard } from "./SecretCard";
 import { RateButtons, RateMark, ReasonAsk } from "./Feedback";
@@ -3017,9 +3017,10 @@ function QuestionCard({
   const left = path.reduce((n, qi) => n + missing(qi).length, 0);
   // Required marks only when the card mixes them with optional ones.
   const mixed = marksRequired(questions);
-  // A send with something required left empty marks what is missing, and
-  // goes to the first of it, instead of going.
+  // A send with something required left empty asks first. Going on sends
+  // the gaps as no answer. Cancelling marks them and goes to the first.
   const [tried, setTried] = useState(false);
+  const [askEmpty, setAskEmpty] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const needs = (qi: number): Need[] => (tried ? missing(qi) : []);
   useEffect(() => {
@@ -3040,11 +3041,8 @@ function QuestionCard({
 
   function submit() {
     if (!open || !onAnswer || !fieldsReady) return;
-    const first = path.find((qi) => missing(qi).length > 0);
-    if (first !== undefined) {
-      setTried(true);
-      if (stacked) go(first);
-      setAttempt((n) => n + 1);
+    if (path.some((qi) => missing(qi).length > 0)) {
+      setAskEmpty(true);
       return;
     }
     void send(picks, values, chosenOthers, false);
@@ -3463,10 +3461,14 @@ function QuestionCard({
     const selected = pending ? picks[qi] || [] : q.selected || [];
     const fields = q.fields || [];
     const fieldValues = values[qi] || fields.map((f) => f.value || "");
-    // Answered, a box left blank has nothing to show: only filled ones stay.
+    // Answered, an optional box left blank has nothing to show. A required
+    // one left blank reads as no answer, the same words the bot gets.
     const shownFields = fields
       .map((f, fi) => ({ f, fi }))
-      .filter(({ fi }) => open || (fieldValues[fi] || "").trim());
+      .filter(
+        ({ f, fi }) =>
+          open || (fieldValues[fi] || "").trim() || (card.state === "answered" && !fieldOptional(q, f)),
+      );
     const showFields = shownFields.length > 0 && card.state !== "closed";
     const showList =
       (q.options || []).length > 0 &&
@@ -3587,6 +3589,16 @@ function QuestionCard({
               // A typed field (a day, a time, a number…) draws its own control; answered, it reads in words.
               const need = qNeeds.includes(fi);
               const mark = open ? <RequiredMark optional={fieldOptional(q, f)} mixed={mixed} /> : null;
+              const blankRequired =
+                !open && card.state === "answered" && !(fieldValues[fi] || "").trim() && !fieldOptional(q, f);
+              if (blankRequired) {
+                return (
+                  <div className="choice-field" key={f.id || fi}>
+                    <span className="choice-field-label">{f.label}</span>
+                    <span className="choice-answered-value is-none">{t("thread.choiceNoAnswer")}</span>
+                  </div>
+                );
+              }
               if (drawsKind(f)) {
                 const labelId = `${id}-label`;
                 return (
@@ -3817,6 +3829,9 @@ function QuestionCard({
             ) : null}
           </div>
         ) : null}
+        {!open && card.state === "answered" && (q.options || []).length > 0 && !q.optional && !picked.length && !otherOn ? (
+          <p className="choice-no-answer">{t("thread.choiceNoAnswer")}</p>
+        ) : null}
         {needPick ? needLine("thread.choiceNeedPick") : null}
         {open && (files[qi] || []).length ? (
           <div className="choice-files">
@@ -3908,6 +3923,39 @@ function QuestionCard({
       </div>
     );
   }
+
+  function jumpToGap() {
+    const first = path.find((qi) => missing(qi).length > 0);
+    setTried(true);
+    if (stacked && first !== undefined) go(first);
+    setAttempt((n) => n + 1);
+  }
+
+  const closeDialog =
+    askClose && pending && onAnswer ? (
+      <CloseCardDialog
+        cardId={card.id}
+        onCancel={() => setAskClose(false)}
+        onClose={(note) => {
+          setAskClose(false);
+          void send(picks, values, others, true, note);
+        }}
+      />
+    ) : null;
+
+  const emptyDialog =
+    askEmpty && pending && onAnswer ? (
+      <EmptyRequiredDialog
+        onCancel={() => {
+          setAskEmpty(false);
+          jumpToGap();
+        }}
+        onSend={() => {
+          setAskEmpty(false);
+          void send(picks, values, chosenOthers, false);
+        }}
+      />
+    ) : null;
 
   if (stacked) {
     const behind = Math.min(path.length - pos + (more ? 1 : 0), STACK_BEHIND);
@@ -4021,7 +4069,6 @@ function QuestionCard({
                     type="button"
                     className="choice-submit"
                     disabled={!fieldsReady || handed}
-                    aria-disabled={left > 0 || undefined}
                     onClick={submit}
                   >
                     {t(editing ? "thread.choiceResend" : "thread.choiceSubmit")}
@@ -4042,6 +4089,8 @@ function QuestionCard({
         </div>
         {viewerEl}
       </div>
+      {closeDialog}
+      {emptyDialog}
       {snoozeMenu}
       </>
     );
@@ -4115,7 +4164,6 @@ function QuestionCard({
             type="button"
             className="choice-submit"
             disabled={!fieldsReady}
-            aria-disabled={left > 0 || undefined}
             onClick={submit}
           >
             {t(editing ? "thread.choiceResend" : hasFields ? "thread.choiceContinue" : "thread.choiceSubmit")}
@@ -4136,16 +4184,8 @@ function QuestionCard({
       </div>
       {viewerEl}
     </div>
-    {askClose && pending && onAnswer ? (
-      <CloseCardDialog
-        cardId={card.id}
-        onCancel={() => setAskClose(false)}
-        onClose={(note) => {
-          setAskClose(false);
-          void send(picks, values, others, true, note);
-        }}
-      />
-    ) : null}
+    {closeDialog}
+    {emptyDialog}
     {snoozeMenu}
     </>
   );
