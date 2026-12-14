@@ -244,7 +244,16 @@ localStorage.clear();
 localStorage.setItem("crew.theme", params.get("theme") === "light" ? "light" : "dark");
 // Only the reviewer and the server bot wait to be read. The daemon keeps
 // these marks too (`get_read_marks`), and says the same.
-const mockFeedback = new Map<string, BotFeedback>();
+const mockFeedback = new Map<string, BotFeedback>([
+  ["impl", {
+    marks: [
+      { id: "m3", up: true, quote: "접힌 상태는 다시 열어도 남고, ⌘K나 →로 원래 폭에 펼쳐져요. 테스트 6개를 더했어요.", ts: at(8) },
+      { id: "old-1", up: false, reason: "너무 길어요 · 결론부터 짧게", quote: "세 가지 방법을 비교해 봤어요. 첫째는 캐시를 두는 거고, 둘째는 요청을 묶는 거고…", ts: at(60 * 26) },
+      { id: "old-2", up: false, reason: "", quote: "앱을 열어서 확인해 볼게요.", ts: at(60 * 50) },
+      { id: "old-3", up: true, reason: "", quote: "다크·라이트, 데스크톱·휴대폰 캡처 남겼어요: ~/Documents/Personal/crew-previews/…", ts: at(60 * 72) },
+    ],
+  }],
+]);
 const readMarks = { "agent:design": now, "agent:brief": now, "agent:impl": now };
 localStorage.setItem("crew.read", JSON.stringify(readMarks));
 localStorage.setItem("crew.locale", "ko");

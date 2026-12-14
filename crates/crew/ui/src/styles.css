@@ -7053,7 +7053,7 @@ button.mention-chip:active {
 .sheet-head p { margin: var(--space-6) 0 0; }
 .pane-tabs {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: var(--space-2);
   margin: var(--space-16) 0 var(--space-18);
   padding: var(--space-2);
@@ -10401,6 +10401,36 @@ html[data-theme="light"] .archive-badge.is-open { color: #1a7f37; }
   .archive-grid { grid-template-columns: repeat(3, 1fr); }
 }
 .archive-day { display: flex; flex-direction: column; gap: var(--space-6); }
+
+/* 피드백, the bot info sheet's fourth tab: the 👍 👎 left on its replies.
+   Rows are the archive's cards; the time and buttons line up the same way. */
+.feedback-pane { display: flex; flex-direction: column; gap: var(--space-12); }
+.apply-note.feedback-note { margin: 0; }
+.feedback-tabs button { display: inline-flex; align-items: center; gap: 3px; }
+.feedback-tabs button svg { flex: none; }
+.feedback-list { display: flex; flex-direction: column; gap: var(--space-6); }
+.feedback-item {
+  display: flex; align-items: flex-start; gap: var(--space-10);
+  padding: var(--space-10) var(--space-10) var(--space-10) var(--space-12);
+  border: 1px solid var(--line); border-radius: var(--radius-lg);
+}
+.feedback-item:hover { background: var(--hover); }
+.feedback-thumb { flex: none; display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: var(--radius-sm); }
+.feedback-thumb.up { color: var(--idle); background: color-mix(in srgb, var(--idle) 13%, transparent); }
+.feedback-thumb.down { color: var(--blocked); background: color-mix(in srgb, var(--blocked) 12%, transparent); }
+.feedback-text { flex: 1; min-width: 0; }
+.feedback-why { font-size: var(--text-md); font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.feedback-why.none { color: var(--muted); font-weight: 400; }
+.feedback-quote {
+  margin-top: var(--space-4); padding-left: var(--space-8); border-left: 2px solid var(--line);
+  color: var(--muted); font-size: var(--text-sm); line-height: 1.4;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere;
+}
+.feedback-actions { flex: none; align-self: center; display: flex; gap: 2px; }
+@media (max-width: 640px) {
+  .feedback-item { gap: var(--space-6); }
+  .feedback-actions { gap: 0; }
+}
 
 /* ── Secrets (docs/design/secrets.md) ─────────────────────────────────
    The card a bot's request opens in the chat, and Settings › 시크릿.
