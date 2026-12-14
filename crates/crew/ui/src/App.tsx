@@ -81,7 +81,7 @@ import {
   type ThemePref,
 } from "./theme";
 import { loadChatWidth, saveChatWidth } from "./chatWidth";
-import { loadDelivery, saveDelivery } from "./deliveryPref";
+import { loadDelivery, replyStarted, saveDelivery } from "./deliveryPref";
 import { loadShowTools, saveShowTools } from "./tools";
 import { waitingEdit, waitingIds } from "./queuePick";
 import { publishCaret } from "./caretPoint";
@@ -1176,6 +1176,7 @@ export function App() {
             }
             canSteer={crew.currentAgent?.status === "working"}
             watching={watchHoldsSend(crew.currentAgent)}
+            replying={replyStarted(crew.messages, crew.selected ?? "")}
             delivery={delivery}
             onStop={() => stopTurn(() => void crew.stopAgent())}
             onOpenSkills={() => setSkillsOpen(true)}
