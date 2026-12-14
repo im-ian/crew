@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
 import { loadBotDefault } from "../botDefault";
 import type { AiChoice } from "../aiList";
+import { ANSWER_HOLD_SECS, useAnswerHold } from "../answerHoldPref";
 import { loadAiList, saveAiList } from "../aiListSync";
 import { useLocale, useT } from "../LocaleContext";
 import type { Locale } from "../i18n";
@@ -104,6 +105,7 @@ export function SettingsPane({
     if (open) void refreshNotifyPrefs();
   }, [open]);
   const [noticeKeep, setNoticeKeep] = useState(loadNoticeKeep);
+  const [answerHold, setAnswerHold] = useAnswerHold(open);
 
   function changeNoticeKeep(next: NoticeKeep) {
     setNoticeKeep(next);
@@ -404,6 +406,32 @@ export function SettingsPane({
                   ? t("settings.delivery.note.interrupt")
                   : t(touch ? "settings.delivery.note.queueTouch" : "settings.delivery.note.queue")}
               </p>
+              <div className={"answer-hold" + (answerHold.enabled ? " is-on" : "")}>
+                <SwitchRow
+                  label={t("settings.answerHold")}
+                  checked={answerHold.enabled}
+                  onChange={(e) => setAnswerHold({ ...answerHold, enabled: e.target.checked })}
+                />
+                <p className="apply-note">
+                  {answerHold.enabled
+                    ? t("settings.answerHold.note.on", { n: answerHold.secs })
+                    : t("settings.answerHold.note.off")}
+                </p>
+                <div className="answer-hold-fold" aria-hidden={!answerHold.enabled} inert={!answerHold.enabled}>
+                  <div>
+                    <Field label={t("settings.answerHold.wait")}>
+                      <Seg
+                        value={String(answerHold.secs)}
+                        options={ANSWER_HOLD_SECS.map((n) => ({
+                          value: String(n),
+                          label: t("settings.answerHold.secs", { n }),
+                        }))}
+                        onChange={(v) => setAnswerHold({ ...answerHold, secs: Number(v) })}
+                      />
+                    </Field>
+                  </div>
+                </div>
+              </div>
               <Field label={t("settings.tools")}>
                 <Seg
                   value={showTools ? "on" : "off"}

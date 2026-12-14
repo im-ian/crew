@@ -766,6 +766,7 @@ mod tests {
                 about: None,
                 delivery: None,
                 held_until: None,
+                hold_ms: None,
                 answer_row: None,
                 snoozed_until: None,
                 resurfaced: false,

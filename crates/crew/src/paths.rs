@@ -95,6 +95,57 @@ pub fn write_lead_only_notify(on: bool) {
     let _ = fs::write(lead_only_notify_path(), if on { "on" } else { "off" });
 }
 
+pub fn answer_hold_path() -> PathBuf {
+    home_dir().join("answer-hold.json")
+}
+
+/// The waits a sent answer can be held for, in seconds.
+pub const ANSWER_HOLD_SECS: [u64; 3] = [3, 5, 10];
+
+/// Whether an answer to a question card waits before it goes on, so the user
+/// can take it back, and for how long. `secs` is kept while this is off.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct AnswerHold {
+    pub enabled: bool,
+    pub secs: u64,
+}
+
+impl Default for AnswerHold {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            secs: 10,
+        }
+    }
+}
+
+impl AnswerHold {
+    /// How long an answer waits. Zero sends it at once.
+    pub fn wait(self) -> std::time::Duration {
+        std::time::Duration::from_secs(if self.enabled { self.secs } else { 0 })
+    }
+}
+
+/// On for ten seconds when unset. A length Crew does not offer reads as ten.
+pub fn answer_hold() -> AnswerHold {
+    let mut hold: AnswerHold = fs::read_to_string(answer_hold_path())
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    if !ANSWER_HOLD_SECS.contains(&hold.secs) {
+        hold.secs = AnswerHold::default().secs;
+    }
+    hold
+}
+
+pub fn write_answer_hold(hold: AnswerHold) {
+    let _ = fs::create_dir_all(home_dir());
+    if let Ok(json) = serde_json::to_string(&hold) {
+        let _ = fs::write(answer_hold_path(), json);
+    }
+}
+
 pub fn worktree_path() -> PathBuf {
     home_dir().join("worktree")
 }
@@ -1014,6 +1065,24 @@ mod tests {
             assert!(!raw.contains("userName"), "{raw}");
             fs::write(display_prefs_path(), "not json").unwrap();
             assert_eq!(display_prefs().font, "");
+        });
+    }
+
+    #[test]
+    fn the_answer_hold_is_ten_seconds_until_the_user_changes_it() {
+        testing::with_home("answer-hold", || {
+            let secs = |s| std::time::Duration::from_secs(s);
+            assert_eq!(answer_hold().wait(), secs(10));
+            write_answer_hold(AnswerHold { enabled: true, secs: 3 });
+            assert_eq!(answer_hold().wait(), secs(3));
+            // Off sends at once and keeps the length for next time.
+            write_answer_hold(AnswerHold { enabled: false, secs: 5 });
+            assert_eq!(answer_hold().wait(), secs(0));
+            assert_eq!(answer_hold().secs, 5);
+            fs::write(answer_hold_path(), r#"{"enabled":true,"secs":600}"#).unwrap();
+            assert_eq!(answer_hold().wait(), secs(10));
+            fs::write(answer_hold_path(), "broken").unwrap();
+            assert_eq!(answer_hold(), AnswerHold::default());
         });
     }
 
