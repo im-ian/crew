@@ -598,6 +598,7 @@ pub(crate) fn get_messages_page(
     tail: usize,
     need: Option<String>,
     since_ts: Option<u64>,
+    rev: Option<String>,
 ) -> Result<MessagesPage, String> {
     match client::rpc(Request::MessagesPage {
         agent,
@@ -606,16 +607,21 @@ pub(crate) fn get_messages_page(
         tail,
         need,
         since_ts,
+        rev,
     }) {
         Ok(Event::MessagesPage {
             messages,
             start,
             total,
+            rev,
+            unchanged,
             ..
         }) => Ok(MessagesPage {
             messages,
             start,
             total,
+            rev,
+            unchanged,
         }),
         Ok(Event::Error { message }) => Err(message),
         Ok(_) => Err("unexpected daemon response".into()),
@@ -623,12 +629,15 @@ pub(crate) fn get_messages_page(
     }
 }
 
-/// The end of a chat for the window: rows from `start` of `total`.
+/// The end of a chat for the window: rows from `start` of `total`, or
+/// `unchanged` with none when the `rev` it sent still names them.
 #[derive(Debug, Clone, serde::Serialize)]
 pub(crate) struct MessagesPage {
     messages: Vec<ChatMessage>,
     start: usize,
     total: usize,
+    rev: String,
+    unchanged: bool,
 }
 
 #[tauri::command(async)]

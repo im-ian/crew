@@ -54,4 +54,11 @@ describe("mergeAbove", () => {
     const merged = mergeAbove({ start: 800, total: 1000 }, rows(800, 1000), { messages: [], start: 800, total: 1000 });
     expect(merged.win).toEqual({ start: 800, total: 1000 });
   });
+
+  it("keeps what named the rows, so the next poll can be answered unchanged", () => {
+    const first = mergeTail(undefined, [], { messages: rows(800, 1000), start: 800, total: 1000, rev: "b-7" });
+    expect(first.win.rev).toBe("b-7");
+    const next = mergeTail(first.win, first.rows, { messages: rows(800, 1001), start: 800, total: 1001, rev: "b-9" });
+    expect(next.win).toEqual({ start: 800, total: 1001, rev: "b-9" });
+  });
 });

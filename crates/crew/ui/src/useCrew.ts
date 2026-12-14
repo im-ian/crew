@@ -57,6 +57,8 @@ import { isOnline, localAgents, remoteLabel } from "./remote";
 import { useRemotes } from "./useRemotes";
 import { keepSame } from "./stableList";
 import { mergeAbove, mergeTail, pollStart, type PageWindow } from "./messagePage";
+import { expectsAnswer, GROUPS_SYNC_MS, pollPace } from "./pollPace";
+import { usePageHidden } from "./usePageHidden";
 import {
   adoptNewGroups,
   archiveSummary,
@@ -321,6 +323,7 @@ export function useCrew() {
   const pushedRead = useRef<Record<string, number>>({});
   const readSyncedAt = useRef(0);
   const archivedSyncedAt = useRef(0);
+  const groupsSyncedAt = useRef(0);
   useEffect(() => {
     if (!selected || openedRead?.key !== itemKey(selectedKind, selected)) return;
     const key = openedRead.key;
@@ -1195,7 +1198,7 @@ export function useCrew() {
     const page = await getPage(
       id,
       win
-        ? { start: pollStart(win, rows, PAGE_ROWS), tail: PAGE_ROWS }
+        ? { start: pollStart(win, rows, PAGE_ROWS), tail: PAGE_ROWS, rev: win.rev }
         : {
             tail: PAGE_ROWS,
             // The first page holds what came after the reader last looked,
@@ -1204,6 +1207,11 @@ export function useCrew() {
           },
     );
     if (!page) return;
+    // Nothing changed since the rows held were taken: none came to merge.
+    if (page.unchanged) {
+      show(id);
+      return;
+    }
     // Merged with the rows held now: a page above may have come in meanwhile.
     const merged = mergeTail(windows.current.get(id), shownRows.current.get(id) ?? [], page);
     keep(id, merged.rows, merged.win);
@@ -1921,6 +1929,12 @@ export function useCrew() {
     void loadGroups();
   }, []);
 
+  const pageHidden = usePageHidden();
+  const expecting = expectsAnswer(
+    messages[messages.length - 1],
+    selectedKind === "agent" ? currentAgent : null,
+  );
+
   useEffect(() => {
     let cancelled = false;
     // The ping owns connection state. A message fetch fails fast with a bare
@@ -2004,6 +2018,7 @@ export function useCrew() {
       if (daemonReplaced(daemonPid.current, pid)) {
         listState.restart(now);
         archivedSyncedAt.current = 0;
+        groupsSyncedAt.current = 0;
         readSyncedAt.current = 0;
       }
       if (pid !== null) daemonPid.current = pid;
@@ -2029,7 +2044,11 @@ export function useCrew() {
           noteUi("list", err);
         }
       });
-      void refreshGroups();
+      // Not on every fast tick: it reads the layout file each time.
+      if (Date.now() - groupsSyncedAt.current > GROUPS_SYNC_MS) {
+        groupsSyncedAt.current = Date.now();
+        void refreshGroups();
+      }
       if (Date.now() - archivedSyncedAt.current > ARCHIVED_SYNC_MS) {
         archivedSyncedAt.current = Date.now();
         void refreshArchived();
@@ -2049,12 +2068,10 @@ export function useCrew() {
       !watchHoldsSend(currentAgent) &&
       (currentAgent.status === "working" ||
         currentAgent.status === "blocked");
-    const lastRole = messages[messages.length - 1]?.role;
-    const expecting = lastRole === "user";
     const hot = working || expecting;
-    const msgMs = hot ? 200 : 2000;
     // Status ends the wait dots, so it must not lag the messages while hot.
-    const listMs = hot ? 200 : 2000;
+    // A hidden window asks seldom, and at once when it shows again.
+    const { msgMs, listMs } = pollPace(hot, pageHidden);
     // Only the interval waits its turn. The ticks above run when the status,
     // the last role, or the view changes — when the window has to catch up
     // now — and a daemon that stops answering changes none of those.
@@ -2073,7 +2090,8 @@ export function useCrew() {
     refreshMessages,
     selectedKind,
     currentAgent?.status,
-    messages[messages.length - 1]?.role,
+    expecting,
+    pageHidden,
     t,
   ]);
 
@@ -2156,6 +2174,8 @@ export function useCrew() {
       }
     }
     async function tick() {
+      // Only a hidden window notifies: a visible one would drop the answer.
+      if (!document.hidden) return;
       const hit = await api.peekPendingFocus().catch(() => null);
       if (!hit) {
         noticeKey = "";
