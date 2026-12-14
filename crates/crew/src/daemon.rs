@@ -4434,7 +4434,6 @@ fn put_queued_front(id: &str, item: PendingDelivery) {
     note_parked(id, parked_ids(id));
 }
 
-#[cfg(test)]
 fn inbox_is_empty(id: &str) -> bool {
     inbox()
         .lock()
