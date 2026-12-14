@@ -6793,6 +6793,8 @@ fn authorize(caller: &crate::caller::Caller, req: Request) -> Result<Request, St
             Request::Ask { agent: me, question, options, inputs, input_specs, hint, multi, more, images, recommended, title, about, optional, option_fields }
         }
         Request::AskClose { id, last, reason, .. } => Request::AskClose { agent: me, id, last, reason },
+        // A bot writes only its own lessons.
+        Request::FeedbackLesson { mark, keep, text, same, .. } => Request::FeedbackLesson { agent: me, mark, keep, text, same },
         // Only a card the user handed to this bot: `answer_as` checks it.
         Request::AnswerAs { card_id, picks, values, decline, .. } => Request::AnswerAs { from: me, card_id, picks, values, decline },
         Request::ShowFile { path, .. } => Request::ShowFile { agent: me, path },
@@ -7055,6 +7057,18 @@ fn event_line(ev: &Event) -> anyhow::Result<String> {
 fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Event> {
     match req {
         Request::Ping => vec![Event::Pong],
+        Request::FeedbackLesson { agent, mark, keep, text, same } => {
+            use crate::feedback::Taught;
+            let taught = match (&same, keep, &text) {
+                (Some(id), _, _) => Ok(Taught::Same(id)),
+                (None, Some(keep), Some(text)) => Ok(Taught::New { keep, text }),
+                _ => Err("a lesson needs --keep, --avoid or --same".to_string()),
+            };
+            match taught.and_then(|taught| crate::feedback::lesson(&agent, &mark, taught)) {
+                Ok(_) => vec![Event::Ok],
+                Err(message) => vec![Event::Error { message }],
+            }
+        }
         Request::LocateFile { agent, rel, base } => vec![Event::Located {
             located: locate_file(&agent, &rel, base.as_deref()),
         }],
@@ -19351,6 +19365,82 @@ esac"#,
                 wait_idle(id);
                 remove_agent(id).unwrap();
             }
+        });
+    }
+
+    /// A new mark rides in with the bot's next turn, once. The lessons reach
+    /// its CLI when they change, after a compact, and with a new session.
+    #[test]
+    fn feedback_reaches_the_bot_on_its_turns() {
+        paths::testing::with_home("feedback-turns", || {
+            let bot = test_id("fb");
+            let home = paths::home_dir();
+            let say = r#"printf '%s\n' '{"type":"system","subtype":"init","session_id":"s1"}' '{"type":"assistant","message":{"content":[{"type":"text","text":"네"}]}}' '{"type":"result","subtype":"success","result":"네"}'"#;
+            let cut = r#"printf '%s\n' '{"type":"system","subtype":"init","session_id":"s1"}' '{"type":"system","subtype":"compact_boundary"}' '{"type":"assistant","message":{"content":[{"type":"text","text":"네"}]}}' '{"type":"result","subtype":"success","result":"네"}'"#;
+            fake_bot_running(
+                &bot,
+                &format!(
+                    "printf '%s' \"$*\" > '{}'\ncase \"$last\" in *compact-me*) {cut} ;; *) {say} ;; esac",
+                    home.join("args").display()
+                ),
+            );
+            // The prompt and the instructions of the turn a message starts.
+            let turn = |text: &str| {
+                let before = fs::metadata(home.join("args")).ok().and_then(|m| m.modified().ok());
+                send_agent(&bot, text).unwrap();
+                eventually(Duration::from_secs(10), "the turn never ran", || {
+                    fs::read_to_string(home.join("prompt")).is_ok_and(|p| p.contains(text))
+                        && fs::metadata(home.join("args")).ok().and_then(|m| m.modified().ok()) != before
+                });
+                wait_idle(&bot);
+                (
+                    fs::read_to_string(home.join("prompt")).unwrap(),
+                    fs::read_to_string(home.join("args")).unwrap(),
+                )
+            };
+            const BLOCK: &str = "From the user's 👍/👎";
+            let (prompt, args) = turn("one");
+            assert!(!prompt.contains("The user rated") && !args.contains(BLOCK), "{prompt}");
+
+            crate::feedback::rate(&bot, "m1", Some(false), "너무 길어요", "PR 올렸어요.").unwrap();
+            let (prompt, _) = turn("two");
+            assert!(prompt.contains("The user rated") && prompt.contains("mark m1"), "{prompt}");
+            assert!(prompt.ends_with("two"), "{prompt}");
+            let (prompt, _) = turn("three");
+            assert!(!prompt.contains("The user rated"), "asked once: {prompt}");
+
+            // The bot's line comes in through its own command, under its own name.
+            let taught = authorize(
+                &crate::caller::Caller::Bot(bot.clone()),
+                Request::FeedbackLesson {
+                    agent: "someone-else".into(),
+                    mark: "m1".into(),
+                    keep: Some(false),
+                    text: Some("세 줄 안으로 답하기".into()),
+                    same: None,
+                },
+            )
+            .unwrap();
+            let (shutdown, _) = tokio::sync::watch::channel(false);
+            assert!(matches!(dispatch(taught, &shutdown)[..], [Event::Ok]));
+
+            let (prompt, args) = turn("four");
+            assert!(prompt.contains("Your feedback lessons changed") && prompt.contains("세 줄 안으로 답하기"), "{prompt}");
+            assert!(!args.contains("세 줄 안으로 답하기"), "the session keeps the instructions it started with");
+            let (prompt, _) = turn("five");
+            assert!(!prompt.contains("feedback lessons"), "{prompt}");
+
+            turn("compact-me");
+            let (prompt, _) = turn("six");
+            assert!(prompt.contains("Your feedback lessons changed"), "told again after a compact: {prompt}");
+
+            reset_agent(&bot, false).unwrap();
+            let (prompt, args) = turn("seven");
+            assert!(args.contains(BLOCK) && args.contains("세 줄 안으로 답하기"), "{args}");
+            assert!(!args.contains("# Your memory\n"), "lessons need no memory heading: {args}");
+            assert!(!prompt.contains("feedback lessons"), "{prompt}");
+            remove_agent(&bot).unwrap();
+            assert!(crate::feedback::get(&bot).marks.is_empty());
         });
     }
 

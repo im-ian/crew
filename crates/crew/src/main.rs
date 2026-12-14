@@ -300,6 +300,9 @@ enum Cmd {
     /// Persistent per-agent notes (`$CREW_HOME/memory/AGENT.md`)
     #[command(subcommand)]
     Memory(MemoryCmd),
+    /// What the user thought of your replies, kept as short lessons
+    #[command(subcommand)]
+    Feedback(FeedbackCmd),
     /// Shared notes (`$CREW_HOME/shared.md`). Crew adds the live teammate list when showing them.
     #[command(subcommand)]
     Share(ShareCmd),
@@ -647,6 +650,25 @@ enum ShareCmd {
     Append {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         text: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum FeedbackCmd {
+    /// Record one line for a mark Crew asked you about
+    #[command(group(clap::ArgGroup::new("line").required(true)))]
+    Lesson {
+        /// The mark's id, from the note that asked
+        mark: String,
+        /// Something to keep doing, in up to 80 characters
+        #[arg(long, group = "line")]
+        keep: Option<String>,
+        /// Something to stop doing, in up to 80 characters
+        #[arg(long, group = "line")]
+        avoid: Option<String>,
+        /// The id of a lesson you already have that says it
+        #[arg(long, group = "line")]
+        same: Option<String>,
     },
 }
 
@@ -1022,6 +1044,16 @@ fn run() -> anyhow::Result<()> {
         Some(Cmd::Group(GroupCmd::Memory { group, cmd })) => group_memory_cmd(group, cmd),
         Some(Cmd::Routine(sub)) => run_routine(sub),
         Some(Cmd::Memory(sub)) => run_memory(sub),
+        Some(Cmd::Feedback(FeedbackCmd::Lesson { mark, keep, avoid, same })) => {
+            let agent = require_agent_id(None, "feedback lesson")?;
+            let (keep, text) = match (keep, avoid) {
+                (Some(text), _) => (Some(true), Some(text)),
+                (None, Some(text)) => (Some(false), Some(text)),
+                (None, None) => (None, None),
+            };
+            client::ensure_daemon()?;
+            client::print_event(client::rpc(Request::FeedbackLesson { agent, mark, keep, text, same })?)
+        }
         Some(Cmd::Share(sub)) => run_share(sub),
         Some(Cmd::Remote(RemoteCmd::List)) => remote_list_cmd(),
         Some(Cmd::Team(TeamCmd::Memory { remote, cmd })) => team_memory_cmd(remote, cmd),

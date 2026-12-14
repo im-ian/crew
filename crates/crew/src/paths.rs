@@ -838,6 +838,11 @@ pub fn cli_memory_path(agent_id: &str) -> PathBuf {
     home_dir().join("cli-memory").join(safe_agent_id(agent_id))
 }
 
+/// `cli_memory_path` for the feedback lessons.
+pub fn cli_lessons_path(agent_id: &str) -> PathBuf {
+    home_dir().join("cli-lessons").join(safe_agent_id(agent_id))
+}
+
 /// The shared memory note this bot's CLI session was last given.
 pub fn cli_shared_path(agent_id: &str) -> PathBuf {
     home_dir().join("cli-shared").join(safe_agent_id(agent_id))

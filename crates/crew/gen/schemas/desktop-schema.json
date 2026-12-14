@@ -291,10 +291,40 @@
           "markdownDescription": "Enables the feedback_get command without any pre-configured scope."
         },
         {
+          "description": "Enables the feedback_lesson_pin command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-feedback-lesson-pin",
+          "markdownDescription": "Enables the feedback_lesson_pin command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the feedback_lesson_put command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-feedback-lesson-put",
+          "markdownDescription": "Enables the feedback_lesson_put command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the feedback_lesson_remove command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-feedback-lesson-remove",
+          "markdownDescription": "Enables the feedback_lesson_remove command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the feedback_lesson_restore command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-feedback-lesson-restore",
+          "markdownDescription": "Enables the feedback_lesson_restore command without any pre-configured scope."
+        },
+        {
           "description": "Enables the feedback_rate command without any pre-configured scope.",
           "type": "string",
           "const": "allow-feedback-rate",
           "markdownDescription": "Enables the feedback_rate command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the feedback_reads command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-feedback-reads",
+          "markdownDescription": "Enables the feedback_reads command without any pre-configured scope."
         },
         {
           "description": "Enables the file_stamp command without any pre-configured scope.",
@@ -1035,10 +1065,40 @@
           "markdownDescription": "Denies the feedback_get command without any pre-configured scope."
         },
         {
+          "description": "Denies the feedback_lesson_pin command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-feedback-lesson-pin",
+          "markdownDescription": "Denies the feedback_lesson_pin command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the feedback_lesson_put command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-feedback-lesson-put",
+          "markdownDescription": "Denies the feedback_lesson_put command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the feedback_lesson_remove command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-feedback-lesson-remove",
+          "markdownDescription": "Denies the feedback_lesson_remove command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the feedback_lesson_restore command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-feedback-lesson-restore",
+          "markdownDescription": "Denies the feedback_lesson_restore command without any pre-configured scope."
+        },
+        {
           "description": "Denies the feedback_rate command without any pre-configured scope.",
           "type": "string",
           "const": "deny-feedback-rate",
           "markdownDescription": "Denies the feedback_rate command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the feedback_reads command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-feedback-reads",
+          "markdownDescription": "Denies the feedback_reads command without any pre-configured scope."
         },
         {
           "description": "Denies the file_stamp command without any pre-configured scope.",
