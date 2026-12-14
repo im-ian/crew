@@ -64,7 +64,7 @@ function card(over: Partial<ChoiceCardData> = {}, offerNew = true): ChoiceCardDa
         question: "다음에도 이 계정을 쓸까요?",
         options: [
           { id: "A", label: "이번만" },
-          { id: "B", label: "이 봇은 앞으로 이 계정 쓰기" },
+          { id: "B", label: "이 계정 기억하기" },
         ],
         when: [{ q: 0, any: ["GITHUB_PW", "ACME_PW"] }],
       },
@@ -109,7 +109,7 @@ describe("AccountCard", () => {
     expect(rows()[1].getAttribute("aria-checked")).toBe("true");
     act(() => rows()[0].click());
     expect(rows()[0].getAttribute("aria-checked")).toBe("true");
-    expect(sendButton().textContent).toBe("이 계정으로");
+    expect(sendButton().textContent).toBe("로그인");
     await act(async () => sendButton().click());
     expect(onAnswer).toHaveBeenCalledTimes(1);
     const [answers, values, others, closed] = onAnswer.mock.calls[0];
@@ -202,7 +202,7 @@ describe("AccountCard", () => {
     await mount(<ChoiceCard card={answered} agents={agents} asker="b1" onAnswer={vi.fn()} />);
     const done = document.querySelector(".choice-card.acct.is-answered .acct-done")!;
     expect(done.querySelector("b")?.textContent).toBe("lee-acme · 회사");
-    expect(done.querySelector(".acct-pill")?.textContent).toBe("앞으로 이 계정");
+    expect(done.querySelector(".acct-pill")?.textContent).toBe("기억함");
     expect(done.querySelector(".acct-state")?.textContent).toBe("고름");
     expect(document.querySelector(".acct-row")).toBeNull();
   });

@@ -2566,7 +2566,7 @@ fn account_card(
             "다음에도 이 계정을 쓸까요?",
             [
                 "이번만: 다음에 또 물어요",
-                "이 봇은 앞으로 이 계정 쓰기: 이 사이트에서는 다시 묻지 않아요. 설정 › 시크릿에서 바꿀 수 있어요",
+                "이 계정 기억하기: 이 사이트에서는 다시 묻지 않아요. 설정 › 시크릿에서 바꿀 수 있어요",
             ],
         )
     } else {
@@ -2576,7 +2576,7 @@ fn account_card(
             "Use it next time too?",
             [
                 "This time only: ask again next time",
-                "Always for this bot: no more asking on this site; change it in Settings › Secrets",
+                "Remember this account: no more asking on this site; change it in Settings › Secrets",
             ],
         )
     };
