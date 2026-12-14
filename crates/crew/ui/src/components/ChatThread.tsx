@@ -2375,7 +2375,8 @@ function AnswerHold({
     setBusy(true);
     void Promise.resolve(fn()).catch(() => undefined).finally(() => setBusy(false));
   };
-  // Counts the times the window came back: the ring was held meanwhile, the wait was not.
+  // Counts the times the window came back. The ring's clock can stop while the
+  // page is hidden or the machine sleeps; the wait's does not.
   const [back, setBack] = useState(0);
   useEffect(() => {
     let timer = 0;
