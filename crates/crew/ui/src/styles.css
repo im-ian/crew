@@ -8560,10 +8560,11 @@ html[data-theme="light"] .island-ghost-2 {
   }
 }
 
+/* Right under the title: the dialog says nothing more than its box. */
 textarea.textin.close-card-note {
   box-sizing: border-box;
   width: 100%;
-  margin-top: var(--space-14);
+  margin-top: var(--space-16);
   resize: none;
 }
 

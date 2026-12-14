@@ -104,6 +104,15 @@ describe("closing a question card", () => {
     expect(onAnswer.mock.calls[0][5]).toBe("그냥 되돌려 줘");
   });
 
+  it("shows the title and the box with no line of explanation between them", () => {
+    open("close-0");
+    const dialog = box()!.closest(".dialog")!;
+    expect(dialog.querySelector("h3")?.textContent).toBe("카드 닫기");
+    expect(dialog.querySelector("p")).toBeNull();
+    expect(dialog.textContent).not.toContain("남긴 말은");
+    expect(box()!.previousElementSibling?.classList.contains("dialog-head")).toBe(true);
+  });
+
   it("closes with no words when left empty", () => {
     const onAnswer = open("close-3");
     act(() => document.querySelector<HTMLButtonElement>(".close-card-actions .primary")!.click());
