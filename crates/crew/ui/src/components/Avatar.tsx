@@ -24,6 +24,8 @@ type Props = {
   onClick?: (e: MouseEvent) => void;
   /** An idle face follows the composer caret. */
   lookAtCaret?: boolean;
+  /** A chip or other small face. It does not follow the pointer. */
+  noTrack?: boolean;
   /**
    * Resting while bots it asked work on its request (`restingOn`). The face
    * plays it (`.avatar-face.is-waiting`); the avatar itself adds nothing.
@@ -96,6 +98,7 @@ export function Avatar({
   as = "div",
   onClick,
   lookAtCaret = false,
+  noTrack = false,
   workLook = null,
   waiting = false,
   asleep = false,
@@ -110,7 +113,7 @@ export function Avatar({
   const live = asleep ? "exited" : faceStatus(status, badge);
   const drawn = useWorkLook(live === "working", id);
   const signal = useBotSignal(id);
-  const lookAt = useCaret(lookAtCaret && showFace);
+  const lookAt = useCaret(lookAtCaret && showFace && !noTrack);
   const root = useRef<HTMLElement | null>(null);
   const setRoot = useCallback((el: HTMLElement | null) => {
     root.current = el;
@@ -150,8 +153,9 @@ export function Avatar({
           status={live}
           look={look}
           signal={signal}
-          lookAt={lookAt}
+          lookAt={noTrack ? null : lookAt}
           waiting={waiting}
+          noTrack={noTrack}
         />
       ) : null}
       {face && look ? <WorkProps look={look} /> : null}
