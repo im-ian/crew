@@ -79,6 +79,7 @@ pub fn card_from_asks(asks: &[AskQuestion]) -> anyhow::Result<ChoiceCard> {
         answered_by: None,
         declined: None,
         crew_only: false,
+        closed_by_user: false,
     })
 }
 
@@ -814,6 +815,7 @@ fn from_value(v: &Value) -> Option<ChoiceCard> {
         answered_by: None,
         declined: None,
         crew_only: false,
+        closed_by_user: false,
     })
 }
 
@@ -1095,6 +1097,7 @@ fn split_lettered(text: &str) -> Option<(String, ChoiceCard)> {
             answered_by: None,
             declined: None,
             crew_only: false,
+            closed_by_user: false,
         },
     ))
 }

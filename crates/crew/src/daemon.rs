@@ -1180,19 +1180,49 @@ fn ask_left(agent: &str, choice_id: &str, mut rx: oneshot::Receiver<Event>) {
 }
 
 /// An answer whose `crew ask` had already gone: it goes on to the bot as a
-/// message, masked and marked as the card's answer, as one with no waiter does.
+/// message, masked and marked as the card's answer, as one with no waiter
+/// does. So does the user closing the card, which cancels what it asked.
 fn late_answer(agent: &str, choice_id: &str, ev: Event) {
-    let Event::Answered { text } = ev else {
-        return;
+    let card = || {
+        crate::transcript::messages(agent)
+            .into_iter()
+            .rev()
+            .find_map(|m| m.choice.filter(|c| c.id == choice_id))
     };
-    let masked = crate::transcript::messages(agent)
-        .iter()
-        .rev()
-        .find_map(|m| m.choice.as_ref().filter(|c| c.id == choice_id))
-        .map(crate::choice::format_answer_masked)
-        .unwrap_or_else(|| text.clone());
-    if let Err(err) = send_answer(agent, &masked, &text) {
+    let (shown, text) = match ev {
+        Event::Answered { text } => {
+            let shown = card().map(|c| crate::choice::format_answer_masked(&c)).unwrap_or_else(|| text.clone());
+            (shown, text)
+        }
+        Event::Error { message } if card().is_some_and(|c| c.closed_by_user) => {
+            let text = format!("[crew] {message}");
+            (message, text)
+        }
+        _ => return,
+    };
+    if let Err(err) = send_answer(agent, &shown, &text) {
         eprintln!("[crew] late answer {agent}: {err:#}");
+    }
+}
+
+/// What a bot is told when the user closes its card: what it asked about is
+/// cancelled. With `set_aside` (the user sent a message past the card), that
+/// the message is what to go by.
+fn closed_line(card: &crate::protocol::ChoiceCard, set_aside: bool) -> String {
+    let what = card
+        .title
+        .clone()
+        .or_else(|| card.questions.first().map(|q| q.question.clone()))
+        .unwrap_or_default();
+    match (paths::locale() == "ko", set_aside) {
+        (true, false) => format!(
+            "사용자가 카드를 닫았어요: {what}. 이 일은 취소로 받아들이고 진행하지 마세요. 다시 묻지도 마세요."
+        ),
+        (false, false) => format!(
+            "The user closed the card: {what}. Take that as cancelling what it asked about: do not go on with it, and do not ask again."
+        ),
+        (true, true) => format!("사용자가 카드에 답하지 않고 메시지를 보냈어요: {what}. 이어서 오는 메시지를 따르세요."),
+        (false, true) => format!("The user sent a message instead of answering the card: {what}. Go by that message."),
     }
 }
 
@@ -1372,7 +1402,17 @@ fn answer_secret(agent: &str, message_id: &str, typed: SecretTyped, closed: bool
     if closed {
         card.state = SecretCardState::Closed;
         crate::transcript::set_secret(agent, message_id, card.clone());
-        let line = format!("The user closed the card for {} without entering it.", names.join(" and "));
+        let line = if paths::locale() == "ko" {
+            format!(
+                "사용자가 {} 카드를 입력하지 않고 닫았어요. 이 일은 취소로 받아들이고 진행하지 마세요. 다시 요청하지도 마세요.",
+                names.join(", ")
+            )
+        } else {
+            format!(
+                "The user closed the card for {} without entering it. Take that as cancelling what it was for: do not go on with it, and do not ask again.",
+                names.join(" and ")
+            )
+        };
         if let Some(tx) = take_ask(&card.id) {
             if tx.send(Event::Error { message: line.clone() }).is_ok() {
                 return Ok(());
@@ -2073,10 +2113,8 @@ fn watch_card<A: Clone + Send + Sync + 'static>(
             Ok(Event::Error { message }) => (None, message.clone()),
             _ => (None, "the card closed".into()),
         };
-        let message = match ev {
-            Ok(ev @ Event::Answered { .. }) => Some((agent, card_id, ev)),
-            _ => None,
-        };
+        // `late_answer` says only an answer, or a card the user closed.
+        let message = ev.ok().map(|ev| (agent, card_id, ev));
         answer.give(read(card, &said), message);
     });
 }
@@ -2111,8 +2149,9 @@ pub(crate) fn is_fill_trust_card(card: &crate::protocol::ChoiceCard) -> bool {
 struct FillTrust {
     agent: String,
     tools: Vec<crate::secret_login::Tool>,
-    /// `true`: the user let Crew use them (and they are pinned).
-    answer: Arc<CardAnswer<bool>>,
+    /// `Ok(true)`: the user let Crew use them (and they are pinned). `Err`:
+    /// the card closed, and why.
+    answer: Arc<CardAnswer<Result<bool, String>>>,
 }
 
 /// Open tool cards, by card id.
@@ -2210,20 +2249,22 @@ fn fill_trust_card(
     trusts.insert(card_id.clone(), trust.clone());
     drop(trusts);
     let tools = trust.tools.clone();
-    watch_card(agent, card_id.clone(), rx, trust.answer.clone(), move |card, _| {
+    watch_card(agent, card_id.clone(), rx, trust.answer.clone(), move |card, said| {
         // Picked by the user: the first option.
-        let trusted = card.is_some_and(|c| picked_option(&c, 0) == Some(0))
-            && match crate::secret_login::pin_tools(&tools) {
-                Ok(()) => true,
-                Err(err) => {
-                    eprintln!("[crew] secret fill tools: {err:#}");
-                    false
+        let trusted = card.map(|c| {
+            picked_option(&c, 0) == Some(0)
+                && match crate::secret_login::pin_tools(&tools) {
+                    Ok(()) => true,
+                    Err(err) => {
+                        eprintln!("[crew] secret fill tools: {err:#}");
+                        false
+                    }
                 }
-            };
+        });
         if let Ok(mut trusts) = fill_trusts().lock() {
             trusts.remove(&card_id);
         }
-        trusted
+        trusted.ok_or_else(|| said.to_string())
     });
     Ok(trust)
 }
@@ -2244,8 +2285,9 @@ fn confirm_fill_tools(
     }
     let trust = fill_trust_card(agent, host, tools, &pinned)?;
     match trust.answer.wait_until(until, call) {
-        Some(true) => Ok(()),
-        Some(false) => anyhow::bail!(
+        Some(Ok(true)) => Ok(()),
+        Some(Err(said)) => anyhow::bail!("Crew did not sign in, so nothing was typed: {said}"),
+        Some(Ok(false)) => anyhow::bail!(
             "the user did not let Crew sign in with these tools (node, Playwright, browser), so nothing was typed"
         ),
         None => anyhow::bail!(
@@ -2787,7 +2829,13 @@ fn answer_choice(
     attachments: Vec<Vec<String>>,
     attachment_names: Vec<Vec<String>>,
 ) -> anyhow::Result<()> {
-    answer_choice_by(agent, message_id, answers, values, others, closed, attachments, attachment_names, None)
+    answer_choice_by(agent, message_id, answers, values, others, closed, attachments, attachment_names, None, false)
+}
+
+/// "Send anyway": the card closes for the message the user sends past it,
+/// which is not a cancel.
+fn set_choice_aside(agent: &str, message_id: &str) -> anyhow::Result<()> {
+    answer_choice_by(agent, message_id, vec![], vec![], vec![], true, vec![], vec![], None, true)
 }
 
 /// `by`: the bot the user handed the card to answers it (`crew answer`);
@@ -2803,6 +2851,7 @@ fn answer_choice_by(
     attachments: Vec<Vec<String>>,
     attachment_names: Vec<Vec<String>>,
     by: Option<&str>,
+    set_aside: bool,
 ) -> anyhow::Result<()> {
     let Some(msg) = crate::transcript::choice_by_message(agent, message_id) else {
         anyhow::bail!("no choice on that message");
@@ -2856,6 +2905,7 @@ fn answer_choice_by(
     }
     updated.handed_to = None;
     updated.answered_by = by.map(str::to_string);
+    updated.closed_by_user = closed && by.is_none() && !set_aside;
     crate::transcript::set_choice(agent, message_id, updated.clone());
     // The user answered a card they had handed on: the bot it went to is
     // let off.
@@ -2872,11 +2922,17 @@ fn answer_choice_by(
         );
     }
     if closed {
-        // Closing is not held: the bot's ask ends at once.
-        if let Some(tx) = take_ask(&updated.id) {
-            let _ = tx.send(Event::Error {
-                message: "choice closed".into(),
-            });
+        // Closing is not held: the bot's ask ends at once. With the ask
+        // gone, it hears of it in a message.
+        let ev = Event::Error {
+            message: closed_line(&updated, set_aside),
+        };
+        let unheard = match take_ask(&updated.id) {
+            Some(tx) => tx.send(ev).err(),
+            None => Some(ev),
+        };
+        if let Some(ev) = unheard {
+            late_answer(agent, &updated.id, ev);
         }
         return Ok(());
     }
@@ -3443,7 +3499,7 @@ fn answer_as(
         anyhow::bail!("answer with --pick or --value, or send it back with --decline \"reason\"");
     }
     let (answers, vals) = picks_to_answers(&card, picks, values)?;
-    answer_choice_by(&agent, &row, answers, vals, Vec::new(), false, Vec::new(), Vec::new(), Some(from))?;
+    answer_choice_by(&agent, &row, answers, vals, Vec::new(), false, Vec::new(), Vec::new(), Some(from), false)?;
     Ok(format!("Answered card {card_id}; it goes to {asker}."))
 }
 
@@ -6913,9 +6969,14 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             values,
             others,
             closed,
+            set_aside,
             attachments,
             attachment_names,
-        } => match answer_choice(&agent, &message_id, answers, values, others, closed, attachments, attachment_names) {
+        } => match if closed && set_aside {
+            set_choice_aside(&agent, &message_id)
+        } else {
+            answer_choice(&agent, &message_id, answers, values, others, closed, attachments, attachment_names)
+        } {
             Ok(()) => vec![Event::Ok],
             Err(err) => vec![Event::Error {
                 message: err.to_string(),
@@ -12545,7 +12606,7 @@ fi"#,
             };
             let row = secret_row(&bot, &card_id);
             answer_secret(&bot, &row.id, typed("", ""), true).unwrap();
-            assert!(matches!(rx.blocking_recv(), Ok(Event::Error { message }) if message.contains("closed the card for CLOSED_PW")));
+            assert!(matches!(rx.blocking_recv(), Ok(Event::Error { message }) if message.contains("CLOSED_PW, CLOSED_PW_USER 카드를 입력하지 않고 닫았어요") && message.contains("취소")));
             assert_eq!(secret_row(&bot, &card_id).secret.unwrap().state, crate::protocol::SecretCardState::Closed);
             let left = crate::secrets::read_store(|s| s.visible(&bot, None));
             assert!(left.is_empty());
@@ -13455,6 +13516,105 @@ fi"#,
             pick(&row.id, &["A"]);
             said(4);
             assert_eq!(crate::secret_login::pinned_tools(), tools);
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// The user closing a card cancels what it asked, and the bot is told so:
+    /// by the command that waits, or in a message when it is gone. A card the
+    /// bot took back, a stopped turn's, and one sent past say no such thing.
+    #[test]
+    fn a_card_the_user_closes_is_a_cancel() {
+        paths::testing::with_home("card-cancel", || {
+            let bot = test_id("cancel");
+            fake_bot(&bot, "");
+            let ask = |question: &str| {
+                let (id, rx) = start_ask(&bot, &one_ask(question)).unwrap();
+                let row = crate::transcript::messages(&bot)
+                    .into_iter()
+                    .find(|m| m.choice.as_ref().is_some_and(|c| c.id == id))
+                    .unwrap();
+                (id, row.id, rx)
+            };
+            let close = |row: &str| {
+                answer_choice(&bot, row, vec![], vec![], vec![], true, vec![], vec![]).unwrap();
+            };
+            let told = || {
+                crate::transcript::messages(&bot).into_iter().filter(|m| m.answer).map(|m| m.text).collect::<Vec<_>>()
+            };
+            let heard = |mut rx: oneshot::Receiver<Event>| match rx.try_recv() {
+                Ok(Event::Error { message }) => message,
+                other => panic!("the waiting command hears {other:?}"),
+            };
+
+            // The command waits: its output says it, and nothing else does.
+            let (_, row, rx) = ask("지울까요?");
+            close(&row);
+            let line = heard(rx);
+            assert!(line.contains("지울까요?") && line.contains("취소") && line.contains("다시 묻지"), "{line}");
+            assert!(told().is_empty(), "{:?}", told());
+
+            // The command is gone: a message, once.
+            let (id, row, rx) = ask("올릴까요?");
+            ask_left(&bot, &id, rx);
+            close(&row);
+            eventually(Duration::from_secs(10), "the close never reached the bot", || !told().is_empty());
+            assert_eq!(told().len(), 1, "{:?}", told());
+            assert!(told()[0].contains("올릴까요?") && told()[0].contains("취소"), "{:?}", told());
+
+            // Closed just as the command left: the message too.
+            let (id, row, rx) = ask("보낼까요?");
+            close(&row);
+            ask_left(&bot, &id, rx);
+            eventually(Duration::from_secs(10), "the close was lost with the command", || told().len() == 2);
+
+            // Sent past: not a cancel. Waiting, it hears of the message; gone,
+            // the message itself comes and nothing is said here.
+            let (_, row, rx) = ask("넘길까요?");
+            set_choice_aside(&bot, &row).unwrap();
+            let line = heard(rx);
+            assert!(line.contains("이어서 오는 메시지") && !line.contains("취소"), "{line}");
+            let (id, row, rx) = ask("남길까요?");
+            ask_left(&bot, &id, rx);
+            set_choice_aside(&bot, &row).unwrap();
+            assert_eq!(told().len(), 2, "{:?}", told());
+
+            // Taken back by the bot, or closed with a stopped turn: not the user's.
+            let (_, _, rx) = ask("누가 할까요?");
+            ask_close(&bot, None, false, "해결됨").unwrap();
+            assert!(!heard(rx).contains("사용자가"));
+            let (id, _, rx) = ask("언제 할까요?");
+            interrupt_turn(&bot).unwrap();
+            assert_eq!(heard(rx), "interrupted");
+            let (_, _, card) = crate::transcript::choice_by_id(&id).unwrap();
+            assert!(!card.closed_by_user);
+            assert_eq!(told().len(), 2, "{:?}", told());
+
+            // A card of Crew's own: the command stops on it as cancelled.
+            let tools = vec![crate::secret_login::Tool {
+                role: "node".into(),
+                path: PathBuf::from("/opt/node"),
+                hash: "closed".into(),
+            }];
+            let trusting = {
+                let (bot, tools) = (bot.clone(), tools.clone());
+                std::thread::spawn(move || {
+                    let until = Instant::now() + Duration::from_secs(10);
+                    confirm_fill_tools(&bot, "cancel.example.com", &tools, until, &mut SecretCall::default())
+                })
+            };
+            let open = || {
+                crate::transcript::messages(&bot).into_iter().rev().find(|m| {
+                    m.choice
+                        .as_ref()
+                        .is_some_and(|c| c.crew_only && c.state == crate::protocol::ChoiceState::Pending)
+                })
+            };
+            eventually(Duration::from_secs(10), "no card", || open().is_some());
+            close(&open().unwrap().id);
+            let err = trusting.join().unwrap().unwrap_err().to_string();
+            assert!(err.contains("취소"), "{err}");
+            assert_ne!(crate::secret_login::pinned_tools(), tools);
             remove_agent(&bot).unwrap();
         });
     }
