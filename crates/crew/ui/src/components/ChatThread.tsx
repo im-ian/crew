@@ -1674,6 +1674,7 @@ function TransferNote({
             who={who}
             fallbackId={otherId}
             onClick={open}
+            noTrack
           />
           {actions}
         </div>
@@ -3073,6 +3074,7 @@ function QuestionCard({
     const a = botOf(id);
     return (
       <Avatar
+        noTrack
         className="choice-status-face"
         id={id}
         name={a?.name || id}

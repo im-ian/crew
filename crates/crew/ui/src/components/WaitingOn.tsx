@@ -196,6 +196,7 @@ function ChipFace({ agents, id }: { agents: readonly AgentInfo[]; id: string }) 
   return (
     <Avatar
       as="span"
+      noTrack
       id={id}
       name={nameOf(agents, id)}
       src={a?.avatar}
