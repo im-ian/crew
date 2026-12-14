@@ -5400,6 +5400,7 @@ html:has(.img-preview.has-composer) :is(.mention-menu, .plus-menu) {
    the backdrop. */
 .img-preview-cell {
   grid-row: 2;
+  position: relative;
   width: 100%;
   min-width: 0;
   min-height: 0;
@@ -5412,6 +5413,113 @@ html:has(.img-preview.has-composer) :is(.mention-menu, .plus-menu) {
 .img-preview-cell > * {
   pointer-events: auto;
 }
+.img-preview-cell > .img-preview-edges {
+  pointer-events: none;
+}
+/* The slide sits outside the frame, whose own transform is the zoom. */
+.img-preview-motion {
+  grid-area: 1 / 1;
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  min-height: 0;
+}
+.img-preview-motion.is-next { animation: img-slide-next 180ms var(--ease-out); }
+.img-preview-motion.is-prev { animation: img-slide-prev 180ms var(--ease-out); }
+.img-preview-motion.is-bounce-next { animation: img-bounce-next 220ms var(--ease-out); }
+.img-preview-motion.is-bounce-prev { animation: img-bounce-prev 220ms var(--ease-out); }
+@keyframes img-slide-next {
+  from { transform: translateX(28px); opacity: 0.55; }
+  to { transform: none; opacity: 1; }
+}
+@keyframes img-slide-prev {
+  from { transform: translateX(-28px); opacity: 0.55; }
+  to { transform: none; opacity: 1; }
+}
+@keyframes img-bounce-next {
+  40% { transform: translateX(-14px); }
+  100% { transform: none; }
+}
+@keyframes img-bounce-prev {
+  40% { transform: translateX(14px); }
+  100% { transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .img-preview-motion.is-next,
+  .img-preview-motion.is-prev,
+  .img-preview-motion.is-bounce-next,
+  .img-preview-motion.is-bounce-prev { animation: none; }
+}
+/* Side arrows. A mouse reveals them; a finger has no hover, so touch keeps them shown. */
+.img-preview-edges {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 8px;
+  pointer-events: none;
+}
+.img-preview-edge {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(30, 30, 32, 0.72);
+  color: #fff;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .img-preview:hover .img-preview-edge,
+  .img-preview-edge:focus-visible {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+@media (hover: none) {
+  .img-preview-edge {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+.img-preview-ask {
+  position: absolute;
+  grid-row: 2;
+  grid-column: 1;
+  z-index: 3;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: grid;
+  gap: 12px;
+  justify-items: center;
+  max-width: min(320px, calc(100% - 48px));
+  padding: 16px 18px;
+  border-radius: 16px;
+  background: rgba(30, 30, 32, 0.94);
+  color: #fff;
+  text-align: center;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+}
+.img-preview-ask p { margin: 0; }
+.img-preview-ask-row { display: flex; gap: 8px; }
+.img-preview-ask button {
+  height: 36px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+.img-preview-ask button.is-drop { background: #3b82f6; }
 .img-preview-name {
   grid-row: 3;
   max-width: min(720px, 100%);
@@ -9918,6 +10026,13 @@ html.kb-open {
     min-width: 44px;
     height: 44px;
   }
+  .img-preview-edge,
+  .img-preview-ask button {
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+  }
+  .img-preview-ask button { width: auto; padding: 0 16px; }
 
   /* Dialogs rise from the bottom, as wide as the screen. */
   .modal {

@@ -34,6 +34,7 @@ import {
 } from "../fileRef";
 import { CornerDownRight, Play, Terminal } from "../icons";
 import { GALLERY_CAP, galleryExtra } from "../imageAlbum";
+import { placeInAlbum, usePictureAlbum } from "../pictureAlbum";
 import { CopyButton } from "./CopyButton";
 import { MediaPreview, type Shot } from "./MediaPreview";
 import { fileSrc } from "../transport";
@@ -86,6 +87,11 @@ type Props = {
   defs?: string;
   /** Drawn inside the balloon before the text, like the quote a reply answers. */
   lead?: ReactNode;
+  /**
+   * This balloon's key in the conversation album. Set on a chat or side-chat
+   * balloon; a hint or a quote leaves it unset and opens only its own pictures.
+   */
+  albumKey?: string;
 };
 
 export function MdBody({
@@ -96,6 +102,7 @@ export function MdBody({
   baseDir,
   defs,
   lead,
+  albumKey,
 }: Props) {
   const t = useT();
   const onMentionRef = useRef(onMention);
@@ -103,9 +110,16 @@ export function MdBody({
   const clickable = !!onMention;
   const [preview, setPreview] = useState<Preview | null>(null);
   const closeShot = useCallback(() => setPreview(null), []);
-  const openPreview = useCallback((shots: Shot[], index: number) => {
+  const album = usePictureAlbum();
+  const albumRef = useRef(album);
+  albumRef.current = album;
+  const albumKeyRef = useRef(albumKey);
+  albumKeyRef.current = albumKey;
+  // A new handler would parse the balloon again. The album is read when the
+  // picture is opened, so a later message does not rebuild this one.
+  const openPreview = useCallback((shots: Shot[], index: number, bodyIndex = index) => {
     if (!shots.length) return;
-    setPreview({ shots, index });
+    setPreview(placeInAlbum(albumRef.current, albumKeyRef.current, shots, index, bodyIndex));
   }, []);
   const zoomLabel = t("image.preview");
   // A new list on every poll while a bot works. Kept while the chips it draws
@@ -182,12 +196,14 @@ function htmlToReact(
   agents: AgentInfo[],
   onMention: ((id: string) => void) | undefined,
   baseDir: string | undefined,
-  onOpen: (shots: Shot[], index: number) => void,
+  onOpen: (shots: Shot[], index: number, bodyIndex: number) => void,
   zoomLabel: string,
 ): ReactNode[] {
   const tmpl = document.createElement("template");
   tmpl.innerHTML = html;
-  return nodesToReact(tmpl.content.childNodes, agents, "m", onMention, baseDir, onOpen, zoomLabel);
+  return nodesToReact(tmpl.content.childNodes, agents, "m", onMention, baseDir, onOpen, zoomLabel, {
+    n: 0,
+  });
 }
 
 function nodesToReact(
@@ -196,8 +212,9 @@ function nodesToReact(
   prefix: string,
   onMention: ((id: string) => void) | undefined,
   baseDir: string | undefined,
-  onOpen: (shots: Shot[], index: number) => void,
+  onOpen: (shots: Shot[], index: number, bodyIndex: number) => void,
   zoomLabel: string,
+  cursor: { n: number },
 ): ReactNode[] {
   const out: ReactNode[] = [];
   Array.from(nodes).forEach((node, i) => {
@@ -209,6 +226,7 @@ function nodesToReact(
       baseDir,
       onOpen,
       zoomLabel,
+      cursor,
     );
     if (child !== null && child !== undefined && child !== "") out.push(child);
   });
@@ -221,8 +239,9 @@ function nodeToReact(
   key: string,
   onMention: ((id: string) => void) | undefined,
   baseDir: string | undefined,
-  onOpen: (shots: Shot[], index: number) => void,
+  onOpen: (shots: Shot[], index: number, bodyIndex: number) => void,
   zoomLabel: string,
+  cursor: { n: number },
 ): ReactNode {
   if (node.nodeType === Node.TEXT_NODE) {
     // markdown-it puts a newline between block tags; it is layout, not text.
@@ -270,6 +289,8 @@ function nodeToReact(
   if (tag === "BR") return <br key={key} />;
   if (el.classList.contains("md-gallery")) {
     const shots = galleryShots(el, baseDir);
+    const base = cursor.n;
+    cursor.n += shots.length;
     const shown = shots.slice(0, GALLERY_CAP);
     const extra = galleryExtra(shots.length);
     return (
@@ -280,13 +301,13 @@ function nodeToReact(
             shot={shot}
             label={shot.alt || zoomLabel}
             more={extra > 0 && i === shown.length - 1 ? extra : 0}
-            onOpen={() => onOpen(shots, i)}
+            onOpen={() => onOpen(shots, i, base + i)}
           />
         ))}
       </div>
     );
   }
-  const kids = nodesToReact(el.childNodes, agents, key, onMention, baseDir, onOpen, zoomLabel);
+  const kids = nodesToReact(el.childNodes, agents, key, onMention, baseDir, onOpen, zoomLabel, cursor);
   if (!TAGS.has(tag)) return kids;
   if (tag === "PRE") {
     const isOut = el.classList.contains("md-out");
@@ -319,13 +340,15 @@ function nodeToReact(
           src={src}
           name={mediaLabel(alt, raw)}
           path={resolveLocalPath(raw, baseDir) || undefined}
-          onOpen={onOpen}
+          onOpen={(shots, index) => onOpen(shots, index, -1)}
         />
       );
     }
     const local = resolveLocalPath(raw, baseDir);
+    const mine = src ? cursor.n : -1;
+    if (src) cursor.n += 1;
     const open = () => {
-      if (src) onOpen([{ src, alt, kind: "image", path: local ?? undefined }], 0);
+      if (src) onOpen([{ src, alt, kind: "image", path: local ?? undefined }], 0, mine);
     };
     return (
       <LocalImg
@@ -376,7 +399,7 @@ function nodeToReact(
             src={src}
             name={mediaLabel(el.textContent || "", href)}
             path={resolveLocalPath(href, baseDir) || undefined}
-            onOpen={onOpen}
+            onOpen={(shots, index) => onOpen(shots, index, -1)}
           />
         );
       }

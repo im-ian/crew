@@ -39,7 +39,18 @@ import { fileSrc } from "../transport";
 import { refusalKey, useShownMedia } from "../hiddenMedia";
 import { useT } from "../LocaleContext";
 import { fileAttrs } from "../fileMenu";
-import { Check, Copy, Download, ExternalLink, RotateCcw, RotateCw, Scan, SquareDashed } from "../icons";
+import {
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Download,
+  ExternalLink,
+  RotateCcw,
+  RotateCw,
+  Scan,
+  SquareDashed,
+} from "../icons";
 import { CloseButton } from "./CloseButton";
 
 export type Shot = {
@@ -58,6 +69,10 @@ export type ShotPick = {
   can: (index: number) => boolean;
   onPick: (index: number) => void;
 };
+
+/** Trackpad travel for one picture, and the quiet before the next one counts. */
+const SWIPE_FAR = 60;
+const SWIPE_REST_MS = 550;
 
 function regionStyle(box: PictureRegion, natural: { w: number; h: number }): {
   left: string;
@@ -210,15 +225,26 @@ export function MediaPreview({
   const t = useT();
   const closeRef = useRef<HTMLButtonElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  const stepRef = useRef<(dir: -1 | 1) => void>(() => {});
+  const glanceRef = useRef<((e: WheelEvent) => boolean) | null>(null);
+  const swiped = useRef(false);
+  const swept = useRef({ n: 0, until: 0 });
+  const pendingRef = useRef<-1 | 1 | null>(null);
   const keptWidth = useRef<number | null>(null);
   const imgRef = useRef<HTMLImageElement>(null);
+  const motionRef = useRef<HTMLDivElement>(null);
   const [index, setIndex] = useState(start);
+  const [motion, setMotion] = useState("");
+  // A step that would drop drawn regions waits here until the reader says so.
+  const [pending, setPending] = useState<-1 | 1 | null>(null);
+  pendingRef.current = pending;
   // A later `start` is another thumbnail. Arrow keys move `index` only, so a
   // parent re-render that passes the same start leaves the open picture.
   const [openedAt, setOpenedAt] = useState(start);
   if (openedAt !== start) {
     setOpenedAt(start);
     setIndex(start);
+    setPending(null);
   }
   const [failed, setFailed] = useState(false);
   const [spin, setSpin] = useState<{ src: string; quarters: number } | null>(null);
@@ -308,7 +334,7 @@ export function MediaPreview({
   const close = useRef(onClose);
   close.current = onClose;
   useEffect(() => onPreviewClose(() => close.current()), []);
-  const zoom = useImageZoom(shot?.kind === "image" ? shot.src : null, stageRef, imgRef, turnedRef);
+  const zoom = useImageZoom(shot?.kind === "image" ? shot.src : null, stageRef, imgRef, turnedRef, glanceRef);
   useEffect(() => {
     closeRef.current?.focus();
   }, []);
@@ -323,6 +349,10 @@ export function MediaPreview({
       if (e.key === "Escape" && !document.fullscreenElement) {
         e.preventDefault();
         e.stopPropagation();
+        if (pendingRef.current) {
+          setPending(null);
+          return;
+        }
         onClose();
         return;
       }
@@ -346,12 +376,15 @@ export function MediaPreview({
         return;
       }
       // Arrows step every shot, a clip included. Zoom keys stay on a picture.
+      // A zoomed picture or Select keeps the key so the chat does not scroll,
+      // and the step itself decides whether paging is on.
       if (shot && !e.metaKey && !e.altKey && !e.ctrlKey && !e.shiftKey) {
         const next = imageStep(e.key, index, shots.length);
         if (next != null) {
           e.preventDefault();
           e.stopPropagation();
-          if (next !== index) setIndex(next);
+          const dir: -1 | 1 = e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 1;
+          stepRef.current(dir);
           return;
         }
       }
@@ -464,6 +497,80 @@ export function MediaPreview({
     host.addEventListener("pointerup", up);
     host.addEventListener("pointercancel", up);
   };
+  // Zoom and Select own the drag. Paging stays off so a swipe does not pan or draw.
+  const pagingOff = zoom.view.scale > MIN_SCALE || drawing;
+  const play = (name: string) => {
+    const el = motionRef.current;
+    // The same direction twice keeps the class, so the keyframes would not
+    // start again. Take it off, let layout notice, and put the new one on.
+    if (el) {
+      el.classList.remove("is-next", "is-prev", "is-bounce-next", "is-bounce-prev");
+      void el.offsetWidth;
+      el.classList.add(name);
+    }
+    setMotion(name);
+  };
+  const go = (next: number, dir: -1 | 1) => {
+    setRegions([]);
+    setDraft(null);
+    setSpin(null);
+    zoom.fit();
+    play(dir > 0 ? "is-next" : "is-prev");
+    setIndex(next);
+  };
+  const step = (dir: -1 | 1) => {
+    if (pagingOff || pending) return;
+    const next = index + dir;
+    if (next < 0 || next >= shots.length) {
+      play(dir > 0 ? "is-bounce-next" : "is-bounce-prev");
+      return;
+    }
+    if (regions.length) {
+      setPending(dir);
+      return;
+    }
+    go(next, dir);
+  };
+  stepRef.current = step;
+  // A trackpad's horizontal wheel. Positive deltaX is fingers moving left,
+  // which brings the next picture, the same way a choice card turns.
+  glanceRef.current = (e: WheelEvent) => {
+    if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return false;
+    if (pagingOff) return true;
+    const s = swept.current;
+    if (Date.now() < s.until) return true;
+    s.n += e.deltaX;
+    if (Math.abs(s.n) < SWIPE_FAR) return true;
+    const dir: -1 | 1 = s.n > 0 ? 1 : -1;
+    s.n = 0;
+    s.until = Date.now() + SWIPE_REST_MS;
+    step(dir);
+    return true;
+  };
+  const onStageDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    zoom.onPointerDown(e);
+    if (e.button !== 0 || pagingOff || zoom.space) return;
+    const target = e.target as HTMLElement;
+    if (target.closest("button, a, input, textarea, .img-preview-ask")) return;
+    const id = e.pointerId;
+    const x = e.clientX;
+    const y = e.clientY;
+    const el = e.currentTarget;
+    const end = (ev: PointerEvent) => {
+      if (ev.pointerId !== id) return;
+      el.removeEventListener("pointerup", end);
+      el.removeEventListener("pointercancel", end);
+      const dx = ev.clientX - x;
+      const dy = ev.clientY - y;
+      if (Math.abs(dx) < SWIPE_FAR || Math.abs(dx) <= Math.abs(dy)) return;
+      swiped.current = true;
+      // A finger moving left brings the next picture in from the right.
+      step(dx < 0 ? 1 : -1);
+    };
+    el.addEventListener("pointerup", end);
+    el.addEventListener("pointercancel", end);
+  };
+  const canPage = shots.length > 1 && !pagingOff;
   return createPortal(
     <div
       ref={stageRef}
@@ -478,10 +585,14 @@ export function MediaPreview({
       role="dialog"
       aria-modal="true"
       aria-label={label}
-      onPointerDown={zoom.onPointerDown}
+      onPointerDown={onStageDown}
       onClick={(e) => {
         // A drag that ends off the picture still clicks the backdrop, and
         // a click with Space held is a hand on the picture, not a dismissal.
+        if (swiped.current) {
+          swiped.current = false;
+          return;
+        }
         if (zoom.takeDrag() || zoom.space) return;
         if (e.target === e.currentTarget) onClose();
       }}
@@ -572,6 +683,31 @@ export function MediaPreview({
         />
       </div>
       <div className="img-preview-cell">
+        {canPage ? (
+          <div className="img-preview-edges">
+            <button
+              type="button"
+              className="img-preview-edge is-prev"
+              aria-label={t("image.prev")}
+              onClick={() => step(-1)}
+            >
+              <ChevronLeft size={22} />
+            </button>
+            <button
+              type="button"
+              className="img-preview-edge is-next"
+              aria-label={t("image.next")}
+              onClick={() => step(1)}
+            >
+              <ChevronRight size={22} />
+            </button>
+          </div>
+        ) : null}
+        <div
+          ref={motionRef}
+          className={"img-preview-motion" + (motion ? " " + motion : "")}
+          onAnimationEnd={() => setMotion("")}
+        >
         {shot.kind === "image" && !waiting ? (
           <span
             className="img-preview-frame"
@@ -628,7 +764,29 @@ export function MediaPreview({
         {shot.kind === "audio" && !failed ? (
           <audio src={shot.src} controls autoPlay onError={() => setFailed(true)} onMouseDown={keep} />
         ) : null}
+        </div>
       </div>
+      {pending != null ? (
+        <div className="img-preview-ask" role="alertdialog" aria-label={t("image.regionDrop")}>
+          <p>{t("image.regionDrop")}</p>
+          <div className="img-preview-ask-row">
+            <button
+              type="button"
+              className="is-drop"
+              onClick={() => {
+                const dir = pending;
+                setPending(null);
+                go(index + dir, dir);
+              }}
+            >
+              {t("image.regionDropYes")}
+            </button>
+            <button type="button" onClick={() => setPending(null)}>
+              {t("common.cancel")}
+            </button>
+          </div>
+        </div>
+      ) : null}
       {fileLabel ? (
         <div className="img-preview-name" {...fileAttrs(shot.path ? { path: shot.path } : null)} title={fileLabel} onMouseDown={keep} onClick={keep}>
           {fileLabel}
@@ -679,6 +837,7 @@ function useImageZoom(
   stageRef: RefObject<HTMLDivElement | null>,
   imgRef: RefObject<HTMLImageElement | null>,
   turnedRef: RefObject<boolean>,
+  glanceRef: RefObject<((e: WheelEvent) => boolean) | null>,
 ) {
   const [view, setView] = useState<ZoomView>(FIT);
   // A pinch or a drag follows the hand; a press of a button eases.
@@ -827,7 +986,11 @@ function useImageZoom(
         zoomBy(wheelFactor(e.deltaY), pointAt(e.clientX, e.clientY));
         return;
       }
-      if (viewRef.current.scale <= MIN_SCALE) return;
+      if (viewRef.current.scale <= MIN_SCALE) {
+        // Fitted: a sideways stroke turns the page. A zoomed one still pans.
+        if (glanceRef.current?.(e)) e.preventDefault();
+        return;
+      }
       e.preventDefault();
       const s = sizes();
       if (!s) return;
@@ -869,7 +1032,7 @@ function useImageZoom(
       stage.removeEventListener("gesturechange", onGestureChange);
       stage.removeEventListener("gestureend", onGestureEnd);
     };
-  }, [stageRef, src, sizes, zoomBy, zoomTo, pointAt]);
+  }, [stageRef, src, sizes, zoomBy, zoomTo, pointAt, glanceRef]);
 
   /**
    * A drag on the zoomed picture, or anywhere with Space held, moves it.

@@ -12,6 +12,7 @@ import { Avatar } from "./Avatar";
 import { JumpBottom, MsgActions, useResized, useStick } from "./ChatThread";
 import { MdBody } from "./MdBody";
 import { workDir } from "../fileRef";
+import { peekAlbum, peekKey, PictureAlbumProvider } from "../pictureAlbum";
 import { SidePane } from "./SidePane";
 import { WhoButton, whoColor } from "./WhoButton";
 
@@ -105,6 +106,16 @@ export function PeekRoom({
     return () => window.clearTimeout(id);
   }, [peerId, focusKey]);
   const flash = new Set(flashing ? focus : []);
+  const album = useMemo(
+    () =>
+      peekAlbum(rows, (m) => {
+        const who =
+          agents.find((a) => a.id === m.from) ??
+          (m.from === self.id ? self : m.from === peerId ? peer : null);
+        return workDir(who);
+      }),
+    [rows, agents, self, peer, peerId],
+  );
 
   return (
     <SidePane labelledBy="peek-title" focusKey={peerId}>
@@ -127,6 +138,7 @@ export function PeekRoom({
         </div>
         <CloseButton label={t("thread.peekClose")} onClick={onClose} />
       </header>
+      <PictureAlbumProvider album={album}>
       <div className="thread-wrap">
         <div className="thread peek-thread" ref={threadRef} onScroll={sync}>
           {rows.map((m) => {
@@ -150,6 +162,7 @@ export function PeekRoom({
         </div>
         {away ? <JumpBottom onClick={jump} /> : null}
       </div>
+      </PictureAlbumProvider>
       <div className="peek-foot">
         <p className="peek-note">
           <Lock size={14} />
@@ -233,6 +246,7 @@ function PeekBubble({
                   defs={defs}
                   agents={agents}
                   baseDir={workDir(agent)}
+                  albumKey={peekKey(m.id, i)}
                 />
                 {copy ? <MsgActions copy={copy} ts={m.ts} /> : null}
               </div>
