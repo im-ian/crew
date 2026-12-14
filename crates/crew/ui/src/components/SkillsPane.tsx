@@ -2,21 +2,28 @@ import { useEffect, useRef, useState } from "react";
 import { useT } from "../LocaleContext";
 import { api } from "../api";
 import { Plus } from "../icons";
-import type { Skill } from "../types";
-import { Field } from "./Field";
+import type { AgentInfo, Group, Skill, SkillOnly } from "../types";
+import { BotField, readBots, writeBots } from "./AnswerPicks";
+import { Field, SwitchRow } from "./Field";
 import { Modal } from "./Modal";
 
 type Props = {
   open: boolean;
   onClose: () => void;
+  /** What a skill can be kept to. */
+  agents: AgentInfo[];
+  groups: readonly Group[];
 };
 
-export function SkillsPane({ open, onClose }: Props) {
+export function SkillsPane({ open, onClose, agents, groups }: Props) {
   const t = useT();
   const [skills, setSkills] = useState<Skill[]>([]);
   const [editing, setEditing] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [body, setBody] = useState("");
+  const [about, setAbout] = useState("");
+  // null: every bot.
+  const [only, setOnly] = useState<SkillOnly | null>(null);
   const [busy, setBusy] = useState(false);
   const [armed, setArmed] = useState(false);
   const [error, setError] = useState("");
@@ -28,8 +35,27 @@ export function SkillsPane({ open, onClose }: Props) {
   const [clash, setClash] = useState<string | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   const saved = skills.find((s) => s.name === editing);
-  const dirty = !saved || name.trim() !== saved.name || body !== saved.body;
-  const unsaved = saved ? dirty : Boolean(name.trim() || body.trim());
+  const dirty =
+    !saved ||
+    name.trim() !== saved.name ||
+    body !== saved.body ||
+    about !== (saved.about ?? "") ||
+    JSON.stringify(only) !== JSON.stringify(saved.only ?? null);
+  const unsaved = saved ? dirty : Boolean(name.trim() || body.trim() || about.trim() || only);
+  // What was picked and is still here; a bot or group that is gone drops out.
+  const picked = only && {
+    bots: only.bots.filter((id) => agents.some((a) => a.id === id)),
+    groups: only.groups.filter((id) => groups.some((g) => g.id === id)),
+  };
+  // A comma would read as the next pick.
+  const chip = (name: string) => name.replace(/,\s/g, " ");
+  const picks = writeBots([
+    ...(picked?.bots ?? []).map((id) => {
+      const a = agents.find((x) => x.id === id)!;
+      return { id, name: chip(a.name || id), group: false };
+    }),
+    ...(picked?.groups ?? []).map((id) => ({ id, name: chip(groups.find((g) => g.id === id)!.name), group: true })),
+  ]);
 
   useEffect(() => {
     if (!open) return;
@@ -44,6 +70,8 @@ export function SkillsPane({ open, onClose }: Props) {
     setEditing(skill?.name ?? null);
     setName(skill?.name ?? "");
     setBody(skill?.body ?? "");
+    setAbout(skill?.about ?? "");
+    setOnly(skill?.only ?? null);
     setArmed(false);
     setError("");
     setLeaving(null);
@@ -88,7 +116,7 @@ export function SkillsPane({ open, onClose }: Props) {
     setBusy(true);
     setError("");
     try {
-      const res = await api.saveSkill(n, body, editing, clash);
+      const res = await api.saveSkill(n, body, about, picked, editing, clash);
       if (res.kind === "exists") {
         setLeaving(null);
         setClash(res.name);
@@ -98,6 +126,8 @@ export function SkillsPane({ open, onClose }: Props) {
       setSkills(await api.listSkills());
       setEditing(res.skill.name);
       setName(res.skill.name);
+      setAbout(res.skill.about ?? "");
+      setOnly(res.skill.only ?? null);
     } catch (err) {
       setError(String(err));
     } finally {
@@ -177,6 +207,19 @@ export function SkillsPane({ open, onClose }: Props) {
               />
             </div>
           </Field>
+          <Field label={t("skills.about")} htmlFor="skill-about">
+            <input
+              id="skill-about"
+              className="textin"
+              autoComplete="off"
+              placeholder={t("skills.aboutPh")}
+              value={about}
+              onChange={(e) => {
+                setAbout(e.target.value);
+                setLeaving(null);
+              }}
+            />
+          </Field>
           <Field label={t("skills.body")} htmlFor="skill-body">
             <textarea
               id="skill-body"
@@ -189,6 +232,35 @@ export function SkillsPane({ open, onClose }: Props) {
               }}
             />
           </Field>
+          <SwitchRow
+            label={t("skills.everyBot")}
+            checked={!only}
+            onChange={(e) => {
+              setOnly(e.target.checked ? null : { bots: [], groups: [] });
+              setLeaving(null);
+            }}
+          />
+          {only ? (
+            <Field label={t("skills.only")} hint={t("skills.onlyHint")}>
+              <BotField
+                field={{ id: "skill-only", label: t("skills.only"), many: true, groups: true }}
+                value={picks}
+                agents={agents}
+                groups={groups}
+                onChange={(next) => {
+                  const list = readBots(next);
+                  setOnly({
+                    bots: list.filter((x) => !x.group).map((x) => x.id),
+                    groups: list.filter((x) => x.group).map((x) => x.id),
+                  });
+                  setLeaving(null);
+                }}
+              />
+              {picked && !picked.bots.length && !picked.groups.length ? (
+                <p className="apply-note is-error">{t("skills.nowhere")}</p>
+              ) : null}
+            </Field>
+          ) : null}
           {error ? <p className="apply-note is-error">{error}</p> : null}
           {leaving ? <p className="apply-note is-error">{t("skills.unsaved")}</p> : null}
           {clash ? (
