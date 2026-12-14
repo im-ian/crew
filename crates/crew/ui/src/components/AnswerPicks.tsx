@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { api } from "../api";
-import { uploadAnswerFiles, type AnswerFile } from "../answerFiles";
+import { freePreview, uploadAnswerFiles, type AnswerFile } from "../answerFiles";
 import { ChevronDown, ChevronUp, GripVertical, Paperclip } from "../icons";
 import { useT } from "../LocaleContext";
 import type { AgentInfo, ChoiceField, ChoiceOption, Group } from "../types";
@@ -270,6 +270,7 @@ export function FileField({
     setBusy(false);
   }
   function remove(id: string) {
+    freePreview(files.find((f) => f.id === id)?.preview);
     const next = files.filter((f) => f.id !== id);
     setFiles(next);
     onChange(next.map((f) => f.path).join("\n"));
