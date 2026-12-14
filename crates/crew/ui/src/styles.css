@@ -16,11 +16,16 @@
   --active: #27272a;
   --field: #222225;
   --elevated: #1e1e20;
-  /* The well tabs and segmented choices sit in, and its edge. The deep one is
-     for the settings column, too large a face for the lighter step to show. */
-  --track: color-mix(in srgb, #000 38%, var(--elevated));
-  --track-deep: color-mix(in srgb, #000 58%, var(--elevated));
-  --track-line: color-mix(in srgb, var(--ink) 22%, transparent);
+  /* The well tabs and segmented choices sit in, its faint edge, and the
+     picked one lifted out of it. One step off the panel, not a hole in it:
+     the edge and the lifted face hold the choices together. --track-deep is
+     the settings column, a large face, so it moves even less. */
+  --track: color-mix(in srgb, #000 18%, var(--elevated));
+  --track-deep: color-mix(in srgb, #000 10%, var(--elevated));
+  --track-line: color-mix(in srgb, var(--ink) 8%, transparent);
+  --track-on: color-mix(in srgb, var(--ink) 14%, var(--elevated));
+  --track-on-ink: var(--ink);
+  --track-on-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
   --menu: #2c2c2e;
   --btn: #3a3a3c;
   --btn-hover: #48484a;
@@ -152,9 +157,12 @@ html[data-theme="light"] {
   --active: #dbdadc;
   --field: #f4f4f5;
   --elevated: #f7f7f8;
-  --track: var(--chip);
-  --track-deep: var(--chip);
-  --track-line: color-mix(in srgb, var(--ink) 18%, transparent);
+  --track: color-mix(in srgb, var(--ink) 6%, var(--elevated));
+  --track-deep: color-mix(in srgb, var(--ink) 3%, var(--elevated));
+  --track-line: color-mix(in srgb, var(--ink) 7%, transparent);
+  --track-on: #ffffff;
+  --track-on-ink: var(--ink);
+  --track-on-shadow: 0 1px 2px rgba(0, 0, 0, 0.1), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
   --menu: #ffffff;
   --btn: #3a3a3c;
   --btn-hover: #2c2c2e;
@@ -6887,10 +6895,10 @@ button.mention-chip:active {
 }
 .pane-tabs button:hover { color: var(--ink); background: var(--hover); }
 .pane-tabs button.on {
-  background: var(--btn);
-  color: var(--on-ink);
+  background: var(--track-on);
+  color: var(--track-on-ink);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+  box-shadow: var(--track-on-shadow);
 }
 .sheet-body {
   flex: 1;
@@ -7381,7 +7389,7 @@ button.mention-chip:active {
   gap: var(--space-2);
   padding: var(--space-12);
   background: var(--track-deep);
-  border-right: 1px solid var(--track-line);
+  border-right: 1px solid var(--line);
   overflow-y: auto;
 }
 .settings-nav button {
@@ -7402,10 +7410,10 @@ button.mention-chip:active {
 .settings-nav button svg { flex-shrink: 0; }
 .settings-nav button:hover { background: color-mix(in srgb, var(--ink) 7%, transparent); color: var(--ink); }
 .settings-nav button.on {
-  background: var(--btn);
-  color: var(--on-ink);
+  background: var(--track-on);
+  color: var(--track-on-ink);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+  box-shadow: var(--track-on-shadow);
 }
 .settings-nav button:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--working) 55%, transparent);
@@ -7952,10 +7960,10 @@ textarea.textin.skill-body {
 }
 .seg button:hover { color: var(--ink); background: var(--hover); }
 .seg button.on {
-  background: var(--btn);
-  color: var(--on-ink);
+  background: var(--track-on);
+  color: var(--track-on-ink);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+  box-shadow: var(--track-on-shadow);
 }
 .actions {
   display: flex;
@@ -11266,4 +11274,154 @@ textarea.answer-long {
     -webkit-user-select: none;
     user-select: none;
   }
+}
+
+/* The drawing pad (DrawPad): a large sheet over the chat with tools on top, a
+   white page in the middle (white in the dark theme too, as it is sent), and
+   첨부 · 취소 below. */
+.draw-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: grid;
+  place-items: center;
+  background: rgba(8, 9, 12, 0.62);
+}
+.draw-sheet {
+  position: relative;
+  width: min(1120px, calc(100vw - 48px));
+  height: min(860px, calc(100vh - 48px));
+  display: flex;
+  flex-direction: column;
+  background: var(--elevated);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.draw-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  padding: var(--space-8) var(--space-10);
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.draw-group { display: flex; align-items: center; gap: 2px; flex: none; }
+.draw-sep { width: 1px; height: 22px; background: var(--line); flex: none; margin: 0 var(--space-4); }
+.draw-btn {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.draw-btn:hover:not(:disabled) { background: var(--chip); color: var(--ink); }
+.draw-btn.is-on { background: color-mix(in srgb, var(--working) 18%, transparent); color: var(--working); }
+.draw-btn:disabled { opacity: .35; cursor: default; }
+.draw-size span { display: block; border-radius: 50%; background: currentColor; }
+.draw-swatch {
+  width: 22px;
+  height: 22px;
+  margin: 0 3px;
+  border-radius: 50%;
+  border: 0;
+  background: var(--swatch);
+  /* An edge in the theme's ink, so black shows on the dark bar. */
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--ink) 30%, transparent);
+  cursor: pointer;
+}
+.draw-swatch.is-on { box-shadow: 0 0 0 2px var(--elevated), 0 0 0 4px var(--working); }
+.draw-swatch:disabled { opacity: .3; cursor: default; }
+.draw-close {
+  margin-left: auto;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.draw-close:hover { background: var(--chip); color: var(--ink); }
+.draw-stage {
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-16);
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--ink) 5%, var(--bg));
+  container-type: size;
+}
+/* The page keeps its shape and fits the stage both ways. */
+.draw-page {
+  position: relative;
+  width: min(100cqw, calc(100cqh * var(--pw) / var(--ph)));
+  aspect-ratio: var(--pw) / var(--ph);
+}
+.draw-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: #fff;
+  border-radius: var(--radius-sm);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .18), 0 0 0 1px rgba(0, 0, 0, .06);
+  touch-action: none;
+  cursor: crosshair;
+}
+.draw-canvas.is-select { cursor: default; }
+.draw-empty {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  display: grid;
+  place-items: center;
+  color: #8a8f98;
+  font-size: var(--text-lg);
+  pointer-events: none;
+}
+.draw-sheet.is-dropping .draw-canvas { box-shadow: 0 0 0 3px var(--working); }
+.draw-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  padding: var(--space-10) var(--space-12);
+  border-top: 1px solid var(--line);
+}
+.draw-foot-hint { flex: 1; color: var(--muted); font-size: var(--text-sm); }
+.draw-ask {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(8, 9, 12, 0.45);
+}
+.draw-ask-box {
+  display: grid;
+  gap: var(--space-14);
+  padding: var(--space-20) var(--space-22);
+  border-radius: var(--radius-lg);
+  background: var(--elevated);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  font-size: var(--text-lg);
+}
+.draw-ask-acts { display: flex; justify-content: flex-end; gap: var(--space-8); }
+@media (max-width: 640px) {
+  .draw-sheet { width: 100vw; height: 100dvh; border-radius: 0; border: 0; }
+  .draw-stage { padding: var(--space-8); }
+  /* Every tool in sight: the bar takes two rows instead of scrolling. */
+  .draw-bar { flex-wrap: wrap; row-gap: var(--space-4); padding-top: calc(var(--space-8) + env(safe-area-inset-top)); }
+  .draw-sep { display: none; }
+  .draw-btn { width: 36px; height: 36px; }
+  .draw-foot-hint { display: none; }
+  .draw-foot { justify-content: flex-end; padding-bottom: calc(var(--space-10) + env(safe-area-inset-bottom)); }
 }
