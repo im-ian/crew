@@ -196,6 +196,8 @@ export function App() {
     return () => off.forEach((stop) => stop());
   }, [touch]);
   const [renameId, setRenameId] = useState<string | null>(null);
+  // A bot whose name its menu asked to edit, in its own sidebar row.
+  const [renameBot, setRenameBot] = useState<string | null>(null);
   const [drafting, setDrafting] = useState<string[]>([]);
   const [helpOpen, setHelpOpen] = useState(false);
   // ⌘K: the bot switcher.
@@ -1091,6 +1093,8 @@ export function App() {
           setRenameId(id);
         }}
         onRenameAgent={(id, name) => void crew.renameAgent(id, name)}
+        renameBot={renameBot}
+        onRenameBotTaken={() => setRenameBot(null)}
         onRenameDone={finishRename}
         onMove={crew.moveToGroup}
         onReorderGroup={crew.reorderGroup}
@@ -1340,7 +1344,7 @@ export function App() {
         open={crew.ctx.open}
         x={crew.ctx.x}
         y={crew.ctx.y}
-        items={menuItems(crew, setRenameId, t, {
+        items={menuItems(crew, setRenameId, setRenameBot, t, {
           on: !!view,
           split: (dir) => {
             crew.hideCtx();
@@ -1489,9 +1493,10 @@ function paneHot(agent: AgentInfo | null): boolean {
 
 type SplitMenu = { on: boolean; split: (dir: SplitDir) => void; off: () => void };
 
-function menuItems(
+export function menuItems(
   crew: ReturnType<typeof useCrew>,
   setRenameId: (id: string | null) => void,
+  setRenameBot: (id: string | null) => void,
   t: TFn,
   split: SplitMenu,
 ): MenuEntry[] {
@@ -1623,6 +1628,24 @@ function menuItems(
     });
   }
   const items: MenuEntry[] = [
+    // Renamed where it sits in the list, and its settings, without opening its chat first.
+    {
+      type: "action",
+      label: t("menu.rename"),
+      onClick: () => {
+        crew.hideCtx();
+        if (id) setRenameBot(id);
+      },
+    },
+    {
+      type: "action",
+      label: t("menu.botInfo"),
+      onClick: () => {
+        crew.hideCtx();
+        if (id) crew.openInfo(id);
+      },
+    },
+    { type: "sep" },
     {
       type: "action",
       label: t("menu.clearChat"),
