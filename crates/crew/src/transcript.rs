@@ -3404,7 +3404,9 @@ mod tests {
     fn the_roster_sees_a_card_come_back_and_a_new_row() {
         crate::paths::testing::with_home("summary", || {
             let key = unique("summary");
-            let until = now_ms() + 300;
+            // Far enough off that a loaded machine still reads the card as put
+            // off, and waited for by the condition, not a fixed sleep.
+            let until = now_ms() + 1500;
             let row = serde_json::json!({
                 "id": "card", "role": "assistant", "from": "a", "text": "", "ts": 1_000,
                 "choice": {"id": "c", "title": "배포할까요?", "questions": [], "state": "pending", "snoozed_until": until},
@@ -3415,8 +3417,12 @@ mod tests {
             load_agent(&key);
             assert!(!has_pending_choice(&key), "put off for now");
             assert_eq!(summary(&key, false).ask_title, None);
-            std::thread::sleep(Duration::from_millis(400));
-            assert!(has_pending_choice(&key), "back without a new row");
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !has_pending_choice(&key) {
+                assert!(Instant::now() < deadline, "the card did not come back");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(now_ms() >= until, "back before it was due");
             assert_eq!(pending_card_label(&key).as_deref(), Some("배포할까요?"));
             assert_eq!(preview(&key).as_deref(), Some("질문: 배포할까요?"));
             assert_eq!(summary(&key, true).preview.as_deref(), Some("Question: 배포할까요?"));
