@@ -74,6 +74,7 @@ import { isSelfMentionDelivery, mentionRuns, mentionText } from "../mentions";
 import { AnswerField, drawsKind, fieldReady } from "./AnswerField";
 import { OptionPick, SEARCH_OVER } from "./AnswerPicks";
 import { fieldAnswer, readAnswer } from "../answerKinds";
+import { cardIsClosing, CloseCardDialog, keepCloseNote } from "./CloseCardDialog";
 import { SecretCard } from "./SecretCard";
 import { AnswerLine } from "./AnswerLine";
 import { SecretEventLine } from "./SecretEventLine";
@@ -265,6 +266,7 @@ type Props = {
     others: string[],
     closed: boolean,
     attachments?: AnswerAttach[][],
+    note?: string,
   ) => void | Promise<void>;
   highlightId?: string | null;
   onHighlightDone?: () => void;
@@ -884,8 +886,8 @@ export function ChatThread({
             }
             onAnswerChoice={
               onAnswerChoice
-                ? (answers, values, others, closed, attachments) =>
-                    onAnswerChoice(m.from, m.id, answers, values, others, closed, attachments)
+                ? (answers, values, others, closed, attachments, note) =>
+                    onAnswerChoice(m.from, m.id, answers, values, others, closed, attachments, note)
                 : undefined
             }
             onUndoAnswer={onAnswerChoice ? () => api.undoAnswer(m.from, m.id) : undefined}
@@ -1798,6 +1800,7 @@ function Incoming({
     others: string[],
     closed: boolean,
     attachments?: AnswerAttach[][],
+    note?: string,
   ) => void | Promise<void>;
   onUndoAnswer?: () => void | Promise<void>;
   onSendHeldNow?: () => void | Promise<void>;
@@ -2435,6 +2438,8 @@ export function ChoiceCard({
     others: string[],
     closed: boolean,
     attachments?: AnswerAttach[][],
+    /** With `closed`: words the user left for the bot. */
+    note?: string,
   ) => void | Promise<void>;
   /** Takes back an answer the daemon still holds. */
   onUndo?: () => void | Promise<void>;
@@ -2464,6 +2469,7 @@ export function ChoiceCard({
   const hasFields = questions.some((q) => (q.fields || []).length > 0);
   const cardTitle = (card.title || "").trim();
   const closedTag = <span className="choice-closed">{t("thread.choiceClosed")}</span>;
+  const [askClose, setAskClose] = useState(() => cardIsClosing(card.id));
   // An answered card in the chat folds to one line once its answer is on its
   // way (not while held, nor while it waits in line to be changed). Folded
   // by default; each card keeps its own choice while the app runs.
@@ -2946,6 +2952,7 @@ export function ChoiceCard({
     fieldValues: string[][],
     typed: string[],
     closed: boolean,
+    note = "",
   ) {
     if (!onAnswer) return;
     setSent(true);
@@ -2959,10 +2966,16 @@ export function ChoiceCard({
         questions.map((_, i) => (on(i) ? typed[i] || "" : "")),
         closed,
         closed ? [] : files.map((row, i) => (on(i) ? row.map((p) => ({ path: p.path, name: p.name })) : [])),
+        note,
       );
       setEditing(false);
     } catch {
       setSent(false);
+      // The close did not go: the words are not lost.
+      if (closed) {
+        keepCloseNote(card.id, note);
+        setAskClose(true);
+      }
     }
   }
 
@@ -3259,7 +3272,7 @@ export function ChoiceCard({
       className="choice-x"
       title={t("thread.choiceClose")}
       aria-label={t("thread.choiceClose")}
-      onClick={() => void send(picks, values, others, true)}
+      onClick={() => setAskClose(true)}
     >
       <X size={14} />
     </button>
@@ -3940,7 +3953,7 @@ export function ChoiceCard({
             <button
               type="button"
               className="choice-dismiss"
-              onClick={() => void send(picks, values, others, true)}
+              onClick={() => setAskClose(true)}
             >
               {t("thread.choiceDismiss")}
             </button>
@@ -3952,6 +3965,16 @@ export function ChoiceCard({
       </div>
       {viewerEl}
     </div>
+    {askClose && pending && onAnswer ? (
+      <CloseCardDialog
+        cardId={card.id}
+        onCancel={() => setAskClose(false)}
+        onClose={(note) => {
+          setAskClose(false);
+          void send(picks, values, others, true, note);
+        }}
+      />
+    ) : null}
     {snoozeMenu}
     </>
   );
@@ -3996,6 +4019,7 @@ function Bubble({
     others: string[],
     closed: boolean,
     attachments?: AnswerAttach[][],
+    note?: string,
   ) => void | Promise<void>;
   onUndoAnswer?: () => void | Promise<void>;
   onSendHeldNow?: () => void | Promise<void>;

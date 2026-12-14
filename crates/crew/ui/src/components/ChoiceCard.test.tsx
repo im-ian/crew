@@ -60,6 +60,69 @@ function click(selector: string) {
   });
 }
 
+describe("closing a question card", () => {
+  const two = [{ question: "어느 쪽?", options: [{ id: "A", label: "첫째" }, { id: "B", label: "둘째" }] }];
+  const box = () => document.querySelector<HTMLTextAreaElement>(".close-card-note");
+  const press = (key: string, more: KeyboardEventInit = {}) =>
+    act(() => {
+      box()!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...more }));
+    });
+  const write = (value: string) => {
+    const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+    act(() => {
+      set.call(box(), value);
+      box()!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+  const open = (id: string) => {
+    const onAnswer = vi.fn();
+    mount(<ChoiceCard card={{ ...pending(two), id }} agents={[]} asker={null} onAnswer={onAnswer} />);
+    click(".choice-x");
+    return onAnswer;
+  };
+
+  it("asks first, with the focus in an empty box, and Escape sends nothing", () => {
+    const onAnswer = open("close-1");
+    expect(document.activeElement).toBe(box());
+    expect(onAnswer).not.toHaveBeenCalled();
+    press("Escape");
+    expect(box()).toBeNull();
+    expect(onAnswer).not.toHaveBeenCalled();
+  });
+
+  it("closes with the words on ⌘Enter, once, and a key typed there picks nothing", () => {
+    const onAnswer = open("close-2");
+    write("  그냥 되돌려 줘  ");
+    press("1");
+    expect(host!.querySelector(".is-picked, [aria-pressed='true'], [aria-checked='true']")).toBeNull();
+    press("Enter");
+    expect(onAnswer).not.toHaveBeenCalled();
+    press("Enter", { metaKey: true });
+    expect(box()).toBeNull();
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+    expect(onAnswer.mock.calls[0][3]).toBe(true);
+    expect(onAnswer.mock.calls[0][5]).toBe("그냥 되돌려 줘");
+  });
+
+  it("closes with no words when left empty", () => {
+    const onAnswer = open("close-3");
+    act(() => document.querySelector<HTMLButtonElement>(".close-card-actions .primary")!.click());
+    expect(onAnswer.mock.calls[0][3]).toBe(true);
+    expect(onAnswer.mock.calls[0][5]).toBe("");
+  });
+
+  it("opens again with the words when the close does not go", async () => {
+    const onAnswer = vi.fn(async () => {
+      throw new Error("no daemon");
+    });
+    mount(<ChoiceCard card={{ ...pending(two), id: "close-4" }} agents={[]} asker={null} onAnswer={onAnswer} />);
+    click(".choice-x");
+    write("남길 말");
+    await act(async () => document.querySelector<HTMLButtonElement>(".close-card-actions .primary")!.click());
+    expect(box()?.value).toBe("남길 말");
+  });
+});
+
 describe("a question card's file attach", () => {
   it("opens the picker from the + on 직접 입력, not from the row", () => {
     const spy = watchFileInput();
@@ -494,6 +557,7 @@ describe("a question card's required answers", () => {
     const onAnswer = vi.fn();
     mount(<ChoiceCard card={form("req-4")} agents={[]} asker={null} onAnswer={onAnswer} />);
     click(".choice-dismiss");
+    act(() => document.querySelector<HTMLButtonElement>(".close-card-actions .primary")!.click());
     expect(onAnswer).toHaveBeenCalledTimes(1);
     expect(onAnswer.mock.calls[0][3]).toBe(true);
   });

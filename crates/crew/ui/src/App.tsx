@@ -1008,8 +1008,8 @@ export function App() {
           }
           onSendQueued={(id) => void crew.sendQueued(id)}
           queuePick={queuePick}
-          onAnswerChoice={(agentId, messageId, answers, values, others, closed, attachments) =>
-            crew.answerChoice(agentId, messageId, answers, values, others, closed, attachments)
+          onAnswerChoice={(agentId, messageId, answers, values, others, closed, attachments, note) =>
+            crew.answerChoice(agentId, messageId, answers, values, others, closed, attachments, false, note)
           }
           highlightId={crew.highlightId}
           onHighlightDone={crew.clearHighlight}

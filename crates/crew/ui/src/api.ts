@@ -155,6 +155,8 @@ export const api = {
     closed: boolean;
     /** With `closed`: set aside for a message sent past the card, not a cancel. */
     setAside?: boolean;
+    /** With `closed`: words the user left with it, for the bot to go by. */
+    note?: string;
     /** Files attached to each question's answer: where they are, and the names the user saw. */
     attachments?: AnswerAttach[][];
   }) =>
@@ -166,6 +168,7 @@ export const api = {
       others: args.others ?? [],
       closed: args.closed,
       setAside: args.setAside ?? false,
+      note: args.note ?? "",
       attachments: (args.attachments ?? []).map((row) => row.map((a) => a.path)),
       attachmentNames: (args.attachments ?? []).map((row) => row.map((a) => a.name)),
     }),
@@ -183,6 +186,8 @@ export const api = {
     /** Each row's sites, in order. */
     domains: string[][];
     closed?: boolean;
+    /** With `closed`: words the user left with it. */
+    note?: string;
   }) =>
     invoke<void>("secret_answer", {
       agent: args.agent,
@@ -193,6 +198,7 @@ export const api = {
       storage: args.storage,
       keychain: args.keychain,
       domains: args.domains,
+      note: args.note ?? "",
       closed: args.closed ?? false,
     }),
   /** Every kept secret and account, without values (a login id is shown). One-offs are not listed. */

@@ -1264,6 +1264,12 @@ fn late_answer(agent: &str, choice_id: &str, ev: Event) {
         }
         Event::Error { message } if card().is_some_and(|c| c.closed_by_user) => {
             let text = format!("[crew] {message}");
+            if let Some(row) = card().and_then(|c| c.close_row) {
+                if let Err(err) = send_noted(agent, &row, &message, &text) {
+                    eprintln!("[crew] late answer {agent}: {err:#}");
+                }
+                return;
+            }
             (message, text)
         }
         _ => return,
@@ -1281,11 +1287,25 @@ fn card_name(card: &crate::protocol::ChoiceCard) -> String {
         .unwrap_or_default()
 }
 
+/// Sends the bot `text` as the user's line `row`, already in the chat with the
+/// words they left on a card. `shown` stands in when the row is gone.
+fn send_noted(agent: &str, row: &str, shown: &str, text: &str) -> anyhow::Result<()> {
+    send_user_line(agent, shown, text, false, false, Some(row))
+}
+
 /// What a bot is told when the user closes its card: what it asked about is
 /// cancelled. With `set_aside` (the user sent a message past the card), that
-/// the message is what to go by.
-fn closed_line(card: &crate::protocol::ChoiceCard, set_aside: bool) -> String {
+/// the message is what to go by. With `note`, the words they left on closing
+/// it, that those are.
+fn closed_line(card: &crate::protocol::ChoiceCard, set_aside: bool, note: &str) -> String {
     let what = card_name(card);
+    if !note.is_empty() {
+        return if paths::locale() == "ko" {
+            format!("사용자가 '{what}' 카드를 닫고 이렇게 말했어요:\n{note}\n이 카드의 질문은 다시 묻지 말고, 이 말에 따라 진행하세요.")
+        } else {
+            format!("The user closed the card \"{what}\" and said:\n{note}\nDo not ask that card's question again; go by what they said.")
+        };
+    }
     match (paths::locale() == "ko", set_aside) {
         (true, false) => format!(
             "사용자가 카드를 닫았어요: {what}. 이 일은 취소로 받아들이고 진행하지 마세요. 다시 묻지도 마세요."
@@ -1317,6 +1337,8 @@ struct SecretTyped {
     storage: String,
     keychain: bool,
     domains: Vec<Vec<String>>,
+    /// Words left on closing the card.
+    note: String,
 }
 
 enum SecretStart {
@@ -1474,7 +1496,21 @@ fn answer_secret(agent: &str, message_id: &str, typed: SecretTyped, closed: bool
     if closed {
         card.state = SecretCardState::Closed;
         crate::transcript::set_secret(agent, message_id, card.clone());
-        let line = if paths::locale() == "ko" {
+        let note = typed.note.trim();
+        let said = (!note.is_empty()).then(|| crate::transcript::push_user(agent, "user", note).id);
+        let line = if !note.is_empty() {
+            if paths::locale() == "ko" {
+                format!(
+                    "사용자가 {} 카드를 입력하지 않고 닫고 이렇게 말했어요:\n{note}\n이 카드는 다시 요청하지 말고, 이 말에 따라 진행하세요.",
+                    names.join(", ")
+                )
+            } else {
+                format!(
+                    "The user closed the card for {} without entering it and said:\n{note}\nDo not request it again; go by what they said.",
+                    names.join(" and ")
+                )
+            }
+        } else if paths::locale() == "ko" {
             format!(
                 "사용자가 {} 카드를 입력하지 않고 닫았어요. 이 일은 취소로 받아들이고 진행하지 마세요. 다시 요청하지도 마세요.",
                 names.join(", ")
@@ -1490,7 +1526,10 @@ fn answer_secret(agent: &str, message_id: &str, typed: SecretTyped, closed: bool
                 return Ok(());
             }
         }
-        return send_answer(agent, &line, &line);
+        return match said {
+            Some(row) => send_noted(agent, &row, &line, &format!("[crew] {line}")),
+            None => send_answer(agent, &line, &line),
+        };
     }
     if typed.values.len() != card.fields.len() {
         anyhow::bail!("the card has {} values; {} came", card.fields.len(), typed.values.len());
@@ -2912,13 +2951,13 @@ fn answer_choice(
     attachments: Vec<Vec<String>>,
     attachment_names: Vec<Vec<String>>,
 ) -> anyhow::Result<()> {
-    answer_choice_by(agent, message_id, answers, values, others, closed, attachments, attachment_names, None, false)
+    answer_choice_by(agent, message_id, answers, values, others, closed, attachments, attachment_names, None, false, "")
 }
 
 /// "Send anyway": the card closes for the message the user sends past it,
 /// which is not a cancel.
 fn set_choice_aside(agent: &str, message_id: &str) -> anyhow::Result<()> {
-    answer_choice_by(agent, message_id, vec![], vec![], vec![], true, vec![], vec![], None, true)
+    answer_choice_by(agent, message_id, vec![], vec![], vec![], true, vec![], vec![], None, true, "")
 }
 
 /// `by`: the bot the user handed the card to answers it (`crew answer`);
@@ -2935,6 +2974,7 @@ fn answer_choice_by(
     attachment_names: Vec<Vec<String>>,
     by: Option<&str>,
     set_aside: bool,
+    note: &str,
 ) -> anyhow::Result<()> {
     let Some(msg) = crate::transcript::choice_by_message(agent, message_id) else {
         anyhow::bail!("no choice on that message");
@@ -2989,6 +3029,8 @@ fn answer_choice_by(
     updated.handed_to = None;
     updated.answered_by = by.map(str::to_string);
     updated.closed_by_user = closed && by.is_none() && !set_aside;
+    let note = if updated.closed_by_user { note.trim() } else { "" };
+    updated.close_row = (!note.is_empty()).then(|| crate::transcript::push_user(agent, "user", note).id);
     crate::transcript::set_choice(agent, message_id, updated.clone());
     // The user answered a card they had handed on: the bot it went to is
     // let off.
@@ -3008,7 +3050,7 @@ fn answer_choice_by(
         // Closing is not held: the bot's ask ends at once. With the ask
         // gone, it hears of it in a message.
         let ev = Event::Error {
-            message: closed_line(&updated, set_aside),
+            message: closed_line(&updated, set_aside, note),
         };
         let unheard = match take_ask(&updated.id) {
             Some(tx) => tx.send(ev).err(),
@@ -3582,7 +3624,7 @@ fn answer_as(
         anyhow::bail!("answer with --pick or --value, or send it back with --decline \"reason\"");
     }
     let (answers, vals) = picks_to_answers(&card, picks, values)?;
-    answer_choice_by(&agent, &row, answers, vals, Vec::new(), false, Vec::new(), Vec::new(), Some(from), false)?;
+    answer_choice_by(&agent, &row, answers, vals, Vec::new(), false, Vec::new(), Vec::new(), Some(from), false, "")?;
     Ok(format!("Answered card {card_id}; it goes to {asker}."))
 }
 
@@ -6951,8 +6993,9 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             keychain,
             domains,
             closed,
+            note,
         } => {
-            let typed = SecretTyped { values, user_value, scope, storage, keychain, domains };
+            let typed = SecretTyped { values, user_value, scope, storage, keychain, domains, note };
             match answer_secret(&agent, &message_id, typed, closed) {
                 Ok(()) => vec![Event::Ok],
                 Err(err) => vec![Event::Error { message: err.to_string() }],
@@ -7127,10 +7170,13 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             others,
             closed,
             set_aside,
+            note,
             attachments,
             attachment_names,
         } => match if closed && set_aside {
             set_choice_aside(&agent, &message_id)
+        } else if closed {
+            answer_choice_by(&agent, &message_id, answers, values, others, true, vec![], vec![], None, false, &note)
         } else {
             answer_choice(&agent, &message_id, answers, values, others, closed, attachments, attachment_names)
         } {
@@ -7660,7 +7706,11 @@ fn send_user_line(
     row_id: Option<&str>,
 ) -> anyhow::Result<()> {
     let push = || {
-        if answer {
+        // A line already in the chat (words left on a card) goes as it is.
+        let drawn = row_id.and_then(|row| crate::transcript::messages(id).into_iter().rev().find(|m| m.id == row));
+        if let Some(drawn) = drawn {
+            drawn
+        } else if answer {
             crate::transcript::push_answer(id, shown)
         } else {
             crate::transcript::push_user_as(id, "user", shown, row_id)
@@ -12757,6 +12807,7 @@ fi"#,
             storage: "saved".into(),
             keychain: false,
             domains: vec![vec!["github.com".into()]],
+            note: String::new(),
         }
     }
 
@@ -12927,6 +12978,7 @@ fi"#,
                 storage: "memory".into(),
                 keychain: true,
                 domains: vec![],
+                note: String::new(),
             };
             answer_secret(&bot, &row.id, typed, false).unwrap();
             let Ok(Event::Answered { text }) = rx.blocking_recv() else {
@@ -14108,6 +14160,130 @@ fi"#,
             kept_then_answered(&bot, &id, rx);
             clear_inbox(&bot);
             crate::login::forget("claude");
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// Words left on closing a card reach the bot with the close, once: in the
+    /// waiting command's output, or as one message when it is gone. Either way
+    /// they stay under the card as the user's line.
+    #[test]
+    fn a_card_closed_with_words_is_heard_once() {
+        paths::testing::with_home("card-note", || {
+            let bot = test_id("noted");
+            let calls = paths::home_dir().join("calls");
+            fake_one_shot_bot(
+                &bot,
+                &format!("for a; do last=$a; done\nprintf '%s\\n=====\\n' \"$last\" >> '{}'\necho 네", calls.display()),
+            );
+            let prompts = || fs::read_to_string(&calls).unwrap_or_default();
+            let turns = || prompts().matches("=====").count();
+            let lines = |text: &str| {
+                crate::transcript::messages(&bot)
+                    .into_iter()
+                    .filter(|m| m.role == Role::User && !m.answer && m.text == text)
+                    .count()
+            };
+            let close = |id: &str, note: &str| {
+                let row = crate::transcript::messages(&bot)
+                    .into_iter()
+                    .find(|m| m.choice.as_ref().is_some_and(|c| c.id == id))
+                    .unwrap();
+                let (stop, _) = tokio::sync::watch::channel(false);
+                let req = Request::AnswerChoice {
+                    agent: bot.clone(),
+                    message_id: row.id,
+                    answers: vec![],
+                    values: vec![],
+                    others: vec![],
+                    closed: true,
+                    set_aside: false,
+                    note: note.into(),
+                    attachments: vec![],
+                    attachment_names: vec![],
+                };
+                assert!(matches!(dispatch(req, &stop)[..], [Event::Ok]));
+            };
+            let quiet = || {
+                wait_idle(&bot);
+                std::thread::sleep(Duration::from_millis(300));
+            };
+
+            // The command waits: its output carries the words, and no turn starts.
+            let (id, mut rx) = start_ask(&bot, &one_ask("지울까요?")).unwrap();
+            close(&id, "  지우지 말고 옮겨 줘  ");
+            let Ok(Event::Error { message }) = rx.try_recv() else {
+                panic!("the waiting command hears nothing");
+            };
+            assert!(message.contains("지울까요?") && message.contains("이렇게 말했어요:\n지우지 말고 옮겨 줘\n"), "{message}");
+            assert!(message.contains("다시 묻지 말고"), "{message}");
+            assert_eq!(lines("지우지 말고 옮겨 줘"), 1);
+            let rows = crate::transcript::messages(&bot);
+            let card = rows.iter().position(|m| m.choice.as_ref().is_some_and(|c| c.id == id)).unwrap();
+            assert_eq!(rows[card + 1].text, "지우지 말고 옮겨 줘", "not under the card");
+            quiet();
+            assert_eq!((turns(), answer_rows(&bot)), (0, 0));
+
+            // The command is gone: the line itself is the one message.
+            let (id, rx) = start_ask(&bot, &one_ask("올릴까요?")).unwrap();
+            ask_left(&bot, &id, rx);
+            close(&id, "내일 올려");
+            eventually(Duration::from_secs(10), "the words never reached the bot", || turns() == 1);
+            quiet();
+            assert_eq!((turns(), answer_rows(&bot), lines("내일 올려")), (1, 0, 1));
+            let sent = prompts();
+            assert!(sent.contains("[crew] 사용자가 '올릴까요?' 카드를 닫고") && sent.contains("내일 올려"), "{sent}");
+
+            // A card of Crew's own, waited for and not.
+            let tools = |hash: &str| {
+                vec![crate::secret_login::Tool { role: "node".into(), path: PathBuf::from("/opt/node"), hash: hash.into() }]
+            };
+            let card_of = || {
+                crate::transcript::messages(&bot)
+                    .into_iter()
+                    .rev()
+                    .filter_map(|m| m.choice)
+                    .find(|c| c.crew_only && c.state == crate::protocol::ChoiceState::Pending)
+            };
+            let trusting = {
+                let (bot, tools) = (bot.clone(), tools("waited"));
+                std::thread::spawn(move || {
+                    let mut call = SecretCall::default();
+                    let until = Instant::now() + Duration::from_secs(10);
+                    let got = confirm_fill_tools(&bot, "note.example.com", &tools, until, &mut call);
+                    call.told();
+                    got
+                })
+            };
+            eventually(Duration::from_secs(10), "no card", || card_of().is_some());
+            close(&card_of().unwrap().id, "로그인은 내가 할게");
+            let err = trusting.join().unwrap().unwrap_err().to_string();
+            assert!(err.contains("로그인은 내가 할게"), "{err}");
+            quiet();
+            assert_eq!((turns(), lines("로그인은 내가 할게")), (1, 1));
+            fill_trust_card(&bot, "note.example.com", &tools("unwaited"), &[]).unwrap();
+            close(&card_of().unwrap().id, "나중에 해");
+            eventually(Duration::from_secs(10), "the words never reached the bot", || turns() == 2);
+            quiet();
+            assert_eq!((turns(), answer_rows(&bot), lines("나중에 해")), (2, 0, 1));
+
+            // A secret card, both ways.
+            let noted = |note: &str| SecretTyped { note: note.into(), ..typed("", "") };
+            let SecretStart::Opened(card_id, mut rx) = ask_secret(&bot, "NOTED_PW") else {
+                panic!("a card should open");
+            };
+            answer_secret(&bot, &secret_row(&bot, &card_id).id, noted("비밀번호 없이 해"), true).unwrap();
+            assert!(matches!(rx.try_recv(), Ok(Event::Error { message }) if message.contains("비밀번호 없이 해")));
+            quiet();
+            assert_eq!((turns(), lines("비밀번호 없이 해")), (2, 1));
+            let SecretStart::Opened(card_id, rx) = ask_secret(&bot, "GONE_PW") else {
+                panic!("a card should open");
+            };
+            ask_left(&bot, &card_id, rx);
+            answer_secret(&bot, &secret_row(&bot, &card_id).id, noted("그냥 건너뛰어"), true).unwrap();
+            eventually(Duration::from_secs(10), "the words never reached the bot", || turns() == 3);
+            quiet();
+            assert_eq!((turns(), answer_rows(&bot), lines("그냥 건너뛰어")), (3, 0, 1));
             remove_agent(&bot).unwrap();
         });
     }

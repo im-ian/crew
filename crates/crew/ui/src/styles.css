@@ -8524,12 +8524,25 @@ html[data-theme="light"] .island-ghost-2 {
   }
 }
 
-/* Key hints on the buttons of the "question still waiting" dialog. */
+textarea.textin.close-card-note {
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: var(--space-14);
+  resize: none;
+}
+
+/* Key hints on the buttons of the "question still waiting" and close-card dialogs. */
+/* A touch screen has no ⌘ key to hint at. */
+@media (pointer: coarse) {
+  .close-card-actions kbd { display: none; }
+}
+.close-card-actions button,
 .ask-hold-actions button {
   display: inline-flex;
   align-items: center;
   gap: var(--space-8);
 }
+.close-card-actions kbd,
 .ask-hold-actions kbd {
   padding: var(--space-2) var(--space-6);
   border-radius: 5px;

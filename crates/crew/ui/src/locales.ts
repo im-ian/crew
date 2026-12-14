@@ -606,6 +606,9 @@ export const KO = {
   "file.tabs": "함께 보여준 파일",
   "thread.peekResize": "사이드 채팅 너비 조절",
 
+  "closeCard.title": "카드 닫기",
+  "closeCard.body": "남긴 말은 닫기와 함께 봇에게 한 번에 가요. 비워 두면 이 일은 취소예요.",
+  "closeCard.placeholder": "봇에게 남길 말 (선택)",
   "askHold.title": "질문에 아직 답하지 않았어요",
   "askHold.body": "그냥 보내면 질문은 닫히고, 봇은 하던 일을 멈추고 이 메시지를 바로 받아요.",
   "askHold.go": "질문으로 이동",
@@ -1679,6 +1682,9 @@ export const EN: { [K in MessageKey]: string } = {
   "file.tabs": "Files shown together",
   "thread.peekResize": "Resize side chat",
 
+  "closeCard.title": "Close the card",
+  "closeCard.body": "Words you leave reach the bot with the close, at once. Left empty, the close cancels what it asked.",
+  "closeCard.placeholder": "A message for the bot (optional)",
   "askHold.title": "The question is still waiting",
   "askHold.body": "Send anyway and the question closes. The bot stops what it was doing and takes this message now.",
   "askHold.go": "Go to question",

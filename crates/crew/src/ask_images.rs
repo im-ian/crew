@@ -775,6 +775,7 @@ mod tests {
                 declined: None,
                 crew_only: false,
                 closed_by_user: false,
+                close_row: None,
                 questions: vec![crate::protocol::ChoiceQuestion {
                     question: "Q".into(),
                     header: None,

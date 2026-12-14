@@ -53,6 +53,9 @@ pub enum Request {
         domains: Vec<Vec<String>>,
         #[serde(default)]
         closed: bool,
+        /// With `closed`: words the user left with it, for the bot to go by.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        note: String,
     },
     /// Settings: add a secret, or write over one's value. `value: None`
     /// keeps the value and changes the rest.
@@ -546,6 +549,9 @@ pub enum Request {
         /// card ("send anyway"), not a cancel of what it asked.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         set_aside: bool,
+        /// With `closed`: words the user left with it, for the bot to go by.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        note: String,
         /// Photos the user attached to each question's answer: paths `save_upload`
         /// gave, or files dropped from Finder. Ignored when `closed`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1315,6 +1321,10 @@ pub struct ChoiceCard {
     /// took it back, its turn was stopped, or a message was sent past it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub closed_by_user: bool,
+    /// The user's line left with the close, under the card. It carries the
+    /// close to a bot no longer waiting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close_row: Option<String>,
 }
 
 /// A handed card sent back by the bot it went to.
@@ -2150,6 +2160,7 @@ mod tests {
             others: Vec::new(),
             closed: false,
             set_aside: false,
+            note: String::new(),
             attachments: Vec::new(),
             attachment_names: Vec::new(),
         };
