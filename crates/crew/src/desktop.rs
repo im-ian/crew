@@ -2085,8 +2085,14 @@ pub fn run() -> anyhow::Result<()> {
             mobile_password,
             set_window_active
         ])
-        .run(context())
-        .map_err(|e| anyhow::anyhow!(e))?;
+        .build(context())
+        .map_err(|e| anyhow::anyhow!(e))?
+        .run(|_, event| {
+            // The daemon keeps running; this says the window went, and when.
+            if let tauri::RunEvent::Exit = event {
+                crate::log::append("ui: the app quit");
+            }
+        });
     Ok(())
 }
 
