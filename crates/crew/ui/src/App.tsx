@@ -678,6 +678,8 @@ export function App() {
       // The skills window handles its own Escape, and no shortcut should act
       // on the app hidden behind it. The question dialog takes its own keys too.
       if (skillsOpen || templatesOpen || askHoldRef.current) return;
+      // The drawing pad takes its own keys (Esc, ⌘Z, its tools).
+      if (document.querySelector(".draw-sheet")) return;
       // The switcher takes its own keys. ⌘K again shuts it.
       if (switchOpen) {
         if (shortcutId(e, true) === "quick-switch") {
