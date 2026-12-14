@@ -18,6 +18,8 @@ type Props = {
   onClick?: () => void;
   /** Set for a local bot. A double-click on the name edits it in place. */
   onRename?: (name: string) => void;
+  /** The folded-note chip. Header and peek stay on the pointer. */
+  noTrack?: boolean;
 };
 
 export function WhoButton({
@@ -29,6 +31,7 @@ export function WhoButton({
   title,
   onClick,
   onRename,
+  noTrack = false,
 }: Props) {
   const t = useT();
   const [editing, setEditing] = useState(false);
@@ -86,6 +89,7 @@ export function WhoButton({
       {face ? (
         <Avatar
           as="div"
+          noTrack={noTrack}
           className="who-avatar"
           id={agent?.id || fallbackId}
           name={who}
@@ -169,6 +173,7 @@ export function WhoLabel({
       {agent ? (
         <Avatar
           as="span"
+          noTrack
           className="who-avatar"
           id={agent.id || fallbackId}
           name={who}

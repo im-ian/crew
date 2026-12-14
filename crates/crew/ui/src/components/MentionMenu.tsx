@@ -83,6 +83,7 @@ export function MentionMenu({
             }}
           >
             <Avatar
+              noTrack
               className="mention-avatar"
               id={a.id}
               name={a.name || a.id}

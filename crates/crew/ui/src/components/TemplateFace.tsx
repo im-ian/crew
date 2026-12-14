@@ -23,6 +23,7 @@ export function TemplateFace({
   return (
     <Avatar
       as="span"
+      noTrack={size !== "md"}
       id={seed}
       shape={shape}
       color={TEMPLATE_FACE}
