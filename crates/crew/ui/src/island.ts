@@ -51,7 +51,8 @@ const RANK: Record<BotNoticeKind, number> = {
  * speaks for it (`finish_quiet`). A run that ends with background work still
  * going (`watch`) is not done yet: its success waits until that work is over,
  * after the result turn or without one, and is said once. So does a run that
- * gave a teammate work and has no answer yet (`awaiting`).
+ * gave a teammate work and has no answer yet (`awaiting`); a turn that answers
+ * the user in the meantime (`answered`) is said on its own.
  */
 export function botNotices(
   prev: Map<string, BotSnap>,
@@ -90,6 +91,8 @@ export function botNotices(
           heldFrom = null;
         } else if (unfinished) {
           heldFrom = from;
+          // The user's own question, answered while teammates still work.
+          if (a.answered) succeed(was.startedAt);
         } else {
           heldFrom = null;
           succeed(from);

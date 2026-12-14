@@ -825,6 +825,10 @@ pub struct AgentInfo {
     /// for that answer to start its turn: it is not done yet.
     #[serde(default, skip_serializing_if = "is_false")]
     pub awaiting: bool,
+    /// While `awaiting`: the running or last turn answers a line the user
+    /// sent meanwhile, so that turn's end is news for them.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub answered: bool,
     /// The router alias of a bot on another PC. Its id is `<alias>/<account>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<String>,

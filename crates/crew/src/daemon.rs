@@ -3790,6 +3790,12 @@ fn start_delivery(
     let epoch = serial_epoch(id);
     let recorded = note_turn_started(id, asked, &text, msg_id, &origin, epoch);
     set_origin(id, origin);
+    let from_user = msg_id
+        .into_iter()
+        .chain(joined_ids.iter().map(String::as_str))
+        .any(|row| crate::transcript::is_user_line(id, row));
+    let waiting = team_held().lock().is_ok_and(|set| set.contains(id));
+    let prev_asked = note_asked_while_waiting(id, from_user && waiting);
     // Before the CLI can print. A line that arrives first has to land on this
     // record, or a stop would treat an answered prompt as unheard.
     let armed = remember_prompt(id, prompt);
@@ -3813,6 +3819,7 @@ fn start_delivery(
                 forget_prompt(id);
             }
             restore_handoffs(id, pending);
+            note_asked_while_waiting(id, prev_asked);
             crate::transcript::cancel_expect(id);
             // A busy agent is still in the turn these belong to.
             crate::transcript::set_peer(id, prev_peer);
@@ -4808,13 +4815,43 @@ fn notify_from_frame(ev: &Event) {
     } else if matches!(*status, AgentStatus::Idle | AgentStatus::Exited) && !in_between {
         team_held().lock().ok().map(|mut set| set.remove(agent));
     }
-    let running = waits || in_between || working_in_background(agent);
+    let background = working_in_background(agent);
+    let running = waits || in_between || background;
     note_owed(agent, prev, *status, running);
-    let (prev, next) = match finish_step(&mut held_finishes().lock().expect("held finishes"), agent, prev, *status, running) {
-        Some(step) => step,
-        None => return,
+    let step = finish_step(&mut held_finishes().lock().expect("held finishes"), agent, prev, *status, running);
+    match step {
+        Some((prev, next)) => say_status(agent, prev, next),
+        // The user's own question was answered; the handed-out work is not
+        // done, so its finish stays held.
+        None if waits && !background && prev == AgentStatus::Working && answers_while_waiting(agent) => {
+            say_status(agent, prev, *status)
+        }
+        None => {}
+    }
+}
+
+/// Bots whose running, or last, turn is the user's: a line they sent while a
+/// teammate's answer was still out. Its end is the answer they wait for, so
+/// it is said, and the finish of the work handed out stays held.
+fn asked_while_waiting() -> &'static Mutex<HashSet<String>> {
+    static ASKED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    ASKED.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn answers_while_waiting(id: &str) -> bool {
+    asked_while_waiting().lock().is_ok_and(|set| set.contains(id))
+}
+
+/// Record whether the turn starting at `id` is one, and say what was noted.
+fn note_asked_while_waiting(id: &str, asked: bool) -> bool {
+    let Ok(mut set) = asked_while_waiting().lock() else {
+        return false;
     };
-    say_status(agent, prev, next);
+    if asked {
+        !set.insert(id.to_string())
+    } else {
+        set.remove(id)
+    }
 }
 
 /// Held finishes that wait for a teammate.
@@ -7721,6 +7758,7 @@ fn list_agents() -> Vec<AgentInfo> {
                 for_bot: false,
                 finish_quiet: false,
                 awaiting: false,
+                answered: false,
                 remote: None,
                 remote_online: false,
                 watch: s.watch(),
@@ -7757,6 +7795,7 @@ fn list_agents() -> Vec<AgentInfo> {
         }
         a.for_bot = finish_for_a_bot(&a.id);
         a.awaiting = finish_waits(&a.id, &a.waiting_on);
+        a.answered = a.awaiting && answers_while_waiting(&a.id);
         a.held = crate::held::of(&a.id);
     }
     mark_rests(&mut list);
@@ -9544,6 +9583,8 @@ pub(crate) fn headless_turn_over(id: &str) {
 /// handed it over gets the reply and one wake for it, as for the first one;
 /// the user's own work answers in the bot's own chat, as before.
 pub(crate) fn turn_reopened(id: &str) {
+    // Nobody sent this one.
+    note_asked_while_waiting(id, false);
     let next = take_origin(id).and_then(|o| continued_origin(&o, id));
     let peer = next.as_ref().and_then(|o| asked_by(o, id));
     if let Some(origin) = next {
@@ -17194,6 +17235,20 @@ esac"#,
                     assert!(!done_said(), "{case}: done was said before the teammate answered");
                     let row = listed(&lead);
                     assert!(row.awaiting && !row.for_bot, "{case}: the window is not told it waits");
+                    assert!(!row.answered, "{case}: handing work out answers nothing");
+
+                    // The user asks meanwhile: that answer is said, and the
+                    // handed-out work still is not done.
+                    if case == "reply" || case == "tell-back" {
+                        send_agent(&lead, "지금 어디까지 했어?").unwrap();
+                        eventually(Duration::from_secs(10), &format!("{case}: the user's answer was not said"), done_said);
+                        let row = listed(&lead);
+                        assert!(row.awaiting && row.answered, "{case}: the window is not told");
+                        let _ = crate::notify::take_focus();
+                        (0..12).for_each(|_| tick());
+                        assert!(!done_said(), "{case}: the answer was said twice");
+                        assert!(held_finishes().lock().unwrap().contains(&lead), "{case}: the wait was dropped");
+                    }
 
                     match case {
                         "gone" => remove_agent(&dev).unwrap(),

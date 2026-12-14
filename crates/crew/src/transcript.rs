@@ -1044,6 +1044,17 @@ pub fn remove_row(agent: &str, id: &str) {
     persist(agent, chat);
 }
 
+/// Whether row `id` is a line the user wrote: typed, or a question card's
+/// answer.
+pub fn is_user_line(agent: &str, id: &str) -> bool {
+    let Ok(map) = chats().lock() else {
+        return false;
+    };
+    map.get(agent)
+        .and_then(|chat| chat.messages.iter().rev().find(|m| m.id == id))
+        .is_some_and(|m| m.role == Role::User && m.from == "user")
+}
+
 pub fn text_of(agent: &str, id: &str) -> Option<String> {
     let map = chats().lock().ok()?;
     let m = map.get(agent)?.messages.iter().rev().find(|m| m.id == id)?;

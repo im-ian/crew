@@ -168,6 +168,8 @@ export type AgentInfo = {
   finish_quiet?: boolean;
   /** Teammates it gave work to have not answered: not done yet. */
   awaiting?: boolean;
+  /** While `awaiting`: this turn answers the user, so its end is news. */
+  answered?: boolean;
   /** Alias of the router a teammate's bot is on. Set only for remote bots. */
   remote?: string;
   /** The teammate's PC is connected to the router. */

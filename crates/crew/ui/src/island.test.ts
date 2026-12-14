@@ -127,6 +127,18 @@ describe("botNotices", () => {
     expect(done.notices).toEqual([{ botId: "lead", kind: "success" }]);
   });
 
+  it("says the answer to the user's own question while teammates still work", () => {
+    const start = step(new Map(), [bot("lead")], 0);
+    const working = step(start.snaps, [bot("lead", { status: "working" })], 1000);
+    const told = step(working.snaps, [bot("lead", { awaiting: true })], 1000 + LONG_RUN_MS);
+    const asked = step(told.snaps, [bot("lead", { status: "working", awaiting: true, answered: true })], 2000 + LONG_RUN_MS);
+    const answer = step(asked.snaps, [bot("lead", { awaiting: true, answered: true })], 2000 + 2 * LONG_RUN_MS);
+    expect(answer.notices).toEqual([{ botId: "lead", kind: "success" }]);
+    // The work handed out is still said, once, when it is over.
+    const over = step(answer.snaps, [bot("lead")], 3000 + 2 * LONG_RUN_MS);
+    expect(over.notices).toEqual([{ botId: "lead", kind: "success" }]);
+  });
+
   it("waits for background work before it says a run is done, and says it once", () => {
     const watch = [{ what: "Watch deploy run" }] as AgentInfo["watch"];
     const start = step(new Map(), [bot("a"), bot("b")], 0);
