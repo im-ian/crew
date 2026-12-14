@@ -22,6 +22,7 @@ import {
 import { api } from "../api";
 import type { AgentInfo } from "../types";
 import { useT } from "../LocaleContext";
+import { fileAttrs } from "../fileMenu";
 import { useLabelGroups } from "../BotLabelContext";
 import {
   codePathRef,
@@ -479,9 +480,10 @@ function MediaCard({
     e.stopPropagation();
     open();
   };
+  const marks = fileAttrs(path ? { path } : null);
   if (kind === "audio") {
     return (
-      <button type="button" className="md-media md-media-audio" aria-label={label} onClick={press}>
+      <button type="button" {...marks} className="md-media md-media-audio" aria-label={label} onClick={press}>
         <span className="md-media-mark">
           <Play size={14} className="md-media-play" />
         </span>
@@ -491,7 +493,7 @@ function MediaCard({
   }
   const poster = src.includes("#") ? src : `${src}#t=0.1`;
   return (
-    <button type="button" className="md-media md-media-video" aria-label={label} onClick={press}>
+    <button type="button" {...marks} className="md-media md-media-video" aria-label={label} onClick={press}>
       {posterFailed ? (
         <span className="md-media-fallback" />
       ) : (
@@ -588,6 +590,7 @@ function LocalImg({
   return (
     <img
       {...img}
+      {...fileAttrs(path ? { path } : null)}
       src={src}
       onError={
         path
@@ -617,7 +620,7 @@ function MissingNote({
   const t = useT();
   const why = t(refusalKey(reason ?? missingReason(path)), { path });
   return (
-    <span className={"md-missing" + (inline ? " is-inline" : "")} role="note" title={path}>
+    <span className={"md-missing" + (inline ? " is-inline" : "")} role="note" title={path} {...fileAttrs({ path })}>
       {name ? <span className="md-missing-name">{name}</span> : null}
       <span className="md-missing-why">{why}</span>
     </span>
@@ -643,17 +646,17 @@ function LocalLink({
 }) {
   const openFile = useFileOpen();
   const [missing, setMissing] = useState(false);
+  // A relative link keeps how it was written, for the search under the bot's folder.
+  const target = path ? (fileTarget(parseFileRef(href.replace(/^file:\/\//, "")), baseDir) ?? parseFileRef(path)) : null;
   return (
     <>
       <a
         href={href}
         title={title}
+        {...fileAttrs(target)}
         onClick={(e) => {
           e.preventDefault();
-          if (!path) return;
-          // A relative link keeps how it was written, for the search under the bot's folder.
-          const written = parseFileRef(href.replace(/^file:\/\//, ""));
-          const target = fileTarget(written, baseDir) ?? parseFileRef(path);
+          if (!path || !target) return;
           if (openFile && opensInPanel(target.path)) openFile.open(target);
           else void api.openPath(path).then(() => setMissing(false), () => setMissing(true));
         }}
@@ -673,6 +676,7 @@ function PathCode({ text, target }: { text: string; target: FileTarget }) {
   return (
     <code
       className="md-path"
+      {...fileAttrs(target)}
       role="button"
       tabIndex={0}
       title={t("file.show")}
