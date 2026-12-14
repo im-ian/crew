@@ -63,7 +63,7 @@ export function AttachPhotos({
                   </span>
                 </>
               ) : (
-                <img src={a.preview} alt="" />
+                <img src={a.preview} alt="" decoding="async" />
               )}
             </button>
             <button
