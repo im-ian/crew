@@ -268,6 +268,7 @@ mockIPC(
       case "get_read_marks": return readMarks;
       case "list_archived_groups": return [];
       case "get_notify_prefs": return { enabled: true, leadOnly: false };
+      case "get_answer_hold": return { enabled: true, secs: 10 };
       case "list_nerd_fonts": return [];
       case "plan_usage": return usage;
       case "list_skills": return [];

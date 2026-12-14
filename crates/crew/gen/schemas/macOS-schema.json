@@ -183,6 +183,12 @@
           "markdownDescription": "Enables the account_forget command without any pre-configured scope."
         },
         {
+          "description": "Enables the account_pick_forget command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-account-pick-forget",
+          "markdownDescription": "Enables the account_pick_forget command without any pre-configured scope."
+        },
+        {
           "description": "Enables the account_put command without any pre-configured scope.",
           "type": "string",
           "const": "allow-account-put",
@@ -289,6 +295,12 @@
           "type": "string",
           "const": "allow-file-states",
           "markdownDescription": "Enables the file_states command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_answer_hold command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-answer-hold",
+          "markdownDescription": "Enables the get_answer_hold command without any pre-configured scope."
         },
         {
           "description": "Enables the get_display_prefs command without any pre-configured scope.",
@@ -555,6 +567,12 @@
           "markdownDescription": "Enables the read_text_file command without any pre-configured scope."
         },
         {
+          "description": "Enables the refresh_plan_usage command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-refresh-plan-usage",
+          "markdownDescription": "Enables the refresh_plan_usage command without any pre-configured scope."
+        },
+        {
           "description": "Enables the relaunch_app command without any pre-configured scope.",
           "type": "string",
           "const": "allow-relaunch-app",
@@ -735,6 +753,12 @@
           "markdownDescription": "Enables the set_agent_cli command without any pre-configured scope."
         },
         {
+          "description": "Enables the set_answer_hold command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-answer-hold",
+          "markdownDescription": "Enables the set_answer_hold command without any pre-configured scope."
+        },
+        {
           "description": "Enables the set_avatar command without any pre-configured scope.",
           "type": "string",
           "const": "allow-set-avatar",
@@ -867,6 +891,12 @@
           "markdownDescription": "Denies the account_forget command without any pre-configured scope."
         },
         {
+          "description": "Denies the account_pick_forget command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-account-pick-forget",
+          "markdownDescription": "Denies the account_pick_forget command without any pre-configured scope."
+        },
+        {
           "description": "Denies the account_put command without any pre-configured scope.",
           "type": "string",
           "const": "deny-account-put",
@@ -973,6 +1003,12 @@
           "type": "string",
           "const": "deny-file-states",
           "markdownDescription": "Denies the file_states command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_answer_hold command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-answer-hold",
+          "markdownDescription": "Denies the get_answer_hold command without any pre-configured scope."
         },
         {
           "description": "Denies the get_display_prefs command without any pre-configured scope.",
@@ -1239,6 +1275,12 @@
           "markdownDescription": "Denies the read_text_file command without any pre-configured scope."
         },
         {
+          "description": "Denies the refresh_plan_usage command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-refresh-plan-usage",
+          "markdownDescription": "Denies the refresh_plan_usage command without any pre-configured scope."
+        },
+        {
           "description": "Denies the relaunch_app command without any pre-configured scope.",
           "type": "string",
           "const": "deny-relaunch-app",
@@ -1417,6 +1459,12 @@
           "type": "string",
           "const": "deny-set-agent-cli",
           "markdownDescription": "Denies the set_agent_cli command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_answer_hold command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-answer-hold",
+          "markdownDescription": "Denies the set_answer_hold command without any pre-configured scope."
         },
         {
           "description": "Denies the set_avatar command without any pre-configured scope.",

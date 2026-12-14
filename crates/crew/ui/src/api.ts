@@ -474,6 +474,10 @@ export const api = {
     invoke<void>("set_lead_only_notify", { enabled }),
   /** The daemon's alert switches: the value both the window and a phone show. */
   getNotifyPrefs: () => invoke<{ enabled: boolean; leadOnly: boolean }>("get_notify_prefs"),
+  setAnswerHold: (enabled: boolean, secs: number) =>
+    invoke<void>("set_answer_hold", { enabled, secs }),
+  /** How long the daemon holds an answer to a question card. */
+  getAnswerHold: () => invoke<{ enabled: boolean; secs: number }>("get_answer_hold"),
   /** The window's fonts and text size, for a paired phone to read. */
   setDisplayPrefs: (prefs: DisplayPrefs) => invoke<void>("set_display_prefs", { prefs }),
   getDisplayPrefs: () => invoke<DisplayPrefs>("get_display_prefs"),

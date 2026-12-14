@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-answer-hold"
+description = "Enables the get_answer_hold command without any pre-configured scope."
+commands.allow = ["get_answer_hold"]
+
+[[permission]]
+identifier = "deny-get-answer-hold"
+description = "Denies the get_answer_hold command without any pre-configured scope."
+commands.deny = ["get_answer_hold"]

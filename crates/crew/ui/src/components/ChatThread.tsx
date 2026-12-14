@@ -2322,11 +2322,14 @@ function RecommendedPill({ alone = false }: { alone?: boolean }) {
 /** A sent answer the daemon holds: a ring that empties, and 수정 (it takes the answer back). */
 function AnswerHold({
   until,
+  total = 10_000,
   onUndo,
   onSendNow,
   takeFocus = false,
 }: {
   until: number;
+  /** The whole wait, which the ring empties over. */
+  total?: number;
   onUndo?: () => void | Promise<void>;
   onSendNow?: () => void | Promise<void>;
   /** The answer went by keys: they move to 바로 보내기, so Enter again sends it now. */
@@ -2355,7 +2358,7 @@ function AnswerHold({
     <div className="choice-status">
       <span
         className="choice-hold-ring"
-        style={{ "--p": Math.min(1, ms / 10000) } as CSSProperties}
+        style={{ "--p": Math.min(1, ms / total) } as CSSProperties}
         aria-hidden="true"
       />
       <span className="choice-status-text">{t("thread.answerHeld", { n: secs })}</span>
@@ -2991,9 +2994,21 @@ export function ChoiceCard({
     setEditing(true);
   }
   const askerName = agents.find((a) => a.id === asker)?.name || "";
-  // "Read" shows only after the user saw it on its way, not on every old card.
+  // "Read" shows only after the user saw the card open or its answer on its
+  // way, not on every old card.
   const sawOnWay = useRef(false);
-  if (card.delivery === "held" || card.delivery === "queued") sawOnWay.current = true;
+  const sawHeld = useRef(false);
+  if (card.delivery === "held") sawHeld.current = true;
+  if (card.state === "pending" || card.delivery === "held" || card.delivery === "queued") sawOnWay.current = true;
+  // Sent with no wait: nothing has said so yet, so the card stays open with
+  // that line for a moment before it folds.
+  const sentAtOnce = card.delivery === "read" && sawOnWay.current && !sawHeld.current;
+  const [saidSent, setSaidSent] = useState(false);
+  useEffect(() => {
+    if (!sentAtOnce) return;
+    const fold = window.setTimeout(() => setSaidSent(true), 2500);
+    return () => window.clearTimeout(fold);
+  }, [sentAtOnce]);
   const botOf = (id: string) => agents.find((a) => a.id === id);
   const nameOf = (id: string) => botOf(id)?.name || id;
   const faceOf = (id: string) => {
@@ -3050,7 +3065,7 @@ export function ChoiceCard({
       </div>
     );
   } else if (!open && card.delivery === "held" && card.held_until) {
-    status = <AnswerHold until={card.held_until} onUndo={onUndo} onSendNow={onSendNow} takeFocus={keyedSend.current} />;
+    status = <AnswerHold until={card.held_until} total={card.hold_ms} onUndo={onUndo} onSendNow={onSendNow} takeFocus={keyedSend.current} />;
   } else if (!open && card.delivery === "queued" && answerWaiting) {
     status = (
       <div className="choice-status">
@@ -3882,7 +3897,8 @@ export function ChoiceCard({
     !open &&
     card.state === "answered" &&
     card.delivery !== "held" &&
-    !(card.delivery === "queued" && answerWaiting);
+    !(card.delivery === "queued" && answerWaiting) &&
+    !(sentAtOnce && !saidSent);
   // Kept around an answered card from the start, so it folds with a short
   // slide when its held answer goes on, not with a jump.
   const foldWrap = foldable && card.state === "answered";
