@@ -1,0 +1,128 @@
+/**
+ * @vitest-environment happy-dom
+ */
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { BotFeedback } from "../api";
+import { translate } from "../i18n";
+import { resetFeedbackStore, useUndo } from "../feedbackStore";
+import type { AgentInfo } from "../types";
+import { FeedbackPane } from "./FeedbackPane";
+
+const { store, rateCalls } = vi.hoisted(() => ({
+  store: new Map<string, BotFeedback>(),
+  rateCalls: [] as unknown[][],
+}));
+
+vi.mock("../api", () => ({
+  api: {
+    feedbackGet: async (agent: string) => store.get(agent) ?? { marks: [] },
+    feedbackRate: async (agent: string, id: string, up: boolean | null) => {
+      rateCalls.push([agent, id, up]);
+      const fb = store.get(agent) ?? { marks: [] };
+      const next = { marks: fb.marks.filter((m) => m.id !== id) };
+      store.set(agent, next);
+      return next;
+    },
+  },
+}));
+
+vi.mock("../LocaleContext", () => {
+  const t = (key: Parameters<typeof translate>[1], vars?: Parameters<typeof translate>[2]) =>
+    translate("ko", key, vars);
+  return { useLocale: () => ({ locale: "ko", t }), useT: () => t };
+});
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let root: Root | undefined;
+let host: HTMLDivElement | undefined;
+const bot = { id: "impl", name: "구현" } as AgentInfo;
+let undoSeen: unknown = null;
+
+function Probe() {
+  undoSeen = useUndo();
+  return null;
+}
+
+async function mount(onJump = vi.fn()) {
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => {
+    root?.render(
+      <>
+        <FeedbackPane open agent={bot} onJump={onJump} />
+        <Probe />
+      </>,
+    );
+  });
+  await act(async () => {});
+  return onJump;
+}
+
+const rows = () => [...document.querySelectorAll(".feedback-item")];
+async function click(el: Element | null | undefined) {
+  await act(async () => (el as HTMLElement).click());
+  await act(async () => {});
+}
+
+beforeEach(() => {
+  store.clear();
+  rateCalls.length = 0;
+  undoSeen = null;
+  act(() => resetFeedbackStore());
+  store.set("impl", {
+    marks: [
+      { id: "a", up: true, quote: "PR #612 올렸어요.", ts: 1000 },
+      { id: "b", up: false, reason: "너무 길어요", quote: "세 가지 방법을…", ts: 3000 },
+      { id: "c", up: false, quote: "앱을 열어 볼게요.", ts: 2000 },
+    ],
+  });
+});
+
+afterEach(() => {
+  act(() => root?.unmount());
+  host?.remove();
+  document.body.innerHTML = "";
+});
+
+describe("the 피드백 tab", () => {
+  it("lists the marks newest first with their reason and quote", async () => {
+    await mount();
+    expect(rows().map((r) => r.querySelector(".feedback-why")?.textContent)).toEqual([
+      "너무 길어요",
+      "이유 없음",
+      "이 방식 유지",
+    ]);
+    expect(rows()[0].querySelector(".feedback-quote")?.textContent).toBe("세 가지 방법을…");
+    expect(rows()[0].querySelector(".feedback-thumb.down")).not.toBeNull();
+  });
+
+  it("filters by thumb and counts each", async () => {
+    await mount();
+    const pills = [...document.querySelectorAll(".feedback-tabs button")];
+    expect(pills.map((p) => p.getAttribute("aria-label"))).toEqual(["전체 3", "좋아요 1", "아쉬워요 2"]);
+    await click(pills[1]);
+    expect(rows()).toHaveLength(1);
+    await click(pills[2]);
+    expect(rows()).toHaveLength(2);
+  });
+
+  it("jumps to the reply and removes a mark with an undo", async () => {
+    const onJump = await mount();
+    await click(rows()[0].querySelector('[aria-label="이동"], .feedback-actions button'));
+    expect(onJump).toHaveBeenCalledWith("impl", "b");
+    await click(rows()[0].querySelector('[aria-label="피드백 지우기"]'));
+    expect(rateCalls).toEqual([["impl", "b", null]]);
+    expect(rows()).toHaveLength(2);
+    expect(undoSeen).toMatchObject({ agent: "impl", mark: { id: "b" } });
+  });
+
+  it("says so when there is none", async () => {
+    store.set("impl", { marks: [] });
+    await mount();
+    expect(document.querySelector(".feedback-pane")?.textContent).toContain("아직 남긴 피드백이 없어요");
+  });
+});

@@ -2,14 +2,19 @@ import { handleBackdropPointerDown } from "../dialogLayer";
 import { useT } from "../LocaleContext";
 import type { AgentInfo, ChatMessage, CliKind, Group, PaneTab, Routine } from "../types";
 import { ArchivePane } from "./ArchivePane";
+import { FeedbackPane } from "./FeedbackPane";
 import { InfoPane } from "./InfoPane";
 import { RoutinesModal } from "./RoutinesModal";
 import { CloseButton } from "./CloseButton";
 
-const TABS: { id: PaneTab; labelKey: "pane.tab.info" | "pane.tab.routines" | "pane.tab.archive" }[] = [
+const TABS: {
+  id: PaneTab;
+  labelKey: "pane.tab.info" | "pane.tab.routines" | "pane.tab.archive" | "pane.tab.feedback";
+}[] = [
   { id: "info", labelKey: "pane.tab.info" },
   { id: "routines", labelKey: "pane.tab.routines" },
   { id: "archive", labelKey: "pane.tab.archive" },
+  { id: "feedback", labelKey: "pane.tab.feedback" },
 ];
 
 type Props = {
@@ -110,6 +115,9 @@ export function AgentPane({
               messages={messages}
               onJump={onJump}
             />
+          </div>
+          <div hidden={tab !== "feedback"}>
+            <FeedbackPane open={open && tab === "feedback"} agent={agent} onJump={onJump} />
           </div>
         </div>
       </div>
