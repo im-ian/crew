@@ -159,6 +159,8 @@ export type AgentInfo = {
    * notification and the island follow one rule.
    */
   finish_quiet?: boolean;
+  /** Teammates it gave work to have not answered: not done yet. */
+  awaiting?: boolean;
   /** Alias of the router a teammate's bot is on. Set only for remote bots. */
   remote?: string;
   /** The teammate's PC is connected to the router. */
