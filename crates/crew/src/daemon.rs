@@ -1202,6 +1202,8 @@ struct SecretAsk {
     user: Option<String>,
     domains: Vec<String>,
     scope: Option<String>,
+    /// A new login, whatever accounts the site has already.
+    new: bool,
 }
 
 /// What the user typed into a secret card.
@@ -1302,6 +1304,20 @@ fn start_secret(agent: &str, asked: SecretAsk) -> anyhow::Result<SecretStart> {
             Some(user) => login_ready_line(&domains[0], user, &asked.names[0], found[0]),
             None => secret_ready_line(&all, found[0]),
         }));
+    }
+    // A login for a site the bot already has several accounts on: the user
+    // says which one, or that this is a new one.
+    if asked.user.is_some() && !asked.new {
+        let host = domains[0].as_str();
+        let accounts = accounts_for(agent, host);
+        if accounts.len() > 1 {
+            let until = Instant::now() + card_wait();
+            if let Some(a) = pick_account(agent, "request", host, &accounts, true, until)? {
+                let visible = crate::secrets::read_store(|s| s.visible(agent, group.as_deref()));
+                let info = visible.iter().find(|i| i.name == a.pass_name).context("the picked account is gone")?;
+                return Ok(SecretStart::Ready(login_ready_line(host, &a.user_name, &a.pass_name, info)));
+            }
+        }
     }
     let fields = asked
         .names
@@ -1503,9 +1519,16 @@ fn answer_secret(agent: &str, message_id: &str, typed: SecretTyped, closed: bool
     send_answer(agent, &shown, &text)
 }
 
+/// A kept pick that stays on disk is only ignored; say so and go on.
+fn drop_picks(done: anyhow::Result<()>) {
+    if let Err(err) = done {
+        eprintln!("[crew] account picks: {err:#}");
+    }
+}
+
 fn secret_list(agent: Option<&str>) -> anyhow::Result<Event> {
     let group = agent.and_then(secret_group);
-    Ok(crate::secrets::read_store(|s| {
+    let (secrets, accounts) = crate::secrets::read_store(|s| {
         let secrets = match agent {
             Some(a) => s.visible(a, group.as_deref()),
             None => s.all(),
@@ -1514,8 +1537,13 @@ fn secret_list(agent: Option<&str>) -> anyhow::Result<Event> {
             Some(_) => Vec::new(),
             None => s.accounts(),
         };
-        Event::Secrets { secrets, accounts }
-    }))
+        (secrets, accounts)
+    });
+    let picks = match agent {
+        Some(_) => Vec::new(),
+        None => crate::account_pick::list(&accounts),
+    };
+    Ok(Event::Secrets { secrets, accounts, picks })
 }
 
 /// From a bot (`agent`): its own name, said in its chat. From Settings
@@ -1544,6 +1572,9 @@ fn secret_forget(name: &str, agent: Option<&str>, scope_key: Option<&str>) -> an
     })?;
     if !gone {
         anyhow::bail!("no secret {name} at {}", scope.key());
+    }
+    if let Some(a) = &account {
+        drop_picks(crate::account_pick::forget_account(&a.key));
     }
     if let (true, Some(a)) = (from_bot, agent) {
         crate::transcript::push_secret_event(
@@ -1785,12 +1816,29 @@ fn run_secret(
         }
         "git" => {
             let plan = GitPlan::from_args(args)?;
-            let pass_name = with.context("name the password or token: crew secret git --with GITHUB_PW …")?;
-            let info = info_of(pass_name)?;
+            let dir = if cwd.is_empty() { paths::home_dir() } else { PathBuf::from(cwd) };
+            // Without `--with`, an account for the site the command talks to.
+            let (pass_name, remote) = match with {
+                Some(name) => (name.to_string(), None),
+                None if user.is_some() => anyhow::bail!("--user goes with --with"),
+                None => {
+                    let host = plan.remote_host(&dir)?;
+                    let picked = account_for(agent, "git", &host, Instant::now() + card_wait())?;
+                    (picked.pass_name, Some(host))
+                }
+            };
+            let pass_name = pass_name.as_str();
+            // The store as it is after the wait for the card.
+            let visible = crate::secrets::read_store(|s| s.visible(agent, group.as_deref()));
+            let info = visible
+                .iter()
+                .find(|i| i.name == pass_name)
+                .cloned()
+                .with_context(|| format!("no secret {pass_name} for {agent}: ask for it with crew secret request {pass_name}"))?;
             if info.domains.is_empty() {
                 anyhow::bail!("{pass_name} has no site it may be used on; the user adds one in Settings");
             }
-            let host = info.domains[0].clone();
+            let host = remote.unwrap_or_else(|| info.domains[0].clone());
             let account = crate::secrets::read_store(|s| s.all_accounts())
                 .into_iter()
                 .find(|a| a.pass_name == pass_name && a.scope == info.scope);
@@ -1808,7 +1856,6 @@ fn run_secret(
             let who = secret_who(agent, group.as_deref(), &names);
             let target = format!("git {} {host}", plan.sub);
             let at = note_use(agent, &who, use_line("git", &target, &command_line("git", args)));
-            let dir = if cwd.is_empty() { paths::home_dir() } else { PathBuf::from(cwd) };
             let ran = run_git(&plan, &dir, &info.domains, &login, &pass, RUN_LIMIT);
             (at, ran)
         }
@@ -1839,24 +1886,116 @@ fn run_secret(
     }
 }
 
-/// How long `crew secret fill` waits for the user to let Crew sign in with
-/// new tools. That and the sign-in fit in the client's wait for `SecretRun`.
-const FILL_TRUST_WAIT: Duration = Duration::from_secs(8 * 60);
+/// How long a `crew secret` command waits on the cards Crew asks the user
+/// itself (which account, which sign-in tools). That and the sign-in fit in
+/// the client's wait for `SecretRun`.
+const CARD_WAIT: Duration = Duration::from_secs(8 * 60);
 
-fn fill_trust_wait() -> Duration {
+fn card_wait() -> Duration {
     #[cfg(test)]
     {
-        TEST_TRUST_WAIT.with(|w| w.get())
+        TEST_CARD_WAIT.with(|w| w.get())
     }
     #[cfg(not(test))]
     {
-        FILL_TRUST_WAIT
+        CARD_WAIT
     }
 }
 
 #[cfg(test)]
 thread_local! {
-    static TEST_TRUST_WAIT: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::from_secs(10)) };
+    static TEST_CARD_WAIT: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::from_secs(10)) };
+}
+
+/// What the user said on a card Crew asked itself, and the `crew secret`
+/// calls waiting on it.
+struct CardAnswer<A> {
+    /// The answer, and how many wait for it now.
+    state: Mutex<(Option<A>, usize)>,
+    heard: std::sync::Condvar,
+}
+
+impl<A> Default for CardAnswer<A> {
+    fn default() -> Self {
+        Self {
+            state: Mutex::new((None, 0)),
+            heard: std::sync::Condvar::new(),
+        }
+    }
+}
+
+impl<A: Clone> CardAnswer<A> {
+    fn wait_until(&self, until: Instant) -> Option<A> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.1 += 1;
+        let left = until.saturating_duration_since(Instant::now());
+        let (mut state, _) = self
+            .heard
+            .wait_timeout_while(state, left, |s| s.0.is_none())
+            .unwrap_or_else(|e| e.into_inner());
+        state.1 -= 1;
+        state.0.clone()
+    }
+
+    /// Hands `answer` to whoever waits. `false`: nobody does, so the bot is
+    /// to be told with a message.
+    fn give(&self, answer: A) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.0 = Some(answer);
+        let waiting = state.1 > 0;
+        drop(state);
+        self.heard.notify_all();
+        waiting
+    }
+}
+
+/// Waits for a card of Crew's own apart from the request that opened it, so
+/// its answer counts however late it comes. `read` makes of it what the
+/// waiting commands get, given the card when the user answered it (never a
+/// bot). With nobody waiting, the answer also goes to the bot as a message,
+/// so it knows to run the command again.
+fn watch_card<A: Clone + Send + Sync + 'static>(
+    agent: &str,
+    card_id: String,
+    rx: oneshot::Receiver<Event>,
+    answer: Arc<CardAnswer<A>>,
+    read: impl FnOnce(Option<crate::protocol::ChoiceCard>, &str) -> A + Send + 'static,
+) {
+    let agent = agent.to_string();
+    std::thread::spawn(move || {
+        let ev = rx.blocking_recv();
+        let (card, said) = match &ev {
+            Ok(Event::Answered { text }) => {
+                let card = crate::transcript::choice_by_id(&card_id)
+                    .map(|(_, _, card)| card)
+                    .filter(|c| c.answered_by.is_none());
+                (card, text.clone())
+            }
+            Ok(Event::Error { message }) => (None, message.clone()),
+            _ => (None, "the card closed".into()),
+        };
+        if !answer.give(read(card, &said)) {
+            if let Ok(ev) = ev {
+                late_answer(&agent, &card_id, ev);
+            }
+        }
+    });
+}
+
+/// Which option the user picked on question `q` of `card`, when one.
+fn picked_option(card: &crate::protocol::ChoiceCard, q: usize) -> Option<usize> {
+    let q = card.questions.get(q)?;
+    q.options.iter().position(|o| q.selected == [o.id.clone()])
+}
+
+/// Closes a card of Crew's own that no longer decides anything: what it asks
+/// about changed, or it was asked before the daemon restarted.
+fn close_crew_card(agent: &str, card_id: &str, reason: &str) {
+    if crate::transcript::close_choice_by_bot(agent, card_id, reason).is_some() {
+        if let Some(tx) = take_ask(card_id) {
+            let _ = tx.send(Event::Error { message: reason.into() });
+        }
+    }
 }
 
 /// The question of the card that asks it, in each language: only the user
@@ -1873,17 +2012,8 @@ pub(crate) fn is_fill_trust_card(card: &crate::protocol::ChoiceCard) -> bool {
 struct FillTrust {
     agent: String,
     tools: Vec<crate::secret_login::Tool>,
-    state: Mutex<TrustState>,
-    heard: std::sync::Condvar,
-}
-
-#[derive(Default)]
-struct TrustState {
-    /// `Some(true)`: the user let Crew use them (and they are pinned).
-    answer: Option<bool>,
-    /// `crew secret fill` calls waiting on it now. With none, an answer goes
-    /// to the bot as a message, so it knows to run it again.
-    waiting: usize,
+    /// `true`: the user let Crew use them (and they are pinned).
+    answer: Arc<CardAnswer<bool>>,
 }
 
 /// Open tool cards, by card id.
@@ -1936,12 +2066,7 @@ fn fill_trust_card(
         if !is_fill_trust_card(&card) {
             continue;
         }
-        let reason = "the sign-in tools changed";
-        if crate::transcript::close_choice_by_bot(agent, &card.id, reason).is_some() {
-            if let Some(tx) = take_ask(&card.id) {
-                let _ = tx.send(Event::Error { message: reason.into() });
-            }
-        }
+        close_crew_card(agent, &card.id, "the sign-in tools changed");
         trusts.remove(&card.id);
     }
     let ko = paths::locale() == "ko";
@@ -1977,28 +2102,19 @@ fn fill_trust_card(
         hint: Some(hint),
         ..Default::default()
     };
-    let (card_id, rx) = start_titled_ask(agent, &[ask], Some(title.to_string()), Some(about))?;
+    let (card_id, rx) = start_card(agent, &[ask], Some(title.to_string()), Some(about), true)?;
     let trust = Arc::new(FillTrust {
         agent: agent.to_string(),
         tools: tools.to_vec(),
-        state: Mutex::new(TrustState::default()),
-        heard: std::sync::Condvar::new(),
+        answer: Arc::default(),
     });
     trusts.insert(card_id.clone(), trust.clone());
     drop(trusts);
-    let waiter = trust.clone();
-    std::thread::spawn(move || {
-        let ev = rx.blocking_recv();
-        // Picked by the user: the first option, on a card no bot answered.
-        let trusted = matches!(ev, Ok(Event::Answered { .. }))
-            && crate::transcript::choice_by_id(&card_id).is_some_and(|(_, _, card)| {
-                card.answered_by.is_none()
-                    && card.questions.first().is_some_and(|q| {
-                        q.options.first().is_some_and(|o| q.selected == [o.id.clone()])
-                    })
-            });
-        let trusted = trusted
-            && match crate::secret_login::pin_tools(&waiter.tools) {
+    let tools = trust.tools.clone();
+    watch_card(agent, card_id.clone(), rx, trust.answer.clone(), move |card, _| {
+        // Picked by the user: the first option.
+        let trusted = card.is_some_and(|c| picked_option(&c, 0) == Some(0))
+            && match crate::secret_login::pin_tools(&tools) {
                 Ok(()) => true,
                 Err(err) => {
                     eprintln!("[crew] secret fill tools: {err:#}");
@@ -2008,16 +2124,7 @@ fn fill_trust_card(
         if let Ok(mut trusts) = fill_trusts().lock() {
             trusts.remove(&card_id);
         }
-        let mut state = waiter.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.answer = Some(trusted);
-        let nobody = state.waiting == 0;
-        drop(state);
-        waiter.heard.notify_all();
-        if nobody {
-            if let Ok(ev) = ev {
-                late_answer(&waiter.agent, &card_id, ev);
-            }
-        }
+        trusted
     });
     Ok(trust)
 }
@@ -2025,26 +2132,233 @@ fn fill_trust_card(
 /// `crew secret fill` signs in only with tools the user let it use. New or
 /// changed ones are shown on a card in the bot's chat, and the fill waits
 /// for the answer.
-fn confirm_fill_tools(agent: &str, host: &str, tools: &[crate::secret_login::Tool]) -> anyhow::Result<()> {
+fn confirm_fill_tools(
+    agent: &str,
+    host: &str,
+    tools: &[crate::secret_login::Tool],
+    until: Instant,
+) -> anyhow::Result<()> {
     let pinned = crate::secret_login::pinned_tools();
     if crate::secret_login::unpinned(tools, &pinned).is_empty() {
         return Ok(());
     }
     let trust = fill_trust_card(agent, host, tools, &pinned)?;
-    let mut state = trust.state.lock().unwrap_or_else(|e| e.into_inner());
-    state.waiting += 1;
-    let (mut state, _) = trust
-        .heard
-        .wait_timeout_while(state, fill_trust_wait(), |s| s.answer.is_none())
-        .unwrap_or_else(|e| e.into_inner());
-    state.waiting -= 1;
-    match state.answer {
+    match trust.answer.wait_until(until) {
         Some(true) => Ok(()),
         Some(false) => anyhow::bail!(
             "the user did not let Crew sign in with these tools (node, Playwright, browser), so nothing was typed"
         ),
         None => anyhow::bail!(
             "the user has not yet said on the card in your chat whether Crew may sign in with these tools. Their answer comes to you as a message; run crew secret fill again once they trust them"
+        ),
+    }
+}
+
+/// The accounts `agent` may use on `host`.
+fn accounts_for(agent: &str, host: &str) -> Vec<crate::secrets::AccountInfo> {
+    let group = secret_group(agent);
+    let (accounts, visible) =
+        crate::secrets::read_store(|s| (s.all_accounts(), s.visible(agent, group.as_deref())));
+    crate::account_pick::candidates(accounts, &visible, host)
+}
+
+/// The account a `crew secret fill` or `git` without `--with` uses: the only
+/// one on the site, or the one the user says.
+fn account_for(agent: &str, tool: &str, host: &str, until: Instant) -> anyhow::Result<crate::secrets::AccountInfo> {
+    let accounts = accounts_for(agent, host);
+    if accounts.is_empty() {
+        anyhow::bail!(
+            "no account for {host} that {agent} may use: name the password with --with (crew secret list), or ask for a login with crew secret request"
+        );
+    }
+    pick_account(agent, tool, host, &accounts, false, until)?.context("no account was picked")
+}
+
+#[derive(Clone)]
+enum AccountAnswer {
+    /// The account with this key.
+    Use(String),
+    /// A login not there yet (`crew secret request` only).
+    New,
+    /// Neither; what came instead.
+    Other(String),
+}
+
+/// A card asking which account to use, and its answer.
+struct AccountAsk {
+    agent: String,
+    host: String,
+    accounts: Vec<String>,
+    offer_new: bool,
+    answer: Arc<CardAnswer<AccountAnswer>>,
+}
+
+/// Open account cards, by card id.
+fn account_asks() -> &'static Mutex<HashMap<String, Arc<AccountAsk>>> {
+    static ASKS: OnceLock<Mutex<HashMap<String, Arc<AccountAsk>>>> = OnceLock::new();
+    ASKS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The card asking which of `accounts` `agent` uses on `host`: one already
+/// open for the same, or a new one. It shows names and ids, never a password.
+fn account_card(
+    agent: &str,
+    tool: &str,
+    host: &str,
+    accounts: &[crate::secrets::AccountInfo],
+    offer_new: bool,
+) -> anyhow::Result<Arc<AccountAsk>> {
+    let keys: Vec<String> = accounts.iter().map(|a| a.key.clone()).collect();
+    let mut asks = account_asks().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(open) = asks
+        .values()
+        .find(|a| a.agent == agent && a.host == host && a.accounts == keys && a.offer_new == offer_new)
+    {
+        return Ok(open.clone());
+    }
+    let ko = paths::locale() == "ko";
+    let question = if ko {
+        format!("{host}, 어느 계정으로 할까요?")
+    } else {
+        format!("Which account for {host}?")
+    };
+    for card in crate::transcript::pending_choices(agent) {
+        if card.crew_only && card.questions.first().is_some_and(|q| q.question == question) {
+            close_crew_card(agent, &card.id, "the accounts to pick from changed");
+            asks.remove(&card.id);
+        }
+    }
+    let mut options: Vec<String> = accounts
+        .iter()
+        .map(|a| {
+            let id = if ko { "아이디" } else { "id" };
+            let about = a.about.as_deref().map(|t| format!(" · {t}")).unwrap_or_default();
+            format!("{}: {id} {}{about}", a.pass_name, a.user)
+        })
+        .collect();
+    let labels: Vec<String> = accounts.iter().map(|a| a.pass_name.clone()).collect();
+    if offer_new {
+        options.push(if ko {
+            "새 계정 입력: 아이디와 비밀번호를 새로 적어요".into()
+        } else {
+            "New account: type a new id and password".into()
+        });
+    }
+    let n = accounts.len();
+    let (title, about, next, next_options) = if ko {
+        (
+            "secret · 계정 고르기",
+            format!("`crew secret {tool}`에 {host} 계정이 필요해요. 이 봇이 쓸 수 있는 계정이 {n}개예요."),
+            "다음에도 이 계정을 쓸까요?",
+            [
+                "이번만: 다음에 또 물어요",
+                "이 봇은 앞으로 이 계정 쓰기: 이 사이트에서는 다시 묻지 않아요. 설정 › 시크릿에서 지울 수 있어요",
+            ],
+        )
+    } else {
+        (
+            "secret · Pick an account",
+            format!("`crew secret {tool}` needs an account for {host}. This bot may use {n} of them."),
+            "Use it next time too?",
+            [
+                "This time only: ask again next time",
+                "Always for this bot: no more asking on this site; delete it in Settings › Secrets",
+            ],
+        )
+    };
+    let ask = [
+        AskQuestion {
+            question,
+            options,
+            ..Default::default()
+        },
+        AskQuestion {
+            question: next.to_string(),
+            options: next_options.map(str::to_string).to_vec(),
+            // Only when one of the accounts was picked, not a new one.
+            when: vec![crate::protocol::Condition { q: 0, any: labels }],
+            ..Default::default()
+        },
+    ];
+    let (card_id, rx) = start_card(agent, &ask, Some(title.to_string()), Some(about), true)?;
+    let open = Arc::new(AccountAsk {
+        agent: agent.to_string(),
+        host: host.to_string(),
+        accounts: keys,
+        offer_new,
+        answer: Arc::default(),
+    });
+    asks.insert(card_id.clone(), open.clone());
+    drop(asks);
+    let asked = open.clone();
+    let accounts = accounts.to_vec();
+    watch_card(agent, card_id.clone(), rx, open.answer.clone(), move |card, said| {
+        if let Ok(mut asks) = account_asks().lock() {
+            asks.remove(&card_id);
+        }
+        let Some(card) = card else {
+            return AccountAnswer::Other(said.to_string());
+        };
+        match picked_option(&card, 0) {
+            Some(i) if i < accounts.len() => {
+                let account = &accounts[i];
+                if picked_option(&card, 1) == Some(1) {
+                    // Kept for the site the account is for, so a host under it is not asked again.
+                    let site = account
+                        .domains
+                        .iter()
+                        .filter(|d| crate::secrets::domain_allowed(std::slice::from_ref(d), &asked.host))
+                        .max_by_key(|d| d.len())
+                        .unwrap_or(&asked.host);
+                    if let Err(err) = crate::account_pick::remember(&asked.agent, site, &account.key) {
+                        eprintln!("[crew] account pick: {err:#}");
+                    }
+                }
+                AccountAnswer::Use(account.key.clone())
+            }
+            Some(i) if asked.offer_new && i == accounts.len() => AccountAnswer::New,
+            _ => AccountAnswer::Other(said.to_string()),
+        }
+    });
+    Ok(open)
+}
+
+/// Which of `accounts` (one at least) `agent` uses on `host`: the one the
+/// user told it to keep using, the only one, or the one picked on a card in
+/// its chat, waited for until `until`. `None`: the user wants a new one.
+fn pick_account(
+    agent: &str,
+    tool: &str,
+    host: &str,
+    accounts: &[crate::secrets::AccountInfo],
+    offer_new: bool,
+    until: Instant,
+) -> anyhow::Result<Option<crate::secrets::AccountInfo>> {
+    if let Some(kept) = crate::account_pick::remembered(agent, host, accounts) {
+        return Ok(Some(kept));
+    }
+    if let ([only], false) = (accounts, offer_new) {
+        return Ok(Some(only.clone()));
+    }
+    let open = account_card(agent, tool, host, accounts, offer_new)?;
+    let again = if tool == "request" {
+        "crew secret request again with that account's names (--new for a new one)"
+    } else {
+        "the command again with --with <the password name they picked>"
+    };
+    match open.answer.wait_until(until) {
+        Some(AccountAnswer::Use(key)) => accounts
+            .iter()
+            .find(|a| a.key == key)
+            .cloned()
+            .map(Some)
+            .context("the picked account is gone"),
+        Some(AccountAnswer::New) => Ok(None),
+        Some(AccountAnswer::Other(said)) => {
+            anyhow::bail!("the user picked no account for {host}: {said}")
+        }
+        None => anyhow::bail!(
+            "the user has not yet picked an account for {host} on the card in your chat. Their answer comes to you as a message; then run {again}"
         ),
     }
 }
@@ -2056,7 +2370,13 @@ fn run_fill(agent: &str, args: &[String], with: Option<&str>, user: Option<&str>
     use crate::secret_login::{find_playwright, sign_in, FillPlan, LOGIN_LIMIT};
     use crate::secrets::{domain_allowed, now_ms};
     let plan = FillPlan::from_args(args)?;
-    let pass_name = with.context("name the password: crew secret fill --with GITHUB_PW --url …")?;
+    let until = Instant::now() + card_wait();
+    let pass_name = match with {
+        Some(name) => name.to_string(),
+        None if user.is_some() => anyhow::bail!("--user goes with --with"),
+        None => account_for(agent, "fill", &plan.host, until)?.pass_name,
+    };
+    let pass_name = pass_name.as_str();
     let group = secret_group(agent);
     let visible = crate::secrets::read_store(|s| s.visible(agent, group.as_deref()));
     let info = visible
@@ -2076,7 +2396,7 @@ fn run_fill(agent: &str, args: &[String], with: Option<&str>, user: Option<&str>
     }
     let pw = find_playwright()?;
     let tools = crate::secret_login::toolchain(&pw)?;
-    confirm_fill_tools(agent, &plan.host, &tools)?;
+    confirm_fill_tools(agent, &plan.host, &tools, until)?;
     let account = crate::secrets::read_store(|s| s.all_accounts())
         .into_iter()
         .find(|a| a.pass_name == pass_name && a.scope == info.scope);
@@ -2301,6 +2621,18 @@ fn start_titled_ask(
     title: Option<String>,
     about: Option<String>,
 ) -> anyhow::Result<(String, oneshot::Receiver<Event>)> {
+    start_card(agent, asks, title, about, false)
+}
+
+/// `crew_only`: a card Crew asks of the user itself, which no bot is handed
+/// or answers.
+fn start_card(
+    agent: &str,
+    asks: &[AskQuestion],
+    title: Option<String>,
+    about: Option<String>,
+    crew_only: bool,
+) -> anyhow::Result<(String, oneshot::Receiver<Event>)> {
     if !known_agent(agent) {
         anyhow::bail!("unknown agent {agent}");
     }
@@ -2308,6 +2640,7 @@ fn start_titled_ask(
     let text = |s: Option<String>| s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     card.title = text(title);
     card.about = text(about);
+    card.crew_only = crew_only;
     if crate::transcript::has_pending_question(agent, &card.questions[0].question) {
         anyhow::bail!("this question is already waiting for an answer");
     }
@@ -2720,8 +3053,8 @@ fn hand_off_choice(agent: &str, message_id: &str, to: &str, note: &str) -> anyho
     if card.state != crate::protocol::ChoiceState::Pending {
         anyhow::bail!("that card is no longer waiting");
     }
-    if is_fill_trust_card(&card) && !to.trim().is_empty() {
-        anyhow::bail!("only you can let Crew sign in with these tools");
+    if card.crew_only && !to.trim().is_empty() {
+        anyhow::bail!("only you can answer this card");
     }
     let to = to.trim();
     let was = card.handed_to.clone();
@@ -2979,8 +3312,8 @@ fn answer_as(
     if card.state != crate::protocol::ChoiceState::Pending || card.handed_to.as_deref() != Some(from) {
         anyhow::bail!("that card was not handed to you");
     }
-    if is_fill_trust_card(&card) {
-        anyhow::bail!("only the user answers the card about the sign-in tools");
+    if card.crew_only {
+        anyhow::bail!("only the user answers this card");
     }
     let asker = bot_name(&agent);
     if let Some(reason) = decline {
@@ -5815,6 +6148,7 @@ fn authorize(caller: &crate::caller::Caller, req: Request) -> Result<Request, St
             | Request::SecretUpdate { .. }
             | Request::AccountPut { .. }
             | Request::AccountForget { .. }
+            | Request::AccountPickForget { .. }
             | Request::AskImageCache { .. }
             | Request::HoldSend { .. }
             | Request::CancelHeld { .. }
@@ -5855,8 +6189,8 @@ fn authorize(caller: &crate::caller::Caller, req: Request) -> Result<Request, St
     Ok(match req {
         Request::Shutdown => return Err("a bot does not stop Crew; ask the user".into()),
         Request::Send { .. } => return Err("a bot does not write as the user; use crew tell".into()),
-        Request::SecretRequest { names, abouts, user, domains, scope, .. } => {
-            Request::SecretRequest { agent: me, names, abouts, user, domains, scope }
+        Request::SecretRequest { names, abouts, user, domains, scope, new, .. } => {
+            Request::SecretRequest { agent: me, names, abouts, user, domains, scope, new }
         }
         Request::SecretRun { tool, args, cwd, with, user, .. } => Request::SecretRun { agent: me, tool, args, cwd, with, user },
         Request::SecretList { .. } => Request::SecretList { agent: Some(me) },
@@ -5938,10 +6272,17 @@ async fn handle_client(
                     user,
                     domains,
                     scope,
+                    new,
                 } = req
                 {
-                    let asked = SecretAsk { names, abouts, user, domains, scope };
-                    match start_secret(&agent, asked) {
+                    let asked = SecretAsk { names, abouts, user, domains, scope, new };
+                    // It may wait on a card asking which account: off the
+                    // runtime's threads.
+                    let bot = agent.clone();
+                    let started = tokio::task::spawn_blocking(move || start_secret(&bot, asked))
+                        .await
+                        .unwrap_or_else(|err| Err(anyhow::anyhow!("helper: {err}")));
+                    match started {
                         Err(err) => {
                             write_event(&mut write, &Event::Error { message: err.to_string() }).await?;
                         }
@@ -6286,13 +6627,26 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
                 crate::secrets::with_store(|s, v| s.put_account(new, old.as_deref(), now, v))
             };
             match put() {
-                Ok(account) => vec![Event::Account { account }],
+                Ok(account) => {
+                    // A renamed or moved account is the same one.
+                    if let Some(old) = old.filter(|old| *old != account.key) {
+                        drop_picks(crate::account_pick::moved(&old, &account.key));
+                    }
+                    vec![Event::Account { account }]
+                }
                 Err(err) => vec![Event::Error { message: err.to_string() }],
             }
         }
+        Request::AccountPickForget { agent, site } => match crate::account_pick::forget(&agent, &site) {
+            Ok(()) => vec![Event::Ok],
+            Err(err) => vec![Event::Error { message: err.to_string() }],
+        },
         Request::AccountForget { key } => {
             match crate::secrets::with_store(|s, v| s.forget_account(&key, v)) {
-                Ok(true) => vec![Event::Ok],
+                Ok(true) => {
+                    drop_picks(crate::account_pick::forget_account(&key));
+                    vec![Event::Ok]
+                }
                 Ok(false) => vec![Event::Error { message: format!("no account {key}") }],
                 Err(err) => vec![Event::Error { message: err.to_string() }],
             }
@@ -7785,6 +8139,7 @@ fn remove_agent(id: &str) -> anyhow::Result<()> {
         s.forget_bot(id, v);
         Ok(())
     });
+    drop_picks(crate::account_pick::forget_bot(id));
     crate::headless::clear_session(id);
     crate::headless::clear_recap(id);
     clear_inbox(id);
@@ -11890,6 +12245,7 @@ fi"#,
                 user: Some(format!("{name}_USER")),
                 domains: vec!["https://github.com/login".into()],
                 scope: None,
+                new: false,
             },
         )
         .unwrap()
@@ -12057,6 +12413,7 @@ fi"#,
                     user: None,
                     domains: vec!["api.example.com".into()],
                     scope: Some("all".into()),
+                    new: false,
                 },
             )
             .unwrap() else {
@@ -12123,7 +12480,7 @@ fi"#,
         paths::testing::with_home("secret-login", || {
             let bot = test_id("secret-login");
             fake_bot(&bot, "");
-            assert!(start_secret(&bot, SecretAsk { names: vec!["X_PW".into()], abouts: vec![], user: Some("X_ID".into()), domains: vec![], scope: None }).is_err());
+            assert!(start_secret(&bot, SecretAsk { names: vec!["X_PW".into()], abouts: vec![], user: Some("X_ID".into()), domains: vec![], scope: None, new: false }).is_err());
             crate::secrets::with_store(|s, v| {
                 s.put_account(
                     crate::secrets::NewAccount {
@@ -12454,6 +12811,7 @@ fi"#,
                         user: None,
                         domains: vec![domain.into()],
                         scope: scope.map(str::to_string),
+                        new: false,
                     },
                 )
             };
@@ -12461,7 +12819,7 @@ fi"#,
             assert!(ask("GOOD_PW", Some("group"), "github.com").is_err());
             assert!(ask("GOOD_PW", Some("everyone"), "github.com").is_err());
             assert!(ask("GOOD_PW", None, "not a domain").is_err());
-            assert!(start_secret("no-such-bot", SecretAsk { names: vec!["GOOD_PW".into()], abouts: vec![], user: None, domains: vec![], scope: None }).is_err());
+            assert!(start_secret("no-such-bot", SecretAsk { names: vec!["GOOD_PW".into()], abouts: vec![], user: None, domains: vec![], scope: None, new: false }).is_err());
             let SecretStart::Opened(card_id, _rx) = ask("GOOD_PW", Some("all"), "github.com").unwrap() else {
                 panic!("a card should open");
             };
@@ -12474,8 +12832,8 @@ fi"#,
             two.values.push(crate::protocol::SecretValue::new("not-asked-for"));
             assert!(answer_secret(&bot, &row.id, two, false).is_err(), "a value for a row the card does not have");
             // Two names with --user, or a name twice, are refused.
-            assert!(start_secret(&bot, SecretAsk { names: vec!["A_PW".into(), "B_PW".into()], abouts: vec![], user: Some("A_ID".into()), domains: vec![], scope: None }).is_err());
-            assert!(start_secret(&bot, SecretAsk { names: vec!["A_PW".into(), "A_PW".into()], abouts: vec![], user: None, domains: vec![], scope: None }).is_err());
+            assert!(start_secret(&bot, SecretAsk { names: vec!["A_PW".into(), "B_PW".into()], abouts: vec![], user: Some("A_ID".into()), domains: vec![], scope: None, new: false }).is_err());
+            assert!(start_secret(&bot, SecretAsk { names: vec!["A_PW".into(), "A_PW".into()], abouts: vec![], user: None, domains: vec![], scope: None, new: false }).is_err());
             let mut bad_storage = typed("value-123456", "");
             bad_storage.user_value = None;
             bad_storage.storage = "cloud".into();
@@ -12585,7 +12943,7 @@ fi"#,
             };
             let fill = |tools: Vec<crate::secret_login::Tool>| {
                 let bot = bot.clone();
-                std::thread::spawn(move || confirm_fill_tools(&bot, "github.com", &tools))
+                std::thread::spawn(move || confirm_fill_tools(&bot, "github.com", &tools, Instant::now() + card_wait()))
             };
             let pick = |row: &str, option: &str| {
                 answer_choice(&bot, row, vec![vec![option.into()]], vec![], vec![], false, vec![], vec![]).unwrap();
@@ -12601,7 +12959,7 @@ fi"#,
             pick(&row.id, "A");
             filling.join().unwrap().unwrap();
             assert_eq!(crate::secret_login::pinned_tools(), tools);
-            confirm_fill_tools(&bot, "github.com", &tools).unwrap();
+            confirm_fill_tools(&bot, "github.com", &tools, Instant::now() + card_wait()).unwrap();
             assert!(open_card(&bot).is_none(), "asked again about pinned tools");
 
             // The browser changed: asked again, and a no signs in with nothing.
@@ -12618,9 +12976,9 @@ fi"#,
 
             // Not answered in time: the fill stops, the card stays, and a
             // later yes still pins them.
-            TEST_TRUST_WAIT.with(|w| w.set(Duration::from_millis(200)));
-            let gave_up = confirm_fill_tools(&bot, "github.com", &changed).unwrap_err();
-            TEST_TRUST_WAIT.with(|w| w.set(Duration::from_secs(10)));
+            TEST_CARD_WAIT.with(|w| w.set(Duration::from_millis(200)));
+            let gave_up = confirm_fill_tools(&bot, "github.com", &changed, Instant::now() + card_wait()).unwrap_err();
+            TEST_CARD_WAIT.with(|w| w.set(Duration::from_secs(10)));
             assert!(gave_up.to_string().contains("has not yet said"), "{gave_up}");
             let row = open_card(&bot).expect("the card closed");
             pick(&row.id, "A");
@@ -12629,6 +12987,145 @@ fi"#,
             });
             remove_agent(&bot).unwrap();
             remove_agent(&helper).unwrap();
+        });
+    }
+
+    /// A bot that names no account gets the only one on the site, or the one
+    /// the user picks on a card that only the user answers; "always" is kept
+    /// for that bot and site until Settings takes it back.
+    #[test]
+    fn a_bot_that_names_no_account_gets_the_one_the_user_picks() {
+        paths::testing::with_home("acct-pick", || {
+            let bot = test_id("acctpick");
+            let helper = test_id("acctpick-help");
+            fake_bot(&bot, "");
+            fake_bot(&helper, "");
+            let put = |stem: &str, user: &str, domain: &str| {
+                let new = crate::secrets::NewAccount {
+                    domains: vec![domain.into()],
+                    about: None,
+                    scope: crate::secrets::Scope::Bot(bot.clone()),
+                    storage: crate::secrets::Storage::Saved,
+                    keychain: false,
+                    user_name: Some(format!("{stem}_ID")),
+                    user: user.into(),
+                    pass_name: Some(format!("{stem}_PW")),
+                    pass: Some(zeroize::Zeroizing::new(format!("pw-of-{stem}-9x"))),
+                    agent: None,
+                };
+                crate::secrets::with_store(|s, v| s.put_account(new, None, 0, v)).unwrap()
+            };
+            put("HOME", "me@home", "pick.example.com");
+            put("ONE", "solo", "one.example.org");
+            let open_card = || {
+                crate::transcript::messages(&bot).into_iter().rev().find(|m| {
+                    m.choice
+                        .as_ref()
+                        .is_some_and(|c| c.crew_only && c.state == crate::protocol::ChoiceState::Pending)
+                })
+            };
+            let ask = |host: &'static str| {
+                let bot = bot.clone();
+                std::thread::spawn(move || {
+                    account_for(&bot, "fill", host, Instant::now() + Duration::from_secs(10))
+                        .map(|a| a.pass_name)
+                })
+            };
+            // One account on the site: nothing to ask.
+            assert_eq!(ask("one.example.org").join().unwrap().unwrap(), "ONE_PW");
+            assert_eq!(ask("pick.example.com").join().unwrap().unwrap(), "HOME_PW");
+            assert!(open_card().is_none());
+            assert!(ask("none.example.net").join().unwrap().is_err());
+
+            let work = put("WORK", "me@work", "pick.example.com");
+            let pick = |first: &str, next: &str| {
+                eventually(Duration::from_secs(10), "no card about the accounts", || open_card().is_some());
+                let row = open_card().unwrap();
+                let answers = vec![vec![first.into()], vec![next.into()]];
+                answer_choice(&bot, &row.id, answers, vec![], vec![], false, vec![], vec![]).unwrap();
+            };
+            let asking = ask("pick.example.com");
+            eventually(Duration::from_secs(10), "no card about the accounts", || open_card().is_some());
+            let row = open_card().unwrap();
+            let card = row.choice.clone().unwrap();
+            let shown = serde_json::to_string(&card).unwrap();
+            assert!(card.questions[0].question.contains("pick.example.com"), "{shown}");
+            assert!(shown.contains("HOME_PW") && shown.contains("me@work"), "{shown}");
+            assert!(!shown.contains("pw-of-"), "a password is on the card");
+            // No bot is handed it or answers it.
+            assert!(hand_off_choice(&bot, &row.id, &helper, "").is_err());
+            let mut handed = card.clone();
+            handed.handed_to = Some(helper.clone());
+            crate::transcript::set_choice(&bot, &row.id, handed);
+            assert!(answer_as(&helper, &card.id, &["A".into(), "A".into()], &[], None).is_err());
+            crate::transcript::set_choice(&bot, &row.id, card);
+            // This time only: asked again the next time.
+            pick("B", "A");
+            assert_eq!(asking.join().unwrap().unwrap(), "WORK_PW");
+            let asking = ask("pick.example.com");
+            pick("B", "B");
+            assert_eq!(asking.join().unwrap().unwrap(), "WORK_PW");
+            assert_eq!(ask("api.pick.example.com").join().unwrap().unwrap(), "WORK_PW");
+            assert!(open_card().is_none(), "asked about a kept pick");
+            let Event::Secrets { picks, .. } = secret_list(None).unwrap() else { panic!() };
+            assert!(picks.iter().any(|p| p.agent == bot && p.account == work.key && p.site == "pick.example.com"));
+            let Event::Secrets { picks, .. } = secret_list(Some(&bot)).unwrap() else { panic!() };
+            assert!(picks.is_empty());
+
+            // Taken back in Settings; then not answered in time: the command
+            // stops, the card stays, and a later "always" still counts.
+            crate::account_pick::forget(&bot, "pick.example.com").unwrap();
+            TEST_CARD_WAIT.with(|w| w.set(Duration::from_millis(200)));
+            let gave_up = account_for(&bot, "git", "pick.example.com", Instant::now() + card_wait()).unwrap_err();
+            TEST_CARD_WAIT.with(|w| w.set(Duration::from_secs(10)));
+            assert!(gave_up.to_string().contains("has not yet picked"), "{gave_up}");
+            pick("A", "B");
+            eventually(Duration::from_secs(10), "a late pick was not kept", || {
+                crate::account_pick::list(&crate::secrets::read_store(|s| s.accounts()))
+                    .iter()
+                    .any(|p| p.agent == bot)
+            });
+            assert_eq!(ask("pick.example.com").join().unwrap().unwrap(), "HOME_PW");
+
+            // A login asked for under new names: the site's accounts first.
+            crate::account_pick::forget(&bot, "pick.example.com").unwrap();
+            let request = |new: bool| {
+                let bot = bot.clone();
+                std::thread::spawn(move || {
+                    start_secret(
+                        &bot,
+                        SecretAsk {
+                            names: vec!["SITE_PW".into()],
+                            abouts: vec![],
+                            user: Some("SITE_ID".into()),
+                            domains: vec!["pick.example.com".into()],
+                            scope: None,
+                            new,
+                        },
+                    )
+                })
+            };
+            let asking = request(false);
+            eventually(Duration::from_secs(10), "no card about the accounts", || open_card().is_some());
+            assert_eq!(open_card().unwrap().choice.unwrap().questions[0].options.len(), 3);
+            pick("B", "A");
+            let SecretStart::Ready(line) = asking.join().unwrap().unwrap() else { panic!("a picked account is ready") };
+            assert!(line.contains("WORK_ID and WORK_PW"), "{line}");
+            // "New account": the card to type one.
+            let asking = request(false);
+            eventually(Duration::from_secs(10), "no card about the accounts", || open_card().is_some());
+            let row = open_card().unwrap();
+            let answers = vec![vec!["C".into()], vec![]];
+            answer_choice(&bot, &row.id, answers, vec![], vec![], false, vec![], vec![]).unwrap();
+            let SecretStart::Opened(card_id, _rx) = asking.join().unwrap().unwrap() else {
+                panic!("a new account is typed")
+            };
+            drop_ask(&card_id);
+            remove_agent(&bot).unwrap();
+            remove_agent(&helper).unwrap();
+            assert!(crate::account_pick::list(&crate::secrets::read_store(|s| s.accounts()))
+                .iter()
+                .all(|p| p.agent != bot));
         });
     }
 

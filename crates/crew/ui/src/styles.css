@@ -10274,6 +10274,11 @@ html[data-theme="light"] .archive-badge.is-open { color: #1a7f37; }
 .vault-row:hover { background: var(--hover); }
 .vault-row > svg { flex: none; color: var(--faint); }
 .vault-row-main { flex: 1; min-width: 0; display: grid; gap: 1px; }
+/* Kept account picks under the list: rows that are not opened, only removed. */
+.vault-picks { display: grid; gap: var(--space-6); }
+.vault-picks h3 { margin: 0; font-size: var(--text-md); font-weight: 600; }
+.vault-picks p { margin: 0; color: var(--muted); font-size: var(--text-sm); }
+.vault-pick, .vault-pick:hover { cursor: default; background: transparent; }
 .vault-row-main b { font-size: var(--text-lg); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vault-row-main b.mono { font-family: var(--mono); font-size: 13px; }
 .vault-row-main span { color: var(--muted); font-size: var(--text-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

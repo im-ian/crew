@@ -510,6 +510,75 @@ impl GitPlan {
             sub: sub.clone(),
         })
     }
+
+    /// The repository the command names: the first argument that is not an
+    /// option or an option's value.
+    fn repository(&self) -> Option<&str> {
+        let mut rest = self.args.iter().skip(1);
+        let mut after_dashes = false;
+        while let Some(a) = rest.next() {
+            if after_dashes || !a.starts_with('-') {
+                return Some(a);
+            }
+            if a == "--" {
+                after_dashes = true;
+            } else if GIT_VALUE_OPTIONS.contains(&a.as_str()) {
+                rest.next();
+            }
+        }
+        None
+    }
+
+    /// The host the command talks to, run in `cwd`: from the URL it names,
+    /// or the URL git would use for the remote it names or leaves out.
+    pub fn remote_host(&self, cwd: &std::path::Path) -> anyhow::Result<String> {
+        refuse_unsafe_repo(cwd)?;
+        let repository = self.repository();
+        let url = match repository {
+            Some(r) if r.contains("://") => r.to_string(),
+            _ if self.sub == "clone" => repository.context("clone which repository?")?.to_string(),
+            _ if self.sub == "push" => {
+                let remote = match repository {
+                    Some(r) => r.to_string(),
+                    None => push_remote(cwd),
+                };
+                git_line(cwd, &["remote", "get-url", "--push", &remote])
+                    .with_context(|| format!("no remote {remote} here"))?
+            }
+            _ => {
+                let mut args = vec!["ls-remote", "--get-url"];
+                args.extend(repository);
+                git_line(cwd, &args).context("this folder has no remote")?
+            }
+        };
+        let rest = url
+            .strip_prefix("https://")
+            .or_else(|| url.strip_prefix("http://"))
+            .with_context(|| format!("Crew runs git with a secret over https only, not to {url:?}"))?;
+        crate::secrets::clean_domain(rest)
+    }
+}
+
+/// One line git prints in `cwd` without talking to anyone.
+fn git_line(cwd: &std::path::Path, args: &[&str]) -> Option<String> {
+    let mut cmd = Command::new("/usr/bin/git");
+    cmd.args(args).current_dir(cwd);
+    clean_env(&mut cmd);
+    cmd.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
+    let out = cmd.output().ok().filter(|o| o.status.success())?;
+    let line = String::from_utf8_lossy(&out.stdout).lines().next()?.trim().to_string();
+    (!line.is_empty()).then_some(line)
+}
+
+/// The remote a bare `git push` goes to: the branch's own, else `origin`.
+fn push_remote(cwd: &std::path::Path) -> String {
+    git_line(cwd, &["symbolic-ref", "--short", "-q", "HEAD"])
+        .and_then(|branch| {
+            ["pushRemote", "remote"]
+                .iter()
+                .find_map(|key| git_line(cwd, &["config", "--get", &format!("branch.{branch}.{key}")]))
+        })
+        .unwrap_or_else(|| "origin".into())
 }
 
 /// The settings a repository may hold for Crew's git to run in it: ones that
@@ -577,6 +646,17 @@ fn unsafe_repo_keys(cwd: &std::path::Path) -> anyhow::Result<Vec<String>> {
     Ok(bad)
 }
 
+fn refuse_unsafe_repo(cwd: &std::path::Path) -> anyhow::Result<()> {
+    let bad = unsafe_repo_keys(cwd)?;
+    if !bad.is_empty() {
+        bail!(
+            "this repository sets {} for git; Crew runs git with a secret only where git starts no other program. Remove them, or run in a clean clone",
+            bad.join(", ")
+        );
+    }
+    Ok(())
+}
+
 /// The user's name and email from their own git settings, for a merge
 /// commit `pull` may make: the rest of those settings is not read.
 fn git_identity() -> Vec<String> {
@@ -626,13 +706,7 @@ pub fn run_git(
     // repository may set none (checked here, its includes too), the user's
     // and the system's settings are not read, and command-line settings
     // turn off the rest.
-    let bad = unsafe_repo_keys(cwd)?;
-    if !bad.is_empty() {
-        bail!(
-            "this repository sets {} for git; Crew runs git with a secret only where git starts no other program. Remove them, or run in a clean clone",
-            bad.join(", ")
-        );
-    }
+    refuse_unsafe_repo(cwd)?;
     // https only; http just for a secret kept for this Mac itself.
     let local_only = domains.iter().all(|d| matches!(d.as_str(), "localhost" | "127.0.0.1"));
     let mut cmd = Command::new("/usr/bin/git");
@@ -698,6 +772,37 @@ mod tests {
             "PW" => Ok(Zeroizing::new("p@ss".into())),
             other => bail!("no {other}"),
         }
+    }
+
+    #[test]
+    fn a_git_command_says_which_host_it_talks_to() {
+        let dir = std::env::temp_dir().join(format!("crew-git-host-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |list: &[&str]| {
+            assert!(Command::new("/usr/bin/git").args(list).current_dir(&dir).output().unwrap().status.success());
+        };
+        let host = |list: &[&str]| GitPlan::from_args(&args(list)).unwrap().remote_host(&dir);
+        git(&["init", "-q", "-b", "work"]);
+        assert!(host(&["push"]).is_err());
+        git(&["remote", "add", "origin", "https://me@github.com:443/o/r.git"]);
+        git(&["remote", "add", "lab", "https://gitlab.com/o/r.git"]);
+        git(&["remote", "add", "ssh", "git@github.com:o/r.git"]);
+        assert_eq!(host(&["push"]).unwrap(), "github.com");
+        assert_eq!(host(&["fetch", "--depth", "1"]).unwrap(), "github.com");
+        assert_eq!(host(&["pull", "lab", "main"]).unwrap(), "gitlab.com");
+        assert_eq!(host(&["push", "-u", "lab", "work"]).unwrap(), "gitlab.com");
+        assert_eq!(host(&["clone", "--depth", "1", "https://example.com/r.git", "to"]).unwrap(), "example.com");
+        assert_eq!(host(&["ls-remote", "https://api.example.com/r.git"]).unwrap(), "api.example.com");
+        assert!(host(&["fetch", "ssh"]).is_err());
+        git(&["config", "branch.work.remote", "lab"]);
+        assert_eq!(host(&["push"]).unwrap(), "gitlab.com");
+        assert_eq!(host(&["fetch"]).unwrap(), "gitlab.com");
+        git(&["config", "remote.lab.pushurl", "https://push.example.com/r.git"]);
+        assert_eq!(host(&["push"]).unwrap(), "push.example.com");
+        git(&["config", "core.sshCommand", "evil"]);
+        assert!(host(&["push"]).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

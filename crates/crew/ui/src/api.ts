@@ -19,6 +19,7 @@ import type {
   RemoteServer,
   SearchHit,
   AccountInfo,
+  AccountPick,
   SecretInfo,
   SecretStorage,
   SavedSkill,
@@ -192,7 +193,10 @@ export const api = {
       closed: args.closed ?? false,
     }),
   /** Every kept secret and account, without values (a login id is shown). One-offs are not listed. */
-  secretList: () => invoke<{ secrets: SecretInfo[]; accounts: AccountInfo[] }>("secret_list"),
+  secretList: () =>
+    invoke<{ secrets: SecretInfo[]; accounts: AccountInfo[]; picks?: AccountPick[] }>("secret_list"),
+  /** Takes back a kept account pick: the bot is asked again. */
+  accountPickForget: (agent: string, site: string) => invoke<void>("account_pick_forget", { agent, site }),
   /** `scope` as `bot/<id>`, `group/<id>`, or `all`. */
   secretForget: (name: string, scope: string) => invoke<void>("secret_forget", { name, scope }),
   /** A Keychain copy, or none. An account does it as one. */

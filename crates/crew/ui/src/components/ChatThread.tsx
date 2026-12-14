@@ -3350,7 +3350,7 @@ export function ChoiceCard({
             {open && (q.options || []).length ? <RequiredMark optional={!!q.optional} mixed={mixed} /> : null}
           </div>
           {first && card.resurfaced && open ? <span className="choice-back-tag">{t("snooze.back")}</span> : null}
-          {first && open && onAnswer && onHandOff && !editing && !handed ? handButton : null}
+          {first && open && onAnswer && onHandOff && !editing && !handed && !card.crew_only ? handButton : null}
           {first && open && onAnswer && onSnooze && !editing && !handed ? snoozeButton : null}
           {first && open && onAnswer && !handed && (stacked || !hasFields) ? closeButton : null}
           {first && card.state === "closed" ? (

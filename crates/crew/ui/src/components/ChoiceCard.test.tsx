@@ -640,6 +640,12 @@ describe("hand a card to another bot", () => {
     expect(host!.querySelector(".choice-hand")).toBeNull();
   });
 
+  it("offers no hand-off on a card Crew asks itself", () => {
+    mount(<ChoiceCard card={card({ crew_only: true })} agents={bots} asker="asker" onAnswer={vi.fn()} onHandOff={vi.fn()} />);
+    expect(host!.querySelector(".choice-submit")).not.toBeNull();
+    expect(host!.querySelector(".choice-hand-btn")).toBeNull();
+  });
+
   it("goes back to the list from the note step", () => {
     const onHandOff = vi.fn();
     mount(<ChoiceCard card={card()} agents={bots} asker="asker" onAnswer={vi.fn()} onHandOff={onHandOff} />);

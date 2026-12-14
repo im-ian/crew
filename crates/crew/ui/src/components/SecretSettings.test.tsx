@@ -41,6 +41,7 @@ const calls = {
     ] as SecretInfo[],
     accounts: [account],
   })),
+  accountPickForget: vi.fn(async (_a: string, _s: string) => {}),
   accountPut: vi.fn(async (_a: unknown) => account),
   accountForget: vi.fn(async (_k: string) => {}),
   secretPut: vi.fn(async (_a: unknown) => token),
@@ -51,6 +52,7 @@ vi.mock("../api", () => ({
     secretList: () => calls.secretList(),
     accountPut: (a: unknown) => calls.accountPut(a),
     accountForget: (k: string) => calls.accountForget(k),
+    accountPickForget: (a: string, s: string) => calls.accountPickForget(a, s),
     secretPut: (a: unknown) => calls.secretPut(a),
     secretForget: (n: string, s: string) => calls.secretForget(n, s),
   },
@@ -157,6 +159,23 @@ describe("SecretSettings", () => {
     await act(async () => button("추가")?.click());
     expect(calls.secretPut).not.toHaveBeenCalled();
     expect(dialog?.textContent).toContain("이름은 대문자");
+  });
+
+  it("lists a kept account pick by bot and site, and removes it", async () => {
+    const list = await calls.secretList();
+    calls.secretList.mockClear();
+    const kept = { ...list, picks: [{ agent: "b1", site: "github.com", account: account.key }] };
+    calls.secretList.mockImplementationOnce(async () => kept);
+    await mount(<SecretSettings agents={agents} groups={[]} />);
+    const picks = document.querySelector(".vault-picks")!;
+    expect(picks.textContent).toContain("구현 · github.com");
+    expect(picks.textContent).toContain("ian@acme.dev · GITHUB_PW");
+    const remove = picks.querySelector<HTMLButtonElement>("button")!;
+    expect(remove.getAttribute("aria-label")).toBe("구현의 github.com 선택 지우기");
+    await act(async () => remove.click());
+    expect(calls.accountPickForget).toHaveBeenCalledWith("b1", "github.com");
+    expect(calls.secretList).toHaveBeenCalledTimes(2);
+    expect(document.querySelector(".vault-picks")).toBeNull();
   });
 
   it("has no ⋯ menu", async () => {

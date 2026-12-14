@@ -333,6 +333,7 @@ pub(crate) fn answer_choice(
 pub(crate) struct SecretsView {
     secrets: Vec<crate::secrets::SecretInfo>,
     accounts: Vec<crate::secrets::AccountInfo>,
+    picks: Vec<crate::account_pick::AccountPick>,
 }
 
 fn secret_ok(ev: anyhow::Result<Event>) -> Result<(), String> {
@@ -385,7 +386,7 @@ pub(crate) fn secret_answer(
 #[tauri::command(async)]
 pub(crate) fn secret_list() -> Result<SecretsView, String> {
     match client::rpc(Request::SecretList { agent: None }) {
-        Ok(Event::Secrets { secrets, accounts }) => Ok(SecretsView { secrets, accounts }),
+        Ok(Event::Secrets { secrets, accounts, picks }) => Ok(SecretsView { secrets, accounts, picks }),
         Ok(Event::Error { message }) => Err(message),
         Ok(_) => Err("unexpected daemon response".into()),
         Err(err) => Err(err.to_string()),
@@ -463,6 +464,12 @@ pub(crate) fn account_put(
         Ok(_) => Err("unexpected daemon response".into()),
         Err(err) => Err(err.to_string()),
     }
+}
+
+/// Settings takes back a kept account pick.
+#[tauri::command(async)]
+pub(crate) fn account_pick_forget(agent: String, site: String) -> Result<(), String> {
+    secret_ok(client::rpc(Request::AccountPickForget { agent, site }))
 }
 
 #[tauri::command(async)]
@@ -1984,6 +1991,7 @@ pub fn run() -> anyhow::Result<()> {
             secret_put,
             account_put,
             account_forget,
+            account_pick_forget,
             tell_message,
             get_snapshot,
             get_messages,

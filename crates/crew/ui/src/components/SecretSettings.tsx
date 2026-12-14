@@ -17,7 +17,7 @@ import {
 import { useLocale, useT } from "../LocaleContext";
 import type { MessageKey } from "../locales";
 import { cleanDomains, scopeKey, SECRET_NAME, splitVault, vaultMatch } from "../secrets";
-import type { AccountInfo, AgentInfo, Group, SecretActivity, SecretInfo, SecretScope } from "../types";
+import type { AccountInfo, AccountPick, AgentInfo, Group, SecretActivity, SecretInfo, SecretScope } from "../types";
 import { Seg } from "./Seg";
 import { Select } from "./Select";
 
@@ -63,7 +63,7 @@ function KeyTile({ big }: { big?: boolean }) {
 export function SecretSettings({ agents, groups }: { agents: AgentInfo[]; groups: Group[] }) {
   const t = useT();
   const { locale } = useLocale();
-  const [list, setList] = useState<{ secrets: SecretInfo[]; accounts: AccountInfo[] } | null>(null);
+  const [list, setList] = useState<{ secrets: SecretInfo[]; accounts: AccountInfo[]; picks?: AccountPick[] } | null>(null);
   const [error, setError] = useState("");
   const [tab, setTab] = useState<Tab>("all");
   const [q, setQ] = useState("");
@@ -94,6 +94,20 @@ export function SecretSettings({ agents, groups }: { agents: AgentInfo[]; groups
     tab === "accounts" ? [] : others.filter((s) => vaultMatch(q, [s.name, s.about, ...s.domains]));
   const total = accounts.length + others.length;
   const shown = shownAccounts.length + shownOthers.length;
+
+  const picked = (tab === "others" ? [] : (list?.picks ?? [])).flatMap((pick) => {
+    const account = accounts.find((a) => a.key === pick.account);
+    if (!account) return [];
+    const bot = agents.find((a) => a.id === pick.agent)?.name ?? pick.agent;
+    return vaultMatch(q, [bot, pick.site, account.user, account.pass_name]) ? [{ pick, account, bot }] : [];
+  });
+
+  function forgetPick(pick: AccountPick) {
+    api
+      .accountPickForget(pick.agent, pick.site)
+      .then(load)
+      .catch((err) => setError(t("vault.error", { error: errMsg(err) })));
+  }
 
   function open(next: Detail) {
     setMenu(false);
@@ -211,6 +225,35 @@ export function SecretSettings({ agents, groups }: { agents: AgentInfo[]; groups
             </button>
           ))}
         </div>
+      ) : null}
+      {picked.length ? (
+        <section className="vault-picks">
+          <h3>{t("vault.picks.title")}</h3>
+          <p>{t("vault.picks.hint")}</p>
+          <div className="vault-list">
+            {picked.map(({ pick, account, bot }) => (
+              <div key={`${pick.agent}/${pick.site}`} className="vault-row vault-pick">
+                <SiteTile site={pick.site} />
+                <span className="vault-row-main">
+                  <b>
+                    {bot} · {pick.site}
+                  </b>
+                  <span>
+                    {account.user} · {account.pass_name}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  className="ghost sm"
+                  aria-label={t("vault.picks.remove", { bot, site: pick.site })}
+                  onClick={() => forgetPick(pick)}
+                >
+                  {t("vault.remove")}
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
       ) : null}
       {detail
         ? createPortal(

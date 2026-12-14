@@ -773,6 +773,7 @@ mod tests {
                 handed_note: None,
                 answered_by: None,
                 declined: None,
+                crew_only: false,
                 questions: vec![crate::protocol::ChoiceQuestion {
                     question: "Q".into(),
                     header: None,

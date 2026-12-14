@@ -1,5 +1,6 @@
 use clap::{ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 
+mod account_pick;
 mod ask_images;
 mod avatar;
 mod caller;
@@ -333,6 +334,10 @@ enum SecretCmd {
         /// Who may use it: bot (default), group, or all. The user can change it
         #[arg(long)]
         scope: Option<String>,
+        /// Ask for a new login even though the site has accounts already.
+        /// Without it, with several, the user is asked which one to use
+        #[arg(long)]
+        new: bool,
         #[arg(long)]
         agent: Option<String>,
     },
@@ -354,11 +359,15 @@ enum SecretCmd {
     },
     /// Run git clone, fetch, pull, push or ls-remote with a password or
     /// token: crew secret git --with GITHUB_PW push origin main. A login's
-    /// id comes with it; for a token alone, --user names the id's secret
+    /// id comes with it; for a token alone, --user names the id's secret.
+    /// Leave --with out to use an account for the remote's site: with
+    /// several, the user picks on a card (waits up to 8 minutes, so give
+    /// the command 10)
     Git {
-        /// The password or token's name
+        /// The password or token's name. Name it only when you know which
+        /// one the user wants
         #[arg(long)]
-        with: String,
+        with: Option<String>,
         #[arg(long)]
         user: Option<String>,
         #[arg(long)]
@@ -369,11 +378,14 @@ enum SecretCmd {
     /// Sign in to a site in a headless browser with a login Crew keeps:
     /// crew secret fill --with GITHUB_PW --url https://github.com/login.
     /// Crew types the id and password itself and prints where the
-    /// signed-in session (Playwright storageState) is
+    /// signed-in session (Playwright storageState) is. Leave --with out to
+    /// use an account for the URL's site: with several, the user picks on a
+    /// card (waits up to 8 minutes, so give the command 10)
     Fill {
-        /// The password's name; its account's id goes with it
+        /// The password's name; its account's id goes with it. Name it only
+        /// when you know which one the user wants
         #[arg(long)]
-        with: String,
+        with: Option<String>,
         /// The id's secret, when the password is not part of an account
         #[arg(long)]
         user: Option<String>,
@@ -1313,6 +1325,7 @@ fn run_secret(cmd: SecretCmd) -> anyhow::Result<()> {
             user,
             domains,
             scope,
+            new,
             agent,
         } => {
             let agent = require_agent_id(agent, "secret request")?;
@@ -1324,6 +1337,7 @@ fn run_secret(cmd: SecretCmd) -> anyhow::Result<()> {
                 user,
                 domains,
                 scope,
+                new,
             };
             match client::ask_within(req, client::ASK_WAIT)? {
                 client::AskOutcome::Answer(Event::Answered { text }) => {
@@ -1346,8 +1360,11 @@ fn run_secret(cmd: SecretCmd) -> anyhow::Result<()> {
                     if secrets.is_empty() {
                         println!("(no secrets)");
                     }
-                    for s in secrets {
-                        println!("{}", secret_row(&s));
+                    for s in &secrets {
+                        println!("{}", secret_row(s));
+                    }
+                    for line in several_accounts(&secrets) {
+                        println!("{line}");
                     }
                     Ok(())
                 }
@@ -1356,7 +1373,7 @@ fn run_secret(cmd: SecretCmd) -> anyhow::Result<()> {
             }
         }
         SecretCmd::Curl { agent, args } => secret_run(agent, "curl", args, None, None),
-        SecretCmd::Git { with, user, agent, args } => secret_run(agent, "git", args, Some(with), user),
+        SecretCmd::Git { with, user, agent, args } => secret_run(agent, "git", args, with, user),
         SecretCmd::Fill {
             with,
             user,
@@ -1377,7 +1394,7 @@ fn run_secret(cmd: SecretCmd) -> anyhow::Result<()> {
                     args.push(v);
                 }
             }
-            secret_run(agent, "fill", args, Some(with), user)
+            secret_run(agent, "fill", args, with, user)
         }
         SecretCmd::Forget { name, agent } => {
             let agent = require_agent_id(agent, "secret forget")?;
@@ -1428,6 +1445,28 @@ fn secret_run(
         Event::Error { message } => anyhow::bail!(message),
         _ => anyhow::bail!("unexpected daemon response"),
     }
+}
+
+/// For each site with several accounts: tell the bot to let the user choose.
+fn several_accounts(secrets: &[crate::secrets::SecretInfo]) -> Vec<String> {
+    let mut sites: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
+    // An account's password is the entry named as its account.
+    for s in secrets.iter().filter(|s| s.account.as_deref() == Some(s.name.as_str())) {
+        for domain in &s.domains {
+            sites.entry(domain).or_default().push(&s.name);
+        }
+    }
+    sites
+        .into_iter()
+        .filter(|(_, names)| names.len() > 1)
+        .map(|(site, names)| {
+            format!(
+                "{site} has {} accounts ({}). Unless the user told you which, leave --with out of crew secret fill and git: Crew asks them.",
+                names.len(),
+                names.join(", ")
+            )
+        })
+        .collect()
 }
 
 /// `GITHUB_PW · GitHub 비밀번호 · bot · until 2026-12-01 18:00`: the name first.
