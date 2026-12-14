@@ -323,7 +323,7 @@ pub fn last_reply_text(agent: &str) -> Option<String> {
 /// - a tool call, an approval, a file shown, or a compact note;
 /// - a note between bots (a `crew tell` it sent, one it received, a handoff
 ///   or a progress report) and a talk with its subagent, which the thread
-///   folds into "주고받은 메시지";
+///   folds into one "○○와 대화했어요" line;
 /// - a turn another bot asked for, which reads beside the chat;
 /// - Crew's own lines and any other system row;
 /// - a line still waiting to go out, and a card's answer, which the card shows;
