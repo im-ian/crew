@@ -25,6 +25,18 @@ describe("styles.css", () => {
     expect(source).not.toContain("archive-seg");
   });
 
+  it("sets the boxes to type in on the field tokens, not the page color", () => {
+    for (const sel of [".textin, textarea.textin, select.textin", ".member-picker", ".answer-num", ".answer-order-row", ".answer-pickbox"]) {
+      const at = source.indexOf(`\n${sel} {`);
+      expect(at, sel).toBeGreaterThan(-1);
+      const body = source.slice(at, source.indexOf("}", at));
+      expect(body, sel).toContain("var(--input-bg)");
+      expect(body, sel).toContain("1px solid var(--input-line)");
+    }
+    const themes = [source.match(/^:root \{[^}]*\}/m)?.[0] ?? "", source.match(/^html\[data-theme="light"\] \{[^}]*\}/m)?.[0] ?? ""];
+    for (const t of themes) for (const token of ["--input-bg:", "--input-line:"]) expect(t, token).toContain(token);
+  });
+
   it("lifts the picked tab out of the well softly, not as a black pill", () => {
     const rule = (sel: string) => source.match(new RegExp(`^\\${sel.replace(/ /g, "\\s")} \\{[^}]*\\}`, "m"))?.[0] ?? "";
     for (const sel of [".seg button.on", ".pane-tabs button.on", ".settings-nav button.on"]) {
