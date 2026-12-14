@@ -6807,7 +6807,10 @@ button.mention-chip:active {
   background: transparent;
   border: 0;
   color: var(--ink);
-  padding: 5px var(--space-4);
+  /* The row keeps the buttons at the bottom, so a taller message grows up.
+     One line is as tall as those buttons, the text in its middle, at every
+     chat size: the padding is what the line height leaves of the button. */
+  padding: max(0px, calc((var(--control-h) - 1.4em) / 2)) var(--space-4);
   font-size: calc(var(--text-xl) * var(--chat-scale, 1));
   line-height: 1.4;
   outline: none;
