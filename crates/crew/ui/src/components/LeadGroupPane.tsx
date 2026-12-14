@@ -81,7 +81,7 @@ function GroupBotRow({
   const { locale } = useLocale();
   const labelGroups = useLabelGroups();
   const name = bot.name || bot.id;
-  const status = briefStatus(bot, t, locale);
+  const status = briefStatus(bot, t);
   const also = alsoWaiting(bot, t);
   const statusText =
     status.tone === "waiting"

@@ -27,7 +27,7 @@ type Props = {
  * sections, Enter opens the bot's chat, Escape or a click outside closes it.
  */
 export function QuickSwitcher({ agents, groups, order, recent, current, onPick, onClose }: Props) {
-  const { t, locale } = useLocale();
+  const { t } = useLocale();
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -147,7 +147,7 @@ export function QuickSwitcher({ agents, groups, order, recent, current, onPick, 
                   {section.rows.map((row, at) => {
                     const i = first + at;
                     const a = row.agent;
-                    const viewed = statusView(a, now, t, locale);
+                    const viewed = statusView(a, now, t);
                     const status =
                       viewed?.tone === "waiting"
                         ? {
