@@ -204,10 +204,10 @@ export const LONG_PRESS_MS = 480;
 /** A finger that moves this far is scrolling, not holding. */
 export const LONG_PRESS_SLOP = 10;
 /**
- * Where a held finger opens a menu: the rail's rows and the routine list. A
- * message is left to the system: holding it selects its text.
+ * Where a held finger opens a menu: the rail's rows, the routine list and a
+ * file. The rest of a message is left to the system: holding it selects its text.
  */
-export const LONG_PRESS_TARGETS = "aside, .routine";
+export const LONG_PRESS_TARGETS = "aside, .routine, [data-file]";
 
 /** A `contextmenu` this file sent for a held finger, not a right click. */
 export function isLongPress(e: Event): boolean {

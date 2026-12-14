@@ -31,6 +31,7 @@ import { isWeb } from "../web";
 import { fileSrc } from "../transport";
 import { refusalKey, useShownMedia } from "../hiddenMedia";
 import { useT } from "../LocaleContext";
+import { fileAttrs } from "../fileMenu";
 import { Check, Copy, Download, ExternalLink, RotateCcw, RotateCw, Scan } from "../icons";
 import { CloseButton } from "./CloseButton";
 
@@ -441,6 +442,7 @@ export function MediaPreview({
         {shot.kind === "image" && !waiting ? (
           <img
             ref={imgRef}
+            {...fileAttrs(shot.path ? { path: shot.path } : null)}
             src={shot.src}
             alt={shot.alt}
             draggable={false}
@@ -461,14 +463,14 @@ export function MediaPreview({
           />
         ) : null}
         {shot.kind === "video" && !failed && !waiting ? (
-          <video src={shot.src} controls autoPlay playsInline onError={() => setFailed(true)} onMouseDown={keep} />
+          <video {...fileAttrs(shot.path ? { path: shot.path } : null)} src={shot.src} controls autoPlay playsInline onError={() => setFailed(true)} onMouseDown={keep} />
         ) : null}
         {shot.kind === "audio" && !failed ? (
           <audio src={shot.src} controls autoPlay onError={() => setFailed(true)} onMouseDown={keep} />
         ) : null}
       </div>
       {fileLabel ? (
-        <div className="img-preview-name" title={fileLabel} onMouseDown={keep} onClick={keep}>
+        <div className="img-preview-name" {...fileAttrs(shot.path ? { path: shot.path } : null)} title={fileLabel} onMouseDown={keep} onClick={keep}>
           {fileLabel}
         </div>
       ) : null}

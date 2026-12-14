@@ -439,6 +439,16 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let base: Option<String> = arg(&args, "base")?;
             ok(crate::desktop::locate_file(agent, rel, base)?)
         }
+        "resolve_file" => {
+            let path: String = arg(&args, "path")?;
+            let base: Option<String> = arg(&args, "base")?;
+            let rel: Option<String> = arg(&args, "rel")?;
+            ok(crate::desktop::resolve_file(path, base, rel))
+        }
+        "trash_file" => {
+            let path: String = arg(&args, "path")?;
+            ok(crate::desktop::trash_file(path)?)
+        }
         "path_kinds" => {
             let paths: Vec<String> = arg(&args, "paths")?;
             ok(crate::desktop::path_kinds(paths))
@@ -649,6 +659,8 @@ pub const NAMES: &[&str] = &[
     "read_text_file",
     "file_stamp",
     "locate_file",
+    "resolve_file",
+    "trash_file",
     "path_kinds",
     "file_states",
     "media_paths",
@@ -684,6 +696,7 @@ pub const SPECIAL: &[&str] = &[
     "open_url",
     "pick_folder",
     "relaunch_app",
+    "reveal_path",
     "set_dock_badge",
     "set_escape_layer",
     "set_locale",

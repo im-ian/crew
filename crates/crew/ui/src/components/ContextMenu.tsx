@@ -7,6 +7,7 @@ export type MenuEntry =
       label: string;
       hint?: string;
       danger?: boolean;
+      disabled?: boolean;
       icon?: ReactNode;
       onClick: () => void;
     }
@@ -91,6 +92,7 @@ function MenuList({ items }: { items: MenuEntry[] }) {
             key={"act-" + i}
             type="button"
             className={item.danger ? "ctx-remove" : undefined}
+            disabled={item.disabled}
             onClick={item.onClick}
           >
             {item.icon ? <span className="ctx-ico">{item.icon}</span> : null}

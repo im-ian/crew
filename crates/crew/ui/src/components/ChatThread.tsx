@@ -15,6 +15,7 @@ import {
 } from "react";
 import { ARRIVE_MS, OPEN_SLACK_MS, playArrive, useArriving } from "../arrive";
 import { useLocale, useT } from "../LocaleContext";
+import { fileAttrs } from "../fileMenu";
 import { koAnd, koObject, koSubject } from "../koParticle";
 import { useBotLabel, useLabelGroups } from "../BotLabelContext";
 import type { MessageKey, TFn } from "../i18n";
@@ -3760,7 +3761,7 @@ function QuestionCard({
                 {files[qi]
                   .filter((f) => !f.image)
                   .map((f) => (
-                    <FileChip key={f.id} name={f.name} size={f.size} onOpen={() => showFile(f.path)} onRemove={() => removeFile(qi, f.id)} />
+                    <FileChip key={f.id} name={f.name} path={f.path} size={f.size} onOpen={() => showFile(f.path)} onRemove={() => removeFile(qi, f.id)} />
                   ))}
               </div>
             ) : null}
@@ -4516,6 +4517,7 @@ function FileGroup({ msgs, flashId }: { msgs: ChatMessage[]; flashId?: string | 
               className={"file-card-row" + (open ? " open" : "")}
               data-msg-id={m.id}
               title={target.path}
+              {...fileAttrs(target)}
               disabled={!files}
               onClick={() => files?.open(target, targets)}
             >

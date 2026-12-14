@@ -8137,6 +8137,7 @@ textarea.textin.skill-body {
   border-radius: var(--radius-sm);
 }
 .ctx button:hover { background: var(--chip); }
+.ctx button:disabled { color: var(--faint); background: transparent; cursor: default; }
 .ctx button[hidden] { display: none; }
 .ctx-remove { color: var(--blocked); }
 .ctx-sep {
@@ -11251,4 +11252,18 @@ textarea.answer-long {
   .acct-foot .acct-wait { flex: 1; }
   .acct-wait.is-late { max-width: none; text-align: left; }
   .acct-done .acct-pill { display: none; }
+}
+
+/* A file's menu and its Trash question open over everything, the picture
+   preview too. */
+.file-menu .ctx { z-index: 90; }
+.file-trash > .modal { z-index: 90; }
+.file-trash-path { overflow-wrap: anywhere; }
+/* A held finger is the menu's, not the system's callout or a text selection. */
+@media (pointer: coarse) {
+  [data-file] {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
 }

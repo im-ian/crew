@@ -31,6 +31,7 @@ import {
 } from "../icons";
 import { groupBots } from "../leadGroup";
 import { useLocale } from "../LocaleContext";
+import { FILE_TRASHED, fileAttrs } from "../fileMenu";
 import { mediaSrc } from "../markdown";
 import type { AgentInfo, ChatMessage, Group } from "../types";
 import { Avatar } from "./Avatar";
@@ -81,6 +82,11 @@ export function ArchivePane({
   const [pins, setPins] = useState<Set<string>>(new Set());
   const [states, setStates] = useState<Record<string, GithubState>>({});
   const [fileStates, setFileStates] = useState<Record<string, FileState>>({});
+  useEffect(() => {
+    const gone = (e: Event) => setFileStates((p) => ({ ...p, [(e as CustomEvent<string>).detail]: "missing" }));
+    window.addEventListener(FILE_TRASHED, gone);
+    return () => window.removeEventListener(FILE_TRASHED, gone);
+  }, []);
   const [preview, setPreview] = useState<{ shots: Shot[]; start: number; gen: number } | null>(null);
   const previewGen = useRef(0);
   const [own, setOwn] = useState<readonly ChatMessage[]>([]);
@@ -211,6 +217,7 @@ export function ArchivePane({
         key={item.key}
         className={"archive-item" + (gone ? " is-missing" : "")}
         title={item.url ?? item.path}
+        {...fileAttrs(item.path ? { path: item.path } : null)}
         onDoubleClick={() => {
           if (!gone && !blocked && previewKind(item)) openPreview(item);
         }}
@@ -316,6 +323,7 @@ export function ArchivePane({
                 type="button"
                 className="archive-shot"
                 title={gone ? `${t("archive.gone")}\n${item.path}` : item.path}
+                {...fileAttrs(item.path ? { path: item.path } : null)}
                 aria-label={gone ? `${item.title} · ${t("archive.gone")}` : item.title}
                 onClick={() => (gone || blocked ? onJump(item.agent, item.msgId) : openPreview(item))}
                 onDoubleClick={(e) => {

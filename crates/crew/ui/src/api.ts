@@ -459,6 +459,11 @@ export const api = {
   peekPendingFocus: () => invoke<FocusTarget | null>("peek_pending_focus"),
   takePendingFocus: () => invoke<FocusTarget | null>("take_pending_focus"),
   openPath: (path: string) => invoke<void>("open_path", { path }),
+  /** Where a file is, and whether it may be shown, for its menu. */
+  resolveFile: (path: string, near?: { base?: string; rel?: string }) =>
+    invoke<{ path: string; state: FileState }>("resolve_file", { path, base: near?.base ?? null, rel: near?.rel ?? null }),
+  revealPath: (path: string) => invoke<void>("reveal_path", { path }),
+  trashFile: (path: string) => invoke<void>("trash_file", { path }),
   readTextFile: (path: string, near?: { base: string; rel: string }) =>
     invoke<TextFile>("read_text_file", { path, base: near?.base ?? null, rel: near?.rel ?? null }),
   /** Where a file a bot wrote as `rel` may be, when it is not under `base`. */
