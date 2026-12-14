@@ -5296,6 +5296,11 @@ html:has(.img-preview.has-composer) .chat-split > .composer:not(.split-standin) 
   z-index: 85;
   background: transparent;
 }
+/* An unsent attachment has nothing to reply to. The bar stays in place, covered,
+   so the picture fills the screen and the thumbnails do not show through the scrim. */
+html:has(.img-preview.no-reply) .chat-split > .composer:not(.split-standin) {
+  visibility: hidden;
+}
 /* On a computer it also moves to the window's middle, the axis the tools,
    the picture and its name are on, at the width it had (read by MediaPreview
    before it moves; a split half's narrow bar gets a readable 480px), and no
@@ -5315,7 +5320,7 @@ html:has(.img-preview.has-composer) .chat-split > .composer:not(.split-standin) 
 html:has(.img-preview.has-composer) :is(.mention-menu, .plus-menu) {
   z-index: 90;
 }
-/* Rotate, fit, a gap, then copy, save, open outside, and close. The count sits in the gap when there are several. */
+/* Rotate, fit, select, a gap, then copy, save, open outside, and close. The count sits in the gap when there are several. */
 .img-preview-bar {
   grid-row: 1;
   position: relative;
@@ -5356,6 +5361,9 @@ html:has(.img-preview.has-composer) :is(.mention-menu, .plus-menu) {
 .img-preview-bar button:disabled {
   opacity: 0.4;
   cursor: default;
+}
+.img-preview-bar button.is-on {
+  background: rgba(255, 255, 255, 0.22);
 }
 .img-preview-gap {
   width: 1px;
@@ -5434,9 +5442,18 @@ html:has(.img-preview.has-composer) :is(.mention-menu, .plus-menu) {
   border-radius: 12px;
   box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
   cursor: zoom-in;
+}
+/* The frame carries the zoom, the pan and the turn, so a drawn box stays on
+   the pixels it was dragged over. */
+.img-preview-frame {
+  position: relative;
+  display: grid;
   transform-origin: center;
   transition: transform 0.16s var(--ease-out);
   will-change: transform;
+}
+.img-preview-frame > img {
+  grid-area: 1 / 1;
 }
 /* A quarter turn swaps the box the picture is fitted into, so a landscape shot stands up inside the window. */
 .img-preview img.is-turned {
@@ -5444,7 +5461,40 @@ html:has(.img-preview.has-composer) :is(.mention-menu, .plus-menu) {
   max-height: min(1100px, 100cqw);
 }
 .img-preview img.is-zoomed { cursor: grab; }
-.img-preview.is-live img { transition: none; }
+.img-preview.is-live .img-preview-frame { transition: none; }
+.img-preview.is-selecting .img-preview-frame,
+.img-preview.is-selecting .img-preview-frame img { cursor: crosshair; }
+.img-region {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid #3b82f6;
+  pointer-events: none;
+}
+.img-region-n {
+  position: absolute;
+  top: 0;
+  right: 0;
+  transform: translate(50%, -50%);
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: #3b82f6;
+  color: #fff;
+  font: 700 12px/22px sans-serif;
+  font-variant-numeric: tabular-nums;
+  display: grid;
+  place-items: center;
+  pointer-events: auto;
+  cursor: pointer;
+}
+/* The circle stays small. The press reaches a finger. */
+.img-region-n::after {
+  content: "";
+  position: absolute;
+  inset: -11px;
+}
 .img-preview.is-live img.is-zoomed:active { cursor: grabbing; }
 /* Space held over a zoomed picture: the whole window is a hand. */
 .img-preview.is-space.is-zoomed,

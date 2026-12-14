@@ -1,0 +1,306 @@
+/**
+ * @vitest-environment happy-dom
+ */
+import { act, useState, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { api } from "../api";
+import { translate } from "../i18n";
+import { previewMark, previewSubject, setPreviewMark, setPreviewSubject } from "../previewNote";
+import { regionNote } from "../pictureRegions";
+import { wrapPictureReply } from "../reply";
+import type { AgentInfo } from "../types";
+import { Composer } from "./Composer";
+import { MediaPreview } from "./MediaPreview";
+
+vi.mock("../clipboard", () => ({
+  writeClipboardImage: vi.fn(async () => {}),
+  canWriteClipboardImage: () => true,
+}));
+vi.mock("../transport", async (real) => ({
+  ...(await real<typeof import("../transport")>()),
+  fileSrc: (path: string) => `asset://localhost${path}`,
+}));
+vi.mock("../LocaleContext", () => {
+  const t = (key: Parameters<typeof translate>[1], vars?: Parameters<typeof translate>[2]) =>
+    translate("ko", key, vars);
+  return { useLocale: () => ({ locale: "ko", t }), useT: () => t };
+});
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const PATH = "/Users/me/a.png";
+const NOTE = "1번은 제목";
+const bots = [{ id: "a", name: "개발자", status: "idle", cmd: [], cwd: "", routines: [] } as unknown as AgentInfo];
+
+let root: Root | undefined;
+let host: HTMLDivElement | undefined;
+
+function mount(node: ReactNode) {
+  host = document.createElement("div");
+  host.id = "root";
+  document.body.appendChild(host);
+  root = createRoot(host);
+  act(() => root?.render(node));
+}
+
+function rect(width: number, height: number): DOMRect {
+  return {
+    x: 0,
+    y: 0,
+    top: 0,
+    left: 0,
+    right: width,
+    bottom: height,
+    width,
+    height,
+    toJSON() {
+      return {};
+    },
+  } as DOMRect;
+}
+
+function bar(top: number, bottom: number): DOMRect {
+  return { ...rect(800, bottom - top), y: top, top, bottom } as DOMRect;
+}
+
+afterEach(() => {
+  act(() => root?.unmount());
+  host?.remove();
+  root = undefined;
+  host = undefined;
+  document.body.innerHTML = "";
+  setPreviewSubject(null);
+  setPreviewMark(null);
+  vi.restoreAllMocks();
+});
+
+function shot(path = PATH) {
+  return { src: "/a.png", alt: "a.png", kind: "image" as const, path };
+}
+
+/** A composer tall enough that an open picture would lift it. */
+function withBar(node: ReactNode) {
+  host = document.createElement("div");
+  host.id = "root";
+  const split = document.createElement("div");
+  split.className = "chat-split";
+  const composer = document.createElement("form");
+  composer.className = "composer";
+  split.appendChild(composer);
+  const mountPoint = document.createElement("div");
+  host.append(split, mountPoint);
+  document.body.appendChild(host);
+  vi.spyOn(composer, "getBoundingClientRect").mockReturnValue(bar(700, 800));
+  root = createRoot(mountPoint);
+  act(() => root?.render(node));
+}
+
+async function loadPicture() {
+  const img = document.querySelector<HTMLImageElement>(".img-preview-frame img");
+  if (!img) throw new Error("no picture");
+  Object.defineProperty(img, "naturalWidth", { configurable: true, value: 400 });
+  Object.defineProperty(img, "naturalHeight", { configurable: true, value: 200 });
+  img.getBoundingClientRect = () => rect(200, 100);
+  await act(async () => {
+    img.dispatchEvent(new Event("load"));
+  });
+  return img;
+}
+
+function pointer(el: Element, type: string, x: number, y: number) {
+  act(() => {
+    el.dispatchEvent(
+      new PointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 1, button: 0 }),
+    );
+  });
+}
+
+function drag(from: [number, number], to: [number, number]) {
+  const frame = document.querySelector(".img-preview-frame");
+  if (!frame) throw new Error("no frame");
+  pointer(frame, "pointerdown", from[0], from[1]);
+  pointer(frame, "pointermove", to[0], to[1]);
+  pointer(frame, "pointerup", to[0], to[1]);
+}
+
+function labels() {
+  return [...document.querySelectorAll(".img-region button")].map((b) => b.textContent);
+}
+
+describe("regions on a picture", () => {
+  it("numbers each drag, and renumbers when a number is removed", async () => {
+    mount(<MediaPreview shots={[shot()]} start={0} onClose={() => {}} />);
+    await loadPicture();
+    const select = document.querySelector<HTMLButtonElement>("[aria-label='선택']");
+    expect(select?.getAttribute("aria-pressed")).toBe("false");
+    act(() => select?.click());
+    expect(select?.getAttribute("aria-pressed")).toBe("true");
+    expect(document.querySelector(".img-preview")?.classList.contains("is-selecting")).toBe(true);
+    drag([10, 10], [110, 60]);
+    expect(labels()).toEqual(["1"]);
+    drag([20, 20], [80, 70]);
+    expect(labels()).toEqual(["1", "2"]);
+    const first = document.querySelector<HTMLButtonElement>("[aria-label='1번 영역 지우기']");
+    act(() => first?.click());
+    expect(labels()).toEqual(["1"]);
+    expect(document.querySelector("[aria-label='2번 영역 지우기']")).toBeNull();
+  });
+
+  it("sends the boxes and a marked copy with the note, and the same note when there are no boxes", async () => {
+    const save = vi.spyOn(api, "saveUpload").mockResolvedValue("/tmp/uploads/marked.png");
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      drawImage() {},
+      strokeRect() {},
+      beginPath() {},
+      arc() {},
+      fill() {},
+      fillText() {},
+      lineWidth: 0,
+      strokeStyle: "",
+      fillStyle: "",
+      font: "",
+      textAlign: "left",
+      textBaseline: "alphabetic",
+      lineJoin: "miter",
+    } as unknown as CanvasRenderingContext2D);
+    vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,a");
+    const sent: string[] = [];
+    function Chat() {
+      const [open, setOpen] = useState(true);
+      return (
+        <>
+          <Composer
+            agents={bots}
+            selected="a"
+            selectedKind="agent"
+            placeholder="메시지"
+            onSend={async (raw) => {
+              sent.push(raw);
+              return true;
+            }}
+          />
+          {open ? (
+            <MediaPreview shots={[shot()]} start={0} onClose={() => setOpen(false)} />
+          ) : null}
+        </>
+      );
+    }
+    mount(<Chat />);
+    await loadPicture();
+    act(() => document.querySelector<HTMLButtonElement>("[aria-label='선택']")?.click());
+    drag([10, 10], [110, 60]);
+    const box = document.querySelector<HTMLElement>(".composer-input")!;
+    act(() => {
+      box.textContent = NOTE;
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>("button[type='submit']")!.click();
+    });
+    const note = regionNote(400, 200, [{ x: 20, y: 20, w: 200, h: 100 }], "/tmp/uploads/marked.png");
+    expect(sent).toEqual([wrapPictureReply(NOTE, PATH, note)]);
+    expect(save).toHaveBeenCalled();
+    expect(document.querySelector(".img-preview")).toBeNull();
+    expect(previewMark()).toBeNull();
+
+    sent.length = 0;
+    save.mockClear();
+    function Plain() {
+      const [open, setOpen] = useState(true);
+      return (
+        <>
+          <Composer
+            agents={bots}
+            selected="a"
+            selectedKind="agent"
+            placeholder="메시지"
+            onSend={async (raw) => {
+              sent.push(raw);
+              return true;
+            }}
+          />
+          {open ? <MediaPreview shots={[shot()]} start={0} onClose={() => setOpen(false)} /> : null}
+        </>
+      );
+    }
+    act(() => root?.render(<Plain />));
+    const again = document.querySelector<HTMLElement>(".composer-input")!;
+    act(() => {
+      again.textContent = NOTE;
+      again.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>("button[type='submit']")!.click();
+    });
+    expect(sent).toEqual([wrapPictureReply(NOTE, PATH)]);
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("leaves the picture up when the marked copy cannot be saved", async () => {
+    vi.spyOn(api, "saveUpload").mockRejectedValue(new Error("disk"));
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      drawImage() {},
+      strokeRect() {},
+      beginPath() {},
+      arc() {},
+      fill() {},
+      fillText() {},
+      lineWidth: 0,
+      strokeStyle: "",
+      fillStyle: "",
+      font: "",
+      textAlign: "left",
+      textBaseline: "alphabetic",
+      lineJoin: "miter",
+    } as unknown as CanvasRenderingContext2D);
+    vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,a");
+    const onSend = vi.fn(async () => true);
+    function Chat() {
+      return (
+        <>
+          <Composer agents={bots} selected="a" selectedKind="agent" placeholder="메시지" onSend={onSend} />
+          <MediaPreview shots={[shot()]} start={0} onClose={() => {}} />
+        </>
+      );
+    }
+    mount(<Chat />);
+    await loadPicture();
+    act(() => document.querySelector<HTMLButtonElement>("[aria-label='선택']")?.click());
+    drag([10, 10], [110, 60]);
+    const box = document.querySelector<HTMLElement>(".composer-input")!;
+    act(() => {
+      box.textContent = NOTE;
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>("button[type='submit']")!.click();
+    });
+    expect(onSend).not.toHaveBeenCalled();
+    expect(document.querySelector(".img-preview")).not.toBeNull();
+    expect(labels()).toEqual(["1"]);
+    expect(box.textContent).toContain(NOTE);
+  });
+});
+
+describe("whose picture it is", () => {
+  it("hides the reply bar and Select for an unsent attachment", () => {
+    withBar(<MediaPreview shots={[shot()]} start={0} onClose={() => {}} reply={false} />);
+    const preview = document.querySelector(".img-preview") as HTMLElement;
+    expect(preview.classList.contains("has-composer")).toBe(false);
+    expect(preview.classList.contains("no-reply")).toBe(true);
+    expect(preview.style.getPropertyValue("--preview-composer")).toBe("");
+    expect(document.querySelector("[aria-label='선택']")).toBeNull();
+    expect(previewSubject()).toBeNull();
+  });
+
+  it("keeps the reply bar and Select for a picture a bot sent", () => {
+    withBar(<MediaPreview shots={[shot()]} start={0} onClose={() => {}} />);
+    const preview = document.querySelector(".img-preview") as HTMLElement;
+    expect(preview.classList.contains("has-composer")).toBe(true);
+    expect(preview.classList.contains("no-reply")).toBe(false);
+    expect(preview.style.getPropertyValue("--preview-composer")).toBe("100px");
+    expect(document.querySelector("[aria-label='선택']")).not.toBeNull();
+    expect(previewSubject()?.ref).toBe(PATH);
+  });
+});

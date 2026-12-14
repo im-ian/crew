@@ -79,7 +79,7 @@ export function AttachPhotos({
         ))}
       </div>
       {index >= 0 ? (
-        <MediaPreview shots={shots} start={index} onClose={() => setOpenId(null)} />
+        <MediaPreview shots={shots} start={index} onClose={() => setOpenId(null)} reply={false} />
       ) : null}
     </>
   );

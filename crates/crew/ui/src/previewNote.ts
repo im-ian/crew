@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import type { PictureRegion } from "./pictureRegions";
 
 /**
  * What the picture preview is showing, for the chat bar under it. While a
@@ -16,6 +17,25 @@ let current: PreviewSubject | null = null;
 let generation = 0;
 const listeners = new Set<() => void>();
 const closers = new Set<() => void>();
+
+/** Boxes the user drew on the open picture, and how to save a copy with them drawn. */
+export type PreviewMark = {
+  width: number;
+  height: number;
+  regions: PictureRegion[];
+  save: () => Promise<string>;
+};
+
+let mark: PreviewMark | null = null;
+
+export function setPreviewMark(next: PreviewMark | null): void {
+  mark = next;
+}
+
+/** The open picture's boxes, read when a note is sent. Null when there are none. */
+export function previewMark(): PreviewMark | null {
+  return mark;
+}
 
 export function setPreviewSubject(next: PreviewSubject | null): void {
   const name = next?.name.trim() ?? "";

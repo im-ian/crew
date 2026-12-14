@@ -10,7 +10,8 @@ import { sendSteers, type Delivery } from "../deliveryPref";
 import { composerAfterSend } from "../sendGate";
 import { stepQueuePick } from "../queuePick";
 import { oneLine, PICTURE_FROM, pictureQuote, withReply, type ReplyTarget } from "../reply";
-import { closePreview, openPreview, previewClosesOnSend, usePreviewNote } from "../previewNote";
+import { closePreview, openPreview, previewClosesOnSend, previewMark, usePreviewNote } from "../previewNote";
+import { regionNote } from "../pictureRegions";
 import { PictureQuote } from "./PictureQuote";
 import { caretClientPoint, type CaretPoint } from "../caretPoint";
 import { droppedAttaches, type PathKind } from "../dropAttach";
@@ -744,8 +745,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
         // A note typed under an open picture is about that picture. The
         // picture is not attached: the quote tells the bot which one.
         const looking = openPreview();
-        raw = withReply(raw, reply, looking, !!editing);
         if (editing) {
+          raw = withReply(raw, reply, looking, true);
           const { id, was } = editing;
           const result = await onEdit?.(id, raw);
           // Dropped, or another edit opened, while this one saved.
@@ -786,6 +787,21 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
           steerNow = true;
           queueMicrotask(focusEditor);
         }
+        // Boxes drawn on the open picture go with the note: their pixels, and
+        // a copy that has them drawn on. Saving that copy is part of sending.
+        // A failure leaves the note in the bar and the picture open.
+        let note = "";
+        if (!reply && looking && !raw.startsWith("/")) {
+          const mark = previewMark();
+          if (mark && mark.regions.length) {
+            try {
+              note = regionNote(mark.width, mark.height, mark.regions, await mark.save());
+            } catch {
+              return;
+            }
+          }
+        }
+        raw = withReply(raw, reply, looking, false, note);
         const key = chatKey;
         const snapshot: Draft = {
           html: el.innerHTML,

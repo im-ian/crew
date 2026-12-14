@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { regionNote } from "./pictureRegions";
 import { oneLine, pictureId, pictureQuote, plainText, replyBody, splitReply, withReply, wrapPictureReply, wrapReply } from "./reply";
 
 describe("oneLine", () => {
@@ -110,6 +111,17 @@ describe("a reply to a picture", () => {
     expect(body).toBe("이 부분 고쳐 줘");
     expect(reply?.from).toBe("picture");
     expect(reply?.snippet).toBe(path);
+  });
+
+  it("adds the drawn boxes after the quote, and leaves the message alone when there are none", () => {
+    const path = "/a.png";
+    const plain = withReply("1번은 제목", null, { ref: path }, false);
+    expect(plain).toBe(wrapPictureReply("1번은 제목", path));
+    const note = regionNote(400, 200, [{ x: 10, y: 20, w: 30, h: 40 }], "/tmp/marked.png");
+    const raw = withReply("1번은 제목", null, { ref: path }, false, note);
+    expect(splitReply(raw).reply?.snippet).toBe(path);
+    expect(splitReply(raw).body).toBe(`${note}\n\n1번은 제목`);
+    expect(withReply("1번은 제목", null, { ref: path }, false, "  ")).toBe(plain);
   });
 
   it("gives the same id to the same picture and another to another", () => {

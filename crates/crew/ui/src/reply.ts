@@ -101,11 +101,13 @@ export function pictureId(ref: string): string {
  * reference on one line, as it is (a path, a link, or its name), not a
  * summary: the bot reads it to find the file, and the picture is not attached.
  */
-export function wrapPictureReply(body: string, ref: string): string {
+export function wrapPictureReply(body: string, ref: string, regions = ""): string {
   const { body: inner } = splitReply(body);
   const line = ref.replace(/\s+/g, " ").trim();
   if (!line) return inner;
-  return `[crew reply:${pictureId(line)} from:${PICTURE_FROM}]\n${line}\n\n${inner}`;
+  const note = regions.trim();
+  const text = note && inner ? `${note}\n\n${inner}` : note || inner;
+  return `[crew reply:${pictureId(line)} from:${PICTURE_FROM}]\n${line}\n\n${text}`;
 }
 
 /**
@@ -118,13 +120,14 @@ export function withReply(
   reply: ReplyTarget | null,
   looking: { ref: string } | null,
   editing: boolean,
+  regions = "",
 ): string {
   if (reply) {
     return reply.from === PICTURE_FROM
       ? wrapPictureReply(raw, reply.text)
       : wrapReply(raw, { id: reply.id, from: reply.from, snippet: reply.text });
   }
-  if (looking && !editing && !raw.startsWith("/")) return wrapPictureReply(raw, looking.ref);
+  if (looking && !editing && !raw.startsWith("/")) return wrapPictureReply(raw, looking.ref, regions);
   return raw;
 }
 
