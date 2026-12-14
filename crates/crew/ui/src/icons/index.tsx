@@ -823,6 +823,17 @@ export function Minus(props: Props) {
   );
 }
 
+/** Lucide `type`: the drawing pad's text tool. */
+export function Type(props: Props) {
+  return (
+    <Icon {...props}>
+      <path d="M12 4v16" />
+      <path d="M4 7V5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v2" />
+      <path d="M9 20h6" />
+    </Icon>
+  );
+}
+
 /** Lucide `square`: a box on the drawing pad. */
 export function Square(props: Props) {
   return (
