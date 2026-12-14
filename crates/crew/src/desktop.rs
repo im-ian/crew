@@ -1743,6 +1743,24 @@ pub(crate) fn clear_pins(agent: String) -> Result<(), String> {
     crate::pins::clear(&agent)
 }
 
+/// A bot's marks on its replies and the lessons drawn from them.
+#[tauri::command(async)]
+pub(crate) fn feedback_get(agent: String) -> crate::feedback::BotFeedback {
+    crate::feedback::get(&agent)
+}
+
+/// Leaves, changes or (`up: null`) takes back the mark on one reply.
+#[tauri::command(async)]
+pub(crate) fn feedback_rate(
+    agent: String,
+    id: String,
+    up: Option<bool>,
+    reason: Option<String>,
+    quote: Option<String>,
+) -> Result<crate::feedback::BotFeedback, String> {
+    crate::feedback::rate(&agent, &id, up, reason.as_deref().unwrap_or(""), quote.as_deref().unwrap_or(""))
+}
+
 /// How far each chat has been read, on any device, by chat key.
 #[tauri::command(async)]
 pub(crate) fn get_read_marks() -> crate::read_marks::Marks {
@@ -2126,6 +2144,8 @@ pub fn run() -> anyhow::Result<()> {
             get_pins,
             set_pin,
             clear_pins,
+            feedback_get,
+            feedback_rate,
             get_read_marks,
             mark_read,
             set_dock_badge,

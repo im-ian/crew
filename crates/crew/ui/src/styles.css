@@ -3046,6 +3046,142 @@ button.sys-note:focus-visible {
 .copy-btn:focus-visible {
   opacity: 1;
 }
+/* 👍 👎 at the end of a bot reply's chip. Solid in both states: faint until
+   pressed, then green or red (docs/icons.md). */
+.rate-sep {
+  flex: none;
+  width: 1px;
+  height: 12px;
+  margin: 0 3px;
+  background: var(--line);
+}
+.copy-btn.rate-btn.up-on { color: var(--idle); }
+.copy-btn.rate-btn.down-on { color: var(--blocked); }
+/* What stays on the balloon's corner once a thumb is pressed, hover or not. */
+.rate-mark {
+  position: absolute;
+  right: -6px;
+  bottom: -8px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  min-width: 20px;
+  max-width: 160px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--bg);
+  box-shadow: 0 0 0 1px var(--line);
+  color: var(--idle);
+  font: inherit;
+  font-size: var(--text-xs);
+  line-height: 1;
+}
+.rate-mark svg { flex: none; }
+.rate-mark.down { color: var(--blocked); cursor: pointer; }
+.rate-mark.down:hover { background: var(--hover); }
+.rate-mark-why {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* "What was off?" under the balloon a 👎 went on. */
+.rate-pop {
+  position: absolute;
+  top: calc(100% + 14px);
+  left: 0;
+  z-index: 6;
+  width: min(300px, 100cqw - 42px);
+  padding: var(--space-12);
+  border-radius: var(--radius-lg);
+  background: var(--menu);
+  box-shadow: var(--shadow);
+  color: var(--ink);
+}
+.rate-pop h4 {
+  margin: 0 0 2px;
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+.rate-sub {
+  margin: 0 0 var(--space-10);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+.rate-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: var(--space-8);
+}
+.rate-chip {
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--input-bg);
+  box-shadow: inset 0 0 0 1px var(--input-line);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+.rate-chip:hover { background: var(--field-hover); }
+.rate-chip.on {
+  background: color-mix(in srgb, var(--blocked) 14%, var(--input-bg));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--blocked) 45%, transparent);
+}
+.textin.rate-note { width: 100%; }
+.rate-count {
+  margin-top: 3px;
+  color: var(--faint);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.actions.rate-actions { margin-top: var(--space-8); gap: 6px; }
+.rate-pop .rate-actions button {
+  padding: 5px var(--space-12);
+  font-size: var(--text-sm);
+}
+.rate-sheet .rate-chip { height: 34px; padding: 0 14px; font-size: var(--text-md); }
+.rate-sheet .actions.rate-actions { margin-top: var(--space-16); }
+.rate-sheet .rate-actions button { flex: 1; }
+/* "Feedback taken back · Undo", over the bottom of the window. */
+.rate-toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(96px + env(safe-area-inset-bottom, 0px));
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: var(--space-10);
+  height: 34px;
+  padding: 0 6px 0 14px;
+  border-radius: var(--radius-pill);
+  background: var(--menu);
+  box-shadow: var(--shadow);
+  color: var(--ink);
+  font-size: var(--text-md);
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+.rate-toast button {
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--field);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
 /* The message a reply answers, at the top of the reply's balloon: who it went
    to, then up to two lines of its words a step smaller and fainter than the
    reply, and a faint rule across the balloon before the reply. Colours come

@@ -99,6 +99,8 @@
     "allow-get-pins",
     "allow-set-pin",
     "allow-clear-pins",
+    "allow-feedback-get",
+    "allow-feedback-rate",
     "allow-get-read-marks",
     "allow-mark-read",
     "allow-set-dock-badge",

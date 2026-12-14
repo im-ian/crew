@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { PairGate } from "./components/PairGate";
 import { LocaleProvider } from "./LocaleContext";
+import { FeedbackToast } from "./components/Feedback";
 import { installAppZoom } from "./appZoom";
 import { api } from "./api";
 import { watchAway } from "./away";
@@ -64,6 +65,7 @@ void loadHomeDir().finally(() =>
         ) : (
           <App />
         )}
+        <FeedbackToast />
       </LocaleProvider>
     </StrictMode>,
   ),

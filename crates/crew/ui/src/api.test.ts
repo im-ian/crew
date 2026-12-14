@@ -244,4 +244,16 @@ describe("archive commands", () => {
       ["file_states", { paths: ["/a"] }],
     ]);
   });
+
+  it("leaves and takes back feedback by the daemon's names", async () => {
+    mocks.invoke.mockResolvedValue({ marks: [] });
+    await api.feedbackGet("bot-a");
+    await api.feedbackRate("bot-a", "m1", false, "틀렸어요", "The fix is…");
+    await api.feedbackRate("bot-a", "m1", null, "", "");
+    expect(mocks.invoke.mock.calls.slice(-3)).toEqual([
+      ["feedback_get", { agent: "bot-a" }],
+      ["feedback_rate", { agent: "bot-a", id: "m1", up: false, reason: "틀렸어요", quote: "The fix is…" }],
+      ["feedback_rate", { agent: "bot-a", id: "m1", up: null, reason: "", quote: "" }],
+    ]);
+  });
 });

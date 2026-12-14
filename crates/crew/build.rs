@@ -97,6 +97,8 @@ fn main() {
             "get_pins",
             "set_pin",
             "clear_pins",
+            "feedback_get",
+            "feedback_rate",
             "get_read_marks",
             "mark_read",
             "set_dock_badge",

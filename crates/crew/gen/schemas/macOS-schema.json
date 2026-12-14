@@ -285,6 +285,18 @@
           "markdownDescription": "Enables the edit_routine command without any pre-configured scope."
         },
         {
+          "description": "Enables the feedback_get command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-feedback-get",
+          "markdownDescription": "Enables the feedback_get command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the feedback_rate command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-feedback-rate",
+          "markdownDescription": "Enables the feedback_rate command without any pre-configured scope."
+        },
+        {
           "description": "Enables the file_stamp command without any pre-configured scope.",
           "type": "string",
           "const": "allow-file-stamp",
@@ -651,10 +663,22 @@
           "markdownDescription": "Enables the reset_agent command without any pre-configured scope."
         },
         {
+          "description": "Enables the resolve_file command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-resolve-file",
+          "markdownDescription": "Enables the resolve_file command without any pre-configured scope."
+        },
+        {
           "description": "Enables the restore_group command without any pre-configured scope.",
           "type": "string",
           "const": "allow-restore-group",
           "markdownDescription": "Enables the restore_group command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the reveal_path command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-reveal-path",
+          "markdownDescription": "Enables the reveal_path command without any pre-configured scope."
         },
         {
           "description": "Enables the run_routine command without any pre-configured scope.",
@@ -885,6 +909,12 @@
           "markdownDescription": "Enables the tell_message command without any pre-configured scope."
         },
         {
+          "description": "Enables the trash_file command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-trash-file",
+          "markdownDescription": "Enables the trash_file command without any pre-configured scope."
+        },
+        {
           "description": "Enables the undo_answer command without any pre-configured scope.",
           "type": "string",
           "const": "allow-undo-answer",
@@ -997,6 +1027,18 @@
           "type": "string",
           "const": "deny-edit-routine",
           "markdownDescription": "Denies the edit_routine command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the feedback_get command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-feedback-get",
+          "markdownDescription": "Denies the feedback_get command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the feedback_rate command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-feedback-rate",
+          "markdownDescription": "Denies the feedback_rate command without any pre-configured scope."
         },
         {
           "description": "Denies the file_stamp command without any pre-configured scope.",
@@ -1365,10 +1407,22 @@
           "markdownDescription": "Denies the reset_agent command without any pre-configured scope."
         },
         {
+          "description": "Denies the resolve_file command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-resolve-file",
+          "markdownDescription": "Denies the resolve_file command without any pre-configured scope."
+        },
+        {
           "description": "Denies the restore_group command without any pre-configured scope.",
           "type": "string",
           "const": "deny-restore-group",
           "markdownDescription": "Denies the restore_group command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the reveal_path command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-reveal-path",
+          "markdownDescription": "Denies the reveal_path command without any pre-configured scope."
         },
         {
           "description": "Denies the run_routine command without any pre-configured scope.",
@@ -1597,6 +1651,12 @@
           "type": "string",
           "const": "deny-tell-message",
           "markdownDescription": "Denies the tell_message command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the trash_file command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-trash-file",
+          "markdownDescription": "Denies the trash_file command without any pre-configured scope."
         },
         {
           "description": "Denies the undo_answer command without any pre-configured scope.",

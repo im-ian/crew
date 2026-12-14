@@ -36,6 +36,7 @@ mod nl_routine;
 mod notify;
 mod paths;
 mod pins;
+mod feedback;
 mod protocol;
 mod read_marks;
 mod pty_agent;
