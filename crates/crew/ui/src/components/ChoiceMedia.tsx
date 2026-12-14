@@ -3,6 +3,7 @@ import { api } from "../api";
 import { fileExt } from "../answerFiles";
 import { byteSize, hasCopy, isTall, missingNote } from "../askImages";
 import { useT } from "../LocaleContext";
+import { fileAttrs } from "../fileMenu";
 import { fileSrc } from "../transport";
 import type { ChoiceImage, ChoiceQuestion } from "../types";
 import { ExternalLink, ImageOff, Maximize2, X } from "../icons";
@@ -192,12 +193,15 @@ export function ChoiceImages({
  */
 export function FileChip({
   name,
+  path,
   size,
   onOpen,
   onRemove,
   gone = false,
 }: {
   name: string;
+  /** Where the file is, for its right-click menu. */
+  path?: string;
   size?: number | null;
   onOpen?: () => void;
   onRemove?: () => void;
@@ -205,7 +209,7 @@ export function FileChip({
 }) {
   const t = useT();
   return (
-    <div className={"attach-chip choice-file-chip" + (gone ? " is-gone" : "")}>
+    <div className={"attach-chip choice-file-chip" + (gone ? " is-gone" : "")} {...fileAttrs(path ? { path } : null)}>
       <button type="button" className="choice-file-open" disabled={gone || !onOpen} title={name} onClick={onOpen}>
         <span className="attach-file">{fileExt(name)}</span>
         <span className="choice-file-text">

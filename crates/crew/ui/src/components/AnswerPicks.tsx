@@ -305,7 +305,7 @@ export function FileField({
       {files.length ? (
         <div className="attach-row answer-files">
           {files.map((f) => (
-            <FileChip key={f.id} name={f.name} size={f.size} onOpen={onOpen ? () => onOpen(f.path) : undefined} onRemove={disabled ? undefined : () => remove(f.id)} />
+            <FileChip key={f.id} name={f.name} path={f.path} size={f.size} onOpen={onOpen ? () => onOpen(f.path) : undefined} onRemove={disabled ? undefined : () => remove(f.id)} />
           ))}
         </div>
       ) : null}

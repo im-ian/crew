@@ -70,6 +70,7 @@ import type { TFn } from "./i18n";
 import { jumpTarget } from "./island";
 import { focusComposerOnTab, isTypingTarget, shortcutId, tabPlace } from "./shortcuts";
 import { fileViewTakesKey } from "./fileFind";
+import { FileMenu } from "./components/FileMenu";
 import { isWeb } from "./web";
 import { onOpenChat } from "./webPush";
 import { popoverIsOpen } from "./usePopover";
@@ -1355,6 +1356,12 @@ export function App() {
             unsplit();
           },
         })}
+      />
+      <FileMenu
+        openFile={openFile}
+        attach={() => (composerRef.current ? (path) => composerRef.current?.attachPaths([path]) : null)}
+        notify={(text, tone) => crew.showToast(text, tone, tone === "ok")}
+        onOpen={() => crew.hideCtx()}
       />
       <SettingsPane
         open={settingsOpen}

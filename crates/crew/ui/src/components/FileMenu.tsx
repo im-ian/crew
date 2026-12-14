@@ -1,0 +1,185 @@
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { api, type FileState } from "../api";
+import { FILE_TRASHED, fileAt, fileMenuItems, folderOf } from "../fileMenu";
+import { opensInPanel, type FileTarget } from "../fileRef";
+import { expandHome } from "../homeDir";
+import { useT } from "../LocaleContext";
+import { fileSrc } from "../transport";
+import { isWeb } from "../web";
+import { ContextMenu } from "./ContextMenu";
+import { copyText } from "./CopyButton";
+import { fileMedia, splitFilePath } from "./FileView";
+import { Modal } from "./Modal";
+
+type Menu = { x: number; y: number; target: FileTarget; state: FileState; inComposer: boolean };
+
+/**
+ * The menu every file in the app opens: a right click, or a held finger on a
+ * phone, on an element marked with `fileAttrs`. Moving to the Trash asks first.
+ */
+export function FileMenu({
+  openFile,
+  attach,
+  notify,
+  onOpen,
+}: {
+  /** Shows a file beside the chat. */
+  openFile: (target: FileTarget) => void;
+  /** Attaches a path to the open chat's box; null when there is no box. */
+  attach: () => ((path: string) => void) | null;
+  notify: (text: string, tone: "ok" | "error") => void;
+  /** Another menu that is up gives way. */
+  onOpen?: () => void;
+}) {
+  const t = useT();
+  const [menu, setMenu] = useState<Menu | null>(null);
+  const [trashing, setTrashing] = useState<string | null>(null);
+  const asked = useRef(0);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const opened = useRef(onOpen);
+  opened.current = onOpen;
+
+  useEffect(() => {
+    function onMenu(e: MouseEvent) {
+      const target = fileAt(e.target);
+      const seq = ++asked.current;
+      if (!target) return setMenu(null);
+      e.preventDefault();
+      // Not the menu of the row around it too.
+      e.stopPropagation();
+      opened.current?.();
+      const { clientX: x, clientY: y } = e;
+      // A file already waiting in the chat box is not attached again.
+      const inComposer = e.target instanceof Element && !!e.target.closest(".composer, .choice-card");
+      const written = expandHome(target.path);
+      void api
+        .resolveFile(written, target)
+        .catch(() => ({ path: written, state: "missing" as const }))
+        .then((found) => {
+          // A later press asked for another menu.
+          if (seq === asked.current) setMenu({ x, y, inComposer, target: { ...target, path: found.path }, state: found.state });
+        });
+    }
+    document.addEventListener("contextmenu", onMenu, true);
+    return () => document.removeEventListener("contextmenu", onMenu, true);
+  }, []);
+
+  // What Escape takes down. It listens from the start of the app, so a layer
+  // opened later (the picture preview, a sheet) does not take the key first.
+  const up = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || !up.current) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      up.current();
+    };
+    window.addEventListener("keydown", key, true);
+    return () => window.removeEventListener("keydown", key, true);
+  }, []);
+  up.current = trashing
+    ? () => setTrashing(null)
+    : menu
+      ? () => {
+          asked.current += 1;
+          setMenu(null);
+        }
+      : null;
+
+  const open = !!menu;
+  useEffect(() => {
+    if (!open) return;
+    const close = () => {
+      asked.current += 1;
+      setMenu(null);
+    };
+    const outside = (e: Event) => {
+      if (!(e.target instanceof Element && e.target.closest(".file-menu"))) close();
+    };
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("wheel", outside, true);
+    window.addEventListener("blur", close);
+    window.addEventListener("resize", close);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("wheel", outside, true);
+      window.removeEventListener("blur", close);
+      window.removeEventListener("resize", close);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (trashing) cancelRef.current?.focus();
+  }, [trashing]);
+
+  const failed = (err: unknown) => notify(t("fileMenu.failed", { error: err instanceof Error ? err.message : String(err) }), "error");
+  const copy = (text: string) => void copyText(text).then((ok) => ok && notify(t("common.copied"), "ok"));
+
+  let items: ReturnType<typeof fileMenuItems> = [];
+  if (menu) {
+    const { path } = menu.target;
+    const shows = opensInPanel(path) || !!fileMedia(path);
+    const to = menu.inComposer ? null : attach();
+    // Every row closes the menu first.
+    const run = (act: () => void) => () => {
+      setMenu(null);
+      act();
+    };
+    items = fileMenuItems({
+      state: menu.state,
+      web: isWeb(),
+      shows,
+      canAttach: !!to,
+      t,
+      on: {
+        open: run(() => (shows ? openFile(menu.target) : void window.open(fileSrc(path), "_blank", "noopener"))),
+        openWith: run(() => void api.openPath(path).catch(failed)),
+        reveal: run(() => void api.revealPath(path).catch(failed)),
+        copyPath: run(() => copy(path)),
+        copyName: run(() => copy(splitFilePath(path).name)),
+        copyFolder: run(() => copy(folderOf(path))),
+        attach: run(() => {
+          to?.(path);
+          notify(t("fileMenu.attached"), "ok");
+        }),
+        trash: run(() => setTrashing(path)),
+      },
+    });
+  }
+
+  function trash() {
+    const path = trashing;
+    if (!path) return;
+    setTrashing(null);
+    void api.trashFile(path).then(() => {
+      window.dispatchEvent(new CustomEvent(FILE_TRASHED, { detail: path }));
+      notify(t("fileMenu.trashed"), "ok");
+    }, failed);
+  }
+
+  return createPortal(
+    <>
+      <div className="file-menu">
+        <ContextMenu open={!!menu} x={menu?.x ?? 0} y={menu?.y ?? 0} items={items} />
+      </div>
+      {trashing ? (
+        <div className="file-trash">
+          <Modal open title={t("fileMenu.trashTitle")} onClose={() => setTrashing(null)} closeButton={false}>
+            <p>{t("fileMenu.trashBody", { name: splitFilePath(trashing).name })}</p>
+            <p className="confirm-note file-trash-path">{trashing}</p>
+            <div className="actions spread">
+              <button ref={cancelRef} type="button" className="ghost" onClick={() => setTrashing(null)}>
+                {t("common.cancel")}
+              </button>
+              <button type="button" className="danger" onClick={trash}>
+                {t("fileMenu.trash")}
+              </button>
+            </div>
+          </Modal>
+        </div>
+      ) : null}
+    </>,
+    document.body,
+  );
+}
