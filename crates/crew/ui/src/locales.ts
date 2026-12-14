@@ -221,7 +221,7 @@ export const KO = {
   "switch.close": "닫기",
   "key.space": "스페이스",
 
-  "sidebar.search": "검색",
+  "sidebar.search": "봇·대화 검색",
   "sidebar.searchTitle": "검색 ⌘F",
   "sidebar.add": "추가",
   "split.menu": "화면 나누기",
@@ -1375,7 +1375,7 @@ export const EN: { [K in MessageKey]: string } = {
   "switch.close": "Close",
   "key.space": "Space",
 
-  "sidebar.search": "Search",
+  "sidebar.search": "Search bots and chats",
   "sidebar.searchTitle": "Search ⌘F",
   "sidebar.add": "Add",
   "split.menu": "Split view",

@@ -12,6 +12,23 @@ const source = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
  * the phone got the desktop layout. Comments and strings are skipped.
  */
 describe("styles.css", () => {
+  it("gives the rail, the secrets and the archive one search field", () => {
+    for (const file of ["Sidebar", "SecretSettings", "ArchivePane"]) {
+      const tsx = readFileSync(new URL(`./components/${file}.tsx`, import.meta.url), "utf8");
+      expect(tsx, file).toMatch(/<label className="search-field[ "]/);
+    }
+    const field = source.match(/^\.search-field > input \{[^}]*\}/m)?.[0] ?? "";
+    expect(field).toContain("border-radius: var(--radius-pill);");
+    expect(field).toContain("background: var(--field);");
+    // The sheets keep only their width or height; the look is the shared one.
+    for (const sel of [".vault-search", ".archive-search"]) {
+      const own = source.match(new RegExp(`^\\${sel} \\{[^}]*\\}`, "m"))?.[0] ?? "";
+      expect(own, sel).not.toMatch(/border|background/);
+    }
+    // iOS zooms into a focused field under 16px: the shared field is on the phone's list.
+    expect(source).toMatch(/\.textin,\n\s*\.search-field > input,/);
+  });
+
   it("sets the first row of tabs and the segments in the well, not the rows under a tab", () => {
     const rule = (sel: string) => source.match(new RegExp(`^\\${sel} \\{[^}]*\\}`, "m"))?.[0] ?? "";
     for (const sel of [".seg", ".pane-tabs"]) {
