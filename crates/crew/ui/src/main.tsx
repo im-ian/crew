@@ -5,6 +5,7 @@ import { PairGate } from "./components/PairGate";
 import { LocaleProvider } from "./LocaleContext";
 import { installAppZoom } from "./appZoom";
 import { api } from "./api";
+import { watchAway } from "./away";
 import { applyCodeFont, applyFont, installNerdFonts, loadCodeFont, loadFont } from "./fontPref";
 import { applyFontSize, loadFontSize } from "./fontSize";
 import { applyLocale, loadLocale } from "./i18n";
@@ -30,6 +31,7 @@ void installNerdFonts(() => api.listNerdFonts());
 applyFontSize(loadFontSize());
 applyLocale(loadLocale());
 blockNativeMenu(document);
+watchAway();
 installAppZoom();
 // The laptop's window tells the daemon how it shows chat; a phone follows it.
 mirrorDisplayPrefs();

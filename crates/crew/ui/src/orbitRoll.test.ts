@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ORBIT_REST, attachOrbit, nextRollMs, rollOrbit } from "./orbitRoll";
+import { ORBIT_REST, attachOrbit, counterEase, nextRollMs, rollOrbit } from "./orbitRoll";
 
 function el() {
   const props = new Map<string, string>();
@@ -40,6 +40,21 @@ describe("nextRollMs", () => {
   });
 });
 
+describe("counterEase", () => {
+  it("eases the bead's stretch so that stretch times flatness holds", () => {
+    // Half way through a glide from 0.2 to 0.6 the hoop is at 0.4, so the stretch
+    // is 1/0.4 = 2.5: three quarters of the way from 1/0.2 to 1/0.6.
+    const ease = counterEase(0.2, 0.6);
+    expect(ease.startsWith("linear(0 0%, ")).toBe(true);
+    expect(ease).toContain(", 0.75 50%, ");
+    expect(ease.endsWith(", 1 100%)")).toBe(true);
+  });
+
+  it("is the hoop's own easing when the flatness stays", () => {
+    expect(counterEase(0.42, 0.42)).toContain(", 0.5 50%, ");
+  });
+});
+
 describe("attachOrbit", () => {
   // Every face is let go after its test, so a failed assertion cannot leave a bot
   // and its timer registered for the next one.
@@ -61,8 +76,10 @@ describe("attachOrbit", () => {
     join("bot-a", a, seq(0.5, 0.5, 0.5, 0, 0, 0, 0, 0, 0, 0, 0, 0));
     expect(a.props.get("--orbit-rot")).toBe("0deg");
     expect(a.props.get("--orbit-k")).toBe("0.46");
-    vi.advanceTimersByTime(5000);
+    vi.advanceTimersByTime(2400);
     expect(a.props.get("--orbit-rot")).toBe("-85deg");
+    // The roll carries the easing from the flatness before it.
+    expect(a.props.get("--orbit-counter-ease")).toBe(counterEase(0.46, 0.2));
   });
 
   it("gives every face of a bot the same hoop", () => {
@@ -74,6 +91,20 @@ describe("attachOrbit", () => {
     vi.advanceTimersByTime(5000);
     expect(b.props.get("--orbit-k")).toBe(a.props.get("--orbit-k"));
     expect(b.props.get("--orbit-r")).toBe(a.props.get("--orbit-r"));
+  });
+
+  it("holds the hoop while nobody is looking", () => {
+    let away = true;
+    vi.stubGlobal("document", { documentElement: { classList: { contains: () => away } } });
+    const a = el();
+    let roll = 0.5;
+    join("bot-away", a, () => roll);
+    roll = 0.9;
+    vi.advanceTimersByTime(10_000);
+    expect(a.props.get("--orbit-rot")).toBe("0deg");
+    away = false;
+    vi.advanceTimersByTime(5000);
+    expect(a.props.get("--orbit-rot")).not.toBe("0deg");
   });
 
   it("keeps rolling while one face is left, and stops when the last goes", () => {
