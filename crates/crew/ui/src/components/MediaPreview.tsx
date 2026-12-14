@@ -26,7 +26,7 @@ import {
 } from "../imageZoom";
 import { fileName, type MediaKind } from "../markdown";
 import { isTypingTarget } from "../shortcuts";
-import { setPreviewSubject } from "../previewNote";
+import { onPreviewClose, setPreviewSubject } from "../previewNote";
 import { isWeb } from "../web";
 import { fileSrc } from "../transport";
 import { refusalKey, useShownMedia } from "../hiddenMedia";
@@ -271,6 +271,11 @@ export function MediaPreview({
     setPreviewSubject({ name: fileLabel, ref: fileRef });
     return () => setPreviewSubject(null);
   }, [fileLabel, fileRef]);
+  // A note sent from the chat bar under this picture closes it. The bar asks
+  // only after the daemon took the message, so a failed send leaves it up.
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => onPreviewClose(() => close.current()), []);
   const zoom = useImageZoom(shot?.kind === "image" ? shot.src : null, stageRef, imgRef, turnedRef);
   useEffect(() => {
     closeRef.current?.focus();

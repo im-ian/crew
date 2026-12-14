@@ -9,7 +9,7 @@ import { sendSteers, type Delivery } from "../deliveryPref";
 import { composerAfterSend } from "../sendGate";
 import { stepQueuePick } from "../queuePick";
 import { oneLine, PICTURE_FROM, pictureQuote, withReply, type ReplyTarget } from "../reply";
-import { previewSubject, usePreviewNote } from "../previewNote";
+import { closePreview, openPreview, previewClosesOnSend, usePreviewNote } from "../previewNote";
 import { PictureQuote } from "./PictureQuote";
 import { caretClientPoint, type CaretPoint } from "../caretPoint";
 import { droppedAttaches, type PathKind } from "../dropAttach";
@@ -653,7 +653,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
         if (!raw.trim()) return;
         // A note typed under an open picture is about that picture. The
         // picture is not attached: the quote tells the bot which one.
-        raw = withReply(raw, reply, previewSubject(), !!editing);
+        const looking = openPreview();
+        raw = withReply(raw, reply, looking, !!editing);
         if (editing) {
           const { id, was } = editing;
           const result = await onEdit?.(id, raw);
@@ -715,8 +716,10 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
         } catch {
           accepted = false;
         }
-        // Cleared before the daemon answered. Failure puts that draft back.
+        // Cleared before the daemon answered. Failure puts that draft back,
+        // and the picture stays open. A taken send closes that picture.
         if (composerAfterSend(accepted, snapshot.html) === null) {
+          if (previewClosesOnSend(accepted, looking)) closePreview();
           for (const a of snapshot.attaches) revokePreview(a);
           return;
         }

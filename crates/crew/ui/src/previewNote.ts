@@ -13,13 +13,16 @@ export type PreviewSubject = {
 };
 
 let current: PreviewSubject | null = null;
+let generation = 0;
 const listeners = new Set<() => void>();
+const closers = new Set<() => void>();
 
 export function setPreviewSubject(next: PreviewSubject | null): void {
   const name = next?.name.trim() ?? "";
   const ref = next?.ref.trim() ?? "";
   const value = name ? { name, ref: ref || name } : null;
   if (value?.name === current?.name && value?.ref === current?.ref) return;
+  generation += 1;
   current = value;
   for (const listener of listeners) listener();
 }
@@ -27,6 +30,33 @@ export function setPreviewSubject(next: PreviewSubject | null): void {
 /** The open preview's picture, read when something is sent. */
 export function previewSubject(): PreviewSubject | null {
   return current;
+}
+
+/** The open picture, plus which opening it is, so a late send cannot close a newer one. */
+export type OpenPreview = PreviewSubject & { generation: number };
+
+export function openPreview(): OpenPreview | null {
+  return current ? { name: current.name, ref: current.ref, generation } : null;
+}
+
+/**
+ * A send closes the preview only after the daemon took it, and only while
+ * that same picture is still open. Typing, or a send that was refused,
+ * leaves it up.
+ */
+export function previewClosesOnSend(accepted: boolean, then: OpenPreview | null): boolean {
+  if (!accepted || !then) return false;
+  return current !== null && current.ref === then.ref && generation === then.generation;
+}
+
+/** Ask the open preview to close. Nothing is listening once it has already closed. */
+export function closePreview(): void {
+  for (const close of [...closers]) close();
+}
+
+export function onPreviewClose(close: () => void): () => void {
+  closers.add(close);
+  return () => closers.delete(close);
 }
 
 function subscribe(listener: () => void): () => void {
