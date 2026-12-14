@@ -176,7 +176,7 @@ describe("a question card its bot took back", () => {
     mount(<ChoiceCard card={closedByBot("구현이 답을 줘서 해결됨")} agents={[]} asker={null} onAnswer={onAnswer} />);
     const card = host!.querySelector(".choice-card")!;
     expect(card.classList.contains("is-closed")).toBe(true);
-    expect(host!.querySelector(".choice-closed")?.textContent).toBe("닫힘");
+    expect(host!.querySelector(".choice-closed")?.getAttribute("title")).toBe("닫힘");
     expect(host!.querySelector(".choice-closed-note")?.textContent).toBe("봇이 닫았어요 · 구현이 답을 줘서 해결됨");
     // Nothing to submit, nothing to close, no free-text row.
     expect(host!.querySelector(".choice-submit")).toBeNull();
@@ -193,7 +193,7 @@ describe("a question card its bot took back", () => {
   it("shows a card the user closed as before, with no note", () => {
     const card: ChoiceCardData = { ...closedByBot(""), closed_by_bot: undefined };
     mount(<ChoiceCard card={card} agents={[]} asker={null} onAnswer={() => {}} />);
-    expect(host!.querySelector(".choice-closed")?.textContent).toBe("닫힘");
+    expect(host!.querySelector(".choice-closed")?.getAttribute("title")).toBe("닫힘");
     expect(host!.querySelector(".choice-closed-note")).toBeNull();
   });
 
@@ -698,7 +698,7 @@ describe("answer later", () => {
 
   it("says a card is back from being put off", () => {
     mount(<ChoiceCard card={card({ resurfaced: true })} agents={[]} asker={null} onAnswer={vi.fn()} onSnooze={vi.fn()} />);
-    expect(host!.querySelector(".choice-back-tag")?.textContent).toBe("미뤘던 질문");
+    expect(host!.querySelector(".choice-back-tag")?.getAttribute("title")).toBe("미뤘던 질문");
   });
 });
 
@@ -1129,5 +1129,98 @@ describe("an input beside options", () => {
     expect(host!.textContent).not.toContain("필수 1칸 남음");
     click(".choice-submit");
     expect(onAnswer).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("answering as recommended", () => {
+  const rec = (id: string, label: string) => ({ id, label, recommended: true });
+  const button = () => host!.querySelector<HTMLButtonElement>(".choice-rec-btn");
+  const front = () => host!.querySelector(".choice-q:not(.is-away) .choice-title")?.textContent;
+  const card = (id: string, questions: ChoiceCardData["questions"], over: Partial<ChoiceCardData> = {}) => ({
+    ...pending(questions),
+    id,
+    ...over,
+  });
+  const show = (data: ChoiceCardData, onAnswer = vi.fn()) => {
+    mount(<ChoiceCard card={data} agents={[]} asker={null} onAnswer={onAnswer} />);
+    return onAnswer;
+  };
+
+  it("sends at once when every required question has one", () => {
+    const onAnswer = show(
+      card("rec-all", [
+        { question: "배포할까요?", options: [rec("y", "네"), { id: "n", label: "아니요" }] },
+        // Brought on by the recommendation above, and filled too.
+        { question: "어느 서버?", options: [{ id: "dev", label: "dev" }, rec("prod", "prod")], when: [{ q: 0, any: ["네"] }] },
+        { question: "왜요?", options: [rec("qa", "QA 중")], when: [{ q: 0, any: ["아니요"] }] },
+        { question: "알릴 곳은?", multi: true, options: [rec("a", "A"), { id: "b", label: "B" }, rec("c", "C")] },
+        { question: "메모", options: [], fields: [{ id: "m", label: "메모", value: "", optional: true }] },
+      ]),
+    );
+    click(".choice-rec-btn");
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+    expect(onAnswer.mock.calls[0][0]).toEqual([["y"], ["prod"], [], ["a", "c"], []]);
+    expect(onAnswer.mock.calls[0][1]).toEqual([[], [], [], [], [""]]);
+    expect(onAnswer.mock.calls[0][3]).toBe(false);
+  });
+
+  it("fills what it can and goes to the first question left empty", () => {
+    const onAnswer = show(
+      card("rec-some", [
+        { question: "배포할까요?", options: [rec("y", "네"), { id: "n", label: "아니요" }] },
+        { question: "어느 서버?", options: [{ id: "dev", label: "dev" }, { id: "prod", label: "prod" }], when: [{ q: 0, any: ["네"] }] },
+        { question: "언제?", options: [rec("now", "지금"), { id: "later", label: "나중" }] },
+      ]),
+    );
+    click(".choice-rec-btn");
+    expect(onAnswer).not.toHaveBeenCalled();
+    expect(front()).toBe("어느 서버?");
+    const picked = [...host!.querySelectorAll(".choice-option.is-on, .choice-option[aria-pressed='true'], .choice-option[aria-checked='true']")];
+    expect(picked.map((el) => el.textContent).join(" ")).toMatch(/네.*지금/);
+  });
+
+  it("leaves a required input alone, and goes to it", () => {
+    const onAnswer = show(
+      card("rec-input", [
+        { question: "어느 쪽?", options: [rec("a", "첫째")] },
+        { question: "브랜치는?", options: [], fields: [{ id: "b", label: "브랜치", value: "" }] },
+      ]),
+    );
+    click(".choice-rec-btn");
+    expect(onAnswer).not.toHaveBeenCalled();
+    expect(front()).toBe("브랜치는?");
+    // Still empty, so it is marked as what is left.
+    expect(host!.querySelector(".choice-q:not(.is-away) [data-need]")).not.toBeNull();
+  });
+
+  it("is there only for a pending card with a recommendation", () => {
+    const plain = [{ question: "어느 쪽?", options: [{ id: "a", label: "첫째" }] }];
+    const with_ = [{ question: "어느 쪽?", options: [rec("a", "첫째")] }];
+    show(card("rec-none", plain));
+    expect(button()).toBeNull();
+    act(() => root?.render(<ChoiceCard card={card("rec-own", with_, { crew_only: true })} agents={[]} asker={null} onAnswer={vi.fn()} />));
+    expect(button()).toBeNull();
+    act(() => root?.render(<ChoiceCard card={card("rec-done", with_, { state: "answered" })} agents={[]} asker={null} onAnswer={vi.fn()} />));
+    expect(button()).toBeNull();
+    act(() => root?.render(<ChoiceCard card={card("rec-on", with_)} agents={[]} asker={null} onAnswer={vi.fn()} />));
+    expect(button()?.title).toBe("추천대로 답하기");
+    expect(button()?.getAttribute("aria-label")).toBe("추천대로 답하기");
+  });
+
+  it("shows the head's buttons as icons, their words in the title", () => {
+    mount(
+      <ChoiceCard
+        card={card("rec-head", [{ question: "어느 쪽?", options: [rec("a", "첫째")] }], { resurfaced: true })}
+        agents={[]}
+        asker={null}
+        onAnswer={vi.fn()}
+        onSnooze={vi.fn()}
+        onHandOff={vi.fn()}
+      />,
+    );
+    const tools = [...host!.querySelectorAll<HTMLElement>(".choice-tools > *")];
+    expect(tools.map((el) => el.title)).toEqual(["미뤘던 질문", "추천대로 답하기", "다른 봇에게", "나중에", "선택지 닫기"]);
+    expect(tools.map((el) => el.getAttribute("aria-label"))).toEqual(tools.map((el) => el.title));
+    expect(tools.map((el) => el.textContent).join("")).toBe("");
   });
 });

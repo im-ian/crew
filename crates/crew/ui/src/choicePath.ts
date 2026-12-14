@@ -25,6 +25,20 @@ function pickedLabels(q: ChoiceQuestion, row: string[] = []): string[] {
   return row.flatMap((id) => (q.options || []).filter((o) => o.id === id).map((o) => o.label));
 }
 
+/**
+ * `picks` with each question on the path that recommends an option answered
+ * by it (a single pick by the first). In order, so a follow-up a
+ * recommendation leads to is filled too; the rest stay as they were.
+ */
+export function recommendedPicks(questions: ChoiceQuestion[], picks: string[][]): string[][] {
+  const next = questions.map((_, i) => picks[i] || []);
+  questions.forEach((q, i) => {
+    const ids = (q.options || []).filter((o) => o.recommended).map((o) => o.id);
+    if (ids.length && shownQuestions(questions, next)[i]) next[i] = q.multi ? ids : ids.slice(0, 1);
+  });
+  return next;
+}
+
 /** The questions on the path, by their place in the card. */
 export function pathOf(shown: boolean[]): number[] {
   return shown.flatMap((on, i) => (on ? [i] : []));

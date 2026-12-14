@@ -3514,14 +3514,26 @@ button.sys-note:focus-visible {
   font-weight: 650;
   line-height: 1.35;
 }
+/* The head's right end: icons only, their words in the title. */
+.choice-tools {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: -4px;
+}
+.choice-tools:empty {
+  display: none;
+}
 .choice-x {
   flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
-  margin: -4px -4px -4px 0;
+  width: 28px;
+  height: 28px;
+  margin: -6px 0;
+  padding: 0;
   border: 0;
   border-radius: 999px;
   background: transparent;
@@ -3536,10 +3548,11 @@ button.sys-note:focus-visible {
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: var(--space-6);
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin: -4px 0;
   color: var(--muted);
-  font-size: var(--text-sm);
-  font-weight: 500;
 }
 /* A closed card: its questions and options dimmed, no input. Its name, the
    closed tag, and the line saying why the bot took it back stay readable. */
@@ -3567,13 +3580,6 @@ button.sys-note:focus-visible {
   font-size: var(--text-sm);
   line-height: 1.4;
   overflow-wrap: anywhere;
-}
-.choice-closed::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--faint);
 }
 /* Each option is its own filled row; a pick rings it and checks it, and the
    answered card keeps that look as the record. */
@@ -9964,14 +9970,12 @@ html.is-web.is-standalone[data-theme="light"]::after {
 @media (pointer: coarse) {
   /* A code block's copy button is pinned in its corner and stays so. */
   .copy-btn:not(.code-copy),
-  .choice-x,
   .group-toggle,
   .group-more,
   .ai-row-btn {
     position: relative;
   }
   .copy-btn::after,
-  .choice-x::after,
   .group-toggle::after,
   .group-more::after,
   .ai-row-btn::after {
@@ -10897,16 +10901,15 @@ textarea.answer-long {
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: var(--space-4);
-  height: 24px;
-  margin: -4px 0;
-  padding: 0 var(--space-8);
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin: -6px 0;
+  padding: 0;
   border: 0;
   border-radius: 999px;
   background: transparent;
   color: var(--muted);
-  font: inherit;
-  font-size: var(--text-sm);
   cursor: pointer;
 }
 .choice-later:hover,
@@ -10914,23 +10917,28 @@ textarea.answer-long {
   background: var(--chip);
   color: var(--ink);
 }
-@media (max-width: 500px) {
-  .choice-later span { display: none; }
-  .choice-later { width: 28px; padding: 0; justify-content: center; }
-}
 .choice-later-tag,
 .choice-back-tag {
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: var(--space-4);
-  height: 22px;
-  padding: 0 var(--space-8);
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin: -4px 0;
   border-radius: 999px;
   background: color-mix(in srgb, var(--rec) 16%, transparent);
   color: var(--rec-ink);
-  font-size: var(--text-xs);
-  font-weight: 600;
+}
+/* A finger gets no title, so the icons grow instead: side by side, a wider
+   edge around each would overlap the next. */
+@media (pointer: coarse) {
+  .choice-later,
+  .choice-x {
+    width: 36px;
+    height: 36px;
+    margin: -10px 0;
+  }
 }
 .choice-card.is-snoozed .choice-title {
   color: var(--muted);
