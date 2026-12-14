@@ -18,6 +18,7 @@ import { useLocale, useT } from "../LocaleContext";
 import type { MessageKey } from "../locales";
 import { cleanDomains, scopeKey, SECRET_NAME, splitVault, vaultMatch } from "../secrets";
 import type { AccountInfo, AccountPick, AgentInfo, Group, SecretActivity, SecretInfo, SecretScope } from "../types";
+import { SwitchRow } from "./Field";
 import { Seg } from "./Seg";
 import { Select } from "./Select";
 
@@ -429,17 +430,7 @@ function SecretDetail({
     <ScopePicker scope={scope} onChange={setScope} agents={agents} groups={groups} />
   );
   const storagePicker = (
-    <label className="vm-switch">
-      <span>{t("secret.keychain")}</span>
-      <input
-        type="checkbox"
-        role="switch"
-        className="switch"
-        checked={keychain}
-        aria-label={t("secret.keychain")}
-        onChange={(e) => setKeychain(e.target.checked)}
-      />
-    </label>
+    <SwitchRow label={t("secret.keychain")} checked={keychain} onChange={(e) => setKeychain(e.target.checked)} />
   );
   const hidden = <span className="vm-dots">••••••••••</span>;
   const edit = mode === "edit";

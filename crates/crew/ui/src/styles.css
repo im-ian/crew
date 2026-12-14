@@ -10319,6 +10319,10 @@ html[data-theme="light"] .archive-badge.is-open { color: #1a7f37; }
 .vm-v > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vm-v > .textin, .vm-v > .secret-input, .vm-v > .seg, .vm-v > .vm-scope { flex: 1; width: 100%; box-sizing: border-box; max-width: none; }
 .vm-v .seg button { padding: 6px 0; }
+/* A toggle in the table: a value like the others, not a form label, with its
+   switch at the row's end. */
+.vm-v > .settings-notify { flex: 1; }
+.vm-v label.field { font-size: var(--text-lg); font-weight: 400; color: var(--ink); }
 .vm-scope { display: grid; gap: var(--space-6); }
 .vm-out { margin-left: auto; flex: none; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 6px; color: var(--muted); }
 .vm-out:hover { background: var(--hover); color: var(--ink); }

@@ -19,7 +19,7 @@ import type { CliKind, RemoteJoin, RemoteServer } from "../types";
 import { CircleHelp, LoaderCircle } from "../icons";
 import { Avatar } from "./Avatar";
 import { FacePop } from "./FacePicker";
-import { Field } from "./Field";
+import { Field, SwitchRow } from "./Field";
 import { Modal } from "./Modal";
 import { ModelPicker } from "./ModelPicker";
 
@@ -173,24 +173,17 @@ function AddressStep({
             />
           </Field>
         </div>
-        <div className="settings-notify">
-          <label className="field" htmlFor="remote-tls">
-            {t("remoteAdd.tls")}
-          </label>
-          <input
-            id="remote-tls"
-            type="checkbox"
-            role="switch"
-            className="switch"
-            disabled={typedScheme}
-            checked={tls}
-            title={tls ? t("common.on") : t("common.off")}
-            onChange={(e) => {
-              onWhere({ ...where, tls: e.target.checked });
-              setError("");
-            }}
-          />
-        </div>
+        <SwitchRow
+          id="remote-tls"
+          label={t("remoteAdd.tls")}
+          disabled={typedScheme}
+          checked={tls}
+          title={tls ? t("common.on") : t("common.off")}
+          onChange={(e) => {
+            onWhere({ ...where, tls: e.target.checked });
+            setError("");
+          }}
+        />
         <p className={"apply-note" + (error || badPort ? " is-error" : "")} role="status">
           {error
             ? error
