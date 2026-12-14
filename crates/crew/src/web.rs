@@ -1498,6 +1498,49 @@ fn json_reply(code: u16, v: &Value) -> Reply {
         .with_header(header("Cache-Control", "no-store"))
 }
 
+/// Below this a reply goes as it is: gzip would save next to nothing.
+const GZIP_FROM: usize = 1024;
+
+/// A command's answer, gzipped when the phone takes it and it is worth it. A
+/// chat page is a few hundred KB of JSON, asked for every couple of seconds
+/// over Tailscale, and JSON shrinks to a tenth or so.
+fn json_reply_packed(v: &Value, gzip: bool) -> Reply {
+    let body = serde_json::to_vec(v).unwrap_or_default();
+    let packed = (gzip && body.len() >= GZIP_FROM).then(|| gzip_bytes(&body)).flatten();
+    let reply = match packed {
+        Some(packed) => Response::from_data(packed).with_header(header("Content-Encoding", "gzip")),
+        None => Response::from_data(body),
+    };
+    reply
+        .with_status_code(200)
+        .with_header(header("Content-Type", "application/json"))
+        .with_header(header("Cache-Control", "no-store"))
+        .with_header(header("Vary", "Accept-Encoding"))
+}
+
+fn gzip_bytes(body: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Write;
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    enc.write_all(body).ok()?;
+    enc.finish().ok()
+}
+
+/// The request says it reads gzip (`Accept-Encoding: gzip`, not `gzip;q=0`).
+fn accepts_gzip(req: &Request) -> bool {
+    takes_gzip(request_header(req, "Accept-Encoding"))
+}
+
+fn takes_gzip(accept: Option<&str>) -> bool {
+    accept.is_some_and(|v| {
+        v.split(',').any(|part| {
+            let mut bits = part.split(';').map(str::trim);
+            let name = bits.next().unwrap_or_default();
+            let refused = bits.any(|b| b.replace(' ', "") == "q=0" || b.replace(' ', "") == "q=0.0");
+            (name.eq_ignore_ascii_case("gzip") || name == "*") && !refused
+        })
+    })
+}
+
 fn error(code: u16, msg: &str) -> Reply {
     json_reply(code, &json!({ "error": msg }))
 }
@@ -1767,7 +1810,8 @@ fn handle(mut req: Request) {
                 let _ = req.respond(error(405, "POST"));
                 return;
             }
-            let reply = invoke_request(&mut req, cmd);
+            let gzip = accepts_gzip(&req);
+            let reply = invoke_request(&mut req, cmd, gzip);
             let _ = req.respond(reply);
             return;
         }
@@ -1927,7 +1971,7 @@ fn pair_request(req: &mut Request) -> Reply {
     }
 }
 
-fn invoke_request(req: &mut Request, cmd: &str) -> Reply {
+fn invoke_request(req: &mut Request, cmd: &str, gzip: bool) -> Reply {
     let body = match read_body(req, UPLOAD_LIMIT * 2) {
         Ok(b) => b,
         Err(r) => return r,
@@ -1941,7 +1985,7 @@ fn invoke_request(req: &mut Request, cmd: &str) -> Reply {
         }
     };
     match run_command(cmd, args) {
-        Some(Ok(v)) => json_reply(200, &v),
+        Some(Ok(v)) => json_reply_packed(&v, gzip),
         Some(Err(msg)) => error(500, &msg),
         None => error(404, &format!("unknown command {cmd}")),
     }
@@ -2544,6 +2588,29 @@ mod tests {
     }
 
     /// A POST with exactly the headers given, for what a page elsewhere sends.
+    /// A command's answer is gzipped only when the phone reads gzip and it is
+    /// big enough to be worth it, and unpacks to the same JSON.
+    #[test]
+    fn a_big_answer_goes_gzipped_to_a_phone_that_reads_it() {
+        assert!(takes_gzip(Some("gzip, deflate, br")));
+        assert!(takes_gzip(Some("br;q=1.0, GZIP;q=0.5")));
+        assert!(takes_gzip(Some("*")));
+        assert!(!takes_gzip(Some("gzip;q=0, br")));
+        assert!(!takes_gzip(Some("br")));
+        assert!(!takes_gzip(None));
+        let big = json!({ "messages": vec!["작업 중인 줄이에요"; 400] });
+        let raw = serde_json::to_vec(&big).unwrap();
+        let packed = gzip_bytes(&raw).unwrap();
+        assert!(packed.len() * 5 < raw.len(), "{} -> {}", raw.len(), packed.len());
+        let mut back = Vec::new();
+        std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&packed[..]), &mut back).unwrap();
+        assert_eq!(back, raw);
+        let has_encoding = |r: &Reply| r.headers().iter().any(|h| h.field.equiv("Content-Encoding"));
+        assert!(has_encoding(&json_reply_packed(&big, true)));
+        assert!(!has_encoding(&json_reply_packed(&big, false)));
+        assert!(!has_encoding(&json_reply_packed(&json!({ "ok": true }), true)));
+    }
+
     fn post_raw(addr: SocketAddr, path: &str, extra: &str, body: &[u8]) -> (u16, String, Vec<u8>) {
         let mut raw = format!(
             "POST {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: {}\r\n{extra}\r\n",

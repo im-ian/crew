@@ -3,6 +3,8 @@ import { api } from "./api";
 import { keepSame } from "./stableList";
 import { PAGE_ROWS } from "./useCrew";
 import type { ChatMessage } from "./types";
+import { HIDDEN_POLL_MS } from "./pollPace";
+import { usePageHidden } from "./usePageHidden";
 
 /**
  * The rows of one split half. The open chat's rows come from `live`, which
@@ -25,29 +27,31 @@ export function usePaneMessages(
   }, [id, live]);
 
   const polling = !!id && !live;
+  const hidden = usePageHidden();
   useEffect(() => {
     if (!polling || !id) return;
     let cancelled = false;
     let busy = false;
+    // What named the rows held: rows that have not changed do not come again.
+    let rev: string | undefined;
     const tick = async () => {
       if (busy) return;
       busy = true;
       // The end of that chat, as the open one loads it.
-      const rows = await api
-        .getMessagesPage(id, { tail: PAGE_ROWS })
-        .then((page) => page.messages)
-        .catch(() => null);
+      const page = await api.getMessagesPage(id, { tail: PAGE_ROWS, rev }).catch(() => null);
       busy = false;
-      if (cancelled || !rows) return;
+      if (cancelled || !page || page.unchanged) return;
+      rev = page.rev;
+      const rows = page.messages;
       setHeld((cur) => ({ id, rows: cur.id === id ? keepSame(cur.rows, rows) : rows }));
     };
     void tick();
-    const timer = window.setInterval(() => void tick(), hot ? 300 : 2000);
+    const timer = window.setInterval(() => void tick(), hidden ? HIDDEN_POLL_MS : hot ? 300 : 2000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [id, polling, hot]);
+  }, [id, polling, hot, hidden]);
 
   return held.id === id && id ? held.rows : null;
 }
