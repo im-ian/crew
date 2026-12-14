@@ -250,6 +250,8 @@ impl<'a> UserTurn<'a> {
 
 impl Drop for UserTurn<'_> {
     fn drop(&mut self) {
+        #[cfg(test)]
+        testing::hold_wind_down(&self.session.id);
         if let Ok(mut inner) = self.session.inner.lock() {
             inner.user_turns = inner.user_turns.saturating_sub(1);
         }
@@ -622,6 +624,32 @@ fn mark_resumed(session: &HeadlessSession, resumed: bool) {
     if let Ok(mut inner) = session.inner.lock() {
         if let Some(flight) = inner.in_flight.as_mut() {
             flight.resumed = resumed;
+        }
+    }
+}
+
+/// Lets a test widen the moment between a prompt settling and its thread
+/// letting go of it, which a slow daemon makes seconds long.
+#[cfg(test)]
+pub mod testing {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::Duration;
+
+    fn holds() -> &'static Mutex<HashMap<String, Duration>> {
+        static HOLDS: OnceLock<Mutex<HashMap<String, Duration>>> = OnceLock::new();
+        HOLDS.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    /// The next prompt of `id` to finish waits `wait` before it lets go.
+    pub fn hold_next_wind_down(id: &str, wait: Duration) {
+        holds().lock().unwrap().insert(id.to_string(), wait);
+    }
+
+    pub(super) fn hold_wind_down(id: &str) {
+        let wait = holds().lock().ok().and_then(|mut map| map.remove(id));
+        if let Some(wait) = wait {
+            std::thread::sleep(wait);
         }
     }
 }
@@ -2448,7 +2476,12 @@ fn release_sealed_if_idle(session: &HeadlessSession, generation: u64, state: &Pa
         let Ok(mut inner) = session.inner.lock() else {
             return;
         };
-        if inner.generation != generation || inner.status != AgentStatus::Working {
+        // A live turn still open is the one to end it, or the list would
+        // say idle while sends wait for that turn.
+        if inner.generation != generation
+            || inner.status != AgentStatus::Working
+            || inner.live_turn
+        {
             return;
         }
         inner.status = AgentStatus::Idle;

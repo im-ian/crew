@@ -16653,6 +16653,10 @@ handle() {{
   case "$1" in *deaf*) deaf=1; ( sleep 2.5; touch '{outlived}' ) & ;; *) deaf= ;; esac
   case "$1" in *mute*) return ;; esac
   case "$1" in *loading*) [ -z "$loaded" ] && {{ loaded=1; sleep 1.6; return; }} ;; esac
+  case "$1" in *notice*)
+    printf '%s\n' '{{"type":"system","subtype":"task_notification","status":"stopped"}}' '{{"type":"system","subtype":"init","session_id":"s-live"}}' '{{"type":"result","subtype":"success","is_error":false,"num_turns":0}}'
+    sleep 0.3 ;;
+  esac
   n=$((n+1))
   printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s-live"}}'
   case "$1" in *hang*) return ;; esac
@@ -16773,6 +16777,36 @@ while IFS= read -r line; do handle "$line"; done"#,
             let last = sent.lines().last().unwrap_or_default();
             assert!(last.contains("loading-first") && last.contains("second-line"), "{sent}");
             assert!(!first_row().queued);
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// A Claude resumed after a restart stopped its background work first
+    /// closes an empty turn for that notice, then answers the prompt in a turn
+    /// of its own. When that answer ends while the prompt's thread is still
+    /// letting go, the bot is still freed once it has, and the tell that waited
+    /// goes at once, instead of the bot reading as working with nothing open.
+    #[test]
+    fn a_tell_goes_once_the_answer_after_a_restart_notice_ends() {
+        paths::testing::with_home("live-notice", || {
+            let bot = test_id("livenotice");
+            let (_, stdin) = fake_live_claude(&bot);
+            wait_idle(&bot);
+            crate::headless::testing::hold_next_wind_down(&bot, Duration::from_millis(1500));
+            send_agent(&bot, "notice: background work stopped").unwrap();
+            eventually(Duration::from_secs(5), "no answer after the notice", || {
+                assistant_texts(&bot).len() == 1
+            });
+            tell_agent("lead-bot", &bot, "a tell that waited").unwrap();
+            eventually(Duration::from_secs(8), "the tell did not go", || {
+                fs::read_to_string(&stdin).unwrap_or_default().contains("a tell that waited")
+            });
+            wait_idle(&bot);
+            let status = match agents().lock().unwrap().get(&bot) {
+                Some(LiveAgent::Headless(s)) => s.inner.lock().unwrap().status,
+                _ => panic!("no session"),
+            };
+            assert_eq!(status, AgentStatus::Idle, "the list and the tell queue disagree");
             remove_agent(&bot).unwrap();
         });
     }
