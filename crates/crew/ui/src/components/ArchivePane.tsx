@@ -232,7 +232,7 @@ export function ArchivePane({
           <div className="archive-title">{gh?.title || item.title}</div>
           <div className="archive-meta">
             {face ? (
-              <Avatar as="span" className="archive-face" id={face.id} name={face.name} src={face.avatar} shape={face.avatar_shape} color={face.avatar_color} />
+              <Avatar as="span" noTrack className="archive-face" id={face.id} name={face.name} src={face.avatar} shape={face.avatar_shape} color={face.avatar_color} />
             ) : null}
             {/* On the meta line: after a title cut at two lines it was cut too. */}
             {gh ? <span className={`archive-badge is-${gh.state}`}>{t(`archive.state.${gh.state}`)}</span> : null}

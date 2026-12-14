@@ -77,7 +77,14 @@ export type Routine = {
 export type Skill = {
   name: string;
   body: string;
+  /** One line on what it is for. */
+  about?: string;
+  /** Where it can be used. Absent: every bot. */
+  only?: SkillOnly;
 };
+
+/** The bots named, and every bot in a named group. Nothing left: no bot. */
+export type SkillOnly = { bots: string[]; groups: string[] };
 
 export type SavedSkill =
   | { kind: "saved"; skill: Skill }
