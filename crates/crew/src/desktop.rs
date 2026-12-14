@@ -1553,6 +1553,30 @@ pub(crate) fn file_stamp(
     crate::files::stamp_near(&path, base.as_deref(), rel.as_deref())
 }
 
+/// Where a shown file is and whether it may be shown, for its menu.
+#[tauri::command(async)]
+pub(crate) fn resolve_file(path: String, base: Option<String>, rel: Option<String>) -> crate::files::Resolved {
+    crate::files::resolve(&path, base.as_deref(), rel.as_deref())
+}
+
+/// Shows a file in Finder.
+#[tauri::command(async)]
+pub(crate) fn reveal_path(path: String) -> Result<(), String> {
+    let entry = crate::files::actionable(&path)?;
+    std::process::Command::new("open")
+        .arg("-R")
+        .arg(entry)
+        .status()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Moves a file to the Trash.
+#[tauri::command(async)]
+pub(crate) fn trash_file(path: String) -> Result<(), String> {
+    crate::files::trash(&path)
+}
+
 #[tauri::command(async)]
 pub(crate) fn open_path(path: String) -> Result<(), String> {
     let raw = path.trim();
@@ -2072,6 +2096,9 @@ pub fn run() -> anyhow::Result<()> {
             read_text_file,
             file_stamp,
             locate_file,
+            resolve_file,
+            reveal_path,
+            trash_file,
             open_path,
             open_url,
             pick_folder,

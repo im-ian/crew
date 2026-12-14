@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useT } from "../LocaleContext";
+import { fileAttrs } from "../fileMenu";
 import { Play, X } from "../icons";
 import { MediaPreview, type Shot } from "./MediaPreview";
 
@@ -42,7 +43,7 @@ export function AttachPhotos({
     <>
       <div className={"attach-photos" + (photos.length === 1 ? " is-one" : "")}>
         {photos.map((a) => (
-          <div key={a.id} className="attach-photo">
+          <div key={a.id} className="attach-photo" {...fileAttrs({ path: a.path })}>
             <button
               type="button"
               className="attach-photo-frame"
