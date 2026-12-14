@@ -99,7 +99,7 @@ import {
 import { firstUnreadId } from "../readCursors";
 import { cardKey } from "../choiceKeys";
 import { foldLine, plainAnswer } from "../foldSummary";
-import { followsFrom, mayGrow, pathOf, shownQuestions } from "../choicePath";
+import { followsFrom, mayGrow, pathOf, recommendedPicks, shownQuestions } from "../choicePath";
 import { isSnoozed, snoozeWords } from "../snooze";
 import { SnoozeMenu } from "./SnoozeMenu";
 import { MentionMenu } from "./MentionMenu";
@@ -116,7 +116,7 @@ import {
   type JumpFrame,
   type JumpMode,
 } from "../questionJump";
-import { Check, ChevronDown, Clock, ChevronLeft, ChevronRight, ChevronUp, CircleHelp, FileText, Forward, Plus, Reply, Search, X } from "../icons";
+import { AlarmClock, Check, CheckCheck, ChevronDown, Clock, ChevronLeft, ChevronRight, ChevronUp, CircleHelp, CircleX, FileText, Forward, Plus, Reply, Search, X } from "../icons";
 import { parseFileRef, sameFile, useFileOpen, workDir } from "../fileRef";
 import { splitFilePath } from "./FileView";
 import { Avatar } from "./Avatar";
@@ -2493,7 +2493,11 @@ function QuestionCard({
   const pending = card.state === "pending";
   const hasFields = questions.some((q) => (q.fields || []).length > 0);
   const cardTitle = (card.title || "").trim();
-  const closedTag = <span className="choice-closed">{t("thread.choiceClosed")}</span>;
+  const closedTag = (
+    <span className="choice-closed" role="img" title={t("thread.choiceClosed")} aria-label={t("thread.choiceClosed")}>
+      <CircleX size={16} />
+    </span>
+  );
   const [askClose, setAskClose] = useState(() => cardIsClosing(card.id));
   // An answered card in the chat folds to one line once its answer is on its
   // way (not while held, nor while it waits in line to be changed). Folded
@@ -2972,6 +2976,37 @@ function QuestionCard({
     void send(picks, values, chosenOthers, false);
   }
 
+  // Fills in what the bot recommends and sends it. With something required
+  // still empty, it goes to the first of that instead.
+  const recommends = !card.crew_only && questions.some((q) => (q.options || []).some((o) => o.recommended));
+  function answerRecommended() {
+    if (!open || !onAnswer) return;
+    const next = recommendedPicks(questions, picks);
+    const on = shownQuestions(questions, next);
+    // A recommendation takes the place of a typed answer on a single pick.
+    const off = questions.map((q, i) => (!q.multi && on[i] && (q.options || []).some((o) => o.recommended) ? true : !!othersOff[i]));
+    const typed = others.map((v, i) => (off[i] ? "" : v));
+    setCascade(null);
+    setPicks(next);
+    setOthersOff(off);
+    const first = pathOf(on).find(
+      (qi) =>
+        missingOf(questions[qi], next[qi], filledNow[qi], typed[qi], (files[qi] || []).length).length > 0 ||
+        !(questions[qi].fields || []).every((f, fi) => fieldReady(f, (values[qi] || [])[fi] || "")),
+    );
+    if (first === undefined) {
+      void send(next, values, typed, false);
+      return;
+    }
+    setTried(true);
+    // Not `go`: the question may be one these picks have only now brought on.
+    if (stacked && first !== step) {
+      setTurn(first > step ? "next" : "prev");
+      setStep(first);
+    }
+    setAttempt((n) => n + 1);
+  }
+
   async function send(
     answers: string[][],
     fieldValues: string[][],
@@ -2982,7 +3017,8 @@ function QuestionCard({
     if (!onAnswer) return;
     setSent(true);
     // A question off the path goes back empty; the daemon drops it anyway.
-    const on = (i: number) => shown[i] !== false;
+    const onPath = shownQuestions(questions, answers);
+    const on = (i: number) => onPath[i];
     const filled = closed ? fieldValues : withDefaults(fieldValues);
     try {
       await onAnswer(
@@ -3160,12 +3196,13 @@ function QuestionCard({
       type="button"
       ref={snoozeAnchor}
       className="choice-later"
+      title={t("snooze.later")}
+      aria-label={t("snooze.later")}
       aria-haspopup="dialog"
       aria-expanded={snoozeOpen}
       onClick={() => setSnoozeOpen((v) => !v)}
     >
-      <Clock size={14} />
-      <span>{t("snooze.later")}</span>
+      <Clock size={16} />
     </button>
   );
 
@@ -3216,6 +3253,8 @@ function QuestionCard({
     <button
       type="button"
       className="choice-later choice-hand-btn"
+      title={t("hand.button")}
+      aria-label={t("hand.button")}
       aria-expanded={handStep !== "off"}
       onClick={() => {
         setHandQuery("");
@@ -3223,8 +3262,7 @@ function QuestionCard({
         setHandStep((v) => (v === "off" ? "pick" : "off"));
       }}
     >
-      <Forward size={14} />
-      <span>{t("hand.button")}</span>
+      <Forward size={16} />
     </button>
   );
   const [toBefore, toAfter] = t("hand.to", { name: "\u0000" }).split("\u0000");
@@ -3302,6 +3340,18 @@ function QuestionCard({
       </div>
     );
 
+  const recommendButton = (
+    <button
+      type="button"
+      className="choice-later choice-rec-btn"
+      title={t("thread.choiceAnswerRecommended")}
+      aria-label={t("thread.choiceAnswerRecommended")}
+      onClick={answerRecommended}
+    >
+      <CheckCheck size={16} />
+    </button>
+  );
+
   // An answer being changed is already sent: there is nothing to close.
   const closeButton = editing ? null : (
     <button
@@ -3311,7 +3361,7 @@ function QuestionCard({
       aria-label={t("thread.choiceClose")}
       onClick={() => setAskClose(true)}
     >
-      <X size={14} />
+      <X size={16} />
     </button>
   );
 
@@ -3406,11 +3456,20 @@ function QuestionCard({
             {header}
             {open && (q.options || []).length ? <RequiredMark optional={!!q.optional} mixed={mixed} /> : null}
           </div>
-          {first && card.resurfaced && open ? <span className="choice-back-tag">{t("snooze.back")}</span> : null}
-          {first && open && onAnswer && onHandOff && !editing && !handed && !card.crew_only ? handButton : null}
-          {first && open && onAnswer && onSnooze && !editing && !handed ? snoozeButton : null}
-          {first && open && onAnswer && !handed && (stacked || !hasFields) ? closeButton : null}
-          {first && card.state === "closed" && !cardTitle ? closedTag : null}
+          {first ? (
+            <div className="choice-tools">
+              {card.resurfaced && open ? (
+                <span className="choice-back-tag" role="img" title={t("snooze.back")} aria-label={t("snooze.back")}>
+                  <AlarmClock size={14} />
+                </span>
+              ) : null}
+              {open && onAnswer && recommends && !editing && !handed ? recommendButton : null}
+              {open && onAnswer && onHandOff && !editing && !handed && !card.crew_only ? handButton : null}
+              {open && onAnswer && onSnooze && !editing && !handed ? snoozeButton : null}
+              {open && onAnswer && !handed && (stacked || !hasFields) ? closeButton : null}
+              {card.state === "closed" && !cardTitle ? closedTag : null}
+            </div>
+          ) : null}
         </div>
         {qi === frontQ ? handPanel : null}
         {first && card.state === "closed" && card.closed_by_bot ? (
@@ -3746,9 +3805,8 @@ function QuestionCard({
       <div className="choice-card is-snoozed" ref={cardRef}>
         <div className="choice-head">
           <div className="choice-title">{title}</div>
-          <span className="choice-later-tag">
-            <Clock size={12} />
-            {t("snooze.tag")}
+          <span className="choice-later-tag" role="img" title={t("snooze.tag")} aria-label={t("snooze.tag")}>
+            <Clock size={14} />
           </span>
         </div>
         <div className="choice-status is-quiet">
@@ -3782,7 +3840,7 @@ function QuestionCard({
       <div className={"choice-q" + stepClass(questions.length)} key="summary" {...awayProps(questions.length)}>
         <div className="choice-head">
           <div className="choice-title">{t("thread.choiceSummary")}</div>
-          {onAnswer ? closeButton : null}
+          <div className="choice-tools">{onAnswer ? closeButton : null}</div>
         </div>
         <div className="choice-summary">
           {path.map((qi) => {
