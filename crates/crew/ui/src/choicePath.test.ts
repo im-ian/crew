@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { followsFrom, mayGrow, pathOf, shownQuestions } from "./choicePath";
+import { followsFrom, mayGrow, pathOf, recommendedPicks, shownQuestions } from "./choicePath";
 import type { ChoiceQuestion } from "./types";
 
 const opts = (...labels: string[]) => labels.map((label, i) => ({ id: String.fromCharCode(65 + i), label }));
@@ -70,5 +70,22 @@ describe("followsFrom", () => {
     expect(followsFrom(chain, [["A"], ["C"]], 2)).toEqual({ n: 2, label: "C" });
     expect(followsFrom(chain, [], 2)).toEqual({ n: 2, label: "B" });
     expect(followsFrom(chain, [], 0)).toBeNull();
+  });
+});
+
+describe("recommendedPicks", () => {
+  const rec = (id: string) => ({ id, label: id, recommended: true });
+  const questions: ChoiceQuestion[] = [
+    { question: "1", options: [rec("A"), { id: "B", label: "B" }, rec("C")] },
+    { question: "2", options: [rec("A")], when: [{ q: 0, any: ["B"] }] },
+    { question: "3", options: [{ id: "A", label: "A" }] },
+  ];
+
+  it("takes the first for a single pick, and keeps what has none", () => {
+    expect(recommendedPicks(questions, [["B"], [], ["A"]])).toEqual([["A"], [], ["A"]]);
+  });
+
+  it("takes all of them for a multi pick", () => {
+    expect(recommendedPicks([{ ...questions[0], multi: true }], [["B"]])).toEqual([["A", "C"]]);
   });
 });
