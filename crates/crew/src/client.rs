@@ -571,6 +571,11 @@ pub fn ensure_daemon() -> anyhow::Result<()> {
         // A packaged update replaces Crew.app in place. The desktop process
         // restarts the daemon so the new binary takes over. Agents never
         // reach this: `daemon_usable` already returned for them.
+        crate::log::append(&format!(
+            "stop: the daemon is {}, this is {}; starting the new one",
+            paths::read_daemon_version().unwrap_or_else(|| "an unknown version".into()),
+            env!("CARGO_PKG_VERSION")
+        ));
         let _ = stop_daemon();
     } else if let Some(err) = recent_spawn_failure() {
         return Err(err);

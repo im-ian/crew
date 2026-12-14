@@ -696,6 +696,14 @@ fn headless_of(id: &str) -> Option<Arc<HeadlessSession>> {
 /// On the daemon's way down it stays the turn in flight instead, which the
 /// next daemon sends on: a line put back here would wait for the user.
 pub(crate) fn requeue_unanswered(id: &str, flight: headless::InFlight) {
+    requeue_unanswered_as(id, flight, true);
+}
+
+/// `requeue_unanswered`. Without `waiting`, its rows stay sent: the prompt is
+/// going again now (a new session, a message that cut in), not waiting on the
+/// user, and showing it "waiting" with its send and cancel buttons said the
+/// line had not gone out.
+pub(crate) fn requeue_unanswered_as(id: &str, flight: headless::InFlight, waiting: bool) {
     if is_cut_off(id) {
         return;
     }
@@ -719,12 +727,14 @@ pub(crate) fn requeue_unanswered(id: &str, flight: headless::InFlight) {
     // is the same order `enqueue_delivery` uses.
     if let Ok(mut map) = inbox().lock() {
         let q = map.entry(id.to_string()).or_default();
-        for mid in &ids {
-            crate::transcript::set_queued(id, mid, true);
-        }
-        for item in &prompt {
-            if let Some(mid) = &item.msg_id {
+        if waiting {
+            for mid in &ids {
                 crate::transcript::set_queued(id, mid, true);
+            }
+            for item in &prompt {
+                if let Some(mid) = &item.msg_id {
+                    crate::transcript::set_queued(id, mid, true);
+                }
             }
         }
         for mut item in prompt.into_iter().rev() {
@@ -865,6 +875,13 @@ fn interrupt_turn(id: &str) -> anyhow::Result<()> {
 /// `by_user`: the user stopped the turn or cut into it, which closes its
 /// question cards. A teammate's stop leaves them open.
 fn halt_turn(id: &str, by_user: bool) -> anyhow::Result<()> {
+    halt_turn_as(id, by_user, false).map(|_| ())
+}
+
+/// `halt_turn`. With `steer`, a prompt the CLI never answered goes back
+/// parked with its rows still sent, for the message that cuts in to take
+/// along (`headless::interrupt_to_steer`). True when one went back.
+fn halt_turn_as(id: &str, by_user: bool, steer: bool) -> anyhow::Result<bool> {
     // The owner stopped a teammate's job: they hear it is over, and its
     // prompt does not come back parked at the front of the line. It was
     // theirs, not the owner's, to send again.
@@ -883,20 +900,24 @@ fn halt_turn(id: &str, by_user: bool) -> anyhow::Result<()> {
         Ok(map) => map.get(id).cloned(),
         Err(_) => {
             finish_halted_turn(id, by_user);
-            return Ok(());
+            return Ok(false);
         }
     };
     let Some(live) = live else {
         finish_halted_turn(id, by_user);
         anyhow::bail!("unknown agent {id}");
     };
-    match live {
-        LiveAgent::Headless(session) => headless::interrupt(&session),
-        LiveAgent::Pty(_) => {}
-    }
+    let gave_back = match live {
+        LiveAgent::Headless(session) if steer => headless::interrupt_to_steer(&session),
+        LiveAgent::Headless(session) => {
+            headless::interrupt(&session);
+            false
+        }
+        LiveAgent::Pty(_) => false,
+    };
     finish_halted_turn(id, by_user);
     sync_waiting();
-    Ok(())
+    Ok(gave_back)
 }
 
 fn finish_halted_turn(id: &str, by_user: bool) {
@@ -993,7 +1014,7 @@ pub(crate) fn retry_unheard(id: &str, flight: headless::InFlight) {
 /// The chat says nothing: the user sees the same turn go on. crew.log says why.
 fn send_again_on_new_session(id: &str, flight: headless::InFlight, why: &str) {
     eprintln!("[crew] {id}: the CLI {why}, sending again in a new session");
-    requeue_unanswered(id, flight);
+    requeue_unanswered_as(id, flight, false);
     unpark_prefix(id);
     finish_halted_turn(id, false);
 }
@@ -1070,7 +1091,7 @@ pub(crate) fn resume_after_login(program: &str) {
 pub(crate) fn retry_failed_turn(id: &str, flight: headless::InFlight, error: &str) {
     // The chat says nothing: the user sees the same turn go on.
     eprintln!("[crew] {id}: the CLI hit an error that may pass, sending once more: {}", error_line(error));
-    requeue_unanswered(id, flight);
+    requeue_unanswered_as(id, flight, false);
     unpark_prefix(id);
     finish_halted_turn(id, false);
 }
@@ -3835,6 +3856,52 @@ fn steer_delivery(
     Ok(())
 }
 
+/// A steer on a turn whose CLI never answered: that prompt, put back parked
+/// at the front, goes again together with the steer, ahead of what was
+/// waiting, which keeps its place. It was sent, not done. Started alone, the
+/// steer left the earlier line parked as waiting until the user sent it again.
+fn steer_with_unanswered(
+    id: &str,
+    text: &str,
+    msg_id: String,
+    then: &mut VecDeque<SerialJob>,
+) -> anyhow::Result<()> {
+    let mut run: Vec<PendingDelivery> = Vec::new();
+    if let Ok(mut map) = inbox().lock() {
+        if let Some(q) = map.get_mut(id) {
+            while let Some(mut item) = q.pop_front_if(|item| item.parked) {
+                item.parked = false;
+                run.push(item);
+            }
+        }
+    }
+    note_parked(id, parked_ids(id));
+    run.push(PendingDelivery {
+        text: text.to_string(),
+        newline: true,
+        msg_id: Some(msg_id),
+        joins: true,
+        origin: TurnOrigin::user(),
+        then: std::mem::take(then),
+        parked: false,
+    });
+    if !agent_busy(id)? {
+        if let Some(start) = claim_start(id) {
+            start_run(id, start, run);
+            return Ok(());
+        }
+    }
+    // Something started first: the run waits at the front, ready.
+    if let Ok(mut map) = inbox().lock() {
+        let q = map.entry(id.to_string()).or_default();
+        for item in run.into_iter().rev() {
+            q.push_front(item);
+        }
+    }
+    pump_inbox_inner(id);
+    Ok(())
+}
+
 /// `id`'s turn is over: what waited on that turn goes on, and the next message
 /// for `id` starts. Neither waits on the other.
 pub(crate) fn pump_inbox(id: &str) {
@@ -3914,6 +3981,12 @@ fn pump_inbox_inner(id: &str) {
         }
         return;
     }
+    start_run(id, start, run);
+}
+
+/// Start `run`, the lines that go as one prompt. A run that cannot start goes
+/// back to the front of the line.
+fn start_run(id: &str, start: Starting, mut run: Vec<PendingDelivery>) {
     let Some(first) = run.first() else {
         return;
     };
@@ -5960,6 +6033,10 @@ pub async fn run() -> anyhow::Result<()> {
     // they arrive back to back and the two readings below become one.
     still_ours.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut strikes = 0u8;
+    // `kill` (a stop that could not ask) goes down the same way as a Shutdown,
+    // and says so: it used to end the daemon with no line in crew.log.
+    let mut terminate =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
     loop {
         tokio::select! {
             _ = still_ours.tick() => {
@@ -5996,7 +6073,18 @@ pub async fn run() -> anyhow::Result<()> {
                 }
             }
             _ = tokio::signal::ctrl_c() => {
-                eprintln!("[crew] signal, shutting down");
+                eprintln!("[crew] SIGINT, shutting down");
+                break;
+            }
+            _ = async {
+                match terminate.as_mut() {
+                    Some(term) => {
+                        term.recv().await;
+                    }
+                    None => std::future::pending::<()>().await,
+                }
+            } => {
+                eprintln!("[crew] SIGTERM, shutting down");
                 break;
             }
             _ = shutdown_rx.changed() => {
@@ -7348,6 +7436,9 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             runs: crate::routine_log::list(&agent, &key),
         }],
         Request::Shutdown => {
+            // `crew stop`, or an app of another version taking over. The
+            // client wrote which into crew.log just before.
+            eprintln!("[crew] asked to shut down");
             let _ = shutdown.send(true);
             vec![Event::Shutdown]
         }
@@ -7512,17 +7603,24 @@ fn is_headless(id: &str) -> bool {
     )
 }
 
-fn apply_user_interrupt(id: &str, text: &str, steer: bool) -> anyhow::Result<UserSendAction> {
+/// What the line does to the turn under way, and whether a prompt that turn
+/// never answered went back for this line to take along.
+fn apply_user_interrupt(
+    id: &str,
+    text: &str,
+    steer: bool,
+) -> anyhow::Result<(UserSendAction, bool)> {
     let status = live_status(id)?;
     // A PTY bot cannot be stopped mid-turn, so a steer there waits like any send.
     let steer = steer && is_headless(id);
     let action = crate::interrupt::member_turn_action(true, status, text, steer);
+    let mut gave_back = false;
     match action {
         UserSendAction::Stop => interrupt_turn(id)?,
-        UserSendAction::Redirect => halt_turn(id, true)?,
+        UserSendAction::Redirect => gave_back = halt_turn_as(id, true, true)?,
         UserSendAction::Start => {}
     }
-    Ok(action)
+    Ok((action, gave_back))
 }
 
 fn send_agent(id: &str, text: &str) -> anyhow::Result<()> {
@@ -7564,7 +7662,7 @@ fn send_user_line(
             crate::transcript::push_user_as(id, "user", shown, row_id)
         }
     };
-    let action = apply_user_interrupt(id, text, steer)?;
+    let (action, gave_back) = apply_user_interrupt(id, text, steer)?;
     if action == UserSendAction::Stop {
         push();
         return Ok(());
@@ -7587,7 +7685,9 @@ fn send_user_line(
         // this.
         then.extend(take_followers(id));
     }
-    let started = if action == UserSendAction::Redirect {
+    let started = if action == UserSendAction::Redirect && gave_back && headless_joins {
+        steer_with_unanswered(id, &delivered, msg.id.clone(), &mut then)
+    } else if action == UserSendAction::Redirect {
         steer_delivery(id, &delivered, msg.id.clone(), &mut then)
     } else {
         // A terminal takes each Enter as a prompt of its own, so only a
@@ -14508,9 +14608,15 @@ exec sleep 5"#,
             );
             send_agent(&bot, "waiting-turn").unwrap();
             send_from_user(&bot, "steered-turn", "steered-turn", true).unwrap();
-            eventually(Duration::from_secs(3), "the steer did not start", || {
+            // This CLI never reads: it goes once a silent CLI's wait is up.
+            eventually(Duration::from_secs(8), "the steer did not start", || {
                 asked("steered-turn")
             });
+            let first = crate::transcript::messages(&bot)
+                .into_iter()
+                .find(|m| m.text == "first-turn")
+                .unwrap();
+            assert!(!first.queued, "the line the CLI never answered went back to waiting");
             let waiting = crate::transcript::messages(&bot)
                 .into_iter()
                 .find(|m| m.text == "waiting-turn")
@@ -16416,7 +16522,9 @@ while IFS= read -r line; do printf '%s\n' '{{"type":"system","subtype":"init","s
     /// real one does with `--input-format stream-json`. Each start goes on a
     /// line of `starts` (pid, then argv), each stdin line on one of `stdin`.
     /// A prompt with `hang` opens a turn and says nothing more, with `mute` it
-    /// says nothing at all, and with `die` it answers and exits. A stop request
+    /// says nothing at all, and the first with `loading` reads nothing for a
+    /// while and then says nothing, as a CLI still opening a long session does.
+    /// With `die` it answers and exits. A stop request
     /// ends the open turn, a moment later after a `slow` prompt, and never
     /// after a `deaf` one, which also leaves a child that touches `outlived`
     /// in a while. With `resume-fails` in the home, the next start on
@@ -16445,6 +16553,7 @@ handle() {{
   case "$1" in *slow*) slow=1 ;; *) slow= ;; esac
   case "$1" in *deaf*) deaf=1; ( sleep 2.5; touch '{outlived}' ) & ;; *) deaf= ;; esac
   case "$1" in *mute*) return ;; esac
+  case "$1" in *loading*) [ -z "$loaded" ] && {{ loaded=1; sleep 1.6; return; }} ;; esac
   n=$((n+1))
   printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s-live"}}'
   case "$1" in *hang*) return ;; esac
@@ -16528,6 +16637,43 @@ while IFS= read -r line; do handle "$line"; done"#,
             assert_eq!(lines.len(), 2, "{lines:?}");
             assert!(lines[0].ends_with(r#"first-prompt"}}"#), "{}", lines[0]);
             assert!(lines[1].ends_with(r#""content":"- two"}}"#), "{}", lines[1]);
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// A message that cuts in while the CLI is still loading, before it said a
+    /// word, does not kill it: the CLI reads the stop once loaded and ends the
+    /// turn. The line it never answered stays sent and goes again with the
+    /// new one, in the same process.
+    #[test]
+    fn a_cut_in_on_a_loading_cli_keeps_it_and_takes_the_first_line_along() {
+        paths::testing::with_home("live-loading", || {
+            let bot = test_id("liveloading");
+            let (starts, stdin) = fake_live_claude(&bot);
+            wait_idle(&bot);
+            send_agent(&bot, "loading-first").unwrap();
+            eventually(Duration::from_secs(5), "the first turn did not start", || {
+                fs::read_to_string(&stdin).unwrap_or_default().contains("loading-first")
+            });
+            send_from_user(&bot, "second-line", "second-line", true).unwrap();
+            let first_row = || {
+                crate::transcript::messages(&bot)
+                    .into_iter()
+                    .find(|m| m.text == "loading-first")
+                    .expect("the first row")
+            };
+            assert!(!first_row().queued, "the first line went back to waiting");
+            eventually(Duration::from_secs(8), "no answer after the cut-in", || {
+                assistant_texts(&bot).len() == 1
+            });
+            wait_idle(&bot);
+            let pids = started_pids(&starts);
+            assert_eq!(pids.len(), 1, "the loading CLI was killed: {pids:?}");
+            assert!(told(&bot, &format!("answer 1 from {}", pids[0])));
+            let sent = fs::read_to_string(&stdin).unwrap();
+            let last = sent.lines().last().unwrap_or_default();
+            assert!(last.contains("loading-first") && last.contains("second-line"), "{sent}");
+            assert!(!first_row().queued);
             remove_agent(&bot).unwrap();
         });
     }

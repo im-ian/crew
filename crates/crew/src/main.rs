@@ -690,7 +690,10 @@ fn run() -> anyhow::Result<()> {
             let rt = tokio::runtime::Runtime::new()?;
             rt.block_on(daemon::run())
         }
-        Some(Cmd::Stop) => client::stop_daemon(),
+        Some(Cmd::Stop) => {
+            crate::log::append("stop: crew stop");
+            client::stop_daemon()
+        }
         Some(Cmd::App) => desktop::run(),
         Some(Cmd::Send { agent, message }) => {
             client::ensure_daemon()?;

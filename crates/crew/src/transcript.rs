@@ -3065,6 +3065,50 @@ mod tests {
         });
     }
 
+    /// Closing cards in a big chat does not hold the roster up either: a
+    /// card's answer used to write that chat's whole file under the lock.
+    #[test]
+    fn the_roster_stays_quick_while_cards_close_in_big_chats() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Arc;
+        crate::paths::testing::with_home("cards", || {
+            let keys = big_chats("cards", 4, 4_000);
+            let stop = Arc::new(AtomicBool::new(false));
+            let closer = {
+                let (key, stop) = (keys[0].clone(), stop.clone());
+                std::thread::spawn(move || {
+                    let mut n = 0;
+                    while !stop.load(Ordering::Relaxed) {
+                        let card: ChoiceCard = serde_json::from_value(serde_json::json!({
+                            "id": "", "title": "배포할까요?", "questions": [], "state": "pending",
+                        }))
+                        .unwrap();
+                        let row = attach_choice(&key, None, card);
+                        let id = row.choice.map(|c| c.id).unwrap_or_default();
+                        resolve_choice(&key, &id, &[], &[], &[], true);
+                        n += 1;
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    n
+                })
+            };
+            let mut slowest = 0;
+            for _ in 0..20 {
+                let started = Instant::now();
+                for key in &keys {
+                    std::hint::black_box((preview(key), last_ts(key), has_pending_choice(key)));
+                }
+                slowest = slowest.max(started.elapsed().as_millis());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            stop.store(true, Ordering::Relaxed);
+            let closed = closer.join().unwrap();
+            eprintln!("roster beside cards: slowest {slowest} ms, {closed} cards closed");
+            assert!(slowest < 300, "the roster took {slowest} ms");
+            assert!(closed > 0);
+        });
+    }
+
     /// The roster's copy of a chat is taken again once a card put off comes
     /// back, though no row changed, and once a row changes.
     #[test]
