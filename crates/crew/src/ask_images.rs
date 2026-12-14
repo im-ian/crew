@@ -236,12 +236,17 @@ fn public_addr(host: &str, port: u16) -> anyhow::Result<SocketAddr> {
 /// Fetch `url` into `out` with the system curl, pinned to the checked
 /// address, following at most a few redirects, each checked again.
 fn fetch(url: &str, out: &Path) -> anyhow::Result<()> {
+    fetch_limited(url, out, MAX_BYTES, FETCH_SECS)
+}
+
+/// [`fetch`] with its own size and time limits: a site's icon is small.
+pub(crate) fn fetch_limited(url: &str, out: &Path, max_bytes: u64, secs: u64) -> anyhow::Result<()> {
     let started = std::time::Instant::now();
     let mut url = url.to_string();
     for _ in 0..=MAX_REDIRECTS {
         let (_, host, port) = url_parts(&url)?;
         let addr = public_addr(&host, port)?;
-        let left = Duration::from_secs(FETCH_SECS).saturating_sub(started.elapsed());
+        let left = Duration::from_secs(secs).saturating_sub(started.elapsed());
         if left.is_zero() {
             bail!("timed out");
         }
@@ -258,7 +263,7 @@ fn fetch(url: &str, out: &Path) -> anyhow::Result<()> {
             .args(["--noproxy", "*"])
             .args(["-sS", "--proto", "=http,https", "--max-redirs", "0", "--connect-timeout", "5"])
             .args(["--max-time", &left.as_secs().max(1).to_string()])
-            .args(["--max-filesize", &MAX_BYTES.to_string()])
+            .args(["--max-filesize", &max_bytes.to_string()])
             .args(["--resolve", &pinned])
             .args(["-A", "Crew"])
             .args(["-w", "%{http_code}\n%{redirect_url}"])
@@ -275,7 +280,7 @@ fn fetch(url: &str, out: &Path) -> anyhow::Result<()> {
         if !res.status.success() {
             let err = String::from_utf8_lossy(&res.stderr);
             if res.status.code() == Some(63) {
-                bail!("larger than {} MB", MAX_BYTES / 1024 / 1024);
+                bail!("larger than {} KB", max_bytes / 1024);
             }
             bail!("{}", err.trim().trim_start_matches("curl: "));
         }
@@ -777,6 +782,7 @@ mod tests {
                 crew_only: false,
                 closed_by_user: false,
                 close_row: None,
+                account: None,
                 questions: vec![crate::protocol::ChoiceQuestion {
                     question: "Q".into(),
                     header: None,

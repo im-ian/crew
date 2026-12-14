@@ -55,6 +55,7 @@ vi.mock("../api", () => ({
     accountPickForget: (a: string, s: string) => calls.accountPickForget(a, s),
     secretPut: (a: unknown) => calls.secretPut(a),
     secretForget: (n: string, s: string) => calls.secretForget(n, s),
+    siteIcon: async () => null,
   },
   errMsg: (e: unknown) => String(e),
 }));
@@ -172,19 +173,30 @@ describe("SecretSettings", () => {
     expect(dialog?.textContent).toContain("이름은 대문자");
   });
 
-  it("lists a kept account pick by bot and site, and removes it", async () => {
+  it("lists a kept account pick as bot → id, and forgetting it takes back only the pick", async () => {
     const list = await calls.secretList();
     calls.secretList.mockClear();
     const kept = { ...list, picks: [{ agent: "b1", site: "github.com", account: account.key }] };
     calls.secretList.mockImplementationOnce(async () => kept);
     await mount(<SecretSettings agents={agents} groups={[]} />);
     const picks = document.querySelector(".vault-picks")!;
-    expect(picks.textContent).toContain("구현 · github.com");
-    expect(picks.textContent).toContain("ian@acme.dev · GITHUB_PW");
+    expect(picks.querySelector("h3")?.textContent).toBe("봇마다 정해 둔 계정");
+    expect(picks.textContent).toContain("구현 → ian@acme.dev");
+    expect(picks.textContent).toContain("github.com");
+    // Says the account stays, and the button does not read as a delete.
+    expect(picks.textContent).toContain("계정과 비밀번호는 그대로 남아요");
     const remove = picks.querySelector<HTMLButtonElement>("button")!;
-    expect(remove.getAttribute("aria-label")).toBe("구현의 github.com 선택 지우기");
+    expect(remove.textContent).toBe("기억 해제");
+    expect(remove.getAttribute("aria-label")).toBe("구현의 github.com 계정 기억 해제");
     await act(async () => remove.click());
     expect(calls.accountPickForget).toHaveBeenCalledWith("b1", "github.com");
+    // Only the pick goes: no secret or account is deleted or written.
+    expect(calls.accountForget).not.toHaveBeenCalled();
+    expect(calls.secretForget).not.toHaveBeenCalled();
+    expect(calls.accountPut).not.toHaveBeenCalled();
+    expect(calls.secretPut).not.toHaveBeenCalled();
+    // The account itself is still listed.
+    expect(document.querySelector(".vault-list")?.textContent).toContain("ian@acme.dev");
     expect(calls.secretList).toHaveBeenCalledTimes(2);
     expect(document.querySelector(".vault-picks")).toBeNull();
   });

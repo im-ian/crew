@@ -20,6 +20,7 @@ import { cleanDomains, scopeKey, SECRET_NAME, splitVault, vaultMatch } from "../
 import type { AccountInfo, AccountPick, AgentInfo, Group, SecretActivity, SecretInfo, SecretScope } from "../types";
 import { SwitchRow } from "./Field";
 import { Seg } from "./Seg";
+import { SiteIcon } from "./SiteIcon";
 import { Select } from "./Select";
 
 type Tab = "all" | "accounts" | "others";
@@ -33,19 +34,9 @@ const ACTIVITY: Record<SecretActivity["kind"], MessageKey> = {
   updated: "vault.updatedAt",
 };
 
-/** The site's first letter on a tile: Crew does not fetch favicons. */
+/** The site's own icon, or its first letter: see `SiteIcon`. */
 function SiteTile({ site, big }: { site: string; big?: boolean }) {
-  let hue = 0;
-  for (const ch of site) hue = (hue * 31 + ch.charCodeAt(0)) % 360;
-  return (
-    <span
-      className={"vault-tile" + (big ? " is-big" : "")}
-      style={{ background: site ? `hsl(${hue} 45% 40%)` : undefined }}
-      aria-hidden="true"
-    >
-      {(site[0] ?? "?").toUpperCase()}
-    </span>
-  );
+  return <SiteIcon site={site} big={big} />;
 }
 
 function KeyTile({ big }: { big?: boolean }) {
@@ -237,10 +228,10 @@ export function SecretSettings({ agents, groups }: { agents: AgentInfo[]; groups
                 <SiteTile site={pick.site} />
                 <span className="vault-row-main">
                   <b>
-                    {bot} · {pick.site}
+                    {bot} <span className="vault-pick-arrow" aria-hidden="true">→</span> {account.user}
                   </b>
                   <span>
-                    {account.user} · {account.pass_name}
+                    {[pick.site, account.about].filter(Boolean).join(" · ")}
                   </span>
                 </span>
                 <button
@@ -249,7 +240,7 @@ export function SecretSettings({ agents, groups }: { agents: AgentInfo[]; groups
                   aria-label={t("vault.picks.remove", { bot, site: pick.site })}
                   onClick={() => forgetPick(pick)}
                 >
-                  {t("vault.remove")}
+                  {t("vault.picks.forget")}
                 </button>
               </div>
             ))}

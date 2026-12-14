@@ -1437,7 +1437,7 @@ fn start_secret(call: &mut SecretCall, agent: &str, asked: SecretAsk) -> anyhow:
         let accounts = accounts_for(agent, host);
         if accounts.len() > 1 {
             let until = Instant::now() + card_wait();
-            if let Some(a) = pick_account(agent, "request", host, &accounts, true, until, call)? {
+            if let Some(a) = pick_account(agent, "request", host, None, &accounts, true, until, call)? {
                 let visible = crate::secrets::read_store(|s| s.visible(agent, group.as_deref()));
                 let info = visible.iter().find(|i| i.name == a.pass_name).context("the picked account is gone")?;
                 return Ok(SecretStart::Ready(login_ready_line(host, &a.user_name, &a.pass_name, info)));
@@ -1976,7 +1976,8 @@ fn run_secret(
                 None if user.is_some() => anyhow::bail!("--user goes with --with"),
                 None => {
                     let host = plan.remote_host(&dir)?;
-                    let picked = account_for(agent, "git", &host, Instant::now() + card_wait(), call)?;
+                    let command = Some(crate::secrets::redact(&command_line("git", args)).into_owned());
+                    let picked = account_for(agent, "git", &host, command, Instant::now() + card_wait(), call)?;
                     (picked.pass_name, Some(host))
                 }
             };
@@ -2362,7 +2363,7 @@ fn fill_trust_card(
         hint: Some(hint),
         ..Default::default()
     };
-    let (card_id, rx) = start_card(agent, &[ask], Some(title.to_string()), Some(about), true)?;
+    let (card_id, rx) = start_card(agent, &[ask], Some(title.to_string()), Some(about), true, None)?;
     let trust = Arc::new(FillTrust {
         agent: agent.to_string(),
         tools: tools.to_vec(),
@@ -2432,6 +2433,7 @@ fn account_for(
     agent: &str,
     tool: &str,
     host: &str,
+    command: Option<String>,
     until: Instant,
     call: &mut SecretCall,
 ) -> anyhow::Result<crate::secrets::AccountInfo> {
@@ -2441,7 +2443,7 @@ fn account_for(
             "no account for {host} that {agent} may use: name the password with --with (crew secret list), or ask for a login with crew secret request"
         );
     }
-    pick_account(agent, tool, host, &accounts, false, until, call)?.context("no account was picked")
+    pick_account(agent, tool, host, command, &accounts, false, until, call)?.context("no account was picked")
 }
 
 #[derive(Clone)]
@@ -2475,15 +2477,25 @@ fn account_card(
     agent: &str,
     tool: &str,
     host: &str,
+    command: Option<String>,
     accounts: &[crate::secrets::AccountInfo],
     offer_new: bool,
+    until: Instant,
 ) -> anyhow::Result<Arc<AccountAsk>> {
     let keys: Vec<String> = accounts.iter().map(|a| a.key.clone()).collect();
+    let until_ms = crate::secrets::now_ms() + until.saturating_duration_since(Instant::now()).as_millis() as u64;
     let mut asks = account_asks().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(open) = asks
-        .values()
-        .find(|a| a.agent == agent && a.host == host && a.accounts == keys && a.offer_new == offer_new)
+    if let Some((id, open)) = asks
+        .iter()
+        .find(|(_, a)| a.agent == agent && a.host == host && a.accounts == keys && a.offer_new == offer_new)
     {
+        // A later command waits on the same card: the card says the later end.
+        if let Some((key, row, mut card)) = crate::transcript::choice_by_id(id) {
+            if let Some(view) = card.account.as_mut().filter(|v| v.until.is_some_and(|u| u < until_ms)) {
+                view.until = Some(until_ms);
+                crate::transcript::set_choice(&key, &row, card);
+            }
+        }
         return Ok(open.clone());
     }
     let ko = paths::locale() == "ko";
@@ -2517,22 +2529,22 @@ fn account_card(
     let n = accounts.len();
     let (title, about, next, next_options) = if ko {
         (
-            "secret · 계정 고르기",
+            format!("{host} 계정 고르기"),
             format!("`crew secret {tool}`에 {host} 계정이 필요해요. 이 봇이 쓸 수 있는 계정이 {n}개예요."),
             "다음에도 이 계정을 쓸까요?",
             [
                 "이번만: 다음에 또 물어요",
-                "이 봇은 앞으로 이 계정 쓰기: 이 사이트에서는 다시 묻지 않아요. 설정 › 시크릿에서 지울 수 있어요",
+                "이 봇은 앞으로 이 계정 쓰기: 이 사이트에서는 다시 묻지 않아요. 설정 › 시크릿에서 바꿀 수 있어요",
             ],
         )
     } else {
         (
-            "secret · Pick an account",
+            format!("Pick an account for {host}"),
             format!("`crew secret {tool}` needs an account for {host}. This bot may use {n} of them."),
             "Use it next time too?",
             [
                 "This time only: ask again next time",
-                "Always for this bot: no more asking on this site; delete it in Settings › Secrets",
+                "Always for this bot: no more asking on this site; change it in Settings › Secrets",
             ],
         )
     };
@@ -2550,7 +2562,23 @@ fn account_card(
             ..Default::default()
         },
     ];
-    let (card_id, rx) = start_card(agent, &ask, Some(title.to_string()), Some(about), true)?;
+    let view = crate::protocol::AccountAsk {
+        site: host.to_string(),
+        tool: tool.to_string(),
+        command,
+        accounts: accounts
+            .iter()
+            .map(|a| crate::protocol::AccountChoice {
+                user: a.user.clone(),
+                about: a.about.clone(),
+                pass_name: a.pass_name.clone(),
+                used_at: a.last_activity.as_ref().filter(|l| l.kind == "used").map(|l| l.at),
+            })
+            .collect(),
+        offer_new,
+        until: Some(until_ms),
+    };
+    let (card_id, rx) = start_card(agent, &ask, Some(title), Some(about), true, Some(view))?;
     let open = Arc::new(AccountAsk {
         agent: agent.to_string(),
         host: host.to_string(),
@@ -2596,10 +2624,12 @@ fn account_card(
 /// Which of `accounts` (one at least) `agent` uses on `host`: the one the
 /// user told it to keep using, the only one, or the one picked on a card in
 /// its chat, waited for until `until`. `None`: the user wants a new one.
+#[allow(clippy::too_many_arguments)]
 fn pick_account(
     agent: &str,
     tool: &str,
     host: &str,
+    command: Option<String>,
     accounts: &[crate::secrets::AccountInfo],
     offer_new: bool,
     until: Instant,
@@ -2611,7 +2641,7 @@ fn pick_account(
     if let ([only], false) = (accounts, offer_new) {
         return Ok(Some(only.clone()));
     }
-    let open = account_card(agent, tool, host, accounts, offer_new)?;
+    let open = account_card(agent, tool, host, command, accounts, offer_new, until)?;
     let again = if tool == "request" {
         "crew secret request again with that account's names (--new for a new one)"
     } else {
@@ -2651,7 +2681,7 @@ fn run_fill(
     let pass_name = match with {
         Some(name) => name.to_string(),
         None if user.is_some() => anyhow::bail!("--user goes with --with"),
-        None => account_for(agent, "fill", &plan.host, until, call)?.pass_name,
+        None => account_for(agent, "fill", &plan.host, None, until, call)?.pass_name,
     };
     let pass_name = pass_name.as_str();
     let group = secret_group(agent);
@@ -2898,7 +2928,7 @@ fn start_titled_ask(
     title: Option<String>,
     about: Option<String>,
 ) -> anyhow::Result<(String, oneshot::Receiver<Event>)> {
-    start_card(agent, asks, title, about, false)
+    start_card(agent, asks, title, about, false, None)
 }
 
 /// `crew_only`: a card Crew asks of the user itself, which no bot is handed
@@ -2909,6 +2939,7 @@ fn start_card(
     title: Option<String>,
     about: Option<String>,
     crew_only: bool,
+    account: Option<crate::protocol::AccountAsk>,
 ) -> anyhow::Result<(String, oneshot::Receiver<Event>)> {
     if !known_agent(agent) {
         anyhow::bail!("unknown agent {agent}");
@@ -2918,6 +2949,7 @@ fn start_card(
     card.title = text(title);
     card.about = text(about);
     card.crew_only = crew_only;
+    card.account = account;
     if crate::transcript::has_pending_question(agent, &card.questions[0].question) {
         anyhow::bail!("this question is already waiting for an answer");
     }
@@ -13583,7 +13615,7 @@ fi"#,
                 let bot = bot.clone();
                 std::thread::spawn(move || {
                     let mut call = SecretCall::default();
-                    let got = account_for(&bot, "fill", host, Instant::now() + Duration::from_secs(10), &mut call)
+                    let got = account_for(&bot, "fill", host, None, Instant::now() + Duration::from_secs(10), &mut call)
                         .map(|a| a.pass_name);
                     call.told();
                     got
@@ -13610,6 +13642,18 @@ fi"#,
             assert!(card.questions[0].question.contains("pick.example.com"), "{shown}");
             assert!(shown.contains("HOME_PW") && shown.contains("me@work"), "{shown}");
             assert!(!shown.contains("pw-of-"), "a password is on the card");
+            // The account view: the site, each id with when it was used, and
+            // when the waiting command stops waiting. Ids only.
+            let view = card.account.clone().expect("an account view on the card");
+            assert_eq!(view.site, "pick.example.com");
+            assert_eq!(view.tool, "fill");
+            assert_eq!(view.command, None);
+            let users: Vec<&str> = view.accounts.iter().map(|a| a.user.as_str()).collect();
+            assert!(users.contains(&"me@home") && users.contains(&"me@work"), "{shown}");
+            assert!(view.accounts.iter().all(|a| a.pass_name.ends_with("_PW")));
+            let until = view.until.expect("a deadline");
+            let now = crate::secrets::now_ms();
+            assert!(until > now && until <= now + 11_000, "until {until} now {now}");
             // No bot is handed it or answers it.
             assert!(hand_off_choice(&bot, &row.id, &helper, "").is_err());
             let mut handed = card.clone();
@@ -13625,6 +13669,10 @@ fi"#,
             assert_eq!(asking.join().unwrap().unwrap(), "WORK_PW");
             assert_eq!(ask("api.pick.example.com").join().unwrap().unwrap(), "WORK_PW");
             assert!(open_card().is_none(), "asked about a kept pick");
+            // Keeping a pick deletes or changes no other account.
+            let kept_accounts = crate::secrets::with_store(|s, _| Ok(s.accounts())).unwrap();
+            assert!(kept_accounts.iter().any(|a| a.user == "me@home"), "the other account went");
+            assert!(kept_accounts.iter().any(|a| a.user == "me@work"));
             let Event::Secrets { picks, .. } = secret_list(None).unwrap() else { panic!() };
             assert!(picks.iter().any(|p| p.agent == bot && p.account == work.key && p.site == "pick.example.com"));
             let Event::Secrets { picks, .. } = secret_list(Some(&bot)).unwrap() else { panic!() };
@@ -13634,7 +13682,7 @@ fi"#,
             // stops, the card stays, and a later "always" still counts.
             crate::account_pick::forget(&bot, "pick.example.com").unwrap();
             TEST_CARD_WAIT.with(|w| w.set(Duration::from_millis(200)));
-            let gave_up = account_for(&bot, "git", "pick.example.com", Instant::now() + card_wait(), &mut SecretCall::default())
+            let gave_up = account_for(&bot, "git", "pick.example.com", None, Instant::now() + card_wait(), &mut SecretCall::default())
                 .unwrap_err();
             TEST_CARD_WAIT.with(|w| w.set(Duration::from_secs(10)));
             assert!(gave_up.to_string().contains("has not yet picked"), "{gave_up}");
@@ -13805,7 +13853,7 @@ fi"#,
                 std::thread::spawn(move || {
                     let mut call = SecretCall { left, ..Default::default() };
                     let until = Instant::now() + Duration::from_secs(10);
-                    let got = account_for(&bot, "fill", "left.example.com", until, &mut call);
+                    let got = account_for(&bot, "fill", "left.example.com", None, until, &mut call);
                     (got.is_ok(), call)
                 })
             };

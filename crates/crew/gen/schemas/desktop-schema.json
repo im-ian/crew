@@ -843,6 +843,12 @@
           "markdownDescription": "Enables the set_window_active command without any pre-configured scope."
         },
         {
+          "description": "Enables the site_icon command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-site-icon",
+          "markdownDescription": "Enables the site_icon command without any pre-configured scope."
+        },
+        {
           "description": "Enables the snooze_choice command without any pre-configured scope.",
           "type": "string",
           "const": "allow-snooze-choice",
@@ -1549,6 +1555,12 @@
           "type": "string",
           "const": "deny-set-window-active",
           "markdownDescription": "Denies the set_window_active command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the site_icon command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-site-icon",
+          "markdownDescription": "Denies the site_icon command without any pre-configured scope."
         },
         {
           "description": "Denies the snooze_choice command without any pre-configured scope.",

@@ -75,6 +75,7 @@ import { AnswerField, drawsKind, fieldReady } from "./AnswerField";
 import { OptionPick, SEARCH_OVER } from "./AnswerPicks";
 import { fieldAnswer, readAnswer } from "../answerKinds";
 import { cardIsClosing, CloseCardDialog, keepCloseNote } from "./CloseCardDialog";
+import { AccountCard } from "./AccountCard";
 import { SecretCard } from "./SecretCard";
 import { AnswerLine } from "./AnswerLine";
 import { SecretEventLine } from "./SecretEventLine";
@@ -2417,7 +2418,28 @@ function BotChipsLine({
 // only: after a restart every answered card starts folded.
 const foldedCards = new Map<string, boolean>();
 
-export function ChoiceCard({
+/**
+ * A question card. Crew's own "which account" card is drawn as an account
+ * picker; every other card as questions and options.
+ */
+export function ChoiceCard(props: Parameters<typeof QuestionCard>[0]) {
+  const { card } = props;
+  if (card.account && card.questions?.[0]) {
+    return (
+      <AccountCard
+        card={card}
+        account={card.account}
+        agents={props.agents}
+        asker={props.asker}
+        onAnswer={props.onAnswer}
+        onUndo={props.onUndo}
+      />
+    );
+  }
+  return <QuestionCard {...props} />;
+}
+
+function QuestionCard({
   card,
   agents,
   asker,
