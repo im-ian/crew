@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-trash-file"
+description = "Enables the trash_file command without any pre-configured scope."
+commands.allow = ["trash_file"]
+
+[[permission]]
+identifier = "deny-trash-file"
+description = "Denies the trash_file command without any pre-configured scope."
+commands.deny = ["trash_file"]

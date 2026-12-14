@@ -187,6 +187,124 @@ pub fn stamp_near(path: &str, base: Option<&str>, rel: Option<&str>) -> FileStam
     }
 }
 
+/// Where a file the window shows is, and whether it may be shown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Resolved {
+    pub path: String,
+    pub state: crate::web::FileState,
+}
+
+/// `path` for a file's menu: `~` expanded, and looked for under `base` by
+/// `rel` when it is not there, as `stamp_near` does.
+pub(crate) fn resolve(path: &str, base: Option<&str>, rel: Option<&str>) -> Resolved {
+    let resolved = |path: PathBuf| Resolved {
+        state: crate::web::file_state(&path),
+        path: path.to_string_lossy().into_owned(),
+    };
+    let first = resolved(crate::paths::expand_tilde(path.trim()));
+    if first.state != crate::web::FileState::Missing {
+        return first;
+    }
+    match (base, rel) {
+        (Some(base), Some(rel)) => find_under(&crate::paths::expand_tilde(base), Path::new(rel))
+            .map(resolved)
+            .unwrap_or(first),
+        _ => first,
+    }
+}
+
+/// `path` as the menu's Finder and Trash take it: a file that may be shown,
+/// named from its real folder, so a link is the link and not what it points to.
+pub(crate) fn actionable(path: &str) -> Result<PathBuf, String> {
+    let written = crate::paths::expand_tilde(path.trim());
+    let shown = |p: &Path| crate::web::file_state(p) == crate::web::FileState::Exists;
+    let refused = || format!("not a file Crew shows: {}", written.display());
+    if !shown(&written) {
+        return Err(refused());
+    }
+    let (Some(dir), Some(name)) = (written.parent(), written.file_name()) else {
+        return Err(refused());
+    };
+    let entry = dir.canonicalize().map_err(|e| e.to_string())?.join(name);
+    if !shown(&entry) {
+        return Err(refused());
+    }
+    Ok(entry)
+}
+
+/// Moves the file at `path` to the Trash, from which the user can put it back.
+pub(crate) fn trash(path: &str) -> Result<(), String> {
+    move_to_trash(&actionable(path)?).map(|_| ())
+}
+
+/// Where the file went.
+#[cfg(all(target_os = "macos", not(test)))]
+fn move_to_trash(path: &Path) -> Result<PathBuf, String> {
+    mac_trash(path)
+}
+
+#[cfg(target_os = "macos")]
+fn mac_trash(path: &Path) -> Result<PathBuf, String> {
+    use objc2::msg_send;
+    use objc2::rc::{autoreleasepool, Retained};
+    use objc2::runtime::{AnyClass, AnyObject};
+    use std::ffi::{CStr, CString};
+    use std::os::raw::c_char;
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+    #[link(name = "Foundation", kind = "framework")]
+    extern "C" {}
+
+    let raw = CString::new(path.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+    let class = |name: &CStr| AnyClass::get(name).ok_or_else(|| "Foundation is not loaded".to_string());
+    let (strings, urls, managers) = (class(c"NSString")?, class(c"NSURL")?, class(c"NSFileManager")?);
+    autoreleasepool(|_| unsafe {
+        let text: Option<Retained<AnyObject>> = msg_send![strings, stringWithUTF8String: raw.as_ptr()];
+        let text = text.ok_or_else(|| "the path is not text".to_string())?;
+        let url: Option<Retained<AnyObject>> = msg_send![urls, fileURLWithPath: &*text];
+        let url = url.ok_or_else(|| "the path has no URL".to_string())?;
+        let manager: Retained<AnyObject> = msg_send![managers, defaultManager];
+        let mut moved: *mut AnyObject = std::ptr::null_mut();
+        let mut failed: *mut AnyObject = std::ptr::null_mut();
+        let ok: bool = msg_send![
+            &*manager,
+            trashItemAtURL: &*url,
+            resultingItemURL: &mut moved as *mut *mut AnyObject,
+            error: &mut failed as *mut *mut AnyObject
+        ];
+        if !ok || moved.is_null() {
+            let mut why = String::from("macOS could not move it to the Trash");
+            if !failed.is_null() {
+                let said: Option<Retained<AnyObject>> = msg_send![failed, localizedDescription];
+                if let Some(said) = said {
+                    let utf8: *const c_char = msg_send![&*said, UTF8String];
+                    if !utf8.is_null() {
+                        why = CStr::from_ptr(utf8).to_string_lossy().into_owned();
+                    }
+                }
+            }
+            return Err(why);
+        }
+        let utf8: *const c_char = msg_send![moved, fileSystemRepresentation];
+        Ok(PathBuf::from(std::ffi::OsString::from_vec(CStr::from_ptr(utf8).to_bytes().to_vec())))
+    })
+}
+
+/// A test never fills the user's Trash.
+#[cfg(test)]
+fn move_to_trash(path: &Path) -> Result<PathBuf, String> {
+    let bin = crate::paths::home_dir().join("test-trash");
+    std::fs::create_dir_all(&bin).map_err(|e| e.to_string())?;
+    let to = bin.join(path.file_name().unwrap_or_default());
+    std::fs::rename(path, &to).map_err(|e| e.to_string())?;
+    Ok(to)
+}
+
+#[cfg(not(any(target_os = "macos", test)))]
+fn move_to_trash(_path: &Path) -> Result<PathBuf, String> {
+    Err("moving to the Trash works on macOS only".into())
+}
+
 /// Folders a search for a bot's file does not go into: build output,
 /// dependencies, and anything hidden.
 const SKIP_DIRS: &[&str] = &["node_modules", "target", "dist", "build"];
@@ -415,5 +533,56 @@ mod tests {
         let none = read_text_near(&root.join("gone.rs").display().to_string(), Some(&base), Some("gone.rs"));
         assert!(none.unwrap_err().starts_with("not found"));
         assert!(read_text_near(&guessed, Some(&base), Some("../watch-preview.html")).is_err());
+    }
+
+    /// The menu's Trash and Finder take only a file Crew shows; a link goes as
+    /// the link; a file written relative is found under its folder.
+    #[test]
+    fn a_files_menu_takes_only_a_file_that_may_be_shown() {
+        use crate::web::FileState;
+        crate::paths::testing::with_home("file-menu", || {
+            let work = std::env::temp_dir().join(format!("crew-file-menu-{}", std::process::id()));
+            let sub = work.join("sub");
+            std::fs::create_dir_all(sub.join(".hidden")).unwrap();
+            let text = |p: &Path| p.to_string_lossy().into_owned();
+            let file = sub.join("note.txt");
+            std::fs::write(&file, "a").unwrap();
+            std::fs::write(sub.join(".hidden/key"), "k").unwrap();
+            let own = crate::paths::home_dir().join("mobile-devices.json");
+            std::fs::write(&own, "{}").unwrap();
+
+            let found = resolve(&text(&work.join("note.txt")), Some(&text(&work)), Some("note.txt"));
+            assert_eq!((found.path.as_str(), found.state), (text(&file).as_str(), FileState::Exists));
+            assert_eq!(resolve(&text(&work.join("gone")), None, None).state, FileState::Missing);
+            assert_eq!(resolve(&text(&own), None, None).state, FileState::Blocked);
+
+            for refused in [sub.join(".hidden/key"), own.clone(), sub.clone(), work.join("gone"), PathBuf::from("/etc/hosts"), PathBuf::from("note.txt")] {
+                assert!(trash(&text(&refused)).is_err(), "{}", refused.display());
+            }
+            assert!(own.exists() && sub.join(".hidden/key").exists());
+
+            let link = work.join("link.txt");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            trash(&text(&link)).unwrap();
+            assert!(std::fs::symlink_metadata(&link).is_err() && file.exists());
+
+            trash(&text(&file)).unwrap();
+            assert!(!file.exists());
+            assert!(trash(&text(&file)).is_err(), "a file that is gone");
+            std::fs::remove_dir_all(&work).unwrap();
+        });
+    }
+
+    /// Run by hand: it goes through the real Trash, and takes its file back out.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn the_real_trash_takes_a_file() {
+        let file = std::env::temp_dir().join(format!("crew-trash-check-{}.txt", std::process::id()));
+        std::fs::write(&file, "crew").unwrap();
+        let moved = mac_trash(&file).unwrap();
+        assert!(!file.exists() && moved.exists(), "{}", moved.display());
+        assert!(moved.to_string_lossy().contains(".Trash"), "{}", moved.display());
+        std::fs::remove_file(moved).unwrap();
     }
 }

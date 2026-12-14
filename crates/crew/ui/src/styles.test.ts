@@ -25,6 +25,22 @@ describe("styles.css", () => {
     expect(source).not.toContain("archive-seg");
   });
 
+  it("lifts the picked tab out of the well softly, not as a black pill", () => {
+    const rule = (sel: string) => source.match(new RegExp(`^\\${sel.replace(/ /g, "\\s")} \\{[^}]*\\}`, "m"))?.[0] ?? "";
+    for (const sel of [".seg button.on", ".pane-tabs button.on", ".settings-nav button.on"]) {
+      expect(rule(sel), sel).toContain("background: var(--track-on);");
+      expect(rule(sel), sel).toContain("color: var(--track-on-ink);");
+      expect(rule(sel), sel).not.toContain("var(--btn)");
+    }
+    // The settings column is one quiet step off the page, cut by the plain line.
+    expect(rule(".settings-nav")).toContain("border-right: 1px solid var(--line);");
+    // Both themes carry the whole set, so the well never falls back to nothing.
+    const themes = [source.match(/^:root \{[^}]*\}/m)?.[0] ?? "", source.match(/^html\[data-theme="light"\] \{[^}]*\}/m)?.[0] ?? ""];
+    for (const t of themes)
+      for (const token of ["--track:", "--track-deep:", "--track-line:", "--track-on:", "--track-on-ink:", "--track-on-shadow:"])
+        expect(t, token).toContain(token);
+  });
+
   it("closes every block it opens", () => {
     const css = source
       .replace(/\/\*[\s\S]*?\*\//g, "")

@@ -16,6 +16,7 @@ import { CaseSensitive, ChevronDown, ChevronUp, ExternalLink, FileText, ImageIco
 import { FIND_MAX, findHits, findKey, hitFrom, type FindHit } from "../fileFind";
 import { CloseButton } from "./CloseButton";
 import { useT } from "../LocaleContext";
+import { fileAttrs } from "../fileMenu";
 import type { MessageKey } from "../locales";
 import { isPictureHref, mediaKind, missingReason } from "../markdown";
 import { isSheetPath, pickSheet, readSheet, SHEET_COLS, SHEET_ROWS, type SheetBook, type SheetLook } from "../sheet";
@@ -774,7 +775,7 @@ export function FileView({
       <header className="peek-head file-head" data-tauri-drag-region="deep">
         {media ? <ImageIcon className="file-head-icon" size={16} /> : <FileText className="file-head-icon" size={16} />}
         <div className="file-head-text">
-          <h2 id="file-title" className="file-name" title={file?.path ?? target.path}>
+          <h2 id="file-title" className="file-name" title={file?.path ?? target.path} {...fileAttrs(file ? { path: file.path } : target)}>
             {name}
             {target.line ? <span className="file-line">:{target.line}</span> : null}
           </h2>
@@ -817,6 +818,7 @@ export function FileView({
               <div
                 key={`${f.path}:${f.line ?? ""}`}
                 className={"file-tab" + (i === at ? " active" : "")}
+                {...fileAttrs(f)}
                 // A middle click closes a tab, as in a browser.
                 onAuxClick={(e) => {
                   if (e.button !== 1) return;

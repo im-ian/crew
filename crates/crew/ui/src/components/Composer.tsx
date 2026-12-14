@@ -2,6 +2,7 @@ import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState }
 import type { AgentInfo, EditResult, Group, Kind, Skill } from "../types";
 import { api } from "../api";
 import { useT } from "../LocaleContext";
+import { fileAttrs } from "../fileMenu";
 import { useBotLabel, useLabelGroups } from "../BotLabelContext";
 import { mediaKind, mediaSrc } from "../markdown";
 import { groupCandidates, mentionIds } from "../mentions";
@@ -40,6 +41,8 @@ import { AttachPhotos } from "./AttachPhotos";
 export type ComposerHandle = {
   focus: () => void;
   attach: () => void;
+  /** Attaches files already on the Mac, by their paths. */
+  attachPaths: (paths: string[]) => void;
   replyTo: (target: ReplyTarget) => void;
   /** Change a message still waiting for the bot. */
   edit: (messageId: string, text: string, reply: ReplyTarget | null) => void;
@@ -172,6 +175,9 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
 
   useImperativeHandle(ref, () => ({
     focus: focusEditor,
+    attachPaths(paths: string[]) {
+      void attachAt(paths);
+    },
     attach() {
       fileRef.current?.click();
     },
@@ -564,22 +570,25 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   const dropRef = useRef<(paths: string[]) => void>(() => {});
   dropRef.current = (paths) => {
     if (dialogOpen() || !paths.length) return;
-    void (async () => {
-      const kinds: PathKind[] = await api.pathKinds(paths).catch(() => []);
-      const have = attachRef.current.map((a) => a.path);
-      const stamp = Date.now();
-      const next: Attach[] = droppedAttaches(paths, kinds, have).map((d, i) => ({
-        ...d,
-        id: `${stamp}-drop-${i}-${d.name}`,
-        preview: d.image || d.media === "video" ? mediaSrc(d.path) : undefined,
-      }));
-      if (!next.length) return;
-      setAttaches((prev) => [...prev, ...next]);
-      refreshEmpty();
-      fit();
-      inputRef.current?.focus();
-    })();
+    void attachAt(paths);
   };
+
+  /** Attaches what is at `paths` where it sits. */
+  async function attachAt(paths: string[]) {
+    const kinds: PathKind[] = await api.pathKinds(paths).catch(() => []);
+    const have = attachRef.current.map((a) => a.path);
+    const stamp = Date.now();
+    const next: Attach[] = droppedAttaches(paths, kinds, have).map((d, i) => ({
+      ...d,
+      id: `${stamp}-drop-${i}-${d.name}`,
+      preview: d.image || d.media === "video" ? mediaSrc(d.path) : undefined,
+    }));
+    if (!next.length) return;
+    setAttaches((prev) => [...prev, ...next]);
+    refreshEmpty();
+    fit();
+    inputRef.current?.focus();
+  }
 
   // The window takes a file dropped from Finder before the page sees it, and
   // hands over where it is. It is attached at that path, not copied, so the
@@ -843,7 +852,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
         {files.length ? (
           <div className="attach-row">
             {files.map((a) => (
-              <div key={a.id} className="attach-chip">
+              <div key={a.id} className="attach-chip" {...fileAttrs({ path: a.path })}>
                 <span className="attach-file">
                   {a.dir ? <Folder size={16} /> : fileExt(a.name)}
                 </span>
