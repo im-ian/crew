@@ -6639,6 +6639,16 @@ html[data-theme="light"] .file-src span {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A skill's one line about itself, quiet beside its name; the name keeps its room. */
+.mention-item .skill-about {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
 /* The lead's star (.lead-mark, as in the sidebar), pulled in so it reads as part of the
    name rather than another column after the avatar. */
 .mention-item .mention-lead {
@@ -7806,7 +7816,7 @@ textarea.textin {
   display: grid;
   grid-template-columns: 230px minmax(0, 1fr);
   gap: var(--space-20);
-  height: min(500px, 70vh);
+  height: min(660px, 82vh);
   margin-top: var(--space-16);
 }
 .skill-side,

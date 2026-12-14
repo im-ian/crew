@@ -2,12 +2,51 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use crate::groups::SidebarGroup;
 use crate::paths;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Skill {
     pub name: String,
     pub body: String,
+    /// One line on what it is for, shown beside its name in the `/` list.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub about: String,
+    /// Where it can be used. None: every bot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Only>,
+}
+
+/// The bots a skill is for: those named, and every bot in a named group,
+/// whenever it joins. Empty, or naming only what is gone: no bot.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Only {
+    #[serde(default)]
+    pub bots: Vec<String>,
+    #[serde(default)]
+    pub groups: Vec<String>,
+}
+
+impl Only {
+    fn allows(&self, bot: &str, groups: &[SidebarGroup]) -> bool {
+        self.bots.iter().any(|b| b == bot)
+            || groups.iter().any(|g| self.groups.contains(&g.id) && crate::groups::holds(g, bot))
+    }
+}
+
+/// What a skill has besides its text, in `name.json` beside `name.md`. A skill
+/// with neither has no such file, so the folder an older Crew wrote reads as it
+/// was, and the text stays only the text.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Meta {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    about: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    only: Option<Only>,
+}
+
+fn meta_file(dir: &Path, stem: &str) -> PathBuf {
+    dir.join(format!("{stem}.json"))
 }
 
 pub fn dir() -> PathBuf {
@@ -20,7 +59,15 @@ pub fn list() -> Vec<Skill> {
         .into_iter()
         .map(|name| {
             let body = fs::read_to_string(dir.join(format!("{name}.md"))).unwrap_or_default();
-            Skill { name, body }
+            let meta = match fs::read_to_string(meta_file(&dir, &name)) {
+                // Unreadable: kept from every bot rather than opened to all.
+                Ok(raw) => serde_json::from_str(&raw).unwrap_or(Meta {
+                    about: String::new(),
+                    only: Some(Only::default()),
+                }),
+                Err(_) => Meta::default(),
+            };
+            Skill { name, body, about: meta.about, only: meta.only }
         })
         .collect();
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
@@ -55,10 +102,20 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Match `/name` or a prefix against skill file stems. Exact stem wins,
-/// then unique prefix, then a heading that equals the query.
-pub fn lookup(query: &str) -> Option<Skill> {
-    lookup_in(query, &list())
+/// The skills `bot` can use.
+pub fn list_for(bot: &str) -> Vec<Skill> {
+    let mut all = list();
+    if all.iter().any(|s| s.only.is_some()) {
+        let groups = crate::groups::load().unwrap_or_default();
+        all.retain(|s| s.only.as_ref().is_none_or(|only| only.allows(bot, &groups)));
+    }
+    all
+}
+
+/// Match `/name` or a prefix against the stems of the skills `bot` can use.
+/// Exact stem wins, then unique prefix, then a heading that equals the query.
+pub fn lookup(query: &str, bot: &str) -> Option<Skill> {
+    lookup_in(query, &list_for(bot))
 }
 
 pub fn lookup_in(query: &str, skills: &[Skill]) -> Option<Skill> {
@@ -105,6 +162,8 @@ pub enum Saved {
 pub fn save(
     name: &str,
     body: &str,
+    about: &str,
+    only: Option<Only>,
     previous: Option<&str>,
     overwrite: Option<&str>,
 ) -> anyhow::Result<Saved> {
@@ -137,10 +196,26 @@ pub fn save(
         fs::rename(file(prev), &path)?;
     }
     fs::write(&path, body)?;
+    // The old names' details go first: on the macOS disk a case-only rename
+    // names one file both ways.
+    for old in [previous, clash.map(String::as_str)].into_iter().flatten() {
+        let _ = fs::remove_file(meta_file(&dir, old));
+    }
+    // One line: it sits beside the name in a list.
+    let about = about.split_whitespace().collect::<Vec<_>>().join(" ");
+    let meta = Meta { about, only };
+    let beside = meta_file(&dir, &name);
+    if meta.about.is_empty() && meta.only.is_none() {
+        let _ = fs::remove_file(&beside);
+    } else {
+        fs::write(&beside, serde_json::to_string_pretty(&meta)? + "\n")?;
+    }
     Ok(Saved::Saved {
         skill: Skill {
             name,
             body: body.to_string(),
+            about: meta.about,
+            only: meta.only,
         },
     })
 }
@@ -155,6 +230,7 @@ pub fn remove(name: &str) -> anyhow::Result<()> {
         anyhow::bail!("unknown skill {name}");
     }
     fs::remove_file(&path)?;
+    let _ = fs::remove_file(meta_file(&dir(), &name));
     Ok(())
 }
 
@@ -194,14 +270,20 @@ mod tests {
         Skill {
             name: name.into(),
             body: body.into(),
+            about: String::new(),
+            only: None,
         }
     }
 
     fn save(name: &str, body: &str) -> anyhow::Result<Skill> {
-        match super::save(name, body, None, None)? {
+        match super::save(name, body, "", None, None, None)? {
             Saved::Saved { skill } => Ok(skill),
             Saved::Exists { name } => anyhow::bail!("{name} exists"),
         }
+    }
+
+    fn found(query: &str) -> Option<Skill> {
+        lookup(query, "bot-a")
     }
 
     fn names() -> Vec<String> {
@@ -216,23 +298,23 @@ mod tests {
             let ask = Saved::Exists {
                 name: "report".into(),
             };
-            assert_eq!(super::save("Report", "new", None, None).unwrap(), ask);
+            assert_eq!(super::save("Report", "new", "", None, None, None).unwrap(), ask);
             assert_eq!(
-                super::save("report", "x", Some("draft"), None).unwrap(),
+                super::save("report", "x", "", None, Some("draft"), None).unwrap(),
                 ask,
                 "renaming another skill onto it asks too"
             );
             assert_eq!(
-                super::save("report", "x", Some("draft"), Some("other")).unwrap(),
+                super::save("report", "x", "", None, Some("draft"), Some("other")).unwrap(),
                 ask,
                 "an answer about another skill is no answer"
             );
-            assert_eq!(lookup("report").unwrap().body, "old", "nothing written");
+            assert_eq!(found("report").unwrap().body, "old", "nothing written");
             assert_eq!(names(), ["draft", "report"]);
 
-            super::save("report", "draft body", Some("draft"), Some("report")).expect("overwrite");
+            super::save("report", "draft body", "", None, Some("draft"), Some("report")).expect("overwrite");
             assert_eq!(names(), ["report"], "the rename replaced it");
-            assert_eq!(lookup("report").unwrap().body, "draft body");
+            assert_eq!(found("report").unwrap().body, "draft body");
         });
     }
 
@@ -241,7 +323,7 @@ mod tests {
         crate::paths::testing::with_home("skills-raw", || {
             fs::create_dir_all(dir()).unwrap();
             fs::write(dir().join("my skill.md"), "raw").unwrap();
-            super::save("tidy", "raw 2", Some("my skill"), None).expect("rename");
+            super::save("tidy", "raw 2", "", None, Some("my skill"), None).expect("rename");
             assert_eq!(names(), ["tidy"]);
         });
     }
@@ -255,7 +337,7 @@ mod tests {
             fs::create_dir_all(dir()).unwrap();
             fs::write(dir().join(format!("{nfd}.md")), "old").unwrap();
             assert_eq!(
-                super::save("보고", "new", None, None).unwrap(),
+                super::save("보고", "new", "", None, None, None).unwrap(),
                 Saved::Exists { name: nfd.into() }
             );
             assert_eq!(fs::read_to_string(dir().join("보고.md")).unwrap(), "old");
@@ -266,13 +348,13 @@ mod tests {
     fn a_case_only_rename_keeps_the_skill() {
         crate::paths::testing::with_home("skills-case", || {
             save("Foo", "body").expect("save");
-            let saved = super::save("foo", "body 2", Some("Foo"), None).expect("rename");
+            let saved = super::save("foo", "body 2", "", None, Some("Foo"), None).expect("rename");
             assert!(
                 matches!(saved, Saved::Saved { .. }),
                 "its own name is no clash"
             );
             assert_eq!(names(), ["foo"]);
-            assert_eq!(lookup("foo").unwrap().body, "body 2");
+            assert_eq!(found("foo").unwrap().body, "body 2");
         });
     }
 
@@ -285,10 +367,10 @@ mod tests {
             save("weekly", "# Weekly\nrecap").expect("save ascii");
             let names: Vec<_> = list().into_iter().map(|s| s.name).collect();
             assert_eq!(names, vec!["weekly".to_string(), "주간-보고".to_string()]);
-            let hit = lookup("/주간-보고").expect("lookup by slash name");
+            let hit = found("/주간-보고").expect("lookup by slash name");
             assert!(hit.body.contains("이번 주"));
             remove("주간-보고").expect("remove");
-            assert!(lookup("주간-보고").is_none());
+            assert!(found("주간-보고").is_none());
             assert_eq!(list().len(), 1);
             assert!(remove("주간-보고").is_err(), "removing twice is an error");
         });
@@ -300,8 +382,94 @@ mod tests {
             save("주간보고", "weekly").expect("save");
             save("월간보고", "monthly").expect("save");
             assert_eq!(list().len(), 2);
-            assert_eq!(lookup("주간보고").expect("weekly").body, "weekly");
-            assert_eq!(lookup("월간보고").expect("monthly").body, "monthly");
+            assert_eq!(found("주간보고").expect("weekly").body, "weekly");
+            assert_eq!(found("월간보고").expect("monthly").body, "monthly");
+        });
+    }
+
+    fn folder(id: &str, bots: &[&str]) -> SidebarGroup {
+        SidebarGroup {
+            id: id.into(),
+            name: id.into(),
+            collapsed: false,
+            items: bots.iter().map(|b| format!("agent:{b}")).collect(),
+            path: None,
+            lead: None,
+            worktree: Default::default(),
+        }
+    }
+
+    fn usable(bot: &str) -> Vec<String> {
+        list_for(bot).into_iter().map(|s| s.name).collect()
+    }
+
+    fn keep(name: &str, about: &str, only: Option<Only>, previous: Option<&str>) {
+        super::save(name, "body", about, only, previous, None).expect("save");
+    }
+
+    fn only(bots: &[&str], groups: &[&str]) -> Option<Only> {
+        let own = |list: &[&str]| list.iter().map(|s| s.to_string()).collect();
+        Some(Only { bots: own(bots), groups: own(groups) })
+    }
+
+    #[test]
+    fn a_skill_from_before_is_every_bots() {
+        crate::paths::testing::with_home("skills-old", || {
+            fs::create_dir_all(dir()).unwrap();
+            // Front matter is part of the text, as it was.
+            fs::write(dir().join("old.md"), "---\nabout: x\n---\nbody").unwrap();
+            let all = list();
+            assert_eq!((all[0].about.as_str(), &all[0].only), ("", &None));
+            assert!(all[0].body.starts_with("---"));
+            assert_eq!(usable("anyone"), ["old"]);
+        });
+    }
+
+    #[test]
+    fn a_skill_is_used_only_where_it_was_given() {
+        crate::paths::testing::with_home("skills-only", || {
+            crate::groups::save(&[folder("g1", &["in-group"]), folder("g2", &["elsewhere"])]).unwrap();
+            keep("team", "for the team", only(&["picked"], &["g1"]), None);
+            keep("open", "", None, None);
+            keep("none", "", only(&[], &[]), None);
+            assert_eq!(usable("picked"), ["open", "team"]);
+            assert_eq!(usable("in-group"), ["open", "team"]);
+            assert_eq!(usable("elsewhere"), ["open"]);
+            assert!(lookup("team", "elsewhere").is_none(), "typing the name does not reach it");
+            assert!(lookup("te", "elsewhere").is_none(), "nor a prefix of it");
+            assert_eq!(lookup("team", "picked").unwrap().about, "for the team");
+
+            // A bot that joins the group later has it, and one that leaves does not.
+            crate::groups::save(&[folder("g1", &["newcomer"])]).unwrap();
+            assert_eq!(usable("newcomer"), ["open", "team"]);
+            assert_eq!(usable("in-group"), ["open"]);
+
+            // The group is gone: what is left is the bot that was named.
+            crate::groups::save(&[]).unwrap();
+            assert_eq!(usable("newcomer"), ["open"]);
+            assert_eq!(usable("picked"), ["open", "team"]);
+        });
+    }
+
+    #[test]
+    fn details_follow_the_skill() {
+        crate::paths::testing::with_home("skills-meta", || {
+            keep("Foo", "  one\n two  ", only(&["a"], &[]), None);
+            assert_eq!(list()[0].about, "one two", "kept to one line");
+            keep("foo", "renamed", only(&["a"], &[]), Some("Foo"));
+            assert_eq!((list()[0].about.as_str(), usable("b").len()), ("renamed", 0), "a case-only rename");
+            keep("bar", "renamed", only(&["a"], &[]), Some("foo"));
+            assert!(!meta_file(&dir(), "foo").exists());
+            assert_eq!(usable("a"), ["bar"]);
+            keep("bar", "", None, Some("bar"));
+            assert!(!meta_file(&dir(), "bar").exists(), "nothing to keep, no file");
+            keep("bar", "x", only(&[], &[]), Some("bar"));
+            remove("bar").unwrap();
+            assert!(!meta_file(&dir(), "bar").exists());
+            // A broken file closes the skill rather than opening it to all.
+            save("shut", "body").unwrap();
+            fs::write(meta_file(&dir(), "shut"), "{").unwrap();
+            assert!(usable("a").is_empty());
         });
     }
 
