@@ -10209,7 +10209,12 @@ html.is-web.is-standalone[data-theme="light"]::after {
   margin-top: var(--space-2); font-size: var(--text-sm); color: var(--muted); min-width: 0;
 }
 .archive-where { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.archive-when { flex: none; margin-left: auto; }
+/* The time and the buttons are a column each, one width in every row and at its
+   middle. A row with no open button leaves that place empty. */
+.archive-when {
+  flex: none; align-self: center; width: 60px; text-align: right; white-space: nowrap;
+  font-size: var(--text-sm); font-variant-numeric: tabular-nums; color: var(--muted);
+}
 .archive-face { width: 14px; height: 14px; flex: none; }
 .archive-badge {
   flex: none; padding: 0 6px; border-radius: 999px;
@@ -10220,7 +10225,7 @@ html.is-web.is-standalone[data-theme="light"]::after {
 .archive-badge.is-closed { background: color-mix(in srgb, var(--blocked) 18%, transparent); color: var(--blocked); }
 html[data-theme="light"] .archive-badge.is-merged { color: #8250df; }
 html[data-theme="light"] .archive-badge.is-open { color: #1a7f37; }
-.archive-actions { flex: none; display: flex; gap: 2px; margin-top: 2px; }
+.archive-actions { flex: none; align-self: center; display: flex; gap: 2px; width: 88px; }
 .archive-act {
   display: inline-grid; place-items: center; width: 28px; height: 28px;
   border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--faint); cursor: pointer;
@@ -10243,7 +10248,12 @@ html[data-theme="light"] .archive-badge.is-open { color: #1a7f37; }
 }
 .archive-shot-gone { display: grid; place-items: center; height: 100%; color: var(--faint); font-size: 12px; }
 @media (max-width: 640px) {
-  .archive-act { width: 36px; height: 36px; }
+  /* The buttons sit edge to edge and a little narrower, to leave the name room
+     beside the time. */
+  .archive-item { gap: var(--space-6); }
+  .archive-when { width: 54px; font-size: var(--text-xs); }
+  .archive-act { width: 32px; height: 36px; }
+  .archive-actions { gap: 0; width: 96px; }
   .archive-grid { grid-template-columns: repeat(3, 1fr); }
 }
 .archive-day { display: flex; flex-direction: column; gap: var(--space-6); }
