@@ -7350,21 +7350,25 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             tail,
             need,
             since_ts,
+            rev,
         } => match known_chat(&agent) {
             Ok(()) => {
-                let (messages, start, total) = crate::transcript::messages_page(
+                let page = crate::transcript::messages_page(
                     &agent,
                     start,
                     end,
                     tail,
                     need.as_deref(),
                     since_ts,
+                    rev.as_deref(),
                 );
                 vec![Event::MessagesPage {
                     agent,
-                    messages,
-                    start,
-                    total,
+                    messages: page.messages,
+                    start: page.start,
+                    total: page.total,
+                    rev: page.rev,
+                    unchanged: page.unchanged,
                 }]
             }
             Err(err) => vec![Event::Error {

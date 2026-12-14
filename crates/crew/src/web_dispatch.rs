@@ -204,7 +204,8 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let tail: usize = arg(&args, "tail")?;
             let need: Option<String> = arg(&args, "need")?;
             let since_ts: Option<u64> = arg(&args, "sinceTs")?;
-            ok(crate::desktop::get_messages_page(agent, start, end, tail, need, since_ts)?)
+            let rev: Option<String> = arg(&args, "rev")?;
+            ok(crate::desktop::get_messages_page(agent, start, end, tail, need, since_ts, rev)?)
         }
         "daemon_ping" => {
             ok(crate::desktop::daemon_ping()?)

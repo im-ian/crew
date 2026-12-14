@@ -298,6 +298,35 @@ pub fn page_start(
 /// A page of a chat (see [`page_start`]), up to `end` when given, its start,
 /// and how many rows the chat has.
 /// Only the page is copied out of the lock.
+/// A page of a chat, and what names its rows as they are now.
+#[derive(Debug, Default)]
+pub struct Page {
+    pub messages: Vec<ChatMessage>,
+    pub start: usize,
+    pub total: usize,
+    pub rev: String,
+    /// The rows are the ones `known` named: nothing was copied.
+    pub unchanged: bool,
+}
+
+/// What a `rev` is called outside the daemon. The count starts again with
+/// each daemon, so the token carries this one's start: a window that holds a
+/// token from the daemon before never takes a new chat for the one it had.
+fn rev_token(rev: u64) -> String {
+    static BOOT: OnceLock<String> = OnceLock::new();
+    let boot = BOOT.get_or_init(|| {
+        let micros = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_micros())
+            .unwrap_or(0);
+        format!("{micros:x}{:x}", std::process::id())
+    });
+    format!("{boot}-{rev}")
+}
+
+/// A window polls the end of the chat it shows several times a second while
+/// its bot works. When `known` names the rows as they are, the answer says so
+/// and copies none of them: the same 200 rows went to it again and again.
 pub fn messages_page(
     agent: &str,
     start: Option<usize>,
@@ -305,17 +334,28 @@ pub fn messages_page(
     tail: usize,
     need: Option<&str>,
     since_ts: Option<u64>,
-) -> (Vec<ChatMessage>, usize, usize) {
+    known: Option<&str>,
+) -> Page {
     let Ok(map) = chats().lock() else {
-        return (Vec::new(), 0, 0);
+        return Page::default();
     };
     let Some(chat) = map.get(agent) else {
-        return (Vec::new(), 0, 0);
+        return Page::default();
     };
     let rows = &chat.messages;
+    let rev = rev_token(rows.rev);
+    if known == Some(rev.as_str()) {
+        return Page { total: rows.len(), rev, unchanged: true, ..Page::default() };
+    }
     let to = end.map_or(rows.len(), |e| e.min(rows.len()));
     let from = page_start(rows, start, tail, need, since_ts).min(to);
-    (rows[from..to].to_vec(), from, rows.len())
+    Page {
+        messages: rows[from..to].to_vec(),
+        start: from,
+        total: rows.len(),
+        rev,
+        unchanged: false,
+    }
 }
 
 pub fn messages(agent: &str) -> Vec<ChatMessage> {
@@ -3138,6 +3178,37 @@ mod tests {
             let after = summary(&key, false);
             assert_eq!(after.preview.as_deref(), Some("지금 볼게요"));
             assert!(after.last_ts > 1_000);
+            drop_agent(&key);
+        });
+    }
+
+    /// A poll that names the rows it holds gets no rows back until one
+    /// changes; any change, an edit in place too, names them anew.
+    #[test]
+    fn a_page_the_asker_holds_comes_back_unchanged() {
+        crate::paths::testing::with_home("page-rev", || {
+            let key = unique("pagerev");
+            push_user(&key, "user", "첫 줄");
+            push_user(&key, "user", "둘째 줄");
+            let first = messages_page(&key, None, None, 200, None, None, None);
+            assert_eq!(first.messages.len(), 2);
+            assert!(!first.unchanged);
+            let again = messages_page(&key, None, None, 200, None, None, Some(&first.rev));
+            assert!(again.unchanged);
+            assert!(again.messages.is_empty());
+            assert_eq!((again.total, again.rev.as_str()), (2, first.rev.as_str()));
+            // Another chat's token, or one from before, is not this one.
+            let stale = messages_page(&key, None, None, 200, None, None, Some("old-1"));
+            assert!(!stale.unchanged && stale.messages.len() == 2);
+            push_user(&key, "user", "셋째 줄");
+            let grown = messages_page(&key, None, None, 200, None, None, Some(&first.rev));
+            assert!(!grown.unchanged);
+            assert_eq!(grown.messages.len(), 3);
+            assert_ne!(grown.rev, first.rev);
+            let id = grown.messages[0].id.clone();
+            set_queued(&key, &id, true);
+            let edited = messages_page(&key, None, None, 200, None, None, Some(&grown.rev));
+            assert!(!edited.unchanged, "an edit in place kept the old rev");
             drop_agent(&key);
         });
     }
