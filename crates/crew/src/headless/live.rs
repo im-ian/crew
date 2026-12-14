@@ -68,6 +68,9 @@ pub(super) struct LiveCli {
     approval: Option<String>,
     /// Process group leader. Recorded so a daemon that dies can reap it.
     pid: u32,
+    /// Lines read from its stdout so far. A stop's wait reads it to tell a
+    /// CLI that is still writing from one that went quiet.
+    lines: Arc<AtomicU64>,
 }
 
 impl Drop for LiveCli {
@@ -409,6 +412,7 @@ fn claim(
     let stdin = Arc::new(Mutex::new(stdin));
     let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
     let proto = launch.proto;
+    let lines = Arc::new(AtomicU64::new(0));
     let claimed = {
         let mut inner = session.inner.lock().expect("headless inner");
         if inner.generation != generation {
@@ -430,6 +434,7 @@ fn claim(
                 turn_id: None,
                 approval: launch.codex.as_ref().and_then(|c| c.approval.clone()),
                 pid,
+                lines: Arc::clone(&lines),
             };
             let (prompt_id, end) = live.prompt_end();
             live.turns.push_back(Sink {
@@ -464,7 +469,7 @@ fn claim(
     let reader = Arc::clone(session);
     if let Err(err) = std::thread::Builder::new()
         .name(format!("crew-live-{}", session.id))
-        .spawn(move || read_stdout(reader, serial, proto, stdout, stderr))
+        .spawn(move || read_stdout(reader, serial, proto, stdout, stderr, lines))
     {
         close(session);
         return Err(err).context("spawn the live CLI reader");
@@ -1631,6 +1636,7 @@ fn read_stdout(
     proto: Proto,
     stdout: ChildStdout,
     stderr: Option<JoinHandle<String>>,
+    lines: Arc<AtomicU64>,
 ) {
     let mut reader = BufReader::new(stdout);
     let mut buf = Vec::new();
@@ -1643,6 +1649,7 @@ fn read_stdout(
         let line = String::from_utf8_lossy(&buf);
         let line = line.trim_end_matches(['\n', '\r']);
         if !line.trim().is_empty() {
+            lines.fetch_add(1, Ordering::Relaxed);
             route(&session, serial, proto, line.to_string());
         }
     }
@@ -2392,7 +2399,12 @@ pub(super) fn note_session(session: &HeadlessSession, generation: u64, id: &str)
 /// a turn it has not answered yet too: Claude ends a prompt it was told to
 /// stop before it began with a `result` of its own, and does none of it, and
 /// an ACP CLI answers a cancelled prompt. Without `keep_cli` the process goes.
-pub(super) fn stop(session: &Arc<HeadlessSession>, pulled: Option<u64>, keep_cli: bool) {
+pub(super) fn stop(
+    session: &Arc<HeadlessSession>,
+    pulled: Option<u64>,
+    keep_cli: bool,
+    unheard: bool,
+) {
     if !keep_cli {
         close(session);
         return;
@@ -2411,6 +2423,7 @@ pub(super) fn stop(session: &Arc<HeadlessSession>, pulled: Option<u64>, keep_cli
             .then(|| live.take_id());
         let found = (
             Arc::clone(&live.stdin),
+            Arc::clone(&live.lines),
             live.serial,
             live.proto,
             acp,
@@ -2421,8 +2434,15 @@ pub(super) fn stop(session: &Arc<HeadlessSession>, pulled: Option<u64>, keep_cli
         inner.seq += 1;
         Some(found)
     });
-    let Some((stdin, serial, proto, acp, turn_id, interrupt_id)) = target else {
+    let Some((stdin, lines, serial, proto, acp, turn_id, interrupt_id)) = target else {
         return;
+    };
+    let wait = StopWait {
+        serial,
+        generation,
+        proto,
+        grace: stop_grace(proto, unheard),
+        lines,
     };
     let request = match proto {
         Proto::Claude => {
@@ -2453,7 +2473,7 @@ pub(super) fn stop(session: &Arc<HeadlessSession>, pulled: Option<u64>, keep_cli
             // nothing to interrupt; the wait below sends it once there is,
             // and kills the process if the turn never closes.
             _ => {
-                codex_stop_later(session, stdin, serial, generation);
+                codex_stop_later(session, stdin, wait);
                 return;
             }
         },
@@ -2465,24 +2485,80 @@ pub(super) fn stop(session: &Arc<HeadlessSession>, pulled: Option<u64>, keep_cli
     }
     // The CLI ends the stopped turn at once. One that does not is stuck, and
     // goes as a stop took it before.
-    arm_stop_wait(session, serial, generation, proto);
+    arm_stop_wait(session, wait);
+}
+
+/// How long a stopped turn has to close before its process goes.
+struct StopWait {
+    serial: u64,
+    generation: u64,
+    proto: Proto,
+    /// The first wait (`stop_grace`).
+    grace: Duration,
+    /// The process's stdout line count (`LiveCli::lines`).
+    lines: Arc<AtomicU64>,
+}
+
+/// More waits of `STOP_WAIT` a stopped turn gets while its CLI keeps writing.
+const STOP_EXTENSIONS: u32 = 3;
+
+/// A CLI that has not said a word on the prompt yet may still be loading its
+/// session or connecting its tools, and reads the stop once it has. It gets
+/// as long as its first line may take (`first_output_limit`), not the few
+/// seconds a CLI that is already working needs. Killing it sooner, while
+/// the next prompt was already written to it, lost that prompt too.
+fn stop_grace(proto: Proto, unheard: bool) -> Duration {
+    if !unheard {
+        return STOP_WAIT;
+    }
+    if cfg!(test) {
+        return STOP_WAIT * 3;
+    }
+    super::first_output_limit(proto.cli()).map_or(STOP_WAIT, |limit| limit.max(STOP_WAIT))
+}
+
+impl StopWait {
+    /// Whether the turn is still open when the wait is up: true means the
+    /// process goes. A CLI that wrote since the last look is closing it,
+    /// slowly, and gets a few more waits.
+    fn still_stuck(&self, session: &HeadlessSession, seen: &mut u64, extra: &mut u32) -> bool {
+        if !stop_still_open(session, self.serial, self.generation) {
+            return false;
+        }
+        let now = self.lines.load(Ordering::Relaxed);
+        if now != *seen && *extra < STOP_EXTENSIONS {
+            *seen = now;
+            *extra += 1;
+            return false;
+        }
+        true
+    }
+
+    fn kill(&self, session: &HeadlessSession, waited: Duration) {
+        eprintln!(
+            "[crew] {}: {} did not stop its turn in {}s; killing it",
+            session.id,
+            self.proto.name(),
+            waited.as_secs()
+        );
+        close_serial(session, self.serial);
+    }
 }
 
 /// Codex had no turn id when the stop landed. Send `turn/interrupt` once the
 /// id shows up. Either way, a turn that is still open after `STOP_WAIT` goes,
 /// process and all, as a stop that the CLI ignored does.
-fn codex_stop_later(
-    session: &Arc<HeadlessSession>,
-    stdin: Arc<Mutex<ChildStdin>>,
-    serial: u64,
-    generation: u64,
-) {
+fn codex_stop_later(session: &Arc<HeadlessSession>, stdin: Arc<Mutex<ChildStdin>>, wait: StopWait) {
+    let StopWait { serial, generation, .. } = wait;
     let session = Arc::clone(session);
     let _ = std::thread::Builder::new()
         .name(format!("crew-stop-{}", session.id))
         .spawn(move || {
             let start = Instant::now();
             let mut sent = false;
+            let mut deadline = wait.grace;
+            let mut seen = wait.lines.load(Ordering::Relaxed);
+            let mut extra = 0;
             loop {
                 if !sent {
                     let ids = session.inner.lock().ok().and_then(|mut inner| {
@@ -2506,17 +2582,15 @@ fn codex_stop_later(
                         sent = true;
                     }
                 }
-                let stuck = stop_still_open(&session, serial, generation);
-                if !stuck {
+                if !stop_still_open(&session, serial, generation) {
                     return;
                 }
-                if start.elapsed() >= STOP_WAIT {
-                    eprintln!(
-                        "[crew] {}: codex did not stop its turn; killing it",
-                        session.id
-                    );
-                    close_serial(&session, serial);
-                    return;
+                if start.elapsed() >= deadline {
+                    if wait.still_stuck(&session, &mut seen, &mut extra) {
+                        wait.kill(&session, start.elapsed());
+                        return;
+                    }
+                    deadline = start.elapsed() + STOP_WAIT;
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -2531,20 +2605,23 @@ fn stop_still_open(session: &HeadlessSession, serial: u64, generation: u64) -> b
     })
 }
 
-/// Kill the process if the stopped turn is still open after `STOP_WAIT`.
-fn arm_stop_wait(session: &Arc<HeadlessSession>, serial: u64, generation: u64, proto: Proto) {
+/// Kill the process if the stopped turn is still open after its wait
+/// (`StopWait`).
+fn arm_stop_wait(session: &Arc<HeadlessSession>, wait: StopWait) {
     let session = Arc::clone(session);
     let _ = std::thread::Builder::new()
         .name(format!("crew-stop-{}", session.id))
         .spawn(move || {
-            std::thread::sleep(STOP_WAIT);
-            if stop_still_open(&session, serial, generation) {
-                eprintln!(
-                    "[crew] {}: {} did not stop its turn; killing it",
-                    session.id,
-                    proto.name()
-                );
-                close_serial(&session, serial);
+            let start = Instant::now();
+            let mut seen = wait.lines.load(Ordering::Relaxed);
+            let mut extra = 0;
+            std::thread::sleep(wait.grace);
+            while stop_still_open(&session, wait.serial, wait.generation) {
+                if wait.still_stuck(&session, &mut seen, &mut extra) {
+                    wait.kill(&session, start.elapsed());
+                    return;
+                }
+                std::thread::sleep(STOP_WAIT);
             }
         });
 }
@@ -2856,6 +2933,7 @@ mod tests {
             turn_id: None,
             approval: Some("never".into()),
             pid,
+            lines: Arc::new(AtomicU64::new(0)),
         };
         let session = Arc::new(HeadlessSession {
             id: "bot".into(),

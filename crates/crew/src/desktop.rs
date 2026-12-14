@@ -306,6 +306,7 @@ pub(crate) fn answer_choice(
     message_id: String,
     answers: Vec<Vec<String>>,
     closed: bool,
+    set_aside: Option<bool>,
     values: Option<Vec<Vec<String>>>,
     others: Option<Vec<String>>,
     attachments: Option<Vec<Vec<String>>>,
@@ -318,6 +319,7 @@ pub(crate) fn answer_choice(
         values: values.unwrap_or_default(),
         others: others.unwrap_or_default(),
         closed,
+        set_aside: set_aside.unwrap_or(false),
         attachments: attachments.unwrap_or_default(),
         attachment_names: attachment_names.unwrap_or_default(),
     }) {
@@ -2083,8 +2085,14 @@ pub fn run() -> anyhow::Result<()> {
             mobile_password,
             set_window_active
         ])
-        .run(context())
-        .map_err(|e| anyhow::anyhow!(e))?;
+        .build(context())
+        .map_err(|e| anyhow::anyhow!(e))?
+        .run(|_, event| {
+            // The daemon keeps running; this says the window went, and when.
+            if let tauri::RunEvent::Exit = event {
+                crate::log::append("ui: the app quit");
+            }
+        });
     Ok(())
 }
 

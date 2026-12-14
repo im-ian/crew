@@ -565,29 +565,40 @@ pub fn kill(session: &Arc<HeadlessSession>) {
 /// A Claude process kept up between turns is asked to stop the turn and stays
 /// up, with what it runs in the background.
 pub fn interrupt(session: &Arc<HeadlessSession>) {
-    stop(session, true);
+    stop(session, true, true);
+}
+
+/// `interrupt` for a message that cuts in. A prompt the CLI never answered
+/// goes back to the front ready, not waiting, and its rows stay sent: it goes
+/// again with the message that cut in. True when one went back.
+pub fn interrupt_to_steer(session: &Arc<HeadlessSession>) -> bool {
+    stop(session, true, false)
 }
 
 /// `interrupt`, and the CLI kept up between turns goes too. The session stays.
 pub fn halt(session: &Arc<HeadlessSession>) {
-    stop(session, false);
+    stop(session, false, true);
 }
 
-fn stop(session: &Arc<HeadlessSession>, keep_cli: bool) {
+/// `waiting`: a prompt the CLI never answered goes back waiting for the user
+/// (`requeue_unanswered`). True when one went back.
+fn stop(session: &Arc<HeadlessSession>, keep_cli: bool, waiting: bool) -> bool {
     let Some(pulled) = pull_turn(session, None, false, None) else {
         if !keep_cli {
             live::close(session);
         }
-        return;
+        return false;
     };
+    let unheard = pulled.unheard.is_some();
     // Before the kill. A wait that does not return would leave the lines gone.
     if let Some(flight) = pulled.unheard {
-        crate::daemon::requeue_unanswered(&session.id, flight);
+        crate::daemon::requeue_unanswered_as(&session.id, flight, waiting);
     }
     if let Some(mut child) = pulled.child {
         kill_all(&mut child);
     }
-    live::stop(session, pulled.live, keep_cli);
+    live::stop(session, pulled.live, keep_cli, unheard);
+    unheard
 }
 
 /// Record `flight` as the prompt the CLI is about to read.

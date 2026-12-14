@@ -288,13 +288,13 @@ fn enqueue_handoff(peer: &str, from: &str, text: &str, row: Option<&str>) {
 }
 
 /// A note for `peer` to read with its next prompt (`crew tell --fyi`).
-fn enqueue_fyi(peer: &str, from: &str, text: &str, row: &str) {
+fn enqueue_fyi(peer: &str, from: &str, text: &str, row: Option<&str>) {
     let text = crate::protocol::clip_middle(text.trim(), crate::protocol::HANDOFF_CLIP);
     if let Ok(mut map) = pending_handoffs().lock() {
         map.entry(peer.to_string()).or_default().push(PendingHandoff {
             from: from.to_string(),
             text,
-            row: Some(row.to_string()),
+            row: row.map(str::to_string),
             held: None,
             fyi: true,
         });
@@ -696,6 +696,14 @@ fn headless_of(id: &str) -> Option<Arc<HeadlessSession>> {
 /// On the daemon's way down it stays the turn in flight instead, which the
 /// next daemon sends on: a line put back here would wait for the user.
 pub(crate) fn requeue_unanswered(id: &str, flight: headless::InFlight) {
+    requeue_unanswered_as(id, flight, true);
+}
+
+/// `requeue_unanswered`. Without `waiting`, its rows stay sent: the prompt is
+/// going again now (a new session, a message that cut in), not waiting on the
+/// user, and showing it "waiting" with its send and cancel buttons said the
+/// line had not gone out.
+pub(crate) fn requeue_unanswered_as(id: &str, flight: headless::InFlight, waiting: bool) {
     if is_cut_off(id) {
         return;
     }
@@ -719,12 +727,14 @@ pub(crate) fn requeue_unanswered(id: &str, flight: headless::InFlight) {
     // is the same order `enqueue_delivery` uses.
     if let Ok(mut map) = inbox().lock() {
         let q = map.entry(id.to_string()).or_default();
-        for mid in &ids {
-            crate::transcript::set_queued(id, mid, true);
-        }
-        for item in &prompt {
-            if let Some(mid) = &item.msg_id {
+        if waiting {
+            for mid in &ids {
                 crate::transcript::set_queued(id, mid, true);
+            }
+            for item in &prompt {
+                if let Some(mid) = &item.msg_id {
+                    crate::transcript::set_queued(id, mid, true);
+                }
             }
         }
         for mut item in prompt.into_iter().rev() {
@@ -854,14 +864,24 @@ fn set_live_status(id: &str, status: AgentStatus) {
     emit_agent_frame(id);
 }
 
+/// The user's stop.
 fn interrupt_turn(id: &str) -> anyhow::Result<()> {
-    halt_turn(id)?;
+    halt_turn(id, true)?;
     pump_inbox(id);
     Ok(())
 }
 
 /// `interrupt_turn` without starting what waits, for a steer that goes first.
-fn halt_turn(id: &str) -> anyhow::Result<()> {
+/// `by_user`: the user stopped the turn or cut into it, which closes its
+/// question cards. A teammate's stop leaves them open.
+fn halt_turn(id: &str, by_user: bool) -> anyhow::Result<()> {
+    halt_turn_as(id, by_user, false).map(|_| ())
+}
+
+/// `halt_turn`. With `steer`, a prompt the CLI never answered goes back
+/// parked with its rows still sent, for the message that cuts in to take
+/// along (`headless::interrupt_to_steer`). True when one went back.
+fn halt_turn_as(id: &str, by_user: bool, steer: bool) -> anyhow::Result<bool> {
     // The owner stopped a teammate's job: they hear it is over, and its
     // prompt does not come back parked at the front of the line. It was
     // theirs, not the owner's, to send again.
@@ -879,31 +899,79 @@ fn halt_turn(id: &str) -> anyhow::Result<()> {
     let live = match agents().lock() {
         Ok(map) => map.get(id).cloned(),
         Err(_) => {
-            finish_halted_turn(id);
-            return Ok(());
+            finish_halted_turn(id, by_user);
+            return Ok(false);
         }
     };
     let Some(live) = live else {
-        finish_halted_turn(id);
+        finish_halted_turn(id, by_user);
         anyhow::bail!("unknown agent {id}");
     };
-    match live {
-        LiveAgent::Headless(session) => headless::interrupt(&session),
-        LiveAgent::Pty(_) => {}
-    }
-    finish_halted_turn(id);
+    let gave_back = match live {
+        LiveAgent::Headless(session) if steer => headless::interrupt_to_steer(&session),
+        LiveAgent::Headless(session) => {
+            headless::interrupt(&session);
+            false
+        }
+        LiveAgent::Pty(_) => false,
+    };
+    finish_halted_turn(id, by_user);
     sync_waiting();
-    Ok(())
+    Ok(gave_back)
 }
 
-fn finish_halted_turn(id: &str) {
+fn finish_halted_turn(id: &str, by_user: bool) {
     // Each step returns when its lock is unavailable. None of them adds a row,
     // and a miss does not undo the epoch bump above.
     crate::transcript::end_turn(id);
-    let closed = crate::transcript::close_pending_choices(id);
-    fail_asks(&closed, "interrupted");
+    if by_user {
+        close_stopped_cards(id);
+    } else {
+        keep_cards(id);
+    }
     crate::transcript::drop_pending_approval(id);
     emit_agent_frame(id);
+}
+
+/// The user's stop closes the bot's question cards. It hears so with its next
+/// prompt: a message now would start the bot they just stopped.
+fn close_stopped_cards(id: &str) {
+    let what: Vec<String> = crate::transcript::pending_choices(id).iter().map(card_name).collect();
+    let closed = crate::transcript::close_pending_choices(id);
+    fail_asks(&closed, "interrupted");
+    if what.is_empty() {
+        return;
+    }
+    let what = what.join(", ");
+    let note = if paths::locale() == "ko" {
+        format!("사용자가 턴을 멈춰서 질문 카드가 닫혔어요: {what}. 이 카드의 답은 오지 않아요. 이어서 할지는 사용자의 말을 따르세요.")
+    } else {
+        format!("The user stopped your turn, so your question card closed: {what}. No answer will come for it. Go by what the user says next.")
+    };
+    enqueue_fyi(id, "crew", &note, None);
+}
+
+/// A turn cut by anyone but the user keeps its cards. A command still waiting
+/// on one lets go, since nothing reads it any more: the answer then goes to
+/// the bot as a message.
+fn keep_cards(id: &str) {
+    for card in crate::transcript::pending_choices(id) {
+        // Crew's own cards are waited on apart from their commands, below.
+        if card.crew_only {
+            continue;
+        }
+        if let Some(tx) = take_ask(&card.id) {
+            let _ = tx.send(Event::Error {
+                message: crate::client::ASK_STILL_OPEN.into(),
+            });
+        }
+    }
+    if let Ok(asks) = account_asks().lock() {
+        asks.values().filter(|a| a.agent == id).for_each(|a| a.answer.let_go());
+    }
+    if let Ok(trusts) = fill_trusts().lock() {
+        trusts.values().filter(|t| t.agent == id).for_each(|t| t.answer.let_go());
+    }
 }
 
 fn unheard_line() -> &'static str {
@@ -925,7 +993,7 @@ pub(crate) fn halt_unheard(id: &str, flight: headless::InFlight) {
     }
     // The turn went stale, so run_turn never marks it. A bot that never spoke failed.
     note_turn_failed(id, true);
-    finish_halted_turn(id);
+    finish_halted_turn(id, false);
     crate::transcript::push_system(id, "crew", unheard_line(), None);
 }
 
@@ -946,9 +1014,9 @@ pub(crate) fn retry_unheard(id: &str, flight: headless::InFlight) {
 /// The chat says nothing: the user sees the same turn go on. crew.log says why.
 fn send_again_on_new_session(id: &str, flight: headless::InFlight, why: &str) {
     eprintln!("[crew] {id}: the CLI {why}, sending again in a new session");
-    requeue_unanswered(id, flight);
+    requeue_unanswered_as(id, flight, false);
     unpark_prefix(id);
-    finish_halted_turn(id);
+    finish_halted_turn(id, false);
 }
 
 /// Whether a prompt whose session the CLI could not open may go again. Once
@@ -998,7 +1066,7 @@ pub(crate) fn wait_for_login(id: &str, flight: headless::InFlight) {
     eprintln!("[crew] {id}: the CLI needs a login, the message waits");
     requeue_unanswered(id, flight);
     unpark_prefix(id);
-    finish_halted_turn(id);
+    finish_halted_turn(id, false);
 }
 
 /// `program` is signed in again: its bots start what waited.
@@ -1023,9 +1091,9 @@ pub(crate) fn resume_after_login(program: &str) {
 pub(crate) fn retry_failed_turn(id: &str, flight: headless::InFlight, error: &str) {
     // The chat says nothing: the user sees the same turn go on.
     eprintln!("[crew] {id}: the CLI hit an error that may pass, sending once more: {}", error_line(error));
-    requeue_unanswered(id, flight);
+    requeue_unanswered_as(id, flight, false);
     unpark_prefix(id);
-    finish_halted_turn(id);
+    finish_halted_turn(id, false);
 }
 
 /// The one retry was used. Leave the prompt parked and say so once.
@@ -1037,7 +1105,7 @@ fn park_unheard_again(id: &str, flight: headless::InFlight) {
         requeue_unanswered(id, flight);
     }
     note_turn_failed(id, true);
-    finish_halted_turn(id);
+    finish_halted_turn(id, false);
     let line = unheard_line();
     let said = crate::transcript::messages(id)
         .iter()
@@ -1180,19 +1248,53 @@ fn ask_left(agent: &str, choice_id: &str, mut rx: oneshot::Receiver<Event>) {
 }
 
 /// An answer whose `crew ask` had already gone: it goes on to the bot as a
-/// message, masked and marked as the card's answer, as one with no waiter does.
+/// message, masked and marked as the card's answer, as one with no waiter
+/// does. So does the user closing the card, which cancels what it asked.
 fn late_answer(agent: &str, choice_id: &str, ev: Event) {
-    let Event::Answered { text } = ev else {
-        return;
+    let card = || {
+        crate::transcript::messages(agent)
+            .into_iter()
+            .rev()
+            .find_map(|m| m.choice.filter(|c| c.id == choice_id))
     };
-    let masked = crate::transcript::messages(agent)
-        .iter()
-        .rev()
-        .find_map(|m| m.choice.as_ref().filter(|c| c.id == choice_id))
-        .map(crate::choice::format_answer_masked)
-        .unwrap_or_else(|| text.clone());
-    if let Err(err) = send_answer(agent, &masked, &text) {
+    let (shown, text) = match ev {
+        Event::Answered { text } => {
+            let shown = card().map(|c| crate::choice::format_answer_masked(&c)).unwrap_or_else(|| text.clone());
+            (shown, text)
+        }
+        Event::Error { message } if card().is_some_and(|c| c.closed_by_user) => {
+            let text = format!("[crew] {message}");
+            (message, text)
+        }
+        _ => return,
+    };
+    if let Err(err) = send_answer(agent, &shown, &text) {
         eprintln!("[crew] late answer {agent}: {err:#}");
+    }
+}
+
+/// A card's title, or its first question.
+fn card_name(card: &crate::protocol::ChoiceCard) -> String {
+    card.title
+        .clone()
+        .or_else(|| card.questions.first().map(|q| q.question.clone()))
+        .unwrap_or_default()
+}
+
+/// What a bot is told when the user closes its card: what it asked about is
+/// cancelled. With `set_aside` (the user sent a message past the card), that
+/// the message is what to go by.
+fn closed_line(card: &crate::protocol::ChoiceCard, set_aside: bool) -> String {
+    let what = card_name(card);
+    match (paths::locale() == "ko", set_aside) {
+        (true, false) => format!(
+            "사용자가 카드를 닫았어요: {what}. 이 일은 취소로 받아들이고 진행하지 마세요. 다시 묻지도 마세요."
+        ),
+        (false, false) => format!(
+            "The user closed the card: {what}. Take that as cancelling what it asked about: do not go on with it, and do not ask again."
+        ),
+        (true, true) => format!("사용자가 카드에 답하지 않고 메시지를 보냈어요: {what}. 이어서 오는 메시지를 따르세요."),
+        (false, true) => format!("The user sent a message instead of answering the card: {what}. Go by that message."),
     }
 }
 
@@ -1372,7 +1474,17 @@ fn answer_secret(agent: &str, message_id: &str, typed: SecretTyped, closed: bool
     if closed {
         card.state = SecretCardState::Closed;
         crate::transcript::set_secret(agent, message_id, card.clone());
-        let line = format!("The user closed the card for {} without entering it.", names.join(" and "));
+        let line = if paths::locale() == "ko" {
+            format!(
+                "사용자가 {} 카드를 입력하지 않고 닫았어요. 이 일은 취소로 받아들이고 진행하지 마세요. 다시 요청하지도 마세요.",
+                names.join(", ")
+            )
+        } else {
+            format!(
+                "The user closed the card for {} without entering it. Take that as cancelling what it was for: do not go on with it, and do not ask again.",
+                names.join(" and ")
+            )
+        };
         if let Some(tx) = take_ask(&card.id) {
             if tx.send(Event::Error { message: line.clone() }).is_ok() {
                 return Ok(());
@@ -1923,6 +2035,8 @@ struct CardState<A> {
     answer: Option<A>,
     /// Commands waiting for the answer, or holding it and not yet done.
     holding: usize,
+    /// Times the waiting commands were let go.
+    let_go: u64,
     /// The user's answer as the bot's message (agent, card, event), until a
     /// command's output has brought it to the bot.
     untold: Option<(String, String, Event)>,
@@ -1951,6 +2065,7 @@ impl<A> Default for CardAnswer<A> {
             state: Mutex::new(CardState {
                 answer: None,
                 holding: 0,
+                let_go: 0,
                 untold: None,
             }),
             heard: std::sync::Condvar::new(),
@@ -1959,12 +2074,14 @@ impl<A> Default for CardAnswer<A> {
 }
 
 impl<A: Clone + Send + 'static> CardAnswer<A> {
-    /// The answer, waited for until `until` or until `call`'s client is
-    /// gone. A command that gets it holds it in `call` until it is done.
+    /// The answer, waited for until `until`, until `call`'s client is gone,
+    /// or until let go. A command that gets it holds it in `call` until it is
+    /// done.
     fn wait_until(self: &Arc<Self>, until: Instant, call: &mut SecretCall) -> Option<A> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.holding += 1;
-        while state.answer.is_none() && !call.left() {
+        let turn = state.let_go;
+        while state.answer.is_none() && !call.left() && state.let_go == turn {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 break;
@@ -1975,7 +2092,7 @@ impl<A: Clone + Send + 'static> CardAnswer<A> {
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
         }
-        let answer = state.answer.clone().filter(|_| !call.left());
+        let answer = state.answer.clone().filter(|_| !call.left() && state.let_go == turn);
         drop(state);
         // Without an answer the hold is let go here.
         let hold = Hold { card: self.clone(), told: false };
@@ -1983,6 +2100,12 @@ impl<A: Clone + Send + 'static> CardAnswer<A> {
             call.held.push(hold);
         }
         answer
+    }
+
+    /// Ends the waits under way without an answer.
+    fn let_go(&self) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).let_go += 1;
+        self.heard.notify_all();
     }
 
     fn give(&self, answer: A, message: Option<(String, String, Event)>) {
@@ -2073,10 +2196,8 @@ fn watch_card<A: Clone + Send + Sync + 'static>(
             Ok(Event::Error { message }) => (None, message.clone()),
             _ => (None, "the card closed".into()),
         };
-        let message = match ev {
-            Ok(ev @ Event::Answered { .. }) => Some((agent, card_id, ev)),
-            _ => None,
-        };
+        // `late_answer` says only an answer, or a card the user closed.
+        let message = ev.ok().map(|ev| (agent, card_id, ev));
         answer.give(read(card, &said), message);
     });
 }
@@ -2111,8 +2232,9 @@ pub(crate) fn is_fill_trust_card(card: &crate::protocol::ChoiceCard) -> bool {
 struct FillTrust {
     agent: String,
     tools: Vec<crate::secret_login::Tool>,
-    /// `true`: the user let Crew use them (and they are pinned).
-    answer: Arc<CardAnswer<bool>>,
+    /// `Ok(true)`: the user let Crew use them (and they are pinned). `Err`:
+    /// the card closed, and why.
+    answer: Arc<CardAnswer<Result<bool, String>>>,
 }
 
 /// Open tool cards, by card id.
@@ -2210,20 +2332,22 @@ fn fill_trust_card(
     trusts.insert(card_id.clone(), trust.clone());
     drop(trusts);
     let tools = trust.tools.clone();
-    watch_card(agent, card_id.clone(), rx, trust.answer.clone(), move |card, _| {
+    watch_card(agent, card_id.clone(), rx, trust.answer.clone(), move |card, said| {
         // Picked by the user: the first option.
-        let trusted = card.is_some_and(|c| picked_option(&c, 0) == Some(0))
-            && match crate::secret_login::pin_tools(&tools) {
-                Ok(()) => true,
-                Err(err) => {
-                    eprintln!("[crew] secret fill tools: {err:#}");
-                    false
+        let trusted = card.map(|c| {
+            picked_option(&c, 0) == Some(0)
+                && match crate::secret_login::pin_tools(&tools) {
+                    Ok(()) => true,
+                    Err(err) => {
+                        eprintln!("[crew] secret fill tools: {err:#}");
+                        false
+                    }
                 }
-            };
+        });
         if let Ok(mut trusts) = fill_trusts().lock() {
             trusts.remove(&card_id);
         }
-        trusted
+        trusted.ok_or_else(|| said.to_string())
     });
     Ok(trust)
 }
@@ -2244,8 +2368,9 @@ fn confirm_fill_tools(
     }
     let trust = fill_trust_card(agent, host, tools, &pinned)?;
     match trust.answer.wait_until(until, call) {
-        Some(true) => Ok(()),
-        Some(false) => anyhow::bail!(
+        Some(Ok(true)) => Ok(()),
+        Some(Err(said)) => anyhow::bail!("Crew did not sign in, so nothing was typed: {said}"),
+        Some(Ok(false)) => anyhow::bail!(
             "the user did not let Crew sign in with these tools (node, Playwright, browser), so nothing was typed"
         ),
         None => anyhow::bail!(
@@ -2787,7 +2912,13 @@ fn answer_choice(
     attachments: Vec<Vec<String>>,
     attachment_names: Vec<Vec<String>>,
 ) -> anyhow::Result<()> {
-    answer_choice_by(agent, message_id, answers, values, others, closed, attachments, attachment_names, None)
+    answer_choice_by(agent, message_id, answers, values, others, closed, attachments, attachment_names, None, false)
+}
+
+/// "Send anyway": the card closes for the message the user sends past it,
+/// which is not a cancel.
+fn set_choice_aside(agent: &str, message_id: &str) -> anyhow::Result<()> {
+    answer_choice_by(agent, message_id, vec![], vec![], vec![], true, vec![], vec![], None, true)
 }
 
 /// `by`: the bot the user handed the card to answers it (`crew answer`);
@@ -2803,6 +2934,7 @@ fn answer_choice_by(
     attachments: Vec<Vec<String>>,
     attachment_names: Vec<Vec<String>>,
     by: Option<&str>,
+    set_aside: bool,
 ) -> anyhow::Result<()> {
     let Some(msg) = crate::transcript::choice_by_message(agent, message_id) else {
         anyhow::bail!("no choice on that message");
@@ -2856,6 +2988,7 @@ fn answer_choice_by(
     }
     updated.handed_to = None;
     updated.answered_by = by.map(str::to_string);
+    updated.closed_by_user = closed && by.is_none() && !set_aside;
     crate::transcript::set_choice(agent, message_id, updated.clone());
     // The user answered a card they had handed on: the bot it went to is
     // let off.
@@ -2872,11 +3005,17 @@ fn answer_choice_by(
         );
     }
     if closed {
-        // Closing is not held: the bot's ask ends at once.
-        if let Some(tx) = take_ask(&updated.id) {
-            let _ = tx.send(Event::Error {
-                message: "choice closed".into(),
-            });
+        // Closing is not held: the bot's ask ends at once. With the ask
+        // gone, it hears of it in a message.
+        let ev = Event::Error {
+            message: closed_line(&updated, set_aside),
+        };
+        let unheard = match take_ask(&updated.id) {
+            Some(tx) => tx.send(ev).err(),
+            None => Some(ev),
+        };
+        if let Some(ev) = unheard {
+            late_answer(agent, &updated.id, ev);
         }
         return Ok(());
     }
@@ -3443,7 +3582,7 @@ fn answer_as(
         anyhow::bail!("answer with --pick or --value, or send it back with --decline \"reason\"");
     }
     let (answers, vals) = picks_to_answers(&card, picks, values)?;
-    answer_choice_by(&agent, &row, answers, vals, Vec::new(), false, Vec::new(), Vec::new(), Some(from))?;
+    answer_choice_by(&agent, &row, answers, vals, Vec::new(), false, Vec::new(), Vec::new(), Some(from), false)?;
     Ok(format!("Answered card {card_id}; it goes to {asker}."))
 }
 
@@ -3717,6 +3856,52 @@ fn steer_delivery(
     Ok(())
 }
 
+/// A steer on a turn whose CLI never answered: that prompt, put back parked
+/// at the front, goes again together with the steer, ahead of what was
+/// waiting, which keeps its place. It was sent, not done. Started alone, the
+/// steer left the earlier line parked as waiting until the user sent it again.
+fn steer_with_unanswered(
+    id: &str,
+    text: &str,
+    msg_id: String,
+    then: &mut VecDeque<SerialJob>,
+) -> anyhow::Result<()> {
+    let mut run: Vec<PendingDelivery> = Vec::new();
+    if let Ok(mut map) = inbox().lock() {
+        if let Some(q) = map.get_mut(id) {
+            while let Some(mut item) = q.pop_front_if(|item| item.parked) {
+                item.parked = false;
+                run.push(item);
+            }
+        }
+    }
+    note_parked(id, parked_ids(id));
+    run.push(PendingDelivery {
+        text: text.to_string(),
+        newline: true,
+        msg_id: Some(msg_id),
+        joins: true,
+        origin: TurnOrigin::user(),
+        then: std::mem::take(then),
+        parked: false,
+    });
+    if !agent_busy(id)? {
+        if let Some(start) = claim_start(id) {
+            start_run(id, start, run);
+            return Ok(());
+        }
+    }
+    // Something started first: the run waits at the front, ready.
+    if let Ok(mut map) = inbox().lock() {
+        let q = map.entry(id.to_string()).or_default();
+        for item in run.into_iter().rev() {
+            q.push_front(item);
+        }
+    }
+    pump_inbox_inner(id);
+    Ok(())
+}
+
 /// `id`'s turn is over: what waited on that turn goes on, and the next message
 /// for `id` starts. Neither waits on the other.
 pub(crate) fn pump_inbox(id: &str) {
@@ -3796,6 +3981,12 @@ fn pump_inbox_inner(id: &str) {
         }
         return;
     }
+    start_run(id, start, run);
+}
+
+/// Start `run`, the lines that go as one prompt. A run that cannot start goes
+/// back to the front of the line.
+fn start_run(id: &str, start: Starting, mut run: Vec<PendingDelivery>) {
     let Some(first) = run.first() else {
         return;
     };
@@ -4028,7 +4219,7 @@ fn send_queued_now(id: &str, msg_id: &str) -> anyhow::Result<()> {
     };
     let busy = agent_busy(id).and_then(|busy| {
         if busy && is_headless(id) {
-            halt_turn(id)?;
+            halt_turn(id, true)?;
             agent_busy(id)
         } else {
             Ok(busy)
@@ -5842,6 +6033,10 @@ pub async fn run() -> anyhow::Result<()> {
     // they arrive back to back and the two readings below become one.
     still_ours.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut strikes = 0u8;
+    // `kill` (a stop that could not ask) goes down the same way as a Shutdown,
+    // and says so: it used to end the daemon with no line in crew.log.
+    let mut terminate =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
     loop {
         tokio::select! {
             _ = still_ours.tick() => {
@@ -5873,11 +6068,23 @@ pub async fn run() -> anyhow::Result<()> {
                     // Then only exit. The socket, pid and version name whoever
                     // has the path now, and `shutdown_agents` would unlink
                     // `cli-sessions/<id>`. The pty children end with us.
+                    crate::transcript::flush();
                     std::process::exit(1);
                 }
             }
             _ = tokio::signal::ctrl_c() => {
-                eprintln!("[crew] signal, shutting down");
+                eprintln!("[crew] SIGINT, shutting down");
+                break;
+            }
+            _ = async {
+                match terminate.as_mut() {
+                    Some(term) => {
+                        term.recv().await;
+                    }
+                    None => std::future::pending::<()>().await,
+                }
+            } => {
+                eprintln!("[crew] SIGTERM, shutting down");
                 break;
             }
             _ = shutdown_rx.changed() => {
@@ -6202,6 +6409,8 @@ fn shutdown_agents() {
         LiveAgent::Headless(session) => cut_off(&session),
         pty => pty.kill(),
     });
+    // Chats are saved a moment after they change; the last moment is now.
+    crate::transcript::flush();
 }
 
 /// Every bot's CLI is told to stop at once, and they share one grace period.
@@ -6917,9 +7126,14 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             values,
             others,
             closed,
+            set_aside,
             attachments,
             attachment_names,
-        } => match answer_choice(&agent, &message_id, answers, values, others, closed, attachments, attachment_names) {
+        } => match if closed && set_aside {
+            set_choice_aside(&agent, &message_id)
+        } else {
+            answer_choice(&agent, &message_id, answers, values, others, closed, attachments, attachment_names)
+        } {
             Ok(()) => vec![Event::Ok],
             Err(err) => vec![Event::Error {
                 message: err.to_string(),
@@ -7226,6 +7440,9 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             runs: crate::routine_log::list(&agent, &key),
         }],
         Request::Shutdown => {
+            // `crew stop`, or an app of another version taking over. The
+            // client wrote which into crew.log just before.
+            eprintln!("[crew] asked to shut down");
             let _ = shutdown.send(true);
             vec![Event::Shutdown]
         }
@@ -7285,18 +7502,21 @@ fn list_agents() -> Vec<AgentInfo> {
     drop(map);
     list.sort_by(|a, b| a.id.cmp(&b.id));
     let mut waiting = waiting_map();
+    // Read once: a card's quote is in the user's language.
+    let en = paths::locale() == "en";
     for a in &mut list {
         a.waiting_on = waiting.remove(&a.id).unwrap_or_default();
         a.waiting_failed = failed_waits_of(&a.id)
             .into_iter()
             .filter(|bot| a.waiting_on.contains(bot))
             .collect();
-        a.preview = crate::transcript::preview(&a.id);
-        a.last_ts = crate::transcript::last_ts(&a.id);
+        let chat = crate::transcript::summary(&a.id, en);
+        a.preview = chat.preview;
+        a.last_ts = chat.last_ts;
         a.failed = turn_failed(&a.id);
-        a.asking = crate::transcript::has_pending_choice(&a.id);
+        a.asking = chat.asking;
         if a.asking {
-            a.ask_title = crate::transcript::pending_card_label(&a.id);
+            a.ask_title = chat.ask_title;
         }
         a.for_bot = answers_a_bot(&a.id);
         a.held = crate::held::of(&a.id);
@@ -7387,17 +7607,24 @@ fn is_headless(id: &str) -> bool {
     )
 }
 
-fn apply_user_interrupt(id: &str, text: &str, steer: bool) -> anyhow::Result<UserSendAction> {
+/// What the line does to the turn under way, and whether a prompt that turn
+/// never answered went back for this line to take along.
+fn apply_user_interrupt(
+    id: &str,
+    text: &str,
+    steer: bool,
+) -> anyhow::Result<(UserSendAction, bool)> {
     let status = live_status(id)?;
     // A PTY bot cannot be stopped mid-turn, so a steer there waits like any send.
     let steer = steer && is_headless(id);
     let action = crate::interrupt::member_turn_action(true, status, text, steer);
+    let mut gave_back = false;
     match action {
         UserSendAction::Stop => interrupt_turn(id)?,
-        UserSendAction::Redirect => halt_turn(id)?,
+        UserSendAction::Redirect => gave_back = halt_turn_as(id, true, true)?,
         UserSendAction::Start => {}
     }
-    Ok(action)
+    Ok((action, gave_back))
 }
 
 fn send_agent(id: &str, text: &str) -> anyhow::Result<()> {
@@ -7439,7 +7666,7 @@ fn send_user_line(
             crate::transcript::push_user_as(id, "user", shown, row_id)
         }
     };
-    let action = apply_user_interrupt(id, text, steer)?;
+    let (action, gave_back) = apply_user_interrupt(id, text, steer)?;
     if action == UserSendAction::Stop {
         push();
         return Ok(());
@@ -7462,7 +7689,9 @@ fn send_user_line(
         // this.
         then.extend(take_followers(id));
     }
-    let started = if action == UserSendAction::Redirect {
+    let started = if action == UserSendAction::Redirect && gave_back && headless_joins {
+        steer_with_unanswered(id, &delivered, msg.id.clone(), &mut then)
+    } else if action == UserSendAction::Redirect {
         steer_delivery(id, &delivered, msg.id.clone(), &mut then)
     } else {
         // A terminal takes each Enter as a prompt of its own, so only a
@@ -7607,7 +7836,7 @@ fn tell_fyi(from: &str, to: &str, text: &str) -> anyhow::Result<Option<String>> 
         anyhow::bail!("a note to yourself goes in `crew memory`");
     }
     let row = crate::transcript::push_system(to, &from, text, None);
-    enqueue_fyi(to, &from, text, &row.id);
+    enqueue_fyi(to, &from, text, Some(&row.id));
     if from != "user" && known_agent(&from) {
         crate::transcript::push_notice(&from, &format!("to:{to}"), text, None);
     }
@@ -7687,7 +7916,7 @@ fn tell_now(from: &str, to: &str, text: &str) -> anyhow::Result<Option<String>> 
     // A turn waiting on approval is answered by the next message anyway.
     if matches!(live_status(to), Ok(AgentStatus::Working)) {
         if is_headless(to) {
-            halt_turn(to)?;
+            halt_turn(to, from_id(from) == "user")?;
         } else {
             note = Some(format!(
                 "{to} runs in a terminal, which cannot be stopped mid-turn, so your tell waits until it is free."
@@ -7981,8 +8210,12 @@ pub(crate) fn agent_status(id: &str) -> Option<AgentStatus> {
     live_status(id).ok()
 }
 
+/// Another PC's stop of a job it sent here: not this user's, so the bot's
+/// cards stay.
 pub(crate) fn stop_turn(id: &str) -> anyhow::Result<()> {
-    interrupt_turn(id)
+    halt_turn(id, false)?;
+    pump_inbox(id);
+    Ok(())
 }
 
 /// A card for the human in `agent`'s chat, answered on the returned channel.
@@ -8377,8 +8610,8 @@ fn archive_group(group_id: &str, stop: bool, slot: Option<usize>) -> anyhow::Res
             );
         }
         anyhow::bail!(
-            "{}는 라우터 대표 봇이라 이 그룹은 보관할 수 없어요. 먼저 라우터에서 나가 주세요.",
-            rep.id
+            "{} 라우터 대표 봇이라 이 그룹은 보관할 수 없어요. 먼저 라우터에서 나가 주세요.",
+            crate::ko_particle::topic(&rep.id)
         );
     }
     let working: Vec<&str> = cfgs
@@ -8429,7 +8662,7 @@ fn park_agent(id: &str) {
     for msg in waiting {
         let _ = cancel_queued(id, &msg);
     }
-    let _ = halt_turn(id);
+    let _ = halt_turn(id, true);
     let session = agents().lock().expect("agents mutex").remove(id);
     configs().lock().expect("configs mutex").remove(id);
     clear_inbox(id);
@@ -9555,6 +9788,7 @@ mod daemon_tests {
         paths::testing::with_home("daemon-restore", || {
             let bot = test_id("bot");
             crate::transcript::push_user(&bot, "user", "어제 시킨 일");
+            crate::transcript::flush();
             let bot_path = paths::transcript_path(&bot);
             assert!(bot_path.exists(), "should persist");
 
@@ -9602,6 +9836,7 @@ mod daemon_tests {
                 .expect("the tell's row stays in the chat");
             assert!(!row.queued, "a tell nothing can send must not stay waiting");
             assert!(recovered_tells().lock().unwrap().get(&bot).is_none());
+            crate::transcript::flush();
             let stored = fs::read_to_string(paths::transcript_path(&bot)).unwrap();
             assert!(!stored.contains("\"queued\":true"), "{stored}");
             crate::transcript::drop_agent(&bot);
@@ -12610,6 +12845,7 @@ fi"#,
             let line = event_line(&Event::Messages { agent: bot.clone(), messages: crate::transcript::messages(&bot) }).unwrap();
             assert!(line.contains("printed") && !line.contains(value));
             crate::transcript::seal_agent(&bot);
+            crate::transcript::flush();
             let file = fs::read_to_string(paths::transcript_path(&bot)).unwrap();
             assert!(file.contains("printed") && !file.contains(value));
             for entry in fs::read_dir(paths::home_dir()).unwrap().flatten() {
@@ -12644,7 +12880,7 @@ fi"#,
             };
             let row = secret_row(&bot, &card_id);
             answer_secret(&bot, &row.id, typed("", ""), true).unwrap();
-            assert!(matches!(rx.blocking_recv(), Ok(Event::Error { message }) if message.contains("closed the card for CLOSED_PW")));
+            assert!(matches!(rx.blocking_recv(), Ok(Event::Error { message }) if message.contains("CLOSED_PW, CLOSED_PW_USER 카드를 입력하지 않고 닫았어요") && message.contains("취소")));
             assert_eq!(secret_row(&bot, &card_id).secret.unwrap().state, crate::protocol::SecretCardState::Closed);
             let left = crate::secrets::read_store(|s| s.visible(&bot, None));
             assert!(left.is_empty());
@@ -13558,6 +13794,324 @@ fi"#,
         });
     }
 
+    /// The user closing a card cancels what it asked, and the bot is told so:
+    /// by the command that waits, or in a message when it is gone. A card the
+    /// bot took back, a stopped turn's, and one sent past say no such thing.
+    #[test]
+    fn a_card_the_user_closes_is_a_cancel() {
+        paths::testing::with_home("card-cancel", || {
+            let bot = test_id("cancel");
+            fake_bot(&bot, "");
+            let ask = |question: &str| {
+                let (id, rx) = start_ask(&bot, &one_ask(question)).unwrap();
+                let row = crate::transcript::messages(&bot)
+                    .into_iter()
+                    .find(|m| m.choice.as_ref().is_some_and(|c| c.id == id))
+                    .unwrap();
+                (id, row.id, rx)
+            };
+            let close = |row: &str| {
+                answer_choice(&bot, row, vec![], vec![], vec![], true, vec![], vec![]).unwrap();
+            };
+            let told = || {
+                crate::transcript::messages(&bot).into_iter().filter(|m| m.answer).map(|m| m.text).collect::<Vec<_>>()
+            };
+            let heard = |mut rx: oneshot::Receiver<Event>| match rx.try_recv() {
+                Ok(Event::Error { message }) => message,
+                other => panic!("the waiting command hears {other:?}"),
+            };
+
+            // The command waits: its output says it, and nothing else does.
+            let (_, row, rx) = ask("지울까요?");
+            close(&row);
+            let line = heard(rx);
+            assert!(line.contains("지울까요?") && line.contains("취소") && line.contains("다시 묻지"), "{line}");
+            assert!(told().is_empty(), "{:?}", told());
+
+            // The command is gone: a message, once.
+            let (id, row, rx) = ask("올릴까요?");
+            ask_left(&bot, &id, rx);
+            close(&row);
+            eventually(Duration::from_secs(10), "the close never reached the bot", || !told().is_empty());
+            assert_eq!(told().len(), 1, "{:?}", told());
+            assert!(told()[0].contains("올릴까요?") && told()[0].contains("취소"), "{:?}", told());
+
+            // Closed just as the command left: the message too.
+            let (id, row, rx) = ask("보낼까요?");
+            close(&row);
+            ask_left(&bot, &id, rx);
+            eventually(Duration::from_secs(10), "the close was lost with the command", || told().len() == 2);
+
+            // Sent past: not a cancel. Waiting, it hears of the message; gone,
+            // the message itself comes and nothing is said here.
+            let (_, row, rx) = ask("넘길까요?");
+            set_choice_aside(&bot, &row).unwrap();
+            let line = heard(rx);
+            assert!(line.contains("이어서 오는 메시지") && !line.contains("취소"), "{line}");
+            let (id, row, rx) = ask("남길까요?");
+            ask_left(&bot, &id, rx);
+            set_choice_aside(&bot, &row).unwrap();
+            assert_eq!(told().len(), 2, "{:?}", told());
+
+            // Taken back by the bot, or closed with a stopped turn: not the user's.
+            let (_, _, rx) = ask("누가 할까요?");
+            ask_close(&bot, None, false, "해결됨").unwrap();
+            assert!(!heard(rx).contains("사용자가"));
+            let (id, _, rx) = ask("언제 할까요?");
+            interrupt_turn(&bot).unwrap();
+            assert_eq!(heard(rx), "interrupted");
+            let (_, _, card) = crate::transcript::choice_by_id(&id).unwrap();
+            assert!(!card.closed_by_user);
+            assert_eq!(told().len(), 2, "{:?}", told());
+
+            // A card of Crew's own: the command stops on it as cancelled.
+            let tools = vec![crate::secret_login::Tool {
+                role: "node".into(),
+                path: PathBuf::from("/opt/node"),
+                hash: "closed".into(),
+            }];
+            let trusting = {
+                let (bot, tools) = (bot.clone(), tools.clone());
+                std::thread::spawn(move || {
+                    let until = Instant::now() + Duration::from_secs(10);
+                    confirm_fill_tools(&bot, "cancel.example.com", &tools, until, &mut SecretCall::default())
+                })
+            };
+            let open = || {
+                crate::transcript::messages(&bot).into_iter().rev().find(|m| {
+                    m.choice
+                        .as_ref()
+                        .is_some_and(|c| c.crew_only && c.state == crate::protocol::ChoiceState::Pending)
+                })
+            };
+            eventually(Duration::from_secs(10), "no card", || open().is_some());
+            close(&open().unwrap().id);
+            let err = trusting.join().unwrap().unwrap_err().to_string();
+            assert!(err.contains("취소"), "{err}");
+            assert_ne!(crate::secret_login::pinned_tools(), tools);
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// The card a test asked with `start_ask` is still open, the command that
+    /// waited was let go, and its answer reaches the bot as one message.
+    fn kept_then_answered(bot: &str, id: &str, mut rx: oneshot::Receiver<Event>) {
+        // A retry runs on its own thread, so the command may not have heard yet.
+        let until = Instant::now() + Duration::from_secs(10);
+        let mut heard = rx.try_recv();
+        while matches!(heard, Err(oneshot::error::TryRecvError::Empty)) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+            heard = rx.try_recv();
+        }
+        assert!(
+            matches!(&heard, Ok(Event::Error { message }) if message == crate::client::ASK_STILL_OPEN),
+            "the waiting command was not let go: {bot} {heard:?} {:?}",
+            card_state(bot, id).state
+        );
+        assert_eq!(card_state(bot, id).state, crate::protocol::ChoiceState::Pending);
+        answer_card(bot, id, "A");
+        eventually(Duration::from_secs(10), "the late answer never came", || answer_rows(bot) == 1);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(answer_rows(bot), 1, "the answer went twice");
+    }
+
+    fn answer_rows(bot: &str) -> usize {
+        crate::transcript::messages(bot).iter().filter(|m| m.answer).count()
+    }
+
+    fn answer_card(bot: &str, id: &str, option: &str) {
+        let row = crate::transcript::messages(bot)
+            .into_iter()
+            .find(|m| m.choice.as_ref().is_some_and(|c| c.id == id))
+            .unwrap();
+        answer_choice(bot, &row.id, vec![vec![option.into()]], vec![], vec![], false, vec![], vec![]).unwrap();
+    }
+
+    /// A teammate's `crew tell --now` is not the user's stop: the cards stay,
+    /// Crew's own too, and no command goes on waiting for a turn that is gone.
+    #[test]
+    fn a_teammates_stop_keeps_the_cards() {
+        paths::testing::with_home("card-keep", || {
+            let lead = test_id("lead");
+            let worker = test_id("worker");
+            fake_one_shot_bot(&worker, "exec sleep 5");
+            claude_bot(&lead);
+            headless_status(&lead, AgentStatus::Working);
+            send_agent(&worker, "머지까지 해 주세요").unwrap();
+            eventually(Duration::from_secs(10), "the turn never started", || headless_child_started(&worker));
+
+            let (id, rx) = start_ask(&worker, &one_ask("머지할까요?")).unwrap();
+            let tools = vec![crate::secret_login::Tool {
+                role: "node".into(),
+                path: PathBuf::from("/opt/node"),
+                hash: "kept".into(),
+            }];
+            let trusting = {
+                let (worker, tools) = (worker.clone(), tools.clone());
+                std::thread::spawn(move || {
+                    let until = Instant::now() + Duration::from_secs(600);
+                    confirm_fill_tools(&worker, "keep.example.com", &tools, until, &mut SecretCall::default())
+                })
+            };
+            let trust = || {
+                crate::transcript::messages(&worker)
+                    .into_iter()
+                    .filter_map(|m| m.choice)
+                    .find(|c| c.crew_only)
+            };
+            eventually(Duration::from_secs(10), "no tools card", || trust().is_some());
+            // The command is on the card before the stop.
+            std::thread::sleep(Duration::from_millis(200));
+
+            tell_with(&lead, &worker, "그 전에 이것부터", true).unwrap();
+            eventually(Duration::from_secs(20), "the secret command never let go", || trusting.is_finished());
+            let err = trusting.join().unwrap().unwrap_err().to_string();
+            assert!(err.contains("comes to you as a message"), "{err}");
+            let trust = trust().unwrap();
+            assert_eq!(trust.state, crate::protocol::ChoiceState::Pending);
+            assert_eq!(answer_rows(&worker), 0);
+            kept_then_answered(&worker, &id, rx);
+            // The tools card's answer, once too. The second option trusts nothing.
+            answer_card(&worker, &trust.id, &trust.questions[0].options[1].id);
+            eventually(Duration::from_secs(10), "the tools answer never came", || answer_rows(&worker) == 2);
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(answer_rows(&worker), 2);
+            clear_inbox(&worker);
+            remove_agent(&worker).unwrap();
+            remove_agent(&lead).unwrap();
+        });
+    }
+
+    /// The user's stop, or their own `--now`, closes the card. The bot hears
+    /// so with its next message, and is not started to be told.
+    #[test]
+    fn the_users_stop_closes_the_card_and_the_bot_hears_next() {
+        paths::testing::with_home("card-stop", || {
+            let bot = test_id("bot");
+            let calls = paths::home_dir().join("calls");
+            fake_one_shot_bot(
+                &bot,
+                &format!(
+                    "for a; do last=$a; done\nprintf '%s\\n=====\\n' \"$last\" >> '{}'\ncase \"$last\" in *SLEEPNOW*) exec sleep 5 ;; *) echo 네 ;; esac",
+                    calls.display()
+                ),
+            );
+            let prompts = || fs::read_to_string(&calls).unwrap_or_default();
+            let count = || prompts().matches("=====").count();
+            let busy = |turns: usize| {
+                send_agent(&bot, "SLEEPNOW").unwrap();
+                eventually(Duration::from_secs(10), "the turn never started", || count() == turns);
+            };
+
+            busy(1);
+            let (id, mut rx) = start_ask(&bot, &one_ask("지울까요?")).unwrap();
+            interrupt_turn(&bot).unwrap();
+            assert_eq!(card_state(&bot, &id).state, crate::protocol::ChoiceState::Closed);
+            assert!(matches!(rx.try_recv(), Ok(Event::Error { message }) if message == "interrupted"));
+            wait_idle(&bot);
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(count(), 1, "the stopped bot was started again");
+            send_agent(&bot, "다음 일").unwrap();
+            eventually(Duration::from_secs(10), "the next prompt never ran", || count() == 2);
+            let next = prompts().split("=====").nth(1).unwrap().to_string();
+            assert!(next.contains("[crew fyi from:crew]"), "{next}");
+            assert!(next.contains("질문 카드가 닫혔어요: 지울까요?"), "{next}");
+            wait_idle(&bot);
+
+            busy(3);
+            let (id, _rx) = start_ask(&bot, &one_ask("올릴까요?")).unwrap();
+            tell_with("user", &bot, "이것부터 해", true).unwrap();
+            assert_eq!(card_state(&bot, &id).state, crate::protocol::ChoiceState::Closed);
+            eventually(Duration::from_secs(10), "the tell never ran", || count() == 4);
+            let next = prompts().split("=====").nth(3).unwrap().to_string();
+            assert!(next.contains("질문 카드가 닫혔어요: 올릴까요?") && next.contains("이것부터 해"), "{next}");
+            clear_inbox(&bot);
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// The daemon's own retries are not the user's stop either.
+    #[test]
+    fn an_automatic_retry_keeps_the_card() {
+        // A resumed session that never answers.
+        paths::testing::with_home("keep-stuck", || {
+            let bot = test_id("stuck");
+            let log = paths::home_dir().join("prompts");
+            fake_bot_running(&bot, &hang_on_resume(&log, "하나", false));
+            wait_idle(&bot);
+            hold_output_watch(&bot);
+            resume_from(&bot, "stuck-session");
+            let (id, rx) = start_ask(&bot, &one_ask("머지할까요?")).unwrap();
+            send_agent(&bot, "하나").unwrap();
+            eventually(Duration::from_secs(10), "the resume never started", || tried(&log, "resume:", "하나"));
+            ring_output_watch(&bot);
+            eventually(Duration::from_secs(10), "never sent again", || tried(&log, "fresh:", "하나"));
+            wait_idle(&bot);
+            kept_then_answered(&bot, &id, rx);
+            wait_idle(&bot);
+            remove_agent(&bot).unwrap();
+        });
+        // A session the CLI cannot open.
+        paths::testing::with_home("keep-lost", || {
+            let bot = test_id("lost");
+            fake_bot_running(
+                &bot,
+                "case \" $* \" in *' --resume '*) printf 'No conversation found with session ID: lost-session\\n' >&2; exit 1 ;; esac\n\
+                 printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"새 세션\"}]}}'",
+            );
+            wait_idle(&bot);
+            resume_from(&bot, "lost-session");
+            let (id, rx) = start_ask(&bot, &one_ask("머지할까요?")).unwrap();
+            send_agent(&bot, "하나").unwrap();
+            eventually(Duration::from_secs(10), "never answered", || told(&bot, "새 세션"));
+            wait_idle(&bot);
+            kept_then_answered(&bot, &id, rx);
+            wait_idle(&bot);
+            remove_agent(&bot).unwrap();
+        });
+        // An error that may pass.
+        paths::testing::with_home("keep-error", || {
+            let bot = test_id("error");
+            let calls = paths::home_dir().join("calls");
+            fake_one_shot_bot(
+                &bot,
+                &format!("echo x >> '{}'\necho 'API Error: 500 Internal server error' >&2\nexit 1", calls.display()),
+            );
+            let (id, rx) = start_ask(&bot, &one_ask("머지할까요?")).unwrap();
+            send_agent(&bot, "하나").unwrap();
+            eventually(Duration::from_secs(10), "not tried twice", || {
+                fs::read_to_string(&calls).is_ok_and(|s| s.lines().count() == 2) && !agent_busy(&bot).unwrap()
+            });
+            wait_idle(&bot);
+            kept_then_answered(&bot, &id, rx);
+            wait_idle(&bot);
+            clear_inbox(&bot);
+            remove_agent(&bot).unwrap();
+        });
+        // A CLI that needs its login.
+        paths::testing::with_home("keep-login", || {
+            crate::login::forget("claude");
+            let bot = test_id("signed-out");
+            fake_bot_running(
+                &bot,
+                r#"printf '%s\n' '{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate: this login reached its time limit and cannot be renewed. Run claude auth login to sign in again."}'"#,
+            );
+            crate::fallback::save(&[]).unwrap();
+            let (id, rx) = start_ask(&bot, &one_ask("머지할까요?")).unwrap();
+            send_agent(&bot, "하나").unwrap();
+            eventually(Duration::from_secs(10), "the login line never came", || {
+                crate::transcript::messages(&bot)
+                    .iter()
+                    .any(|m| m.kind == Some(crate::protocol::MessageKind::Login))
+            });
+            wait_idle(&bot);
+            kept_then_answered(&bot, &id, rx);
+            clear_inbox(&bot);
+            crate::login::forget("claude");
+            remove_agent(&bot).unwrap();
+        });
+    }
+
     #[test]
     fn a_queued_card_answer_sent_now_reaches_the_bot_once_and_stays() {
         paths::testing::with_home("answer-now", || {
@@ -14153,9 +14707,15 @@ exec sleep 5"#,
             );
             send_agent(&bot, "waiting-turn").unwrap();
             send_from_user(&bot, "steered-turn", "steered-turn", true).unwrap();
-            eventually(Duration::from_secs(3), "the steer did not start", || {
+            // This CLI never reads: it goes once a silent CLI's wait is up.
+            eventually(Duration::from_secs(8), "the steer did not start", || {
                 asked("steered-turn")
             });
+            let first = crate::transcript::messages(&bot)
+                .into_iter()
+                .find(|m| m.text == "first-turn")
+                .unwrap();
+            assert!(!first.queued, "the line the CLI never answered went back to waiting");
             let waiting = crate::transcript::messages(&bot)
                 .into_iter()
                 .find(|m| m.text == "waiting-turn")
@@ -16061,7 +16621,9 @@ while IFS= read -r line; do printf '%s\n' '{{"type":"system","subtype":"init","s
     /// real one does with `--input-format stream-json`. Each start goes on a
     /// line of `starts` (pid, then argv), each stdin line on one of `stdin`.
     /// A prompt with `hang` opens a turn and says nothing more, with `mute` it
-    /// says nothing at all, and with `die` it answers and exits. A stop request
+    /// says nothing at all, and the first with `loading` reads nothing for a
+    /// while and then says nothing, as a CLI still opening a long session does.
+    /// With `die` it answers and exits. A stop request
     /// ends the open turn, a moment later after a `slow` prompt, and never
     /// after a `deaf` one, which also leaves a child that touches `outlived`
     /// in a while. With `resume-fails` in the home, the next start on
@@ -16090,6 +16652,7 @@ handle() {{
   case "$1" in *slow*) slow=1 ;; *) slow= ;; esac
   case "$1" in *deaf*) deaf=1; ( sleep 2.5; touch '{outlived}' ) & ;; *) deaf= ;; esac
   case "$1" in *mute*) return ;; esac
+  case "$1" in *loading*) [ -z "$loaded" ] && {{ loaded=1; sleep 1.6; return; }} ;; esac
   n=$((n+1))
   printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s-live"}}'
   case "$1" in *hang*) return ;; esac
@@ -16173,6 +16736,43 @@ while IFS= read -r line; do handle "$line"; done"#,
             assert_eq!(lines.len(), 2, "{lines:?}");
             assert!(lines[0].ends_with(r#"first-prompt"}}"#), "{}", lines[0]);
             assert!(lines[1].ends_with(r#""content":"- two"}}"#), "{}", lines[1]);
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// A message that cuts in while the CLI is still loading, before it said a
+    /// word, does not kill it: the CLI reads the stop once loaded and ends the
+    /// turn. The line it never answered stays sent and goes again with the
+    /// new one, in the same process.
+    #[test]
+    fn a_cut_in_on_a_loading_cli_keeps_it_and_takes_the_first_line_along() {
+        paths::testing::with_home("live-loading", || {
+            let bot = test_id("liveloading");
+            let (starts, stdin) = fake_live_claude(&bot);
+            wait_idle(&bot);
+            send_agent(&bot, "loading-first").unwrap();
+            eventually(Duration::from_secs(5), "the first turn did not start", || {
+                fs::read_to_string(&stdin).unwrap_or_default().contains("loading-first")
+            });
+            send_from_user(&bot, "second-line", "second-line", true).unwrap();
+            let first_row = || {
+                crate::transcript::messages(&bot)
+                    .into_iter()
+                    .find(|m| m.text == "loading-first")
+                    .expect("the first row")
+            };
+            assert!(!first_row().queued, "the first line went back to waiting");
+            eventually(Duration::from_secs(8), "no answer after the cut-in", || {
+                assistant_texts(&bot).len() == 1
+            });
+            wait_idle(&bot);
+            let pids = started_pids(&starts);
+            assert_eq!(pids.len(), 1, "the loading CLI was killed: {pids:?}");
+            assert!(told(&bot, &format!("answer 1 from {}", pids[0])));
+            let sent = fs::read_to_string(&stdin).unwrap();
+            let last = sent.lines().last().unwrap_or_default();
+            assert!(last.contains("loading-first") && last.contains("second-line"), "{sent}");
+            assert!(!first_row().queued);
             remove_agent(&bot).unwrap();
         });
     }
@@ -18117,7 +18717,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s1"}}' '{{"type"
                 "the second turn never started",
                 || agent_busy(&lead).unwrap_or(false),
             );
-            halt_turn(&lead).unwrap();
+            halt_turn(&lead, true).unwrap();
             let after = tell_agent(&lead, &late, "멈춘 뒤의 말");
             assert!(after.is_err(), "a tell after a stop said ok");
             std::thread::sleep(Duration::from_millis(500));
@@ -18638,7 +19238,7 @@ sleep 1"#,
             follow_turn(&bot, seen, VecDeque::from([tell_job("reviewer", "이어서")]));
             assert_eq!(take_followers(&bot).len(), 1);
 
-            halt_turn(&bot).unwrap();
+            halt_turn(&bot, true).unwrap();
 
             assert_eq!(crate::transcript::messages(&bot).len(), before);
             assert!(crate::transcript::pending_approval(&bot).is_none());
@@ -18861,6 +19461,7 @@ sleep 1"#,
                     parked: false,
                 },
             );
+            crate::transcript::flush();
             let stored = fs::read_to_string(paths::transcript_path(&bot)).unwrap();
             assert!(stored.contains("\"queued\":true"), "{stored}");
 

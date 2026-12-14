@@ -37,9 +37,9 @@ describe("the line for a bot that is out of its plan", () => {
   });
 
   it("names the AI standing in, with the particle Korean takes", () => {
-    expect(coveredLine({ from: "grok", to: "claude" }, ko, "ko")).toBe("grok 한도 → claude로 대체 중");
-    expect(coveredLine({ from: "claude", to: "grok" }, ko, "ko")).toBe("claude 한도 → grok으로 대체 중");
-    expect(coveredLine({ from: "grok", to: "claude" }, en, "en")).toBe("grok limit → running on claude");
+    expect(coveredLine({ from: "grok", to: "claude" }, ko)).toBe("grok 한도 → claude로 대체 중");
+    expect(coveredLine({ from: "claude", to: "grok" }, ko)).toBe("claude 한도 → grok으로 대체 중");
+    expect(coveredLine({ from: "grok", to: "claude" }, en)).toBe("grok limit → running on claude");
   });
 
   it("asks before keeping a line, with the time when it is known", () => {

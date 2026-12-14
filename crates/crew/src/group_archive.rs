@@ -66,7 +66,8 @@ pub fn archived_note(locale: &str, bot: &str, group: &str) -> String {
     if locale == "en" {
         format!("{bot} is a bot of the archived group \"{group}\". Restore the group to reach it.")
     } else {
-        format!("{bot}는 보관된 그룹(\"{group}\")의 봇이에요. 그룹을 복구하면 다시 쓸 수 있어요.")
+        let bot = crate::ko_particle::topic(bot);
+        format!("{bot} 보관된 그룹(\"{group}\")의 봇이에요. 그룹을 복구하면 다시 쓸 수 있어요.")
     }
 }
 

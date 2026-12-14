@@ -153,6 +153,8 @@ export const api = {
     values?: string[][];
     others?: string[];
     closed: boolean;
+    /** With `closed`: set aside for a message sent past the card, not a cancel. */
+    setAside?: boolean;
     /** Files attached to each question's answer: where they are, and the names the user saw. */
     attachments?: AnswerAttach[][];
   }) =>
@@ -163,6 +165,7 @@ export const api = {
       values: args.values ?? [],
       others: args.others ?? [],
       closed: args.closed,
+      setAside: args.setAside ?? false,
       attachments: (args.attachments ?? []).map((row) => row.map((a) => a.path)),
       attachmentNames: (args.attachments ?? []).map((row) => row.map((a) => a.name)),
     }),

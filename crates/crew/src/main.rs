@@ -20,6 +20,7 @@ mod group_archive;
 mod groups;
 mod headless;
 mod interrupt;
+mod ko_particle;
 mod mobile_password;
 mod quarantine;
 mod log;
@@ -689,7 +690,10 @@ fn run() -> anyhow::Result<()> {
             let rt = tokio::runtime::Runtime::new()?;
             rt.block_on(daemon::run())
         }
-        Some(Cmd::Stop) => client::stop_daemon(),
+        Some(Cmd::Stop) => {
+            crate::log::append("stop: crew stop");
+            client::stop_daemon()
+        }
         Some(Cmd::App) => desktop::run(),
         Some(Cmd::Send { agent, message }) => {
             client::ensure_daemon()?;
@@ -1700,7 +1704,14 @@ Input kinds: --type <kind> right after an --input, then its options.
 
 Example: crew ask -q \"몇 명이 와요?\" -i 인원 --type number --min 1 --max 10 --unit 명
 A follow-up: crew ask --title \"알림 · 한도 소진 표시 정하기\" -q \"표시할까요?\" -o 네 -o 아니요
-             -q \"어디에 보일까요?\" --if \"1=네\" -o \"배지: 숫자 옆\" -o \"배너: 맨 위\"";
+             -q \"어디에 보일까요?\" --if \"1=네\" -o \"배지: 숫자 옆\" -o \"배너: 맨 위\"
+
+A card the user closes is a cancel: the command, or a message, says so. Do
+not go on with what it asked about, and do not ask it again.
+
+The card closes too when the user stops your turn or cuts into it: no answer
+comes, and your next message says so. A teammate's `crew tell --now` or a
+retry leaves it open, and the answer comes as a message.";
 
 fn ask_questions(m: &ArgMatches) -> anyhow::Result<Vec<AskQuestion>> {
     enum Part {

@@ -72,11 +72,12 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let message_id: String = arg(&args, "messageId")?;
             let answers: Vec<Vec<String>> = arg(&args, "answers")?;
             let closed: bool = arg(&args, "closed")?;
+            let set_aside: Option<bool> = arg(&args, "setAside")?;
             let values: Option<Vec<Vec<String>>> = arg(&args, "values")?;
             let others: Option<Vec<String>> = arg(&args, "others")?;
             let attachments: Option<Vec<Vec<String>>> = arg(&args, "attachments")?;
             let attachment_names: Option<Vec<Vec<String>>> = arg(&args, "attachmentNames")?;
-            ok(crate::desktop::answer_choice(agent, message_id, answers, closed, values, others, attachments, attachment_names)?)
+            ok(crate::desktop::answer_choice(agent, message_id, answers, closed, set_aside, values, others, attachments, attachment_names)?)
         }
         "undo_answer" => {
             let agent: String = arg(&args, "agent")?;

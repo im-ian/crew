@@ -40,7 +40,7 @@ export function ChatHeader({
   onClose,
   onOpenRail,
 }: Props) {
-  const { t, locale } = useLocale();
+  const { t } = useLocale();
   const cli = currentAgent ? cliFromCmd(currentAgent.cmd, currentAgent.headless) : null;
   const savedModel = currentAgent?.model?.trim() || "";
   // Keyed by CLI so a slow list cannot paint the previous bot's default.
@@ -83,7 +83,7 @@ export function ChatHeader({
         ? t("header.remoteOnline")
         : t("header.remoteOffline")
       : headerModelLine(currentAgent, groups, cli ? defaults[cli] : null, t);
-  const status = statusView(currentAgent, Date.now(), t, locale);
+  const status = statusView(currentAgent, Date.now(), t);
 
   const identity = currentAgent ? (
     <WhoButton

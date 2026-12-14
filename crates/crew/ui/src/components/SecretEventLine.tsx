@@ -2,7 +2,7 @@ import { clockLabel } from "../clock";
 import { ChevronDown, Lock } from "../icons";
 import { useLocale, useT } from "../LocaleContext";
 import type { MessageKey } from "../locales";
-import { koWith } from "../secrets";
+import { koWith } from "../koParticle";
 import type { SecretEvent, SecretUseLine } from "../types";
 
 const WORD: Record<SecretEvent["kind"], MessageKey> = {
@@ -63,7 +63,7 @@ export function SecretEventLine({ event }: { event: SecretEvent }) {
   const { locale } = useLocale();
   const asUser = event.user ? AS_USER[event.kind] : undefined;
   const word = asUser
-    ? t(asUser, { user: locale === "ko" ? koWith(event.user ?? "") : (event.user ?? "") })
+    ? t(asUser, { user: locale === "ko" ? (event.user ?? "") + koWith(event.user ?? "") : (event.user ?? "") })
     : t(WORD[event.kind]);
   const tip = [
     event.detail,

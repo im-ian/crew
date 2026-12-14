@@ -1,0 +1,6 @@
+{
+  "vowel": ["설계자", "네", "새로 짜기", "탈리", "Crew 개발자", "Claude", "Codex", "Cloud", "Walker", "test", "agent", "script", "desk", "server.log", "debug", "user2", "DB", "QA", "SDK", "JTF", "팀 B", "a.png", "report.pdf", "README.md", "photo.jpg", "bot-x", "QA (2)", "Codex!", "50%", "\u1106\u1175\u11ab\u1109\u116e", "Pokemo\u0301"],
+  "rieul": ["길", "금요일", "#개발실", "Carl", "bot1", "user7", "v8", "PR", "URL", "MR", "index.html", "\u1100\u1175\u11af"],
+  "consonant": ["디자인팀", "민준", "새 창", "user3", "10", "v0.7.0", "Grok", "Copilot", "Slack", "bob", "jtf-ian", "Ming", "data.json", "a.zip", "PM", "LLM", "민준 🎨", "“민준”", "\u1106\u1175\u11ab\u110c\u116e\u11ab"],
+  "none": ["", "🤖", "...", "東京", "Café"]
+}

@@ -1,3 +1,4 @@
+import { josa, type Josa } from "./koParticle";
 import { EN, KO, type MessageKey } from "./locales";
 
 export type Locale = "ko" | "en";
@@ -31,11 +32,17 @@ export function applyLocale(locale: Locale) {
   document.documentElement.lang = locale === "en" ? "en" : "ko";
 }
 
+/**
+ * Fills `{name}` slots. `{name:이가}` also puts the Korean particle that
+ * follows the value, so a string never fixes one after a slot.
+ */
 export function interpolate(template: string, vars?: Vars): string {
   if (!vars) return template;
-  return template.replace(/\{(\w+)\}/g, (_, name: string) =>
-    vars[name] === undefined ? `{${name}}` : String(vars[name]),
-  );
+  return template.replace(/\{(\w+)(?::(은는|이가|을를|과와|으로))?\}/g, (slot, name: string, pair?: Josa) => {
+    if (vars[name] === undefined) return slot;
+    const value = String(vars[name]);
+    return pair ? value + josa(value, pair) : value;
+  });
 }
 
 /**

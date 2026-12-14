@@ -563,7 +563,7 @@ export function App() {
   async function closeAsks(agent: string, asks: string[]) {
     const c = crewRef.current;
     await Promise.all(
-      asks.map((id) => c.answerChoice(agent, id, [], [], [], true).catch(() => undefined)),
+      asks.map((id) => c.answerChoice(agent, id, [], [], [], true, [], true).catch(() => undefined)),
     );
   }
 

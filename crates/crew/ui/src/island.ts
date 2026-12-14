@@ -243,10 +243,3 @@ export const ERROR_LIFE_MS = 7000;
 export function lifeAfterHover(left: number): number {
   return Math.max(1200, left);
 }
-
-/** "탈리가", "안드라스가", "민준이": the subject particle a Korean name takes. */
-export function koSubject(name: string): string {
-  const last = name.charCodeAt(name.length - 1);
-  if (last < 0xac00 || last > 0xd7a3) return name + "이(가)";
-  return name + ((last - 0xac00) % 28 ? "이" : "가");
-}

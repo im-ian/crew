@@ -1848,7 +1848,7 @@ export function ItemRow({
   const restLine = asleep
     ? asleepLine(asleep, t)
     : covered
-      ? coveredLine(covered, t, locale)
+      ? coveredLine(covered, t)
       : "";
   const face = (
     <Avatar

@@ -1,20 +1,30 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { koTopic } from "./koParticle";
+import { koAnd, koObject, koSubject, koTopic, koWith } from "./koParticle";
 
-describe("the topic particle after a name", () => {
-  it("goes by the last syllable in Hangul", () => {
-    expect(koTopic("설계자")).toBe("설계자는");
-    expect(koTopic("디자인팀")).toBe("디자인팀은");
-    expect(koTopic("시니어 개발자 ")).toBe("시니어 개발자는");
-    expect(koTopic("민준")).toBe("민준은");
+/** The words `ko_particle.rs` is held to as well, by how each ends. */
+const CASES: Record<"vowel" | "rieul" | "consonant" | "none", string[]> = JSON.parse(
+  readFileSync(resolve(__dirname, "koParticle.cases.json"), "utf8"),
+);
+
+/** The five particles after one word, as each helper gives them. */
+const all = (word: string) => [koAnd(word), koTopic(word).slice(word.trim().length), koSubject(word).slice(word.length), koObject(word), koWith(word)];
+
+const PARTICLES = {
+  vowel: ["와", "는", "가", "를", "로"],
+  rieul: ["과", "은", "이", "을", "로"],
+  consonant: ["과", "은", "이", "을", "으로"],
+  none: ["와(과)", "은(는)", "이(가)", "을(를)", "(으)로"],
+};
+
+describe("Korean particles", () => {
+  it.each(Object.keys(PARTICLES) as (keyof typeof PARTICLES)[])("go by how the word ends: %s", (end) => {
+    expect(CASES[end].length).toBeGreaterThan(0);
+    for (const word of CASES[end]) expect(all(word), word).toEqual(PARTICLES[end]);
   });
 
-  it("goes by how a Latin name or a number ends aloud", () => {
-    expect(koTopic("Claude")).toBe("Claude는");
-    expect(koTopic("Grok")).toBe("Grok은");
-    expect(koTopic("Carl")).toBe("Carl은");
-    expect(koTopic("Walker")).toBe("Walker는");
-    expect(koTopic("bot1")).toBe("bot1은");
-    expect(koTopic("bot2")).toBe("bot2는");
+  it("drops the spaces around a name before the topic particle", () => {
+    expect(koTopic("시니어 개발자 ")).toBe("시니어 개발자는");
   });
 });

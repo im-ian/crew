@@ -9,7 +9,8 @@ import {
 } from "react";
 import { resolveFace } from "../avatar";
 import { Check, ChevronDown, ChevronUp, X } from "../icons";
-import { isAppTone, jumpTarget, koSubject, mostPressing, pilePreview, type IslandNotice } from "../island";
+import { isAppTone, jumpTarget, mostPressing, pilePreview, type IslandNotice } from "../island";
+import { koSubject } from "../koParticle";
 import { useLocale } from "../LocaleContext";
 import { useBotLabel } from "../BotLabelContext";
 import { shortcutLabel } from "../shortcuts";
