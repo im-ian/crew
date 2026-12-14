@@ -426,6 +426,10 @@ type Props = {
   onRenameGroup: (id: string, name: string) => void;
   onStartRenameGroup: (id: string) => void;
   onRenameAgent: (id: string, name: string) => void;
+  /** A bot whose menu asked to rename it: its row opens the name field. */
+  renameBot?: string | null;
+  /** The row took `renameBot`; the ask can be forgotten. */
+  onRenameBotTaken?: () => void;
   onRenameDone: () => void;
   /** `then` runs once the move is made: at once, or after the user says yes
       to moving a group's lead out of it (never, if they cancel). */
@@ -518,6 +522,8 @@ export function Sidebar({
   onRenameGroup,
   onStartRenameGroup,
   onRenameAgent,
+  renameBot = null,
+  onRenameBotTaken,
   onRenameDone,
   onMove,
   onReorderGroup,
@@ -1053,6 +1059,20 @@ export function Sidebar({
     if (renamingId) onRenameDone();
     setRenamingAgent(id);
   }
+
+  // The bot's menu asks for its name field; the row opens it, unfolding the rail if folded.
+  useEffect(() => {
+    if (!renameBot) return;
+    onRenameBotTaken?.();
+    if (!agents.some((a) => a.id === renameBot && !a.remote)) return;
+    // A row in a folded-away folder is not drawn: the folder opens first.
+    const folder = groups.find(
+      (g) => g.collapsed && g.items.includes(`agent:${renameBot}`) && groupLead(g) !== renameBot,
+    );
+    if (folder) onToggleGroup(folder.id);
+    startAgentRename(renameBot);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [renameBot]);
 
   function renameProps(item: RailItem) {
     const remote = !!item.agent?.remote;
@@ -1867,7 +1887,19 @@ export function ItemRow({
     <>
       {face}
       <div className="rail-row-text">
-        <div className="agent-name">
+        {/* A double click anywhere on the name line edits it, not only on the letters. */}
+        <div
+          className="agent-name"
+          onDoubleClick={
+            onStartRename && !renaming
+              ? (e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onStartRename();
+                }
+              : undefined
+          }
+        >
           <span className="agent-name-label">
             {lead ? (
               <span className="lead-mark" title={t("sidebar.groupLead")}>
@@ -1883,20 +1915,7 @@ export function ItemRow({
                 onCancel={() => onCancelRename?.()}
               />
             ) : (
-              <span
-                className="agent-name-text"
-                onDoubleClick={
-                  onStartRename
-                    ? (e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        onStartRename();
-                      }
-                    : undefined
-                }
-              >
-                {item.name}
-              </span>
+              <span className="agent-name-text">{item.name}</span>
             )}
             {drafting ? (
               <span className="draft-mark" title={t("sidebar.draft")} aria-label={t("sidebar.draft")}>

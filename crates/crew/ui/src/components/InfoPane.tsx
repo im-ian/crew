@@ -7,6 +7,7 @@ import { Avatar } from "./Avatar";
 import { FacePop } from "./FacePicker";
 import { Field } from "./Field";
 import { ModelPicker } from "./ModelPicker";
+import { commitName } from "../rename";
 
 type Props = {
   open: boolean;
@@ -43,8 +44,11 @@ export function InfoPane({
   // Until the list refreshes the card still shows the old CLI's models, and a
   // pick from it would land on the new CLI.
   const switching = useRef(false);
-  const fieldsRef = useRef({ name, model, effort, cwd });
-  fieldsRef.current = { name, model, effort, cwd };
+  // The name saved is the bot's own until its draft is committed: a model or
+  // folder saved meanwhile never carries a half-typed name along.
+  const savedName = agent?.name || agent?.id || "";
+  const fieldsRef = useRef({ name: savedName, model, effort, cwd });
+  fieldsRef.current = { name: savedName, model, effort, cwd };
 
   const cmdKey = agent?.cmd?.join("\0") ?? "";
   useEffect(() => {
@@ -85,6 +89,16 @@ export function InfoPane({
     saveTimer.current = window.setTimeout(() => {
       void onSave(fieldsRef.current);
     }, 400);
+  }
+
+  /** The name typed so far, saved once: on Enter or on leaving the field. Empty or unchanged is not sent. */
+  function commitNameDraft() {
+    const next = commitName(name, savedName);
+    if (!next) {
+      if (name !== savedName) setName(savedName);
+      return;
+    }
+    void flushSave({ name: next });
   }
 
   async function flushSave(next?: Partial<typeof fieldsRef.current>) {
@@ -133,11 +147,22 @@ export function InfoPane({
           className="textin"
           placeholder={t("info.namePh")}
           value={name}
-          onChange={(e) => {
-            setName(e.target.value);
-            scheduleSave({ name: e.target.value });
+          onChange={(e) => setName(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commitNameDraft();
+            } else if (e.key === "Escape") {
+              // Back to the saved name; the next Esc closes the panel.
+              if (name !== savedName) {
+                e.preventDefault();
+                e.stopPropagation();
+                setName(savedName);
+              }
+            }
           }}
-          onBlur={() => void flushSave()}
+          onBlur={commitNameDraft}
         />
       </Field>
       {/* A bot on its own command has no CLI to pick for. */}
