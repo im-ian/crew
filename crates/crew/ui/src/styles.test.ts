@@ -209,14 +209,16 @@ describe("styles.css", () => {
     expect(phone).not.toMatch(/\.choice-card[^{]*\{[^}]*560px/);
     expect(phone).not.toMatch(/\.choice-stack[^{]*\{[^}]*560px/);
   });
-  it("grows a stacked question with the window, up to 720px, and shorter on a phone", () => {
+  it("grows a stacked question with the window, up to 720px, and to 80% of a phone", () => {
     // The step scrolls, and its title and close stay put while it does.
     expect(source).toMatch(/\.choice-steps > \.choice-q\s*\{[^}]*max-height:\s*clamp\(360px,\s*60vh,\s*720px\)/);
     expect(source).toMatch(/\.choice-steps > \.choice-q > \.choice-head\s*\{[^}]*position:\s*sticky/);
-    // A short phone drops the 360px floor so the step stays under the header and the composer.
+    // A phone uses most of the screen, so a picture question is not a short
+    // box fighting the page. It still stops at the desktop cap.
     expect(source).toMatch(
-      /@media \(max-width: 640px\), \(hover: none\) and \(max-height: 500px\) \{\s*\.choice-steps > \.choice-q \{\s*max-height:\s*min\(clamp\(360px,\s*60vh,\s*720px\),\s*70dvh\)/,
+      /@media \(max-width: 640px\), \(hover: none\) and \(max-height: 500px\) \{\s*\.choice-steps > \.choice-q \{\s*max-height:\s*min\(80dvh,\s*720px\)/,
     );
+    expect(source).toMatch(/\.choice-steps > \.choice-q\.is-away\s*\{[^}]*pointer-events:\s*none/);
     // A comparison and a secret card are not given this cap. A picture keeps its own frame.
     expect(source).not.toMatch(/\.choice-compare\s*\{[^}]*max-height:\s*360px/);
     expect(source).not.toMatch(/\.secret-card\s*\{[^}]*max-height/);

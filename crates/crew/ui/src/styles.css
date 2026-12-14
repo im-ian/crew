@@ -3447,14 +3447,19 @@ button.sys-note:focus-visible {
   background: var(--elevated);
 }
 /* A short phone is under the 360px floor once the header and the composer
-   are on screen, so the step stops at 70% of the screen. */
+   are on screen, so the step uses 80% of the screen (and never more than
+   the desktop cap). Pictures sit in this step. The taller step scrolls
+   inside the card, so it fights the page scroll less. */
 @media (max-width: 640px), (hover: none) and (max-height: 500px) {
   .choice-steps > .choice-q {
-    max-height: min(clamp(360px, 60vh, 720px), 70dvh);
+    max-height: min(80dvh, 720px);
   }
 }
 .choice-steps > .choice-q.is-away {
   visibility: hidden;
+  /* The steps share one grid cell. A hidden one must not take the press
+     that was meant for the step in front, or for its close button. */
+  pointer-events: none;
 }
 .choice-q.is-turn-next {
   animation: choice-turn-next 0.22s var(--ease-out);
@@ -4385,14 +4390,6 @@ button.choice-option:active:not(:disabled) .choice-badge {
   background: var(--btn-disabled);
   color: var(--btn-disabled-ink);
   cursor: default;
-}
-/* Waiting on what is required, it looks off but still takes a press: the
-   press shows what is missing instead of doing nothing. */
-.choice-submit[aria-disabled="true"],
-.choice-foot.is-form .choice-submit[aria-disabled="true"] {
-  background: var(--btn-disabled);
-  color: var(--btn-disabled-ink);
-  filter: none;
 }
 .choice-left {
   align-self: center;
@@ -10550,6 +10547,9 @@ details[open] > summary .secret-event-chev { transform: rotate(180deg); }
 .answer-line { width: 100%; box-sizing: border-box; }
 .textin.is-bad { border-color: var(--blocked); box-shadow: 0 0 0 3px color-mix(in srgb, var(--blocked) 18%, transparent); }
 .choice-answered-value { font-size: var(--text-lg); color: var(--ink); }
+.choice-no-answer,
+.choice-answered-value.is-none { color: var(--muted); }
+.choice-no-answer { margin: 0; padding: 2px 0 8px; }
 
 .answer-num {
   display: flex; align-items: stretch; max-width: 260px; overflow: hidden;

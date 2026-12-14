@@ -2990,6 +2990,7 @@ mod tests {
         assert_eq!(parse_trust("Block — decline everything"), Trust::Block);
         assert_eq!(parse_trust("Just this once"), Trust::Once);
         assert_eq!(parse_trust("(no answer)"), Trust::Deny);
+        assert_eq!(parse_trust("(답 없음)"), Trust::Deny);
         assert_eq!(parse_trust("음 글쎄요"), Trust::Deny);
     }
 

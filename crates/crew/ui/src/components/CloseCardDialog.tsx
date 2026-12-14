@@ -112,3 +112,65 @@ export function CloseCardDialog({
     document.body,
   );
 }
+
+/**
+ * Asked when Send is pressed with a required question still empty.
+ * Going on sends those as no answer. Cancelling goes to the first gap.
+ * Escape cancels, ⌘Enter goes on. A confirm has no close button: its
+ * buttons are the choice.
+ */
+export function EmptyRequiredDialog({ onCancel, onSend }: { onCancel: () => void; onSend: () => void }) {
+  const t = useT();
+  const acts = useRef({ cancel: () => {}, send: () => {} });
+  acts.current = { cancel: onCancel, send: onSend };
+  const cancelRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    cancelRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing) return;
+      const send = e.key === "Enter" && (e.metaKey || e.ctrlKey);
+      if (!send && e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.repeat) return;
+      if (send) acts.current.send();
+      else acts.current.cancel();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+
+  return createPortal(
+    <div
+      onKeyDown={stop}
+      onClick={stop}
+      onPointerDown={stop}
+      onPaste={stop}
+      onDrop={stop}
+      onContextMenu={stop}
+    >
+      <Modal
+        open
+        title={t("choice.emptyRequired.title")}
+        onClose={() => acts.current.cancel()}
+        closeButton={false}
+        className="empty-required"
+      >
+        <p className="close-card-sub">{t("choice.emptyRequired.body")}</p>
+        <div className="actions close-card-actions">
+          <button type="button" className="ghost" ref={cancelRef} onClick={() => acts.current.cancel()}>
+            {t("common.cancel")}
+          </button>
+          <button type="button" className="primary" onClick={() => acts.current.send()}>
+            {t("choice.emptyRequired.go")}
+          </button>
+        </div>
+      </Modal>
+    </div>,
+    document.body,
+  );
+}

@@ -329,8 +329,9 @@ fn parse_cli_input(raw: &str, i: usize) -> Option<ChoiceField> {
 }
 
 /// What a question the user left blank reads as to the bot, so it knows the
-/// question was skipped rather than lost.
-const NO_ANSWER: &str = "(no answer)";
+/// question was skipped rather than lost. A required input left empty beside
+/// something else that was filled uses the same words.
+const NO_ANSWER: &str = "(답 없음)";
 
 /// What a question or input the bot let the user leave empty (`--optional`)
 /// Whether an input may stay empty. Marked `--required` or `--optional`, as
@@ -369,13 +370,27 @@ fn format_answer_inner(card: &ChoiceCard, mask: bool) -> String {
             .chain(Some(q.other.trim().to_string()).filter(|s| !s.is_empty()))
             .collect();
         let filled = q.fields.iter().any(|f| !f.value.trim().is_empty());
-        // An optional input left empty is said, beside what was filled in.
+        // An empty input is said only beside something else that was answered.
+        // Optional reads as left empty. Required reads as no answer, so a send
+        // that skipped it is not a silent drop. A question with nothing filled
+        // at all stays one line (`→ (답 없음)`).
         let fields: Vec<String> = q
             .fields
             .iter()
-            .filter(|f| filled && (field_optional(q, f) || !f.value.trim().is_empty()))
+            .filter(|f| {
+                if !f.value.trim().is_empty() {
+                    return true;
+                }
+                if field_optional(q, f) {
+                    return filled;
+                }
+                filled || !labels.is_empty()
+            })
             .flat_map(|f| match f.value.trim().is_empty() {
-                true => vec![format!("{}: {LEFT_EMPTY}", f.label)],
+                true => {
+                    let mark = if field_optional(q, f) { LEFT_EMPTY } else { NO_ANSWER };
+                    vec![format!("{}: {mark}", f.label)]
+                }
                 false => field_answer(f, mask),
             })
             .collect();
@@ -1307,7 +1322,7 @@ mod tests {
             answer("자료", FieldKind::File, "/tmp/a.pdf\n/tmp/b 2.png"),
             "Q\n자료:\n  attached: /tmp/a.pdf\n  attached: /tmp/b 2.png"
         );
-        assert_eq!(answer("출발", FieldKind::Date, "  "), "Q → (no answer)");
+        assert_eq!(answer("출발", FieldKind::Date, "  "), "Q → (답 없음)");
         // A secret is masked whole, however many lines it has.
         let mut card = typed_card("비밀번호", InputSpec::default(), "abc\ndef");
         assert_eq!(format_answer_masked(&card), "Q\n비밀번호: ••••••");
@@ -1497,7 +1512,7 @@ mod tests {
         apply_answers(&mut card, &[vec!["nope".into()]], &[], &[], false);
         assert_eq!(card.state, ChoiceState::Answered);
         assert!(card.questions[0].selected.is_empty());
-        assert_eq!(format_answer(&card), "어느 쪽을 고를래? → (no answer)");
+        assert_eq!(format_answer(&card), "어느 쪽을 고를래? → (답 없음)");
     }
 
     #[test]
@@ -1568,7 +1583,7 @@ mod tests {
         .unwrap();
         apply_answers(&mut card, &[], &[], &["   ".into()], false);
         assert_eq!(card.state, ChoiceState::Answered);
-        assert_eq!(format_answer(&card), "어느 쪽? → (no answer)");
+        assert_eq!(format_answer(&card), "어느 쪽? → (답 없음)");
     }
 
     #[test]
@@ -1721,7 +1736,7 @@ mod tests {
         assert_eq!(partial.state, ChoiceState::Answered);
         assert_eq!(
             format_answer(&partial),
-            "머지해도 될까요? → 네\n어느 스키마? → (no answer)\n브랜치 이름 → (no answer)"
+            "머지해도 될까요? → 네\n어느 스키마? → (답 없음)\n브랜치 이름 → (답 없음)"
         );
         apply_answers(
             &mut card,
@@ -1779,12 +1794,31 @@ mod tests {
             from_tool_detail(r#"{"question":"이름","inputs":[{"label":"이름"}]}"#).unwrap();
         apply_answers(&mut card, &[], &[vec!["".into()]], &[], false);
         assert_eq!(card.state, ChoiceState::Answered);
-        assert_eq!(format_answer(&card), "이름 → (no answer)");
+        assert_eq!(format_answer(&card), "이름 → (답 없음)");
 
         let mut card =
             from_tool_detail(r#"{"question":"이름","inputs":[{"label":"이름"}]}"#).unwrap();
         apply_answers(&mut card, &[], &[vec!["Ada".into()]], &[], false);
         assert_eq!(format_answer(&card), "이름\n이름: Ada");
+    }
+
+    #[test]
+    fn a_required_input_left_empty_beside_another_says_no_answer() {
+        let mut card = card_from_asks(&[AskQuestion {
+            question: "배포".into(),
+            inputs: vec!["브랜치".into(), "메모".into()],
+            input_specs: vec![
+                InputSpec::default(),
+                InputSpec {
+                    optional: true,
+                    ..InputSpec::default()
+                },
+            ],
+            ..AskQuestion::default()
+        }])
+        .unwrap();
+        apply_answers(&mut card, &[], &[vec![" ".into(), "나중에".into()]], &[], false);
+        assert_eq!(format_answer(&card), "배포\n브랜치: (답 없음)\n메모: 나중에");
     }
 
     #[test]
@@ -1822,7 +1856,7 @@ mod tests {
         apply_answers(&mut card, &[], &[vec!["a@b.c".into(), " ".into()]], &[], false);
         assert_eq!(
             format_answer(&card),
-            "연락처\n이메일: a@b.c\n메모: (비움)\n더 할 말? → (비움)\n꼭 답할 것 → (no answer)\n덧붙일 것 → (비움)"
+            "연락처\n이메일: a@b.c\n메모: (비움)\n더 할 말? → (비움)\n꼭 답할 것 → (답 없음)\n덧붙일 것 → (비움)"
         );
     }
 
@@ -1908,7 +1942,7 @@ mod tests {
         let card = pick(&chained_card(), &["A", "C", "", "A"]);
         assert_eq!(
             format_answer(&card),
-            "바꿀까요? → 네\n어느 쪽으로? → C\n배너 문구는? → (no answer)\n언제? → 오늘"
+            "바꿀까요? → 네\n어느 쪽으로? → C\n배너 문구는? → (답 없음)\n언제? → 오늘"
         );
     }
 
