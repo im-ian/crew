@@ -44,6 +44,7 @@ export function ReplyQuote({
         {agent ? (
           <Avatar
             as="span"
+            noTrack
             className="reply-quote-face"
             id={agent.id}
             name={who}
