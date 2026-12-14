@@ -103,9 +103,11 @@ export function appHeight(viewport: number, windowHeight: number, typing: boolea
  * marks the root `kb-open` while the keyboard is up: the home indicator is
  * under the keyboard then, so nothing has to keep clear of it.
  *
- * When the keyboard goes, the page is put back at the top: iOS can leave the
- * layout scrolled or the old offset in place, and the app then stayed pushed
- * down. A page pinched in pans on its own, so it is not followed.
+ * When the keyboard goes, or the phone unfolds or turns, the page is put
+ * back at the top: iOS can leave the layout scrolled or the old offset in
+ * place, and correct it only after the resize with no further event. The
+ * app then stayed pushed down, so a tap landed off the control it showed.
+ * A page pinched in pans on its own, so it is not followed.
  */
 export function watchViewport(root: HTMLElement = document.documentElement): () => void {
   const vv = window.visualViewport;
@@ -113,6 +115,7 @@ export function watchViewport(root: HTMLElement = document.documentElement): () 
   let width = 0;
   let tallest = 0;
   let wasOpen = false;
+  let widthChanged = false;
   let timers: number[] = [];
   const read = () => {
     const zoomed = Math.abs((vv.scale || 1) - 1) > 0.01;
@@ -120,9 +123,12 @@ export function watchViewport(root: HTMLElement = document.documentElement): () 
     const typing = takesText(document.activeElement);
     root.style.setProperty("--vvh", `${Math.round(appHeight(vv.height, window.innerHeight, typing))}px`);
     root.style.setProperty("--vv-top", `${top}px`);
-    // Turning or unfolding the phone makes a new screen, with a new tallest.
-    if (Math.round(vv.width) !== width) {
-      width = Math.round(vv.width);
+    // Turning or unfolding makes a new screen, with a new tallest. The first
+    // measurement only records the width: iOS has not left an old offset yet.
+    const nextWidth = Math.round(vv.width);
+    if (nextWidth !== width) {
+      if (width !== 0) widthChanged = true;
+      width = nextWidth;
       tallest = 0;
     }
     tallest = Math.max(tallest, vv.height);
@@ -143,13 +149,20 @@ export function watchViewport(root: HTMLElement = document.documentElement): () 
   };
   const apply = () => {
     const open = read();
-    if (wasOpen && !open) settle();
+    // A new width (unfold, turn) keeps the old offset until iOS lets it go.
+    // Read again for as long as coming back from another app.
+    const unfold = widthChanged;
+    widthChanged = false;
+    if (unfold) settle(RESUME_MS);
+    else if (wasOpen && !open) settle();
     wasOpen = open;
+    return unfold;
   };
   const onFocusIn = () => apply();
   const onFocusOut = () => {
-    apply();
-    settle();
+    // A width change already scheduled the longer reread. Don't replace it
+    // with the shorter one used when a keyboard goes.
+    if (!apply()) settle();
   };
   // Back from the background or from the page cache: iOS may have put the
   // view right while the page slept, with no event for it.

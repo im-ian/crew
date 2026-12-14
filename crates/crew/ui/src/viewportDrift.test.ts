@@ -175,6 +175,60 @@ describe("the phone layout back from another app", () => {
   });
 });
 
+describe("the phone layout when the screen changes shape", () => {
+  it("reads the view again after an unfold, once iOS drops the old offset", () => {
+    const { vv, props, win, stop } = setup();
+    // The resize arrives while the previous offset and a short height are
+    // still reported. iOS corrects both later and sends no event.
+    vv.width = 720;
+    vv.height = 700;
+    vv.offsetTop = 160;
+    win.innerHeight = 844;
+    win.scrollY = 48;
+    vv.fire("resize");
+    expect(props.get("--vv-top")).toBe("160px");
+    // Still stale at the end of the keyboard's settle window.
+    vi.advanceTimersByTime(720);
+    expect(props.get("--vv-top")).toBe("160px");
+    vv.offsetTop = 0;
+    vv.height = 844;
+    vi.advanceTimersByTime(2000 - 720);
+    expect(props.get("--vv-top")).toBe("0px");
+    expect(props.get("--vvh")).toBe("844px");
+    expect(win.scrollTo).toHaveBeenCalledWith(0, 0);
+    stop();
+  });
+
+  it("reads the view again when the phone turns", () => {
+    const { vv, props, win, stop } = setup();
+    vv.width = 844;
+    vv.height = 300;
+    vv.offsetTop = 90;
+    win.innerHeight = 390;
+    vv.fire("resize");
+    vi.advanceTimersByTime(720);
+    expect(props.get("--vv-top")).toBe("90px");
+    vv.offsetTop = 0;
+    vv.height = 390;
+    vi.advanceTimersByTime(2000 - 720);
+    expect(props.get("--vv-top")).toBe("0px");
+    expect(props.get("--vvh")).toBe("390px");
+    stop();
+  });
+
+  it("does not pull the page up while a field takes text, even as the phone unfolds", () => {
+    const { vv, doc, win, stop } = setup();
+    doc.activeElement = new FakeInput();
+    doc.fire("focusin");
+    win.scrollY = 40;
+    vv.width = 720;
+    vv.fire("resize");
+    vi.advanceTimersByTime(2000);
+    expect(win.scrollTo).not.toHaveBeenCalled();
+    stop();
+  });
+});
+
 describe("appHeight", () => {
   it("takes the visual viewport while typing", () => {
     expect(appHeight(480, 844, true)).toBe(480);
