@@ -1462,7 +1462,6 @@ export function useCrew() {
     others: string[],
     closed: boolean,
     attachments: AnswerAttach[][] = [],
-    setAside = false,
     note = "",
   ) {
     try {
@@ -1474,7 +1473,6 @@ export function useCrew() {
         others,
         closed,
         attachments,
-        setAside,
         note,
       });
       await refreshList();

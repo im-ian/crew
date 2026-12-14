@@ -20,7 +20,6 @@ import { isWeb, uploadFailure, webUpload } from "../web";
 import { readFileData } from "../fileData";
 import { thumbSrc } from "../answerFiles";
 import { fileExt, FILE_DROP } from "../answerFiles";
-import type { AskPick } from "./AskHoldDialog";
 import { enterAction, enterBreaksLine, enterHint, useEnterBreaksLine } from "../composerEnter";
 import { fitInput, focusWentToCard, foldInput } from "../composerFit";
 import { GroupChip, MentionChip } from "./MentionChip";
@@ -84,11 +83,6 @@ type Props = {
   onDrafts?: (ids: string[]) => void;
   /** Caret while a prompt is being typed. Null when the field is idle. */
   onCaret?: (point: CaretPoint | null) => void;
-  /**
-   * Set while the bot waits on a question: a send asks first what to do.
-   * `skip` (⌘Enter) sends anyway without asking.
-   */
-  askHold?: (skip?: boolean) => Promise<AskPick>;
 };
 
 type Mention = { start: number; query: string };
@@ -131,7 +125,6 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   onJump,
   onDrafts,
   onCaret,
-  askHold,
 }, ref) {
   const t = useT();
   // A picture preview is open over the chat: the bar asks for a note about it.
@@ -166,10 +159,6 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   const fileRef = useRef<HTMLInputElement>(null);
   const plusRef = useRef<HTMLDivElement>(null);
   const pendingSteer = useRef(false);
-  // ⌘Enter: over an open question, send without the dialog.
-  const pendingSkipAsk = useRef(false);
-  // A send waiting on the question dialog. Another Enter does not ask again.
-  const holding = useRef(false);
   const onDraftsRef = useRef(onDrafts);
   onDraftsRef.current = onDrafts;
 
@@ -736,8 +725,6 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
         if (!el) return;
         const steer = sendSteers(pendingSteer.current, delivery, canSteer, watching, replying);
         pendingSteer.current = false;
-        const skipAsk = pendingSkipAsk.current;
-        pendingSkipAsk.current = false;
         const text = mentionIds(serializeEditor(el).trim(), agents, groups);
         const files = attaches.map(attachMarkdown).filter(Boolean);
         let raw = [text, files.join("\n")].filter(Boolean).join("\n\n");
@@ -765,27 +752,6 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
             fit();
           }
           return;
-        }
-        let steerNow = steer;
-        if (askHold) {
-          if (holding.current) return;
-          // The dialog takes the keys, and ⌘Enter waits on the questions
-          // closing. Typing must not go on behind either.
-          el.blur();
-          holding.current = true;
-          let pick: AskPick;
-          try {
-            pick = await askHold(skipAsk);
-          } finally {
-            holding.current = false;
-          }
-          if (pick === "cancel") focusEditor();
-          if (pick !== "send") return;
-          // Another chat opened while it was up; this draft is not its send.
-          if (prevKey.current !== chatKey) return;
-          // Over the question, the message cuts in whatever the setting says.
-          steerNow = true;
-          queueMicrotask(focusEditor);
         }
         // Boxes drawn on the open picture go with the note: their pixels, and
         // a copy that has them drawn on. Saving that copy is part of sending.
@@ -818,7 +784,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
         fit();
         let accepted = false;
         try {
-          accepted = await onSend(raw, steerNow);
+          accepted = await onSend(raw, steer);
         } catch {
           accepted = false;
         }
@@ -1240,9 +1206,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
               fit();
               return;
             }
-            if (enter === "send" || enter === "send-anyway") {
+            if (enter === "send") {
               e.preventDefault();
-              if (enter === "send-anyway") pendingSkipAsk.current = true;
               (e.currentTarget.closest("form") as HTMLFormElement | null)?.requestSubmit();
             }
             if (e.key === " " && !composing.current) {

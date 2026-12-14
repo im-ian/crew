@@ -359,6 +359,10 @@ const ASK_GRACE: Duration = Duration::from_secs(2);
 /// message of its own.
 pub const ASK_STILL_OPEN: &str = "No answer yet. The card is still open in the chat. When the user picks, their answer comes to you as a new message. Do not run crew ask again for this question, and do not say the card closed. If something else settles it first, take the card back with `crew ask close --reason \"...\"`. End your turn now.";
 
+/// What a waiting `crew ask` says when the user sends a message: the card
+/// stays open, and the message is read once the turn ends.
+pub const ASK_PAST_MESSAGE: &str = "The user sent a message while you were waiting. The card is still open in the chat, and their answer to it comes to you as a new message. Do not run crew ask again for this question, and do not say the card closed. The message reaches you when this turn ends, so end your turn now.";
+
 /// What `crew secret request` says when `ASK_WAIT` runs out.
 pub const SECRET_STILL_OPEN: &str = "No answer yet. The secret card is still open in the chat. When the user fills it in, a message tells you it is ready. Do not run crew secret request again for it. End your turn now.";
 

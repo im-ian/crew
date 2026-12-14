@@ -872,8 +872,8 @@ fn interrupt_turn(id: &str) -> anyhow::Result<()> {
 }
 
 /// `interrupt_turn` without starting what waits, for a steer that goes first.
-/// `by_user`: the user stopped the turn or cut into it, which closes its
-/// question cards. A teammate's stop leaves them open.
+/// `by_user`: the user stopped the turn, which closes its question cards. A
+/// teammate's stop, or a message of the user's that cuts in, leaves them open.
 fn halt_turn(id: &str, by_user: bool) -> anyhow::Result<()> {
     halt_turn_as(id, by_user, false).map(|_| ())
 }
@@ -951,7 +951,39 @@ fn close_stopped_cards(id: &str) {
     enqueue_fyi(id, "crew", &note, None);
 }
 
-/// A turn cut by anyone but the user keeps its cards. A command still waiting
+/// The user sends a message while `crew ask` waits on a card: the command is
+/// let go so the message gets read, the card stays open, and its answer comes
+/// to the bot as a message of its own. Names the cards let go.
+fn let_go_asks(id: &str) -> Vec<String> {
+    crate::transcript::pending_choices(id)
+        .iter()
+        .filter(|card| !card.crew_only)
+        .filter_map(|card| {
+            let tx = take_ask(&card.id)?;
+            let _ = tx.send(Event::Error {
+                message: crate::client::ASK_PAST_MESSAGE.into(),
+            });
+            Some(card_name(card))
+        })
+        .collect()
+}
+
+/// A message that cuts in kills the waiting `crew ask` with its turn, so the
+/// bot hears with that message that the card is still there.
+fn note_cards_left_open(id: &str, what: &[String]) {
+    if what.is_empty() {
+        return;
+    }
+    let what = what.join(", ");
+    let note = if paths::locale() == "ko" {
+        format!("사용자가 메시지를 보내며 끊고 들어왔어요. 질문 카드는 그대로 열려 있어요: {what}. 답은 새 메시지로 와요. 같은 질문을 다시 묻지 말고, 카드가 닫혔다고 하지 마세요.")
+    } else {
+        format!("The user's message cut into your turn. Your question card is still open: {what}. Its answer comes to you as a new message. Do not ask it again, and do not say the card closed.")
+    };
+    enqueue_fyi(id, "crew", &note, None);
+}
+
+/// A turn cut by anyone but the user's stop keeps its cards. A command still waiting
 /// on one lets go, since nothing reads it any more: the answer then goes to
 /// the bot as a message.
 fn keep_cards(id: &str) {
@@ -1310,10 +1342,9 @@ fn send_noted(agent: &str, row: &str, shown: &str, text: &str) -> anyhow::Result
 }
 
 /// What a bot is told when the user closes its card: what it asked about is
-/// cancelled. With `set_aside` (the user sent a message past the card), that
-/// the message is what to go by. With `note`, the words they left on closing
-/// it, that those are.
-fn closed_line(card: &crate::protocol::ChoiceCard, set_aside: bool, note: &str) -> String {
+/// cancelled. With `note`, the words they left on closing it, that those are
+/// what to go by.
+fn closed_line(card: &crate::protocol::ChoiceCard, note: &str) -> String {
     let what = card_name(card);
     if !note.is_empty() {
         return if paths::locale() == "ko" {
@@ -1322,15 +1353,10 @@ fn closed_line(card: &crate::protocol::ChoiceCard, set_aside: bool, note: &str) 
             format!("The user closed the card \"{what}\" and said:\n{note}\nDo not ask that card's question again; go by what they said.")
         };
     }
-    match (paths::locale() == "ko", set_aside) {
-        (true, false) => format!(
-            "사용자가 카드를 닫았어요: {what}. 이 일은 취소로 받아들이고 진행하지 마세요. 다시 묻지도 마세요."
-        ),
-        (false, false) => format!(
-            "The user closed the card: {what}. Take that as cancelling what it asked about: do not go on with it, and do not ask again."
-        ),
-        (true, true) => format!("사용자가 카드에 답하지 않고 메시지를 보냈어요: {what}. 이어서 오는 메시지를 따르세요."),
-        (false, true) => format!("The user sent a message instead of answering the card: {what}. Go by that message."),
+    if paths::locale() == "ko" {
+        format!("사용자가 카드를 닫았어요: {what}. 이 일은 취소로 받아들이고 진행하지 마세요. 다시 묻지도 마세요.")
+    } else {
+        format!("The user closed the card: {what}. Take that as cancelling what it asked about: do not go on with it, and do not ask again.")
     }
 }
 
@@ -1360,7 +1386,7 @@ fn secret_closed_line(card: &crate::protocol::SecretCard, note: &str) -> String 
 fn close_notice(agent: &str, row: &str, words: &str) -> Option<String> {
     let line = crate::transcript::messages(agent).iter().rev().find_map(|m| {
         if let Some(card) = m.choice.as_ref().filter(|c| c.close_row.as_deref() == Some(row)) {
-            return Some(closed_line(card, false, words));
+            return Some(closed_line(card, words));
         }
         let card = m.secret.as_ref().filter(|c| c.close_row.as_deref() == Some(row))?;
         Some(secret_closed_line(card, words))
@@ -3015,13 +3041,7 @@ fn answer_choice(
     attachments: Vec<Vec<String>>,
     attachment_names: Vec<Vec<String>>,
 ) -> anyhow::Result<()> {
-    answer_choice_by(agent, message_id, answers, values, others, closed, attachments, attachment_names, None, false, "")
-}
-
-/// "Send anyway": the card closes for the message the user sends past it,
-/// which is not a cancel.
-fn set_choice_aside(agent: &str, message_id: &str) -> anyhow::Result<()> {
-    answer_choice_by(agent, message_id, vec![], vec![], vec![], true, vec![], vec![], None, true, "")
+    answer_choice_by(agent, message_id, answers, values, others, closed, attachments, attachment_names, None, "")
 }
 
 /// `by`: the bot the user handed the card to answers it (`crew answer`);
@@ -3037,7 +3057,6 @@ fn answer_choice_by(
     attachments: Vec<Vec<String>>,
     attachment_names: Vec<Vec<String>>,
     by: Option<&str>,
-    set_aside: bool,
     note: &str,
 ) -> anyhow::Result<()> {
     let Some(msg) = crate::transcript::choice_by_message(agent, message_id) else {
@@ -3092,7 +3111,7 @@ fn answer_choice_by(
     }
     updated.handed_to = None;
     updated.answered_by = by.map(str::to_string);
-    updated.closed_by_user = closed && by.is_none() && !set_aside;
+    updated.closed_by_user = closed && by.is_none();
     let note = if updated.closed_by_user { note.trim() } else { "" };
     updated.close_row = (!note.is_empty()).then(|| crate::transcript::push_user(agent, "user", note).id);
     crate::transcript::set_choice(agent, message_id, updated.clone());
@@ -3114,7 +3133,7 @@ fn answer_choice_by(
         // Closing is not held: the bot's ask ends at once. With the ask
         // gone, it hears of it in a message.
         let ev = Event::Error {
-            message: closed_line(&updated, set_aside, note),
+            message: closed_line(&updated, note),
         };
         let unheard = match take_ask(&updated.id) {
             Some(tx) => tx.send(ev).err(),
@@ -3692,7 +3711,7 @@ fn answer_as(
         anyhow::bail!("answer with --pick or --value, or send it back with --decline \"reason\"");
     }
     let (answers, vals) = picks_to_answers(&card, picks, values)?;
-    answer_choice_by(&agent, &row, answers, vals, Vec::new(), false, Vec::new(), Vec::new(), Some(from), false, "")?;
+    answer_choice_by(&agent, &row, answers, vals, Vec::new(), false, Vec::new(), Vec::new(), Some(from), "")?;
     Ok(format!("Answered card {card_id}; it goes to {asker}."))
 }
 
@@ -4367,7 +4386,9 @@ fn send_queued_now(id: &str, msg_id: &str) -> anyhow::Result<()> {
     };
     let busy = agent_busy(id).and_then(|busy| {
         if busy && is_headless(id) {
-            halt_turn(id, true)?;
+            let left_open = let_go_asks(id);
+            halt_turn(id, false)?;
+            note_cards_left_open(id, &left_open);
             agent_busy(id)
         } else {
             Ok(busy)
@@ -7410,9 +7431,11 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             attachments,
             attachment_names,
         } => match if closed && set_aside {
-            set_choice_aside(&agent, &message_id)
+            // A window from before cards stayed open under a send asks this
+            // to close one; it stays.
+            Ok(())
         } else if closed {
-            answer_choice_by(&agent, &message_id, answers, values, others, true, vec![], vec![], None, false, &note)
+            answer_choice_by(&agent, &message_id, answers, values, others, true, vec![], vec![], None, &note)
         } else {
             answer_choice(&agent, &message_id, answers, values, others, closed, attachments, attachment_names)
         } {
@@ -7911,7 +7934,11 @@ fn apply_user_interrupt(
     let mut gave_back = false;
     match action {
         UserSendAction::Stop => interrupt_turn(id)?,
-        UserSendAction::Redirect => gave_back = halt_turn_as(id, true, true)?,
+        UserSendAction::Redirect => {
+            let left_open = let_go_asks(id);
+            gave_back = halt_turn_as(id, false, true)?;
+            note_cards_left_open(id, &left_open);
+        }
         UserSendAction::Start => {}
     }
     Ok((action, gave_back))
@@ -7983,6 +8010,7 @@ fn send_user_line(
         // this.
         then.extend(take_followers(id));
     }
+    let sent_row = msg.id.clone();
     let started = if action == UserSendAction::Redirect && gave_back && headless_joins {
         steer_with_unanswered(id, &delivered, msg.id.clone(), &mut then)
     } else if action == UserSendAction::Redirect {
@@ -8021,6 +8049,11 @@ fn send_user_line(
         } else {
             release(then);
         }
+    }
+    // The line waits for the turn, and that turn may be sitting in `crew ask`:
+    // let it go, or the message waits behind the card for minutes.
+    if !answer && inbox_has(id, &sent_row) {
+        let_go_asks(id);
     }
     started
 }
@@ -14112,7 +14145,7 @@ fi"#,
 
     /// The user closing a card cancels what it asked, and the bot is told so:
     /// by the command that waits, or in a message when it is gone. A card the
-    /// bot took back, a stopped turn's, and one sent past say no such thing.
+    /// bot took back and a stopped turn's say no such thing.
     #[test]
     fn a_card_the_user_closes_is_a_cancel() {
         paths::testing::with_home("card-cancel", || {
@@ -14157,17 +14190,6 @@ fi"#,
             close(&row);
             ask_left(&bot, &id, rx);
             eventually(Duration::from_secs(10), "the close was lost with the command", || told().len() == 2);
-
-            // Sent past: not a cancel. Waiting, it hears of the message; gone,
-            // the message itself comes and nothing is said here.
-            let (_, row, rx) = ask("넘길까요?");
-            set_choice_aside(&bot, &row).unwrap();
-            let line = heard(rx);
-            assert!(line.contains("이어서 오는 메시지") && !line.contains("취소"), "{line}");
-            let (id, row, rx) = ask("남길까요?");
-            ask_left(&bot, &id, rx);
-            set_choice_aside(&bot, &row).unwrap();
-            assert_eq!(told().len(), 2, "{:?}", told());
 
             // Taken back by the bot, or closed with a stopped turn: not the user's.
             let (_, _, rx) = ask("누가 할까요?");
@@ -14241,6 +14263,96 @@ fi"#,
             .find(|m| m.choice.as_ref().is_some_and(|c| c.id == id))
             .unwrap();
         answer_choice(bot, &row.id, vec![vec![option.into()]], vec![], vec![], false, vec![], vec![]).unwrap();
+    }
+
+    /// A message sent while `crew ask` waits lets the command go so the line
+    /// is read; the card stays open and its answer reaches the bot once.
+    #[test]
+    fn a_message_past_a_waiting_card_leaves_it_open() {
+        paths::testing::with_home("card-past", || {
+            let bot = test_id("bot");
+            let calls = paths::home_dir().join("calls");
+            let done = paths::home_dir().join("done");
+            fake_one_shot_bot(
+                &bot,
+                &format!(
+                    "for a; do last=$a; done\nprintf '%s\\n=====\\n' \"$last\" >> '{}'\ncase \"$last\" in *SLEEPNOW*) while [ ! -f '{}' ]; do sleep 0.1; done ;; esac\necho 네",
+                    calls.display(),
+                    done.display()
+                ),
+            );
+            let prompts = || fs::read_to_string(&calls).unwrap_or_default();
+            let count = || prompts().matches("=====").count();
+            send_agent(&bot, "SLEEPNOW").unwrap();
+            eventually(Duration::from_secs(10), "the turn never started", || count() == 1);
+            let (id, mut rx) = start_ask(&bot, &one_ask("지울까요?")).unwrap();
+
+            send_agent(&bot, "그 전에 이것부터").unwrap();
+            assert!(
+                matches!(rx.try_recv(), Ok(Event::Error { message }) if message == crate::client::ASK_PAST_MESSAGE),
+                "the waiting command was not let go"
+            );
+            assert_eq!(card_state(&bot, &id).state, crate::protocol::ChoiceState::Pending);
+            assert_eq!(count(), 1, "the turn was cut");
+
+            fs::write(&done, "").unwrap();
+            eventually(Duration::from_secs(10), "the message never ran", || count() == 2);
+            assert!(prompts().split("=====").nth(1).unwrap().contains("그 전에 이것부터"));
+            wait_idle(&bot);
+            answer_card(&bot, &id, "A");
+            eventually(Duration::from_secs(10), "the late answer never came", || count() == 3);
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!((answer_rows(&bot), count()), (1, 3), "the answer went twice");
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// A message that cuts in keeps the card too, and the bot hears with it
+    /// that the card is still there.
+    #[test]
+    fn a_steer_past_a_card_leaves_it_open() {
+        paths::testing::with_home("card-steer", || {
+            let bot = test_id("bot");
+            let calls = paths::home_dir().join("calls");
+            fake_one_shot_bot(
+                &bot,
+                &format!(
+                    "for a; do last=$a; done\nprintf '%s\\n=====\\n' \"$last\" >> '{}'\ncase \"$last\" in *SLEEPNOW*) echo 하는중; exec sleep 5 ;; *) echo 네 ;; esac",
+                    calls.display()
+                ),
+            );
+            let prompts = || fs::read_to_string(&calls).unwrap_or_default();
+            let count = || prompts().matches("=====").count();
+            send_agent(&bot, "SLEEPNOW").unwrap();
+            eventually(Duration::from_secs(10), "the turn never started", || count() == 1);
+            let (id, _rx) = start_ask(&bot, &one_ask("올릴까요?")).unwrap();
+
+            send_from_user(&bot, "이것부터 해", "이것부터 해", true).unwrap();
+            assert_eq!(card_state(&bot, &id).state, crate::protocol::ChoiceState::Pending);
+            eventually(Duration::from_secs(20), "the steer never ran", || count() == 2);
+            let next = prompts().split("=====").nth(1).unwrap().to_string();
+            assert!(next.contains("이것부터 해") && next.contains("카드는 그대로 열려 있어요: 올릴까요?"), "{next}");
+            wait_idle(&bot);
+            answer_card(&bot, &id, "A");
+            eventually(Duration::from_secs(10), "the late answer never came", || answer_rows(&bot) == 1);
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(answer_rows(&bot), 1, "the answer went twice");
+            wait_idle(&bot);
+
+            // "Send now" on a line that was waiting cuts in the same way.
+            let before = count();
+            send_agent(&bot, "SLEEPNOW").unwrap();
+            eventually(Duration::from_secs(10), "the turn never started", || count() == before + 1);
+            send_agent(&bot, "줄 선 말").unwrap();
+            let (id, _rx) = start_ask(&bot, &one_ask("지울까요?")).unwrap();
+            let waiting = crate::transcript::messages(&bot).into_iter().find(|m| m.text == "줄 선 말").unwrap();
+            send_queued_now(&bot, &waiting.id).unwrap();
+            assert_eq!(card_state(&bot, &id).state, crate::protocol::ChoiceState::Pending);
+            eventually(Duration::from_secs(20), "the line never ran", || count() == before + 2);
+            assert!(prompts().contains("카드는 그대로 열려 있어요: 지울까요?"), "{}", prompts());
+            clear_inbox(&bot);
+            remove_agent(&bot).unwrap();
+        });
     }
 
     /// A teammate's `crew tell --now` is not the user's stop: the cards stay,
@@ -14570,7 +14682,7 @@ fi"#,
                     .into_iter()
                     .find(|m| m.choice.as_ref().is_some_and(|c| c.id == id))
                     .unwrap();
-                answer_choice_by(&bot, &row.id, vec![], vec![], vec![], true, vec![], vec![], None, false, note).unwrap();
+                answer_choice_by(&bot, &row.id, vec![], vec![], vec![], true, vec![], vec![], None, note).unwrap();
             };
             let close_secret = |name: &str, note: &str| {
                 let SecretStart::Opened(id, rx) = ask_secret(&bot, name) else {
@@ -14660,7 +14772,7 @@ fi"#,
                 .into_iter()
                 .find(|m| m.choice.as_ref().is_some_and(|c| c.id == id))
                 .unwrap();
-            answer_choice_by(&bot, &row.id, vec![], vec![], vec![], true, vec![], vec![], None, false, "처음 말").unwrap();
+            answer_choice_by(&bot, &row.id, vec![], vec![], vec![], true, vec![], vec![], None, "처음 말").unwrap();
             let SecretStart::Opened(secret_id, rx) = ask_secret(&bot, "EDITED_PW") else {
                 panic!("a card should open");
             };
@@ -14686,7 +14798,7 @@ fi"#,
                 .into_iter()
                 .find(|m| m.choice.as_ref().is_some_and(|c| c.id == id))
                 .unwrap();
-            answer_choice_by(&bot, &row.id, vec![], vec![], vec![], true, vec![], vec![], None, false, "").unwrap();
+            answer_choice_by(&bot, &row.id, vec![], vec![], vec![], true, vec![], vec![], None, "").unwrap();
             let pill = crate::transcript::messages(&bot).into_iter().find(|m| m.queued && m.answer).unwrap();
             assert!(edit_queued(&bot, &pill.id, "딴말").is_err());
 

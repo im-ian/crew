@@ -1,6 +1,5 @@
 import { isSnoozed } from "./snooze";
 import type { ThreadRow } from "./tools";
-import type { ChatMessage } from "./types";
 
 export type AskJump = "up" | "down";
 
@@ -77,11 +76,6 @@ export function jumpFrames(from: JumpMode, to: JumpMode, reduce = false): JumpFr
     ];
   }
   return [jumpEnd(to)];
-}
-
-/** Questions in this chat still waiting for the user, oldest first. */
-export function openQuestionIds(messages: readonly ChatMessage[]): string[] {
-  return messages.filter((m) => m.choice?.state === "pending" && !isSnoozed(m.choice) && !m.choice.handed_to).map((m) => m.id);
 }
 
 /** Where the keys go in an open question card: its first answer control in view. */

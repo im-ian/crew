@@ -5,12 +5,11 @@ import { isMobile, isTouch, useMobile, useTouch } from "./mobile";
  * which breaks the line itself: a phone's return, where the keyboard may be
  * finishing a Hangul syllable as the key comes.
  */
-export type EnterAction = "send" | "send-anyway" | "steer" | "line" | "native";
+export type EnterAction = "send" | "steer" | "line" | "native";
 
 /**
- * Enter sends and ⇧Enter breaks the line. ⌘⇧Enter cuts in. ⌘Enter sends like
- * Enter, but over an open question it goes without asking first: the same as
- * "send anyway" in the question dialog. Ctrl stands in for ⌘.
+ * Enter sends and ⇧Enter breaks the line. ⌘⇧Enter cuts in, and ⌘Enter sends
+ * like Enter. Ctrl stands in for ⌘.
  *
  * On a phone (`enterBreaksLine`) return breaks the line, with or without ⇧,
  * and only the send button sends. A keyboard plugged into it keeps ⌘Enter and
@@ -29,7 +28,7 @@ export function enterAction(
   const cmd = !!(e.metaKey || e.ctrlKey);
   if (phone && !cmd) return "native";
   if (e.shiftKey) return cmd ? "steer" : "line";
-  return cmd ? "send-anyway" : "send";
+  return "send";
 }
 
 /**

@@ -91,8 +91,6 @@ import { botsAtWork, useUpdater } from "./updater";
 import { api } from "./api";
 import { escapeLayerOpen } from "./escapeLayer";
 import { watchHoldsSend } from "./watchView";
-import { AskHoldDialog, type AskPick } from "./components/AskHoldDialog";
-import { openQuestionIds, questionFocusTarget } from "./questionJump";
 import { loadAiList } from "./aiListSync";
 import {
   alsoShown,
@@ -219,23 +217,6 @@ export function App() {
   const [jumpSeq, setJumpSeq] = useState(0);
   const [queuePick, setQueuePick] = useState<string | null>(null);
   const waiting = useMemo(() => waitingIds(crew.messages), [crew.messages]);
-  // A send while the bot waits on a question asks first; `agent` is the chat it was in.
-  // `busy` while "send anyway" closes the questions: the dialog stays up and
-  // holds the keys until the send goes.
-  const [askHold, setAskHold] = useState<{
-    agent: string;
-    resolve: (pick: AskPick) => void;
-    busy?: boolean;
-  } | null>(null);
-  const askHoldRef = useRef(askHold);
-  askHoldRef.current = askHold;
-  const openAsks = useMemo(
-    () =>
-      crew.selectedKind === "agent" && crew.selected && crew.messagesFor === crew.selected
-        ? openQuestionIds(crew.messages)
-        : [],
-    [crew.selectedKind, crew.selected, crew.messagesFor, crew.messages],
-  );
   // `focus` is the run that was clicked, flashed where it sits; the panel
   // opens at the bottom. A search hit is opened on instead (`openAtFocus`).
   const [peek, setPeek] = useState<{
@@ -549,80 +530,6 @@ export function App() {
     crew.highlightId,
   ]);
 
-  /** The questions still open in `agent`'s chat, when that chat is on screen. */
-  function asksIn(agent: string): string[] {
-    const c = crewRef.current;
-    const here = c.selectedKind === "agent" && c.selected === agent;
-    return here && c.messagesFor === agent ? openQuestionIds(c.messages) : [];
-  }
-
-  /**
-   * "Send anyway" closes the questions before the send goes, so a bot that
-   * cannot be cut into is not left asking. A bot that can is stopped by the
-   * send, which closes them too.
-   */
-  async function closeAsks(agent: string, asks: string[]) {
-    const c = crewRef.current;
-    await Promise.all(
-      asks.map((id) => c.answerChoice(agent, id, [], [], [], true, [], true).catch(() => undefined)),
-    );
-  }
-
-  /** `skip` is ⌘Enter: send anyway, without the dialog. */
-  async function holdForQuestion(agent: string, skip = false): Promise<AskPick> {
-    if (skip) {
-      await closeAsks(agent, asksIn(agent));
-      return "send";
-    }
-    return new Promise((resolve) => setAskHold({ agent, resolve }));
-  }
-
-  /** Brings the question into view, with the keys on its first answer. */
-  function goToQuestion(id: string) {
-    crew.highlightMessage(id);
-    let tries = 0;
-    // The row may mount only after the thread scrolls to it.
-    const step = () => {
-      const card = document.querySelector(
-        `[data-msg-id="${CSS.escape(id)}"] .choice-card.is-pending`,
-      );
-      const target = card ? questionFocusTarget(card) : null;
-      if (target) {
-        target.focus({ preventScroll: true });
-        return;
-      }
-      if (++tries < 30) requestAnimationFrame(step);
-      // Answered elsewhere, or never drawn: the keys go back to the draft.
-      else composerRef.current?.focus();
-    };
-    requestAnimationFrame(step);
-  }
-
-  async function pickAsk(pick: AskPick) {
-    const hold = askHoldRef.current;
-    // The first pick decides; one already under way takes no other.
-    if (!hold || hold.busy) return;
-    const asks = asksIn(hold.agent);
-    if (pick === "send") {
-      const busy = { ...hold, busy: true };
-      askHoldRef.current = busy;
-      setAskHold(busy);
-      await closeAsks(hold.agent, asks);
-    }
-    askHoldRef.current = null;
-    setAskHold(null);
-    if (pick === "go") {
-      const last = asks[asks.length - 1];
-      // Answered or closed while the dialog was up: back to the draft.
-      if (!last) {
-        hold.resolve("cancel");
-        return;
-      }
-      goToQuestion(last);
-    }
-    hold.resolve(pick);
-  }
-
   function togglePeek(peer: string, focus: string[] = []) {
     if (peek && peek.peer === peer && peek.focus[0] === focus[0]) forgetPaneWidth();
     setFile(null);
@@ -676,8 +583,8 @@ export function App() {
     function onKey(e: KeyboardEvent) {
       if (e.isComposing) return;
       // The skills window handles its own Escape, and no shortcut should act
-      // on the app hidden behind it. The question dialog takes its own keys too.
-      if (skillsOpen || templatesOpen || askHoldRef.current) return;
+      // on the app hidden behind it.
+      if (skillsOpen || templatesOpen) return;
       // The drawing pad takes its own keys (Esc, ⌘Z, its tools).
       if (document.querySelector(".draw-sheet")) return;
       // The switcher takes its own keys. ⌘K again shuts it.
@@ -1012,7 +919,7 @@ export function App() {
           onSendQueued={(id) => void crew.sendQueued(id)}
           queuePick={queuePick}
           onAnswerChoice={(agentId, messageId, answers, values, others, closed, attachments, note) =>
-            crew.answerChoice(agentId, messageId, answers, values, others, closed, attachments, false, note)
+            crew.answerChoice(agentId, messageId, answers, values, others, closed, attachments, note)
           }
           highlightId={crew.highlightId}
           onHighlightDone={crew.clearHighlight}
@@ -1181,11 +1088,6 @@ export function App() {
             onStop={() => stopTurn(() => void crew.stopAgent())}
             onOpenSkills={() => setSkillsOpen(true)}
             onCaret={publishCaret}
-            askHold={
-              openAsks.length && crew.selected
-                ? holdForQuestion.bind(null, crew.selected)
-                : undefined
-            }
             onDrafts={(ids) =>
               setDrafting((prev) =>
                 prev.length === ids.length && prev.every((id, i) => id === ids[i])
@@ -1278,11 +1180,6 @@ export function App() {
           />
         ) : null}
       </main>
-      <AskHoldDialog
-        open={!!askHold}
-        busy={!!askHold?.busy}
-        onPick={(pick) => void pickAsk(pick)}
-      />
       <ConfirmDialog
         open={crew.confirmOpen}
         kind={crew.confirmKind}
