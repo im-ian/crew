@@ -15,7 +15,7 @@ import {
 } from "react";
 import { ARRIVE_MS, OPEN_SLACK_MS, playArrive, useArriving } from "../arrive";
 import { useLocale, useT } from "../LocaleContext";
-import { koAnd } from "../koParticle";
+import { koAnd, koObject, koSubject } from "../koParticle";
 import { useBotLabel, useLabelGroups } from "../BotLabelContext";
 import type { MessageKey, TFn } from "../i18n";
 import { pictureQuote, type ReplyTarget } from "../reply";
@@ -78,7 +78,6 @@ import { SecretCard } from "./SecretCard";
 import { AnswerLine } from "./AnswerLine";
 import { SecretEventLine } from "./SecretEventLine";
 import { MentionChip, MentionRunsView } from "./MentionChip";
-import { koSubject } from "../island";
 import { focusField, MentionField } from "./MentionField";
 import { clockLabels, messageClockParts } from "../clock";
 import { threadFaceId } from "../threadFace";
@@ -98,7 +97,7 @@ import {
 import { firstUnreadId } from "../readCursors";
 import { cardKey } from "../choiceKeys";
 import { foldLine, plainAnswer } from "../foldSummary";
-import { followsFrom, koObject, mayGrow, pathOf, shownQuestions } from "../choicePath";
+import { followsFrom, mayGrow, pathOf, shownQuestions } from "../choicePath";
 import { isSnoozed, snoozeWords } from "../snooze";
 import { SnoozeMenu } from "./SnoozeMenu";
 import { MentionMenu } from "./MentionMenu";

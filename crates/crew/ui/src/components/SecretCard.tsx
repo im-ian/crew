@@ -2,7 +2,7 @@ import { useRef, useState, type ClipboardEvent, type FormEvent } from "react";
 import { api, errMsg } from "../api";
 import { readClipboard } from "../clipboard";
 import { Clipboard, Eye, EyeOff, Info, Lock, ShieldCheck, X } from "../icons";
-import { koSubject } from "../island";
+import { koSubject } from "../koParticle";
 import { useLocale, useT } from "../LocaleContext";
 import type { MessageKey } from "../locales";
 import { cardChoice, cardScopes, envFill, looksLikeEnv } from "../secrets";

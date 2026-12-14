@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { LONG_RUN_MS } from "./botSignals";
 import {
   botNotices,
-  koSubject,
   lifeAfterHover,
   ERROR_LIFE_MS,
   noticeLife,
@@ -264,15 +263,6 @@ describe("notice timing", () => {
     expect(lifeAfterHover(3000)).toBe(3000);
     expect(lifeAfterHover(200)).toBe(1200);
     expect(lifeAfterHover(0)).toBe(1200);
-  });
-});
-
-describe("koSubject", () => {
-  it("adds 가 after a vowel and 이 after a final consonant", () => {
-    expect(koSubject("탈리")).toBe("탈리가");
-    expect(koSubject("민준")).toBe("민준이");
-    expect(koSubject("Crew 개발자")).toBe("Crew 개발자가");
-    expect(koSubject("grok")).toBe("grok이(가)");
   });
 });
 

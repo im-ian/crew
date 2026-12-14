@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cardChoice, cardScopes, cleanDomains, envFill, koWith, looksLikeEnv, scopeKey, splitVault, vaultMatch } from "./secrets";
+import { cardChoice, cardScopes, cleanDomains, envFill, looksLikeEnv, scopeKey, splitVault, vaultMatch } from "./secrets";
 import type { AccountInfo, SecretInfo } from "./types";
 
 const secret = (name: string, extra: Partial<SecretInfo> = {}): SecretInfo => ({
@@ -105,18 +105,5 @@ describe("envFill", () => {
     expect(looksLikeEnv("sk_live_abc=")).toBe(true);
     expect(looksLikeEnv("hunter2")).toBe(false);
     expect(looksLikeEnv("=nope")).toBe(false);
-  });
-});
-
-describe("koWith", () => {
-  it("picks 으로 or 로 the way the id is read", () => {
-    expect(koWith("jtf-ian")).toBe("jtf-ian으로");
-    expect(koWith("bob")).toBe("bob으로");
-    expect(koWith("kim-lee")).toBe("kim-lee로");
-    expect(koWith("민수")).toBe("민수로");
-    expect(koWith("길")).toBe("길로");
-    expect(koWith("민준")).toBe("민준으로");
-    expect(koWith("user3")).toBe("user3으로");
-    expect(koWith("user2")).toBe("user2로");
   });
 });

@@ -112,19 +112,3 @@ export function envFill(
 export function cardScopes(card: Pick<SecretCard, "group">): SecretCard["scope"][] {
   return card.group ? ["bot", "group", "all"] : ["bot", "all"];
 }
-
-/**
- * "jtf-ian으로", "민수로", "bob으로": the particle an id takes before 로그인.
- * Hangul by its last syllable (ㄹ takes 로); Latin and digits by how the
- * last one is read aloud.
- */
-export function koWith(name: string): string {
-  const last = name.trim().slice(-1);
-  const code = last.charCodeAt(0);
-  if (code >= 0xac00 && code <= 0xd7a3) {
-    const fin = (code - 0xac00) % 28;
-    return name + (fin === 0 || fin === 8 ? "로" : "으로");
-  }
-  // 0 영, 3 삼, 6 육 end in a consonant; m, n, b, c, d, g, k, p, t, x read with one too.
-  return name + (/[036mnbcdgkptx]$/i.test(last) ? "으로" : "로");
-}
