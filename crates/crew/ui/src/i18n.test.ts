@@ -51,10 +51,39 @@ describe("locale tables", () => {
   });
 
   it("use the same slots on both sides", () => {
-    const slots = (s: string) => (s.match(/\{\w+\}/g) || []).sort();
+    // A Korean slot may carry its particle ({name:이가}); the name is what matches.
+    const slots = (s: string) => [...s.matchAll(/\{(\w+)(?::[^}]*)?\}/g)].map((m) => m[1]).sort();
     for (const key of Object.keys(KO) as (keyof typeof KO)[]) {
       expect(slots(EN[key]), key).toEqual(slots(KO[key]));
     }
+  });
+
+  it("let the slot pick the particle after a value", () => {
+    // "{name}가" reads "민준가": write {name:이가}. After ")" a particle goes
+    // with the word before the parentheses, so that one may stay fixed.
+    const fixed = /\{\w+\}[’”"'」』\]]*(?:\((?:이|으)\)|(?:이에요|예요|이라|이랑|랑|으로|로|은|는|이|가|을|를|과|와)(?![가-힣]))/;
+    for (const [key, value] of Object.entries(KO)) {
+      expect(value, key).not.toMatch(fixed);
+      for (const [, pair] of value.matchAll(/\{\w+:([^}]*)\}/g))
+        expect(["은는", "이가", "을를", "과와", "으로"], key).toContain(pair);
+    }
+    for (const [key, value] of Object.entries(EN)) expect(value, key).not.toMatch(/\{\w+:/);
+  });
+});
+
+describe("a particle slot", () => {
+  it("adds the particle that follows the value", () => {
+    expect(translate("ko", "header.waitingUser", { name: "민준" })).toBe("민준이 사용자 답을 기다리는 중");
+    expect(translate("ko", "header.waitingUser", { name: "설계자" })).toBe("설계자가 사용자 답을 기다리는 중");
+    expect(translate("ko", "picker.fileFailed", { name: "report.pdf" })).toBe("report.pdf를 올리지 못했어요.");
+    expect(translate("ko", "picker.fileTooLarge", { name: "data.json" })).toBe("data.json은 100MB가 넘어요.");
+    expect(translate("ko", "settings.update.available", { version: "v0.7.0" })).toBe("v0.7.0을 받을 수 있습니다");
+    expect(translate("ko", "rest.tagCovered", { to: "claude" })).toBe("claude로 대체");
+    expect(translate("en", "header.waitingUser", { name: "민준" })).not.toContain("민준이");
+  });
+
+  it("leaves a slot with no value as written", () => {
+    expect(translate("ko", "header.waitingUser", {})).toContain("{name:이가}");
   });
 });
 

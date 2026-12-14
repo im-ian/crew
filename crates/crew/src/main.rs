@@ -20,6 +20,7 @@ mod group_archive;
 mod groups;
 mod headless;
 mod interrupt;
+mod ko_particle;
 mod mobile_password;
 mod quarantine;
 mod log;

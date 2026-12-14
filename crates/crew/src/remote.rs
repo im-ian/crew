@@ -1774,7 +1774,8 @@ async fn ask_hand_on(
     others: Vec<(String, String)>,
 ) {
     let question = if ko() {
-        format!("{name}이(가) 팀원이 맡긴 일을 이 PC의 봇에게 넘기려 해요. 어느 봇에게 맡길까요?")
+        let name = crate::ko_particle::subject(&name);
+        format!("{name} 팀원이 맡긴 일을 이 PC의 봇에게 넘기려 해요. 어느 봇에게 맡길까요?")
     } else {
         format!("{name} wants to hand a teammate's work to a bot on this PC. Which bot takes it?")
     };
@@ -2289,7 +2290,7 @@ async fn rename_on(alias: &str, name: &str) -> Result<(), String> {
     };
     Err(match code.as_str() {
         "name_taken" => say(
-            &format!("{alias} 라우터에 이미 {name}이(가) 있어요"),
+            &format!("{alias} 라우터에 이미 {} 있어요", crate::ko_particle::subject(name)),
             &format!("{name} is taken on {alias}"),
         ),
         "bad_name" => say(
@@ -2960,7 +2961,7 @@ mod tests {
 
         let offered = hand_on_candidates("rep", "impl", "리뷰어 확인", &roster);
         let others = vec![("notes".to_string(), "메모".to_string())];
-        let q = "민수이(가) 팀원이 맡긴 일을 이 PC의 봇에게 넘기려 해요. 어느 봇에게 맡길까요?";
+        let q = "민수가 팀원이 맡긴 일을 이 PC의 봇에게 넘기려 해요. 어느 봇에게 맡길까요?";
         assert_eq!(picked_bot(&format!("{q} → 리뷰어"), &offered, &others), Some("review".into()));
         assert_eq!(picked_bot(&format!("{q} → 구현"), &offered, &others), Some("impl".into()));
         assert_eq!(picked_bot(&format!("{q} → 메모"), &offered, &others), Some("notes".into()));

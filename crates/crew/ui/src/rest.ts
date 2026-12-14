@@ -30,12 +30,6 @@ export function clockAt(unixSecs: number, now: Date = new Date()): string {
   return today ? hm : `${at.getMonth() + 1}/${at.getDate()} ${hm}`;
 }
 
-/** `로` or `으로` after an AI's name, the way it is said in Korean. */
-function ro(program: string): string {
-  // 그록, 코파일럿 end in a consonant.
-  return program === "grok" || program === "copilot" ? "으로" : "로";
-}
-
 /** "잠듦 · grok 한도 · 15:00에 풀림", or, with no reset time, that it is checking. */
 export function asleepLine(a: Asleep, t: TFn, now?: Date): string {
   return a.until
@@ -44,8 +38,8 @@ export function asleepLine(a: Asleep, t: TFn, now?: Date): string {
 }
 
 /** "grok 한도 → claude로 대체 중". */
-export function coveredLine(c: Covered, t: TFn, locale: string): string {
-  return t("rest.covered", { from: c.from, to: c.to, ro: locale === "en" ? "" : ro(c.to) });
+export function coveredLine(c: Covered, t: TFn): string {
+  return t("rest.covered", { from: c.from, to: c.to });
 }
 
 /** The short tag a list row carries: when it wakes, or who stands in. */

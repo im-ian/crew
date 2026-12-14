@@ -148,7 +148,7 @@ if (remoteShot) {
       choice: {
         id: "h3:q", state: "pending",
         questions: [{
-          question: "민수이(가) 팀원이 맡긴 일을 이 PC의 봇에게 넘기려 해요. 어느 봇에게 맡길까요?",
+          question: "민수가 팀원이 맡긴 일을 이 PC의 봇에게 넘기려 해요. 어느 봇에게 맡길까요?",
           hint: "주문 API에 discount 필드를 넣고 마이그레이션까지 만들어 주세요. 화면 문구는 @design 에게 확인",
           options: [
             { id: "A", label: "구현" },

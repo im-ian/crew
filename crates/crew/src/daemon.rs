@@ -8506,8 +8506,8 @@ fn archive_group(group_id: &str, stop: bool, slot: Option<usize>) -> anyhow::Res
             );
         }
         anyhow::bail!(
-            "{}는 라우터 대표 봇이라 이 그룹은 보관할 수 없어요. 먼저 라우터에서 나가 주세요.",
-            rep.id
+            "{} 라우터 대표 봇이라 이 그룹은 보관할 수 없어요. 먼저 라우터에서 나가 주세요.",
+            crate::ko_particle::topic(&rep.id)
         );
     }
     let working: Vec<&str> = cfgs

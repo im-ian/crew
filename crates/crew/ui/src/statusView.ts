@@ -26,20 +26,19 @@ export function statusView(
   agent: AgentInfo | null | undefined,
   now: number,
   t: TFn,
-  locale = "ko",
 ): StatusView | null {
   if (!agent) return null;
   if (showsWatch(agent)) return { tone: "watching", text: watchLabel(agent, now, t) };
-  return wordFor(agent, t, locale);
+  return wordFor(agent, t);
 }
 
 /**
  * One short word for a row in a list: idle reads as such, and a watch drops
  * what it watches, which the bot's own header still shows.
  */
-export function briefStatus(agent: AgentInfo, t: TFn, locale = "ko"): StatusView {
+export function briefStatus(agent: AgentInfo, t: TFn): StatusView {
   if (showsWatch(agent)) return { tone: "watching", text: t("header.statusWatchingNew") };
-  return wordFor(agent, t, locale) ?? { tone: "idle", text: t("header.statusIdle") };
+  return wordFor(agent, t) ?? { tone: "idle", text: t("header.statusIdle") };
 }
 
 /**
@@ -147,7 +146,7 @@ export function collapsedGroupMark(
   return { tone: attention > 0 ? "blocked" : "working", working, attention };
 }
 
-function wordFor(agent: AgentInfo, t: TFn, locale: string): StatusView | null {
+function wordFor(agent: AgentInfo, t: TFn): StatusView | null {
   if (agent.remote && agent.asking) return { tone: "blocked", text: t("header.statusOwner") };
   if (agent.status === "working") return { tone: "working", text: t("header.statusWorking") };
   if (agent.status === "blocked") return { tone: "blocked", text: t("header.statusBlocked") };
@@ -157,7 +156,7 @@ function wordFor(agent: AgentInfo, t: TFn, locale: string): StatusView | null {
   const asleep = asleepOf(agent);
   if (asleep) return { tone: "asleep", text: asleepLine(asleep, t) };
   const covered = coveredOf(agent);
-  if (covered) return { tone: "covered", text: coveredLine(covered, t, locale) };
+  if (covered) return { tone: "covered", text: coveredLine(covered, t) };
   if (restingOn(agent).length) return { tone: "waiting", text: t("header.statusWaiting") };
   return null;
 }
