@@ -50,6 +50,7 @@ export function ArchivedGroups({ groups, onRestore, onDelete }: Props) {
                       <Avatar
                         key={b.id}
                         as="span"
+                        noTrack
                         className="archived-face"
                         id={b.id}
                         name={b.name}
