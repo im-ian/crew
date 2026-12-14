@@ -743,6 +743,19 @@ export function Clipboard(props: Props) {
   );
 }
 
+/** Lucide `list-todo`: the work a teammate just handed this bot. */
+export function ListTodo(props: Props) {
+  return (
+    <Icon {...props}>
+      <rect x="3" y="5" width="6" height="6" rx="1" />
+      <path d="m3 17 2 2 4-4" />
+      <path d="M13 6h8" />
+      <path d="M13 12h8" />
+      <path d="M13 18h8" />
+    </Icon>
+  );
+}
+
 export function Clock(props: Props) {
   return (
     <Icon {...props}>

@@ -1733,6 +1733,21 @@ button.avatar {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.agent-preview.task-line {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.agent-preview.task-line span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-preview.task-line svg {
+  flex: none;
+  color: var(--faint);
+}
 /* Only drawn when a name repeats, so it has to read as a tag on the name
    rather than part of it. */
 /* `#2`, not a pill with a bare digit: the row already carries an unread dot,
@@ -6069,6 +6084,16 @@ html.peek-resizing .peek-resize::after {
   min-width: 0;
   margin-top: 0;
 }
+.lead-task {
+  display: block;
+  min-width: 0;
+  margin-top: 2px;
+  color: var(--faint);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .file-state {
   margin: 0;
   padding: var(--space-16);
@@ -6825,6 +6850,15 @@ html[data-theme="light"] .file-src span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.mention-task {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--faint);
+  font-size: var(--text-sm);
 }
 /* A skill's one line about itself, quiet beside its name; the name keeps its room. */
 .mention-item .skill-about {

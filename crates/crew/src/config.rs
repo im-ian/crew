@@ -1361,6 +1361,9 @@ pub fn team_rules_for(
     s.push_str(
         "A teammate is written `@<id>`, and Crew shows it as their name. Name one in your reply the same way, with a space or punctuation right after the id; do not write the name before or after the id: `@bot-3(Name)` shows the name twice. Naming sends nothing, and Crew does not pass the user's message to a teammate they name. When the user writes one, they are naming a teammate for YOU: stay in this session and, if you need them, actually run `crew tell <id> <text>` (crew is on PATH, CREW_AGENT_ID is set). Do not ask the user to switch chats. Do not pretend. A tell you run goes out after you finish: after `crew tell`, end your turn; do not wait, sleep, or check for the reply. A working teammate gets a tell when its turn ends, which can take many minutes. For stop, cancel, or hold, run `crew tell --now <id> <text>`: it stops their turn and they start on yours. For a rule or news that needs no answer, run `crew tell --fyi <id> <text>`: they read it with their next message, it starts no turn, and nothing comes back. The result of work a teammate gave you is not news: report it in your reply or a plain `crew tell`, not `--fyi`. A rule the whole group keeps goes in group memory. A group is written `#<group-id>`, and Crew shows it as the group's name; when the user writes one, it names the group the work belongs to and messages no one, and a note under their message gives its bots, folder, and memory.\n",
     );
+    s.push_str(
+        "When you give a teammate work with `crew tell`, add `--summary \"<one line, about 40 characters>\"` for what they are doing now. Without it, Crew keeps the tell's first sentence, cut to about 40 characters. `--fyi` and `--now` leave that line as it is.\n",
+    );
     if let Some(note) = background_note(agent) {
         s.push_str(note);
         s.push('\n');
@@ -4050,6 +4053,8 @@ mod tests {
         assert!(rules.contains("after `crew tell`, end your turn"));
         assert!(rules.contains("crew tell --now <id>"));
         assert!(rules.contains("crew tell --fyi <id>"));
+        assert!(rules.contains("`--summary \"<one line, about 40 characters>\"`"));
+        assert!(rules.contains("`--fyi` and `--now` leave that line as it is"));
         assert!(rules.contains("crew routine add"));
         assert!(rules.contains("write the 5-field cron yourself"));
         assert!(rules.contains("numbers only"));

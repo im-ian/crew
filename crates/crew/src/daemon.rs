@@ -5496,6 +5496,10 @@ struct AgentWaits {
     /// to look at it (`restart_watch_wake`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     watch: Option<SavedWatch>,
+    /// One line for the work a teammate just handed this bot. A restart keeps
+    /// it. It goes when the result handoff is out and nothing else is waiting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -5617,7 +5621,8 @@ fn update_waits(id: &str, edit: impl FnOnce(&mut AgentWaits)) {
         && saved.tells.is_empty()
         && saved.turn.is_none()
         && saved.fyis.is_empty()
-        && saved.watch.is_none();
+        && saved.watch.is_none()
+        && saved.task.is_none();
     if empty {
         let _ = fs::remove_file(&path);
         return;
@@ -5628,6 +5633,118 @@ fn update_waits(id: &str, edit: impl FnOnce(&mut AgentWaits)) {
     if let Ok(bytes) = serde_json::to_vec(&saved) {
         let _ = paths::write_atomic(&path, &bytes);
     }
+}
+
+/// The waits file of `id`, so two homes in tests do not share one cache entry.
+fn task_cache_key(id: &str) -> String {
+    paths::waits_path(id).to_string_lossy().into_owned()
+}
+
+fn task_cache() -> &'static Mutex<HashMap<String, Option<String>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The line kept for `id`. The list is read often, so a miss is the only
+/// time this touches the disk. A restart starts with an empty cache.
+fn task_of(id: &str) -> Option<String> {
+    let key = task_cache_key(id);
+    if let Some(hit) = task_cache().lock().ok().and_then(|cache| cache.get(&key).cloned()) {
+        return hit;
+    }
+    let task = load_waits(id).task.filter(|line| !line.is_empty());
+    if let Ok(mut cache) = task_cache().lock() {
+        return cache.entry(key).or_insert(task).clone();
+    }
+    task
+}
+
+fn note_task(id: &str, line: &str) {
+    let line = line.trim();
+    if line.is_empty() {
+        return;
+    }
+    update_waits(id, |saved| saved.task = Some(line.to_string()));
+    if let Ok(mut cache) = task_cache().lock() {
+        cache.insert(task_cache_key(id), Some(line.to_string()));
+    }
+}
+
+fn clear_task(id: &str) {
+    update_waits(id, |saved| saved.task = None);
+    if let Ok(mut cache) = task_cache().lock() {
+        cache.insert(task_cache_key(id), None);
+    }
+}
+
+#[cfg(test)]
+fn forget_cached_task(id: &str) {
+    if let Ok(mut cache) = task_cache().lock() {
+        cache.remove(&task_cache_key(id));
+    }
+}
+
+/// One line, at most 40 characters. `explicit` wins when it has text.
+/// Otherwise the first sentence of `body`, cut at `.` `!` `?` `。` `！` `？`
+/// or a newline, before the spaces are folded.
+fn task_line(explicit: Option<&str>, body: &str) -> Option<String> {
+    let source = match explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(line) => line.to_string(),
+        None => first_sentence(body)?,
+    };
+    let line = source.split_whitespace().collect::<Vec<_>>().join(" ");
+    let clipped: String = line.chars().take(40).collect();
+    let clipped = clipped.trim().to_string();
+    if clipped.is_empty() { None } else { Some(clipped) }
+}
+
+fn first_sentence(body: &str) -> Option<String> {
+    let body = body.trim();
+    if body.is_empty() {
+        return None;
+    }
+    let Some(i) = body.find(['.', '!', '?', '。', '！', '？', '\n']) else {
+        return Some(body.to_string());
+    };
+    let ch = body[i..].chars().next()?;
+    let sentence = if ch == '\n' {
+        &body[..i]
+    } else {
+        &body[..i + ch.len_utf8()]
+    };
+    let sentence = sentence.trim();
+    if sentence.is_empty() { None } else { Some(sentence.to_string()) }
+}
+
+/// What a tell stores. `--now` and `--fyi` change nothing, so None means
+/// leave the saved line alone.
+fn assigned_summary(now: bool, fyi: bool, explicit: Option<&str>, body: &str) -> Option<String> {
+    if now || fyi {
+        return None;
+    }
+    task_line(explicit, body)
+}
+
+/// A result handoff drops the line only when this bot is not still at work
+/// and nothing newer is waiting on it.
+fn drop_task_after_reply(progress: bool, busy: bool) -> bool {
+    !progress && !busy
+}
+
+/// A tell that has not started yet: in the inbox, parked or saved, or still
+/// behind the sender's turn. The sender's queue is keyed by the sender, and
+/// the job names who it is for.
+fn task_queued(id: &str) -> bool {
+    if !inbox_is_empty(id) {
+        return true;
+    }
+    if serial_board().lock().ok().is_some_and(|board| {
+        board.queues.values().any(|q| q.iter().any(|job| job.to == id))
+    }) {
+        return true;
+    }
+    let saved = load_waits(id);
+    !saved.tells.is_empty() || !saved.parked.is_empty()
 }
 
 fn note_epoch(id: &str, epoch: u64) {
@@ -5887,6 +6004,9 @@ fn release_boot_tells() {
 }
 
 fn drop_waits(id: &str) {
+    if let Ok(mut cache) = task_cache().lock() {
+        cache.remove(&task_cache_key(id));
+    }
     let _ = fs::remove_file(paths::waits_path(id));
     if let Ok(mut map) = recovered_tells().lock() {
         map.remove(id);
@@ -6788,7 +6908,9 @@ fn authorize(caller: &crate::caller::Caller, req: Request) -> Result<Request, St
         Request::SecretRun { tool, args, cwd, with, user, .. } => Request::SecretRun { agent: me, tool, args, cwd, with, user },
         Request::SecretList { .. } => Request::SecretList { agent: Some(me) },
         Request::SecretForget { name, scope, .. } => Request::SecretForget { name, agent: Some(me), scope },
-        Request::Tell { to, text, now, fyi, .. } => Request::Tell { from: me, to, text, now, fyi },
+        Request::Tell { to, text, now, fyi, summary, .. } => {
+            Request::Tell { from: me, to, text, now, fyi, summary }
+        }
         Request::Ask { agent: _, question, options, inputs, input_specs, hint, multi, more, images, recommended, title, about, optional, option_fields } => {
             Request::Ask { agent: me, question, options, inputs, input_specs, hint, multi, more, images, recommended, title, about, optional, option_fields }
         }
@@ -7427,22 +7549,37 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             text,
             now,
             fyi,
-        } => match if fyi {
-            tell_fyi(&from, &to, &text)
-        } else {
-            tell_with(&from, &to, &text, now)
-        } {
-            Ok(note) => vec![Event::Told {
-                from: from_id(&from),
-                to,
-                now,
-                fyi,
-                note,
-            }],
-            Err(err) => vec![Event::Error {
-                message: err.to_string(),
-            }],
-        },
+            summary,
+        } => {
+            let result = if fyi {
+                tell_fyi(&from, &to, &text)
+            } else {
+                tell_with(&from, &to, &text, now)
+            };
+            // A normal tell, once it is accepted. `--now` and `--fyi` leave
+            // the line that is already there. A handoff Crew delivers itself
+            // goes through `tell_with` and does not come through here.
+            if result.is_ok() && !now && !fyi {
+                if let Some(line) = assigned_summary(false, false, summary.as_deref(), &text) {
+                    let id = to.trim();
+                    if known_agent(id) && crate::remote::split_id(id).is_none() {
+                        note_task(id, &line);
+                    }
+                }
+            }
+            match result {
+                Ok(note) => vec![Event::Told {
+                    from: from_id(&from),
+                    to,
+                    now,
+                    fyi,
+                    note,
+                }],
+                Err(err) => vec![Event::Error {
+                    message: err.to_string(),
+                }],
+            }
+        }
         Request::Input { agent, data } => match write_pty(&agent, &data, false) {
             Ok(()) => vec![Event::Ok],
             Err(err) => vec![Event::Error {
@@ -7768,6 +7905,7 @@ fn list_agents() -> Vec<AgentInfo> {
                 covered: None,
                 login: None,
                 held: Vec::new(),
+                task: None,
             }
         })
         .collect();
@@ -7796,6 +7934,7 @@ fn list_agents() -> Vec<AgentInfo> {
         a.awaiting = finish_waits(&a.id, &a.waiting_on);
         a.answered = a.awaiting && answers_while_waiting(&a.id);
         a.held = crate::held::of(&a.id);
+        a.task = task_of(&a.id);
     }
     mark_rests(&mut list);
     list.extend(crate::remote::agent_infos());
@@ -9538,11 +9677,19 @@ fn on_assistant_sealed(agent: &str, msg: &ChatMessage) {
             forget_failed_wait(&peer, agent);
             // Background work still running makes this a progress report. The
             // result comes in the reply the work brings.
-            let row = if working_in_background(agent) {
+            let progress = working_in_background(agent);
+            let row = if progress {
                 crate::transcript::push_progress(&peer, agent, &text)
             } else {
                 crate::transcript::push_handoff(&peer, agent, &text)
             };
+            // A progress report is not the result, and a tell still waiting
+            // (in the inbox, on disk, or behind the sender's turn) is newer
+            // work. Either one keeps the line. The turn record itself is
+            // still here at this moment, so it is not what decides.
+            if drop_task_after_reply(progress, task_queued(agent)) {
+                clear_task(agent);
+            }
             // This turn already ran `crew tell` to that bot. The tell is its
             // report; the reply stays in the chat as a record, and goes into
             // no prompt and wakes no one.
@@ -9787,6 +9934,36 @@ fn wake_asker_inner(id: &str) {
 mod daemon_tests {
     use super::*;
 
+    #[test]
+    fn a_tell_summary_is_one_line_and_a_result_clears_it() {
+        assert_eq!(task_line(Some("  카드가\n보이게  "), "본문").as_deref(), Some("카드가 보이게"));
+        assert_eq!(task_line(Some("   "), "자동 요약.").as_deref(), Some("자동 요약."));
+        assert_eq!(task_line(None, "첫 줄입니다\n둘째 줄은 빼요").as_deref(), Some("첫 줄입니다"));
+        assert_eq!(task_line(None, "한 문장. 그 다음").as_deref(), Some("한 문장."));
+        assert_eq!(task_line(None, "될까？ 다음").as_deref(), Some("될까？"));
+        let long: String = "가".repeat(41);
+        let clipped = task_line(Some(&long), "ignored").unwrap();
+        assert_eq!(clipped.chars().count(), 40);
+        assert!(task_line(None, "   \n  ").is_none());
+        assert!(assigned_summary(true, false, Some("긴급"), "본문").is_none());
+        assert!(assigned_summary(false, true, Some("메모"), "본문").is_none());
+        assert_eq!(assigned_summary(false, false, None, "일을 맡겨요").as_deref(), Some("일을 맡겨요"));
+        assert!(!drop_task_after_reply(true, false), "a progress report keeps the line");
+        assert!(!drop_task_after_reply(false, true), "work still waiting keeps the line");
+        assert!(drop_task_after_reply(false, false));
+
+        paths::testing::with_home("task-sum", || {
+            let id = "task-bot";
+            note_task(id, "접기");
+            assert!(paths::waits_path(id).is_file(), "a task alone keeps the waits file");
+            forget_cached_task(id);
+            assert_eq!(task_of(id).as_deref(), Some("접기"), "a restart reads the line back");
+            clear_task(id);
+            assert!(task_of(id).is_none());
+            assert!(!paths::waits_path(id).exists(), "clearing the only field removes the file");
+        });
+    }
+
     /// A bot's request is its own whatever it names; Settings are the
     /// window's; a process away from its bot only reads; a terminal speaks
     /// for the user but cannot change Settings, and can still stop Crew.
@@ -9823,12 +10000,13 @@ mod daemon_tests {
         assert_eq!(agent, "bot-a");
         let Ok(Request::SecretList { agent }) = authorize(&bot, Request::SecretList { agent: None }) else { panic!() };
         assert_eq!(agent.as_deref(), Some("bot-a"));
-        let Ok(Request::Tell { from, .. }) =
-            authorize(&bot, Request::Tell { from: String::new(), to: "bot-b".into(), text: "hi".into(), now: false, fyi: false })
+        let Ok(Request::Tell { from, summary, .. }) =
+            authorize(&bot, Request::Tell { from: String::new(), to: "bot-b".into(), text: "hi".into(), now: false, fyi: false, summary: Some("fold the card".into()) })
         else {
             panic!()
         };
         assert_eq!(from, "bot-a", "not the user, and not another bot");
+        assert_eq!(summary.as_deref(), Some("fold the card"), "a tell keeps its summary");
         let Ok(Request::Reconnect { agent }) = authorize(&bot, Request::Reconnect { agent: "bot-b".into() }) else {
             panic!("a bot starts its own CLI again");
         };
@@ -9846,14 +10024,14 @@ mod daemon_tests {
         // A terminal is the user: as it says, and it can stop Crew.
         let Ok(Request::Tell { from, .. }) = authorize(
             &Caller::Terminal,
-            Request::Tell { from: String::new(), to: "bot-b".into(), text: "hi".into(), now: false, fyi: false },
+            Request::Tell { from: String::new(), to: "bot-b".into(), text: "hi".into(), now: false, fyi: false, summary: None },
         ) else {
             panic!()
         };
         assert_eq!(from, "");
         assert!(authorize(&Caller::Terminal, Request::Shutdown).is_ok());
         // Away from its bot: nothing but reading.
-        assert!(authorize(&Caller::Escaped, Request::Tell { from: "bot-a".into(), to: "bot-b".into(), text: "x".into(), now: false, fyi: false }).is_err());
+        assert!(authorize(&Caller::Escaped, Request::Tell { from: "bot-a".into(), to: "bot-b".into(), text: "x".into(), now: false, fyi: false, summary: None }).is_err());
         assert!(authorize(&Caller::Escaped, Request::Shutdown).is_err());
     }
 
@@ -13114,7 +13292,7 @@ fi"#,
 
             // A teammate's tell holding it reaches the bot masked.
             dispatch(
-                Request::Tell { from: "user".into(), to: bot.clone(), text: format!("use {value} and {login}"), now: false, fyi: false },
+                Request::Tell { from: "user".into(), to: bot.clone(), text: format!("use {value} and {login}"), now: false, fyi: false, summary: None },
                 &shutdown,
             );
             eventually(Duration::from_secs(10), "the tell's turn", || {

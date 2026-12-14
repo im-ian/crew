@@ -95,6 +95,7 @@ function GroupBotRow({
     () => mentionRuns(bot.preview || "", agents, labelGroups),
     [bot.preview, agents, labelGroups],
   );
+  const task = (bot.task || "").trim();
   return (
     <button
       type="button"
@@ -128,22 +129,28 @@ function GroupBotRow({
             </time>
           ) : null}
         </div>
-        <div className="lead-row-line">
-          <span
-            className={"head-status is-" + status.tone}
-            title={statusText !== status.text ? statusText : undefined}
-          >
-            <span className="head-status-text">{statusText}</span>
-          </span>
-          {bot.preview ? (
-            <span className="agent-preview lead-row-preview">
-              {/* The preview is this bot's chat, so its group is the one left off. */}
-              <BotLabelProvider viewer={bot.id}>
-                <MentionRunsView runs={runs} />
-              </BotLabelProvider>
+        {task ? (
+          <div className="lead-task" title={task}>
+            {task}
+          </div>
+        ) : (
+          <div className="lead-row-line">
+            <span
+              className={"head-status is-" + status.tone}
+              title={statusText !== status.text ? statusText : undefined}
+            >
+              <span className="head-status-text">{statusText}</span>
             </span>
-          ) : null}
-        </div>
+            {bot.preview ? (
+              <span className="agent-preview lead-row-preview">
+                {/* The preview is this bot's chat, so its group is the one left off. */}
+                <BotLabelProvider viewer={bot.id}>
+                  <MentionRunsView runs={runs} />
+                </BotLabelProvider>
+              </span>
+            ) : null}
+          </div>
+        )}
       </div>
     </button>
   );

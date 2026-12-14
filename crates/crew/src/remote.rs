@@ -2545,6 +2545,7 @@ pub fn agent_infos() -> Vec<AgentInfo> {
                 covered: None,
                 login: None,
                 held: Vec::new(),
+                task: None,
             });
         }
     }

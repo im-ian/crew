@@ -104,6 +104,10 @@ enum Cmd {
         /// no answer comes back. For a rule or news that needs no reply
         #[arg(long)]
         fyi: bool,
+        /// One line, about 40 characters, for what they are doing now. Put it
+        /// before the message. Without it, Crew keeps the tell's first sentence
+        #[arg(long)]
+        summary: Option<String>,
         /// Message. Read from stdin when left out, so a heredoc works too
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         message: Vec<String>,
@@ -712,8 +716,9 @@ fn run() -> anyhow::Result<()> {
             from,
             now,
             fyi,
+            summary,
             message,
-        }) => run_tell(to, from, now, fyi, message),
+        }) => run_tell(to, from, now, fyi, summary, message),
         Some(Cmd::Show { path, agent }) => run_show(path, agent),
         Some(Cmd::Reconnect { agent }) => run_reconnect(agent),
         Some(Cmd::Secret(cmd)) => run_secret(cmd),
@@ -2114,6 +2119,7 @@ fn run_tell(
     from: Option<String>,
     now: bool,
     fyi: bool,
+    summary: Option<String>,
     message: Vec<String>,
 ) -> anyhow::Result<()> {
     connect_for_tell()?;
@@ -2129,12 +2135,17 @@ fn run_tell(
     if text.trim().is_empty() {
         anyhow::bail!("tell needs a message");
     }
+    let summary = summary.and_then(|s| {
+        let s = s.trim().to_string();
+        (!s.is_empty()).then_some(s)
+    });
     client::print_event(client::rpc(Request::Tell {
         from,
         to,
         text,
         now,
         fyi,
+        summary,
     })?)
 }
 

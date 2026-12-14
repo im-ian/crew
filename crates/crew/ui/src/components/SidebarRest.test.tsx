@@ -88,3 +88,43 @@ describe("a sidebar row for a bot out of its AI's plan", () => {
     expect(r.getAttribute("aria-label")).toContain("잠듦 · grok 한도");
   });
 });
+
+describe("a sidebar row shows the work a teammate handed over", () => {
+  const task = "입력칸을 한 줄로 접고 카드가 가리지 않게";
+
+  it("replaces the last message while the bot is working, and names it on the row", () => {
+    const r = row(bot({ status: "working", task }));
+    const line = r.querySelector(".agent-preview.task-line");
+    expect(line?.textContent).toBe(task);
+    expect(line?.getAttribute("title")).toBe(task);
+    expect(line?.querySelector("svg")).not.toBeNull();
+    expect(r.textContent).not.toContain("PR 올렸어요");
+  });
+
+  it("names the work on a folded rail, where the line is hidden", () => {
+    const r = row(bot({ status: "working", task }), "PR 올렸어요", { compact: true });
+    expect(r.getAttribute("aria-label")).toContain(task);
+  });
+
+  it("does the same while a turn is blocked", () => {
+    const blocked = row(bot({ status: "blocked", task }));
+    expect(blocked.querySelector(".task-line")?.textContent).toBe(task);
+  });
+
+  it("does the same while background work is still running", () => {
+    const watching = row(bot({ status: "idle", task, watch: [{ what: "CI", since: 1 }] }));
+    expect(watching.querySelector(".task-line")?.textContent).toBe(task);
+  });
+
+  it("keeps the last message once the bot is idle", () => {
+    const idle = row(bot({ task }));
+    expect(idle.querySelector(".task-line")).toBeNull();
+    expect(idle.querySelector(".agent-preview")?.textContent).toBe("PR 올렸어요");
+  });
+
+  it("keeps the reason when the bot is asleep, even if a line was saved", () => {
+    const asleep = row(bot({ task, asleep: { cli: "grok" } }));
+    expect(asleep.querySelector(".task-line")).toBeNull();
+    expect(asleep.querySelector(".agent-preview")?.textContent).toContain("잠듦");
+  });
+});

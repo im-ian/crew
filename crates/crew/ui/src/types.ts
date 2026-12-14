@@ -143,6 +143,11 @@ export type AgentInfo = {
   role?: string | null;
   routines: Routine[];
   preview?: string | null;
+  /**
+   * One line for the work a teammate just handed this bot (`crew tell --summary`).
+   * About 40 characters. Gone once that result is in and nothing else is running.
+   */
+  task?: string | null;
   last_ts?: number;
   /** Unknown command that chats. A terminal stub leaves this unset. */
   headless?: boolean;
