@@ -31,6 +31,12 @@ type Props = {
    * aside instead of looking around, and does not follow the caret.
    */
   waiting?: boolean;
+  /**
+   * A chip or other small face. It never follows the pointer or the caret,
+   * and it does not subscribe to pointer, scroll, or resize. The chat header
+   * is 22px and still tracks, so the drawn size cannot decide this.
+   */
+  noTrack?: boolean;
 };
 
 // The outline, size and eyes of every shape come from crew-avatar.
@@ -271,6 +277,7 @@ export function BotFace({
   signal = null,
   lookAt = null,
   waiting = false,
+  noTrack = false,
 }: Props) {
   const eyes = eyesAt(shape);
   const glow = useAfterglow(status, signal);
@@ -335,6 +342,7 @@ export function BotFace({
     if (!svg) return;
     if (live) svg.style.setProperty("--avatar-phase", String(avatarPhase(id)));
     else svg.style.removeProperty("--avatar-phase");
+    if (noTrack) return;
     const follow =
       !pointerRef.current &&
       !!lookAt &&
@@ -356,7 +364,7 @@ export function BotFace({
   });
 
   useEffect(() => {
-    if (!lookAt || status !== "idle" || held) return;
+    if (noTrack || !lookAt || status !== "idle" || held) return;
     const refresh = () => {
       const svg = svgRef.current;
       const point = lookRef.current;
@@ -376,7 +384,7 @@ export function BotFace({
       window.removeEventListener("scroll", refresh, true);
       window.removeEventListener("resize", refresh);
     };
-  }, [lookAt, status, shape, held]);
+  }, [noTrack, lookAt, status, shape, held]);
 
   useEffect(() => {
     if (mode !== "return") return;
@@ -466,7 +474,7 @@ export function BotFace({
     "avatar-face",
     live ? `is-${live}` : "",
     live === "working" && look ? `look-${look}` : "",
-    mode === "track" ? "is-tracking" : "",
+    !noTrack && mode === "track" ? "is-tracking" : "",
     mode === "return" ? "is-gaze-return" : "",
     className,
   ]
@@ -482,9 +490,9 @@ export function BotFace({
       aria-hidden={title ? undefined : true}
       role={title ? "img" : undefined}
       overflow="visible"
-      onPointerEnter={onPointerMove}
-      onPointerMove={onPointerMove}
-      onPointerLeave={onPointerLeave}
+      onPointerEnter={noTrack ? undefined : onPointerMove}
+      onPointerMove={noTrack ? undefined : onPointerMove}
+      onPointerLeave={noTrack ? undefined : onPointerLeave}
     >
       {title ? <title>{title}</title> : null}
       <g transform={shapeFit(shape, defOf(shape).ink)}>
