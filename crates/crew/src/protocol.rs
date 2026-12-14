@@ -542,6 +542,10 @@ pub enum Request {
         others: Vec<String>,
         #[serde(default)]
         closed: bool,
+        /// With `closed`: set aside for a message the user sends past the
+        /// card ("send anyway"), not a cancel of what it asked.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        set_aside: bool,
         /// Photos the user attached to each question's answer: paths `save_upload`
         /// gave, or files dropped from Finder. Ignored when `closed`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1307,6 +1311,10 @@ pub struct ChoiceCard {
     /// tools): no bot is handed it or answers it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub crew_only: bool,
+    /// The user closed it, which cancels what it asked. Not set when the bot
+    /// took it back, its turn was stopped, or a message was sent past it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub closed_by_user: bool,
 }
 
 /// A handed card sent back by the bot it went to.
@@ -2141,6 +2149,7 @@ mod tests {
             values: vec![vec!["id".into(), "pw".into()]],
             others: Vec::new(),
             closed: false,
+            set_aside: false,
             attachments: Vec::new(),
             attachment_names: Vec::new(),
         };

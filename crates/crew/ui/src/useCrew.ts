@@ -1454,6 +1454,7 @@ export function useCrew() {
     others: string[],
     closed: boolean,
     attachments: AnswerAttach[][] = [],
+    setAside = false,
   ) {
     try {
       await api.answerChoice({
@@ -1464,6 +1465,7 @@ export function useCrew() {
         others,
         closed,
         attachments,
+        setAside,
       });
       await refreshList();
       await refreshMessages();

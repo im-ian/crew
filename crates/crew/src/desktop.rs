@@ -306,6 +306,7 @@ pub(crate) fn answer_choice(
     message_id: String,
     answers: Vec<Vec<String>>,
     closed: bool,
+    set_aside: Option<bool>,
     values: Option<Vec<Vec<String>>>,
     others: Option<Vec<String>>,
     attachments: Option<Vec<Vec<String>>>,
@@ -318,6 +319,7 @@ pub(crate) fn answer_choice(
         values: values.unwrap_or_default(),
         others: others.unwrap_or_default(),
         closed,
+        set_aside: set_aside.unwrap_or(false),
         attachments: attachments.unwrap_or_default(),
         attachment_names: attachment_names.unwrap_or_default(),
     }) {
