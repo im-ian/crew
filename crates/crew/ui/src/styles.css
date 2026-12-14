@@ -4591,58 +4591,55 @@ button.choice-option:active:not(:disabled) .choice-badge {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* One sentence, "설계자, 개발자와 대화했어요": names and words run in a row and
+   wrap to the next line, so every chip stays on screen. A chip never parts
+   from the comma or particle after it. */
 .note-run-list {
-  display: inline-flex;
-  flex-direction: column;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   align-items: center;
+  column-gap: var(--space-6);
+  row-gap: var(--space-2);
   max-width: 100%;
   min-width: 0;
-}
-/* Several bots: the phrase, then one chip per bot under it. The chips share
-   one width so their faces line up and the counts sit in one column. */
-.note-run-list.is-stacked {
-  align-items: stretch;
-  gap: var(--space-2);
-}
-.note-run-label {
-  align-self: center;
-  margin-bottom: var(--space-2);
   color: var(--muted);
   font-size: var(--text-md);
+  line-height: 1.2;
+}
+.note-run-item {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  white-space: nowrap;
+}
+.note-run-word {
+  flex: none;
+}
+.note-run-word.is-before {
+  margin-right: var(--space-2);
+}
+/* The comma and the particle sit against the name, inside the chip's padding. */
+.note-run-head + .note-run-word {
+  margin-left: calc(-1 * var(--space-2));
 }
 .note-run-head {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-6);
   min-width: 0;
   max-width: 100%;
   border: 0;
   border-radius: var(--radius-pill);
   background: none;
-  padding: var(--space-2) var(--space-8);
+  padding: var(--space-2) var(--space-4);
   color: var(--muted);
   font: inherit;
-  font-size: var(--text-md);
-  line-height: 1.2;
   cursor: pointer;
 }
 .note-run-head:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--ink) 40%, transparent);
   outline-offset: 2px;
-}
-.is-stacked > .note-run-head {
-  justify-content: flex-start;
-  padding: var(--space-4) var(--space-10) var(--space-4) var(--space-8);
-}
-/* The count follows the name here, at the chip's right edge. */
-.is-stacked .note-run-count {
-  order: 1;
-  margin-left: auto;
-  padding-left: var(--space-10);
-  font-variant-numeric: tabular-nums;
-}
-.note-run-count {
-  white-space: nowrap;
 }
 .who-label {
   display: inline-flex;
