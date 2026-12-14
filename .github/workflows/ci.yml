@@ -5,9 +5,12 @@ on:
   push:
     branches: [main]
 
+# A new commit on main used to cancel the run already going, so a burst of
+# merges left the Rust check unfinished. Pull requests still cancel their
+# own previous run. A main push waits its turn.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
