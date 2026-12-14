@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, type RefObject } from "react";
+import { isAway } from "./away";
 
 /**
  * The hoop a working bot's satellites ride. `rot` turns the plane (degrees), `k`
@@ -9,7 +10,7 @@ export type OrbitRoll = { rot: number; k: number; r: number };
 
 /**
  * The hoop at rest, the way it is drawn before the first roll and without motion.
- * Keep it in step with the `--orbit-*` initial values in styles.css.
+ * Keep it in step with the `--orbit-*` var() fallbacks in styles.css.
  */
 export const ORBIT_REST: OrbitRoll = { rot: 0, k: 0.42, r: 0.15 };
 
@@ -29,6 +30,25 @@ export function nextRollMs(rand: () => number = Math.random): number {
   return Math.round(between(rand, 2400, 4600));
 }
 
+/**
+ * The easing a bead's stretch takes while its hoop's flatness glides `from` one k
+ * `to` another on ease-in-out. The stretch is 1/k, so easing it like the hoop would
+ * draw the bead out of round in between; these stops keep stretch times k constant.
+ */
+export function counterEase(from: number, to: number): string {
+  const stops: string[] = [];
+  for (let i = 0; i <= 16; i++) {
+    // ease-in-out is cubic-bezier(0.42, 0, 0.58, 1): x is the time, y the progress.
+    const t = i / 16;
+    const u = 1 - t;
+    const x = 3 * u * u * t * 0.42 + 3 * u * t * t * 0.58 + t * t * t;
+    const y = 3 * u * t * t + t * t * t;
+    const eased = (y * to) / (from + (to - from) * y);
+    stops.push(`${+eased.toFixed(4)} ${+(x * 100).toFixed(2)}%`);
+  }
+  return `linear(${stops.join(", ")})`;
+}
+
 type Target = { style: { setProperty(name: string, value: string): void } };
 type Key = string | symbol;
 type Shared = { roll: OrbitRoll; els: Set<Target>; timer: ReturnType<typeof setTimeout> | null };
@@ -38,7 +58,8 @@ type Shared = { roll: OrbitRoll; els: Set<Target>; timer: ReturnType<typeof setT
 // the CSS glides each face to the new roll.
 const shared = new Map<Key, Shared>();
 
-function write(el: Target, roll: OrbitRoll) {
+function write(el: Target, roll: OrbitRoll, fromK = roll.k) {
+  el.style.setProperty("--orbit-counter-ease", counterEase(fromK, roll.k));
   el.style.setProperty("--orbit-rot", `${roll.rot}deg`);
   el.style.setProperty("--orbit-k", String(roll.k));
   el.style.setProperty("--orbit-r", String(roll.r));
@@ -68,8 +89,12 @@ export function attachOrbit(
     shared.set(key, s);
     const hold = s;
     const tick = () => {
-      hold.roll = pick(rand);
-      for (const e of hold.els) write(e, hold.roll);
+      // Nobody is looking: the hoop stays where it is until someone is.
+      if (!isAway()) {
+        const fromK = hold.roll.k;
+        hold.roll = pick(rand);
+        for (const e of hold.els) write(e, hold.roll, fromK);
+      }
       hold.timer = setTimeout(tick, nextRollMs(rand));
     };
     hold.timer = setTimeout(tick, nextRollMs(rand));
@@ -100,13 +125,15 @@ export function useOrbitRoll(
     const el = ref.current;
     if (!active || !el) return;
     // A face that joins starts on the hoop the others are on, not gliding to it from rest.
-    el.style.transition = "none";
+    el.dataset.orbitJoin = "";
     const off = attachOrbit(key, el);
     void el.offsetWidth;
-    el.style.removeProperty("transition");
+    delete el.dataset.orbitJoin;
     return () => {
       off();
-      for (const name of ["--orbit-rot", "--orbit-k", "--orbit-r"]) el.style.removeProperty(name);
+      for (const name of ["--orbit-rot", "--orbit-k", "--orbit-r", "--orbit-counter-ease"]) {
+        el.style.removeProperty(name);
+      }
     };
   }, [active, key, ref]);
 }
