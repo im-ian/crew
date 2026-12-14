@@ -1,6 +1,7 @@
 import { api } from "./api";
 import { MAX_PHOTOS } from "./askImages";
 import { readFileData } from "./fileData";
+import { mediaSrc } from "./markdown";
 import { isWeb, UPLOAD_LIMIT, uploadFailure, webUpload } from "./web";
 
 /** A file attached to a question card's answer, waiting to be sent. */
@@ -60,7 +61,7 @@ export async function uploadAnswerFiles(
         path,
         image,
         size: file.size,
-        preview: image ? (data ?? URL.createObjectURL(file)) : undefined,
+        preview: image ? thumbSrc(file, data === null ? null : path) : undefined,
       });
     } catch (err) {
       const why = uploadFailure(err);
@@ -68,6 +69,21 @@ export async function uploadAnswerFiles(
     }
   }
   return { files: out, refused };
+}
+
+/**
+ * A picture's thumbnail: the file saved on this Mac, which a draft holds as an
+ * address alone, never the base64 read to send it. A phone (`saved` null) holds
+ * the file itself, and so does an SVG: a saved name has no extension to say it
+ * is one.
+ */
+export function thumbSrc(file: File, saved: string | null): string {
+  return saved && file.type !== "image/svg+xml" ? mediaSrc(saved) : URL.createObjectURL(file);
+}
+
+/** Lets go of the memory a taken-off file's thumbnail holds. */
+export function freePreview(preview: string | undefined): void {
+  if (preview?.startsWith("blob:")) URL.revokeObjectURL(preview);
 }
 
 /** Files a paste or a drop carries. */

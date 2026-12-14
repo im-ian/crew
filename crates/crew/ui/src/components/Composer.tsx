@@ -17,6 +17,7 @@ import { droppedAttaches, type PathKind } from "../dropAttach";
 import { ReplyQuote, quoteFrom } from "./ReplyQuote";
 import { isWeb, uploadFailure, webUpload } from "../web";
 import { readFileData } from "../fileData";
+import { thumbSrc } from "../answerFiles";
 import { fileExt, FILE_DROP } from "../answerFiles";
 import type { AskPick } from "./AskHoldDialog";
 import { enterAction, enterBreaksLine, enterHint, useEnterBreaksLine } from "../composerEnter";
@@ -35,7 +36,8 @@ import {
   typedHandle,
   type MentionQuery,
 } from "./mentionEditor";
-import { ArrowUp, CircleDot, Folder, Paperclip, Plus, StopSquare, X } from "../icons";
+import { ArrowUp, CircleDot, Folder, Paperclip, PenLine, Plus, StopSquare, X } from "../icons";
+import { DrawPad } from "./DrawPad";
 import { AttachPhotos } from "./AttachPhotos";
 
 export type ComposerHandle = {
@@ -143,6 +145,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   const [slashIdx, setSlashIdx] = useState(0);
   const [skills, setSkills] = useState<Skill[]>([]);
   const [attaches, setAttaches] = useState<Attach[]>([]);
+  const [drawing, setDrawing] = useState(false);
   const [plusOpen, setPlusOpen] = useState(false);
   const [plusSkills, setPlusSkills] = useState(false);
   const [reply, setReply] = useState<ReplyTarget | null>(null);
@@ -363,7 +366,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
           path,
           image,
           media,
-          preview: !shown ? undefined : image && data !== null ? data : URL.createObjectURL(file),
+          preview: !shown ? undefined : thumbSrc(file, image && data !== null ? path : null),
         });
       } catch (err) {
         failed.push(uploadMessage(file.name, err));
@@ -934,6 +937,19 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
                   <button
                     type="button"
                     role="menuitem"
+                    onClick={() => {
+                      closePlus();
+                      setDrawing(true);
+                    }}
+                  >
+                    <span className="plus-menu-icon" aria-hidden="true">
+                      <PenLine />
+                    </span>
+                    {t("composer.draw")}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
                     onClick={() => setPlusSkills(true)}
                   >
                     <span className="plus-menu-icon is-teach" aria-hidden="true">
@@ -962,6 +978,19 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
             <Plus />
           </button>
         </div>
+        {drawing ? (
+          <DrawPad
+            onCancel={() => {
+              setDrawing(false);
+              requestAnimationFrame(() => inputRef.current?.focus());
+            }}
+            onAttach={async (file) => {
+              setDrawing(false);
+              await attachFiles([file]);
+              requestAnimationFrame(() => inputRef.current?.focus());
+            }}
+          />
+        ) : null}
         <div
           ref={inputRef}
           className={"composer-input" + (empty ? " is-empty" : "")}

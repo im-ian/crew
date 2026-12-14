@@ -234,6 +234,10 @@ pub enum Request {
         need: Option<String>,
         #[serde(default)]
         since_ts: Option<u64>,
+        /// The `rev` of the page the asker holds. Rows that have not changed
+        /// since come back as `unchanged`, with no rows.
+        #[serde(default)]
+        rev: Option<String>,
     },
     AddAgent {
         id: String,
@@ -697,12 +701,18 @@ pub enum Event {
         text: String,
         state: String,
     },
-    /// `messages` are the chat's rows from index `start` of `total`.
+    /// `messages` are the chat's rows from index `start` of `total`. `rev`
+    /// names the rows as they are now; `unchanged` says they are the ones
+    /// the asker's `rev` named, and then no rows come.
     MessagesPage {
         agent: String,
         messages: Vec<ChatMessage>,
         start: usize,
         total: usize,
+        #[serde(default)]
+        rev: String,
+        #[serde(default)]
+        unchanged: bool,
     },
     Message {
         agent: String,
