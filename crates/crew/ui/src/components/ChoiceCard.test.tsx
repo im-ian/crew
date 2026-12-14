@@ -104,13 +104,14 @@ describe("closing a question card", () => {
     expect(onAnswer.mock.calls[0][5]).toBe("그냥 되돌려 줘");
   });
 
-  it("shows the title and the box with no line of explanation between them", () => {
+  it("shows one faint line under the title saying what the box is for", () => {
     open("close-0");
     const dialog = box()!.closest(".dialog")!;
     expect(dialog.querySelector("h3")?.textContent).toBe("카드 닫기");
-    expect(dialog.querySelector("p")).toBeNull();
-    expect(dialog.textContent).not.toContain("남긴 말은");
-    expect(box()!.previousElementSibling?.classList.contains("dialog-head")).toBe(true);
+    const sub = dialog.querySelector("p.close-card-sub");
+    expect(sub?.textContent).toBe("카드를 닫는 이유를 설명할 수 있어요.");
+    expect(sub?.previousElementSibling?.classList.contains("dialog-head")).toBe(true);
+    expect(box()!.previousElementSibling).toBe(sub);
   });
 
   it("closes with no words when left empty", () => {

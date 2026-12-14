@@ -87,6 +87,7 @@ export function CloseCardDialog({
       onContextMenu={stop}
     >
       <Modal open title={t("closeCard.title")} onClose={() => acts.current.cancel()} closeButton={false}>
+        <p className="close-card-sub">{t("closeCard.body")}</p>
         <textarea
           ref={box}
           className="textin close-card-note"
