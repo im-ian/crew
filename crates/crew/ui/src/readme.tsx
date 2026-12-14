@@ -247,13 +247,34 @@ localStorage.setItem("crew.theme", params.get("theme") === "light" ? "light" : "
 const mockFeedback = new Map<string, BotFeedback>([
   ["impl", {
     marks: [
-      { id: "m3", up: true, quote: "접힌 상태는 다시 열어도 남고, ⌘K나 →로 원래 폭에 펼쳐져요. 테스트 6개를 더했어요.", ts: at(8) },
-      { id: "old-1", up: false, reason: "너무 길어요 · 결론부터 짧게", quote: "세 가지 방법을 비교해 봤어요. 첫째는 캐시를 두는 거고, 둘째는 요청을 묶는 거고…", ts: at(60 * 26) },
+      { id: "m3", up: true, quote: "접힌 상태는 다시 열어도 남고, ⌘K나 →로 원래 폭에 펼쳐져요. 테스트 6개를 더했어요.", ts: at(8), lesson: "l1" },
+      { id: "old-1", up: false, reason: "너무 길어요 · 결론부터 짧게", quote: "세 가지 방법을 비교해 봤어요. 첫째는 캐시를 두는 거고, 둘째는 요청을 묶는 거고…", ts: at(60 * 26), lesson: "l2" },
       { id: "old-2", up: false, reason: "", quote: "앱을 열어서 확인해 볼게요.", ts: at(60 * 50) },
-      { id: "old-3", up: true, reason: "", quote: "다크·라이트, 데스크톱·휴대폰 캡처 남겼어요: ~/Documents/Personal/crew-previews/…", ts: at(60 * 72) },
+      { id: "old-3", up: true, reason: "", quote: "다크·라이트, 데스크톱·휴대폰 캡처 남겼어요: ~/Documents/Personal/crew-previews/…", ts: at(60 * 72), lesson: "l4" },
+      { id: "old-4", up: true, reason: "", quote: "테스트 1523개 통과했어요.", ts: at(60 * 96), lesson: "l6" },
+    ],
+    lessons: [
+      { id: "l1", keep: true, text: "작업 전에 한 줄로 계획을 말하고, 끝나면 PR 번호와 캡처 경로를 알린다", count: 5, last: at(60 * 20), pinned: true },
+      { id: "l2", keep: false, text: "결론보다 설명을 길게 쓰지 않는다. 결론 먼저, 3줄 안에", count: 3, last: at(60 * 26) },
+      { id: "l3", keep: false, text: "앱 창을 띄워 확인하지 않는다. 헤드리스로 캡처한다", count: 2, last: at(60 * 24 * 4), own: true },
+      { id: "l4", keep: true, text: "UI를 바꾸면 다크·라이트, 데스크톱·휴대폰 캡처를 함께 남긴다", count: 4, last: at(60 * 72) },
+      { id: "l5", keep: false, text: "물어보지 않고 릴리즈 단계를 진행하지 않는다", count: 1, last: at(60 * 24 * 17), dropped: true },
+      { id: "l6", keep: true, text: "테스트 수를 보고에 함께 적는다", count: 2, last: at(60 * 96) },
     ],
   }],
 ]);
+/** The lessons block as the daemon would write it, for the mock. */
+function mockReads(fb: BotFeedback): string {
+  const lines = (fb.lessons ?? []).filter((l) => !l.dropped && (l.own || l.pinned || !l.keep || l.count >= 3));
+  if (!lines.length) return "";
+  return ["# Feedback lessons", ...lines.map((l) => `- ${l.keep ? "Keep" : "Avoid"}: ${l.text} (×${l.count}${l.pinned ? ", pinned" : ""})`)].join("\n");
+}
+function mockLessons(agent: string, f: (ls: NonNullable<BotFeedback["lessons"]>) => NonNullable<BotFeedback["lessons"]>) {
+  const fb = mockFeedback.get(agent) ?? { marks: [] };
+  const next = { ...fb, lessons: f([...(fb.lessons ?? [])]) };
+  mockFeedback.set(agent, next);
+  return next;
+}
 const readMarks = { "agent:design": now, "agent:brief": now, "agent:impl": now };
 localStorage.setItem("crew.read", JSON.stringify(readMarks));
 localStorage.setItem("crew.locale", "ko");
@@ -306,6 +327,22 @@ mockIPC(
         mockFeedback.set(agent, next);
         return next;
       }
+      case "feedback_lesson_put": {
+        const text = String(a.text ?? "").slice(0, 80);
+        const keep = Boolean(a.keep);
+        return mockLessons(String(a.agent), (ls) =>
+          a.id
+            ? ls.map((l) => (l.id === a.id ? { ...l, text, keep, own: true } : l))
+            : [...ls, { id: `l${Date.now()}`, keep, text, count: 1, last: Date.now(), own: true }],
+        );
+      }
+      case "feedback_lesson_pin":
+        return mockLessons(String(a.agent), (ls) => ls.map((l) => (l.id === a.id ? { ...l, pinned: Boolean(a.pinned) } : l)));
+      case "feedback_lesson_remove":
+        return mockLessons(String(a.agent), (ls) => ls.filter((l) => l.id !== a.id));
+      case "feedback_lesson_restore":
+        return mockLessons(String(a.agent), (ls) => ls.map((l) => (l.id === a.id ? { ...l, dropped: false } : l)));
+      case "feedback_reads": return mockReads(mockFeedback.get(String(a.agent)) ?? { marks: [] });
       case "link_states": {
         const known: Record<string, { kind: string; state: string; title: string }> = {
           "https://github.com/acme/app/pull/128": { kind: "pr", state: "merged", title: "Fold the sidebar down to faces" },

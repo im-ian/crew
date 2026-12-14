@@ -256,4 +256,22 @@ describe("archive commands", () => {
       ["feedback_rate", { agent: "bot-a", id: "m1", up: null, reason: "", quote: "" }],
     ]);
   });
+
+  it("edits lessons by the daemon's names", async () => {
+    mocks.invoke.mockResolvedValue({ marks: [] });
+    await api.feedbackLessonPut("bot-a", null, "결론 먼저", false);
+    await api.feedbackLessonPut("bot-a", "l1", "결론 먼저, 3줄 안에", false);
+    await api.feedbackLessonPin("bot-a", "l1", true);
+    await api.feedbackLessonRemove("bot-a", "l1");
+    await api.feedbackLessonRestore("bot-a", "l2");
+    await api.feedbackReads("bot-a");
+    expect(mocks.invoke.mock.calls.slice(-6)).toEqual([
+      ["feedback_lesson_put", { agent: "bot-a", id: null, text: "결론 먼저", keep: false }],
+      ["feedback_lesson_put", { agent: "bot-a", id: "l1", text: "결론 먼저, 3줄 안에", keep: false }],
+      ["feedback_lesson_pin", { agent: "bot-a", id: "l1", pinned: true }],
+      ["feedback_lesson_remove", { agent: "bot-a", id: "l1" }],
+      ["feedback_lesson_restore", { agent: "bot-a", id: "l2" }],
+      ["feedback_reads", { agent: "bot-a" }],
+    ]);
+  });
 });

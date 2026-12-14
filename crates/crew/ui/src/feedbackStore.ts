@@ -127,3 +127,8 @@ export function resetFeedbackStore() {
   clearTimeout(undoTimer);
   emit();
 }
+
+/** Runs a lesson change in the daemon and keeps what it answers. */
+export async function changeLessons(agent: string, op: () => Promise<BotFeedback>) {
+  setBotFeedback(agent, await op());
+}
