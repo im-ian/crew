@@ -783,3 +783,89 @@ export function CircleX(props: Props) {
     </Icon>
   );
 }
+
+/** Lucide `pen-line`: the + menu's 그리기, opening the drawing pad. */
+export function PenLine(props: Props) {
+  return (
+    <Icon {...props}>
+      <path d="M13 21h8" />
+      <path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z" />
+    </Icon>
+  );
+}
+
+/** Lucide `highlighter`: the drawing pad's highlighter. */
+export function Highlighter(props: Props) {
+  return (
+    <Icon {...props}>
+      <path d="m9 11-6 6v3h9l3-3" />
+      <path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4" />
+    </Icon>
+  );
+}
+
+/** Lucide `eraser`: the drawing pad's eraser. */
+export function Eraser(props: Props) {
+  return (
+    <Icon {...props}>
+      <path d="M21 21H8a2 2 0 0 1-1.42-.587l-3.994-3.999a2 2 0 0 1 0-2.828l10-10a2 2 0 0 1 2.829 0l5.999 6a2 2 0 0 1 0 2.828L12.834 21" />
+      <path d="m5.082 11.09 8.828 8.828" />
+    </Icon>
+  );
+}
+
+/** Lucide `minus`: a straight line on the drawing pad. */
+export function Minus(props: Props) {
+  return (
+    <Icon {...props}>
+      <path d="M5 12h14" />
+    </Icon>
+  );
+}
+
+/** Lucide `square`: a box on the drawing pad. */
+export function Square(props: Props) {
+  return (
+    <Icon {...props}>
+      <rect width="18" height="18" x="3" y="3" rx="2" />
+    </Icon>
+  );
+}
+
+/** Lucide `circle`: an ellipse on the drawing pad. */
+export function Circle(props: Props) {
+  return (
+    <Icon {...props}>
+      <circle cx="12" cy="12" r="10" />
+    </Icon>
+  );
+}
+
+/** Lucide `mouse-pointer-2`: the drawing pad's select tool. */
+export function MousePointer2(props: Props) {
+  return (
+    <Icon {...props}>
+      <path d="M4.037 4.688a.495.495 0 0 1 .651-.651l16 6.5a.5.5 0 0 1-.063.947l-6.124 1.58a2 2 0 0 0-1.438 1.435l-1.579 6.126a.5.5 0 0 1-.947.063z" />
+    </Icon>
+  );
+}
+
+/** Lucide `undo-2`. */
+export function Undo2(props: Props) {
+  return (
+    <Icon {...props}>
+      <path d="M9 14 4 9l5-5" />
+      <path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11" />
+    </Icon>
+  );
+}
+
+/** Lucide `redo-2`. */
+export function Redo2(props: Props) {
+  return (
+    <Icon {...props}>
+      <path d="m15 14 5-5-5-5" />
+      <path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13" />
+    </Icon>
+  );
+}
