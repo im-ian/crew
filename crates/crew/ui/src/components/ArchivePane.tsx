@@ -20,9 +20,11 @@ import {
   CornerDownRight,
   FileCode,
   FileText,
+  FileX,
   GitPullRequest,
   Globe,
   ImageIcon,
+  ImageOff,
   Pin,
   Search,
   Tag,
@@ -192,11 +194,12 @@ export function ArchivePane({
     const blocked = fileState === "blocked";
     const gh = item.url ? states[item.url] : undefined;
     const kind = shownKind(item, gh);
-    const Icon = ICON[kind];
+    // A file that is gone says so by its icon; the words are its name and tooltip.
+    const Icon = !gone ? ICON[kind] : kind === "image" ? ImageOff : FileX;
     const face = mates.length ? byAgent.get(item.agent) : undefined;
     const from = item.from ? t(`archive.from.${item.from}`) : "";
     // A file that is gone is struck through; one in a place no file is shown from is only said to be.
-    const note = gone ? t("archive.gone") : blocked ? t("archive.blocked") : from;
+    const note = gone ? "" : blocked ? t("archive.blocked") : from;
     const what =
       kind === "pr" || kind === "issue"
         ? `${item.where} · ${t(`archive.kind.${kind}`)} #${item.num}`
@@ -212,7 +215,10 @@ export function ArchivePane({
           if (!gone && !blocked && previewKind(item)) openPreview(item);
         }}
       >
-        <span className={`archive-icon kind-${kind}`}>
+        <span
+          className={`archive-icon kind-${kind}`}
+          {...(gone ? { role: "img", "aria-label": t("archive.gone"), title: t("archive.gone") } : {})}
+        >
           <Icon />
         </span>
         <div className="archive-text">
@@ -309,8 +315,8 @@ export function ArchivePane({
                 key={item.key}
                 type="button"
                 className="archive-shot"
-                title={item.path}
-                aria-label={item.title}
+                title={gone ? `${t("archive.gone")}\n${item.path}` : item.path}
+                aria-label={gone ? `${item.title} · ${t("archive.gone")}` : item.title}
                 onClick={() => (gone || blocked ? onJump(item.agent, item.msgId) : openPreview(item))}
                 onDoubleClick={(e) => {
                   if (gone || blocked) return;
@@ -318,8 +324,12 @@ export function ArchivePane({
                   openPreview(item);
                 }}
               >
-                {gone || blocked ? (
-                  <span className="archive-shot-gone">{t(gone ? "archive.gone" : "archive.blocked")}</span>
+                {gone ? (
+                  <span className="archive-shot-gone">
+                    <ImageOff size={20} />
+                  </span>
+                ) : blocked ? (
+                  <span className="archive-shot-gone">{t("archive.blocked")}</span>
                 ) : (
                   <img src={mediaSrc(item.path!)} alt="" loading="lazy" />
                 )}
