@@ -1,6 +1,8 @@
 /**
  * @vitest-environment happy-dom
  */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -130,6 +132,46 @@ describe("a question card its bot took back", () => {
     mount(<ChoiceCard card={card} agents={[]} asker={null} onAnswer={() => {}} />);
     expect(host!.querySelector(".choice-closed")?.textContent).toBe("닫힘");
     expect(host!.querySelector(".choice-closed-note")).toBeNull();
+  });
+
+  const two: ChoiceCardData["questions"] = [
+    { question: "어느 쪽?", options: [{ id: "A", label: "첫째" }] },
+    { question: "같이 할까요?", options: [{ id: "Y", label: "네" }] },
+  ];
+
+  it("puts the closed tag beside the card's title, once", () => {
+    const card: ChoiceCardData = { id: "ask-t", state: "closed", title: "사이드 채팅 · 정하기", questions: two };
+    mount(<ChoiceCard card={card} agents={[]} asker={null} onAnswer={() => {}} />);
+    const tags = host!.querySelectorAll(".choice-closed");
+    expect(tags).toHaveLength(1);
+    const row = tags[0].closest(".choice-card-title-row")!;
+    expect(row.querySelector(".choice-card-title")?.textContent).toBe("사이드 채팅 · 정하기");
+    expect(tags[0].closest(".choice-q")).toBeNull();
+  });
+
+  it("keeps the closed tag on the first question when the card has no title", () => {
+    const card: ChoiceCardData = { id: "ask-u", state: "closed", questions: two };
+    mount(<ChoiceCard card={card} agents={[]} asker={null} onAnswer={() => {}} />);
+    const tags = host!.querySelectorAll(".choice-closed");
+    expect(tags).toHaveLength(1);
+    expect(tags[0].closest(".choice-q")?.querySelector(".choice-title")?.textContent).toContain("어느 쪽?");
+    expect(host!.querySelector(".choice-card-head")).toBeNull();
+  });
+
+  it("dims every closed card's questions and options, not only one its bot closed", () => {
+    const css = readFileSync(resolve(__dirname, "../styles.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    const rule = /([^{}]+)\{([^}]*)\}/g;
+    const dimmed = new Set<string>();
+    for (const [, sel, body] of css.matchAll(rule)) {
+      if (!/opacity:\s*0\.\d+/.test(body)) continue;
+      for (const one of sel.split(",")) dimmed.add(one.trim());
+    }
+    for (const part of ["choice-title", "choice-list", "choice-fields", "choice-hint"]) {
+      expect(dimmed.has(`.choice-card.is-closed .${part}`)).toBe(true);
+    }
+    // The card's own name and the closed tag stay readable.
+    expect([...dimmed].some((sel) => /is-closed.*(choice-card-head|choice-closed\b)/.test(sel))).toBe(false);
+    expect([...dimmed].some((sel) => sel.startsWith(".choice-card.is-closed:has"))).toBe(false);
   });
 });
 
