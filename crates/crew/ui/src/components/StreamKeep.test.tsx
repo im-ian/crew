@@ -4,7 +4,7 @@
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { replyStarted } from "../deliveryPref";
+import { REPLY_FLOW_MS, useReplyFlow } from "../deliveryPref";
 import { translate } from "../i18n";
 import type { AgentInfo, ChatMessage } from "../types";
 import { ChatThread } from "./ChatThread";
@@ -41,9 +41,9 @@ const asked: ChatMessage = { id: "u1", role: "user", from: "user", ts: 1, text: 
 const answering = (text: string): ChatMessage => ({ id: "r1", role: "assistant", from: "a", ts: 2, text });
 
 /** The composer as the window wires it while the bot works, on 인터럽트. */
-async function send(messages: ChatMessage[], key: KeyboardEventInit = {}) {
-  const onSend = vi.fn(async () => true);
-  draw(
+function Window({ messages, onSend }: { messages: ChatMessage[]; onSend: () => Promise<boolean> }) {
+  const replyFlowing = useReplyFlow(messages, "a");
+  return (
     <Composer
       agents={[bot]}
       selected="a"
@@ -51,10 +51,18 @@ async function send(messages: ChatMessage[], key: KeyboardEventInit = {}) {
       placeholder="메시지"
       canSteer
       delivery="interrupt"
-      replying={replyStarted(messages, "a")}
+      replyFlowing={replyFlowing}
       onSend={onSend}
-    />,
+    />
   );
+}
+
+const onSend = vi.fn(async () => true);
+const show = (...messages: ChatMessage[]) => draw(<Window messages={messages} onSend={onSend} />);
+const later = (ms: number) => act(() => void vi.advanceTimersByTime(ms));
+
+async function enter(key: KeyboardEventInit = {}) {
+  onSend.mockClear();
   const box = host.querySelector<HTMLElement>(".composer-input")!;
   act(() => {
     box.textContent = "하나 더";
@@ -63,23 +71,63 @@ async function send(messages: ChatMessage[], key: KeyboardEventInit = {}) {
   await act(async () => {
     box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...key }));
   });
-  return onSend;
+}
+const waited = () => expect(onSend).toHaveBeenCalledWith("하나 더", false);
+const cutIn = () => expect(onSend).toHaveBeenCalledWith("하나 더", true);
+
+/** The answer streams in: a row, then more words in it. */
+function stream() {
+  vi.useFakeTimers();
+  show(asked);
+  show(asked, answering("먼저 "));
+  later(100);
+  show(asked, answering("먼저 원인을 "));
 }
 
-describe("a message sent while an answer is coming out", () => {
-  it("waits its turn instead of stopping the answer", async () => {
-    const onSend = await send([asked, answering("먼저 ")]);
-    expect(onSend).toHaveBeenCalledWith("하나 더", false);
+describe("a message sent while the bot works", () => {
+  afterEach(() => void vi.useRealTimers());
+
+  it("waits its turn while the answer's words are coming out", async () => {
+    stream();
+    later(REPLY_FLOW_MS - 100);
+    await enter();
+    waited();
   });
 
-  it("still cuts in with ⌘⇧Enter", async () => {
-    const onSend = await send([asked, answering("먼저 ")], { metaKey: true, shiftKey: true });
-    expect(onSend).toHaveBeenCalledWith("하나 더", true);
+  it("still cuts in then with ⌘⇧Enter", async () => {
+    stream();
+    await enter({ metaKey: true, shiftKey: true });
+    cutIn();
   });
 
-  it("still cuts in before anything of the answer is out", async () => {
-    const onSend = await send([asked]);
-    expect(onSend).toHaveBeenCalledWith("하나 더", true);
+  it("cuts in while the bot is on a tool", async () => {
+    stream();
+    const tool: ChatMessage = { id: "t1", role: "system", from: "Bash", kind: "tool", ts: 3, text: "npm test" };
+    show(asked, answering("먼저 원인을 "), tool);
+    later(REPLY_FLOW_MS);
+    await enter();
+    cutIn();
+    // The same balloon goes on after the tool: waiting again.
+    show(asked, answering("먼저 원인을 봤어요."), tool);
+    await enter();
+    waited();
+  });
+
+  it("cuts in once the words have stopped, sealing trim or not", async () => {
+    stream();
+    later(REPLY_FLOW_MS);
+    show(asked, answering("먼저 원인을"));
+    await enter();
+    cutIn();
+  });
+
+  it("cuts in before anything of the answer is out, and on a chat just opened", async () => {
+    show(asked);
+    await enter();
+    cutIn();
+    show(asked, answering("긴 답이 벌써 여기까지 왔어요."));
+    await enter();
+    cutIn();
   });
 
   it("leaves the answer's balloon in place, and it goes on growing", () => {

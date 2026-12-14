@@ -81,7 +81,7 @@ import {
   type ThemePref,
 } from "./theme";
 import { loadChatWidth, saveChatWidth } from "./chatWidth";
-import { loadDelivery, replyStarted, saveDelivery } from "./deliveryPref";
+import { loadDelivery, saveDelivery, useReplyFlow } from "./deliveryPref";
 import { loadShowTools, saveShowTools } from "./tools";
 import { waitingEdit, waitingIds } from "./queuePick";
 import { publishCaret } from "./caretPoint";
@@ -216,6 +216,7 @@ export function App() {
   const [showTools, setShowTools] = useState(loadShowTools);
   const [chatWidth, setChatWidth] = useState(loadChatWidth);
   const [delivery, setDelivery] = useState(loadDelivery);
+  const replyFlowing = useReplyFlow(crew.messages, crew.selected ?? "");
   const [jumpSeq, setJumpSeq] = useState(0);
   const [queuePick, setQueuePick] = useState<string | null>(null);
   const waiting = useMemo(() => waitingIds(crew.messages), [crew.messages]);
@@ -1176,7 +1177,7 @@ export function App() {
             }
             canSteer={crew.currentAgent?.status === "working"}
             watching={watchHoldsSend(crew.currentAgent)}
-            replying={replyStarted(crew.messages, crew.selected ?? "")}
+            replyFlowing={replyFlowing}
             delivery={delivery}
             onStop={() => stopTurn(() => void crew.stopAgent())}
             onOpenSkills={() => setSkillsOpen(true)}
