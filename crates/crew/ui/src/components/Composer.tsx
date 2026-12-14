@@ -143,7 +143,9 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   const [empty, setEmpty] = useState(true);
   const [slash, setSlash] = useState<Mention | null>(null);
   const [slashIdx, setSlashIdx] = useState(0);
-  const [skills, setSkills] = useState<Skill[]>([]);
+  // Whose list it is goes with it: another chat's is never offered here.
+  const [fetched, setSkills] = useState<{ bot: string | null; list: Skill[] }>({ bot: null, list: [] });
+  const skills = useMemo(() => (fetched.bot === selected ? fetched.list : []), [fetched, selected]);
   const [attaches, setAttaches] = useState<Attach[]>([]);
   const [drawing, setDrawing] = useState(false);
   const [plusOpen, setPlusOpen] = useState(false);
@@ -235,8 +237,12 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   const slashOpening = !!slash;
   useEffect(() => {
     if (!slashOpening && !plusSkills) return;
-    void api.listSkills().then(setSkills).catch(() => setSkills([]));
-  }, [slashOpening, plusSkills]);
+    const bot = selected;
+    void api
+      .listSkills(bot ?? undefined)
+      .then((list) => setSkills({ bot, list }))
+      .catch(() => setSkills({ bot, list: [] }));
+  }, [slashOpening, plusSkills, selected]);
 
   function closePlus() {
     setPlusOpen(false);
@@ -763,6 +769,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
                 }}
               >
                 <span className="mention-name">/{s.name}</span>
+                {s.about ? <span className="skill-about">{s.about}</span> : null}
               </button>
             ))}
           </div>

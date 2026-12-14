@@ -1273,23 +1273,29 @@ pub(crate) fn search_crew(query: String) -> Result<Vec<crate::search::SearchHit>
 }
 
 #[tauri::command]
-pub(crate) fn list_skills() -> Result<Vec<crate::skills::Skill>, String> {
-    Ok(crate::skills::list())
+pub(crate) fn list_skills(agent: Option<String>) -> Result<Vec<crate::skills::Skill>, String> {
+    // A bot's chat gets the skills it can use; Settings, with no bot, all.
+    Ok(match agent {
+        Some(bot) => crate::skills::list_for(&bot),
+        None => crate::skills::list(),
+    })
 }
 
 #[tauri::command]
-pub(crate) fn lookup_skill(query: String) -> Result<Option<crate::skills::Skill>, String> {
-    Ok(crate::skills::lookup(&query))
+pub(crate) fn lookup_skill(query: String, agent: String) -> Result<Option<crate::skills::Skill>, String> {
+    Ok(crate::skills::lookup(&query, &agent))
 }
 
 #[tauri::command]
 pub(crate) fn save_skill(
     name: String,
     body: String,
+    about: String,
+    only: Option<crate::skills::Only>,
     previous: Option<String>,
     overwrite: Option<String>,
 ) -> Result<crate::skills::Saved, String> {
-    crate::skills::save(&name, &body, previous.as_deref(), overwrite.as_deref())
+    crate::skills::save(&name, &body, &about, only, previous.as_deref(), overwrite.as_deref())
         .map_err(|e| e.to_string())
 }
 
