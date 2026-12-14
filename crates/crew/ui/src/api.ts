@@ -24,6 +24,7 @@ import type {
   SecretStorage,
   SavedSkill,
   Skill,
+  SkillOnly,
   TeamMemory,
   TextFile,
   FileStamp,
@@ -439,15 +440,18 @@ export const api = {
     invoke<{ usage: PlanUsage[]; failed: string[] }>("refresh_plan_usage", { clis }),
   setGroups: (groups: Group[]) => invoke<void>("set_groups", { groups }),
   searchCrew: (query: string) => invoke<SearchHit[]>("search_crew", { query }),
-  listSkills: () => invoke<Skill[]>("list_skills"),
-  lookupSkill: (query: string) => invoke<Skill | null>("lookup_skill", { query }),
+  /** With a bot, the skills it can use; without, all of them. */
+  listSkills: (agent?: string) => invoke<Skill[]>("list_skills", { agent }),
+  lookupSkill: (query: string, agent: string) => invoke<Skill | null>("lookup_skill", { query, agent }),
   saveSkill: (
     name: string,
     body: string,
+    about: string,
+    only: SkillOnly | null,
     previous: string | null,
     overwrite: string | null,
   ) =>
-    invoke<SavedSkill>("save_skill", { name, body, previous, overwrite }),
+    invoke<SavedSkill>("save_skill", { name, body, about, only, previous, overwrite }),
   removeSkill: (name: string) => invoke<void>("remove_skill", { name }),
   saveUpload: (name: string, data: string) =>
     invoke<string>("save_upload", { name, data }),
