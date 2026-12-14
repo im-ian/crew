@@ -25,6 +25,9 @@ pub enum Request {
         /// `bot`, `group`, or `all`: what the card starts on.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scope: Option<String>,
+        /// `--new`: ask for a new login though the site has accounts already.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        new: bool,
     },
     /// The user fills in (or closes) a secret card. The only request that
     /// carries a value in; nothing ever carries one out.
@@ -96,9 +99,16 @@ pub enum Request {
     AccountForget {
         key: String,
     },
+    /// Settings: the user takes back "this bot uses this account on this
+    /// site".
+    AccountPickForget {
+        agent: String,
+        site: String,
+    },
     /// A bot runs one of Crew's helpers with its secrets: `curl` with
-    /// `{{NAME}}` in its arguments, or `git` with `with` as the password or
-    /// token. Answered with `SecretRan`, masked.
+    /// `{{NAME}}` in its arguments, or `git` and `fill` with `with` as the
+    /// password or token (left out: an account for the site, the user's pick
+    /// when there are several). Answered with `SecretRan`, masked.
     SecretRun {
         agent: String,
         tool: String,
@@ -605,6 +615,9 @@ pub enum Event {
     Secrets {
         secrets: Vec<crate::secrets::SecretInfo>,
         accounts: Vec<crate::secrets::AccountInfo>,
+        /// For Settings: which account a bot was told to keep using where.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        picks: Vec<crate::account_pick::AccountPick>,
     },
     Secret {
         secret: crate::secrets::SecretInfo,
@@ -1290,6 +1303,10 @@ pub struct ChoiceCard {
     /// The bot it was handed to sent it back, and why.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declined: Option<HandDeclined>,
+    /// A card Crew asks of the user itself (which account, which sign-in
+    /// tools): no bot is handed it or answers it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub crew_only: bool,
 }
 
 /// A handed card sent back by the bot it went to.

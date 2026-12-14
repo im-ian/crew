@@ -37,7 +37,7 @@
 
 ```
 crew secret request NAME [NAME ...] [--about "설명" ...] [--domain github.com ...]
-                         [--scope bot|group|all] [--user NAME_ID]
+                         [--scope bot|group|all] [--user NAME_ID] [--new]
 crew secret list                     # 이 봇이 쓸 수 있는 시크릿: 이름 · 설명 · (아이디) · 범위 · 보관 위치 (값 없음)
 crew secret forget NAME
 crew secret fill NAME --url https://github.com/login [--user NAME_USER] [--user-selector …] [--pass-selector …]
@@ -48,6 +48,7 @@ crew secret curl NAME --header "Authorization: Bearer {NAME}" -- <curl 인자>
 - `request`는 카드가 닫힐 때까지 기다리고(`crew ask`처럼), 답은 `ok GITHUB_PW ready (this bot, kept until deleted) …`처럼 **값 없이** 온다. 이미 있으면 카드 없이 바로 같은 답.
 - 이름 여럿은 한 카드의 여러 줄(KEY는 바꿀 수 없음, 설명·허용 도메인, VALUE 입력). `--about`은 순서대로 이름에 붙는다. 요청하지 않은 이름의 값은 데몬이 받지 않는다(KEY=VALUE 붙여넣기 분해는 창에서).
 - `--scope`·`--domain`은 카드의 기본값일 뿐, 사용자가 카드에서 바꾼다. 보관 여부는 봇이 정하지 않는다(카드는 보관 끔에서 시작).
+- `--new`는 그 사이트에 계정이 이미 있어도 새 로그인 카드를 연다(아래 "계정이 여러 개일 때").
 - `--user NAME_ID`는 값이 하나인 카드를 로그인 카드로 만든다(`--domain` 필수). 봇은 `ok github.com login ready as GITHUB_ID and GITHUB_PW …`를 받는다. 아이디는 보여도 되는 값이라 가리기 대상이 아니다.
 
 ## 흐름
@@ -63,14 +64,29 @@ crew secret curl NAME --header "Authorization: Bearer {NAME}" -- <curl 인자>
   → 데몬이 범위·도메인 확인 → Playwright로 로그인 → 세션 파일 경로와 결과만 봇에게(가린 뒤)
 ```
 
+## 계정이 여러 개일 때
+
+한 사이트에 그 봇이 쓸 수 있는 계정이 여럿이면, 어느 것을 쓸지는 봇이 아니라 사용자가 정할 수 있어야 한다.
+
+- **봇이 이름을 대면 묻지 않는다.** `--with NAME`(fill·git), `{{NAME}}`(curl), 이미 있는 이름의 `request`는 지금까지처럼 범위·허용 도메인만 확인한다.
+- **`--with`를 빼면** Crew가 그 사이트의 계정을 고른다. 사이트는 fill은 `--url`의 호스트, git은 명령이 가리키는 원격의 호스트(명령에 쓴 URL이나 원격 이름, 없으면 브랜치의 원격·`origin`)다. 그 호스트를 허용하고 아이디·비밀번호 이름이 둘 다 이 봇에게 보이는 계정만 후보다. 없으면 거절, 하나면 그것, 여럿이면 카드다.
+- **`request`**(로그인, `--user`)에서 댄 이름이 아직 없고 그 사이트의 계정이 여럿이면 새 카드를 열기 전에 먼저 묻는다. 계정을 고르면 그 계정의 이름으로 "준비됨"을 돌려주고, "새 계정 입력"이면 로그인 카드를 연다. `--new`면 묻지 않고 로그인 카드를 연다.
+- **`curl`**은 값 자리에 이름을 써야 하므로 언제나 봇이 지정한다.
+- `crew secret list`는 계정이 여럿인 사이트를 끝에 적고, 사용자가 정해 주지 않았으면 `--with`를 빼라고 알린다.
+
+카드(`github.com, 어느 계정으로 할까요?`)는 계정마다 비밀번호 이름, 아이디, 설명을 보여 주고 값은 보여 주지 않는다. 두 번째 물음에서 "이번만"과 "이 봇은 앞으로 이 계정 쓰기"를 고른다. 이 답은 창(과 휴대폰)에서만 받고, 다른 봇에게 넘기거나 `crew answer`로 답할 수 없다(`ChoiceCard.crew_only`, 도구 확인 카드도 같다). 기다리는 시간과 늦은 답은 도구 확인 카드와 같다: 명령은 8분까지(두 카드가 한 번에 뜨면 합쳐서 8분) 기다리고, 늦게 온 답은 봇에게 메시지로 가며 "앞으로"를 골랐으면 그때도 기억한다.
+
+기억한 선택은 봇 + 사이트 → 계정이고, Crew 홈 `account-picks.enc`(`secrets.enc`의 키로 봉인)에 둔다. 계정의 도메인으로 적으므로 `github.com`을 고르면 `api.github.com`에도 쓴다. 설정 › 시크릿의 "기억한 계정 선택"에서 지운다. 계정이나 봇을 지우면 같이 지워지고, 그 계정을 이제 쓸 수 없는 봇에게는 적용하지 않는다.
+
 ## 값을 쓰는 도우미
 
 > 구현: 2a `crew secret curl …`, `crew secret git --with NAME …`, 2b `crew secret fill --with NAME --url …`.
 
 - **`crew secret fill --with GITHUB_PW --url https://github.com/login [--user NAME_ID] [--user-selector S] [--pass-selector S] [--submit-selector S]`** (구현)
+  - `--with`를 빼면 `--url`의 호스트로 계정을 고른다(위 "계정이 여러 개일 때"). `--user`는 `--with`와 같이 쓴다.
   - 아이디는 계정의 것(아니면 `--user` 시크릿)이다. 페이지는 https만 받는다(`localhost`·`127.0.0.1`만 http). 시작 페이지의 호스트가 시크릿의 허용 도메인이어야 브라우저를 띄운다.
   - Playwright는 사용자가 설치한 것을 쓴다. 전역 `playwright`/`playwright-core`(nvm·Homebrew·/usr/local 순, 최신 node 먼저), 또는 `CREW_PLAYWRIGHT`로 지정한 폴더다. **봇 폴더의 node_modules는 보지 않는다**: 봇이 비밀번호를 받아 적는 가짜 `playwright`를 둘 수 있어서다. 모듈과 짝인 Chromium이 없으면 Playwright 캐시의 headless shell로 띄운다. Playwright가 없으면 설치 방법(`npm install -g playwright && npx playwright install chromium`)을 봇에게 알려 주고, Crew가 설치하지는 않는다.
-  - 그 폴더들(nvm·Homebrew·Playwright 캐시)은 사용자의 것이라 봇도 바꿀 수 있다. 그래서 node·Playwright·브라우저를 **사용자가 허락한 해시로 고정**한다. node는 파일, Playwright와 브라우저는 폴더 전체(파일마다 이름·실행 비트·내용, 링크는 가리키는 곳)의 sha256이다. 처음 쓸 때나 하나라도 바뀌면 봇 대화에 확인 카드(`이 도구로 로그인할까요?`)를 띄워 경로와 해시를 보여 주고, `crew secret fill`은 답을 8분까지 기다린다. "믿고 쓰기"면 그 해시를 Crew 홈 `secret-fill-tools.enc`(`secrets.enc`의 키로 봉인, 봇이 써 넣은 파일은 열리지 않음)에 고정하고 로그인한다. "쓰지 않기"·닫기면 아무것도 입력하지 않는다. 답이 늦으면 fill은 멈추고, 나중 답은 봇에게 메시지로 간다. 이 카드는 다른 봇에게 넘기거나 `crew answer`로 답할 수 없다.
+  - 그 폴더들(nvm·Homebrew·Playwright 캐시)은 사용자의 것이라 봇도 바꿀 수 있다. 그래서 node·Playwright·브라우저를 **사용자가 허락한 해시로 고정**한다. node는 파일, Playwright와 브라우저는 폴더 전체(파일마다 이름·실행 비트·내용, 링크는 가리키는 곳)의 sha256이다. 처음 쓸 때나 하나라도 바뀌면 봇 대화에 확인 카드(`이 도구로 로그인할까요?`)를 띄워 경로와 해시를 보여 주고, `crew secret fill`은 답을 8분까지 기다린다. "믿고 쓰기"면 그 해시를 Crew 홈 `secret-fill-tools.enc`(`secrets.enc`의 키로 봉인, 봇이 써 넣은 파일은 열리지 않음)에 고정하고 로그인한다. "쓰지 않기"·닫기면 아무것도 입력하지 않는다. 답이 늦으면 fill은 멈추고, 나중 답은 봇에게 메시지로 간다. 이 카드도 다른 봇에게 넘기거나 `crew answer`로 답할 수 없다.
   - 다른 사용자가 바꿀 수 있는 도구는 쓰지 않는다: 파일·폴더와 그 위 폴더들이 내 것이나 root 것이고, 그룹·다른 사용자 쓰기 권한이 없어야 한다(root의 sticky 폴더는 예외). 폴더 밖을 가리키는 링크도 거부한다. 브라우저는 모듈이 짝으로 적은 headless shell 빌드가 캐시에 있으면 그것, 없으면 최신을 늘 `executablePath`로 지정해 띄운다.
   - 스크립트는 파일로 쓰지 않고 `node -e`로 넘긴다(임시 폴더의 파일은 미리 놓이거나 바뀔 수 있다). 값은 그대로 stdin이다.
   - 남은 한계: 카드 답은 아직 데몬 소켓으로 오므로 같은 사용자로 도는 프로세스가 흉내 낼 수 있다(소켓 신원 작업에서 앱 전용 경로로 옮긴다). 해시를 잰 뒤 실행하기까지의 짧은 틈도 남는다.
@@ -92,6 +108,7 @@ crew secret curl NAME --header "Authorization: Bearer {NAME}" -- <curl 인자>
   - 허용 도메인에는 한 단어(`com`)와 공개 접미사(`github.io`, `co.kr`)를 받지 않는다. 그 아래 모든 사이트로 값이 갈 수 있어서다. `localhost`와 IP 주소는 받는다.
   - 값은 `curl -q -K -`의 stdin 설정으로만 넣는다(따옴표·줄바꿈 이스케이프, 명령줄·환경 변수·파일에 없음). 깨끗한 환경에서 실행한다.
 - **`crew secret git --with NAME [--user NAME_ID] clone|fetch|pull|push|ls-remote …`** (구현)
+  - `--with`를 빼면 원격의 호스트로 계정을 고른다(위 "계정이 여러 개일 때").
   - 아이디는 `--with`가 계정 비밀번호면 그 계정의 아이디, 아니면 `--user` 시크릿, 둘 다 없으면 `x-access-token`(토큰용)이다.
   - Crew가 git을 직접 돌린다. `-c credential.helper=`로 저장소·전역 helper를 비우고, Crew helper 하나만 둔다. 이 helper는 git이 묻는 호스트(포트 뗌)가 허용 도메인일 때만 fd 3 파이프의 자격 증명을 내준다.
   - git이 띄우는 프로그램은 fd 3을 물려받는다. 그래서 git이 다른 프로그램을 하나도 띄우지 않을 때만 돌린다.
