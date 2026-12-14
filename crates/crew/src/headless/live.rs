@@ -406,6 +406,9 @@ fn claim(
     let mut child = cmd
         .spawn()
         .with_context(|| format!("spawn {} ({})", session.id, argv.join(" ")))?;
+    // The CLI kept up between turns is the bot's too: without this, what it
+    // runs is Escaped and may only read (no crew tell, ask or memory).
+    crate::caller::note_bot(child.id(), &session.id);
     let stdin = child.stdin.take().context("take stdin")?;
     let stdout = child.stdout.take().context("take stdout")?;
     let stderr = child.stderr.take();
