@@ -119,6 +119,25 @@ describe("styles.css", () => {
     expect(phone).toMatch(/\.modal \.dialog\.settings-dialog\s*\{[^}]*padding-right:\s*var\(--safe-right\)/);
     expect(phone).toMatch(/\.modal \.dialog\.settings-dialog\s*\{[^}]*height:\s*calc\(var\(--phone-h\) - var\(--safe-top\)/);
   });
+
+  it("centers one composer line on the plus and send buttons at every chat size", () => {
+    const desktop = source.slice(0, source.indexOf("---------- Phone ----------"));
+    const rule = desktop.match(/\.composer-input\s*\{[^}]*\}/);
+    expect(rule, "desktop .composer-input").not.toBeNull();
+    // The line is 1.4em. What is left of the button is split above and below,
+    // so a smaller chat size does not leave the glyphs sitting high.
+    expect(rule![0]).toMatch(
+      /padding:\s*max\(0px, calc\(\(var\(--control-h\) - 1\.4em\) \/ 2\)\) var\(--space-4\)/,
+    );
+    expect(rule![0]).toMatch(/line-height:\s*1\.4/);
+    expect(rule![0]).toMatch(/min-height:\s*var\(--control-h\)/);
+    // A phone keeps its own buttons (36px) and the same idea. This does not change that.
+    const phone = source.slice(source.indexOf("---------- Phone ----------"));
+    expect(phone).toMatch(/\.composer-input\s*\{[^}]*min-height:\s*36px/);
+    expect(phone).toMatch(/padding-top:\s*max\(3px, calc\(\(36px - 1\.4em\) \/ 2\)\)/);
+    expect(phone).toMatch(/padding-bottom:\s*max\(3px, calc\(\(36px - 1\.4em\) \/ 2\)\)/);
+  });
+
   it("plays the success dance a few times, never as a loop, then stops for the calm smile", () => {
     const dance = source.match(/\.avatar-face\.is-success\s*\{[^}]*animation:\s*avatar-cheer\s+([\d.]+)s[^}]*\}/);
     expect(dance, "the success rule").not.toBeNull();
