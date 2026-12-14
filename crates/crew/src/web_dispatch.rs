@@ -388,18 +388,22 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             ok(crate::desktop::search_crew(query)?)
         }
         "list_skills" => {
-            ok(crate::desktop::list_skills()?)
+            let agent: Option<String> = arg(&args, "agent")?;
+            ok(crate::desktop::list_skills(agent)?)
         }
         "lookup_skill" => {
             let query: String = arg(&args, "query")?;
-            ok(crate::desktop::lookup_skill(query)?)
+            let agent: String = arg(&args, "agent")?;
+            ok(crate::desktop::lookup_skill(query, agent)?)
         }
         "save_skill" => {
             let name: String = arg(&args, "name")?;
             let body: String = arg(&args, "body")?;
+            let about: String = arg(&args, "about")?;
+            let only: Option<crate::skills::Only> = arg(&args, "only")?;
             let previous: Option<String> = arg(&args, "previous")?;
             let overwrite: Option<String> = arg(&args, "overwrite")?;
-            ok(crate::desktop::save_skill(name, body, previous, overwrite)?)
+            ok(crate::desktop::save_skill(name, body, about, only, previous, overwrite)?)
         }
         "remove_skill" => {
             let name: String = arg(&args, "name")?;
