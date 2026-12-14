@@ -8579,11 +8579,12 @@ html[data-theme="light"] .island-ghost-2 {
   }
 }
 
-/* Right under the title: the dialog says nothing more than its box. */
+/* Under the title, one faint small line on what the box is for, then the box. */
+.dialog p.close-card-sub { font-size: var(--text-md); }
 textarea.textin.close-card-note {
   box-sizing: border-box;
   width: 100%;
-  margin-top: var(--space-16);
+  margin-top: var(--space-14);
   resize: none;
 }
 
