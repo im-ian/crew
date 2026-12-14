@@ -7412,6 +7412,16 @@ button.mention-chip:active {
   max-width: 340px;
 }
 .settings-body .settings-notify { max-width: 340px; }
+/* The answer wait: its length folds out under the switch while it is on. */
+.answer-hold { display: flex; flex-direction: column; gap: var(--space-14); }
+.answer-hold-fold {
+  display: grid; grid-template-rows: 0fr; opacity: 0; margin-top: calc(-1 * var(--space-14));
+  transition: grid-template-rows 0.26s ease, opacity 0.2s ease, margin-top 0.26s ease;
+}
+.answer-hold.is-on .answer-hold-fold { grid-template-rows: 1fr; opacity: 1; margin-top: 0; }
+.answer-hold-fold > div { min-height: 0; overflow: hidden; }
+.answer-hold-fold > div > * { margin-bottom: var(--space-10); }
+@media (prefers-reduced-motion: reduce) { .answer-hold-fold { transition: none; } }
 .settings-body .shortcut-list { margin-top: 0; }
 .settings-body .shortcut-list + .apply-note { margin-top: var(--space-16); }
 @media (prefers-reduced-motion: reduce) {
@@ -7898,9 +7908,14 @@ textarea.textin.skill-body {
   grid-template-columns: repeat(4, 1fr);
   gap: var(--space-2);
   padding: var(--space-2);
-  background: var(--bg);
-  border: 1px solid var(--line);
+  /* A darker well with a clear edge, so the choices read as one control. */
+  background: color-mix(in srgb, #000 38%, var(--elevated));
+  border: 1px solid color-mix(in srgb, var(--ink) 22%, transparent);
   border-radius: var(--radius-md);
+}
+html[data-theme="light"] .seg {
+  background: var(--chip);
+  border-color: color-mix(in srgb, var(--ink) 18%, transparent);
 }
 .seg[data-cols="2"] { grid-template-columns: repeat(2, 1fr); }
 .seg[data-cols="3"] { grid-template-columns: repeat(3, 1fr); }

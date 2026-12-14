@@ -1289,6 +1289,9 @@ pub struct ChoiceCard {
     /// While the answer is held: when it goes, in ms since the epoch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_until: Option<u64>,
+    /// While the answer is held: how long the whole wait is, in ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_ms: Option<u64>,
     /// The answer's row in the chat, once it went as a message. While that
     /// row still waits in the bot's line, the answer can be changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]

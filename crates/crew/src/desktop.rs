@@ -1392,6 +1392,23 @@ pub(crate) fn get_notify_prefs() -> NotifyPrefs {
     }
 }
 
+/// How long an answer to a question card waits before it goes on. The daemon
+/// reads the file as each answer is sent, so a window and a phone change one
+/// value.
+#[tauri::command]
+pub(crate) fn set_answer_hold(enabled: bool, secs: u64) -> Result<(), String> {
+    if !crate::paths::ANSWER_HOLD_SECS.contains(&secs) {
+        return Err(format!("no such wait: {secs}s"));
+    }
+    crate::paths::write_answer_hold(crate::paths::AnswerHold { enabled, secs });
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn get_answer_hold() -> crate::paths::AnswerHold {
+    crate::paths::answer_hold()
+}
+
 /// Installed Nerd Fonts for private-use icons, preferred names first.
 /// Each entry is the `local()` names of one family (full, PostScript, family).
 #[tauri::command]
@@ -2067,6 +2084,8 @@ pub fn run() -> anyhow::Result<()> {
             set_notifications,
             set_lead_only_notify,
             get_notify_prefs,
+            set_answer_hold,
+            get_answer_hold,
             set_user_name,
             set_display_prefs,
             get_display_prefs,

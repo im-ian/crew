@@ -542,6 +542,8 @@ export type ChoiceCard = {
   delivery?: "held" | "queued" | "read";
   /** While held: when it goes, ms since the epoch. */
   held_until?: number;
+  /** While held: the whole wait, in ms. A daemon from before this sends none. */
+  hold_ms?: number;
   /** The answer's row once it went as a message; while that row waits, the answer can change. */
   answer_row?: string;
   /** Put off by the user until then, ms since the epoch. */

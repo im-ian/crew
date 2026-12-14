@@ -3097,24 +3097,22 @@ fn answer_choice_by(
     Ok(())
 }
 
-/// How long a sent answer waits before it goes on, so the user can take it back.
-const ANSWER_HOLD: Duration = Duration::from_secs(10);
-
 #[cfg(test)]
 thread_local! {
-    /// Tests send at once unless one asks for a hold.
-    static TEST_HOLD: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+    /// Tests send at once unless one asks for a hold, or for None: the user's
+    /// setting.
+    static TEST_HOLD: std::cell::Cell<Option<Duration>> =
+        const { std::cell::Cell::new(Some(Duration::ZERO)) };
 }
 
+/// How long a sent answer waits before it goes on, so the user can take it
+/// back: the user's setting, read as each answer is sent.
 fn answer_hold() -> Duration {
     #[cfg(test)]
-    {
-        TEST_HOLD.with(|h| h.get())
+    if let Some(wait) = TEST_HOLD.with(|h| h.get()) {
+        return wait;
     }
-    #[cfg(not(test))]
-    {
-        ANSWER_HOLD
-    }
+    crate::paths::answer_hold().wait()
 }
 
 /// Answers being held, by card id: the hold that will send each one.
@@ -3123,21 +3121,23 @@ fn held_answers() -> &'static Mutex<HashMap<String, u64>> {
     HELD.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Holds the card's answer for `ANSWER_HOLD`, then sends it. A newer hold of
+/// Holds the card's answer for `answer_hold`, then sends it. A newer hold of
 /// the same card, or an undo, leaves this one with nothing to send.
 fn hold_answer(agent: &str, message_id: &str, mut card: crate::protocol::ChoiceCard) {
     static HOLDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let wait = answer_hold();
+    // No wait: the card never says it is held, so none shows a countdown.
+    if wait.is_zero() {
+        send_on(agent, message_id, card);
+        return;
+    }
     let hold = HOLDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     card.delivery = Some(crate::protocol::AnswerDelivery::Held);
-    let wait = answer_hold();
     card.held_until = Some(now_ms_u64() + wait.as_millis() as u64);
+    card.hold_ms = Some(wait.as_millis() as u64);
     card.answer_row = None;
     let card_id = card.id.clone();
     crate::transcript::set_choice(agent, message_id, card);
-    if wait.is_zero() {
-        release_answer(agent, message_id);
-        return;
-    }
     if let Ok(mut map) = held_answers().lock() {
         map.insert(card_id.clone(), hold);
     }
@@ -3165,10 +3165,9 @@ fn take_hold(card_id: &str, hold: Option<u64>) -> bool {
     }
 }
 
-/// The held answer goes on: to the bot's `crew ask` if it still waits, or
-/// else into the bot's line as a message, as a late answer does.
+/// The hold is over: the answer goes on.
 fn release_answer(agent: &str, message_id: &str) {
-    let Some(mut card) = crate::transcript::choice_by_message(agent, message_id).and_then(|m| m.choice) else {
+    let Some(card) = crate::transcript::choice_by_message(agent, message_id).and_then(|m| m.choice) else {
         return;
     };
     if card.state != crate::protocol::ChoiceState::Answered
@@ -3176,7 +3175,15 @@ fn release_answer(agent: &str, message_id: &str) {
     {
         return;
     }
+    send_on(agent, message_id, card);
+}
+
+/// An answer goes on: to the bot's `crew ask` if it still waits, or else into
+/// the bot's line as a message, as a late answer does.
+fn send_on(agent: &str, message_id: &str, mut card: crate::protocol::ChoiceCard) {
     card.held_until = None;
+    card.hold_ms = None;
+    card.answer_row = None;
     let text = answer_for_asker(&card, false);
     if let Some(tx) = take_ask(&card.id) {
         if tx.send(Event::Answered { text: text.clone() }).is_ok() {
@@ -3265,6 +3272,7 @@ fn reopen(card: &mut crate::protocol::ChoiceCard) {
     card.answered_by = None;
     card.delivery = None;
     card.held_until = None;
+    card.hold_ms = None;
     card.answer_row = None;
     for q in &mut card.questions {
         q.answer_images.clear();
@@ -14754,6 +14762,53 @@ fi"#,
         });
     }
 
+    /// The user's setting is how long an answer waits: its length is on the
+    /// card while held, and off sends it at once.
+    #[test]
+    fn an_answer_waits_as_long_as_the_setting_says() {
+        paths::testing::with_home("ask-hold-setting", || {
+            let bot = test_id("ask-setting");
+            fake_bot(&bot, "");
+            TEST_HOLD.with(|h| h.set(None));
+            let ask = AskQuestion {
+                question: "어느 쪽으로 갈까요?".into(),
+                options: vec!["A".into(), "B".into()],
+                ..AskQuestion::default()
+            };
+            let send = || {
+                let (choice_id, rx) = start_ask(&bot, std::slice::from_ref(&ask)).unwrap();
+                let row = crate::transcript::messages(&bot)
+                    .into_iter()
+                    .find(|m| m.choice.as_ref().is_some_and(|c| c.id == choice_id))
+                    .unwrap()
+                    .id;
+                answer_choice(&bot, &row, vec![vec!["B".into()]], vec![], vec![], false, vec![], vec![]).unwrap();
+                let card = crate::transcript::choice_by_message(&bot, &row).unwrap().choice.unwrap();
+                (row, card, rx)
+            };
+
+            paths::write_answer_hold(paths::AnswerHold { enabled: true, secs: 3 });
+            let before = now_ms_u64();
+            let (row, held, mut rx) = send();
+            assert_eq!(held.delivery, Some(crate::protocol::AnswerDelivery::Held));
+            assert_eq!(held.hold_ms, Some(3000));
+            let until = held.held_until.unwrap();
+            assert!((before + 3000..=now_ms_u64() + 3000).contains(&until), "{until}");
+            assert!(rx.try_recv().is_err(), "a held answer reached the bot");
+            send_held_now(&bot, &row).unwrap();
+
+            paths::write_answer_hold(paths::AnswerHold { enabled: false, secs: 3 });
+            let (row, sent, mut rx) = send();
+            assert_eq!(sent.delivery, Some(crate::protocol::AnswerDelivery::Read));
+            assert_eq!((sent.held_until, sent.hold_ms), (None, None));
+            assert!(matches!(rx.try_recv(), Ok(Event::Answered { .. })));
+            assert!(undo_answer(&bot, &row).is_err(), "nothing was held");
+
+            TEST_HOLD.with(|h| h.set(Some(Duration::ZERO)));
+            remove_agent(&bot).unwrap();
+        });
+    }
+
     /// A held answer sent now goes at once, and can no longer be undone or
     /// sent again.
     #[test]
@@ -14761,7 +14816,7 @@ fi"#,
         paths::testing::with_home("ask-send-now", || {
             let bot = test_id("ask-now");
             fake_bot(&bot, "");
-            TEST_HOLD.with(|h| h.set(Duration::from_secs(3600)));
+            TEST_HOLD.with(|h| h.set(Some(Duration::from_secs(3600))));
             let ask = AskQuestion {
                 question: "어느 쪽으로 갈까요?".into(),
                 options: vec!["A".into(), "B".into()],
@@ -14784,7 +14839,7 @@ fi"#,
             assert_eq!(card.delivery, Some(crate::protocol::AnswerDelivery::Read));
             assert!(send_held_now(&bot, &row).is_err(), "sent twice");
             assert!(undo_answer(&bot, &row).is_err(), "undone after it went");
-            TEST_HOLD.with(|h| h.set(Duration::ZERO));
+            TEST_HOLD.with(|h| h.set(Some(Duration::ZERO)));
             remove_agent(&bot).unwrap();
         });
     }
@@ -14796,7 +14851,7 @@ fi"#,
         paths::testing::with_home("ask-hold", || {
             let bot = test_id("ask-hold");
             fake_bot(&bot, "");
-            TEST_HOLD.with(|h| h.set(Duration::from_secs(3600)));
+            TEST_HOLD.with(|h| h.set(Some(Duration::from_secs(3600))));
             let ask = AskQuestion {
                 question: "어느 쪽으로 갈까요?".into(),
                 options: vec!["A".into(), "B".into()],
@@ -14835,7 +14890,7 @@ fi"#,
             let read = card(&choice_id).choice.unwrap();
             assert_eq!(read.delivery, Some(crate::protocol::AnswerDelivery::Read));
             assert!(undo_answer(&bot, &row).is_err(), "a read answer came back");
-            TEST_HOLD.with(|h| h.set(Duration::ZERO));
+            TEST_HOLD.with(|h| h.set(Some(Duration::ZERO)));
             remove_agent(&bot).unwrap();
         });
     }

@@ -101,6 +101,8 @@ fn main() {
             "set_notifications",
             "set_lead_only_notify",
             "get_notify_prefs",
+            "set_answer_hold",
+            "get_answer_hold",
             "set_user_name",
             "set_display_prefs",
             "get_display_prefs",

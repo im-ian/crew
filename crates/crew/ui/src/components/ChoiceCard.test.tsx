@@ -1001,6 +1001,48 @@ describe("an answered card in the chat", () => {
     expect(fold()?.textContent).toContain("3개의 질문 모두 답했어요.");
   });
 
+  it("keeps an answer sent with no wait open with its sent line, then folds", () => {
+    vi.useFakeTimers();
+    try {
+      const card = answered({ delivery: "read" });
+      const agents = [{ id: "bot-1", name: "설계자" }] as never;
+      const draw = (c: ChoiceCardData) =>
+        act(() => root?.render(<ChoiceCard card={c} agents={agents} asker="bot-1" onAnswer={vi.fn()} foldable />));
+      mount(<ChoiceCard card={{ ...card, state: "pending", delivery: undefined }} agents={agents} asker="bot-1" onAnswer={vi.fn()} foldable />);
+      draw(card);
+      expect(fold()).toBeNull();
+      expect(host!.querySelector(".choice-status")?.textContent).toBe("설계자에게 전달했어요.");
+      act(() => void vi.advanceTimersByTime(2500));
+      expect(host!.querySelector(".choice-card")?.classList.contains("is-folded")).toBe(true);
+
+      // One the user saw held folds as soon as it goes, as before.
+      const next = answered({ delivery: "held", held_until: Date.now() + 3000, hold_ms: 3000 });
+      act(() => root?.unmount());
+      root = createRoot(host!);
+      draw(next);
+      draw({ ...next, delivery: "read", held_until: undefined, hold_ms: undefined });
+      expect(host!.querySelector(".choice-card")?.classList.contains("is-folded")).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("empties the held ring over the wait the card was held for", () => {
+    vi.useFakeTimers();
+    try {
+      const ring = () => host!.querySelector<HTMLElement>(".choice-hold-ring")!.style.getPropertyValue("--p");
+      mount(<ChoiceCard card={answered({ delivery: "held", held_until: Date.now() + 1500, hold_ms: 3000 })} agents={[]} asker={null} />);
+      expect(ring()).toBe("0.5");
+      // A card from a daemon that sends no length was held ten seconds.
+      act(() => root?.unmount());
+      root = createRoot(host!);
+      act(() => root?.render(<ChoiceCard card={answered({ delivery: "held", held_until: Date.now() + 2500 })} agents={[]} asker={null} />));
+      expect(ring()).toBe("0.25");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("does not fold while held or while it waits in line, nor outside the chat", () => {
     mount(<ChoiceCard card={answered({ delivery: "held", held_until: Date.now() + 8000 })} agents={[]} asker={null} onAnswer={vi.fn()} foldable />);
     expect(fold()).toBeNull();
