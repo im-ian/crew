@@ -221,7 +221,7 @@ export const KO = {
   "switch.close": "닫기",
   "key.space": "스페이스",
 
-  "sidebar.search": "검색",
+  "sidebar.search": "봇·대화 검색",
   "sidebar.searchTitle": "검색 ⌘F",
   "sidebar.add": "추가",
   "split.menu": "화면 나누기",
@@ -660,6 +660,7 @@ export const KO = {
   "thread.peekResize": "사이드 채팅 너비 조절",
 
   "closeCard.title": "카드 닫기",
+  "closeCard.body": "카드를 닫는 이유를 설명할 수 있어요.",
   "closeCard.placeholder": "봇에게 남길 말 (선택)",
   "askHold.title": "질문에 아직 답하지 않았어요",
   "askHold.body": "그냥 보내면 질문은 닫히고, 봇은 하던 일을 멈추고 이 메시지를 바로 받아요.",
@@ -1374,7 +1375,7 @@ export const EN: { [K in MessageKey]: string } = {
   "switch.close": "Close",
   "key.space": "Space",
 
-  "sidebar.search": "Search",
+  "sidebar.search": "Search bots and chats",
   "sidebar.searchTitle": "Search ⌘F",
   "sidebar.add": "Add",
   "split.menu": "Split view",
@@ -1813,6 +1814,7 @@ export const EN: { [K in MessageKey]: string } = {
   "thread.peekResize": "Resize side chat",
 
   "closeCard.title": "Close the card",
+  "closeCard.body": "You can say why you're closing it.",
   "closeCard.placeholder": "A message for the bot (optional)",
   "askHold.title": "The question is still waiting",
   "askHold.body": "Send anyway and the question closes. The bot stops what it was doing and takes this message now.",
