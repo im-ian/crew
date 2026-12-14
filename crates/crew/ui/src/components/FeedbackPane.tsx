@@ -1,11 +1,14 @@
-// 피드백, the bot info sheet's fourth tab: every 👍 👎 the user left on this
-// bot's replies, newest first, with the reason and the start of the reply.
+// 피드백, the bot info sheet's fourth tab: the lessons the bot reads, then
+// every 👍 👎 the user left on its replies, newest first, with the reason,
+// the start of the reply, and which lesson it went to.
 import { useEffect, useState, type ReactNode } from "react";
 import { api, type FeedbackMark } from "../api";
 import { offerUndo, rate, setBotFeedback, useBotFeedback } from "../feedbackStore";
 import { useLocale } from "../LocaleContext";
 import { CornerDownRight, ThumbsDown, ThumbsUp, Trash2 } from "../icons";
+import { markState } from "../feedbackLessons";
 import type { AgentInfo } from "../types";
+import { FeedbackLessons } from "./FeedbackLessons";
 
 type Filter = "all" | "up" | "down";
 
@@ -50,6 +53,18 @@ export function FeedbackPane({
       ? d.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" })
       : d.toLocaleDateString(locale, { month: "short", day: "numeric" });
   };
+  const stateChip = (mark: FeedbackMark) => {
+    const st = markState(mark, fb);
+    const label =
+      st.kind === "line"
+        ? t("feedback.state.line", { n: st.n })
+        : st.kind === "waiting"
+          ? t("feedback.state.waiting", { n: st.count })
+          : st.kind === "dropped"
+            ? t("feedback.state.dropped")
+            : t("feedback.state.pending");
+    return <span className={"feedback-state is-" + st.kind}>{label}</span>;
+  };
   const remove = (m: FeedbackMark) =>
     void rate(id, m.id, null).then(
       () => offerUndo(id, m),
@@ -63,6 +78,8 @@ export function FeedbackPane({
 
   return (
     <div className="feedback-pane">
+      <FeedbackLessons agent={id} fb={fb} open={open} />
+      <div className="pane-label feedback-marks-label">{t("feedback.pane.marks")}</div>
       <p className="apply-note feedback-note">{t("feedback.pane.note")}</p>
       <div className="pill-tabs feedback-tabs" role="tablist">
         {pills.map((p) => (
@@ -93,6 +110,7 @@ export function FeedbackPane({
                   {m.reason || (m.up ? t("feedback.pane.keep") : t("feedback.pane.noReason"))}
                 </div>
                 {m.quote ? <div className="feedback-quote">{m.quote}</div> : null}
+                {stateChip(m)}
               </div>
               <span className="archive-when">{when(m.ts)}</span>
               <div className="feedback-actions">

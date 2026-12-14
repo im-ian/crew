@@ -331,6 +331,19 @@ export const api = {
    */
   feedbackRate: (agent: string, id: string, up: boolean | null, reason: string, quote: string) =>
     invoke<BotFeedback>("feedback_rate", { agent, id, up, reason, quote }),
+  /** Writes a lesson line: a new one of the user's own without `id`, else changes that line (it becomes the user's). */
+  feedbackLessonPut: (agent: string, id: string | null, text: string, keep: boolean) =>
+    invoke<BotFeedback>("feedback_lesson_put", { agent, id, text, keep }),
+  /** Pins a lesson line so it is never merged or dropped (three at most). */
+  feedbackLessonPin: (agent: string, id: string, pinned: boolean) =>
+    invoke<BotFeedback>("feedback_lesson_pin", { agent, id, pinned }),
+  feedbackLessonRemove: (agent: string, id: string) =>
+    invoke<BotFeedback>("feedback_lesson_remove", { agent, id }),
+  /** Puts a line the rules dropped back among the ones the bot reads. */
+  feedbackLessonRestore: (agent: string, id: string) =>
+    invoke<BotFeedback>("feedback_lesson_restore", { agent, id }),
+  /** The lessons block exactly as the bot gets it. */
+  feedbackReads: (agent: string) => invoke<string>("feedback_reads", { agent }),
   /** GitHub PRs and issues `gh` could read, by address. Others are left out. */
   githubStates: async (urls: string[]) =>
     linkStateMap(await invoke<LinkState[]>("link_states", { urls })),
