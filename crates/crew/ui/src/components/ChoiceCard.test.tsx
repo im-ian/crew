@@ -547,7 +547,7 @@ describe("a question card's required answers", () => {
     expect(onAnswer).not.toHaveBeenCalled();
     const marked = [...host!.querySelectorAll(".choice-field.is-need")];
     expect(marked).toHaveLength(2);
-    expect(marked[0].querySelector(".choice-need")?.textContent).toBe("꼭 채워 주세요");
+    expect(marked[0].querySelector(".choice-need")?.textContent).toBe("필수 항목이에요.");
     expect(marked[0].classList.contains("is-shake")).toBe(true);
     expect(document.activeElement).toBe(marked[0].querySelector(".choice-input"));
     expect(host!.querySelector(".choice-left")?.classList.contains("is-bad")).toBe(true);
@@ -583,7 +583,7 @@ describe("a question card's required answers", () => {
     const front = host!.querySelector(".choice-q:not(.is-away)")!;
     expect(front.querySelector(".choice-title")?.textContent).toBe("어느 쪽?*필수");
     expect(front.querySelector(".choice-list.is-need")).not.toBeNull();
-    expect(front.querySelector(".choice-need")?.textContent).toBe("꼭 골라 주세요");
+    expect(front.querySelector(".choice-need")?.textContent).toBe("필수 항목이에요.");
     expect(host!.querySelector(".choice-dot")?.classList.contains("is-bad")).toBe(true);
     expect(document.activeElement).toBe(front.querySelector(".choice-option"));
     click(".choice-q:not(.is-away) .choice-option");
