@@ -17,6 +17,7 @@ import { droppedAttaches, type PathKind } from "../dropAttach";
 import { ReplyQuote, quoteFrom } from "./ReplyQuote";
 import { isWeb, uploadFailure, webUpload } from "../web";
 import { readFileData } from "../fileData";
+import { thumbSrc } from "../answerFiles";
 import { fileExt, FILE_DROP } from "../answerFiles";
 import type { AskPick } from "./AskHoldDialog";
 import { enterAction, enterBreaksLine, enterHint, useEnterBreaksLine } from "../composerEnter";
@@ -363,7 +364,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
           path,
           image,
           media,
-          preview: !shown ? undefined : image && data !== null ? data : URL.createObjectURL(file),
+          preview: !shown ? undefined : thumbSrc(file, image && data !== null ? path : null),
         });
       } catch (err) {
         failed.push(uploadMessage(file.name, err));

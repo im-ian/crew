@@ -132,6 +132,7 @@ import {
   FILE_DROP,
   PICTURE_NAME,
   uploadAnswerFiles,
+  freePreview,
   type AnswerAttach,
   type AnswerFile,
   type FileRefusal,
@@ -2791,6 +2792,7 @@ function QuestionCard({
     setFiles((prev) => prev.map((row, i) => (off(i) ? [] : row)));
   }, [open, pathKey, picks, others, values, files]);
   function removeFile(qi: number, id: string) {
+    freePreview((files[qi] || []).find((p) => p.id === id)?.preview);
     setFiles((prev) => prev.map((row, i) => (i === qi ? row.filter((p) => p.id !== id) : row)));
   }
   function pickFiles(qi: number) {
