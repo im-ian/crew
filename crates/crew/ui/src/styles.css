@@ -16,11 +16,16 @@
   --active: #27272a;
   --field: #222225;
   --elevated: #1e1e20;
-  /* The well tabs and segmented choices sit in, and its edge. The deep one is
-     for the settings column, too large a face for the lighter step to show. */
-  --track: color-mix(in srgb, #000 38%, var(--elevated));
-  --track-deep: color-mix(in srgb, #000 58%, var(--elevated));
-  --track-line: color-mix(in srgb, var(--ink) 22%, transparent);
+  /* The well tabs and segmented choices sit in, its faint edge, and the
+     picked one lifted out of it. One step off the panel, not a hole in it:
+     the edge and the lifted face hold the choices together. --track-deep is
+     the settings column, a large face, so it moves even less. */
+  --track: color-mix(in srgb, #000 18%, var(--elevated));
+  --track-deep: color-mix(in srgb, #000 10%, var(--elevated));
+  --track-line: color-mix(in srgb, var(--ink) 8%, transparent);
+  --track-on: color-mix(in srgb, var(--ink) 14%, var(--elevated));
+  --track-on-ink: var(--ink);
+  --track-on-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
   --menu: #2c2c2e;
   --btn: #3a3a3c;
   --btn-hover: #48484a;
@@ -152,9 +157,12 @@ html[data-theme="light"] {
   --active: #dbdadc;
   --field: #f4f4f5;
   --elevated: #f7f7f8;
-  --track: var(--chip);
-  --track-deep: var(--chip);
-  --track-line: color-mix(in srgb, var(--ink) 18%, transparent);
+  --track: color-mix(in srgb, var(--ink) 6%, var(--elevated));
+  --track-deep: color-mix(in srgb, var(--ink) 3%, var(--elevated));
+  --track-line: color-mix(in srgb, var(--ink) 7%, transparent);
+  --track-on: #ffffff;
+  --track-on-ink: var(--ink);
+  --track-on-shadow: 0 1px 2px rgba(0, 0, 0, 0.1), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
   --menu: #ffffff;
   --btn: #3a3a3c;
   --btn-hover: #2c2c2e;
@@ -6887,10 +6895,10 @@ button.mention-chip:active {
 }
 .pane-tabs button:hover { color: var(--ink); background: var(--hover); }
 .pane-tabs button.on {
-  background: var(--btn);
-  color: var(--on-ink);
+  background: var(--track-on);
+  color: var(--track-on-ink);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+  box-shadow: var(--track-on-shadow);
 }
 .sheet-body {
   flex: 1;
@@ -7381,7 +7389,7 @@ button.mention-chip:active {
   gap: var(--space-2);
   padding: var(--space-12);
   background: var(--track-deep);
-  border-right: 1px solid var(--track-line);
+  border-right: 1px solid var(--line);
   overflow-y: auto;
 }
 .settings-nav button {
@@ -7402,10 +7410,10 @@ button.mention-chip:active {
 .settings-nav button svg { flex-shrink: 0; }
 .settings-nav button:hover { background: color-mix(in srgb, var(--ink) 7%, transparent); color: var(--ink); }
 .settings-nav button.on {
-  background: var(--btn);
-  color: var(--on-ink);
+  background: var(--track-on);
+  color: var(--track-on-ink);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+  box-shadow: var(--track-on-shadow);
 }
 .settings-nav button:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--working) 55%, transparent);
@@ -7952,10 +7960,10 @@ textarea.textin.skill-body {
 }
 .seg button:hover { color: var(--ink); background: var(--hover); }
 .seg button.on {
-  background: var(--btn);
-  color: var(--on-ink);
+  background: var(--track-on);
+  color: var(--track-on-ink);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+  box-shadow: var(--track-on-shadow);
 }
 .actions {
   display: flex;
