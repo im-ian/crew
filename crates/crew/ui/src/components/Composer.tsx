@@ -70,8 +70,8 @@ type Props = {
   busy?: boolean;
   /** The bot is mid-turn, so a message can stop it and go now instead of waiting. */
   canSteer?: boolean;
-  /** The bot's reply is already coming out: the setting does not cut into it. */
-  replying?: boolean;
+  /** Whether the bot's reply is coming out as of now: the setting does not cut into it. */
+  replyFlowing?: () => boolean;
   /** The bot answered and only watches background work: a send waits for it. */
   watching?: boolean;
   /** Queue waits behind a working bot. Interrupt cuts in on a normal send. */
@@ -117,7 +117,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   onEditWaiting,
   busy = false,
   canSteer = false,
-  replying = false,
+  replyFlowing,
   watching = false,
   delivery = "interrupt",
   onStop,
@@ -723,7 +723,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
         e.preventDefault();
         const el = inputRef.current;
         if (!el) return;
-        const steer = sendSteers(pendingSteer.current, delivery, canSteer, watching, replying);
+        const steer = sendSteers(pendingSteer.current, delivery, canSteer, watching, replyFlowing?.());
         pendingSteer.current = false;
         const text = mentionIds(serializeEditor(el).trim(), agents, groups);
         const files = attaches.map(attachMarkdown).filter(Boolean);

@@ -1,3 +1,4 @@
+import { useCallback, useEffect, useRef } from "react";
 import type { ChatMessage } from "./types";
 
 const KEY = "crew.delivery";
@@ -31,7 +32,7 @@ export function saveDelivery(mode: Delivery) {
  * The steer shortcut cuts in either way. Neither applies once the bot is idle.
  * A bot that already answered and only watches background work, such as CI,
  * is not cut into by the setting: that would stop the watch. Neither is a
- * reply already coming out: cutting in would leave it half written.
+ * reply whose words are coming out: cutting in would leave it half written.
  */
 export function sendSteers(
   shortcut: boolean,
@@ -43,17 +44,28 @@ export function sendSteers(
   return canSteer && (shortcut || (mode === "interrupt" && !watching && !replying));
 }
 
+/** A reply counts as coming out this long after its words last changed. */
+export const REPLY_FLOW_MS = 1000;
+
 /**
- * Whether `agent`'s reply to the line it is on is already in the chat. Tool
- * rows and notices land under it while it goes on growing, so they are passed
- * over; the line that started the turn ends the walk.
+ * Asks, at the moment of a send, whether `agent`'s reply is being written: the
+ * words of one of its rows changed within the last `REPLY_FLOW_MS`. A row met
+ * for the first time does not count, so opening a chat is not taken for an
+ * answer streaming into it.
  */
-export function replyStarted(messages: readonly ChatMessage[], agent: string): boolean {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i];
-    if (m.queued || m.optimistic) continue;
-    if (m.role === "assistant" && m.from === agent) return true;
-    if (m.role === "user" || m.kind === "received" || m.kind === "routine") return false;
-  }
-  return false;
+export function useReplyFlow(messages: readonly ChatMessage[], agent: string): () => boolean {
+  const chat = useRef({ agent, words: new Map<string, string>(), at: -Infinity });
+  useEffect(() => {
+    if (chat.current.agent !== agent) chat.current = { agent, words: new Map(), at: -Infinity };
+    const { words } = chat.current;
+    for (const m of messages) {
+      if (m.role !== "assistant" || m.from !== agent) continue;
+      // The daemon trims the end when it seals a reply: no words came.
+      const now = (m.text ?? "").trimEnd();
+      const was = words.get(m.id);
+      if (was !== undefined && was !== now) chat.current.at = Date.now();
+      words.set(m.id, now);
+    }
+  }, [messages, agent]);
+  return useCallback(() => Date.now() - chat.current.at < REPLY_FLOW_MS, []);
 }
