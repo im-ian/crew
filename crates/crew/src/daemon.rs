@@ -5929,6 +5929,7 @@ pub async fn run() -> anyhow::Result<()> {
                     // Then only exit. The socket, pid and version name whoever
                     // has the path now, and `shutdown_agents` would unlink
                     // `cli-sessions/<id>`. The pty children end with us.
+                    crate::transcript::flush();
                     std::process::exit(1);
                 }
             }
@@ -6254,6 +6255,8 @@ fn shutdown_agents() {
         LiveAgent::Headless(session) => cut_off(&session),
         pty => pty.kill(),
     });
+    // Chats are saved a moment after they change; the last moment is now.
+    crate::transcript::flush();
 }
 
 /// Every bot's CLI is told to stop at once, and they share one grace period.
@@ -7342,18 +7345,21 @@ fn list_agents() -> Vec<AgentInfo> {
     drop(map);
     list.sort_by(|a, b| a.id.cmp(&b.id));
     let mut waiting = waiting_map();
+    // Read once: a card's quote is in the user's language.
+    let en = paths::locale() == "en";
     for a in &mut list {
         a.waiting_on = waiting.remove(&a.id).unwrap_or_default();
         a.waiting_failed = failed_waits_of(&a.id)
             .into_iter()
             .filter(|bot| a.waiting_on.contains(bot))
             .collect();
-        a.preview = crate::transcript::preview(&a.id);
-        a.last_ts = crate::transcript::last_ts(&a.id);
+        let chat = crate::transcript::summary(&a.id, en);
+        a.preview = chat.preview;
+        a.last_ts = chat.last_ts;
         a.failed = turn_failed(&a.id);
-        a.asking = crate::transcript::has_pending_choice(&a.id);
+        a.asking = chat.asking;
         if a.asking {
-            a.ask_title = crate::transcript::pending_card_label(&a.id);
+            a.ask_title = chat.ask_title;
         }
         a.for_bot = answers_a_bot(&a.id);
         a.held = crate::held::of(&a.id);
@@ -9517,6 +9523,7 @@ mod daemon_tests {
         paths::testing::with_home("daemon-restore", || {
             let bot = test_id("bot");
             crate::transcript::push_user(&bot, "user", "어제 시킨 일");
+            crate::transcript::flush();
             let bot_path = paths::transcript_path(&bot);
             assert!(bot_path.exists(), "should persist");
 
@@ -9564,6 +9571,7 @@ mod daemon_tests {
                 .expect("the tell's row stays in the chat");
             assert!(!row.queued, "a tell nothing can send must not stay waiting");
             assert!(recovered_tells().lock().unwrap().get(&bot).is_none());
+            crate::transcript::flush();
             let stored = fs::read_to_string(paths::transcript_path(&bot)).unwrap();
             assert!(!stored.contains("\"queued\":true"), "{stored}");
             crate::transcript::drop_agent(&bot);
@@ -12572,6 +12580,7 @@ fi"#,
             let line = event_line(&Event::Messages { agent: bot.clone(), messages: crate::transcript::messages(&bot) }).unwrap();
             assert!(line.contains("printed") && !line.contains(value));
             crate::transcript::seal_agent(&bot);
+            crate::transcript::flush();
             let file = fs::read_to_string(paths::transcript_path(&bot)).unwrap();
             assert!(file.contains("printed") && !file.contains(value));
             for entry in fs::read_dir(paths::home_dir()).unwrap().flatten() {
@@ -18922,6 +18931,7 @@ sleep 1"#,
                     parked: false,
                 },
             );
+            crate::transcript::flush();
             let stored = fs::read_to_string(paths::transcript_path(&bot)).unwrap();
             assert!(stored.contains("\"queued\":true"), "{stored}");
 

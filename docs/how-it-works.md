@@ -165,7 +165,7 @@ Claude, Grok, Antigravity가 상주일 때는 이 문단을 넣지 않아요. �
 | `shared.md` | 공유 메모리 노트. 봇 목록과 함께, 바뀌었거나 압축된 다음 턴에 최신으로 전달 |
 | `memory/<id>.md` | 대화를 지워도 남는 그 봇의 기억 |
 | `skills/<이름>.md` | `/이름` 스킬 |
-| `transcripts/<id>.jsonl` | 1:1 대화 |
+| `transcripts/<id>.jsonl` | 1:1 대화. 바뀐 뒤 0.2초쯤 모았다가 통째로 다시 씀(임시 파일 → 이름 바꾸기). 데몬이 꺼질 때는 남은 것을 바로 씀 |
 | `read.json` | 대화마다 어디까지 읽었는지(마지막으로 본 줄의 시각). 창과 연결한 휴대폰이 같이 쓰고, 늦은 쪽이 남음 |
 | `cli-sessions/<id>` | Grok/Claude/Codex 세션 id와 그 세션을 연 폴더(둘째 줄). Claude·Grok은 다른 폴더에서 턴을 돌면 새 세션을 열고 대화 요약을 넘김 |
 | `cli-memory/<id>` | 그 세션이 아는 메모리 (바뀌면 알려 주려고) |

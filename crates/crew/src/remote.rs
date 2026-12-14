@@ -2546,9 +2546,11 @@ pub fn agent_infos() -> Vec<AgentInfo> {
         }
     }
     drop(st);
+    let en = crate::paths::locale() == "en";
     for a in &mut out {
-        a.preview = crate::transcript::preview(&a.id);
-        a.last_ts = crate::transcript::last_ts(&a.id);
+        let chat = crate::transcript::summary(&a.id, en);
+        a.preview = chat.preview;
+        a.last_ts = chat.last_ts;
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));
     out
