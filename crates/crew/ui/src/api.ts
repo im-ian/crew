@@ -206,6 +206,8 @@ export const api = {
     invoke<{ secrets: SecretInfo[]; accounts: AccountInfo[]; picks?: AccountPick[] }>("secret_list"),
   /** Takes back a kept account pick: the bot is asked again. */
   accountPickForget: (agent: string, site: string) => invoke<void>("account_pick_forget", { agent, site }),
+  /** A site's own icon as a `data:` URL, or null (draw its initial). Only the host goes out, to that host. */
+  siteIcon: (host: string) => invoke<string | null>("site_icon", { host }),
   /** `scope` as `bot/<id>`, `group/<id>`, or `all`. */
   secretForget: (name: string, scope: string) => invoke<void>("secret_forget", { name, scope }),
   /** A Keychain copy, or none. An account does it as one. */

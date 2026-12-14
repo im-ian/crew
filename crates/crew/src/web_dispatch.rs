@@ -170,14 +170,18 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let pass: Option<String> = arg(&args, "pass")?;
             ok(crate::desktop::account_put(old, domains, about, scope, keychain, user_name, user, pass_name, pass)?)
         }
+        "account_forget" => {
+            let key: String = arg(&args, "key")?;
+            ok(crate::desktop::account_forget(key)?)
+        }
         "account_pick_forget" => {
             let agent: String = arg(&args, "agent")?;
             let site: String = arg(&args, "site")?;
             ok(crate::desktop::account_pick_forget(agent, site)?)
         }
-        "account_forget" => {
-            let key: String = arg(&args, "key")?;
-            ok(crate::desktop::account_forget(key)?)
+        "site_icon" => {
+            let host: String = arg(&args, "host")?;
+            ok(crate::desktop::site_icon(host))
         }
         "tell_message" => {
             let from: Option<String> = arg(&args, "from")?;
@@ -595,6 +599,7 @@ pub const NAMES: &[&str] = &[
     "account_put",
     "account_forget",
     "account_pick_forget",
+    "site_icon",
     "tell_message",
     "get_snapshot",
     "get_messages",

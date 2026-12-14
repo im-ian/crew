@@ -170,4 +170,39 @@ mod tests {
             assert!(list(&both).is_empty());
         });
     }
+
+    /// Every file in the Crew home but the picks' own, with its bytes.
+    fn home_but_picks() -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+        let mut out = std::collections::BTreeMap::new();
+        let mut stack = vec![crate::paths::home_dir()];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if !path.file_name().is_some_and(|n| n.to_string_lossy().starts_with("account-picks")) {
+                    out.insert(path.clone(), std::fs::read(&path).unwrap_or_default());
+                }
+            }
+        }
+        out
+    }
+
+    /// "This bot uses this account from now on" and Settings' 기억 해제 write
+    /// the pick and nothing else: the kept secrets and accounts stay as they are.
+    #[test]
+    fn keeping_and_forgetting_a_pick_leaves_the_secrets_alone() {
+        crate::paths::testing::with_home("picks-alone", || {
+            let home = crate::paths::home_dir();
+            std::fs::create_dir_all(&home).unwrap();
+            std::fs::write(home.join("secrets.enc"), b"sealed secrets stand-in").unwrap();
+            let work = account(Scope::All, "WORK", "github.com");
+            let before = home_but_picks();
+            remember("a", "github.com", &work.key).unwrap();
+            assert_eq!(home_but_picks(), before);
+            forget("a", "github.com").unwrap();
+            assert_eq!(home_but_picks(), before);
+            assert_eq!(std::fs::read(home.join("secrets.enc")).unwrap(), b"sealed secrets stand-in");
+        });
+    }
 }

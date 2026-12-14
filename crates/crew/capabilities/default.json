@@ -34,6 +34,7 @@
     "allow-account-put",
     "allow-account-forget",
     "allow-account-pick-forget",
+    "allow-site-icon",
     "allow-tell-message",
     "allow-get-snapshot",
     "allow-get-messages",
