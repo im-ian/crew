@@ -12,13 +12,16 @@ const source = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
  * the phone got the desktop layout. Comments and strings are skipped.
  */
 describe("styles.css", () => {
-  it("sets every tab row and segment in the same well", () => {
+  it("sets the first row of tabs and the segments in the well, not the rows under a tab", () => {
     const rule = (sel: string) => source.match(new RegExp(`^\\${sel} \\{[^}]*\\}`, "m"))?.[0] ?? "";
-    for (const sel of [".seg", ".pane-tabs", ".vault-tabs"]) {
+    for (const sel of [".seg", ".pane-tabs"]) {
       expect(rule(sel), sel).toContain("background: var(--track);");
       expect(rule(sel), sel).toContain("1px solid var(--track-line)");
     }
     expect(rule(".settings-nav")).toContain("background: var(--track-deep);");
+    // The secrets tabs, a sheet's names and the archive's filter.
+    for (const sel of [".vault-tabs", ".file-sheets"]) expect(rule(sel), sel).not.toContain("--track");
+    expect(source).toContain(".seg.archive-seg { background: var(--bg); border-color: var(--line); }");
   });
 
   it("closes every block it opens", () => {
