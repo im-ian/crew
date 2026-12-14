@@ -263,15 +263,15 @@ export function ArchivePane({
     );
   }
 
-  const tabs: { id: Sub; label: string }[] = [
-    { id: "links", label: t("archive.links", { n: links.length }) },
-    { id: "files", label: t("archive.files", { n: files.length }) },
-    { id: "images", label: t("archive.images", { n: images.length }) },
+  const tabs: { id: Sub; label: string; n: number }[] = [
+    { id: "links", label: t("archive.links"), n: links.length },
+    { id: "files", label: t("archive.files"), n: files.length },
+    { id: "images", label: t("archive.images"), n: images.length },
   ];
 
   return (
     <div className="archive">
-      <div className="seg archive-seg" data-cols="3" role="tablist">
+      <div className="pill-tabs archive-tabs" role="tablist">
         {tabs.map((tab) => (
           <button
             key={tab.id}
@@ -281,7 +281,7 @@ export function ArchivePane({
             className={sub === tab.id ? "on" : ""}
             onClick={() => setSub(tab.id)}
           >
-            {tab.label}
+            {tab.label} <span>{tab.n}</span>
           </button>
         ))}
       </div>
