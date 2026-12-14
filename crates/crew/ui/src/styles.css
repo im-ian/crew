@@ -3541,9 +3541,24 @@ button.sys-note:focus-visible {
   font-size: var(--text-sm);
   font-weight: 500;
 }
-/* A card its bot took back: dimmed, no input, and one line saying why. */
-.choice-card.is-closed:has(.choice-closed-note) {
-  opacity: 0.7;
+/* A closed card: its questions and options dimmed, no input. Its name, the
+   closed tag, and the line saying why the bot took it back stay readable. */
+.choice-card.is-closed .choice-title,
+.choice-card.is-closed .choice-list,
+.choice-card.is-closed .choice-fields,
+.choice-card.is-closed .answer-combo,
+.choice-card.is-closed .choice-hint,
+.choice-card.is-closed .choice-images {
+  opacity: 0.55;
+}
+.choice-card-title-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+}
+.choice-card-title-row .choice-card-title {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 .choice-closed-note {
   margin: 0;

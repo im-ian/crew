@@ -2463,6 +2463,7 @@ export function ChoiceCard({
   const pending = card.state === "pending";
   const hasFields = questions.some((q) => (q.fields || []).length > 0);
   const cardTitle = (card.title || "").trim();
+  const closedTag = <span className="choice-closed">{t("thread.choiceClosed")}</span>;
   // An answered card in the chat folds to one line once its answer is on its
   // way (not while held, nor while it waits in line to be changed). Folded
   // by default; each card keeps its own choice while the app runs.
@@ -3359,9 +3360,7 @@ export function ChoiceCard({
           {first && open && onAnswer && onHandOff && !editing && !handed && !card.crew_only ? handButton : null}
           {first && open && onAnswer && onSnooze && !editing && !handed ? snoozeButton : null}
           {first && open && onAnswer && !handed && (stacked || !hasFields) ? closeButton : null}
-          {first && card.state === "closed" ? (
-            <span className="choice-closed">{t("thread.choiceClosed")}</span>
-          ) : null}
+          {first && card.state === "closed" && !cardTitle ? closedTag : null}
         </div>
         {qi === frontQ ? handPanel : null}
         {first && card.state === "closed" && card.closed_by_bot ? (
@@ -3670,9 +3669,13 @@ export function ChoiceCard({
     return (
       <div className="choice-card-head">
         {cardTitle ? (
-          <div className="choice-card-title">
-            <strong>{cardTitle}</strong>
-            {position ? <span className="choice-card-step"> · {position}</span> : null}
+          <div className="choice-card-title-row">
+            <div className="choice-card-title">
+              <strong>{cardTitle}</strong>
+              {position ? <span className="choice-card-step"> · {position}</span> : null}
+            </div>
+            {/* The card closed, not its first question: it goes beside the card's name. */}
+            {card.state === "closed" ? closedTag : null}
           </div>
         ) : null}
         {about ? <MdBody className="choice-about md" text={about} agents={NO_AGENTS} /> : null}
