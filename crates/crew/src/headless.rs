@@ -148,10 +148,21 @@ pub fn running_work(session: &HeadlessSession) -> Vec<Watch> {
     let Ok(inner) = session.inner.lock() else {
         return Vec::new();
     };
+    listed_work(&inner)
+}
+
+/// The work `running_work` would report, without taking the session lock.
+/// A turn can already be over: the reply went out, and this is what the
+/// "waiting on N background task" line is about.
+pub(crate) fn has_background_work(inner: &HeadlessInner) -> bool {
+    !listed_work(inner).is_empty()
+}
+
+fn listed_work(inner: &HeadlessInner) -> Vec<Watch> {
     if !inner.watch.is_empty() {
         return inner.watch.clone();
     }
-    live::running(&inner)
+    live::running(inner)
 }
 
 pub fn clear_session(agent_id: &str) {
