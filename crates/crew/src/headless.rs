@@ -168,6 +168,7 @@ fn listed_work(inner: &HeadlessInner) -> Vec<Watch> {
 pub fn clear_session(agent_id: &str) {
     let _ = fs::remove_file(paths::cli_session_path(agent_id));
     let _ = fs::remove_file(paths::cli_memory_path(agent_id));
+    let _ = fs::remove_file(paths::cli_lessons_path(agent_id));
 }
 
 pub fn load_session(agent_id: &str) -> Option<String> {
@@ -351,6 +352,56 @@ fn memory_for_turn(
         seen: now.to_string(),
     };
     (told, Some(memory_note(now)))
+}
+
+/// `memory_for_turn` for the feedback lessons. A session from before there
+/// were any has none, so it is told only once there are some.
+fn lessons_for_turn(
+    resume: bool,
+    known: Option<MemorySeen>,
+    now: &str,
+    prompt: &str,
+) -> (MemorySeen, Option<String>) {
+    let known = known.or_else(|| {
+        resume.then(|| MemorySeen {
+            start: String::new(),
+            seen: String::new(),
+        })
+    });
+    let (seen, news) = memory_for_turn(resume, known, now, prompt);
+    let note = news.map(|_| {
+        let body = if now.is_empty() { "(none)" } else { now };
+        format!(
+            "[crew system] Your feedback lessons changed. They are now as \
+             below; use this instead of the `{}` section in your \
+             instructions.\n<lessons>\n{body}\n</lessons>",
+            crate::feedback::HEADING
+        )
+    });
+    (seen, note)
+}
+
+fn load_lessons_seen(agent_id: &str) -> Option<MemorySeen> {
+    let raw = fs::read_to_string(paths::cli_lessons_path(agent_id)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn save_lessons_seen(agent_id: &str, seen: &MemorySeen) -> anyhow::Result<()> {
+    let path = paths::cli_lessons_path(agent_id);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, serde_json::to_string(seen)?)?;
+    Ok(())
+}
+
+/// The memory and the lessons as a session's instructions carry them.
+fn with_lessons(memory: &str, lessons: &str) -> String {
+    match (memory.is_empty(), lessons.is_empty()) {
+        (_, true) => memory.to_string(),
+        (true, false) => lessons.to_string(),
+        (false, false) => format!("{memory}\n\n{lessons}"),
+    }
 }
 
 fn memory_note(memory: &str) -> String {
@@ -1223,6 +1274,13 @@ fn run_turn(
         memory_now.trim(),
         &prompt,
     );
+    let (lessons_seen, lessons_note) = lessons_for_turn(
+        resume,
+        load_lessons_seen(&session.id),
+        &crate::feedback::block(&session.id),
+        &prompt,
+    );
+    let instructions = with_lessons(&memory_seen.start, &lessons_seen.start);
     let shared_every_turn = cfg.prompt_mode() || program == "codex";
     let shared_live = shared_note_for_turn(&prompt, &cfg, &roster);
     let shared_note = shared_live.clone().filter(|note| {
@@ -1235,6 +1293,16 @@ fn run_turn(
     });
     // A slash command such as `/compact` can rewrite what the session holds.
     let slash = crate::daemon::is_slash_command(&prompt);
+    // New marks the bot has not been asked about yet ride in with this turn.
+    let ask = (!slash).then(|| crate::feedback::ask(&session.id)).flatten();
+    let (asked, prompt) = match ask {
+        Some((ids, note)) => (ids, format!("{note}\n\n{prompt}")),
+        None => (Vec::new(), prompt),
+    };
+    let prompt = match lessons_note {
+        Some(note) => format!("{note}\n\n{prompt}"),
+        None => prompt,
+    };
     let prompt = match memory_note {
         Some(note) => format!("{note}\n\n{prompt}"),
         None => prompt,
@@ -1260,7 +1328,7 @@ fn run_turn(
             live_launch(
                 &cfg,
                 &roster,
-                &memory_seen.start,
+                &instructions,
                 place.isolated.as_ref(),
                 turn_session.as_ref(),
                 &cwd,
@@ -1277,7 +1345,7 @@ fn run_turn(
             &prompt,
             turn_session.as_ref(),
             &roster,
-            &memory_seen.start,
+            &instructions,
             place.isolated.as_ref(),
         );
         spawn_and_stream(&session, &argv, generation, &mut turn, &cwd)
@@ -1457,6 +1525,18 @@ fn run_turn(
             // Like the recap: a turn that failed leaves the news for the next.
             if outcome.got_text && !dead {
                 let _ = save_memory_seen(&session.id, &memory_seen);
+                if !asked.is_empty() {
+                    let _ = crate::feedback::asked(&session.id, &asked);
+                }
+            }
+            // A compact may have folded the note that brought newer lessons,
+            // leaving the ones the session started with: the next turn tells.
+            if outcome.compacted || slash {
+                let mut held = lessons_seen;
+                held.seen = held.start.clone();
+                let _ = save_lessons_seen(&session.id, &held);
+            } else if outcome.got_text && !dead {
+                let _ = save_lessons_seen(&session.id, &lessons_seen);
             }
             // The tell this turn was on, unless a compact folded it. A slash
             // command did not carry the note, so the file stays for the next one.
@@ -1801,7 +1881,8 @@ fn run_as(
     if let Some(prior) = crate::transcript::prior_recap_excluding(&session.id, skip_rows) {
         text = with_prior(&prior, &text);
     }
-    let argv = fb.turn_cmd_in(&text, None, roster, &memory.start, isolated);
+    let instructions = with_lessons(&memory.start, &crate::feedback::block(&session.id));
+    let argv = fb.turn_cmd_in(&text, None, roster, &instructions, isolated);
     spawn_and_stream(session, &argv, generation, turn, cwd)
 }
 
@@ -6148,6 +6229,27 @@ mod tests {
         assert!(shared_note_due(false, true, Some("a"), "b"));
         // After a compact the copy is forgotten, so the next turn sends it.
         assert!(shared_note_due(false, true, None, "a"));
+    }
+
+    #[test]
+    fn lessons_are_told_only_when_there_is_news() {
+        let seen = |start: &str, seen: &str| MemorySeen {
+            start: start.into(),
+            seen: seen.into(),
+        };
+        // A session from before there were lessons hears of the first one.
+        assert_eq!(lessons_for_turn(true, None, "", "hi"), (seen("", ""), None));
+        let (held, note) = lessons_for_turn(true, None, "- a", "hi");
+        assert_eq!(held, seen("", "- a"));
+        assert!(note.unwrap().contains("- a"));
+        // A new session has them in its instructions.
+        assert_eq!(lessons_for_turn(false, None, "- a", "hi"), (seen("- a", "- a"), None));
+        // All gone is news too.
+        let (_, note) = lessons_for_turn(true, Some(seen("- a", "- a")), "", "hi");
+        assert!(note.unwrap().contains("(none)"));
+        assert_eq!(with_lessons("m", ""), "m");
+        assert_eq!(with_lessons("", "l"), "l");
+        assert_eq!(with_lessons("m", "l"), "m\n\nl");
     }
 
     #[test]

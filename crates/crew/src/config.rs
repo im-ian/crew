@@ -949,12 +949,13 @@ impl AgentConfig {
     }
 
     pub fn spawn_cmd_with(&self, fresh_session: bool, roster: &[AgentConfig]) -> Vec<String> {
-        self.argv_with_memory(
-            fresh_session,
-            roster,
-            &crate::memory::read(&self.id),
-            None,
-        )
+        let memory = crate::memory::read(&self.id);
+        let memory = [memory.trim(), &crate::feedback::block(&self.id)]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        self.argv_with_memory(fresh_session, roster, &memory, None)
     }
 
     fn argv_with_memory(
@@ -1851,11 +1852,19 @@ fn system_text(
     let memory = memory.trim();
     if !memory.is_empty() {
         body.push_str("\n\n");
-        body.push_str(MEMORY_HEADING);
-        body.push('\n');
-        body.push_str(memory);
+        body.push_str(&headed(memory));
     }
     body
+}
+
+/// Memory under its heading. Feedback lessons ride after it under their own,
+/// so with no memory they lead and need no other.
+fn headed(memory: &str) -> String {
+    if memory.starts_with(crate::feedback::HEADING) {
+        memory.to_string()
+    } else {
+        format!("{MEMORY_HEADING}\n{memory}")
+    }
 }
 
 /// Team rules and memory have no flag on these CLIs, so they lead the prompt.
@@ -2323,7 +2332,7 @@ fn inject_memory(program: &str, args: &mut Vec<String>, memory: &str) {
     if text.is_empty() {
         return;
     }
-    let text = &format!("{MEMORY_HEADING}\n{text}");
+    let text = &headed(text);
     match program {
         "grok" => append_flag_value(args, "--rules", text),
         "claude" => append_flag_value(args, "--append-system-prompt", text),

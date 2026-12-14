@@ -1761,6 +1761,39 @@ pub(crate) fn feedback_rate(
     crate::feedback::rate(&agent, &id, up, reason.as_deref().unwrap_or(""), quote.as_deref().unwrap_or(""))
 }
 
+/// The user writes a lesson line (`id: null`) or rewrites one.
+#[tauri::command(async)]
+pub(crate) fn feedback_lesson_put(
+    agent: String,
+    id: Option<String>,
+    text: String,
+    keep: bool,
+) -> Result<crate::feedback::BotFeedback, String> {
+    crate::feedback::lesson_put(&agent, id.as_deref(), &text, keep)
+}
+
+#[tauri::command(async)]
+pub(crate) fn feedback_lesson_pin(agent: String, id: String, pinned: bool) -> Result<crate::feedback::BotFeedback, String> {
+    crate::feedback::lesson_pin(&agent, &id, pinned)
+}
+
+#[tauri::command(async)]
+pub(crate) fn feedback_lesson_remove(agent: String, id: String) -> Result<crate::feedback::BotFeedback, String> {
+    crate::feedback::lesson_remove(&agent, &id)
+}
+
+/// Puts a line that was pushed out back among the ones the bot reads.
+#[tauri::command(async)]
+pub(crate) fn feedback_lesson_restore(agent: String, id: String) -> Result<crate::feedback::BotFeedback, String> {
+    crate::feedback::lesson_restore(&agent, &id)
+}
+
+/// The lesson block as the bot gets it.
+#[tauri::command(async)]
+pub(crate) fn feedback_reads(agent: String) -> String {
+    crate::feedback::block(&agent)
+}
+
 /// How far each chat has been read, on any device, by chat key.
 #[tauri::command(async)]
 pub(crate) fn get_read_marks() -> crate::read_marks::Marks {
@@ -2146,6 +2179,11 @@ pub fn run() -> anyhow::Result<()> {
             clear_pins,
             feedback_get,
             feedback_rate,
+            feedback_lesson_put,
+            feedback_lesson_pin,
+            feedback_lesson_remove,
+            feedback_lesson_restore,
+            feedback_reads,
             get_read_marks,
             mark_read,
             set_dock_badge,

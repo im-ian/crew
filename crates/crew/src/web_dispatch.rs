@@ -506,6 +506,33 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let quote: Option<String> = arg(&args, "quote")?;
             ok(crate::desktop::feedback_rate(agent, id, up, reason, quote)?)
         }
+        "feedback_lesson_put" => {
+            let agent: String = arg(&args, "agent")?;
+            let id: Option<String> = arg(&args, "id")?;
+            let text: String = arg(&args, "text")?;
+            let keep: bool = arg(&args, "keep")?;
+            ok(crate::desktop::feedback_lesson_put(agent, id, text, keep)?)
+        }
+        "feedback_lesson_pin" => {
+            let agent: String = arg(&args, "agent")?;
+            let id: String = arg(&args, "id")?;
+            let pinned: bool = arg(&args, "pinned")?;
+            ok(crate::desktop::feedback_lesson_pin(agent, id, pinned)?)
+        }
+        "feedback_lesson_remove" => {
+            let agent: String = arg(&args, "agent")?;
+            let id: String = arg(&args, "id")?;
+            ok(crate::desktop::feedback_lesson_remove(agent, id)?)
+        }
+        "feedback_lesson_restore" => {
+            let agent: String = arg(&args, "agent")?;
+            let id: String = arg(&args, "id")?;
+            ok(crate::desktop::feedback_lesson_restore(agent, id)?)
+        }
+        "feedback_reads" => {
+            let agent: String = arg(&args, "agent")?;
+            ok(crate::desktop::feedback_reads(agent))
+        }
         "get_read_marks" => {
             ok(crate::desktop::get_read_marks())
         }
@@ -689,6 +716,11 @@ pub const NAMES: &[&str] = &[
     "clear_pins",
     "feedback_get",
     "feedback_rate",
+    "feedback_lesson_put",
+    "feedback_lesson_pin",
+    "feedback_lesson_remove",
+    "feedback_lesson_restore",
+    "feedback_reads",
     "get_read_marks",
     "mark_read",
     "set_notifications",
