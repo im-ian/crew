@@ -2533,6 +2533,7 @@ pub fn agent_infos() -> Vec<AgentInfo> {
                 ask_title: None,
                 for_bot: false,
                 finish_quiet: false,
+                awaiting: false,
                 remote: Some(link.cfg.alias.clone()),
                 remote_online: online,
                 watch: Vec::new(),

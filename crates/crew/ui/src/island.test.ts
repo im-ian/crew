@@ -107,6 +107,26 @@ describe("botNotices", () => {
     expect(done.notices).toEqual([{ botId: "b", kind: "failure" }]);
   });
 
+  it("waits for a teammate's answer before it says a run is done", () => {
+    const start = step(new Map(), [bot("lead"), bot("gone")], 0);
+    const working = step(start.snaps, [bot("lead", { status: "working" }), bot("gone", { status: "working" })], 1000);
+    const told = step(
+      working.snaps,
+      [bot("lead", { awaiting: true }), bot("gone", { awaiting: true })],
+      1000 + LONG_RUN_MS,
+    );
+    expect(told.notices).toEqual([]);
+    // lead: the answer's turn runs and ends. gone: the wait ends with no turn.
+    const answered = step(
+      told.snaps,
+      [bot("lead", { status: "working" }), bot("gone")],
+      2000 + LONG_RUN_MS,
+    );
+    expect(answered.notices).toEqual([{ botId: "gone", kind: "success" }]);
+    const done = step(answered.snaps, [bot("lead"), bot("gone")], 3000 + LONG_RUN_MS);
+    expect(done.notices).toEqual([{ botId: "lead", kind: "success" }]);
+  });
+
   it("waits for background work before it says a run is done, and says it once", () => {
     const watch = [{ what: "Watch deploy run" }] as AgentInfo["watch"];
     const start = step(new Map(), [bot("a"), bot("b")], 0);
