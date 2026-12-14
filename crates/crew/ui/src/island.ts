@@ -27,7 +27,8 @@ export type BotSnap = {
   startedAt: number | null;
   /**
    * A run that ended with background work still going (a deploy it waits
-   * on): when it began. Its success is said once that work is over.
+   * on) or a teammate yet to answer: when it began. Its success is said once
+   * that is over.
    */
   heldFrom?: number | null;
 };
@@ -49,7 +50,8 @@ const RANK: Record<BotNoticeKind, number> = {
  * user hears when it is done. Nor does the finish of a bot whose group lead
  * speaks for it (`finish_quiet`). A run that ends with background work still
  * going (`watch`) is not done yet: its success waits until that work is over,
- * after the result turn or without one, and is said once.
+ * after the result turn or without one, and is said once. So does a run that
+ * gave a teammate work and has no answer yet (`awaiting`).
  */
 export function botNotices(
   prev: Map<string, BotSnap>,
@@ -68,7 +70,7 @@ export function botNotices(
         ? was.startedAt
         : now
       : null;
-    const background = (a.watch?.length ?? 0) > 0;
+    const unfinished = (a.watch?.length ?? 0) > 0 || !!a.awaiting;
     let heldFrom = was?.heldFrom ?? null;
     let kind: BotNoticeKind | null = null;
     const pick = (k: BotNoticeKind) => {
@@ -86,13 +88,13 @@ export function botNotices(
         if (failed) {
           if (!a.finish_quiet) pick("failure");
           heldFrom = null;
-        } else if (background) {
+        } else if (unfinished) {
           heldFrom = from;
         } else {
           heldFrom = null;
           succeed(from);
         }
-      } else if (a.status === "idle" && heldFrom !== null && !background) {
+      } else if (a.status === "idle" && heldFrom !== null && !unfinished) {
         // The work ended with no turn after it.
         const from = heldFrom;
         heldFrom = null;
