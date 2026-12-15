@@ -337,6 +337,16 @@ fn remove_empty_dir(dir: &Path) -> anyhow::Result<()> {
 
 fn add_worktree(shared: &Path, dir: &Path, branch: &str) -> anyhow::Result<()> {
     let path = dir.display().to_string();
+    // One removed for being idle comes back where it was, when that still can.
+    if let Some(head) = crate::worktree_reclaim::take_head(dir) {
+        let back = match head.strip_prefix("refs/heads/") {
+            Some(name) => run_git(shared, &["worktree", "add", &path, name]),
+            None => run_git(shared, &["worktree", "add", "--detach", &path, &head]),
+        };
+        if back.status {
+            return Ok(());
+        }
+    }
     if !branch_exists(shared, branch) {
         let created = run_git(shared, &["worktree", "add", "-b", branch, &path, "HEAD"]);
         if created.status {
