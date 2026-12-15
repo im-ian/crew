@@ -6,11 +6,12 @@ import type { MessageKey, TFn } from "../i18n";
 import { Gauge, LoaderCircle, RotateCw } from "../icons";
 import {
   agoLabel,
-  anyWarn,
+  peakPercent,
   usageClis,
   usageColumns,
   usageLabel,
   usageRows,
+  WARN_PERCENT,
   type UsageRow,
 } from "../planUsage";
 import type { AgentInfo, PlanUsage } from "../types";
@@ -100,6 +101,7 @@ export function PlanUsageButton({ agents }: { agents: AgentInfo[] }) {
 
   if (!key) return null;
   const rows = usageRows(usage, now, t);
+  const peak = peakPercent(rows);
   const show = () => {
     window.clearTimeout(hide.current);
     setHover(true);
@@ -130,8 +132,12 @@ export function PlanUsageButton({ agents }: { agents: AgentInfo[] }) {
         }}
       >
         <Gauge />
-        {anyWarn(rows) ? <span className="plan-usage-dot" aria-hidden="true" /> : null}
-        {/* The reading goes on with the window closed: a ring in the corner the dot is not in. */}
+        {peak !== null ? (
+          <span className={"plan-usage-bar" + (peak >= WARN_PERCENT ? " is-warn" : "")} aria-hidden="true">
+            <i style={{ width: `${peak}%` }} />
+          </span>
+        ) : null}
+        {/* The reading goes on with the window closed: a ring above the bar's edge. */}
         {refreshing ? <LoaderCircle className="spin plan-usage-spin" size={9} aria-hidden="true" /> : null}
       </button>
       {hover && !open && rect

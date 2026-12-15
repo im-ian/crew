@@ -106,6 +106,28 @@ describe("the usage window's refresh", () => {
     expect(refreshButton().disabled).toBe(false);
   });
 
+  it("fills the bar to the fullest window, grey under the warning mark and red from it", async () => {
+    calls.planUsage.mockResolvedValue([reading("claude", 55), reading("codex", 20)]);
+    await openModal();
+    const bar = () => host!.querySelector<HTMLElement>(".plan-usage-bar");
+    expect(bar()?.querySelector("i")?.style.width).toBe("55%");
+    expect(bar()?.classList.contains("is-warn")).toBe(false);
+    expect(host!.querySelector(".plan-usage-dot")).toBeNull();
+  });
+
+  it("turns the bar red at the warning mark, and draws none without a reading", async () => {
+    calls.planUsage.mockResolvedValue([reading("claude", 87), reading("codex", 20)]);
+    await openModal();
+    const bar = () => host!.querySelector<HTMLElement>(".plan-usage-bar");
+    expect(bar()?.querySelector("i")?.style.width).toBe("87%");
+    expect(bar()?.classList.contains("is-warn")).toBe(true);
+    act(() => root?.unmount());
+    host?.remove();
+    calls.planUsage.mockResolvedValue([]);
+    await openModal();
+    expect(bar()).toBeNull();
+  });
+
   it("takes the ring off when the refresh fails", async () => {
     calls.refreshPlanUsage.mockRejectedValue(new Error("daemon"));
     await openModal();

@@ -97,9 +97,19 @@ export function agoLabel(capturedAt: number | null | undefined, nowMs: number, t
   return t("usage.daysAgo", { n: Math.round(hours / 24) });
 }
 
-/** True when any window is near its limit, for the dot on the button. */
-export function anyWarn(rows: UsageRow[]): boolean {
-  return rows.some((r) => r.cells.some((c) => c.warn));
+/**
+ * The fullest window of every plan, for the bar on the button. A window that
+ * started over since it was read says nothing now, so it does not count. Null
+ * when no window is left to read.
+ */
+export function peakPercent(rows: UsageRow[]): number | null {
+  let peak: number | null = null;
+  for (const r of rows) {
+    for (const c of r.cells) {
+      if (!c.stale && (peak === null || c.percent > peak)) peak = c.percent;
+    }
+  }
+  return peak;
 }
 
 /** The columns to draw: a window only when some plan has it, so with no five-hour cap anywhere only the weekly one is left. */
