@@ -483,7 +483,7 @@ export const KO = {
   "thread.noteRun": "메시지 {n}개",
   "thread.talkedWith": "{names} 대화했어요",
   "thread.talkedAnd": ",",
-  "thread.askedWork": "{who} 요청으로 작업 중",
+  "thread.askedWork": "{who}의 요청으로 작업하고 있어요",
   "thread.allowed": "허용함",
   "thread.denied": "거부함",
   "thread.approveAsk": "이 작업을 진행할까요?",

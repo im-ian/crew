@@ -195,7 +195,7 @@ if (shot === "files") {
   setTimeout(() => thread.impl.push(...fileRows), 900);
 }
 // `?shot=asked`: 구현 works on what 리뷰어 asked for. The work runs in their
-// exchange, so the thread says who asked and the newest line.
+// exchange, so its wait balloon in the thread says whose request it is.
 if (shot === "asked") {
   agents[0].status = "working";
   thread.impl = [
