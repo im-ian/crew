@@ -643,9 +643,6 @@ export function MediaPreview({
             <span className="img-preview-gap" aria-hidden="true" />
           </>
         ) : null}
-        {shots.length > 1 ? (
-          <span className="img-preview-count">{index + 1} / {shots.length}</span>
-        ) : null}
         {shot.kind === "image" && canWriteClipboardImage() ? (
           <button
             type="button"
@@ -788,8 +785,13 @@ export function MediaPreview({
         </div>
       ) : null}
       {fileLabel ? (
-        <div className="img-preview-name" {...fileAttrs(shot.path ? { path: shot.path } : null)} title={fileLabel} onMouseDown={keep} onClick={keep}>
-          {fileLabel}
+        <div className="img-preview-caption" onMouseDown={keep} onClick={keep}>
+          <div className="img-preview-name" {...fileAttrs(shot.path ? { path: shot.path } : null)} title={fileLabel}>
+            {fileLabel}
+          </div>
+          {shots.length > 1 ? (
+            <span className="img-preview-count">{index + 1} / {shots.length}</span>
+          ) : null}
         </div>
       ) : null}
       {shot.caption || (pick && pick.can(index)) ? (

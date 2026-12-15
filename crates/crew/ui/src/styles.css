@@ -5335,7 +5335,7 @@ html:has(.img-preview.no-reply) .chat-split > .composer:not(.split-standin) {
 html:has(.img-preview.has-composer) :is(.mention-menu, .plus-menu) {
   z-index: 90;
 }
-/* Rotate, fit, select, a gap, then copy, save, open outside, and close. The count sits in the gap when there are several. */
+/* Rotate, fit, select, a gap, then copy, save, open outside, and close. */
 .img-preview-bar {
   grid-row: 1;
   position: relative;
@@ -5387,12 +5387,26 @@ html:has(.img-preview.has-composer) :is(.mention-menu, .plus-menu) {
   background: rgba(255, 255, 255, 0.28);
   flex: none;
 }
+/* The file's name, and where this picture sits when there are several.
+   One line, the same dim type: "결제.png · 2 / 4". A lone picture, or one
+   with no name, has no count. */
+.img-preview-caption {
+  grid-row: 3;
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  max-width: min(720px, 100%);
+  min-width: 0;
+  color: rgba(255, 255, 255, 0.78);
+  font-size: var(--text-md);
+}
 .img-preview-count {
+  flex: none;
   white-space: nowrap;
-  padding: 0 8px;
-  font-size: 12px;
   font-variant-numeric: tabular-nums;
-  color: rgba(255, 255, 255, 0.8);
+}
+.img-preview-count::before {
+  content: " · ";
 }
 /* The picture's room: what is left between the tools and the name. It
    measures itself, so a taller chat bar shrinks the picture and the aspect
@@ -5521,13 +5535,10 @@ html:has(.img-preview.has-composer) :is(.mention-menu, .plus-menu) {
 }
 .img-preview-ask button.is-drop { background: #3b82f6; }
 .img-preview-name {
-  grid-row: 3;
-  max-width: min(720px, 100%);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: rgba(255, 255, 255, 0.78);
-  font-size: var(--text-md);
+  min-width: 0;
   -webkit-user-select: text;
   user-select: text;
 }

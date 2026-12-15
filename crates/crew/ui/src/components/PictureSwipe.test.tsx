@@ -147,8 +147,8 @@ describe("picture paging", () => {
 
   it("opens a chat picture onto the conversation, so the next one can be another message", async () => {
     const messages: ChatMessage[] = [
-      { id: "1", role: "user", from: "user", ts: 1, text: "![](https://example.com/a.png)\n![](https://example.com/b.png)" },
-      { id: "2", role: "assistant", from: "bot", ts: 2, text: "![](https://example.com/c.png)" },
+      { id: "1", role: "user", from: "user", ts: 1, text: "![하나](https://example.com/a.png)\n![둘](https://example.com/b.png)" },
+      { id: "2", role: "assistant", from: "bot", ts: 2, text: "![셋](https://example.com/c.png)" },
     ];
     const album = chatAlbum(messages, { agents: [], current: null, sideNotes: false });
     mount(
