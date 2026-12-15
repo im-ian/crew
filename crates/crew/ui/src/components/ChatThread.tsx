@@ -41,7 +41,6 @@ import {
   momentStamp,
   notePeers,
   type NotePeer,
-  oneCompactNote,
   rowTs,
   runPeer,
   threadRows,
@@ -1852,6 +1851,8 @@ function IncomingView({
   // not jump when the turn ends.
   const dots = useDotsLeave(caret);
   const raw = dots.show ? [...splitBubbles(body), ""] : splitBubbles(body);
+  // While its CLI folds the conversation, the wait dots say so.
+  const compacting = caret && !!agent?.compacting;
   const media = raw.filter((part) => isMediaBlock(part));
   const parts = raw.filter((part) => !isMediaBlock(part));
   // The quote opens the first balloon, so it reads as part of this answer.
@@ -1945,15 +1946,18 @@ function IncomingView({
                 : "";
             const closing = dots.leaving && last;
             const copy = part.trim();
+            // The wait dots' own balloon, the one a compact puts words in.
+            const folding = compacting && last && dots.show && !copy;
             const bubble = (
               <MdBody
                 className={
                   "bubble md incoming" +
                   stack +
                   ((caret || closing) && last ? " streaming" : "") +
+                  (folding ? " compacting" : "") +
                   (queued ? " queued" : "")
                 }
-                text={part}
+                text={folding ? t("thread.compacting") : part}
                 defs={defs}
                 agents={agents}
                 onMention={onSelectAgent}
@@ -2055,7 +2059,13 @@ function IncomingView({
 /** What a balloon draws of its bot: not the preview or time that change while it works. */
 function sameSpeaker(a: AgentInfo | null, b: AgentInfo | null): boolean {
   if (!a || !b) return a === b;
-  return sameMentionAgents([a], [b]) && a.status === b.status && a.work_dir === b.work_dir && a.cwd === b.cwd;
+  return (
+    sameMentionAgents([a], [b]) &&
+    a.status === b.status &&
+    a.work_dir === b.work_dir &&
+    a.cwd === b.cwd &&
+    !!a.compacting === !!b.compacting
+  );
 }
 
 const Incoming = memoHandlers(IncomingView, {
@@ -4625,13 +4635,15 @@ function visibleMessages(
   const shown = messages.filter((m, i) => {
     if (isSelfMentionDelivery(m, selfId)) return false;
     if (m.kind === "tool") return showTools;
+    // An older chat's "compacted" line. A compact now shows only while it runs.
+    if (m.kind === "compact") return false;
     if (m.role !== "assistant") return true;
     const raw = m.text || "";
     if (isEnvelopeEcho(raw, messages[i - 1])) return false;
     if (isPlainEcho(raw, messages, i)) return false;
     return stripCrewMarkers(raw).length > 0 || !!m.choice;
   });
-  return oneCompactNote(shown);
+  return shown;
 }
 
 /**

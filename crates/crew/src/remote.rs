@@ -2546,6 +2546,7 @@ pub fn agent_infos() -> Vec<AgentInfo> {
                 login: None,
                 held: Vec::new(),
                 task: None,
+                compacting: false,
             });
         }
     }

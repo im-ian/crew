@@ -32,7 +32,7 @@ use super::{
     apply_grok_stdout, arm_first_output_watch, claude_background, claude_subagent_notes,
     cli_command, end_turn_early, event_session_id, grok_event, is_claude_turn_start, is_stale,
     is_turn_end, keep_background, kill_all, note_claude_background, note_sealed_grok_child,
-    note_stdout, release_sealed_if_idle, settle_grok_reply, show_compacts, stream_line,
+    note_stdout, release_sealed_if_idle, settle_grok_reply, show_compacts, stream_line, CompactingGuard,
     strip_tui_noise, CliKind, HeadlessInner, HeadlessSession, ParseState, SubagentNote,
     TurnOutcome,
 };
@@ -275,6 +275,7 @@ pub(super) fn run_turn(
                             error: Some(why),
                             crew_line: false,
                             compacted: false,
+                            compact_at: None,
                             watched: Vec::new(),
                             subagents: false,
                         });
@@ -1081,6 +1082,7 @@ fn read_turn(
     turn: &mut u64,
     ctx: &TurnCtx,
 ) -> ReadTurn {
+    let _compacting = CompactingGuard(session.id.clone());
     let mut state = start_state(session, ctx);
     let mut plain = String::new();
     let mut heard = false;
@@ -1182,6 +1184,7 @@ fn read_turn(
         error,
         crew_line: false,
         compacted: state.compacted,
+        compact_at: state.compact_at,
         watched: Vec::new(),
         subagents: (ctx.proto == Proto::Claude && claude_still_waiting(session, ctx.serial))
             || grok_subagents_out(ctx.proto, &state),
@@ -1340,9 +1343,10 @@ fn codex_line(
     if !state.compacted {
         super::note_codex_compacts(rollout, state);
     }
-    if codex_compact(&v) && !state.compacted {
-        state.compacted = true;
-        state.compact_unshown = true;
+    match codex_compact(&v) {
+        Some(true) => state.compacting = true,
+        Some(false) => super::compact_done(state),
+        None => {}
     }
     match method {
         "turn/completed" => {
@@ -1406,13 +1410,21 @@ fn codex_line(
 
 /// A compact app-server says in the stream. The rollout file is the other
 /// place, and `note_codex_compacts` reads that.
-fn codex_compact(v: &Value) -> bool {
+/// `Some(true)` when the app-server starts compacting, `Some(false)` once it
+/// is done, `None` for anything else.
+fn codex_compact(v: &Value) -> Option<bool> {
     let method = v.get("method").and_then(Value::as_str).unwrap_or("");
     if method == "thread/compacted" {
-        return true;
+        return Some(false);
     }
-    matches!(method, "item/started" | "item/completed")
-        && v.pointer("/params/item/type").and_then(Value::as_str) == Some("contextCompaction")
+    if v.pointer("/params/item/type").and_then(Value::as_str) != Some("contextCompaction") {
+        return None;
+    }
+    match method {
+        "item/started" => Some(true),
+        "item/completed" => Some(false),
+        _ => None,
+    }
 }
 
 /// An app-server item as the `exec --json` item the tool cards and the reply
