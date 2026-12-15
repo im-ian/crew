@@ -60,6 +60,7 @@ mod tool_card;
 mod transcript;
 mod usage;
 mod worktree;
+mod worktree_reclaim;
 #[cfg(debug_assertions)]
 mod ui_dev;
 

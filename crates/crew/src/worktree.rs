@@ -41,6 +41,11 @@ use crate::paths;
 /// Held across prepare so two bots cannot `git worktree add` the same repo at once.
 static PREPARE: Mutex<()> = Mutex::new(());
 
+/// While held, no turn is opening a worktree.
+pub(crate) fn prepare_lock() -> std::sync::MutexGuard<'static, ()> {
+    PREPARE.lock().unwrap_or_else(|err| err.into_inner())
+}
+
 /// A per-bot `target/` written this recently is still in use, even when the
 /// bot already looks idle. Cargo drops `.cargo-lock` between two commands.
 /// A bot still waiting on background work is busy and is not judged here.
@@ -103,7 +108,7 @@ pub fn place_for(agent_id: &str, base: &Path) -> Place {
             isolated: None,
         };
     }
-    let _guard = PREPARE.lock().unwrap_or_else(|err| err.into_inner());
+    let _guard = prepare_lock();
     match prepare(agent_id, base) {
         Ok(place) => place,
         Err(err) => {
@@ -176,6 +181,7 @@ fn prepare(agent_id: &str, base: &Path) -> anyhow::Result<Place> {
 /// The worktree root, or the same subfolder the bot was given inside it.
 fn place_at(dir: PathBuf, shared: PathBuf, base: &Path) -> Place {
     detach_shared_target(&dir, &shared);
+    crate::worktree_reclaim::mark_used(&dir);
     let cwd = match norm(base).strip_prefix(&norm(&shared)) {
         Ok(rel) if !rel.as_os_str().is_empty() => dir.join(rel),
         _ => dir.clone(),
@@ -331,6 +337,16 @@ fn remove_empty_dir(dir: &Path) -> anyhow::Result<()> {
 
 fn add_worktree(shared: &Path, dir: &Path, branch: &str) -> anyhow::Result<()> {
     let path = dir.display().to_string();
+    // One removed for being idle comes back where it was, when that still can.
+    if let Some(head) = crate::worktree_reclaim::take_head(dir) {
+        let back = match head.strip_prefix("refs/heads/") {
+            Some(name) => run_git(shared, &["worktree", "add", &path, name]),
+            None => run_git(shared, &["worktree", "add", "--detach", &path, &head]),
+        };
+        if back.status {
+            return Ok(());
+        }
+    }
     if !branch_exists(shared, branch) {
         let created = run_git(shared, &["worktree", "add", "-b", branch, &path, "HEAD"]);
         if created.status {
@@ -467,6 +483,9 @@ fn worktree_root(cwd: &Path) -> Option<PathBuf> {
 /// does not look abandoned. A worktree whose `target` is its own directory
 /// does not refresh that cache.
 pub fn note_build_use(cwd: &Path) {
+    if let Some(root) = worktree_root(cwd) {
+        crate::worktree_reclaim::mark_used(&root);
+    }
     let Some(key) = repo_key_of_cwd(cwd) else {
         return;
     };
@@ -906,6 +925,18 @@ fn try_hold(dir: &Path) -> Option<CargoHold> {
     }
 }
 
+/// Rename `dir` to a leftover name in `into`. A sweep of `into` deletes it if
+/// this run cannot.
+pub(crate) fn move_aside(dir: &Path, into: &Path) -> Option<PathBuf> {
+    let tmp = into.join(format!(
+        ".sweep-{}-{}",
+        std::process::id(),
+        SWEEP_NONCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::rename(dir, &tmp).ok()?;
+    Some(tmp)
+}
+
 /// Move `dir` aside and delete it. `None` when it is a link, a build holds it,
 /// or the rename did not happen.
 fn reclaim_tree(dir: &Path) -> Option<u64> {
@@ -913,15 +944,7 @@ fn reclaim_tree(dir: &Path) -> Option<u64> {
         return None;
     }
     let hold = try_hold(dir)?;
-    let parent = dir.parent()?;
-    let tmp = parent.join(format!(
-        ".sweep-{}-{}",
-        std::process::id(),
-        SWEEP_NONCE.fetch_add(1, Ordering::Relaxed)
-    ));
-    if fs::rename(dir, &tmp).is_err() {
-        return None;
-    }
+    let tmp = move_aside(dir, dir.parent()?)?;
     drop(hold);
     let bytes = dir_size(&tmp);
     if let Err(err) = fs::remove_dir_all(&tmp) {
@@ -931,7 +954,7 @@ fn reclaim_tree(dir: &Path) -> Option<u64> {
     Some(bytes)
 }
 
-fn dir_size(dir: &Path) -> u64 {
+pub(crate) fn dir_size(dir: &Path) -> u64 {
     let mut total = 0u64;
     let mut stack = vec![dir.to_path_buf()];
     while let Some(path) = stack.pop() {
