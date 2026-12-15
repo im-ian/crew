@@ -12164,3 +12164,67 @@ html.is-away .avatar-face.is-success,
 html.is-away .wait-chip.is-leaving {
   animation-play-state: running !important;
 }
+
+/* A link in a box people type in: the words in the link colour, as the bubble shows it.
+   It is one piece, like a mention chip; the popover under it changes or removes it. */
+.input-link {
+  color: var(--link);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  border-radius: 2px;
+}
+.input-link:hover { background: color-mix(in srgb, var(--link) 14%, transparent); }
+.input-link-pop {
+  position: fixed;
+  z-index: 60;
+  width: 280px;
+  max-width: calc(100vw - 16px);
+  box-sizing: border-box;
+  padding: var(--space-8) var(--space-10, 10px);
+  display: grid;
+  gap: var(--space-6);
+  background: var(--menu);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+  font-size: var(--text-sm);
+  color: var(--ink);
+}
+.input-link-url {
+  margin: 0;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.input-link-actions { display: flex; flex-wrap: wrap; gap: var(--space-4); }
+.input-link-actions button {
+  height: 28px;
+  padding: 0 var(--space-8);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--field);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+.input-link-actions button:hover { background: var(--line); }
+.input-link-label { color: var(--muted); font-size: var(--text-xs); }
+.input-link-edit { display: grid; gap: var(--space-6); }
+.input-link-field {
+  height: 30px;
+  box-sizing: border-box;
+  padding: 0 var(--space-8);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--field);
+  color: var(--ink);
+  font: inherit;
+  /* iOS zooms into a focused field under 16px. */
+  font-size: max(16px, var(--text-sm));
+}
+.input-link-field[aria-invalid="true"] { border-color: var(--blocked); }
+.input-link-bad { margin: 0; color: var(--blocked); font-size: var(--text-xs); }

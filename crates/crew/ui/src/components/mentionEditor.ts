@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { botSearchText, groupOfBot } from "../botLabel";
 import { itemKey } from "../groups";
+import { linkMarkdown } from "../inputLinks";
 import {
   HANDLE_START,
   mentionMatches,
@@ -131,7 +132,7 @@ export function renderChip(node: ReactNode): HTMLElement {
 }
 
 export function isEditorEmpty(el: HTMLElement): boolean {
-  if (el.querySelector("[data-mention], [data-group]")) return false;
+  if (el.querySelector("[data-mention], [data-group], [data-link]")) return false;
   return !el.innerText.replace(/\u00a0/g, " ").trim();
 }
 
@@ -143,7 +144,7 @@ export function isEditorEmpty(el: HTMLElement): boolean {
  * True when something was removed; a focused field keeps its caret.
  */
 export function clearLeftovers(el: HTMLElement): boolean {
-  if (!el.firstChild || el.querySelector("[data-mention], [data-group], img")) return false;
+  if (!el.firstChild || el.querySelector("[data-mention], [data-group], [data-link], img")) return false;
   if ((el.textContent ?? "").replace(/[\u200b\ufeff]/g, "") !== "") return false;
   el.replaceChildren();
   if (el.ownerDocument.activeElement === el) {
@@ -174,6 +175,10 @@ export function serializeEditor(root: HTMLElement): string {
     }
     if (el.dataset.group) {
       s += "#" + el.dataset.group;
+      return;
+    }
+    if (el.dataset.link) {
+      s += linkMarkdown(el.textContent || "", el.dataset.link);
       return;
     }
     if (el.tagName === "BR") {
