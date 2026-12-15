@@ -305,11 +305,29 @@ describe("the picture preview", () => {
   it("names the file under the picture, from its path or else its alt, and asks the chat bar about it", () => {
     mount(<MediaPreview shots={[shot, { src: "/b.png", alt: "저녁 노을", kind: "image" }]} start={0} onClose={() => {}} />);
     expect(document.querySelector(".img-preview-name")?.textContent).toBe("a.png");
+    expect(document.querySelector(".img-preview-bar .img-preview-count")).toBeNull();
+    expect(document.querySelector(".img-preview-caption .img-preview-count")?.textContent).toBe("1 / 2");
     expect(document.querySelector(".img-preview-title")).toBeNull();
     // The picture sits in its own room between the tools and the name.
     expect(document.querySelector(".img-preview > .img-preview-bar + .img-preview-cell img")).not.toBeNull();
     press("ArrowRight");
     expect(document.querySelector(".img-preview-name")?.textContent).toBe("저녁 노을");
+    expect(document.querySelector(".img-preview-count")?.textContent).toBe("2 / 2");
+  });
+
+  it("leaves the place out for one picture, and for pictures that have no name", () => {
+    mount(<MediaPreview shots={[shot]} start={0} onClose={() => {}} />);
+    expect(document.querySelector(".img-preview-name")?.textContent).toBe("a.png");
+    expect(document.querySelector(".img-preview-count")).toBeNull();
+    const nameless = [
+      { src: "/a.png", alt: "", kind: "image" as const },
+      { src: "/b.png", alt: "", kind: "image" as const },
+    ];
+    act(() => {
+      root?.render(<MediaPreview shots={nameless} start={0} onClose={() => {}} />);
+    });
+    expect(document.querySelector(".img-preview-name")).toBeNull();
+    expect(document.querySelector(".img-preview-count")).toBeNull();
   });
 
   it("publishes the file's name for the chat bar while it is open, and takes it back on close", async () => {
