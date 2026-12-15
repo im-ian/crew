@@ -218,6 +218,24 @@ if (shot === "asked") {
     },
   ];
 }
+// `?shot=closed`: three closed cards, one each way: the user left words, the
+// user left none, and the bot took it back with a reason.
+if (shot === "closed") {
+  const card = (id: string, extra: Partial<NonNullable<ChatMessage["choice"]>>): NonNullable<ChatMessage["choice"]> => ({
+    id,
+    state: "closed",
+    title: "Crew 컴퓨터 조작 · 시작할 방법 고르기",
+    questions: [{ question: "다음 단계로 무엇을 할까요?", options: [{ id: "A", label: "오픈 소스로 시작" }, { id: "B", label: "직접 만들기" }] }],
+    ...extra,
+  });
+  thread.impl = [
+    { id: "k1", role: "assistant", from: "impl", ts: at(30), text: "", choice: card("ask-k1", { closed_by_user: true, close_row: "k2" }) },
+    { id: "k2", role: "user", from: "user", ts: at(29), text: "작업 무시" },
+    { id: "k3", role: "assistant", from: "impl", ts: at(20), text: "", choice: card("ask-k3", { closed_by_user: true, close_row: "k4" }) },
+    { id: "k4", role: "user", from: "user", ts: at(19), text: "사용자가 카드를 닫았어요: Crew 컴퓨터 조작 · 시작할 방법 고르기. 이 일은 취소로 받아들이고 진행하지 마세요. 다시 묻지도 마세요.", answer: true },
+    { id: "k5", role: "assistant", from: "impl", ts: at(10), text: "", choice: card("ask-k5", { closed_by_bot: { reason: "대호가 채팅으로 먼저 답했어요" } }) },
+  ];
+}
 if (shot === "file") {
   thread.impl = [
     { id: "f1", role: "user", from: "user", ts: at(3), text: "설치 폰트 판별하는 코드 보여줘." },
