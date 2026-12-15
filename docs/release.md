@@ -62,7 +62,7 @@ gh secret list --env "$env" --repo "$repo"                             # 여섯 
 
 ### 보호된 environment와 키 교체
 
-서명 시크릿을 읽는 작업은 `frontend`와 `build`뿐이에요. 둘 다 environment `release`에서 돌아요. 태그를 올리면 그 작업은 GitHub Actions에서 im-ian이 **승인 버튼**을 누를 때까지 기다려요. 릴리스를 올리는 작업(`release`)은 `GITHUB_TOKEN`만 쓰므로 이 environment에 넣지 않아요.
+시크릿을 읽는 작업은 `build`뿐이고, 이 작업만 environment `release`에서 돌아요. 태그를 올리면 `frontend`는 시크릿 없이 바로 돌고, `build`의 두 작업(Apple Silicon·Intel)은 GitHub Actions에서 im-ian이 **승인 버튼**을 누를 때까지 함께 기다려요. 승인은 한 번이에요. 릴리스를 올리는 작업(`release`)은 `GITHUB_TOKEN`만 쓰므로 이 environment에 넣지 않아요.
 
 시크릿은 이 environment에 둬요. 저장소 시크릿으로 남아 있으면, 이 environment를 쓰지 않는 다른 워크플로가 그 값을 읽을 수 있어요. 위 여섯 개와 업데이터 키 `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, 이렇게 여덟 개를 environment로 복사한 뒤 저장소 사본을 지워요. 복사하기 전에는 승인 뒤에 저장소 시크릿으로 넘어가므로, 승인만으로는 그 틈이 닫히지 않아요. 값은 API로 다시 읽을 수 없으니, 가진 사람만 복사할 수 있어요.
 

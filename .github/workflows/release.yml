@@ -19,15 +19,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # No secrets here, so no review: the one approval is on `build`.
   frontend:
     name: Build shared frontend bundle
     runs-on: ubuntu-latest
-    environment: release
     timeout-minutes: 10
     outputs:
       release_commit: ${{ steps.release_source.outputs.commit }}
       release_tag: ${{ steps.release_source.outputs.tag }}
-      macos_sign: ${{ steps.macos_sign.outputs.mode }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -68,6 +67,52 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "commit=$head_commit" >> "$GITHUB_OUTPUT"
 
+      - name: Install JS deps
+        run: npm ci
+        working-directory: crates/crew/ui
+
+      - name: Build frontend
+        run: npm run build
+        working-directory: crates/crew/ui
+
+      - name: Upload frontend artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: frontend-dist
+          path: crates/crew/ui/dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  build:
+    name: Build macOS bundles + updater signatures
+    runs-on: macos-latest
+    needs: frontend
+    # The only job that reads secrets. Both targets wait here together, so
+    # one review starts both.
+    environment: release
+    timeout-minutes: 60
+    outputs:
+      macos_sign: ${{ steps.macos_sign.outputs.mode }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - aarch64-apple-darwin
+          - x86_64-apple-darwin
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.frontend.outputs.release_commit }}
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: crates/crew/ui/package-lock.json
+
       # Every Apple secret set: sign with the Developer ID and notarize.
       # None, or only some: stop. A tag release does not ship an ad-hoc
       # build. Local scripts/build-macos.sh still builds without them.
@@ -90,48 +135,6 @@ jobs:
           fi
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
 
-      - name: Install JS deps
-        run: npm ci
-        working-directory: crates/crew/ui
-
-      - name: Build frontend
-        run: npm run build
-        working-directory: crates/crew/ui
-
-      - name: Upload frontend artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: frontend-dist
-          path: crates/crew/ui/dist/
-          if-no-files-found: error
-          retention-days: 1
-
-  build:
-    name: Build macOS bundles + updater signatures
-    runs-on: macos-latest
-    needs: frontend
-    environment: release
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        target:
-          - aarch64-apple-darwin
-          - x86_64-apple-darwin
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.frontend.outputs.release_commit }}
-          persist-credentials: false
-
-      - name: Setup Node
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: crates/crew/ui/package-lock.json
-
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
         with:
@@ -151,7 +154,7 @@ jobs:
       # The Developer ID goes into a keychain of this job only, so the build
       # and the disk image step below sign with it; it is deleted at the end.
       - name: Import Developer ID certificate
-        if: needs.frontend.outputs.macos_sign == 'signed'
+        if: steps.macos_sign.outputs.mode == 'signed'
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -187,7 +190,7 @@ jobs:
       - name: Build bundle + updater signature
         env:
           BUILD_TARGET: ${{ matrix.target }}
-          MACOS_SIGN: ${{ needs.frontend.outputs.macos_sign }}
+          MACOS_SIGN: ${{ steps.macos_sign.outputs.mode }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -220,7 +223,7 @@ jobs:
       # notarized and stapled here, and every artifact is checked before it
       # can be staged: the updater archive must hold the stapled app.
       - name: Notarize disk image + verify signatures
-        if: needs.frontend.outputs.macos_sign == 'signed'
+        if: steps.macos_sign.outputs.mode == 'signed'
         env:
           BUILD_TARGET: ${{ matrix.target }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -298,7 +301,7 @@ jobs:
           echo "dir=$out" >> "$GITHUB_OUTPUT"
 
       - name: Remove signing keychain
-        if: always() && needs.frontend.outputs.macos_sign == 'signed'
+        if: always() && steps.macos_sign.outputs.mode == 'signed'
         run: |
           if [[ -n "${CREW_SIGNING_KEYCHAIN:-}" ]]; then
             security delete-keychain "$CREW_SIGNING_KEYCHAIN" || true
@@ -427,7 +430,7 @@ jobs:
       - name: Generate release notes
         env:
           VERSION: ${{ steps.meta.outputs.version }}
-          MACOS_SIGN: ${{ needs.frontend.outputs.macos_sign }}
+          MACOS_SIGN: ${{ needs.build.outputs.macos_sign }}
         run: |
           set -euo pipefail
           {
