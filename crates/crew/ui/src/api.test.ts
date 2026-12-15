@@ -245,6 +245,16 @@ describe("archive commands", () => {
     ]);
   });
 
+  it("reads and drops gone archive rows by the daemon's names", async () => {
+    mocks.invoke.mockResolvedValueOnce(["/a"]).mockResolvedValueOnce(["/a", "/b"]);
+    await expect(api.archiveDrops("bot-a")).resolves.toEqual(["/a"]);
+    await expect(api.dropArchive("bot-a", ["/b"])).resolves.toEqual(["/a", "/b"]);
+    expect(mocks.invoke.mock.calls.slice(-2)).toEqual([
+      ["get_archive_drops", { agent: "bot-a" }],
+      ["drop_archive_items", { agent: "bot-a", keys: ["/b"] }],
+    ]);
+  });
+
   it("leaves and takes back feedback by the daemon's names", async () => {
     mocks.invoke.mockResolvedValue({ marks: [] });
     await api.feedbackGet("bot-a");

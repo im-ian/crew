@@ -87,6 +87,27 @@ pub fn set(agent: &str, key: &str, pinned: bool) -> Result<Vec<String>, String> 
     Ok(now)
 }
 
+/// Unpin these keys in one write. A key that was not pinned is left alone.
+pub fn forget(agent: &str, keys: &[String]) -> Result<(), String> {
+    if agent.trim().is_empty() || keys.is_empty() {
+        return Ok(());
+    }
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut all = read();
+    let Some(mine) = all.get_mut(agent) else {
+        return Ok(());
+    };
+    let before = mine.len();
+    mine.retain(|key| !keys.iter().any(|drop| drop == key));
+    if mine.len() == before {
+        return Ok(());
+    }
+    if mine.is_empty() {
+        all.remove(agent);
+    }
+    write(&all)
+}
+
 /// Forget all of a bot's pins, as when the bot is removed.
 pub fn clear(agent: &str) -> Result<(), String> {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -120,6 +141,20 @@ mod tests {
             assert_eq!(get("dev"), vec!["/tmp/x.png"]);
             // Unpinning what is not pinned is no error.
             assert_eq!(set("dev", "nope", false).unwrap(), vec!["/tmp/x.png"]);
+        });
+    }
+
+    #[test]
+    fn forgetting_keys_unpins_only_those() {
+        with_home("pins-forget", || {
+            set("dev", "/tmp/a.png", true).unwrap();
+            set("dev", "/tmp/b.png", true).unwrap();
+            set("qa", "/tmp/a.png", true).unwrap();
+            forget("dev", &["/tmp/a.png".into(), "/tmp/nope".into()]).unwrap();
+            assert_eq!(get("dev"), vec!["/tmp/b.png"]);
+            assert_eq!(get("qa"), vec!["/tmp/a.png"]);
+            forget("dev", &[]).unwrap();
+            assert_eq!(get("dev"), vec!["/tmp/b.png"]);
         });
     }
 

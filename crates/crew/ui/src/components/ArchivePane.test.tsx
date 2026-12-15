@@ -8,15 +8,18 @@ import { translate } from "../i18n";
 import type { AgentInfo, ChatMessage } from "../types";
 import { ArchivePane } from "./ArchivePane";
 
-const { openPath, missing } = vi.hoisted(() => ({
+const { openPath, missing, dropArchive } = vi.hoisted(() => ({
   openPath: vi.fn(async (_path: string) => undefined),
   missing: new Set<string>(),
+  dropArchive: vi.fn(async (_agent: string, keys: string[]) => keys),
 }));
 
 vi.mock("../api", () => ({
   api: {
     archivePins: async () => [],
     setArchivePin: async () => [],
+    archiveDrops: async () => [],
+    dropArchive: (agent: string, keys: string[]) => dropArchive(agent, keys),
     githubStates: async () => ({}),
     fileStates: async (paths: string[]) =>
       Object.fromEntries(paths.map((p) => [p, missing.has(p) ? "missing" : "exists"])),
@@ -53,6 +56,7 @@ afterEach(() => {
   host = undefined;
   document.body.innerHTML = "";
   openPath.mockClear();
+  dropArchive.mockClear();
   missing.clear();
 });
 
@@ -188,5 +192,58 @@ describe("a file that is gone from the archive", () => {
     expect(notes.querySelector(".archive-icon")?.getAttribute("aria-label")).toBe("없어졌어요");
     expect(notes.querySelector(".archive-icon")?.getAttribute("title")).toBe("없어졌어요");
     expect(row("clip.mp4")?.querySelector(".archive-icon")?.hasAttribute("aria-label")).toBe(false);
+  });
+
+  it("offers one clear of every gone file on each tab, and drops them only after confirm", async () => {
+    missing.add("/tmp/a.png");
+    missing.add("/tmp/notes.md");
+    await mount(pane());
+    const label = "없어진 항목 2개 지우기";
+    const drop = () => document.querySelector<HTMLButtonElement>(".archive-drop");
+    expect(drop()?.getAttribute("title")).toBe(label);
+    expect(drop()?.getAttribute("aria-label")).toBe(label);
+    expect(drop()?.textContent?.trim()).toBe("");
+    expect(drop()?.closest(".archive-tools")?.querySelector(".archive-search")).not.toBeNull();
+    expect(document.querySelector(".dialog")).toBeNull();
+
+    click(button("이미지 2")!);
+    expect(drop()?.getAttribute("title")).toBe(label);
+    click(button("파일 4")!);
+    expect(drop()?.getAttribute("title")).toBe(label);
+    expect(row("notes.md")).not.toBeUndefined();
+
+    const search = document.querySelector("input[type='search']") as HTMLInputElement;
+    search.value = "없는 이름";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await act(async () => {});
+    expect(drop()?.getAttribute("title")).toBe(label);
+
+    click(drop()!);
+    const dialog = () => document.querySelector(".dialog");
+    expect(dialog()?.textContent).toContain("파일이 제거된 항목 2개를 보관함에서 지울까요?");
+    expect(dialog()?.textContent).toContain("제거된 보관함 목록은 복구할 수 없어요.");
+    click(dialog()!.querySelector(".ghost")!);
+    expect(document.querySelector(".dialog")).toBeNull();
+    expect(row("notes.md")).not.toBeUndefined();
+    expect(dropArchive).not.toHaveBeenCalled();
+
+    click(drop()!);
+    await act(async () => {
+      document.querySelector(".dialog .danger")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(dropArchive).toHaveBeenCalledTimes(1);
+    expect(dropArchive.mock.calls[0][0]).toBe("bot-a");
+    expect([...(dropArchive.mock.calls[0][1] as string[])].sort()).toEqual(["/tmp/a.png", "/tmp/notes.md"]);
+    expect(row("notes.md")).toBeUndefined();
+    expect(row("clip.mp4")).not.toBeUndefined();
+    expect(drop()).toBeNull();
+    click(button("이미지 1")!);
+    const shots = [...document.querySelectorAll(".archive-shot")];
+    expect(shots.map((el) => el.textContent)).toEqual(["b.png"]);
+  });
+
+  it("hides the clear when every file is still there", async () => {
+    await mount(pane());
+    expect(document.querySelector(".archive-drop")).toBeNull();
   });
 });

@@ -1744,6 +1744,20 @@ pub(crate) fn clear_pins(agent: String) -> Result<(), String> {
     crate::pins::clear(&agent)
 }
 
+/// Archive rows the user took off the sheet because the file was gone.
+#[tauri::command(async)]
+pub(crate) fn get_archive_drops(agent: String) -> Vec<String> {
+    crate::archive_drops::get(&agent)
+}
+
+/// Take these archive rows off the sheet, and unpin them. The chat is left as it is.
+#[tauri::command(async)]
+pub(crate) fn drop_archive_items(agent: String, keys: Vec<String>) -> Result<Vec<String>, String> {
+    let now = crate::archive_drops::add(&agent, &keys)?;
+    crate::pins::forget(&agent, &keys)?;
+    Ok(now)
+}
+
 /// A bot's marks on its replies and the lessons drawn from them.
 #[tauri::command(async)]
 pub(crate) fn feedback_get(agent: String) -> crate::feedback::BotFeedback {
@@ -2178,6 +2192,8 @@ pub fn run() -> anyhow::Result<()> {
             get_pins,
             set_pin,
             clear_pins,
+            get_archive_drops,
+            drop_archive_items,
             feedback_get,
             feedback_rate,
             feedback_lesson_put,

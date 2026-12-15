@@ -494,6 +494,15 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let agent: String = arg(&args, "agent")?;
             ok(crate::desktop::clear_pins(agent)?)
         }
+        "get_archive_drops" => {
+            let agent: String = arg(&args, "agent")?;
+            ok(crate::desktop::get_archive_drops(agent))
+        }
+        "drop_archive_items" => {
+            let agent: String = arg(&args, "agent")?;
+            let keys: Vec<String> = arg(&args, "keys")?;
+            ok(crate::desktop::drop_archive_items(agent, keys)?)
+        }
         "feedback_get" => {
             let agent: String = arg(&args, "agent")?;
             ok(crate::desktop::feedback_get(agent))
@@ -714,6 +723,8 @@ pub const NAMES: &[&str] = &[
     "get_pins",
     "set_pin",
     "clear_pins",
+    "get_archive_drops",
+    "drop_archive_items",
     "feedback_get",
     "feedback_rate",
     "feedback_lesson_put",

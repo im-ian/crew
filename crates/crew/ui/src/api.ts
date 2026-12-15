@@ -320,6 +320,10 @@ export const api = {
   archivePins: (agent: string) => invoke<string[]>("get_pins", { agent }),
   setArchivePin: (agent: string, key: string, pinned: boolean) =>
     invoke<string[]>("set_pin", { agent, key, pinned }),
+  /** Rows taken off the archive because the file was gone. The chat is unchanged. */
+  archiveDrops: (agent: string) => invoke<string[]>("get_archive_drops", { agent }),
+  dropArchive: (agent: string, keys: string[]) =>
+    invoke<string[]>("drop_archive_items", { agent, keys }),
   /** What the user thought of a bot's replies: their marks and the lessons drawn from them. */
   feedbackGet: (agent: string) => invoke<BotFeedback>("feedback_get", { agent }),
   /**

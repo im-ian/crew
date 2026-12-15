@@ -116,6 +116,11 @@ function extOf(path: string): string {
   return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
 }
 
+/** The gone-file icon's judgment: the file is not on disk. A hidden folder is not this. */
+export function fileIsMissing(state: string | undefined): boolean {
+  return state === "missing";
+}
+
 export function fileItem(path: string, from: ArchiveItem["from"]): Omit<ArchiveItem, "ts" | "msgId" | "agent"> | null {
   const clean = path.replace(/:\d+(:\d+)?$/, "").replace(/\/+$/, "");
   if (!clean.startsWith("/") && !clean.startsWith("~/")) return null;
