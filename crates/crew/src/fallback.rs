@@ -255,6 +255,11 @@ fn compute_rest(program: &str, sample: &AgentConfig) -> Rest {
 /// What a CLI prints when its plan or the API turns a turn away for its
 /// limit, in any of the CLIs' wordings.
 pub fn is_limit_error(text: &str) -> bool {
+    // A busy server answers with the same 429 or `resource-exhausted` as a
+    // plan that ran out, but it is not the account's limit: it passes.
+    if is_overload_error(text) {
+        return false;
+    }
     let lower = text.to_ascii_lowercase();
     const PHRASES: &[&str] = &[
         "usage limit",
@@ -283,6 +288,40 @@ pub fn is_limit_error(text: &str) -> bool {
         return true;
     }
     hit_your_limit(&lower) || has_status(&lower, "429") || is_balance_error(text)
+}
+
+/// The server, not the account, turned the turn away: Grok's `429 ...
+/// resource-exhausted: The model is currently at capacity due to high demand`,
+/// Claude's 529 `overloaded_error`, a 503. Waiting a little and sending the
+/// same turn again is the way out, and the CLI is not out of its limit.
+pub fn is_overload_error(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    // An account limit or balance said in the same message wins.
+    const ACCOUNT: &[&str] = &[
+        "usage limit",
+        "usage_limit",
+        "hit your limit",
+        "weekly limit",
+        "session limit",
+        "-hour limit",
+        "insufficient_quota",
+        "exceeded your current quota",
+        "usage balance",
+        "payment required",
+    ];
+    if ACCOUNT.iter().any(|p| lower.contains(p)) {
+        return false;
+    }
+    const PHRASES: &[&str] = &[
+        "at capacity",
+        "high demand",
+        "overloaded",
+        "service unavailable",
+        "server is busy",
+    ];
+    PHRASES.iter().any(|p| lower.contains(p))
+        || has_status(&lower, "529")
+        || has_status(&lower, "503")
 }
 
 /// A turn turned away because the account has no balance left to pay for it,
@@ -573,6 +612,17 @@ pub fn ran_on_note(locale: &str, from: &str, to: &str, limit: Limit) -> String {
     }
 }
 
+/// The line above a reply that another AI wrote because the bot's own AI
+/// stayed too busy to answer after a few tries. Not a limit: nothing is set aside.
+pub fn busy_note(locale: &str, from: &str, to: &str) -> String {
+    let (a, b) = (label(from), label(to));
+    if locale == "en" {
+        format!("{a}'s server is busy, so {b} carries on.")
+    } else {
+        format!("{a} 서버가 붐벼서 {b}{} 사용해 이어 진행할게요.", eul(to))
+    }
+}
+
 /// The line, in place of an answer, when the turn could not run on any AI:
 /// its own is out of balance or its limit, and no other on the list took it.
 pub fn none_free_note(locale: &str) -> &'static str {
@@ -715,6 +765,35 @@ mod tests {
         let mut typed = pick("claude", "opus", "high");
         typed.cmd = "/opt/claude".into();
         assert_eq!(add_defaults(Some(AgentCli::Claude), None, None, &[typed]), (None, None));
+    }
+
+    #[test]
+    fn a_busy_server_is_not_a_limit() {
+        let grok = "API error (status 429 Too Many Requests): resource-exhausted: The model is currently at capacity due to high demand. Please try again in a few minutes";
+        assert!(is_overload_error(grok));
+        assert!(!is_limit_error(grok));
+        for text in [
+            "API Error: 529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}",
+            "HTTP 503 Service Unavailable",
+        ] {
+            assert!(is_overload_error(text), "{text}");
+            assert!(!is_limit_error(text), "{text}");
+        }
+        // An account's own limit stays one.
+        for text in [
+            "You've hit your 5-hour limit · resets 6:50pm (Asia/Seoul)",
+            "API error (status 429 Too Many Requests): rate limit exceeded",
+            "402 Payment Required: Grok Build usage balance exhausted",
+        ] {
+            assert!(!is_overload_error(text), "{text}");
+            assert!(is_limit_error(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_busy_note_says_the_server_not_the_limit() {
+        assert_eq!(busy_note("ko", "grok", "claude"), "Grok 서버가 붐벼서 Claude를 사용해 이어 진행할게요.");
+        assert_eq!(busy_note("en", "grok", "claude"), "Grok's server is busy, so Claude carries on.");
     }
 
     #[test]
