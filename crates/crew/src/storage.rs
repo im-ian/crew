@@ -2,15 +2,16 @@
 //! and the clearing of it.
 //!
 //! A file a chat still shows is left unless the user asks for it too. A file
-//! under a day old may still sit in a draft, and one of a question or a send
-//! still waiting is about to be read, so those are never taken.
+//! here under a day may still sit in a draft, and one of a question, a send or
+//! an answer not read yet is about to be, so those are never taken.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::protocol::{StorageCard, StorageReport};
+use crate::protocol::{AnswerDelivery, ChatMessage, StorageCard, StorageReport};
 
 /// Younger than this, a file is kept.
 const RECENT: Duration = Duration::from_secs(24 * 60 * 60);
@@ -28,15 +29,18 @@ const NOT_RECORDS: [&str; 6] = [
     "bot-target",
 ];
 
-/// Records of a send not delivered yet. What they name stays.
-const WAITING: [&str; 2] = ["held-sends.json", "answer-hold.json"];
+/// The record of sends not delivered yet, and the folder of each bot's waiting
+/// lines and tells. What they name stays.
+const HELD_SENDS: &str = "held-sends.json";
+const WAITS: &str = "waits";
 
 struct File {
     path: PathBuf,
     /// Its path under `uploads`, as records write it.
     name: String,
     bytes: u64,
-    modified: SystemTime,
+    /// When it came to be here (`added`).
+    added: SystemTime,
     card: usize,
 }
 
@@ -61,6 +65,17 @@ fn card_of(name: &str) -> usize {
     }
 }
 
+/// When a file came to be here. A copy keeps its source's modification time,
+/// so a file attached today could pass for a month old; the change time is
+/// this disk's own.
+fn added(path: &Path, modified: SystemTime) -> SystemTime {
+    let changed = fs::symlink_metadata(path)
+        .ok()
+        .and_then(|meta| u64::try_from(meta.ctime()).ok())
+        .map_or(UNIX_EPOCH, |secs| UNIX_EPOCH + Duration::from_secs(secs));
+    modified.max(changed)
+}
+
 fn files_under(uploads: &Path) -> Vec<File> {
     let mut found = Vec::new();
     crate::ask_images::walk(uploads, &mut found);
@@ -69,11 +84,12 @@ fn files_under(uploads: &Path) -> Vec<File> {
         .filter_map(|(path, bytes, modified)| {
             let name = path.strip_prefix(uploads).ok()?.to_str()?.to_string();
             let card = card_of(&name);
+            let added = added(&path, modified);
             Some(File {
                 path,
                 name,
                 bytes,
-                modified,
+                added,
                 card,
             })
         })
@@ -174,13 +190,13 @@ pub struct Purge<'a> {
 pub fn report(purge: Option<Purge>, older_than_days: Option<u32>) -> StorageReport {
     let home = crate::paths::home_dir();
     // Messages not written to disk yet, and the pictures of open questions.
-    let unwritten: Vec<Vec<u8>> = crate::transcript::all_messages()
-        .iter()
-        .filter_map(|(_, message)| serde_json::to_vec(message).ok())
+    let messages: Vec<ChatMessage> = crate::transcript::all_messages()
+        .into_iter()
+        .map(|(_, message)| message)
         .collect();
     report_at(
         &home,
-        &unwritten,
+        &messages,
         &crate::ask_images::open_paths(),
         purge,
         older_than_days,
@@ -188,9 +204,17 @@ pub fn report(purge: Option<Purge>, older_than_days: Option<u32>) -> StorageRepo
     )
 }
 
+/// A line still in a bot's queue, or a card whose answer the bot has not read.
+fn unread(message: &ChatMessage) -> bool {
+    message.queued
+        || message.choice.as_ref().is_some_and(|card| {
+            matches!(card.delivery, Some(AnswerDelivery::Held | AnswerDelivery::Queued))
+        })
+}
+
 fn report_at(
     home: &Path,
-    unwritten: &[Vec<u8>],
+    messages: &[ChatMessage],
     open: &HashSet<PathBuf>,
     purge: Option<Purge>,
     older_than_days: Option<u32>,
@@ -201,21 +225,26 @@ fn report_at(
     let names = Names::of(&files);
     let mut used = HashSet::new();
     let mut waiting = HashSet::new();
-    for text in unwritten {
-        names.find(text, &mut used);
+    for message in messages {
+        let Ok(text) = serde_json::to_vec(message) else {
+            continue;
+        };
+        names.find(&text, &mut used);
+        if unread(message) {
+            names.find(&text, &mut waiting);
+        }
     }
     for path in records(home) {
         let Ok(text) = fs::read(&path) else {
             continue;
         };
         names.find(&text, &mut used);
-        let name = path.file_name().and_then(|name| name.to_str());
-        if name.is_some_and(|name| WAITING.contains(&name)) {
+        if path == home.join(HELD_SENDS) || path.starts_with(home.join(WAITS)) {
             names.find(&text, &mut waiting);
         }
     }
 
-    let age = |file: &File| now.duration_since(file.modified).unwrap_or_default();
+    let age = |file: &File| now.duration_since(file.added).unwrap_or_default();
     let cutoff = older_than_days.map(|days| Duration::from_secs(u64::from(days) * 86_400));
     let locked = |i: usize, file: &File| waiting.contains(&i) || open.contains(&file.path);
     let takeable = |i: usize, file: &File| {
@@ -247,10 +276,12 @@ fn report_at(
                 report.removed_bytes += file.bytes;
             }
         }
-        // A folder that just lost its last file goes too.
+        // A folder that just lost its last file goes too. Not one for another
+        // computer's files: one may be on its way into it.
+        let remote = uploads.join("remote");
         for &i in &gone {
             let mut dir = files[i].path.parent();
-            while let Some(folder) = dir.filter(|dir| *dir != uploads) {
+            while let Some(folder) = dir.filter(|dir| *dir != uploads && !dir.starts_with(&remote)) {
                 if fs::remove_dir(folder).is_err() {
                     break;
                 }
@@ -289,6 +320,13 @@ mod tests {
 
     const DAY: u64 = 24 * 60 * 60;
 
+    /// A clock a year ahead, so the time a test sets is later than the change
+    /// time the disk gave the file.
+    fn now() -> SystemTime {
+        static NOW: std::sync::OnceLock<SystemTime> = std::sync::OnceLock::new();
+        *NOW.get_or_init(|| SystemTime::now() + Duration::from_secs(365 * DAY))
+    }
+
     fn put(home: &Path, name: &str, len: usize, days: u64) -> PathBuf {
         let path = home.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -297,7 +335,7 @@ mod tests {
             .write(true)
             .open(&path)
             .unwrap()
-            .set_modified(SystemTime::now() - Duration::from_secs(days * DAY))
+            .set_modified(now() - Duration::from_secs(days * DAY))
             .unwrap();
         path
     }
@@ -305,7 +343,7 @@ mod tests {
     const STAMP: &str = "uploads/2026-01-01T00-00-00Z";
 
     fn run(home: &Path, purge: Option<Purge>, older: Option<u32>) -> StorageReport {
-        report_at(home, &[], &HashSet::new(), purge, older, SystemTime::now())
+        report_at(home, &[], &HashSet::new(), purge, older, now())
     }
 
     fn home(tag: &str) -> PathBuf {
@@ -405,12 +443,85 @@ mod tests {
             card: None,
             used: true,
         };
-        let after = report_at(&home, &[], &open, Some(everything), None, SystemTime::now());
+        let after = report_at(&home, &[], &open, Some(everything), None, now());
         assert_eq!(after.removed_files, 1);
         assert!(!shown.exists());
         assert!(asked.exists());
         assert_eq!(after.cards[1].locked_files, 1);
         assert!(home.join("uploads").is_dir());
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn what_a_bot_has_not_read_yet_is_never_taken() {
+        let home = home("unread");
+        let held = put(&home, "uploads/asks/c1/1-a.pdf", 10, 40);
+        let queued = put(&home, &format!("{STAMP}-a_txt"), 20, 40);
+        let waiting = put(&home, &format!("{STAMP}-b_txt"), 30, 40);
+        let read = put(&home, "uploads/asks/c2/1-b.pdf", 40, 40);
+        let message = |value: serde_json::Value| -> ChatMessage {
+            serde_json::from_value(value).unwrap()
+        };
+        let card = |id: &str, delivery: &str, file: &Path| {
+            message(serde_json::json!({
+                "id": id, "role": "assistant", "from": "bot", "text": "", "ts": 0,
+                "choice": {
+                    "id": id, "state": "answered", "delivery": delivery,
+                    "questions": [{
+                        "question": "q", "options": [],
+                        "answer_images": [{ "path": file.display().to_string() }],
+                    }],
+                },
+            }))
+        };
+        let line = message(serde_json::json!({
+            "id": "m", "role": "user", "from": "user", "ts": 0, "queued": true,
+            "text": format!("[a]({})", queued.display()),
+        }));
+        fs::create_dir_all(home.join("waits")).unwrap();
+        fs::write(
+            home.join("waits/bot.json"),
+            serde_json::json!({ "tells": [waiting.display().to_string()] }).to_string(),
+        )
+        .unwrap();
+        let messages = [card("c1", "held", &held), line, card("c2", "read", &read)];
+        let everything = Purge {
+            card: None,
+            used: true,
+        };
+        let after = report_at(&home, &messages, &HashSet::new(), Some(everything), None, now());
+        assert!(held.exists() && queued.exists() && waiting.exists());
+        assert!(!read.exists());
+        assert_eq!(after.removed_files, 1);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_copy_of_an_old_file_is_new_here_and_a_remote_folder_stays() {
+        let home = home("copy");
+        let source = put(&home, "elsewhere/old.pdf", 10, 0);
+        fs::File::options()
+            .write(true)
+            .open(&source)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(90 * DAY))
+            .unwrap();
+        fs::create_dir_all(home.join("uploads")).unwrap();
+        let copy = home.join(format!("{STAMP}-old_pdf"));
+        fs::copy(&source, &copy).unwrap();
+        let everything = || Purge {
+            card: None,
+            used: false,
+        };
+        let soon = SystemTime::now() + Duration::from_secs(60);
+        let after = report_at(&home, &[], &HashSet::new(), Some(everything()), None, soon);
+        assert!(copy.exists());
+        assert_eq!(after.cards[2].recent_files, 1);
+
+        let remote = put(&home, "uploads/remote/pc/bot/x.png", 10, 40);
+        run(&home, Some(everything()), None);
+        assert!(!remote.exists());
+        assert!(remote.parent().unwrap().is_dir());
         let _ = fs::remove_dir_all(&home);
     }
 }
