@@ -86,15 +86,24 @@ export const SETTLE_MS = [0, 120, 360, 720];
 export const RESUME_MS = [...SETTLE_MS, 1200, 2000];
 
 /**
- * The height the phone layout fills. With the keyboard possibly up (a field
- * takes text) it is what the visual viewport leaves showing. Otherwise there
- * is no keyboard, and the window's own height is the floor: a home-screen app
- * back from another app can keep a visual viewport stuck short of the screen
- * (WebKit 218983, 237961), and the app stopped short of the bottom.
+ * The height the phone layout fills. While the keyboard is up it is what the
+ * visual viewport leaves showing. Otherwise it is the largest of the visual
+ * viewport, the window, and the tallest screen already seen at this width.
+ * Coming back to the tab, or closing the keyboard, can leave both live
+ * numbers stuck at the old keyboard height while the field is still focused
+ * (WebKit 218983, 237961). The remembered screen is then the floor, so the
+ * app does not stop short of the bottom.
  */
-export function appHeight(viewport: number, windowHeight: number, typing: boolean): number {
-  if (typing || !(windowHeight > 0)) return viewport;
-  return Math.max(viewport, windowHeight);
+export function appHeight(
+  viewport: number,
+  windowHeight: number,
+  keyboard: boolean,
+  remembered = 0,
+): number {
+  if (keyboard) return viewport;
+  const floor = Math.max(windowHeight > 0 ? windowHeight : 0, remembered > 0 ? remembered : 0);
+  if (!(floor > 0)) return viewport;
+  return Math.max(viewport, floor);
 }
 
 /**
@@ -108,6 +117,12 @@ export function appHeight(viewport: number, windowHeight: number, typing: boolea
  * place, and correct it only after the resize with no further event. The
  * app then stayed pushed down, so a tap landed off the control it showed.
  * A page pinched in pans on its own, so it is not followed.
+ *
+ * A tab switch is the same kind of silence. The keyboard is dismissed, but
+ * the field can keep focus, and for a while after the page is shown again
+ * both the visual viewport and the window still report the keyboard height.
+ * The follow-up reads used to return without looking whenever a field was
+ * focused, so that short height stayed and the app sat above an empty band.
  */
 export function watchViewport(root: HTMLElement = document.documentElement): () => void {
   const vv = window.visualViewport;
@@ -116,13 +131,21 @@ export function watchViewport(root: HTMLElement = document.documentElement): () 
   let tallest = 0;
   let wasOpen = false;
   let widthChanged = false;
+  // True only after the view has shrunk below the screen while a field is
+  // taking text. A focused field by itself is not a keyboard: returning to
+  // the tab leaves the focus and a stale short viewport behind.
+  let keyboardLive = false;
+  let seenHeight = 0;
+  // The window was blurred or hidden. A later focus is a return, not a tap.
+  let away = false;
+  // A return or a keyboard closing wants the page scrolled back up. An
+  // address-bar resize must not steal that, and must not scroll on its own.
+  let wantScroll = false;
   let timers: number[] = [];
   const read = () => {
     const zoomed = Math.abs((vv.scale || 1) - 1) > 0.01;
     const top = zoomed ? 0 : Math.max(0, Math.round(vv.offsetTop));
     const typing = takesText(document.activeElement);
-    root.style.setProperty("--vvh", `${Math.round(appHeight(vv.height, window.innerHeight, typing))}px`);
-    root.style.setProperty("--vv-top", `${top}px`);
     // Turning or unfolding makes a new screen, with a new tallest. The first
     // measurement only records the width: iOS has not left an old offset yet.
     const nextWidth = Math.round(vv.width);
@@ -130,20 +153,41 @@ export function watchViewport(root: HTMLElement = document.documentElement): () 
       if (width !== 0) widthChanged = true;
       width = nextWidth;
       tallest = 0;
+      keyboardLive = false;
     }
-    tallest = Math.max(tallest, vv.height);
-    const open = keyboardOpen(vv.height, tallest, typing);
+    const heightChanged = seenHeight !== 0 && Math.abs(vv.height - seenHeight) > 1;
+    seenHeight = vv.height;
+    if (!keyboardLive) tallest = Math.max(tallest, vv.height, window.innerHeight || 0);
+    const short = tallest > 0 && tallest - vv.height > KEYBOARD_PX;
+    // Grown back to the screen: the keyboard is gone. A shrink while hidden
+    // is the browser putting the tab away, not a keyboard.
+    if (keyboardLive && !short) keyboardLive = false;
+    if (heightChanged && document.visibilityState !== "hidden" && typing && short) keyboardLive = true;
+    // Still follow the view while it closes, after the field has let go.
+    // A tab return clears this first, so a stuck short view is not a keyboard.
+    const open = keyboardLive && short;
+    root.style.setProperty(
+      "--vvh",
+      `${Math.round(appHeight(vv.height, window.innerHeight, open, tallest))}px`,
+    );
+    root.style.setProperty("--vv-top", `${top}px`);
     root.classList.toggle("kb-open", open);
     return open;
   };
-  // The keyboard went, or a field let go: read again while iOS settles.
-  const settle = (times: readonly number[] = SETTLE_MS) => {
+  // Read again while the browser settles. The height is read even if a field
+  // is still focused; only the scroll-to-top waits for the field to let go.
+  const settle = (times: readonly number[] = SETTLE_MS, scroll = true) => {
+    if (scroll) wantScroll = true;
     for (const t of timers) window.clearTimeout(t);
+    const last = times[times.length - 1];
     timers = times.map((ms) =>
       window.setTimeout(() => {
-        if (takesText(document.activeElement)) return;
-        if (window.scrollY !== 0) window.scrollTo(0, 0);
+        const typing = takesText(document.activeElement);
+        if (wantScroll && !typing && window.scrollY !== 0) window.scrollTo(0, 0);
+        // The view never grew back after the keyboard: it is stuck, not closing.
+        if (ms === last && !typing) keyboardLive = false;
         wasOpen = read();
+        if (ms === last) wantScroll = false;
       }, ms),
     );
   };
@@ -160,21 +204,49 @@ export function watchViewport(root: HTMLElement = document.documentElement): () 
   };
   const onFocusIn = () => apply();
   const onFocusOut = () => {
+    // Leave the keyboard marked while the view closes, so the height follows
+    // it down. The settle's last read drops the mark if the view never grows.
     // A width change already scheduled the longer reread. Don't replace it
     // with the shorter one used when a keyboard goes.
     if (!apply()) settle();
   };
-  // Back from the background or from the page cache: iOS may have put the
-  // view right while the page slept, with no event for it.
+  // Back from another tab, the background, or the page cache. The numbers
+  // we wake up with are the old ones: don't treat that sample as a keyboard,
+  // then keep reading, because the correction often comes with no event.
   const onShown = () => {
-    if (document.visibilityState === "hidden") return;
+    if (document.visibilityState === "hidden") {
+      away = true;
+      keyboardLive = false;
+      return;
+    }
+    away = false;
+    keyboardLive = false;
+    seenHeight = vv.height;
     apply();
     settle(RESUME_MS);
+  };
+  const onFocus = () => {
+    if (document.visibilityState === "hidden" || !away) return;
+    onShown();
+  };
+  const onLeave = () => {
+    away = true;
+  };
+  // The address bar hides and shows without a visual-viewport event on some
+  // phones. Read again for a while; don't scroll the chat for it.
+  const onWindowResize = () => {
+    apply();
+    if (wantScroll || keyboardLive) return;
+    settle(RESUME_MS, false);
   };
   apply();
   vv.addEventListener("resize", apply);
   vv.addEventListener("scroll", apply);
   window.addEventListener("scroll", apply);
+  window.addEventListener("resize", onWindowResize);
+  window.addEventListener("focus", onFocus);
+  window.addEventListener("blur", onLeave);
+  window.addEventListener("pagehide", onLeave);
   document.addEventListener("focusin", onFocusIn);
   document.addEventListener("focusout", onFocusOut);
   document.addEventListener("visibilitychange", onShown);
@@ -184,6 +256,10 @@ export function watchViewport(root: HTMLElement = document.documentElement): () 
     vv.removeEventListener("resize", apply);
     vv.removeEventListener("scroll", apply);
     window.removeEventListener("scroll", apply);
+    window.removeEventListener("resize", onWindowResize);
+    window.removeEventListener("focus", onFocus);
+    window.removeEventListener("blur", onLeave);
+    window.removeEventListener("pagehide", onLeave);
     document.removeEventListener("focusin", onFocusIn);
     document.removeEventListener("focusout", onFocusOut);
     document.removeEventListener("visibilitychange", onShown);

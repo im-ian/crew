@@ -229,8 +229,118 @@ describe("the phone layout when the screen changes shape", () => {
   });
 });
 
+describe("the phone layout after the keyboard stays short", () => {
+  it("follows the view while it closes, then fills the screen if the view never grows", () => {
+    const { vv, doc, props, classes, stop } = setup();
+    doc.activeElement = new FakeInput();
+    doc.fire("focusin");
+    vv.height = 480;
+    vv.fire("resize");
+    doc.activeElement = null;
+    doc.fire("focusout");
+    // Still the keyboard's height: the closing view is followed.
+    expect(props.get("--vvh")).toBe("480px");
+    expect(classes.has("kb-open")).toBe(true);
+    vv.height = 700;
+    vv.fire("resize");
+    expect(props.get("--vvh")).toBe("700px");
+    // It never reaches the screen. After the settle, the remembered height wins.
+    vi.advanceTimersByTime(1000);
+    expect(props.get("--vvh")).toBe("844px");
+    expect(classes.has("kb-open")).toBe(false);
+    stop();
+  });
+});
+
+describe("the phone layout back from another tab", () => {
+  /** Keyboard up, then the tab is left with the field still focused and both heights stuck. */
+  function stuckKeyboard(s: ReturnType<typeof setup>) {
+    s.doc.activeElement = new FakeInput();
+    s.doc.fire("focusin");
+    s.vv.height = 480;
+    s.vv.fire("resize");
+    s.win.innerHeight = 480;
+    expect(s.props.get("--vvh")).toBe("480px");
+    expect(s.classes.has("kb-open")).toBe(true);
+  }
+
+  it("fills the screen when the visual viewport stays at the old keyboard height", () => {
+    const s = setup();
+    stuckKeyboard(s);
+    s.win.scrollY = 40;
+    s.doc.fire("visibilitychange");
+    expect(s.props.get("--vvh")).toBe("844px");
+    expect(s.classes.has("kb-open")).toBe(false);
+    // The field kept focus, so the page is not pulled up.
+    vi.advanceTimersByTime(2000);
+    expect(s.win.scrollTo).not.toHaveBeenCalled();
+    // A resize that only repeats the stuck height is not a new keyboard.
+    s.vv.fire("resize");
+    expect(s.props.get("--vvh")).toBe("844px");
+    s.stop();
+  });
+
+  it("reads a correction that arrives with no resize, while the field stays focused", () => {
+    const s = setup();
+    stuckKeyboard(s);
+    s.doc.fire("visibilitychange");
+    s.vv.height = 844;
+    s.win.innerHeight = 844;
+    vi.advanceTimersByTime(400);
+    expect(s.props.get("--vvh")).toBe("844px");
+    s.stop();
+  });
+
+  it("follows the keyboard again once it really opens", () => {
+    const s = setup();
+    stuckKeyboard(s);
+    s.doc.fire("visibilitychange");
+    expect(s.props.get("--vvh")).toBe("844px");
+    s.vv.height = 360;
+    s.vv.fire("resize");
+    expect(s.props.get("--vvh")).toBe("360px");
+    expect(s.classes.has("kb-open")).toBe(true);
+    s.stop();
+  });
+
+  it("treats a focus after a blur as a return, and ignores a focus while already showing", () => {
+    const s = setup();
+    stuckKeyboard(s);
+    s.win.fire("focus");
+    expect(s.props.get("--vvh")).toBe("480px");
+    s.win.fire("blur");
+    s.win.fire("focus");
+    expect(s.props.get("--vvh")).toBe("844px");
+    s.stop();
+  });
+
+  it("comes back from the page cache the same way", () => {
+    const s = setup();
+    stuckKeyboard(s);
+    s.win.fire("pagehide");
+    s.win.fire("pageshow");
+    expect(s.props.get("--vvh")).toBe("844px");
+    s.stop();
+  });
+});
+
+describe("the phone layout when the address bar moves", () => {
+  it("grows to a late correction and does not scroll the chat", () => {
+    const s = setup();
+    s.win.scrollY = 30;
+    // The resize arrives while the height is still the old one.
+    s.win.fire("resize");
+    s.vv.height = 900;
+    s.win.innerHeight = 900;
+    vi.advanceTimersByTime(400);
+    expect(s.props.get("--vvh")).toBe("900px");
+    expect(s.win.scrollTo).not.toHaveBeenCalled();
+    s.stop();
+  });
+});
+
 describe("appHeight", () => {
-  it("takes the visual viewport while typing", () => {
+  it("takes the visual viewport while the keyboard is up", () => {
     expect(appHeight(480, 844, true)).toBe(480);
   });
   it("never falls short of the window otherwise", () => {
@@ -239,5 +349,11 @@ describe("appHeight", () => {
   });
   it("keeps the visual viewport when the window height is unknown", () => {
     expect(appHeight(790, 0, false)).toBe(790);
+  });
+  it("uses the remembered screen when both live heights are stuck short", () => {
+    expect(appHeight(480, 480, false, 844)).toBe(844);
+  });
+  it("keeps the keyboard height even if a taller screen was seen", () => {
+    expect(appHeight(480, 844, true, 844)).toBe(480);
   });
 });
