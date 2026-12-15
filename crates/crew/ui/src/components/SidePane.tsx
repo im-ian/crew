@@ -9,7 +9,7 @@ import {
 } from "react";
 import { useT } from "../LocaleContext";
 import { usePaneWidth } from "../paneWidth";
-import { clampPeek, PEEK_MIN, peekMax } from "../peekWidth";
+import { clampPeek, PEEK_MIN, peekFloor, peekLayout, peekMax } from "../peekWidth";
 
 /**
  * The panel beside the chat: a side chat between two bots, or a file. It
@@ -48,13 +48,21 @@ export function SidePane({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [keptBot]);
   const [mainW, setMainW] = useState(0);
+  const [safeX, setSafeX] = useState(0);
   const [boxW, setBoxW] = useState(PEEK_MIN);
   const drag = useRef<{ startX: number; startW: number } | null>(null);
-  const shown = preferred == null || mainW <= 0 ? null : clampPeek(preferred, mainW);
+  const layout = peekLayout(mainW, safeX);
+  const shown = preferred == null || mainW <= 0 ? null : clampPeek(preferred, mainW, safeX);
 
   function peekMain(): HTMLElement | null {
     const main = roomRef.current?.closest("main");
     return main instanceof HTMLElement ? main : null;
+  }
+
+  /** The landscape status bar is padding inside the panel, so it counts toward the floor. */
+  function readSafe(main: HTMLElement): number {
+    const n = parseFloat(getComputedStyle(main).getPropertyValue("--safe-right"));
+    return Number.isFinite(n) && n > 0 ? n : 0;
   }
 
   useLayoutEffect(() => {
@@ -63,6 +71,7 @@ export function SidePane({
     if (!room || !main) return;
     const apply = () => {
       setMainW(main.clientWidth);
+      setSafeX(readSafe(main));
       const w = Math.round(room.getBoundingClientRect().width);
       if (w > 0) setBoxW(w);
     };
@@ -75,12 +84,18 @@ export function SidePane({
   useLayoutEffect(() => {
     const main = peekMain();
     if (!main) return;
-    if (shown == null) main.style.removeProperty("--peek-w");
-    else main.style.setProperty("--peek-w", `${shown}px`);
+    const cover = layout !== "side";
+    main.classList.toggle("peek-cover", cover);
+    main.classList.toggle("peek-screen", layout === "screen");
+    // Covering paints the panel at the column's own width. A saved width would
+    // pad the chat out from under it, so the variable stays off until it fits.
+    if (!cover && shown != null) main.style.setProperty("--peek-w", `${shown}px`);
+    else main.style.removeProperty("--peek-w");
     return () => {
       main.style.removeProperty("--peek-w");
+      main.classList.remove("peek-cover", "peek-screen");
     };
-  }, [shown]);
+  }, [shown, layout]);
 
   useEffect(() => {
     return () => document.documentElement.classList.remove("peek-resizing");
@@ -98,8 +113,9 @@ export function SidePane({
       if (keep) kept?.set(null);
       return;
     }
-    const main = peekMain()?.clientWidth ?? mainW;
-    const px = clampPeek(next, main);
+    const mainEl = peekMain();
+    const main = mainEl?.clientWidth ?? mainW;
+    const px = clampPeek(next, main, mainEl ? readSafe(mainEl) : safeX);
     setPreferred(px);
     latest.current = px;
     if (keep) kept?.set(px);
@@ -148,8 +164,9 @@ export function SidePane({
       setWidth(PEEK_MIN);
     } else if (e.key === "End") {
       e.preventDefault();
-      const main = peekMain()?.clientWidth ?? mainW;
-      setWidth(peekMax(main));
+      const mainEl = peekMain();
+      const main = mainEl?.clientWidth ?? mainW;
+      setWidth(peekMax(main, mainEl ? readSafe(mainEl) : safeX));
     } else if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
       setWidth(null);
@@ -171,8 +188,8 @@ export function SidePane({
         role="separator"
         aria-orientation="vertical"
         aria-label={t("thread.peekResize")}
-        aria-valuemin={PEEK_MIN}
-        aria-valuemax={peekMax(mainW)}
+        aria-valuemin={peekFloor(safeX)}
+        aria-valuemax={peekMax(mainW, safeX)}
         aria-valuenow={Math.round(shown ?? boxW)}
         tabIndex={0}
         onPointerDown={onResizePointerDown}

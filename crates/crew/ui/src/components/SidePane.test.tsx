@@ -114,4 +114,21 @@ describe("the panel's kept width", () => {
     press("End");
     expect(peekW()).toBe("840px");
   });
+
+  it("covers the chat when the column cannot keep a readable panel beside it", () => {
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 500 });
+    mount(pane({ bot: "a", width: 800, set: () => {} }));
+    expect(host?.classList.contains("peek-cover")).toBe(true);
+    expect(host?.classList.contains("peek-screen")).toBe(false);
+    // A saved width must not pad the chat out from under the cover.
+    expect(peekW()).toBe("");
+  });
+
+  it("covers the window when the column is narrower than the panel", () => {
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 300 });
+    mount(pane({ bot: "a", width: 800, set: () => {} }));
+    expect(host?.classList.contains("peek-cover")).toBe(true);
+    expect(host?.classList.contains("peek-screen")).toBe(true);
+    expect(peekW()).toBe("");
+  });
 });
