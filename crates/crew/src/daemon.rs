@@ -6661,7 +6661,12 @@ fn reap_build_caches() {
         eprintln!("[crew] build cache skipped, agent list unavailable");
         return;
     };
-    for removed in crate::worktree::sweep_build_caches(&busy) {
+    let known = crate::config::Config::load()
+        .ok()
+        .map(|config| config.agents.into_iter().map(|agent| agent.id).collect());
+    let mut removed_all = crate::worktree::sweep_build_caches(&busy);
+    removed_all.extend(crate::worktree_reclaim::sweep(&busy, known.as_ref()));
+    for removed in removed_all {
         eprintln!(
             "[crew] removed build cache {} ({})",
             removed.path.display(),
