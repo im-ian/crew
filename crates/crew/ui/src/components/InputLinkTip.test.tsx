@@ -124,6 +124,24 @@ describe("the popover of a link in a typed box", () => {
     expect(sends).toBe(0);
   });
 
+  it("opens above the link, and under it only when there is no room above", async () => {
+    await mount();
+    const at = (top: number) => {
+      link().getBoundingClientRect = () => ({ top, bottom: top + 20, left: 40, right: 120, width: 80, height: 20, x: 40, y: top, toJSON() {} }) as DOMRect;
+    };
+    at(600);
+    await act(async () => link().click());
+    expect(pop()!.style.bottom).toBe(`${window.innerHeight - 600 + 6}px`);
+    expect(pop()!.style.top).toBe("");
+    await act(async () => document.dispatchEvent(new Event("pointerdown", { bubbles: true })));
+    expect(pop()).toBeNull();
+
+    at(40);
+    await act(async () => link().click());
+    expect(pop()!.style.top).toBe("66px");
+    expect(pop()!.style.bottom).toBe("");
+  });
+
   it("goes when the box is typed in", async () => {
     await mount();
     await act(async () => link().click());

@@ -8,6 +8,8 @@ import { safeHref } from "../inputLinks";
 const HIDE_MS = 200;
 /** Space between the link and its popover. */
 const GAP = 6;
+/** Height the popover needs above a link, the address form being the taller. */
+const ROOM = 170;
 
 type Target = { el: HTMLElement; rect: DOMRect };
 
@@ -158,10 +160,12 @@ export function useInputLinkTip(box: RefObject<HTMLElement | null>): ReactNode {
   };
 
   const rect = link.getBoundingClientRect();
-  const below = window.innerHeight - rect.bottom >= 120;
+  // Above the link by default, so it never covers the rest of the text or the
+  // send button below it; under it only when there is no room above.
+  const above = rect.top >= ROOM;
   const style = {
     left: Math.max(8, Math.min(rect.left, window.innerWidth - 288)),
-    ...(below ? { top: rect.bottom + GAP } : { bottom: window.innerHeight - rect.top + GAP }),
+    ...(above ? { bottom: window.innerHeight - rect.top + GAP } : { top: rect.bottom + GAP }),
   };
 
   return createPortal(
