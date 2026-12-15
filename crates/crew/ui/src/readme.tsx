@@ -245,6 +245,16 @@ if (shot === "task") {
   if (review) review.task = "입력칸을 한 줄로 접고 카드가 가리지 않게 맞춰 두기";
 }
 
+// 구현 is mid-turn and its CLI is folding the conversation: the wait dots say so.
+if (shot === "compacting") {
+  const impl = agents.find((a) => a.id === "impl");
+  if (impl) {
+    impl.status = "working";
+    impl.compacting = true;
+  }
+  thread.impl = thread.impl.filter((m) => !m.choice);
+}
+
 // The App opens the first bot in the list.
 const first =
   shot === "routines" ? "brief" : shot === "remote-handon" ? "rep" : remoteShot ? "acme/acc_k3j9x0" : "impl";

@@ -1457,7 +1457,11 @@ fn run_turn(
         Ok(outcome) => {
             failed = outcome.error.is_some() && !outcome.got_text;
             cut_by_compact =
-                outcome.compacted && !slash && !crate::transcript::said_since_compact(&session.id);
+                outcome.compacted
+                    && !slash
+                    && outcome
+                        .compact_at
+                        .is_some_and(|at| !crate::transcript::said_since(&session.id, at));
             hold_subagent = outcome.subagents;
             let dead = session_is_dead(
                 outcome.got_text,
@@ -1777,6 +1781,7 @@ fn none_free(session_id: Option<String>) -> TurnOutcome {
         error: Some(crate::fallback::none_free_note(&crate::paths::locale()).to_string()),
         crew_line: true,
         compacted: false,
+        compact_at: None,
         watched: Vec::new(),
         subagents: false,
     }
@@ -2113,6 +2118,8 @@ struct TurnOutcome {
     crew_line: bool,
     /// The CLI compacted the session during this turn.
     compacted: bool,
+    /// When that compact finished, in ms, if the CLI said so.
+    compact_at: Option<u64>,
     /// What the CLI still ran after its reply when it exited.
     watched: Vec<String>,
     /// A Claude subagent this turn started has not reported yet. The bot stays
@@ -2138,6 +2145,7 @@ fn spawn_and_stream(
         .spawn()
         .with_context(|| format!("spawn {} ({})", session.id, argv.join(" ")))?;
     crate::caller::note_bot(child.id(), &session.id);
+    let _compacting = CompactingGuard(session.id.clone());
     let stdout = child.stdout.take().context("take stdout")?;
     let stderr = child.stderr.take();
     let cancelled = {
@@ -2397,6 +2405,7 @@ fn spawn_and_stream(
         error,
         crew_line: false,
         compacted: state.compacted,
+        compact_at: state.compact_at,
         watched,
         subagents: false,
     })
@@ -2492,11 +2501,30 @@ fn settle_grok_reply(session: &HeadlessSession, state: &mut ParseState) {
     flush_held_tools(session, state);
 }
 
-/// A compact the chat has not shown yet gets its line, above the reply.
+/// Tells the chat when the CLI starts or stops compacting. It is a passing
+/// balloon, not a line in the transcript.
 fn show_compacts(session: &HeadlessSession, state: &mut ParseState) {
-    if std::mem::take(&mut state.compact_unshown) {
-        crate::transcript::push_compact_note(&session.id);
+    if state.compacting != state.compacting_shown {
+        state.compacting_shown = state.compacting;
+        crate::daemon::note_compacting(&session.id, state.compacting);
     }
+}
+
+/// Takes the compacting balloon down when a turn's reading ends, however it
+/// ends: done, failed, stopped or cut off.
+pub(crate) struct CompactingGuard(pub(crate) String);
+
+impl Drop for CompactingGuard {
+    fn drop(&mut self) {
+        crate::daemon::note_compacting(&self.0, false);
+    }
+}
+
+/// A compact finished: notes the session was given may be gone.
+fn compact_done(state: &mut ParseState) {
+    state.compacting = false;
+    state.compacted = true;
+    state.compact_at = Some(now_ms());
 }
 
 /// The thread is known once codex names it, or from the start on a resume.
@@ -2510,9 +2538,9 @@ fn note_codex_compacts(
     if rollout.as_ref().map_or(true, |r| r.thread() != thread) {
         *rollout = Some(crate::codex_rollout::Rollout::new(thread));
     }
-    if rollout.as_mut().is_some_and(|r| r.compactions() > 0) {
-        state.compacted = true;
-        state.compact_unshown = true;
+    // The rollout tells only once codex is done, so `exec` shows no balloon.
+    if !state.compacted && rollout.as_mut().is_some_and(|r| r.compactions() > 0) {
+        compact_done(state);
     }
 }
 
@@ -2847,8 +2875,13 @@ struct ParseState {
     compact_replay: bool,
     /// The session was compacted this turn, so notes it was given may be gone.
     compacted: bool,
-    /// A compact finished and the chat has not said so yet.
-    compact_unshown: bool,
+    /// The CLI is compacting the session right now: the chat shows a passing
+    /// balloon for it (`daemon::note_compacting`), nothing in the transcript.
+    compacting: bool,
+    /// What the chat was last told of `compacting`.
+    compacting_shown: bool,
+    /// When the latest compact this turn finished, in ms.
+    compact_at: Option<u64>,
     /// Tokens held since the compact, joined in arrival order.
     replay_buf: String,
     /// Assistant text this turn already showed. Chunks are joined as the CLI
@@ -3053,13 +3086,15 @@ fn grok_text(v: &Value, state: &mut ParseState) -> Option<String> {
         }
         state.compact_replay = true;
         state.compacted = true;
-        // Started may still fail; only a finished compact gets a line.
-        if kind == "auto_compact_completed" {
-            state.compact_unshown = true;
+        match kind {
+            "auto_compact_started" => state.compacting = true,
+            "auto_compact_completed" => compact_done(state),
+            _ => {}
         }
         return None;
     }
     if matches!(kind, "auto_compact_failed" | "auto_compact_cancelled") {
+        state.compacting = false;
         state.compact_replay = false;
         state.replay_buf.clear();
         return None;
@@ -4219,12 +4254,19 @@ fn claude_text(v: &Value, state: &mut ParseState) -> Option<String> {
     if from_subagent(v) {
         return None;
     }
-    if v.get("type").and_then(Value::as_str) == Some("system")
-        && v.get("subtype").and_then(Value::as_str) == Some("compact_boundary")
-    {
-        state.compacted = true;
-        state.compact_unshown = true;
-        return None;
+    if v.get("type").and_then(Value::as_str) == Some("system") {
+        match v.get("subtype").and_then(Value::as_str) {
+            Some("compact_boundary") => {
+                compact_done(state);
+                return None;
+            }
+            // `compacting` while it runs, then `null` with a `compact_result`.
+            Some("status") => {
+                state.compacting = v.get("status").and_then(Value::as_str) == Some("compacting");
+                return None;
+            }
+            _ => {}
+        }
     }
     if let Some(delta) = claude_text_delta(v) {
         state.used_deltas = true;
@@ -6261,7 +6303,8 @@ mod tests {
             &mut st,
         );
         assert!(st.compacted);
-        assert!(st.compact_unshown);
+        assert!(st.compact_at.is_some());
+        assert!(!st.compacting);
         assert!(!st.got_text);
         let mut st = ParseState::default();
         ingest_line(
@@ -6270,8 +6313,8 @@ mod tests {
             &mut st,
         );
         assert!(st.compacted);
-        assert!(st.compact_unshown);
-        // A compact that has only started may still fail: no line for it yet.
+        assert!(st.compact_at.is_some());
+        // A compact that has only started is running: the balloon is up.
         let mut st = ParseState::default();
         ingest_line(
             CliKind::Grok,
@@ -6279,7 +6322,28 @@ mod tests {
             &mut st,
         );
         assert!(st.compacted);
-        assert!(!st.compact_unshown);
+        assert!(st.compacting);
+        assert!(st.compact_at.is_none());
+        ingest_line(
+            CliKind::Grok,
+            r#"{"method":"session/update","params":{"update":{"sessionUpdate":"auto_compact_failed"}}}"#,
+            &mut st,
+        );
+        assert!(!st.compacting, "a failed compact left the balloon up");
+        // Claude says when it starts and stops, then where the summary begins.
+        let mut st = ParseState::default();
+        ingest_line(
+            CliKind::Claude,
+            r#"{"type":"system","subtype":"status","status":"compacting"}"#,
+            &mut st,
+        );
+        assert!(st.compacting && !st.compacted);
+        ingest_line(
+            CliKind::Claude,
+            r#"{"type":"system","subtype":"status","status":null,"compact_result":"success"}"#,
+            &mut st,
+        );
+        assert!(!st.compacting);
         let mut st = ParseState::default();
         ingest_line(
             CliKind::Claude,

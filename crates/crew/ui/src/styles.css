@@ -2692,6 +2692,13 @@ button.msg-avatar {
   text-align: left;
   animation: wait-dots 1.4s infinite;
 }
+/* While the bot's CLI folds the conversation, the wait dots' balloon says
+   so in grey, and the dots run on after the words. */
+.bubble.streaming.compacting,
+.bubble.streaming.compacting * { color: var(--muted); }
+/* On the words' line, not a line of its own under them. */
+.bubble.streaming.compacting > * { display: inline; margin: 0; }
+.bubble.streaming.compacting::after { margin-left: 0; }
 @keyframes wait-dots {
   0%, 20% { content: "."; }
   40% { content: ".."; }

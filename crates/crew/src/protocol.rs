@@ -890,6 +890,11 @@ pub struct AgentInfo {
     /// are not in the chat yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<HeldSend>,
+    /// Its CLI is folding the earlier conversation into a summary right now.
+    /// The chat shows a passing "compacting" balloon while it lasts; nothing
+    /// is kept in the transcript.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub compacting: bool,
 }
 
 /// A bot resting because its CLI used up its plan.

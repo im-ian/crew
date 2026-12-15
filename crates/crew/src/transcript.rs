@@ -1253,55 +1253,12 @@ fn insert_in_turn(chat: &mut AgentChat, msg: ChatMessage) {
     }
 }
 
-/// Crew's line where the CLI folded the earlier conversation into a summary.
-/// It sits in the turn like a tool row, but with no peer: the whole session
-/// was folded, so it stays in the main chat even on a side chat's turn.
-/// The bot said something after the latest compact in its chat. True when
-/// there is no compact to go by, so a caller does not act on a guess.
-pub fn said_since_compact(agent: &str) -> bool {
-    let msgs = messages(agent);
-    let Some(at) = msgs
+/// The bot said something in its chat at or after `since` (ms): a compact
+/// that finished then did not cut the turn off before its reply.
+pub fn said_since(agent: &str, since: u64) -> bool {
+    messages(agent)
         .iter()
-        .rposition(|m| m.kind == Some(MessageKind::Compact))
-    else {
-        return true;
-    };
-    msgs[at + 1..]
-        .iter()
-        .any(|m| m.role == Role::Assistant && !m.text.trim().is_empty())
-}
-
-pub fn push_compact_note(agent: &str) -> ChatMessage {
-    let text = if crate::paths::locale() == "en" {
-        "The earlier conversation was compacted."
-    } else {
-        "이전 대화는 압축됐어요."
-    };
-    let msg = ChatMessage {
-        id: new_id(),
-        role: Role::System,
-        from: "crew".to_string(),
-        text: text.to_string(),
-        ts: now_ms(),
-        queued: false,
-        peer: None,
-        kind: Some(MessageKind::Compact),
-        approval: None,
-        choice: None,
-        secret: None,
-        secret_event: None,
-        mention: false,
-        answer: false,
-    };
-    if let Ok(mut map) = chats().lock() {
-        let chat = map
-            .entry(agent.to_string())
-            .or_insert_with(AgentChat::empty);
-        insert_in_turn(chat, msg.clone());
-        persist(agent, chat);
-    }
-    emit(agent, msg.clone());
-    msg
+        .any(|m| m.ts >= since && m.role == Role::Assistant && !m.text.trim().is_empty())
 }
 
 fn choice_question(q: &crate::protocol::ChoiceQuestion) -> &str {
@@ -3582,8 +3539,10 @@ mod tests {
         drop_agent(&agent);
     }
 
+    /// A compact leaves no line in the chat. What the bot said after it is
+    /// read from the time it finished.
     #[test]
-    fn a_compact_line_sits_above_the_reply_and_is_not_news() {
+    fn what_was_said_after_a_compact_is_read_by_time() {
         let agent = format!(
             "compact-{}",
             std::time::SystemTime::now()
@@ -3593,26 +3552,16 @@ mod tests {
         );
         drop_agent(&agent);
         push_user(&agent, "user", "keep going");
-        // A side chat's turn: the whole session was folded all the same.
-        set_peer(&agent, Some("beta".into()));
         begin_turn(&agent);
         on_assistant_delta(&agent, "Picking up where we were.");
-        let note = push_compact_note(&agent);
+        let at = now_ms() + 1;
+        assert!(!said_since(&agent, at + 60_000), "nothing was said after the compact");
+        std::thread::sleep(std::time::Duration::from_millis(3));
         on_assistant_delta(&agent, " Done.");
-        let rows = messages(&agent);
-        assert_eq!(rows.len(), 3, "the reply stays one bubble");
-        assert_eq!(rows[1].id, note.id);
-        assert_eq!(rows[1].from, "crew");
-        assert_eq!(rows[1].kind, Some(MessageKind::Compact));
-        assert_eq!(rows[1].peer, None, "it stays in the main chat");
-        assert_eq!(rows[2].role, Role::Assistant);
+        assert!(said_since(&agent, at), "the reply went on after the compact");
         end_turn(&agent);
-        set_peer(&agent, None);
-        let sealed = messages(&agent);
-        assert!(!is_news(&sealed[1]), "no unread dot for a compact");
-        assert_eq!(preview(&agent).as_deref(), Some("keep going"));
-        let recap = recap(&agent).unwrap();
-        assert!(!recap.contains(&note.text));
+        let rows = messages(&agent);
+        assert_eq!(rows.len(), 2, "no compact line in the chat");
         drop_agent(&agent);
     }
 

@@ -204,6 +204,8 @@ export type AgentInfo = {
   covered?: Covered;
   /** Lines held for it to send once its CLI's limit is over. Not in the chat yet. */
   held?: HeldLine[];
+  /** Its CLI is folding the earlier conversation into a summary right now. */
+  compacting?: boolean;
 };
 
 /** The CLI's program name (`grok`), and when its plan resets in unix seconds, if it said. */
@@ -288,6 +290,7 @@ export type MessageKind =
   /** A teammate's reply while its background work still runs: not the result yet. */
   | "progress"
   | "tool"
+  /** Kept from older chats only: a compact is now a passing balloon, not a line. */
   | "compact"
   /** `crew show`: the text is the file's path, `:line` when one was given. */
   | "file"

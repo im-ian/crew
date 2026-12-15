@@ -5194,6 +5194,30 @@ fn agent_interrupted(id: &str) -> bool {
     }
 }
 
+/// Bots whose CLI is compacting its session right now.
+fn compacting_bots() -> &'static Mutex<HashSet<String>> {
+    static COMPACTING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    COMPACTING.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// Mark `id` compacting or done with it. The window hears only a change.
+pub fn note_compacting(id: &str, on: bool) {
+    let changed = compacting_bots().lock().is_ok_and(|mut set| {
+        if on {
+            set.insert(id.to_string())
+        } else {
+            set.remove(id)
+        }
+    });
+    if changed {
+        let _ = events().send(snapshot_event());
+    }
+}
+
+pub fn is_compacting(id: &str) -> bool {
+    compacting_bots().lock().is_ok_and(|set| set.contains(id))
+}
+
 /// Bots whose last turn ended in an error with nothing said. A turn clears its
 /// bot at the start, so this only ever names the latest turn.
 fn failed_turns() -> &'static Mutex<HashSet<String>> {
@@ -7943,6 +7967,7 @@ fn list_agents() -> Vec<AgentInfo> {
                 login: None,
                 held: Vec::new(),
                 task: None,
+                compacting: false,
             }
         })
         .collect();
@@ -7972,6 +7997,7 @@ fn list_agents() -> Vec<AgentInfo> {
         a.answered = a.awaiting && answers_while_waiting(&a.id);
         a.held = crate::held::of(&a.id);
         a.task = task_of(&a.id);
+        a.compacting = is_compacting(&a.id);
     }
     mark_rests(&mut list);
     list.extend(crate::remote::agent_infos());
