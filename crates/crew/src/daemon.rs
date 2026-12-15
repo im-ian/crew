@@ -5520,6 +5520,24 @@ fn claim_silent_retry(id: &str, msg_ids: &[String], text: &str) -> bool {
     set.insert(key)
 }
 
+static BUSY_RETRIES: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+
+/// The index of this prompt's next send again after a busy server, counted
+/// from 0, or None once `max` were sent.
+pub(crate) fn claim_busy_retry(id: &str, msg_ids: &[String], text: &str, max: usize) -> Option<usize> {
+    let key = format!("{id}\0{}\0{text}", msg_ids.join("\0"));
+    let mut map = match BUSY_RETRIES.get_or_init(|| Mutex::new(HashMap::new())).lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let n = map.entry(key).or_insert(0);
+    if *n >= max {
+        return None;
+    }
+    *n += 1;
+    Some(*n - 1)
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct AgentWaits {
     #[serde(default)]
@@ -11783,6 +11801,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
             "Internal error",
             "HTTP 503 Service Unavailable",
             "status 502",
+            "API error (status 429 Too Many Requests): resource-exhausted: The model is currently at capacity due to high demand. Please try again in a few minutes",
         ] {
             assert!(crate::headless::is_transient_error(text), "{text}");
         }

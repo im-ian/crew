@@ -1403,9 +1403,31 @@ fn run_turn(
             return;
         }
     }
+    // The server is busy, not the account: the same turn goes again after a
+    // wait, a few times, before another AI is tried. Nothing is set aside.
+    let busy_hit = !limit_hit
+        && matches!(&result, Ok(o) if !o.got_text
+            && o.error.as_deref().is_some_and(crate::fallback::is_overload_error));
+    if busy_hit && !slash {
+        let error = match &result {
+            Ok(o) => o.error.clone().unwrap_or_default(),
+            Err(_) => String::new(),
+        };
+        if give_back_busy(&session, generation, &error) {
+            return;
+        }
+        if is_stale(&session, generation) {
+            crate::transcript::end_turn_gen(&session.id, Some(turn));
+            return;
+        }
+    }
     let mut on_fallback = false;
-    let result = if limit_hit {
-        let limit = note_limit_hit(&program, &result);
+    let result = if limit_hit || (busy_hit && !own_only) {
+        let why = if limit_hit {
+            Why::Limit(note_limit_hit(&program, &result))
+        } else {
+            Why::Busy
+        };
         match run_on_fallback(
             &session,
             &cfg,
@@ -1416,8 +1438,8 @@ fn run_turn(
             &mut turn,
             &cwd,
             place.isolated.as_ref(),
-            Why::Limit(limit),
-            true,
+            why,
+            limit_hit,
         ) {
             Some(fell) => {
                 on_fallback = true;
@@ -1649,6 +1671,10 @@ pub(crate) fn is_transient_error(text: &str) -> bool {
     if crate::fallback::is_limit_error(text) {
         return false;
     }
+    // A busy server passes; it has its own, longer retry.
+    if crate::fallback::is_overload_error(text) {
+        return true;
+    }
     let lower = text.to_ascii_lowercase();
     const PHRASES: &[&str] = &[
         "internal error",
@@ -1728,6 +1754,57 @@ fn give_back_failed(session: &Arc<HeadlessSession>, generation: u64, error: &str
     true
 }
 
+/// Waits before each send again of a turn the busy server turned away.
+const BUSY_WAITS_SECS: [u64; 3] = [5, 15, 30];
+
+/// The server was too busy and said nothing: after a wait, the prompt goes
+/// again at the front on the same session, up to [`BUSY_WAITS_SECS`] times.
+/// `false` when the tries are used up, or the turn is no longer this one.
+fn give_back_busy(session: &Arc<HeadlessSession>, generation: u64, error: &str) -> bool {
+    let Some(attempt) = ({
+        let Ok(inner) = session.inner.lock() else {
+            return false;
+        };
+        let Some(flight) = inner.in_flight.as_ref() else {
+            return false;
+        };
+        if inner.generation != generation {
+            return false;
+        }
+        crate::daemon::claim_busy_retry(&session.id, &flight.msg_ids, &flight.text, BUSY_WAITS_SECS.len())
+    }) else {
+        return false;
+    };
+    // The turn stays in flight while it waits; a stop makes it stale.
+    let wait = BUSY_WAITS_SECS[attempt.min(BUSY_WAITS_SECS.len() - 1)];
+    let until = Instant::now() + Duration::from_secs(wait);
+    while Instant::now() < until {
+        if is_stale(session, generation) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let pulled = {
+        let Ok(mut inner) = session.inner.lock() else {
+            return false;
+        };
+        if inner.generation != generation || inner.in_flight.is_none() {
+            return false;
+        }
+        claim_turn(&mut inner)
+    };
+    eprintln!("[crew] {}: server busy, sending again: {}", session.id, crate::login::mask(error.trim()));
+    drop(pulled.child);
+    if let Some(flight) = pulled.unheard {
+        crate::daemon::retry_failed_turn(&session.id, flight, error);
+    }
+    if pulled.live.is_some() {
+        live::close(session);
+    }
+    crate::daemon::resend_unheard(&session.id);
+    true
+}
+
 /// A turn another AI ran: its error shown, and whether it failed and waits on
 /// a subagent. Nothing of the bot's own session is touched.
 fn show_result(session: &Arc<HeadlessSession>, result: anyhow::Result<TurnOutcome>) -> (bool, bool) {
@@ -1792,6 +1869,8 @@ fn none_free(session_id: Option<String>) -> TurnOutcome {
 #[derive(Clone, Copy)]
 enum Why {
     Limit(crate::fallback::Limit),
+    /// The AI's server stayed busy through every retry; nothing is set aside.
+    Busy,
     LoggedOut,
 }
 
@@ -1831,6 +1910,7 @@ fn run_on_fallback(
         let note = match why {
             Why::Limit(limit) => crate::fallback::ran_on_note(&locale, &from, &program, limit),
             Why::LoggedOut => crate::fallback::logged_out_note(&locale, &from, &program),
+            Why::Busy => crate::fallback::busy_note(&locale, &from, &program),
         };
         let row = crate::transcript::push_system(&session.id, "crew", &note, None);
         // The bot's own session is told what it missed when it answers again,
@@ -1846,15 +1926,22 @@ fn run_on_fallback(
         if is_stale(session, generation) {
             return Some(result);
         }
-        let hit = matches!(&result, Ok(o) if !o.got_text
-            && o.error.as_deref().is_some_and(crate::fallback::is_limit_error));
+        let busy = matches!(&result, Ok(o) if !o.got_text
+            && o.error.as_deref().is_some_and(crate::fallback::is_overload_error));
+        let hit = busy
+            || matches!(&result, Ok(o) if !o.got_text
+                && o.error.as_deref().is_some_and(crate::fallback::is_limit_error));
         if !hit {
             if matches!(&result, Ok(o) if o.got_text) {
                 crate::fallback::clear_limited(&program);
             }
             return Some(result);
         }
-        why = Why::Limit(note_limit_hit(&program, &result));
+        why = if busy {
+            Why::Busy
+        } else {
+            Why::Limit(note_limit_hit(&program, &result))
+        };
         tried = true;
         from = program;
     }
