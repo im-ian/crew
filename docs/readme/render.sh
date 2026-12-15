@@ -32,14 +32,21 @@ shot() { # name window-height
 # a headless window wider than that, so phone.mjs sets the width.
 phone() { # name height
   node phone.mjs "$CHROME" "http://127.0.0.1:1430/readme.html?shot=$1" 390 $2 "$TMP/$1.png"
-  "$CHROME" --headless=new --disable-gpu --hide-scrollbars \
-    --force-device-scale-factor=2 --window-size=640,$(($2 + 120)) \
-    --screenshot="$PWD/$1.png" "file://$PWD/frame.html?img=$TMP/$1.png&h=$2&phone=1"
 }
 shot window 740
 shot new-bot 740
 shot routines 740
 shot archive 740
+# The phone section: the Mac making a connection code beside two phones, the
+# bot list and a chat with a question card.
 phone phone 780
+phone phone-list 780
+"$CHROME" --headless=new --disable-gpu --hide-scrollbars \
+  --force-device-scale-factor=2 --window-size=1120,740 --virtual-time-budget=9000 \
+  --screenshot="$TMP/mobile-mac.png" "http://127.0.0.1:1430/readme.html?shot=mobile"
+"$CHROME" --headless=new --disable-gpu --hide-scrollbars \
+  --force-device-scale-factor=2 --window-size=1280,720 \
+  --screenshot="$PWD/mobile.png" \
+  "file://$PWD/mobile.html?mac=$TMP/mobile-mac.png&list=$TMP/phone-list.png&chat=$TMP/phone.png"
 rm -r "$TMP"
-echo "wrote $PWD/hero.png window.png new-bot.png routines.png archive.png phone.png"
+echo "wrote $PWD/hero.png window.png new-bot.png routines.png archive.png mobile.png"

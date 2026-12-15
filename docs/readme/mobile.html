@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <title>Crew</title>
+  <!-- The phone section's picture: the Mac making a connection code, and two
+       phones on the same Crew. render.sh passes ?mac=&chat=&list= (pngs). -->
+  <style>
+    html, body {
+      margin: 0;
+      width: 1280px;
+      height: 720px;
+      overflow: hidden;
+      background:
+        radial-gradient(ellipse 45% 60% at 22% 45%, rgba(90, 140, 255, 0.16), transparent 60%),
+        radial-gradient(ellipse 40% 55% at 80% 60%, rgba(46, 196, 182, 0.14), transparent 58%),
+        #12151f;
+      color: #f4f4f8;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .mac {
+      position: absolute;
+      left: 56px;
+      top: 118px;
+      width: 760px;
+      height: 502px;
+      border-radius: 10px;
+      overflow: hidden;
+      box-shadow: 0 30px 70px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.06);
+    }
+    .mac img, .phone img { display: block; width: 100%; height: 100%; }
+    .traffic { position: absolute; top: 10px; left: 12px; display: flex; gap: 6px; }
+    .traffic i { width: 9px; height: 9px; border-radius: 50%; }
+    .phone {
+      position: absolute;
+      width: 252px;
+      height: 504px;
+      border-radius: 32px;
+      overflow: hidden;
+      box-shadow: 0 30px 70px rgba(0, 0, 0, 0.55), 0 0 0 7px #1c1c1e, 0 0 0 8px rgba(255, 255, 255, 0.08);
+    }
+    .phone.list { left: 772px; top: 178px; }
+    .phone.chat { left: 980px; top: 128px; }
+    .step {
+      position: absolute;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 22px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+    .step b {
+      display: grid;
+      place-items: center;
+      width: 30px;
+      height: 30px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.12);
+      font-size: 16px;
+    }
+    .step.one { left: 60px; top: 52px; }
+    .step.two { left: 788px; top: 52px; }
+  </style>
+</head>
+<body>
+  <p class="step one"><b>1</b>Mac에서 연결 코드를 만들어요</p>
+  <p class="step two"><b>2</b>휴대폰으로 QR을 찍으면 같은 Crew가 열려요</p>
+  <div class="mac"><img id="mac" alt="" /><div class="traffic"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i></div></div>
+  <div class="phone list"><img id="list" alt="" /></div>
+  <div class="phone chat"><img id="chat" alt="" /></div>
+  <script>
+    const q = new URLSearchParams(location.search);
+    for (const id of ["mac", "list", "chat"]) document.getElementById(id).src = q.get(id);
+  </script>
+</body>
+</html>

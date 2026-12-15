@@ -7,6 +7,7 @@ import type { AgentInfo, ChatMessage, Group, PlanUsage, RemoteInfo, RemoteServer
 import fontPrefSource from "./fontPref.ts?raw";
 import fontPrefTestSource from "./fontPref.test.ts?raw";
 import settingsPaneSource from "./components/SettingsPane.tsx?raw";
+import pairQr from "./readme-qr.svg?raw";
 
 const MIN = 60_000;
 const now = Date.now();
@@ -92,6 +93,15 @@ const usage: PlanUsage[] = [
   { cli: "grok", windows: [{ usedPercent: 84, resetsAt: now / 1000 + 2 * 24 * hour, minutes: 10080 }], capturedAt: now / 1000 - 300 },
   { cli: "codex", windows: [{ usedPercent: 41, resetsAt: now / 1000 + 9 * 24 * hour, minutes: 43200 }], capturedAt: now / 1000 - 600 },
 ];
+
+// Mobile access, on a made-up tailnet: the Mac's name and Tailscale IP.
+const mobile = {
+  enabled: true, port: 7421, password: false, tailscale: true,
+  urls: ["http://ada-mac.tail4c2e.ts.net:7421", "http://100.101.102.103:7421"],
+  tailnet: { ips: ["100.101.102.103"], dns: "ada-mac.tail4c2e.ts.net", owner: null },
+  devices: [{ id: "d1", name: "iPhone", created: now / 1000 - 3 * 24 * hour, lastSeen: now / 1000 - 600, push: { enabled: true, preview: true } }],
+  https: { on: false, port: 7422 },
+};
 
 const params = new URLSearchParams(location.search);
 const shot = params.get("shot") ?? "window";
@@ -406,6 +416,9 @@ mockIPC(
       case "remote_join": return "rep";
       case "team_memory_get": return { text: "- 금요일 오후에는 배포하지 않아요\n- API 스펙: docs/api.md", version: 4 };
       case "team_memory_set": return true;
+      // `?shot=mobile`: mobile access on, one phone connected, and a new code.
+      case "mobile_status": return mobile;
+      case "mobile_pair": return { code: "482916", expiresIn: 300, url: `${mobile.urls[0]}/?pair=482916`, qrSvg: pairQr };
       case "plugin:app|version": return "0.4.1";
       case "plugin:updater|check": return null;
       default: return null;
@@ -438,6 +451,22 @@ when(
       when(() => document.querySelector<HTMLElement>('[data-section="display"]'), (el) => el.click());
     }
     if (shot === "new-bot") key("n");
+    // `?shot=phone-list` at phone width: the bot list, opened from the header.
+    if (shot === "phone-list") when(() => document.querySelector<HTMLElement>(".head-rail"), (el) => el.click());
+    if (shot === "mobile") {
+      key(",");
+      when(() => document.querySelector<HTMLElement>('[data-section="mobile"]'), (el) => {
+        el.click();
+        when(
+          () => [...document.querySelectorAll<HTMLElement>(".mobile-settings button.ghost")].find((b) => b.textContent === "연결 코드 만들기") ?? null,
+          (make) => {
+            make.click();
+            // The code and its QR sit low on the page: bring them up.
+            when(() => document.querySelector<HTMLElement>(".mobile-pair"), (pair) => pair.scrollIntoView({ block: "center" }));
+          },
+        );
+      });
+    }
     if (shot === "routines") key("R", true);
     if (shot === "archive") {
       key("i");
