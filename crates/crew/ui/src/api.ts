@@ -7,7 +7,6 @@ import type { PathKind } from "./dropAttach";
 import type { DisplayPrefs } from "./displayPrefs";
 import type {
   AgentInfo,
-  AskImageCache,
   ArchivedGroup,
   ChatMessage,
   MessagesPage,
@@ -25,6 +24,8 @@ import type {
   SavedSkill,
   Skill,
   SkillOnly,
+  StorageCardId,
+  StorageReport,
   TeamMemory,
   TextFile,
   FileStamp,
@@ -356,12 +357,15 @@ export const api = {
    * cannot be shown (`{ reason }`). In the order asked.
    */
   mediaPaths: (paths: string[]) => invoke<unknown[]>("media_paths", { paths }),
-  /** What the copies of hidden-folder pictures take; with `purge`, first clear them (they are made again when shown). */
-  hiddenMediaCache: (purge = false, olderThanDays: number | null = null) =>
-    invoke<AskImageCache>("hidden_media_cache", { purge, olderThanDays }),
-  /** What question-card pictures take; with `purge`, first clear those of cards no longer waiting. */
-  askImageCache: (purge = false, olderThanDays: number | null = null) =>
-    invoke<AskImageCache>("ask_image_cache", { purge, olderThanDays }),
+  /** The files the user locked against Settings › Storage, as full paths. */
+  fileLocks: () => invoke<string[]>("file_locks"),
+  setFileLock: (path: string, locked: boolean) => invoke<string[]>("set_file_lock", { path, locked }),
+  /**
+   * What the files Crew keeps take, card by card. With `purge`, first delete
+   * those no chat shows (`used` takes a card's shown ones too).
+   */
+  storageFiles: (purge: boolean, card: StorageCardId | null, used: boolean, olderThanDays: number | null) =>
+    invoke<StorageReport>("storage_files", { purge, card, used, olderThanDays }),
   /** The daemon's pid when it answers: a new one means it was replaced. */
   daemonPing: () => invoke<number | null>("daemon_ping"),
   /** Something the window could not do, into crew.log. */

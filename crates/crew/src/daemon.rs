@@ -6912,7 +6912,7 @@ fn authorize(caller: &crate::caller::Caller, req: Request) -> Result<Request, St
             | Request::AccountPut { .. }
             | Request::AccountForget { .. }
             | Request::AccountPickForget { .. }
-            | Request::AskImageCache { .. }
+            | Request::Storage { .. }
             | Request::HoldSend { .. }
             | Request::CancelHeld { .. }
             | Request::Input { .. }
@@ -7244,16 +7244,21 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
         Request::LocateFile { agent, rel, base } => vec![Event::Located {
             located: locate_file(&agent, &rel, base.as_deref()),
         }],
-        Request::AskImageCache {
+        Request::Storage {
             purge,
+            card,
+            used,
             older_than_days,
-        } => vec![Event::AskImageCache {
-            cache: if purge {
-                crate::ask_images::purge(older_than_days)
-            } else {
-                crate::ask_images::cache_stats()
-            },
-        }],
+        } => {
+            let purge = purge.then(|| crate::storage::Purge {
+                card: card.as_deref(),
+                used,
+            });
+            match crate::storage::report(purge, older_than_days) {
+                Ok(report) => vec![Event::Storage { report }],
+                Err(message) => vec![Event::Error { message }],
+            }
+        }
         Request::List | Request::Subscribe => {
             let mut out = vec![snapshot_event()];
             if matches!(req, Request::Subscribe) {

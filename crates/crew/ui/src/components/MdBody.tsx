@@ -32,12 +32,15 @@ import {
   useFileOpen,
   type FileTarget,
 } from "../fileRef";
-import { CornerDownRight, Play, Terminal } from "../icons";
+import { CornerDownRight, FileX, ImageOff, Play, Terminal } from "../icons";
 import { GALLERY_CAP, galleryExtra } from "../imageAlbum";
 import { placeInAlbum, usePictureAlbum } from "../pictureAlbum";
 import { CopyButton } from "./CopyButton";
 import { MediaPreview, type Shot } from "./MediaPreview";
 import { fileSrc } from "../transport";
+import { useLocked } from "../fileLocks";
+import { isCrewUpload, useUploadGone } from "../uploadGone";
+import { LockMark } from "./LockMark";
 import { refusalKey, retryCopy, useShownMedia, type MediaRefusal } from "../hiddenMedia";
 import { GroupChip, MentionChip } from "./MentionChip";
 
@@ -493,7 +496,10 @@ function MediaCard({
   const [posterFailed, setPosterFailed] = useState(false);
   // A video under a hidden folder plays from the copy the Mac makes.
   const shown = useShownMedia(kind === "video" ? path : null);
+  const gone = useUploadGone(path);
+  const locked = useLocked(path);
   const src = shown.state === "copy" ? fileSrc(shown.path) : written;
+  if (path && gone) return <MissingNote path={path} name={name} />;
   if (path && shown.state === "refused") return <MissingNote path={path} name={name} reason={shown.reason} />;
   if (shown.state === "pending") return <span className="md-media md-media-video md-img-wait" aria-busy="true" />;
   const open = () => onOpen([{ src, alt: name, kind, path }], 0);
@@ -511,6 +517,7 @@ function MediaCard({
           <Play size={14} className="md-media-play" />
         </span>
         <span className="md-media-name">{name || t("media.audio")}</span>
+        {locked ? <LockMark /> : null}
       </button>
     );
   }
@@ -532,6 +539,7 @@ function MediaCard({
       <span className="md-media-badge">
         <Play size={18} className="md-media-play" />
       </span>
+      {locked ? <LockMark corner /> : null}
     </button>
   );
 }
@@ -605,12 +613,16 @@ function LocalImg({
   const shown = useShownMedia(path);
   const src = shown.state === "copy" ? fileSrc(shown.path) : img.src;
   const [failed, setFailed] = useState(false);
+  // A picture already on screen stays in the window's cache after its file is deleted.
+  const gone = useUploadGone(path);
+  const locked = useLocked(path);
   useEffect(() => setFailed(false), [src]);
+  if (path && gone) return <MissingNote path={path} name={name} />;
   if (path && shown.state === "refused") return <MissingNote path={path} name={name} reason={shown.reason} />;
   // The copy is a moment away: hold its place, not a broken picture.
   if (shown.state === "pending") return <span className="md-img-wait" aria-busy="true" aria-label={name} />;
   if (failed && path) return <MissingNote path={path} name={name} />;
-  return (
+  const picture = (
     <img
       {...img}
       {...fileAttrs(path ? { path } : null)}
@@ -626,7 +638,18 @@ function LocalImg({
       }
     />
   );
+  return locked ? (
+    <span className="md-locked">
+      {picture}
+      <LockMark corner />
+    </span>
+  ) : (
+    picture
+  );
 }
+
+// A file Crew saved has its dot written as `_` (`…-image_png`).
+const PICTURE = /[._](png|jpe?g|gif|webp|bmp|heic|avif|svg|mp4|m4v|mov|webm|ogv|mkv)$/i;
 
 /** Where a file on this Mac was looked for, and why it is not shown. */
 function MissingNote({
@@ -636,16 +659,23 @@ function MissingNote({
   reason,
 }: {
   path: string;
-  name?: string;
+  name?: ReactNode;
   inline?: boolean;
   reason?: MediaRefusal;
 }) {
   const t = useT();
-  const why = t(refusalKey(reason ?? missingReason(path)), { path });
+  const cause = reason ?? missingReason(path);
+  // A file Crew kept itself has no place the user would know to look.
+  const why =
+    cause === "missing" && isCrewUpload(path) ? t("file.gone") : t(refusalKey(cause), { path });
+  const Mark = PICTURE.test(path) ? ImageOff : FileX;
   return (
     <span className={"md-missing" + (inline ? " is-inline" : "")} role="note" title={path} {...fileAttrs({ path })}>
       {name ? <span className="md-missing-name">{name}</span> : null}
-      <span className="md-missing-why">{why}</span>
+      <span className="md-missing-why">
+        {cause === "missing" ? <Mark className="md-mark" size={14} /> : null}
+        {why}
+      </span>
     </span>
   );
 }
@@ -669,8 +699,12 @@ function LocalLink({
 }) {
   const openFile = useFileOpen();
   const [missing, setMissing] = useState(false);
+  const gone = useUploadGone(path);
+  const locked = useLocked(path);
   // A relative link keeps how it was written, for the search under the bot's folder.
   const target = path ? (fileTarget(parseFileRef(href.replace(/^file:\/\//, "")), baseDir) ?? parseFileRef(path)) : null;
+  // The link's own words name the file better than the name it was saved under.
+  if (path && gone) return <MissingNote path={path} name={children} inline />;
   return (
     <>
       <a
@@ -686,6 +720,7 @@ function LocalLink({
       >
         {children}
       </a>
+      {locked ? <LockMark /> : null}
       {missing && path ? <MissingNote path={path} inline /> : null}
     </>
   );

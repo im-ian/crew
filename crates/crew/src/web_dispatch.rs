@@ -466,19 +466,22 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let paths: Vec<String> = arg(&args, "paths")?;
             ok(crate::desktop::media_paths(paths))
         }
-        "hidden_media_cache" => {
+        "storage_files" => {
             let purge: bool = arg(&args, "purge")?;
+            let card: Option<String> = arg(&args, "card")?;
+            let used: bool = arg(&args, "used")?;
             let older_than_days: Option<u32> = arg(&args, "olderThanDays")?;
-            ok(crate::desktop::hidden_media_cache(purge, older_than_days))
-        }
-        "ask_image_cache" => {
-            let purge: bool = arg(&args, "purge")?;
-            let older_than_days: Option<u32> = arg(&args, "olderThanDays")?;
-            ok(crate::desktop::ask_image_cache(purge, older_than_days)?)
+            ok(crate::desktop::storage_files(purge, card, used, older_than_days)?)
         }
         "link_states" => {
             let urls: Vec<String> = arg(&args, "urls")?;
             ok(crate::desktop::link_states(urls))
+        }
+        "file_locks" => ok(crate::desktop::file_locks()?),
+        "set_file_lock" => {
+            let path = arg::<String>(&args, "path")?;
+            let locked = arg::<bool>(&args, "locked")?;
+            ok(crate::desktop::set_file_lock(path, locked)?)
         }
         "get_pins" => {
             let agent: String = arg(&args, "agent")?;
@@ -717,9 +720,10 @@ pub const NAMES: &[&str] = &[
     "path_kinds",
     "file_states",
     "media_paths",
-    "hidden_media_cache",
-    "ask_image_cache",
+    "storage_files",
     "link_states",
+    "file_locks",
+    "set_file_lock",
     "get_pins",
     "set_pin",
     "clear_pins",

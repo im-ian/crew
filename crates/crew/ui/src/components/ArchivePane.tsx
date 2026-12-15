@@ -33,11 +33,13 @@ import {
 import { groupBots } from "../leadGroup";
 import { useLocale } from "../LocaleContext";
 import { FILE_TRASHED, fileAttrs } from "../fileMenu";
+import { useFileLocks } from "../fileLocks";
 import { mediaSrc } from "../markdown";
 import type { AgentInfo, ChatMessage, Group } from "../types";
 import { Avatar } from "./Avatar";
 import { MediaPreview, type Shot } from "./MediaPreview";
 import { Modal } from "./Modal";
+import { LockMark } from "./LockMark";
 
 type Sub = "links" | "files" | "images";
 
@@ -82,6 +84,7 @@ export function ArchivePane({
   const [sub, setSub] = useState<Sub>("links");
   const [query, setQuery] = useState("");
   const [pins, setPins] = useState<Set<string>>(new Set());
+  const locks = useFileLocks();
   const [states, setStates] = useState<Record<string, GithubState>>({});
   const [fileStates, setFileStates] = useState<Record<string, FileState>>({});
   const [drops, setDrops] = useState<Set<string>>(new Set());
@@ -256,6 +259,7 @@ export function ArchivePane({
         <div className="archive-text">
           <div className="archive-title">{gh?.title || item.title}</div>
           <div className="archive-meta">
+            {item.path && locks.has(item.path) ? <LockMark /> : null}
             {face ? (
               <Avatar as="span" noTrack className="archive-face" id={face.id} name={face.name} src={face.avatar} shape={face.avatar_shape} color={face.avatar_color} />
             ) : null}
@@ -380,6 +384,7 @@ export function ArchivePane({
                 ) : (
                   <img src={mediaSrc(item.path!)} alt="" loading="lazy" />
                 )}
+                {item.path && locks.has(item.path) ? <LockMark corner /> : null}
                 <span className="archive-shot-name">{item.title}</span>
               </button>
             );

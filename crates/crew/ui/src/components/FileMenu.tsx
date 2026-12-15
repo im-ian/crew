@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, type FileState } from "../api";
+import { loadLocks, setFileLock, useFileLocks } from "../fileLocks";
 import { FILE_TRASHED, fileAt, fileMenuItems, folderOf } from "../fileMenu";
 import { opensInPanel, type FileTarget } from "../fileRef";
 import { expandHome } from "../homeDir";
 import { useT } from "../LocaleContext";
 import { fileSrc } from "../transport";
+import { isCrewUpload } from "../uploadGone";
 import { isWeb } from "../web";
 import { ContextMenu } from "./ContextMenu";
 import { copyText } from "./CopyButton";
@@ -33,6 +35,7 @@ export function FileMenu({
   onOpen?: () => void;
 }) {
   const t = useT();
+  const locks = useFileLocks();
   const [menu, setMenu] = useState<Menu | null>(null);
   const [trashing, setTrashing] = useState<string | null>(null);
   const asked = useRef(0);
@@ -58,7 +61,10 @@ export function FileMenu({
         .catch(() => ({ path: written, state: "missing" as const }))
         .then((found) => {
           // A later press asked for another menu.
-          if (seq === asked.current) setMenu({ x, y, inComposer, target: { ...target, path: found.path }, state: found.state });
+          if (seq !== asked.current) return;
+          // Another device may have locked it since.
+          if (isCrewUpload(found.path)) void loadLocks();
+          setMenu({ x, y, inComposer, target: { ...target, path: found.path }, state: found.state });
         });
     }
     document.addEventListener("contextmenu", onMenu, true);
@@ -131,6 +137,18 @@ export function FileMenu({
       web: isWeb(),
       shows,
       canAttach: !!to,
+      lock: isCrewUpload(path)
+        ? {
+            locked: locks.has(path),
+            toggle: run(() => {
+              const on = !locks.has(path);
+              void setFileLock(path, on).then(
+                () => notify(t(on ? "fileMenu.locked" : "fileMenu.unlocked"), "ok"),
+                failed,
+              );
+            }),
+          }
+        : undefined,
       t,
       on: {
         open: run(() => (shows ? openFile(menu.target) : void window.open(fileSrc(path), "_blank", "noopener"))),

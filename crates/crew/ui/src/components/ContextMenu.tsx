@@ -6,6 +6,8 @@ export type MenuEntry =
       type: "action";
       label: string;
       hint?: string;
+      /** Shown on hover, as why a row is greyed out. */
+      title?: string;
       danger?: boolean;
       disabled?: boolean;
       icon?: ReactNode;
@@ -93,6 +95,7 @@ function MenuList({ items }: { items: MenuEntry[] }) {
             type="button"
             className={item.danger ? "ctx-remove" : undefined}
             disabled={item.disabled}
+            title={item.title}
             onClick={item.onClick}
           >
             {item.icon ? <span className="ctx-ico">{item.icon}</span> : null}

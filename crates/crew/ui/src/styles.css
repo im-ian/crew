@@ -5243,6 +5243,24 @@ button.choice-option:active:not(:disabled) .choice-badge {
   outline: 2px solid var(--link);
   outline-offset: 2px;
 }
+/* A locked file's small lock: beside a name, or in a picture's corner. */
+.lock-mark { display: inline-flex; flex: none; vertical-align: -2px; }
+.lock-mark.is-corner {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  justify-content: center;
+  align-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  pointer-events: none;
+}
+.md-locked { position: relative; display: inline-block; max-width: 100%; vertical-align: top; }
+.md-shot > .md-locked { display: block; width: 100%; height: 100%; }
+a + .lock-mark { margin-left: var(--space-4); }
 /* A run of pictures is one horizontal row. Past five, the last cell wears +N. */
 .md-gallery {
   display: flex;
@@ -5756,6 +5774,7 @@ html:has(.img-preview.has-composer) :is(.mention-menu, .plus-menu) {
   outline: none;
 }
 .row.me .bubble.md:has(> p:only-child > img:only-child),
+.row.me .bubble.md:has(> p:only-child > .md-locked:only-child),
 .row.me .bubble.md:has(> p:only-child > .md-media-video:only-child),
 .row.me .bubble.md:has(> .md-gallery:only-child) {
   padding: 0;
@@ -5767,6 +5786,7 @@ html:has(.img-preview.has-composer) :is(.mention-menu, .plus-menu) {
   background: transparent;
 }
 .row.me .bubble.md:has(> p:only-child > img:only-child) p,
+.row.me .bubble.md:has(> p:only-child > .md-locked:only-child) p,
 .row.me .bubble.md:has(> p:only-child > .md-media:only-child) p { margin: 0; }
 .row.me .bubble.md:has(> p:only-child > img:only-child) img[role="button"]:focus-visible,
 .row.me .bubble.md:has(> p:only-child > .md-media-video:only-child) .md-media:focus-visible {
@@ -9716,39 +9736,109 @@ button.wait-chip:focus-visible {
   font-size: 16px;
 }
 
-/* Settings › Storage: what each of Crew's stores keeps, one after another. */
-.storage-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-20, 20px);
+/* Settings › Storage: the total, four cards, and the clean-up buttons. */
+.storage {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "total all" "bar bar" "age age" "cards cards" "notes notes";
+  align-items: end;
+  gap: var(--space-12);
 }
-/* A store's name and its size span the row, the size at the right edge over
-   the clear button, not at a switch row's 340px. */
-.settings-body .storage-list .settings-notify { max-width: none; }
-/* One rhythm in every store: name and size, the controls, then the words,
-   the same gap between each. */
-.storage-list .ask-image-cache {
+.storage-total { grid-area: total; color: var(--muted); font-size: var(--text-sm); }
+.storage-total b { margin-right: var(--space-6); color: var(--ink); font-size: 22px; font-weight: 700; }
+.storage-all { grid-area: all; justify-content: center; }
+.storage-all:disabled { opacity: 0.4; cursor: default; }
+.storage-bar {
+  grid-area: bar;
+  display: flex;
+  gap: 2px;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--chip);
+}
+.storage-bar i { flex-basis: 0; min-width: 2px; background: var(--card); }
+.storage-age { grid-area: age; justify-self: start; }
+.storage [data-card="images"] { --card: #0a84ff; }
+.storage [data-card="cards"] { --card: #bf5af2; }
+.storage [data-card="attached"] { --card: #30d158; }
+.storage [data-card="other"] { --card: #ff9f0a; }
+.storage-cards {
+  grid-area: cards;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-10);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.storage-card {
   display: flex;
   flex-direction: column;
   gap: var(--space-8);
+  padding: var(--space-12) var(--space-12) var(--space-10) 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
 }
-.storage-list .ask-image-cache > .apply-note,
-.storage-list .ask-image-cache > .field-hint { margin: 0; }
-.storage-list .ask-image-size { margin-left: auto; text-align: right; }
-.ask-image-size {
+.storage-card-top { display: flex; align-items: flex-start; gap: var(--space-10); }
+.storage-tile {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  color: var(--card);
+  background: color-mix(in srgb, var(--card) 16%, transparent);
+}
+.storage-name { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.storage-name b { font-size: var(--text-md); font-weight: 600; line-height: 1.35; }
+.storage-name span {
+  word-break: keep-all;
   color: var(--muted);
-  font-size: var(--text-md);
-  font-variant-numeric: tabular-nums;
+  font-size: var(--text-sm);
 }
-.ask-image-clear {
+.storage-more { position: relative; flex: none; }
+.storage-more .archive-act { color: var(--muted); }
+.storage-more .archive-act.is-open { background: var(--hover); color: var(--ink); }
+.storage-more .vault-menu { min-width: 210px; }
+.vault-menu > button.storage-danger { color: var(--blocked); white-space: nowrap; }
+.vault-menu > button.storage-danger:disabled { opacity: 0.4; background: transparent; cursor: default; }
+.storage-size { color: var(--muted); font-size: var(--text-sm); }
+.storage-kept { display: inline-flex; align-items: center; gap: var(--space-4); margin-left: var(--space-8); font-size: var(--text-xs); }
+.storage-kept svg { flex: none; }
+.storage-size b { margin-right: var(--space-6); color: var(--ink); font-size: 18px; font-weight: 700; }
+.storage-unused {
   display: flex;
-  gap: var(--space-8);
   align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  min-height: 39px;
+  margin-top: auto;
+  padding-top: 9px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: var(--text-sm);
 }
-.ask-image-clear select,
-.ask-image-clear .select-trigger {
-  flex: 1;
-  min-width: 0;
+.storage-unused b { color: var(--ink); font-weight: 600; }
+.storage-none { color: var(--faint); }
+.storage-delete.ghost { flex: none; padding: 4px var(--space-12); border-radius: var(--radius-pill); font-size: var(--text-sm); }
+.storage-delete:disabled { opacity: 0.5; cursor: default; }
+.storage-foot-notes { grid-area: notes; display: grid; gap: var(--space-6); }
+.storage-confirm p { margin: var(--space-14) 0 0; line-height: 1.55; word-break: keep-all; }
+.storage-confirm p.apply-note { margin-top: var(--space-8); }
+.storage-confirm .danger { border-color: transparent; background: var(--blocked); color: #fff; }
+.storage-confirm .danger:hover { background: var(--blocked); opacity: 0.9; }
+@media (max-width: 640px), (hover: none) and (max-height: 500px) {
+  /* One column, and the button for everything after the cards it sums up. */
+  .storage {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "total" "bar" "age" "cards" "all" "notes";
+  }
+  .storage-all { height: 40px; }
+  .storage-cards { grid-template-columns: minmax(0, 1fr); gap: var(--space-8); }
+  .storage-more .archive-act { width: 34px; height: 34px; }
+  .storage-age button { padding: 6px 9px; }
 }
 
 /* ---------- Phone ----------
@@ -10340,6 +10430,8 @@ html.kb-open {
   color: color-mix(in srgb, currentColor 62%, transparent);
   overflow-wrap: anywhere;
 }
+.md-missing-why > .md-mark { margin-right: var(--space-4); color: inherit; vertical-align: -2px; }
+.md-missing.is-inline .md-missing-why { margin-left: var(--space-6); }
 /* A picture under a hidden folder holds its place while the Mac copies it. */
 .md-img-wait {
   display: inline-block;
