@@ -121,7 +121,7 @@ import {
   type JumpFrame,
   type JumpMode,
 } from "../questionJump";
-import { AlarmClock, Check, CheckCheck, ChevronDown, Clock, ChevronLeft, ChevronRight, ChevronUp, CircleHelp, CircleX, FileText, Forward, Plus, Reply, Search, X } from "../icons";
+import { AlarmClock, Check, CheckCheck, ChevronDown, Clock, ChevronLeft, ChevronRight, ChevronUp, CircleHelp, CircleX, Bot, FileText, Forward, Plus, Reply, Search, X } from "../icons";
 import { parseFileRef, sameFile, useFileOpen, workDir } from "../fileRef";
 import { splitFilePath } from "./FileView";
 import { Avatar } from "./Avatar";
@@ -2622,11 +2622,32 @@ function QuestionCard({
   const pending = card.state === "pending";
   const hasFields = questions.some((q) => (q.fields || []).length > 0);
   const cardTitle = (card.title || "").trim();
-  const closedTag = (
-    <span className="choice-closed" role="img" title={t("thread.choiceClosed")} aria-label={t("thread.choiceClosed")}>
-      <CircleX size={16} />
-    </span>
-  );
+  // A closed card says so on its last line: who closed it, and the words
+  // they left or the reason the bot gave.
+  const closedLine =
+    card.state === "closed" ? (
+      <p className="choice-closed-line">
+        <span className="choice-closed-ico" aria-hidden="true">
+          {card.closed_by_bot ? <Bot size={15} /> : <CircleX size={15} />}
+        </span>
+        <span className="choice-closed-text">
+          <b>
+            {t(
+              card.closed_by_bot
+                ? "thread.choiceClosedByBot"
+                : card.closed_by_user
+                  ? "thread.choiceClosedByUser"
+                  : "thread.choiceClosedLine",
+            )}
+          </b>
+          {card.closed_by_bot?.reason ? (
+            <> · {card.closed_by_bot.reason}</>
+          ) : card.close_note ? (
+            <> · <span className="choice-closed-said">{card.close_note}</span></>
+          ) : null}
+        </span>
+      </p>
+    ) : null;
   const [askClose, setAskClose] = useState(() => cardIsClosing(card.id));
   // An answered card in the chat folds to one line once its answer is on its
   // way (not while held, nor while it waits in line to be changed). Folded
@@ -3604,17 +3625,10 @@ function QuestionCard({
               {open && onAnswer && onHandOff && !editing && !handed && !card.crew_only ? handButton : null}
               {open && onAnswer && onSnooze && !editing && !handed ? snoozeButton : null}
               {open && onAnswer && !handed && (stacked || !hasFields) ? closeButton : null}
-              {card.state === "closed" && !cardTitle ? closedTag : null}
             </div>
           ) : null}
         </div>
         {qi === frontQ ? handPanel : null}
-        {first && card.state === "closed" && card.closed_by_bot ? (
-          <p className="choice-closed-note">
-            {t("thread.choiceClosedByBot")}
-            {card.closed_by_bot.reason ? ` · ${card.closed_by_bot.reason}` : ""}
-          </p>
-        ) : null}
         {follows && card.state !== "closed" ? (
           <p className="choice-why">
             {t("thread.choiceFollows", {
@@ -3942,8 +3956,6 @@ function QuestionCard({
               <strong>{cardTitle}</strong>
               {position ? <span className="choice-card-step"> · {position}</span> : null}
             </div>
-            {/* The card closed, not its first question: it goes beside the card's name. */}
-            {card.state === "closed" ? closedTag : null}
           </div>
         ) : null}
         {about ? <MdBody className="choice-about md" text={about} agents={NO_AGENTS} /> : null}
@@ -4223,6 +4235,7 @@ function QuestionCard({
       {open ? fileInputEl : null}
       {cardHead(null, true)}
       {path.map((qi) => renderQuestion(questions[qi], qi))}
+      {closedLine}
       {status}
       {byLine}
       {keysHint}
@@ -4667,8 +4680,13 @@ function visibleMessages(
   showTools: boolean,
   selfId: string | null = null,
 ): ChatMessage[] {
+  const notes = closeNotes(messages);
   const shown = messages.filter((m, i) => {
     if (isSelfMentionDelivery(m, selfId)) return false;
+    // A card's close shows on the card, with any words left on it. While the
+    // close still waits in the bot's line it stays there too, to change or
+    // take back.
+    if (notes.rows.has(m.id) && !m.queued) return false;
     if (m.kind === "tool") return showTools;
     // An older chat's "compacted" line. A compact now shows only while it runs.
     if (m.kind === "compact") return false;
@@ -4678,7 +4696,36 @@ function visibleMessages(
     if (isPlainEcho(raw, messages, i)) return false;
     return stripCrewMarkers(raw).length > 0 || !!m.choice;
   });
-  return shown;
+  if (!notes.cards.size) return shown;
+  return shown.map((m) => {
+    const note = m.choice ? notes.cards.get(m.choice.id) : undefined;
+    return note && m.choice ? { ...m, choice: { ...m.choice, close_note: note } } : m;
+  });
+}
+
+/**
+ * The lines that carried the user's close of a question card, which its last
+ * line now says, and the words they left on it by card id. A close without
+ * words points at the answer line instead, which is no note. The account card
+ * keeps its own look.
+ */
+function closeNotes(messages: ChatMessage[]): { rows: Set<string>; cards: Map<string, string> } {
+  const rows = new Set<string>();
+  const cards = new Map<string, string>();
+  let byId: Map<string, ChatMessage> | null = null;
+  for (const m of messages) {
+    const card = m.choice;
+    if (!card?.closed_by_user || !card.close_row || card.account) continue;
+    byId ??= new Map(messages.map((row) => [row.id, row]));
+    const row = byId.get(card.close_row);
+    if (!row) continue;
+    // The card's last line says it was closed, so the line that carried the
+    // close goes either way; only words left on it are a note.
+    rows.add(row.id);
+    const text = (row.text || "").trim();
+    if (!row.answer && text) cards.set(card.id, text);
+  }
+  return { rows, cards };
 }
 
 /**

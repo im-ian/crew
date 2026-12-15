@@ -212,13 +212,14 @@ describe("a question card its bot took back", () => {
     questions: [{ question: "어느 쪽?", options: [{ id: "A", label: "첫째" }] }],
   });
 
+  const line = () => host!.querySelector(".choice-closed-line")?.textContent;
+
   it("is closed, takes no answer, and says the bot closed it and why", () => {
     const onAnswer = vi.fn();
     mount(<ChoiceCard card={closedByBot("구현이 답을 줘서 해결됨")} agents={[]} asker={null} onAnswer={onAnswer} />);
     const card = host!.querySelector(".choice-card")!;
     expect(card.classList.contains("is-closed")).toBe(true);
-    expect(host!.querySelector(".choice-closed")?.getAttribute("title")).toBe("닫힘");
-    expect(host!.querySelector(".choice-closed-note")?.textContent).toBe("봇이 닫았어요 · 구현이 답을 줘서 해결됨");
+    expect(line()).toBe("봇이 닫았어요 · 구현이 답을 줘서 해결됨");
     // Nothing to submit, nothing to close, no free-text row.
     expect(host!.querySelector(".choice-submit")).toBeNull();
     expect(host!.querySelector(".choice-close")).toBeNull();
@@ -228,14 +229,26 @@ describe("a question card its bot took back", () => {
 
   it("says only that the bot closed it when it gave no reason", () => {
     mount(<ChoiceCard card={closedByBot("")} agents={[]} asker={null} onAnswer={() => {}} />);
-    expect(host!.querySelector(".choice-closed-note")?.textContent).toBe("봇이 닫았어요");
+    expect(line()).toBe("봇이 닫았어요");
   });
 
-  it("shows a card the user closed as before, with no note", () => {
+  it("says the user closed it, with the words they left", () => {
+    const card: ChoiceCardData = { ...closedByBot(""), closed_by_bot: undefined, closed_by_user: true, close_note: "작업 무시" };
+    mount(<ChoiceCard card={card} agents={[]} asker={null} onAnswer={() => {}} />);
+    expect(line()).toBe("카드를 닫았어요 · 작업 무시");
+    expect(host!.querySelector(".choice-closed-said")?.textContent).toBe("작업 무시");
+  });
+
+  it("says only that the user closed it when they left no words", () => {
+    const card: ChoiceCardData = { ...closedByBot(""), closed_by_bot: undefined, closed_by_user: true };
+    mount(<ChoiceCard card={card} agents={[]} asker={null} onAnswer={() => {}} />);
+    expect(line()).toBe("카드를 닫았어요");
+  });
+
+  it("says the card was closed when neither the user nor the bot closed it", () => {
     const card: ChoiceCardData = { ...closedByBot(""), closed_by_bot: undefined };
     mount(<ChoiceCard card={card} agents={[]} asker={null} onAnswer={() => {}} />);
-    expect(host!.querySelector(".choice-closed")?.getAttribute("title")).toBe("닫힘");
-    expect(host!.querySelector(".choice-closed-note")).toBeNull();
+    expect(line()).toBe("카드가 닫혔어요");
   });
 
   const two: ChoiceCardData["questions"] = [
@@ -243,23 +256,19 @@ describe("a question card its bot took back", () => {
     { question: "같이 할까요?", options: [{ id: "Y", label: "네" }] },
   ];
 
-  it("puts the closed tag beside the card's title, once", () => {
-    const card: ChoiceCardData = { id: "ask-t", state: "closed", title: "사이드 채팅 · 정하기", questions: two };
-    mount(<ChoiceCard card={card} agents={[]} asker={null} onAnswer={() => {}} />);
-    const tags = host!.querySelectorAll(".choice-closed");
-    expect(tags).toHaveLength(1);
-    const row = tags[0].closest(".choice-card-title-row")!;
-    expect(row.querySelector(".choice-card-title")?.textContent).toBe("사이드 채팅 · 정하기");
-    expect(tags[0].closest(".choice-q")).toBeNull();
-  });
-
-  it("keeps the closed tag on the first question when the card has no title", () => {
-    const card: ChoiceCardData = { id: "ask-u", state: "closed", questions: two };
-    mount(<ChoiceCard card={card} agents={[]} asker={null} onAnswer={() => {}} />);
-    const tags = host!.querySelectorAll(".choice-closed");
-    expect(tags).toHaveLength(1);
-    expect(tags[0].closest(".choice-q")?.querySelector(".choice-title")?.textContent).toContain("어느 쪽?");
-    expect(host!.querySelector(".choice-card-head")).toBeNull();
+  it("says it was closed once, on the card's last line, not in its heads", () => {
+    for (const title of ["사이드 채팅 · 정하기", undefined]) {
+      const card: ChoiceCardData = { id: "ask-t", state: "closed", closed_by_user: true, title, questions: two };
+      mount(<ChoiceCard card={card} agents={[]} asker={null} onAnswer={() => {}} />);
+      const lines = host!.querySelectorAll(".choice-closed-line");
+      expect(lines).toHaveLength(1);
+      expect(host!.querySelector(".choice-card")!.lastElementChild?.querySelector(".choice-closed-line")).toBe(lines[0]);
+      expect(lines[0].closest(".choice-q, .choice-card-head")).toBeNull();
+      act(() => root?.unmount());
+      host?.remove();
+      root = undefined;
+      host = undefined;
+    }
   });
 
   it("dims every closed card's questions and options, not only one its bot closed", () => {
@@ -273,8 +282,8 @@ describe("a question card its bot took back", () => {
     for (const part of ["choice-title", "choice-list", "choice-fields", "choice-hint"]) {
       expect(dimmed.has(`.choice-card.is-closed .${part}`)).toBe(true);
     }
-    // The card's own name and the closed tag stay readable.
-    expect([...dimmed].some((sel) => /is-closed.*(choice-card-head|choice-closed\b)/.test(sel))).toBe(false);
+    // The card's own name and the line saying who closed it stay readable.
+    expect([...dimmed].some((sel) => /is-closed.*(choice-card-head|choice-closed-line)/.test(sel))).toBe(false);
     expect([...dimmed].some((sel) => sel.startsWith(".choice-card.is-closed:has"))).toBe(false);
   });
 });

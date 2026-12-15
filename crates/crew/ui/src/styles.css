@@ -3771,18 +3771,8 @@ button.sys-note:focus-visible {
   background: var(--chip);
   color: var(--ink);
 }
-.choice-closed {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  margin: -4px 0;
-  color: var(--muted);
-}
-/* A closed card: its questions and options dimmed, no input. Its name, the
-   closed tag, and the line saying why the bot took it back stay readable. */
+/* A closed card: its questions and options dimmed, no input. Its name and
+   the last line saying who closed it stay readable. */
 .choice-card.is-closed .choice-title,
 .choice-card.is-closed .choice-list,
 .choice-card.is-closed .choice-fields,
@@ -3800,13 +3790,33 @@ button.sys-note:focus-visible {
   flex: 1 1 auto;
   min-width: 0;
 }
-.choice-closed-note {
+/* A closed card's last line: who closed it, then the words left on closing
+   it or the bot's reason. The words read in full; the rest is muted. */
+.choice-closed-line {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-6);
   margin: 0;
-  padding: 0 var(--space-12) var(--space-10);
+  padding: var(--space-8) var(--space-12);
+  border-top: 1px solid var(--line);
   color: var(--muted);
   font-size: var(--text-sm);
   line-height: 1.4;
   overflow-wrap: anywhere;
+}
+.choice-closed-ico {
+  flex: none;
+  display: inline-flex;
+  height: 1.4em;
+  align-items: center;
+}
+.choice-closed-text b {
+  color: var(--ink);
+  font-weight: calc(600 + var(--weight-shift, 0));
+}
+.choice-closed-said {
+  color: var(--ink);
+  white-space: pre-wrap;
 }
 /* Each option is its own filled row; a pick rings it and checks it, and the
    answered card keeps that look as the record. */

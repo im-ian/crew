@@ -570,6 +570,12 @@ export type ChoiceCard = {
   state: ChoiceState;
   /** The bot that asked took the card back (`crew ask close`), with its reason. A card the user closed has none. */
   closed_by_bot?: { reason: string };
+  /** The user closed it. Not set when the bot took it back, its turn was stopped, or a message went past it. */
+  closed_by_user?: boolean;
+  /** The chat line that carried the user's close to the bot: the words they left, or the answer line of a close without any. */
+  close_row?: string;
+  /** Set by the window, not the daemon: the words the user left on closing the card, read from `close_row`. */
+  close_note?: string;
   /** What the card decides (`crew ask --title`), above its questions. */
   title?: string | null;
   /** The background under the title (`crew ask --about`). */
