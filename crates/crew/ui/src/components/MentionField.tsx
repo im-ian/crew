@@ -2,9 +2,11 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from
 import { enterBreaksLine, enterHint, useEnterBreaksLine } from "../composerEnter";
 import { createPortal } from "react-dom";
 import { useBotLabel, useLabelGroups } from "../BotLabelContext";
+import { piecesNodes, linkPieces, pasteLinks } from "../inputLinks";
 import { groupCandidates, mentionRuns } from "../mentions";
 import type { AgentInfo, Group } from "../types";
 import { GroupChip, MentionChip } from "./MentionChip";
+import { useInputLinkTip } from "./InputLinkTip";
 import { MentionMenu } from "./MentionMenu";
 import {
   caretTextContext,
@@ -49,6 +51,7 @@ export function MentionField({
   onEnter: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const linkTip = useInputLinkTip(ref);
   const phoneEnter = useEnterBreaksLine();
   const menuRef = useRef<HTMLDivElement>(null);
   // What the box says now, so a value it sent up is not drawn over the caret.
@@ -78,10 +81,7 @@ export function MentionField({
           el.append(renderChip(<GroupChip id={run.group.id} name={run.group.name} />));
           continue;
         }
-        run.text.split("\n").forEach((line, i) => {
-          if (i) el.append(document.createElement("br"));
-          if (line) el.append(line);
-        });
+        el.append(...piecesNodes(linkPieces(run.text)));
       }
     });
   }, [value, agents, groups, labelOf]);
@@ -192,6 +192,7 @@ export function MentionField({
         }}
         onPaste={(e) => {
           e.preventDefault();
+          if (pasteLinks(e.currentTarget, e.clipboardData)) return;
           document.execCommand("insertText", false, e.clipboardData?.getData("text/plain") ?? "");
         }}
         onKeyDown={(e) => {
@@ -265,6 +266,7 @@ export function MentionField({
             document.body,
           )
         : null}
+      {linkTip}
     </>
   );
 }

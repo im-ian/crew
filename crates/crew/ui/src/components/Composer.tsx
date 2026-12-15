@@ -5,6 +5,8 @@ import { useT } from "../LocaleContext";
 import { fileAttrs } from "../fileMenu";
 import { useBotLabel, useLabelGroups } from "../BotLabelContext";
 import { mediaKind, mediaSrc } from "../markdown";
+import { pasteLinks, setEditorText } from "../inputLinks";
+import { useInputLinkTip } from "./InputLinkTip";
 import { groupCandidates, mentionIds } from "../mentions";
 import { sendSteers, type Delivery } from "../deliveryPref";
 import { composerAfterSend } from "../sendGate";
@@ -132,6 +134,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   const labelOf = useBotLabel();
   const groups = useLabelGroups();
   const inputRef = useRef<HTMLDivElement>(null);
+  const linkTip = useInputLinkTip(inputRef);
   const composing = useRef(false);
   // A tall draft sits at one line while the user answers a question card.
   const restingRef = useRef(false);
@@ -196,7 +199,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
         attaches: attachRef.current,
         reply: replyRef.current,
       };
-      el.textContent = text;
+      setEditorText(el, text);
       setAttaches([]);
       setReply(target);
       setEditing({ id, text, was });
@@ -826,6 +829,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
             ))}
           </div>
         ) : null}
+        {linkTip}
         {mentionOpen ? (
           <MentionMenu
             bots={matches}
@@ -1102,6 +1106,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
               return;
             }
             e.preventDefault();
+            if (pasteLinks(e.currentTarget, e.clipboardData)) return;
             const text = e.clipboardData?.getData("text/plain") ?? "";
             document.execCommand("insertText", false, text);
           }}
