@@ -9154,10 +9154,14 @@ html[data-glass] .dialog.quick-switch-box {
    chips scroll sideways and the count stays put, so the header never wraps. */
 .head-status.is-waiting {
   --cycle: 1.8s;
-  flex: 1 1 0;
-  min-width: 0;
   gap: var(--space-6);
   color: var(--muted);
+}
+/* In the header the chips take what is left of the line. Only there: in a
+   list row this would hand the status half of it and push the preview over. */
+.head-identity .head-status.is-waiting {
+  flex: 1 1 0;
+  min-width: 0;
 }
 .head-status.is-waiting::before { flex: 0 0 auto; }
 /* Only the dots and the chips: the words would say what they already show. */
