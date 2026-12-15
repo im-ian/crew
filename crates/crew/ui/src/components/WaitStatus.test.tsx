@@ -75,4 +75,10 @@ describe("the chat header's wait", () => {
     expect(css).toMatch(/\.head-identity \.head-status \+ \.head-status\s*\{\s*margin-left:\s*var\(--space-10\)/);
     expect(css).toMatch(/\.head-identity \.head-status:has\(\+ \.head-status\.is-waiting\)\s*\{\s*flex:\s*0 1 auto/);
   });
+
+  it("takes the rest of the line in the header only, so a list row keeps its preview beside the status", () => {
+    const css = readFileSync(resolve(__dirname, "../styles.css"), "utf8");
+    expect(css).toMatch(/\.head-identity \.head-status\.is-waiting\s*\{\s*flex:\s*1 1 0/);
+    expect(css.match(/^\.head-status\.is-waiting\s*\{[^}]*\}/m)?.[0]).not.toMatch(/flex/);
+  });
 });
