@@ -2625,6 +2625,15 @@ button.msg-avatar {
   word-break: break-word;
   font-size: calc(var(--text-xl) * var(--chat-scale, 1));
   font-weight: calc(400 + var(--weight-shift, 0));
+  /* A drag that runs off the last line stops on the gap before the next
+     balloon, and WebKit paints that gap in this padding. The padding stays
+     out of the highlight. The words stay in it. */
+  -webkit-user-select: none;
+  user-select: none;
+}
+.bubble :is(p, li, h1, h2, h3, h4, h5, h6, blockquote, pre, code, td, th) {
+  -webkit-user-select: text;
+  user-select: text;
 }
 .row.me .bubble {
   max-width: 72%;
