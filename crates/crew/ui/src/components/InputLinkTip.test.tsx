@@ -22,15 +22,17 @@ vi.mock("../api", () => ({ api: { openUrl: (url: string) => calls.openUrl(url) }
 let root: Root | undefined;
 let host: HTMLDivElement | undefined;
 let inputs = 0;
+let sends = 0;
 
+// Like the composer: the popover is drawn inside the form that sends the message.
 function Box() {
   const ref = useRef<HTMLDivElement>(null);
   const tip = useInputLinkTip(ref);
   return (
-    <>
+    <form onSubmit={(e) => { e.preventDefault(); sends++; }}>
       <div ref={ref} id="box" contentEditable suppressContentEditableWarning onInput={() => inputs++} />
       {tip}
-    </>
+    </form>
   );
 }
 
@@ -49,6 +51,7 @@ async function mount() {
 
 beforeEach(() => {
   inputs = 0;
+  sends = 0;
 });
 afterEach(() => {
   act(() => root?.unmount());
@@ -117,6 +120,8 @@ describe("the popover of a link in a typed box", () => {
     expect(serializeEditor(box())).toBe("먼저 [가이드](https://docs.example.com/new) 읽어 주세요");
     expect(pop()).toBeNull();
     expect(inputs).toBe(1);
+    // Applying an address must not send the message the box sits in.
+    expect(sends).toBe(0);
   });
 
   it("goes when the box is typed in", async () => {

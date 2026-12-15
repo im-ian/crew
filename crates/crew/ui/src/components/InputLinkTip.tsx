@@ -187,7 +187,10 @@ export function useInputLinkTip(box: RefObject<HTMLElement | null>): ReactNode {
         <form
           className="input-link-edit"
           onSubmit={(e) => {
+            // React lets a portal's events climb its parents; without this the
+            // composer's own form would take 적용 for sending the message.
             e.preventDefault();
+            e.stopPropagation();
             apply();
           }}
         >
