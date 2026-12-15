@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
+import { Modal } from "./Modal";
 import {
   blank,
   bounds,
@@ -658,19 +659,18 @@ export function DrawPad({ onCancel, onAttach }: { onCancel: () => void; onAttach
           </button>
         </div>
         {asking ? (
-          <div className="draw-ask" role="alertdialog" aria-label={t("draw.discard.title")}>
-            <div className="draw-ask-box">
-              <b>{t("draw.discard.title")}</b>
-              <div className="draw-ask-acts">
-                <button type="button" className="ghost" autoFocus onClick={() => setAsking(false)}>
-                  {t("draw.discard.keep")}
-                </button>
-                <button type="button" className="danger" onClick={onCancel}>
-                  {t("draw.discard.drop")}
-                </button>
-              </div>
+          // The app's own confirm: a sheet from the bottom on a phone.
+          <Modal open className="draw-discard" title={t("draw.discard.title")} onClose={() => setAsking(false)} closeButton={false}>
+            <p>{t("draw.discard.body")}</p>
+            <div className="actions spread">
+              <button type="button" className="ghost" autoFocus onClick={() => setAsking(false)}>
+                {t("draw.discard.keep")}
+              </button>
+              <button type="button" className="danger" onClick={onCancel}>
+                {t("draw.discard.drop")}
+              </button>
             </div>
-          </div>
+          </Modal>
         ) : null}
       </div>
     </div>,

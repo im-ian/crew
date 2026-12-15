@@ -317,7 +317,7 @@ describe("DrawPad", () => {
     boxKey("Escape");
     expect(document.querySelector(".draw-text-edit")).toBeNull();
     expect(document.querySelector(".draw-sheet")).not.toBeNull();
-    expect(document.querySelector(".draw-ask")).toBeNull();
+    expect(document.querySelector(".draw-discard")).toBeNull();
     expect(attachButton().disabled).toBe(true);
   });
 
@@ -359,12 +359,23 @@ describe("DrawPad", () => {
     stroke([10, 10], [100, 80]);
     key("Escape");
     expect(onCancel).not.toHaveBeenCalled();
-    const ask = document.querySelector(".draw-ask")!;
-    expect(ask.textContent).toContain("그린 걸 버릴까요?");
-    act(() => [...ask.querySelectorAll("button")].find((b) => b.textContent === "계속 그리기")!.click());
-    expect(document.querySelector(".draw-ask")).toBeNull();
+    // The app's own confirm, with what closing does and that it can't be undone.
+    const ask = document.querySelector(".modal.open .dialog.draw-discard")!;
+    expect(ask.querySelector("h3")?.textContent).toBe("그림을 첨부하지 않고 닫을까요?");
+    expect(ask.querySelector("p")?.textContent).toBe("닫으면 그린 내용이 사라지고 되돌릴 수 없어요.");
+    const acts = [...ask.querySelectorAll<HTMLButtonElement>(".actions.spread button")];
+    expect(acts.map((b) => [b.textContent, b.className])).toEqual([["계속 그리기", "ghost"], ["닫기", "danger"]]);
+    expect(ask.querySelector(".dialog-close")).toBeNull();
+    act(() => acts[0].click());
+    expect(document.querySelector(".draw-discard")).toBeNull();
+    // Escape keeps drawing too.
+    key("Escape");
+    expect(document.querySelector(".draw-discard")).not.toBeNull();
+    key("Escape");
+    expect(document.querySelector(".draw-discard")).toBeNull();
+    expect(onCancel).not.toHaveBeenCalled();
     act(() => [...document.querySelectorAll<HTMLButtonElement>(".draw-foot button")].find((b) => b.textContent === "취소")!.click());
-    act(() => [...document.querySelectorAll<HTMLButtonElement>(".draw-ask button")].find((b) => b.textContent === "버리기")!.click());
+    act(() => [...document.querySelectorAll<HTMLButtonElement>(".draw-discard button")].find((b) => b.textContent === "닫기")!.click());
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
 });
