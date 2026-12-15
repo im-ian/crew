@@ -85,6 +85,8 @@ fn main() {
             "resolve_file",
             "reveal_path",
             "trash_file",
+            "file_locks",
+            "set_file_lock",
             "open_path",
             "open_url",
             "pick_folder",

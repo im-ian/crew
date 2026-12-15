@@ -47,6 +47,13 @@ describe("a file's menu", () => {
     expect(items[items.length - 1]).toMatchObject({ danger: true });
   });
 
+  it("locks or unlocks a file Crew keeps, above the Trash", () => {
+    const toggle = noop;
+    expect(labels({ lock: { locked: false, toggle } }).slice(-3)).toEqual(["잠그기", "—", "휴지통으로 이동"]);
+    expect(labels({ lock: { locked: true, toggle } }).slice(-3)[0]).toBe("잠금 풀기");
+    expect(labels({ state: "missing", lock: { locked: false, toggle } }).slice(-3)[0]).toBe("(잠그기)");
+  });
+
   it("keeps only the copies for a file that is gone or may not be shown", () => {
     for (const state of ["missing", "blocked"] as const) {
       expect(labels({ state })).toEqual([

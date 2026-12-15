@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { api, errMsg } from "../api";
 import { byteSize } from "../askImages";
 import type { MessageKey } from "../i18n";
-import { CircleHelp, Ellipsis, Folder, ImageIcon, Paperclip, Trash2 } from "../icons";
+import { CircleHelp, Ellipsis, Folder, ImageIcon, Lock, Paperclip, Trash2 } from "../icons";
 import { useT } from "../LocaleContext";
 import type { StorageCard, StorageCardId, StorageReport } from "../types";
 import { uploadsCleared } from "../uploadGone";
@@ -187,6 +187,12 @@ function CardTile({
       <div className="storage-size">
         <b>{byteSize(card.bytes)}</b>
         <span>{t("settings.files.count", { files: card.files })}</span>
+        {card.kept_files ? (
+          <span className="storage-kept">
+            <Lock size={12} />
+            {t("settings.files.kept", { files: card.kept_files })}
+          </span>
+        ) : null}
       </div>
       <div className="storage-unused">
         {card.unused_files ? (
@@ -245,6 +251,7 @@ function UsedConfirm({
         </p>
         <p className="apply-note">
           {[
+            card.kept_files ? t("settings.files.kept", { files: card.kept_files }) : "",
             card.recent_files ? t("settings.files.confirm.recent", { files: card.recent_files }) : "",
             card.locked_files ? t("settings.files.confirm.locked", { files: card.locked_files }) : "",
             t("settings.files.confirm.noUndo"),

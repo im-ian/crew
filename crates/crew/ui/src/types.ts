@@ -347,6 +347,8 @@ export type StorageCard = {
   used_files: number;
   used_bytes: number;
   recent_files: number;
+  /** Locked by the user. */
+  kept_files: number;
   locked_files: number;
 };
 

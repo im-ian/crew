@@ -5243,6 +5243,24 @@ button.choice-option:active:not(:disabled) .choice-badge {
   outline: 2px solid var(--link);
   outline-offset: 2px;
 }
+/* A locked file's small lock: beside a name, or in a picture's corner. */
+.lock-mark { display: inline-flex; flex: none; vertical-align: -2px; }
+.lock-mark.is-corner {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  justify-content: center;
+  align-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  pointer-events: none;
+}
+.md-locked { position: relative; display: inline-block; max-width: 100%; vertical-align: top; }
+.md-shot > .md-locked { display: block; width: 100%; height: 100%; }
+a + .lock-mark { margin-left: var(--space-4); }
 /* A run of pictures is one horizontal row. Past five, the last cell wears +N. */
 .md-gallery {
   display: flex;
@@ -5756,6 +5774,7 @@ html:has(.img-preview.has-composer) :is(.mention-menu, .plus-menu) {
   outline: none;
 }
 .row.me .bubble.md:has(> p:only-child > img:only-child),
+.row.me .bubble.md:has(> p:only-child > .md-locked:only-child),
 .row.me .bubble.md:has(> p:only-child > .md-media-video:only-child),
 .row.me .bubble.md:has(> .md-gallery:only-child) {
   padding: 0;
@@ -5767,6 +5786,7 @@ html:has(.img-preview.has-composer) :is(.mention-menu, .plus-menu) {
   background: transparent;
 }
 .row.me .bubble.md:has(> p:only-child > img:only-child) p,
+.row.me .bubble.md:has(> p:only-child > .md-locked:only-child) p,
 .row.me .bubble.md:has(> p:only-child > .md-media:only-child) p { margin: 0; }
 .row.me .bubble.md:has(> p:only-child > img:only-child) img[role="button"]:focus-visible,
 .row.me .bubble.md:has(> p:only-child > .md-media-video:only-child) .md-media:focus-visible {
@@ -9785,6 +9805,8 @@ button.wait-chip:focus-visible {
 .vault-menu > button.storage-danger { color: var(--blocked); white-space: nowrap; }
 .vault-menu > button.storage-danger:disabled { opacity: 0.4; background: transparent; cursor: default; }
 .storage-size { color: var(--muted); font-size: var(--text-sm); }
+.storage-kept { display: inline-flex; align-items: center; gap: var(--space-4); margin-left: var(--space-8); font-size: var(--text-xs); }
+.storage-kept svg { flex: none; }
 .storage-size b { margin-right: var(--space-6); color: var(--ink); font-size: 18px; font-weight: 700; }
 .storage-unused {
   display: flex;

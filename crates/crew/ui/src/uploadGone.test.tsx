@@ -14,18 +14,26 @@ vi.mock("./LocaleContext", () => {
 
 const dir = "/Users/me/Library/Application Support/crew/uploads";
 const deleted = new Set<string>();
+const locked: string[] = [];
 const fileStates = vi.fn(async (paths: string[]) =>
   Object.fromEntries(paths.map((p) => [p, deleted.has(p) ? "missing" : "exists"])),
 );
 vi.mock("./api", () => ({
   api: {
     fileStates: (paths: string[]) => fileStates(paths),
+    fileLocks: async () => [...locked],
+    setFileLock: async (path: string, on: boolean) => {
+      if (on) locked.push(path);
+      else locked.splice(locked.indexOf(path), 1);
+      return [...locked];
+    },
     mediaPaths: async (paths: string[]) => paths.map((path) => ({ path })),
   },
   errMsg: (e: unknown) => String(e),
 }));
 
 import { MdBody } from "./components/MdBody";
+import { resetFileLocks, setFileLock } from "./fileLocks";
 import { uploadsCleared } from "./uploadGone";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -47,6 +55,8 @@ afterEach(() => {
   act(() => root?.unmount());
   host?.remove();
   deleted.clear();
+  locked.length = 0;
+  resetFileLocks();
   fileStates.mockClear();
 });
 
@@ -71,5 +81,19 @@ describe("a deleted file Crew kept", () => {
   it("never asks about a file elsewhere", async () => {
     await mount("[notes](/Users/me/project/notes.md)");
     expect(fileStates).not.toHaveBeenCalled();
+  });
+});
+
+describe("a locked file", () => {
+  it("wears a lock on its picture and its link, until unlocked", async () => {
+    locked.push(`${dir}/a-shot_png`);
+    await mount(`![shot](<${dir}/a-shot_png>)\n\n[spec.pdf](<${dir}/a-spec_pdf>)`);
+    expect(host!.querySelectorAll(".lock-mark")).toHaveLength(1);
+    expect(host!.querySelector(".md-locked img")).not.toBeNull();
+    await act(async () => setFileLock(`${dir}/a-spec_pdf`, true));
+    expect(host!.querySelectorAll(".lock-mark")).toHaveLength(2);
+    await act(async () => setFileLock(`${dir}/a-shot_png`, false));
+    expect(host!.querySelector(".md-locked")).toBeNull();
+    expect(host!.querySelectorAll(".lock-mark")).toHaveLength(1);
   });
 });

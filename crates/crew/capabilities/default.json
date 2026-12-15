@@ -87,6 +87,8 @@
     "allow-resolve-file",
     "allow-reveal-path",
     "allow-trash-file",
+    "allow-file-locks",
+    "allow-set-file-lock",
     "allow-open-path",
     "allow-open-url",
     "allow-pick-folder",

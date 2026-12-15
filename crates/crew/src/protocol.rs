@@ -1077,6 +1077,8 @@ pub struct StorageCard {
     pub used_bytes: u64,
     /// Kept for being under a day old.
     pub recent_files: u64,
+    /// Kept because the user locked them.
+    pub kept_files: u64,
     /// Kept by a question or a send still waiting.
     pub locked_files: u64,
 }

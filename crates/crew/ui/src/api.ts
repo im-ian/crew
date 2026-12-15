@@ -357,6 +357,9 @@ export const api = {
    * cannot be shown (`{ reason }`). In the order asked.
    */
   mediaPaths: (paths: string[]) => invoke<unknown[]>("media_paths", { paths }),
+  /** The files the user locked against Settings › Storage, as full paths. */
+  fileLocks: () => invoke<string[]>("file_locks"),
+  setFileLock: (path: string, locked: boolean) => invoke<string[]>("set_file_lock", { path, locked }),
   /**
    * What the files Crew keeps take, card by card. With `purge`, first delete
    * those no chat shows (`used` takes a card's shown ones too).

@@ -1714,6 +1714,18 @@ pub(crate) fn link_states(urls: Vec<String>) -> Vec<crate::link_state::LinkState
     crate::link_state::link_states(&urls)
 }
 
+/// The files the user locked, as full paths.
+#[tauri::command(async)]
+pub(crate) fn file_locks() -> Result<Vec<String>, String> {
+    crate::file_locks::list()
+}
+
+/// Lock or unlock a file Crew keeps; the locked files after.
+#[tauri::command(async)]
+pub(crate) fn set_file_lock(path: String, locked: bool) -> Result<Vec<String>, String> {
+    crate::file_locks::set(&path, locked)
+}
+
 /// The keys pinned in a bot's archive tab, oldest first.
 #[tauri::command(async)]
 pub(crate) fn get_pins(agent: String) -> Vec<String> {
@@ -2168,6 +2180,8 @@ pub fn run() -> anyhow::Result<()> {
             resolve_file,
             reveal_path,
             trash_file,
+            file_locks,
+            set_file_lock,
             open_path,
             open_url,
             pick_folder,

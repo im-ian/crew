@@ -477,6 +477,12 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let urls: Vec<String> = arg(&args, "urls")?;
             ok(crate::desktop::link_states(urls))
         }
+        "file_locks" => ok(crate::desktop::file_locks()?),
+        "set_file_lock" => {
+            let path = arg::<String>(&args, "path")?;
+            let locked = arg::<bool>(&args, "locked")?;
+            ok(crate::desktop::set_file_lock(path, locked)?)
+        }
         "get_pins" => {
             let agent: String = arg(&args, "agent")?;
             ok(crate::desktop::get_pins(agent))
@@ -716,6 +722,8 @@ pub const NAMES: &[&str] = &[
     "media_paths",
     "storage_files",
     "link_states",
+    "file_locks",
+    "set_file_lock",
     "get_pins",
     "set_pin",
     "clear_pins",

@@ -7254,9 +7254,10 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
                 card: card.as_deref(),
                 used,
             });
-            vec![Event::Storage {
-                report: crate::storage::report(purge, older_than_days),
-            }]
+            match crate::storage::report(purge, older_than_days) {
+                Ok(report) => vec![Event::Storage { report }],
+                Err(message) => vec![Event::Error { message }],
+            }
         }
         Request::List | Request::Subscribe => {
             let mut out = vec![snapshot_event()];

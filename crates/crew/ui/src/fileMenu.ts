@@ -63,6 +63,8 @@ export function fileMenuItems(o: {
   shows: boolean;
   /** There is a chat box to attach it to. */
   canAttach: boolean;
+  /** A file Crew keeps: lock it against Settings › Storage, or undo that. */
+  lock?: { locked: boolean; toggle: () => void };
   t: TFn;
   on: FileMenuActions;
 }): MenuEntry[] {
@@ -88,6 +90,10 @@ export function fileMenuItems(o: {
     action(t("fileMenu.copyFolder"), on.copyFolder),
   );
   if (o.canAttach) items.push({ type: "sep" }, action(t("fileMenu.attach"), on.attach, { disabled }));
+  if (o.lock) {
+    const { locked, toggle } = o.lock;
+    items.push({ type: "sep" }, action(t(locked ? "fileMenu.unlock" : "fileMenu.lock"), toggle, { disabled }));
+  }
   items.push({ type: "sep" }, action(t("fileMenu.trash"), on.trash, { disabled, danger: true }));
   return items;
 }

@@ -3,9 +3,10 @@
 //!
 //! A file a chat still shows is left unless the user asks for it too. A file
 //! here under a day may still sit in a draft, and one of a question, a send or
-//! an answer not read yet is about to be, so those are never taken.
+//! an answer not read yet is about to be, so those are never taken. Nor is a
+//! file the user locked (`file_locks`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -187,21 +188,26 @@ pub struct Purge<'a> {
 
 /// What each card holds and could clear, after clearing when `purge` is given.
 /// `older_than_days` narrows what may be cleared to files that old.
-pub fn report(purge: Option<Purge>, older_than_days: Option<u32>) -> StorageReport {
+pub fn report(
+    purge: Option<Purge>,
+    older_than_days: Option<u32>,
+) -> Result<StorageReport, String> {
     let home = crate::paths::home_dir();
     // Messages not written to disk yet, and the pictures of open questions.
     let messages: Vec<ChatMessage> = crate::transcript::all_messages()
         .into_iter()
         .map(|(_, message)| message)
         .collect();
-    report_at(
+    let kept = crate::file_locks::names(&home)?;
+    Ok(report_at(
         &home,
         &messages,
+        &kept,
         &crate::ask_images::open_paths(),
         purge,
         older_than_days,
         SystemTime::now(),
-    )
+    ))
 }
 
 /// A line still in a bot's queue, or a card whose answer the bot has not read.
@@ -215,6 +221,7 @@ fn unread(message: &ChatMessage) -> bool {
 fn report_at(
     home: &Path,
     messages: &[ChatMessage],
+    kept: &BTreeSet<String>,
     open: &HashSet<PathBuf>,
     purge: Option<Purge>,
     older_than_days: Option<u32>,
@@ -248,7 +255,8 @@ fn report_at(
     let cutoff = older_than_days.map(|days| Duration::from_secs(u64::from(days) * 86_400));
     let locked = |i: usize, file: &File| waiting.contains(&i) || open.contains(&file.path);
     let takeable = |i: usize, file: &File| {
-        !locked(i, file)
+        !kept.contains(&file.name)
+            && !locked(i, file)
             && age(file) >= RECENT
             && cutoff.is_none_or(|cutoff| age(file) >= cutoff)
     };
@@ -297,7 +305,9 @@ fn report_at(
         let card = &mut report.cards[file.card];
         card.files += 1;
         card.bytes += file.bytes;
-        if takeable(i, &file) {
+        if kept.contains(&file.name) {
+            card.kept_files += 1;
+        } else if takeable(i, &file) {
             if used.contains(&i) {
                 card.used_files += 1;
                 card.used_bytes += file.bytes;
@@ -343,7 +353,7 @@ mod tests {
     const STAMP: &str = "uploads/2026-01-01T00-00-00Z";
 
     fn run(home: &Path, purge: Option<Purge>, older: Option<u32>) -> StorageReport {
-        report_at(home, &[], &HashSet::new(), purge, older, now())
+        report_at(home, &[], &BTreeSet::new(), &HashSet::new(), purge, older, now())
     }
 
     fn home(tag: &str) -> PathBuf {
@@ -443,7 +453,7 @@ mod tests {
             card: None,
             used: true,
         };
-        let after = report_at(&home, &[], &open, Some(everything), None, now());
+        let after = report_at(&home, &[], &BTreeSet::new(), &open, Some(everything), None, now());
         assert_eq!(after.removed_files, 1);
         assert!(!shown.exists());
         assert!(asked.exists());
@@ -489,7 +499,15 @@ mod tests {
             card: None,
             used: true,
         };
-        let after = report_at(&home, &messages, &HashSet::new(), Some(everything), None, now());
+        let after = report_at(
+            &home,
+            &messages,
+            &BTreeSet::new(),
+            &HashSet::new(),
+            Some(everything),
+            None,
+            now(),
+        );
         assert!(held.exists() && queued.exists() && waiting.exists());
         assert!(!read.exists());
         assert_eq!(after.removed_files, 1);
@@ -514,7 +532,15 @@ mod tests {
             used: false,
         };
         let soon = SystemTime::now() + Duration::from_secs(60);
-        let after = report_at(&home, &[], &HashSet::new(), Some(everything()), None, soon);
+        let after = report_at(
+            &home,
+            &[],
+            &BTreeSet::new(),
+            &HashSet::new(),
+            Some(everything()),
+            None,
+            soon,
+        );
         assert!(copy.exists());
         assert_eq!(after.cards[2].recent_files, 1);
 
@@ -522,6 +548,36 @@ mod tests {
         run(&home, Some(everything()), None);
         assert!(!remote.exists());
         assert!(remote.parent().unwrap().is_dir());
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_locked_file_stays_whatever_is_asked() {
+        let home = home("kept");
+        let shown = put(&home, &format!("{STAMP}-image_png"), 10, 40);
+        let lost = put(&home, &format!("{STAMP}-2-image_png"), 20, 40);
+        let kept = BTreeSet::from([
+            format!("{}-image_png", &STAMP["uploads/".len()..]),
+            format!("{}-2-image_png", &STAMP["uploads/".len()..]),
+        ]);
+        fs::write(home.join("notes.md"), shown.display().to_string()).unwrap();
+        for used in [false, true] {
+            let everything = Purge { card: None, used };
+            let after = report_at(
+                &home,
+                &[],
+                &kept,
+                &HashSet::new(),
+                Some(everything),
+                None,
+                now(),
+            );
+            assert_eq!(after.removed_files, 0);
+            let images = &after.cards[0];
+            assert_eq!(images.kept_files, 2);
+            assert_eq!((images.used_files, images.unused_files), (0, 0));
+        }
+        assert!(shown.exists() && lost.exists());
         let _ = fs::remove_dir_all(&home);
     }
 }

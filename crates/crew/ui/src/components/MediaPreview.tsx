@@ -39,7 +39,11 @@ import { fileSrc } from "../transport";
 import { refusalKey, useShownMedia } from "../hiddenMedia";
 import { useT } from "../LocaleContext";
 import { fileAttrs } from "../fileMenu";
+import { setFileLock, useLocked } from "../fileLocks";
+import { isCrewUpload } from "../uploadGone";
 import {
+  Lock,
+  LockOpen,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -322,6 +326,7 @@ export function MediaPreview({
   }, [reply]);
   // The chat bar asks for a note about this file while it is open. An unsent
   // attachment's thumbnail does not ask: the bar stays behind the scrim.
+  const locked = useLocked(shot?.path);
   const fileLabel = shot ? (shot.path ? fileName(shot.path) : shot.alt) : "";
   const fileRef = shot ? (shot.path ?? (/^https?:\/\//i.test(shot.src) ? shot.src : shot.alt)) : "";
   useEffect(() => {
@@ -651,6 +656,19 @@ export function MediaPreview({
             onClick={copyPicture}
           >
             {copied ? <Check size={16} /> : <Copy size={16} />}
+          </button>
+        ) : null}
+        {shot.path && isCrewUpload(shot.path) ? (
+          <button
+            type="button"
+            className={locked ? "is-on" : undefined}
+            aria-pressed={locked}
+            aria-label={t(locked ? "fileMenu.unlock" : "fileMenu.lock")}
+            title={t(locked ? "fileMenu.unlock" : "fileMenu.lock")}
+            // A failure leaves the button as it was.
+            onClick={() => void setFileLock(shot.path!, !locked).catch(() => {})}
+          >
+            {locked ? <Lock size={16} /> : <LockOpen size={16} />}
           </button>
         ) : null}
         <button

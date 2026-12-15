@@ -15,6 +15,7 @@ mod escape_layer;
 mod fallback;
 mod held;
 mod hidden_media;
+mod file_locks;
 mod files;
 mod group_archive;
 mod groups;

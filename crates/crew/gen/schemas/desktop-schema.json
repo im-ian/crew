@@ -327,6 +327,12 @@
           "markdownDescription": "Enables the feedback_reads command without any pre-configured scope."
         },
         {
+          "description": "Enables the file_locks command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-file-locks",
+          "markdownDescription": "Enables the file_locks command without any pre-configured scope."
+        },
+        {
           "description": "Enables the file_stamp command without any pre-configured scope.",
           "type": "string",
           "const": "allow-file-stamp",
@@ -843,6 +849,12 @@
           "markdownDescription": "Enables the set_fallback_ais command without any pre-configured scope."
         },
         {
+          "description": "Enables the set_file_lock command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-file-lock",
+          "markdownDescription": "Enables the set_file_lock command without any pre-configured scope."
+        },
+        {
           "description": "Enables the set_group_memory command without any pre-configured scope.",
           "type": "string",
           "const": "allow-set-group-memory",
@@ -1105,6 +1117,12 @@
           "type": "string",
           "const": "deny-feedback-reads",
           "markdownDescription": "Denies the feedback_reads command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the file_locks command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-file-locks",
+          "markdownDescription": "Denies the file_locks command without any pre-configured scope."
         },
         {
           "description": "Denies the file_stamp command without any pre-configured scope.",
@@ -1621,6 +1639,12 @@
           "type": "string",
           "const": "deny-set-fallback-ais",
           "markdownDescription": "Denies the set_fallback_ais command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_file_lock command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-file-lock",
+          "markdownDescription": "Denies the set_file_lock command without any pre-configured scope."
         },
         {
           "description": "Denies the set_group_memory command without any pre-configured scope.",

@@ -15,7 +15,7 @@ vi.mock("../LocaleContext", () => {
 
 const MB = 1024 * 1024;
 const card = (id: StorageCard["id"], c: Partial<StorageCard> = {}): StorageCard => ({
-  id, bytes: 0, files: 0, unused_files: 0, unused_bytes: 0, used_files: 0, used_bytes: 0, recent_files: 0, locked_files: 0, ...c,
+  id, bytes: 0, files: 0, unused_files: 0, unused_bytes: 0, used_files: 0, used_bytes: 0, recent_files: 0, kept_files: 0, locked_files: 0, ...c,
 });
 const report: StorageReport = {
   cards: [
@@ -106,5 +106,18 @@ describe("Settings › Storage", () => {
     await click(button("76개 지우기"));
     expect(storageFiles).toHaveBeenLastCalledWith(true, "images", true, null);
     expect(document.querySelector(".storage-confirm")).toBeNull();
+  });
+
+  it("says how many locked files stay, on the card and in the question", async () => {
+    storageFiles.mockResolvedValueOnce({
+      ...report,
+      cards: report.cards.map((c) => (c.id === "images" ? { ...c, kept_files: 2 } : c)),
+    });
+    await mount();
+    expect(tile("images").textContent).toContain("잠근 파일 2개는 남겨요.");
+    expect(tile("cards").textContent).not.toContain("잠근 파일");
+    await click(tile("images").querySelector(".archive-act")!);
+    await click(button("채팅에서 쓰는 파일까지 지우기…"));
+    expect(document.querySelector(".storage-confirm")!.textContent).toContain("잠근 파일 2개는 남겨요.");
   });
 });
