@@ -1360,3 +1360,64 @@ describe("answering as recommended", () => {
     expect(tools.map((el) => el.textContent).join("")).toBe("");
   });
 });
+
+describe("a text box beside the options", () => {
+  let n = 0;
+  const card = (field: Record<string, unknown>): ChoiceCardData => ({
+    ...pending([
+      {
+        question: "어느 쪽?",
+        options: [{ id: "a", label: "이대로" }, { id: "b", label: "고칠 점 있음" }],
+        fields: [{ id: "note", label: "고칠 점", ...field }],
+      },
+    ]),
+    id: `free-${++n}`,
+  });
+  const write = (value: string) => {
+    const box = host!.querySelector<HTMLTextAreaElement>(".choice-free textarea")!;
+    const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+    act(() => {
+      set.call(box, value);
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+
+  it("sits under the options in place of 직접 입력, and takes the files", () => {
+    const spy = watchFileInput();
+    mount(<ChoiceCard card={card({ kind: "long" })} agents={[]} asker={null} onAnswer={() => {}} />);
+    expect(host!.querySelector(".choice-other")).toBeNull();
+    const list = host!.querySelector(".choice-list")!;
+    const box = host!.querySelector(".choice-fields")!;
+    expect(list.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    click(".choice-free .choice-attach");
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers the question with words alone, no option picked", () => {
+    const onAnswer = vi.fn();
+    mount(<ChoiceCard card={card({ kind: "long" })} agents={[]} asker={null} onAnswer={onAnswer} />);
+    write("파일 목록은 빼 주세요");
+    click(".choice-submit");
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+    expect(onAnswer.mock.calls[0][0]).toEqual([[]]);
+    expect(onAnswer.mock.calls[0][1]).toEqual([["파일 목록은 빼 주세요"]]);
+  });
+
+  it("is where a slash goes", () => {
+    mount(<ChoiceCard card={card({})} agents={[]} asker={null} onAnswer={() => {}} />);
+    act(() => {
+      host!.querySelector(".choice-card")!.dispatchEvent(new KeyboardEvent("keydown", { code: "Slash", key: "/", bubbles: true, cancelable: true }));
+    });
+    expect(document.activeElement?.closest(".choice-free")).not.toBeNull();
+  });
+
+  it("leaves 직접 입력 where the box cannot hold a free answer", () => {
+    for (const field of [{ kind: "date" }, { kind: "number" }, { secret: true }]) {
+      mount(<ChoiceCard card={card(field)} agents={[]} asker={null} onAnswer={() => {}} />);
+      expect(host!.querySelector(".choice-other"), JSON.stringify(field)).not.toBeNull();
+      expect(host!.querySelector(".choice-free")).toBeNull();
+      act(() => root?.unmount());
+      host?.remove();
+    }
+  });
+});

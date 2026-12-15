@@ -46,6 +46,17 @@ export function questionDone(
   return picked || values.some((v) => v.trim() !== "");
 }
 
+/**
+ * The text box beside a question's options that takes the user's own words.
+ * It stands in for the typed-answer row, which would be a second place to
+ * write the same thing. -1 when there is none: a day, a number or a secret
+ * box cannot hold a free answer.
+ */
+export function freeField(q: ChoiceQuestion): number {
+  if (!(q.options || []).length) return -1;
+  return (q.fields || []).findIndex((f) => !f.secret && (!f.kind || f.kind === "text" || f.kind === "long"));
+}
+
 /** A question's part that is still to be filled: its options (`"pick"`), or a field by its place. */
 export type Need = "pick" | number;
 
@@ -74,7 +85,9 @@ export function missingOf(
   files = 0,
 ): Need[] {
   const need: Need[] = [];
-  if ((q.options || []).length && !q.optional && !picks.length && !other.trim() && !files) need.push("pick");
+  // Words in the free box answer for themselves, as the typed-answer row does.
+  const words = other.trim() || (values[freeField(q)] || "").trim();
+  if ((q.options || []).length && !q.optional && !picks.length && !words && !files) need.push("pick");
   (q.fields || []).forEach((f, fi) => {
     if (!fieldOptional(q, f) && !(values[fi] || "").trim()) need.push(fi);
   });
