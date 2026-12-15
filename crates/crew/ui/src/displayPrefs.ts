@@ -31,7 +31,7 @@ export type DisplayPrefs = {
   letterSpacing?: string;
   /** A multiplier. Empty is the chat's own 1.5. */
   lineHeight?: string;
-  /** 300–600. Empty is 400, Regular. */
+  /** 400–600. Empty is 400, Regular. */
   fontWeight?: string;
   /** The name the user goes by (Settings › Display), when set. */
   userName?: string | null;

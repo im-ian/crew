@@ -225,7 +225,7 @@ pub struct DisplayPrefs {
     pub letter_spacing: String,
     /// A multiplier of the font size. Empty is the chat's own line height.
     pub line_height: String,
-    /// 300–600. Empty is 400, Regular.
+    /// 400–600. Empty is 400, Regular.
     pub font_weight: String,
     /// From `user-name`, not this file: the name has its own.
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]

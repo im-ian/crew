@@ -28,10 +28,11 @@ export const TRACKING: Metric = { min: -0.05, max: 0.1, step: 0.01, base: 0 };
  */
 export const LEADING: Metric = { min: 1.2, max: 2, step: 0.05, base: 1.5 };
 /**
- * Body weight. 400 is Regular. 300, 500, and 600 are the faces next to it
- * (Light, Medium, Semibold), which the system font actually draws apart.
+ * Body weight. 400 is Regular. 500 and 600 are Medium and Semibold.
+ * 300 is not a step: the system Korean face draws Light the same as Regular,
+ * so a saved 300 snaps back to 400.
  */
-export const WEIGHT: Metric = { min: 300, max: 600, step: 100, base: 400 };
+export const WEIGHT: Metric = { min: 400, max: 600, step: 100, base: 400 };
 
 const NAMED_PX: Record<string, number> = { small: 13, default: 15, large: 17, larger: 19 };
 

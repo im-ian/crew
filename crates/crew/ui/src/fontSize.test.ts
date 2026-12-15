@@ -87,7 +87,8 @@ describe("tracking and leading", () => {
     expect(trackingOf("0.034")).toBe(0.03);
     expect(leadingOf("1.22")).toBe(1.2);
     expect(leadingOf("3")).toBe(2);
-    expect(weightOf("250")).toBe(300);
+    expect(weightOf("250")).toBe(400);
+    expect(weightOf("300")).toBe(400);
     expect(weightOf("350")).toBe(400);
     expect(weightOf("450")).toBe(500);
     expect(weightOf("640")).toBe(600);
@@ -104,6 +105,7 @@ describe("commitMetric", () => {
     expect(commitMetric("-0.04", TRACKING)).toBe(-0.04);
     expect(commitMetric("1,25", LEADING)).toBe(1.25);
     expect(commitMetric("500", WEIGHT)).toBe(500);
+    expect(commitMetric("300", WEIGHT)).toBe(400);
     expect(commitMetric("450", WEIGHT)).toBe(500);
     expect(commitMetric("bold", WEIGHT)).toBeNull();
   });
@@ -162,8 +164,8 @@ describe("apply", () => {
     const root = fakeRoot();
     applyWeight(500, root);
     expect(root.props.get("--weight-shift")).toBe("100");
-    applyWeight(300, root);
-    expect(root.props.get("--weight-shift")).toBe("-100");
+    applyWeight(600, root);
+    expect(root.props.get("--weight-shift")).toBe("200");
     applyWeight(400, root);
     expect(root.props.has("--weight-shift")).toBe(false);
   });
