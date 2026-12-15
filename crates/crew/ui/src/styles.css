@@ -11340,15 +11340,13 @@ textarea.answer-long {
   max-width: 92%; min-width: 0; margin: var(--space-6) auto; padding: 0 var(--space-20);
   box-sizing: border-box;
 }
-.sent-answer-open, .sent-answer-act {
+.sent-answer-open {
   display: inline-flex; align-items: center; min-width: 0; border: 0; border-radius: var(--radius-pill);
   background: transparent; padding: var(--space-2) var(--space-8); font: inherit;
   font-size: var(--text-md); line-height: 1.2; color: var(--muted); cursor: pointer;
 }
-.sent-answer-open:hover, .sent-answer-act:hover { color: var(--ink); background: var(--chip); }
+.sent-answer-open:hover { color: var(--ink); background: var(--chip); }
 .sent-answer-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.sent-answer.is-waiting .sent-answer-open { color: var(--ink); }
-.sent-answer-act { flex: none; font-weight: 600; color: var(--ink); }
 
 /* A typed answer kept while an option is the pick: there, but not chosen. */
 .choice-option.choice-other.is-kept .choice-other-input {

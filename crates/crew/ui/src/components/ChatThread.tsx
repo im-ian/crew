@@ -851,7 +851,7 @@ function ChatThreadView({
       const revise = queueActions(m);
       node = m.secret_event ? (
         <SecretEventLine event={m.secret_event} />
-      ) : m.answer ? (
+      ) : m.answer && !m.queued ? (
         (() => {
           const cardMsg = messages.find((x) => x.choice?.answer_row === m.id);
           return (
@@ -866,13 +866,10 @@ function ChatThreadView({
                     card={cardMsg.choice}
                     agents={agents}
                     asker={cardMsg.from || null}
-                    answerWaiting={!!m.queued}
                     showAllOptions
                   />
                 ) : null
               }
-              onSend={revise.cancel && onSendQueued ? () => onSendQueued(m.id) : undefined}
-              onCancel={revise.cancel && onCancelQueued ? () => onCancelQueued(m.id) : undefined}
             />
           );
         })()
@@ -922,12 +919,12 @@ function ChatThreadView({
                 : undefined
             }
             onEdit={
-              revise.edit && onEditQueued
+              revise.edit && onEditQueued && !m.answer
                 ? (text, reply) => onEditQueued(m.id, text, reply)
                 : undefined
             }
             onSend={
-              revise.cancel && onSendQueued
+              revise.cancel && onSendQueued && !m.answer
                 ? () => onSendQueued(m.id)
                 : undefined
             }

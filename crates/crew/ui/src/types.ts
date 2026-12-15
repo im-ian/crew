@@ -637,7 +637,7 @@ export type ChatMessage = {
   secret_event?: SecretEvent | null;
   /** Sent receipt of a user's @mention, in chats an older Crew wrote (it passed mentions on). A side chat leaves that sentence where it was typed. */
   mention?: boolean;
-  /** A question card's answer, sent on as the user's line. The card shows it, so the thread does not. */
+  /** A question card's answer, sent on as the user's line. While it waits it sits in the queue. Once it has gone, the thread keeps a short line, since the card shows the answer. */
   answer?: boolean;
 };
 

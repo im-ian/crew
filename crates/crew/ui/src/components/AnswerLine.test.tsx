@@ -5,8 +5,9 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { translate } from "../i18n";
-import type { ChatMessage, ChoiceCard } from "../types";
+import type { AgentInfo, ChatMessage, ChoiceCard } from "../types";
 import { AnswerLine, answerTitle } from "./AnswerLine";
+import { ChatThread } from "./ChatThread";
 
 vi.mock("../LocaleContext", () => {
   const t = (key: Parameters<typeof translate>[1], vars?: Parameters<typeof translate>[2]) =>
@@ -16,6 +17,7 @@ vi.mock("../LocaleContext", () => {
 vi.mock("../api", () => ({ api: { openPath: vi.fn() } }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+window.matchMedia = ((q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} })) as never;
 
 let root: Root | undefined;
 let host: HTMLDivElement | undefined;
@@ -27,13 +29,10 @@ afterEach(() => {
 });
 
 function mount(message: ChatMessage, card: ChoiceCard | null = null) {
-  const onSend = vi.fn();
-  const onCancel = vi.fn();
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
-  act(() => root?.render(<AnswerLine message={message} card={card} onSend={onSend} onCancel={onCancel} />));
-  return { onSend, onCancel };
+  act(() => root?.render(<AnswerLine message={message} card={card} />));
 }
 
 const answer = (queued: boolean): ChatMessage => ({
@@ -70,15 +69,6 @@ const button = (text: string) =>
   [...(host?.querySelectorAll("button") ?? [])].find((b) => b.textContent === text);
 
 describe("AnswerLine", () => {
-  it("waits with send now and cancel while the bot is busy", () => {
-    const { onSend, onCancel } = mount(answer(true));
-    expect(host?.textContent).toContain("지금 작업이 완료되면 \"어느 쪽으로 갈까요?\"의 답변을 확인할게요.");
-    act(() => button("바로전송")?.click());
-    act(() => button("취소")?.click());
-    expect(onSend).toHaveBeenCalledTimes(1);
-    expect(onCancel).toHaveBeenCalledTimes(1);
-  });
-
   it("stays, saying it was answered, once it went to the bot, by the card's title", () => {
     mount(answer(false), card);
     expect(host?.textContent).toBe("배포 순서의 답변을 완료했어요");
@@ -104,6 +94,76 @@ describe("AnswerLine", () => {
     mount(answer(false));
     act(() => host?.querySelector<HTMLButtonElement>(".sent-answer-open")?.click());
     expect(document.querySelector(".answer-modal")?.textContent).toContain("어느 쪽으로 갈까요? → 직접 쓴 답이에요");
+  });
+});
+
+describe("a queued answer", () => {
+  const bot = { id: "a", name: "시니어", cli: "claude", status: "working", cmd: [], cwd: "", routines: [] } as unknown as AgentInfo;
+  const waiting: ChoiceCard = {
+    id: "c-wait",
+    state: "answered",
+    title: "머지 확인",
+    delivery: "queued",
+    answer_row: "ans",
+    questions: [
+      {
+        question: "이대로 머지할까요?",
+        options: [
+          { id: "y", label: "이대로 머지" },
+          { id: "n", label: "더 볼게요" },
+        ],
+        selected: ["y"],
+      },
+    ],
+  };
+  function thread(answerQueued: boolean) {
+    const messages: ChatMessage[] = [
+      { id: "q", role: "assistant", from: "a", ts: 1, text: "", choice: waiting },
+      { id: "ans", role: "user", from: "user", ts: 2, text: "이대로 머지", queued: answerQueued, answer: true },
+    ];
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    act(() =>
+      root?.render(
+        <ChatThread
+          messages={messages}
+          agents={[bot]}
+          selected="a"
+          selectedKind="agent"
+          currentAgent={bot}
+          stick={false}
+          onStick={() => {}}
+          onCancelQueued={() => {}}
+          onSendQueued={() => {}}
+          onEditQueued={() => "saved"}
+          onAnswerChoice={() => {}}
+        />,
+      ),
+    );
+  }
+
+  it("waits in the queue, with cancel, and the card stays open", () => {
+    thread(true);
+    expect(host?.querySelector(".sent-answer")).toBeNull();
+    expect(host?.textContent).not.toContain("답변을 확인할게요");
+    const row = host?.querySelector<HTMLElement>('[data-msg-id="ans"]');
+    expect(row?.classList.contains("queued")).toBe(true);
+    expect(row?.textContent).toContain("이대로 머지");
+    expect(row?.querySelector(".queue-wait")?.textContent).toContain("취소");
+    expect(row?.textContent).not.toContain("바로전송");
+    expect(row?.textContent).not.toContain("수정");
+    const cardEl = host?.querySelector(".choice-card");
+    expect(cardEl).toBeTruthy();
+    expect(cardEl?.classList.contains("is-folded")).toBe(false);
+    expect(cardEl?.textContent).toContain("이대로 머지할까요?");
+  });
+
+  it("becomes the short line once it has gone, and the card is still there", () => {
+    thread(false);
+    expect(host?.querySelector(".sent-answer")?.textContent).toContain("머지 확인의 답변을 완료했어요");
+    expect(host?.querySelector('[data-msg-id="ans"].queued')).toBeNull();
+    expect(host?.querySelector(".choice-card")).toBeTruthy();
   });
 });
 
