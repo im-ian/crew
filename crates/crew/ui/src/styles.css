@@ -10530,6 +10530,7 @@ html.is-web.is-standalone[data-theme="light"]::after {
    tab row under a tab row does not sit in the well. */
 .seg[data-cols="3"] { grid-template-columns: repeat(3, 1fr); }
 .archive-search { --search-h: var(--control-h); }
+.archive-drop { align-self: flex-start; }
 .archive-label { margin-top: var(--space-4); }
 .archive-list { display: flex; flex-direction: column; gap: var(--space-6); }
 .archive-item {
@@ -10603,6 +10604,7 @@ html[data-theme="light"] .archive-badge.is-open { color: #1a7f37; }
   .archive-act { width: 32px; height: 36px; }
   .archive-actions { gap: 0; width: 96px; }
   .archive-grid { grid-template-columns: repeat(3, 1fr); }
+  .archive-drop { align-self: stretch; }
 }
 .archive-day { display: flex; flex-direction: column; gap: var(--space-6); }
 

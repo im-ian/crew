@@ -9014,6 +9014,7 @@ fn remove_agent(id: &str) -> anyhow::Result<()> {
     crate::transcript::drop_agent(id);
     crate::memory::remove(id);
     let _ = crate::pins::clear(id);
+    let _ = crate::archive_drops::clear(id);
     let _ = crate::feedback::clear(id);
     forget_auto_approve(id);
     note_turn_failed(id, false);
@@ -9222,6 +9223,7 @@ fn delete_archived_group(group_id: &str) -> anyhow::Result<serde_json::Value> {
         crate::transcript::drop_agent(id);
         crate::memory::remove(id);
         let _ = crate::pins::clear(id);
+        let _ = crate::archive_drops::clear(id);
         let _ = crate::feedback::clear(id);
     }
     crate::memory::remove_group(&held.group.id);

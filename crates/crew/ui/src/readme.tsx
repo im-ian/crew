@@ -323,6 +323,8 @@ mockIPC(
       }
       case "get_group_memory": return "";
       case "get_pins": return ["https://github.com/acme/app/pull/131"];
+      case "get_archive_drops": return [];
+      case "drop_archive_items": return (a.keys as string[]) ?? [];
       case "feedback_get": return mockFeedback.get(String(a.agent)) ?? { marks: [] };
       case "feedback_rate": {
         const agent = String(a.agent);

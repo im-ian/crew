@@ -273,6 +273,12 @@
           "markdownDescription": "Enables the delete_archived_group command without any pre-configured scope."
         },
         {
+          "description": "Enables the drop_archive_items command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-drop-archive-items",
+          "markdownDescription": "Enables the drop_archive_items command without any pre-configured scope."
+        },
+        {
           "description": "Enables the edit_queued command without any pre-configured scope.",
           "type": "string",
           "const": "allow-edit-queued",
@@ -343,6 +349,12 @@
           "type": "string",
           "const": "allow-get-answer-hold",
           "markdownDescription": "Enables the get_answer_hold command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_archive_drops command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-archive-drops",
+          "markdownDescription": "Enables the get_archive_drops command without any pre-configured scope."
         },
         {
           "description": "Enables the get_display_prefs command without any pre-configured scope.",
@@ -1047,6 +1059,12 @@
           "markdownDescription": "Denies the delete_archived_group command without any pre-configured scope."
         },
         {
+          "description": "Denies the drop_archive_items command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-drop-archive-items",
+          "markdownDescription": "Denies the drop_archive_items command without any pre-configured scope."
+        },
+        {
           "description": "Denies the edit_queued command without any pre-configured scope.",
           "type": "string",
           "const": "deny-edit-queued",
@@ -1117,6 +1135,12 @@
           "type": "string",
           "const": "deny-get-answer-hold",
           "markdownDescription": "Denies the get_answer_hold command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_archive_drops command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-archive-drops",
+          "markdownDescription": "Denies the get_archive_drops command without any pre-configured scope."
         },
         {
           "description": "Denies the get_display_prefs command without any pre-configured scope.",
