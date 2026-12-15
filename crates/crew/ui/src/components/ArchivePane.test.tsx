@@ -199,21 +199,24 @@ describe("a file that is gone from the archive", () => {
     missing.add("/tmp/notes.md");
     await mount(pane());
     const label = "없어진 항목 2개 지우기";
-    const drop = () => button(label);
-    expect(drop()).not.toBeUndefined();
+    const drop = () => document.querySelector<HTMLButtonElement>(".archive-drop");
+    expect(drop()?.getAttribute("title")).toBe(label);
+    expect(drop()?.getAttribute("aria-label")).toBe(label);
+    expect(drop()?.textContent?.trim()).toBe("");
+    expect(drop()?.closest(".archive-tools")?.querySelector(".archive-search")).not.toBeNull();
     expect(document.querySelector(".dialog")).toBeNull();
 
     click(button("이미지 2")!);
-    expect(drop()).not.toBeUndefined();
+    expect(drop()?.getAttribute("title")).toBe(label);
     click(button("파일 4")!);
-    expect(drop()).not.toBeUndefined();
+    expect(drop()?.getAttribute("title")).toBe(label);
     expect(row("notes.md")).not.toBeUndefined();
 
     const search = document.querySelector("input[type='search']") as HTMLInputElement;
     search.value = "없는 이름";
     search.dispatchEvent(new Event("input", { bubbles: true }));
     await act(async () => {});
-    expect(drop()?.textContent).toBe(label);
+    expect(drop()?.getAttribute("title")).toBe(label);
 
     click(drop()!);
     const dialog = () => document.querySelector(".dialog");
@@ -233,7 +236,7 @@ describe("a file that is gone from the archive", () => {
     expect([...(dropArchive.mock.calls[0][1] as string[])].sort()).toEqual(["/tmp/a.png", "/tmp/notes.md"]);
     expect(row("notes.md")).toBeUndefined();
     expect(row("clip.mp4")).not.toBeUndefined();
-    expect(drop()).toBeUndefined();
+    expect(drop()).toBeNull();
     click(button("이미지 1")!);
     const shots = [...document.querySelectorAll(".archive-shot")];
     expect(shots.map((el) => el.textContent)).toEqual(["b.png"]);

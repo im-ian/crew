@@ -323,23 +323,31 @@ export function ArchivePane({
           </button>
         ))}
       </div>
-      <label className="search-field archive-search">
-        <Search size={14} />
-        <input
-          type="search"
-          aria-label={t("archive.search")}
-          placeholder={t("archive.search")}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          autoComplete="off"
-          spellCheck={false}
-        />
-      </label>
-      {goneItems.length > 0 ? (
-        <button type="button" className="ghost archive-drop" onClick={() => setAskDrop(true)}>
-          {t("archive.dropGone", { n: String(goneItems.length) })}
-        </button>
-      ) : null}
+      <div className="archive-tools">
+        <label className="search-field archive-search">
+          <Search size={14} />
+          <input
+            type="search"
+            aria-label={t("archive.search")}
+            placeholder={t("archive.search")}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+        {goneItems.length > 0 ? (
+          <button
+            type="button"
+            className="icon-btn archive-drop"
+            title={t("archive.dropGone", { n: String(goneItems.length) })}
+            aria-label={t("archive.dropGone", { n: String(goneItems.length) })}
+            onClick={() => setAskDrop(true)}
+          >
+            <FileX size={16} />
+          </button>
+        ) : null}
+      </div>
       {!shown.length ? (
         <p className="apply-note">{query ? t("archive.noMatch") : t(`archive.empty.${sub}`)}</p>
       ) : sub === "images" ? (
