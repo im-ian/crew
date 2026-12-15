@@ -17,7 +17,29 @@ import {
   saveCodeFont,
   saveFont,
 } from "../fontPref";
-import { applyFontSize, FONT_SIZES, fontSizeOf, loadFontSize, saveFontSize, type FontSize } from "../fontSize";
+import {
+  applyFontSize,
+  applyLeading,
+  applyTracking,
+  applyWeight,
+  FONT_PX,
+  fontPxOf,
+  LEADING,
+  leadingOf,
+  loadFontSize,
+  loadLeading,
+  loadTracking,
+  loadWeight,
+  saveFontSize,
+  saveLeading,
+  saveTracking,
+  saveWeight,
+  TRACKING,
+  trackingOf,
+  WEIGHT,
+  weightOf,
+} from "../fontSize";
+import { TypeMetric } from "./TypeMetric";
 import {
   changeLeadOnlyNotify,
   changeNotify,
@@ -114,11 +136,32 @@ export function SettingsPane({
   const [font, setFont] = useState(loadFont);
   const [codeFont, setCodeFont] = useState(loadCodeFont);
   const [fontSize, setFontSize] = useState(loadFontSize);
+  const [tracking, setTracking] = useState(loadTracking);
+  const [leading, setLeading] = useState(loadLeading);
+  const [weight, setWeight] = useState(loadWeight);
 
-  function changeFontSize(next: FontSize) {
+  function changeFontSize(next: number) {
     setFontSize(next);
     applyFontSize(next);
     saveFontSize(next);
+    mirrorDisplayPrefs();
+  }
+  function changeTracking(next: number) {
+    setTracking(next);
+    applyTracking(next);
+    saveTracking(next);
+    mirrorDisplayPrefs();
+  }
+  function changeLeading(next: number) {
+    setLeading(next);
+    applyLeading(next);
+    saveLeading(next);
+    mirrorDisplayPrefs();
+  }
+  function changeWeight(next: number) {
+    setWeight(next);
+    applyWeight(next);
+    saveWeight(next);
     mirrorDisplayPrefs();
   }
   // A phone shows chat as the laptop does, and changes it there.
@@ -127,7 +170,10 @@ export function SettingsPane({
   const shownName = web ? (laptop?.userName ?? "") : userName;
   const shownFont = web ? (laptop?.font ?? "") : font;
   const shownCodeFont = web ? (laptop?.codeFont ?? "") : codeFont;
-  const shownSize = web ? fontSizeOf(laptop?.fontSize ?? null) : fontSize;
+  const shownSize = web ? fontPxOf(laptop?.fontSize ?? null) : fontSize;
+  const shownTrack = web ? trackingOf(laptop?.letterSpacing ?? null) : tracking;
+  const shownLead = web ? leadingOf(laptop?.lineHeight ?? null) : leading;
+  const shownWeight = web ? weightOf(laptop?.fontWeight ?? null) : weight;
   const measure = useMemo(pageMeasure, []);
   // A phone lacks the laptop's fonts by nature; that is no mistake to flag.
   const missing = useMemo(() => (web ? [] : missingFonts(font, measure)), [web, font, measure]);
@@ -373,21 +419,64 @@ export function SettingsPane({
                   ? t("settings.font.missing", { names: missingCode.join(", ") })
                   : t("settings.codeFont.note")}
               </p>
-              <Field label={t("settings.fontSize")}>
-                <Seg
+              <Field label={t("settings.fontSize")} htmlFor="settings-font-size">
+                <TypeMetric
+                  id="settings-font-size"
+                  label={t("settings.fontSize")}
                   value={shownSize}
-                  options={FONT_SIZES.map((size) => ({
-                    value: size,
-                    label: t(`settings.fontSize.${size}`),
-                  }))}
-                  onChange={changeFontSize}
+                  spec={FONT_PX}
+                  unit="px"
+                  preview={t("settings.fontSize.preview")}
+                  previewStyle={{ fontSize: `${shownSize}px` }}
                   disabled={web}
-                  title={t("settings.fontSize")}
+                  onCommit={changeFontSize}
                 />
               </Field>
               <p className="apply-note">
                 {t(touch ? "settings.fontSize.noteTouch" : "settings.fontSize.note")}
               </p>
+              <Field label={t("settings.tracking")} htmlFor="settings-tracking">
+                <TypeMetric
+                  id="settings-tracking"
+                  label={t("settings.tracking")}
+                  value={shownTrack}
+                  spec={TRACKING}
+                  unit="em"
+                  preview={t("settings.tracking.preview")}
+                  previewStyle={{ letterSpacing: `${shownTrack}em` }}
+                  disabled={web}
+                  onCommit={changeTracking}
+                />
+              </Field>
+              <p className="apply-note">{t("settings.tracking.note")}</p>
+              <Field label={t("settings.leading")} htmlFor="settings-leading">
+                <TypeMetric
+                  id="settings-leading"
+                  label={t("settings.leading")}
+                  value={shownLead}
+                  spec={LEADING}
+                  unit="×"
+                  preview={t("settings.leading.preview")}
+                  previewStyle={{ lineHeight: shownLead }}
+                  disabled={web}
+                  onCommit={changeLeading}
+                />
+              </Field>
+              <p className="apply-note">{t("settings.leading.note")}</p>
+              <Field label={t("settings.weight")} htmlFor="settings-weight">
+                <TypeMetric
+                  id="settings-weight"
+                  label={t("settings.weight")}
+                  value={shownWeight}
+                  spec={WEIGHT}
+                  unit=""
+                  preview={t("settings.weight.preview")}
+                  previewStyle={{ fontWeight: shownWeight }}
+                  disabled={web}
+                  onCommit={changeWeight}
+                />
+              </Field>
+              <p className="apply-note">{t("settings.weight.note")}</p>
             </div>
           ) : section === "chat" ? (
             <div className="form-stack">
