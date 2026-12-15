@@ -2082,7 +2082,10 @@ aside.folded .empty-rail {
 .rail-row.compact.in-split .unread-dot { box-shadow: 0 0 0 2px var(--in-split); }
 .rail-row.compact.in-split:hover .unread-dot { box-shadow: 0 0 0 2px var(--in-split-hover); }
 main {
-  --peek-w: clamp(320px, 42%, 480px);
+  /* 360px of text, plus the side safe area, so a landscape status bar does not
+     eat the panel down to a letter. PEEK_MIN in peekWidth.ts. A column that
+     cannot also keep the thread covers the chat (peek-cover) instead. */
+  --peek-w: clamp(calc(360px + var(--safe-right, 0px)), 42%, 480px);
   display: grid;
   grid-template-rows: var(--titlebar) auto auto auto minmax(0, 1fr) auto;
   min-width: 0;
@@ -6628,9 +6631,16 @@ html[data-theme="light"] .file-src span {
   scroll-margin-top: var(--space-12);
   container-type: inline-size;
 }
-/* Room for a dated clock and the copy button beside the balloon. */
+/* The clock and the copy chip sit beside the balloon, so a wide row keeps
+   7.5rem clear for them. Reserving that in a narrow row wrapped the balloon
+   one letter a line, so a short row gives the text the width instead. */
 .peek-thread .channel-msg {
-  max-width: min(72%, calc(100cqw - 42px - 7.5rem));
+  max-width: calc(100cqw - 42px);
+}
+@container (min-width: 24rem) {
+  .peek-thread .channel-msg {
+    max-width: min(72%, calc(100cqw - 42px - 7.5rem));
+  }
 }
 .peek-thread .bubble-stack .msg-actions {
   left: calc(100% + 8px);
@@ -9915,6 +9925,28 @@ html.kb-open {
   /* The side panel reaches the edge and keeps clear of it itself. */
   html.is-web main.has-peek {
     padding-right: var(--peek-w);
+  }
+  /* The column cannot keep a readable panel beside the thread (peekLayout).
+     Cover the chat, or the whole window when the column itself is narrower
+     than the panel. The phone block further down already fills the screen,
+     and this query does not overlap it. */
+  html.is-web main.peek-cover.has-peek,
+  main.peek-cover.has-peek {
+    padding-right: 0;
+  }
+  main.peek-cover .peek-room {
+    width: 100%;
+    z-index: 5;
+  }
+  main.peek-cover .peek-resize {
+    display: none;
+  }
+  main.peek-screen .peek-room {
+    position: fixed;
+    inset: 0;
+    width: auto;
+    z-index: 30;
+    border-left: 0;
   }
   html.is-web .composer {
     padding-bottom: calc(var(--space-22) + var(--safe-bottom));
