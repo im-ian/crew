@@ -1,23 +1,27 @@
 //! How much of each CLI's plan is used, for the sidebar. Claude reports it on
 //! every turn (`rate_limit_event`), so the daemon keeps the last one it saw.
-//! Grok writes its weekly credits to its own log when it fetches them. That
-//! line is often older than the last two megabytes, so the search walks back,
-//! and a reading already seen is kept when the log has nothing newer, or when
-//! the log was trimmed or removed. Codex
-//! writes its windows to each session file, which are read as is. Antigravity
-//! prints a report on `agy -p /usage`, which is run at most every few minutes.
+//! Grok writes its weekly credits to its own log when it fetches them. A
+//! headless turn does not fetch, so Crew opens Grok with no prompt, on a
+//! terminal it allocates, and closes it as soon as that line is written. The
+//! sidebar's poll does this at most every ten minutes, and the refresh button
+//! at most every thirty seconds. The line is often older than the last two
+//! megabytes, so the search walks back, and a reading already seen is kept
+//! when the open finds nothing newer, or when the log was trimmed or removed.
+//! Codex writes its windows to each session file, which are read as is.
+//! Antigravity prints a report on `agy -p /usage`, which is run at most every
+//! few minutes.
 //!
 //! The user can ask for the numbers now ([`refresh`]): Claude prints its own
 //! on `claude -p /usage`, Codex answers `account/rateLimits/read` in its app
-//! server, and Antigravity runs its report again. None of these spends a
-//! model request. Grok has no way to be asked without one, so its log is read
-//! again.
+//! server, Antigravity runs its report again, and Grok is opened with no
+//! prompt so it fetches its credits. None of these spends a model request.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex};
 
 pub const FIVE_HOURS: u32 = 5 * 60;
 pub const DAY: u32 = 24 * 60;
@@ -169,7 +173,11 @@ pub fn refresh(clis: &[String]) -> Refreshed {
                         "agy" => run_agy_usage()
                             .and_then(|v| parse_agy_report(&v, now()))
                             .map(|u| keep(&agy_store(), &u)),
-                        // Asked only by a model turn: its log is read again below.
+                        // No prompt. Grok writes its credits as it opens, and the log is read below.
+                        "grok" => {
+                            maybe_probe_grok(true);
+                            Some(())
+                        }
                         _ => Some(()),
                     };
                     fresh.is_none().then(|| cli.to_string())
@@ -525,7 +533,11 @@ fn claude_config_dir() -> Option<PathBuf> {
 fn grok_usage() -> Option<PlanUsage> {
     match out_of_balance_since(now()) {
         Some(since) => Some(used_up(grok_reading(), since)),
-        None => grok_reading(),
+        None => {
+            // The sidebar poll lands here. The refresh button asks on its own, above.
+            maybe_probe_grok(false);
+            grok_reading()
+        }
     }
 }
 
@@ -583,8 +595,215 @@ fn used_up(reading: Option<PlanUsage>, since: i64) -> PlanUsage {
     usage
 }
 
+/// Opening Grok starts its TUI, so the sidebar's minute poll must not do it every time.
+const GROK_PROBE_GAP: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+/// A second press of refresh this soon does not open another Grok.
+const GROK_PROBE_FORCE_GAP: std::time::Duration = std::time::Duration::from_secs(30);
+/// Credits showed up a few seconds after open. Past this, the last reading stays.
+const GROK_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+struct GrokProbeState {
+    last: Option<std::time::Instant>,
+    running: bool,
+}
+
+static GROK_PROBE: Mutex<GrokProbeState> = Mutex::new(GrokProbeState { last: None, running: false });
+static GROK_PROBE_DONE: Condvar = Condvar::new();
+
+/// Clears `running` even when the open is cut short.
+struct GrokProbeRunning;
+
+impl Drop for GrokProbeRunning {
+    fn drop(&mut self) {
+        let mut state = GROK_PROBE.lock().unwrap_or_else(|e| e.into_inner());
+        state.running = false;
+        GROK_PROBE_DONE.notify_all();
+    }
+}
+
+/// `age` is how long ago an open was started. `force` is the refresh button.
+fn grok_probe_due(age: Option<std::time::Duration>, force: bool) -> bool {
+    let gap = if force { GROK_PROBE_FORCE_GAP } else { GROK_PROBE_GAP };
+    match age {
+        Some(age) => age >= gap,
+        None => true,
+    }
+}
+
+/// Unit tests read a fixture log and must not open the real Grok. A live run
+/// that names grok (`CREW_LIVE_USAGE`) still opens it.
+fn grok_probe_skipped() -> bool {
+    if !cfg!(test) {
+        return false;
+    }
+    match std::env::var("CREW_LIVE_USAGE") {
+        Ok(list) => !list.split(',').any(|name| name.trim() == "grok"),
+        Err(_) => true,
+    }
+}
+
+fn maybe_probe_grok(force: bool) {
+    if grok_probe_skipped() || out_of_balance_since(now()).is_some() {
+        return;
+    }
+    {
+        let mut state = GROK_PROBE.lock().unwrap_or_else(|e| e.into_inner());
+        while state.running {
+            state = GROK_PROBE_DONE.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+        if !grok_probe_due(state.last.map(|t| t.elapsed()), force) {
+            return;
+        }
+        state.running = true;
+        state.last = Some(std::time::Instant::now());
+    }
+    let _running = GrokProbeRunning;
+    probe_grok_billing();
+}
+
+fn grok_home() -> Option<PathBuf> {
+    env_dir("GROK_HOME").or_else(|| user_home().map(|h| h.join(".grok")))
+}
+
+/// Opens Grok on a terminal with no prompt, and closes it when its own process
+/// writes `billing: fetched credits config`. Nothing is typed, so the open is
+/// not a model turn. The session dir of this open is removed afterwards.
+fn probe_grok_billing() {
+    use portable_pty::{CommandBuilder, NativePtySystem, PtySize, PtySystem};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static OPENS: AtomicU64 = AtomicU64::new(0);
+    let n = OPENS.fetch_add(1, Ordering::Relaxed);
+    let token = format!("crew-grok-usage-{}-{n}", std::process::id());
+    let dir = std::env::temp_dir().join(&token);
+    if fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let dir = fs::canonicalize(&dir).unwrap_or(dir);
+    let log = grok_home().map(|root| root.join("logs").join("unified.jsonl"));
+    let before = log.as_ref().and_then(|path| fs::metadata(path).ok()).map(|m| m.len()).unwrap_or(0);
+
+    let mut cmd = CommandBuilder::new(crate::paths::resolve_program("grok"));
+    cmd.arg("--cwd");
+    cmd.arg(dir.as_os_str());
+    cmd.arg("--session-id");
+    cmd.arg(new_session_id());
+    cmd.args(["--no-leader", "--no-memory", "--no-subagents", "--no-alt-screen", "--no-plan"]);
+    cmd.cwd(&dir);
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("PATH", crate::paths::enriched_path());
+    // A signed-out open must not raise a browser over the user's work.
+    cmd.env("BROWSER", "/usr/bin/false");
+
+    let Ok(pair) = NativePtySystem::default().openpty(PtySize {
+        rows: 24,
+        cols: 80,
+        pixel_width: 0,
+        pixel_height: 0,
+    }) else {
+        let _ = fs::remove_dir_all(&dir);
+        return;
+    };
+    let Ok(mut child) = pair.slave.spawn_command(cmd) else {
+        let _ = fs::remove_dir_all(&dir);
+        return;
+    };
+    drop(pair.slave);
+    let pid = child.process_id();
+    let drain = match pair.master.try_clone_reader() {
+        Ok(mut reader) => Some(std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while reader.read(&mut buf).unwrap_or(0) > 0 {}
+        })),
+        Err(_) => None,
+    };
+
+    let deadline = std::time::Instant::now() + GROK_PROBE_TIMEOUT;
+    while std::time::Instant::now() < deadline {
+        if pid.is_some_and(|pid| log.as_ref().is_some_and(|path| saw_billing(path, before, pid))) {
+            break;
+        }
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(200)),
+            Err(_) => break,
+        }
+    }
+    // SIGTERM lets Grok flush and exit. A later kill is only if it is still up.
+    // pid 0 would signal this process's group, so it is never used.
+    if let Some(pid) = pid.filter(|pid| *pid > 0) {
+        unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+    }
+    let grace = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < grace => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+        }
+    }
+    drop(pair.master);
+    if let Some(drain) = drain {
+        let _ = drain.join();
+    }
+    remove_probe_sessions(&token);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A credits line this process wrote, in the bytes added since `from`.
+fn saw_billing(path: &Path, from: u64, pid: u32) -> bool {
+    let len = fs::metadata(path).ok().map(|m| m.len()).unwrap_or(0);
+    let start = if len < from { 0 } else { from };
+    let Some(text) = read_range(path, start, len) else {
+        return false;
+    };
+    text.lines().any(|line| {
+        line.contains(GROK_BILLING)
+            && serde_json::from_str::<Value>(line)
+                .ok()
+                .and_then(|v| v.get("pid").and_then(Value::as_u64))
+                == Some(u64::from(pid))
+    })
+}
+
+fn new_session_id() -> String {
+    let mut bytes = [0u8; 16];
+    if let Ok(mut file) = fs::File::open("/dev/urandom") {
+        let _ = file.read_exact(&mut bytes);
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7], bytes[8],
+        bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
+    )
+}
+
+/// Drops the session directory this open created. Only a name that carries the
+/// throwaway folder's token matches, so a person's own sessions stay.
+fn remove_probe_sessions(token: &str) {
+    let Some(root) = grok_home().map(|home| home.join("sessions")) else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().contains(token) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 fn grok_reading() -> Option<PlanUsage> {
-    let root = env_dir("GROK_HOME").or_else(|| user_home().map(|h| h.join(".grok")))?;
+    let root = grok_home()?;
     let path = root.join("logs").join("unified.jsonl");
     let kept = read_grok_kept();
     // A trimmed or deleted log has no newer fetch. The last reading stays,
@@ -1092,8 +1311,8 @@ mod tests {
         });
     }
 
-    /// A CLI Crew cannot ask (or one not there) is said to have failed, and
-    /// Grok, which has no way to be asked, is read again instead.
+    /// A CLI Crew cannot ask (or one not there) is said to have failed.
+    /// Grok's open is skipped in this test, and a skipped open is not a failure.
     #[test]
     fn a_refresh_names_the_clis_it_could_not_ask() {
         crate::paths::testing::with_home("usage-refresh", || {
@@ -1204,6 +1423,31 @@ mod tests {
             clear_out_of_balance("grok");
             assert_eq!(out_of_balance_since(now()), None);
         });
+    }
+
+    #[test]
+    fn a_grok_open_waits_between_tries_and_the_button_may_sooner() {
+        let minute = std::time::Duration::from_secs(60);
+        assert!(grok_probe_due(None, false));
+        assert!(!grok_probe_due(Some(minute), false), "the minute poll must not open one");
+        assert!(grok_probe_due(Some(GROK_PROBE_GAP), false));
+        assert!(grok_probe_due(Some(minute), true), "refresh asks again after a minute");
+        assert!(!grok_probe_due(Some(std::time::Duration::from_secs(10)), true));
+    }
+
+    #[test]
+    fn a_billing_line_counts_only_for_the_opener() {
+        let dir = std::env::temp_dir().join(format!("crew-grok-bill-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("unified.jsonl");
+        let line = r#"{"pid":43109,"msg":"billing: fetched credits config","ctx":{"config":{"creditUsagePercent":67.0,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"2026-12-21T00:33:32Z"}}}}"#;
+        fs::write(&path, format!("not yet\n{line}\n")).unwrap();
+        assert!(saw_billing(&path, 0, 43109));
+        assert!(!saw_billing(&path, 0, 1199), "another Grok's turn is not this open");
+        let end = fs::metadata(&path).unwrap().len();
+        assert!(!saw_billing(&path, end, 43109), "a line already in the log is not new");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

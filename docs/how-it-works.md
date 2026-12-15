@@ -118,7 +118,7 @@ Claude, Grok, Antigravity가 상주일 때는 이 문단을 넣지 않아요. �
 | CLI | 읽는 곳 | 새로고침 |
 | --- | --- | --- |
 | Claude | Crew가 돌린 Claude 턴이 알려 준 한도 | `claude -p /usage` (TZ=UTC로 돌려 초기화 시각을 읽어요) |
-| Grok | `~/.grok/logs` | 모델 요청 없이 물을 방법이 없어 로그를 다시 읽어요 |
+| Grok | `~/.grok/logs` | 프롬프트 없이 Grok을 열어 사용량 줄이 생기면 바로 닫아요. 그 줄이 없으면 마지막 값을 유지하고, 사이드바는 10분에 한 번만 열어요 |
 | Codex | `~/.codex/sessions` | `codex app-server`의 `account/rateLimits/read` |
 | Antigravity | `agy -p /usage` (5분 캐시) | 캐시 없이 `agy -p /usage` |
 
