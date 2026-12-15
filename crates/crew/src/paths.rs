@@ -212,14 +212,21 @@ pub fn display_prefs_path() -> PathBuf {
     home_dir().join("display.json")
 }
 
-/// How the laptop's window shows chat: its fonts and text size. The window
-/// mirrors them here so a paired phone can show chat the same way.
+/// How the laptop's window shows chat: its fonts, text size, letter spacing,
+/// line height, and font weight. The window mirrors them here so a paired
+/// phone can show chat the same way.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DisplayPrefs {
     pub font: String,
     pub code_font: String,
     pub font_size: String,
+    /// em. Empty is the face's own spacing.
+    pub letter_spacing: String,
+    /// A multiplier of the font size. Empty is the chat's own line height.
+    pub line_height: String,
+    /// 300–600. Empty is 400, Regular.
+    pub font_weight: String,
     /// From `user-name`, not this file: the name has its own.
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub user_name: Option<String>,
@@ -248,6 +255,9 @@ pub fn write_display_prefs(prefs: &DisplayPrefs) {
         font: display_field(&prefs.font),
         code_font: display_field(&prefs.code_font),
         font_size: display_field(&prefs.font_size),
+        letter_spacing: display_field(&prefs.letter_spacing),
+        line_height: display_field(&prefs.line_height),
+        font_weight: display_field(&prefs.font_weight),
         user_name: None,
     };
     let _ = fs::create_dir_all(home_dir());
@@ -1058,16 +1068,30 @@ mod tests {
             write_display_prefs(&DisplayPrefs {
                 font: "Pretendard".into(),
                 code_font: "D2Coding,\nJetBrains Mono".into(),
-                font_size: "large".into(),
+                font_size: "17".into(),
+                letter_spacing: "0.04".into(),
+                line_height: "1.8".into(),
+                font_weight: "500".into(),
                 user_name: Some("not kept here".into()),
             });
             let prefs = display_prefs();
             assert_eq!(prefs.font, "Pretendard");
             assert_eq!(prefs.code_font, "D2Coding,JetBrains Mono");
-            assert_eq!(prefs.font_size, "large");
+            assert_eq!(prefs.font_size, "17");
+            assert_eq!(prefs.letter_spacing, "0.04");
+            assert_eq!(prefs.line_height, "1.8");
+            assert_eq!(prefs.font_weight, "500");
             assert_eq!(prefs.user_name.as_deref(), Some("민수"));
             let raw = fs::read_to_string(display_prefs_path()).unwrap();
             assert!(!raw.contains("userName"), "{raw}");
+            // A file from before letter spacing, line height, and weight still loads.
+            fs::write(display_prefs_path(), r#"{"font":"A","fontSize":"large"}"#).unwrap();
+            let old = display_prefs();
+            assert_eq!(old.font, "A");
+            assert_eq!(old.font_size, "large");
+            assert_eq!(old.letter_spacing, "");
+            assert_eq!(old.line_height, "");
+            assert_eq!(old.font_weight, "");
             fs::write(display_prefs_path(), "not json").unwrap();
             assert_eq!(display_prefs().font, "");
         });

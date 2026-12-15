@@ -1,7 +1,20 @@
 import { useSyncExternalStore } from "react";
 import { api } from "./api";
 import { applyCodeFont, applyFont, loadCodeFont, loadFont } from "./fontPref";
-import { applyFontSize, fontSizeOf, loadFontSize } from "./fontSize";
+import {
+  applyFontSize,
+  applyLeading,
+  applyTracking,
+  applyWeight,
+  fontPxOf,
+  leadingOf,
+  storedFontSize,
+  storedLeading,
+  storedTracking,
+  storedWeight,
+  trackingOf,
+  weightOf,
+} from "./fontSize";
 import { getPairState, isWeb, subscribePair } from "./web";
 
 /**
@@ -12,14 +25,28 @@ import { getPairState, isWeb, subscribePair } from "./web";
 export type DisplayPrefs = {
   font: string;
   codeFont: string;
+  /** Px, or an old step name (`small`, `large`, …) until the laptop rewrites it. */
   fontSize: string;
+  /** em. Empty is 0. */
+  letterSpacing?: string;
+  /** A multiplier. Empty is the chat's own 1.5. */
+  lineHeight?: string;
+  /** 300–600. Empty is 400, Regular. */
+  fontWeight?: string;
   /** The name the user goes by (Settings › Display), when set. */
   userName?: string | null;
 };
 
 /** What the window shows now, from its own storage. */
 export function currentDisplayPrefs(): DisplayPrefs {
-  return { font: loadFont(), codeFont: loadCodeFont(), fontSize: loadFontSize() };
+  return {
+    font: loadFont(),
+    codeFont: loadCodeFont(),
+    fontSize: storedFontSize(),
+    letterSpacing: storedTracking(),
+    lineHeight: storedLeading(),
+    fontWeight: storedWeight(),
+  };
 }
 
 /** The laptop's window tells the daemon. A phone has nothing of its own to tell. */
@@ -31,7 +58,10 @@ export function mirrorDisplayPrefs(send = api.setDisplayPrefs) {
 export function applyDisplayPrefs(prefs: DisplayPrefs) {
   applyFont(prefs.font);
   applyCodeFont(prefs.codeFont);
-  applyFontSize(fontSizeOf(prefs.fontSize));
+  applyFontSize(fontPxOf(prefs.fontSize));
+  applyTracking(trackingOf(prefs.letterSpacing));
+  applyLeading(leadingOf(prefs.lineHeight));
+  applyWeight(weightOf(prefs.fontWeight));
 }
 
 let laptop: DisplayPrefs | null = null;

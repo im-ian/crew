@@ -255,6 +255,18 @@ if (shot === "compacting") {
   thread.impl = thread.impl.filter((m) => !m.choice);
 }
 
+// `?shot=type`: chat text at a chosen size, spacing, and line height.
+// `?page=settings` opens Settings › Display on those numbers.
+if (shot === "type") {
+  thread.impl.splice(1, 0, {
+    id: "type1",
+    role: "assistant",
+    from: "impl",
+    ts: at(10),
+    text: "글자 크기와 자간, 줄 간격, 굵기를 같이 바꿨어요.\n\n## 제목은 본문보다 굵어요\n\n대화 본문과 **굵은 낱말**이 같은 설정을 따릅니다.\n한 줄을 더 두면 간격이 보여요.",
+  });
+}
+
 // The App opens the first bot in the list.
 const first =
   shot === "routines" ? "brief" : shot === "remote-handon" ? "rep" : remoteShot ? "acme/acc_k3j9x0" : "impl";
@@ -262,6 +274,12 @@ agents.sort((a, b) => (a.id === first ? -1 : b.id === first ? 1 : 0));
 
 localStorage.clear();
 localStorage.setItem("crew.theme", params.get("theme") === "light" ? "light" : "dark");
+if (shot === "type") {
+  localStorage.setItem("crew.font-size", "19");
+  localStorage.setItem("crew.letter-spacing", "0.04");
+  localStorage.setItem("crew.line-height", "1.8");
+  localStorage.setItem("crew.font-weight", "500");
+}
 // Only the reviewer and the server bot wait to be read. The daemon keeps
 // these marks too (`get_read_marks`), and says the same.
 const mockFeedback = new Map<string, BotFeedback>([
@@ -415,6 +433,10 @@ when(
   () => document.querySelector<HTMLElement>(".composer, textarea"),
   () => {
     if (shot === "window") when(() => document.querySelector<HTMLElement>(".note-run-head"), (el) => el.click());
+    if (shot === "type" && params.get("page") === "settings") {
+      key(",");
+      when(() => document.querySelector<HTMLElement>('[data-section="display"]'), (el) => el.click());
+    }
     if (shot === "new-bot") key("n");
     if (shot === "routines") key("R", true);
     if (shot === "archive") {

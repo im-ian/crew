@@ -27,11 +27,24 @@ describe("mirrorDisplayPrefs", () => {
   it("tells the daemon what the laptop's window shows", () => {
     vi.stubGlobal("localStorage", {
       getItem: (k: string) =>
-        ({ "crew.font-family": "Pretendard", "crew.font-size": "large" })[k] ?? null,
+        ({
+          "crew.font-family": "Pretendard",
+          "crew.font-size": "large",
+          "crew.letter-spacing": "0.04",
+          "crew.line-height": "1.8",
+          "crew.font-weight": "500",
+        })[k] ?? null,
     });
     const send = vi.fn(async () => undefined);
     mirrorDisplayPrefs(send);
-    expect(send).toHaveBeenCalledWith({ font: "Pretendard", codeFont: "", fontSize: "large" });
+    expect(send).toHaveBeenCalledWith({
+      font: "Pretendard",
+      codeFont: "",
+      fontSize: "17",
+      letterSpacing: "0.04",
+      lineHeight: "1.8",
+      fontWeight: "500",
+    });
   });
 
   it("sends nothing from a phone, which follows the laptop", () => {
@@ -49,13 +62,19 @@ describe("loadLaptopPrefs", () => {
       font: "Pretendard",
       codeFont: "D2Coding",
       fontSize: "large",
+      letterSpacing: "0.04",
+      lineHeight: "1.8",
+      fontWeight: "500",
       userName: "민수",
     };
     await loadLaptopPrefs(async () => laptop);
     expect(getLaptopPrefs()).toEqual(laptop);
     expect(props.get("--font-user")).toContain('"Pretendard"');
     expect(props.get("--mono-user")).toContain('"D2Coding"');
-    expect(props.get("--chat-scale")).toBeDefined();
+    expect(Number(props.get("--chat-scale"))).toBeCloseTo(17 / 15);
+    expect(props.get("--chat-tracking")).toBe("0.04em");
+    expect(props.get("--chat-leading")).toBe("1.8");
+    expect(props.get("--weight-shift")).toBe("100");
   });
 
   it("keeps the last read when the laptop is away", async () => {

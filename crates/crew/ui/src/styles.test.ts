@@ -156,18 +156,28 @@ describe("styles.css", () => {
     // The line is 1.4em. What is left of the button is split above and below,
     // so a smaller chat size does not leave the glyphs sitting high.
     expect(rule![0]).toMatch(
-      /padding:\s*max\(0px, calc\(\(var\(--control-h\) - 1\.4em\) \/ 2\)\) var\(--space-4\)/,
+      /padding:\s*max\(0px, calc\(\(var\(--control-h\) - var\(--chat-leading, 1\.4\) \* 1em\) \/ 2\)\) var\(--space-4\)/,
     );
-    expect(rule![0]).toMatch(/line-height:\s*1\.4/);
+    expect(rule![0]).toMatch(/line-height:\s*var\(--chat-leading, 1\.4\)/);
     expect(rule![0]).toMatch(/min-height:\s*var\(--control-h\)/);
     // A phone keeps its own buttons (36px) and the same idea. This does not change that.
     const phone = source.slice(source.indexOf("---------- Phone ----------"));
     expect(phone).toMatch(/\.composer-input\s*\{[^}]*min-height:\s*36px/);
-    expect(phone).toMatch(/padding-top:\s*max\(3px, calc\(\(36px - 1\.4em\) \/ 2\)\)/);
-    expect(phone).toMatch(/padding-bottom:\s*max\(3px, calc\(\(36px - 1\.4em\) \/ 2\)\)/);
+    expect(phone).toMatch(/padding-top:\s*max\(3px, calc\(\(36px - var\(--chat-leading, 1\.4\) \* 1em\) \/ 2\)\)/);
+    expect(phone).toMatch(/padding-bottom:\s*max\(3px, calc\(\(36px - var\(--chat-leading, 1\.4\) \* 1em\) \/ 2\)\)/);
     // Answering a card folds the field to that same one line, desktop and phone.
     expect(desktop).toMatch(/\.composer-input\.is-resting\s*\{[^}]*max-height:\s*var\(--control-h\)/);
     expect(phone).toMatch(/\.composer-input\.is-resting\s*\{[^}]*max-height:\s*36px/);
+  });
+
+  it("keeps headings and buttons heavier than the body by the same step", () => {
+    expect(source).toMatch(/--btn-weight:\s*600;/);
+    expect(source).toMatch(/font-weight:\s*calc\(var\(--btn-weight\) \+ var\(--weight-shift, 0\)\)/);
+    expect(source).toMatch(/\.bubble \{[^}]*font-weight:\s*calc\(400 \+ var\(--weight-shift, 0\)\)/);
+    expect(source).toMatch(/\.composer-input \{[^}]*font-weight:\s*calc\(400 \+ var\(--weight-shift, 0\)\)/);
+    expect(source).toMatch(
+      /\.bubble\.md h1[^}]*font-weight:\s*calc\(650 \+ var\(--weight-shift, 0\)\)/,
+    );
   });
 
   it("plays the success dance a few times, never as a loop, then stops for the calm smile", () => {
