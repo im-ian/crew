@@ -63,14 +63,14 @@ export function fileMenuItems(o: {
   shows: boolean;
   /** There is a chat box to attach it to. */
   canAttach: boolean;
-  /** A file Crew keeps: lock it against Settings › Storage, or undo that. */
+  /** A file Crew keeps: lock it against Storage and the Trash, or undo that. */
   lock?: { locked: boolean; toggle: () => void };
   t: TFn;
   on: FileMenuActions;
 }): MenuEntry[] {
   const { t, on, web } = o;
   const disabled = o.state !== "exists";
-  const action = (label: string, onClick: () => void, more?: { disabled?: boolean; danger?: boolean }): MenuEntry => ({
+  const action = (label: string, onClick: () => void, more?: { disabled?: boolean; danger?: boolean; title?: string }): MenuEntry => ({
     type: "action",
     label,
     onClick,
@@ -94,6 +94,14 @@ export function fileMenuItems(o: {
     const { locked, toggle } = o.lock;
     items.push({ type: "sep" }, action(t(locked ? "fileMenu.unlock" : "fileMenu.lock"), toggle, { disabled }));
   }
-  items.push({ type: "sep" }, action(t("fileMenu.trash"), on.trash, { disabled, danger: true }));
+  const kept = !!o.lock?.locked;
+  items.push(
+    { type: "sep" },
+    action(t("fileMenu.trash"), on.trash, {
+      disabled: disabled || kept,
+      danger: true,
+      ...(kept ? { title: t("fileMenu.trashLocked") } : null),
+    }),
+  );
   return items;
 }

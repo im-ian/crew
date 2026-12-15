@@ -54,6 +54,16 @@ describe("a file's menu", () => {
     expect(labels({ state: "missing", lock: { locked: false, toggle } }).slice(-3)[0]).toBe("(잠그기)");
   });
 
+  it("greys out the Trash of a locked file and says why", () => {
+    const last = (locked: boolean) => {
+      const items = fileMenuItems({ state: "exists", web: true, shows: true, canAttach: false, lock: { locked, toggle: noop }, t: ko, on });
+      return items[items.length - 1];
+    };
+    expect(last(true)).toMatchObject({ disabled: true, title: "잠근 파일이에요. 잠금을 풀면 휴지통으로 옮길 수 있어요." });
+    expect(last(false)).toMatchObject({ disabled: false });
+    expect(last(false)).not.toHaveProperty("title");
+  });
+
   it("keeps only the copies for a file that is gone or may not be shown", () => {
     for (const state of ["missing", "blocked"] as const) {
       expect(labels({ state })).toEqual([

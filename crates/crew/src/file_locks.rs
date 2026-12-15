@@ -1,5 +1,5 @@
-//! Files under `uploads` the user locked: Settings › Storage never deletes
-//! them. Kept in `locked-files.json` in the Crew home, as paths under
+//! Files under `uploads` the user locked: neither Settings › Storage nor the
+//! file menu's Trash removes them. Kept in `locked-files.json` in the Crew home, as paths under
 //! `uploads`, so the window and a paired phone see the same locks.
 
 use std::collections::BTreeSet;
@@ -44,6 +44,18 @@ fn name_of(home: &Path, path: &str) -> Option<String> {
     under(&written, &uploads).or_else(|| {
         under(&written.canonicalize().ok()?, &uploads.canonicalize().ok()?)
     })
+}
+
+/// Whether `entry`, a file named from its real folder, is locked. A link is
+/// the link: one that points at a locked file is not.
+pub fn holds(home: &Path, entry: &Path) -> Result<bool, String> {
+    let Ok(uploads) = home.join("uploads").canonicalize() else {
+        return Ok(false);
+    };
+    match entry.strip_prefix(&uploads).ok().and_then(Path::to_str) {
+        Some(name) => Ok(names(home)?.contains(name)),
+        None => Ok(false),
+    }
 }
 
 fn full(home: &Path, names: &BTreeSet<String>) -> Vec<String> {

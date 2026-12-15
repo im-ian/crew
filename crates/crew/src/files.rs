@@ -233,8 +233,13 @@ pub(crate) fn actionable(path: &str) -> Result<PathBuf, String> {
 }
 
 /// Moves the file at `path` to the Trash, from which the user can put it back.
+/// One the user locked stays where it is.
 pub(crate) fn trash(path: &str) -> Result<(), String> {
-    move_to_trash(&actionable(path)?).map(|_| ())
+    let entry = actionable(path)?;
+    if crate::file_locks::holds(&crate::paths::home_dir(), &entry)? {
+        return Err("this file is locked; unlock it to move it to the Trash".into());
+    }
+    move_to_trash(&entry).map(|_| ())
 }
 
 /// Where the file went.
@@ -569,6 +574,20 @@ mod tests {
             trash(&text(&file)).unwrap();
             assert!(!file.exists());
             assert!(trash(&text(&file)).is_err(), "a file that is gone");
+
+            // A locked file stays until it is unlocked; a link to it may go.
+            let uploads = crate::paths::home_dir().join("uploads");
+            std::fs::create_dir_all(&uploads).unwrap();
+            let kept = uploads.join("kept.txt");
+            std::fs::write(&kept, "k").unwrap();
+            crate::file_locks::set(&text(&kept), true).unwrap();
+            assert!(trash(&text(&kept)).unwrap_err().contains("locked"));
+            assert!(kept.exists());
+            std::os::unix::fs::symlink(&kept, &link).unwrap();
+            trash(&text(&link)).unwrap();
+            crate::file_locks::set(&text(&kept), false).unwrap();
+            trash(&text(&kept)).unwrap();
+            assert!(!kept.exists());
             std::fs::remove_dir_all(&work).unwrap();
         });
     }
