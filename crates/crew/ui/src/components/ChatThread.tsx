@@ -402,6 +402,8 @@ function ChatThreadView({
   const lastVisible = dotsAfter(visible);
   function workingPlaceholders(): AgentInfo[] {
     if (!streaming || !currentAgent) return [];
+    // Work another bot asked for has its own wait balloon under that run.
+    if (askedRun) return [];
     // Working keeps its own row under the lines so far. Dots on the last
     // balloon sit on text that already reads as finished, and the face
     // leaves with them. A bot that is only blocked still puts the dots on
@@ -826,6 +828,7 @@ function ChatThreadView({
           items={row.msgs}
           live={row === askedRun ? asked?.line : undefined}
           livePeer={row === askedRun ? asked?.peer : undefined}
+          self={row === askedRun ? currentAgent : null}
           agents={agents}
           selectedKind={selectedKind}
           onSelectAgent={openAgent}
@@ -2087,11 +2090,14 @@ function NoteGroup({
   highlightId = null,
   live,
   livePeer,
+  self = null,
 }: {
   items: ChatMessage[];
   /** Set while this bot works on what `livePeer` asked: the newest line it said, or "". */
   live?: string;
   livePeer?: string;
+  /** The bot doing that work, whose face the wait balloon sits beside. */
+  self?: AgentInfo | null;
   agents: AgentInfo[];
   selectedKind: Kind;
   onSelectAgent?: (id: string) => void;
@@ -2175,24 +2181,40 @@ function NoteGroup({
   // The list and the first chip stay mounted when a second bot joins, so focus
   // and an open note survive it. A room has no side chat, so its chip unfolds
   // the whole run here.
+  // While the bot works on it, its wait balloon says whose request it is, in
+  // grey with the wait dots after the words, and opens the exchange.
+  const asking =
+    live !== undefined && liveGroup ? (
+      <div className="row them incoming asked-row">
+        {self ? (
+          <Avatar
+            className="msg-avatar"
+            id={self.id}
+            name={self.name || self.id}
+            src={self.avatar}
+            shape={self.avatar_shape}
+            color={self.avatar_color}
+            status={self.status}
+            title={self.name || self.id}
+          />
+        ) : null}
+        <div className="channel-msg">
+          <button
+            type="button"
+            className="bubble incoming asked"
+            onClick={liveSide ?? undefined}
+            disabled={!liveSide}
+            title={live || undefined}
+          >
+            <WaitWords text={t("thread.askedWork", { who: liveWho })} />
+          </button>
+        </div>
+      </div>
+    ) : null;
   return (
+    <>
     <div className={"note-run" + (queued ? " queued" : "")}>
       <div className="note-run-list">{groups.map(chip)}</div>
-      {live !== undefined && liveGroup ? (
-        <button
-          type="button"
-          className="note-live"
-          onClick={liveSide ?? undefined}
-          disabled={!liveSide}
-          title={live || undefined}
-        >
-          <span className="note-live-head">
-            <span className="note-live-dot" aria-hidden="true" />
-            {t("thread.askedWork", { who: liveWho })}
-          </span>
-          {live ? <span className="note-live-line">{live}</span> : null}
-        </button>
-      ) : null}
       {!show && queued ? <QueueWait /> : null}
       {show
         ? items.map((m) =>
@@ -2227,6 +2249,22 @@ function NoteGroup({
           )
         : null}
     </div>
+    {asking}
+    </>
+  );
+}
+
+/** Words with the wait dots after them, the dots on the last word's line. */
+function WaitWords({ text }: { text: string }) {
+  const cut = text.lastIndexOf(" ") + 1;
+  return (
+    <>
+      {text.slice(0, cut)}
+      <span className="asked-end">
+        {text.slice(cut)}
+        <span className="wait-dots" aria-hidden="true" />
+      </span>
+    </>
   );
 }
 

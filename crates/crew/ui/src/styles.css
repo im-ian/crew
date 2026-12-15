@@ -2681,7 +2681,8 @@ button.msg-avatar {
 .bubble.md .code-wrap:last-child > pre {
   margin-bottom: 0;
 }
-.bubble.streaming::after {
+.bubble.streaming::after,
+.wait-dots::after {
   content: ".";
   display: inline-block;
   min-width: 1.45em;
@@ -3425,7 +3426,8 @@ button.sys-note:focus-visible {
 }
 @media (prefers-reduced-motion: reduce) {
   .queue-dots i { animation: none; opacity: 0.55; }
-  .bubble.streaming::after {
+  .bubble.streaming::after,
+  .wait-dots::after {
     animation: none;
     content: "...";
   }
@@ -4777,56 +4779,24 @@ button.choice-option:active:not(:disabled) .choice-badge {
   flex: 0 0 auto;
   padding: var(--space-8) 0;
 }
-/* Work another bot asked for, still running: who asked, and the newest line,
-   which a click opens the exchange at. */
-.note-live {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-2);
-  max-width: min(100%, 520px);
-  padding: var(--space-4) var(--space-10);
+/* Work another bot asked for, still running: the bot's wait balloon says
+   whose request it is, in grey with the wait dots after the words, and a
+   click opens the exchange. The last word keeps the dots on its line. */
+.row.them .bubble.incoming.asked {
+  display: block;
   border: 0;
-  border-radius: var(--radius-lg);
-  background: transparent;
   color: var(--muted);
   font: inherit;
-  text-align: center;
+  font-size: calc(var(--text-xl) * var(--chat-scale, 1));
+  line-height: 1.5;
+  text-align: left;
+  word-break: keep-all;
   cursor: pointer;
 }
-.note-live:hover:not(:disabled) {
-  background: var(--hover);
-}
-.note-live-head {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-6);
-  font-size: var(--text-sm);
-  font-weight: 550;
-}
-.note-live-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--working);
-  animation: note-live-pulse 1.4s ease-in-out infinite;
-}
-@keyframes note-live-pulse {
-  0%, 100% { opacity: 0.35; }
-  50% { opacity: 1; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .note-live-dot { animation: none; }
-}
-.note-live-line {
-  max-width: 100%;
-  color: var(--ink);
-  font-size: var(--text-md);
-  line-height: 1.45;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+.row.them .bubble.incoming.asked:hover:not(:disabled) { color: var(--ink); }
+.row.them .bubble.incoming.asked:disabled { cursor: default; }
+.asked-end { white-space: nowrap; }
+.asked-end .wait-dots::after { margin-left: 0.3em; }
 /* One sentence, "설계자, 개발자와 대화했어요": names and words run in a row and
    wrap to the next line, so every chip stays on screen. A chip never parts
    from the comma or particle after it. */
@@ -11982,8 +11952,8 @@ html.is-away .avatar-face,
 html.is-away .avatar-face *,
 html.is-away .group-fold-dot,
 html.is-away .bubble.streaming::after,
+html.is-away .wait-dots::after,
 html.is-away .queue-dots i,
-html.is-away .note-live-dot,
 html.is-away .spin,
 html.is-away .wait-relay i,
 html.is-away .wait-chip {
