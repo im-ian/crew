@@ -246,6 +246,15 @@ describe("styles.css", () => {
     expect(source).toMatch(/\.island-key\s*\{[^}]*margin-left:\s*6px/);
     expect(source).toMatch(/\.island-key\s*\{[^}]*background:\s*none/);
   });
+  it("keeps a drag on a bubble's words, so the padding is not a blank selected line", () => {
+    const box = source.match(/^\.bubble \{[^}]*\}/m)?.[0] ?? "";
+    expect(box).toContain("-webkit-user-select: none;");
+    expect(box).toContain("user-select: none;");
+    expect(source).toContain(
+      ".bubble :is(p, li, h1, h2, h3, h4, h5, h6, blockquote, pre, code, td, th) {\n  -webkit-user-select: text;\n  user-select: text;\n}",
+    );
+  });
+
   it("makes a bot that is out of its AI's plan translucent, and lets it come back over 0.8s", () => {
     expect(source).toMatch(/:root\s*\{[^}]*--sleep-fade:\s*0\.6;/);
     expect(source).toMatch(/html\[data-theme="light"\]\s*\{[^}]*--sleep-fade:\s*0\.72;/);

@@ -10,7 +10,7 @@ import { watchAway } from "./away";
 import { applyCodeFont, applyFont, installNerdFonts, loadCodeFont, loadFont } from "./fontPref";
 import { applyFontSize, applyLeading, applyTracking, applyWeight, loadFontSize, loadLeading, loadTracking, loadWeight } from "./fontSize";
 import { applyLocale, loadLocale } from "./i18n";
-import { blockNativeMenu } from "./nativeMenu";
+import { blockNativeMenu, installBubbleCopy } from "./nativeMenu";
 import { applyTheme, loadThemePref } from "./theme";
 import { isWeb } from "./web";
 import { loadHomeDir } from "./homeDir";
@@ -35,6 +35,7 @@ applyLeading(loadLeading());
 applyWeight(loadWeight());
 applyLocale(loadLocale());
 blockNativeMenu(document);
+installBubbleCopy(document);
 watchAway();
 installAppZoom();
 // The laptop's window tells the daemon how it shows chat; a phone follows it.
