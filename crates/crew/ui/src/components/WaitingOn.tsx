@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { resolveFace } from "../avatar";
+import { botTint } from "../botTint";
 import { useT } from "../LocaleContext";
 import type { AgentInfo } from "../types";
 import {
@@ -40,7 +41,7 @@ function nameOf(agents: readonly AgentInfo[], id: string): string {
 /** The colour a chip glows in as its bot answers: that bot's face colour. */
 function colorOf(agents: readonly AgentInfo[], id: string): string {
   const a = find(agents, id);
-  return resolveFace(id, a?.avatar_shape, a?.avatar_color).color;
+  return botTint(resolveFace(id, a?.avatar_shape, a?.avatar_color).color);
 }
 
 function reducedMotion(): boolean {

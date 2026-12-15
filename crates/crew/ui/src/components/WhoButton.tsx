@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type MouseEvent } from "react";
 import { resolveFace } from "../avatar";
+import { botTint } from "../botTint";
 import { useT } from "../LocaleContext";
 import { NAME_CLICK_MS } from "../rename";
 import type { AgentInfo } from "../types";
@@ -82,7 +83,7 @@ export function WhoButton({
   const resolved =
     color ??
     (agent
-      ? whoColor(resolveFace(agent.id, agent.avatar_shape, agent.avatar_color).color)
+      ? botTint(resolveFace(agent.id, agent.avatar_shape, agent.avatar_color).color)
       : undefined);
   const inner = (
     <>
@@ -163,7 +164,7 @@ export function WhoLabel({
   fallbackId?: string;
 }) {
   const color = agent
-    ? whoColor(resolveFace(agent.id, agent.avatar_shape, agent.avatar_color).color)
+    ? botTint(resolveFace(agent.id, agent.avatar_shape, agent.avatar_color).color)
     : undefined;
   return (
     <span
@@ -186,15 +187,4 @@ export function WhoLabel({
       <span className="who-name">{who}</span>
     </span>
   );
-}
-
-export function whoColor(hex: string): string {
-  const n = hex.replace("#", "");
-  if (n.length !== 6) return hex;
-  const r = parseInt(n.slice(0, 2), 16);
-  const g = parseInt(n.slice(2, 4), 16);
-  const b = parseInt(n.slice(4, 6), 16);
-  const l = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
-  if (l >= 0.38) return hex;
-  return `color-mix(in srgb, ${hex} 62%, white)`;
 }

@@ -30,6 +30,7 @@ import type {
   Kind,
 } from "../types";
 import { resolveFace } from "../avatar";
+import { botTint } from "../botTint";
 import { isMediaBlock, splitBubbles } from "../bubbles";
 import { chatAlbum, mediaKey, partKey, PictureAlbumProvider, proseKey } from "../pictureAlbum";
 import { messageDefinitions } from "../markdown";
@@ -145,7 +146,7 @@ import { MAX_PHOTOS, optionsHaveImages } from "../askImages";
 import { fileSrc } from "../transport";
 import { api } from "../api";
 import { isWeb } from "../web";
-import { WhoButton, WhoLabel, whoColor } from "./WhoButton";
+import { WhoButton, WhoLabel } from "./WhoButton";
 import { STICK_PX, rebuiltTop, stickMove, type StickMove } from "../stick";
 
 /** How near the top of the loaded rows a scroll asks for older ones. */
@@ -1834,7 +1835,7 @@ function IncomingView({
   flash?: boolean;
 }) {
   const color = agent
-    ? whoColor(resolveFace(agent.id, agent.avatar_shape, agent.avatar_color).color)
+    ? botTint(resolveFace(agent.id, agent.avatar_shape, agent.avatar_color).color)
     : undefined;
   const open =
     openName && onSelectAgent && agent

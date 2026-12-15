@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { resolveFace } from "../avatar";
+import { botTint } from "../botTint";
 import { splitBubbles } from "../bubbles";
 import { useT } from "../LocaleContext";
 import { useBotLabel } from "../BotLabelContext";
@@ -14,7 +15,7 @@ import { MdBody } from "./MdBody";
 import { workDir } from "../fileRef";
 import { peekAlbum, peekKey, PictureAlbumProvider } from "../pictureAlbum";
 import { SidePane } from "./SidePane";
-import { WhoButton, whoColor } from "./WhoButton";
+import { WhoButton } from "./WhoButton";
 
 type Props = {
   peerId: string;
@@ -190,7 +191,7 @@ function PeekBubble({
   flash?: boolean;
 }) {
   const color = agent
-    ? whoColor(
+    ? botTint(
         resolveFace(agent.id, agent.avatar_shape, agent.avatar_color).color,
       )
     : undefined;
