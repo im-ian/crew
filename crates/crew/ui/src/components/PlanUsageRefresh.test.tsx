@@ -82,6 +82,37 @@ describe("the usage window's refresh", () => {
     expect(document.querySelector("[role=alert]")).toBeNull();
   });
 
+  it("shows a ring on the gauge while it reads, with the window closed, and picks the window up again", async () => {
+    let answer!: (v: { usage: PlanUsage[]; failed: string[] }) => void;
+    calls.refreshPlanUsage.mockReturnValue(new Promise((r) => (answer = r)));
+    await openModal();
+    const gauge = () => host!.querySelector<HTMLButtonElement>(".plan-usage-btn")!;
+    expect(gauge().querySelector(".plan-usage-spin")).toBeNull();
+    expect(gauge().getAttribute("aria-busy")).toBe("false");
+
+    await act(async () => refreshButton().click());
+    await act(async () => document.querySelector<HTMLButtonElement>(".plan-usage-modal .primary")?.click());
+    expect(document.querySelector(".modal.open")).toBeNull();
+    expect(gauge().querySelector(".plan-usage-spin")?.getAttribute("class")).toContain("spin");
+    expect(gauge().getAttribute("aria-busy")).toBe("true");
+
+    await act(async () => gauge().click());
+    expect(document.querySelector(".modal.open")).not.toBeNull();
+    expect(refreshButton().disabled).toBe(true);
+    expect(refreshButton().getAttribute("aria-label")).toBe("사용량을 읽는 중");
+
+    await act(async () => answer({ usage: [reading("claude", 55), reading("codex", 20)], failed: [] }));
+    expect(gauge().querySelector(".plan-usage-spin")).toBeNull();
+    expect(refreshButton().disabled).toBe(false);
+  });
+
+  it("takes the ring off when the refresh fails", async () => {
+    calls.refreshPlanUsage.mockRejectedValue(new Error("daemon"));
+    await openModal();
+    await act(async () => refreshButton().click());
+    expect(host!.querySelector(".plan-usage-spin")).toBeNull();
+  });
+
   it("keeps the last numbers and says which CLI it could not read", async () => {
     calls.refreshPlanUsage.mockResolvedValue({ usage: [reading("claude", 10), reading("codex", 20)], failed: ["codex"] });
     await openModal();

@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { useLocale } from "../LocaleContext";
 import { api } from "../api";
 import type { MessageKey, TFn } from "../i18n";
-import { Gauge, RotateCw } from "../icons";
+import { Gauge, LoaderCircle, RotateCw } from "../icons";
 import {
   agoLabel,
   anyWarn,
@@ -118,6 +118,7 @@ export function PlanUsageButton({ agents }: { agents: AgentInfo[] }) {
         className="icon-btn plan-usage-btn"
         aria-label={t("usage.button")}
         aria-haspopup="dialog"
+        aria-busy={refreshing}
         onMouseEnter={show}
         onMouseLeave={later}
         onFocus={show}
@@ -130,6 +131,8 @@ export function PlanUsageButton({ agents }: { agents: AgentInfo[] }) {
       >
         <Gauge />
         {anyWarn(rows) ? <span className="plan-usage-dot" aria-hidden="true" /> : null}
+        {/* The reading goes on with the window closed: a ring in the corner the dot is not in. */}
+        {refreshing ? <LoaderCircle className="spin plan-usage-spin" size={9} aria-hidden="true" /> : null}
       </button>
       {hover && !open && rect
         ? createPortal(

@@ -544,6 +544,19 @@ html.peek-resizing * {
   border-radius: 50%;
   background: var(--blocked);
 }
+/* A ring in the lower corner while the usage is being read: the dot is in the upper one. */
+.plan-usage-spin {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  box-sizing: border-box;
+  width: 13px;
+  height: 13px;
+  padding: 2px;
+  border-radius: 50%;
+  background: inherit;
+  color: var(--working);
+}
 .plan-usage-pop {
   position: fixed;
   z-index: 30;
