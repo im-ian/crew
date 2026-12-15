@@ -4136,6 +4136,14 @@ button.choice-option.is-on:hover:not(:disabled) {
   right: var(--space-8);
   bottom: calc(var(--space-10) + 1px);
 }
+/* The + on a long box sits inside it, above the character count. */
+.choice-typed.is-long > textarea {
+  padding-right: calc(var(--space-12) + var(--attach-d) + var(--attach-gap));
+}
+.choice-typed.is-long > .choice-attach {
+  right: var(--space-8);
+  bottom: calc(var(--text-xs) * 1.5 + var(--space-8));
+}
 .choice-typed:focus-within > .choice-attach {
   opacity: 1;
   transform: none;

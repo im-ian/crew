@@ -67,6 +67,7 @@ import {
   marksRequired,
   missingOf,
   type Need,
+  freeField,
   questionDone,
   readChoiceDraft,
   shortLabels,
@@ -2764,7 +2765,8 @@ function QuestionCard({
       const o = options[got.pick];
       if (o) toggle(frontQ, o.id, !!q?.multi);
     } else if ("other" in got) {
-      const box = [...(cardRef.current?.querySelectorAll<HTMLElement>(".choice-other-input[contenteditable='true']") || [])].find(
+      const typed = ".choice-other-input[contenteditable='true'], .choice-free [contenteditable='true'], .choice-free textarea";
+      const box = [...(cardRef.current?.querySelectorAll<HTMLElement>(typed) || [])].find(
         (el) => !el.closest("[inert]"),
       );
       box?.focus();
@@ -3500,7 +3502,10 @@ function QuestionCard({
     const cmp = open ? compareRows(q) : null;
     // While open, an answer takes files, unless something on it is secret.
     const fileOk = open && !!onAnswer && takesFiles(q);
-    const lastField = (q.options || []).length ? -1 : fields.length - 1;
+    // Where the + sits: on the box that takes the user's words, when it is not
+    // the typed-answer row.
+    const free = freeField(q);
+    const lastField = (q.options || []).length ? free : fields.length - 1;
     // Closing ends the whole card, so it sits once: on the first
     // question, or on the one in front of the stack. A stack keeps it up
     // here even with text boxes, since its foot holds Back and Next.
@@ -3592,99 +3597,6 @@ function QuestionCard({
             ) : null}
           </div>
         ) : null}
-        {showFields ? (
-          <div className="choice-fields">
-            {shownFields.map(({ f, fi }) => {
-              const id = `${card.id}-${qi}-${f.id || fi}`;
-              // A typed field (a day, a time, a number…) draws its own control; answered, it reads in words.
-              const need = qNeeds.includes(fi);
-              const mark = open ? <RequiredMark optional={fieldOptional(q, f)} mixed={mixed} /> : null;
-              const blankRequired =
-                !open && card.state === "answered" && !(fieldValues[fi] || "").trim() && !fieldOptional(q, f);
-              if (blankRequired) {
-                return (
-                  <div className="choice-field" key={f.id || fi}>
-                    <span className="choice-field-label">{f.label}</span>
-                    <span className="choice-answered-value is-none">{t("thread.choiceNoAnswer")}</span>
-                  </div>
-                );
-              }
-              if (drawsKind(f)) {
-                const labelId = `${id}-label`;
-                return (
-                  <div className={"choice-field" + (need ? " is-need" : "")} data-need={need || undefined} key={f.id || fi}>
-                    <span className="choice-field-label" id={labelId}>
-                      {f.label}
-                      {mark}
-                    </span>
-                    {open && onAnswer ? (
-                      <AnswerField
-                        field={f}
-                        value={fieldValues[fi] || ""}
-                        labelId={labelId}
-                        onChange={(next) => setField(qi, fi, next)}
-                        onEnter={enter}
-                        agents={agents}
-                        groups={labelGroups}
-                        onOpenFile={showFile}
-                      />
-                    ) : (
-                      <span className="choice-answered-value">{readAnswer(f, fieldValues[fi] || "", locale)}</span>
-                    )}
-                    {need ? needLine("thread.choiceNeedFill") : null}
-                  </div>
-                );
-              }
-              return (
-                <label
-                  className={"choice-field" + (need ? " is-need" : "")}
-                  data-need={need || undefined}
-                  key={f.id || fi}
-                  htmlFor={id}
-                  onClick={(e) => focusField(e.currentTarget, e.target)}
-                >
-                  <span className="choice-field-label">
-                    {f.label}
-                    {mark}
-                  </span>
-                  {f.secret ? (
-                    <input
-                      id={id}
-                      className="textin choice-input"
-                      type="password"
-                      value={fieldValues[fi] || ""}
-                      disabled={!open || !onAnswer}
-                      autoComplete="off"
-                      onChange={(e) => setField(qi, fi, e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key !== "Enter" || e.nativeEvent.isComposing) {
-                          return;
-                        }
-                        e.preventDefault();
-                        enter();
-                      }}
-                    />
-                  ) : (
-                    <span className={"choice-typed" + (fileOk && fi === lastField ? " has-attach" : "")}>
-                      <MentionField
-                        id={id}
-                        className="textin choice-input"
-                        value={fieldValues[fi] || ""}
-                        disabled={!open || !onAnswer}
-                        agents={agents}
-                        skip={asker}
-                        onChange={(next) => setField(qi, fi, next)}
-                        onEnter={enter}
-                      />
-                      {fileOk && fi === lastField ? attachButton(qi) : null}
-                    </span>
-                  )}
-                  {need ? needLine("thread.choiceNeedFill") : null}
-                </label>
-              );
-            })}
-          </div>
-        ) : null}
         {showList && open && !thumbs && !cmp && (q.options || []).length > SEARCH_OVER ? (
           <div className={"choice-combo" + (needPick ? " is-need" : "")} data-need={needPick || undefined}>
             <OptionPick
@@ -3757,7 +3669,7 @@ function QuestionCard({
                 </button>
               );
             })}
-            {open || other.trim() ? (
+            {(open && free < 0) || other.trim() ? (
               // A div, not a label. The line is a contenteditable, so a label
               // would take the + button as its control and open the file
               // picker on any click in the row.
@@ -3843,6 +3755,108 @@ function QuestionCard({
           <p className="choice-no-answer">{t("thread.choiceNoAnswer")}</p>
         ) : null}
         {needPick ? needLine("thread.choiceNeedPick") : null}
+        {showFields ? (
+          <div className="choice-fields">
+            {shownFields.map(({ f, fi }) => {
+              const id = `${card.id}-${qi}-${f.id || fi}`;
+              // A typed field (a day, a time, a number…) draws its own control; answered, it reads in words.
+              const need = qNeeds.includes(fi);
+              const mark = open ? <RequiredMark optional={fieldOptional(q, f)} mixed={mixed} /> : null;
+              const blankRequired =
+                !open && card.state === "answered" && !(fieldValues[fi] || "").trim() && !fieldOptional(q, f);
+              if (blankRequired) {
+                return (
+                  <div className="choice-field" key={f.id || fi}>
+                    <span className="choice-field-label">{f.label}</span>
+                    <span className="choice-answered-value is-none">{t("thread.choiceNoAnswer")}</span>
+                  </div>
+                );
+              }
+              if (drawsKind(f)) {
+                const labelId = `${id}-label`;
+                const attach = open && onAnswer && fileOk && fi === lastField;
+                const control = (
+                  <AnswerField
+                    field={f}
+                    value={fieldValues[fi] || ""}
+                    labelId={labelId}
+                    onChange={(next) => setField(qi, fi, next)}
+                    onEnter={enter}
+                    agents={agents}
+                    groups={labelGroups}
+                    onOpenFile={showFile}
+                  />
+                );
+                return (
+                  <div className={"choice-field" + (need ? " is-need" : "") + (fi === free ? " choice-free" : "")} data-need={need || undefined} key={f.id || fi}>
+                    <span className="choice-field-label" id={labelId}>
+                      {f.label}
+                      {mark}
+                    </span>
+                    {attach ? (
+                      <span className="choice-typed is-long has-attach">
+                        {control}
+                        {attachButton(qi)}
+                      </span>
+                    ) : open && onAnswer ? (
+                      control
+                    ) : (
+                      <span className="choice-answered-value">{readAnswer(f, fieldValues[fi] || "", locale)}</span>
+                    )}
+                    {need ? needLine("thread.choiceNeedFill") : null}
+                  </div>
+                );
+              }
+              return (
+                <label
+                  className={"choice-field" + (need ? " is-need" : "") + (fi === free ? " choice-free" : "")}
+                  data-need={need || undefined}
+                  key={f.id || fi}
+                  htmlFor={id}
+                  onClick={(e) => focusField(e.currentTarget, e.target)}
+                >
+                  <span className="choice-field-label">
+                    {f.label}
+                    {mark}
+                  </span>
+                  {f.secret ? (
+                    <input
+                      id={id}
+                      className="textin choice-input"
+                      type="password"
+                      value={fieldValues[fi] || ""}
+                      disabled={!open || !onAnswer}
+                      autoComplete="off"
+                      onChange={(e) => setField(qi, fi, e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key !== "Enter" || e.nativeEvent.isComposing) {
+                          return;
+                        }
+                        e.preventDefault();
+                        enter();
+                      }}
+                    />
+                  ) : (
+                    <span className={"choice-typed" + (fileOk && fi === lastField ? " has-attach" : "")}>
+                      <MentionField
+                        id={id}
+                        className="textin choice-input"
+                        value={fieldValues[fi] || ""}
+                        disabled={!open || !onAnswer}
+                        agents={agents}
+                        skip={asker}
+                        onChange={(next) => setField(qi, fi, next)}
+                        onEnter={enter}
+                      />
+                      {fileOk && fi === lastField ? attachButton(qi) : null}
+                    </span>
+                  )}
+                  {need ? needLine("thread.choiceNeedFill") : null}
+                </label>
+              );
+            })}
+          </div>
+        ) : null}
         {open && (files[qi] || []).length ? (
           <div className="choice-files">
             {files[qi].some((f) => f.image) ? (
