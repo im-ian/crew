@@ -2693,17 +2693,16 @@ button.msg-avatar {
   animation: wait-dots 1.4s infinite;
 }
 /* While the bot's CLI folds the conversation, the wait dots' balloon says
-   so in grey: the same dots, moving the same way, with the words beside
-   them. The dots keep their width, so the words do not shift as they run. */
+   so in grey: the words, then the same dots moving the same way. */
 .bubble.streaming.compacting {
   display: flex;
   align-items: baseline;
-  gap: 0.1em;
+  gap: 0.3em;
 }
 .bubble.streaming.compacting,
 .bubble.streaming.compacting * { color: var(--muted); }
 .bubble.streaming.compacting > * { margin: 0; }
-.bubble.streaming.compacting::after { order: -1; margin-left: 0; }
+.bubble.streaming.compacting::after { margin-left: 0; }
 @keyframes wait-dots {
   0%, 20% { content: "."; }
   40% { content: ".."; }
