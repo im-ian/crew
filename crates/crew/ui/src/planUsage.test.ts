@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { PlanUsageDetail, PlanUsageRows } from "./components/PlanUsageBar";
 import { interpolate } from "./i18n";
 import { KO } from "./locales";
-import { untilLabel, usageClis, usageColumns, usageRows, windowName } from "./planUsage";
+import { peakPercent, untilLabel, usageClis, usageColumns, usageRows, windowName } from "./planUsage";
 import type { AgentInfo } from "./types";
 
 const t = (key: keyof typeof KO, vars?: Record<string, string | number>) => interpolate(KO[key], vars);
@@ -52,6 +52,23 @@ describe("plan usage", () => {
     expect(html).not.toContain("—");
     const detail = renderToStaticMarkup(createElement(PlanUsageDetail, { rows, now: NOW, t, locale: "ko" }));
     expect(detail).toContain("99% 사용");
+  });
+
+  it("takes the fullest window of every plan for the bar, and none when nothing is left to read", () => {
+    const rows = usageRows(
+      [
+        { cli: "claude", windows: [w(37.4, H5), w(55, WEEK)] },
+        { cli: "codex", windows: [w(71.6, WEEK)] },
+        { cli: "grok", windows: [w(99, WEEK, NOW / 1000 - 60)] },
+      ],
+      NOW,
+      t,
+    );
+    // Grok's 99% started over since it was read, so Codex's 72% is the highest.
+    expect(peakPercent(rows)).toBe(72);
+    expect(peakPercent(usageRows([{ cli: "claude", windows: [w(0, WEEK)] }], NOW, t))).toBe(0);
+    expect(peakPercent(usageRows([{ cli: "grok", windows: [w(99, WEEK, NOW / 1000 - 60)] }], NOW, t))).toBeNull();
+    expect(peakPercent([])).toBeNull();
   });
 
   it("keeps only the weekly column when no plan has a five-hour cap", () => {
