@@ -220,8 +220,8 @@ describe("a file that is gone from the archive", () => {
 
     click(drop()!);
     const dialog = () => document.querySelector(".dialog");
-    expect(dialog()?.textContent).toContain("없어진 항목을 목록에서 지울까요?");
-    expect(dialog()?.textContent).toContain("파일이 없는 항목 2개를 보관함에서 빼요. 대화는 그대로 남아요.");
+    expect(dialog()?.textContent).toContain("파일이 제거된 항목 2개를 보관함에서 지울까요?");
+    expect(dialog()?.textContent).toContain("제거된 보관함 목록은 복구할 수 없어요.");
     click(dialog()!.querySelector(".ghost")!);
     expect(document.querySelector(".dialog")).toBeNull();
     expect(row("notes.md")).not.toBeUndefined();

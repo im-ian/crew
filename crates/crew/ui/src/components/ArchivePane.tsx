@@ -409,8 +409,8 @@ export function ArchivePane({
         <MediaPreview key={preview.gen} shots={preview.shots} start={preview.start} onClose={() => setPreview(null)} />
       ) : null}
       {askDrop ? (
-        <Modal open title={t("archive.dropGone.title")} onClose={() => setAskDrop(false)} closeButton={false}>
-          <p>{t("archive.dropGone.body", { n: String(goneItems.length) })}</p>
+        <Modal open title={t("archive.dropGone.title", { n: String(goneItems.length) })} onClose={() => setAskDrop(false)} closeButton={false}>
+          <p>{t("archive.dropGone.body")}</p>
           <div className="actions spread">
             <button type="button" className="ghost" onClick={() => setAskDrop(false)}>
               {t("common.cancel")}
