@@ -232,12 +232,16 @@ pub(crate) fn actionable(path: &str) -> Result<PathBuf, String> {
     Ok(entry)
 }
 
+/// What `trash` answers for a locked file. The app reads these words to say it
+/// in the user's language (`LOCKED_FILE` in `ui/src/fileMenu.ts`).
+const LOCKED: &str = "this file is locked";
+
 /// Moves the file at `path` to the Trash, from which the user can put it back.
 /// One the user locked stays where it is.
 pub(crate) fn trash(path: &str) -> Result<(), String> {
     let entry = actionable(path)?;
     if crate::file_locks::holds(&crate::paths::home_dir(), &entry)? {
-        return Err("this file is locked; unlock it to move it to the Trash".into());
+        return Err(LOCKED.into());
     }
     move_to_trash(&entry).map(|_| ())
 }
@@ -581,7 +585,7 @@ mod tests {
             let kept = uploads.join("kept.txt");
             std::fs::write(&kept, "k").unwrap();
             crate::file_locks::set(&text(&kept), true).unwrap();
-            assert!(trash(&text(&kept)).unwrap_err().contains("locked"));
+            assert_eq!(trash(&text(&kept)).unwrap_err(), LOCKED);
             assert!(kept.exists());
             std::os::unix::fs::symlink(&kept, &link).unwrap();
             trash(&text(&link)).unwrap();

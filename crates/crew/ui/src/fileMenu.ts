@@ -6,6 +6,9 @@ import type { TFn } from "./i18n";
 /** Told when a file went to the Trash, with its path, so a list can strike it. */
 export const FILE_TRASHED = "crew-file-trashed";
 
+/** What the daemon answers to the Trash of a locked file (`LOCKED` in `files.rs`). */
+export const LOCKED_FILE = "this file is locked";
+
 /**
  * Marks an element as a file: a right click or a held finger on it opens the
  * file menu (`FileMenu`). `base` and `rel` are how a bot wrote a relative path.
