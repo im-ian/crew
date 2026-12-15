@@ -12092,8 +12092,9 @@ textarea.answer-long {
   .draw-foot { justify-content: flex-end; padding-bottom: calc(var(--space-10) + env(safe-area-inset-bottom)); }
 }
 
-/* Nobody is looking (away.ts): the loops hold their frame. Motion that plays once
-   is left to run, or what arrives meanwhile would stay unseen. */
+/* The page is hidden (away.ts): the loops hold their frame. Motion that plays once
+   is left to run, or what arrives meanwhile would stay unseen. A window that only
+   lost focus is not hidden, and keeps moving. */
 html.is-away .avatar *,
 html.is-away .avatar *::before,
 html.is-away .avatar-face,

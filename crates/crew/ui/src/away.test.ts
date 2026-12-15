@@ -5,24 +5,27 @@ import { isAway, watchAway } from "./away";
 describe("watchAway", () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it("marks the page while it is hidden or not in front, and clears the mark after", () => {
+  it("marks the page only while it is hidden, and clears the mark after", () => {
     const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
     const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
     const stop = watchAway();
     expect(isAway()).toBe(false);
 
+    // Another app in front, this window still on screen: its loops keep going.
     focus.mockReturnValue(false);
     window.dispatchEvent(new Event("blur"));
-    expect(isAway()).toBe(true);
-
-    focus.mockReturnValue(true);
-    window.dispatchEvent(new Event("focus"));
     expect(isAway()).toBe(false);
 
     hidden.mockReturnValue(true);
     document.dispatchEvent(new Event("visibilitychange"));
     expect(isAway()).toBe(true);
 
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(isAway()).toBe(false);
+
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
     stop();
     expect(isAway()).toBe(false);
   });
