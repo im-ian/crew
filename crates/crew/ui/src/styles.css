@@ -5405,8 +5405,10 @@ html:has(.img-preview.has-composer) :is(.mention-menu, .plus-menu) {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
+/* nowrap drops a leading space, so the gap around · is margin, not a character. */
 .img-preview-count::before {
-  content: " · ";
+  content: "·";
+  margin-inline: 0.25em;
 }
 /* The picture's room: what is left between the tools and the name. It
    measures itself, so a taller chat bar shrinks the picture and the aspect

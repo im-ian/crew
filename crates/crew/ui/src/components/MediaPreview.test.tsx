@@ -315,6 +315,16 @@ describe("the picture preview", () => {
     expect(document.querySelector(".img-preview-count")?.textContent).toBe("2 / 2");
   });
 
+  it("keeps a gap on both sides of the count dot, since a leading space would collapse", () => {
+    const css = readFileSync(`${process.cwd()}/src/styles.css`, "utf8");
+    const at = css.indexOf(".img-preview-count::before {");
+    expect(at).toBeGreaterThan(-1);
+    const rule = css.slice(at, css.indexOf("}", at));
+    expect(rule).toContain('content: "·"');
+    expect(rule).toContain("margin-inline: 0.25em;");
+    expect(rule).not.toContain('" ·');
+  });
+
   it("leaves the place out for one picture, and for pictures that have no name", () => {
     mount(<MediaPreview shots={[shot]} start={0} onClose={() => {}} />);
     expect(document.querySelector(".img-preview-name")?.textContent).toBe("a.png");
