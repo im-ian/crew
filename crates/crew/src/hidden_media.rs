@@ -20,7 +20,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
-use crate::ask_images::{self, CacheStats};
+use crate::ask_images;
 
 /// The largest picture or video copied out of a hidden folder.
 pub const MAX_BYTES: u64 = 50 * 1024 * 1024;
@@ -327,24 +327,6 @@ fn copy_into(file: &mut fs::File, len: u64, cache: &Path, dest: &Path) -> std::i
     res
 }
 
-/// What the copies take.
-pub fn cache_stats() -> CacheStats {
-    let mut files = Vec::new();
-    ask_images::walk(&dir(), &mut files);
-    let mut s = CacheStats::default();
-    for (_, len, _) in files {
-        s.bytes += len;
-        s.files += 1;
-    }
-    s
-}
-
-/// Remove the copies, or only those not shown for `older_than_days`. Any of
-/// them is made again the next time a chat shows its picture, so none is kept.
-pub fn purge(older_than_days: Option<u32>) -> CacheStats {
-    ask_images::purge_in(&dir(), &Default::default(), older_than_days, SystemTime::now())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -469,11 +451,8 @@ mod tests {
             put(&other, PNG);
             assert_ne!(shown_path(&other).unwrap(), second);
             assert_eq!(copies(&cache).len(), 2);
-            let stats = cache_stats();
-            assert_eq!((stats.files, stats.bytes), (2, (bigger.len() + PNG.len()) as u64));
-            let gone = purge(None);
-            assert_eq!((gone.removed_files, gone.files), (2, 0));
-            // Cleared, it is made again on the next ask.
+            // Cleared in Settings, it is made again on the next ask.
+            fs::remove_dir_all(dir()).unwrap();
             assert!(shown_path(&src).unwrap().exists());
         });
     }

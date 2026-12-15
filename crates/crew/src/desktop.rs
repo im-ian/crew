@@ -1684,34 +1684,22 @@ pub(crate) fn media_paths(paths: Vec<String>) -> Vec<crate::hidden_media::MediaP
         .collect()
 }
 
-/// How much the copies of pictures and videos from hidden folders take, after
-/// removing them when `purge` (only ones not shown for `older_than_days`, when
-/// given). A chat makes a copy again when it shows the picture.
+/// What Crew keeps under `uploads`, after clearing when `purge`: the card
+/// named or all of them, and files chats still show only when `used`.
 #[tauri::command(async)]
-pub(crate) fn hidden_media_cache(
+pub(crate) fn storage_files(
     purge: bool,
+    card: Option<String>,
+    used: bool,
     older_than_days: Option<u32>,
-) -> crate::protocol::AskImageCache {
-    if purge {
-        crate::hidden_media::purge(older_than_days)
-    } else {
-        crate::hidden_media::cache_stats()
-    }
-}
-
-/// How much the pictures of question cards take, after removing those of
-/// cards no longer waiting when `purge` (only ones older than
-/// `older_than_days`, when given).
-#[tauri::command(async)]
-pub(crate) fn ask_image_cache(
-    purge: bool,
-    older_than_days: Option<u32>,
-) -> Result<crate::protocol::AskImageCache, String> {
-    match client::rpc(Request::AskImageCache {
+) -> Result<crate::protocol::StorageReport, String> {
+    match client::rpc(Request::Storage {
         purge,
+        card,
+        used,
         older_than_days,
     }) {
-        Ok(Event::AskImageCache { cache }) => Ok(cache),
+        Ok(Event::Storage { report }) => Ok(report),
         Ok(Event::Error { message }) => Err(message),
         Ok(_) => Err("unexpected daemon response".into()),
         Err(err) => Err(err.to_string()),
@@ -2186,8 +2174,7 @@ pub fn run() -> anyhow::Result<()> {
             path_kinds,
             file_states,
             media_paths,
-            hidden_media_cache,
-            ask_image_cache,
+            storage_files,
             link_states,
             get_pins,
             set_pin,

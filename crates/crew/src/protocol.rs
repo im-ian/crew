@@ -158,9 +158,15 @@ pub enum Request {
         #[serde(default)]
         base: Option<String>,
     },
-    AskImageCache {
+    /// What Crew keeps under `uploads`, after clearing when `purge`: one card
+    /// or all, and files chats still show only when `used`.
+    Storage {
         #[serde(default)]
         purge: bool,
+        #[serde(default)]
+        card: Option<String>,
+        #[serde(default)]
+        used: bool,
         #[serde(default)]
         older_than_days: Option<u32>,
     },
@@ -661,8 +667,8 @@ pub enum Event {
         stdout: String,
         stderr: String,
     },
-    AskImageCache {
-        cache: AskImageCache,
+    Storage {
+        report: StorageReport,
     },
     Located {
         located: crate::locate::Located,
@@ -1057,18 +1063,29 @@ pub struct ChoiceImage {
     pub size: Option<u64>,
 }
 
-/// The pictures question cards keep under `uploads/asks`.
+/// One card of Settings › Storage.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AskImageCache {
+pub struct StorageCard {
+    pub id: String,
     pub bytes: u64,
     pub files: u64,
-    /// Kept by a card still waiting for an answer.
-    pub open_bytes: u64,
-    pub open_files: u64,
+    /// What may be cleared now and no chat shows.
+    pub unused_files: u64,
+    pub unused_bytes: u64,
+    /// What may be cleared now although a chat shows it.
+    pub used_files: u64,
+    pub used_bytes: u64,
+    /// Kept for being under a day old.
+    pub recent_files: u64,
+    /// Kept by a question or a send still waiting.
+    pub locked_files: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StorageReport {
+    pub cards: Vec<StorageCard>,
     /// What a clean-up just removed.
-    #[serde(default)]
     pub removed_files: u64,
-    #[serde(default)]
     pub removed_bytes: u64,
 }
 

@@ -225,12 +225,6 @@
           "markdownDescription": "Enables the archive_group command without any pre-configured scope."
         },
         {
-          "description": "Enables the ask_image_cache command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-ask-image-cache",
-          "markdownDescription": "Enables the ask_image_cache command without any pre-configured scope."
-        },
-        {
           "description": "Enables the cancel_held command without any pre-configured scope.",
           "type": "string",
           "const": "allow-cancel-held",
@@ -415,12 +409,6 @@
           "type": "string",
           "const": "allow-hand-off-choice",
           "markdownDescription": "Enables the hand_off_choice command without any pre-configured scope."
-        },
-        {
-          "description": "Enables the hidden_media_cache command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-hidden-media-cache",
-          "markdownDescription": "Enables the hidden_media_cache command without any pre-configured scope."
         },
         {
           "description": "Enables the hold_message command without any pre-configured scope.",
@@ -927,6 +915,12 @@
           "markdownDescription": "Enables the stop_agent command without any pre-configured scope."
         },
         {
+          "description": "Enables the storage_files command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-storage-files",
+          "markdownDescription": "Enables the storage_files command without any pre-configured scope."
+        },
+        {
           "description": "Enables the take_pending_focus command without any pre-configured scope.",
           "type": "string",
           "const": "allow-take-pending-focus",
@@ -1009,12 +1003,6 @@
           "type": "string",
           "const": "deny-archive-group",
           "markdownDescription": "Denies the archive_group command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the ask_image_cache command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-ask-image-cache",
-          "markdownDescription": "Denies the ask_image_cache command without any pre-configured scope."
         },
         {
           "description": "Denies the cancel_held command without any pre-configured scope.",
@@ -1201,12 +1189,6 @@
           "type": "string",
           "const": "deny-hand-off-choice",
           "markdownDescription": "Denies the hand_off_choice command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the hidden_media_cache command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-hidden-media-cache",
-          "markdownDescription": "Denies the hidden_media_cache command without any pre-configured scope."
         },
         {
           "description": "Denies the hold_message command without any pre-configured scope.",
@@ -1711,6 +1693,12 @@
           "type": "string",
           "const": "deny-stop-agent",
           "markdownDescription": "Denies the stop_agent command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the storage_files command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-storage-files",
+          "markdownDescription": "Denies the storage_files command without any pre-configured scope."
         },
         {
           "description": "Denies the take_pending_focus command without any pre-configured scope.",

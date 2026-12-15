@@ -331,14 +331,29 @@ export type ChoiceOption = {
 /** One row of an option's comparison: a key such as 비용, and its value. */
 export type OptionField = { key: string; value: string };
 
-/** What the pictures of question cards take (Settings › Chat). */
-export type AskImageCache = {
+export type StorageCardId = "images" | "cards" | "attached" | "other";
+
+/**
+ * One card of Settings › Storage. `unused` can be deleted now; `used` are in a
+ * chat and go only when asked. `recent` (under a day old) and `locked`
+ * (waiting questions, unsent messages) always stay.
+ */
+export type StorageCard = {
+  id: StorageCardId;
   bytes: number;
   files: number;
-  open_bytes: number;
-  open_files: number;
-  removed_files?: number;
-  removed_bytes?: number;
+  unused_files: number;
+  unused_bytes: number;
+  used_files: number;
+  used_bytes: number;
+  recent_files: number;
+  locked_files: number;
+};
+
+export type StorageReport = {
+  cards: StorageCard[];
+  removed_files: number;
+  removed_bytes: number;
 };
 
 export type ChoiceField = {

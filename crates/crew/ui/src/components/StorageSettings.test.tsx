@@ -5,7 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { translate } from "../i18n";
-import type { AskImageCache } from "../types";
+import type { StorageCard, StorageReport } from "../types";
 
 vi.mock("../LocaleContext", () => {
   const t = (key: Parameters<typeof translate>[1], vars?: Parameters<typeof translate>[2]) =>
@@ -14,18 +14,24 @@ vi.mock("../LocaleContext", () => {
 });
 
 const MB = 1024 * 1024;
-const stats = (s: Partial<AskImageCache>): AskImageCache => ({ bytes: 0, files: 0, open_bytes: 0, open_files: 0, ...s });
-const askImageCache = vi.fn(async (purge: boolean, _days: number | null) =>
-  purge ? stats({ bytes: 2 * MB, files: 2, open_bytes: 2 * MB, open_files: 2, removed_files: 3, removed_bytes: 3 * MB }) : stats({ bytes: 5 * MB, files: 5, open_bytes: 2 * MB, open_files: 2 }),
-);
-const hiddenMediaCache = vi.fn(async (purge: boolean, _days: number | null) =>
-  purge ? stats({ removed_files: 4, removed_bytes: 12 * MB }) : stats({ bytes: 12 * MB, files: 4 }),
+const card = (id: StorageCard["id"], c: Partial<StorageCard> = {}): StorageCard => ({
+  id, bytes: 0, files: 0, unused_files: 0, unused_bytes: 0, used_files: 0, used_bytes: 0, recent_files: 0, locked_files: 0, ...c,
+});
+const report: StorageReport = {
+  cards: [
+    card("images", { bytes: 29 * MB, files: 94, unused_files: 3, unused_bytes: 2 * MB, used_files: 73, used_bytes: 26 * MB, recent_files: 18 }),
+    card("cards", { bytes: 8 * MB, files: 62, unused_files: 1, unused_bytes: MB, used_files: 40, used_bytes: 6 * MB }),
+    card("attached", { bytes: MB, files: 3, used_files: 3, used_bytes: MB }),
+    card("other"),
+  ],
+  removed_files: 0,
+  removed_bytes: 0,
+};
+const storageFiles = vi.fn(async (purge: boolean, _card: string | null, _used: boolean, _days: number | null) =>
+  purge ? { ...report, removed_files: 3, removed_bytes: 2 * MB } : report,
 );
 vi.mock("../api", () => ({
-  api: {
-    askImageCache: (p: boolean, d: number | null) => askImageCache(p, d),
-    hiddenMediaCache: (p: boolean, d: number | null) => hiddenMediaCache(p, d),
-  },
+  api: { storageFiles: (p: boolean, c: string | null, u: boolean, d: number | null) => storageFiles(p, c, u, d) },
   errMsg: (e: unknown) => String(e),
 }));
 
@@ -46,53 +52,59 @@ async function mount() {
   return host;
 }
 
-const row = (id: string) => host!.querySelector<HTMLElement>(`[data-cache="${id}"]`)!;
+const tile = (id: string) => host!.querySelector<HTMLElement>(`li[data-card="${id}"]`)!;
+const button = (text: string, within: ParentNode = document.body) =>
+  Array.from(within.querySelectorAll("button")).find((b) => b.textContent === text)!;
+const click = (el: Element) => act(async () => (el as HTMLElement).click());
 
 afterEach(() => {
   act(() => root?.unmount());
   host?.remove();
-  askImageCache.mockClear();
-  hiddenMediaCache.mockClear();
+  storageFiles.mockClear();
 });
 
 describe("Settings › Storage", () => {
-  it("lists each of Crew's stores with what it takes", async () => {
+  it("shows the total and a card for each kind of file", async () => {
     await mount();
-    const ask = row("asks");
-    expect(ask.querySelector(".field")?.textContent).toBe("질문 첨부");
-    expect(ask.querySelector(".ask-image-size")?.textContent).toBe("5.0 MB · 5개");
-    expect(ask.textContent).toContain("답을 기다리는 카드의 2개(2.0 MB)는 지우지 않아요.");
-    const copies = row("hidden-media");
-    expect(copies.querySelector(".field")?.textContent).toBe("숨김 폴더 이미지 사본");
-    expect(copies.querySelector(".ask-image-size")?.textContent).toBe("12 MB · 4개");
-    expect(copies.textContent).toContain("지워도 대화에서 다시 보면 새로 만들어요.");
-    const options = Array.from(copies.querySelectorAll("option")).map((o) => o.textContent);
-    expect(options).toEqual(["전부", "30일 지난 것만"]);
-    expect(askImageCache).toHaveBeenCalledWith(false, null);
-    expect(hiddenMediaCache).toHaveBeenCalledWith(false, null);
+    expect(host!.querySelector(".storage-total")!.textContent).toBe("38 MBCrew가 보관한 파일 159개");
+    expect(tile("images").textContent).toContain("미사용 파일 3개 · 2.0 MB");
+    expect(tile("attached").textContent).toContain("지울 미사용 파일이 없어요.");
+    expect(host!.querySelector(".storage-all")!.textContent).toBe("미사용 파일 4개 모두 지우기");
+    expect(storageFiles).toHaveBeenCalledWith(false, null, false, null);
   });
 
-  it("clears one store, all of it or only what is older than 30 days", async () => {
+  it("deletes one card's unused files, or all of them", async () => {
     await mount();
-    const copies = row("hidden-media");
-    const button = copies.querySelector("button")!;
-    await act(async () => button.click());
-    expect(hiddenMediaCache).toHaveBeenLastCalledWith(true, null);
-    expect(askImageCache).not.toHaveBeenCalledWith(true, expect.anything());
-    expect(copies.textContent).toContain("4개(12 MB)를 지웠어요.");
-    expect(copies.querySelector(".ask-image-size")?.textContent).toBe("저장된 사본이 없어요.");
-    expect(button.disabled).toBe(true);
+    await click(button("지우기", tile("cards")));
+    expect(storageFiles).toHaveBeenLastCalledWith(true, "cards", false, null);
+    expect(host!.textContent).toContain("3개(2.0 MB)를 지웠어요.");
+    await click(button("미사용 파일 4개 모두 지우기"));
+    expect(storageFiles).toHaveBeenLastCalledWith(true, null, false, null);
+  });
 
-    const ask = row("asks");
-    const select = ask.querySelector("select")!;
-    await act(async () => {
-      select.value = "old";
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    await act(async () => ask.querySelector("button")!.click());
-    expect(askImageCache).toHaveBeenLastCalledWith(true, 30);
-    expect(ask.textContent).toContain("3개(3.0 MB)를 지웠어요.");
-    // Only the pictures of cards still waiting are left: nothing to clear.
-    expect(ask.querySelector("button")!.disabled).toBe(true);
+  it("keeps the age chosen for what it deletes", async () => {
+    await mount();
+    await click(button("30일 지난 파일"));
+    expect(storageFiles).toHaveBeenLastCalledWith(false, null, false, 30);
+    await click(button("미사용 파일 4개 모두 지우기"));
+    expect(storageFiles).toHaveBeenLastCalledWith(true, null, false, 30);
+  });
+
+  it("asks before deleting files that chats use", async () => {
+    await mount();
+    await click(tile("images").querySelector(".archive-act")!);
+    await click(button("채팅에서 쓰는 파일까지 지우기…"));
+    const dialog = document.querySelector(".storage-confirm")!;
+    expect(dialog.textContent).toContain("붙여넣고 그린 이미지 76개(28 MB)를 지워요. 이 중 73개는 채팅에 있어서");
+    expect(dialog.textContent).toContain("만든 지 하루 안 된 파일 18개는 남겨요.");
+    expect(storageFiles).not.toHaveBeenCalledWith(true, expect.anything(), expect.anything(), expect.anything());
+    await click(button("취소"));
+    expect(document.querySelector(".storage-confirm")).toBeNull();
+
+    await click(tile("images").querySelector(".archive-act")!);
+    await click(button("채팅에서 쓰는 파일까지 지우기…"));
+    await click(button("76개 지우기"));
+    expect(storageFiles).toHaveBeenLastCalledWith(true, "images", true, null);
+    expect(document.querySelector(".storage-confirm")).toBeNull();
   });
 });

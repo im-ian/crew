@@ -54,7 +54,8 @@ describe("a picture under a hidden folder", () => {
       primeShownMedia(path, { reason });
       const html = draw(`![shot](${path})`);
       expect(html).toContain('class="md-missing" role="note"');
-      expect(html).toContain(`<span class="md-missing-why">${note}</span>`);
+      // A file that is not there has its mark before the words.
+      expect(html).toContain(`${note}</span>`);
       expect(html).not.toContain("<img");
     }
   });

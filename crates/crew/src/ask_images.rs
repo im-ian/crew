@@ -435,7 +435,7 @@ pub fn answer_files(
 }
 
 /// The name a user gave a file, from `save_upload`'s `2026-11-30T02-46-46Z-[n-]name`.
-fn strip_stamp(name: &str) -> &str {
+pub(crate) fn strip_stamp(name: &str) -> &str {
     let b = name.as_bytes();
     let stamp = b.len() > 21
         && b[..20].iter().enumerate().all(|(i, c)| match i {
@@ -534,10 +534,8 @@ pub fn fill(card: &mut ChoiceCard, asks: &[AskQuestion]) -> anyhow::Result<()> {
     res
 }
 
-pub use crate::protocol::AskImageCache as CacheStats;
-
 /// The pictures of every card still waiting, in chats in memory and on disk.
-fn open_paths() -> std::collections::HashSet<PathBuf> {
+pub(crate) fn open_paths() -> std::collections::HashSet<PathBuf> {
     let mut open = std::collections::HashSet::new();
     let mut add = |card: &ChoiceCard| {
         if card.state != ChoiceState::Pending {
@@ -596,66 +594,6 @@ pub(crate) fn walk(dir: &Path, out: &mut Vec<(PathBuf, u64, SystemTime)>) {
         } else if meta.is_file() {
             out.push((entry.path(), meta.len(), meta.modified().unwrap_or(UNIX_EPOCH)));
         }
-    }
-}
-
-fn stats_of(files: &[(PathBuf, u64, SystemTime)], open: &std::collections::HashSet<PathBuf>) -> CacheStats {
-    let mut s = CacheStats::default();
-    for (path, len, _) in files {
-        s.bytes += len;
-        s.files += 1;
-        if open.contains(path) {
-            s.open_bytes += len;
-            s.open_files += 1;
-        }
-    }
-    s
-}
-
-pub fn cache_stats() -> CacheStats {
-    let mut files = Vec::new();
-    walk(&asks_dir(), &mut files);
-    stats_of(&files, &open_paths())
-}
-
-/// Remove the pictures of answered and closed cards, or only those older
-/// than `older_than_days`. A card still waiting keeps its pictures. An
-/// answered card whose picture is gone shows that it was cleared.
-pub fn purge(older_than_days: Option<u32>) -> CacheStats {
-    purge_in(&asks_dir(), &open_paths(), older_than_days, SystemTime::now())
-}
-
-pub(crate) fn purge_in(
-    root: &Path,
-    open: &std::collections::HashSet<PathBuf>,
-    older_than_days: Option<u32>,
-    now: SystemTime,
-) -> CacheStats {
-    let mut files = Vec::new();
-    walk(root, &mut files);
-    let cutoff = older_than_days.map(|d| now - Duration::from_secs(u64::from(d) * 86_400));
-    let (mut removed_files, mut removed_bytes) = (0, 0);
-    for (path, len, modified) in &files {
-        if open.contains(path) || cutoff.is_some_and(|c| *modified > c) {
-            continue;
-        }
-        if fs::remove_file(path).is_ok() {
-            removed_files += 1;
-            removed_bytes += len;
-        }
-    }
-    // Card folders left empty go too.
-    if let Ok(entries) = fs::read_dir(root) {
-        for entry in entries.flatten() {
-            let _ = fs::remove_dir(entry.path());
-        }
-    }
-    let mut left = Vec::new();
-    walk(root, &mut left);
-    CacheStats {
-        removed_files,
-        removed_bytes,
-        ..stats_of(&left, open)
     }
 }
 
@@ -841,24 +779,4 @@ mod tests {
         assert_eq!(strip_stamp("plain.pdf"), "plain.pdf");
     }
 
-    #[test]
-    fn clears_answered_pictures_and_keeps_open_ones() {
-        let root = std::env::temp_dir().join(format!("crew-askpurge-{}", std::process::id()));
-        let (a, b) = (root.join("1-a"), root.join("2-b"));
-        fs::create_dir_all(&a).unwrap();
-        fs::create_dir_all(&b).unwrap();
-        fs::write(a.join("1.png"), [0u8; 10]).unwrap();
-        fs::write(b.join("1.png"), [0u8; 20]).unwrap();
-        let open: std::collections::HashSet<PathBuf> = [b.join("1.png")].into();
-        // Only older than 30 days: nothing here is.
-        let got = purge_in(&root, &open, Some(30), SystemTime::now());
-        assert_eq!((got.removed_files, got.files), (0, 2));
-        let later = SystemTime::now() + Duration::from_secs(40 * 86_400);
-        let got = purge_in(&root, &open, Some(30), later);
-        assert_eq!((got.removed_files, got.removed_bytes), (1, 10));
-        assert_eq!((got.files, got.open_files, got.open_bytes), (1, 1, 20));
-        assert!(!a.exists(), "an emptied card folder goes too");
-        assert!(b.join("1.png").exists());
-        let _ = fs::remove_dir_all(&root);
-    }
 }

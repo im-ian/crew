@@ -52,7 +52,7 @@ fn answer_timeout(req: &Request) -> Option<Duration> {
         | Request::AccountForget { .. }
         | Request::AccountPickForget { .. } => Some(ANSWER_TIMEOUT),
         Request::Ping => Some(PING_TIMEOUT),
-        Request::AskImageCache { .. }
+        Request::Storage { .. }
         | Request::LocateFile { .. }
         | Request::List
         | Request::Send { .. }
@@ -249,7 +249,7 @@ fn answers(req: &Request, ev: &Event) -> bool {
     }
     match req {
         Request::Ping => matches!(ev, Event::Pong),
-        Request::AskImageCache { .. } => matches!(ev, Event::AskImageCache { .. }),
+        Request::Storage { .. } => matches!(ev, Event::Storage { .. }),
         Request::LocateFile { .. } => matches!(ev, Event::Located { .. }),
         Request::List => matches!(ev, Event::Agents { .. }),
         // A stream: nothing on it ends the call.
