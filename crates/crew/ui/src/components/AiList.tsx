@@ -167,7 +167,6 @@ export function AiList({ list, active, onChange, keys = [], standings = [], onNe
                 ai={ai}
                 keys={keys}
                 state={standings[at] ?? "ok"}
-                first={at === 0}
                 onPick={(key) => change(at, { key })}
                 onNewKey={onNewKey}
               />
@@ -198,14 +197,12 @@ type KeyRowProps = {
   ai: AiChoice;
   keys: string[];
   state: AiStanding;
-  /** The top row: the AI a new bot starts on. */
-  first: boolean;
   onPick: (key: string) => void;
   onNewKey?: () => void;
 };
 
 /** The API key an AI runs on: which secret, and what the provider last said of it. */
-function KeyRow({ ai, keys, state, first, onPick, onNewKey }: KeyRowProps) {
+function KeyRow({ ai, keys, state, onPick, onNewKey }: KeyRowProps) {
   const t = useT();
   const key = ai.key ?? "";
   // A key that is no longer kept stays shown, so it can be told apart from none.
@@ -223,7 +220,7 @@ function KeyRow({ ai, keys, state, first, onPick, onNewKey }: KeyRowProps) {
         : state === "limit"
           ? t("settings.ai.key.limit")
           : key
-            ? t(first ? "settings.ai.key.noteFirst" : "settings.ai.key.note")
+            ? null
             : t("settings.ai.key.none", { ai: cliLabel(ai.cli, t) });
   return (
     <>
@@ -248,7 +245,7 @@ function KeyRow({ ai, keys, state, first, onPick, onNewKey }: KeyRowProps) {
           </span>
         )}
       </div>
-      <p className={"ai-key-note" + (state === "ok" ? "" : " bad")}>{note}</p>
+      {note ? <p className={"ai-key-note" + (state === "ok" ? "" : " bad")}>{note}</p> : null}
     </>
   );
 }
