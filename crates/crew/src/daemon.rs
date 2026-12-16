@@ -13039,6 +13039,36 @@ esac; done ;; esac"#
                 .filter(|m| m.text.contains("answered by gemini"))
                 .count();
             assert_eq!(answers, 2);
+            let told = |to: &str| {
+                let start = format!("Claude 한도 문제로 {to} 사용해 이어 진행할게요.");
+                crate::transcript::messages(&bot)
+                    .iter()
+                    .filter(|m| m.from == "crew" && m.text.starts_with(&start))
+                    .count()
+            };
+            assert_eq!(told("Gemini를"), 1, "the same move was said again");
+            // Kept on disk, so a restarted daemon knows it was said.
+            assert_eq!(crate::fallback::told(&bot).as_deref(), Some("claude>gemini"));
+
+            // Another AI takes over: that is news, once.
+            let mut list = crate::fallback::load().unwrap();
+            let copilot = paths::home_dir().join("copilot");
+            fs::write(&copilot, "#!/bin/sh\necho 'answered by copilot'\n").unwrap();
+            fs::set_permissions(&copilot, fs::Permissions::from_mode(0o755)).unwrap();
+            list.truncate(1);
+            list.push(crate::fallback::Candidate {
+                cli: "copilot".into(),
+                model: String::new(),
+                effort: String::new(),
+                cmd: copilot.display().to_string(),
+                key: String::new(),
+            });
+            crate::fallback::save(&list).unwrap();
+            for text in ["third", "fourth"] {
+                send_agent(&bot, text).unwrap();
+                wait_idle(&bot);
+            }
+            assert_eq!(told("Copilot을"), 1);
 
             // The limit is over: Claude answers again, and is told what it missed.
             crate::fallback::clear_limited("claude");
@@ -13055,6 +13085,13 @@ EOF"#,
             assert!(prompt.contains("answered by gemini"), "{prompt}");
             assert!(crate::fallback::since(&bot).is_none(), "the missed turns were kept");
             assert!(crate::fallback::limited("claude").is_none());
+
+            // A new limit after Claude answered starts over: said once more.
+            crate::fallback::note_limited("claude", Some(secs_from_now(3600)));
+            send_agent(&bot, "out again").unwrap();
+            wait_idle(&bot);
+            assert_eq!(told("Copilot을"), 2);
+            crate::fallback::clear_limited("claude");
             remove_agent(&bot).unwrap();
         });
     }
