@@ -108,3 +108,25 @@ export function markedDataUrl(img: CanvasImageSource, regions: PictureRegion[], 
   if (!url.startsWith("data:image/")) throw new Error("png");
   return url;
 }
+
+/**
+ * The marked PNG, read from the picture's own address.
+ * The preview's image comes from another origin, so drawing that element
+ * taints the canvas and `toDataURL` throws. The note would then stay unsent.
+ * Bytes from `fetch` become a bitmap this page owns, and the canvas stays clean.
+ */
+export async function markedPng(
+  src: string,
+  regions: PictureRegion[],
+  width: number,
+  height: number,
+): Promise<string> {
+  const res = await fetch(src);
+  if (!res.ok) throw new Error(String(res.status));
+  const bitmap = await createImageBitmap(await res.blob());
+  try {
+    return markedDataUrl(bitmap, regions, width, height);
+  } finally {
+    bitmap.close();
+  }
+}

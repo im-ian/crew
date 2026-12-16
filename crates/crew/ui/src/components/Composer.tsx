@@ -765,7 +765,9 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
           if (mark && mark.regions.length) {
             try {
               note = regionNote(mark.width, mark.height, mark.regions, await mark.save());
-            } catch {
+            } catch (err) {
+              const why = err instanceof Error ? err.message : "save";
+              void api.noteUiError(`picture region: ${why}`).catch(() => {});
               return;
             }
           }
