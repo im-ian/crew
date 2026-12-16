@@ -7,7 +7,7 @@ resolver = "2"
 tiny_http = { path = "crates/tiny_http" }
 
 [workspace.package]
-version = "0.19.0"
+version = "0.20.0"
 edition = "2021"
 license = "MIT"
 
