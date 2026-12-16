@@ -7481,7 +7481,7 @@ button.mention-chip:active {
 }
 .ai-row.dragging { opacity: 0.55; }
 .ai-item { display: flex; flex-direction: column; gap: var(--space-4); }
-.ai-item.api > .ai-row .ai-pick { border-left: 2px solid var(--working); padding-left: var(--space-6); }
+.ai-item.api > .ai-row .ai-pick { box-shadow: -4px 0 0 -1px var(--working); }
 .ai-item.skip > .ai-row .ai-pick { opacity: 0.6; }
 .ai-sub {
   display: flex;
