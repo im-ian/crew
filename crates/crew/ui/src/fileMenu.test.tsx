@@ -5,7 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FileMenu } from "./components/FileMenu";
-import { FILE_TRASHED, fileAt, fileAttrs, fileMenuItems, folderOf } from "./fileMenu";
+import { FILE_TRASHED, LOCKED_FILE, fileAt, fileAttrs, fileMenuItems, folderOf } from "./fileMenu";
 import { translate } from "./i18n";
 import { LONG_PRESS_TARGETS } from "./mobile";
 
@@ -18,9 +18,12 @@ vi.mock("./LocaleContext", () => {
 });
 
 const calls: [string, Record<string, unknown>][] = [];
+let trashAnswer: string | null = null;
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (cmd: string, args: Record<string, unknown>) => {
     calls.push([cmd, args]);
+    // Tauri rejects with the command's own string.
+    if (cmd === "trash_file" && trashAnswer) throw trashAnswer;
     if (cmd !== "resolve_file") return null;
     const path = String(args.path);
     return { path, state: path.includes("gone") ? "missing" : "exists" };
@@ -131,6 +134,7 @@ describe("the menu on the screen", () => {
     act(() => root?.unmount());
     document.body.innerHTML = "";
     calls.length = 0;
+    trashAnswer = null;
     vi.clearAllMocks();
   });
 
@@ -155,6 +159,15 @@ describe("the menu on the screen", () => {
     expect(trashed()).toEqual([["trash_file", { path: "/w/notes.md" }]]);
     expect((heard.mock.calls[0][0] as CustomEvent).detail).toBe("/w/notes.md");
     window.removeEventListener(FILE_TRASHED, heard);
+  });
+
+  it("says in Korean that a file locked since the menu opened stayed", async () => {
+    trashAnswer = LOCKED_FILE;
+    const file = mount("/w/notes.md");
+    await rightClick(file);
+    await act(async () => row("휴지통으로 이동")!.click());
+    await act(async () => confirm("휴지통으로 이동")!.click());
+    expect(notify).toHaveBeenCalledWith("잠근 파일이라 휴지통으로 옮기지 않았어요.", "error");
   });
 
   it("greys out what a missing file cannot do", async () => {

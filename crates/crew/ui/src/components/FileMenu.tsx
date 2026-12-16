@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { api, type FileState } from "../api";
+import { api, errMsg, type FileState } from "../api";
 import { loadLocks, setFileLock, useFileLocks } from "../fileLocks";
-import { FILE_TRASHED, fileAt, fileMenuItems, folderOf } from "../fileMenu";
+import { FILE_TRASHED, LOCKED_FILE, fileAt, fileMenuItems, folderOf } from "../fileMenu";
 import { opensInPanel, type FileTarget } from "../fileRef";
 import { expandHome } from "../homeDir";
 import { useT } from "../LocaleContext";
@@ -173,7 +173,12 @@ export function FileMenu({
     void api.trashFile(path).then(() => {
       window.dispatchEvent(new CustomEvent(FILE_TRASHED, { detail: path }));
       notify(t("fileMenu.trashed"), "ok");
-    }, failed);
+    }, (err) => {
+      if (errMsg(err) !== LOCKED_FILE) return failed(err);
+      // Locked on another device since the menu opened: show its mark too.
+      void loadLocks();
+      notify(t("fileMenu.trashRefused"), "error");
+    });
   }
 
   return createPortal(
