@@ -29,7 +29,7 @@ import { isTypingTarget } from "../shortcuts";
 import { onPreviewClose, setPreviewMark, setPreviewSubject } from "../previewNote";
 import {
   clientToImagePx,
-  markedDataUrl,
+  markedPng,
   regionBox,
   spanBox,
   type PictureRegion,
@@ -432,6 +432,11 @@ export function MediaPreview({
       setPreviewMark(null);
       return;
     }
+    const src = shot?.src;
+    if (!src) {
+      setPreviewMark(null);
+      return;
+    }
     const list = regions;
     const width = natural.w;
     const height = natural.h;
@@ -440,16 +445,14 @@ export function MediaPreview({
       height,
       regions: list,
       save: async () => {
-        const img = imgRef.current;
-        if (!img) throw new Error("image");
-        const data = markedDataUrl(img, list, width, height);
+        const data = await markedPng(src, list, width, height);
         const path = await api.saveUpload("regions.png", data);
         if (!path) throw new Error("save");
         return path;
       },
     });
     return () => setPreviewMark(null);
-  }, [reply, shot?.kind, regions, natural]);
+  }, [reply, shot?.kind, shot?.src, regions, natural]);
   if (!shot) return null;
   const rotate = (delta: number) => {
     setSpin({ src: shot.src, quarters: (quarters + delta + 4) % 4 });

@@ -73,6 +73,7 @@ afterEach(() => {
   setPreviewSubject(null);
   setPreviewMark(null);
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 function shot(path = PATH) {
@@ -128,6 +129,38 @@ function labels() {
   return [...document.querySelectorAll(".img-region button")].map((b) => b.textContent);
 }
 
+/** The file's own bytes, not the preview `<img>`, which another origin would taint. */
+function pictureBytes() {
+  const bitmap = { width: 400, height: 200, close: vi.fn() };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => ({ ok: true, status: 200, blob: async () => new Blob(["png"]) })),
+  );
+  vi.stubGlobal("createImageBitmap", vi.fn(async () => bitmap));
+  return bitmap;
+}
+
+function canvasStub(onDraw?: (src: unknown) => void) {
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+    drawImage(src: unknown) {
+      onDraw?.(src);
+    },
+    strokeRect() {},
+    beginPath() {},
+    arc() {},
+    fill() {},
+    fillText() {},
+    lineWidth: 0,
+    strokeStyle: "",
+    fillStyle: "",
+    font: "",
+    textAlign: "left",
+    textBaseline: "alphabetic",
+    lineJoin: "miter",
+  } as unknown as CanvasRenderingContext2D);
+  vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,a");
+}
+
 describe("regions on a picture", () => {
   it("numbers each drag, and renumbers when a number is removed", async () => {
     mount(<MediaPreview shots={[shot()]} start={0} onClose={() => {}} />);
@@ -149,22 +182,9 @@ describe("regions on a picture", () => {
 
   it("sends the boxes and a marked copy with the note, and the same note when there are no boxes", async () => {
     const save = vi.spyOn(api, "saveUpload").mockResolvedValue("/tmp/uploads/marked.png");
-    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
-      drawImage() {},
-      strokeRect() {},
-      beginPath() {},
-      arc() {},
-      fill() {},
-      fillText() {},
-      lineWidth: 0,
-      strokeStyle: "",
-      fillStyle: "",
-      font: "",
-      textAlign: "left",
-      textBaseline: "alphabetic",
-      lineJoin: "miter",
-    } as unknown as CanvasRenderingContext2D);
-    vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,a");
+    const drawn: unknown[] = [];
+    const bitmap = pictureBytes();
+    canvasStub((src) => drawn.push(src));
     const sent: string[] = [];
     function Chat() {
       const [open, setOpen] = useState(true);
@@ -201,6 +221,8 @@ describe("regions on a picture", () => {
     const note = regionNote(400, 200, [{ x: 20, y: 20, w: 200, h: 100 }], "/tmp/uploads/marked.png");
     expect(sent).toEqual([wrapPictureReply(NOTE, PATH, note)]);
     expect(save).toHaveBeenCalled();
+    expect(drawn[0]).toBe(bitmap);
+    expect(drawn.some((src) => src instanceof HTMLImageElement)).toBe(false);
     expect(document.querySelector(".img-preview")).toBeNull();
     expect(previewMark()).toBeNull();
 
@@ -239,22 +261,9 @@ describe("regions on a picture", () => {
 
   it("leaves the picture up when the marked copy cannot be saved", async () => {
     vi.spyOn(api, "saveUpload").mockRejectedValue(new Error("disk"));
-    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
-      drawImage() {},
-      strokeRect() {},
-      beginPath() {},
-      arc() {},
-      fill() {},
-      fillText() {},
-      lineWidth: 0,
-      strokeStyle: "",
-      fillStyle: "",
-      font: "",
-      textAlign: "left",
-      textBaseline: "alphabetic",
-      lineJoin: "miter",
-    } as unknown as CanvasRenderingContext2D);
-    vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,a");
+    vi.spyOn(api, "noteUiError").mockResolvedValue();
+    pictureBytes();
+    canvasStub();
     const onSend = vi.fn(async () => true);
     function Chat() {
       return (
@@ -280,6 +289,33 @@ describe("regions on a picture", () => {
     expect(document.querySelector(".img-preview")).not.toBeNull();
     expect(labels()).toEqual(["1"]);
     expect(box.textContent).toContain(NOTE);
+    expect(api.noteUiError).toHaveBeenCalledWith("picture region: disk");
+  });
+
+  it("leaves the note when the picture file cannot be read", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false, status: 404, blob: async () => new Blob() })));
+    const note = vi.spyOn(api, "noteUiError").mockResolvedValue();
+    const onSend = vi.fn(async () => true);
+    mount(
+      <>
+        <Composer agents={bots} selected="a" selectedKind="agent" placeholder="메시지" onSend={onSend} />
+        <MediaPreview shots={[shot()]} start={0} onClose={() => {}} />
+      </>,
+    );
+    await loadPicture();
+    act(() => document.querySelector<HTMLButtonElement>("[aria-label='선택']")?.click());
+    drag([10, 10], [110, 60]);
+    const box = document.querySelector<HTMLElement>(".composer-input")!;
+    act(() => {
+      box.textContent = NOTE;
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>("button[type='submit']")!.click();
+    });
+    expect(onSend).not.toHaveBeenCalled();
+    expect(box.textContent).toContain(NOTE);
+    expect(note).toHaveBeenCalledWith("picture region: 404");
   });
 });
 
