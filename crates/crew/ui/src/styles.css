@@ -1898,24 +1898,24 @@ button.avatar {
 .who-name.is-asleep { opacity: var(--sleep-fade); }
 /* The line under a name that says why it sleeps. Not dimmed. */
 .agent-preview.rest-line { color: var(--muted); }
-/* The AI standing in for a bot whose own is out of its plan: its first letter on the face. */
+/* Another AI stands in for a bot whose own is out of its plan: ⇄ on the
+   face's lower corner, or a key when it runs on an API key. Which AI it is
+   shows in the chat header. */
 .cover-chip {
   position: absolute;
-  top: -4px;
-  right: -6px;
+  right: -4px;
+  bottom: -4px;
   z-index: 3;
-  min-width: 14px;
-  height: 14px;
-  padding: 0 3px;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
   border-radius: 999px;
   background: var(--working);
   color: #fff;
-  font-size: 9px;
-  font-weight: calc(700 + var(--weight-shift, 0));
-  line-height: 14px;
-  text-align: center;
   box-shadow: 0 0 0 2px var(--rail);
 }
+.cover-chip svg { display: block; }
 .rail-row.active .cover-chip { box-shadow: 0 0 0 2px var(--active); }
 .mention-rest {
   margin-left: auto;
@@ -2310,6 +2310,21 @@ header .who-name {
 .head-status.is-asleep { color: var(--muted); }
 .head-status.is-asleep::before { display: none; }
 .head-status.is-covered { color: var(--working); }
+/* The logos say it in place of the dot. */
+.head-status.is-covered::before { display: none; }
+.cover-route {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  color: var(--ink);
+}
+.cover-route .cover-arrow { color: var(--muted); margin: 0 1px; }
+.cover-route .cover-key { color: var(--working); margin-left: -1px; }
+/* An AI's logo, one colour, in the colour of the text around it. */
+.ai-logo { display: inline-flex; flex: none; line-height: 1; }
+.ai-logo svg { display: block; }
+.ai-logo.is-text { font-size: var(--text-xs); font-weight: calc(600 + var(--weight-shift, 0)); }
 .head-empty {
   color: var(--muted);
   font-size: var(--text-lg);

@@ -5,7 +5,9 @@ import { cliFromCmd, headerModelLine, pinnedDefault } from "../options";
 import { isOnline, remoteLabel } from "../remote";
 import type { AgentInfo, CliKind, Group } from "../types";
 import { WhoButton } from "./WhoButton";
-import { Info, Menu, Users, X } from "../icons";
+import { ArrowRight, Info, KeyRound, Menu, Users, X } from "../icons";
+import { AiLogo } from "../aiLogo";
+import { coveredOf } from "../rest";
 import { statusView, waitingFailed, waitingList } from "../statusView";
 import { WaitStatus } from "./WaitingOn";
 import type { StatusTone } from "../statusView";
@@ -88,6 +90,7 @@ export function ChatHeader({
         : t("header.remoteOffline")
       : headerModelLine(currentAgent, groups, cli ? defaults[cli] : null, t);
   const status = statusView(currentAgent, Date.now(), t);
+  const covered = coveredOf(currentAgent);
 
   const identity = currentAgent ? (
     <WhoButton
@@ -130,7 +133,20 @@ export function ChatHeader({
           </span>
         ) : null}
         {status && status.tone !== "waiting" ? (
-          DOT_ONLY.has(status.tone) ? (
+          status.tone === "covered" && covered ? (
+            // The bot's own AI, then the one answering for it, as their
+            // logos; the words under the pointer say why.
+            <span className="head-status is-covered" role="img" title={status.text} aria-label={status.text}>
+              <span className="cover-route" aria-hidden>
+                <AiLogo cli={covered.from} />
+                {covered.from_key ? <KeyRound className="cover-key" size={10} strokeWidth={2.6} /> : null}
+                <ArrowRight className="cover-arrow" size={12} strokeWidth={2.4} />
+                <AiLogo cli={covered.to} />
+                {covered.via_key ? <KeyRound className="cover-key" size={10} strokeWidth={2.6} /> : null}
+              </span>
+              <span className="head-status-text">{t("header.statusCovered")}</span>
+            </span>
+          ) : DOT_ONLY.has(status.tone) ? (
             // A one-word state is the dot alone: its color already says it,
             // and the word stays for the pointer and for screen readers.
             <span

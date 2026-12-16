@@ -37,9 +37,10 @@ describe("the line for a bot that is out of its plan", () => {
   });
 
   it("names the AI standing in, with the particle Korean takes", () => {
-    expect(coveredLine({ from: "grok", to: "claude" }, ko)).toBe("grok 한도 → claude로 대체 중");
-    expect(coveredLine({ from: "claude", to: "grok" }, ko)).toBe("claude 한도 → grok으로 대체 중");
-    expect(coveredLine({ from: "grok", to: "claude" }, en)).toBe("grok limit → running on claude");
+    expect(coveredLine({ from: "grok", to: "claude" }, ko)).toBe("Grok 한도가 차서 Claude가 대신 답하고 있어요");
+    expect(coveredLine({ from: "claude", to: "agy" }, ko)).toBe("Claude 한도가 차서 Antigravity가 대신 답하고 있어요");
+    expect(coveredLine({ from: "codex", to: "grok" }, ko)).toBe("Codex 한도가 차서 Grok이 대신 답하고 있어요");
+    expect(coveredLine({ from: "grok", to: "claude" }, en)).toBe("Grok hit its limit, so Claude is answering instead");
   });
 
   it("says when the bot's own CLI is the one on an API key", () => {
@@ -50,10 +51,10 @@ describe("the line for a bot that is out of its plan", () => {
       "Asleep · claude (API key) limit · checking when it resets",
     );
     expect(coveredLine({ from: "claude", from_key: "TEAM_KEY", to: "claude" }, ko)).toBe(
-      "claude(API 키) 한도 → claude로 대체 중",
+      "Claude(API 키) 한도가 차서 Claude가 대신 답하고 있어요",
     );
     expect(coveredLine({ from: "claude", from_key: "K", to: "grok", via_key: "G" }, en)).toBe(
-      "claude (API key) limit → running on grok (API key)",
+      "Claude (API key) hit its limit, so Grok is answering on an API key",
     );
   });
 
@@ -130,8 +131,8 @@ describe("wokeBots", () => {
 
   it("names the API key when a turn runs on one", () => {
     const c = { from: "claude", to: "claude", via_key: "WORK_KEY" };
-    expect(coveredLine(c, ko)).toBe("claude 한도 → claude(API 키)로 대체 중");
-    expect(coveredLine(c, en)).toBe("claude limit → running on claude (API key)");
+    expect(coveredLine(c, ko)).toBe("Claude 한도가 차서 Claude API 키로 대신 답하고 있어요");
+    expect(coveredLine(c, en)).toBe("Claude hit its limit, so Claude is answering on an API key");
     expect(restTag(bot({ covered: c }), ko)).toBe("claude(API 키)로 대체");
   });
 });

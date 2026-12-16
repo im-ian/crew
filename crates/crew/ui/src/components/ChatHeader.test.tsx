@@ -66,6 +66,36 @@ describe("the chat header's status", () => {
     expect(el.getAttribute("aria-label")).toBe(word);
   });
 
+  it("shows the bot's own AI and the one answering for it as their logos", () => {
+    const el = header(bot({ covered: { from: "grok", to: "claude" } }))!;
+    expect(el.classList.contains("is-covered")).toBe(true);
+    const logos = [...el.querySelectorAll(".cover-route .ai-logo")];
+    expect(logos.map((l) => l.getAttribute("aria-label"))).toEqual(["Grok", "Claude"]);
+    expect(logos.every((l) => l.querySelector("svg path"))).toBe(true);
+    // The files' own <title> would add a tooltip over the header's.
+    expect(el.querySelector("title")).toBeNull();
+    expect(el.querySelector(".cover-key")).toBeNull();
+    expect(el.querySelector(".head-status-text")?.textContent).toBe("대신 답하고 있어요");
+    expect(el.title).toBe("Grok 한도가 차서 Claude가 대신 답하고 있어요");
+    expect(el.getAttribute("aria-label")).toBe(el.title);
+  });
+
+  it("adds a key after the logo of an AI that runs on an API key", () => {
+    const el = header(bot({ covered: { from: "claude", to: "codex", via_key: "WORK_KEY" } }))!;
+    const route = el.querySelector(".cover-route")!;
+    expect([...route.children].map((c) => c.getAttribute("class"))).toEqual([
+      "ai-logo",
+      "cover-arrow",
+      "ai-logo",
+      "cover-key",
+    ]);
+  });
+
+  it("names an AI with no logo in words", () => {
+    const el = header(bot({ covered: { from: "gemini", to: "opencode" } }))!;
+    expect([...el.querySelectorAll(".ai-logo.is-text")].map((l) => l.textContent)).toEqual(["Gemini", "OpenCode"]);
+  });
+
   it("keeps the words of a state that says more than one", () => {
     const el = header(bot({ status: "idle", watch: [{ what: "PR 12 CI", since: Date.now() }] }))!;
     expect(el.classList.contains("is-watching")).toBe(true);

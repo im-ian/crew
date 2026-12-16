@@ -61,9 +61,11 @@ import { WaitTag } from "./WaitingOn";
 import { asleepLine, asleepOf, coveredLine, coveredOf } from "../rest";
 import { restingOn, waitingFailed, waitingList } from "../statusView";
 import {
+  ArrowRightLeft,
   ChevronDown,
   Columns2,
   Ellipsis,
+  KeyRound,
   LayoutTemplate,
   Layers,
   ListTodo,
@@ -1906,8 +1908,10 @@ function ItemRowView({
         remote ? (
           <span className={"badge remote-dot" + (online ? " is-on" : "")} />
         ) : covered && !(lead && compact) ? (
-          <span className="cover-chip" title={coverNote} aria-hidden>
-            {covered.to.slice(0, 1).toUpperCase()}
+          // Which AI it is shows in the chat header; here only that another
+          // one stands in, or an API key does.
+          <span className={"cover-chip" + (covered.via_key ? " is-key" : "")} title={coverNote} aria-hidden>
+            {covered.via_key ? <KeyRound size={10} strokeWidth={2.6} /> : <ArrowRightLeft size={10} strokeWidth={2.6} />}
           </span>
         ) : lead && compact ? (
           // The folded rail has no name to put the star beside.

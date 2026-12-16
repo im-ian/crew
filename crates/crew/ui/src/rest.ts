@@ -1,5 +1,6 @@
 import type { TFn } from "./i18n";
-import type { AgentInfo, Asleep, Covered } from "./types";
+import { cliLabel } from "./options";
+import type { AgentInfo, Asleep, CliKind, Covered } from "./types";
 
 /**
  * A bot whose CLI used up its plan. The daemon decides, and only for a bot
@@ -42,9 +43,17 @@ export function asleepLine(a: Asleep, t: TFn, now?: Date): string {
     : t("rest.asleepUnknown", { ai: ownAi(a.cli, a.key, t) });
 }
 
-/** "grok 한도 → claude로 대체 중". */
+/**
+ * "Grok 한도가 차서 Claude가 대신 답하고 있어요": the whole of it, for the
+ * tooltips and screen readers. What shows is the badge on the face and the
+ * logos in the header.
+ */
 export function coveredLine(c: Covered, t: TFn): string {
-  return t(c.via_key ? "rest.coveredKey" : "rest.covered", { from: ownAi(c.from, c.from_key, t), to: c.to });
+  const name = (cli: string) => cliLabel(cli as CliKind, t);
+  return t(c.via_key ? "rest.coveredKey" : "rest.covered", {
+    from: ownAi(name(c.from), c.from_key, t),
+    to: name(c.to),
+  });
 }
 
 /** The short tag a list row carries: when it wakes, or who stands in. */
