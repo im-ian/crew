@@ -1397,7 +1397,19 @@ pub fn team_rules_for(
     );
     if !agent.uses_pty() {
         s.push_str(
-            "If an MCP tool you should have is missing from your tool list, run `crew reconnect` once and end your turn: Crew starts your CLI again on the same session and tells you to go on. What it runs in the background stops with it.\n",
+            "If an MCP tool you should have is missing from your tool list, run `crew reconnect` once and end your turn: Crew starts your CLI again on the same session and tells you to go on. What it runs in the background stops with it. ",
+        );
+        s.push_str(
+            "Do the same, without the user saying reconnect, when they say they installed or changed a tool, an MCP server, or its settings and ask you to check: \"설치했는데 확인해줘\", \"설정 넣었으니 봐줘\", \"붙어 있는지 확인해줘\", \"방금 추가했는데 되나 봐줘\", or the same in English (\"I installed it, please check\", \"I put the setting in, take a look\", \"see whether it is connected\", \"I just added it, does it work\"). Run `crew reconnect` once, for your own session only, and end the turn. The same session starts again, reads the MCP settings from disk, and a note tells you to go on with the check. ",
+        );
+        s.push_str(
+            "A plain \"확인해줘\" or \"봐줘\", or \"check\" or \"look\", that is not about a tool, MCP server, or setting just installed or changed is not this: answer it as usual. ",
+        );
+        s.push_str(
+            "If the note from the last reconnect says a tool is still missing and not to run `crew reconnect` again, and that same tool is still missing, tell the user which tool is missing and do not run it again. ",
+        );
+        s.push_str(
+            "If this process is running a subagent or a watch, say that reconnecting would stop them, and do not run `crew reconnect`.\n",
         );
     }
     if agent.binary_name() == "grok" {
@@ -3980,6 +3992,10 @@ mod tests {
         assert!(rules.contains("Every file path you write in a reply is absolute"), "{rules}");
         assert!(rules.contains("`crew show <absolute path>`"), "{rules}");
         assert!(rules.contains("run `crew reconnect` once and end your turn"), "{rules}");
+        assert!(rules.contains("설치했는데 확인해줘"), "{rules}");
+        assert!(rules.contains("I just added it, does it work"), "{rules}");
+        assert!(rules.contains("still missing"), "{rules}");
+        assert!(rules.contains("running a subagent or a watch"), "{rules}");
         assert!(rules.contains("hidden folder"), "{rules}");
         assert!(rules.contains("is shown from a copy Crew makes"), "{rules}");
         assert!(rules.contains("any other file there (text, code, a document) is not shown"), "{rules}");
@@ -3991,6 +4007,20 @@ mod tests {
         let rules = team_rules(&codex, &[codex.clone()]);
         assert!(rules.contains("Every file path you write in a reply is absolute"), "{rules}");
         assert!(!rules.contains("its `images/` folder"), "{rules}");
+    }
+
+    /// A check after a tool or MCP change is the bot's own reconnect. A
+    /// terminal has no CLI session to start again, so it is not told to.
+    #[test]
+    fn a_headless_bot_reconnects_to_check_a_new_tool_and_a_terminal_does_not() {
+        let grok = AgentConfig::new("g".into(), "Grok".into(), vec!["grok".into()], None);
+        let rules = team_rules(&grok, &[grok.clone()]);
+        assert!(rules.contains("for your own session only"), "{rules}");
+        assert!(rules.contains("not about a tool, MCP server, or setting"), "{rules}");
+        assert!(rules.contains("do not run it again"), "{rules}");
+        let shell = AgentConfig::new("sh".into(), "Shell".into(), vec!["bash".into()], None);
+        let rules = team_rules(&shell, &[shell.clone()]);
+        assert!(!rules.contains("crew reconnect"), "{rules}");
     }
 
     /// A capture sent as a plain link stayed a link the user had to open: the
