@@ -539,15 +539,41 @@ describe("a question card's follow-ups", () => {
   it("steps only through the path, with a dashed dot while more may come", () => {
     mount(<ChoiceCard card={branch("branch-1")} agents={[]} asker={null} onAnswer={vi.fn()} />);
     expect(host!.querySelectorAll(".choice-steps > .choice-q")).toHaveLength(2);
-    expect(dots()).toEqual(["is-here", "is-maybe", "is-summary"]);
+    expect(dots()).toEqual(["is-here", "is-maybe"]);
     // More may come: on to the next, not yet to the review.
     expect(host!.querySelector(".choice-step.is-next")?.textContent).toBe("다음");
     expect(host!.querySelector(".choice-dot.is-maybe")?.getAttribute("title")).toBe("답에 따라 질문이 더 나올 수 있어요");
     pick("네");
-    expect(dots()).toEqual(["is-here is-done", "is-new", "is-summary"]);
+    expect(dots()).toEqual(["is-here is-done", "is-new"]);
     click(".choice-step.is-next");
     expect(front().querySelector(".choice-title")?.textContent).toBe("어느 서버?");
     expect(front().querySelector(".choice-why")?.textContent).toBe("1번에서 ‘네’를 골라서 이어진 질문이에요");
+  });
+
+  it("has a dot a question, none for the review page, and fills them all there", () => {
+    const two: ChoiceCardData = {
+      id: "dots-1",
+      state: "pending",
+      questions: [
+        { question: "하나?", options: [{ id: "a", label: "가" }, { id: "b", label: "나" }] },
+        { question: "둘?", options: [{ id: "c", label: "다" }, { id: "d", label: "라" }] },
+      ],
+    };
+    mount(<ChoiceCard card={two} agents={[]} asker={null} onAnswer={vi.fn()} />);
+    expect(dots()).toEqual(["is-here", ""]);
+    expect([...host!.querySelectorAll(".choice-dot")].map((d) => d.getAttribute("aria-label"))).toEqual([
+      "2개 중 1번째 질문",
+      "2개 중 2번째 질문",
+    ]);
+    pick("가");
+    click(".choice-step.is-next");
+    pick("다");
+    click(".choice-step.is-next");
+    // The review page: its title says where it is, and the dots are all full.
+    expect(front().querySelector(".choice-title")?.textContent).toBe("이렇게 보낼게요");
+    expect(dots()).toEqual(["is-done", "is-done"]);
+    expect(host!.querySelector(".choice-dot.is-summary")).toBeNull();
+    expect(host!.querySelector(".choice-dot[aria-current]")).toBeNull();
   });
 
   it("lets go of a follow-up's answer when an earlier pick takes it off the path", () => {
