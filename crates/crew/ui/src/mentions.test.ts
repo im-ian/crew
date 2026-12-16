@@ -159,7 +159,7 @@ describe("injectMentionChips", () => {
 
   it("does not touch code, pre, or link text", () => {
     for (const html of [
-      "<p><code>@alpha</code></p>",
+      "<p><code>tell @alpha</code></p>",
       "<pre><code>@alpha</code></pre>",
       '<p><a href="#">@alpha</a></p>',
       '<p><span class="md-math"><span class="katex"><span>hi @alpha</span></span></span></p>',
@@ -432,5 +432,51 @@ describe("a name before an id", () => {
       "alpha",
       ")",
     ]);
+  });
+});
+
+describe("a handle a bot wrote in backticks", () => {
+  const team = [...agents, agent("app-qa-mw8", "App QA"), agent("team/acc_k3j9", "민지")];
+  const chip = (id: string) => `<span class="mention-chip" data-mention="${id}"></span>`;
+  const render = (text: string) => injectMentionChips(renderMarkdown(text), team);
+
+  it("is the same chip as a bare one, whatever stands around it", () => {
+    expect(render("`@alpha` 확인")).toBe(`<p>${chip("alpha")} 확인</p>\n`);
+    expect(render("(`@alpha`)에게")).toBe(`<p>(${chip("alpha")})에게</p>\n`);
+    expect(render("담당`@gamma`입니다")).toBe(`<p>담당${chip("gamma")}입니다</p>\n`);
+    expect(render("`@ALPHA`")).toBe(`<p>${chip("alpha")}</p>\n`);
+    expect(render("`@team/acc_k3j9`")).toBe(`<p>${chip("team/acc_k3j9")}</p>\n`);
+    expect(render("| 담당 |\n| --- |\n| `@alpha` |")).toContain(`<td>${chip("alpha")}</td>`);
+  });
+
+  it("takes the bot's name written around it, as for a bare one", () => {
+    expect(render("App QA(`@app-qa-mw8`)는 기다려요")).toBe(`<p>${chip("app-qa-mw8")}는 기다려요</p>\n`);
+    expect(render("`@app-qa-mw8`(App QA)는 기다려요")).toBe(`<p>${chip("app-qa-mw8")}는 기다려요</p>\n`);
+    // Not its name: the words stay.
+    expect(render("검수 담당(`@app-qa-mw8`)")).toBe(`<p>검수 담당(${chip("app-qa-mw8")})</p>\n`);
+  });
+
+  it("stays code when it is anything but a known bot's handle alone", () => {
+    for (const text of [
+      "`@nobody`",
+      "`alpha`",
+      "`@alpha 확인`",
+      "`crew tell @alpha`",
+      "`(@alpha)`",
+      "`@alpha.ai`",
+      "```\n@alpha\n```",
+      "    @alpha",
+      "[`@alpha`](https://example.com)",
+    ]) {
+      expect(render(text), text).not.toContain("mention-chip");
+    }
+  });
+
+  it("reads the same in a preview, which is the raw text", () => {
+    const runs = (text: string) => mentionRuns(text, team).map((r) => r.text);
+    expect(runs("App QA(`@app-qa-mw8`)는 `@alpha`를")).toEqual(["@App QA", "는 ", "@Alpha", "를"]);
+    for (const text of ["`@nobody`", "`@alpha 확인`", "```@alpha```", "`@alpha"]) {
+      expect(runs(text), text).toEqual([text]);
+    }
   });
 });

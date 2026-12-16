@@ -306,19 +306,51 @@ export function handleAt(
   if (!token) return undefined;
   const agent = resolveId(token, agents);
   if (!agent) return undefined;
-  const end = i + 1 + token.length + nameAfter(text.slice(i + 1 + token.length), agent);
-  // `Name(@id)` paints the name twice. The word glued to `(` has to be this
-  // bot's name, and a `)` has to close it. `개발자(@alpha)` stays as written.
-  let absorb = 0;
-  let length = end - i;
-  if (i > 0 && text[i - 1] === "(" && text[end] === ")") {
-    const nameLen = nameBefore(text.slice(0, i - 1), agent);
-    if (nameLen > 0) {
-      absorb = nameLen + 1;
-      length += 1;
-    }
+  const around = nameAround(text.slice(0, i), text.slice(i + 1 + token.length), agent);
+  return {
+    sigil: "@",
+    agent,
+    label: mentionLabel(agent),
+    length: 1 + token.length + around.taken,
+    absorb: around.absorb,
+  };
+}
+
+/**
+ * The bot's own name written around its handle, which the chip already shows:
+ * how much of `before` the chip takes over and how much of `after` it swallows.
+ * `(Name)` after the handle goes. So does `Name(` … `)` around it, when the
+ * word glued to `(` is this bot's name and a `)` closes it; `개발자(@alpha)`
+ * stays as written.
+ */
+function nameAround(before: string, after: string, agent: AgentInfo): { absorb: number; taken: number } {
+  const taken = nameAfter(after, agent);
+  if (before.endsWith("(") && after[taken] === ")") {
+    const nameLen = nameBefore(before.slice(0, -1), agent);
+    if (nameLen > 0) return { absorb: nameLen + 1, taken: taken + 1 };
   }
-  return { sigil: "@", agent, label: mentionLabel(agent), length, absorb };
+  return { absorb: 0, taken };
+}
+
+/** A bot's handle and nothing else between backticks, as preview text has it. */
+const TICKED_HANDLE = /`@([A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)?)`/y;
+/** The same in rendered markdown: all that an inline `<code>` holds. */
+const CODE_HANDLE = /@([A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)?)<\/code>/y;
+
+/**
+ * Bots write `` `@bot-3` `` for a mention. Code that is exactly a known bot's
+ * handle is that mention; any other code stays code.
+ */
+function codedHandle(
+  text: string,
+  at: number,
+  shape: RegExp,
+  agents: readonly AgentInfo[],
+): { agent: AgentInfo; end: number } | undefined {
+  shape.lastIndex = at;
+  const id = shape.exec(text)?.[1];
+  const agent = id ? resolveId(id, agents) : undefined;
+  return agent && { agent, end: shape.lastIndex };
 }
 
 /**
@@ -390,6 +422,20 @@ export function mentionRuns(
   let i = 0;
   let prevWs = true;
   while (i < text.length) {
+    // A preview is raw text, so the backticks are still on it. Not those of a
+    // longer run, which opens something else.
+    const ticked =
+      text[i] === "`" && text[i - 1] !== "`" ? codedHandle(text, i, TICKED_HANDLE, agents) : undefined;
+    if (ticked && text[ticked.end] !== "`") {
+      const around = nameAround(plain, text.slice(ticked.end), ticked.agent);
+      plain = withoutAbsorb(plain, around.absorb);
+      if (plain) runs.push({ text: plain });
+      plain = "";
+      runs.push({ text: "@" + mentionLabel(ticked.agent), agent: ticked.agent });
+      i = ticked.end + around.taken;
+      prevWs = false;
+      continue;
+    }
     const hit = prevWs ? handleAt(text, i, agents, groups) : undefined;
     if (hit) {
       plain = withoutAbsorb(plain, hit.absorb);
@@ -423,6 +469,10 @@ export function mentionText(
     .join("");
 }
 
+function agentChip(agent: AgentInfo): string {
+  return `<span class="mention-chip" data-mention="${attr(agent.id)}"></span>`;
+}
+
 /**
  * Each handle in rendered markdown as an empty chip the page fills in. A
  * group chip carries its name, so drawing it needs no group list.
@@ -454,6 +504,18 @@ export function injectMentionChips(
       const name = (close ? raw.slice(1) : raw)
         .replace(/[\s/].*$/, "")
         .toUpperCase();
+      // Inline code only: a fenced block's `<code>` is inside its `<pre>`.
+      const coded =
+        !close && name === "CODE" && !inSkip()
+          ? codedHandle(html, gt + 1, CODE_HANDLE, agents)
+          : undefined;
+      if (coded) {
+        const around = nameAround(out, html.slice(coded.end), coded.agent);
+        out = withoutAbsorb(out, around.absorb) + agentChip(coded.agent);
+        i = coded.end + around.taken;
+        prevWs = false;
+        continue;
+      }
       if (close) {
         const idx = stack.lastIndexOf(name);
         if (idx >= 0) stack.length = skips.length = idx;
@@ -479,7 +541,7 @@ export function injectMentionChips(
       out = withoutAbsorb(out, hit.absorb);
       out +=
         hit.sigil === "@"
-          ? `<span class="mention-chip" data-mention="${attr(hit.agent.id)}"></span>`
+          ? agentChip(hit.agent)
           : `<span class="mention-chip" data-group="${attr(hit.group.id)}" data-label="${attr(hit.group.name)}"></span>`;
       i += hit.length;
       prevWs = false;
