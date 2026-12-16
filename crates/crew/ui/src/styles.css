@@ -3630,8 +3630,10 @@ button.sys-note:focus-visible {
   transform: translateY(calc(var(--layer) * 6px)) scaleX(calc(1 - var(--layer) * 0.04));
   transition: transform var(--dur) var(--ease-out), opacity var(--dur) var(--ease);
 }
-/* One grid cell for every step: the cell takes the largest, so the card
-   holds its size while the hidden ones keep their place. */
+/* The steps share one grid cell and keep their place, but only the one in
+   front takes room (the others are shut to no height, below), so the card is
+   as tall as what it shows. Turning to a step of another height slides the
+   box between the two (useStepHeight). */
 .choice-steps {
   display: grid;
 }
@@ -3664,6 +3666,10 @@ button.sys-note:focus-visible {
   }
 }
 .choice-steps > .choice-q.is-away {
+  /* Kept mounted, with what was typed in it and where it was scrolled, but
+     shut to nothing so the largest step does not set the card's height. */
+  max-height: 0;
+  overflow: hidden;
   visibility: hidden;
   /* The steps share one grid cell. A hidden one must not take the press
      that was meant for the step in front, or for its close button. */

@@ -147,6 +147,7 @@ import { MAX_PHOTOS, optionsHaveImages } from "../askImages";
 import { fileSrc } from "../transport";
 import { api } from "../api";
 import { isWeb } from "../web";
+import { useStepHeight } from "../choiceHeight";
 import { WhoButton, WhoLabel } from "./WhoButton";
 import { STICK_PX, rebuiltTop, stickMove, type StickMove } from "../stick";
 
@@ -2895,6 +2896,8 @@ function QuestionCard({
   const fileInput = useRef<HTMLInputElement>(null);
   const fileFor = useRef(0);
   const cardRef = useRef<HTMLDivElement>(null);
+  const stepsRef = useRef<HTMLDivElement>(null);
+  useStepHeight(stepsRef, step);
   const openFile = useFileOpen();
   function takesFiles(q: ChoiceQuestion | undefined) {
     if (!q || (q.fields || []).some((f) => f.secret)) return false;
@@ -4103,7 +4106,7 @@ function QuestionCard({
                 : t("thread.choiceCardStep", { n: pos + 1, total: path.length }),
             pos === 0,
           )}
-          <div className="choice-steps">
+          <div className="choice-steps" ref={stepsRef}>
             {path.map((qi) => renderQuestion(questions[qi], qi))}
             {summary}
           </div>
