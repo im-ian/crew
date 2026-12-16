@@ -67,8 +67,11 @@ type Props = {
   /** The waiting line ArrowUp is on, if any. */
   queuePick?: string | null;
   onQueuePick?: (id: string | null) => void;
-  /** Enter on the picked line opens it for editing. */
-  onEditWaiting?: (id: string) => void;
+  /**
+   * Enter in the empty box while lines wait, with the picked line (null for
+   * none). True when it did something, so the key is spent.
+   */
+  onWaitingEnter?: (pick: string | null) => boolean;
   busy?: boolean;
   /** The bot is mid-turn, so a message can stop it and go now instead of waiting. */
   canSteer?: boolean;
@@ -116,7 +119,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   waitingIds = [],
   queuePick = null,
   onQueuePick,
-  onEditWaiting,
+  onWaitingEnter,
   busy = false,
   canSteer = false,
   replyFlowing,
@@ -1180,10 +1183,12 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
                 );
                 return;
               }
-              if (e.key === "Enter" && queuePick) {
-                e.preventDefault();
-                onEditWaiting?.(queuePick);
-                return;
+              // A phone's return breaks the line, so it keeps that.
+              if (e.key === "Enter" && !e.nativeEvent.isComposing && (queuePick || !enterBreaksLine())) {
+                if (onWaitingEnter?.(queuePick) || queuePick) {
+                  e.preventDefault();
+                  return;
+                }
               }
             }
             if (e.key === "Escape" && editing) {

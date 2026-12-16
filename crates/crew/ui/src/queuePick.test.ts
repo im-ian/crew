@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { stepQueuePick, waitingEdit, waitingIds } from "./queuePick";
+import { enterOnWaiting, stepQueuePick, waitingAnswer, waitingEdit, waitingIds } from "./queuePick";
 import { makeT, type TFn } from "./i18n";
 
 const ids = ["a", "b", "c"];
@@ -69,5 +69,37 @@ describe("waitingEdit of a reply to a picture", () => {
       body: "여기 고쳐 줘",
       reply: { id: "pic-1", from: "picture", who: "", text: "/Users/me/a.png" },
     });
+  });
+});
+
+describe("what Enter does in an empty box while lines wait", () => {
+  const lines = [
+    { id: "a", role: "user", queued: true },
+    { id: "r1", role: "user", queued: true, answer: true },
+    { id: "b", role: "user", queued: true },
+    { id: "r2", role: "user", queued: true, answer: true },
+    { id: "done", role: "user", answer: true },
+    { id: "bot", role: "assistant", queued: true, answer: true },
+  ];
+
+  it("finds the newest card answer still waiting", () => {
+    expect(waitingAnswer(lines)).toBe("r2");
+    expect(waitingAnswer(lines.slice(0, 3))).toBe("r1");
+    expect(waitingAnswer([lines[0], lines[4], lines[5]])).toBeNull();
+    expect(waitingAnswer([])).toBeNull();
+  });
+
+  it("sends the newest waiting card answer when nothing is picked", () => {
+    expect(enterOnWaiting(lines, null)).toEqual({ act: "send", id: "r2" });
+  });
+
+  it("leaves Enter alone when only ordinary lines wait", () => {
+    expect(enterOnWaiting([lines[0], lines[2]], null)).toBeNull();
+  });
+
+  it("sends a picked card answer, whose words are the card's, and edits any other line", () => {
+    expect(enterOnWaiting(lines, "r1")).toEqual({ act: "send", id: "r1" });
+    expect(enterOnWaiting(lines, "a")).toEqual({ act: "edit", id: "a" });
+    expect(enterOnWaiting(lines.slice(0, 1), "a")).toEqual({ act: "edit", id: "a" });
   });
 });

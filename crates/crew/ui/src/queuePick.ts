@@ -10,6 +10,38 @@ export function waitingIds(
   return messages.filter((m) => m.queued && m.role === "user").map((m) => m.id);
 }
 
+type Line = { id: string; role: string; queued?: boolean; answer?: boolean };
+
+/**
+ * The newest card answer still waiting in the bot's line: the one an Enter in
+ * the empty message box sends now, as ArrowUp starts from the newest line.
+ */
+export function waitingAnswer(messages: readonly Line[]): string | null {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.queued && m.role === "user" && m.answer) return m.id;
+  }
+  return null;
+}
+
+/**
+ * What Enter does in an empty message box while lines wait: a picked card
+ * answer goes now (its words are the card's, so there is nothing to edit); any
+ * other picked line opens for editing; with nothing picked, the newest waiting
+ * card answer goes now. Null leaves Enter as it is.
+ */
+export function enterOnWaiting(
+  messages: readonly Line[],
+  pick: string | null,
+): { act: "send" | "edit"; id: string } | null {
+  if (pick) {
+    const picked = messages.find((m) => m.id === pick);
+    return { act: picked?.answer ? "send" : "edit", id: pick };
+  }
+  const id = waitingAnswer(messages);
+  return id ? { act: "send", id } : null;
+}
+
 /**
  * Move the selection through `ids`. Up from nothing picks the newest. Down
  * from the newest clears it. Up on the oldest stays there.

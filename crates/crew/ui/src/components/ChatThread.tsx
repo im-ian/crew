@@ -13,6 +13,7 @@ import {
   type RefObject,
   type WheelEvent as ReactWheelEvent,
 } from "react";
+import { AnswerEnterContext, useAnswerEnter } from "../answerEnter";
 import { ARRIVE_MS, OPEN_SLACK_MS, playArrive, useArriving } from "../arrive";
 import { useLocale, useT } from "../LocaleContext";
 import { fileAttrs } from "../fileMenu";
@@ -269,6 +270,8 @@ type Props = {
   onSendQueued?: (messageId: string) => void;
   /** Waiting line the empty composer is pointing at. */
   queuePick?: string | null;
+  /** The card answer waiting in the line that an Enter in the empty composer sends now. */
+  enterSends?: string | null;
   onAnswerChoice?: (
     agentId: string,
     messageId: string,
@@ -317,6 +320,7 @@ function ChatThreadView({
   onEditQueued,
   onSendQueued,
   queuePick,
+  enterSends = null,
   onAnswerChoice,
   highlightId = null,
   onHighlightDone,
@@ -1067,6 +1071,7 @@ function ChatThreadView({
 
   return (
     <PictureAlbumProvider album={album}>
+    <AnswerEnterContext.Provider value={enterSends}>
     <div className="thread-wrap">
       <div
         className="thread"
@@ -1143,6 +1148,7 @@ function ChatThreadView({
         onQuestion={jumpToQuestion}
       />
     </div>
+    </AnswerEnterContext.Provider>
     </PictureAlbumProvider>
   );
 }
@@ -2616,6 +2622,7 @@ function QuestionCard({
   foldable?: boolean;
 }) {
   const t = useT();
+  const enterSends = useAnswerEnter(card.answer_row);
   const { locale } = useLocale();
   const labelGroups = useLabelGroups();
   const questions = card.questions || [];
@@ -3281,6 +3288,7 @@ function QuestionCard({
         <span className="choice-status-text">
           {t("thread.answerWaiting")}
           <small>{t("thread.answerWaitingSub")}</small>
+          {enterSends ? <small>{t("thread.answerWaitingEnter")}</small> : null}
         </span>
         {onAnswer ? (
           <button type="button" className="choice-status-btn" onClick={startEdit}>
