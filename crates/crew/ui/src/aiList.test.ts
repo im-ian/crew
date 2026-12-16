@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addAi, aiListOf, dropIndex, moveAi, removeAi, startingList, type AiChoice } from "./aiList";
+import { addAi, aiListOf, takesKey, dropIndex, moveAi, removeAi, startingList, type AiChoice } from "./aiList";
 import type { CliKind } from "./types";
 
 const grok: AiChoice = { cli: "grok", model: "", effort: "", cmd: "" };
@@ -49,5 +49,15 @@ describe("aiList", () => {
     expect(dropIndex(mids, 2, 2)).toBe(0);
     // Not past a neighbour's middle: it stays.
     expect(dropIndex(mids, 25, 1)).toBe(1);
+  });
+
+  it("keeps the API key's secret name, only for an AI that takes a key", () => {
+    expect(aiListOf([{ cli: "claude", key: "WORK_KEY" }, { cli: "gemini", key: "X" }, { cli: "grok", key: 3 }])).toEqual([
+      { cli: "claude", model: "", effort: "", cmd: "", key: "WORK_KEY" },
+      { cli: "gemini", model: "", effort: "", cmd: "" },
+      { cli: "grok", model: "", effort: "", cmd: "" },
+    ]);
+    expect(["claude", "codex", "grok", "agy"].every((c) => takesKey(c as CliKind))).toBe(true);
+    expect(takesKey("gemini")).toBe(false);
   });
 });

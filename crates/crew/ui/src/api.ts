@@ -20,6 +20,7 @@ import type {
   AccountInfo,
   AccountPick,
   SecretInfo,
+  AiStanding,
   SecretStorage,
   SavedSkill,
   Skill,
@@ -600,8 +601,10 @@ export const api = {
   removeTemplate: (id: string) => invoke<void>("remove_template", { id }),
   /** The default AI and the ones a turn falls back to. Null until first saved. */
   getFallbackAis: () => invoke<unknown>("get_fallback_ais"),
-  setFallbackAis: (list: { cli: string; model: string; effort: string; cmd: string }[]) =>
+  setFallbackAis: (list: { cli: string; model: string; effort: string; cmd: string; key?: string }[]) =>
     invoke<void>("set_fallback_ais", { list }),
+  /** How each AI on that list stands, in its order: out of limit, or on a refused or empty API key. */
+  getFallbackStandings: () => invoke<AiStanding[]>("get_fallback_standings"),
   listModels: (cli: string) => {
     let pending = modelLists.get(cli);
     if (!pending) {

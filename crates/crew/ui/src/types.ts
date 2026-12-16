@@ -210,7 +210,8 @@ export type AgentInfo = {
 
 /** The CLI's program name (`grok`), and when its plan resets in unix seconds, if it said. */
 export type Asleep = { cli: string; until?: number };
-export type Covered = { from: string; to: string; until?: number };
+/** `via_key` is the API key's secret name when `to` runs on a key and not its login. */
+export type Covered = { from: string; to: string; via_key?: string; until?: number };
 /** A line the user typed for a sleeping bot, kept to send when it wakes. `id` is the row it takes in the chat once sent. */
 export type HeldLine = { id: string; text: string; at: number };
 
@@ -522,6 +523,9 @@ export type SecretActivity = {
   how?: string | null;
   domain?: string | null;
 };
+
+/** How an AI on the default list stands. */
+export type AiStanding = "ok" | "limit" | "rejected" | "no_balance";
 
 /** A kept secret, without its value. */
 export type SecretInfo = {
