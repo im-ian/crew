@@ -2524,6 +2524,7 @@ pub fn agent_infos() -> Vec<AgentInfo> {
                 title: None,
                 description: None,
                 role: m.role.clone(),
+                api_key: None,
                 routines: Vec::new(),
                 preview: None,
                 last_ts: 0,

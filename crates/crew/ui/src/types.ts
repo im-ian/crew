@@ -198,6 +198,11 @@ export type AgentInfo = {
    * is free to take one: it rests until the limit is over.
    */
   asleep?: Asleep;
+  /**
+   * The secret's name when its own CLI runs on an API key and not its login.
+   * Never the key itself.
+   */
+  api_key?: string;
   /** Its CLI needs a login: the CLI's name. */
   login?: string | null;
   /** Its CLI is out of its plan, and its next turn runs on another AI. */
@@ -209,9 +214,9 @@ export type AgentInfo = {
 };
 
 /** The CLI's program name (`grok`), and when its plan resets in unix seconds, if it said. */
-export type Asleep = { cli: string; until?: number };
+export type Asleep = { cli: string; key?: string; until?: number };
 /** `via_key` is the API key's secret name when `to` runs on a key and not its login. */
-export type Covered = { from: string; to: string; via_key?: string; until?: number };
+export type Covered = { from: string; from_key?: string; to: string; via_key?: string; until?: number };
 /** A line the user typed for a sleeping bot, kept to send when it wakes. `id` is the row it takes in the chat once sent. */
 export type HeldLine = { id: string; text: string; at: number };
 

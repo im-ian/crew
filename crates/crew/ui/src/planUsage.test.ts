@@ -20,6 +20,12 @@ describe("plan usage", () => {
     expect(usageClis([bot("grok"), bot("claude")])).toEqual(["claude", "grok"]);
   });
 
+  it("leaves out a bot on an API key: the plan is not what it spends", () => {
+    const keyed = { ...bot("claude"), api_key: "TEAM_KEY" };
+    expect(usageClis([keyed, bot("grok")])).toEqual(["grok"]);
+    expect(usageClis([keyed, bot("claude")])).toEqual(["claude"]);
+  });
+
   it("shows both Claude windows, with the reset in the title", () => {
     const rows = usageRows(
       [{ cli: "claude", windows: [w(37.4, H5, NOW / 1000 + 2 * 3600), w(30, WEEK)] }],

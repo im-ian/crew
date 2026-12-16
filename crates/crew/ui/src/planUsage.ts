@@ -21,7 +21,8 @@ export const WARN_PERCENT = 80;
 
 /** The readable CLIs among the bots there are, each once. */
 export function usageClis(agents: AgentInfo[]): string[] {
-  const have = new Set(agents.map((a) => cliFromCmd(a.cmd)));
+  // A bot on an API key does not draw on the subscription's plan.
+  const have = new Set(agents.filter((a) => !a.api_key).map((a) => cliFromCmd(a.cmd)));
   return READABLE.filter((cli) => have.has(cli));
 }
 

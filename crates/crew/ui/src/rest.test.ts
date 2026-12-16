@@ -42,6 +42,21 @@ describe("the line for a bot that is out of its plan", () => {
     expect(coveredLine({ from: "grok", to: "claude" }, en)).toBe("grok limit → running on claude");
   });
 
+  it("says when the bot's own CLI is the one on an API key", () => {
+    expect(asleepLine({ cli: "claude", key: "TEAM_KEY", until: TODAY_3PM }, ko, NOW)).toBe(
+      "잠듦 · claude(API 키) 한도 · 15:00에 풀림",
+    );
+    expect(asleepLine({ cli: "claude", key: "TEAM_KEY" }, en, NOW)).toBe(
+      "Asleep · claude (API key) limit · checking when it resets",
+    );
+    expect(coveredLine({ from: "claude", from_key: "TEAM_KEY", to: "claude" }, ko)).toBe(
+      "claude(API 키) 한도 → claude로 대체 중",
+    );
+    expect(coveredLine({ from: "claude", from_key: "K", to: "grok", via_key: "G" }, en)).toBe(
+      "claude (API key) limit → running on grok (API key)",
+    );
+  });
+
   it("asks before keeping a line, with the time when it is known", () => {
     expect(holdQuestion({ cli: "grok", until: TODAY_3PM }, ko, NOW)).toBe(
       "grok 한도가 15:00에 풀려요. 풀리면 전달해 둘까요?",

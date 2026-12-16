@@ -813,6 +813,12 @@ pub struct AgentConfig {
     /// Known CLIs ignore this and follow their own program.
     #[serde(default, skip_serializing_if = "is_false")]
     pub headless: bool,
+    /// The name of a secret (Settings > Secrets) holding the API key this bot's
+    /// own CLI runs on, in place of its subscription login. Only the name is
+    /// kept here; the value stays in the secret store. A bot starts on a key
+    /// when the default AI list's first AI is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
     #[serde(default)]
     pub routines: Vec<Routine>,
 }
@@ -864,8 +870,20 @@ impl AgentConfig {
             model: None,
             effort: None,
             headless: false,
+            api_key: None,
             routines: Vec::new(),
         }
+    }
+
+    /// The key's secret name, when this bot's own CLI runs on one.
+    pub fn key_name(&self) -> Option<&str> {
+        self.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty())
+    }
+
+    /// What this bot's own CLI is kept under for its limits: the program, or
+    /// `program#KEY` when it runs on an API key (see `fallback::slot`).
+    pub fn own_slot(&self) -> String {
+        crate::fallback::slot(&self.binary_name(), self.key_name().unwrap_or(""))
     }
 
     pub fn display_name(&self) -> &str {
@@ -906,6 +924,7 @@ impl AgentConfig {
             model: self.model.clone(),
             effort: self.effort,
             headless: self.headless,
+            api_key: self.api_key.clone(),
             routines: self
                 .routines
                 .iter()
