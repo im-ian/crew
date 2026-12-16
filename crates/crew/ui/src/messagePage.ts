@@ -13,7 +13,7 @@ export type PageWindow = {
 
 /** A card or an approval that still waits on the user. */
 export function waiting(m: ChatMessage): boolean {
-  return m.choice?.state === "pending" || m.approval === "pending";
+  return m.choice?.state === "pending" || m.secret?.state === "pending" || m.approval === "pending";
 }
 
 /**
