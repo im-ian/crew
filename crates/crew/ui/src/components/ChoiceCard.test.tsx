@@ -8,6 +8,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { translate } from "../i18n";
 import type { ChoiceCard as ChoiceCardData } from "../types";
+import { AnswerEnterContext } from "../answerEnter";
 import { ChoiceCard } from "./ChatThread";
 
 vi.mock("../LocaleContext", () => {
@@ -451,6 +452,22 @@ describe("a sent answer on its way", () => {
     expect(submit.textContent).toBe("고친 답 보내기");
     click(".choice-submit");
     expect(onAnswer.mock.calls[0][0]).toEqual([["a"]]);
+  });
+
+  it("says Enter in the empty box sends it now, only on the card that Enter sends", () => {
+    const card = sent({ delivery: "queued", answer_row: "r1" });
+    const wait = (target: string | null) => (
+      <AnswerEnterContext.Provider value={target}>
+        <ChoiceCard card={card} agents={bots} asker="bot-1" onAnswer={vi.fn()} answerWaiting />
+      </AnswerEnterContext.Provider>
+    );
+    mount(wait("r1"));
+    expect(status()).toContain("입력칸이 비어 있을 때 엔터를 누르면 바로 보내요.");
+    act(() => root?.render(wait("r2")));
+    expect(status()).toContain("진행 중인 작업이 완료되면");
+    expect(status()).not.toContain("엔터");
+    act(() => root?.render(wait(null)));
+    expect(status()).not.toContain("엔터");
   });
 
   it("keeps it as it was", () => {

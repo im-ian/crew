@@ -83,7 +83,7 @@ import {
 import { loadChatWidth, saveChatWidth } from "./chatWidth";
 import { loadDelivery, saveDelivery, useReplyFlow } from "./deliveryPref";
 import { loadShowTools, saveShowTools } from "./tools";
-import { waitingEdit, waitingIds } from "./queuePick";
+import { enterOnWaiting, waitingAnswer, waitingEdit, waitingIds } from "./queuePick";
 import { publishCaret } from "./caretPoint";
 import { stopTurn } from "./sendGate";
 import { useCrew } from "./useCrew";
@@ -919,6 +919,7 @@ export function App() {
           }
           onSendQueued={(id) => void crew.sendQueued(id)}
           queuePick={queuePick}
+          enterSends={rows && !liveRows ? null : waitingAnswer(crew.messages)}
           onAnswerChoice={(agentId, messageId, answers, values, others, closed, attachments, note) =>
             crew.answerChoice(agentId, messageId, answers, values, others, closed, attachments, note)
           }
@@ -1070,12 +1071,19 @@ export function App() {
             waitingIds={waiting}
             queuePick={queuePick}
             onQueuePick={setQueuePick}
-            onEditWaiting={(id) => {
-              const message = crew.messages.find((m) => m.id === id);
-              if (!message) return;
-              const next = waitingEdit(message.text || "", crew.agents, t);
+            onWaitingEnter={(pick) => {
+              const todo = enterOnWaiting(crew.messages, pick);
+              if (!todo) return false;
               setQueuePick(null);
-              composerRef.current?.edit(id, next.body, next.reply);
+              if (todo.act === "send") {
+                void crew.sendQueued(todo.id);
+                return true;
+              }
+              const message = crew.messages.find((m) => m.id === todo.id);
+              if (!message) return false;
+              const next = waitingEdit(message.text || "", crew.agents, t);
+              composerRef.current?.edit(todo.id, next.body, next.reply);
+              return true;
             }}
             onJump={crew.highlightMessage}
             busy={
