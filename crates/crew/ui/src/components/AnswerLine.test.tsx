@@ -116,6 +116,7 @@ describe("a queued answer", () => {
       },
     ],
   };
+  const sendNow = vi.fn();
   function thread(answerQueued: boolean) {
     const messages: ChatMessage[] = [
       { id: "q", role: "assistant", from: "a", ts: 1, text: "", choice: waiting },
@@ -135,7 +136,7 @@ describe("a queued answer", () => {
           stick={false}
           onStick={() => {}}
           onCancelQueued={() => {}}
-          onSendQueued={() => {}}
+          onSendQueued={sendNow}
           onEditQueued={() => "saved"}
           onAnswerChoice={() => {}}
         />,
@@ -143,20 +144,30 @@ describe("a queued answer", () => {
     );
   }
 
-  it("waits in the queue, with cancel, and the card stays open", () => {
+  it("waits in the queue, with send now and cancel, and the card stays open", () => {
     thread(true);
     expect(host?.querySelector(".sent-answer")).toBeNull();
     expect(host?.textContent).not.toContain("답변을 확인할게요");
     const row = host?.querySelector<HTMLElement>('[data-msg-id="ans"]');
     expect(row?.classList.contains("queued")).toBe(true);
     expect(row?.textContent).toContain("이대로 머지");
-    expect(row?.querySelector(".queue-wait")?.textContent).toContain("취소");
-    expect(row?.textContent).not.toContain("바로전송");
+    const wait = [...(row?.querySelectorAll(".queue-wait button") ?? [])].map((b) => b.textContent);
+    expect(wait).toEqual(["바로전송", "취소"]);
     expect(row?.textContent).not.toContain("수정");
     const cardEl = host?.querySelector(".choice-card");
     expect(cardEl).toBeTruthy();
     expect(cardEl?.classList.contains("is-folded")).toBe(false);
     expect(cardEl?.textContent).toContain("이대로 머지할까요?");
+  });
+
+  it("sends the answer now, from its button, whoever's device it is on", () => {
+    sendNow.mockClear();
+    thread(true);
+    const send = [...(host?.querySelectorAll<HTMLButtonElement>('[data-msg-id="ans"] .queue-wait button') ?? [])].find(
+      (b) => b.textContent === "바로전송",
+    );
+    act(() => send?.click());
+    expect(sendNow).toHaveBeenCalledWith("ans");
   });
 
   it("becomes the short line once it has gone, and the card is still there", () => {
