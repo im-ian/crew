@@ -60,14 +60,31 @@ describe("a sidebar row for a bot out of its AI's plan", () => {
     expect(r.querySelector(".agent-preview")?.textContent).toBe("잠듦 · grok 한도 · 6/2 15:00에 풀림");
   });
 
-  it("stays awake when another AI covers it: its mark on the face, and who stands in", () => {
+  it("stays awake when another AI covers it: its mark on the face, and its usual line", () => {
     const r = row(bot({ covered: { from: "grok", to: "claude" } }));
     expect(r.classList.contains("is-asleep")).toBe(false);
     expect(r.querySelector(".avatar svg.avatar-face")?.classList.contains("is-idle")).toBe(true);
-    expect(r.querySelector(".cover-chip")?.textContent).toBe("C");
+    const chip = r.querySelector(".cover-chip");
+    expect(chip?.textContent).toBe("C");
     const line = r.querySelector(".agent-preview");
-    expect(line?.textContent).toBe("grok 한도 → claude로 대체 중");
-    expect(line?.classList.contains("is-covered")).toBe(true);
+    expect(line?.textContent).toBe("PR 올렸어요");
+    expect(line?.classList.contains("rest-line")).toBe(false);
+    // Only the tooltips of the mark and the line say who stands in.
+    expect(chip?.getAttribute("title")).toBe("grok 한도 → claude로 대체 중");
+    expect(line?.getAttribute("title")).toBe("grok 한도 → claude로 대체 중");
+    expect(r.textContent).not.toContain("대체 중");
+  });
+
+  it("keeps the work it was handed on the line too, with the tooltip adding who stands in", () => {
+    const r = row(bot({ covered: { from: "grok", to: "claude" }, task: "입력칸 접기", watch: [{ what: "CI", since: 1 }] }));
+    const line = r.querySelector(".agent-preview.task-line");
+    expect(line?.textContent).toBe("입력칸 접기");
+    expect(line?.getAttribute("title")).toBe("입력칸 접기\ngrok 한도 → claude로 대체 중");
+  });
+
+  it("a folded rail names who stands in in the row's label, where there is no line", () => {
+    const r = row(bot({ covered: { from: "grok", to: "claude" } }), "", { compact: true });
+    expect(r.getAttribute("aria-label")).toContain("grok 한도 → claude로 대체 중");
   });
 
   it("is the usual row for a bot with no limit: its last message, nothing else", () => {
