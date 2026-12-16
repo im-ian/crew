@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../api";
 import { useT } from "../LocaleContext";
+import { ExternalLink, Link, Pencil, Unlink } from "../icons";
 import { safeHref } from "../inputLinks";
 
 /** Long enough to cross from the link into its popover without it closing. */
@@ -10,6 +11,8 @@ const HIDE_MS = 200;
 const GAP = 6;
 /** Height the popover needs above a link, the address form being the taller. */
 const ROOM = 170;
+/** Space kept between the popover and the window's edge. */
+const EDGE = 8;
 
 type Target = { el: HTMLElement; rect: DOMRect };
 
@@ -29,6 +32,8 @@ export function useInputLinkTip(box: RefObject<HTMLElement | null>): ReactNode {
   const pop = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
   const pinned = useRef(false);
+  // The popover's own width, measured once it is drawn, so it can be kept inside the window.
+  const [width, setWidth] = useState(0);
 
   const linkAt = (node: EventTarget | null): HTMLElement | null =>
     node instanceof Element ? (node.closest("[data-link]") as HTMLElement | null) : null;
@@ -104,6 +109,11 @@ export function useInputLinkTip(box: RefObject<HTMLElement | null>): ReactNode {
     };
   }, [target]);
 
+  useLayoutEffect(() => {
+    const w = pop.current?.getBoundingClientRect().width ?? 0;
+    if (w && w !== width) setWidth(w);
+  });
+
   useEffect(() => {
     if (editing) field.current?.focus();
   }, [editing]);
@@ -164,14 +174,14 @@ export function useInputLinkTip(box: RefObject<HTMLElement | null>): ReactNode {
   // send button below it; under it only when there is no room above.
   const above = rect.top >= ROOM;
   const style = {
-    left: Math.max(8, Math.min(rect.left, window.innerWidth - 288)),
+    left: Math.max(EDGE, Math.min(rect.left, window.innerWidth - width - EDGE)),
     ...(above ? { bottom: window.innerHeight - rect.top + GAP } : { top: rect.bottom + GAP }),
   };
 
   return createPortal(
     <div
       ref={pop}
-      className="input-link-pop"
+      className={editing ? "input-link-pop is-editing" : "input-link-pop"}
       role="dialog"
       aria-label={t("inputLink.label")}
       style={style}
@@ -230,22 +240,24 @@ export function useInputLinkTip(box: RefObject<HTMLElement | null>): ReactNode {
           </div>
         </form>
       ) : (
-        <>
+        <div className="input-link-row">
+          <Link size={14} className="input-link-icon" />
           <p className="input-link-url" title={href}>
             {href}
           </p>
-          <div className="input-link-actions">
-            <button type="button" onClick={open}>
-              {t("inputLink.open")}
+          <span className="input-link-sep" aria-hidden="true" />
+          <div className="input-link-tools">
+            <button type="button" onClick={open} aria-label={t("inputLink.open")} title={t("inputLink.open")}>
+              <ExternalLink size={16} />
             </button>
-            <button type="button" onClick={startEdit}>
-              {t("inputLink.edit")}
+            <button type="button" onClick={startEdit} aria-label={t("inputLink.edit")} title={t("inputLink.edit")}>
+              <Pencil size={16} />
             </button>
-            <button type="button" onClick={remove}>
-              {t("inputLink.remove")}
+            <button type="button" onClick={remove} aria-label={t("inputLink.remove")} title={t("inputLink.remove")}>
+              <Unlink size={16} />
             </button>
           </div>
-        </>
+        </div>
       )}
     </div>,
     document.body,

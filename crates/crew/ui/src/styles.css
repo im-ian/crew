@@ -12187,10 +12187,10 @@ html.is-away .wait-chip.is-leaving {
 .input-link-pop {
   position: fixed;
   z-index: 60;
-  width: 280px;
+  width: max-content;
   max-width: calc(100vw - 16px);
   box-sizing: border-box;
-  padding: var(--space-8) var(--space-10, 10px);
+  padding: var(--space-4) var(--space-8);
   display: grid;
   gap: var(--space-6);
   background: var(--menu);
@@ -12200,14 +12200,54 @@ html.is-away .wait-chip.is-leaving {
   font-size: var(--text-sm);
   color: var(--ink);
 }
+/* Asking for a new address needs the room of a field. */
+.input-link-pop.is-editing {
+  width: 300px;
+  padding: var(--space-8) var(--space-10, 10px);
+}
+/* One line: the link icon and its address, a rule, then the three actions as icons. */
+.input-link-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-width: 0;
+}
+.input-link-icon { flex-shrink: 0; color: var(--muted); }
 .input-link-url {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 170px;
   margin: 0;
-  color: var(--muted);
-  font-family: var(--mono);
-  font-size: var(--text-xs);
+  color: var(--ink);
+  font-size: var(--text-sm);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.input-link-sep {
+  align-self: stretch;
+  width: 1px;
+  margin: var(--space-4) 0;
+  background: var(--line);
+}
+.input-link-tools { display: flex; gap: var(--space-2, 2px); }
+.input-link-tools button {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.input-link-tools button:hover { background: var(--field); color: var(--ink); }
+.input-link-tools button:active { transform: scale(0.94); }
+/* No tooltip under a finger, so the buttons are as big as a thumb needs. */
+@media (pointer: coarse) {
+  .input-link-tools button { width: 40px; height: 40px; }
 }
 .input-link-actions { display: flex; flex-wrap: wrap; gap: var(--space-4); }
 .input-link-actions button {
