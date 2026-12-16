@@ -65,26 +65,37 @@ describe("a sidebar row for a bot out of its AI's plan", () => {
     expect(r.classList.contains("is-asleep")).toBe(false);
     expect(r.querySelector(".avatar svg.avatar-face")?.classList.contains("is-idle")).toBe(true);
     const chip = r.querySelector(".cover-chip");
-    expect(chip?.textContent).toBe("C");
+    // ⇄ alone: which AI it is shows in the chat header, not in the list.
+    expect(chip?.textContent).toBe("");
+    expect(chip?.querySelector("svg")).not.toBeNull();
+    expect(r.querySelector(".ai-logo")).toBeNull();
     const line = r.querySelector(".agent-preview");
     expect(line?.textContent).toBe("PR 올렸어요");
     expect(line?.classList.contains("rest-line")).toBe(false);
     // Only the tooltips of the mark and the line say who stands in.
-    expect(chip?.getAttribute("title")).toBe("grok 한도 → claude로 대체 중");
-    expect(line?.getAttribute("title")).toBe("grok 한도 → claude로 대체 중");
-    expect(r.textContent).not.toContain("대체 중");
+    expect(chip?.getAttribute("title")).toBe("Grok 한도가 차서 Claude가 대신 답하고 있어요");
+    expect(line?.getAttribute("title")).toBe("Grok 한도가 차서 Claude가 대신 답하고 있어요");
+    expect(r.textContent).not.toContain("대신 답하고");
+  });
+
+  it("marks a turn on an API key with the same ⇄, the key said only in the tooltip", () => {
+    const r = row(bot({ covered: { from: "claude", to: "claude", via_key: "WORK_KEY" } }));
+    const chip = r.querySelector(".cover-chip");
+    expect(chip?.className).toBe("cover-chip");
+    expect(chip?.querySelectorAll("svg")).toHaveLength(1);
+    expect(chip?.getAttribute("title")).toBe("Claude 한도가 차서 Claude API 키로 대신 답하고 있어요");
   });
 
   it("keeps the work it was handed on the line too, with the tooltip adding who stands in", () => {
     const r = row(bot({ covered: { from: "grok", to: "claude" }, task: "입력칸 접기", watch: [{ what: "CI", since: 1 }] }));
     const line = r.querySelector(".agent-preview.task-line");
     expect(line?.textContent).toBe("입력칸 접기");
-    expect(line?.getAttribute("title")).toBe("입력칸 접기\ngrok 한도 → claude로 대체 중");
+    expect(line?.getAttribute("title")).toBe("입력칸 접기\nGrok 한도가 차서 Claude가 대신 답하고 있어요");
   });
 
   it("a folded rail names who stands in in the row's label, where there is no line", () => {
     const r = row(bot({ covered: { from: "grok", to: "claude" } }), "", { compact: true });
-    expect(r.getAttribute("aria-label")).toContain("grok 한도 → claude로 대체 중");
+    expect(r.getAttribute("aria-label")).toContain("Grok 한도가 차서 Claude가 대신 답하고 있어요");
   });
 
   it("is the usual row for a bot with no limit: its last message, nothing else", () => {

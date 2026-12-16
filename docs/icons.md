@@ -38,3 +38,16 @@ export function Hash(props: Props) {
 Lucide의 `square`를 그대로 두면 "정지"가 아니라 그냥 사각형으로 읽혀요.
 말풍선의 피드백 버튼(`ThumbsUp`, `ThumbsDown`)도 채워서 써요. 작은 크기에서 윤곽선 손은 뭉개져 보이고,
 누른 상태와 안 누른 상태는 모양이 아니라 색(흐림 ↔ 초록·빨강)으로 갈라요.
+
+## AI 로고
+
+봇이 어떤 AI로 도는지 보여 줄 때만 AI 로고를 써요. 지금은 채팅 헤더의 대체 표시(원래 AI → 대신 답하는 AI)에 있어요.
+사이드바 목록에는 로고를 넣지 않고, 아바타 모서리의 ⇄ 배지만 둬요. API 키로 대신 답하는지는 툴팁 문장에만 적어요.
+
+- 파일: [Lobe Icons](https://github.com/lobehub/lobe-icons)의 단색 SVG를 받은 그대로
+  [`crates/crew/ui/src/assets/vendor/lobe-icons/`](../crates/crew/ui/src/assets/vendor/lobe-icons/)에 둬요.
+  그 폴더의 `LICENSE`(MIT, LobeHub)와 `NOTICE.md`(출처·버전·상표 문구)가 늘 같이 다녀요.
+  로고를 더 넣으면 NOTICE의 목록에도 적어요.
+- 쓰는 법: `AiLogo`(`src/aiLogo.tsx`)에 CLI 이름을 넘겨요. 크기는 `size`(기본 14px), 색은 Lucide 아이콘처럼
+  부모의 `color`를 따라가요. 브랜드 색은 쓰지 않아요. 로고가 없는 AI는 이름 글자로 대신 나와요.
+- 로고는 각 회사의 상표라서 모양을 바꾸거나 다른 뜻(버튼, 장식)으로 쓰지 않아요.

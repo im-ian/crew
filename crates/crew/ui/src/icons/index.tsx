@@ -725,6 +725,28 @@ export function EyeOff(props: Props) {
   );
 }
 
+/** Lucide `arrow-right-left`: another AI is standing in for the bot's own. */
+export function ArrowRightLeft(props: Props) {
+  return (
+    <Icon {...props}>
+      <path d="m16 3 4 4-4 4" />
+      <path d="M20 7H4" />
+      <path d="m8 21-4-4 4-4" />
+      <path d="M4 17h16" />
+    </Icon>
+  );
+}
+
+/** Lucide `arrow-right`: from one AI to the one that took over. */
+export function ArrowRight(props: Props) {
+  return (
+    <Icon {...props}>
+      <path d="M5 12h14" />
+      <path d="m12 5 7 7-7 7" />
+    </Icon>
+  );
+}
+
 export function KeyRound(props: Props) {
   return (
     <Icon {...props}>

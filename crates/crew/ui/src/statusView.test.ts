@@ -199,9 +199,9 @@ describe("a bot out of its AI's plan", () => {
 
   it("names the AI that covers it", () => {
     const covered = bot({ covered: { from: "grok", to: "claude" } });
-    expect(statusView(covered, NOW, ko)).toEqual({ tone: "covered", text: "grok 한도 → claude로 대체 중" });
+    expect(statusView(covered, NOW, ko)).toEqual({ tone: "covered", text: "Grok 한도가 차서 Claude가 대신 답하고 있어요" });
     expect(statusView(covered, NOW, translate.bind(null, "en") as typeof ko)?.text).toBe(
-      "grok limit → running on claude",
+      "Grok hit its limit, so Claude is answering instead",
     );
   });
 });
