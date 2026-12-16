@@ -1308,44 +1308,48 @@ mod tests {
 
     #[test]
     fn the_key_goes_to_the_clis_own_variable_and_only_when_the_bot_may_use_it() {
-        keep("KEY_ENV_TEST", "sk-test-value-1");
-        let (var, value) = key_env(&keyed("claude", "KEY_ENV_TEST"), "bot-x").unwrap();
-        assert_eq!(
-            (var.as_str(), value.as_str()),
-            ("ANTHROPIC_API_KEY", "sk-test-value-1")
-        );
-        assert_eq!(
-            key_env(&keyed("codex", "KEY_ENV_TEST"), "bot-x").unwrap().0,
-            "CODEX_API_KEY"
-        );
-        assert_eq!(
-            key_env(&keyed("grok", "KEY_ENV_TEST"), "bot-x").unwrap().0,
-            "XAI_API_KEY"
-        );
-        assert_eq!(
-            key_env(&keyed("agy", "KEY_ENV_TEST"), "bot-x").unwrap().0,
-            "GEMINI_API_KEY"
-        );
-        assert!(key_env(&keyed("claude", "NO_SUCH_KEY_TEST"), "bot-x").is_none());
-        assert!(
-            key_env(&keyed("claude", ""), "bot-x").is_none(),
-            "a subscription has no key"
-        );
+        crate::paths::testing::with_home("key-env", || {
+            keep("KEY_ENV_TEST", "sk-test-value-1");
+            let (var, value) = key_env(&keyed("claude", "KEY_ENV_TEST"), "bot-x").unwrap();
+            assert_eq!(
+                (var.as_str(), value.as_str()),
+                ("ANTHROPIC_API_KEY", "sk-test-value-1")
+            );
+            assert_eq!(
+                key_env(&keyed("codex", "KEY_ENV_TEST"), "bot-x").unwrap().0,
+                "CODEX_API_KEY"
+            );
+            assert_eq!(
+                key_env(&keyed("grok", "KEY_ENV_TEST"), "bot-x").unwrap().0,
+                "XAI_API_KEY"
+            );
+            assert_eq!(
+                key_env(&keyed("agy", "KEY_ENV_TEST"), "bot-x").unwrap().0,
+                "GEMINI_API_KEY"
+            );
+            assert!(key_env(&keyed("claude", "NO_SUCH_KEY_TEST"), "bot-x").is_none());
+            assert!(
+                key_env(&keyed("claude", ""), "bot-x").is_none(),
+                "a subscription has no key"
+            );
+        });
     }
 
     #[test]
     fn a_refused_key_stays_aside_until_its_secret_changes() {
-        keep("KEY_REJECT_TEST", "sk-old");
-        let slot = "claude#KEY_REJECT_TEST";
-        assert_eq!(standing(slot), Standing::Ok);
-        note_key_rejected(slot);
-        assert!(limited(slot).is_some());
-        assert_eq!(standing(slot), Standing::Rejected);
-        // Waiting does not lift it: no retry timer.
-        assert_eq!(standing(slot), Standing::Rejected);
-        keep("KEY_REJECT_TEST", "sk-new");
-        assert!(limited(slot).is_none());
-        assert_eq!(standing(slot), Standing::Ok);
+        crate::paths::testing::with_home("key-reject", || {
+            keep("KEY_REJECT_TEST", "sk-old");
+            let slot = "claude#KEY_REJECT_TEST";
+            assert_eq!(standing(slot), Standing::Ok);
+            note_key_rejected(slot);
+            assert!(limited(slot).is_some());
+            assert_eq!(standing(slot), Standing::Rejected);
+            // Waiting does not lift it: no retry timer.
+            assert_eq!(standing(slot), Standing::Rejected);
+            keep("KEY_REJECT_TEST", "sk-new");
+            assert!(limited(slot).is_none());
+            assert_eq!(standing(slot), Standing::Ok);
+        });
     }
 
     #[test]
