@@ -1896,9 +1896,8 @@ button.avatar {
 .rail-row.is-asleep .agent-name-text,
 .mention-item.is-asleep .mention-name,
 .who-name.is-asleep { opacity: var(--sleep-fade); }
-/* The line under a name that says why it sleeps, or who stands in. Not dimmed. */
+/* The line under a name that says why it sleeps. Not dimmed. */
 .agent-preview.rest-line { color: var(--muted); }
-.agent-preview.rest-line.is-covered { color: var(--working); }
 /* The AI standing in for a bot whose own is out of its plan: its first letter on the face. */
 .cover-chip {
   position: absolute;
