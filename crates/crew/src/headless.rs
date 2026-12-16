@@ -1617,6 +1617,7 @@ fn run_turn(
             // Its own CLI answered: the limit is over, and what it missed is told.
             if outcome.got_text && !dead {
                 crate::fallback::clear_limited(&slot);
+                crate::fallback::clear_told(&session.id);
                 if missed_since.is_some() {
                     crate::fallback::clear_since(&session.id);
                 }
@@ -1961,7 +1962,8 @@ enum Why {
 }
 
 /// Runs the turn on the AIs after the bot's own, in the list's order, until
-/// one is not out of its limit. Each says so above its answer. None when the
+/// one is not out of its limit. The chat is told when the move starts or goes
+/// to another AI or key, not on every turn it goes on. None when the
 /// list has no other AI to try, or none was free and the bot's own CLI may
 /// still try (`say_none` false). When every one tried ran out, or none was
 /// free after the bot's own CLI failed, the turn ends on Crew's line that no
@@ -1985,7 +1987,10 @@ fn run_on_fallback(
         return None;
     }
     let locale = crate::paths::locale();
-    let mut from = cfg.own_slot();
+    let own = cfg.own_slot();
+    // What the chat already knows from the turns before this one.
+    let before = crate::fallback::told(&session.id);
+    let mut from = own.clone();
     let mut why = why;
     let mut tried = false;
     for (cand, fb) in candidates {
@@ -2001,7 +2006,9 @@ fn run_on_fallback(
             Why::Busy => crate::fallback::busy_note(&locale, &from, &program),
             Why::KeyRefused => crate::fallback::key_refused_note(&locale, &from, &program),
         };
-        let row = crate::transcript::push_system(&session.id, "crew", &note, None);
+        let news = before.as_deref() != Some(&crate::fallback::moved(&own, &program));
+        let row = news.then(|| crate::transcript::push_system(&session.id, "crew", &note, None));
+        crate::fallback::set_told(&session.id, &own, &program);
         // The bot's own session is told what it missed when it answers again,
         // from the message this turn answers on.
         let since = crate::transcript::messages(&session.id)
@@ -2009,7 +2016,8 @@ fn run_on_fallback(
             .filter(|m| skip_rows.iter().any(|id| id == &m.id))
             .map(|m| m.ts as i64)
             .min()
-            .unwrap_or(row.ts as i64);
+            .or_else(|| row.as_ref().map(|r| r.ts as i64))
+            .unwrap_or_else(|| (unix_now() * 1000) as i64);
         crate::fallback::mark_since(&session.id, since);
         let result = run_as(
             session,
@@ -2041,6 +2049,11 @@ fn run_on_fallback(
                 crate::fallback::clear_limited(&program);
             }
             return Some(result);
+        }
+        // An AI ahead of the one the chat knows of, tried again and still
+        // out: its line would be said again on every retry.
+        if let (Some(_), Some(row)) = (&before, &row) {
+            crate::transcript::remove_row(&session.id, &row.id);
         }
         why = if busy {
             Why::Busy

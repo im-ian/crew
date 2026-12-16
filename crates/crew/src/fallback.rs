@@ -949,6 +949,33 @@ pub fn clear_since(agent: &str) {
     let _ = fs::remove_file(since_path(agent));
 }
 
+fn told_path(agent: &str) -> PathBuf {
+    since_path(&format!("{agent}.told"))
+}
+
+/// The move (the bot's own slot, then the one covering it) the chat was last
+/// told of. None once the bot's own CLI has answered again. Kept on disk, so
+/// a restart does not say it again.
+pub fn told(agent: &str) -> Option<String> {
+    fs::read_to_string(told_path(agent)).ok()
+}
+
+pub fn set_told(agent: &str, own: &str, to: &str) {
+    let path = told_path(agent);
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let _ = fs::write(path, moved(own, to));
+}
+
+pub fn moved(own: &str, to: &str) -> String {
+    format!("{own}>{to}")
+}
+
+pub fn clear_told(agent: &str) {
+    let _ = fs::remove_file(told_path(agent));
+}
+
 /// Wraps the prompt with what the bot's own session missed while another AI
 /// answered for it.
 pub fn with_missed(missed: &str, prompt: &str) -> String {
