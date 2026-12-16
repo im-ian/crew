@@ -232,6 +232,9 @@ describe("styles.css", () => {
       /@media \(max-width: 640px\), \(hover: none\) and \(max-height: 500px\) \{\s*\.choice-steps > \.choice-q \{\s*max-height:\s*min\(80dvh,\s*720px\)/,
     );
     expect(source).toMatch(/\.choice-steps > \.choice-q\.is-away\s*\{[^}]*pointer-events:\s*none/);
+    // A step turned away takes no height, so the card is as tall as the step
+    // in front and not as tall as the largest of them.
+    expect(source).toMatch(/\.choice-steps > \.choice-q\.is-away\s*\{[^}]*max-height:\s*0;[^}]*overflow:\s*hidden/);
     // A comparison and a secret card are not given this cap. A picture keeps its own frame.
     expect(source).not.toMatch(/\.choice-compare\s*\{[^}]*max-height:\s*360px/);
     expect(source).not.toMatch(/\.secret-card\s*\{[^}]*max-height/);
