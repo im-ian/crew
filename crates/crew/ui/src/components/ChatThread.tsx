@@ -1,7 +1,6 @@
 import { LoginLine } from "./LoginLine";
 import {
   forwardRef,
-  Fragment,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -4125,34 +4124,27 @@ function QuestionCard({
                 {t("thread.choicePrev")}
               </button>
               <div className="choice-dots">
-                {Array.from({ length: total }, (_, k) => {
-                  const i = stepAt(k);
-                  const isSummary = i === questions.length;
-                  return (
-                    <Fragment key={i}>
-                      {isSummary && more ? (
-                        <span className="choice-dot is-maybe" role="img" title={t("thread.choiceMaybe")} aria-label={t("thread.choiceMaybe")} />
-                      ) : null}
-                      <button
-                        type="button"
-                        className={
-                          "choice-dot" +
-                          (i === step ? " is-here" : "") +
-                          (isSummary ? " is-summary" : done(i) ? " is-done" : "") +
-                          (!isSummary && needs(i).length ? " is-bad" : "") +
-                          (fresh.includes(i) ? " is-new" : "")
-                        }
-                        aria-label={
-                          isSummary
-                            ? t("thread.choiceSummary")
-                            : t("thread.choiceStep", { n: k + 1, total: path.length })
-                        }
-                        aria-current={i === step ? "step" : undefined}
-                        onClick={() => go(i)}
-                      />
-                    </Fragment>
-                  );
-                })}
+                {/* One dot a question. The review page has none of its own: there
+                    every dot is filled, as all the questions are behind. */}
+                {path.map((i, k) => (
+                  <button
+                    key={i}
+                    type="button"
+                    className={
+                      "choice-dot" +
+                      (i === step ? " is-here" : "") +
+                      (onSummary || done(i) ? " is-done" : "") +
+                      (needs(i).length ? " is-bad" : "") +
+                      (fresh.includes(i) ? " is-new" : "")
+                    }
+                    aria-label={t("thread.choiceStep", { n: k + 1, total: path.length })}
+                    aria-current={i === step ? "step" : undefined}
+                    onClick={() => go(i)}
+                  />
+                ))}
+                {more ? (
+                  <span className="choice-dot is-maybe" role="img" title={t("thread.choiceMaybe")} aria-label={t("thread.choiceMaybe")} />
+                ) : null}
               </div>
               {onSummary ? (
                 <>

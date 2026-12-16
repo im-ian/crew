@@ -4581,9 +4581,6 @@ button.choice-option:active:not(:disabled) .choice-badge {
 .choice-dot.is-here.is-done {
   border-color: var(--working);
 }
-.choice-dot.is-summary {
-  border-radius: 2px;
-}
 /* A question a send found something missing on. */
 .choice-dot.is-bad,
 .choice-dot.is-bad.is-done {
