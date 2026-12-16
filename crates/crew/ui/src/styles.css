@@ -12228,8 +12228,10 @@ html.is-away .wait-chip.is-leaving {
   align-self: stretch;
   width: 1px;
   margin: var(--space-4) 0;
-  background: var(--line);
+  /* --line is the menu's own colour in the dark themes, so the rule would vanish. */
+  background: color-mix(in srgb, var(--ink) 24%, var(--menu));
 }
+html[data-theme="light"] .input-link-sep { background: var(--line); }
 .input-link-tools { display: flex; gap: var(--space-2, 2px); }
 .input-link-tools button {
   width: 32px;
