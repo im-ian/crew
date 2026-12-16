@@ -39,7 +39,8 @@ function Box() {
 const box = () => document.getElementById("box")!;
 const link = () => box().querySelector<HTMLElement>("[data-link]")!;
 const pop = () => document.querySelector<HTMLElement>(".input-link-pop");
-const button = (name: string) => [...document.querySelectorAll<HTMLButtonElement>(".input-link-pop button")].find((b) => b.textContent === name)!;
+// The three actions are icons, so a button is found by its name, not its words.
+const button = (name: string) => [...document.querySelectorAll<HTMLButtonElement>(".input-link-pop button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent) === name)!;
 
 async function mount() {
   host = document.createElement("div");
@@ -66,7 +67,11 @@ describe("the popover of a link in a typed box", () => {
     expect(pop()).toBeNull();
     await act(async () => link().dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
     expect(pop()?.querySelector(".input-link-url")?.textContent).toBe("https://docs.example.com/guide");
-    expect([...pop()!.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["링크 열기", "주소 고치기", "링크 해제"]);
+    const tools = [...pop()!.querySelectorAll<HTMLButtonElement>(".input-link-tools button")];
+    expect(tools.map((b) => b.getAttribute("aria-label"))).toEqual(["링크 열기", "주소 고치기", "링크 해제"]);
+    // The mouse gets the same words as a tooltip; the icon alone says nothing.
+    expect(tools.map((b) => b.title)).toEqual(["링크 열기", "주소 고치기", "링크 해제"]);
+    expect(tools.every((b) => b.querySelector("svg") && !b.textContent)).toBe(true);
   });
 
   it("shows on a tap and stays until something else is touched", async () => {
