@@ -39,7 +39,7 @@ export function asleepLine(a: Asleep, t: TFn, now?: Date): string {
 
 /** "grok 한도 → claude로 대체 중". */
 export function coveredLine(c: Covered, t: TFn): string {
-  return t("rest.covered", { from: c.from, to: c.to });
+  return t(c.via_key ? "rest.coveredKey" : "rest.covered", { from: c.from, to: c.to });
 }
 
 /** The short tag a list row carries: when it wakes, or who stands in. */
@@ -51,7 +51,8 @@ export function restTag(agent: AgentInfo | null | undefined, t: TFn, now?: Date)
       : t("rest.tagUnknown");
   }
   const covered = coveredOf(agent);
-  return covered ? t("rest.tagCovered", { to: covered.to }) : null;
+  if (!covered) return null;
+  return t(covered.via_key ? "rest.tagCoveredKey" : "rest.tagCovered", { to: covered.to });
 }
 
 /** What the user is asked when they write to a sleeping bot. */

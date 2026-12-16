@@ -875,6 +875,41 @@ impl Store {
             .collect()
     }
 
+    /// The value of `name` that `agent` (in `group`) may use, the narrowest
+    /// scope first. Only kept secrets: a one-off belongs to its own turn. For
+    /// Crew starting a process with it; never sent to a socket client.
+    pub fn value_for(
+        &self,
+        agent: &str,
+        group: Option<&str>,
+        name: &str,
+    ) -> Option<Zeroizing<String>> {
+        self.entries
+            .iter()
+            .filter(|e| e.kept() && e.info.name == name && e.info.scope.covers(agent, group))
+            .min_by_key(|e| e.info.scope.rank())
+            .map(|e| e.value.clone())
+    }
+
+    /// A number that changes when the value of any secret named `name` does,
+    /// for noting that a key was refused. Not stored anywhere.
+    pub fn fingerprint(&self, name: &str) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        let mut values: Vec<(String, &str)> = self
+            .entries
+            .iter()
+            .filter(|e| e.kept() && e.info.name == name)
+            .map(|e| (e.info.scope.key(), e.value.as_str()))
+            .collect();
+        if values.is_empty() {
+            return None;
+        }
+        values.sort();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        values.hash(&mut h);
+        Some(h.finish())
+    }
+
     /// What `agent` (in `group`) may use, narrowest scope first.
     pub fn visible(&self, agent: &str, group: Option<&str>) -> Vec<SecretInfo> {
         let mut out: Vec<&Entry> = self

@@ -7483,6 +7483,30 @@ button.mention-chip:active {
   gap: var(--space-4);
 }
 .ai-row.dragging { opacity: 0.55; }
+.ai-item { display: flex; flex-direction: column; gap: var(--space-4); }
+.ai-item.api > .ai-row .ai-pick { border-left: 2px solid var(--working); padding-left: var(--space-6); }
+.ai-item.skip > .ai-row .ai-pick { opacity: 0.6; }
+.ai-sub {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  margin-left: 34px;
+}
+.ai-sub .seg { max-width: 260px; }
+.ai-key { display: flex; align-items: center; gap: var(--space-6); }
+.ai-key > :first-child { flex: 1; min-width: 0; }
+.ai-key .chip {
+  font-size: var(--text-sm);
+  padding: 2px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.ai-key .chip.bad {
+  background: color-mix(in srgb, var(--blocked) 18%, transparent);
+  color: var(--blocked);
+}
+.ai-key-note { margin: 0; font-size: var(--text-sm); color: var(--muted); line-height: 1.45; }
+.ai-key-note.bad { color: var(--blocked); }
 .ai-pick {
   flex: 1;
   min-width: 0;

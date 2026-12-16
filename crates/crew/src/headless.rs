@@ -1348,7 +1348,7 @@ fn run_turn(
             &instructions,
             place.isolated.as_ref(),
         );
-        spawn_and_stream(&session, &argv, generation, &mut turn, &cwd)
+        spawn_and_stream(&session, &argv, generation, &mut turn, &cwd, None)
     };
 
     if is_stale(&session, generation) {
@@ -1826,10 +1826,21 @@ fn show_result(session: &Arc<HeadlessSession>, result: anyhow::Result<TurnOutcom
 fn note_limit_hit(program: &str, result: &anyhow::Result<TurnOutcome>) -> crate::fallback::Limit {
     let now = unix_now();
     let error = result.as_ref().ok().and_then(|o| o.error.as_deref());
+    let keyed = crate::fallback::split_slot(program).1.is_some();
+    // An API key has no plan window to read a reset from.
     let reset = error
         .and_then(|err| crate::fallback::reset_in_error(err, now))
-        .or_else(|| crate::usage::full_until(program, now));
+        .or_else(|| {
+            (!keyed)
+                .then(|| crate::usage::full_until(program, now))
+                .flatten()
+        });
     if error.is_some_and(crate::fallback::is_balance_error) {
+        if keyed {
+            crate::fallback::note_key_no_balance(program);
+            return crate::fallback::limited(program)
+                .unwrap_or_else(|| crate::fallback::note_limited(program, None));
+        }
         crate::usage::note_out_of_balance(program);
     }
     crate::fallback::note_limited(program, reset)
@@ -1872,6 +1883,8 @@ enum Why {
     /// The AI's server stayed busy through every retry; nothing is set aside.
     Busy,
     LoggedOut,
+    /// The API key it ran on was refused.
+    KeyRefused,
 }
 
 /// Runs the turn on the AIs after the bot's own, in the list's order, until
@@ -1902,15 +1915,18 @@ fn run_on_fallback(
     let mut from = cfg.binary_name();
     let mut why = why;
     let mut tried = false;
-    for (_, fb) in candidates {
-        let program = fb.binary_name();
+    for (cand, fb) in candidates {
+        // What its limit is kept under: `claude`, or `claude#KEY` for an API key.
+        let program = crate::fallback::slot_of(&cand, &fb);
         if crate::fallback::limited(&program).is_some() {
             continue;
         }
+        let key = crate::fallback::key_env(&cand, &session.id);
         let note = match why {
             Why::Limit(limit) => crate::fallback::ran_on_note(&locale, &from, &program, limit),
             Why::LoggedOut => crate::fallback::logged_out_note(&locale, &from, &program),
             Why::Busy => crate::fallback::busy_note(&locale, &from, &program),
+            Why::KeyRefused => crate::fallback::key_refused_note(&locale, &from, &program),
         };
         let row = crate::transcript::push_system(&session.id, "crew", &note, None);
         // The bot's own session is told what it missed when it answers again,
@@ -1922,13 +1938,29 @@ fn run_on_fallback(
             .min()
             .unwrap_or(row.ts as i64);
         crate::fallback::mark_since(&session.id, since);
-        let result = run_as(session, &fb, roster, prompt, generation, skip_rows, turn, cwd, isolated);
+        let result = run_as(
+            session,
+            &fb,
+            roster,
+            prompt,
+            generation,
+            skip_rows,
+            turn,
+            cwd,
+            isolated,
+            key.as_ref(),
+        );
         if is_stale(session, generation) {
             return Some(result);
         }
         let busy = matches!(&result, Ok(o) if !o.got_text
             && o.error.as_deref().is_some_and(crate::fallback::is_overload_error));
+        // A key the provider refuses is skipped like a limit, until it changes.
+        let refused = key.is_some()
+            && matches!(&result, Ok(o) if !o.got_text
+                && o.error.as_deref().is_some_and(crate::fallback::is_key_error));
         let hit = busy
+            || refused
             || matches!(&result, Ok(o) if !o.got_text
                 && o.error.as_deref().is_some_and(crate::fallback::is_limit_error));
         if !hit {
@@ -1939,6 +1971,9 @@ fn run_on_fallback(
         }
         why = if busy {
             Why::Busy
+        } else if refused {
+            crate::fallback::note_key_rejected(&program);
+            Why::KeyRefused
         } else {
             Why::Limit(note_limit_hit(&program, &result))
         };
@@ -1963,6 +1998,7 @@ fn run_as(
     turn: &mut u64,
     cwd: &std::path::Path,
     isolated: Option<&crate::worktree::Isolated>,
+    key: Option<&(String, zeroize::Zeroizing<String>)>,
 ) -> anyhow::Result<TurnOutcome> {
     let memory_now = crate::memory::read(&session.id);
     let (memory, _) = memory_for_turn(false, None, memory_now.trim(), prompt);
@@ -1975,7 +2011,7 @@ fn run_as(
     }
     let instructions = with_lessons(&memory.start, &crate::feedback::block(&session.id));
     let argv = fb.turn_cmd_in(&text, None, roster, &instructions, isolated);
-    spawn_and_stream(session, &argv, generation, turn, cwd)
+    spawn_and_stream(session, &argv, generation, turn, cwd, key)
 }
 
 /// The end every turn shares: its rows closed, the prompt let go, the bot
@@ -2215,18 +2251,24 @@ struct TurnOutcome {
     subagents: bool,
 }
 
+/// `key` is an API key's variable and value for this one process: only the
+/// CLI gets it (see docs/design/secrets.md).
 fn spawn_and_stream(
     session: &Arc<HeadlessSession>,
     argv: &[String],
     generation: u64,
     turn: &mut u64,
     cwd: &std::path::Path,
+    key: Option<&(String, zeroize::Zeroizing<String>)>,
 ) -> anyhow::Result<TurnOutcome> {
     if argv.is_empty() {
         anyhow::bail!("empty command");
     }
     let mut cmd = cli_command(session, argv, cwd);
     cmd.stdin(Stdio::null());
+    if let Some((var, value)) = key {
+        cmd.env(var, value.as_str());
+    }
 
     let mut child = cmd
         .spawn()
@@ -2261,7 +2303,7 @@ fn spawn_and_stream(
     // This turn's command, not the session's first one: a bot changes CLI in place.
     let cli = CliKind::from_program(&argv[0]);
     arm_first_output_watch(Arc::clone(session), generation, cli);
-    let mut state = ParseState::default();
+    let mut state = ParseState { on_key: key.is_some(), ..ParseState::default() };
     // Grok names a child session folder with `current_dir()`, which resolves
     // symlinks. A spawn that omits `cwd` lives next to the parent session.
     state.grok_cwd = std::fs::canonicalize(cwd)
@@ -2523,7 +2565,10 @@ fn stream_line(
             }
             if cli == CliKind::Claude {
                 note_claude_background(&v, state);
-                crate::usage::note_claude_event(&v);
+                // A turn on an API key says nothing of the login's plan.
+                if !state.on_key {
+                    crate::usage::note_claude_event(&v);
+                }
                 for note in claude_subagent_notes(&v, state) {
                     crate::transcript::push_subagent(
                         &session.id,
@@ -2943,6 +2988,8 @@ impl CliKind {
 
 #[derive(Debug, Default)]
 struct ParseState {
+    /// The turn runs on an API key, not the CLI's login.
+    on_key: bool,
     session_id: Option<String>,
     used_deltas: bool,
     got_text: bool,

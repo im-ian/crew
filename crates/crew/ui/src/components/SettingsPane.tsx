@@ -51,7 +51,8 @@ import { loadNoticeKeep, saveNoticeKeep } from "../noticeKeepPref";
 import type { NoticeKeep } from "../island";
 import type { ThemePref } from "../theme";
 import type { UpdaterApi } from "../updater";
-import type { AgentInfo, Group, RemoteInfo } from "../types";
+import { api } from "../api";
+import type { AgentInfo, AiStanding, Group, RemoteInfo } from "../types";
 import { Globe, HardDrive, Info, KeyRound, Keyboard, MessageSquare, Monitor, SlidersHorizontal, Smartphone } from "../icons";
 import { MobileSettings } from "./MobileSettings";
 import { WebPushSettings } from "./WebPushSettings";
@@ -197,6 +198,38 @@ export function SettingsPane({
     };
   }, [open]);
 
+  // The secrets an API key may come from, and how each AI on the list stands.
+  const [aiKeys, setAiKeys] = useState<string[]>([]);
+  const [aiStandings, setAiStandings] = useState<AiStanding[]>([]);
+
+  useEffect(() => {
+    if (!open) return;
+    let gone = false;
+    const read = () => {
+      void api
+        .secretList()
+        .then((v) => {
+          if (gone) return;
+          // A login's id and password are secrets too, but not keys.
+          const names = (v?.secrets ?? []).filter((s) => !s.account && !s.shown).map((s) => s.name);
+          setAiKeys([...new Set(names)].sort());
+        })
+        .catch(() => {});
+      void api
+        .getFallbackStandings()
+        .then((v) => {
+          if (!gone) setAiStandings(Array.isArray(v) ? v : []);
+        })
+        .catch(() => {});
+    };
+    read();
+    const timer = window.setInterval(read, 5000);
+    return () => {
+      gone = true;
+      window.clearInterval(timer);
+    };
+  }, [open, aiList]);
+
   function changeAiList(next: AiChoice[]) {
     setAiList(next);
     void saveAiList(next).catch(() => {});
@@ -333,6 +366,9 @@ export function SettingsPane({
                   list={aiList}
                   active={open && section === "general"}
                   onChange={changeAiList}
+                  keys={aiKeys}
+                  standings={aiStandings}
+                  onNewKey={() => setSection("secrets")}
                 />
               </Field>
               <p className="apply-note">

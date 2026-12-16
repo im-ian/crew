@@ -112,4 +112,11 @@ describe("wokeBots", () => {
     expect(first.woke).toEqual([{ cli: "grok", n: 1 }]);
     expect(wokeBots(first.next, [bot({ id: "a" })]).woke).toEqual([]);
   });
+
+  it("names the API key when a turn runs on one", () => {
+    const c = { from: "claude", to: "claude", via_key: "WORK_KEY" };
+    expect(coveredLine(c, ko)).toBe("claude 한도 → claude(API 키)로 대체 중");
+    expect(coveredLine(c, en)).toBe("claude limit → running on claude (API key)");
+    expect(restTag(bot({ covered: c }), ko)).toBe("claude(API 키)로 대체");
+  });
 });

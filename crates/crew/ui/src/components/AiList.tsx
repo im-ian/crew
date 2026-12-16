@@ -1,16 +1,27 @@
 import { useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { addAi, dropIndex, moveAi, removeAi, type AiChoice } from "../aiList";
+import { addAi, dropIndex, moveAi, removeAi, takesKey, type AiChoice } from "../aiList";
 import { ChevronDown, ChevronUp, GripVertical, Plus, X } from "../icons";
 import { useT } from "../LocaleContext";
-import { CLIS } from "../options";
+import { CLIS, cliLabel } from "../options";
+import type { AiStanding } from "../types";
 import { ModelPicker } from "./ModelPicker";
+import { Select } from "./Select";
+import { Seg } from "./Seg";
 import { pressWokeWindow } from "../press";
 
 type Props = {
   list: AiChoice[];
   active: boolean;
   onChange: (list: AiChoice[]) => void;
+  /** The names of the secrets an API key may be picked from. */
+  keys?: string[];
+  /** How each row stands, in the list's order. */
+  standings?: AiStanding[];
+  /** Opens Settings › Secrets, where a new key is added. */
+  onNewKey?: () => void;
 };
+
+const NEW_KEY = "\u0000new";
 
 type Drag = {
   from: number;
@@ -24,7 +35,7 @@ type Drag = {
  * own AI is out of its limit runs on the others, top to bottom. A row moves
  * by its handle or by the arrows beside it.
  */
-export function AiList({ list, active, onChange }: Props) {
+export function AiList({ list, active, onChange, keys = [], standings = [], onNewKey }: Props) {
   const t = useT();
   const rows = useRef<(HTMLDivElement | null)[]>([]);
   const [drag, setDrag] = useState<Drag | null>(null);
@@ -77,8 +88,9 @@ export function AiList({ list, active, onChange }: Props) {
           ref={(el) => {
             rows.current[i] = el;
           }}
-          className={"ai-row" + (drag?.from === at ? " dragging" : "")}
+          className={"ai-item" + (ai.key ? " api" : "") + (skipped(standings[at]) ? " skip" : "")}
         >
+        <div className={"ai-row" + (drag?.from === at ? " dragging" : "")}>
           <button
             type="button"
             className="ai-row-btn ai-grip"
@@ -101,7 +113,7 @@ export function AiList({ list, active, onChange }: Props) {
               effort={ai.effort}
               active={active}
               command={ai.cmd}
-              onCli={(cli) => change(at, { cli, model: "", effort: "", cmd: "" })}
+              onCli={(cli) => change(at, { cli, model: "", effort: "", cmd: "", key: undefined })}
               onModel={(model) => change(at, { model })}
               onEffort={(effort) => change(at, { effort })}
               onCommand={(cmd) => change(at, { cmd })}
@@ -138,6 +150,30 @@ export function AiList({ list, active, onChange }: Props) {
             <X size={14} />
           </button>
         </div>
+        {takesKey(ai.cli) && !ai.cmd ? (
+          <div className="ai-sub">
+            <Seg
+              value={ai.key === undefined ? "login" : "key"}
+              title={t("settings.ai.mode")}
+              sheet={false}
+              options={[
+                { value: "login", label: t("settings.ai.mode.login") },
+                { value: "key", label: t("settings.ai.mode.key") },
+              ]}
+              onChange={(mode) => change(at, { key: mode === "key" ? keys[0] ?? "" : undefined })}
+            />
+            {ai.key !== undefined ? (
+              <KeyRow
+                ai={ai}
+                keys={keys}
+                state={standings[at] ?? "ok"}
+                onPick={(key) => change(at, { key })}
+                onNewKey={onNewKey}
+              />
+            ) : null}
+          </div>
+        ) : null}
+        </div>
         );
       })}
       <button
@@ -149,5 +185,67 @@ export function AiList({ list, active, onChange }: Props) {
         {t("settings.ai.add")}
       </button>
     </div>
+  );
+}
+
+/** A row that is set aside for now: its key was refused, or has no balance or limit. */
+function skipped(state: AiStanding | undefined): boolean {
+  return state === "rejected" || state === "no_balance";
+}
+
+type KeyRowProps = {
+  ai: AiChoice;
+  keys: string[];
+  state: AiStanding;
+  onPick: (key: string) => void;
+  onNewKey?: () => void;
+};
+
+/** The API key an AI runs on: which secret, and what the provider last said of it. */
+function KeyRow({ ai, keys, state, onPick, onNewKey }: KeyRowProps) {
+  const t = useT();
+  const key = ai.key ?? "";
+  // A key that is no longer kept stays shown, so it can be told apart from none.
+  const names = key && !keys.includes(key) ? [key, ...keys] : keys;
+  const options = [
+    ...(key ? [] : [{ value: "", label: t("settings.ai.key.pick") }]),
+    ...names.map((name) => ({ value: name, label: name })),
+    ...(onNewKey ? [{ value: NEW_KEY, label: t("settings.ai.key.new") }] : []),
+  ];
+  const note =
+    state === "rejected"
+      ? t("settings.ai.key.rejected")
+      : state === "no_balance"
+        ? t("settings.ai.key.noBalance")
+        : state === "limit"
+          ? t("settings.ai.key.limit")
+          : key
+            ? t("settings.ai.key.note")
+            : t("settings.ai.key.none", { ai: cliLabel(ai.cli, t) });
+  return (
+    <>
+      <div className="ai-key">
+        <Select
+          value={key}
+          options={options}
+          ariaLabel={t("settings.ai.key")}
+          title={t("settings.ai.key")}
+          searchable={false}
+          onChange={(value) => (value === NEW_KEY ? onNewKey?.() : onPick(value))}
+        />
+        {state === "ok" ? null : (
+          <span className="chip bad">
+            {t(
+              state === "rejected"
+                ? "settings.ai.state.rejected"
+                : state === "no_balance"
+                  ? "settings.ai.state.noBalance"
+                  : "settings.ai.state.limit",
+            )}
+          </span>
+        )}
+      </div>
+      <p className={"ai-key-note" + (state === "ok" ? "" : " bad")}>{note}</p>
+    </>
   );
 }

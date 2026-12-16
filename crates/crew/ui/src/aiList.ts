@@ -6,7 +6,21 @@ import type { CliKind } from "./types";
  * When a bot's own AI is out of its limit, the daemon runs that turn on the
  * others, top to bottom. It keeps the list in `fallback-ai.json`.
  */
-export type AiChoice = BotDefault;
+export type AiChoice = BotDefault & {
+  /**
+   * The name of a secret holding an API key. Undefined runs the AI on its
+   * login. An empty one is a row switched to "API key" that has no key yet:
+   * the daemon reads it as the login until one is picked.
+   */
+  key?: string;
+};
+
+/** The AIs Crew can start on an API key. */
+export const KEY_CLIS: readonly CliKind[] = ["claude", "codex", "grok", "agy"];
+
+export function takesKey(cli: CliKind): boolean {
+  return KEY_CLIS.includes(cli);
+}
 
 /** One the daemon kept, cleaned up the way a stored default is. */
 export function aiListOf(stored: unknown): AiChoice[] | null {
@@ -15,7 +29,9 @@ export function aiListOf(stored: unknown): AiChoice[] | null {
   for (const v of stored) {
     const ai = botDefaultOf(JSON.stringify(v));
     // `botDefaultOf` falls back to Grok on a broken entry; that is not one.
-    if (ai.cli === (v as { cli?: unknown } | null)?.cli) out.push(ai);
+    if (ai.cli !== (v as { cli?: unknown } | null)?.cli) continue;
+    const key = (v as { key?: unknown }).key;
+    out.push(typeof key === "string" && key && takesKey(ai.cli) ? { ...ai, key } : ai);
   }
   return out.length > 0 ? out : null;
 }

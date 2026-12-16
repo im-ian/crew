@@ -76,6 +76,16 @@ pub(crate) fn remove_template(id: String) -> Result<(), String> {
     crate::templates::remove(id.trim()).map_err(|e| e.to_string())
 }
 
+/// Which AIs on that list are out of their limit or on a refused key, in the
+/// list's order. Empty when the daemon cannot be asked.
+#[tauri::command(async)]
+pub(crate) fn get_fallback_standings() -> Vec<crate::fallback::Standing> {
+    match client::rpc(Request::FallbackStandings) {
+        Ok(Event::FallbackStandings { list }) => list,
+        _ => Vec::new(),
+    }
+}
+
 #[tauri::command]
 pub(crate) fn set_fallback_ais(list: Vec<crate::fallback::Candidate>) -> Result<(), String> {
     crate::fallback::save(&list).map_err(|e| e.to_string())
@@ -2161,6 +2171,7 @@ pub fn run() -> anyhow::Result<()> {
             refresh_plan_usage,
             list_models,
             get_fallback_ais,
+            get_fallback_standings,
             set_fallback_ais,
             list_templates,
             save_template,

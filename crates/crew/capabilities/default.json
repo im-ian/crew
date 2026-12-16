@@ -68,6 +68,7 @@
     "allow-refresh-plan-usage",
     "allow-list-models",
     "allow-get-fallback-ais",
+    "allow-get-fallback-standings",
     "allow-set-fallback-ais",
     "allow-list-templates",
     "allow-save-template",

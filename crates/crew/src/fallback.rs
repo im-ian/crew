@@ -22,7 +22,7 @@ pub const RETRY_SECS: i64 = 10 * 60;
 /// One AI in the list. `cmd` is a typed command, which can be the first one,
 /// a new bot's default, but never stands in for another bot. With a known
 /// CLI it is the path of that CLI's program.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Candidate {
     pub cli: String,
     #[serde(default)]
@@ -31,6 +31,37 @@ pub struct Candidate {
     pub effort: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub cmd: String,
+    /// The name of a secret (Settings > Secrets) holding an API key. Empty
+    /// runs the CLI on its subscription login. Only the name is kept here;
+    /// the value stays in the secret store.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub key: String,
+}
+
+/// The CLIs Crew can start on an API key.
+pub const KEY_CLIS: &[&str] = &["claude", "codex", "grok", "agy"];
+
+/// What a limit is kept under: the program for a subscription, `program#KEY`
+/// for an API key. A key running out never sets the subscription aside.
+pub fn slot(program: &str, key: &str) -> String {
+    if key.is_empty() {
+        program.to_string()
+    } else {
+        format!("{program}#{key}")
+    }
+}
+
+/// `claude#KEY` as (`claude`, Some(`KEY`)).
+pub fn split_slot(slot: &str) -> (&str, Option<&str>) {
+    match slot.split_once('#') {
+        Some((program, key)) => (program, Some(key)),
+        None => (slot, None),
+    }
+}
+
+/// The slot an AI on the list is kept under.
+pub fn slot_of(c: &Candidate, cfg: &AgentConfig) -> String {
+    slot(&cfg.binary_name(), c.key.trim())
 }
 
 fn list_path() -> PathBuf {
@@ -59,6 +90,11 @@ pub fn save(list: &[Candidate]) -> anyhow::Result<()> {
 pub fn config_for(bot: &AgentConfig, c: &Candidate) -> Option<AgentConfig> {
     let cli = AgentCli::from_key(&c.cli).ok()?;
     let mut cfg = bot.clone();
+    if !c.key.trim().is_empty()
+        && (!c.cmd.trim().is_empty() || !KEY_CLIS.contains(&cli.default_cmd()[0].as_str()))
+    {
+        return None;
+    }
     cfg.cmd = cli.default_cmd();
     if !c.cmd.trim().is_empty() {
         cfg.cmd[0] = c.cmd.trim().to_string();
@@ -85,7 +121,9 @@ pub fn add_defaults(
 ) -> (Option<String>, Option<Effort>) {
     let first = list.first();
     let same = cli.zip(first).is_some_and(|(cli, c)| {
-        c.cmd.trim().is_empty() && AgentCli::from_key(&c.cli).is_ok_and(|first| first == cli)
+        c.cmd.trim().is_empty()
+            && c.key.trim().is_empty()
+            && AgentCli::from_key(&c.cli).is_ok_and(|first| first == cli)
     });
     if !same || model.is_some() || effort.is_some() {
         return (model, effort);
@@ -99,25 +137,56 @@ pub fn add_defaults(
 }
 
 /// The AIs this bot's turn may move to, in order: a known CLI other than its
-/// own, each once, installed. Whether one is out of its own limit is asked
-/// as each is tried.
+/// own subscription, each (CLI, key) once, installed, and for an API key one
+/// this bot may use. Whether one is out of its own limit is asked as each is
+/// tried.
 pub fn candidates_for(bot: &AgentConfig) -> Vec<(Candidate, AgentConfig)> {
-    let own = bot.binary_name();
-    let mut seen: Vec<String> = vec![own];
+    let mut seen: Vec<String> = vec![bot.binary_name()];
     let mut out = Vec::new();
     for c in load().unwrap_or_default() {
-        let Some(cfg) = config_for(bot, &c) else { continue };
-        let program = cfg.binary_name();
-        if seen.contains(&program) {
+        let Some(cfg) = config_for(bot, &c) else {
+            continue;
+        };
+        let slot = slot_of(&c, &cfg);
+        if seen.contains(&slot) {
             continue;
         }
-        seen.push(program.clone());
+        seen.push(slot);
         if !crate::paths::resolve_program(&cfg.cmd[0]).is_file() {
+            continue;
+        }
+        if !c.key.trim().is_empty() && key_env(&c, &bot.id).is_none() {
             continue;
         }
         out.push((c, cfg));
     }
     out
+}
+
+/// The environment variable each CLI reads its API key from.
+fn key_var(program: &str) -> Option<&'static str> {
+    match program {
+        "claude" => Some("ANTHROPIC_API_KEY"),
+        "codex" => Some("CODEX_API_KEY"),
+        "grok" => Some("XAI_API_KEY"),
+        "agy" => Some("GEMINI_API_KEY"),
+        _ => None,
+    }
+}
+
+/// The variable and value to start this AI's process with, for the bot
+/// `agent`: the key it may use under the secret's name. None for a
+/// subscription, or a key the bot cannot see. Only the CLI's own process gets
+/// it, and only for this turn.
+pub fn key_env(c: &Candidate, agent: &str) -> Option<(String, zeroize::Zeroizing<String>)> {
+    let name = c.key.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let var = key_var(AgentCli::from_key(&c.cli).ok()?.default_cmd()[0].as_str())?;
+    let group = crate::daemon::secret_group(agent);
+    let value = crate::secrets::read_store(|s| s.value_for(agent, group.as_deref(), name))?;
+    Some((var.to_string(), value))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -145,9 +214,9 @@ fn now() -> i64 {
         .unwrap_or(0)
 }
 
-/// The CLI ran out: aside until `reset`, or for [`RETRY_SECS`] without one.
+/// The slot ran out: aside until `reset`, or for [`RETRY_SECS`] without one.
 /// A later reset already known is kept.
-pub fn note_limited(program: &str, reset: Option<i64>) -> Limit {
+pub fn note_limited(slot: &str, reset: Option<i64>) -> Limit {
     let now = now();
     let fresh = match reset.filter(|&t| t > now) {
         Some(until) => Limit { until, known: true },
@@ -159,42 +228,155 @@ pub fn note_limited(program: &str, reset: Option<i64>) -> Limit {
     let mut guard = LIMITS.lock().unwrap_or_else(|e| e.into_inner());
     let map = guard.get_or_insert_with(HashMap::new);
     let kept = map
-        .get(program)
+        .get(slot)
         .copied()
         .filter(|old| old.known && old.until > fresh.until);
     let limit = kept.unwrap_or(fresh);
-    map.insert(program.to_string(), limit);
+    map.insert(slot.to_string(), limit);
     drop(guard);
     changed();
     limit
 }
 
-/// It answered: the limit is over.
-pub fn clear_limited(program: &str) {
+/// It answered: the limit is over, or the key works.
+pub fn clear_limited(slot: &str) {
     let mut guard = LIMITS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(map) = guard.as_mut() {
-        map.remove(program);
+        map.remove(slot);
     }
     drop(guard);
-    crate::usage::clear_out_of_balance(program);
+    KEYBAD
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(slot);
+    if split_slot(slot).1.is_none() {
+        crate::usage::clear_out_of_balance(slot);
+    }
     changed();
 }
 
-/// Whether this CLI is still out: what a turn ran into, or a plan reading
-/// that shows a window used up and not reset yet.
-pub fn limited(program: &str) -> Option<Limit> {
+/// What is wrong with an API key an AI on the list runs on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum KeyBad {
+    /// The provider refused the key (401). Kept until the secret's value
+    /// changes: the number is that value's fingerprint when it was refused.
+    Rejected(u64),
+    /// The account behind the key has no balance (402). Tried again like
+    /// any limit with no known reset.
+    NoBalance,
+}
+
+static KEYBAD: Mutex<std::collections::BTreeMap<String, KeyBad>> =
+    Mutex::new(std::collections::BTreeMap::new());
+
+/// The key was refused: its AI is skipped until the secret changes.
+pub fn note_key_rejected(slot: &str) {
+    let Some(name) = split_slot(slot).1 else {
+        return;
+    };
+    let Some(fp) = crate::secrets::read_store(|s| s.fingerprint(name)) else {
+        return;
+    };
+    KEYBAD
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(slot.to_string(), KeyBad::Rejected(fp));
+    changed();
+}
+
+/// The key's account is out of balance: its AI is aside for [`RETRY_SECS`].
+pub fn note_key_no_balance(slot: &str) {
+    KEYBAD
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(slot.to_string(), KeyBad::NoBalance);
+    note_limited(slot, None);
+}
+
+/// A refused key still refused: its secret holds the value it did then.
+fn key_rejected(slot: &str) -> bool {
+    let Some(name) = split_slot(slot).1 else {
+        return false;
+    };
+    let Some(KeyBad::Rejected(was)) = KEYBAD
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(slot)
+        .copied()
+    else {
+        return false;
+    };
+    if crate::secrets::read_store(|s| s.fingerprint(name)) == Some(was) {
+        return true;
+    }
+    // The secret changed: another try.
+    KEYBAD
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(slot);
+    changed();
+    false
+}
+
+/// How an AI on the list stands, for its row in Settings.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Standing {
+    Ok,
+    /// Out of its plan or API limit until a time.
+    Limit,
+    /// An API key the provider refused.
+    Rejected,
+    /// An API key whose account has no balance.
+    NoBalance,
+}
+
+pub fn standing(slot: &str) -> Standing {
+    if key_rejected(slot) {
+        return Standing::Rejected;
+    }
+    if limited(slot).is_none() {
+        return Standing::Ok;
+    }
+    match KEYBAD.lock().unwrap_or_else(|e| e.into_inner()).get(slot) {
+        Some(KeyBad::NoBalance) => Standing::NoBalance,
+        _ => Standing::Limit,
+    }
+}
+
+/// How each AI on the list stands, in list order, so a row finds its own.
+pub fn standings(list: &[Candidate]) -> Vec<Standing> {
+    let blank = AgentConfig::new(String::new(), String::new(), Vec::new(), None);
+    list.iter()
+        .map(|c| match config_for(&blank, c) {
+            Some(cfg) => standing(&slot_of(c, &cfg)),
+            None => Standing::Ok,
+        })
+        .collect()
+}
+
+/// Whether this slot is still out: what a turn ran into, or for a
+/// subscription a plan reading that shows a window used up and not reset yet.
+/// An API key has no plan window, so only what its turns ran into counts.
+pub fn limited(slot: &str) -> Option<Limit> {
+    if key_rejected(slot) {
+        return Some(Limit {
+            until: i64::MAX,
+            known: false,
+        });
+    }
     let now = now();
     let noted = {
         let guard = LIMITS.lock().unwrap_or_else(|e| e.into_inner());
         guard
             .as_ref()
-            .and_then(|map| map.get(program).copied())
+            .and_then(|map| map.get(slot).copied())
             .filter(|l| l.until > now)
     };
-    if noted.is_some() {
+    if noted.is_some() || split_slot(slot).1.is_some() {
         return noted;
     }
-    crate::usage::full_until(program, now).map(|until| Limit { until, known: true })
+    crate::usage::full_until(slot, now).map(|until| Limit { until, known: true })
 }
 
 /// What a CLI being out of its plan means for an idle bot that runs on it.
@@ -206,7 +388,12 @@ pub enum Rest {
     /// the limit is over.
     Asleep(Limit),
     /// Out of its plan, and its next turn runs on `to`.
-    Covered { to: String, limit: Limit },
+    /// `via_key` is the API key's secret name when `to` runs on one.
+    Covered {
+        to: String,
+        via_key: Option<String>,
+        limit: Limit,
+    },
 }
 
 /// How long the list is trusted. Reading the plan files can scan Codex's
@@ -244,10 +431,13 @@ fn compute_rest(program: &str, sample: &AgentConfig) -> Rest {
     };
     let free = candidates_for(sample)
         .into_iter()
-        .map(|(_, fb)| fb.binary_name())
-        .find(|p| limited(p).is_none());
+        .find(|(c, fb)| limited(&slot_of(c, fb)).is_none());
     match free {
-        Some(to) => Rest::Covered { to, limit },
+        Some((c, fb)) => Rest::Covered {
+            to: fb.binary_name(),
+            via_key: Some(c.key.trim().to_string()).filter(|k| !k.is_empty()),
+            limit,
+        },
         None => Rest::Asleep(limit),
     }
 }
@@ -322,6 +512,27 @@ pub fn is_overload_error(text: &str) -> bool {
     PHRASES.iter().any(|p| lower.contains(p))
         || has_status(&lower, "529")
         || has_status(&lower, "503")
+}
+
+/// What a CLI prints when the provider refuses the API key it was started
+/// with (401). Only read for an AI that runs on a key.
+pub fn is_key_error(text: &str) -> bool {
+    if is_balance_error(text) || is_limit_error(text) {
+        return false;
+    }
+    let lower = text.to_ascii_lowercase();
+    const PHRASES: &[&str] = &[
+        "invalid api key",
+        "invalid_api_key",
+        "incorrect api key",
+        "invalid x-api-key",
+        "api key not valid",
+        "api_key_invalid",
+        "authentication_error",
+        "unauthorized",
+        "permission_denied",
+    ];
+    PHRASES.iter().any(|p| lower.contains(p)) || has_status(&lower, "401")
 }
 
 /// A turn turned away because the account has no balance left to pay for it,
@@ -541,6 +752,13 @@ fn is_local_zone(zone: &str) -> bool {
 
 /// The name a note gives a CLI.
 pub fn label(program: &str) -> String {
+    if let (name, Some(_)) = split_slot(program) {
+        return if crate::paths::locale() == "en" {
+            format!("{} (API key)", label(name))
+        } else {
+            format!("{}(API 키)", label(name))
+        };
+    }
     match program {
         "grok" => "Grok".into(),
         "claude" => "Claude".into(),
@@ -620,6 +838,20 @@ pub fn busy_note(locale: &str, from: &str, to: &str) -> String {
         format!("{a}'s server is busy, so {b} carries on.")
     } else {
         format!("{a} 서버가 붐벼서 {b}{} 사용해 이어 진행할게요.", eul(to))
+    }
+}
+
+/// The line above a reply that another AI wrote because the API key the
+/// turn ran on was refused.
+pub fn key_refused_note(locale: &str, from: &str, to: &str) -> String {
+    let (a, b) = (label(from), label(to));
+    if locale == "en" {
+        format!("{a} refused the API key, so {b} carries on.")
+    } else {
+        format!(
+            "{a} API 키가 거부되어 {b}{} 사용해 이어 진행할게요.",
+            eul(to)
+        )
     }
 }
 
@@ -735,7 +967,13 @@ mod tests {
     }
 
     fn pick(cli: &str, model: &str, effort: &str) -> Candidate {
-        Candidate { cli: cli.into(), model: model.into(), effort: effort.into(), cmd: String::new() }
+        Candidate {
+            cli: cli.into(),
+            model: model.into(),
+            effort: effort.into(),
+            cmd: String::new(),
+            key: String::new(),
+        }
     }
 
     #[test]
@@ -913,9 +1151,21 @@ mod tests {
             headless: false,
             routines: vec![],
         };
-        let custom = Candidate { cli: "custom".into(), model: String::new(), effort: String::new(), cmd: "my-ai".into() };
+        let custom = Candidate {
+            cli: "custom".into(),
+            model: String::new(),
+            effort: String::new(),
+            cmd: "my-ai".into(),
+            key: String::new(),
+        };
         assert!(config_for(&bot, &custom).is_none());
-        let claude = Candidate { cli: "claude".into(), model: "opus".into(), effort: "high".into(), cmd: String::new() };
+        let claude = Candidate {
+            cli: "claude".into(),
+            model: "opus".into(),
+            effort: "high".into(),
+            cmd: String::new(),
+            key: String::new(),
+        };
         let cfg = config_for(&bot, &claude).unwrap();
         assert_eq!(cfg.binary_name(), "claude");
         assert_eq!(cfg.model.as_deref(), Some("opus"));
@@ -933,6 +1183,7 @@ mod tests {
                 model: String::new(),
                 effort: String::new(),
                 cmd: bin.display().to_string(),
+                key: String::new(),
             }])
             .unwrap();
             let bot = AgentConfig::new("b".into(), "b".into(), vec!["grok-rest-test".into()], None);
@@ -941,7 +1192,7 @@ mod tests {
             let reset = now() + 3600;
             note_limited("grok-rest-test", Some(reset));
             match rest_of("grok-rest-test", &bot) {
-                Rest::Covered { to, limit } => {
+                Rest::Covered { to, limit, .. } => {
                     assert_eq!(to, "claude-rest-test");
                     assert_eq!((limit.until, limit.known), (reset, true));
                 }
@@ -973,6 +1224,177 @@ mod tests {
                 other => panic!("expected it to sleep, got {other:?}"),
             }
             clear_limited("grok-rest-unknown");
+        });
+    }
+
+    fn keyed(cli: &str, key: &str) -> Candidate {
+        Candidate {
+            cli: cli.into(),
+            key: key.into(),
+            ..Candidate::default()
+        }
+    }
+
+    fn keep(name: &str, value: &str) {
+        crate::secrets::with_store(|s, v| {
+            s.put(
+                crate::secrets::NewSecret {
+                    name: name.into(),
+                    about: None,
+                    scope: crate::secrets::Scope::All,
+                    storage: crate::secrets::Storage::Saved,
+                    keychain: false,
+                    domains: Vec::new(),
+                    value: zeroize::Zeroizing::new(value.into()),
+                    shown: false,
+                    account: None,
+                    agent: None,
+                },
+                1,
+                v,
+            )
+            .map(|_| ())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn an_api_key_is_kept_apart_from_its_subscription() {
+        assert_eq!(slot("claude", ""), "claude");
+        assert_eq!(slot("claude", "WORK_KEY"), "claude#WORK_KEY");
+        assert_eq!(split_slot("claude#WORK_KEY"), ("claude", Some("WORK_KEY")));
+        let bot = AgentConfig::new("b".into(), "b".into(), vec!["claude".into()], None);
+        let cfg = config_for(&bot, &keyed("claude", "WORK_KEY")).unwrap();
+        assert_eq!(
+            slot_of(&keyed("claude", "WORK_KEY"), &cfg),
+            "claude#WORK_KEY"
+        );
+        note_limited("claude#SEP_KEY_A", Some(now() + 3600));
+        assert!(limited("claude#SEP_KEY_A").is_some());
+        assert!(
+            limited("claude#SEP_KEY_B").is_none(),
+            "another key was set aside"
+        );
+        clear_limited("claude#SEP_KEY_A");
+    }
+
+    #[test]
+    fn only_the_clis_that_take_a_key_may_list_one() {
+        let bot = AgentConfig::new("b".into(), "b".into(), vec!["grok".into()], None);
+        for cli in KEY_CLIS {
+            assert!(config_for(&bot, &keyed(cli, "K")).is_some(), "{cli}");
+        }
+        assert!(config_for(&bot, &keyed("gemini", "K")).is_none());
+        assert!(config_for(&bot, &keyed("copilot", "K")).is_none());
+        let mut typed = keyed("claude", "K");
+        typed.cmd = "my-claude".into();
+        assert!(
+            config_for(&bot, &typed).is_none(),
+            "a typed command never takes a key"
+        );
+    }
+
+    #[test]
+    fn a_keyed_ai_at_the_top_does_not_set_a_new_bots_default() {
+        let list = [Candidate {
+            model: "opus".into(),
+            ..keyed("claude", "K")
+        }];
+        assert_eq!(
+            add_defaults(Some(AgentCli::Claude), None, None, &list),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn the_key_goes_to_the_clis_own_variable_and_only_when_the_bot_may_use_it() {
+        keep("KEY_ENV_TEST", "sk-test-value-1");
+        let (var, value) = key_env(&keyed("claude", "KEY_ENV_TEST"), "bot-x").unwrap();
+        assert_eq!(
+            (var.as_str(), value.as_str()),
+            ("ANTHROPIC_API_KEY", "sk-test-value-1")
+        );
+        assert_eq!(
+            key_env(&keyed("codex", "KEY_ENV_TEST"), "bot-x").unwrap().0,
+            "CODEX_API_KEY"
+        );
+        assert_eq!(
+            key_env(&keyed("grok", "KEY_ENV_TEST"), "bot-x").unwrap().0,
+            "XAI_API_KEY"
+        );
+        assert_eq!(
+            key_env(&keyed("agy", "KEY_ENV_TEST"), "bot-x").unwrap().0,
+            "GEMINI_API_KEY"
+        );
+        assert!(key_env(&keyed("claude", "NO_SUCH_KEY_TEST"), "bot-x").is_none());
+        assert!(
+            key_env(&keyed("claude", ""), "bot-x").is_none(),
+            "a subscription has no key"
+        );
+    }
+
+    #[test]
+    fn a_refused_key_stays_aside_until_its_secret_changes() {
+        keep("KEY_REJECT_TEST", "sk-old");
+        let slot = "claude#KEY_REJECT_TEST";
+        assert_eq!(standing(slot), Standing::Ok);
+        note_key_rejected(slot);
+        assert!(limited(slot).is_some());
+        assert_eq!(standing(slot), Standing::Rejected);
+        // Waiting does not lift it: no retry timer.
+        assert_eq!(standing(slot), Standing::Rejected);
+        keep("KEY_REJECT_TEST", "sk-new");
+        assert!(limited(slot).is_none());
+        assert_eq!(standing(slot), Standing::Ok);
+    }
+
+    #[test]
+    fn a_balance_that_ran_out_on_a_key_is_tried_again_later_and_never_touches_the_login() {
+        let slot = "codex#KEY_BALANCE_TEST";
+        note_key_no_balance(slot);
+        assert_eq!(standing(slot), Standing::NoBalance);
+        let limit = limited(slot).unwrap();
+        assert!(!limit.known);
+        assert!(limit.until <= now() + RETRY_SECS);
+        assert_eq!(standing("codex"), standing("codex"));
+        assert!(limited("codex#OTHER_KEY_TEST").is_none());
+        clear_limited(slot);
+        assert_eq!(standing(slot), Standing::Ok);
+    }
+
+    #[test]
+    fn tells_a_refused_key_from_a_limit_and_a_balance() {
+        assert!(is_key_error("Invalid API key · Please run /login"));
+        assert!(is_key_error(
+            "401 Unauthorized: Incorrect API key provided: sk-***"
+        ));
+        assert!(is_key_error("authentication_error: invalid x-api-key"));
+        assert!(!is_key_error("429 Too Many Requests: rate limit reached"));
+        assert!(!is_key_error(
+            "402 Payment Required: credit balance is too low"
+        ));
+        assert!(!is_key_error("exited with code 1"));
+    }
+
+    #[test]
+    fn the_notes_name_the_key() {
+        crate::paths::testing::with_home("key-note", || {
+            assert_eq!(label("claude#K"), "Claude(API 키)");
+            let note = key_refused_note("ko", "claude", "claude#K");
+            assert!(
+                note.contains("Claude API 키가 거부되어 Claude(API 키)를"),
+                "{note}"
+            );
+            let note = ran_on_note(
+                "ko",
+                "claude",
+                "claude#K",
+                Limit {
+                    until: 0,
+                    known: false,
+                },
+            );
+            assert!(note.contains("Claude(API 키)를 사용해"), "{note}");
         });
     }
 }
