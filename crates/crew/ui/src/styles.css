@@ -1899,8 +1899,8 @@ button.avatar {
 /* The line under a name that says why it sleeps. Not dimmed. */
 .agent-preview.rest-line { color: var(--muted); }
 /* Another AI stands in for a bot whose own is out of its plan: ⇄ on the
-   face's lower corner, or a key when it runs on an API key. Which AI it is
-   shows in the chat header. */
+   face's lower corner, on an API key too. Which AI it is shows in the chat
+   header, and the key in the tooltip. */
 .cover-chip {
   position: absolute;
   right: -4px;
@@ -2320,7 +2320,6 @@ header .who-name {
   color: var(--ink);
 }
 .cover-route .cover-arrow { color: var(--muted); margin: 0 1px; }
-.cover-route .cover-key { color: var(--working); margin-left: -1px; }
 /* An AI's logo, one colour, in the colour of the text around it. */
 .ai-logo { display: inline-flex; flex: none; line-height: 1; }
 .ai-logo svg { display: block; }

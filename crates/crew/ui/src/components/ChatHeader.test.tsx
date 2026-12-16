@@ -74,21 +74,16 @@ describe("the chat header's status", () => {
     expect(logos.every((l) => l.querySelector("svg path"))).toBe(true);
     // The files' own <title> would add a tooltip over the header's.
     expect(el.querySelector("title")).toBeNull();
-    expect(el.querySelector(".cover-key")).toBeNull();
     expect(el.querySelector(".head-status-text")?.textContent).toBe("대신 답하고 있어요");
     expect(el.title).toBe("Grok 한도가 차서 Claude가 대신 답하고 있어요");
     expect(el.getAttribute("aria-label")).toBe(el.title);
   });
 
-  it("adds a key after the logo of an AI that runs on an API key", () => {
+  it("shows the logos alone on an API key, the key said only in the words for the pointer", () => {
     const el = header(bot({ covered: { from: "claude", to: "codex", via_key: "WORK_KEY" } }))!;
     const route = el.querySelector(".cover-route")!;
-    expect([...route.children].map((c) => c.getAttribute("class"))).toEqual([
-      "ai-logo",
-      "cover-arrow",
-      "ai-logo",
-      "cover-key",
-    ]);
+    expect([...route.children].map((c) => c.getAttribute("class"))).toEqual(["ai-logo", "cover-arrow", "ai-logo"]);
+    expect(el.title).toBe("Claude 한도가 차서 Codex API 키로 대신 답하고 있어요");
   });
 
   it("names an AI with no logo in words", () => {

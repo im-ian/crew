@@ -65,7 +65,6 @@ import {
   ChevronDown,
   Columns2,
   Ellipsis,
-  KeyRound,
   LayoutTemplate,
   Layers,
   ListTodo,
@@ -1908,10 +1907,10 @@ function ItemRowView({
         remote ? (
           <span className={"badge remote-dot" + (online ? " is-on" : "")} />
         ) : covered && !(lead && compact) ? (
-          // Which AI it is shows in the chat header; here only that another
-          // one stands in, or an API key does.
-          <span className={"cover-chip" + (covered.via_key ? " is-key" : "")} title={coverNote} aria-hidden>
-            {covered.via_key ? <KeyRound size={10} strokeWidth={2.6} /> : <ArrowRightLeft size={10} strokeWidth={2.6} />}
+          // Which AI it is shows in the chat header, and an API key only in
+          // the tooltip; here only that another one stands in.
+          <span className="cover-chip" title={coverNote} aria-hidden>
+            <ArrowRightLeft size={10} strokeWidth={2.6} />
           </span>
         ) : lead && compact ? (
           // The folded rail has no name to put the star beside.

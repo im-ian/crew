@@ -68,7 +68,6 @@ describe("a sidebar row for a bot out of its AI's plan", () => {
     // ⇄ alone: which AI it is shows in the chat header, not in the list.
     expect(chip?.textContent).toBe("");
     expect(chip?.querySelector("svg")).not.toBeNull();
-    expect(chip?.classList.contains("is-key")).toBe(false);
     expect(r.querySelector(".ai-logo")).toBeNull();
     const line = r.querySelector(".agent-preview");
     expect(line?.textContent).toBe("PR 올렸어요");
@@ -79,10 +78,11 @@ describe("a sidebar row for a bot out of its AI's plan", () => {
     expect(r.textContent).not.toContain("대신 답하고");
   });
 
-  it("marks a turn on an API key with a key on the face instead of ⇄", () => {
+  it("marks a turn on an API key with the same ⇄, the key said only in the tooltip", () => {
     const r = row(bot({ covered: { from: "claude", to: "claude", via_key: "WORK_KEY" } }));
     const chip = r.querySelector(".cover-chip");
-    expect(chip?.classList.contains("is-key")).toBe(true);
+    expect(chip?.className).toBe("cover-chip");
+    expect(chip?.querySelectorAll("svg")).toHaveLength(1);
     expect(chip?.getAttribute("title")).toBe("Claude 한도가 차서 Claude API 키로 대신 답하고 있어요");
   });
 

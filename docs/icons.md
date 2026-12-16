@@ -42,7 +42,7 @@ Lucide의 `square`를 그대로 두면 "정지"가 아니라 그냥 사각형으
 ## AI 로고
 
 봇이 어떤 AI로 도는지 보여 줄 때만 AI 로고를 써요. 지금은 채팅 헤더의 대체 표시(원래 AI → 대신 답하는 AI)에 있어요.
-사이드바 목록에는 로고를 넣지 않고, 아바타 모서리의 ⇄(API 키면 열쇠) 배지만 둬요.
+사이드바 목록에는 로고를 넣지 않고, 아바타 모서리의 ⇄ 배지만 둬요. API 키로 대신 답하는지는 툴팁 문장에만 적어요.
 
 - 파일: [Lobe Icons](https://github.com/lobehub/lobe-icons)의 단색 SVG를 받은 그대로
   [`crates/crew/ui/src/assets/vendor/lobe-icons/`](../crates/crew/ui/src/assets/vendor/lobe-icons/)에 둬요.
