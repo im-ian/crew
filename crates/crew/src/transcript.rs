@@ -232,6 +232,7 @@ pub fn copy_chat(src: &str, dst: &str) {
         .into_iter()
         .filter(|m| !m.queued)
         .filter(|m| !m.choice.as_ref().is_some_and(|c| c.state == ChoiceState::Pending))
+        .filter(|m| !m.secret.as_ref().is_some_and(|c| c.state == crate::protocol::SecretCardState::Pending))
         .filter(|m| m.approval != Some(ApprovalState::Pending))
         .collect();
     if rows.is_empty() {
@@ -287,6 +288,7 @@ pub fn page_start(
     }
     let waiting = rows.iter().position(|m| {
         m.choice.as_ref().is_some_and(|c| c.state == crate::protocol::ChoiceState::Pending)
+            || m.secret.as_ref().is_some_and(|c| c.state == crate::protocol::SecretCardState::Pending)
             || m.approval == Some(crate::protocol::ApprovalState::Pending)
     });
     if let Some(i) = waiting {
@@ -2965,6 +2967,25 @@ mod tests {
         assert_eq!(page_start(&all, Some(5000), 200, None, None), 800);
         // A later start never cuts the last `tail` rows.
         assert_eq!(page_start(&all, Some(950), 200, None, None), 800);
+    }
+
+    #[test]
+    fn a_page_reaches_back_for_a_waiting_secret_card() {
+        let mut all = rows(1000);
+        all[10].secret = Some(crate::protocol::SecretCard {
+            id: "s".into(),
+            fields: Vec::new(),
+            login: false,
+            user: None,
+            scope: "bot".into(),
+            group: None,
+            storage: "memory".into(),
+            keychain: false,
+            state: crate::protocol::SecretCardState::Pending,
+            short: Vec::new(),
+            close_row: None,
+        });
+        assert_eq!(page_start(&all, None, 200, None, None), 10);
     }
 
     #[test]

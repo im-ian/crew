@@ -176,7 +176,7 @@ export function runPeer(
 ): string | null {
   const note = noteRef(msg, agents);
   if (note) return note.otherId;
-  if (msg.kind === "tool" || msg.choice || msg.approval) return null;
+  if (msg.kind === "tool" || msg.choice || msg.secret || msg.approval) return null;
   return msg.peer || null;
 }
 

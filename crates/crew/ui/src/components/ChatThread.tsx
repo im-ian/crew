@@ -4697,7 +4697,8 @@ function visibleMessages(
     const raw = m.text || "";
     if (isEnvelopeEcho(raw, messages[i - 1])) return false;
     if (isPlainEcho(raw, messages, i)) return false;
-    return stripCrewMarkers(raw).length > 0 || !!m.choice;
+    // A card has no words of its own.
+    return stripCrewMarkers(raw).length > 0 || !!m.choice || !!m.secret;
   });
   if (!notes.cards.size) return shown;
   return shown.map((m) => {
