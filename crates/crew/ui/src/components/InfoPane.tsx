@@ -234,6 +234,7 @@ export function InfoPane({
           />
         </Field>
       ) : null}
+      {agent?.api_key ? <p className="apply-note">{t("info.onKey", { name: agent.api_key })}</p> : null}
       <Field label={t("field.cwd")} htmlFor="info-cwd">
         <input
           id="info-cwd"

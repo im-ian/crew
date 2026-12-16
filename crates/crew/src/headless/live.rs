@@ -133,6 +133,9 @@ pub(super) struct Started {
     /// and effort. Empty for a CLI that has them all on its argv, and for
     /// grok, which keeps the rules a session was opened with.
     pub setup: String,
+    /// The API key it runs on, as `fallback::key_stamp` names it. Empty on the
+    /// login. A changed key is a different process.
+    pub key: String,
 }
 
 /// How a turn reaches its process.
@@ -234,6 +237,7 @@ pub(super) fn run_turn(
     prompt: &str,
     generation: u64,
     turn: &mut u64,
+    key: Option<&(String, zeroize::Zeroizing<String>)>,
 ) -> anyhow::Result<TurnOutcome> {
     if launch.argv.is_empty() {
         anyhow::bail!("empty command");
@@ -242,7 +246,7 @@ pub(super) fn run_turn(
     let mut fresh = false;
     loop {
         let (tx, rx) = channel();
-        let claimed = claim(session, launch, generation, tx, fresh)?;
+        let claimed = claim(session, launch, generation, tx, fresh, key)?;
         let reused = claimed.reused;
         if !reused {
             let cwd = &launch.started.cwd;
@@ -350,6 +354,7 @@ fn claim(
     generation: u64,
     tx: Sender<LiveLine>,
     fresh: bool,
+    key: Option<&(String, zeroize::Zeroizing<String>)>,
 ) -> anyhow::Result<Claimed> {
     let (argv, started) = (&launch.argv, &launch.started);
     let old = {
@@ -404,6 +409,10 @@ fn claim(
 
     let mut cmd = cli_command(session, argv, &started.cwd);
     cmd.stdin(Stdio::piped());
+    // Only the CLI's own process gets the key (see docs/design/secrets.md).
+    if let Some((var, value)) = key {
+        cmd.env(var, value.as_str());
+    }
     let mut child = cmd
         .spawn()
         .with_context(|| format!("spawn {} ({})", session.id, argv.join(" ")))?;
@@ -2170,7 +2179,9 @@ fn route(session: &Arc<HeadlessSession>, serial: u64, proto: Proto, line: String
         start = deliver_line(inner, proto, serial, &routing, v.as_ref(), &mut line);
         if line.is_some() {
             if proto == Proto::Claude {
-                if let Some(v) = v.as_ref() {
+                // A process on an API key says nothing of the login's plan.
+                let on_key = inner.live.as_ref().is_some_and(|l| !l.started.key.is_empty());
+                if let Some(v) = v.as_ref().filter(|_| !on_key) {
                     crate::usage::note_claude_event(v);
                 }
                 // The reply is already sealed. A subagent's report is a side
@@ -2976,6 +2987,7 @@ mod tests {
                 cwd: PathBuf::from("/tmp"),
                 session_id: Some(thread.into()),
                 setup: String::new(),
+                key: String::new(),
             },
             turns: VecDeque::from([Sink {
                 generation: 3,

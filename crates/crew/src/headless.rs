@@ -1150,6 +1150,11 @@ fn run_turn(
     let original_prompt = prompt.clone();
 
     let program = cfg.binary_name();
+    // What its limits are kept under: the program, or `program#KEY` when the
+    // bot's own CLI runs on an API key. A key and a login never share one.
+    let slot = cfg.own_slot();
+    let keyed = cfg.key_name().is_some();
+    let own_key = crate::fallback::own_key_env(&cfg);
     let place = crate::worktree::place_for(&cfg.id, &crate::config::Config::default_cwd(&cfg));
     let cwd = place.cwd.clone();
     // A process kept from the previous turn already has the target dir. This
@@ -1160,9 +1165,16 @@ fn run_turn(
     // Its CLI is still out of its limit: the turn goes straight to the next
     // AI on the list. With none free it tries its own CLI after all.
     // Signed out, it goes the same way; its own CLI waits for the login.
-    let why = crate::fallback::limited(&program)
-        .map(Why::Limit)
-        .or_else(|| crate::login::needed(&program).then_some(Why::LoggedOut));
+    let why = if keyed && own_key.is_none() {
+        // Its secret is gone, or this bot may not read it any more.
+        Some(Why::KeyRefused)
+    } else if crate::fallback::standing(&slot) == crate::fallback::Standing::Rejected {
+        Some(Why::KeyRefused)
+    } else {
+        crate::fallback::limited(&slot)
+            .map(Why::Limit)
+            .or_else(|| (!keyed && crate::login::needed(&program)).then_some(Why::LoggedOut))
+    };
     if !own_only {
         if let Some(why) = why {
             let fell = run_on_fallback(
@@ -1188,6 +1200,27 @@ fn run_turn(
                 return;
             }
         }
+    }
+    // Its key is gone and no other AI took the turn: it must not quietly run
+    // on the subscription login the user chose not to use for this bot.
+    if keyed && own_key.is_none() {
+        let note = crate::fallback::key_missing_note(
+            &crate::paths::locale(),
+            cfg.key_name().unwrap_or_default(),
+        );
+        let outcome = TurnOutcome {
+            session_id: None,
+            got_text: false,
+            error: Some(note),
+            crew_line: true,
+            compacted: false,
+            compact_at: None,
+            watched: Vec::new(),
+            subagents: false,
+        };
+        let (failed, hold) = show_result(&session, Ok(outcome));
+        close_turn(&session, generation, turn, failed, hold);
+        return;
     }
     // The bot moved to another folder, or worktrees were turned on or off since
     // its session was opened. claude and grok keep a session under its folder,
@@ -1337,7 +1370,7 @@ fn run_turn(
         .flatten();
     let live_cli = launch.is_some();
     let result = if let Some(launch) = launch.as_ref() {
-        live::run_turn(&session, launch, &prompt, generation, &mut turn)
+        live::run_turn(&session, launch, &prompt, generation, &mut turn, own_key.as_ref())
     } else {
         // A bot that moved off a CLI kept up between turns leaves no process.
         live::close(&session);
@@ -1348,7 +1381,7 @@ fn run_turn(
             &instructions,
             place.isolated.as_ref(),
         );
-        spawn_and_stream(&session, &argv, generation, &mut turn, &cwd, None)
+        spawn_and_stream(&session, &argv, generation, &mut turn, &cwd, own_key.as_ref())
     };
 
     if is_stale(&session, generation) {
@@ -1363,8 +1396,48 @@ fn run_turn(
         && matches!(&result, Ok(o) if !o.got_text
             && o.error.as_deref().is_some_and(crate::fallback::is_limit_error));
     // Signed out: the message waits for the login, or runs on the next AI.
-    let auth_hit = matches!(&result, Ok(o) if !o.got_text
-        && o.error.as_deref().is_some_and(|e| crate::login::is_auth_error(&program, e)));
+    let auth_hit = !keyed
+        && matches!(&result, Ok(o) if !o.got_text
+            && o.error.as_deref().is_some_and(|e| crate::login::is_auth_error(&program, e)));
+    // On a key it is the key the provider refused, not a login to redo: the
+    // turn runs on the next AI, and this bot's key waits until its secret changes.
+    let key_hit = keyed
+        && !own_only
+        && matches!(&result, Ok(o) if !o.got_text
+            && o.error.as_deref().is_some_and(crate::fallback::is_key_error));
+    if key_hit {
+        crate::fallback::note_key_rejected(&slot);
+        if let Some(fell) = run_on_fallback(
+            &session,
+            &cfg,
+            &roster,
+            &original_prompt,
+            generation,
+            &skip_rows,
+            &mut turn,
+            &cwd,
+            place.isolated.as_ref(),
+            Why::KeyRefused,
+            false,
+        ) {
+            if created_id.is_some() {
+                if let Ok(mut inner) = session.inner.lock() {
+                    inner.session_id = None;
+                }
+            }
+            if is_stale(&session, generation) {
+                crate::transcript::end_turn_gen(&session.id, Some(turn));
+                return;
+            }
+            let (failed, hold) = show_result(&session, say_balance(fell));
+            close_turn(&session, generation, turn, failed, hold);
+            return;
+        }
+        if is_stale(&session, generation) {
+            crate::transcript::end_turn_gen(&session.id, Some(turn));
+            return;
+        }
+    }
     if auth_hit {
         crate::login::note_needed(&session.id, &program, cfg.display_name());
         if !own_only {
@@ -1424,7 +1497,7 @@ fn run_turn(
     let mut on_fallback = false;
     let result = if limit_hit || (busy_hit && !own_only) {
         let why = if limit_hit {
-            Why::Limit(note_limit_hit(&program, &result))
+            Why::Limit(note_limit_hit(&slot, &result))
         } else {
             Why::Busy
         };
@@ -1515,7 +1588,7 @@ fn run_turn(
             // so its words can be added.
             if failed {
                 if let Some(err) = outcome.error.as_deref() {
-                    if !crate::login::is_auth_error(&program, err) && crate::login::auth_suspect(err) {
+                    if !keyed && !crate::login::is_auth_error(&program, err) && crate::login::auth_suspect(err) {
                         eprintln!("[crew] auth? {program}: {}", crate::login::mask(err.trim()));
                     }
                 }
@@ -1543,7 +1616,7 @@ fn run_turn(
             }
             // Its own CLI answered: the limit is over, and what it missed is told.
             if outcome.got_text && !dead {
-                crate::fallback::clear_limited(&program);
+                crate::fallback::clear_limited(&slot);
                 if missed_since.is_some() {
                     crate::fallback::clear_since(&session.id);
                 }
@@ -1912,7 +1985,7 @@ fn run_on_fallback(
         return None;
     }
     let locale = crate::paths::locale();
-    let mut from = cfg.binary_name();
+    let mut from = cfg.own_slot();
     let mut why = why;
     let mut tried = false;
     for (cand, fb) in candidates {
@@ -2073,6 +2146,9 @@ fn live_launch(
     cwd: &Path,
 ) -> Option<live::Launch> {
     let session_id = turn_session.map(|s| s.id.clone());
+    // A process started on a key is told apart from one on the login, and from
+    // one on another value of the same secret: a changed key starts a new one.
+    let key = crate::fallback::key_stamp(cfg.key_name());
     if cfg.binary_name() == "claude" {
         return Some(live::Launch {
             proto: live::Proto::Claude,
@@ -2082,6 +2158,7 @@ fn live_launch(
                 cwd: cwd.to_path_buf(),
                 session_id,
                 setup: String::new(),
+                key: key.clone(),
             },
             acp: None,
             codex: None,
@@ -2103,6 +2180,7 @@ fn live_launch(
                 cwd: cwd.to_path_buf(),
                 session_id,
                 setup,
+                key: key.clone(),
             },
             acp: None,
             codex: Some(live::CodexSetup {
@@ -2132,6 +2210,7 @@ fn live_launch(
             cwd: cwd.to_path_buf(),
             session_id,
             setup,
+            key,
         },
         acp: Some(live::AcpSetup {
             rules: acp.rules,

@@ -393,6 +393,7 @@ export const KO = {
   "rest.asleepUnknown": "잠듦 · {ai} 한도 · 풀리는 시각 확인 중",
   "rest.covered": "{from} 한도 → {to:으로} 대체 중",
   "rest.coveredKey": "{from} 한도 → {to}(API 키)로 대체 중",
+  "rest.ownKey": "{ai}(API 키)",
   "rest.tagCoveredKey": "{to}(API 키)로 대체",
   "rest.tagUntil": "{at}에 풀림",
   "rest.tagUnknown": "한도 소진",
@@ -904,6 +905,7 @@ export const KO = {
   "info.cwdPh": "예: ~/Projects/app",
   "info.applyNote":
     "AI·모델·생각·작업 폴더는 다음 대화부터 적용됩니다. AI를 바꾸면 새 AI가 지금까지의 대화를 한 번 읽고 이어갑니다. 대화를 지우면 바로 새 설정으로 시작됩니다.",
+  "info.onKey": "이 봇은 API 키로 실행돼요. 키 이름: {name}. 구독 로그인의 사용량은 이 봇에 쓰이지 않아요.",
   "info.clearChat": "대화 지우기",
   "model.default": "기본값",
   "model.defaultNamed": "기본값 ({name})",
@@ -1674,6 +1676,7 @@ export const EN: { [K in MessageKey]: string } = {
   "rest.asleepUnknown": "Asleep · {ai} limit · checking when it resets",
   "rest.covered": "{from} limit → running on {to}",
   "rest.coveredKey": "{from} limit → running on {to} (API key)",
+  "rest.ownKey": "{ai} (API key)",
   "rest.tagCoveredKey": "on {to} (API key)",
   "rest.tagUntil": "back at {at}",
   "rest.tagUnknown": "limit reached",
@@ -2185,6 +2188,7 @@ export const EN: { [K in MessageKey]: string } = {
   "info.cwdPh": "e.g. ~/Projects/app",
   "info.applyNote":
     "AI, model, think, and working folder apply from the next turn. A new AI reads the chat so far once before it answers. Clear the chat to start on the new settings now.",
+  "info.onKey": "This bot runs on the API key \"{name}\". Your subscription's usage does not count for it.",
   "info.clearChat": "Clear chat",
   "model.default": "Default",
   "model.defaultNamed": "Default ({name})",

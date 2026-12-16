@@ -30,16 +30,21 @@ export function clockAt(unixSecs: number, now: Date = new Date()): string {
   return today ? hm : `${at.getMonth() + 1}/${at.getDate()} ${hm}`;
 }
 
+/** The bot's own CLI as a line names it: `claude`, or `claude(API 키)` when it runs on a key. */
+function ownAi(cli: string, key: string | undefined, t: TFn): string {
+  return key ? t("rest.ownKey", { ai: cli }) : cli;
+}
+
 /** "잠듦 · grok 한도 · 15:00에 풀림", or, with no reset time, that it is checking. */
 export function asleepLine(a: Asleep, t: TFn, now?: Date): string {
   return a.until
-    ? t("rest.asleep", { ai: a.cli, at: clockAt(a.until, now) })
-    : t("rest.asleepUnknown", { ai: a.cli });
+    ? t("rest.asleep", { ai: ownAi(a.cli, a.key, t), at: clockAt(a.until, now) })
+    : t("rest.asleepUnknown", { ai: ownAi(a.cli, a.key, t) });
 }
 
 /** "grok 한도 → claude로 대체 중". */
 export function coveredLine(c: Covered, t: TFn): string {
-  return t(c.via_key ? "rest.coveredKey" : "rest.covered", { from: c.from, to: c.to });
+  return t(c.via_key ? "rest.coveredKey" : "rest.covered", { from: ownAi(c.from, c.from_key, t), to: c.to });
 }
 
 /** The short tag a list row carries: when it wakes, or who stands in. */

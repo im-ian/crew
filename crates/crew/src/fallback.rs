@@ -107,6 +107,8 @@ pub fn config_for(bot: &AgentConfig, c: &Candidate) -> Option<AgentConfig> {
         _ => None,
     };
     cfg.headless = false;
+    // The bot's own key is for its own CLI; this AI has its key or none.
+    cfg.api_key = None;
     Some(cfg)
 }
 
@@ -122,7 +124,6 @@ pub fn add_defaults(
     let first = list.first();
     let same = cli.zip(first).is_some_and(|(cli, c)| {
         c.cmd.trim().is_empty()
-            && c.key.trim().is_empty()
             && AgentCli::from_key(&c.cli).is_ok_and(|first| first == cli)
     });
     if !same || model.is_some() || effort.is_some() {
@@ -136,12 +137,36 @@ pub fn add_defaults(
     }
 }
 
+/// The key a new bot starts on: the list's first AI when it runs on one and
+/// the bot is that AI, the same CLI, model and effort. None otherwise: a bot
+/// made on another AI, or on its login, has no key.
+pub fn start_key(
+    cli: Option<AgentCli>,
+    model: Option<&str>,
+    effort: Option<Effort>,
+    list: &[Candidate],
+) -> Option<String> {
+    let first = list.first()?;
+    let name = first.key.trim();
+    if name.is_empty() || !first.cmd.trim().is_empty() {
+        return None;
+    }
+    let cli = cli?;
+    let blank = AgentConfig::new(String::new(), String::new(), Vec::new(), None);
+    let filled = config_for(&blank, first)?;
+    let first_cli = AgentCli::from_key(&first.cli).ok()?;
+    (first_cli == cli
+        && filled.model.as_deref() == model.filter(|m| !m.is_empty())
+        && filled.effort == effort)
+        .then(|| name.to_string())
+}
+
 /// The AIs this bot's turn may move to, in order: a known CLI other than its
 /// own subscription, each (CLI, key) once, installed, and for an API key one
 /// this bot may use. Whether one is out of its own limit is asked as each is
 /// tried.
 pub fn candidates_for(bot: &AgentConfig) -> Vec<(Candidate, AgentConfig)> {
-    let mut seen: Vec<String> = vec![bot.binary_name()];
+    let mut seen: Vec<String> = vec![bot.own_slot()];
     let mut out = Vec::new();
     for c in load().unwrap_or_default() {
         let Some(cfg) = config_for(bot, &c) else {
@@ -183,10 +208,34 @@ pub fn key_env(c: &Candidate, agent: &str) -> Option<(String, zeroize::Zeroizing
     if name.is_empty() {
         return None;
     }
-    let var = key_var(AgentCli::from_key(&c.cli).ok()?.default_cmd()[0].as_str())?;
+    let program = AgentCli::from_key(&c.cli).ok()?.default_cmd()[0].clone();
+    key_value(&program, name, agent)
+}
+
+/// The same for a bot's own CLI, when it runs on a key (`AgentConfig::api_key`).
+pub fn own_key_env(cfg: &AgentConfig) -> Option<(String, zeroize::Zeroizing<String>)> {
+    key_value(&cfg.binary_name(), cfg.key_name()?, &cfg.id)
+}
+
+fn key_value(
+    program: &str,
+    name: &str,
+    agent: &str,
+) -> Option<(String, zeroize::Zeroizing<String>)> {
+    let var = key_var(program)?;
     let group = crate::daemon::secret_group(agent);
     let value = crate::secrets::read_store(|s| s.value_for(agent, group.as_deref(), name))?;
     Some((var.to_string(), value))
+}
+
+/// What a process started on this key is told apart by, so a changed secret
+/// starts a new one: the name and the value's fingerprint. Empty with no key.
+pub fn key_stamp(name: Option<&str>) -> String {
+    let Some(name) = name.filter(|n| !n.is_empty()) else {
+        return String::new();
+    };
+    let fp = crate::secrets::read_store(|s| s.fingerprint(name)).unwrap_or(0);
+    format!("{name}:{fp}")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -855,6 +904,16 @@ pub fn key_refused_note(locale: &str, from: &str, to: &str) -> String {
     }
 }
 
+/// The line, in place of an answer, when the API key a bot runs on cannot be
+/// read (its secret is gone, or the bot may not use it any more).
+pub fn key_missing_note(locale: &str, name: &str) -> String {
+    if locale == "en" {
+        format!("This bot runs on the API key \"{name}\", which could not be read. Add it in Settings > Secrets, or pick another AI for this bot.")
+    } else {
+        format!("이 봇이 쓰는 API 키 \"{name}\"를 읽지 못했어요. 설정 › 시크릿에 키를 다시 넣거나 봇의 AI를 바꿔 주세요.")
+    }
+}
+
 /// The line, in place of an answer, when the turn could not run on any AI:
 /// its own is out of balance or its limit, and no other on the list took it.
 pub fn none_free_note(locale: &str) -> &'static str {
@@ -1149,6 +1208,7 @@ mod tests {
             model: Some("grok-4".into()),
             effort: None,
             headless: false,
+            api_key: None,
             routines: vec![],
         };
         let custom = Candidate {
@@ -1295,15 +1355,44 @@ mod tests {
     }
 
     #[test]
-    fn a_keyed_ai_at_the_top_does_not_set_a_new_bots_default() {
+    fn a_keyed_ai_at_the_top_sets_a_new_bots_model_effort_and_key() {
         let list = [Candidate {
             model: "opus".into(),
+            effort: "high".into(),
             ..keyed("claude", "K")
         }];
         assert_eq!(
             add_defaults(Some(AgentCli::Claude), None, None, &list),
-            (None, None)
+            (Some("opus".into()), Some(Effort::High))
         );
+        // Only a bot that is that AI starts on the key.
+        assert_eq!(
+            start_key(Some(AgentCli::Claude), Some("opus"), Some(Effort::High), &list).as_deref(),
+            Some("K")
+        );
+        assert_eq!(start_key(Some(AgentCli::Claude), Some("sonnet"), Some(Effort::High), &list), None);
+        assert_eq!(start_key(Some(AgentCli::Grok), Some("opus"), Some(Effort::High), &list), None);
+        assert_eq!(start_key(None, Some("opus"), Some(Effort::High), &list), None);
+        // The login at the top gives no key; a key lower down is not the default.
+        assert_eq!(start_key(Some(AgentCli::Claude), None, None, &[pick("claude", "", "")]), None);
+        let lower = [pick("grok", "", ""), keyed("claude", "K")];
+        assert_eq!(start_key(Some(AgentCli::Claude), None, None, &lower), None);
+    }
+
+    #[test]
+    fn a_bot_on_a_key_is_kept_apart_from_its_login_and_a_fallback_never_inherits_its_key() {
+        let mut bot = AgentConfig::new("b".into(), "b".into(), vec!["claude".into()], None);
+        assert_eq!(bot.own_slot(), "claude");
+        bot.api_key = Some("  ".into());
+        assert_eq!(bot.own_slot(), "claude", "a blank name is the login");
+        bot.api_key = Some("TEAM_KEY".into());
+        assert_eq!(bot.own_slot(), "claude#TEAM_KEY");
+        // Another AI's copy of the bot has its own key, or none.
+        let cfg = config_for(&bot, &pick("claude", "", "")).unwrap();
+        assert_eq!(cfg.api_key, None);
+        assert_eq!(cfg.own_slot(), "claude");
+        let on_key = config_for(&bot, &keyed("claude", "OTHER")).unwrap();
+        assert_eq!(on_key.api_key, None);
     }
 
     #[test]

@@ -820,6 +820,10 @@ pub struct AgentInfo {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
+    /// The secret's name when this bot's own CLI runs on an API key and not its
+    /// login. Never the key itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
     #[serde(default)]
     pub routines: Vec<Routine>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -914,6 +918,9 @@ pub struct AgentInfo {
 pub struct Asleep {
     /// The CLI's program name: `grok`, `claude`, `codex`.
     pub cli: String,
+    /// The secret's name when the bot's own CLI runs on an API key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     /// Unix seconds the plan resets, when it said. Without it the CLI is tried
     /// again every ten minutes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -924,6 +931,9 @@ pub struct Asleep {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Covered {
     pub from: String,
+    /// The secret's name when `from` is the bot's own API key and not its login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_key: Option<String>,
     pub to: String,
     /// The secret's name when `to` runs on an API key and not its login.
     #[serde(default, skip_serializing_if = "Option::is_none")]

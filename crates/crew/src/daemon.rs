@@ -1084,7 +1084,7 @@ fn waits_for_login(id: &str) -> bool {
     let Some(cfg) = agent_config(id) else {
         return false;
     };
-    if cfg.uses_pty() || !crate::login::needed(&cfg.binary_name()) {
+    if cfg.uses_pty() || cfg.key_name().is_some() || !crate::login::needed(&cfg.binary_name()) {
         return false;
     }
     !crate::fallback::candidates_for(&cfg)
@@ -7977,6 +7977,7 @@ fn list_agents() -> Vec<AgentInfo> {
                 title: cfg.and_then(|c| c.title.clone()),
                 description: cfg.and_then(|c| c.description.clone()),
                 role: cfg.and_then(|c| c.role.clone()),
+                api_key: cfg.and_then(|c| c.key_name().map(str::to_string)),
                 routines: cfg.map(|c| c.routines.clone()).unwrap_or_default(),
                 preview: None,
                 last_ts: 0,
@@ -8049,36 +8050,45 @@ fn list_agents() -> Vec<AgentInfo> {
 /// what it is doing, and a terminal bot has no turns to turn away.
 fn mark_rests(list: &mut [AgentInfo]) {
     use crate::fallback::Rest;
+    let sample_of = |a: &AgentInfo| {
+        let mut sample = crate::config::AgentConfig::new(a.id.clone(), a.name.clone(), a.cmd.clone(), None);
+        sample.api_key = a.api_key.clone();
+        sample
+    };
     for a in list.iter_mut() {
         if a.cmd.is_empty() || !is_headless(&a.id) {
             continue;
         }
-        let program = crate::config::AgentConfig::new(a.id.clone(), a.name.clone(), a.cmd.clone(), None).binary_name();
-        if crate::login::needed(&program) {
-            a.login = Some(program);
+        let sample = sample_of(a);
+        // A bot on an API key has no login to wait for.
+        if sample.key_name().is_none() && crate::login::needed(&sample.binary_name()) {
+            a.login = Some(sample.binary_name());
         }
     }
     use std::collections::HashMap;
-    let mut by_program: HashMap<String, Rest> = HashMap::new();
+    let mut by_slot: HashMap<String, Rest> = HashMap::new();
     for a in list.iter_mut() {
         if a.status != AgentStatus::Idle || a.asking || a.cmd.is_empty() || !is_headless(&a.id) {
             continue;
         }
-        let sample = crate::config::AgentConfig::new(a.id.clone(), a.name.clone(), a.cmd.clone(), None);
+        let sample = sample_of(a);
         let program = sample.binary_name();
-        let rest = by_program
-            .entry(program.clone())
-            .or_insert_with(|| crate::fallback::rest_of(&program, &sample))
+        let key = sample.key_name().map(str::to_string);
+        let slot = sample.own_slot();
+        let rest = by_slot
+            .entry(slot.clone())
+            .or_insert_with(|| crate::fallback::rest_of(&slot, &sample))
             .clone();
-        let until = |limit: crate::fallback::Limit| limit.known.then_some(limit.until);
+        let until = |limit: crate::fallback::Limit| (limit.known && limit.until != i64::MAX).then_some(limit.until);
         match rest {
             Rest::Awake => {}
             Rest::Asleep(limit) => {
-                a.asleep = Some(crate::protocol::Asleep { cli: program, until: until(limit) });
+                a.asleep = Some(crate::protocol::Asleep { cli: program, key, until: until(limit) });
             }
             Rest::Covered { to, via_key, limit } => {
                 a.covered = Some(crate::protocol::Covered {
                     from: program,
+                    from_key: key,
                     to,
                     via_key,
                     until: until(limit),
@@ -8289,7 +8299,7 @@ fn tick_held() {
                 Err(_) => return Turn::Wait,
             };
             match cfgs.get(id) {
-                Some(cfg) => cfg.binary_name(),
+                Some(cfg) => cfg.own_slot(),
                 None => return Turn::Drop,
             }
         };
@@ -8902,6 +8912,15 @@ fn add_agent_with(
     cfg.model = model.filter(|m| !m.is_empty());
     cfg.effort = effort;
     cfg.headless = headless;
+    // A new bot on the default AI starts on its key, when that AI runs on one.
+    if !headless {
+        cfg.api_key = crate::fallback::start_key(
+            AgentCli::from_cmd(&cfg.cmd),
+            cfg.model.as_deref(),
+            cfg.effort,
+            &crate::fallback::load().unwrap_or_default(),
+        );
+    }
     cfg.role = look.role.filter(|s| !s.trim().is_empty());
     cfg.description = look.description.filter(|s| !s.trim().is_empty());
     cfg.avatar_shape = look.shape;
@@ -9456,8 +9475,9 @@ fn set_cli(id: &str, cli: &str, cmd: Vec<String>) -> anyhow::Result<()> {
         cfg.cmd = parsed.expect("known cli").default_cmd();
         cfg.headless = false;
     }
-    // Model names belong to the old CLI.
+    // Model names, and the API key, belong to the old CLI.
     cfg.model = None;
+    cfg.api_key = None;
     persist_config(&cfg)?;
     emit_agent_frame(id);
     Ok(())
@@ -13069,7 +13089,7 @@ EOF"#,
             let a = info();
             assert_eq!(
                 a.asleep,
-                Some(crate::protocol::Asleep { cli: "claude".into(), until: Some(reset) })
+                Some(crate::protocol::Asleep { cli: "claude".into(), key: None, until: Some(reset) })
             );
             assert!(a.covered.is_none());
 
