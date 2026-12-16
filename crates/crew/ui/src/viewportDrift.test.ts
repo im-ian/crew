@@ -339,7 +339,42 @@ describe("the phone layout when the address bar moves", () => {
   });
 });
 
+describe("the phone layout when iOS reports a sliver while the keyboard is up", () => {
+  it("does not shrink the app to the sliver, and takes the real height when it arrives", () => {
+    const { vv, doc, props, classes, stop } = setup();
+    doc.activeElement = new FakeInput();
+    doc.fire("focusin");
+    vv.height = 163;
+    vv.fire("resize");
+    expect(classes.has("kb-open")).toBe(true);
+    expect(props.get("--vvh")).toBe("380px");
+    // The correction comes with no event.
+    vv.height = 524;
+    vi.advanceTimersByTime(400);
+    expect(props.get("--vvh")).toBe("524px");
+    stop();
+  });
+
+  it("keeps a short but real keyboard view, as on a phone turned on its side", () => {
+    const { vv, doc, props, win, stop } = setup();
+    vv.width = 844;
+    vv.height = 390;
+    win.innerHeight = 390;
+    vv.fire("resize");
+    doc.activeElement = new FakeInput();
+    doc.fire("focusin");
+    vv.height = 150;
+    vv.fire("resize");
+    expect(props.get("--vvh")).toBe("150px");
+    stop();
+  });
+});
+
 describe("appHeight", () => {
+  it("drops a keyboard view far shorter than any keyboard leaves", () => {
+    expect(appHeight(163, 852, true, 852)).toBe(383);
+    expect(appHeight(163, 852, true, 0)).toBe(163);
+  });
   it("takes the visual viewport while the keyboard is up", () => {
     expect(appHeight(480, 844, true)).toBe(480);
   });

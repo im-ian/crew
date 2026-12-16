@@ -86,6 +86,21 @@ export const SETTLE_MS = [0, 120, 360, 720];
 export const RESUME_MS = [...SETTLE_MS, 1200, 2000];
 
 /**
+ * No keyboard leaves less than this share of the screen showing, in portrait
+ * or on its side. iOS 26 can report the visual viewport far shorter than that
+ * while the keyboard is up (WebKit 265578, 300523); the app was then a sliver
+ * under the header with the composer cut off.
+ */
+export const KEYBOARD_MIN_RATIO = 0.3;
+/** What a reading below that is replaced with: about the top half of the screen. */
+export const KEYBOARD_FALLBACK = 0.45;
+
+/** A visible height no real keyboard leaves, given the tallest screen seen. */
+export function implausiblyShort(viewport: number, tallest: number): boolean {
+  return tallest > 0 && viewport < tallest * KEYBOARD_MIN_RATIO;
+}
+
+/**
  * The height the phone layout fills. While the keyboard is up it is what the
  * visual viewport leaves showing. Otherwise it is the largest of the visual
  * viewport, the window, and the tallest screen already seen at this width.
@@ -100,7 +115,7 @@ export function appHeight(
   keyboard: boolean,
   remembered = 0,
 ): number {
-  if (keyboard) return viewport;
+  if (keyboard) return implausiblyShort(viewport, remembered) ? Math.round(remembered * KEYBOARD_FALLBACK) : viewport;
   const floor = Math.max(windowHeight > 0 ? windowHeight : 0, remembered > 0 ? remembered : 0);
   if (!(floor > 0)) return viewport;
   return Math.max(viewport, floor);
@@ -141,6 +156,7 @@ export function watchViewport(root: HTMLElement = document.documentElement): () 
   // A return or a keyboard closing wants the page scrolled back up. An
   // address-bar resize must not steal that, and must not scroll on its own.
   let wantScroll = false;
+  let lowSample = false;
   let timers: number[] = [];
   const read = () => {
     const zoomed = Math.abs((vv.scale || 1) - 1) > 0.01;
@@ -166,6 +182,9 @@ export function watchViewport(root: HTMLElement = document.documentElement): () 
     // Still follow the view while it closes, after the field has let go.
     // A tab return clears this first, so a stuck short view is not a keyboard.
     const open = keyboardLive && short;
+    // A reading no keyboard explains is replaced (appHeight) and read again:
+    // iOS corrects it later without an event.
+    lowSample = open && implausiblyShort(vv.height, tallest);
     root.style.setProperty(
       "--vvh",
       `${Math.round(appHeight(vv.height, window.innerHeight, open, tallest))}px`,
@@ -200,6 +219,7 @@ export function watchViewport(root: HTMLElement = document.documentElement): () 
     if (unfold) settle(RESUME_MS);
     else if (wasOpen && !open) settle();
     wasOpen = open;
+    if (lowSample && !unfold) settle(SETTLE_MS, false);
     return unfold;
   };
   const onFocusIn = () => apply();
