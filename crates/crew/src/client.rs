@@ -83,6 +83,7 @@ fn answer_timeout(req: &Request) -> Option<Duration> {
         | Request::RunRoutine { .. }
         | Request::EditRoutine { .. }
         | Request::RoutineRuns { .. }
+        | Request::FallbackStandings
         | Request::Interrupt { .. }
         | Request::CancelQueued { .. }
         | Request::EditQueued { .. }
@@ -277,6 +278,7 @@ fn answers(req: &Request, ev: &Event) -> bool {
         | Request::EditRoutine { .. } => matches!(ev, Event::Ok | Event::Agents { .. }),
         Request::Reset { .. } => matches!(ev, Event::Reset { .. } | Event::Ok),
         Request::RoutineRuns { .. } => matches!(ev, Event::RoutineRuns { .. }),
+        Request::FallbackStandings => matches!(ev, Event::FallbackStandings { .. }),
         Request::Reconnect { .. } => matches!(ev, Event::Reconnecting { .. }),
         Request::Ask { .. } | Request::SecretRequest { .. } => matches!(ev, Event::Answered { .. }),
         Request::AskClose { .. } => matches!(ev, Event::AskClosed { .. }),

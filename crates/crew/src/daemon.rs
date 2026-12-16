@@ -1089,7 +1089,7 @@ fn waits_for_login(id: &str) -> bool {
     }
     !crate::fallback::candidates_for(&cfg)
         .iter()
-        .any(|(_, fb)| crate::fallback::limited(&fb.binary_name()).is_none())
+        .any(|(c, fb)| crate::fallback::limited(&crate::fallback::slot_of(c, fb)).is_none())
 }
 
 /// The turn failed for its CLI's sign-in. Its prompt goes back to the front,
@@ -1424,7 +1424,7 @@ enum SecretStart {
     Opened(String, oneshot::Receiver<Event>),
 }
 
-fn secret_group(agent: &str) -> Option<String> {
+pub(crate) fn secret_group(agent: &str) -> Option<String> {
     crate::groups::folder_of(agent).map(|g| g.id)
 }
 
@@ -6918,6 +6918,7 @@ fn authorize(caller: &crate::caller::Caller, req: Request) -> Result<Request, St
             | Request::TeamMemory { .. }
             | Request::LocateFile { .. }
             | Request::RoutineRuns { .. }
+            | Request::FallbackStandings
     );
     if reads || *caller == Caller::App {
         return Ok(req);
@@ -7932,6 +7933,9 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
                 message: err.to_string(),
             }],
         },
+        Request::FallbackStandings => vec![Event::FallbackStandings {
+            list: crate::fallback::standings(&crate::fallback::load().unwrap_or_default()),
+        }],
         Request::RoutineRuns { agent, key } => vec![Event::RoutineRuns {
             agent: agent.clone(),
             key: key.clone(),
@@ -8072,8 +8076,13 @@ fn mark_rests(list: &mut [AgentInfo]) {
             Rest::Asleep(limit) => {
                 a.asleep = Some(crate::protocol::Asleep { cli: program, until: until(limit) });
             }
-            Rest::Covered { to, limit } => {
-                a.covered = Some(crate::protocol::Covered { from: program, to, until: until(limit) });
+            Rest::Covered { to, via_key, limit } => {
+                a.covered = Some(crate::protocol::Covered {
+                    from: program,
+                    to,
+                    via_key,
+                    until: until(limit),
+                });
             }
         }
     }
@@ -12960,12 +12969,14 @@ esac; done ;; esac"#
                     model: String::new(),
                     effort: String::new(),
                     cmd: String::new(),
+                    key: String::new(),
                 },
                 crate::fallback::Candidate {
                     cli: "gemini".into(),
                     model: String::new(),
                     effort: String::new(),
                     cmd: gemini.display().to_string(),
+                    key: String::new(),
                 },
             ])
             .unwrap();
@@ -13071,6 +13082,7 @@ EOF"#,
                 model: String::new(),
                 effort: String::new(),
                 cmd: gemini.display().to_string(),
+                key: String::new(),
             }])
             .unwrap();
             let a = info();

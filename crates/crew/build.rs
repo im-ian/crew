@@ -66,6 +66,7 @@ fn main() {
             "refresh_plan_usage",
             "list_models",
             "get_fallback_ais",
+            "get_fallback_standings",
             "set_fallback_ais",
             "list_templates",
             "save_template",

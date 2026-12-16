@@ -368,6 +368,9 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
         "get_fallback_ais" => {
             ok(crate::desktop::get_fallback_ais())
         }
+        "get_fallback_standings" => {
+            ok(crate::desktop::get_fallback_standings())
+        }
         "set_fallback_ais" => {
             let list: Vec<crate::fallback::Candidate> = arg(&args, "list")?;
             ok(crate::desktop::set_fallback_ais(list)?)
@@ -699,6 +702,7 @@ pub const NAMES: &[&str] = &[
     "refresh_plan_usage",
     "list_models",
     "get_fallback_ais",
+    "get_fallback_standings",
     "set_fallback_ais",
     "list_templates",
     "save_template",

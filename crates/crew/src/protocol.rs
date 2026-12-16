@@ -392,6 +392,9 @@ pub enum Request {
         agent: String,
         key: String,
     },
+    /// How each AI on the default list stands, for Settings: only the daemon
+    /// knows which limits and refused keys it has run into.
+    FallbackStandings,
     /// End the in-flight turn. Does not undo already-sealed assistant text.
     Interrupt {
         agent: String,
@@ -769,6 +772,9 @@ pub enum Event {
         key: String,
         runs: Vec<crate::routine_log::RoutineRun>,
     },
+    FallbackStandings {
+        list: Vec<crate::fallback::Standing>,
+    },
     Search {
         hits: Vec<crate::search::SearchHit>,
     },
@@ -919,6 +925,9 @@ pub struct Asleep {
 pub struct Covered {
     pub from: String,
     pub to: String,
+    /// The secret's name when `to` runs on an API key and not its login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<i64>,
 }
