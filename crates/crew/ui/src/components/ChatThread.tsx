@@ -931,7 +931,7 @@ function ChatThreadView({
                 : undefined
             }
             onSend={
-              revise.cancel && onSendQueued && !m.answer
+              revise.cancel && onSendQueued
                 ? () => onSendQueued(m.id)
                 : undefined
             }
