@@ -9212,13 +9212,16 @@ fn park_agent(id: &str) {
     for msg in waiting {
         let _ = cancel_queued(id, &msg);
     }
+    // Before the stop. A prompt the CLI had written nothing for goes back to
+    // wait when its turn is stopped, and its line is then saved `queued`: the
+    // restart after a restore would send it days late, as `restore_waiting`
+    // sends every queued line. The line stays in the chat as sent.
+    forget_prompt(id);
     let _ = halt_turn(id, true);
     let session = agents().lock().expect("agents mutex").remove(id);
     configs().lock().expect("configs mutex").remove(id);
     clear_inbox(id);
     drop_waits(id);
-    // Before the kill, which would otherwise put a silent prompt back.
-    forget_prompt(id);
     clear_agent_context(id, false);
     if let Some(session) = session {
         session.kill();
@@ -9230,6 +9233,20 @@ fn park_agent(id: &str) {
         map.remove(id);
         map.values_mut().for_each(|list| list.retain(|w| w.bot != id));
         map.retain(|_, list| !list.is_empty());
+    }
+}
+
+/// The lines of `id`'s chat marked waiting are marked sent. They stay in the
+/// chat; only the claim that they wait goes, and with it the sending again.
+fn settle_waiting_rows(id: &str) {
+    let rows: Vec<String> = crate::transcript::messages(id)
+        .into_iter()
+        .filter(|m| m.queued)
+        .map(|m| m.id)
+        .collect();
+    for row in rows {
+        crate::transcript::set_queued(id, &row, false);
+        forget_wait(id, &row);
     }
 }
 
@@ -9265,6 +9282,10 @@ fn restore_archived_group(group_id: &str) -> anyhow::Result<serde_json::Value> {
     }
     for cfg in &held.bots {
         crate::transcript::load_agent(&cfg.id);
+        // Nothing waits in an archived bot: archiving cancelled it all. A line
+        // still marked waiting was left by an older archive, and the next
+        // start of the daemon would send it, however late.
+        settle_waiting_rows(&cfg.id);
         match open_agent(cfg, DEFAULT_COLS, DEFAULT_ROWS, false, &roster) {
             Ok(live) => {
                 agents()
@@ -12898,6 +12919,80 @@ esac; done ;; esac"#
             assert_eq!(groups.len(), 2);
             let names: Vec<&str> = groups.iter().map(|g| g.name.as_str()).collect();
             assert!(names.contains(&"Destia") && names.contains(&"Destia 2"), "{names:?}");
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// A line the stop of an archive cut off (the CLI had written nothing for
+    /// it yet) is not put back to wait. It would sit in the chat file as
+    /// `queued`, and the restart after a restore would send it days late.
+    #[test]
+    fn a_line_cut_off_by_archiving_is_not_sent_again_after_a_restore_and_a_restart() {
+        paths::testing::with_home("group-archive-cut", || {
+            let bot = test_id("cut");
+            fake_one_shot_bot(&bot, "exec sleep 5");
+            crate::groups::save(&[group_of_bots("g1", "Destia", &[&bot])]).unwrap();
+            send_agent(&bot, "오래 걸리는 일").unwrap();
+            eventually(Duration::from_secs(5), "the turn never started", || {
+                headless_child_started(&bot)
+            });
+            archive_group("g1", true, None).unwrap();
+
+            // `messages` reads nothing once the chat is put away: look at the file.
+            let on_disk = fs::read_to_string(paths::transcript_path(&bot)).unwrap();
+            assert!(on_disk.contains("오래 걸리는 일"), "the line left no trace: {on_disk}");
+            assert!(!on_disk.contains("\"queued\":true"), "the cut line was left waiting: {on_disk}");
+
+            // Restored and the daemon started again: nothing is sent.
+            restore_archived_group("g1").unwrap();
+            assert!(crate::transcript::messages(&bot).iter().all(|m| !m.queued));
+            let agent = configs().lock().unwrap().get(&bot).cloned().unwrap();
+            clear_inbox(&bot);
+            restore_waiting(&Config { agents: vec![agent] });
+            assert!(
+                inbox().lock().unwrap().get(&bot).is_none_or(|q| q.is_empty()),
+                "the restart sent the line that archiving had stopped"
+            );
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// A chat archived before this was fixed may hold a `queued` line that no
+    /// inbox holds. Nothing waits in an archived bot, so a restore settles it.
+    #[test]
+    fn a_restore_settles_a_line_an_older_archive_left_waiting() {
+        paths::testing::with_home("group-archive-stale", || {
+            let bot = test_id("stale");
+            fake_bot(
+                &bot,
+                r#"{"type":"assistant","message":{"content":[{"type":"text","text":"hello there"}]}}
+{"type":"result","subtype":"success","is_error":false,"result":"hello there"}"#,
+            );
+            crate::groups::save(&[group_of_bots("g1", "Destia", &[&bot])]).unwrap();
+            send_agent(&bot, "먼저").unwrap();
+            wait_idle(&bot);
+            archive_group("g1", false, None).unwrap();
+            // What the old code left in the file.
+            let path = paths::transcript_path(&bot);
+            let mut rows: Vec<crate::protocol::ChatMessage> = fs::read_to_string(&path)
+                .unwrap()
+                .lines()
+                .filter_map(|l| serde_json::from_str(l).ok())
+                .collect();
+            let mut stale = rows.iter().find(|m| m.role == Role::User).cloned().unwrap();
+            stale.id = "stale-1".into();
+            stale.text = "되살아난 줄".into();
+            stale.queued = true;
+            rows.push(stale);
+            let text: Vec<String> = rows.iter().map(|m| serde_json::to_string(m).unwrap()).collect();
+            fs::write(&path, text.join("\n") + "\n").unwrap();
+
+            restore_archived_group("g1").unwrap();
+            assert!(crate::transcript::messages(&bot).iter().all(|m| !m.queued), "still waiting");
+            let agent = configs().lock().unwrap().get(&bot).cloned().unwrap();
+            clear_inbox(&bot);
+            restore_waiting(&Config { agents: vec![agent] });
+            assert!(inbox().lock().unwrap().get(&bot).is_none_or(|q| q.is_empty()));
             remove_agent(&bot).unwrap();
         });
     }
