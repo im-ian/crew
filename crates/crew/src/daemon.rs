@@ -12929,7 +12929,7 @@ esac; done ;; esac"#
             });
             archive_group("g1", true, None).unwrap();
 
-            // `messages` reads nothing once the chat is put away: look at the file.
+            // Put away, the chat is only its file: look at what was saved.
             let on_disk = fs::read_to_string(paths::transcript_path(&bot)).unwrap();
             assert!(on_disk.contains("오래 걸리는 일"), "the line left no trace: {on_disk}");
             assert!(!on_disk.contains("\"queued\":true"), "the cut line was left waiting: {on_disk}");

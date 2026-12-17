@@ -1017,15 +1017,7 @@ fn upsert_member(alias: &str, m: Member) {
 }
 
 fn ensure_transcript(id: &str) {
-    static LOADED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    let first = LOADED
-        .get_or_init(|| Mutex::new(HashSet::new()))
-        .lock()
-        .map(|mut s| s.insert(id.to_string()))
-        .unwrap_or(false);
-    if first {
-        crate::transcript::load_agent(id);
-    }
+    crate::transcript::ensure_loaded(id);
 }
 
 // ---- this PC sends ----
