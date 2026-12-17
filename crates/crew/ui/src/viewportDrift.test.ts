@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { appHeight, watchViewport } from "./mobile";
+import { appHeight, standaloneHeight, watchViewport } from "./mobile";
 
 /**
  * iOS moves the visual viewport down to keep a focused field above the
@@ -24,10 +24,11 @@ function events() {
   };
 }
 
-function setup() {
-  const vv = { width: 390, height: 844, offsetTop: 0, scale: 1, ...events() };
+function setup(opts: { standalone?: boolean; screen?: { width: number; height: number }; width?: number; height?: number } = {}) {
+  const height = opts.height ?? 844;
+  const vv = { width: opts.width ?? 390, height, offsetTop: 0, scale: 1, ...events() };
   const doc = { activeElement: null as FakeElement | null, ...events() };
-  const win = { visualViewport: vv, innerHeight: 844, scrollY: 0, scrollTo: vi.fn(), ...events() };
+  const win = { visualViewport: vv, innerHeight: height, screen: opts.screen, scrollY: 0, scrollTo: vi.fn(), ...events() };
   const props = new Map<string, string>();
   const classes = new Set<string>();
   const root = {
@@ -45,7 +46,7 @@ function setup() {
   vi.stubGlobal("HTMLTextAreaElement", class {});
   vi.stubGlobal("HTMLInputElement", FakeInput);
   vi.stubGlobal("HTMLElement", class {});
-  const stop = watchViewport(root as unknown as HTMLElement);
+  const stop = watchViewport(root as unknown as HTMLElement, opts.standalone ?? false);
   return { vv, doc, win, props, classes, stop };
 }
 
@@ -390,5 +391,58 @@ describe("appHeight", () => {
   });
   it("keeps the keyboard height even if a taller screen was seen", () => {
     expect(appHeight(480, 844, true, 844)).toBe(480);
+  });
+});
+
+describe("a home-screen app back from another app", () => {
+  // An iPhone 430 x 932 on its side: the screen is 932 wide and 430 tall.
+  const screen = { width: 430, height: 932 };
+
+  it("takes the screen's height for the way the app's width says it is held", () => {
+    expect(standaloneHeight(932, 430, 932)).toBe(430);
+    expect(standaloneHeight(430, 430, 932)).toBe(932);
+    // A split screen is neither: no guess.
+    expect(standaloneHeight(600, 430, 932)).toBe(0);
+    expect(standaloneHeight(932, 0, 0)).toBe(0);
+  });
+
+  it("fills the screen when iOS reports the window short on its side, and stays so with no event", () => {
+    // The return: the window and the view both say 380 for a 430 screen.
+    const { props } = setup({ standalone: true, screen, width: 932, height: 380 });
+    expect(props.get("--vvh")).toBe("430px");
+    vi.advanceTimersByTime(2500);
+    expect(props.get("--vvh")).toBe("430px");
+  });
+
+  it("fills it upright too, after turning back", () => {
+    const { vv, win, props } = setup({ standalone: true, screen, width: 932, height: 430 });
+    vv.width = 430;
+    vv.height = 873;
+    win.innerHeight = 873;
+    vv.fire("resize");
+    expect(props.get("--vvh")).toBe("932px");
+  });
+
+  it("leaves a browser tab to what it reports: its bars take part of the screen", () => {
+    const { props } = setup({ standalone: false, screen, width: 932, height: 380 });
+    expect(props.get("--vvh")).toBe("380px");
+  });
+
+  it("still follows the keyboard, and keeps a tiny reading from making a sliver", () => {
+    const { vv, doc, props, classes } = setup({ standalone: true, screen, width: 430, height: 932 });
+    doc.activeElement = new FakeInput();
+    doc.fire("focusin");
+    vv.height = 520;
+    vv.fire("resize");
+    expect(classes.has("kb-open")).toBe(true);
+    expect(props.get("--vvh")).toBe("520px");
+    vv.height = 120;
+    vv.fire("resize");
+    expect(props.get("--vvh")).toBe(`${Math.round(932 * 0.45)}px`);
+  });
+
+  it("does not stretch a split-screen window to the whole screen", () => {
+    const { props } = setup({ standalone: true, screen, width: 600, height: 380 });
+    expect(props.get("--vvh")).toBe("380px");
   });
 });

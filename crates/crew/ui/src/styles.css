@@ -9962,6 +9962,17 @@ html.kb-open {
    screen such as a phone on its side, the phone block further down does it
    (the two queries are each other's exact opposite, as MOBILE_QUERY). */
 @media (min-width: 640.5px) and (hover: hover), (min-width: 640.5px) and (min-height: 500.5px) {
+  /* A home-screen app (an unfolded phone, a phone on its side) fills the
+     screen even when iOS reports the window short of it after a return from
+     another app: 100% stopped above a band of the page's grey. --vvh is the
+     screen then (mobile.ts standaloneHeight). With the keyboard up the page
+     keeps the window's height, as before. */
+  html.is-web.is-standalone:not(.kb-open),
+  html.is-web.is-standalone:not(.kb-open) body,
+  html.is-web.is-standalone:not(.kb-open) #root {
+    height: var(--vvh, 100%);
+    max-height: var(--vvh, 100%);
+  }
   html.is-web .app > aside {
     padding-top: var(--safe-top);
     padding-bottom: var(--safe-bottom);
