@@ -1,6 +1,6 @@
 # 쉬는 대화 메모리에서 내리기 설계
 
-> 상태: 제안(2026-12-14). 1단계 단일 경로는 구현됨(`transcript/store.rs`). 메모리에 없는 대화에 쓰면 파일을 먼저 읽는 것 말고는 동작이 같다. 2단계 내리기·다시 읽기 → 3단계 자동 정리 → 4단계 게으른 부팅 → (선택) 5단계 바이트 상한. 2단계 계획은 검토를 거쳐 아래에 반영했다. 2단계(`Slot::Parked`, `transcript::park`/`park_idle`, 다시 읽기, 줄 없이 읽기)도 구현됨. 아직 `park`를 부르는 곳은 테스트뿐이다(티커는 3단계).
+> 상태: 제안(2026-12-14). 1단계 단일 경로는 구현됨(`transcript/store.rs`). 메모리에 없는 대화에 쓰면 파일을 먼저 읽는 것 말고는 동작이 같다. 2단계 내리기·다시 읽기 → 3단계 자동 정리 → 4단계 게으른 부팅 → (선택) 5단계 바이트 상한. 2단계 계획은 검토를 거쳐 아래에 반영했다. 2단계(`Slot::Parked`, `transcript::park`/`park_idle`, 다시 읽기, 줄 없이 읽기)도 구현됨. 3단계(데몬 티커가 60초마다 `park_idle`)도 구현됨(park-ticker). 쉬는 대화가 실제로 내려간다.
 > 아래 줄 번호는 `origin/main` f5bc3821 기준이라 낡았다. 새로 쓰는 곳은 `파일:함수` 이름으로 적는다. #578(`messages_page`의 `rev`/`unchanged`)과 #580(바뀐 줄부터 저장)은 main에 들어갔다.
 
 ## 목표
@@ -68,9 +68,12 @@ struct Stamp { len: u64, mtime: SystemTime, ino: u64 } // Whole 저장은 rename
 
 ### 언제 내리나
 
-- 데몬의 transcript 티커(`spawn_transcript_ticker` `daemon.rs:6344`, 150ms)에서 400번에 한 번(~60초), `transcript::park_idle(IDLE, |key| daemon_may_park(key))`를 부른다.
-- `daemon_may_park`은 데몬만 아는 조건을 본다. 상태가 `Working`/`Blocked`가 아니고, inbox가 비었고, `held::of`가 비었다. 로컬 봇이 아닌 리모트 키(`alias/account`)는 진행 중인 job이 없어야 한다.
+- 데몬의 transcript 티커(`daemon.rs:spawn_transcript_ticker`, 150ms)가 틱을 세어(`ParkClock`) 400번에 한 번(~60초) `park_round`를 부른다. 스레드를 따로 두지 않는다. `park_round`는 `transcript::park_idle(IDLE, daemon_may_park)`를 부른다. `IDLE`은 10분(`PARK_IDLE`)이다.
+- 환경 변수 `CREW_PARK_IDLE_SECS`(초)가 숫자면 `IDLE` 대신 쓴다. 메모리 측정과 테스트용이고 설정이 아니다. 앱이 띄운 데몬에는 없다. 숫자가 아니면 무시한다.
+- `daemon_may_park(key)`은 데몬만 아는 조건을 본다. 상태가 `Working`/`Blocked`가 아니고(headless는 `turn_running`도), inbox와 재시작 뒤 되살린 tell(`recovered_tells`)에 그 봇 몫이 없고, `held::of`가 비었다. 리모트 키(`alias/account`)는 이 PC가 보낸 tell이 아직 돌아오지 않았으면(`remote::has_job`, `jobs.out`) 내리지 않는다. 답 줄이 오는 중이기 때문이다.
+- `daemon_may_park`은 chats도 DISK도 쥐지 않은 채 불린다(`park_idle`이 그렇게 부른다). 데몬 잠금(`agents`, 봇의 `inner`, `inbox`, `held`, remote `state`)은 하나씩 잡고 다음 것을 잡기 전에 놓는다. 그래서 순서는 언제나 데몬 잠금 → DISK → chats이고, 티커가 데몬 잠금을 쥔 채 DISK를 기다리는 일은 없다. 바로 잡히지 않는 잠금은 `try_lock`이 실패한 것으로 보고 "바쁨"으로 친다. 모든 대화를 저장하는 티커가 봇 잠금을 기다리지 않게 하려는 것이다. 다음 바퀴가 다시 묻는다.
 - 나머지 조건(1의 `AgentChat` 필드, 2, 3의 `touched`, 4)은 `transcript.rs`가 아래 "내리기" 절차 안에서 본다.
+- 한 바퀴가 하나라도 내렸거나 지난 바퀴 뒤 다시 읽은 대화가 있으면 로그 한 줄을 남긴다. `[crew] chats: N parked, M read back in since the last round; L in memory, P parked`. `park_idle`은 이번 호출이 내린 것만 센다(`store::park`가 `Ok(true)`를 돌려준 것. 이미 내려 있던 것은 `Ok(false)`). 다시 읽기는 `put_in`이 `Parked` 슬롯을 `Loaded`로 바꿀 때 센다(`transcript::reloads`).
 - 처음에는 **시간 기준만** 둔다. LRU·바이트 상한은 5단계에서 실측을 보고 정한다.
 
 ### 언제 다시 읽나
@@ -290,7 +293,7 @@ struct Stamp { len: u64, mtime: SystemTime, ino: u64 } // Whole 저장은 rename
 | 요약이 낡음 | 요약을 두 언어로 들고 있다. 미룬 카드가 있는 대화는 내리지 않아 `until` 만료도 없다 |
 | 휴대폰·리모트 | 휴대폰은 같은 `get_messages_page`라 할 일이 없다. 리모트 봇은 `ensure_transcript`가 `ensure_loaded`로 줄었다. 진행 중인 job이 있는 리모트 키는 `daemon_may_park`이 막는다 |
 | 대량 읽기가 모두를 올림 | `for_each_message`가 `Parked`를 파일에서 흘려 읽는다. 보관함의 `get_messages`는 올라가지만 N분 뒤 내려간다 |
-| 할당자가 메모리를 안 돌려줌 | 3단계에서 footprint를 잰다. 덜 줄면 내린 직후 `malloc_zone_pressure_relief(NULL, 0)` 검토 |
+| 할당자가 메모리를 안 돌려줌 | 3단계에서 쟀다(아래 "메모리 측정"). 작은 블록이 있던 페이지는 macOS가 스스로 reclaimable로 돌려서 footprint에서 빠진다. `malloc_zone_pressure_relief(NULL, 0)`는 벤치에서 0바이트를 돌려줬고 데몬 측정에서도 차이가 잡음 안이라 넣지 않았다. 남는 것은 큰 블록(Malloc Large) 캐시다. 큰 대화를 읽었다 다시 내리면 할당은 33 MB로 돌아가도 footprint는 그대로다(+~45 MB). 4·5단계에서 본다 |
 | 모두 올라 있다고 가정하는 테스트 | 자동 정리는 데몬 티커에서만 돈다. 테스트는 `park`/`park_idle`을 부를 때만 내린다. 키는 `unique()`, 홈은 `with_home` |
 
 ## 테스트 계획
@@ -306,7 +309,7 @@ struct Stamp { len: u64, mtime: SystemTime, ino: u64 } // Whole 저장은 rename
 5. `Busy` 표: 변종마다 한 건씩. `Turn`(`pending_idx`, `hold`, `peer`), `Waiting`(`queued`, `Pending`·미룬·`Held` 카드, `Pending` 승인, `Pending` 시크릿 카드. `Queued` 전달 카드는 **막지 않음**), `Recent`, `Unsaved`, `Unsettled`, `Absent`. dirty만으로는 거절하지 않는다. 내리기가 flush한 뒤 내린다. 그 사이 바뀐 것과 저장 실패만 거절한다.
 6. 긁힌 대화: `low != MAX`이고 dirty가 아닌 대화는 `persist` 뒤 내려간다.
 7. 카드 찾기: 닫힌 카드를 `choice_by_id`/`resolve_choice`가 찾고 다른 내린 대화는 안 올라온다. 복사한 대화의 같은 카드 id는 묻은 쪽이 받는다.
-8. 생명주기: `drop_agent` 뒤 쓰기가 파일을 되살리지 않는다(`a_removed_chat_is_not_written_back`). `archive_and_clear`가 현재 파일을 복사한다. `ensure_loaded`는 아무것도 안 하고, 올라 있는 대화의 `touched`도 그대로 둔다(`ensure_loaded_does_not_keep_a_chat_from_parking`). 내린 대화의 파일을 `chmod 000`으로 못 읽게 하면 `push_user`·`set_text`·`load_agent`·`ensure_loaded` 뒤에도 `Parked`이고 dirty가 아니며 페이지는 오류다. 권한을 돌리면 다음 줄이 파일 뒤에 붙고 그다음 줄도 붙으며 다시 내려간다(`a_parked_chat_whose_file_cannot_be_read_stays_parked`). `load_agent`가 `turn_gen`을 잇는다. 보관한 그룹의 내린 봇은 `unload` 뒤 파일 바이트가 그대로이고 복원 뒤 줄이 같다.
+8. 생명주기: `drop_agent` 뒤 쓰기가 파일을 되살리지 않는다(`a_removed_chat_is_not_written_back`). `archive_and_clear`가 현재 파일을 복사한다. `ensure_loaded`는 아무것도 안 하고, 올라 있는 대화의 `touched`도 그대로 둔다(`ensure_loaded_does_not_keep_a_chat_from_parking`). 요약·줄 읽기·검색도 `touched`를 갱신하지 않고, 페이지·새 줄·고침·끝난 턴은 갱신한다(`only_a_real_use_keeps_a_chat_from_parking`). 내린 대화의 파일을 `chmod 000`으로 못 읽게 하면 `push_user`·`set_text`·`load_agent`·`ensure_loaded` 뒤에도 `Parked`이고 dirty가 아니며 페이지는 오류다. 권한을 돌리면 다음 줄이 파일 뒤에 붙고 그다음 줄도 붙으며 다시 내려간다(`a_parked_chat_whose_file_cannot_be_read_stays_parked`). `load_agent`가 `turn_gen`을 잇는다. 보관한 그룹의 내린 봇은 `unload` 뒤 파일 바이트가 그대로이고 복원 뒤 줄이 같다.
 9. 폴링: `a_page_the_asker_holds_comes_back_unchanged`를 늘린다. 밖에서 고치면 새 rev, 낡은 redo를 끝낸 다시 읽기도 새 rev. 시크릿 칸 값을 지우고 쓴 대화(그 뒤 꼬리 저장 포함)도 새 rev이고, 다시 읽은 뒤 내리면 rev가 이어진다(`a_parked_chat_saved_with_a_secret_hidden_comes_back_with_a_new_rev`).
 10. 늦은 턴: `end_turn_gen(옛 gen)`이 내림·다시 읽기 뒤 새 턴을 닫지 않는다. Codex 대화는 `codex_said`/`utf8_tail`을 버리고 내려간다.
 11. 줄 읽기: `find_last`/`any_row`/`last_rows`/`text_of`/`is_user_line`이 `Parked`를 올리지 않는다. 검색이 내린 대화에만 있는 단어를 찾고, 저장 카드가 `Queued` 카드 이미지를 세고, 끝에 반쪽 줄이 있는 파일을 내려도 같은 줄·rev로 돌아온다.
@@ -326,7 +329,8 @@ struct Stamp { len: u64, mtime: SystemTime, ino: u64 } // Whole 저장은 rename
 - 부팅(4단계 뒤): 봇 3개의 파일을 써 두고 `restore_transcripts` → `list_agents`의 preview/asking이 맞고 쉬는 대화는 `slot_of`가 `Parked`다. `queued`가 있는 봇은 `restore_waiting`이 처리해 올라 있다. 내린 봇에게 tell이 가도 파일이 온전하다. `park_agent`의 "내리면 `messages`가 아무것도 안 읽는다"는 테스트 주석은 1단계 뒤 틀렸으니 고친다.
 - 사용자 transcript 사본 `agents.json`, `groups.json`, `transcripts/`만 임시 홈에 복사한다. `cli-sessions`, 대기 파일, inbox는 **복사하지 않는다**(진짜 CLI 턴을 이으면 안 된다). 더 안전하게는 봇 `cmd`를 `true`로 바꾼다.
 - `CREW_HOME=/tmp/crew-mem crew daemon`으로 띄우고 `footprint <pid>`, `vmmap --summary <pid>`, `ps -o rss= -p <pid>`를 적는다. (1) main 부팅 직후(기준선 ~601 MB), (2) 이 변경 부팅 직후(4단계 전에는 같아야 함), (3) 자동 정리 한 바퀴 뒤(`IDLE`을 줄인 테스트 빌드), (4) 큰 대화 7개를 연 뒤, (5) 3 상태에서 검색 한 번 뒤(올라가지 않아야 함).
-- `#[ignore] fn park_memory_bench`: `CREW_BENCH_TRANSCRIPTS`의 파일을 모두 올려 RSS를 적고 모두 `park`해 다시 적는다(`roster_bench`와 같은 모양). 결과 표는 3단계 PR 본문에 남긴다.
+- `#[ignore] fn park_memory_bench`: `CREW_BENCH_TRANSCRIPTS`의 파일을 모두 올려 RSS와 footprint를 적고 모두 `park`해 다시 적는다(`roster_bench`와 같은 모양). macOS의 RSS는 돌려준 페이지를 OS가 가져가기 전까지 세므로 footprint를 함께 본다. 결과 표는 3단계 PR 본문에 남긴다.
+- 3단계 결과(봇 62개, 그 대화 파일 176.7 MB, `CREW_PARK_IDLE_SECS=1`, footprint): main 부팅 458 MB, 이 변경 부팅 457 MB, 한 바퀴 뒤 130 MB(61개 내림, 1개는 데몬이 막음), 그 상태에서 검색 뒤 142 MB(다시 읽은 대화 0), 큰 대화 7개를 연 뒤 176 MB, 다음 바퀴가 6개를 다시 내린 뒤 176 MB. 벤치(파일 877개 176.9 MB): footprint 387 → 78 MB, RSS 395 → 250 MB.
 
 ## 단계
 
@@ -338,7 +342,7 @@ struct Stamp { len: u64, mtime: SystemTime, ino: u64 } // Whole 저장은 rename
 | 2c (끝, park-idle) | `park`(위 5단계 전부)·`Busy`·`waits_on_user_row`·`park_idle`. `park_idle`은 `may_park`를 DISK 밖에서 부름 | 없음(명시 호출만) |
 | 2d (끝, park-idle) | 읽기: `for_each_message`, `keys_with_card`와 두 단계 `resolve_choice`/`choice_by_id`, `with_summary`·짧은 길. 호출자: `ask_images`, 저장 카드, 검색 | 없음 |
 | 2e (끝, park-idle) | 테스트 1~14·16·17 + 스트레스(`drop_agent` 변형 포함), 이 문서 갱신. 15번(`read_stored` 경합)과 `fail_saves`를 무작위로 거는 스트레스 변형은 3단계로 미룬다 | 없음 |
-| 3 | 데몬 티커에서 60초마다 `park_idle(10분, daemon_may_park)`, 내림/올림 횟수 로그, 메모리 측정을 PR 본문에 | 쉬는 대화가 내려감 |
+| 3 (끝, park-ticker) | 데몬 티커에서 60초마다 `park_idle(10분, daemon_may_park)`, 내림/올림 횟수 로그, `CREW_PARK_IDLE_SECS`, 메모리 측정을 PR 본문에. 2e에서 미룬 15번과 `fail_saves`를 무작위로 거는 스트레스 변형은 아직 없다 | 쉬는 대화가 내려감 |
 | 4 | 게으른 부팅: 봇마다 읽기 → `restore_waiting` → 쉬면 바로 `park`. 부팅 정점이 "전체"에서 "가장 큰 파일 하나"로 | 부팅 메모리 정점 감소 |
 | 5 (선택) | 3의 실측을 보고 올라 있는 대화의 추정 바이트(파일 × 2.5) 상한. 넘으면 `touched`가 가장 오래된 쉬는 대화부터 내림. 최근 10초 안에 읽힌 대화는 제외 | 최악의 경우에도 상한 |
 

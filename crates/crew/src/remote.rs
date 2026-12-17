@@ -1200,6 +1200,18 @@ fn out_job(id: &str) -> Option<OutJob> {
         .cloned()
 }
 
+/// A tell this PC sent to the teammate's bot `key` (`alias/account`) has
+/// not come back yet: its reply rows are on their way to `key`'s chat. True
+/// as well when the state cannot be looked at right now.
+pub fn has_job(key: &str) -> bool {
+    let Some((alias, account)) = split_id(key) else {
+        return false;
+    };
+    state()
+        .try_lock()
+        .map_or(true, |st| st.jobs.out.iter().any(|j| j.alias == alias && j.to == account))
+}
+
 /// `id`'s reply `text` is sealed: the next words open a new row.
 fn seal_out(id: &str, text: &str) {
     if let Ok(mut st) = state().lock() {

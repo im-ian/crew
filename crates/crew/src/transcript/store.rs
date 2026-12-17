@@ -25,6 +25,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -229,7 +230,7 @@ struct ReadBack {
     anew: bool,
 }
 
-/// `key`'s chat read from `path`, with `DISK` held. A parked one comes back
+/// The chat read from `path`, with `DISK` held. A parked one comes back
 /// with its turn count and last result, and with its `rev` and summary when
 /// the file is the one the park left: the same stamp, the same row count,
 /// and no save finished on it since.
@@ -237,17 +238,12 @@ struct ReadBack {
 /// `Err`: the file is there and could not be read. What becomes of the chat
 /// is the caller's to say: one in the map is left as it is, and one that is
 /// not is put in `unread`.
-#[cfg_attr(not(test), allow(unused_variables))] // `key` counts reloads in tests.
-fn read_in(held: &DiskGuard, key: &str, path: &Path, parked: Option<Parked>) -> std::io::Result<ReadBack> {
+fn read_in(held: &DiskGuard, path: &Path, parked: Option<Parked>) -> std::io::Result<ReadBack> {
     let read = read_held(held, path)?;
     let unsaved = read.unsaved;
     let Some(parked) = parked else {
         return Ok(ReadBack { chat: AgentChat::of(Rows::new(read.rows), read.disk), unsaved, anew: false });
     };
-    #[cfg(test)]
-    {
-        *reloads().lock().unwrap().entry(key.to_string()).or_default() += 1;
-    }
     let same = !read.recovered
         && read.stamp.is_some()
         && read.stamp == parked.stamp
@@ -275,6 +271,10 @@ fn unread(path: &Path, err: &std::io::Error) -> ReadBack {
     ReadBack { chat: AgentChat::of(Rows::default(), disk), unsaved: false, anew: false }
 }
 
+/// How many parked chats were read back in since the daemon started, for
+/// the line the park round logs.
+static RELOADS: AtomicU64 = AtomicU64::new(0);
+
 /// `back` in the map as `key`'s chat, with `DISK` held. One whose file is
 /// behind it goes on the dirty list now, and only once it is in: a chat
 /// left out of the map is never on it.
@@ -282,7 +282,13 @@ fn put_in<'m>(map: &'m mut HashMap<String, Slot>, key: &str, back: ReadBack, pat
     if back.anew {
         eprintln!("[crew] {key}: its file changed while it was parked; read anew");
     }
-    map.insert(key.to_string(), Slot::Loaded(back.chat));
+    if let Some(Slot::Parked(_)) = map.insert(key.to_string(), Slot::Loaded(back.chat)) {
+        RELOADS.fetch_add(1, Ordering::Relaxed);
+        #[cfg(test)]
+        {
+            *reloads_by_key().lock().unwrap().entry(key.to_string()).or_default() += 1;
+        }
+    }
     if back.unsaved {
         mark_dirty(key, path);
     }
@@ -367,7 +373,7 @@ fn reach<R, F: FnOnce(&mut AgentChat) -> R>(key: &str, need: Need, f: F) -> Reac
     // Read and parsed with only DISK held: the roster and every other chat
     // go on. Held until the chat is in, so nobody reads it in twice, and a
     // parked one stays as it was meanwhile.
-    let back = match read_in(&held, key, &path, parked) {
+    let back = match read_in(&held, &path, parked) {
         Ok(back) => back,
         Err(err) if was_parked => {
             eprintln!("[crew] could not read {}: {err}; its chat stays parked", path.display());
@@ -600,7 +606,7 @@ pub(super) fn load(key: &str, path: &Path) {
         Some(Slot::Loaded(_)) => (true, None),
         None => (false, None),
     };
-    let back = match read_in(&held, key, path, parked) {
+    let back = match read_in(&held, path, parked) {
         Ok(back) => back,
         Err(err) if there => {
             eprintln!("[crew] could not read {}: {err}; its chat is left as it was", path.display());
@@ -699,14 +705,15 @@ fn at_rest(chat: &AgentChat, idle: Duration) -> Result<(), Busy> {
 }
 
 /// Park `key`'s chat (`Parked`): its rows leave memory, and the next use
-/// that needs them reads them back in. Already parked: `Ok`.
+/// that needs them reads them back in. `Ok(true)` when this call parked it,
+/// `Ok(false)` when it was parked already.
 ///
 /// With `DISK` held throughout, so no save, read-in or removal comes between:
 /// the chat is looked at, saved (`flush_locked`), its file measured, and the
 /// chat looked at again under the chats lock before the swap, since a row or
 /// a turn may have come meanwhile. The file must be exactly what the layout
 /// says, with no `.redo` beside it. The rows are let go of after both locks.
-pub(super) fn park(key: &str, idle: Duration) -> Result<(), Busy> {
+pub(super) fn park(key: &str, idle: Duration) -> Result<bool, Busy> {
     // Not from a closure: `flush_locked` below reaches the store itself.
     drop(Inside::enter());
     let held = disk();
@@ -716,7 +723,7 @@ pub(super) fn park(key: &str, idle: Duration) -> Result<(), Busy> {
         let mut map = chats();
         let chat = match map.get_mut(key) {
             None => return Err(Busy::Absent),
-            Some(Slot::Parked(_)) => return Ok(()),
+            Some(Slot::Parked(_)) => return Ok(false),
             Some(Slot::Loaded(chat)) => chat,
         };
         at_rest(chat, idle)?;
@@ -736,7 +743,7 @@ pub(super) fn park(key: &str, idle: Duration) -> Result<(), Busy> {
             return Err(Busy::Absent);
         };
         let Slot::Loaded(chat) = slot else {
-            return Ok(());
+            return Ok(false);
         };
         at_rest(chat, idle)?;
         // A change since the save is in the dirty list (lock order: chats,
@@ -763,7 +770,7 @@ pub(super) fn park(key: &str, idle: Duration) -> Result<(), Busy> {
     drop(held);
     // A big chat's rows take a moment to free: with no lock held.
     drop(rows);
-    Ok(())
+    Ok(true)
 }
 
 /// The loaded chats nobody has been at for `idle` and with no turn on: the
@@ -786,26 +793,40 @@ fn idle_keys(idle: Duration) -> Vec<String> {
 }
 
 /// Park every chat nobody has been at for `idle` that `may_park` lets go:
-/// how many were parked. `may_park` is the daemon's own say (the bot is not
-/// working, nothing waits in its inbox), asked with no store lock held and
-/// before `DISK`, since the daemon's locks are taken while it calls in here.
+/// how many this call parked, not counting one that something else parked
+/// meanwhile. `may_park` is the daemon's own say (the bot is not working,
+/// nothing waits in its inbox), asked with no store lock held and before
+/// `DISK`, since the daemon's locks are taken while it calls in here.
 pub(super) fn park_idle(idle: Duration, may_park: impl Fn(&str) -> bool) -> usize {
     idle_keys(idle)
         .into_iter()
-        .filter(|key| may_park(key) && park(key, idle).is_ok())
+        .filter(|key| may_park(key) && park(key, idle) == Ok(true))
         .count()
 }
 
+/// How many chats are in memory and how many are parked.
+pub(super) fn counts() -> (usize, usize) {
+    let _inside = Inside::enter();
+    let map = chats();
+    let parked = map.values().filter(|slot| matches!(slot, Slot::Parked(_))).count();
+    (map.len() - parked, parked)
+}
+
+/// How many parked chats were read back in since the daemon started.
+pub(super) fn reloads() -> u64 {
+    RELOADS.load(Ordering::Relaxed)
+}
+
 #[cfg(test)]
-fn reloads() -> &'static Mutex<HashMap<String, usize>> {
-    static RELOADS: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
-    RELOADS.get_or_init(|| Mutex::new(HashMap::new()))
+fn reloads_by_key() -> &'static Mutex<HashMap<String, usize>> {
+    static BY_KEY: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+    BY_KEY.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 /// How many times `key`'s chat was read back in after a park.
 #[cfg(test)]
 pub(super) fn reloads_of(key: &str) -> usize {
-    reloads().lock().unwrap().get(key).copied().unwrap_or(0)
+    reloads_by_key().lock().unwrap().get(key).copied().unwrap_or(0)
 }
 
 #[cfg(test)]

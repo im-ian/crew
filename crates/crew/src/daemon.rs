@@ -6648,16 +6648,110 @@ fn spawn_status_ticker() {
 }
 
 fn spawn_transcript_ticker() {
+    let idle = park_idle_time(std::env::var("CREW_PARK_IDLE_SECS").ok().as_deref());
     std::thread::Builder::new()
         .name("crew-transcript".into())
-        .spawn(|| loop {
-            std::thread::sleep(Duration::from_millis(150));
-            crate::transcript::tick();
-            if EVENTS.get().is_none() {
-                return;
+        .spawn(move || {
+            let mut clock = ParkClock::default();
+            let mut seen = crate::transcript::reloads();
+            loop {
+                std::thread::sleep(Duration::from_millis(150));
+                crate::transcript::tick();
+                if clock.due() {
+                    park_round(idle, daemon_may_park, &mut seen);
+                }
+                if EVENTS.get().is_none() {
+                    return;
+                }
             }
         })
         .expect("transcript ticker");
+}
+
+/// The transcript ticker parks the chats nobody is at once every this many
+/// of its 150 ms ticks: about once a minute.
+const PARK_EVERY: u32 = 400;
+/// How long nobody has been at a chat (no page, no change, no turn) before
+/// it is parked.
+const PARK_IDLE: Duration = Duration::from_secs(10 * 60);
+
+/// Counts the transcript ticker's ticks to the next park round.
+#[derive(Default)]
+struct ParkClock {
+    ticks: u32,
+}
+
+impl ParkClock {
+    /// One more tick: true on every `PARK_EVERY`th.
+    fn due(&mut self) -> bool {
+        self.ticks += 1;
+        if self.ticks < PARK_EVERY {
+            return false;
+        }
+        self.ticks = 0;
+        true
+    }
+}
+
+/// `PARK_IDLE`, or the seconds `CREW_PARK_IDLE_SECS` says. That is for a
+/// memory measurement or a test that cannot wait ten minutes, not a setting.
+fn park_idle_time(var: Option<&str>) -> Duration {
+    var.and_then(|v| v.trim().parse::<u64>().ok())
+        .map_or(PARK_IDLE, Duration::from_secs)
+}
+
+/// One park round: the chats nobody was at for `idle` that `may_park` lets
+/// go leave memory (`transcript::park_idle`). When it parks any, or parked
+/// chats were read back in since the last round (`seen`, the count then),
+/// one line says how many, and how many chats are in memory and parked.
+/// What it parked and read back in.
+fn park_round(idle: Duration, may_park: impl Fn(&str) -> bool, seen: &mut u64) -> (usize, u64) {
+    let parked = crate::transcript::park_idle(idle, may_park);
+    let reloads = crate::transcript::reloads();
+    let back = reloads.saturating_sub(*seen);
+    *seen = reloads;
+    if parked > 0 || back > 0 {
+        let (loaded, held) = crate::transcript::chat_counts();
+        eprintln!(
+            "[crew] chats: {parked} parked, {back} read back in since the last round; {loaded} in memory, {held} parked"
+        );
+    }
+    (parked, back)
+}
+
+/// The daemon's say on parking `key`'s chat (`transcript::park_idle`). Not
+/// while its bot is working or blocked on the user, has lines waiting in its
+/// inbox or held for its plan limit, or (a teammate's bot, `alias/account`)
+/// has a tell out that has not come back: rows for it are on their way.
+///
+/// Asked with no transcript lock held and before `DISK`, and each lock here
+/// is let go before the next is taken. One that cannot be taken at once
+/// counts as busy: the ticker that flushes every chat does not wait on a
+/// bot's lock, and the next round asks again.
+fn daemon_may_park(key: &str) -> bool {
+    let busy = |status: AgentStatus| matches!(status, AgentStatus::Working | AgentStatus::Blocked);
+    let live = match agents().try_lock() {
+        Ok(map) => map.get(key).cloned(),
+        Err(_) => return false,
+    };
+    let working = match &live {
+        Some(LiveAgent::Headless(session)) => session
+            .inner
+            .try_lock()
+            .map_or(true, |inner| inner.turn_running() || busy(inner.status)),
+        Some(LiveAgent::Pty(session)) => session.inner.try_lock().map_or(true, |inner| busy(inner.status)),
+        None => false,
+    };
+    if working {
+        return false;
+    }
+    let waiting = |lines: &Mutex<HashMap<String, VecDeque<PendingDelivery>>>| {
+        lines.try_lock().map_or(true, |map| map.get(key).is_some_and(|q| !q.is_empty()))
+    };
+    if waiting(inbox()) || waiting(recovered_tells()) {
+        return false;
+    }
+    crate::held::of(key).is_empty() && !crate::remote::has_job(key)
 }
 
 pub fn on_pty_output(agent: &str, bytes: &[u8]) {
@@ -13086,6 +13180,181 @@ esac; done ;; esac"#
             let back = crate::transcript::messages(&bot);
             assert_eq!(back.len(), said);
             assert!(back.iter().all(|m| !m.queued));
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// The transcript ticker parks once every `PARK_EVERY` ticks, and
+    /// `CREW_PARK_IDLE_SECS` sets the idle time only when it is a number.
+    #[test]
+    fn the_ticker_parks_once_every_park_every_ticks() {
+        let mut clock = ParkClock::default();
+        let due: Vec<u32> = (1..=PARK_EVERY * 3).filter(|_| clock.due()).collect();
+        // Not a hidden constant: about a minute of 150 ms ticks.
+        assert_eq!(PARK_EVERY, 400);
+        assert_eq!(due, vec![PARK_EVERY, PARK_EVERY * 2, PARK_EVERY * 3]);
+
+        assert_eq!(park_idle_time(None), Duration::from_secs(600));
+        assert_eq!(park_idle_time(Some("1")), Duration::from_secs(1));
+        assert_eq!(park_idle_time(Some(" 30 ")), Duration::from_secs(30));
+        assert_eq!(park_idle_time(Some("0")), Duration::ZERO);
+        assert_eq!(park_idle_time(Some("ten")), PARK_IDLE);
+        assert_eq!(park_idle_time(Some("")), PARK_IDLE);
+    }
+
+    /// The daemon keeps a chat in memory while its bot is working or blocked
+    /// on the user, has a line in its inbox or one held for its plan limit,
+    /// or (a teammate's bot) has a tell out; and while a lock it looks at is
+    /// taken, rather than wait on it. A resting bot's chat, and one with no
+    /// bot here, may go.
+    #[test]
+    fn the_daemon_keeps_a_busy_bots_chat_in_memory() {
+        paths::testing::with_home("may-park", || {
+            let bot = test_id("maypark");
+            fake_bot(&bot, "");
+            assert!(daemon_may_park(&bot));
+            assert!(daemon_may_park(&test_id("nobot")));
+
+            let Some(LiveAgent::Headless(session)) = agents().lock().unwrap().get(&bot).cloned() else {
+                panic!("a fake claude runs headless");
+            };
+            for status in [AgentStatus::Working, AgentStatus::Blocked] {
+                session.inner.lock().unwrap().status = status;
+                assert!(!daemon_may_park(&bot), "{status:?}");
+            }
+            session.inner.lock().unwrap().status = AgentStatus::Idle;
+            assert!(daemon_may_park(&bot));
+            {
+                let _held = session.inner.lock().unwrap();
+                assert!(!daemon_may_park(&bot), "a bot it could not look at was let go");
+            }
+            {
+                let _held = agents().lock().unwrap();
+                assert!(!daemon_may_park(&bot), "a bot it could not find was let go");
+            }
+
+            let line = PendingDelivery {
+                text: "기다리는 말".into(),
+                newline: true,
+                msg_id: None,
+                joins: false,
+                origin: TurnOrigin::user(),
+                then: VecDeque::new(),
+                parked: false,
+            };
+            for list in [inbox(), recovered_tells()] {
+                list.lock().unwrap().entry(bot.clone()).or_default().push_back(line.clone());
+                assert!(!daemon_may_park(&bot), "a line waits to go to it");
+                list.lock().unwrap().remove(&bot);
+                assert!(daemon_may_park(&bot));
+            }
+
+            let held = crate::held::add(&bot, "한도 뒤에", None);
+            assert!(!daemon_may_park(&bot), "a line held for its plan limit");
+            assert!(crate::held::cancel(&bot, &held.id));
+            assert!(daemon_may_park(&bot));
+
+            let alias = test_id("parkteam");
+            let mate = crate::remote::remote_id(&alias, "acc_mate00000000");
+            let _out = crate::remote::test_link(&alias);
+            assert!(daemon_may_park(&mate));
+            crate::remote::tell(None, &mate, "봐 줄래요?").unwrap();
+            assert!(!daemon_may_park(&mate), "its reply is on the way");
+            assert!(daemon_may_park(&bot), "another chat's tell");
+            crate::remote::drop_test_link(&alias);
+            assert!(daemon_may_park(&mate));
+
+            crate::transcript::drop_agent(&mate);
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// A park round parks a resting bot's chat, and not one somebody was at
+    /// lately nor one the daemon keeps. A tell to it and a line the user
+    /// types read it back in first: the file keeps the rows it had, and the
+    /// new ones go after them. The next round says it was read back in. A
+    /// daemon that starts again reads the parked chat's file as it was.
+    #[test]
+    fn a_park_round_parks_a_resting_bot_and_its_chat_stays_whole() {
+        paths::testing::with_home("park-round", || {
+            let bot = test_id("parkround");
+            fake_bot(&bot, HELLO);
+            send_agent(&bot, "먼저").unwrap();
+            wait_idle(&bot);
+            crate::transcript::flush();
+            // Only this test's bot: chats other tests hold are not ours to park.
+            let only_this = |key: &str| key == bot && daemon_may_park(key);
+            let seen = std::cell::Cell::new(crate::transcript::reloads());
+            let round = |idle: Duration| {
+                let mut at = seen.get();
+                let out = park_round(idle, only_this, &mut at);
+                seen.set(at);
+                out
+            };
+
+            assert_eq!(round(Duration::from_secs(600)).0, 0, "a chat in use was parked");
+            let Some(LiveAgent::Headless(session)) = agents().lock().unwrap().get(&bot).cloned() else {
+                panic!("a fake claude runs headless");
+            };
+            session.inner.lock().unwrap().status = AgentStatus::Blocked;
+            assert_eq!(round(Duration::ZERO).0, 0, "a blocked bot's chat was parked");
+            session.inner.lock().unwrap().status = AgentStatus::Idle;
+            assert!(!crate::transcript::is_parked(&bot));
+            eventually(Duration::from_secs(5), "the round never parked the chat", || round(Duration::ZERO).0 == 1);
+            assert!(crate::transcript::is_parked(&bot));
+            assert_eq!(round(Duration::ZERO).0, 0, "a parked chat counted again");
+
+            // A tell from another bot.
+            let before = chat_lines(&bot);
+            assert!(before.len() >= 2, "{before:?}");
+            tell_with("user", &bot, "다시 해 줘", false).unwrap();
+            wait_idle(&bot);
+            crate::transcript::flush();
+            let after = chat_lines(&bot);
+            assert!(after.len() > before.len(), "{after:?}");
+            assert_eq!(after[..before.len()], before[..], "the rows it had changed");
+            assert!(told(&bot, "다시 해 줘"));
+            let back = std::cell::Cell::new(0);
+            eventually(Duration::from_secs(5), "the round never parked the chat again", || {
+                let (parked, reloaded) = round(Duration::ZERO);
+                back.set(back.get() + reloaded);
+                parked == 1
+            });
+            assert!(back.get() >= 1, "the read back in was not counted");
+
+            // A line the user types.
+            let before = after;
+            send_agent(&bot, "하나 더").unwrap();
+            wait_idle(&bot);
+            crate::transcript::flush();
+            let after = chat_lines(&bot);
+            assert!(after.len() > before.len(), "{after:?}");
+            assert_eq!(after[..before.len()], before[..], "the rows it had changed");
+            assert!(told(&bot, "하나 더"));
+            eventually(Duration::from_secs(5), "the round never parked the chat a third time", || {
+                round(Duration::ZERO).0 == 1
+            });
+
+            // A daemon that starts again reads it whole from its file.
+            let rows: Vec<serde_json::Value> = crate::transcript::messages(&bot)
+                .iter()
+                .map(|m| serde_json::to_value(m).unwrap())
+                .collect();
+            assert_eq!(rows.len(), after.len());
+            let cfg = Config {
+                agents: vec![configs().lock().unwrap().get(&bot).cloned().unwrap()],
+            };
+            crate::transcript::unload_agent(&bot);
+            assert_eq!(chat_lines(&bot), after, "taking a parked chat out wrote it");
+            restore_transcripts(&cfg);
+            assert!(!crate::transcript::is_parked(&bot));
+            let back: Vec<serde_json::Value> = crate::transcript::messages(&bot)
+                .iter()
+                .map(|m| serde_json::to_value(m).unwrap())
+                .collect();
+            assert_eq!(back, rows);
+            let page = crate::transcript::messages_page(&bot, None, None, 200, None, None, None).unwrap();
+            assert_eq!(page.total, rows.len());
             remove_agent(&bot).unwrap();
         });
     }
