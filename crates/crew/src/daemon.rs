@@ -1139,9 +1139,7 @@ fn park_unheard_again(id: &str, flight: headless::InFlight) {
     note_turn_failed(id, true);
     finish_halted_turn(id, false);
     let line = unheard_line();
-    let said = crate::transcript::messages(id)
-        .iter()
-        .any(|m| m.role == Role::System && m.text == line);
+    let said = crate::transcript::any_row(id, |m| m.role == Role::System && m.text == line);
     if !said {
         crate::transcript::push_system(id, "crew", line, None);
     }
@@ -1284,10 +1282,9 @@ fn ask_left(agent: &str, choice_id: &str, mut rx: oneshot::Receiver<Event>) {
 /// does. So does the user closing the card, which cancels what it asked.
 fn late_answer(agent: &str, choice_id: &str, ev: Event) {
     let row = || {
-        crate::transcript::messages(agent)
-            .into_iter()
-            .rev()
-            .find(|m| m.choice.as_ref().is_some_and(|c| c.id == choice_id))
+        crate::transcript::find_last(agent, |m| {
+            m.choice.as_ref().is_some_and(|c| c.id == choice_id).then(|| m.clone())
+        })
     };
     let card = || row().and_then(|m| m.choice);
     let closed = matches!(&ev, Event::Error { .. }) && card().is_some_and(|c| c.closed_by_user);
@@ -1320,11 +1317,7 @@ fn late_answer(agent: &str, choice_id: &str, ev: Event) {
 
 /// The answer line last put in `agent`'s chat.
 fn last_answer_row(agent: &str) -> Option<String> {
-    crate::transcript::messages(agent)
-        .into_iter()
-        .rev()
-        .find(|m| m.answer)
-        .map(|m| m.id)
+    crate::transcript::find_last(agent, |m| m.answer.then(|| m.id.clone()))
 }
 
 /// A card's title, or its first question.
@@ -1384,7 +1377,7 @@ fn secret_closed_line(card: &crate::protocol::SecretCard, note: &str) -> String 
 /// The message that tells `agent` of the card close line `row` carries, with
 /// `words` left on it. `None` for a line that carries none.
 fn close_notice(agent: &str, row: &str, words: &str) -> Option<String> {
-    let line = crate::transcript::messages(agent).iter().rev().find_map(|m| {
+    let line = crate::transcript::find_last(agent, |m| {
         if let Some(card) = m.choice.as_ref().filter(|c| c.close_row.as_deref() == Some(row)) {
             return Some(closed_line(card, words));
         }
@@ -2916,10 +2909,9 @@ fn ask_close(
     };
     let card = match id.map(str::trim).filter(|id| !id.is_empty()) {
         Some(id) => {
-            let mine = crate::transcript::messages(agent)
-                .into_iter()
-                .filter_map(|m| m.choice)
-                .find(|c| c.id == id);
+            let mine = crate::transcript::find_last(agent, |m| {
+                m.choice.as_ref().filter(|c| c.id == id).cloned()
+            });
             match mine {
                 None => anyhow::bail!("no question card {id} in your chat"),
                 Some(c) if c.state == ChoiceState::Answered => {
@@ -3288,10 +3280,11 @@ fn undo_answer(agent: &str, message_id: &str) -> anyhow::Result<()> {
 /// again, or it would go on saying the answer went. Only the user's own
 /// cancel; a changed answer takes the old one out itself and answers anew.
 fn reopen_card_of_answer(agent: &str, row: &str) {
-    let found = crate::transcript::messages(agent).into_iter().rev().find(|m| {
+    let found = crate::transcript::find_last(agent, |m| {
         m.choice
             .as_ref()
             .is_some_and(|c| c.answer_row.as_deref() == Some(row))
+            .then(|| m.clone())
     });
     if let Some(msg) = found {
         if let Some(mut card) = msg.choice {
@@ -5847,9 +5840,7 @@ fn remember_tell(id: &str, item: &PendingDelivery) {
     // when it has no reply chat, and has to be saved like any other tell.
     if item.origin.from == "user" && item.origin.reply_agent.is_none() {
         let system = item.msg_id.as_ref().is_some_and(|msg_id| {
-            crate::transcript::messages(id)
-                .iter()
-                .any(|m| &m.id == msg_id && m.role == Role::System)
+            crate::transcript::any_row(id, |m| &m.id == msg_id && m.role == Role::System)
         });
         if !system {
             return;
@@ -8190,7 +8181,7 @@ fn send_user_line(
 ) -> anyhow::Result<()> {
     let push = || {
         // A line already in the chat (words left on a card) goes as it is.
-        let drawn = row_id.and_then(|row| crate::transcript::messages(id).into_iter().rev().find(|m| m.id == row));
+        let drawn = row_id.and_then(|row| crate::transcript::find_last(id, |m| (m.id == row).then(|| m.clone())));
         if let Some(drawn) = drawn {
             drawn
         } else if answer {

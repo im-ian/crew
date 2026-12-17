@@ -559,7 +559,10 @@ pub(crate) fn open_paths() -> std::collections::HashSet<PathBuf> {
     if let Ok(entries) = fs::read_dir(crate::paths::transcripts_dir()) {
         for entry in entries.flatten() {
             let path = entry.path();
-            let Ok(text) = fs::read_to_string(&path) else {
+            if path.extension().is_some_and(|e| e != "jsonl") {
+                continue;
+            }
+            let Ok(text) = crate::transcript::read_stored(&path).map(|b| String::from_utf8_lossy(&b).into_owned()) else {
                 continue;
             };
             if !text.contains("/asks/") {

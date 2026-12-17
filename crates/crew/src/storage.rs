@@ -242,7 +242,13 @@ fn report_at(
         }
     }
     for path in records(home) {
-        let Ok(text) = fs::read(&path) else {
+        // A chat's file is changed in place: read it with the writer held off.
+        let read = if path.starts_with(crate::paths::transcripts_dir()) {
+            crate::transcript::read_stored(&path)
+        } else {
+            fs::read(&path)
+        };
+        let Ok(text) = read else {
             continue;
         };
         names.find(&text, &mut used);

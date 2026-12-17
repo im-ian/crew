@@ -1,6 +1,5 @@
 use std::collections::HashMap;
-use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
@@ -24,13 +23,24 @@ pub fn set_seal_hook(hook: fn(&str, &ChatMessage)) {
     let _ = SEAL_HOOK.set(hook);
 }
 
-/// A chat's rows. Every change goes through `DerefMut`, which gives the rows
-/// a new `rev`, so what the channel list quotes from them (`Summary`) is
-/// worked out again only after a change, not on every refresh.
-#[derive(Default)]
+/// A chat's rows. Every change gives the rows a new `rev`, so what the
+/// channel list quotes from them (`Summary`) is worked out again only after a
+/// change, not on every refresh. Each change also keeps the lowest row it
+/// touched, so the writer saves from there on and not the whole file: the
+/// methods below say which row they change, and a change through `DerefMut`,
+/// which cannot say, counts from the first.
 struct Rows {
     list: Vec<ChatMessage>,
     rev: u64,
+    /// The first row changed since the writer last took it. `usize::MAX`:
+    /// none.
+    low: usize,
+}
+
+impl Default for Rows {
+    fn default() -> Self {
+        Self::new(Vec::new())
+    }
 }
 
 /// Unique across chats and over a reset, so a summary never matches rows it
@@ -39,7 +49,88 @@ static ROWS_REV: AtomicU64 = AtomicU64::new(1);
 
 impl Rows {
     fn new(list: Vec<ChatMessage>) -> Self {
-        Self { list, rev: ROWS_REV.fetch_add(1, Ordering::Relaxed) }
+        Self { list, rev: ROWS_REV.fetch_add(1, Ordering::Relaxed), low: usize::MAX }
+    }
+
+    /// Row `at` is about to change.
+    fn touch(&mut self, at: usize) {
+        self.rev = ROWS_REV.fetch_add(1, Ordering::Relaxed);
+        self.low = self.low.min(at);
+    }
+
+    /// Where the writer saves from, and from now on nothing is changed.
+    fn take_low(&mut self) -> usize {
+        std::mem::replace(&mut self.low, usize::MAX)
+    }
+
+    fn push(&mut self, m: ChatMessage) {
+        self.touch(self.list.len());
+        self.list.push(m);
+    }
+
+    fn insert(&mut self, at: usize, m: ChatMessage) {
+        self.touch(at);
+        self.list.insert(at, m);
+    }
+
+    fn remove(&mut self, at: usize) -> ChatMessage {
+        self.touch(at);
+        self.list.remove(at)
+    }
+
+    fn last_mut(&mut self) -> Option<&mut ChatMessage> {
+        let at = self.list.len().checked_sub(1)?;
+        self.touch(at);
+        self.list.last_mut()
+    }
+
+    fn get_mut(&mut self, at: usize) -> Option<&mut ChatMessage> {
+        if at >= self.list.len() {
+            return None;
+        }
+        self.touch(at);
+        self.list.get_mut(at)
+    }
+
+    /// The last row `hit` picks, to change.
+    fn rfind_mut(&mut self, hit: impl Fn(&ChatMessage) -> bool) -> Option<&mut ChatMessage> {
+        let at = self.list.iter().rposition(hit)?;
+        self.touch(at);
+        Some(&mut self.list[at])
+    }
+
+    /// `change` on every row; it says whether it changed the row. Only the
+    /// rows it changed count as changed.
+    fn each_mut(&mut self, mut change: impl FnMut(&mut ChatMessage) -> bool) {
+        let mut first = None;
+        for (at, m) in self.list.iter_mut().enumerate() {
+            if change(m) && first.is_none() {
+                first = Some(at);
+            }
+        }
+        if let Some(at) = first {
+            self.touch(at);
+        }
+    }
+
+    /// `change` on the list, which keeps the rows above `from` as they are.
+    fn change_from(&mut self, from: usize, change: impl FnOnce(&mut Vec<ChatMessage>)) {
+        self.touch(from);
+        change(&mut self.list);
+    }
+}
+
+impl<I: std::slice::SliceIndex<[ChatMessage]>> std::ops::Index<I> for Rows {
+    type Output = I::Output;
+    fn index(&self, at: I) -> &I::Output {
+        &self.list[at]
+    }
+}
+
+impl std::ops::IndexMut<usize> for Rows {
+    fn index_mut(&mut self, at: usize) -> &mut ChatMessage {
+        self.touch(at);
+        &mut self.list[at]
     }
 }
 
@@ -52,7 +143,7 @@ impl std::ops::Deref for Rows {
 
 impl std::ops::DerefMut for Rows {
     fn deref_mut(&mut self) -> &mut Vec<ChatMessage> {
-        self.rev = ROWS_REV.fetch_add(1, Ordering::Relaxed);
+        self.touch(0);
         &mut self.list
     }
 }
@@ -96,6 +187,26 @@ struct AgentChat {
     result_from: usize,
     /// The last sealed reply's result, by that row's id, while it is handed on.
     sealed_result: Option<(String, String)>,
+    /// Where each row sits in the chat's file, as the writer last left it.
+    disk: Disk,
+}
+
+/// The chat's file as the writer left it: where each row's line starts, and
+/// where the file ends. A new chat, or one whose file was not read, has no
+/// layout, and its first save writes the whole file.
+#[derive(Default)]
+struct Disk {
+    known: bool,
+    starts: Vec<u64>,
+    end: u64,
+    /// The file ends with a newline, so a line added after starts on its own.
+    clean_end: bool,
+}
+
+impl Disk {
+    fn of(starts: Vec<u64>, end: u64, clean_end: bool) -> Self {
+        Self { known: true, starts, end, clean_end }
+    }
 }
 
 impl AgentChat {
@@ -118,6 +229,7 @@ impl AgentChat {
             codex_said: None,
             result_from: 0,
             sealed_result: None,
+            disk: Disk::default(),
         }
     }
 }
@@ -142,26 +254,45 @@ fn persist_path(key: &str) -> std::path::PathBuf {
     paths::transcript_path(key)
 }
 
+/// A chat file's rows, with where each one's line starts. A line that does
+/// not read as a row is skipped, and stays in the file until a save rewrites
+/// from above it.
+fn read_rows(path: &Path) -> (Vec<ChatMessage>, Disk) {
+    let Ok(bytes) = fs::read(path) else {
+        // No file yet: the first save writes it whole.
+        return (Vec::new(), Disk::default());
+    };
+    let mut messages = Vec::new();
+    let mut starts = Vec::new();
+    let mut at = 0usize;
+    for line in bytes.split_inclusive(|b| *b == b'\n') {
+        let start = at;
+        at += line.len();
+        let Ok(text) = std::str::from_utf8(line) else { continue };
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        if let Ok(msg) = serde_json::from_str::<ChatMessage>(text) {
+            messages.push(msg);
+            starts.push(start as u64);
+        }
+    }
+    let clean_end = bytes.last().is_none_or(|b| *b == b'\n');
+    (messages, Disk::of(starts, bytes.len() as u64, clean_end))
+}
+
 fn load_key(key: &str, path: &Path) {
     // Rows not yet saved are newer than the file.
     let _disk = disk();
     flush_locked(key);
-    let mut messages = Vec::new();
-    if let Ok(file) = File::open(path) {
-        for line in BufReader::new(file).lines().map_while(Result::ok) {
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
-            }
-            if let Ok(msg) = serde_json::from_str::<ChatMessage>(line) {
-                messages.push(msg);
-            }
-        }
-    }
+    recover_tail(path);
+    let (messages, layout) = read_rows(path);
     if let Ok(mut map) = chats().lock() {
         map.insert(
             key.to_string(),
             AgentChat {
+                disk: layout,
                 messages: Rows::new(messages),
                 summary: None,
                 expecting: false,
@@ -199,7 +330,7 @@ pub fn unload_agent(agent: &str) {
         return;
     };
     forget_dirty(agent);
-    write_rows(&persist_path(agent), &chat.messages);
+    let _ = write_rows(&persist_path(agent), &chat.messages);
 }
 
 /// Removal is final: forget the chat and its file, so an id reused by a
@@ -215,6 +346,7 @@ fn drop_key(key: &str, path: &Path) {
     };
     map.remove(key);
     forget_dirty(key);
+    let _ = fs::remove_file(redo_path(path));
     if let Err(err) = fs::remove_file(path) {
         if err.kind() != std::io::ErrorKind::NotFound {
             // Swallowing this would show an empty chat now and replay the
@@ -358,6 +490,26 @@ pub fn messages_page(
         rev,
         unchanged: false,
     }
+}
+
+/// What `pick` takes from the newest row it takes anything from, looked for
+/// under the lock from the end: only that is copied, not the chat.
+pub fn find_last<T>(agent: &str, mut pick: impl FnMut(&ChatMessage) -> Option<T>) -> Option<T> {
+    let map = chats().lock().ok()?;
+    map.get(agent)?.messages.iter().rev().find_map(&mut pick)
+}
+
+/// A row `hit` picks is in the chat.
+pub fn any_row(agent: &str, hit: impl Fn(&ChatMessage) -> bool) -> bool {
+    find_last(agent, |m| hit(m).then_some(())).is_some()
+}
+
+/// The chat's last `n` rows.
+pub fn last_rows(agent: &str, n: usize) -> Vec<ChatMessage> {
+    let Ok(map) = chats().lock() else { return Vec::new() };
+    let Some(chat) = map.get(agent) else { return Vec::new() };
+    let rows = &chat.messages;
+    rows[rows.len().saturating_sub(n)..].to_vec()
 }
 
 pub fn messages(agent: &str) -> Vec<ChatMessage> {
@@ -1072,7 +1224,7 @@ pub fn set_text(agent: &str, id: &str, text: &str) {
         let Some(chat) = map.get_mut(agent) else {
             return;
         };
-        let Some(m) = chat.messages.iter_mut().rev().find(|m| m.id == id) else {
+        let Some(m) = chat.messages.rfind_mut(|m| m.id == id) else {
             return;
         };
         m.text = text.to_string();
@@ -1215,7 +1367,7 @@ fn push_in_turn(
         let call_id = call_id.filter(|id| !id.is_empty());
         let known = call_id
             .and_then(|id| chat.tool_ids.get(id).cloned())
-            .and_then(|mid| chat.messages.iter().position(|m| m.id == mid));
+            .and_then(|mid| chat.messages.iter().rposition(|m| m.id == mid));
         if let Some(idx) = known {
             let row = &mut chat.messages[idx];
             if !from.is_empty() {
@@ -1471,7 +1623,7 @@ pub fn attach_choice(agent: &str, call_id: Option<&str>, mut card: ChoiceCard) -
         let call_id = call_id.filter(|id| !id.is_empty());
         let known = call_id
             .and_then(|id| chat.tool_ids.get(id).cloned())
-            .and_then(|mid| chat.messages.iter().position(|m| m.id == mid));
+            .and_then(|mid| chat.messages.iter().rposition(|m| m.id == mid));
         let known_free = known.filter(|&idx| {
             chat.messages
                 .get(idx)
@@ -1707,7 +1859,7 @@ pub fn update_secret_event(
         let Some(chat) = map.get_mut(key) else {
             return false;
         };
-        let Some(m) = chat.messages.iter_mut().rev().find(|m| m.id == message_id) else {
+        let Some(m) = chat.messages.rfind_mut(|m| m.id == message_id) else {
             return false;
         };
         let Some(ev) = m.secret_event.as_mut() else {
@@ -1730,7 +1882,7 @@ pub fn set_secret(key: &str, message_id: &str, card: crate::protocol::SecretCard
         let Some(chat) = map.get_mut(key) else {
             return;
         };
-        let Some(m) = chat.messages.iter_mut().rev().find(|m| m.id == message_id) else {
+        let Some(m) = chat.messages.rfind_mut(|m| m.id == message_id) else {
             return;
         };
         m.secret = Some(card);
@@ -1760,7 +1912,7 @@ pub fn set_choice(key: &str, message_id: &str, card: ChoiceCard) {
         let Some(chat) = map.get_mut(key) else {
             return;
         };
-        let Some(m) = chat.messages.iter_mut().rev().find(|m| m.id == message_id) else {
+        let Some(m) = chat.messages.rfind_mut(|m| m.id == message_id) else {
             return;
         };
         m.choice = Some(card);
@@ -1784,21 +1936,22 @@ pub fn resolve_choice(
     if let Ok(mut map) = chats().lock() {
         for (key, chat) in map.iter_mut() {
             let mut dirty = false;
-            for m in chat.messages.iter_mut() {
+            chat.messages.each_mut(|m| {
                 let Some(card) = m.choice.as_mut() else {
-                    continue;
+                    return false;
                 };
                 if card.id != choice_id {
-                    continue;
+                    return false;
                 }
                 if m.from != agent && key != agent {
-                    continue;
+                    return false;
                 }
                 crate::choice::apply_answers(card, answers, values, others, closed);
                 updated = Some(card.clone());
                 emit_rows.push((key.clone(), m.clone()));
                 dirty = true;
-            }
+                true
+            });
             if dirty {
                 persist(key, chat);
             }
@@ -1873,19 +2026,20 @@ pub fn close_choice_by_bot(agent: &str, choice_id: &str, reason: &str) -> Option
     let mut closed: Option<(ChoiceCard, ChatMessage)> = None;
     if let Ok(mut map) = chats().lock() {
         if let Some(chat) = map.get_mut(agent) {
-            for m in chat.messages.iter_mut() {
+            chat.messages.each_mut(|m| {
                 let Some(card) = m.choice.as_mut() else {
-                    continue;
+                    return false;
                 };
                 if card.id != choice_id || card.state != ChoiceState::Pending {
-                    continue;
+                    return false;
                 }
                 card.state = ChoiceState::Closed;
                 card.closed_by_bot = Some(crate::protocol::BotClosed {
                     reason: reason.to_string(),
                 });
                 closed = Some((card.clone(), m.clone()));
-            }
+                true
+            });
             if closed.is_some() {
                 persist(agent, chat);
             }
@@ -1991,7 +2145,7 @@ pub fn set_kind_text(agent: &str, id: &str, kind: MessageKind, text: &str) {
         let Some(chat) = map.get_mut(agent) else {
             return;
         };
-        let Some(m) = chat.messages.iter_mut().rev().find(|m| m.id == id) else {
+        let Some(m) = chat.messages.rfind_mut(|m| m.id == id) else {
             return;
         };
         m.kind = Some(kind);
@@ -2085,7 +2239,7 @@ pub fn set_approval(agent: &str, id: &str, state: ApprovalState) {
         let Some(chat) = map.get_mut(agent) else {
             return;
         };
-        let Some(m) = chat.messages.iter_mut().rev().find(|m| m.id == id) else {
+        let Some(m) = chat.messages.rfind_mut(|m| m.id == id) else {
             return;
         };
         if m.approval == Some(state) {
@@ -2119,12 +2273,14 @@ pub fn drop_pending_approval(agent: &str) {
             return;
         };
         let mut rows = Vec::new();
-        for m in chat.messages.iter_mut() {
-            if m.approval == Some(ApprovalState::Pending) {
-                m.approval = None;
-                rows.push(m.clone());
+        chat.messages.each_mut(|m| {
+            if m.approval != Some(ApprovalState::Pending) {
+                return false;
             }
-        }
+            m.approval = None;
+            rows.push(m.clone());
+            true
+        });
         if !rows.is_empty() {
             persist(agent, chat);
         }
@@ -2268,9 +2424,13 @@ fn pin_queued_below_reply(chat: &mut AgentChat) {
     }
     let id = chat.messages[pending].id.clone();
     let queued: Vec<_> = chat.messages.iter().filter(|m| m.queued).cloned().collect();
-    chat.messages.retain(|m| !m.queued);
-    chat.pending_idx = chat.messages.iter().position(|m| m.id == id);
-    chat.messages.extend(queued);
+    // Rows above the first queued one stay where they are.
+    let first = chat.messages.iter().position(|m| m.queued).unwrap_or(0);
+    chat.messages.change_from(first, |list| {
+        list.retain(|m| !m.queued);
+        list.extend(queued);
+    });
+    chat.pending_idx = chat.messages.iter().rposition(|m| m.id == id);
 }
 
 /// One of Codex's messages, whole. codex-cli sends a progress line ("I'll run
@@ -2630,12 +2790,15 @@ pub fn archive_and_clear(agent: &str, archive_dir: &Path) -> anyhow::Result<()> 
         fs::write(archive_dir.join("messages.jsonl"), "")?;
     }
     if let Ok(mut map) = chats().lock() {
-        map.insert(agent.to_string(), AgentChat::empty());
+        let mut chat = AgentChat::empty();
+        chat.disk = Disk::of(Vec::new(), 0, true);
+        map.insert(agent.to_string(), chat);
     }
     forget_dirty(agent);
     if let Some(parent) = src.parent() {
         fs::create_dir_all(parent)?;
     }
+    let _ = fs::remove_file(redo_path(&src));
     fs::write(src, "")?;
     Ok(())
 }
@@ -2646,16 +2809,17 @@ pub fn archive_and_clear(agent: &str, archive_dir: &Path) -> anyhow::Result<()> 
 pub fn scrub(mask: &dyn Fn(&mut serde_json::Value)) {
     let Ok(mut map) = chats().lock() else { return };
     for chat in map.values_mut() {
-        for m in chat.messages.iter_mut() {
-            let Ok(mut v) = serde_json::to_value(&*m) else { continue };
+        chat.messages.each_mut(|m| {
+            let Ok(mut v) = serde_json::to_value(&*m) else { return false };
             let before = v.clone();
             mask(&mut v);
-            if v != before {
-                if let Ok(masked) = serde_json::from_value::<ChatMessage>(v) {
-                    *m = masked;
-                }
+            if v == before {
+                return false;
             }
-        }
+            let Ok(masked) = serde_json::from_value::<ChatMessage>(v) else { return false };
+            *m = masked;
+            true
+        });
     }
 }
 
@@ -2744,18 +2908,66 @@ pub fn flush() {
     }
 }
 
-/// `flush` for one chat, with `DISK` held. The rows are copied under the
-/// chats lock and written after it is let go.
+/// Rewriting from a row this far up, or higher, writes the file whole,
+/// through a temporary one, as cheaply as in place and safer.
+fn rewrites_whole(from: usize, on_disk: usize) -> bool {
+    from == 0 || (on_disk - from) * 2 > on_disk
+}
+
+/// What a save writes: the whole file, or the rows from `from` on, written
+/// over the file from byte `at`.
+enum Save {
+    Whole(Vec<ChatMessage>),
+    Tail { from: usize, at: u64, newline: bool, rows: Vec<ChatMessage> },
+}
+
+/// `flush` for one chat, with `DISK` held. Only the rows changed since the
+/// last save are copied, under the chats lock, and they are written after it
+/// is let go: new rows go on the end of the file, and a row changed above
+/// them is written again with everything after it. Writing the whole file on
+/// every change wrote hundreds of MB a minute while bots worked.
 fn flush_locked(key: &str) {
     let Some(path) = dirty().0.lock().ok().and_then(|mut set| set.remove(key)) else {
         return;
     };
-    let rows = chats()
-        .lock()
-        .ok()
-        .and_then(|map| map.get(key).map(|chat| chat.messages.list.clone()));
-    if let Some(rows) = rows {
-        write_rows(&path, &rows);
+    let save = {
+        let Ok(mut map) = chats().lock() else { return };
+        let Some(chat) = map.get_mut(key) else { return };
+        let low = chat.messages.take_low();
+        let on_disk = chat.disk.starts.len();
+        let from = low.min(on_disk);
+        if !chat.disk.known || rewrites_whole(from, on_disk) || chat.messages.len() < on_disk {
+            Save::Whole(chat.messages.list.clone())
+        } else if from == on_disk && chat.messages.len() == on_disk {
+            return;
+        } else {
+            let at = chat.disk.starts.get(from).copied().unwrap_or(chat.disk.end);
+            let newline = from == on_disk && !chat.disk.clean_end;
+            Save::Tail { from, at, newline, rows: chat.messages.list[from..].to_vec() }
+        }
+    };
+    let (from, written) = match save {
+        Save::Whole(rows) => (0, write_rows(&path, &rows)),
+        Save::Tail { from, at, newline, rows } => (from, write_tail(&path, at, newline, &rows)),
+    };
+    let Ok(mut map) = chats().lock() else { return };
+    let Some(chat) = map.get_mut(key) else { return };
+    match written {
+        Some((starts, end)) => {
+            let mut layout = std::mem::take(&mut chat.disk);
+            layout.starts.truncate(from);
+            layout.starts.extend(starts);
+            chat.disk = Disk::of(layout.starts, end, true);
+        }
+        None => {
+            // Not saved: the next save writes it all again.
+            chat.disk = Disk::default();
+            chat.messages.low = 0;
+            drop(map);
+            if let Ok(mut set) = dirty().0.lock() {
+                set.insert(key.to_string(), path);
+            }
+        }
     }
 }
 
@@ -2765,29 +2977,139 @@ fn forget_dirty(key: &str) {
     }
 }
 
-/// The whole file at once, through a temporary file, so a reader or a crash
-/// never finds half of it.
-fn write_rows(path: &Path, rows: &[ChatMessage]) {
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
+/// `rows` as the file's lines, from byte `base`, with where each one starts.
+/// Values of live secrets never reach the disk (docs/design/secrets.md).
+fn stored_lines(rows: &[ChatMessage], base: u64) -> (String, Vec<u64>) {
     let mut out = String::new();
-    // Values of live secrets never reach the disk (docs/design/secrets.md).
+    let mut starts = Vec::with_capacity(rows.len());
     let masking = crate::secrets::active();
     for m in rows {
-        let mut stored = m.clone();
-        redact_secrets(&mut stored);
-        if let Ok(line) = stored_line(&stored, masking) {
+        // Only a card with an answer typed into a secret field is copied to
+        // clear it.
+        let line = if holds_secret(m) {
+            let mut stored = m.clone();
+            redact_secrets(&mut stored);
+            stored_line(&stored, masking)
+        } else {
+            stored_line(m, masking)
+        };
+        if let Ok(line) = line {
+            starts.push(base + out.len() as u64);
             out.push_str(&line);
             out.push('\n');
         }
     }
+    (out, starts)
+}
+
+fn holds_secret(m: &ChatMessage) -> bool {
+    m.choice.as_ref().is_some_and(|card| {
+        card.questions
+            .iter()
+            .any(|q| q.fields.iter().any(|f| f.secret && !f.value.is_empty()))
+    })
+}
+
+/// The whole file at once, through a temporary file, so a reader or a crash
+/// never finds half of it. Where each row starts, and the end, once written.
+fn write_rows(path: &Path, rows: &[ChatMessage]) -> Option<(Vec<u64>, u64)> {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let (out, starts) = stored_lines(rows, 0);
+    let end = out.len() as u64;
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
-    if fs::write(&tmp, out).is_ok() && fs::rename(&tmp, path).is_err() {
+    if fs::write(&tmp, out).is_err() {
         let _ = fs::remove_file(&tmp);
+        return None;
     }
+    if fs::rename(&tmp, path).is_err() {
+        let _ = fs::remove_file(&tmp);
+        return None;
+    }
+    // A tail left over from a save that did not finish is older than this.
+    let _ = fs::remove_file(redo_path(path));
+    Some((starts, end))
+}
+
+/// Where the rows a tail save is about to write are kept until they are in
+/// the file.
+fn redo_path(path: &Path) -> PathBuf {
+    let mut redo = path.as_os_str().to_owned();
+    redo.push(".redo");
+    PathBuf::from(redo)
+}
+
+/// `bytes` over the file from byte `at` on: it is cut there and they go after.
+fn put_tail(path: &Path, at: u64, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::{Seek, SeekFrom, Write};
+    let mut file = fs::OpenOptions::new().write(true).create(true).truncate(false).open(path)?;
+    file.set_len(at)?;
+    file.seek(SeekFrom::Start(at))?;
+    file.write_all(bytes)
+}
+
+/// The rows from byte `at` on, written over the file from there. The file is
+/// changed in place, so the new rows are first put in a file of their own,
+/// `<chat>.jsonl.redo`, and the next read of the chat finishes the write if it
+/// was cut short (the daemon died, the disk filled): nothing above `at` is
+/// ever touched, and nothing from `at` on is lost. If the new rows cannot be
+/// put away, the file is not touched at all.
+fn write_tail(path: &Path, at: u64, newline: bool, rows: &[ChatMessage]) -> Option<(Vec<u64>, u64)> {
+    use std::io::Write;
+    let base = at + u64::from(newline);
+    let (mut out, starts) = stored_lines(rows, base);
+    if newline {
+        out.insert(0, '\n');
+    }
+    let redo = redo_path(path);
+    let mut log = format!("{at} {}\n", out.len()).into_bytes();
+    log.extend_from_slice(out.as_bytes());
+    let kept = fs::File::create(&redo).and_then(|mut f| {
+        f.write_all(&log)?;
+        f.sync_data()
+    });
+    if kept.is_err() {
+        let _ = fs::remove_file(&redo);
+        return None;
+    }
+    put_tail(path, at, out.as_bytes()).ok()?;
+    let _ = fs::remove_file(&redo);
+    let end = at + out.len() as u64;
+    Some((starts, end))
+}
+
+/// Finish a tail save the last run did not: put the rows kept in the `.redo`
+/// file where they belong. A `.redo` that was itself cut short, or does not
+/// fit the file, is dropped, and the file is as the save found it.
+fn recover_tail(path: &Path) {
+    let redo = redo_path(path);
+    let Ok(log) = fs::read(&redo) else { return };
+    let parsed = (|| {
+        let nl = log.iter().position(|b| *b == b'\n')?;
+        let head = std::str::from_utf8(&log[..nl]).ok()?;
+        let (at, len) = head.split_once(' ')?;
+        let (at, len) = (at.parse::<u64>().ok()?, len.parse::<usize>().ok()?);
+        let body = &log[nl + 1..];
+        (body.len() == len && fs::metadata(path).ok()?.len() >= at).then_some((at, body))
+    })();
+    if let Some((at, body)) = parsed {
+        if put_tail(path, at, body).is_err() {
+            // Still cannot: keep it for the next read.
+            return;
+        }
+    }
+    let _ = fs::remove_file(&redo);
+}
+
+/// A chat file as the writer leaves it between saves: read with the writer
+/// held off, so a file being written in place is never read half done.
+pub fn read_stored(path: &Path) -> std::io::Result<Vec<u8>> {
+    let _disk = disk();
+    recover_tail(path);
+    fs::read(path)
 }
 
 fn emit(agent: &str, message: ChatMessage) {
@@ -3147,7 +3469,9 @@ mod tests {
     fn the_roster_sees_a_card_come_back_and_a_new_row() {
         crate::paths::testing::with_home("summary", || {
             let key = unique("summary");
-            let until = now_ms() + 300;
+            // Far enough off that a loaded machine still reads the card as put
+            // off, and waited for by the condition, not a fixed sleep.
+            let until = now_ms() + 1500;
             let row = serde_json::json!({
                 "id": "card", "role": "assistant", "from": "a", "text": "", "ts": 1_000,
                 "choice": {"id": "c", "title": "배포할까요?", "questions": [], "state": "pending", "snoozed_until": until},
@@ -3158,8 +3482,12 @@ mod tests {
             load_agent(&key);
             assert!(!has_pending_choice(&key), "put off for now");
             assert_eq!(summary(&key, false).ask_title, None);
-            std::thread::sleep(Duration::from_millis(400));
-            assert!(has_pending_choice(&key), "back without a new row");
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !has_pending_choice(&key) {
+                assert!(Instant::now() < deadline, "the card did not come back");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(now_ms() >= until, "back before it was due");
             assert_eq!(pending_card_label(&key).as_deref(), Some("배포할까요?"));
             assert_eq!(preview(&key).as_deref(), Some("질문: 배포할까요?"));
             assert_eq!(summary(&key, true).preview.as_deref(), Some("Question: 배포할까요?"));
@@ -3198,6 +3526,318 @@ mod tests {
             set_queued(&key, &id, true);
             let edited = messages_page(&key, None, None, 200, None, None, Some(&grown.rev));
             assert!(!edited.unchanged, "an edit in place kept the old rev");
+            drop_agent(&key);
+        });
+    }
+
+    /// The file as read back, and the rows in memory, are the same.
+    fn saved_matches(key: &str) {
+        flush();
+        let (on_disk, _) = read_rows(&paths::transcript_path(key));
+        let held = messages(key);
+        let ids = |rows: &[ChatMessage]| rows.iter().map(|m| (m.id.clone(), m.text.clone(), m.queued)).collect::<Vec<_>>();
+        assert_eq!(ids(&on_disk), ids(&held));
+    }
+
+    fn inode(key: &str) -> u64 {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(paths::transcript_path(key)).unwrap().ino()
+    }
+
+    /// New rows go on the end of the file the chat already has, and a row
+    /// changed near the end is written again from there: the file is not
+    /// replaced. A change far up writes it whole, and it reads back the same
+    /// every time.
+    #[test]
+    fn a_save_adds_to_the_file_and_rewrites_only_from_a_change() {
+        crate::paths::testing::with_home("append-save", || {
+            let key = unique("append");
+            let ids: Vec<String> = (0..40).map(|i| push_user(&key, "user", &format!("줄 {i}")).id).collect();
+            saved_matches(&key);
+            let first = inode(&key);
+            for i in 40..45 {
+                push_user(&key, "user", &format!("줄 {i}"));
+            }
+            saved_matches(&key);
+            assert_eq!(inode(&key), first, "new rows replaced the file");
+            set_queued(&key, &ids[38], true);
+            saved_matches(&key);
+            assert_eq!(inode(&key), first, "a change near the end replaced the file");
+            remove_row(&key, &ids[39]);
+            saved_matches(&key);
+            set_queued(&key, &ids[2], true);
+            saved_matches(&key);
+            assert_ne!(inode(&key), first, "a change at the top is written whole");
+            // What is read back is the chat, and saves go on from it.
+            load_agent(&key);
+            push_user(&key, "user", "다시 읽은 뒤");
+            saved_matches(&key);
+            drop_agent(&key);
+        });
+    }
+
+    /// A file cut short in the middle of a line, as a crash leaves it, reads
+    /// as the rows before that line, and the next save starts on a line of its
+    /// own.
+    #[test]
+    fn a_half_line_at_the_end_is_skipped_and_saves_go_on() {
+        crate::paths::testing::with_home("half-line", || {
+            let key = unique("halfline");
+            for i in 0..3 {
+                push_user(&key, "user", &format!("줄 {i}"));
+            }
+            flush();
+            let path = paths::transcript_path(&key);
+            let mut bytes = fs::read(&path).unwrap();
+            bytes.extend_from_slice(br#"{"id":"cut","role":"user","te"#);
+            fs::write(&path, bytes).unwrap();
+            load_agent(&key);
+            assert_eq!(messages(&key).len(), 3);
+            push_user(&key, "user", "넷째");
+            saved_matches(&key);
+            assert_eq!(read_rows(&path).0.len(), 4);
+            drop_agent(&key);
+        });
+    }
+
+    /// Rows added, changed and removed anywhere, saved at random moments,
+    /// always read back as the chat in memory.
+    #[test]
+    fn any_mix_of_changes_reads_back_as_the_chat() {
+        crate::paths::testing::with_home("append-mix", || {
+            let key = unique("mix");
+            let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+            let mut next = |n: usize| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                (seed % n as u64) as usize
+            };
+            let mut ids: Vec<String> = Vec::new();
+            for step in 0..400 {
+                match next(10) {
+                    0..=4 => ids.push(push_user(&key, "user", &format!("줄 {step}")).id),
+                    5 | 6 if !ids.is_empty() => {
+                        let at = ids.len() - 1 - next(ids.len().min(6));
+                        set_queued(&key, &ids[at], step % 2 == 0);
+                    }
+                    7 if !ids.is_empty() => {
+                        let at = next(ids.len());
+                        set_queued(&key, &ids[at], step % 3 == 0);
+                    }
+                    8 if ids.len() > 1 => {
+                        let at = next(ids.len());
+                        remove_row(&key, &ids.remove(at));
+                    }
+                    _ => flush(),
+                }
+            }
+            saved_matches(&key);
+            load_agent(&key);
+            saved_matches(&key);
+            drop_agent(&key);
+        });
+    }
+
+    /// After each kind of change, a restart (the chat leaves memory and is
+    /// read back from the file) brings back exactly the chat that was held:
+    /// a row in the middle made longer or shorter, the last row changed, a row
+    /// removed from the middle, from the end and from the start.
+    #[test]
+    fn a_restart_reads_back_each_kind_of_change() {
+        crate::paths::testing::with_home("restart-each", || {
+            let key = unique("restart");
+            let mut ids: Vec<String> = (0..30).map(|i| push_user(&key, "user", &format!("줄 {i}")).id).collect();
+            let restart = |key: &str| {
+                let held: Vec<_> = messages(key).iter().map(|m| (m.id.clone(), m.text.clone(), m.queued)).collect();
+                unload_agent(key);
+                assert!(messages(key).is_empty(), "the chat stayed in memory");
+                load_agent(key);
+                let back: Vec<_> = messages(key).iter().map(|m| (m.id.clone(), m.text.clone(), m.queued)).collect();
+                assert_eq!(held, back);
+            };
+            restart(&key);
+            set_text(&key, &ids[15], &"길게 ".repeat(50));
+            restart(&key);
+            set_text(&key, &ids[27], "짧게");
+            restart(&key);
+            set_text(&key, &ids[29], &"끝 줄을 바꿈 ".repeat(20));
+            restart(&key);
+            remove_row(&key, &ids.remove(12));
+            restart(&key);
+            remove_row(&key, &ids.pop().unwrap());
+            restart(&key);
+            remove_row(&key, &ids.remove(0));
+            restart(&key);
+            // Saves go on from what was read back, and the file holds one line per row.
+            push_user(&key, "user", "재시작 뒤 새 줄");
+            set_queued(&key, &ids[ids.len() - 2], true);
+            restart(&key);
+            saved_matches(&key);
+            let file = fs::read_to_string(paths::transcript_path(&key)).unwrap();
+            assert_eq!(file.lines().count(), messages(&key).len());
+            drop_agent(&key);
+        });
+    }
+
+    /// A tail save the daemon did not finish, whether it died with the rows
+    /// only in the `.redo` file, with the file cut and half written, or with
+    /// the file done and the `.redo` not yet removed, is finished by the next
+    /// read: the chat comes back with the new rows and nothing above them lost.
+    #[test]
+    fn a_tail_save_cut_short_is_finished_by_the_next_read() {
+        crate::paths::testing::with_home("redo-cut", || {
+            let key = unique("redo");
+            let ids: Vec<String> = (0..30).map(|i| push_user(&key, "user", &format!("줄 {i}"))).map(|m| m.id).collect();
+            flush();
+            let path = paths::transcript_path(&key);
+            let redo = redo_path(&path);
+            let before = read_rows(&path);
+            let (rows, layout) = before;
+            // The save that is cut: row 28 changes, and rows 28 and 29 are to be written from there.
+            set_queued(&key, &ids[28], true);
+            let mut want = rows.clone();
+            want[28].queued = true;
+            let at = layout.starts[28];
+            let (out, _) = stored_lines(&want[28..], at);
+            let log = {
+                let mut log = format!("{at} {}\n", out.len()).into_bytes();
+                log.extend_from_slice(out.as_bytes());
+                log
+            };
+            let original = fs::read(&path).unwrap();
+            let cases: [(&str, Vec<u8>); 3] = [
+                // Died after the file was cut, before any new row went in.
+                ("cut", original[..at as usize].to_vec()),
+                // Died in the middle of the first new line.
+                ("half", [&original[..at as usize], &out.as_bytes()[..out.len() / 2]].concat()),
+                // Died after the file was done, before the .redo was removed.
+                ("done", [&original[..at as usize], out.as_bytes()].concat()),
+            ];
+            for (name, file) in cases {
+                unload_agent(&key);
+                fs::write(&path, &file).unwrap();
+                fs::write(&redo, &log).unwrap();
+                load_agent(&key);
+                let back = messages(&key);
+                assert_eq!(back.len(), 30, "{name}");
+                assert!(back[28].queued && !back[27].queued, "{name}");
+                assert_eq!(back.iter().map(|m| m.id.clone()).collect::<Vec<_>>(), ids, "{name}");
+                assert!(!redo.exists(), "{name}: the .redo stayed");
+                saved_matches(&key);
+            }
+            // A .redo that was itself cut short is dropped, and the file is as it was.
+            unload_agent(&key);
+            let intact = fs::read(&path).unwrap();
+            fs::write(&redo, &log[..log.len() - 5]).unwrap();
+            load_agent(&key);
+            assert_eq!(fs::read(&path).unwrap(), intact);
+            assert!(!redo.exists());
+            assert_eq!(messages(&key).len(), 30);
+            drop_agent(&key);
+        });
+    }
+
+    /// A whole save puts a stale `.redo` away: it must not be put over the new
+    /// file by a later read.
+    #[test]
+    fn a_whole_save_leaves_no_redo_behind() {
+        crate::paths::testing::with_home("redo-stale", || {
+            let key = unique("redostale");
+            for i in 0..10 {
+                push_user(&key, "user", &format!("줄 {i}"));
+            }
+            flush();
+            let path = paths::transcript_path(&key);
+            fs::write(redo_path(&path), "0 3\nabc").unwrap();
+            let first = messages(&key)[0].id.clone();
+            set_queued(&key, &first, true);
+            saved_matches(&key);
+            assert!(!redo_path(&path).exists());
+            load_agent(&key);
+            assert_eq!(messages(&key).len(), 10);
+            drop_agent(&key);
+        });
+    }
+
+    /// A reader that takes the writer's turn never sees a file half written:
+    /// every read is whole lines that parse, while rows near the end are
+    /// changed and added over and over.
+    #[test]
+    fn a_read_during_saves_never_sees_half_a_row() {
+        crate::paths::testing::with_home("read-during", || {
+            let key = unique("readduring");
+            let ids: Vec<String> = (0..60).map(|i| push_user(&key, "user", &format!("줄 {i} {}", "가".repeat(200)))).map(|m| m.id).collect();
+            flush();
+            let path = paths::transcript_path(&key);
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let reader = {
+                let (path, stop) = (path.clone(), stop.clone());
+                std::thread::spawn(move || {
+                    let mut reads = 0;
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        let bytes = read_stored(&path).unwrap();
+                        assert!(bytes.is_empty() || bytes.ends_with(b"\n"), "a read ended in half a line");
+                        for line in bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+                            serde_json::from_slice::<ChatMessage>(line).expect("a half row");
+                        }
+                        reads += 1;
+                    }
+                    reads
+                })
+            };
+            for step in 0..300 {
+                if step % 3 == 0 {
+                    push_user(&key, "user", &format!("新 {step}"));
+                } else {
+                    set_text(&key, &ids[58 + step % 2], &format!("바꿈 {step} {}", "나".repeat(50 + step)));
+                }
+                flush();
+            }
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert!(reader.join().unwrap() > 0);
+            saved_matches(&key);
+            drop_agent(&key);
+        });
+    }
+
+    /// What a save costs beside a big chat: a new row added a hundred times,
+    /// each saved, against writing the whole file once. Run with
+    /// `cargo test --release save_bench -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn save_bench() {
+        crate::paths::testing::with_home("save-bench", || {
+            let key = unique("savebench");
+            let text = "가".repeat(400);
+            for i in 0..10_000 {
+                push_user(&key, "user", &format!("{i} {text}"));
+            }
+            flush();
+            let path = paths::transcript_path(&key);
+            let size = fs::metadata(&path).unwrap().len();
+            let rows = messages(&key);
+            let started = Instant::now();
+            let _ = write_rows(&path, &rows);
+            let whole = started.elapsed();
+            load_agent(&key);
+            let started = Instant::now();
+            for i in 0..100 {
+                push_user(&key, "user", &format!("새 줄 {i}"));
+                flush();
+            }
+            let tails = started.elapsed();
+            let grew = fs::metadata(&path).unwrap().len() - size;
+            eprintln!(
+                "file {:.1} MB; whole write {:?}; 100 saves of a new row {:?} ({:?} each), {} bytes written in all (was {:.0} MB)",
+                size as f64 / 1e6,
+                whole,
+                tails,
+                tails / 100,
+                grew,
+                size as f64 * 100.0 / 1e6,
+            );
+            saved_matches(&key);
             drop_agent(&key);
         });
     }
