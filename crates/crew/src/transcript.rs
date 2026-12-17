@@ -286,6 +286,7 @@ fn load_key(key: &str, path: &Path) {
     // Rows not yet saved are newer than the file.
     let _disk = disk();
     flush_locked(key);
+    recover_tail(path);
     let (messages, layout) = read_rows(path);
     if let Ok(mut map) = chats().lock() {
         map.insert(
@@ -345,6 +346,7 @@ fn drop_key(key: &str, path: &Path) {
     };
     map.remove(key);
     forget_dirty(key);
+    let _ = fs::remove_file(redo_path(path));
     if let Err(err) = fs::remove_file(path) {
         if err.kind() != std::io::ErrorKind::NotFound {
             // Swallowing this would show an empty chat now and replay the
@@ -2796,6 +2798,7 @@ pub fn archive_and_clear(agent: &str, archive_dir: &Path) -> anyhow::Result<()> 
     if let Some(parent) = src.parent() {
         fs::create_dir_all(parent)?;
     }
+    let _ = fs::remove_file(redo_path(&src));
     fs::write(src, "")?;
     Ok(())
 }
@@ -3026,25 +3029,87 @@ fn write_rows(path: &Path, rows: &[ChatMessage]) -> Option<(Vec<u64>, u64)> {
         let _ = fs::remove_file(&tmp);
         return None;
     }
+    // A tail left over from a save that did not finish is older than this.
+    let _ = fs::remove_file(redo_path(path));
     Some((starts, end))
 }
 
-/// The rows from byte `at` on: the file is cut there and they go after. A
-/// crash in between loses at most those rows' last change, never a row above
-/// them, and a half line left at the end is skipped when the file is read.
-fn write_tail(path: &Path, at: u64, newline: bool, rows: &[ChatMessage]) -> Option<(Vec<u64>, u64)> {
+/// Where the rows a tail save is about to write are kept until they are in
+/// the file.
+fn redo_path(path: &Path) -> PathBuf {
+    let mut redo = path.as_os_str().to_owned();
+    redo.push(".redo");
+    PathBuf::from(redo)
+}
+
+/// `bytes` over the file from byte `at` on: it is cut there and they go after.
+fn put_tail(path: &Path, at: u64, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::{Seek, SeekFrom, Write};
+    let mut file = fs::OpenOptions::new().write(true).create(true).truncate(false).open(path)?;
+    file.set_len(at)?;
+    file.seek(SeekFrom::Start(at))?;
+    file.write_all(bytes)
+}
+
+/// The rows from byte `at` on, written over the file from there. The file is
+/// changed in place, so the new rows are first put in a file of their own,
+/// `<chat>.jsonl.redo`, and the next read of the chat finishes the write if it
+/// was cut short (the daemon died, the disk filled): nothing above `at` is
+/// ever touched, and nothing from `at` on is lost. If the new rows cannot be
+/// put away, the file is not touched at all.
+fn write_tail(path: &Path, at: u64, newline: bool, rows: &[ChatMessage]) -> Option<(Vec<u64>, u64)> {
+    use std::io::Write;
     let base = at + u64::from(newline);
     let (mut out, starts) = stored_lines(rows, base);
     if newline {
         out.insert(0, '\n');
     }
-    let mut file = fs::OpenOptions::new().write(true).create(true).truncate(false).open(path).ok()?;
-    file.set_len(at).ok()?;
-    file.seek(SeekFrom::Start(at)).ok()?;
-    file.write_all(out.as_bytes()).ok()?;
+    let redo = redo_path(path);
+    let mut log = format!("{at} {}\n", out.len()).into_bytes();
+    log.extend_from_slice(out.as_bytes());
+    let kept = fs::File::create(&redo).and_then(|mut f| {
+        f.write_all(&log)?;
+        f.sync_data()
+    });
+    if kept.is_err() {
+        let _ = fs::remove_file(&redo);
+        return None;
+    }
+    put_tail(path, at, out.as_bytes()).ok()?;
+    let _ = fs::remove_file(&redo);
     let end = at + out.len() as u64;
     Some((starts, end))
+}
+
+/// Finish a tail save the last run did not: put the rows kept in the `.redo`
+/// file where they belong. A `.redo` that was itself cut short, or does not
+/// fit the file, is dropped, and the file is as the save found it.
+fn recover_tail(path: &Path) {
+    let redo = redo_path(path);
+    let Ok(log) = fs::read(&redo) else { return };
+    let parsed = (|| {
+        let nl = log.iter().position(|b| *b == b'\n')?;
+        let head = std::str::from_utf8(&log[..nl]).ok()?;
+        let (at, len) = head.split_once(' ')?;
+        let (at, len) = (at.parse::<u64>().ok()?, len.parse::<usize>().ok()?);
+        let body = &log[nl + 1..];
+        (body.len() == len && fs::metadata(path).ok()?.len() >= at).then_some((at, body))
+    })();
+    if let Some((at, body)) = parsed {
+        if put_tail(path, at, body).is_err() {
+            // Still cannot: keep it for the next read.
+            return;
+        }
+    }
+    let _ = fs::remove_file(&redo);
+}
+
+/// A chat file as the writer leaves it between saves: read with the writer
+/// held off, so a file being written in place is never read half done.
+pub fn read_stored(path: &Path) -> std::io::Result<Vec<u8>> {
+    let _disk = disk();
+    recover_tail(path);
+    fs::read(path)
 }
 
 fn emit(agent: &str, message: ChatMessage) {
@@ -3611,6 +3676,127 @@ mod tests {
             saved_matches(&key);
             let file = fs::read_to_string(paths::transcript_path(&key)).unwrap();
             assert_eq!(file.lines().count(), messages(&key).len());
+            drop_agent(&key);
+        });
+    }
+
+    /// A tail save the daemon did not finish, whether it died with the rows
+    /// only in the `.redo` file, with the file cut and half written, or with
+    /// the file done and the `.redo` not yet removed, is finished by the next
+    /// read: the chat comes back with the new rows and nothing above them lost.
+    #[test]
+    fn a_tail_save_cut_short_is_finished_by_the_next_read() {
+        crate::paths::testing::with_home("redo-cut", || {
+            let key = unique("redo");
+            let ids: Vec<String> = (0..30).map(|i| push_user(&key, "user", &format!("줄 {i}"))).map(|m| m.id).collect();
+            flush();
+            let path = paths::transcript_path(&key);
+            let redo = redo_path(&path);
+            let before = read_rows(&path);
+            let (rows, layout) = before;
+            // The save that is cut: row 28 changes, and rows 28 and 29 are to be written from there.
+            set_queued(&key, &ids[28], true);
+            let mut want = rows.clone();
+            want[28].queued = true;
+            let at = layout.starts[28];
+            let (out, _) = stored_lines(&want[28..], at);
+            let log = {
+                let mut log = format!("{at} {}\n", out.len()).into_bytes();
+                log.extend_from_slice(out.as_bytes());
+                log
+            };
+            let original = fs::read(&path).unwrap();
+            let cases: [(&str, Vec<u8>); 3] = [
+                // Died after the file was cut, before any new row went in.
+                ("cut", original[..at as usize].to_vec()),
+                // Died in the middle of the first new line.
+                ("half", [&original[..at as usize], &out.as_bytes()[..out.len() / 2]].concat()),
+                // Died after the file was done, before the .redo was removed.
+                ("done", [&original[..at as usize], out.as_bytes()].concat()),
+            ];
+            for (name, file) in cases {
+                unload_agent(&key);
+                fs::write(&path, &file).unwrap();
+                fs::write(&redo, &log).unwrap();
+                load_agent(&key);
+                let back = messages(&key);
+                assert_eq!(back.len(), 30, "{name}");
+                assert!(back[28].queued && !back[27].queued, "{name}");
+                assert_eq!(back.iter().map(|m| m.id.clone()).collect::<Vec<_>>(), ids, "{name}");
+                assert!(!redo.exists(), "{name}: the .redo stayed");
+                saved_matches(&key);
+            }
+            // A .redo that was itself cut short is dropped, and the file is as it was.
+            unload_agent(&key);
+            let intact = fs::read(&path).unwrap();
+            fs::write(&redo, &log[..log.len() - 5]).unwrap();
+            load_agent(&key);
+            assert_eq!(fs::read(&path).unwrap(), intact);
+            assert!(!redo.exists());
+            assert_eq!(messages(&key).len(), 30);
+            drop_agent(&key);
+        });
+    }
+
+    /// A whole save puts a stale `.redo` away: it must not be put over the new
+    /// file by a later read.
+    #[test]
+    fn a_whole_save_leaves_no_redo_behind() {
+        crate::paths::testing::with_home("redo-stale", || {
+            let key = unique("redostale");
+            for i in 0..10 {
+                push_user(&key, "user", &format!("줄 {i}"));
+            }
+            flush();
+            let path = paths::transcript_path(&key);
+            fs::write(redo_path(&path), "0 3\nabc").unwrap();
+            let first = messages(&key)[0].id.clone();
+            set_queued(&key, &first, true);
+            saved_matches(&key);
+            assert!(!redo_path(&path).exists());
+            load_agent(&key);
+            assert_eq!(messages(&key).len(), 10);
+            drop_agent(&key);
+        });
+    }
+
+    /// A reader that takes the writer's turn never sees a file half written:
+    /// every read is whole lines that parse, while rows near the end are
+    /// changed and added over and over.
+    #[test]
+    fn a_read_during_saves_never_sees_half_a_row() {
+        crate::paths::testing::with_home("read-during", || {
+            let key = unique("readduring");
+            let ids: Vec<String> = (0..60).map(|i| push_user(&key, "user", &format!("줄 {i} {}", "가".repeat(200)))).map(|m| m.id).collect();
+            flush();
+            let path = paths::transcript_path(&key);
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let reader = {
+                let (path, stop) = (path.clone(), stop.clone());
+                std::thread::spawn(move || {
+                    let mut reads = 0;
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        let bytes = read_stored(&path).unwrap();
+                        assert!(bytes.is_empty() || bytes.ends_with(b"\n"), "a read ended in half a line");
+                        for line in bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+                            serde_json::from_slice::<ChatMessage>(line).expect("a half row");
+                        }
+                        reads += 1;
+                    }
+                    reads
+                })
+            };
+            for step in 0..300 {
+                if step % 3 == 0 {
+                    push_user(&key, "user", &format!("新 {step}"));
+                } else {
+                    set_text(&key, &ids[58 + step % 2], &format!("바꿈 {step} {}", "나".repeat(50 + step)));
+                }
+                flush();
+            }
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert!(reader.join().unwrap() > 0);
+            saved_matches(&key);
             drop_agent(&key);
         });
     }
