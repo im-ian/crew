@@ -101,6 +101,24 @@ export function implausiblyShort(viewport: number, tallest: number): boolean {
 }
 
 /**
+ * How tall a home-screen app is: the whole screen, held the way the app's
+ * width says (it is as wide as the screen's long side on its side, the short
+ * side upright). No browser bar shows there, and index.html draws under the
+ * status bar. iOS can still report the window and the visual viewport short
+ * of that after coming back from another app, most of all on its side
+ * (WebKit 301108, 301994): the app then stopped above a band of the page's
+ * background. 0 when the width is neither, as in a split screen.
+ */
+export function standaloneHeight(width: number, screenW: number, screenH: number): number {
+  if (!(width > 0 && screenW > 0 && screenH > 0)) return 0;
+  const long = Math.max(screenW, screenH);
+  const short = Math.min(screenW, screenH);
+  if (Math.abs(width - long) <= 2) return short;
+  if (Math.abs(width - short) <= 2) return long;
+  return 0;
+}
+
+/**
  * The height the phone layout fills. While the keyboard is up it is what the
  * visual viewport leaves showing. Otherwise it is the largest of the visual
  * viewport, the window, and the tallest screen already seen at this width.
@@ -139,7 +157,10 @@ export function appHeight(
  * The follow-up reads used to return without looking whenever a field was
  * focused, so that short height stayed and the app sat above an empty band.
  */
-export function watchViewport(root: HTMLElement = document.documentElement): () => void {
+export function watchViewport(
+  root: HTMLElement = document.documentElement,
+  standalone: boolean = root.classList.contains?.("is-standalone") ?? false,
+): () => void {
   const vv = window.visualViewport;
   if (!vv) return () => {};
   let width = 0;
@@ -184,10 +205,14 @@ export function watchViewport(root: HTMLElement = document.documentElement): () 
     const open = keyboardLive && short;
     // A reading no keyboard explains is replaced (appHeight) and read again:
     // iOS corrects it later without an event.
-    lowSample = open && implausiblyShort(vv.height, tallest);
+    // A home-screen app fills the screen whatever iOS reports. Not folded
+    // into the tallest: a keyboard is still told by the live numbers.
+    const screenH = standalone ? standaloneHeight(nextWidth, window.screen?.width ?? 0, window.screen?.height ?? 0) : 0;
+    const floor = Math.max(tallest, screenH);
+    lowSample = open && implausiblyShort(vv.height, floor);
     root.style.setProperty(
       "--vvh",
-      `${Math.round(appHeight(vv.height, window.innerHeight, open, tallest))}px`,
+      `${Math.round(appHeight(vv.height, window.innerHeight, open, floor))}px`,
     );
     root.style.setProperty("--vv-top", `${top}px`);
     root.classList.toggle("kb-open", open);
