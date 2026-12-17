@@ -1,6 +1,6 @@
 # 쉬는 대화 메모리에서 내리기 설계
 
-> 상태: 제안(2026-12-14). 1단계 단일 경로는 구현됨(`transcript/store.rs`). 메모리에 없는 대화에 쓰면 파일을 먼저 읽는 것 말고는 동작이 같다. 2단계 내리기·다시 읽기 → 3단계 자동 정리 → 4단계 게으른 부팅 → (선택) 5단계 바이트 상한. 2단계 계획은 검토를 거쳐 아래에 반영했다.
+> 상태: 제안(2026-12-14). 1단계 단일 경로는 구현됨(`transcript/store.rs`). 메모리에 없는 대화에 쓰면 파일을 먼저 읽는 것 말고는 동작이 같다. 2단계 내리기·다시 읽기 → 3단계 자동 정리 → 4단계 게으른 부팅 → (선택) 5단계 바이트 상한. 2단계 계획은 검토를 거쳐 아래에 반영했다. 2단계(`Slot::Parked`, `transcript::park`/`park_idle`, 다시 읽기, 줄 없이 읽기)도 구현됨. 아직 `park`를 부르는 곳은 테스트뿐이다(티커는 3단계).
 > 아래 줄 번호는 `origin/main` f5bc3821 기준이라 낡았다. 새로 쓰는 곳은 `파일:함수` 이름으로 적는다. #578(`messages_page`의 `rev`/`unchanged`)과 #580(바뀐 줄부터 저장)은 main에 들어갔다.
 
 ## 목표
@@ -53,7 +53,7 @@ struct Parked {
 struct Stamp { len: u64, mtime: SystemTime, ino: u64 } // Whole 저장은 rename이라 ino도 본다
 ```
 
-`Parked`에 `path`는 두지 않는다. 다시 읽을 때 `persist_path(key)`를 쓰고 stamp도 그 경로에서 잰다. 테스트가 홈을 바꾼 경우는 `Disk.end != len`으로 걸러 내리지 않는다. `Loaded`의 `AgentChat`에는 `touched: Instant`를 더한다. 읽기(페이지·전체)와 쓰기가 갱신하고, `with_summary`는 갱신하지 않는다.
+`Parked`에 `path`는 두지 않는다. 다시 읽을 때 `persist_path(key)`를 쓰고 stamp도 그 경로에서 잰다. 테스트가 홈을 바꾼 경우는 `Disk.end != len`으로 걸러 내리지 않는다. `Loaded`의 `AgentChat`에는 `touched: Instant`를 더한다. `reach`를 거치는 모든 접근(쓰기, 페이지, `ensure_loaded`)과 다시 읽기, 턴이 끝나 답이 봉인될 때(`finish_pending`) 갱신한다. `with_summary`와 줄 읽기(`with_rows`)는 갱신하지 않는다. 줄 읽기는 내린 대화도 파일에서 읽으니 대화를 붙잡아 둘 까닭이 없고, 데몬이 자주 부르는 `find_last` 같은 확인이 쉬는 대화를 영영 못 내리게 하면 안 된다.
 
 ### 내린 대화가 계속 답하는 것
 
@@ -193,22 +193,23 @@ struct Stamp { len: u64, mtime: SystemTime, ino: u64 } // Whole 저장은 rename
 
 ### 내리기: 2단계 `park(key, idle)`
 
-`Parked`는 dirty가 아니고 `.redo`도 없어야 한다. `park_idle`은 `may_park`(데몬 조건)를 DISK 밖에서 먼저 부른다. 키마다:
+`Parked`는 dirty가 아니고 `.redo`도 없어야 한다. `park_idle`은 먼저 chats만 쥐고 후보(올라 있고, `touched`가 `idle`보다 오래됐고, `pending_idx`·`hold`·`expecting`이 없는 대화)를 모은다. 그다음 키마다 잠금 없이 `may_park`(데몬 조건)을 묻고 `park`를 부른다. `may_park`은 DISK 밖에서, chats 밖에서 불린다. `park(key, idle)`은:
 
-1. chats만 쥐고 사전 확인: `Loaded`인지, 조건 1·2·3. `low != MAX`인데 dirty에 없으면(`scrub`이 `persist` 없이 고친 경우) `persist`를 부른다.
-2. `disk()`를 잡고 `flush_locked`(`flush()`는 DISK를 또 잡으니 쓰지 않는다). 아직 DISK 아래서 `stamp_of(path)`와 `.redo` 유무를 잰다.
-3. chats를 잡고 **다시 확인한다.** 하나라도 어긋나면 내리지 않는다.
+1. `disk()`를 잡는다. 끝날 때까지 쥔다. 슬롯을 넣고 빼고 바꾸는 것은 모두 DISK를 쥔 쪽이라, 그동안 슬롯은 그대로다.
+2. chats를 쥐고 사전 확인: `Loaded`인지(`Parked`면 `Ok`, 없으면 `Absent`), 조건 1·3·2 순서(2는 줄 전체를 훑으니 마지막). `low != MAX`인데 dirty에 없으면(`scrub`이 `persist` 없이 고친 경우) `persist`를 부른다.
+3. chats를 놓고 `flush_locked`(`flush()`는 DISK를 또 잡으니 쓰지 않는다). 아직 DISK 아래서 `stamp_of(path)`와 `.redo` 유무를 잰다.
+4. chats를 잡고 **다시 확인한다.** 하나라도 어긋나면 내리지 않는다.
    - 슬롯이 아직 `Loaded`이고 조건 1·2·3이 아직 맞다(그 사이 push나 턴이 왔을 수 있다).
    - 키가 dirty에 없다(chats → dirty 순서, `persist`와 같다). 있으면 `Unsaved`.
    - `low == MAX`. 저장이 실패하면 `low = 0`이 된다. 아니면 `Unsaved`.
    - `disk.known`이고 `disk.starts.len() == messages.len()`. 아니면 `Unsettled`. 저장이 실패했거나, 직렬화에 실패해 줄이 빠진 경우다.
    - `stamp.len == disk.end`. 아니면 `Unsettled`. 밖에서 파일을 고쳤거나, 끝나지 않은 redo를 `read_stored`가 끝낸 경우다.
    - `.redo`가 없다. 있으면 `Unsettled`.
-4. `Parked`를 만들어 슬롯을 바꾼다(요약 두 언어, `card_ids`, 줄 수, `turn_gen`, `sealed_result`, `stamp`). chats를 놓고, DISK를 놓고, 줄 `Vec`을 해제한다. 12 MB 대화의 drop은 ~1~2ms다.
+5. `Parked`를 만들어 슬롯을 바꾼다(요약 두 언어, `card_ids`, 줄 수, `turn_gen`, `sealed_result`, `stamp`). chats를 놓고, DISK를 놓고, 줄 `Vec`을 해제한다. 12 MB 대화의 drop은 ~1~2ms다.
 
 실패한 저장 뒤에는 redo와 잘린 파일이 **유일한 충돌 복구본**이다. 내리기는 거절하고 redo를 건드리지 않는다(적용·삭제·고쳐 쓰기 모두 안 한다). writer의 다음 Whole 저장이 redo를 지운 뒤 다음 `park_idle` 바퀴에서 내린다. 성공한 저장 뒤에 남은 redo는 낡은 것(지우기 실패)일 수도, 로드 때 복구가 실패한 것일 수도 있고 둘을 구분할 수 없어 마찬가지로 둔다. 레이아웃이 안 맞을 때 메모리로 다시 쓰는 수리도 하지 않는다. redo나 복구된 파일에 있는 줄을 지울 수 있기 때문이다.
 
-`Busy`는 `Absent`·`Turn`·`Waiting`·`Recent`·`Declined`·`Unsaved`·`Unsettled`다. 이미 `Parked`면 `Ok`다. `unload`(그룹 보관)는 키를 아예 지우고, `drop_key`는 둘 다 지운다. `archive_and_clear`는 `Parked`여도 파일이 최신이므로 복사하고 빈 `Loaded`로 바꾼다. `load_agent`가 `Parked`를 만나면 아래 다시 읽기 경로를 타서 `turn_gen`을 잇는다.
+`Busy`는 `Absent`·`Turn`·`Waiting`·`Recent`·`Unsaved`·`Unsettled`다. 이미 `Parked`면 `Ok`다. `may_park`이 거절한 키는 `park_idle`이 `park`를 부르지 않고 넘긴다(따로 `Busy`를 두지 않는다). 저장이 실패하면 `Unsaved`, 남은 `.redo`나 어긋난 레이아웃은 `Unsettled`다. `unload`(그룹 보관)는 키를 아예 지우고, `drop_key`는 둘 다 지운다. `archive_and_clear`는 `Parked`여도 파일이 최신이므로 복사하고 빈 `Loaded`로 바꾼다. `load_agent`가 `Parked`를 만나면 아래 다시 읽기 경로를 타서 `turn_gen`을 잇는다.
 
 ### 다시 읽기: `reach`의 `Parked` 분기
 
@@ -223,8 +224,8 @@ struct Stamp { len: u64, mtime: SystemTime, ino: u64 } // Whole 저장은 rename
 
 - `Parked`를 읽는 `with_rows`·`for_each_message`·`keys_with_card` 조회는 chats를 놓고 DISK를 잡아 슬롯을 다시 확인한 뒤(그 사이 올라왔으면 메모리에서 답한다) `settle`하고, DISK를 놓은 뒤 줄 단위로 파싱한다. `settle`이 `recovered`를 알리면 읽기는 `Parked.stamp`를 `None`으로 만들어 다음 다시 읽기가 새 rev를 받게 한다.
 - **메모리에 없는 키**(보관한 그룹의 봇, 첫 사용 전 리모트 키, 4단계의 게으른 부팅)에도 `.redo`가 진짜일 수 있다. 지난 데몬이 저장 중에 죽은 경우다. 읽기가 DISK 아래서 먼저 끝내야 나중의 로드와 어긋나지 않는다. 그래서 `read_rows`나 `fs::read`를 `settle` 없이 쓰는 곳은 `transcript`에 없어야 한다.
-- 짧은 길: `set_peer(None)`, `close_choice_by_bot`, `end_turn_gen`, `seal_now`/`maybe_seal`, `pending_card_title`, `has_pending_question`, `is_pinned_ask`는 `Parked`에서 읽지 않고 바로 돌아온다. 카드도 턴도 없다.
-- `with_slot`은 `Parked`를 받을 수 있는 `with_summary`, `sealed_result`, `end_turn_gen`의 gen 비교용이다.
+- 짧은 길: `set_peer(None)`, `close_choice_by_bot`, `drop_pending_approval`은 `store::is_parked`를 먼저 보고 바로 돌아온다. 카드도 턴도 없다(`drop_pending_approval`은 사용자 중지와 그룹 보관이 부르니, 막지 않으면 내린 대화가 그때마다 올라온다). `end_turn_gen`, `seal_now`/`maybe_seal`, `pending_card_title`, `has_pending_question`, `is_pinned_ask`는 `with_resident`라 `Parked`를 보지 않고 바로 돌아온다.
+- `with_slot`은 `Parked`를 받을 수 있는 `with_summary`, `sealed_result`용이다. `end_turn_gen`은 `with_resident` 그대로다. 내린 대화에는 진행 중인 턴이 없어서 gen을 비교할 일이 없다.
 
 ### 대화를 가로지르는 카드
 
@@ -235,8 +236,8 @@ struct Stamp { len: u64, mtime: SystemTime, ino: u64 } // Whole 저장은 rename
 
 ### 대량 읽기
 
-- `all_messages`(검색)·`storage::report`·`List|Subscribe`는 `for_each_message(|key, &ChatMessage|)`로 바꾼다. `Loaded`는 잠금 아래서, `Parked`는 `settle`한 파일을 한 줄씩 넘긴다. 검색은 콜백 안에서 `matches_q`로 걸러 적중만 모은다(`search_corpus`가 모든 줄을 한 슬라이스로 모으면 힙이 잠깐 되살아난다).
-- 저장 카드(`storage.rs`)는 `unread`에 `Queued` 전달 상태의 카드를 센다. 내린 대화에도 그런 카드가 있을 수 있어서 `for_each_message`를 써야 한다.
+- `all_messages`(검색)와 `storage::report`는 `for_each_message(|key, &ChatMessage|)`로 바꿨다. 키 목록을 먼저 떠 두고 대화마다 잠금을 따로 잡는다. `Loaded`는 chats 아래서 줄을 넘기고, `Parked`는 DISK 아래서 `settle`한 바이트를 DISK를 놓은 뒤 한 줄씩 파싱해 넘긴다. 한 대화를 넘기는 동안 다른 대화의 쓰기는 기다리지 않는다. 검색은 콜백 안에서 `search::message_hit`(`search`와 같은 `matches_q` 판정)로 걸러 적중만 복사한다(`search_corpus`가 모든 줄을 한 슬라이스로 모으면 힙이 잠깐 되살아난다).
+- 저장 카드(`storage.rs`)는 `unread`에 `Queued` 전달 상태의 카드를 센다. 내린 대화에도 그런 카드가 있을 수 있어서 `for_each_message`를 쓴다. 직렬화한 줄에 `uploads/`가 있는 줄만 모은다(`Names::find`가 찾는 접두와 같다).
 - `ask_images`의 `open_paths`는 지금 **모든** `.jsonl`을 `read_stored`로 읽은 뒤 메모리에 있는 키를 거른다. 파일 이름에서 키를 먼저 구해 메모리에 있는(`Loaded`·`Parked`) 키는 읽지 않는다. `Parked`는 `Pending` 카드가 없으니 놓치는 것이 없다. **디스크 훑기는 메모리에 없는 키(보관한 그룹)를 위해 남긴다.**
 - `List|Subscribe`는 `messages()`를 그대로 쓴다. 1단계 뒤에는 `with_rows`라 내린 파일을 올리지 않고 읽는다.
 
@@ -321,13 +322,13 @@ struct Stamp { len: u64, mtime: SystemTime, ino: u64 } // Whole 저장은 rename
 | PR | 내용 | 동작 변화 |
 | --- | --- | --- |
 | 1 (끝, c737c730) | `transcript/store.rs`: `Slot`(`Loaded`만), `with_loaded`/`with_existing`/`with_rows`/`with_resident`/`find_loaded`/`for_each_loaded`/`loaded_keys`, 생명주기, `AgentChat` 생성 비공개, `settle`, `DiskGuard`와 재진입 assert. `remote::ensure_transcript`는 `ensure_loaded`만 부름 | 없음. 로드 전 키에 쓰면 파일을 먼저 읽는다(버그 수정) |
-| 2a | `recover_tail -> bool`, `settle`이 `stamp`·`recovered`를 돌려줌, `parse_rows`, `stamp_of`, `read_stored`를 `settle` 위로. `with_rows`는 DISK 밖에서 파싱(이미 됨) | 없음 |
-| 2b | `Slot::Parked`와 모든 match 분기: `unload`·`drop_key`·`archive_and_clear`·`load_agent`·`ensure_loaded`·`flush_locked`/티커/봉인 건너뛰기, `reach`의 다시 읽기, `with_slot`, `begin_turn`이 `result_from`을 초기화하지 않는 잠재 버그 수정 | 없음(`Parked`를 만드는 곳이 아직 없음) |
-| 2c | `park`(위 3단계 전부)·`Busy`·`waits_on_user_row`·`park_idle`. `park_idle`은 `may_park`를 DISK 밖에서 부름 | 없음(명시 호출만) |
-| 2d | 읽기: `for_each_message`, `keys_with_card`와 두 단계 `resolve_choice`/`choice_by_id`, `with_summary`·짧은 길. 호출자: `ask_images`, 저장 카드, 검색 | 없음 |
-| 2e | 테스트 1~17 + 스트레스, 이 문서 갱신 | 없음 |
+| 2a (끝, park-idle) | `recover_tail -> bool`, `settle`이 `stamp`·`recovered`를 돌려줌, `parse_rows`, `stamp_of`, `read_stored`를 `settle` 위로. `with_rows`는 DISK 밖에서 파싱(이미 됨) | 없음 |
+| 2b (끝, park-idle) | `Slot::Parked`와 모든 match 분기: `unload`·`drop_key`·`archive_and_clear`·`load_agent`·`ensure_loaded`·`flush_locked`/티커/봉인 건너뛰기, `reach`의 다시 읽기, `with_slot`, `begin_turn`이 `result_from`을 초기화하지 않는 잠재 버그 수정 | 없음(`Parked`를 만드는 곳이 아직 없음) |
+| 2c (끝, park-idle) | `park`(위 5단계 전부)·`Busy`·`waits_on_user_row`·`park_idle`. `park_idle`은 `may_park`를 DISK 밖에서 부름 | 없음(명시 호출만) |
+| 2d (끝, park-idle) | 읽기: `for_each_message`, `keys_with_card`와 두 단계 `resolve_choice`/`choice_by_id`, `with_summary`·짧은 길. 호출자: `ask_images`, 저장 카드, 검색 | 없음 |
+| 2e (끝, park-idle) | 테스트 1~14·16·17 + 스트레스(`drop_agent` 변형 포함), 이 문서 갱신. 15번(`read_stored` 경합)과 `fail_saves`를 무작위로 거는 스트레스 변형은 3단계로 미룬다 | 없음 |
 | 3 | 데몬 티커에서 60초마다 `park_idle(10분, daemon_may_park)`, 내림/올림 횟수 로그, 메모리 측정을 PR 본문에 | 쉬는 대화가 내려감 |
 | 4 | 게으른 부팅: 봇마다 읽기 → `restore_waiting` → 쉬면 바로 `park`. 부팅 정점이 "전체"에서 "가장 큰 파일 하나"로 | 부팅 메모리 정점 감소 |
 | 5 (선택) | 3의 실측을 보고 올라 있는 대화의 추정 바이트(파일 × 2.5) 상한. 넘으면 `touched`가 가장 오래된 쉬는 대화부터 내림. 최근 10초 안에 읽힌 대화는 제외 | 최악의 경우에도 상한 |
 
-`park`는 데몬의 `park_agent`와 이름이 겹친다. `stow`도 검토한다.
+`park`는 데몬의 `park_agent`와 이름이 겹치지만 그대로 둔다. `transcript::park`는 대화 줄만 메모리에서 내리고 봇은 그대로 둔다. `park_agent`는 그룹을 보관할 때 봇을 데몬에서 내보내고 대화도 맵에서 지운다(`unload_agent`). 두 함수의 문서 주석에 차이를 적었다.

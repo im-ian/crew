@@ -98,10 +98,7 @@ pub fn search(
         let Some(name) = name_of(m.scope) else {
             continue;
         };
-        // A message's sender is a name or "user", which every row would match;
-        // a tool card's is the tool, which is worth finding by.
-        let from = if m.tool { m.from } else { "" };
-        if matches_q(&q, &[m.text, from]) {
+        if message_matches(&q, m) {
             found.push(SearchHit {
                 kind: if m.tool { "tool" } else { "message" }.into(),
                 id: format!("{}:{}", m.scope, m.id),
@@ -139,6 +136,21 @@ pub fn parse_message_hit(id: &str) -> Option<(&str, &str)> {
 
 fn matches_q(q: &str, fields: &[&str]) -> bool {
     fields.iter().any(|f| f.to_lowercase().contains(q))
+}
+
+/// Whether `search` would take `m` for `query`, before the bot it is in and
+/// the cap are looked at: a caller that goes over every chat keeps only
+/// these rather than every row.
+pub fn message_hit(query: &str, m: &SearchMessage<'_>) -> bool {
+    let q = query.trim().to_lowercase();
+    !q.is_empty() && message_matches(&q, m)
+}
+
+fn message_matches(q: &str, m: &SearchMessage<'_>) -> bool {
+    // A message's sender is a name or "user", which every row would match;
+    // a tool card's is the tool, which is worth finding by.
+    let from = if m.tool { m.from } else { "" };
+    matches_q(q, &[m.text, from])
 }
 
 /// One line of the text around the first match, with a little lead-in.

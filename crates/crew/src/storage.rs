@@ -97,6 +97,9 @@ fn files_under(uploads: &Path) -> Vec<File> {
         .collect()
 }
 
+/// What every path a record names a card's file by goes through.
+const UPLOADS: &[u8] = b"uploads/";
+
 /// The ways each file's name may be written in a record: as it is, escaped as
 /// inside a JSON string, and as a markdown destination.
 struct Names {
@@ -125,12 +128,11 @@ impl Names {
 
     /// Marks every file `text` names by its path under `uploads`.
     fn find(&self, text: &[u8], found: &mut HashSet<usize>) {
-        const DIR: &[u8] = b"uploads/";
-        for (at, window) in text.windows(DIR.len()).enumerate() {
-            if window != DIR {
+        for (at, window) in text.windows(UPLOADS.len()).enumerate() {
+            if window != UPLOADS {
                 continue;
             }
-            let rest = &text[at + DIR.len()..];
+            let rest = &text[at + UPLOADS.len()..];
             for &length in &self.lengths {
                 let Some(name) = rest.get(..length) else {
                     break;
@@ -193,11 +195,18 @@ pub fn report(
     older_than_days: Option<u32>,
 ) -> Result<StorageReport, String> {
     let home = crate::paths::home_dir();
-    // Messages not written to disk yet, and the pictures of open questions.
-    let messages: Vec<ChatMessage> = crate::transcript::all_messages()
-        .into_iter()
-        .map(|(_, message)| message)
-        .collect();
+    // Messages not written to disk yet, a card whose answer the bot has not
+    // read in a parked chat too, and the pictures of open questions. Only a
+    // row that names a file under `uploads/` can count, so only those are
+    // kept: a copy of every row would bring every parked chat back at once.
+    let mut messages: Vec<ChatMessage> = Vec::new();
+    crate::transcript::for_each_message(|_, message| {
+        let names_upload = serde_json::to_vec(message)
+            .is_ok_and(|text| text.windows(UPLOADS.len()).any(|w| w == UPLOADS));
+        if names_upload {
+            messages.push(message.clone());
+        }
+    });
     let kept = crate::file_locks::names(&home)?;
     Ok(report_at(
         &home,
@@ -466,6 +475,36 @@ mod tests {
         assert_eq!(after.cards[1].locked_files, 1);
         assert!(home.join("uploads").is_dir());
         let _ = fs::remove_dir_all(&home);
+    }
+
+    /// A card in a parked chat whose answer waits in the bot's queue holds
+    /// its file: the chat is read from its file for it, and stays parked.
+    #[test]
+    fn a_parked_chats_queued_answer_holds_its_file() {
+        crate::paths::testing::with_home("storage-parked", || {
+            let file = crate::paths::home_dir().join("uploads/asks/c1/1-a.pdf");
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, b"pdf").unwrap();
+            let key = format!(
+                "storage-parked-{}",
+                SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+            );
+            let card: crate::protocol::ChoiceCard = serde_json::from_value(serde_json::json!({
+                "id": "c1", "state": "answered", "delivery": "queued",
+                "questions": [{
+                    "question": "q", "options": [],
+                    "answer_images": [{ "path": file.display().to_string() }],
+                }],
+            }))
+            .unwrap();
+            crate::transcript::attach_choice(&key, None, card);
+            crate::transcript::flush();
+            assert_eq!(crate::transcript::park(&key, Duration::ZERO), Ok(()));
+            let after = report(None, None).unwrap();
+            assert_eq!(after.cards[1].locked_files, 1, "the parked chat's card was not read");
+            assert!(crate::transcript::is_parked(&key), "the report read the chat in");
+            crate::transcript::drop_agent(&key);
+        });
     }
 
     #[test]

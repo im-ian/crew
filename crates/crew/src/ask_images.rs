@@ -548,28 +548,32 @@ pub(crate) fn open_paths() -> std::collections::HashSet<PathBuf> {
             }
         }
     };
-    let mut in_memory = std::collections::HashSet::new();
-    for (key, m) in crate::transcript::all_messages() {
-        in_memory.insert(key);
+    // The chats the daemon holds, a parked one read from its file.
+    let mut held = std::collections::HashSet::new();
+    crate::transcript::for_each_message(|key, m| {
+        if !held.contains(key) {
+            held.insert(key.to_string());
+        }
         if let Some(card) = &m.choice {
             add(card);
         }
-    }
-    // A chat put away with its group is only on disk.
+    });
+    // A chat put away with its group is only on disk. One gone over above
+    // is not read again.
     if let Ok(entries) = fs::read_dir(crate::paths::transcripts_dir()) {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().is_some_and(|e| e != "jsonl") {
                 continue;
             }
+            let key = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            if held.contains(&key) {
+                continue;
+            }
             let Ok(text) = crate::transcript::read_stored(&path).map(|b| String::from_utf8_lossy(&b).into_owned()) else {
                 continue;
             };
             if !text.contains("/asks/") {
-                continue;
-            }
-            let key = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            if in_memory.contains(&key) {
                 continue;
             }
             for line in text.lines() {
