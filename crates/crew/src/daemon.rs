@@ -5413,18 +5413,26 @@ fn search_corpus(query: &str) -> Vec<crate::search::SearchHit> {
             })
         })
         .collect();
-    let stored = crate::transcript::all_messages();
-    let messages: Vec<_> = stored
-        .iter()
-        .map(|(scope, m)| crate::search::SearchMessage {
-            scope: scope.as_str(),
+    fn as_found<'a>(scope: &'a str, m: &'a ChatMessage) -> crate::search::SearchMessage<'a> {
+        crate::search::SearchMessage {
+            scope,
             id: m.id.as_str(),
             from: m.from.as_str(),
             text: m.text.as_str(),
             ts: m.ts,
             tool: m.kind == Some(crate::protocol::MessageKind::Tool),
-        })
-        .collect();
+        }
+    }
+    // Only the rows that match are kept: a parked chat is read from its
+    // file, and a copy of every row would bring them all back at once.
+    let hit = crate::search::message_hit(query);
+    let mut stored: Vec<(String, ChatMessage)> = Vec::new();
+    crate::transcript::for_each_message(|scope, m| {
+        if hit(&as_found(scope, m)) {
+            stored.push((scope.to_string(), m.clone()));
+        }
+    });
+    let messages: Vec<_> = stored.iter().map(|(scope, m)| as_found(scope, m)).collect();
     crate::search::search(query, &bots, &routines, &messages)
 }
 
@@ -7693,26 +7701,28 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             need,
             since_ts,
             rev,
-        } => match known_chat(&agent) {
-            Ok(()) => {
-                let page = crate::transcript::messages_page(
-                    &agent,
-                    start,
-                    end,
-                    tail,
-                    need.as_deref(),
-                    since_ts,
-                    rev.as_deref(),
-                );
-                vec![Event::MessagesPage {
-                    agent,
-                    messages: page.messages,
-                    start: page.start,
-                    total: page.total,
-                    rev: page.rev,
-                    unchanged: page.unchanged,
-                }]
-            }
+        } => match known_chat(&agent).and_then(|()| {
+            // A parked chat whose file could not be read is an error, so the
+            // window keeps what it shows rather than an empty chat.
+            crate::transcript::messages_page(
+                &agent,
+                start,
+                end,
+                tail,
+                need.as_deref(),
+                since_ts,
+                rev.as_deref(),
+            )
+            .map_err(anyhow::Error::msg)
+        }) {
+            Ok(page) => vec![Event::MessagesPage {
+                agent,
+                messages: page.messages,
+                start: page.start,
+                total: page.total,
+                rev: page.rev,
+                unchanged: page.unchanged,
+            }],
             Err(err) => vec![Event::Error {
                 message: err.to_string(),
             }],
@@ -9193,6 +9203,9 @@ fn archive_group(group_id: &str, stop: bool, slot: Option<usize>) -> anyhow::Res
 /// stop; its process ends; its chat is saved and let go of. The session id,
 /// memory, pins and avatar are left, so the next turn after a restore opens
 /// the same session.
+///
+/// Not `transcript::park`, which only moves an idle chat's rows out of
+/// memory while its bot stays: this takes the bot, and its chat, away.
 fn park_agent(id: &str) {
     // Lines still waiting are cancelled, so a restore does not send them days late.
     let waiting: Vec<String> = crate::transcript::messages(id)
@@ -12984,6 +12997,95 @@ esac; done ;; esac"#
             clear_inbox(&bot);
             restore_waiting(&Config { agents: vec![agent] });
             assert!(inbox().lock().unwrap().get(&bot).is_none_or(|q| q.is_empty()));
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    const HELLO: &str = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"hello there"}]}}
+{"type":"result","subtype":"success","is_error":false,"result":"hello there"}"#;
+
+    /// `bot`'s chat parked once its turn is over.
+    fn park_when_idle(bot: &str) {
+        wait_idle(bot);
+        crate::transcript::flush();
+        eventually(Duration::from_secs(5), "the chat never parked", || {
+            crate::transcript::park(bot, Duration::ZERO).is_ok()
+        });
+        assert!(crate::transcript::is_parked(bot));
+    }
+
+    fn chat_lines(bot: &str) -> Vec<String> {
+        fs::read_to_string(paths::transcript_path(bot))
+            .unwrap()
+            .lines()
+            .map(String::from)
+            .collect()
+    }
+
+    /// A tell to a bot whose chat is parked reads the chat back in first:
+    /// the rows it had stay in its file as they were, the new ones after them.
+    #[test]
+    fn a_tell_to_a_parked_bot_keeps_its_chat() {
+        paths::testing::with_home("park-tell", || {
+            let bot = test_id("parktell");
+            fake_bot(&bot, HELLO);
+            send_agent(&bot, "먼저").unwrap();
+            park_when_idle(&bot);
+            let before = chat_lines(&bot);
+            assert!(before.len() >= 2, "{before:?}");
+
+            tell_with("user", &bot, "다시 해 줘", false).unwrap();
+            wait_idle(&bot);
+            crate::transcript::flush();
+            let after = chat_lines(&bot);
+            assert!(after.len() > before.len(), "{after:?}");
+            assert_eq!(after[..before.len()], before[..], "the rows it had changed");
+            assert!(told(&bot, "다시 해 줘"));
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// A word said only in a parked chat is found, and the chat stays parked.
+    #[test]
+    fn search_finds_a_word_in_a_parked_chat() {
+        paths::testing::with_home("park-search", || {
+            let bot = test_id("parksearch");
+            fake_bot(&bot, "");
+            let row = crate::transcript::push_crew_note(&bot, "주황고래가 지나갔어요");
+            park_when_idle(&bot);
+            let hits = search_corpus("주황고래");
+            assert!(
+                hits.iter().any(|h| h.kind == "message" && h.id == format!("{bot}:{}", row.id)),
+                "{hits:?}"
+            );
+            assert!(crate::transcript::is_parked(&bot), "search read the chat in");
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// A group put away with a parked bot keeps its chat as the file has it,
+    /// and brings it back whole.
+    #[test]
+    fn an_archived_group_with_a_parked_bot_keeps_its_chat() {
+        paths::testing::with_home("park-archive", || {
+            let bot = test_id("parkarch");
+            fake_bot(&bot, HELLO);
+            crate::groups::save(&[group_of_bots("g1", "Destia", &[&bot])]).unwrap();
+            send_agent(&bot, "먼저").unwrap();
+            park_when_idle(&bot);
+            let path = paths::transcript_path(&bot);
+            let bytes = fs::read(&path).unwrap();
+            let ino = |path: &PathBuf| std::os::unix::fs::MetadataExt::ino(&fs::metadata(path).unwrap());
+            let file = ino(&path);
+            let said = crate::transcript::messages(&bot).len();
+
+            archive_group("g1", false, None).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), bytes, "archiving changed the chat");
+            assert_eq!(ino(&path), file, "archiving wrote the parked chat again");
+            restore_archived_group("g1").unwrap();
+            let back = crate::transcript::messages(&bot);
+            assert_eq!(back.len(), said);
+            assert!(back.iter().all(|m| !m.queued));
             remove_agent(&bot).unwrap();
         });
     }

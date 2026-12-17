@@ -1343,7 +1343,9 @@ pub fn end_turn(agent: &str) -> Vec<String> {
         // live. The chats in memory are written again later (a reply sealed
         // after the turn, a compaction), so they lose it now, with the store's
         // lock let go: writing a chat takes that lock.
-        crate::transcript::scrub(&|v| redact_json_with(&gone, v));
+        crate::transcript::scrub(&|v| {
+            redact_json_with(&gone, v);
+        });
     }
     gone.entries.into_iter().map(|e| e.info.name).collect()
 }
@@ -1364,25 +1366,28 @@ pub fn redact_counted(text: &str) -> (String, usize) {
     (out.into_owned(), n)
 }
 
-/// Every string in `value`, masked.
-pub fn redact_json(value: &mut serde_json::Value) {
+/// Every string in `value`, masked. Whether any value was.
+pub fn redact_json(value: &mut serde_json::Value) -> bool {
     let s = store().lock().unwrap_or_else(|e| e.into_inner());
     if s.is_empty() {
-        return;
+        return false;
     }
-    redact_json_with(&s, value);
+    redact_json_with(&s, value)
 }
 
-fn redact_json_with(s: &Store, value: &mut serde_json::Value) {
+fn redact_json_with(s: &Store, value: &mut serde_json::Value) -> bool {
     match value {
-        serde_json::Value::String(text) => {
-            if let Cow::Owned(masked) = s.redact(text) {
+        serde_json::Value::String(text) => match s.redact(text) {
+            Cow::Owned(masked) => {
                 *text = masked;
+                true
             }
-        }
-        serde_json::Value::Array(items) => items.iter_mut().for_each(|v| redact_json_with(s, v)),
-        serde_json::Value::Object(map) => map.values_mut().for_each(|v| redact_json_with(s, v)),
-        _ => {}
+            Cow::Borrowed(_) => false,
+        },
+        // Every item gone over, not only up to the first one masked.
+        serde_json::Value::Array(items) => items.iter_mut().fold(false, |any, v| redact_json_with(s, v) | any),
+        serde_json::Value::Object(map) => map.values_mut().fold(false, |any, v| redact_json_with(s, v) | any),
+        _ => false,
     }
 }
 
