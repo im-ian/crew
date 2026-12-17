@@ -366,17 +366,32 @@ pub use store::Busy;
 /// Not the daemon's `park_agent`, which puts a bot away with its group: that
 /// one takes the chat out of the map altogether (`unload_agent`), and the bot
 /// out of the daemon. A parked chat's bot is still there, and so is its chat.
-#[allow(dead_code)] // Only tests park until the daemon's ticker calls `park_idle`.
+#[cfg_attr(not(test), allow(dead_code))] // The daemon parks with `park_idle`.
 pub fn park(key: &str, idle: Duration) -> Result<(), Busy> {
-    store::park(key, idle)
+    store::park(key, idle).map(|_| ())
 }
 
 /// `park` every chat nobody was at for `idle` that `may_park` lets go: the
 /// daemon's own say, asked before any transcript lock is taken. How many
-/// were parked.
-#[allow(dead_code)] // The daemon's ticker is the next stage; tests call it now.
+/// this call parked: one parked already, or by another caller meanwhile, is
+/// not counted.
 pub fn park_idle(idle: Duration, may_park: impl Fn(&str) -> bool) -> usize {
     store::park_idle(idle, may_park)
+}
+
+/// How many chats the daemon holds in memory, and how many are parked.
+pub fn chat_counts() -> (usize, usize) {
+    store::counts()
+}
+
+/// How many parked chats were read back in since the daemon started.
+pub fn reloads() -> u64 {
+    store::reloads()
+}
+
+#[cfg(test)]
+pub(crate) fn reloads_of(key: &str) -> usize {
+    store::reloads_of(key)
 }
 
 #[cfg(test)]
@@ -4824,7 +4839,7 @@ mod tests {
     #[test]
     fn ensure_loaded_does_not_keep_a_chat_from_parking() {
         crate::paths::testing::with_home("park-ensure", || {
-            let idle = Duration::from_millis(200);
+            let idle = Duration::from_secs(1);
             let (key, _) = resting_chat("parkensure", 2);
             std::thread::sleep(idle + Duration::from_millis(50));
             ensure_loaded(&key);
@@ -4834,6 +4849,86 @@ mod tests {
             page_of(&key, None);
             assert_eq!(park(&key, idle), Err(Busy::Recent));
             drop_agent(&key);
+        });
+    }
+
+    /// What the channel list and the daemon's checks read does not count as
+    /// someone at a chat: the summary, a look at its rows, a search. A page,
+    /// a new row, a change to one and a turn that ends do.
+    #[test]
+    fn only_a_real_use_keeps_a_chat_from_parking() {
+        crate::paths::testing::with_home("park-touch", || {
+            let idle = Duration::from_secs(1);
+            let rest = || std::thread::sleep(idle + Duration::from_millis(50));
+            let (key, ids) = resting_chat("parktouch", 3);
+            rest();
+            summary(&key, false);
+            summary(&key, true);
+            preview(&key);
+            last_ts(&key);
+            has_pending_choice(&key);
+            pending_card_label(&key);
+            find_last(&key, |m| Some(m.id.clone()));
+            messages(&key);
+            text_of(&key, &ids[0]);
+            for_each_message(|_, _| ());
+            ensure_loaded(&key);
+            assert_eq!(park(&key, idle), Ok(()), "a look kept it in memory");
+
+            let uses: Vec<(&str, Box<dyn Fn(&str) + '_>)> = vec![
+                ("a page", Box::new(|k| drop(page_of(k, None)))),
+                ("a new row", Box::new(|k| drop(push_crew_note(k, "메모")))),
+                ("a change", Box::new(|k| set_text(k, &ids[1], "고침"))),
+            ];
+            for (what, used) in uses {
+                // Read in now, and nobody at it since.
+                page_of(&key, None);
+                rest();
+                used(&key);
+                assert_eq!(park(&key, idle), Err(Busy::Recent), "{what}");
+                flush();
+                rest();
+                assert_eq!(park(&key, idle), Ok(()), "{what}");
+            }
+
+            // A turn that ends: its reply is read soon.
+            begin_turn(&key);
+            on_assistant_delta(&key, "답");
+            rest();
+            end_turn(&key);
+            flush();
+            assert_eq!(park(&key, idle), Err(Busy::Recent), "a turn that ended");
+            drop_agent(&key);
+        });
+    }
+
+    /// `park_idle` counts what it parked, not a chat parked by another
+    /// caller between its look and its park. The read back in is counted.
+    #[test]
+    fn park_idle_counts_only_what_it_parked() {
+        crate::paths::testing::with_home("park-count", || {
+            let (first, _) = resting_chat("parkcount", 2);
+            let (second, _) = resting_chat("parkcount", 2);
+            let ours = |key: &str| key == first || key == second;
+            // `first` is parked by somebody else as this round comes to it.
+            let parked = park_idle(Duration::ZERO, |key| {
+                if key == first {
+                    park(key, Duration::ZERO).unwrap();
+                }
+                ours(key)
+            });
+            assert_eq!(parked, 1);
+            assert_eq!((slot_of(&first), slot_of(&second)), (PARKED, PARKED));
+            assert_eq!(park_idle(Duration::ZERO, ours), 0);
+
+            let before = reloads();
+            page_of(&first, None);
+            assert!(reloads() > before);
+            assert_eq!(store::reloads_of(&first), 1);
+            let (loaded, held) = chat_counts();
+            assert!(loaded >= 1 && held >= 1, "{loaded} in memory, {held} parked");
+            drop_agent(&first);
+            drop_agent(&second);
         });
     }
 
@@ -5449,8 +5544,10 @@ mod tests {
     /// What parking saves: every chat file in `CREW_BENCH_TRANSCRIPTS` (a copy
     /// of a real `transcripts` folder, never the live one), or eight made-up
     /// chats of 10,000 rows, loaded, then parked, with the process's resident
-    /// size after each. Run with `CREW_BENCH_TRANSCRIPTS=<copy> cargo test
-    /// --release park_memory_bench -- --ignored --nocapture`.
+    /// size and, on macOS, its footprint after each. Freed pages macOS has not
+    /// taken back yet stay in the resident size; the footprint leaves them
+    /// out. Run with `CREW_BENCH_TRANSCRIPTS=<copy> cargo test --release
+    /// park_memory_bench -- --ignored --nocapture`.
     #[test]
     #[ignore]
     fn park_memory_bench() {
@@ -5460,6 +5557,20 @@ mod tests {
                 .output()
                 .unwrap();
             String::from_utf8_lossy(&out.stdout).trim().parse::<f64>().unwrap_or(0.0) / 1024.0
+        }
+        /// macOS's `footprint` of this process, as it says it ("77 MB").
+        fn footprint() -> String {
+            std::process::Command::new("footprint")
+                .arg(std::process::id().to_string())
+                .output()
+                .ok()
+                .and_then(|out| {
+                    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+                    let at = text.find("Footprint:")?;
+                    let size = text[at + "Footprint:".len()..].split('(').next()?.trim().to_string();
+                    Some(size)
+                })
+                .unwrap_or_else(|| "?".into())
         }
         crate::paths::testing::with_home("pmbench", || {
             let before = rss_mb();
@@ -5484,12 +5595,14 @@ mod tests {
             };
             let bytes: u64 = keys.iter().map(|k| fs::metadata(paths::transcript_path(k)).unwrap().len()).sum();
             let loaded = rss_mb();
+            let loaded_fp = footprint();
             let started = Instant::now();
             let parked = keys.iter().filter(|k| park(k, Duration::ZERO).is_ok()).count();
             let took = started.elapsed();
             let after = rss_mb();
+            let after_fp = footprint();
             eprintln!(
-                "park bench: {} chats, {:.1} MB of files; RSS {before:.0} MB before, {loaded:.0} MB loaded, {after:.0} MB after parking {parked} in {took:?}",
+                "park bench: {} chats, {:.1} MB of files; RSS {before:.0} MB before, {loaded:.0} MB loaded, {after:.0} MB after parking {parked} in {took:?}; footprint {loaded_fp} loaded, {after_fp} parked",
                 keys.len(),
                 bytes as f64 / 1e6,
             );
