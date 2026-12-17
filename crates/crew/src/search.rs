@@ -138,12 +138,13 @@ fn matches_q(q: &str, fields: &[&str]) -> bool {
     fields.iter().any(|f| f.to_lowercase().contains(q))
 }
 
-/// Whether `search` would take `m` for `query`, before the bot it is in and
-/// the cap are looked at: a caller that goes over every chat keeps only
-/// these rather than every row.
-pub fn message_hit(query: &str, m: &SearchMessage<'_>) -> bool {
+/// Whether `search` would take a message for `query`, before the bot it is
+/// in and the cap are looked at: a caller that goes over every chat keeps
+/// only these rather than every row. The query is made ready once, not
+/// again for every row.
+pub fn message_hit(query: &str) -> impl Fn(&SearchMessage<'_>) -> bool {
     let q = query.trim().to_lowercase();
-    !q.is_empty() && message_matches(&q, m)
+    move |m| !q.is_empty() && message_matches(&q, m)
 }
 
 fn message_matches(q: &str, m: &SearchMessage<'_>) -> bool {

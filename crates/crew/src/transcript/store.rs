@@ -9,7 +9,9 @@
 //! A chat in the map is loaded, with all its rows, or parked: its rows are on
 //! disk alone, and the map keeps what the roster and the card lookups ask for
 //! (`Parked`). A change to a parked chat reads it back in first, as for a chat
-//! not in the map; a look at its rows reads the file and leaves it parked.
+//! not in the map; a look at its rows reads the file and leaves it parked. A
+//! parked chat whose file cannot be read stays parked, and the change is
+//! dropped (`reach`): its file is the one copy of its rows.
 //!
 //! A chat's file is only read through `settle`, with `DISK` held: a tail save
 //! the last run did not finish, kept in `<chat>.jsonl.redo`, is finished
@@ -27,9 +29,9 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::{
-    disk, flush_locked, forget_dirty, is_dirty, now_ms, parse_rows, persist, persist_path,
-    read_held, redo_path, rows_in, settle, stamp_of, summarize, waits_on_user_row, write_rows,
-    Disk, DiskGuard, Rows, Stamp, Summary,
+    disk, flush_locked, forget_dirty, is_dirty, mark_dirty, now_ms, parse_rows, persist,
+    persist_path, read_held, redo_path, rows_in, settle, stamp_of, summarize, waits_on_user_row,
+    write_rows, Disk, DiskGuard, Rows, Stamp, Summary,
 };
 use crate::protocol::ChatMessage;
 
@@ -146,8 +148,9 @@ pub(super) struct Parked {
     /// lookups that go over all chats.
     card_ids: Vec<String>,
     pub(super) sealed_result: Option<(String, String)>,
-    /// The file as the park left it. None once a read finished a save on it
-    /// or could not read it: the next read-in takes a new `rev`.
+    /// The file as the park left it. None when its lines are not the rows
+    /// (`Disk::masked`), or once a read finished a save on it or could not
+    /// read it: the next read-in takes a new `rev`.
     stamp: Option<Stamp>,
     /// When it was last touched while loaded.
     #[allow(dead_code)] // For stage 5, which parks the longest-idle first.
@@ -215,14 +218,31 @@ impl Drop for Inside {
     }
 }
 
+/// `key`'s chat as `read_in` read it from its file.
+struct ReadBack {
+    chat: AgentChat,
+    /// Its file is behind it, and it is written whole once it is in
+    /// (`ReadIn::unsaved`).
+    unsaved: bool,
+    /// A parked chat whose file is not the one the park left: it takes a
+    /// new `rev`.
+    anew: bool,
+}
+
 /// `key`'s chat read from `path`, with `DISK` held. A parked one comes back
 /// with its turn count and last result, and with its `rev` and summary when
 /// the file is the one the park left: the same stamp, the same row count,
 /// and no save finished on it since.
-fn read_in(held: &DiskGuard, key: &str, path: &Path, parked: Option<Parked>) -> AgentChat {
-    let read = read_held(held, key, path);
+///
+/// `Err`: the file is there and could not be read. What becomes of the chat
+/// is the caller's to say: one in the map is left as it is, and one that is
+/// not is put in `unread`.
+#[cfg_attr(not(test), allow(unused_variables))] // `key` counts reloads in tests.
+fn read_in(held: &DiskGuard, key: &str, path: &Path, parked: Option<Parked>) -> std::io::Result<ReadBack> {
+    let read = read_held(held, path)?;
+    let unsaved = read.unsaved;
     let Some(parked) = parked else {
-        return AgentChat::of(Rows::new(read.rows), read.disk);
+        return Ok(ReadBack { chat: AgentChat::of(Rows::new(read.rows), read.disk), unsaved, anew: false });
     };
     #[cfg(test)]
     {
@@ -232,9 +252,8 @@ fn read_in(held: &DiskGuard, key: &str, path: &Path, parked: Option<Parked>) -> 
         && read.stamp.is_some()
         && read.stamp == parked.stamp
         && read.rows.len() == parked.rows;
-    if !same && parked.stamp.is_some() {
-        eprintln!("[crew] {key}: its file changed while it was parked; read anew");
-    }
+    // Said once it is in (`put_in`): a chat whose file is gone stays parked.
+    let anew = !same && parked.stamp.is_some();
     let rows = if same { Rows::at(read.rows, parked.rev) } else { Rows::new(read.rows) };
     let mut chat = AgentChat::of(rows, read.disk);
     chat.turn_gen = parked.turn_gen;
@@ -243,23 +262,89 @@ fn read_in(held: &DiskGuard, key: &str, path: &Path, parked: Option<Parked>) -> 
         let [ko, en] = parked.summary;
         chat.summary = Some(if crate::paths::locale() == "en" { en } else { ko });
     }
-    chat
+    Ok(ReadBack { chat, unsaved, anew })
 }
 
-/// `key`'s chat, read from its file first when it is not in memory, or empty
-/// when there is no file. `make`: put an empty chat in when there is no
-/// file; without it there is nothing to give. `wake`: read a parked chat back
-/// in; without it a parked chat is left as it is, and there is nothing to give.
-fn reach<R>(key: &str, make: bool, wake: bool, f: impl FnOnce(&mut AgentChat) -> R) -> Option<R> {
+/// The chat for a file that is there and could not be read, when the map
+/// holds no other copy of it: empty, and never saved this run
+/// (`Disk::unread`). Its few rows saved over the file would lose the
+/// conversation; losing this run's rows is the lesser harm.
+fn unread(path: &Path, err: &std::io::Error) -> ReadBack {
+    eprintln!("[crew] could not read {}: {err}; its chat is not saved this run", path.display());
+    let disk = Disk { unread: true, ..Disk::default() };
+    ReadBack { chat: AgentChat::of(Rows::default(), disk), unsaved: false, anew: false }
+}
+
+/// `back` in the map as `key`'s chat, with `DISK` held. One whose file is
+/// behind it goes on the dirty list now, and only once it is in: a chat
+/// left out of the map is never on it.
+fn put_in<'m>(map: &'m mut HashMap<String, Slot>, key: &str, back: ReadBack, path: &Path) -> &'m mut AgentChat {
+    if back.anew {
+        eprintln!("[crew] {key}: its file changed while it was parked; read anew");
+    }
+    map.insert(key.to_string(), Slot::Loaded(back.chat));
+    if back.unsaved {
+        mark_dirty(key, path);
+    }
+    map.get_mut(key).and_then(Slot::loaded).expect("just put in")
+}
+
+/// `key`'s chat, if parked, takes a new `rev` when it is next read in: its
+/// file may not be the one the park left. Whether it had a stamp to forget.
+fn forget_stamp(map: &mut HashMap<String, Slot>, key: &str) -> bool {
+    match map.get_mut(key) {
+        Some(Slot::Parked(parked)) => parked.stamp.take().is_some(),
+        _ => false,
+    }
+}
+
+/// What a use of a chat asks `reach` for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Need {
+    /// To change it, and to start it: an empty chat is put in when there is
+    /// no file.
+    Make,
+    /// To change the rows it has: nothing is put in when it has none.
+    Rows,
+    /// Only that a chat with a file is in the map. One there is left as it
+    /// is, a parked one too, and not counted as touched.
+    Present,
+}
+
+/// What `reach` came to.
+enum Reach<R, F> {
+    /// The closure ran on the chat.
+    Done(R),
+    /// No chat to give: no file and none to make, or a parked one left as
+    /// it is (`Need::Present`).
+    Nothing,
+    /// A parked chat whose file could not be read. It stays parked, the
+    /// closure did not run, and here it is back.
+    Unreadable(F),
+}
+
+/// `f` on a chat that `reach` found loaded.
+fn reached<R>(chat: &mut AgentChat, need: Need, f: impl FnOnce(&mut AgentChat) -> R) -> R {
+    if need != Need::Present {
+        chat.touched = Instant::now();
+    }
+    f(chat)
+}
+
+/// `key`'s chat, read from its file first when it is not in memory, or
+/// empty when there is no file and `need` is `Make`.
+///
+/// A parked chat whose file cannot be read stays parked: putting the empty
+/// chat of a file not read over it would leave its rows nowhere but in the
+/// file, and none of this run's saved after them. A chat not in the map
+/// whose file cannot be read is put in empty and never saved (`unread`).
+fn reach<R, F: FnOnce(&mut AgentChat) -> R>(key: &str, need: Need, f: F) -> Reach<R, F> {
     let _inside = Inside::enter();
     {
         let mut map = chats();
         match map.get_mut(key) {
-            Some(Slot::Loaded(chat)) => {
-                chat.touched = Instant::now();
-                return Some(f(chat));
-            }
-            Some(Slot::Parked(_)) if !wake => return None,
+            Some(Slot::Loaded(chat)) => return Reach::Done(reached(chat, need, f)),
+            Some(Slot::Parked(_)) if need == Need::Present => return Reach::Nothing,
             _ => {}
         }
     }
@@ -270,44 +355,101 @@ fn reach<R>(key: &str, make: bool, wake: bool, f: impl FnOnce(&mut AgentChat) ->
             // Loaded meanwhile: that one.
             Some(Slot::Loaded(chat)) => {
                 drop(held);
-                chat.touched = Instant::now();
-                return Some(f(chat));
+                return Reach::Done(reached(chat, need, f));
             }
-            Some(Slot::Parked(_)) if !wake => return None,
+            Some(Slot::Parked(_)) if need == Need::Present => return Reach::Nothing,
             Some(Slot::Parked(parked)) => Some(parked.clone()),
             None => None,
         }
     };
+    let was_parked = parked.is_some();
+    let path = persist_path(key);
     // Read and parsed with only DISK held: the roster and every other chat
     // go on. Held until the chat is in, so nobody reads it in twice, and a
     // parked one stays as it was meanwhile.
-    let chat = read_in(&held, key, &persist_path(key), parked);
-    // A save that could not be finished has rows and no layout: it is a chat.
-    if !chat.disk.known && chat.messages.is_empty() && !make {
-        return None;
+    let back = match read_in(&held, key, &path, parked) {
+        Ok(back) => back,
+        Err(err) if was_parked => {
+            eprintln!("[crew] could not read {}: {err}; its chat stays parked", path.display());
+            forget_stamp(&mut chats(), key);
+            return Reach::Unreadable(f);
+        }
+        Err(err) => unread(&path, &err),
+    };
+    // No file, or one that could not be read. A save that could not be
+    // finished has rows and no layout: it is a chat.
+    if !back.chat.disk.known && back.chat.messages.is_empty() && need != Need::Make {
+        // A parked one stays parked, its file gone or not as the park left it.
+        forget_stamp(&mut chats(), key);
+        return Reach::Nothing;
     }
     let mut map = chats();
-    map.insert(key.to_string(), Slot::Loaded(chat));
+    let chat = put_in(&mut map, key, back, &path);
     drop(held);
-    let chat = map.get_mut(key).and_then(Slot::loaded).expect("just put in");
-    Some(f(chat))
+    Reach::Done(f(chat))
 }
+
+/// How many times a change reads a parked chat's file before it gives up,
+/// and how long it waits after the first try, longer after each: a file
+/// that could not be opened (too many files open) often can be a moment on.
+const READ_TRIES: u32 = 3;
+const READ_WAIT: Duration = Duration::from_millis(50);
 
 /// For a change that may start the chat: a new row, a turn, a card.
-pub(super) fn with_loaded<R>(key: &str, f: impl FnOnce(&mut AgentChat) -> R) -> R {
-    reach(key, true, true, f).expect("made when missing")
+///
+/// None when the chat is parked and its file cannot be read, a few tries
+/// on: the change is dropped, and said loudly. It stays parked, and its
+/// file keeps the rows it had, where an empty chat put in its place would
+/// have saved none of this run's.
+pub(super) fn with_loaded<R>(key: &str, f: impl FnOnce(&mut AgentChat) -> R) -> Option<R> {
+    let mut f = f;
+    for tried in 1..=READ_TRIES {
+        match reach(key, Need::Make, f) {
+            Reach::Done(out) => return Some(out),
+            Reach::Nothing => unreachable!("an empty chat is made when there is none"),
+            Reach::Unreadable(back) => f = back,
+        }
+        if tried < READ_TRIES {
+            std::thread::sleep(READ_WAIT * tried);
+        }
+    }
+    eprintln!("[crew] {key}: its file could not be read {READ_TRIES} times; a change to its chat was dropped");
+    None
 }
 
-/// For a change to rows already there: None when the chat has no rows,
-/// neither in memory nor on disk, and then nothing is put in.
+/// A parked chat whose file could not be read (`try_existing`). It stays
+/// parked, and what was asked of it was not done.
+pub(super) struct Unreadable;
+
+/// For a change to rows already there, or a page of them: `Ok(None)` when
+/// the chat has no rows, neither in memory nor on disk, and then nothing is
+/// put in. `Unreadable` for a parked chat whose file could not be read.
+pub(super) fn try_existing<R>(key: &str, f: impl FnOnce(&mut AgentChat) -> R) -> Result<Option<R>, Unreadable> {
+    match reach(key, Need::Rows, f) {
+        Reach::Done(out) => Ok(Some(out)),
+        Reach::Nothing => Ok(None),
+        Reach::Unreadable(_) => Err(Unreadable),
+    }
+}
+
+/// `try_existing`, with a parked chat whose file could not be read taken as
+/// one with no rows: the change is not made, and it stays parked.
 pub(super) fn with_existing<R>(key: &str, f: impl FnOnce(&mut AgentChat) -> R) -> Option<R> {
-    reach(key, false, true, f)
+    try_existing(key, f).ok().flatten()
 }
 
 /// Load `key`'s chat if it is not in the map and has a file. One already
-/// there, parked too, is kept as it is.
+/// there is kept as it is, a parked one too, and is not counted as touched:
+/// a remote's chat is asked for on every frame it sends, and would never
+/// park.
 pub(super) fn ensure_loaded(key: &str) {
-    reach(key, false, false, |_| ());
+    reach(key, Need::Present, |_| ());
+}
+
+/// The keys of every chat in the map, loaded or parked.
+pub(super) fn keys() -> Vec<String> {
+    let _inside = Inside::enter();
+    chats().keys().cloned().collect()
 }
 
 /// `key`'s rows for a look: `mem` over the chat in memory, under the lock,
@@ -337,13 +479,9 @@ fn look<R>(key: &str, absent: bool, mem: impl FnOnce(&[ChatMessage]) -> R) -> Re
     // never read half done, and one cut short is finished first.
     let settled = settle(&held, &persist_path(key));
     let recovered = settled.as_ref().is_ok_and(|s| s.recovered);
-    if recovered || settled.is_err() {
-        // Not the file the park left: the next read-in takes a new rev.
-        if let Some(Slot::Parked(parked)) = chats().get_mut(key) {
-            if parked.stamp.take().is_some() && recovered {
-                eprintln!("[crew] {key}: a save cut short was finished on its file while it was parked");
-            }
-        }
+    // Not the file the park left, or maybe not: the next read-in takes a new rev.
+    if (recovered || settled.is_err()) && forget_stamp(&mut chats(), key) && recovered {
+        eprintln!("[crew] {key}: a save cut short was finished on its file while it was parked");
     }
     drop(held);
     Err(settled.ok().map(|s| s.bytes))
@@ -449,19 +587,29 @@ pub(super) fn loaded_keys() -> Vec<String> {
 
 /// `key`'s chat read again from `path`, after what memory has not saved yet
 /// is written. A parked chat is read in as a change reads it in, and keeps
-/// its turn count.
+/// its turn count. When the file cannot be read, a chat in the map is left
+/// as it is, loaded or parked (`reach`).
 pub(super) fn load(key: &str, path: &Path) {
     // Not from a closure: `flush_locked` below reaches the store itself.
     drop(Inside::enter());
     let held = disk();
     flush_locked(&held, key);
     let _inside = Inside::enter();
-    let parked = match chats().get(key) {
-        Some(Slot::Parked(parked)) => Some(parked.clone()),
-        _ => None,
+    let (there, parked) = match chats().get(key) {
+        Some(Slot::Parked(parked)) => (true, Some(parked.clone())),
+        Some(Slot::Loaded(_)) => (true, None),
+        None => (false, None),
     };
-    let chat = read_in(&held, key, path, parked);
-    chats().insert(key.to_string(), Slot::Loaded(chat));
+    let back = match read_in(&held, key, path, parked) {
+        Ok(back) => back,
+        Err(err) if there => {
+            eprintln!("[crew] could not read {}: {err}; its chat is left as it was", path.display());
+            forget_stamp(&mut chats(), key);
+            return;
+        }
+        Err(err) => unread(path, &err),
+    };
+    put_in(&mut chats(), key, back, path);
 }
 
 /// The chat leaves the map and stays on disk. One not in memory is left as
@@ -605,6 +753,10 @@ pub(super) fn park(key: &str, idle: Duration) -> Result<(), Busy> {
         if !fits {
             return Err(Busy::Unsettled);
         }
+        // A save hid a secret in it: the file is not these rows, and the
+        // read-in that finds it takes a new rev, so a window that holds the
+        // value is sent the rows again.
+        let stamp = if layout.masked { None } else { stamp };
         let parked = Parked::of(chat, stamp);
         std::mem::replace(slot, Slot::Parked(parked))
     };

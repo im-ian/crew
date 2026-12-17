@@ -5425,9 +5425,10 @@ fn search_corpus(query: &str) -> Vec<crate::search::SearchHit> {
     }
     // Only the rows that match are kept: a parked chat is read from its
     // file, and a copy of every row would bring them all back at once.
+    let hit = crate::search::message_hit(query);
     let mut stored: Vec<(String, ChatMessage)> = Vec::new();
     crate::transcript::for_each_message(|scope, m| {
-        if crate::search::message_hit(query, &as_found(scope, m)) {
+        if hit(&as_found(scope, m)) {
             stored.push((scope.to_string(), m.clone()));
         }
     });
@@ -7700,26 +7701,28 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             need,
             since_ts,
             rev,
-        } => match known_chat(&agent) {
-            Ok(()) => {
-                let page = crate::transcript::messages_page(
-                    &agent,
-                    start,
-                    end,
-                    tail,
-                    need.as_deref(),
-                    since_ts,
-                    rev.as_deref(),
-                );
-                vec![Event::MessagesPage {
-                    agent,
-                    messages: page.messages,
-                    start: page.start,
-                    total: page.total,
-                    rev: page.rev,
-                    unchanged: page.unchanged,
-                }]
-            }
+        } => match known_chat(&agent).and_then(|()| {
+            // A parked chat whose file could not be read is an error, so the
+            // window keeps what it shows rather than an empty chat.
+            crate::transcript::messages_page(
+                &agent,
+                start,
+                end,
+                tail,
+                need.as_deref(),
+                since_ts,
+                rev.as_deref(),
+            )
+            .map_err(anyhow::Error::msg)
+        }) {
+            Ok(page) => vec![Event::MessagesPage {
+                agent,
+                messages: page.messages,
+                start: page.start,
+                total: page.total,
+                rev: page.rev,
+                unchanged: page.unchanged,
+            }],
             Err(err) => vec![Event::Error {
                 message: err.to_string(),
             }],

@@ -178,11 +178,16 @@ struct Disk {
     /// open files): the chat in memory is not the conversation, and saving
     /// it would put its few rows over the file. It is never saved.
     unread: bool,
+    /// A line in the file is not its row as memory holds it: a save masked
+    /// a live secret in it, or cleared a value typed into a secret field
+    /// (`stored_lines`). Read back, the file gives other rows. Only a whole
+    /// save that hides nothing, or a read, clears it.
+    masked: bool,
 }
 
 impl Disk {
     fn of(starts: Vec<u64>, end: u64, clean_end: bool) -> Self {
-        Self { known: true, starts, end, clean_end, unread: false }
+        Self { known: true, starts, end, clean_end, unread: false, masked: false }
     }
 }
 
@@ -301,33 +306,36 @@ struct ReadIn {
     disk: Disk,
     stamp: Option<Stamp>,
     recovered: bool,
+    /// A save cut short could not be finished: `rows` are what it meant to
+    /// leave and the file is behind them. Once the chat is in the map it goes
+    /// on the dirty list, and is written whole before anything else goes
+    /// over the `.redo` (`store::put_in`).
+    unsaved: bool,
 }
 
 /// A chat's file read as a load reads it (`settle`), with where each row's
-/// line starts. No file: no rows, and no layout.
-fn read_held(held: &DiskGuard, key: &str, path: &Path) -> ReadIn {
+/// line starts. No file: no rows, and no layout. A file that is there and
+/// could not be read is an error, and what becomes of its chat is the
+/// caller's to say (`store::read_in`).
+fn read_held(held: &DiskGuard, path: &Path) -> std::io::Result<ReadIn> {
     match settle(held, path) {
         Ok(settled) if settled.unsaved => {
-            // Written whole before anything else goes over the `.redo`.
             let (rows, _) = parse_rows(&settled.bytes);
-            if let Ok(mut set) = dirty().0.lock() {
-                set.insert(key.to_string(), path.to_path_buf());
-            }
-            ReadIn { rows, disk: Disk::default(), stamp: None, recovered: true }
+            Ok(ReadIn { rows, disk: Disk::default(), stamp: None, recovered: true, unsaved: true })
         }
         Ok(settled) => {
             let (rows, disk) = parse_rows(&settled.bytes);
-            ReadIn { rows, disk, stamp: settled.stamp, recovered: settled.recovered }
+            Ok(ReadIn { rows, disk, stamp: settled.stamp, recovered: settled.recovered, unsaved: false })
         }
         // No file yet: the first save writes it whole.
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            ReadIn { rows: Vec::new(), disk: Disk::default(), stamp: None, recovered: false }
-        }
-        Err(err) => {
-            eprintln!("[crew] could not read {}: {err}; its chat is not saved this run", path.display());
-            let disk = Disk { unread: true, ..Disk::default() };
-            ReadIn { rows: Vec::new(), disk, stamp: None, recovered: true }
-        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(ReadIn {
+            rows: Vec::new(),
+            disk: Disk::default(),
+            stamp: None,
+            recovered: false,
+            unsaved: false,
+        }),
+        Err(err) => Err(err),
     }
 }
 
@@ -408,7 +416,8 @@ pub fn copy_chat(src: &str, dst: &str) {
     if rows.is_empty() {
         return;
     }
-    // A bot that has not written yet may have no chat open.
+    // A bot that has not written yet may have no chat open. One whose file
+    // could not be read gets no copy (`store::with_loaded` says so).
     store::with_loaded(dst, |chat| {
         // Older than anything the copy has said: they go first.
         let mut all = rows;
@@ -505,6 +514,10 @@ fn rev_token(rev: u64) -> String {
 /// A window polls the end of the chat it shows several times a second while
 /// its bot works. When `known` names the rows as they are, the answer says so
 /// and copies none of them: the same 200 rows went to it again and again.
+///
+/// `Err` for a parked chat whose file could not be read: it stays parked,
+/// and the window keeps the rows it shows rather than being told the chat is
+/// empty. The next poll reads it again.
 pub fn messages_page(
     agent: &str,
     start: Option<usize>,
@@ -513,9 +526,9 @@ pub fn messages_page(
     need: Option<&str>,
     since_ts: Option<u64>,
     known: Option<&str>,
-) -> Page {
+) -> Result<Page, String> {
     // The window keeps polling the chat it shows: that one is read in.
-    store::with_existing(agent, |chat| {
+    let page = store::try_existing(agent, |chat| {
         let rows = &chat.messages;
         let rev = rev_token(rows.rev);
         if known == Some(rev.as_str()) {
@@ -530,8 +543,11 @@ pub fn messages_page(
             rev,
             unchanged: false,
         }
-    })
-    .unwrap_or_default()
+    });
+    match page {
+        Ok(page) => Ok(page.unwrap_or_default()),
+        Err(store::Unreadable) => Err(format!("could not read {agent}'s chat from its file; try again")),
+    }
 }
 
 /// What `pick` takes from the newest row it takes anything from, looked for
@@ -730,7 +746,7 @@ pub fn set_peer(agent: &str, peer: Option<String>) -> Option<String> {
     if peer.is_none() && store::is_parked(agent) {
         return None;
     }
-    store::with_loaded(agent, |chat| std::mem::replace(&mut chat.peer, peer))
+    store::with_loaded(agent, |chat| std::mem::replace(&mut chat.peer, peer)).flatten()
 }
 
 pub fn preview(agent: &str) -> Option<String> {
@@ -1386,7 +1402,7 @@ fn push_in_turn(
         mention: false,
         answer: false,
     };
-    store::with_loaded(agent, |chat| {
+    let kept = store::with_loaded(agent, |chat| {
         let call_id = call_id.filter(|id| !id.is_empty());
         let known = call_id
             .and_then(|id| chat.tool_ids.get(id).cloned())
@@ -1416,7 +1432,11 @@ fn push_in_turn(
         }
         persist(agent, chat);
     });
-    emit(agent, msg.clone());
+    // Dropped with its chat's file unreadable: no window is shown a row
+    // that is nowhere.
+    if kept.is_some() {
+        emit(agent, msg.clone());
+    }
     msg
 }
 
@@ -1689,7 +1709,10 @@ pub fn attach_choice(agent: &str, call_id: Option<&str>, mut card: ChoiceCard) -
         };
         persist(agent, chat);
         (out, true)
-    });
+    })
+    // Its chat's file could not be read: a row with no card, which the
+    // asker takes for a card that did not open.
+    .unwrap_or_else(|| (new_row(Role::Assistant, agent, "", None, None), false));
     if send {
         emit(agent, msg.clone());
     }
@@ -1755,7 +1778,10 @@ pub fn attach_secret(agent: &str, mut card: crate::protocol::SecretCard) -> Chat
         };
         persist(agent, chat);
         (out, true)
-    });
+    })
+    // Its chat's file could not be read: a row with no card, which the
+    // asker takes for a card that did not open.
+    .unwrap_or_else(|| (new_row(Role::Assistant, agent, "", None, None), false));
     if send {
         emit(agent, msg.clone());
     }
@@ -1767,28 +1793,17 @@ pub fn attach_secret(agent: &str, mut card: crate::protocol::SecretCard) -> Chat
 pub fn push_secret_event(agent: &str, event: crate::protocol::SecretEvent) -> ChatMessage {
     let what = event.site.clone().unwrap_or_else(|| event.names.join(", "));
     let text = format!("🔒 {what} · {}", event.kind);
-    let msg = store::with_loaded(agent, |chat| {
-        let m = ChatMessage {
-            id: new_id(),
-            role: Role::System,
-            from: "crew".into(),
-            text,
-            ts: now_ms(),
-            queued: false,
-            peer: chat.peer.clone(),
-            kind: None,
-            approval: None,
-            choice: None,
-            secret: None,
-            secret_event: Some(event),
-            mention: false,
-            answer: false,
-        };
-        chat.messages.push(m.clone());
+    let mut msg = new_row(Role::System, "crew", &text, None, None);
+    msg.secret_event = Some(event);
+    let kept = store::with_loaded(agent, |chat| {
+        msg.peer = chat.peer.clone();
+        chat.messages.push(msg.clone());
         persist(agent, chat);
-        m
     });
-    emit(agent, msg.clone());
+    // Dropped with its chat's file unreadable: not shown either.
+    if kept.is_some() {
+        emit(agent, msg.clone());
+    }
     msg
 }
 
@@ -2002,6 +2017,20 @@ pub fn for_each_message(f: impl FnMut(&str, &ChatMessage)) {
     store::for_each_message(f);
 }
 
+/// `f` over every row of every chat in memory, one chat at a time. A parked
+/// chat is neither gone over nor read: for what only a chat that may be at
+/// work holds, a card waiting on the user (it would not have parked).
+pub fn for_each_loaded_message(mut f: impl FnMut(&str, &ChatMessage)) {
+    for key in store::loaded_keys() {
+        store::with_resident(&key, |chat| chat.messages.iter().for_each(|m| f(&key, m)));
+    }
+}
+
+/// The keys of the chats the daemon holds, loaded or parked.
+pub fn held_keys() -> std::collections::HashSet<String> {
+    store::keys().into_iter().collect()
+}
+
 pub fn push_routine(agent: &str, name: &str, text: &str) -> ChatMessage {
     push_role(
         agent,
@@ -2127,6 +2156,11 @@ fn commit_row_as(agent: &str, mut msg: ChatMessage, expect: bool, given_id: bool
         persist(agent, chat);
         sealed
     });
+    // Dropped with its chat's file unreadable: no window is shown a row
+    // that is nowhere.
+    let Some(sealed) = sealed else {
+        return msg;
+    };
     if let Some(sealed) = sealed {
         emit_sealed(agent, sealed);
     }
@@ -2225,6 +2259,9 @@ pub fn begin_turn(agent: &str) -> u64 {
         chat.last_byte = Instant::now();
         chat.turn_gen
     })
+    // Its chat's file could not be read, and the turn has no chat to go in.
+    // A turn that begins counts from 1, so ending this one closes no other.
+    .unwrap_or_default()
 }
 
 pub fn end_turn(agent: &str) {
@@ -2662,13 +2699,14 @@ fn redact_secrets(m: &mut ChatMessage) {
     }
 }
 
-fn stored_line(m: &ChatMessage, masking: bool) -> serde_json::Result<String> {
+/// `m` as a line of its file, and whether a live secret in it was masked.
+fn stored_line(m: &ChatMessage, masking: bool) -> serde_json::Result<(String, bool)> {
     if !masking {
-        return serde_json::to_string(m);
+        return serde_json::to_string(m).map(|line| (line, false));
     }
     let mut v = serde_json::to_value(m)?;
-    crate::secrets::redact_json(&mut v);
-    serde_json::to_string(&v)
+    let hid = crate::secrets::redact_json(&mut v);
+    serde_json::to_string(&v).map(|line| (line, hid))
 }
 
 /// Chats whose file is behind their rows, each with the file it goes to,
@@ -2798,8 +2836,9 @@ fn flush_locked(_held: &DiskGuard, key: &str) {
             Some(Save::Tail { from, at, newline, rows: chat.messages.list[from..].to_vec() })
         }
     });
-    // A change reads a parked chat back in first, and `park` takes only a
-    // chat with nothing left to save: a parked one is never on the list.
+    // A change reads a parked chat back in first, `park` takes only a chat
+    // with nothing left to save, and a read puts a chat on the list only
+    // once it is in (`store::put_in`): a parked one is never on it.
     debug_assert!(save.is_some() || !store::is_parked(key), "{key} was parked with a save to make");
     let Some(save) = save.flatten() else { return };
     let (from, written) = match save {
@@ -2808,11 +2847,14 @@ fn flush_locked(_held: &DiskGuard, key: &str) {
     };
     let saved = written.is_some();
     let kept = store::with_resident(key, |chat| match written {
-        Some((starts, end)) => {
+        Some(written) => {
             let mut layout = std::mem::take(&mut chat.disk);
+            // A tail save leaves the lines above it as they were, a masked
+            // one too.
+            let masked = written.masked || (from > 0 && layout.masked);
             layout.starts.truncate(from);
-            layout.starts.extend(starts);
-            chat.disk = Disk::of(layout.starts, end, true);
+            layout.starts.extend(written.starts);
+            chat.disk = Disk { masked, ..Disk::of(layout.starts, written.end, true) };
         }
         None => {
             // Not saved: the next save writes it all again.
@@ -2834,34 +2876,62 @@ fn forget_dirty(key: &str) {
     }
 }
 
+/// `key`'s file, at `path`, is behind its rows, which are in the map: the
+/// next save writes them.
+fn mark_dirty(key: &str, path: &Path) {
+    if let Ok(mut set) = dirty().0.lock() {
+        set.insert(key.to_string(), path.to_path_buf());
+    }
+}
+
 /// `key`'s file is behind its rows: a save is asked for and not made yet.
 fn is_dirty(key: &str) -> bool {
     dirty().0.lock().map_or(true, |set| set.contains_key(key))
 }
 
+/// Rows as a file's lines (`stored_lines`).
+struct Lines {
+    text: String,
+    /// Where each row's line starts.
+    starts: Vec<u64>,
+    /// A line is not its row as memory holds it (`Disk::masked`).
+    masked: bool,
+}
+
+/// What a save wrote: where each row's line starts, where the file ends,
+/// and whether a line is not its row as memory holds it (`Disk::masked`).
+struct Written {
+    starts: Vec<u64>,
+    end: u64,
+    masked: bool,
+}
+
 /// `rows` as the file's lines, from byte `base`, with where each one starts.
 /// Values of live secrets never reach the disk (docs/design/secrets.md).
-fn stored_lines(rows: &[ChatMessage], base: u64) -> (String, Vec<u64>) {
+fn stored_lines(rows: &[ChatMessage], base: u64) -> Lines {
     let mut out = String::new();
     let mut starts = Vec::with_capacity(rows.len());
+    let mut masked = false;
     let masking = crate::secrets::active();
     for m in rows {
         // Only a card with an answer typed into a secret field is copied to
         // clear it.
-        let line = if holds_secret(m) {
+        let cleared = holds_secret(m);
+        let line = if cleared {
             let mut stored = m.clone();
             redact_secrets(&mut stored);
             stored_line(&stored, masking)
         } else {
             stored_line(m, masking)
         };
-        if let Ok(line) = line {
+        if let Ok((line, hid)) = line {
+            masked |= cleared || hid;
             starts.push(base + out.len() as u64);
             out.push_str(&line);
             out.push('\n');
         }
     }
-    (out, starts)
+    Lines { text: out, starts, masked }
 }
 
 fn holds_secret(m: &ChatMessage) -> bool {
@@ -2874,7 +2944,7 @@ fn holds_secret(m: &ChatMessage) -> bool {
 
 /// The whole file at once, through a temporary file, so a reader or a crash
 /// never finds half of it. Where each row starts, and the end, once written.
-fn write_rows(path: &Path, rows: &[ChatMessage]) -> Option<(Vec<u64>, u64)> {
+fn write_rows(path: &Path, rows: &[ChatMessage]) -> Option<Written> {
     #[cfg(test)]
     if save_fails(path) {
         return None;
@@ -2882,7 +2952,7 @@ fn write_rows(path: &Path, rows: &[ChatMessage]) -> Option<(Vec<u64>, u64)> {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let (out, starts) = stored_lines(rows, 0);
+    let Lines { text: out, starts, masked } = stored_lines(rows, 0);
     let end = out.len() as u64;
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
@@ -2904,7 +2974,7 @@ fn write_rows(path: &Path, rows: &[ChatMessage]) -> Option<(Vec<u64>, u64)> {
         let _ = fs::remove_file(&tmp);
         return None;
     }
-    Some((starts, end))
+    Some(Written { starts, end, masked })
 }
 
 /// Where the rows a tail save is about to write are kept until they are in
@@ -2957,10 +3027,10 @@ fn put_tail(path: &Path, at: u64, bytes: &[u8]) -> std::io::Result<()> {
 /// was cut short (the daemon died, the disk filled): nothing above `at` is
 /// ever touched, and nothing from `at` on is lost. If the new rows cannot be
 /// put away, the file is not touched at all.
-fn write_tail(path: &Path, at: u64, newline: bool, rows: &[ChatMessage]) -> Option<(Vec<u64>, u64)> {
+fn write_tail(path: &Path, at: u64, newline: bool, rows: &[ChatMessage]) -> Option<Written> {
     use std::io::Write;
     let base = at + u64::from(newline);
-    let (mut out, starts) = stored_lines(rows, base);
+    let Lines { text: mut out, starts, masked } = stored_lines(rows, base);
     if newline {
         out.insert(0, '\n');
     }
@@ -2983,7 +3053,7 @@ fn write_tail(path: &Path, at: u64, newline: bool, rows: &[ChatMessage]) -> Opti
         _ => {}
     }
     let end = at + out.len() as u64;
-    Some((starts, end))
+    Some(Written { starts, end, masked })
 }
 
 /// Finish a tail save the last run did not: put the rows kept in the `.redo`
@@ -3465,24 +3535,24 @@ mod tests {
             let key = unique("pagerev");
             push_user(&key, "user", "첫 줄");
             push_user(&key, "user", "둘째 줄");
-            let first = messages_page(&key, None, None, 200, None, None, None);
+            let first = messages_page(&key, None, None, 200, None, None, None).expect("a page");
             assert_eq!(first.messages.len(), 2);
             assert!(!first.unchanged);
-            let again = messages_page(&key, None, None, 200, None, None, Some(&first.rev));
+            let again = messages_page(&key, None, None, 200, None, None, Some(&first.rev)).expect("a page");
             assert!(again.unchanged);
             assert!(again.messages.is_empty());
             assert_eq!((again.total, again.rev.as_str()), (2, first.rev.as_str()));
             // Another chat's token, or one from before, is not this one.
-            let stale = messages_page(&key, None, None, 200, None, None, Some("old-1"));
+            let stale = messages_page(&key, None, None, 200, None, None, Some("old-1")).expect("a page");
             assert!(!stale.unchanged && stale.messages.len() == 2);
             push_user(&key, "user", "셋째 줄");
-            let grown = messages_page(&key, None, None, 200, None, None, Some(&first.rev));
+            let grown = messages_page(&key, None, None, 200, None, None, Some(&first.rev)).expect("a page");
             assert!(!grown.unchanged);
             assert_eq!(grown.messages.len(), 3);
             assert_ne!(grown.rev, first.rev);
             let id = grown.messages[0].id.clone();
             set_queued(&key, &id, true);
-            let edited = messages_page(&key, None, None, 200, None, None, Some(&grown.rev));
+            let edited = messages_page(&key, None, None, 200, None, None, Some(&grown.rev)).expect("a page");
             assert!(!edited.unchanged, "an edit in place kept the old rev");
             drop_agent(&key);
         });
@@ -3657,7 +3727,7 @@ mod tests {
             let mut want = rows.clone();
             want[28].queued = true;
             let at = layout.starts[28];
-            let (out, _) = stored_lines(&want[28..], at);
+            let out = stored_lines(&want[28..], at).text;
             let original = fs::read(&path).unwrap();
             let cases: [(&str, Vec<u8>); 3] = [
                 // Died after the file was cut, before any new row went in.
@@ -3758,7 +3828,7 @@ mod tests {
     /// The log of a tail save over `path` from row `from` on, with `rows`
     /// as they are to be, as `write_tail` keeps it.
     fn tail_log(path: &Path, at: u64, rows: &[ChatMessage]) -> (Vec<u8>, String) {
-        let (out, _) = stored_lines(rows, at);
+        let out = stored_lines(rows, at).text;
         (redo_log(path, at, &out), out)
     }
 
@@ -4207,7 +4277,7 @@ mod tests {
         crate::paths::testing::with_home("unknown-chat", || {
             let key = unique("unknown-chat");
             assert!(messages(&key).is_empty());
-            assert_eq!(messages_page(&key, None, None, 50, None, None, None).total, 0);
+            assert_eq!(messages_page(&key, None, None, 50, None, None, None).expect("a page").total, 0);
             assert!(find_last(&key, |m| Some(m.id.clone())).is_none());
             assert_eq!(summary(&key, false), Summary::default());
             assert!(!has_pending_choice(&key));
@@ -4230,7 +4300,7 @@ mod tests {
             assert_eq!(find_last(&key, |m| Some(m.text.clone())).as_deref(), Some("줄 1"));
             assert!(not_in_memory(&key));
             // A page is where the window keeps polling: that one loads it.
-            assert_eq!(messages_page(&key, None, None, 50, None, None, None).total, 2);
+            assert_eq!(messages_page(&key, None, None, 50, None, None, None).expect("a page").total, 2);
             assert!(!not_in_memory(&key));
             drop_agent(&key);
         });
@@ -4330,7 +4400,7 @@ mod tests {
             let mut want = rows;
             want[28].queued = true;
             let at = layout.starts[28];
-            let (out, _) = stored_lines(&want[28..], at);
+            let out = stored_lines(&want[28..], at).text;
             let original = fs::read(&path).unwrap();
             let cases: [(&str, Vec<u8>); 2] = [
                 // Died after the file was cut, before any new row went in.
@@ -4411,7 +4481,7 @@ mod tests {
     }
 
     fn page_of(key: &str, known: Option<&str>) -> Page {
-        messages_page(key, None, None, 200, None, None, known)
+        messages_page(key, None, None, 200, None, None, known).expect("a page")
     }
 
     /// The rows from the one a cut tail save was writing on, as the cases of
@@ -4424,7 +4494,7 @@ mod tests {
         let (mut want, layout) = read_rows(&path);
         want[at].text = text.to_string();
         let from = layout.starts[at];
-        let (out, _) = stored_lines(&want[at..], from);
+        let out = stored_lines(&want[at..], from).text;
         // Named for the file as it is: the callers write it in place.
         let log = redo_log(&path, from, &out);
         (original, log, from as usize, out)
@@ -4643,6 +4713,148 @@ mod tests {
             assert_eq!(row(&tool).unwrap().approval, Some(ApprovalState::Denied));
             assert_eq!(row(&card.id).unwrap().choice.unwrap().title.as_deref(), Some("다시 붙인 제목"));
             assert_eq!(row(&event).unwrap().secret_event.unwrap().kind, "used");
+            drop_agent(&key);
+        });
+    }
+
+    /// A parked chat whose file cannot be read when a change comes stays
+    /// parked: the change is dropped, loudly, after a few tries, and no empty
+    /// chat is put over it, to keep this run's rows from its file. A page of
+    /// it is an error, not an empty chat. Once the file reads again, the next
+    /// change reads it in and lands after its rows, a later one lands too,
+    /// and the chat parks again.
+    #[cfg(unix)]
+    #[test]
+    fn a_parked_chat_whose_file_cannot_be_read_stays_parked() {
+        use std::os::unix::fs::PermissionsExt;
+        crate::paths::testing::with_home("park-unread", || {
+            let (key, ids) = resting_chat("parkunread", 3);
+            let page = page_of(&key, None);
+            park_now(&key);
+            let path = paths::transcript_path(&key);
+            let before = file_lines(&key);
+            let mode = |m| fs::set_permissions(&path, fs::Permissions::from_mode(m)).unwrap();
+            mode(0o000);
+            if fs::read(&path).is_ok() {
+                // Root reads anything: nothing to show.
+                mode(0o644);
+                drop_agent(&key);
+                return;
+            }
+            let lost = push_user(&key, "user", "못 들어간 줄");
+            set_text(&key, &ids[0], "못 고친 말");
+            load_agent(&key);
+            ensure_loaded(&key);
+            assert_eq!(slot_of(&key), PARKED, "a chat not read was put over the parked one");
+            assert!(!is_dirty(&key));
+            let unread = messages_page(&key, None, None, 200, None, None, Some(&page.rev));
+            assert!(unread.is_err(), "{unread:?}");
+            flush();
+            mode(0o644);
+            assert_eq!(file_lines(&key), before, "the file changed");
+
+            // The read that failed may have been anywhere: the rows come anew.
+            let back = page_of(&key, Some(&page.rev));
+            assert!(!back.unchanged);
+            assert_eq!(back.messages.iter().map(|m| m.id.clone()).collect::<Vec<_>>(), ids);
+            let landed = push_user(&key, "user", "들어간 줄");
+            assert_eq!(slot_of(&key), LOADED);
+            flush();
+            let after = file_lines(&key);
+            assert_eq!(after.len(), 4, "{after:?}");
+            assert_eq!(after[..3], before[..], "the rows on disk changed");
+            let rows = messages(&key);
+            assert_eq!(rows.last().map(|m| m.id.clone()), Some(landed.id));
+            assert!(rows.iter().all(|m| m.id != lost.id && m.text != "못 고친 말"));
+
+            let later = push_user(&key, "user", "그다음 줄");
+            cancel_expect(&key);
+            flush();
+            assert_eq!(rows_on_disk(&key).last().map(|m| m.id.clone()), Some(later.id));
+            saved_matches(&key);
+            park_now(&key);
+            drop_agent(&key);
+        });
+    }
+
+    /// A save that clears a value typed into a secret field leaves a file
+    /// that is not the rows in memory, and a tail save after it leaves that
+    /// line as it is. A parked chat read back in from that file takes a new
+    /// rev, so a window that holds the value is sent the rows the daemon
+    /// holds now. Read in, memory is the file: the next park keeps the rev.
+    #[test]
+    fn a_parked_chat_saved_with_a_secret_hidden_comes_back_with_a_new_rev() {
+        crate::paths::testing::with_home("park-masked", || {
+            let (key, _) = resting_chat("parkmasked", 2);
+            let mut card = a_card("암호는?");
+            card.state = ChoiceState::Answered;
+            card.questions[0].fields.push(crate::protocol::ChoiceField {
+                id: "pw".into(),
+                label: "암호".into(),
+                value: "hunter2".into(),
+                secret: true,
+                spec: Default::default(),
+            });
+            let row = attach_choice(&key, None, card).id;
+            flush();
+            push_user(&key, "user", "고마워");
+            cancel_expect(&key);
+            flush();
+            let typed = |page: &Page| {
+                let m = page.messages.iter().find(|m| m.id == row).unwrap();
+                m.choice.as_ref().unwrap().questions[0].fields[0].value.clone()
+            };
+            let page = page_of(&key, None);
+            assert_eq!(typed(&page), "hunter2");
+            park_now(&key);
+
+            let back = page_of(&key, Some(&page.rev));
+            assert!(!back.unchanged, "the window keeps a value the daemon no longer holds");
+            assert_ne!(back.rev, page.rev);
+            assert_eq!(typed(&back), "");
+            park_now(&key);
+            assert!(page_of(&key, Some(&back.rev)).unchanged);
+            drop_agent(&key);
+        });
+    }
+
+    /// `ensure_loaded`, which a remote's chat gets on every frame, does not
+    /// count as someone at a loaded chat, and leaves a parked one parked. A
+    /// page does count.
+    #[test]
+    fn ensure_loaded_does_not_keep_a_chat_from_parking() {
+        crate::paths::testing::with_home("park-ensure", || {
+            let idle = Duration::from_millis(200);
+            let (key, _) = resting_chat("parkensure", 2);
+            std::thread::sleep(idle + Duration::from_millis(50));
+            ensure_loaded(&key);
+            assert_eq!(park(&key, idle), Ok(()));
+            ensure_loaded(&key);
+            assert_eq!(slot_of(&key), PARKED);
+            page_of(&key, None);
+            assert_eq!(park(&key, idle), Err(Busy::Recent));
+            drop_agent(&key);
+        });
+    }
+
+    /// A `.redo` that cannot be finished and leaves a parked chat no rows:
+    /// the change finds none, the chat stays parked, and nothing is put on
+    /// the dirty list for a chat that is not in memory.
+    #[test]
+    fn an_unfinished_redo_with_no_rows_leaves_a_parked_chat_off_the_dirty_list() {
+        crate::paths::testing::with_home("park-redo-empty", || {
+            let (key, ids) = resting_chat("parkredoempty", 2);
+            park_now(&key);
+            let path = paths::transcript_path(&key);
+            fs::write(redo_path(&path), redo_log(&path, 0, "")).unwrap();
+            let fails = fail_saves(&path);
+            set_text(&key, &ids[0], "고친 말");
+            assert_eq!(slot_of(&key), PARKED);
+            assert!(!is_dirty(&key));
+            assert!(redo_path(&path).exists());
+            // A parked chat on the dirty list fails an assert here.
+            flush();
+            drop(fails);
             drop_agent(&key);
         });
     }
@@ -5155,7 +5367,7 @@ mod tests {
                 let mut reads = 0;
                 while !stop.load(Ordering::Relaxed) {
                     for key in keys.iter() {
-                        in_order(&messages_page(key, None, None, 50, None, None, None).messages);
+                        in_order(&messages_page(key, None, None, 50, None, None, None).expect("a page").messages);
                         std::hint::black_box(summary(key, false));
                         in_order(&messages(key));
                     }

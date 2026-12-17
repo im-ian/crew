@@ -548,18 +548,16 @@ pub(crate) fn open_paths() -> std::collections::HashSet<PathBuf> {
             }
         }
     };
-    // The chats the daemon holds, a parked one read from its file.
-    let mut held = std::collections::HashSet::new();
-    crate::transcript::for_each_message(|key, m| {
-        if !held.contains(key) {
-            held.insert(key.to_string());
-        }
+    // The chats the daemon holds. A parked one is not read: it has no card
+    // waiting (it would not have parked), and a card put in it reads it in.
+    let held = crate::transcript::held_keys();
+    crate::transcript::for_each_loaded_message(|_, m| {
         if let Some(card) = &m.choice {
             add(card);
         }
     });
-    // A chat put away with its group is only on disk. One gone over above
-    // is not read again.
+    // A chat put away with its group is only on disk. One the daemon holds
+    // is not read here.
     if let Ok(entries) = fs::read_dir(crate::paths::transcripts_dir()) {
         for entry in entries.flatten() {
             let path = entry.path();
