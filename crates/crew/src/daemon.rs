@@ -6658,7 +6658,13 @@ fn spawn_transcript_ticker() {
                 std::thread::sleep(Duration::from_millis(150));
                 crate::transcript::tick();
                 if clock.due() {
-                    park_round(idle, daemon_may_park, &mut seen);
+                    // A panic in a round must not stop the seals and emits.
+                    let round = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        park_round(idle, daemon_may_park, &mut seen)
+                    }));
+                    if round.is_err() {
+                        eprintln!("[crew] chats: a park round panicked; the next one tries again");
+                    }
                 }
                 if EVENTS.get().is_none() {
                     return;
@@ -6751,7 +6757,7 @@ fn daemon_may_park(key: &str) -> bool {
     if waiting(inbox()) || waiting(recovered_tells()) {
         return false;
     }
-    crate::held::of(key).is_empty() && !crate::remote::has_job(key)
+    crate::held::has_any_try(key) == Some(false) && !crate::remote::has_job(key)
 }
 
 pub fn on_pty_output(agent: &str, bytes: &[u8]) {
@@ -13212,8 +13218,11 @@ esac; done ;; esac"#
         paths::testing::with_home("may-park", || {
             let bot = test_id("maypark");
             fake_bot(&bot, "");
-            assert!(daemon_may_park(&bot));
-            assert!(daemon_may_park(&test_id("nobot")));
+            let may = |key: &str, what: &str| {
+                eventually(Duration::from_secs(5), what, || daemon_may_park(key));
+            };
+            may(&bot, "a resting bot was kept");
+            may(&test_id("nobot"), "a chat with no bot was kept");
 
             let Some(LiveAgent::Headless(session)) = agents().lock().unwrap().get(&bot).cloned() else {
                 panic!("a fake claude runs headless");
@@ -13223,7 +13232,7 @@ esac; done ;; esac"#
                 assert!(!daemon_may_park(&bot), "{status:?}");
             }
             session.inner.lock().unwrap().status = AgentStatus::Idle;
-            assert!(daemon_may_park(&bot));
+            may(&bot, "an idle bot was kept");
             {
                 let _held = session.inner.lock().unwrap();
                 assert!(!daemon_may_park(&bot), "a bot it could not look at was let go");
@@ -13246,23 +13255,23 @@ esac; done ;; esac"#
                 list.lock().unwrap().entry(bot.clone()).or_default().push_back(line.clone());
                 assert!(!daemon_may_park(&bot), "a line waits to go to it");
                 list.lock().unwrap().remove(&bot);
-                assert!(daemon_may_park(&bot));
+                may(&bot, "an empty inbox kept the chat");
             }
 
             let held = crate::held::add(&bot, "한도 뒤에", None);
             assert!(!daemon_may_park(&bot), "a line held for its plan limit");
             assert!(crate::held::cancel(&bot, &held.id));
-            assert!(daemon_may_park(&bot));
+            may(&bot, "a cancelled held line kept the chat");
 
             let alias = test_id("parkteam");
             let mate = crate::remote::remote_id(&alias, "acc_mate00000000");
             let _out = crate::remote::test_link(&alias);
-            assert!(daemon_may_park(&mate));
+            may(&mate, "a teammate with no tell was kept");
             crate::remote::tell(None, &mate, "봐 줄래요?").unwrap();
             assert!(!daemon_may_park(&mate), "its reply is on the way");
-            assert!(daemon_may_park(&bot), "another chat's tell");
+            may(&bot, "another chat's tell kept this one");
             crate::remote::drop_test_link(&alias);
-            assert!(daemon_may_park(&mate));
+            may(&mate, "a dropped link kept the chat");
 
             crate::transcript::drop_agent(&mate);
             remove_agent(&bot).unwrap();
@@ -13296,7 +13305,12 @@ esac; done ;; esac"#
             let Some(LiveAgent::Headless(session)) = agents().lock().unwrap().get(&bot).cloned() else {
                 panic!("a fake claude runs headless");
             };
+            // First a state that does park, so the 0 below is the Blocked status's doing.
+            eventually(Duration::from_secs(5), "an idle bot was never parkable", || {
+                only_this(&bot)
+            });
             session.inner.lock().unwrap().status = AgentStatus::Blocked;
+            assert!(!only_this(&bot));
             assert_eq!(round(Duration::ZERO).0, 0, "a blocked bot's chat was parked");
             session.inner.lock().unwrap().status = AgentStatus::Idle;
             assert!(!crate::transcript::is_parked(&bot));
@@ -13304,7 +13318,7 @@ esac; done ;; esac"#
             assert!(crate::transcript::is_parked(&bot));
             assert_eq!(round(Duration::ZERO).0, 0, "a parked chat counted again");
 
-            // A tell from another bot.
+            // A tell from the user.
             let before = chat_lines(&bot);
             assert!(before.len() >= 2, "{before:?}");
             tell_with("user", &bot, "다시 해 줘", false).unwrap();
@@ -13314,13 +13328,10 @@ esac; done ;; esac"#
             assert!(after.len() > before.len(), "{after:?}");
             assert_eq!(after[..before.len()], before[..], "the rows it had changed");
             assert!(told(&bot, "다시 해 줘"));
-            let back = std::cell::Cell::new(0);
             eventually(Duration::from_secs(5), "the round never parked the chat again", || {
-                let (parked, reloaded) = round(Duration::ZERO);
-                back.set(back.get() + reloaded);
-                parked == 1
+                round(Duration::ZERO).0 == 1
             });
-            assert!(back.get() >= 1, "the read back in was not counted");
+            assert!(crate::transcript::reloads_of(&bot) >= 1, "the read back in was not counted");
 
             // A line the user types.
             let before = after;

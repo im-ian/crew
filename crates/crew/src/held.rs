@@ -107,6 +107,23 @@ pub fn of(agent: &str) -> Vec<HeldSend> {
     })
 }
 
+/// Whether `agent` has a held line, or `None` when the store is busy: the
+/// caller does not wait on it.
+pub fn has_any_try(agent: &str) -> Option<bool> {
+    let mut guard = match STORE.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return None,
+    };
+    let list = guard.get_or_insert_with(|| {
+        fs::read_to_string(path())
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    });
+    Some(list.iter().any(|e| e.agent == agent))
+}
+
 /// Every held line of a bot that is gone.
 pub fn forget(agent: &str) {
     with(|list| {

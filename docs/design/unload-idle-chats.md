@@ -292,7 +292,7 @@ struct Stamp { len: u64, mtime: SystemTime, ino: u64 } // Whole 저장은 rename
 | 내린 대화의 파일을 못 읽음 | 슬롯을 `Parked`로 둔다. `with_loaded`는 몇 번 다시 읽고, 그래도 안 되면 변경 하나를 버리고 로그를 남긴다. 페이지는 오류다("다시 읽기" 절) |
 | 요약이 낡음 | 요약을 두 언어로 들고 있다. 미룬 카드가 있는 대화는 내리지 않아 `until` 만료도 없다 |
 | 휴대폰·리모트 | 휴대폰은 같은 `get_messages_page`라 할 일이 없다. 리모트 봇은 `ensure_transcript`가 `ensure_loaded`로 줄었다. 진행 중인 job이 있는 리모트 키는 `daemon_may_park`이 막는다 |
-| 대량 읽기가 모두를 올림 | `for_each_message`가 `Parked`를 파일에서 흘려 읽는다. 보관함의 `get_messages`는 올라가지만 N분 뒤 내려간다 |
+| 대량 읽기가 모두를 올림 | `for_each_message`가 `Parked`를 파일에서 흘려 읽는다. 보관함의 `get_messages`는 `messages()`로 파일을 읽을 뿐 대화를 올리지 않는다 |
 | 할당자가 메모리를 안 돌려줌 | 3단계에서 쟀다(아래 "메모리 측정"). 작은 블록이 있던 페이지는 macOS가 스스로 reclaimable로 돌려서 footprint에서 빠진다. `malloc_zone_pressure_relief(NULL, 0)`는 벤치에서 0바이트를 돌려줬고 데몬 측정에서도 차이가 잡음 안이라 넣지 않았다. 남는 것은 큰 블록(Malloc Large) 캐시다. 큰 대화를 읽었다 다시 내리면 할당은 33 MB로 돌아가도 footprint는 그대로다(+~45 MB). 4·5단계에서 본다 |
 | 모두 올라 있다고 가정하는 테스트 | 자동 정리는 데몬 티커에서만 돈다. 테스트는 `park`/`park_idle`을 부를 때만 내린다. 키는 `unique()`, 홈은 `with_home` |
 

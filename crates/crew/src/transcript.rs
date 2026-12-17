@@ -390,6 +390,11 @@ pub fn reloads() -> u64 {
 }
 
 #[cfg(test)]
+pub(crate) fn reloads_of(key: &str) -> usize {
+    store::reloads_of(key)
+}
+
+#[cfg(test)]
 pub(crate) fn is_parked(key: &str) -> bool {
     store::is_parked(key)
 }
@@ -4834,7 +4839,7 @@ mod tests {
     #[test]
     fn ensure_loaded_does_not_keep_a_chat_from_parking() {
         crate::paths::testing::with_home("park-ensure", || {
-            let idle = Duration::from_millis(200);
+            let idle = Duration::from_secs(1);
             let (key, _) = resting_chat("parkensure", 2);
             std::thread::sleep(idle + Duration::from_millis(50));
             ensure_loaded(&key);
@@ -4853,7 +4858,7 @@ mod tests {
     #[test]
     fn only_a_real_use_keeps_a_chat_from_parking() {
         crate::paths::testing::with_home("park-touch", || {
-            let idle = Duration::from_millis(150);
+            let idle = Duration::from_secs(1);
             let rest = || std::thread::sleep(idle + Duration::from_millis(50));
             let (key, ids) = resting_chat("parktouch", 3);
             rest();
