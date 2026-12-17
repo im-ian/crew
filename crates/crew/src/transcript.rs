@@ -3574,6 +3574,47 @@ mod tests {
         });
     }
 
+    /// After each kind of change, a restart (the chat leaves memory and is
+    /// read back from the file) brings back exactly the chat that was held:
+    /// a row in the middle made longer or shorter, the last row changed, a row
+    /// removed from the middle, from the end and from the start.
+    #[test]
+    fn a_restart_reads_back_each_kind_of_change() {
+        crate::paths::testing::with_home("restart-each", || {
+            let key = unique("restart");
+            let mut ids: Vec<String> = (0..30).map(|i| push_user(&key, "user", &format!("줄 {i}")).id).collect();
+            let restart = |key: &str| {
+                let held: Vec<_> = messages(key).iter().map(|m| (m.id.clone(), m.text.clone(), m.queued)).collect();
+                unload_agent(key);
+                assert!(messages(key).is_empty(), "the chat stayed in memory");
+                load_agent(key);
+                let back: Vec<_> = messages(key).iter().map(|m| (m.id.clone(), m.text.clone(), m.queued)).collect();
+                assert_eq!(held, back);
+            };
+            restart(&key);
+            set_text(&key, &ids[15], &"길게 ".repeat(50));
+            restart(&key);
+            set_text(&key, &ids[27], "짧게");
+            restart(&key);
+            set_text(&key, &ids[29], &"끝 줄을 바꿈 ".repeat(20));
+            restart(&key);
+            remove_row(&key, &ids.remove(12));
+            restart(&key);
+            remove_row(&key, &ids.pop().unwrap());
+            restart(&key);
+            remove_row(&key, &ids.remove(0));
+            restart(&key);
+            // Saves go on from what was read back, and the file holds one line per row.
+            push_user(&key, "user", "재시작 뒤 새 줄");
+            set_queued(&key, &ids[ids.len() - 2], true);
+            restart(&key);
+            saved_matches(&key);
+            let file = fs::read_to_string(paths::transcript_path(&key)).unwrap();
+            assert_eq!(file.lines().count(), messages(&key).len());
+            drop_agent(&key);
+        });
+    }
+
     /// What a save costs beside a big chat: a new row added a hundred times,
     /// each saved, against writing the whole file once. Run with
     /// `cargo test --release save_bench -- --ignored --nocapture`.
