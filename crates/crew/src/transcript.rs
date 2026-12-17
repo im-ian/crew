@@ -11,11 +11,13 @@ use crate::protocol::{
 };
 use crate::rows::{is_crew_marker_line, strip_crew_markers};
 
+mod store;
+use store::AgentChat;
+
 const EMIT_INTERVAL: Duration = Duration::from_millis(60);
 const SEAL_IDLE: Duration = Duration::from_millis(650);
 const EXPECT_TIMEOUT: Duration = Duration::from_millis(2000);
 
-static CHATS: OnceLock<Mutex<HashMap<String, AgentChat>>> = OnceLock::new();
 static ID_SEQ: AtomicU64 = AtomicU64::new(1);
 static SEAL_HOOK: OnceLock<fn(&str, &ChatMessage)> = OnceLock::new();
 
@@ -156,41 +158,6 @@ impl<'a> IntoIterator for &'a Rows {
     }
 }
 
-struct AgentChat {
-    messages: Rows,
-    /// What the channel list shows of this chat, for the rows as they were
-    /// at `Summary::rev`.
-    summary: Option<Summary>,
-    expecting: bool,
-    pending_idx: Option<usize>,
-    last_byte: Instant,
-    last_emit: Instant,
-    dirty: bool,
-    utf8_tail: Vec<u8>,
-    /// When set, idle-seal is deferred until `end_turn` (headless tool pauses).
-    hold: bool,
-    /// Injected stdin expected to echo on the PTY; stripped from assistant text.
-    echo_skip: String,
-    /// begin_turn generation so a cancelled turn cannot seal its successor.
-    turn_gen: u64,
-    /// CLI tool-call id -> message id, so repeat events update one card.
-    tool_ids: HashMap<String, String>,
-    /// The bot that asked for the turn in progress, if one did. The rows the
-    /// turn adds carry it as their `peer`.
-    peer: Option<String>,
-    /// Codex's earlier messages in the reply row being written, by that row's
-    /// id. A row a card starts afresh does not carry them.
-    codex_said: Option<(String, String)>,
-    /// Where, in the reply row being written, the text after the turn's last
-    /// tool call or subagent note starts: the result, after the words said
-    /// while working. 0 before any.
-    result_from: usize,
-    /// The last sealed reply's result, by that row's id, while it is handed on.
-    sealed_result: Option<(String, String)>,
-    /// Where each row sits in the chat's file, as the writer last left it.
-    disk: Disk,
-}
-
 /// The chat's file as the writer left it: where each row's line starts, and
 /// where the file ends. A new chat, or one whose file was not read, has no
 /// layout, and its first save writes the whole file.
@@ -201,41 +168,16 @@ struct Disk {
     end: u64,
     /// The file ends with a newline, so a line added after starts on its own.
     clean_end: bool,
+    /// The file is there but could not be read (no permission, too many
+    /// open files): the chat in memory is not the conversation, and saving
+    /// it would put its few rows over the file. It is never saved.
+    unread: bool,
 }
 
 impl Disk {
     fn of(starts: Vec<u64>, end: u64, clean_end: bool) -> Self {
-        Self { known: true, starts, end, clean_end }
+        Self { known: true, starts, end, clean_end, unread: false }
     }
-}
-
-impl AgentChat {
-    fn empty() -> Self {
-        Self {
-            messages: Rows::new(Vec::new()),
-            summary: None,
-            expecting: false,
-            pending_idx: None,
-            last_byte: Instant::now(),
-            last_emit: Instant::now(),
-            dirty: false,
-            utf8_tail: Vec::new(),
-            hold: false,
-            echo_skip: String::new(),
-            turn_gen: 0,
-            tool_ids: HashMap::new(),
-            peer: None,
-
-            codex_said: None,
-            result_from: 0,
-            sealed_result: None,
-            disk: Disk::default(),
-        }
-    }
-}
-
-fn chats() -> &'static Mutex<HashMap<String, AgentChat>> {
-    CHATS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 fn now_ms() -> u64 {
@@ -254,17 +196,9 @@ fn persist_path(key: &str) -> std::path::PathBuf {
     paths::transcript_path(key)
 }
 
-/// A chat file's rows, with where each one's line starts. A line that does
-/// not read as a row is skipped, and stays in the file until a save rewrites
-/// from above it.
-fn read_rows(path: &Path) -> (Vec<ChatMessage>, Disk) {
-    let Ok(bytes) = fs::read(path) else {
-        // No file yet: the first save writes it whole.
-        return (Vec::new(), Disk::default());
-    };
-    parse_rows(&bytes)
-}
-
+/// A chat file's rows, from its bytes (`settle`), with where each one's line
+/// starts. A line that does not read as a row is skipped, and stays in the
+/// file until a save rewrites from above it.
 fn parse_rows(bytes: &[u8]) -> (Vec<ChatMessage>, Disk) {
     let mut messages = Vec::new();
     let mut starts = Vec::new();
@@ -286,57 +220,50 @@ fn parse_rows(bytes: &[u8]) -> (Vec<ChatMessage>, Disk) {
     (messages, Disk::of(starts, bytes.len() as u64, clean_end))
 }
 
-fn load_key(key: &str, path: &Path) {
-    // Rows not yet saved are newer than the file.
-    let _disk = disk();
-    flush_locked(key);
-    // A save the last run left half done is finished first. If it cannot be,
-    // the chat is the file with the rows of that save on it, in memory only:
-    // it is written whole, which also puts the `.redo` away, and no save goes
-    // over the `.redo` before then.
-    let (messages, layout, unsaved) = match recover_tail(path) {
-        Some(whole) => {
-            let (messages, _) = parse_rows(&whole);
-            (messages, Disk::default(), true)
-        }
-        None => {
-            let (messages, layout) = read_rows(path);
-            (messages, layout, false)
-        }
-    };
-    if unsaved {
-        if let Ok(mut set) = dirty().0.lock() {
-            set.insert(key.to_string(), path.to_path_buf());
-        }
+/// A chat file's bytes as the writer leaves it between saves, read with
+/// `DISK` held: a tail save the last run did not finish is finished first
+/// (`recover_tail`), so the bytes are what the last save meant to leave.
+/// Every read of a chat file goes through here. `true` with the bytes: the
+/// save could not be finished, and they are the chat as it is to be, which
+/// is not the file yet (the `.redo` stays until it is written whole).
+fn settle_whole(_held: &DiskGuard, path: &Path) -> std::io::Result<(Vec<u8>, bool)> {
+    match recover_tail(path) {
+        Some(whole) => Ok((whole, true)),
+        None => fs::read(path).map(|bytes| (bytes, false)),
     }
-    if let Ok(mut map) = chats().lock() {
-        map.insert(
-            key.to_string(),
-            AgentChat {
-                disk: layout,
-                messages: Rows::new(messages),
-                summary: None,
-                expecting: false,
-                pending_idx: None,
-                last_byte: Instant::now(),
-                last_emit: Instant::now(),
-                dirty: false,
-                utf8_tail: Vec::new(),
-                hold: false,
-                echo_skip: String::new(),
-                turn_gen: 0,
-                tool_ids: HashMap::new(),
-                peer: None,
-                codex_said: None,
-                result_from: 0,
-                sealed_result: None,
-            },
-        );
+}
+
+/// `settle`'s bytes, for a look.
+fn settle(held: &DiskGuard, path: &Path) -> std::io::Result<Vec<u8>> {
+    settle_whole(held, path).map(|(bytes, _)| bytes)
+}
+
+/// `key`'s file read as a load reads it (`settle`), with where each row's
+/// line starts. No file: no rows, and no layout. A save that could not be
+/// finished gives the rows of that save and no layout, and the chat is
+/// marked to be written whole, which also puts the `.redo` away; no save
+/// goes over the `.redo` before then.
+fn read_held(held: &DiskGuard, key: &str, path: &Path) -> (Vec<ChatMessage>, Disk) {
+    match settle_whole(held, path) {
+        Ok((bytes, false)) => parse_rows(&bytes),
+        Ok((bytes, true)) => {
+            let (messages, _) = parse_rows(&bytes);
+            if let Ok(mut set) = dirty().0.lock() {
+                set.insert(key.to_string(), path.to_path_buf());
+            }
+            (messages, Disk::default())
+        }
+        // No file yet: the first save writes it whole.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => (Vec::new(), Disk::default()),
+        Err(err) => {
+            eprintln!("[crew] could not read {}: {err}; its chat is not saved this run", path.display());
+            (Vec::new(), Disk { unread: true, ..Disk::default() })
+        }
     }
 }
 
 pub fn load_agent(agent: &str) {
-    load_key(agent, &paths::transcript_path(agent));
+    store::load(agent, &paths::transcript_path(agent));
 }
 
 pub fn drop_agent(agent: &str) {
@@ -346,66 +273,48 @@ pub fn drop_agent(agent: &str) {
 /// The chat leaves memory and stays on disk, as when a bot is put away with its
 /// group. `load_agent` brings it back.
 pub fn unload_agent(agent: &str) {
-    let _disk = disk();
-    let Some(chat) = chats().lock().ok().and_then(|mut map| map.remove(agent)) else {
-        return;
-    };
-    forget_dirty(agent);
-    let _ = write_rows(&persist_path(agent), &chat.messages);
+    store::unload(agent);
 }
 
 /// Removal is final: forget the chat and its file, so an id reused by a
 /// later agent of the same name does not inherit the old session.
 ///
 /// The path is passed in rather than derived, so this agrees with
-/// `load_agent` on where a key's file lives. The guard is held across the
-/// unlink so a concurrent push cannot write a file that this call then deletes.
+/// `load_agent` on where a key's file lives.
 fn drop_key(key: &str, path: &Path) {
-    let _disk = disk();
-    let Ok(mut map) = chats().lock() else {
-        return;
-    };
-    map.remove(key);
-    forget_dirty(key);
-    let _ = fs::remove_file(redo_path(path));
-    if let Err(err) = fs::remove_file(path) {
-        if err.kind() != std::io::ErrorKind::NotFound {
-            // Swallowing this would show an empty chat now and replay the
-            // dead conversation on the next daemon start.
-            eprintln!("[crew] could not remove {}: {err}", path.display());
-        }
-    }
+    store::drop_key(key, path);
+}
+
+/// Load `key`'s chat if it is not in memory, from its file. One in memory
+/// is kept as it is, and a key with no file is not given an empty chat.
+pub fn ensure_loaded(key: &str) {
+    store::ensure_loaded(key);
 }
 
 /// `dst` takes `src`'s chat, for a clone that brings the conversation along.
 /// What still waits on the original stays with it: a queued line is not the
 /// copy's to send, and an open card or approval is not the copy's to answer.
 pub fn copy_chat(src: &str, dst: &str) {
-    let rows: Vec<ChatMessage> = messages(src)
-        .into_iter()
-        .filter(|m| !m.queued)
-        .filter(|m| !m.choice.as_ref().is_some_and(|c| c.state == ChoiceState::Pending))
-        .filter(|m| !m.secret.as_ref().is_some_and(|c| c.state == crate::protocol::SecretCardState::Pending))
-        .filter(|m| m.approval != Some(ApprovalState::Pending))
-        .collect();
+    let rows: Vec<ChatMessage> = store::with_rows(src, |rows| {
+        rows.iter()
+            .filter(|m| !m.queued)
+            .filter(|m| !m.choice.as_ref().is_some_and(|c| c.state == ChoiceState::Pending))
+            .filter(|m| !m.secret.as_ref().is_some_and(|c| c.state == crate::protocol::SecretCardState::Pending))
+            .filter(|m| m.approval != Some(ApprovalState::Pending))
+            .cloned()
+            .collect()
+    });
     if rows.is_empty() {
         return;
     }
     // A bot that has not written yet may have no chat open.
-    if chats().lock().is_ok_and(|map| !map.contains_key(dst)) {
-        load_agent(dst);
-    }
-    let Ok(mut map) = chats().lock() else {
-        return;
-    };
-    let Some(chat) = map.get_mut(dst) else {
-        return;
-    };
-    // Older than anything the copy has said: they go first.
-    let mut all = rows;
-    all.append(&mut chat.messages);
-    *chat.messages = all;
-    persist(dst, chat);
+    store::with_loaded(dst, |chat| {
+        // Older than anything the copy has said: they go first.
+        let mut all = rows;
+        all.append(&mut chat.messages);
+        *chat.messages = all;
+        persist(dst, chat);
+    });
 }
 
 /// Most rows a page reaches back for unread lines. Past it the chat opens on
@@ -491,33 +400,30 @@ pub fn messages_page(
     since_ts: Option<u64>,
     known: Option<&str>,
 ) -> Page {
-    let Ok(map) = chats().lock() else {
-        return Page::default();
-    };
-    let Some(chat) = map.get(agent) else {
-        return Page::default();
-    };
-    let rows = &chat.messages;
-    let rev = rev_token(rows.rev);
-    if known == Some(rev.as_str()) {
-        return Page { total: rows.len(), rev, unchanged: true, ..Page::default() };
-    }
-    let to = end.map_or(rows.len(), |e| e.min(rows.len()));
-    let from = page_start(rows, start, tail, need, since_ts).min(to);
-    Page {
-        messages: rows[from..to].to_vec(),
-        start: from,
-        total: rows.len(),
-        rev,
-        unchanged: false,
-    }
+    // The window keeps polling the chat it shows: that one is read in.
+    store::with_existing(agent, |chat| {
+        let rows = &chat.messages;
+        let rev = rev_token(rows.rev);
+        if known == Some(rev.as_str()) {
+            return Page { total: rows.len(), rev, unchanged: true, ..Page::default() };
+        }
+        let to = end.map_or(rows.len(), |e| e.min(rows.len()));
+        let from = page_start(rows, start, tail, need, since_ts).min(to);
+        Page {
+            messages: rows[from..to].to_vec(),
+            start: from,
+            total: rows.len(),
+            rev,
+            unchanged: false,
+        }
+    })
+    .unwrap_or_default()
 }
 
 /// What `pick` takes from the newest row it takes anything from, looked for
 /// under the lock from the end: only that is copied, not the chat.
 pub fn find_last<T>(agent: &str, mut pick: impl FnMut(&ChatMessage) -> Option<T>) -> Option<T> {
-    let map = chats().lock().ok()?;
-    map.get(agent)?.messages.iter().rev().find_map(&mut pick)
+    store::with_rows(agent, |rows| rows.iter().rev().find_map(&mut pick))
 }
 
 /// A row `hit` picks is in the chat.
@@ -527,18 +433,11 @@ pub fn any_row(agent: &str, hit: impl Fn(&ChatMessage) -> bool) -> bool {
 
 /// The chat's last `n` rows.
 pub fn last_rows(agent: &str, n: usize) -> Vec<ChatMessage> {
-    let Ok(map) = chats().lock() else { return Vec::new() };
-    let Some(chat) = map.get(agent) else { return Vec::new() };
-    let rows = &chat.messages;
-    rows[rows.len().saturating_sub(n)..].to_vec()
+    store::with_rows(agent, |rows| rows[rows.len().saturating_sub(n)..].to_vec())
 }
 
 pub fn messages(agent: &str) -> Vec<ChatMessage> {
-    chats()
-        .lock()
-        .ok()
-        .and_then(|m| m.get(agent).map(|c| c.messages.clone()))
-        .unwrap_or_default()
+    store::with_rows(agent, <[ChatMessage]>::to_vec)
 }
 
 /// When this chat last got something for the user. An exchange another bot
@@ -573,17 +472,18 @@ pub struct Summary {
 /// `key`'s summary, worked out again when its rows changed, the language is
 /// another (`en`, None for either), or a card put off has come back.
 fn with_summary<R>(key: &str, en: Option<bool>, f: impl FnOnce(&Summary) -> R) -> Option<R> {
-    let mut map = chats().lock().ok()?;
-    let chat = map.get_mut(key)?;
-    let now = now_ms();
-    let fresh = chat.summary.as_ref().is_some_and(|s| {
-        s.rev == chat.messages.rev && en.is_none_or(|en| en == s.en) && now < s.until
-    });
-    if !fresh {
-        let en = en.unwrap_or_else(|| crate::paths::locale() == "en");
-        chat.summary = Some(summarize(&chat.messages, chat.messages.rev, en, now));
-    }
-    chat.summary.as_ref().map(f)
+    store::with_resident(key, |chat| {
+        let now = now_ms();
+        let fresh = chat.summary.as_ref().is_some_and(|s| {
+            s.rev == chat.messages.rev && en.is_none_or(|en| en == s.en) && now < s.until
+        });
+        if !fresh {
+            let en = en.unwrap_or_else(|| crate::paths::locale() == "en");
+            chat.summary = Some(summarize(&chat.messages, chat.messages.rev, en, now));
+        }
+        chat.summary.as_ref().map(f)
+    })
+    .flatten()
 }
 
 /// The channel list's view of `agent`'s chat (`Summary`).
@@ -635,19 +535,20 @@ fn summarize(rows: &[ChatMessage], rev: u64, en: bool, now: u64) -> Summary {
 /// draws for the user (`in_the_chat`), not a question card, whose fields may
 /// hold what the user typed.
 pub fn last_reply_text(agent: &str) -> Option<String> {
-    let map = chats().lock().ok()?;
-    let chat = map.get(agent)?;
-    chat.messages
-        .iter()
-        .enumerate()
-        .rev()
-        .find(|(i, m)| {
-            m.role == crate::protocol::Role::Assistant
-                && m.choice.is_none()
-                && in_the_chat(m, i.checked_sub(1).map(|j| &chat.messages[j]))
-                && !m.text.trim().is_empty()
-        })
-        .map(|(_, m)| m.text.clone())
+    store::with_resident(agent, |chat| {
+        chat.messages
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(i, m)| {
+                m.role == crate::protocol::Role::Assistant
+                    && m.choice.is_none()
+                    && in_the_chat(m, i.checked_sub(1).map(|j| &chat.messages[j]))
+                    && !m.text.trim().is_empty()
+            })
+            .map(|(_, m)| m.text.clone())
+    })
+    .flatten()
 }
 
 /// Whether the thread draws this row in the conversation with the user, as a
@@ -706,11 +607,7 @@ fn is_news(msg: &ChatMessage) -> bool {
 /// and once a turn ends. Returns what it replaces, for a delivery that did not
 /// go out.
 pub fn set_peer(agent: &str, peer: Option<String>) -> Option<String> {
-    let mut map = chats().lock().ok()?;
-    let chat = map
-        .entry(agent.to_string())
-        .or_insert_with(AgentChat::empty);
-    std::mem::replace(&mut chat.peer, peer)
+    store::with_loaded(agent, |chat| std::mem::replace(&mut chat.peer, peer))
 }
 
 pub fn preview(agent: &str) -> Option<String> {
@@ -1202,58 +1099,51 @@ pub fn push_progress(agent: &str, from: &str, text: &str) -> ChatMessage {
 /// Take back a row `agent` never heard: a handoff a tell went out in place of,
 /// or a tell that did not go out in place of its reply.
 pub fn remove_row(agent: &str, id: &str) {
-    let Ok(mut map) = chats().lock() else {
-        return;
-    };
-    let Some(chat) = map.get_mut(agent) else {
-        return;
-    };
-    let Some(idx) = chat.messages.iter().rposition(|m| m.id == id) else {
-        return;
-    };
-    chat.messages.remove(idx);
-    // A reply `agent` is still writing sits after it.
-    if let Some(p) = chat.pending_idx.filter(|&p| p > idx) {
-        chat.pending_idx = Some(p - 1);
-    }
-    persist(agent, chat);
+    store::with_existing(agent, |chat| {
+        let Some(idx) = chat.messages.iter().rposition(|m| m.id == id) else {
+            return;
+        };
+        chat.messages.remove(idx);
+        // A reply `agent` is still writing sits after it.
+        if let Some(p) = chat.pending_idx.filter(|&p| p > idx) {
+            chat.pending_idx = Some(p - 1);
+        }
+        persist(agent, chat);
+    });
 }
 
 /// Whether row `id` is a line the user wrote: typed, or a question card's
 /// answer.
 pub fn is_user_line(agent: &str, id: &str) -> bool {
-    let Ok(map) = chats().lock() else {
-        return false;
-    };
-    map.get(agent)
-        .and_then(|chat| chat.messages.iter().rev().find(|m| m.id == id))
-        .is_some_and(|m| m.role == Role::User && m.from == "user")
+    store::with_resident(agent, |chat| {
+        chat.messages
+            .iter()
+            .rev()
+            .find(|m| m.id == id)
+            .is_some_and(|m| m.role == Role::User && m.from == "user")
+    })
+    .unwrap_or(false)
 }
 
 pub fn text_of(agent: &str, id: &str) -> Option<String> {
-    let map = chats().lock().ok()?;
-    let m = map.get(agent)?.messages.iter().rev().find(|m| m.id == id)?;
-    Some(m.text.clone())
+    store::with_resident(agent, |chat| {
+        chat.messages.iter().rev().find(|m| m.id == id).map(|m| m.text.clone())
+    })
+    .flatten()
 }
 
 /// `id`'s new text, persisted and pushed to the window.
 pub fn set_text(agent: &str, id: &str, text: &str) {
-    let msg = {
-        let Ok(mut map) = chats().lock() else {
-            return;
-        };
-        let Some(chat) = map.get_mut(agent) else {
-            return;
-        };
-        let Some(m) = chat.messages.rfind_mut(|m| m.id == id) else {
-            return;
-        };
+    let msg = store::with_existing(agent, |chat| {
+        let m = chat.messages.rfind_mut(|m| m.id == id)?;
         m.text = text.to_string();
         let msg = m.clone();
         persist(agent, chat);
-        msg
-    };
-    emit(agent, msg);
+        Some(msg)
+    });
+    if let Some(msg) = msg.flatten() {
+        emit(agent, msg);
+    }
 }
 
 /// One row per tool call. `call_id` is the CLI's id for the call: later events
@@ -1327,23 +1217,24 @@ pub fn push_file(agent: &str, text: &str) -> ChatMessage {
 
 /// `text` already on the card a new file row would join: that row, touched.
 fn reshow_file(agent: &str, text: &str) -> Option<ChatMessage> {
-    let mut map = chats().lock().ok()?;
-    let chat = map.get_mut(agent)?;
-    let end = chat
-        .pending_idx
-        .unwrap_or(chat.messages.len())
-        .min(chat.messages.len());
-    let idx = chat.messages[..end]
-        .iter()
-        .rev()
-        .take_while(|m| matches!(m.kind, Some(MessageKind::File | MessageKind::Tool)))
-        .position(|m| m.kind == Some(MessageKind::File) && m.text == text)
-        .map(|back| end - 1 - back)?;
-    let row = &mut chat.messages[idx];
-    row.ts = now_ms().max(row.ts + 1);
-    let msg = row.clone();
-    persist(agent, chat);
-    drop(map);
+    let msg = store::with_existing(agent, |chat| {
+        let end = chat
+            .pending_idx
+            .unwrap_or(chat.messages.len())
+            .min(chat.messages.len());
+        let idx = chat.messages[..end]
+            .iter()
+            .rev()
+            .take_while(|m| matches!(m.kind, Some(MessageKind::File | MessageKind::Tool)))
+            .position(|m| m.kind == Some(MessageKind::File) && m.text == text)
+            .map(|back| end - 1 - back)?;
+        let row = &mut chat.messages[idx];
+        row.ts = now_ms().max(row.ts + 1);
+        let msg = row.clone();
+        persist(agent, chat);
+        Some(msg)
+    })
+    .flatten()?;
     emit(agent, msg.clone());
     Some(msg)
 }
@@ -1381,10 +1272,7 @@ fn push_in_turn(
         mention: false,
         answer: false,
     };
-    if let Ok(mut map) = chats().lock() {
-        let chat = map
-            .entry(agent.to_string())
-            .or_insert_with(AgentChat::empty);
+    store::with_loaded(agent, |chat| {
         let call_id = call_id.filter(|id| !id.is_empty());
         let known = call_id
             .and_then(|id| chat.tool_ids.get(id).cloned())
@@ -1413,7 +1301,7 @@ fn push_in_turn(
             insert_in_turn(chat, msg.clone());
         }
         persist(agent, chat);
-    }
+    });
     emit(agent, msg.clone());
     msg
 }
@@ -1431,9 +1319,7 @@ fn insert_in_turn(chat: &mut AgentChat, msg: ChatMessage) {
 /// The bot said something in its chat at or after `since` (ms): a compact
 /// that finished then did not cut the turn off before its reply.
 pub fn said_since(agent: &str, since: u64) -> bool {
-    messages(agent)
-        .iter()
-        .any(|m| m.ts >= since && m.role == Role::Assistant && !m.text.trim().is_empty())
+    any_row(agent, |m| m.ts >= since && m.role == Role::Assistant && !m.text.trim().is_empty())
 }
 
 fn choice_question(q: &crate::protocol::ChoiceQuestion) -> &str {
@@ -1474,17 +1360,14 @@ pub fn waiting_on_user(card: &ChoiceCard) -> bool {
 
 /// Question cards the user put off, by chat and row, with when each comes back.
 pub fn snoozed_choices() -> Vec<(String, String, u64)> {
-    let Ok(map) = chats().lock() else {
-        return Vec::new();
-    };
-    map.iter()
-        .flat_map(|(key, chat)| {
-            chat.messages.iter().filter_map(move |m| {
-                let card = m.choice.as_ref().filter(|c| c.state == ChoiceState::Pending)?;
-                Some((key.clone(), m.id.clone(), card.snoozed_until?))
-            })
-        })
-        .collect()
+    let mut out = Vec::new();
+    store::for_each_loaded(|key, chat| {
+        out.extend(chat.messages.iter().filter_map(|m| {
+            let card = m.choice.as_ref().filter(|c| c.state == ChoiceState::Pending)?;
+            Some((key.to_string(), m.id.clone(), card.snoozed_until?))
+        }));
+    });
+    out
 }
 
 /// A card is open and waiting for the user's answer.
@@ -1517,13 +1400,15 @@ pub fn pending_card_label(agent: &str) -> Option<String> {
 }
 
 pub fn pending_card_title(agent: &str) -> Option<String> {
-    let map = chats().lock().ok()?;
-    map.get(agent)?.messages.iter().rev().find_map(|m| {
-        m.choice
-            .as_ref()
-            .filter(|c| waiting_on_user(c))
-            .and_then(|c| c.title.clone())
+    store::with_resident(agent, |chat| {
+        chat.messages.iter().rev().find_map(|m| {
+            m.choice
+                .as_ref()
+                .filter(|c| waiting_on_user(c))
+                .and_then(|c| c.title.clone())
+        })
     })
+    .flatten()
 }
 
 /// The user already has this question open, so another ask must not add a card.
@@ -1532,18 +1417,15 @@ pub fn has_pending_question(agent: &str, question: &str) -> bool {
     if want.is_empty() {
         return false;
     }
-    let Ok(map) = chats().lock() else {
-        return false;
-    };
-    let Some(chat) = map.get(agent) else {
-        return false;
-    };
-    chat.messages.iter().any(|m| {
-        m.choice.as_ref().is_some_and(|c| {
-            c.state == ChoiceState::Pending
-                && c.questions.iter().any(|q| choice_question(q) == want)
+    store::with_resident(agent, |chat| {
+        chat.messages.iter().any(|m| {
+            m.choice.as_ref().is_some_and(|c| {
+                c.state == ChoiceState::Pending
+                    && c.questions.iter().any(|q| choice_question(q) == want)
+            })
         })
     })
+    .unwrap_or(false)
 }
 
 /// Attach a picker to the in-flight assistant row, or open a new one.
@@ -1551,62 +1433,53 @@ fn is_pinned_ask(agent: &str, call_id: Option<&str>) -> bool {
     let Some(id) = call_id.filter(|s| !s.is_empty()) else {
         return false;
     };
-    let Ok(map) = chats().lock() else {
-        return false;
-    };
-    let Some(chat) = map.get(agent) else {
-        return false;
-    };
-    chat.tool_ids
-        .get(id)
-        .and_then(|mid| chat.messages.iter().find(|m| &m.id == mid))
-        .map(|m| m.choice.is_some() || m.role == Role::Assistant && m.kind.is_none())
-        .unwrap_or(false)
+    store::with_resident(agent, |chat| {
+        chat.tool_ids
+            .get(id)
+            .and_then(|mid| chat.messages.iter().find(|m| &m.id == mid))
+            .is_some_and(|m| m.choice.is_some() || m.role == Role::Assistant && m.kind.is_none())
+    })
+    .unwrap_or(false)
 }
 
 fn pin_ask_tool(agent: &str, call_id: Option<&str>) {
     let Some(id) = call_id.filter(|s| !s.is_empty()) else {
         return;
     };
-    let mut map = match chats().lock() {
-        Ok(m) => m,
-        Err(_) => return,
-    };
-    let chat = map
-        .entry(agent.to_string())
-        .or_insert_with(AgentChat::empty);
-    if chat.tool_ids.contains_key(id) {
-        return;
-    }
-    if let Some(idx) = chat.pending_idx {
+    store::with_loaded(agent, |chat| {
+        if chat.tool_ids.contains_key(id) {
+            return;
+        }
+        if let Some(idx) = chat.pending_idx {
+            chat.tool_ids
+                .insert(id.to_string(), chat.messages[idx].id.clone());
+            return;
+        }
+        let m = ChatMessage {
+            id: new_id(),
+            role: Role::Assistant,
+            from: agent.to_string(),
+            text: String::new(),
+            ts: now_ms(),
+            queued: false,
+            peer: chat.peer.clone(),
+            kind: None,
+            approval: None,
+            choice: None,
+            secret: None,
+            secret_event: None,
+            mention: false,
+            answer: false,
+        };
+        chat.messages.push(m.clone());
+        chat.pending_idx = Some(chat.messages.len() - 1);
+        pin_queued_below_reply(chat);
+        let Some(idx) = chat.pending_idx else {
+            return;
+        };
         chat.tool_ids
             .insert(id.to_string(), chat.messages[idx].id.clone());
-        return;
-    }
-    let m = ChatMessage {
-        id: new_id(),
-        role: Role::Assistant,
-        from: agent.to_string(),
-        text: String::new(),
-        ts: now_ms(),
-        queued: false,
-        peer: chat.peer.clone(),
-        kind: None,
-        approval: None,
-        choice: None,
-        secret: None,
-        secret_event: None,
-        mention: false,
-        answer: false,
-    };
-    chat.messages.push(m.clone());
-    chat.pending_idx = Some(chat.messages.len() - 1);
-    pin_queued_below_reply(chat);
-    let Some(idx) = chat.pending_idx else {
-        return;
-    };
-    chat.tool_ids
-        .insert(id.to_string(), chat.messages[idx].id.clone());
+    });
 }
 
 pub fn attach_choice(agent: &str, call_id: Option<&str>, mut card: ChoiceCard) -> ChatMessage {
@@ -1616,31 +1489,7 @@ pub fn attach_choice(agent: &str, call_id: Option<&str>, mut card: ChoiceCard) -
             .map(|id| format!("{agent}:{id}"))
             .unwrap_or_else(new_id);
     }
-    let msg = {
-        let mut map = match chats().lock() {
-            Ok(m) => m,
-            Err(_) => {
-                return ChatMessage {
-                    id: String::new(),
-                    role: Role::Assistant,
-                    from: agent.to_string(),
-                    text: String::new(),
-                    ts: now_ms(),
-                    queued: false,
-                    peer: None,
-                    kind: None,
-                    approval: None,
-                    choice: Some(card),
-                    secret: None,
-                    secret_event: None,
-                    mention: false,
-                    answer: false,
-                };
-            }
-        };
-        let chat = map
-            .entry(agent.to_string())
-            .or_insert_with(AgentChat::empty);
+    let (msg, send) = store::with_loaded(agent, |chat| {
         let call_id = call_id.filter(|id| !id.is_empty());
         let known = call_id
             .and_then(|id| chat.tool_ids.get(id).cloned())
@@ -1677,7 +1526,8 @@ pub fn attach_choice(agent: &str, call_id: Option<&str>, mut card: ChoiceCard) -
                     let mid = chat.messages[open].id.clone();
                     chat.tool_ids.insert(id.to_string(), mid);
                 }
-                return chat.messages[open].clone();
+                // Already shown: nothing new to send.
+                return (chat.messages[open].clone(), false);
             }
         }
         let out = if let Some(idx) = idx {
@@ -1724,9 +1574,9 @@ pub fn attach_choice(agent: &str, call_id: Option<&str>, mut card: ChoiceCard) -
             m
         };
         persist(agent, chat);
-        out
-    };
-    if !msg.id.is_empty() {
+        (out, true)
+    });
+    if send {
         emit(agent, msg.clone());
     }
     msg
@@ -1751,32 +1601,14 @@ pub fn attach_secret(agent: &str, mut card: crate::protocol::SecretCard) -> Chat
     if card.id.is_empty() {
         card.id = new_id();
     }
-    let msg = {
-        let Ok(mut map) = chats().lock() else {
-            return ChatMessage {
-                id: String::new(),
-                role: Role::Assistant,
-                from: agent.to_string(),
-                text: String::new(),
-                ts: now_ms(),
-                queued: false,
-                peer: None,
-                kind: None,
-                approval: None,
-                choice: None,
-                secret: Some(card),
-                secret_event: None,
-                mention: false,
-                answer: false,
-            };
-        };
-        let chat = map.entry(agent.to_string()).or_insert_with(AgentChat::empty);
+    let (msg, send) = store::with_loaded(agent, |chat| {
         if let Some(open) = chat.messages.iter().rev().find(|m| {
             m.secret
                 .as_ref()
                 .is_some_and(|c| c.state == SecretCardState::Pending && c.fields == card.fields)
         }) {
-            return open.clone();
+            // Already shown: nothing new to send.
+            return (open.clone(), false);
         }
         let pending = chat.pending_idx.filter(|&idx| {
             chat.messages
@@ -1808,9 +1640,9 @@ pub fn attach_secret(agent: &str, mut card: crate::protocol::SecretCard) -> Chat
             m
         };
         persist(agent, chat);
-        out
-    };
-    if !msg.id.is_empty() {
+        (out, true)
+    });
+    if send {
         emit(agent, msg.clone());
     }
     msg
@@ -1821,26 +1653,7 @@ pub fn attach_secret(agent: &str, mut card: crate::protocol::SecretCard) -> Chat
 pub fn push_secret_event(agent: &str, event: crate::protocol::SecretEvent) -> ChatMessage {
     let what = event.site.clone().unwrap_or_else(|| event.names.join(", "));
     let text = format!("🔒 {what} · {}", event.kind);
-    let msg = {
-        let Ok(mut map) = chats().lock() else {
-            return ChatMessage {
-                id: String::new(),
-                role: Role::System,
-                from: "crew".into(),
-                text,
-                ts: now_ms(),
-                queued: false,
-                peer: None,
-                kind: None,
-                approval: None,
-                choice: None,
-                secret: None,
-                secret_event: Some(event),
-                mention: false,
-                answer: false,
-            };
-        };
-        let chat = map.entry(agent.to_string()).or_insert_with(AgentChat::empty);
+    let msg = store::with_loaded(agent, |chat| {
         let m = ChatMessage {
             id: new_id(),
             role: Role::System,
@@ -1860,10 +1673,8 @@ pub fn push_secret_event(agent: &str, event: crate::protocol::SecretEvent) -> Ch
         chat.messages.push(m.clone());
         persist(agent, chat);
         m
-    };
-    if !msg.id.is_empty() {
-        emit(agent, msg.clone());
-    }
+    });
+    emit(agent, msg.clone());
     msg
 }
 
@@ -1873,75 +1684,55 @@ pub fn update_secret_event(
     message_id: &str,
     change: impl FnOnce(&mut crate::protocol::SecretEvent),
 ) -> bool {
-    let msg = {
-        let Ok(mut map) = chats().lock() else {
-            return false;
-        };
-        let Some(chat) = map.get_mut(key) else {
-            return false;
-        };
-        let Some(m) = chat.messages.rfind_mut(|m| m.id == message_id) else {
-            return false;
-        };
-        let Some(ev) = m.secret_event.as_mut() else {
-            return false;
-        };
-        change(ev);
+    let msg = store::with_existing(key, |chat| {
+        let m = chat.messages.rfind_mut(|m| m.id == message_id)?;
+        change(m.secret_event.as_mut()?);
         let out = m.clone();
         persist(key, chat);
-        out
+        Some(out)
+    });
+    let Some(msg) = msg.flatten() else {
+        return false;
     };
     emit_row(key, msg);
     true
 }
 
 pub fn set_secret(key: &str, message_id: &str, card: crate::protocol::SecretCard) {
-    let msg = {
-        let Ok(mut map) = chats().lock() else {
-            return;
-        };
-        let Some(chat) = map.get_mut(key) else {
-            return;
-        };
-        let Some(m) = chat.messages.rfind_mut(|m| m.id == message_id) else {
-            return;
-        };
+    let msg = store::with_existing(key, |chat| {
+        let m = chat.messages.rfind_mut(|m| m.id == message_id)?;
         m.secret = Some(card);
         let out = m.clone();
         persist(key, chat);
-        out
-    };
-    emit_row(key, msg);
+        Some(out)
+    });
+    if let Some(msg) = msg.flatten() {
+        emit_row(key, msg);
+    }
 }
 
 pub fn secret_by_message(key: &str, message_id: &str) -> Option<ChatMessage> {
-    let map = chats().lock().ok()?;
-    map.get(key)?
-        .messages
-        .iter()
-        .rev()
-        .find(|m| m.id == message_id && m.secret.is_some())
-        .cloned()
+    store::with_resident(key, |chat| {
+        chat.messages
+            .iter()
+            .rev()
+            .find(|m| m.id == message_id && m.secret.is_some())
+            .cloned()
+    })
+    .flatten()
 }
 
 pub fn set_choice(key: &str, message_id: &str, card: ChoiceCard) {
-    let msg = {
-        let mut map = match chats().lock() {
-            Ok(m) => m,
-            Err(_) => return,
-        };
-        let Some(chat) = map.get_mut(key) else {
-            return;
-        };
-        let Some(m) = chat.messages.rfind_mut(|m| m.id == message_id) else {
-            return;
-        };
+    let msg = store::with_existing(key, |chat| {
+        let m = chat.messages.rfind_mut(|m| m.id == message_id)?;
         m.choice = Some(card);
         let out = m.clone();
         persist(key, chat);
-        out
-    };
-    emit_row(key, msg);
+        Some(out)
+    });
+    if let Some(msg) = msg.flatten() {
+        emit_row(key, msg);
+    }
 }
 
 pub fn resolve_choice(
@@ -1954,30 +1745,32 @@ pub fn resolve_choice(
 ) -> Option<ChoiceCard> {
     let mut updated: Option<ChoiceCard> = None;
     let mut emit_rows: Vec<(String, ChatMessage)> = Vec::new();
-    if let Ok(mut map) = chats().lock() {
-        for (key, chat) in map.iter_mut() {
-            let mut dirty = false;
-            chat.messages.each_mut(|m| {
-                let Some(card) = m.choice.as_mut() else {
-                    return false;
-                };
-                if card.id != choice_id {
-                    return false;
-                }
-                if m.from != agent && key != agent {
-                    return false;
-                }
-                crate::choice::apply_answers(card, answers, values, others, closed);
-                updated = Some(card.clone());
-                emit_rows.push((key.clone(), m.clone()));
-                dirty = true;
-                true
-            });
-            if dirty {
-                persist(key, chat);
+    // The asker's own chat holds the card, and the readers (`choice_by_message`,
+    // `close_pending_choices`) find it on disk when it is not in memory: read
+    // it in, so the answer lands where they found the card.
+    store::ensure_loaded(agent);
+    store::for_each_loaded(|key, chat| {
+        let mut dirty = false;
+        chat.messages.each_mut(|m| {
+            let Some(card) = m.choice.as_mut() else {
+                return false;
+            };
+            if card.id != choice_id {
+                return false;
             }
+            if m.from != agent && key != agent {
+                return false;
+            }
+            crate::choice::apply_answers(card, answers, values, others, closed);
+            updated = Some(card.clone());
+            emit_rows.push((key.to_string(), m.clone()));
+            dirty = true;
+            true
+        });
+        if dirty {
+            persist(key, chat);
         }
-    }
+    });
     for (key, msg) in emit_rows {
         emit_row(&key, msg);
     }
@@ -1985,32 +1778,26 @@ pub fn resolve_choice(
 }
 
 pub fn pending_message_id(agent: &str) -> Option<String> {
-    let map = chats().lock().ok()?;
-    let chat = map.get(agent)?;
-    let idx = chat.pending_idx?;
-    chat.messages.get(idx).map(|m| m.id.clone())
+    store::with_resident(agent, |chat| {
+        chat.messages.get(chat.pending_idx?).map(|m| m.id.clone())
+    })
+    .flatten()
 }
 
 pub fn choice_by_message(key: &str, message_id: &str) -> Option<ChatMessage> {
-    messages(key)
-        .into_iter()
-        .rev()
-        .find(|m| m.id == message_id && m.choice.is_some())
+    find_last(key, |m| (m.id == message_id && m.choice.is_some()).then(|| m.clone()))
 }
 
 /// The question card with this id, in whichever chat it is: the chat, the
 /// card's row, and the card.
 pub fn choice_by_id(card_id: &str) -> Option<(String, String, ChoiceCard)> {
-    let map = chats().lock().ok()?;
-    let mut found: Vec<(String, String, ChoiceCard, bool)> = map
-        .iter()
-        .flat_map(|(key, chat)| {
-            chat.messages.iter().filter_map(move |m| {
-                let card = m.choice.as_ref().filter(|c| c.id == card_id)?;
-                Some((key.clone(), m.id.clone(), card.clone(), m.from == *key))
-            })
-        })
-        .collect();
+    let mut found: Vec<(String, String, ChoiceCard, bool)> = Vec::new();
+    store::for_each_loaded(|key, chat| {
+        found.extend(chat.messages.iter().filter_map(|m| {
+            let card = m.choice.as_ref().filter(|c| c.id == card_id)?;
+            Some((key.to_string(), m.id.clone(), card.clone(), m.from == key))
+        }));
+    });
     // The asker's own chat, where the card was asked, before any copy.
     found.sort_by_key(|f| !f.3);
     found.into_iter().next().map(|(key, row, card, _)| (key, row, card))
@@ -2018,17 +1805,14 @@ pub fn choice_by_id(card_id: &str) -> Option<(String, String, ChoiceCard)> {
 
 /// Question cards whose answer was still held, by chat and row.
 pub fn held_choices() -> Vec<(String, String)> {
-    let Ok(map) = chats().lock() else {
-        return Vec::new();
-    };
-    map.iter()
-        .flat_map(|(key, chat)| {
-            chat.messages.iter().filter_map(move |m| {
-                let card = m.choice.as_ref()?;
-                (card.delivery == Some(crate::protocol::AnswerDelivery::Held)).then(|| (key.clone(), m.id.clone()))
-            })
-        })
-        .collect()
+    let mut out = Vec::new();
+    store::for_each_loaded(|key, chat| {
+        out.extend(chat.messages.iter().filter_map(|m| {
+            let card = m.choice.as_ref()?;
+            (card.delivery == Some(crate::protocol::AnswerDelivery::Held)).then(|| (key.to_string(), m.id.clone()))
+        }));
+    });
+    out
 }
 
 /// `agent`'s question cards that nobody has answered, oldest first.
@@ -2045,27 +1829,25 @@ pub fn pending_choices(agent: &str) -> Vec<ChoiceCard> {
 /// when there is none.
 pub fn close_choice_by_bot(agent: &str, choice_id: &str, reason: &str) -> Option<ChoiceCard> {
     let mut closed: Option<(ChoiceCard, ChatMessage)> = None;
-    if let Ok(mut map) = chats().lock() {
-        if let Some(chat) = map.get_mut(agent) {
-            chat.messages.each_mut(|m| {
-                let Some(card) = m.choice.as_mut() else {
-                    return false;
-                };
-                if card.id != choice_id || card.state != ChoiceState::Pending {
-                    return false;
-                }
-                card.state = ChoiceState::Closed;
-                card.closed_by_bot = Some(crate::protocol::BotClosed {
-                    reason: reason.to_string(),
-                });
-                closed = Some((card.clone(), m.clone()));
-                true
-            });
-            if closed.is_some() {
-                persist(agent, chat);
+    store::with_existing(agent, |chat| {
+        chat.messages.each_mut(|m| {
+            let Some(card) = m.choice.as_mut() else {
+                return false;
+            };
+            if card.id != choice_id || card.state != ChoiceState::Pending {
+                return false;
             }
+            card.state = ChoiceState::Closed;
+            card.closed_by_bot = Some(crate::protocol::BotClosed {
+                reason: reason.to_string(),
+            });
+            closed = Some((card.clone(), m.clone()));
+            true
+        });
+        if closed.is_some() {
+            persist(agent, chat);
         }
-    }
+    });
     let (card, msg) = closed?;
     emit_row(agent, msg);
     Some(card)
@@ -2091,16 +1873,12 @@ pub fn close_pending_choices(agent: &str) -> Vec<String> {
 }
 
 pub fn all_messages() -> Vec<(String, ChatMessage)> {
-    let map = match chats().lock() {
-        Ok(m) => m,
-        Err(_) => return Vec::new(),
-    };
     let mut out = Vec::new();
-    for (key, chat) in map.iter() {
+    store::for_each_loaded(|key, chat| {
         for m in &chat.messages {
-            out.push((key.clone(), m.clone()));
+            out.push((key.to_string(), m.clone()));
         }
-    }
+    });
     out
 }
 
@@ -2132,11 +1910,7 @@ pub fn expect_echo(agent: &str, text: &str) {
     if !t.is_empty() && !t.ends_with('\n') {
         t.push('\n');
     }
-    if let Ok(mut map) = chats().lock() {
-        if let Some(chat) = map.get_mut(agent) {
-            chat.echo_skip = t;
-        }
-    }
+    store::with_resident(agent, |chat| chat.echo_skip = t);
 }
 
 fn push_role(
@@ -2159,23 +1933,17 @@ pub fn push_crew_line(agent: &str, text: &str, kind: MessageKind) -> ChatMessage
 
 /// Row `id` becomes `kind` and reads `text`, persisted and pushed to the window.
 pub fn set_kind_text(agent: &str, id: &str, kind: MessageKind, text: &str) {
-    let msg = {
-        let Ok(mut map) = chats().lock() else {
-            return;
-        };
-        let Some(chat) = map.get_mut(agent) else {
-            return;
-        };
-        let Some(m) = chat.messages.rfind_mut(|m| m.id == id) else {
-            return;
-        };
+    let msg = store::with_existing(agent, |chat| {
+        let m = chat.messages.rfind_mut(|m| m.id == id)?;
         m.kind = Some(kind);
         m.text = text.to_string();
         let msg = m.clone();
         persist(agent, chat);
-        msg
-    };
-    emit(agent, msg);
+        Some(msg)
+    });
+    if let Some(msg) = msg.flatten() {
+        emit(agent, msg);
+    }
 }
 
 /// A question card's answer, going on to the bot as the user's line. The card
@@ -2217,33 +1985,27 @@ fn commit_row(agent: &str, msg: ChatMessage, expect: bool) -> ChatMessage {
 
 /// `given_id`: the id came from outside, so it may already be in this chat.
 fn commit_row_as(agent: &str, mut msg: ChatMessage, expect: bool, given_id: bool) -> ChatMessage {
-    let sealed = match chats().lock() {
-        Ok(mut map) => {
-            let chat = map
-                .entry(agent.to_string())
-                .or_insert_with(AgentChat::empty);
-            if given_id && chat.messages.iter().any(|m| m.id == msg.id) {
-                msg.id = new_id();
-            }
-            // A headless turn still answering keeps its reply and its stream.
-            // Sealing here split the reply around this row, and a row that
-            // expects no turn left the rest of the reply nowhere to go.
-            let sealed = if chat.hold {
-                None
-            } else {
-                finish_pending(agent, chat)
-            };
-            chat.messages.push(msg.clone());
-            if !chat.hold {
-                chat.expecting = expect;
-                chat.dirty = false;
-                chat.last_byte = Instant::now();
-            }
-            persist(agent, chat);
-            sealed
+    let sealed = store::with_loaded(agent, |chat| {
+        if given_id && chat.messages.iter().any(|m| m.id == msg.id) {
+            msg.id = new_id();
         }
-        Err(_) => None,
-    };
+        // A headless turn still answering keeps its reply and its stream.
+        // Sealing here split the reply around this row, and a row that
+        // expects no turn left the rest of the reply nowhere to go.
+        let sealed = if chat.hold {
+            None
+        } else {
+            finish_pending(agent, chat)
+        };
+        chat.messages.push(msg.clone());
+        if !chat.hold {
+            chat.expecting = expect;
+            chat.dirty = false;
+            chat.last_byte = Instant::now();
+        }
+        persist(agent, chat);
+        sealed
+    });
     if let Some(sealed) = sealed {
         emit_sealed(agent, sealed);
     }
@@ -2252,47 +2014,30 @@ fn commit_row_as(agent: &str, mut msg: ChatMessage, expect: bool, given_id: bool
 }
 
 pub fn set_approval(agent: &str, id: &str, state: ApprovalState) {
-    let msg = {
-        let mut map = match chats().lock() {
-            Ok(m) => m,
-            Err(_) => return,
-        };
-        let Some(chat) = map.get_mut(agent) else {
-            return;
-        };
-        let Some(m) = chat.messages.rfind_mut(|m| m.id == id) else {
-            return;
-        };
+    let msg = store::with_existing(agent, |chat| {
+        let m = chat.messages.rfind_mut(|m| m.id == id)?;
         if m.approval == Some(state) {
-            return;
+            return None;
         }
         m.approval = Some(state);
         let out = m.clone();
         persist(agent, chat);
-        out
-    };
-    emit(agent, msg);
+        Some(out)
+    });
+    if let Some(msg) = msg.flatten() {
+        emit(agent, msg);
+    }
 }
 
 pub fn pending_approval(agent: &str) -> Option<ChatMessage> {
-    messages(agent)
-        .into_iter()
-        .rev()
-        .find(|m| m.approval == Some(ApprovalState::Pending))
+    find_last(agent, |m| (m.approval == Some(ApprovalState::Pending)).then(|| m.clone()))
 }
 
 /// The bot moved on without an allow or a deny: a new turn started, or it was
 /// stopped. The card holds nothing back any more, and a click on it later
 /// would answer a question nobody is waiting on.
 pub fn drop_pending_approval(agent: &str) {
-    let rows: Vec<ChatMessage> = {
-        let mut map = match chats().lock() {
-            Ok(m) => m,
-            Err(_) => return,
-        };
-        let Some(chat) = map.get_mut(agent) else {
-            return;
-        };
+    let rows: Vec<ChatMessage> = store::with_existing(agent, |chat| {
         let mut rows = Vec::new();
         chat.messages.each_mut(|m| {
             if m.approval != Some(ApprovalState::Pending) {
@@ -2306,63 +2051,51 @@ pub fn drop_pending_approval(agent: &str) {
             persist(agent, chat);
         }
         rows
-    };
+    })
+    .unwrap_or_default();
     for row in rows {
         emit(agent, row);
     }
 }
 
 pub fn set_queued(agent: &str, id: &str, queued: bool) {
-    let msg = {
-        let mut map = match chats().lock() {
-            Ok(m) => m,
-            Err(_) => return,
-        };
-        let Some(chat) = map.get_mut(agent) else {
-            return;
-        };
-        let Some(idx) = chat.messages.iter().rposition(|m| m.id == id) else {
-            return;
-        };
+    let msg = store::with_existing(agent, |chat| {
+        let idx = chat.messages.iter().rposition(|m| m.id == id)?;
         if chat.messages[idx].queued == queued {
-            return;
+            return None;
         }
         // Kept in the file so a restart can put a waiting line back. Callers
         // often hold the inbox lock; this only writes the chat, which it
         // already has.
         chat.messages[idx].queued = queued;
         persist(agent, chat);
-        chat.messages[idx].clone()
-    };
-    emit(agent, msg);
-}
-
-pub fn cancel_expect(agent: &str) {
-    if let Ok(mut map) = chats().lock() {
-        if let Some(chat) = map.get_mut(agent) {
-            // A delivery that failed on a bot mid-turn: the stream is that turn's.
-            if chat.hold {
-                return;
-            }
-            chat.expecting = false;
-            chat.echo_skip.clear();
-        }
+        Some(chat.messages[idx].clone())
+    });
+    if let Some(msg) = msg.flatten() {
+        emit(agent, msg);
     }
 }
 
+pub fn cancel_expect(agent: &str) {
+    store::with_resident(agent, |chat| {
+        // A delivery that failed on a bot mid-turn: the stream is that turn's.
+        if chat.hold {
+            return;
+        }
+        chat.expecting = false;
+        chat.echo_skip.clear();
+    });
+}
+
 pub fn begin_turn(agent: &str) -> u64 {
-    if let Ok(mut map) = chats().lock() {
-        let chat = map
-            .entry(agent.to_string())
-            .or_insert_with(AgentChat::empty);
+    store::with_loaded(agent, |chat| {
         chat.turn_gen = chat.turn_gen.wrapping_add(1);
         chat.tool_ids.clear();
         chat.expecting = true;
         chat.hold = true;
         chat.last_byte = Instant::now();
-        return chat.turn_gen;
-    }
-    0
+        chat.turn_gen
+    })
 }
 
 pub fn end_turn(agent: &str) {
@@ -2373,20 +2106,12 @@ pub fn end_turn(agent: &str) {
 /// started, so a cancelled headless thread cannot drop the successor's output.
 pub fn end_turn_gen(agent: &str, gen: Option<u64>) {
     if let Some(g) = gen {
-        let skip = chats()
-            .lock()
-            .ok()
-            .and_then(|m| m.get(agent).map(|c| c.turn_gen != g))
-            .unwrap_or(true);
+        let skip = store::with_resident(agent, |c| c.turn_gen != g).unwrap_or(true);
         if skip {
             return;
         }
     }
-    if let Ok(mut map) = chats().lock() {
-        if let Some(chat) = map.get_mut(agent) {
-            chat.hold = false;
-        }
-    }
+    store::with_resident(agent, |chat| chat.hold = false);
     seal_now(agent);
 }
 
@@ -2406,26 +2131,19 @@ pub fn retract_assistant_tail(agent: &str, tail: &str) -> bool {
     if cleaned.trim().is_empty() {
         return false;
     }
-    let msg = {
-        let Ok(mut map) = chats().lock() else {
-            return false;
-        };
-        let Some(chat) = map.get_mut(agent) else {
-            return false;
-        };
-        let Some(idx) = chat.pending_idx else {
-            return false;
-        };
+    let msg = store::with_resident(agent, |chat| {
+        let idx = chat.pending_idx?;
         let text = chat.messages[idx].text.trim_end();
-        let Some(kept) = text.strip_suffix(cleaned) else {
-            return false;
-        };
-        let kept = kept.trim_end().to_string();
+        let kept = text.strip_suffix(cleaned)?.trim_end().to_string();
         chat.messages[idx].text = kept;
         chat.messages[idx].ts = now_ms();
         chat.last_emit = Instant::now();
         chat.dirty = false;
-        chat.messages[idx].clone()
+        Some(chat.messages[idx].clone())
+    })
+    .flatten();
+    let Some(msg) = msg else {
+        return false;
     };
     emit(agent, msg);
     true
@@ -2459,13 +2177,7 @@ fn pin_queued_below_reply(chat: &mut AgentChat) {
 /// under what the reply row says so far; an update to the message being written
 /// replaces only that message.
 pub fn set_codex_message(agent: &str, text: &str, new_message: bool) {
-    let said = {
-        let Ok(mut map) = chats().lock() else {
-            return;
-        };
-        let Some(chat) = map.get_mut(agent) else {
-            return;
-        };
+    let said = store::with_resident(agent, |chat| {
         match chat.pending_idx {
             Some(idx) => {
                 let row = chat.messages[idx].id.clone();
@@ -2485,6 +2197,9 @@ pub fn set_codex_message(agent: &str, text: &str, new_message: bool) {
                 String::new()
             }
         }
+    });
+    let Some(said) = said else {
+        return;
     };
     if said.trim().is_empty() {
         set_pending_assistant(agent, text);
@@ -2494,23 +2209,16 @@ pub fn set_codex_message(agent: &str, text: &str, new_message: bool) {
 }
 
 pub fn set_pending_assistant(agent: &str, text: &str) {
-    let msg = {
-        let mut map = match chats().lock() {
-            Ok(m) => m,
-            Err(_) => return,
-        };
-        let Some(chat) = map.get_mut(agent) else {
-            return;
-        };
+    let msg = store::with_resident(agent, |chat| {
         if !chat.expecting && chat.pending_idx.is_none() {
-            return;
+            return None;
         }
         let cleaned = normalize_text(&strip_ansi(text));
         let cleaned = strip_prefix_echo(&chat.echo_skip, &cleaned);
         let had_marker = cleaned.lines().any(is_crew_marker_line);
         let cleaned = strip_crew_markers(&cleaned);
         if cleaned.is_empty() || (had_marker && is_inbound_echo(chat, &cleaned)) {
-            return;
+            return None;
         }
         chat.last_byte = Instant::now();
         if let Some(idx) = chat.pending_idx {
@@ -2518,7 +2226,7 @@ pub fn set_pending_assistant(agent: &str, text: &str) {
             chat.messages[idx].ts = now_ms();
             pin_queued_below_reply(chat);
             let Some(idx) = chat.pending_idx else {
-                return;
+                return None;
             };
             if chat.last_emit.elapsed() >= EMIT_INTERVAL {
                 chat.last_emit = Instant::now();
@@ -2549,29 +2257,23 @@ pub fn set_pending_assistant(agent: &str, text: &str) {
             chat.pending_idx = Some(chat.messages.len() - 1);
             pin_queued_below_reply(chat);
             let Some(idx) = chat.pending_idx else {
-                return;
+                return None;
             };
             chat.last_emit = Instant::now();
             chat.dirty = false;
             Some(chat.messages[idx].clone())
         }
-    };
+    })
+    .flatten();
     if let Some(msg) = msg {
         emit(agent, msg);
     }
 }
 
 pub fn on_pty_bytes(agent: &str, bytes: &[u8]) {
-    let msg = {
-        let mut map = match chats().lock() {
-            Ok(m) => m,
-            Err(_) => return,
-        };
-        let Some(chat) = map.get_mut(agent) else {
-            return;
-        };
+    let msg = store::with_resident(agent, |chat| {
         if !chat.expecting && chat.pending_idx.is_none() {
-            return;
+            return None;
         }
         chat.utf8_tail.extend_from_slice(bytes);
         let data = std::mem::take(&mut chat.utf8_tail);
@@ -2583,7 +2285,7 @@ pub fn on_pty_bytes(agent: &str, bytes: &[u8]) {
         let had_marker = raw.lines().any(is_crew_marker_line);
         let cleaned = strip_crew_markers(&raw);
         if cleaned.is_empty() || (had_marker && is_inbound_echo(chat, &cleaned)) {
-            return;
+            return None;
         }
         if let Some(idx) = chat.pending_idx {
             chat.messages[idx].text.push_str(&cleaned);
@@ -2593,12 +2295,12 @@ pub fn on_pty_bytes(agent: &str, bytes: &[u8]) {
                 if had_marker && is_inbound_echo(chat, &combined) {
                     chat.messages[idx].text.clear();
                 }
-                return;
+                return None;
             }
             chat.messages[idx].ts = now_ms();
             pin_queued_below_reply(chat);
             let Some(idx) = chat.pending_idx else {
-                return;
+                return None;
             };
             if chat.last_emit.elapsed() >= EMIT_INTERVAL {
                 chat.last_emit = Instant::now();
@@ -2629,13 +2331,14 @@ pub fn on_pty_bytes(agent: &str, bytes: &[u8]) {
             chat.pending_idx = Some(chat.messages.len() - 1);
             pin_queued_below_reply(chat);
             let Some(idx) = chat.pending_idx else {
-                return;
+                return None;
             };
             chat.last_emit = Instant::now();
             chat.dirty = false;
             Some(chat.messages[idx].clone())
         }
-    };
+    })
+    .flatten();
     if let Some(msg) = msg {
         emit(agent, msg);
     }
@@ -2647,33 +2350,23 @@ pub fn tick() {
 }
 
 fn flush_dirty_all() {
-    let agents: Vec<String> = match chats().lock() {
-        Ok(m) => m.keys().cloned().collect(),
-        Err(_) => return,
-    };
-    for agent in agents {
-        let msg = {
-            let mut map = match chats().lock() {
-                Ok(m) => m,
-                Err(_) => return,
-            };
-            let Some(chat) = map.get_mut(&agent) else {
-                continue;
-            };
+    for agent in store::loaded_keys() {
+        let msg = store::with_resident(&agent, |chat| {
             if !chat.dirty {
-                continue;
+                return None;
             }
             let Some(idx) = chat.pending_idx else {
                 chat.dirty = false;
-                continue;
+                return None;
             };
             if chat.last_emit.elapsed() < EMIT_INTERVAL {
-                continue;
+                return None;
             }
             chat.last_emit = Instant::now();
             chat.dirty = false;
             Some(chat.messages[idx].clone())
-        };
+        })
+        .flatten();
         if let Some(msg) = msg {
             emit(&agent, msg);
         }
@@ -2681,21 +2374,13 @@ fn flush_dirty_all() {
 }
 
 pub fn maybe_seal_all() {
-    let agents: Vec<String> = match chats().lock() {
-        Ok(m) => m.keys().cloned().collect(),
-        Err(_) => return,
-    };
-    for agent in agents {
+    for agent in store::loaded_keys() {
         maybe_seal(&agent);
     }
 }
 
 pub fn seal_all_now() {
-    let agents: Vec<String> = match chats().lock() {
-        Ok(m) => m.keys().cloned().collect(),
-        Err(_) => return,
-    };
-    for agent in agents {
+    for agent in store::loaded_keys() {
         seal_now(&agent);
     }
 }
@@ -2705,45 +2390,30 @@ pub fn seal_agent(agent: &str) {
 }
 
 fn maybe_seal(agent: &str) {
-    let emitted = {
-        let mut map = match chats().lock() {
-            Ok(m) => m,
-            Err(_) => return,
-        };
-        let Some(chat) = map.get_mut(agent) else {
-            return;
-        };
+    let emitted = store::with_resident(agent, |chat| {
         if chat.hold {
-            return;
+            return None;
         }
         if chat.pending_idx.is_none() {
             if chat.expecting && chat.last_byte.elapsed() > EXPECT_TIMEOUT {
                 chat.expecting = false;
                 chat.echo_skip.clear();
             }
-            return;
+            return None;
         }
         if chat.last_byte.elapsed() < SEAL_IDLE {
-            return;
+            return None;
         }
         finish_pending(agent, chat)
-    };
+    })
+    .flatten();
     if let Some(msg) = emitted {
         emit_sealed(agent, msg);
     }
 }
 
 fn seal_now(agent: &str) {
-    let emitted = {
-        let mut map = match chats().lock() {
-            Ok(m) => m,
-            Err(_) => return,
-        };
-        let Some(chat) = map.get_mut(agent) else {
-            return;
-        };
-        finish_pending(agent, chat)
-    };
+    let emitted = store::with_resident(agent, |chat| finish_pending(agent, chat)).flatten();
     if let Some(msg) = emitted {
         emit_sealed(agent, msg);
     }
@@ -2794,15 +2464,17 @@ fn finish_pending(agent: &str, chat: &mut AgentChat) -> Option<ChatMessage> {
 /// last tool call or subagent note. None when the turn did no such work
 /// after it began to speak, so the whole reply is the result.
 pub fn sealed_result(agent: &str, id: &str) -> Option<String> {
-    let map = chats().lock().ok()?;
-    let (row, tail) = map.get(agent)?.sealed_result.as_ref()?;
-    (row == id).then(|| tail.clone())
+    store::with_resident(agent, |chat| {
+        let (row, tail) = chat.sealed_result.as_ref()?;
+        (row == id).then(|| tail.clone())
+    })
+    .flatten()
 }
 
 pub fn archive_and_clear(agent: &str, archive_dir: &Path) -> anyhow::Result<()> {
     seal_now(agent);
-    let _disk = disk();
-    flush_locked(agent);
+    let held = disk();
+    flush_locked(&held, agent);
     let src = paths::transcript_path(agent);
     fs::create_dir_all(archive_dir)?;
     if src.exists() {
@@ -2810,11 +2482,7 @@ pub fn archive_and_clear(agent: &str, archive_dir: &Path) -> anyhow::Result<()> 
     } else {
         fs::write(archive_dir.join("messages.jsonl"), "")?;
     }
-    if let Ok(mut map) = chats().lock() {
-        let mut chat = AgentChat::empty();
-        chat.disk = Disk::of(Vec::new(), 0, true);
-        map.insert(agent.to_string(), chat);
-    }
+    store::clear_held(&held, agent);
     forget_dirty(agent);
     if let Some(parent) = src.parent() {
         fs::create_dir_all(parent)?;
@@ -2828,8 +2496,9 @@ pub fn archive_and_clear(agent: &str, archive_dir: &Path) -> anyhow::Result<()> 
 /// back as masked. For values that stop being looked for (a one-off secret
 /// gone with its turn), so the chat never holds them when it is written.
 pub fn scrub(mask: &dyn Fn(&mut serde_json::Value)) {
-    let Ok(mut map) = chats().lock() else { return };
-    for chat in map.values_mut() {
+    // A chat not in memory has no turn, and its file was written with live
+    // secrets masked already.
+    store::for_each_loaded(|_, chat| {
         chat.messages.each_mut(|m| {
             let Ok(mut v) = serde_json::to_value(&*m) else { return false };
             let before = v.clone();
@@ -2841,7 +2510,7 @@ pub fn scrub(mask: &dyn Fn(&mut serde_json::Value)) {
             *m = masked;
             true
         });
-    }
+    });
 }
 
 fn redact_secrets(m: &mut ChatMessage) {
@@ -2881,8 +2550,32 @@ static DISK: Mutex<()> = Mutex::new(());
 /// come many a second.
 const WRITE_DELAY: Duration = Duration::from_millis(200);
 
-fn disk() -> std::sync::MutexGuard<'static, ()> {
-    DISK.lock().unwrap_or_else(|e| e.into_inner())
+#[cfg(debug_assertions)]
+thread_local! {
+    static DISK_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `DISK`, held. Functions that need it held take one as proof.
+struct DiskGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Drop for DiskGuard {
+    fn drop(&mut self) {
+        #[cfg(debug_assertions)]
+        DISK_HELD.with(|held| held.set(false));
+    }
+}
+
+/// `DISK` is not reentrant: taken again on the thread that holds it, it would
+/// wait forever. Debug builds fail loudly instead.
+fn disk() -> DiskGuard {
+    #[cfg(debug_assertions)]
+    DISK_HELD.with(|held| assert!(!held.get(), "DISK taken again on the thread that holds it"));
+    let lock = DISK.lock().unwrap_or_else(|e| e.into_inner());
+    #[cfg(debug_assertions)]
+    DISK_HELD.with(|held| held.set(true));
+    DiskGuard { _lock: lock }
 }
 
 /// `agent`'s file is to catch up with its rows. The writer thread saves it a
@@ -2924,8 +2617,8 @@ pub fn flush() {
         Err(_) => return,
     };
     for key in keys {
-        let _disk = disk();
-        flush_locked(&key);
+        let held = disk();
+        flush_locked(&held, &key);
     }
 }
 
@@ -2947,33 +2640,35 @@ enum Save {
 /// is let go: new rows go on the end of the file, and a row changed above
 /// them is written again with everything after it. Writing the whole file on
 /// every change wrote hundreds of MB a minute while bots worked.
-fn flush_locked(key: &str) {
+fn flush_locked(_held: &DiskGuard, key: &str) {
     let Some(path) = dirty().0.lock().ok().and_then(|mut set| set.remove(key)) else {
         return;
     };
-    let save = {
-        let Ok(mut map) = chats().lock() else { return };
-        let Some(chat) = map.get_mut(key) else { return };
+    let save = store::with_resident(key, |chat| {
         let low = chat.messages.take_low();
+        if chat.disk.unread {
+            // Its file is the conversation; these rows are not.
+            return None;
+        }
         let on_disk = chat.disk.starts.len();
         let from = low.min(on_disk);
         if !chat.disk.known || rewrites_whole(from, on_disk) || chat.messages.len() < on_disk {
-            Save::Whole(chat.messages.list.clone())
+            Some(Save::Whole(chat.messages.list.clone()))
         } else if from == on_disk && chat.messages.len() == on_disk {
-            return;
+            None
         } else {
             let at = chat.disk.starts.get(from).copied().unwrap_or(chat.disk.end);
             let newline = from == on_disk && !chat.disk.clean_end;
-            Save::Tail { from, at, newline, rows: chat.messages.list[from..].to_vec() }
+            Some(Save::Tail { from, at, newline, rows: chat.messages.list[from..].to_vec() })
         }
-    };
+    });
+    let Some(save) = save.flatten() else { return };
     let (from, written) = match save {
         Save::Whole(rows) => (0, write_rows(&path, &rows)),
         Save::Tail { from, at, newline, rows } => (from, write_tail(&path, at, newline, &rows)),
     };
-    let Ok(mut map) = chats().lock() else { return };
-    let Some(chat) = map.get_mut(key) else { return };
-    match written {
+    let saved = written.is_some();
+    let kept = store::with_resident(key, |chat| match written {
         Some((starts, end)) => {
             let mut layout = std::mem::take(&mut chat.disk);
             layout.starts.truncate(from);
@@ -2984,10 +2679,12 @@ fn flush_locked(key: &str) {
             // Not saved: the next save writes it all again.
             chat.disk = Disk::default();
             chat.messages.low = 0;
-            drop(map);
-            if let Ok(mut set) = dirty().0.lock() {
-                set.insert(key.to_string(), path);
-            }
+        }
+    });
+    // Not saved, and the chat is still there: it waits for the next save.
+    if kept.is_some() && !saved {
+        if let Ok(mut set) = dirty().0.lock() {
+            set.insert(key.to_string(), path);
         }
     }
 }
@@ -3180,11 +2877,7 @@ fn recover_tail(path: &Path) -> Option<Vec<u8>> {
 /// A chat file as the writer leaves it between saves: read with the writer
 /// held off, so a file being written in place is never read half done.
 pub fn read_stored(path: &Path) -> std::io::Result<Vec<u8>> {
-    let _disk = disk();
-    match recover_tail(path) {
-        Some(whole) => Ok(whole),
-        None => fs::read(path),
-    }
+    settle(&disk(), path)
 }
 
 fn emit(agent: &str, message: ChatMessage) {
@@ -3405,6 +3098,12 @@ mod tests {
     }
 
     use super::*;
+
+    /// A chat file's rows as they are on disk, read as they lie: no writer
+    /// held off, no cut save finished.
+    fn read_rows(path: &Path) -> (Vec<ChatMessage>, Disk) {
+        fs::read(path).map(|bytes| parse_rows(&bytes)).unwrap_or_default()
+    }
 
     /// `chats` transcripts of `rows` rows each, about 1 KB a row like a real
     /// one, loaded from their files. Their keys.
@@ -3726,7 +3425,7 @@ mod tests {
             let restart = |key: &str| {
                 let held: Vec<_> = messages(key).iter().map(|m| (m.id.clone(), m.text.clone(), m.queued)).collect();
                 unload_agent(key);
-                assert!(messages(key).is_empty(), "the chat stayed in memory");
+                assert!(not_in_memory(key), "the chat stayed in memory");
                 load_agent(key);
                 let back: Vec<_> = messages(key).iter().map(|m| (m.id.clone(), m.text.clone(), m.queued)).collect();
                 assert_eq!(held, back);
@@ -4085,6 +3784,441 @@ mod tests {
             let keys = big_chats("rbench", 8, 10_000);
             let (slowest, median, pushed) = roster_under_load(&keys, 4, 30);
             eprintln!("roster bench: slowest {slowest} ms, median {median} ms, {pushed} tool calls");
+        });
+    }
+
+    fn file_lines(key: &str) -> Vec<String> {
+        fs::read_to_string(paths::transcript_path(key))
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect()
+    }
+
+    fn rows_on_disk(key: &str) -> Vec<ChatMessage> {
+        file_lines(key).iter().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    fn not_in_memory(key: &str) -> bool {
+        store::with_resident(key, |_| ()).is_none()
+    }
+
+    fn a_card(q: &str) -> ChoiceCard {
+        crate::choice::card_from_cli(q, &["A".to_string(), "B".to_string()], &[], None).unwrap()
+    }
+
+    fn a_secret_card() -> crate::protocol::SecretCard {
+        crate::protocol::SecretCard {
+            id: String::new(),
+            fields: vec![crate::protocol::SecretField {
+                name: "TOKEN".into(),
+                about: None,
+                domains: Vec::new(),
+            }],
+            login: false,
+            user: None,
+            scope: "bot".into(),
+            group: None,
+            storage: "memory".into(),
+            keychain: false,
+            state: crate::protocol::SecretCardState::Pending,
+            short: Vec::new(),
+            close_row: None,
+        }
+    }
+
+    fn a_secret_event() -> crate::protocol::SecretEvent {
+        crate::protocol::SecretEvent {
+            kind: "saved".into(),
+            names: vec!["TOKEN".into()],
+            site: None,
+            user: None,
+            scope: Some("all".into()),
+            keychain: false,
+            at: 1,
+            detail: None,
+            masked: None,
+            reason: None,
+            reason_text: None,
+            uses: Vec::new(),
+        }
+    }
+
+    /// A chat put away with `n` rows: on disk, not in memory.
+    fn put_away(tag: &str, n: usize) -> (String, Vec<String>) {
+        let key = unique(tag);
+        for i in 0..n {
+            push_user(&key, "user", &format!("줄 {i}"));
+        }
+        unload_agent(&key);
+        let lines = file_lines(&key);
+        assert_eq!(lines.len(), n);
+        assert!(not_in_memory(&key));
+        (key, lines)
+    }
+
+    /// A row added to a chat that is not in memory goes after the rows in its
+    /// file. Every way in used to start an empty chat and save it over them.
+    #[test]
+    fn a_row_for_a_chat_not_in_memory_goes_after_its_file() {
+        crate::paths::testing::with_home("put-away-add", || {
+            type Add = fn(&str);
+            let adds: Vec<(&str, Add)> = vec![
+                ("push_user", |k| {
+                    push_user(k, "user", "새 줄");
+                }),
+                ("push_user_as", |k| {
+                    push_user_as(k, "user", "새 줄", Some("u-client-1"));
+                }),
+                ("push_system", |k| {
+                    push_system(k, "crew", "새 줄", None);
+                }),
+                ("push_notice", |k| {
+                    push_notice(k, "to:pm", "새 줄", None);
+                }),
+                ("push_answer", |k| {
+                    push_answer(k, "A");
+                }),
+                ("push_routine", |k| {
+                    push_routine(k, "아침", "새 줄");
+                }),
+                ("push_crew_line", |k| {
+                    push_crew_line(k, "새 줄", MessageKind::Received);
+                }),
+                ("push_tool", |k| {
+                    push_tool(k, Some("call-1"), "Bash", "ls");
+                }),
+                ("push_subagent", |k| {
+                    push_subagent(k, "sub-1", "sub:helper", "보고");
+                }),
+                ("push_file", |k| {
+                    push_file(k, "/tmp/a.txt");
+                }),
+                ("push_handoff", |k| {
+                    push_handoff(k, "bot-x", "끝났어요");
+                }),
+                ("push_progress", |k| {
+                    push_progress(k, "bot-x", "하는 중");
+                }),
+                ("push_remote_reply", |k| {
+                    push_remote_reply(k, k, "답", None);
+                }),
+                ("push_remote_tell", |k| {
+                    push_remote_tell(k, "repc", "물음", None);
+                }),
+                ("push_crew_note", |k| {
+                    push_crew_note(k, "메모");
+                }),
+                ("attach_choice", |k| {
+                    attach_choice(k, None, a_card("어느 쪽?"));
+                }),
+                ("attach_choice with a call", |k| {
+                    attach_choice(k, Some("call-9"), a_card("어느 쪽?"));
+                }),
+                ("attach_secret", |k| {
+                    attach_secret(k, a_secret_card());
+                }),
+                ("push_secret_event", |k| {
+                    push_secret_event(k, a_secret_event());
+                }),
+                ("set_peer, then a turn", |k| {
+                    set_peer(k, Some("bot-x".into()));
+                    begin_turn(k);
+                    on_assistant_delta(k, "답이에요");
+                    end_turn(k);
+                }),
+                ("begin_turn", |k| {
+                    begin_turn(k);
+                    on_assistant_delta(k, "답이에요");
+                    end_turn(k);
+                }),
+            ];
+            for (what, add) in adds {
+                let (key, before) = put_away("put-away-add", 3);
+                add(&key);
+                assert_eq!(messages(&key).len(), 4, "{what}: the chat in memory");
+                flush();
+                let after = file_lines(&key);
+                assert_eq!(after.len(), 4, "{what}: {after:?}");
+                assert_eq!(after[..3], before[..], "{what}: the rows on disk changed");
+                drop_agent(&key);
+            }
+            // A copy's rows go first, above the ones in the file.
+            let src = unique("put-away-src");
+            push_user(&src, "user", "원본 줄");
+            let (dst, before) = put_away("put-away-add", 3);
+            copy_chat(&src, &dst);
+            assert_eq!(messages(&dst).len(), 4, "copy_chat: the chat in memory");
+            flush();
+            let after = file_lines(&dst);
+            assert_eq!(after.len(), 4, "copy_chat: {after:?}");
+            assert_eq!(after[1..], before[..], "copy_chat: the rows on disk changed");
+            drop_agent(&src);
+            drop_agent(&dst);
+        });
+    }
+
+    /// A change to a row of a chat that is not in memory lands, in memory and
+    /// in its file. It used to do nothing.
+    #[test]
+    fn a_change_to_a_chat_not_in_memory_lands() {
+        crate::paths::testing::with_home("put-away-change", || {
+            let key = unique("put-away-change");
+            let text = push_user(&key, "user", "원래").id;
+            let kind = push_system(&key, "crew", "원래", None).id;
+            let gone = push_user(&key, "user", "지울 줄").id;
+            let queued = push_user(&key, "user", "기다림").id;
+            let tool = push_tool(&key, None, "Bash", "ls").id;
+            let card = attach_choice(&key, None, a_card("하나?"));
+            let other = attach_choice(&key, None, a_card("둘?"));
+            let event = push_secret_event(&key, a_secret_event()).id;
+            let other_id = other.choice.as_ref().unwrap().id.clone();
+            let mut closed = card.choice.clone().unwrap();
+            closed.state = ChoiceState::Closed;
+
+            let changes: Vec<Box<dyn Fn()>> = vec![
+                Box::new(|| set_text(&key, &text, "고친 말")),
+                Box::new(|| set_kind_text(&key, &kind, MessageKind::Compact, "접음")),
+                Box::new(|| remove_row(&key, &gone)),
+                Box::new(|| set_queued(&key, &queued, true)),
+                Box::new(|| set_approval(&key, &tool, ApprovalState::Pending)),
+                Box::new(|| set_choice(&key, &card.id, closed.clone())),
+                Box::new(|| {
+                    assert!(close_choice_by_bot(&key, &other_id, "됐어요").is_some());
+                }),
+                Box::new(|| {
+                    assert!(update_secret_event(&key, &event, |ev| ev.kind = "used".into()));
+                }),
+            ];
+            for change in &changes {
+                unload_agent(&key);
+                assert!(not_in_memory(&key));
+                change();
+            }
+            flush();
+            for rows in [messages(&key), rows_on_disk(&key)] {
+                let row = |id: &str| rows.iter().find(|m| m.id == id).cloned();
+                assert_eq!(row(&text).unwrap().text, "고친 말");
+                let k = row(&kind).unwrap();
+                assert_eq!((k.kind, k.text.as_str()), (Some(MessageKind::Compact), "접음"));
+                assert!(row(&gone).is_none());
+                assert!(row(&queued).unwrap().queued);
+                assert_eq!(row(&tool).unwrap().approval, Some(ApprovalState::Pending));
+                assert_eq!(row(&card.id).unwrap().choice.unwrap().state, ChoiceState::Closed);
+                let other = row(&other.id).unwrap().choice.unwrap();
+                assert_eq!(other.state, ChoiceState::Closed);
+                assert!(other.closed_by_bot.is_some());
+                assert_eq!(row(&event).unwrap().secret_event.unwrap().kind, "used");
+            }
+            drop_agent(&key);
+        });
+    }
+
+    /// Asking about a chat that has no rows anywhere does not make one.
+    #[test]
+    fn a_question_about_an_unknown_chat_makes_none() {
+        crate::paths::testing::with_home("unknown-chat", || {
+            let key = unique("unknown-chat");
+            assert!(messages(&key).is_empty());
+            assert_eq!(messages_page(&key, None, None, 50, None, None, None).total, 0);
+            assert!(find_last(&key, |m| Some(m.id.clone())).is_none());
+            assert_eq!(summary(&key, false), Summary::default());
+            assert!(!has_pending_choice(&key));
+            set_text(&key, "x", "y");
+            set_queued(&key, "x", true);
+            assert!(close_choice_by_bot(&key, "x", "why").is_none());
+            ensure_loaded(&key);
+            assert!(not_in_memory(&key));
+            assert!(!paths::transcript_path(&key).exists());
+        });
+    }
+
+    /// A read of a chat not in memory reads its file and leaves it there.
+    #[test]
+    fn a_read_of_a_chat_not_in_memory_does_not_load_it() {
+        crate::paths::testing::with_home("read-put-away", || {
+            let (key, _) = put_away("read-put-away", 2);
+            assert_eq!(messages(&key).len(), 2);
+            assert_eq!(last_rows(&key, 1)[0].text, "줄 1");
+            assert_eq!(find_last(&key, |m| Some(m.text.clone())).as_deref(), Some("줄 1"));
+            assert!(not_in_memory(&key));
+            // A page is where the window keeps polling: that one loads it.
+            assert_eq!(messages_page(&key, None, None, 50, None, None, None).total, 2);
+            assert!(!not_in_memory(&key));
+            drop_agent(&key);
+        });
+    }
+
+    /// `DISK` taken again on the thread that holds it fails loudly in a debug
+    /// build, instead of waiting forever.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "DISK taken again")]
+    fn disk_taken_twice_on_one_thread_panics() {
+        let _held = disk();
+        let _again = disk();
+    }
+
+    /// Putting away a chat that is not in memory writes nothing: its file is
+    /// the chat, and an empty one must not go over it.
+    #[test]
+    fn an_unload_of_a_chat_not_in_memory_writes_nothing() {
+        crate::paths::testing::with_home("unload-away", || {
+            let (key, before) = put_away("unload-away", 2);
+            let first = inode(&key);
+            unload_agent(&key);
+            flush();
+            assert_eq!(file_lines(&key), before);
+            assert_eq!(inode(&key), first, "the file was written again");
+            assert!(not_in_memory(&key));
+            drop_agent(&key);
+        });
+    }
+
+    /// A chat file that is there but cannot be read is not taken for no
+    /// file: a row for that chat does not get saved over the conversation.
+    #[cfg(unix)]
+    #[test]
+    fn a_row_for_a_chat_whose_file_cannot_be_read_does_not_go_over_it() {
+        use std::os::unix::fs::PermissionsExt;
+        crate::paths::testing::with_home("unread-file", || {
+            let (key, before) = put_away("unread-file", 3);
+            let path = paths::transcript_path(&key);
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+            if fs::read(&path).is_ok() {
+                // Root reads anything: nothing to show.
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+                drop_agent(&key);
+                return;
+            }
+            push_user(&key, "user", "새 줄");
+            flush();
+            unload_agent(&key);
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(file_lines(&key), before, "the file was saved over");
+            drop_agent(&key);
+        });
+    }
+
+    /// A card in a chat not in memory is answered where the readers find it:
+    /// `close_pending_choices` closes the cards it names, in the file too.
+    #[test]
+    fn a_card_in_a_chat_not_in_memory_is_closed_where_it_was_found() {
+        crate::paths::testing::with_home("put-away-card", || {
+            let key = unique("put-away-card");
+            push_user(&key, "user", "질문해 줘");
+            let card = attach_choice(&key, None, a_card("어느 쪽?"));
+            let id = card.choice.as_ref().unwrap().id.clone();
+            flush();
+            unload_agent(&key);
+            assert!(not_in_memory(&key));
+            assert_eq!(close_pending_choices(&key), vec![id.clone()]);
+            flush();
+            let state = |rows: Vec<ChatMessage>| {
+                rows.into_iter()
+                    .find_map(|m| m.choice.filter(|c| c.id == id))
+                    .map(|c| c.state)
+            };
+            assert_ne!(state(messages(&key)), Some(ChoiceState::Pending));
+            assert_ne!(state(read_rows(&paths::transcript_path(&key)).0), Some(ChoiceState::Pending));
+            drop_agent(&key);
+        });
+    }
+
+    /// A chat not in memory whose last tail save was cut short, with the rows
+    /// it was writing in the `.redo` file, is read whole: by a look, which
+    /// still leaves it out of memory, and by a change, which reads it in. The
+    /// save is finished first, as a load finishes it.
+    #[test]
+    fn a_chat_not_in_memory_with_a_cut_tail_save_is_read_whole() {
+        crate::paths::testing::with_home("redo-put-away", || {
+            let key = unique("redoaway");
+            let ids: Vec<String> = (0..30).map(|i| push_user(&key, "user", &format!("줄 {i}")).id).collect();
+            flush();
+            let path = paths::transcript_path(&key);
+            let redo = redo_path(&path);
+            let (rows, layout) = read_rows(&path);
+            // The save that was cut: row 28 changed, and rows 28 and 29 were
+            // to be written from there.
+            let mut want = rows;
+            want[28].queued = true;
+            let at = layout.starts[28];
+            let (out, _) = stored_lines(&want[28..], at);
+            let original = fs::read(&path).unwrap();
+            let cases: [(&str, Vec<u8>); 2] = [
+                // Died after the file was cut, before any new row went in.
+                ("cut", original[..at as usize].to_vec()),
+                // Died in the middle of the first new line.
+                ("half", [&original[..at as usize], &out.as_bytes()[..out.len() / 2]].concat()),
+            ];
+            let same = |rows: &[ChatMessage], name: &str| {
+                assert_eq!(rows.iter().take(30).map(|m| m.id.clone()).collect::<Vec<_>>(), ids, "{name}");
+                assert!(rows[28].queued && !rows[27].queued, "{name}");
+            };
+            for (name, file) in cases {
+                let cut = || {
+                    unload_agent(&key);
+                    fs::write(&path, &file).unwrap();
+                    // Named for the file as it is now: the unload wrote it anew.
+                    fs::write(&redo, redo_log(&path, at, &out)).unwrap();
+                    assert!(not_in_memory(&key));
+                };
+
+                // A look.
+                cut();
+                let seen = messages(&key);
+                assert_eq!(seen.len(), 30, "{name}: a look");
+                same(&seen, name);
+                assert!(not_in_memory(&key), "{name}: a look kept the chat");
+                assert!(!redo.exists(), "{name}: a look left the .redo");
+                same(&read_rows(&path).0, name);
+
+                // A row added.
+                cut();
+                push_user(&key, "user", "새 줄");
+                let held = messages(&key);
+                assert_eq!(held.len(), 31, "{name}: a row added");
+                same(&held, name);
+                saved_matches(&key);
+
+                // A row changed.
+                cut();
+                set_text(&key, &ids[5], "고친 말");
+                let held = messages(&key);
+                assert_eq!(held.len(), 30, "{name}: a row changed");
+                assert_eq!(held[5].text, "고친 말", "{name}");
+                same(&held, name);
+                saved_matches(&key);
+                assert!(!redo.exists(), "{name}: the .redo stayed");
+            }
+            drop_agent(&key);
+        });
+    }
+
+    /// How long a big chat takes to read in:
+    /// `cargo test --release parse_bench -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn parse_bench() {
+        crate::paths::testing::with_home("pbench", || {
+            let keys = big_chats("pbench", 1, 10_000);
+            let path = paths::transcript_path(&keys[0]);
+            let size = fs::metadata(&path).unwrap().len();
+            let mut times = Vec::new();
+            for _ in 0..7 {
+                let at = Instant::now();
+                let (rows, _) = read_rows(&path);
+                times.push(at.elapsed().as_secs_f64() * 1000.0);
+                assert_eq!(rows.len(), 10_000);
+            }
+            let first = times[0];
+            times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            eprintln!(
+                "parse bench: {:.1} MB, first {first:.1} ms, median {:.1} ms",
+                size as f64 / 1e6,
+                times[times.len() / 2]
+            );
+            drop_agent(&keys[0]);
         });
     }
 
@@ -4480,10 +4614,7 @@ mod tests {
         push_user(&agent, "user", "hi");
         begin_turn(&agent);
         on_assistant_delta(&agent, "hel");
-        {
-            let mut map = chats().lock().unwrap();
-            map.get_mut(&agent).unwrap().last_byte = Instant::now() - Duration::from_secs(5);
-        }
+        store::with_resident(&agent, |c| c.last_byte = Instant::now() - Duration::from_secs(5)).unwrap();
         maybe_seal(&agent);
         let mid = messages(&agent);
         assert_eq!(mid.last().unwrap().text, "hel");
@@ -4911,7 +5042,7 @@ mod tests {
             for (ask, answer) in [("Q1", "ACK Q1"), ("Q2", "ACK Q2")] {
                 push_remote_tell(&rid, "repc", ask, Some("repc".into()));
                 assert!(
-                    !chats().lock().unwrap().get(&rid).unwrap().expecting,
+                    !store::with_resident(&rid, |c| c.expecting).unwrap(),
                     "the answer comes over the network, not from a turn here"
                 );
                 push_remote_reply(&rid, &rid, answer, Some("repc".into()));
@@ -5157,11 +5288,7 @@ Severity must be one of: bug.";
         assert_eq!(msg.from, "to:pm");
         assert_eq!(msg.text, "hello");
         assert!(!msg.mention);
-        {
-            let map = chats().lock().unwrap();
-            let chat = map.get(&agent).unwrap();
-            assert!(!chat.expecting);
-        }
+        assert!(!store::with_resident(&agent, |c| c.expecting).unwrap());
         drop_agent(&agent);
     }
 
