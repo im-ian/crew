@@ -262,6 +262,10 @@ fn read_rows(path: &Path) -> (Vec<ChatMessage>, Disk) {
         // No file yet: the first save writes it whole.
         return (Vec::new(), Disk::default());
     };
+    parse_rows(&bytes)
+}
+
+fn parse_rows(bytes: &[u8]) -> (Vec<ChatMessage>, Disk) {
     let mut messages = Vec::new();
     let mut starts = Vec::new();
     let mut at = 0usize;
@@ -286,8 +290,25 @@ fn load_key(key: &str, path: &Path) {
     // Rows not yet saved are newer than the file.
     let _disk = disk();
     flush_locked(key);
-    recover_tail(path);
-    let (messages, layout) = read_rows(path);
+    // A save the last run left half done is finished first. If it cannot be,
+    // the chat is the file with the rows of that save on it, in memory only:
+    // it is written whole, which also puts the `.redo` away, and no save goes
+    // over the `.redo` before then.
+    let (messages, layout, unsaved) = match recover_tail(path) {
+        Some(whole) => {
+            let (messages, _) = parse_rows(&whole);
+            (messages, Disk::default(), true)
+        }
+        None => {
+            let (messages, layout) = read_rows(path);
+            (messages, layout, false)
+        }
+    };
+    if unsaved {
+        if let Ok(mut set) = dirty().0.lock() {
+            set.insert(key.to_string(), path.to_path_buf());
+        }
+    }
     if let Ok(mut map) = chats().lock() {
         map.insert(
             key.to_string(),
@@ -3025,17 +3046,47 @@ fn write_rows(path: &Path, rows: &[ChatMessage]) -> Option<(Vec<u64>, u64)> {
         let _ = fs::remove_file(&tmp);
         return None;
     }
+    // The rows a save left half done are in `out` already: a `.redo` still
+    // there when the file is replaced would be put over the new file. If it
+    // cannot be removed, the file is left as it is.
+    if let Err(err) = fs::remove_file(redo_path(path)) {
+        if err.kind() != std::io::ErrorKind::NotFound {
+            let _ = fs::remove_file(&tmp);
+            return None;
+        }
+    }
     if fs::rename(&tmp, path).is_err() {
         let _ = fs::remove_file(&tmp);
         return None;
     }
-    // A tail left over from a save that did not finish is older than this.
-    let _ = fs::remove_file(redo_path(path));
     Some((starts, end))
 }
 
 /// Where the rows a tail save is about to write are kept until they are in
 /// the file.
+/// Which file it is, so a `.redo` is never put over another one: a whole save
+/// puts a new file in its place. 0 when the system does not say.
+fn file_id(path: &Path) -> u64 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(path).map(|m| m.ino()).unwrap_or(0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        0
+    }
+}
+
+/// What a `.redo` holds: where the rows go, how long they are, and which file
+/// they go in, then the rows.
+fn redo_log(path: &Path, at: u64, out: &str) -> Vec<u8> {
+    let mut log = format!("{at} {} {}\n", out.len(), file_id(path)).into_bytes();
+    log.extend_from_slice(out.as_bytes());
+    log
+}
+
 fn redo_path(path: &Path) -> PathBuf {
     let mut redo = path.as_os_str().to_owned();
     redo.push(".redo");
@@ -3065,8 +3116,7 @@ fn write_tail(path: &Path, at: u64, newline: bool, rows: &[ChatMessage]) -> Opti
         out.insert(0, '\n');
     }
     let redo = redo_path(path);
-    let mut log = format!("{at} {}\n", out.len()).into_bytes();
-    log.extend_from_slice(out.as_bytes());
+    let log = redo_log(path, at, &out);
     let kept = fs::File::create(&redo).and_then(|mut f| {
         f.write_all(&log)?;
         f.sync_data()
@@ -3076,40 +3126,65 @@ fn write_tail(path: &Path, at: u64, newline: bool, rows: &[ChatMessage]) -> Opti
         return None;
     }
     put_tail(path, at, out.as_bytes()).ok()?;
-    let _ = fs::remove_file(&redo);
+    // A `.redo` that stayed would be put over the rows saved after this one.
+    // The file has them already; the save counts as failed, and the next one
+    // writes the whole file, which does not go on while the `.redo` is there.
+    match fs::remove_file(&redo) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => return None,
+        _ => {}
+    }
     let end = at + out.len() as u64;
     Some((starts, end))
 }
 
 /// Finish a tail save the last run did not: put the rows kept in the `.redo`
-/// file where they belong. A `.redo` that was itself cut short, or does not
-/// fit the file, is dropped, and the file is as the save found it.
-fn recover_tail(path: &Path) {
+/// file where they belong. A `.redo` that was itself cut short, or is for
+/// another file than this one, is dropped, and the file is as the save found
+/// it. When the rows cannot be put in the file now, the `.redo` stays and the
+/// chat as it is to be (the file as far as the save, and the rows) is returned.
+fn recover_tail(path: &Path) -> Option<Vec<u8>> {
     let redo = redo_path(path);
-    let Ok(log) = fs::read(&redo) else { return };
+    let log = fs::read(&redo).ok()?;
     let parsed = (|| {
         let nl = log.iter().position(|b| *b == b'\n')?;
         let head = std::str::from_utf8(&log[..nl]).ok()?;
-        let (at, len) = head.split_once(' ')?;
-        let (at, len) = (at.parse::<u64>().ok()?, len.parse::<usize>().ok()?);
+        let mut parts = head.split(' ');
+        let at = parts.next()?.parse::<u64>().ok()?;
+        let len = parts.next()?.parse::<usize>().ok()?;
+        let id = parts.next()?.parse::<u64>().ok()?;
         let body = &log[nl + 1..];
-        (body.len() == len && fs::metadata(path).ok()?.len() >= at).then_some((at, body))
+        let file = fs::read(path).ok()?;
+        let fits = body.len() == len
+            && file.len() as u64 >= at
+            && match (id, file_id(path)) {
+                // The file the save was for.
+                (id, now) if id != 0 && now != 0 => id == now,
+                // The system gives no identity: what follows the cut has to be
+                // what the save wrote, as far as it got.
+                _ => body.starts_with(&file[at as usize..]),
+            };
+        fits.then(|| (at, body, file))
     })();
-    if let Some((at, body)) = parsed {
+    if let Some((at, body, file)) = parsed {
         if put_tail(path, at, body).is_err() {
-            // Still cannot: keep it for the next read.
-            return;
+            // Not now: keep the `.redo`, and hand the chat on.
+            let mut whole = file[..at as usize].to_vec();
+            whole.extend_from_slice(body);
+            return Some(whole);
         }
     }
     let _ = fs::remove_file(&redo);
+    None
 }
 
 /// A chat file as the writer leaves it between saves: read with the writer
 /// held off, so a file being written in place is never read half done.
 pub fn read_stored(path: &Path) -> std::io::Result<Vec<u8>> {
     let _disk = disk();
-    recover_tail(path);
-    fs::read(path)
+    match recover_tail(path) {
+        Some(whole) => Ok(whole),
+        None => fs::read(path),
+    }
 }
 
 fn emit(agent: &str, message: ChatMessage) {
@@ -3700,11 +3775,6 @@ mod tests {
             want[28].queued = true;
             let at = layout.starts[28];
             let (out, _) = stored_lines(&want[28..], at);
-            let log = {
-                let mut log = format!("{at} {}\n", out.len()).into_bytes();
-                log.extend_from_slice(out.as_bytes());
-                log
-            };
             let original = fs::read(&path).unwrap();
             let cases: [(&str, Vec<u8>); 3] = [
                 // Died after the file was cut, before any new row went in.
@@ -3717,7 +3787,7 @@ mod tests {
             for (name, file) in cases {
                 unload_agent(&key);
                 fs::write(&path, &file).unwrap();
-                fs::write(&redo, &log).unwrap();
+                fs::write(&redo, redo_log(&path, at, &out)).unwrap();
                 load_agent(&key);
                 let back = messages(&key);
                 assert_eq!(back.len(), 30, "{name}");
@@ -3729,6 +3799,7 @@ mod tests {
             // A .redo that was itself cut short is dropped, and the file is as it was.
             unload_agent(&key);
             let intact = fs::read(&path).unwrap();
+            let log = redo_log(&path, at, &out);
             fs::write(&redo, &log[..log.len() - 5]).unwrap();
             load_agent(&key);
             assert_eq!(fs::read(&path).unwrap(), intact);
@@ -3797,6 +3868,149 @@ mod tests {
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
             assert!(reader.join().unwrap() > 0);
             saved_matches(&key);
+            drop_agent(&key);
+        });
+    }
+
+    /// The log of a tail save over `path` from row `from` on, with `rows`
+    /// as they are to be, as `write_tail` keeps it.
+    fn tail_log(path: &Path, at: u64, rows: &[ChatMessage]) -> (Vec<u8>, String) {
+        let (out, _) = stored_lines(rows, at);
+        (redo_log(path, at, &out), out)
+    }
+
+    /// A `.redo` left over from a save is never put over a file that a whole
+    /// save has written since: the rows after it would sit at other offsets.
+    #[test]
+    fn an_old_redo_is_not_put_over_a_file_written_whole_since() {
+        crate::paths::testing::with_home("redo-old", || {
+            let key = unique("redoold");
+            let ids: Vec<String> = (0..30).map(|i| push_user(&key, "user", &format!("줄 {i}"))).map(|m| m.id).collect();
+            flush();
+            let path = paths::transcript_path(&key);
+            let (rows, layout) = read_rows(&path);
+            let mut changed = rows.clone();
+            changed[28].queued = true;
+            let (old_log, _) = tail_log(&path, layout.starts[28], &changed[28..]);
+            // A whole save moves every row after the first.
+            set_text(&key, &ids[0], &"길게 ".repeat(40));
+            flush();
+            unload_agent(&key);
+            assert_ne!(read_rows(&path).1.starts[28], layout.starts[28]);
+            let file = fs::read(&path).unwrap();
+            fs::write(redo_path(&path), &old_log).unwrap();
+            load_agent(&key);
+            assert_eq!(fs::read(&path).unwrap(), file, "an old .redo changed the file");
+            assert_eq!(messages(&key).len(), 30);
+            assert!(!messages(&key)[28].queued);
+            assert!(!redo_path(&path).exists());
+            drop_agent(&key);
+        });
+    }
+
+    /// A whole save that cannot put the `.redo` away does not replace the
+    /// file: an old `.redo` is never left beside a newer file.
+    #[test]
+    fn a_whole_save_that_cannot_remove_the_redo_fails() {
+        crate::paths::testing::with_home("redo-stuck", || {
+            let key = unique("redostuck");
+            let ids: Vec<String> = (0..10).map(|i| push_user(&key, "user", &format!("줄 {i}"))).map(|m| m.id).collect();
+            flush();
+            let path = paths::transcript_path(&key);
+            let first = inode(&key);
+            // Not a file: removing it fails.
+            fs::create_dir_all(redo_path(&path).join("held")).unwrap();
+            set_text(&key, &ids[0], "바뀐 첫 줄");
+            flush();
+            assert_eq!(inode(&key), first, "the file was replaced beside a .redo");
+            assert_eq!(messages(&key)[0].text, "바뀐 첫 줄");
+            fs::remove_dir_all(redo_path(&path)).unwrap();
+            flush();
+            saved_matches(&key);
+            assert_ne!(inode(&key), first);
+            drop_agent(&key);
+        });
+    }
+
+    /// A save that cannot be finished when the chat is read leaves the chat
+    /// whole in memory, not cut at the save, and the next save does not write
+    /// over the `.redo` that still holds the rows.
+    #[test]
+    fn a_save_that_cannot_be_finished_is_read_from_the_redo() {
+        use std::os::unix::fs::PermissionsExt;
+        crate::paths::testing::with_home("redo-unfinished", || {
+            let key = unique("redounfinished");
+            let ids: Vec<String> = (0..30).map(|i| push_user(&key, "user", &format!("줄 {i}"))).map(|m| m.id).collect();
+            flush();
+            let path = paths::transcript_path(&key);
+            let (rows, layout) = read_rows(&path);
+            let mut want = rows.clone();
+            want[28].queued = true;
+            let at = layout.starts[28];
+            let original = fs::read(&path).unwrap();
+            let redo = redo_path(&path);
+            // The daemon died with the file cut, and the file cannot be written now.
+            unload_agent(&key);
+            fs::write(&path, &original[..at as usize]).unwrap();
+            let (log, _) = tail_log(&path, at, &want[28..]);
+            fs::write(&redo, &log).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+            load_agent(&key);
+            let back = messages(&key);
+            assert_eq!(back.iter().map(|m| m.id.clone()).collect::<Vec<_>>(), ids, "rows were lost");
+            assert!(back[28].queued);
+            // What a reader of the file sees is the chat too.
+            let seen = read_stored(&path).unwrap();
+            assert_eq!(seen.split(|b| *b == b'\n').filter(|l| !l.is_empty()).count(), 30);
+            // Saves go on: the file is written whole, and the .redo goes with it.
+            push_user(&key, "user", "그 뒤 새 줄");
+            flush();
+            saved_matches(&key);
+            assert_eq!(read_rows(&path).0.len(), 31);
+            assert!(!redo.exists());
+            drop_agent(&key);
+        });
+    }
+
+    /// The same, when the whole save cannot be written either: the `.redo` is
+    /// left as it was, and the rows are kept in memory until a save works.
+    #[test]
+    fn a_failed_save_after_an_unfinished_one_keeps_the_redo() {
+        use std::os::unix::fs::PermissionsExt;
+        crate::paths::testing::with_home("redo-twice", || {
+            let key = unique("redotwice");
+            for i in 0..30 {
+                push_user(&key, "user", &format!("줄 {i}"));
+            }
+            flush();
+            let path = paths::transcript_path(&key);
+            let (rows, layout) = read_rows(&path);
+            let mut want = rows.clone();
+            want[28].queued = true;
+            let at = layout.starts[28];
+            let original = fs::read(&path).unwrap();
+            let redo = redo_path(&path);
+            unload_agent(&key);
+            fs::write(&path, &original[..at as usize]).unwrap();
+            let (log, _) = tail_log(&path, at, &want[28..]);
+            fs::write(&redo, &log).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+            // No room for a whole save either: its temporary file cannot be made.
+            let mut tmp = path.as_os_str().to_owned();
+            tmp.push(".tmp");
+            fs::create_dir_all(PathBuf::from(&tmp)).unwrap();
+            load_agent(&key);
+            push_user(&key, "user", "새 줄");
+            flush();
+            assert_eq!(fs::read(&redo).unwrap(), log, "the .redo was written over");
+            assert_eq!(messages(&key).len(), 31);
+            let seen = read_stored(&path).unwrap();
+            assert_eq!(seen.split(|b| *b == b'\n').filter(|l| !l.is_empty()).count(), 30);
+            fs::remove_dir_all(PathBuf::from(&tmp)).unwrap();
+            flush();
+            saved_matches(&key);
+            assert_eq!(read_rows(&path).0.len(), 31);
+            assert!(!redo.exists());
             drop_agent(&key);
         });
     }
