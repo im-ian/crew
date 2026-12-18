@@ -13610,6 +13610,8 @@ esac; done ;; esac"#
             assert!(before.len() >= 2, "{before:?}");
 
             tell_with("user", &bot, "다시 해 줘", false).unwrap();
+            // Idle until its turn starts: wait for the answer, not for idle.
+            eventually(Duration::from_secs(10), "the tell never ran", || assistant_texts(&bot).len() >= 2);
             wait_idle(&bot);
             crate::transcript::flush();
             let after = chat_lines(&bot);
@@ -13913,6 +13915,8 @@ esac; done ;; esac"#
             let before = chat_lines(&bot);
             assert!(before.len() >= 2, "{before:?}");
             tell_with("user", &bot, "다시 해 줘", false).unwrap();
+            // Idle until its turn starts: wait for the answer, not for idle.
+            eventually(Duration::from_secs(10), "the tell never ran", || assistant_texts(&bot).len() >= 2);
             wait_idle(&bot);
             crate::transcript::flush();
             let after = chat_lines(&bot);
@@ -14226,6 +14230,8 @@ esac; done ;; esac"#
             assert!(before.len() >= 2, "{before:?}");
 
             tell_with("user", &bot, "다시 해 줘", false).unwrap();
+            // Idle until its turn starts: wait for the answer, not for idle.
+            eventually(Duration::from_secs(10), "the tell never ran", || assistant_texts(&bot).len() >= 2);
             wait_idle(&bot);
             crate::transcript::flush();
             let after = chat_lines(&bot);
