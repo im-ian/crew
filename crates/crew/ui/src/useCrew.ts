@@ -1751,6 +1751,9 @@ export function useCrew() {
         description: null,
         cmd: args.cli === "custom" ? cmd : null,
         cwd,
+        // The daemon puts it in the group, so a window or phone that writes
+        // its layout meanwhile cannot leave it out.
+        group: placeId,
       });
       if (args.shape || args.color) {
         // The bot already exists. A face that fails to stick must not leave

@@ -414,6 +414,8 @@ export const api = {
     /** The face, set as the bot is made. */
     shape?: string | null;
     color?: string | null;
+    /** A group id: the daemon puts the bot there as it makes it. */
+    group?: string | null;
   }) =>
     invoke<string>("add_agent", {
       ...args,
@@ -422,6 +424,7 @@ export const api = {
       id: args.id ?? null,
       shape: args.shape ?? null,
       color: args.color ?? null,
+      group: args.group ?? null,
     }),
   /** Ids for bots about to be made, free now and of each other. */
   reserveAgentIds: (names: string[]) => invoke<string[]>("reserve_agent_ids", { names }),

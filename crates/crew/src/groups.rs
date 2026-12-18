@@ -316,7 +316,10 @@ pub fn merge_window_layout(incoming: &mut Vec<SidebarGroup>, base: &[SidebarGrou
         .collect();
     for bot in bots {
         let (was, now, theirs) = (place_of(base, &bot), place_of(incoming, &bot), place_of(on_disk, &bot));
-        if theirs == was || now != was {
+        // A bot the window has not placed yet shows loose. That is no choice
+        // of the window's: a group someone else put it in since stands.
+        let shown_loose = was == Place::Nowhere && now == Place::Loose && matches!(theirs, Place::In(_));
+        if theirs == was || (now != was && !shown_loose) {
             continue;
         }
         // Into a group the window took away: it stays where the window has it.
@@ -870,6 +873,23 @@ mod tests {
         let want = same.clone();
         merge_window_layout(&mut same, &base, &base);
         assert_eq!(same, want);
+    }
+
+    #[test]
+    fn a_new_bot_the_window_only_shows_loose_stays_in_the_group_it_was_put_in() {
+        let loose = |items: &[&str]| g(UNGROUPED_ID, items, None);
+        // A phone made `n` in g1; the window had not heard of it, and shows
+        // it loose in the layout it writes.
+        let base = vec![g("g1", &["a1"], None), loose(&["c1"])];
+        let on_disk = vec![g("g1", &["a1", "n"], None), loose(&["c1"])];
+        let mut incoming = vec![g("g1", &["a1"], None), loose(&["c1", "n"])];
+        merge_window_layout(&mut incoming, &base, &on_disk);
+        assert_eq!(place_of(&incoming, "n"), Place::In("g1".into()));
+        // A bot the window already had loose, moved by someone, is the window's to keep.
+        let base = vec![g("g1", &["a1"], None), loose(&["c1", "n"])];
+        let mut incoming = vec![g("g1", &["a1"], None), loose(&["c1", "n"])];
+        merge_window_layout(&mut incoming, &base, &on_disk);
+        assert_eq!(place_of(&incoming, "n"), Place::In("g1".into()), "unchanged by the window: the file's place");
     }
 
     #[test]

@@ -821,6 +821,7 @@ pub(crate) fn add_agent(
     id: Option<String>,
     shape: Option<String>,
     color: Option<String>,
+    group: Option<String>,
 ) -> Result<String, String> {
     client::ensure_daemon().map_err(|e| e.to_string())?;
     let name = name.trim().to_string();
@@ -864,8 +865,9 @@ pub(crate) fn add_agent(
         description,
         avatar_shape,
         avatar_color: color.and_then(empty_to_none),
-        // The window places its own bots in the layout it writes.
-        group: None,
+        // The daemon puts the bot in its group under the file lock, as it
+        // makes it: a window that writes its layout meanwhile cannot lose it.
+        group: group.and_then(empty_to_none),
         sub: false,
         task: None,
     }) {
@@ -1159,6 +1161,7 @@ pub(crate) fn remote_join(
         None,
         None,
         Some(cwd.display().to_string()),
+        None,
         None,
         None,
         None,

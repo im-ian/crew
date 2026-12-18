@@ -257,7 +257,8 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let id: Option<String> = arg(&args, "id")?;
             let shape: Option<String> = arg(&args, "shape")?;
             let color: Option<String> = arg(&args, "color")?;
-            ok(crate::desktop::add_agent(name, cli, model, effort, role, description, cmd, cwd, quiet, id, shape, color)?)
+            let group: Option<String> = arg(&args, "group")?;
+            ok(crate::desktop::add_agent(name, cli, model, effort, role, description, cmd, cwd, quiet, id, shape, color, group)?)
         }
         "clone_agent" => {
             let id: String = arg(&args, "id")?;
