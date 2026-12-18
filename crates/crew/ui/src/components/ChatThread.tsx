@@ -19,7 +19,7 @@ import { fileAttrs } from "../fileMenu";
 import { koAnd, koObject, koSubject } from "../koParticle";
 import { useBotLabel, useLabelGroups } from "../BotLabelContext";
 import type { MessageKey, TFn } from "../i18n";
-import { pictureQuote, type ReplyTarget } from "../reply";
+import { pictureQuote, type ReplyHead, type ReplyTarget } from "../reply";
 import { PictureQuote } from "./PictureQuote";
 import { splitReply } from "../reply";
 import type {
@@ -4448,6 +4448,7 @@ function Bubble({
                         from: reply.from,
                         who: quoteWho(reply.from, agents, t),
                         text: reply.snippet,
+                        regions: reply.regions,
                       },
                     )
                 : undefined
@@ -4523,7 +4524,7 @@ function ReplyQuote({
   onJump,
   alone = false,
 }: {
-  reply: { id: string; from: string; snippet: string };
+  reply: ReplyHead;
   agents: AgentInfo[];
   onJump?: (id: string) => void;
   alone?: boolean;

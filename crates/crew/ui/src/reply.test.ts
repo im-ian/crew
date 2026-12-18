@@ -120,7 +120,8 @@ describe("a reply to a picture", () => {
     const note = regionNote(400, 200, [{ x: 10, y: 20, w: 30, h: 40 }], "/tmp/marked.png");
     const raw = withReply("1번은 제목", null, { ref: path }, false, note);
     expect(splitReply(raw).reply?.snippet).toBe(path);
-    expect(splitReply(raw).body).toBe(`${note}\n\n1번은 제목`);
+    expect(raw).toContain(`${note}\n\n1번은 제목`);
+    expect(splitReply(raw).body).toBe("1번은 제목");
     expect(withReply("1번은 제목", null, { ref: path }, false, "  ")).toBe(plain);
   });
 
@@ -155,5 +156,36 @@ describe("a reply to a picture", () => {
     expect(withReply("네", msg, looking, false)).toBe(wrapReply("네", { id: "1-2", from: "alice", snippet: "리뷰 부탁" }));
     const pic = { id: pictureId("/p/b.png"), from: "picture", who: "", text: "/p/b.png" };
     expect(withReply("네", pic, looking, false)).toBe(wrapPictureReply("네", "/p/b.png"));
+  });
+
+  it("keeps the drawn boxes off the words and on the quote", () => {
+    const note = regionNote(2560, 1720, [{ x: 1284, y: 1019, w: 860, h: 98 }, { x: 5, y: 6, w: 7, h: 8 }], "/m/regions.png");
+    const sent = wrapPictureReply("여기 고쳐 줘", "/p/a.png", note);
+    // The bot still gets every line.
+    expect(sent).toContain(note);
+    const { reply, body } = splitReply(sent);
+    expect(body).toBe("여기 고쳐 줘");
+    expect(reply?.regions).toEqual({ width: 2560, height: 1720, count: 2, marked: "/m/regions.png", raw: note });
+    expect(pictureQuote(reply)?.regions?.count).toBe(2);
+    // Boxes with no words leave an empty body.
+    expect(splitReply(wrapPictureReply("", "/p/a.png", note)).body).toBe("");
+  });
+
+  it("sends the boxes again when a picture reply is edited", () => {
+    const note = regionNote(10, 10, [{ x: 1, y: 2, w: 3, h: 4 }], "/m/r.png");
+    const { reply } = splitReply(wrapPictureReply("가", "/p/a.png", note));
+    const target = { id: reply!.id, from: reply!.from, who: "", text: reply!.snippet, regions: reply!.regions };
+    expect(withReply("나", target, null, false)).toBe(wrapPictureReply("나", "/p/a.png", note));
+  });
+
+  it("leaves a picture reply that only looks like the boxes as typed", () => {
+    for (const typed of ["image 3x4\nmarked: /x.png", "image 3x4\n1: x=1 y=2\nmarked: /x.png", "image 3x4\n1: x=1 y=2 w=3 h=4\nmarked: "]) {
+      const { reply, body } = splitReply(wrapPictureReply(typed, "/p/a.png"));
+      expect(reply?.regions).toBeUndefined();
+      expect(body).toBe(typed);
+    }
+    // Another sender's reply never reads the lines as boxes.
+    const note = regionNote(10, 10, [{ x: 1, y: 2, w: 3, h: 4 }], "/m/r.png");
+    expect(splitReply(wrapReply(note, { id: "1-2", from: "alice", snippet: "x" })).body).toBe(note);
   });
 });

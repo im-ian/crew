@@ -25,11 +25,15 @@ type Quote = NonNullable<ReturnType<typeof pictureQuote>>;
 export function PictureQuote({ quote, alone = false }: { quote: Quote; alone?: boolean }) {
   const t = useT();
   const [gone, setGone] = useState(false);
+  const [markedGone, setMarkedGone] = useState(false);
   const [open, setOpen] = useState(false);
   const name = quote.src === "name" ? quote.name : fileName(quote.name) || quote.name;
   const kind = quoteKind(name);
-  const src =
+  const original =
     quote.src === "url" ? quote.ref : quote.src === "path" && quote.ref.startsWith("/") ? fileSrc(quote.ref) : null;
+  // The copy with the user's boxes drawn on it stands in for the picture while it is there.
+  const marked = quote.regions && quote.regions.marked.startsWith("/") && !markedGone ? fileSrc(quote.regions.marked) : null;
+  const src = marked ?? original;
   const canOpen = !!src && !!kind && !gone;
   return (
     <>
@@ -42,7 +46,7 @@ export function PictureQuote({ quote, alone = false }: { quote: Quote; alone?: b
       >
         <span className="reply-quote-thumb">
           {kind === "image" && src && !gone ? (
-            <img src={src} alt="" draggable={false} onError={() => setGone(true)} />
+            <img src={src} alt="" draggable={false} onError={() => (marked ? setMarkedGone(true) : setGone(true))} />
           ) : kind === "image" || quote.src === "name" ? (
             <span className="reply-quote-thumb-none">{t("thread.pictureGone")}</span>
           ) : (
@@ -52,6 +56,9 @@ export function PictureQuote({ quote, alone = false }: { quote: Quote; alone?: b
         <span className="reply-quote-pic">
           <span className="reply-quote-to">{t("thread.replyToPicture")}</span>
           <span className="reply-quote-text">{name}</span>
+          {quote.regions ? (
+            <span className="reply-quote-regions">{t("thread.pictureRegions", { n: quote.regions.count })}</span>
+          ) : null}
         </span>
       </button>
       {open && src && kind ? (

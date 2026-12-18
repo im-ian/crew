@@ -3556,6 +3556,15 @@ button.sys-note:focus-visible {
   -webkit-line-clamp: 1;
   word-break: break-all;
 }
+.reply-quote-regions {
+  align-self: flex-start;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: #fff;
+  background: #3b82f6;
+}
 .reply-quote.is-picture.is-alone {
   max-width: min(28em, 100%);
 }

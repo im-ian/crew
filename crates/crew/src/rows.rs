@@ -72,14 +72,51 @@ pub fn split_reply(text: &str) -> (Option<ReplyHead>, &str) {
     let Some(split_at) = after_marker.find("\n\n") else {
         return (None, text);
     };
+    let mut body = &after_marker[split_at + 2..];
+    if from == "picture" {
+        body = strip_region_note(body);
+    }
     (
         Some(ReplyHead {
             id: id.to_string(),
             from: from.to_string(),
             snippet: after_marker[..split_at].to_string(),
         }),
-        &after_marker[split_at + 2..],
+        body,
     )
+}
+
+/// The lines the composer adds after a picture quote when the user drew boxes
+/// on it (`image WxH`, `N: x= y= w= h=`, `marked: path`): the bot reads them,
+/// a person never needs to. Anything not exactly that shape stays as typed.
+fn strip_region_note(body: &str) -> &str {
+    let (head, rest) = match body.find("\n\n") {
+        Some(at) => (&body[..at], &body[at + 2..]),
+        None => (body, ""),
+    };
+    let lines: Vec<&str> = head.split('\n').collect();
+    let int = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let size_ok = lines[0].strip_prefix("image ").is_some_and(|dims| {
+        dims.split_once('x')
+            .is_some_and(|(w, h)| int(w) && int(h))
+    });
+    let box_ok = |l: &str| {
+        let mut it = l.split(' ');
+        let n = it.next().and_then(|n| n.strip_suffix(':')).is_some_and(int);
+        let mut field = |key: &str, signed: bool| {
+            it.next().and_then(|f| f.strip_prefix(key)).is_some_and(|v| {
+                int(v) || (signed && v.strip_prefix('-').is_some_and(int))
+            })
+        };
+        n && field("x=", true) && field("y=", true) && field("w=", false) && field("h=", false) && it.next().is_none()
+    };
+    let last = lines[lines.len() - 1];
+    let marked_ok = last.strip_prefix("marked: ").is_some_and(|p| !p.trim().is_empty());
+    if lines.len() >= 3 && size_ok && marked_ok && lines[1..lines.len() - 1].iter().all(|l| box_ok(l)) {
+        rest
+    } else {
+        body
+    }
 }
 
 pub fn reply_body(text: &str) -> &str {
@@ -304,6 +341,24 @@ mod tests {
             "[crew reply:1-2 from:alice]\nplease look\n\ngot it",
         );
         assert_eq!(display_text(&reply), "got it");
+    }
+
+    #[test]
+    fn picture_reply_hides_region_note() {
+        let note = "image 2560x1720\n1: x=1284 y=1019 w=860 h=98\nmarked: /Users/a/regions.png";
+        let raw = format!("[crew reply:pic-1 from:picture]\n/Users/a/shot.png\n\n{note}\n\n고쳐줘");
+        let (head, body) = split_reply(&raw);
+        assert_eq!(head.unwrap().from, "picture");
+        assert_eq!(body, "고쳐줘");
+        // Boxes with no words: nothing is left to show.
+        let only = format!("[crew reply:pic-1 from:picture]\n/Users/a/shot.png\n\n{note}");
+        assert_eq!(split_reply(&only).1, "");
+        // Typed text that only looks a little like it stays.
+        let typed = "[crew reply:pic-1 from:picture]\n/a.png\n\nimage 3x4\nmarked: nope";
+        assert_eq!(split_reply(typed).1, "image 3x4\nmarked: nope");
+        // Only a picture reply carries the note.
+        let other = format!("[crew reply:1-2 from:alice]\nhi\n\n{note}");
+        assert_eq!(split_reply(&other).1, note);
     }
 
     #[test]
