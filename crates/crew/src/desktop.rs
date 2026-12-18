@@ -932,15 +932,10 @@ pub(crate) fn remove_agent(id: String) -> Result<(), String> {
     }
 }
 
-/// What the window's Permissions tab shows of a bot.
+/// How a bot's sub bots are cleared away, as its settings show it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub(crate) struct PermsView {
-    /// Which of the two picks its rights are. None: neither (set some other
-    /// way, or an older line), and the tab picks nothing.
-    preset: Option<crate::perms::Preset>,
-    /// The user saved them; else they are the defaults.
-    saved: bool,
-    /// It leads a group.
+pub(crate) struct SubCleanupView {
+    /// It leads a group, so it makes sub bots and the settings show this.
     lead: bool,
     /// Another bot made it.
     sub: bool,
@@ -949,80 +944,42 @@ pub(crate) struct PermsView {
     idle_min: u32,
 }
 
-fn perms_rpc(req: Request) -> Result<(crate::perms::Perms, bool, bool, bool), String> {
+fn cleanup_rpc(req: Request) -> Result<SubCleanupView, String> {
     client::ensure_daemon().map_err(|e| e.to_string())?;
     match client::rpc(req) {
-        Ok(Event::Perms { perms, saved, lead, sub, .. }) => Ok((perms, saved, lead, sub.is_some())),
+        Ok(Event::SubCleanup { lead, sub, archive_on_remove, idle_min, .. }) => {
+            Ok(SubCleanupView { lead, sub, archive_on_remove, idle_min })
+        }
         Ok(Event::Error { message }) => Err(message),
         Ok(_) => Err("unexpected daemon response".into()),
         Err(err) => Err(err.to_string()),
     }
 }
 
-fn perms_view((perms, saved, lead, sub): (crate::perms::Perms, bool, bool, bool)) -> PermsView {
-    PermsView {
-        preset: crate::perms::Preset::from_perms(&perms),
-        saved,
-        lead,
-        sub,
-        archive_on_remove: perms.archive_on_remove,
-        idle_min: perms.sub_idle_min,
-    }
+/// How the sub bots `bot` makes are cleared away, and whether it leads.
+#[tauri::command(async)]
+pub(crate) fn get_sub_cleanup(bot: String) -> Result<SubCleanupView, String> {
+    cleanup_rpc(Request::GetSubCleanup { bot })
 }
 
-/// What `bot` may do to other bots, as the Permissions tab shows it.
+/// The user changes whether the sub bots `bot` removes keep their chats and
+/// how long they may rest. What is left out stays. It changes no right.
 #[tauri::command(async)]
-pub(crate) fn get_perms(bot: String) -> Result<PermsView, String> {
-    perms_rpc(Request::GetPerms { bot }).map(perms_view)
-}
-
-/// The user changes what `bot` may do: a pick, whether the sub bots it
-/// removes keep their chats, how long they may rest. What is left out stays.
-/// Rights that come out as its defaults are saved as none, so they keep
-/// following whether it leads.
-#[tauri::command(async)]
-pub(crate) fn set_perms(
+pub(crate) fn set_sub_cleanup(
     bot: String,
-    preset: Option<crate::perms::Preset>,
     archive_on_remove: Option<bool>,
     idle_min: Option<u32>,
-) -> Result<PermsView, String> {
+) -> Result<SubCleanupView, String> {
     if idle_min.is_some_and(|m| !(1..=crate::perms::MAX_IDLE_MIN).contains(&m)) {
         return Err(format!("idle_min must be 1 to {} minutes", crate::perms::MAX_IDLE_MIN));
     }
-    let (now, _, lead, sub) = perms_rpc(Request::GetPerms { bot: bot.clone() })?;
-    let perms = next_perms(now, lead, sub, preset, archive_on_remove, idle_min);
-    perms_rpc(Request::SetPerms { bot, perms }).map(perms_view)
-}
-
-/// The rights to save from `now` and what the user changed: None when they
-/// come out as the bot's defaults.
-fn next_perms(
-    now: crate::perms::Perms,
-    lead: bool,
-    sub: bool,
-    preset: Option<crate::perms::Preset>,
-    archive_on_remove: Option<bool>,
-    idle_min: Option<u32>,
-) -> Option<crate::perms::Perms> {
-    let mut next = match preset {
-        Some(p) => p.apply(&now),
-        None => now,
-    };
-    if let Some(on) = archive_on_remove {
-        next.archive_on_remove = on;
-    }
-    if let Some(min) = idle_min {
-        next.sub_idle_min = min;
-    }
-    let defaults = if lead && !sub { crate::perms::Perms::lead() } else { crate::perms::Perms::none() };
-    (next != defaults).then_some(next)
+    cleanup_rpc(Request::SetSubCleanup { bot, archive_on_remove, idle_min })
 }
 
 /// Sub bot `id` stays for good, a bot like any other.
 #[tauri::command(async)]
 pub(crate) fn keep_sub_bot(id: String) -> Result<(), String> {
-    perms_rpc(Request::KeepSub { bot: id }).map(|_| ())
+    cleanup_rpc(Request::KeepSub { bot: id }).map(|_| ())
 }
 
 fn group_archive_rpc(
@@ -2284,8 +2241,8 @@ pub fn run() -> anyhow::Result<()> {
             list_archived_groups,
             restore_group,
             delete_archived_group,
-            get_perms,
-            set_perms,
+            get_sub_cleanup,
+            set_sub_cleanup,
             keep_sub_bot,
             plan_usage,
             refresh_plan_usage,
@@ -2404,30 +2361,6 @@ mod tests {
     }
 
     use super::*;
-
-    /// The Permissions tab saves a pick, a keeping and a rest over what the
-    /// bot has; what comes out as its defaults is saved as none, so a lead's
-    /// keeps following the lead.
-    #[test]
-    fn the_permissions_tab_saves_only_what_differs_from_the_defaults() {
-        use crate::perms::{Mode, Perms, Preset, Rule, Scope};
-        // A lead on its defaults picks "with sub bots" again: nothing to keep.
-        assert_eq!(next_perms(Perms::lead(), true, false, Some(Preset::WithSubs), None, None), None);
-        // A plain bot picks it: saved.
-        assert_eq!(next_perms(Perms::none(), false, false, Some(Preset::WithSubs), None, None), Some(Perms::lead()));
-        // A lead picks "alone": saved, so it holds while it leads.
-        assert_eq!(next_perms(Perms::lead(), true, false, Some(Preset::Alone), None, None), Some(Perms::none()));
-        // The keeping and the rest go on what is there, a pick or not.
-        let every = Rule { mode: Mode::Allow, scope: Scope::All };
-        let wide = Perms { create: every, edit: every, delete: every, ..Perms::none() };
-        let kept = next_perms(wide.clone(), false, false, None, Some(false), Some(60)).unwrap();
-        assert_eq!((kept.create, kept.archive_on_remove, kept.sub_idle_min), (every, false, 60));
-        // Back to 30 minutes and keeping: the defaults again.
-        let slow = Perms { sub_idle_min: 60, ..Perms::lead() };
-        assert_eq!(next_perms(slow, true, false, None, None, Some(30)), None);
-        // A sub bot's defaults are none, lead or not.
-        assert_eq!(next_perms(Perms::none(), true, true, Some(Preset::Alone), None, None), None);
-    }
 
     /// Serialised: `START_ERROR` is process-wide.
     /// The window declares an ACL, so a command in `generate_handler!` that

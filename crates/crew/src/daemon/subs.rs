@@ -3,7 +3,7 @@
 //! works or anything waits on it or for it. Its maker hears two minutes
 //! before (a plain tell, which starts its turn, so it can still hand the bot
 //! more work), and its chat is kept first under `archive/<id>/<stamp>` when
-//! the maker keeps them (`Perms.archive_on_remove`, on by default). A chat
+//! the maker keeps them (`Cleanup.archive_on_remove`, on by default). A chat
 //! that cannot be kept stops the removal: the bot stays, and is tried again
 //! a few minutes later.
 //!
@@ -335,8 +335,7 @@ fn quoted(id: &str) -> String {
 
 /// The maker keeps the chats of sub bots it loses.
 fn keeps_chats(made_by: &str) -> bool {
-    let groups = crate::groups::load().unwrap_or_default();
-    perms::effective(&perms::load(), &groups, made_by).archive_on_remove
+    perms::cleanup_of(&perms::load(), made_by).archive_on_remove
 }
 
 pub(super) fn warn_words(id: &str, sub: &Sub, why: Why, keeps: bool, ko: bool) -> String {
@@ -556,7 +555,7 @@ mod tests {
     use super::super::daemon_tests::test_id;
     use super::*;
     use crate::groups::{SidebarGroup, WorktreeChoice};
-    use crate::perms::Perms;
+    use crate::perms::Cleanup;
 
     const MIN: u64 = 60_000;
     const T: u64 = 1_000 * 24 * 60 * MIN;
@@ -1032,8 +1031,14 @@ mod tests {
             make_sub("nobody-left", &orphan, MIN);
             make_sub(&lead, &kid, MIN);
             perms::update(|book| {
-                book.entry("ghost".into()).or_default().perms = Some(Perms::lead());
-                book.entry(held.clone()).or_default().perms = Some(Perms::lead());
+                book.entry("ghost".into()).or_default().cleanup = Some(Cleanup {
+                    idle_min: 60,
+                    ..Cleanup::default()
+                });
+                book.entry(held.clone()).or_default().cleanup = Some(Cleanup {
+                    idle_min: 60,
+                    ..Cleanup::default()
+                });
             })
             .unwrap();
             // `held` is kept with an archived group: its line stays.
@@ -1097,9 +1102,9 @@ mod tests {
 
             // Its maker keeps none: gone with no copy, and the note says so.
             perms::update(|book| {
-                book.entry(lead.clone()).or_default().perms = Some(Perms {
+                book.entry(lead.clone()).or_default().cleanup = Some(Cleanup {
                     archive_on_remove: false,
-                    ..Perms::lead()
+                    ..Cleanup::default()
                 })
             })
             .unwrap();

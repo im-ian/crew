@@ -1,17 +1,19 @@
-//! Who may make, change and remove bots, kept per bot in `perms.json`.
+//! Which bots a bot made, and how a lead's sub bots are cleared away, kept
+//! per bot in `perms.json`.
 //!
-//! A bot's three rights (make, change, remove) each have a way (do it, ask
-//! the user on a card, or not at all) and a reach (the sub bots it made, its
-//! group's bots, or every bot). A bot nobody set has defaults worked out as
-//! it is read and never written: a group's lead asks before it makes a bot
-//! and may change and remove the sub bots it made; any other bot may do
-//! none of it. Only the user changes them (`Request::SetPerms`).
+//! What a bot may do to other bots is a fixed rule, not a saved value: a
+//! group's lead asks the user on a card before it makes a sub bot in its own
+//! group, and changes and removes the sub bots it made without asking; every
+//! other bot does none of it. Who leads is read from `groups.json` each time,
+//! so a new lead has it at once. `decide` is that rule for one bot and one
+//! target, with no files.
 //!
-//! The file also says which bots a bot made (`sub`). It is apart from
-//! `agents.json` so an older Crew, which rewrites that file with the fields
-//! it knows, leaves it alone.
-//!
-//! `decide` is the whole rule for one bot and one target, with no files.
+//! The file says which bots a bot made (`sub`) and how a maker's sub bots
+//! are cleared away (`cleanup`: keep the chat, how long they rest). It is
+//! apart from `agents.json` so an older Crew, which rewrites that file with
+//! the fields it knows, leaves it alone. Rights an older Crew saved there
+//! (`perms`) are read for their clean-up values only and never give a right;
+//! the next write leaves them out.
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
@@ -34,140 +36,47 @@ pub const MAX_SUBS_PER_GROUP: usize = 8;
 /// The least time between two bots one bot makes.
 pub const CREATE_GAP_MS: u64 = 60_000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Mode {
-    Allow,
-    Ask,
-    Deny,
-}
-
-/// What a right reaches. For making a bot it is where the bot goes: `own`
-/// and `group` are the maker's own group, `all` any group.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Scope {
-    Own,
-    Group,
-    All,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Rule {
-    pub mode: Mode,
-    #[serde(default = "own")]
-    pub scope: Scope,
-}
-
-fn own() -> Scope {
-    Scope::Own
-}
-
-impl Rule {
-    pub const DENY: Rule = Rule { mode: Mode::Deny, scope: Scope::Own };
-
-    fn deny() -> Rule {
-        Rule::DENY
-    }
-}
-
 fn yes() -> bool {
     true
 }
 
+/// How the sub bots a maker made are cleared away. The user sets it for a
+/// lead in its settings; it gives no right.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Perms {
-    #[serde(default = "Rule::deny")]
-    pub create: Rule,
-    #[serde(default = "Rule::deny")]
-    pub edit: Rule,
-    #[serde(default = "Rule::deny")]
-    pub delete: Rule,
-    /// A sub bot this one removes has its chat kept first.
+pub struct Cleanup {
+    /// A sub bot that goes has its chat kept first.
     #[serde(default = "yes")]
     pub archive_on_remove: bool,
-    /// Minutes a sub bot this one makes may rest before Crew clears it away.
-    /// Copied to each of its sub bots (`Sub.idle_min`) when they are made
-    /// and whenever the user changes it.
+    /// Minutes a sub bot may rest before Crew clears it away. Copied to each
+    /// of the maker's sub bots (`Sub.idle_min`) when they are made and
+    /// whenever the user changes it.
     #[serde(default = "idle_min")]
-    pub sub_idle_min: u32,
+    pub idle_min: u32,
     /// Fields a later Crew wrote, kept as they are.
     #[serde(flatten)]
     pub rest: BTreeMap<String, serde_json::Value>,
 }
 
-impl Perms {
-    /// A bot with no rights over other bots.
-    pub fn none() -> Perms {
-        Perms {
-            create: Rule::DENY,
-            edit: Rule::DENY,
-            delete: Rule::DENY,
-            archive_on_remove: true,
-            sub_idle_min: IDLE_MIN,
-            rest: BTreeMap::new(),
-        }
-    }
-
-    /// A group's lead: asks before it makes a bot in its group, and changes
-    /// and removes the sub bots it made.
-    pub fn lead() -> Perms {
-        Perms {
-            create: Rule { mode: Mode::Ask, scope: Scope::Group },
-            edit: Rule { mode: Mode::Allow, scope: Scope::Own },
-            delete: Rule { mode: Mode::Allow, scope: Scope::Own },
-            ..Perms::none()
-        }
-    }
-
-    pub fn rule(&self, action: Action) -> Rule {
-        match action {
-            Action::Create => self.create,
-            Action::Edit => self.edit,
-            Action::Delete => self.delete,
-        }
+impl Default for Cleanup {
+    fn default() -> Cleanup {
+        Cleanup { archive_on_remove: true, idle_min: IDLE_MIN, rest: BTreeMap::new() }
     }
 }
 
-/// The two ways the window offers: what a bot may do to other bots, as one
-/// pick. The rights underneath stay three (`Perms`); a saved set that is
-/// neither of these is shown as no pick.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Preset {
-    /// Makes, changes and removes no bot: a plain bot's defaults.
-    Alone,
-    /// Asks the user on a card before it makes a sub bot in its group, and
-    /// changes and removes the sub bots it made: a lead's defaults.
-    WithSubs,
+impl Cleanup {
+    pub fn is_default(&self) -> bool {
+        *self == Cleanup::default()
+    }
 }
 
-impl Preset {
-    pub const ALL: [Preset; 2] = [Preset::Alone, Preset::WithSubs];
-
-    /// The pick `perms` is, by its three rights alone. A right with no way
-    /// is none whatever its reach.
-    pub fn from_perms(perms: &Perms) -> Option<Preset> {
-        let same = |a: Rule, b: Rule| a == b || (a.mode == Mode::Deny && b.mode == Mode::Deny);
-        Preset::ALL.into_iter().find(|p| {
-            let want = p.to_perms();
-            same(perms.create, want.create) && same(perms.edit, want.edit) && same(perms.delete, want.delete)
-        })
-    }
-
-    /// `base` with this pick's three rights; the rest of it as it was.
-    pub fn apply(self, base: &Perms) -> Perms {
-        let want = self.to_perms();
-        Perms { create: want.create, edit: want.edit, delete: want.delete, ..base.clone() }
-    }
-
-    /// This pick's rights, the rest as a bot nobody set.
-    pub fn to_perms(self) -> Perms {
-        match self {
-            Preset::Alone => Perms::none(),
-            Preset::WithSubs => Perms::lead(),
-        }
-    }
+/// Rights an older Crew saved for a bot. Only its clean-up values are read;
+/// what it says the bot may do is not.
+#[derive(Debug, Clone, Default, Deserialize)]
+struct OldPerms {
+    #[serde(default)]
+    archive_on_remove: Option<bool>,
+    #[serde(default)]
+    sub_idle_min: Option<u32>,
 }
 
 /// Sub bots `maker` made, still its: each takes `minutes` as its rest.
@@ -179,10 +88,18 @@ pub fn set_sub_idle(book: &mut Book, maker: &str, minutes: u32) {
     }
 }
 
-/// The rest `maker`'s sub bots get: what the user saved for it, or the
-/// default. A lead's defaults and a plain bot's have the same.
+/// How `maker`'s sub bots are cleared away: what the user saved, or the
+/// defaults.
+pub fn cleanup_of(book: &Book, maker: &str) -> Cleanup {
+    let mut cleanup = book.get(maker).and_then(|e| e.cleanup.clone()).unwrap_or_default();
+    // A rest written by hand out of bounds is the nearest one in them.
+    cleanup.idle_min = cleanup.idle_min.clamp(1, MAX_IDLE_MIN);
+    cleanup
+}
+
+/// The rest `maker`'s sub bots get.
 pub fn sub_idle_of(book: &Book, maker: &str) -> u32 {
-    book.get(maker).and_then(|e| e.perms.as_ref()).map_or(IDLE_MIN, |p| p.sub_idle_min)
+    cleanup_of(book, maker).idle_min
 }
 
 /// A bot another bot made.
@@ -224,16 +141,35 @@ impl Sub {
 pub struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub: Option<Sub>,
-    /// Set by the user. None: the defaults, worked out when read.
+    /// Set by the user. None: the defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub perms: Option<Perms>,
+    pub cleanup: Option<Cleanup>,
+    /// Rights an older Crew saved: read once for the clean-up, never written.
+    #[serde(default, rename = "perms", skip_serializing)]
+    pub old: Option<serde_json::Value>,
     #[serde(flatten)]
     pub rest: BTreeMap<String, serde_json::Value>,
 }
 
 impl Entry {
     fn is_empty(&self) -> bool {
-        self.sub.is_none() && self.perms.is_none() && self.rest.is_empty()
+        self.sub.is_none() && self.cleanup.is_none() && self.rest.is_empty()
+    }
+
+    /// The clean-up an older Crew saved with its rights, when none is saved
+    /// the new way. What the rights allowed is dropped.
+    fn take_old(&mut self) {
+        let Some(old) = self.old.take() else { return };
+        if self.cleanup.is_some() {
+            return;
+        }
+        let old: OldPerms = serde_json::from_value(old).unwrap_or_default();
+        let cleanup = Cleanup {
+            archive_on_remove: old.archive_on_remove.unwrap_or(true),
+            idle_min: old.sub_idle_min.filter(|m| (1..=MAX_IDLE_MIN).contains(m)).unwrap_or(IDLE_MIN),
+            rest: BTreeMap::new(),
+        };
+        self.cleanup = (!cleanup.is_default()).then_some(cleanup);
     }
 }
 
@@ -249,15 +185,19 @@ fn parse(raw: &str) -> anyhow::Result<Book> {
     if raw.is_empty() {
         return Ok(Book::new());
     }
-    Ok(serde_json::from_str(raw)?)
+    let mut book: Book = serde_json::from_str(raw)?;
+    for entry in book.values_mut() {
+        entry.take_old();
+    }
+    Ok(book)
 }
 
 /// The file as it is. One that cannot be read is said in the log and read
-/// as empty: every bot then has its defaults, which give no more than before.
+/// as empty: no bot is anyone's sub bot, and every clean-up is the default.
 pub fn load() -> Book {
     match std::fs::read_to_string(path()) {
         Ok(raw) => parse(&raw).unwrap_or_else(|err| {
-            eprintln!("[crew] perms.json: {err:#}; every bot has its defaults");
+            eprintln!("[crew] perms.json: {err:#}; read as empty");
             Book::new()
         }),
         Err(_) => Book::new(),
@@ -350,21 +290,10 @@ pub fn is_lead(groups: &[SidebarGroup], id: &str) -> bool {
     groups.iter().any(|g| g.lead.as_deref() == Some(id) && crate::groups::holds(g, id))
 }
 
-/// The rights `id` has now: the user's, or the defaults. A bot another bot
-/// made starts with none, whatever its maker has.
-pub fn effective(book: &Book, groups: &[SidebarGroup], id: &str) -> Perms {
-    let entry = book.get(id);
-    if let Some(perms) = entry.and_then(|e| e.perms.clone()) {
-        return perms;
-    }
-    if entry.is_some_and(|e| e.sub.is_some()) {
-        return Perms::none();
-    }
-    if is_lead(groups, id) {
-        Perms::lead()
-    } else {
-        Perms::none()
-    }
+/// `id` leads its group and no bot made it: the one bot that may make,
+/// change and remove sub bots.
+pub fn leads(book: &Book, groups: &[SidebarGroup], id: &str) -> bool {
+    is_lead(groups, id) && sub_of(book, id).is_none()
 }
 
 pub fn sub_of<'a>(book: &'a Book, id: &str) -> Option<&'a Sub> {
@@ -382,8 +311,9 @@ pub enum Action {
 #[derive(Debug, Clone)]
 pub struct Actor<'a> {
     pub id: &'a str,
-    pub perms: Perms,
     pub group: Option<&'a str>,
+    /// It leads its group (`leads`).
+    pub lead: bool,
     /// Another bot made it.
     pub sub: bool,
 }
@@ -394,6 +324,7 @@ pub struct Actor<'a> {
 pub struct Target<'a> {
     pub id: &'a str,
     pub group: Option<&'a str>,
+    /// The bot that made it, while that bot is still here.
     pub made_by: Option<&'a str>,
     /// It represents this PC on a router.
     pub rep: bool,
@@ -407,7 +338,9 @@ pub enum Decision {
     Deny(String),
 }
 
-/// Whether `me` may do `action` to `target`.
+/// Whether `me` may do `action` to `target`: a lead asks to make a sub bot
+/// in its own group and changes and removes the ones it made; no other bot
+/// does any of it. Nothing saved changes this.
 pub fn decide(me: &Actor, action: Action, target: &Target, ko: bool) -> Decision {
     if action == Action::Create && me.sub {
         return Decision::Deny(say::sub_cannot_create(ko));
@@ -415,46 +348,15 @@ pub fn decide(me: &Actor, action: Action, target: &Target, ko: bool) -> Decision
     if action == Action::Delete && target.rep {
         return Decision::Deny(say::rep_stays(target.id, ko));
     }
-    let rule = me.perms.rule(action);
-    if rule.mode == Mode::Deny {
-        return Decision::Deny(say::no_right(action, ko));
+    if !me.lead {
+        return Decision::Deny(say::lead_only(action, ko));
     }
-    let same_group = me.group.is_some() && target.group == me.group;
-    let reached = match action {
-        Action::Create => match rule.scope {
-            Scope::Own | Scope::Group => target.group == me.group,
-            Scope::All => true,
-        },
-        Action::Edit | Action::Delete => {
-            let made = target.made_by == Some(me.id);
-            match rule.scope {
-                Scope::Own => made,
-                Scope::Group => made || same_group,
-                Scope::All => true,
-            }
-        }
-    };
-    if !reached {
-        return Decision::Deny(say::out_of_reach(action, target.id, rule.scope, ko));
+    match action {
+        Action::Create if me.group.is_some() && target.group == me.group => Decision::Ask,
+        Action::Create => Decision::Deny(say::own_group_only(ko)),
+        Action::Edit | Action::Delete if target.made_by == Some(me.id) => Decision::Go,
+        Action::Edit | Action::Delete => Decision::Deny(say::not_its_sub(action, target.id, ko)),
     }
-    match rule.mode {
-        Mode::Allow => Decision::Go,
-        Mode::Ask => Decision::Ask,
-        Mode::Deny => unreachable!("handled above"),
-    }
-}
-
-/// One answer for a request on several bots: any no is a no, then any ask.
-pub fn combine(decisions: impl IntoIterator<Item = Decision>) -> Decision {
-    let mut out = Decision::Go;
-    for d in decisions {
-        match d {
-            Decision::Deny(_) => return d,
-            Decision::Ask => out = Decision::Ask,
-            Decision::Go => {}
-        }
-    }
-    out
 }
 
 /// Whether `me` may make one more bot now. `subs` are the sub bots that
@@ -579,57 +481,52 @@ pub fn under(path: &Path, root: &Path) -> bool {
 /// The words a bot reads when it may not. Each says why and what would let
 /// it, in whole sentences.
 pub mod say {
-    use super::{Action, Scope};
+    use super::Action;
     use crate::config::Effort;
 
-    fn what(action: Action, ko: bool) -> &'static str {
+    pub fn lead_only(action: Action, ko: bool) -> String {
         match (action, ko) {
-            (Action::Create, true) => "봇을 만들",
-            (Action::Edit, true) => "다른 봇을 고칠",
-            (Action::Delete, true) => "봇을 지울",
-            (Action::Create, false) => "make bots",
-            (Action::Edit, false) => "change other bots",
-            (Action::Delete, false) => "remove bots",
+            (Action::Create, true) => "대표 봇만 서브 봇을 만들 수 있어요. 봇이 더 필요하면 사용자에게 부탁하세요. 사용자는 Crew 창에서 봇을 만들 수 있어요.".into(),
+            (Action::Create, false) => "Only a group's lead may make sub bots. If another bot is needed, ask the user, who can make one in the Crew window.".into(),
+            (Action::Edit, true) => "대표 봇만 자기가 만든 서브 봇을 고칠 수 있어요. 다른 봇을 고쳐야 하면 사용자에게 부탁하세요. 사용자는 Crew 창에서 고칠 수 있어요.".into(),
+            (Action::Edit, false) => "Only a group's lead may change bots, and only the sub bots it made. If another bot needs a change, ask the user, who can make it in the Crew window.".into(),
+            (Action::Delete, true) => "대표 봇만 자기가 만든 서브 봇을 지울 수 있어요. 다른 봇을 지워야 하면 사용자에게 부탁하세요. 사용자는 Crew 창에서 지울 수 있어요.".into(),
+            (Action::Delete, false) => "Only a group's lead may remove bots, and only the sub bots it made. If another bot has to go, ask the user, who can remove it in the Crew window.".into(),
         }
     }
 
-    pub fn no_right(action: Action, ko: bool) -> String {
+    pub fn own_group_only(ko: bool) -> String {
         if ko {
-            format!("이 봇은 {} 수 없어요. 사용자가 봇 설정 › 권한에서 허용해야 해요.", what(action, ko))
+            "대표 봇은 자기 그룹에만 서브 봇을 만들 수 있어요. --group을 빼고 다시 하세요.".into()
         } else {
-            format!("This bot may not {}. The user has to allow it in the bot's settings › Permissions.", what(action, ko))
+            "A lead makes sub bots in its own group only. Leave --group out and try again.".into()
         }
     }
 
-    fn reach(scope: Scope, ko: bool) -> &'static str {
-        match (scope, ko) {
-            (Scope::Own, true) => "이 봇이 만든 서브 봇",
-            (Scope::Group, true) => "이 봇의 그룹",
-            (Scope::All, true) => "모든 봇",
-            (Scope::Own, false) => "the sub bots it made",
-            (Scope::Group, false) => "its own group",
-            (Scope::All, false) => "every bot",
-        }
-    }
-
-    pub fn out_of_reach(action: Action, target: &str, scope: Scope, ko: bool) -> String {
+    pub fn not_its_sub(action: Action, target: &str, ko: bool) -> String {
         match (action, ko) {
-            (Action::Create, true) => {
-                "이 봇은 자기 그룹에만 봇을 만들 수 있어요. 다른 그룹에 만들려면 사용자가 봇 설정 › 권한에서 범위를 넓혀야 해요.".to_string()
-            }
-            (Action::Create, false) => {
-                "This bot may make bots in its own group only. The user has to widen that in the bot's settings › Permissions.".to_string()
-            }
+            (Action::Delete, true) => format!(
+                "{} 이 봇이 만든 서브 봇이 아니라서 지울 수 없어요. 대표 봇은 자기가 만든 서브 봇만 지울 수 있고, 다른 봇은 사용자가 Crew 창에서 지워요.",
+                crate::ko_particle::topic(target)
+            ),
             (_, true) => format!(
-                "이 봇은 {target}에 손댈 수 없어요. 이 봇이 {} 수 있는 범위는 {}까지예요. 넓히려면 사용자가 봇 설정 › 권한에서 바꿔야 해요.",
-                what(action, ko),
-                reach(scope, ko)
+                "{} 이 봇이 만든 서브 봇이 아니라서 고칠 수 없어요. 대표 봇은 자기가 만든 서브 봇만 고칠 수 있고, 다른 봇은 사용자가 Crew 창에서 고쳐요.",
+                crate::ko_particle::topic(target)
+            ),
+            (Action::Delete, false) => format!(
+                "{target} is not a sub bot this bot made, so it may not remove it. A lead removes only the sub bots it made; the user removes any other bot in the Crew window."
             ),
             (_, false) => format!(
-                "This bot may not touch {target}: it may {} only within {}. The user can widen that in the bot's settings › Permissions.",
-                what(action, ko),
-                reach(scope, ko)
+                "{target} is not a sub bot this bot made, so it may not change it. A lead changes only the sub bots it made; the user changes any other bot in the Crew window."
             ),
+        }
+    }
+
+    pub fn no_group_archive(ko: bool) -> String {
+        if ko {
+            "봇은 그룹을 보관하거나 되살리거나 지울 수 없어요. 사용자가 Crew 창에서 해야 해요.".into()
+        } else {
+            "A bot may not archive, restore or delete groups. The user does that in the Crew window.".into()
         }
     }
 
@@ -872,9 +769,9 @@ pub mod say {
 
     pub fn move_out_of_reach(ko: bool) -> String {
         if ko {
-            "이 봇은 자기 그룹으로만 봇을 옮길 수 있어요. 다른 그룹으로 옮기려면 사용자가 봇 설정 › 권한에서 고치기 범위를 모든 봇으로 넓혀야 해요.".into()
+            "대표 봇은 자기가 만든 서브 봇을 자기 그룹에 넣거나 그룹에서 빼기만 할 수 있어요. 다른 그룹으로 옮기려면 사용자가 Crew 창에서 해야 해요.".into()
         } else {
-            "This bot may move bots into its own group only. The user has to widen its change reach to every bot in the bot's settings › Permissions.".into()
+            "A lead may only put the sub bots it made in its own group or take them out of it. The user moves a bot to another group in the Crew window.".into()
         }
     }
 
@@ -894,14 +791,6 @@ pub mod say {
             )
         } else {
             format!("{id} represents this PC on a router, so no bot may move it: its group is what other PCs hand work to. The user moves it in the window.")
-        }
-    }
-
-    pub fn rep_group_closed(ko: bool) -> String {
-        if ko {
-            "그 그룹에는 라우터 대표 봇이 있어서 다른 PC가 그 그룹의 봇에게 일을 맡겨요. 그래서 봇은 다른 그룹에서 그 그룹으로 봇을 넣거나 만들 수 없어요. 사용자가 창에서 해야 해요.".into()
-        } else {
-            "That group holds a router representative, so other PCs hand work to its bots. A bot from another group may not put or make bots in it; the user does that in the window.".into()
         }
     }
 
@@ -943,76 +832,68 @@ mod tests {
         Entry { sub: Some(Sub::new(by, 1)), ..Entry::default() }
     }
 
-    /// The defaults table: a plain bot has no rights, a lead asks to make and
-    /// changes and removes its own sub bots, and a sub bot has none even when
-    /// it leads.
+    /// Who leads is read from the groups each time: a new lead has it at
+    /// once and the old one loses it; a lead another bot made is no lead.
     #[test]
-    fn defaults_follow_the_lead_and_are_never_inherited() {
+    fn only_a_lead_no_bot_made_leads() {
         let groups = vec![group("g1", &["lead", "mate", "kid"], Some("lead")), group("g2", &["kid2"], Some("kid2"))];
         let mut book = Book::new();
         book.insert("kid".into(), sub("lead"));
         book.insert("kid2".into(), sub("lead"));
-        assert_eq!(effective(&book, &groups, "mate"), Perms::none());
-        assert_eq!(effective(&book, &groups, "loose"), Perms::none());
-        let lead = effective(&book, &groups, "lead");
-        assert_eq!(lead.create, Rule { mode: Mode::Ask, scope: Scope::Group });
-        assert_eq!(lead.edit, Rule { mode: Mode::Allow, scope: Scope::Own });
-        assert_eq!(lead.delete, Rule { mode: Mode::Allow, scope: Scope::Own });
-        assert!(lead.archive_on_remove);
-        assert_eq!(effective(&book, &groups, "kid"), Perms::none(), "a sub bot does not take its maker's");
-        assert_eq!(effective(&book, &groups, "kid2"), Perms::none(), "a sub bot that leads still has none");
-        // The lead moves: the defaults move with it.
+        assert!(leads(&book, &groups, "lead"));
+        for id in ["mate", "kid", "kid2", "loose"] {
+            assert!(!leads(&book, &groups, id), "{id}");
+        }
         let moved = vec![group("g1", &["lead", "mate"], Some("mate"))];
-        assert_eq!(effective(&book, &moved, "lead"), Perms::none());
-        assert_eq!(effective(&book, &moved, "mate"), Perms::lead());
-        // What the user saved wins, and stays when the lead moves.
-        let mut saved = Perms::none();
-        saved.delete = Rule { mode: Mode::Ask, scope: Scope::All };
-        book.insert("mate".into(), Entry { perms: Some(saved.clone()), ..Entry::default() });
-        assert_eq!(effective(&book, &groups, "mate"), saved);
-        assert_eq!(effective(&book, &moved, "mate"), saved);
+        assert!(!leads(&book, &moved, "lead"));
+        assert!(leads(&book, &moved, "mate"));
+        // A lead that is not in its group is none.
+        assert!(!leads(&book, &[group("g1", &["mate"], Some("lead"))], "lead"));
     }
 
-    /// The window's two picks and the values under them: a plain bot's
-    /// defaults are `Alone`, a lead's `WithSubs`; full rights over every bot
-    /// and any other mix are no pick, and so is an old or partial line.
+    /// Rights an older Crew saved give nothing and take nothing: they are
+    /// read for their clean-up only, and the next write leaves them out.
     #[test]
-    fn a_preset_is_read_from_the_rights_and_written_back_as_them() {
-        let groups = vec![group("g1", &["lead", "mate"], Some("lead"))];
-        let book = Book::new();
-        assert_eq!(Preset::from_perms(&effective(&book, &groups, "mate")), Some(Preset::Alone));
-        assert_eq!(Preset::from_perms(&effective(&book, &groups, "loose")), Some(Preset::Alone));
-        assert_eq!(Preset::from_perms(&effective(&book, &groups, "lead")), Some(Preset::WithSubs));
-        let every = Rule { mode: Mode::Allow, scope: Scope::All };
-        assert_eq!(Preset::from_perms(&Perms { create: every, edit: every, delete: every, ..Perms::none() }), None);
-        // A deny is a deny whatever its reach.
-        let wide_deny = Rule { mode: Mode::Deny, scope: Scope::All };
-        assert_eq!(Preset::from_perms(&Perms { edit: wide_deny, ..Perms::none() }), Some(Preset::Alone));
-        // One right off is no pick.
-        let allow_make = Perms { create: Rule { mode: Mode::Allow, scope: Scope::Group }, ..Perms::lead() };
-        assert_eq!(Preset::from_perms(&allow_make), None);
-        assert_eq!(Preset::from_perms(&Perms { delete: Rule { mode: Mode::Ask, scope: Scope::Own }, ..Perms::lead() }), None);
-        // An older line with only one right written.
-        let old: Perms = serde_json::from_str(r#"{"create":{"mode":"ask","scope":"group"}}"#).unwrap();
-        assert_eq!(Preset::from_perms(&old), None);
-        let old: Perms = serde_json::from_str(r#"{"create":{"mode":"ask"}}"#).unwrap();
-        assert_eq!(Preset::from_perms(&old), None, "a missing scope is the narrowest, not the group");
-        // Written back: the three rights, the rest kept.
-        for p in Preset::ALL {
-            assert_eq!(Preset::from_perms(&p.to_perms()), Some(p));
+    fn old_rights_are_read_for_their_clean_up_only() {
+        let every = r#"{"create":{"mode":"allow","scope":"all"},"edit":{"mode":"allow","scope":"all"},"delete":{"mode":"allow","scope":"all"}"#;
+        let raw = format!(
+            r#"{{"mate":{{"perms":{every},"archive_on_remove":false,"sub_idle_min":60}},"later":1}},"lead":{{"perms":{{"create":{{"mode":"deny"}}}}}},"plain":{{"perms":{every}}}}},"kid":{{"sub":{{"made_by":"lead"}},"perms":{every}}}}}}}"#
+        );
+        let book = parse(&raw).unwrap();
+        let mate = &book["mate"];
+        assert_eq!(mate.cleanup.as_ref().map(|c| (c.archive_on_remove, c.idle_min)), Some((false, 60)), "its clean-up is kept");
+        assert_eq!(mate.rest.get("later"), Some(&serde_json::json!(1)));
+        assert_eq!(book["lead"].cleanup, None, "a lead's old no is no clean-up either");
+        assert_eq!(book["plain"].cleanup, None);
+        assert!(book["kid"].sub.is_some());
+        let groups = vec![group("g1", &["lead", "mate", "kid"], Some("lead"))];
+        // The old rights change nothing: the lead still asks, the others may not.
+        let me = |id: &'static str| Actor { id, group: Some("g1"), lead: leads(&book, &groups, id), sub: sub_of(&book, id).is_some() };
+        let new = Target { id: "n", group: Some("g1"), ..Target::default() };
+        assert_eq!(decide(&me("lead"), Action::Create, &new, true), Decision::Ask);
+        for id in ["mate", "plain"] {
+            for action in [Action::Create, Action::Edit, Action::Delete] {
+                assert_eq!(decide(&me(id), action, &new, true), Decision::Deny(say::lead_only(action, true)), "{id} {action:?}");
+            }
         }
-        assert_eq!(Preset::Alone.to_perms(), Perms::none());
-        assert_eq!(Preset::WithSubs.to_perms(), Perms::lead());
-        let base = Perms { archive_on_remove: false, sub_idle_min: 10, ..allow_make };
-        let applied = Preset::WithSubs.apply(&base);
-        assert_eq!((applied.create, applied.edit, applied.delete), (Perms::lead().create, Perms::lead().edit, Perms::lead().delete));
-        assert_eq!((applied.archive_on_remove, applied.sub_idle_min), (false, 10));
-        assert_eq!(serde_json::to_string(&Preset::WithSubs).unwrap(), "\"with_subs\"");
-        assert_eq!(serde_json::from_str::<Preset>("\"alone\"").unwrap(), Preset::Alone);
+        // Written back without them; an empty line goes.
+        let back = serde_json::to_string(&book).unwrap();
+        assert!(!back.contains("\"perms\"") && !back.contains("allow"), "{back}");
+        assert!(back.contains("\"later\":1"), "{back}");
+        let again = parse(&back).unwrap();
+        assert_eq!(again["mate"].cleanup, mate.cleanup);
+        crate::paths::testing::with_home("perms-old", || {
+            std::fs::write(path(), &raw).unwrap();
+            update(|_| ()).unwrap();
+            let book = load();
+            assert!(!book.contains_key("plain") && !book.contains_key("lead"), "nothing left of them");
+            assert!(!std::fs::read_to_string(path()).unwrap().contains("perms"));
+            assert_eq!(cleanup_of(&book, "mate").idle_min, 60);
+        });
     }
 
     /// A maker's rest goes to the sub bots it made, not to others' or to
-    /// those whose maker is gone; a line with no rest has the default.
+    /// those whose maker is gone; a line with no clean-up has the default.
     #[test]
     fn a_makers_rest_goes_to_its_sub_bots() {
         let mut book = Book::new();
@@ -1022,17 +903,18 @@ mod tests {
         orphan.sub.as_mut().unwrap().maker_gone = true;
         book.insert("orphan".into(), orphan);
         assert_eq!(sub_idle_of(&book, "lead"), IDLE_MIN);
-        book.insert("lead".into(), Entry { perms: Some(Perms { sub_idle_min: 60, ..Perms::lead() }), ..Entry::default() });
+        assert!(cleanup_of(&book, "lead").archive_on_remove);
+        book.insert("lead".into(), Entry { cleanup: Some(Cleanup { idle_min: 60, ..Cleanup::default() }), ..Entry::default() });
         assert_eq!(sub_idle_of(&book, "lead"), 60);
         set_sub_idle(&mut book, "lead", 60);
         assert_eq!(sub_of(&book, "kid").unwrap().idle_min, 60);
         assert_eq!(sub_of(&book, "other").unwrap().idle_min, IDLE_MIN);
         assert_eq!(sub_of(&book, "orphan").unwrap().idle_min, IDLE_MIN);
-        // An older file has no rest on its rights: the default.
-        let old = parse(r#"{"lead":{"perms":{"create":{"mode":"ask","scope":"group"},"archive_on_remove":false}}}"#).unwrap();
-        let p = old["lead"].perms.clone().unwrap();
-        assert_eq!((p.sub_idle_min, p.archive_on_remove), (IDLE_MIN, false));
-        assert!(serde_json::to_string(&p).unwrap().contains("\"sub_idle_min\":30"));
+        // A clean-up with only one value written: the other is the default.
+        let one = parse(r#"{"lead":{"cleanup":{"archive_on_remove":false}}}"#).unwrap();
+        assert_eq!(cleanup_of(&one, "lead"), Cleanup { archive_on_remove: false, ..Cleanup::default() });
+        let odd = parse(r#"{"a":{"cleanup":{"idle_min":0}},"b":{"cleanup":{"idle_min":99999}}}"#).unwrap();
+        assert_eq!((cleanup_of(&odd, "a").idle_min, cleanup_of(&odd, "b").idle_min), (1, MAX_IDLE_MIN));
     }
 
     #[test]
@@ -1040,18 +922,14 @@ mod tests {
         assert!(parse("").unwrap().is_empty());
         assert!(parse("  \n").unwrap().is_empty());
         let book =
-            parse(r#"{"b1":{"perms":{"create":{"mode":"ask"}},"later":1},"b2":{"sub":{"made_by":"b1","future":"x"}}}"#).unwrap();
-        let p = book["b1"].perms.clone().unwrap();
-        assert_eq!(p.create, Rule { mode: Mode::Ask, scope: Scope::Own }, "a missing scope is the narrowest");
-        assert_eq!(p.edit, Rule::DENY, "a missing right is no right");
-        assert!(p.archive_on_remove);
+            parse(r#"{"b1":{"cleanup":{"idle_min":10,"soon":2},"later":1},"b2":{"sub":{"made_by":"b1","future":"x"}}}"#).unwrap();
+        let c = book["b1"].cleanup.clone().unwrap();
+        assert_eq!((c.archive_on_remove, c.idle_min), (true, 10));
         let s = book["b2"].sub.clone().unwrap();
         assert_eq!((s.made_by.as_str(), s.made_at, s.idle_min, s.task), ("b1", 0, IDLE_MIN, None));
         let back = serde_json::to_string(&book).unwrap();
-        assert!(back.contains("\"later\":1") && back.contains("\"future\":\"x\""), "{back}");
+        assert!(back.contains("\"later\":1") && back.contains("\"future\":\"x\"") && back.contains("\"soon\":2"), "{back}");
         assert!(parse("{nope").is_err());
-        let rule: Rule = serde_json::from_str(r#"{"mode":"allow","scope":"all"}"#).unwrap();
-        assert_eq!(rule, Rule { mode: Mode::Allow, scope: Scope::All });
     }
 
     #[test]
@@ -1075,7 +953,7 @@ mod tests {
         crate::paths::testing::with_home("perms-gone", || {
             update(|b| {
                 b.insert("kid".into(), sub("lead"));
-                b.insert("lead".into(), Entry { perms: Some(Perms::lead()), ..Entry::default() });
+                b.insert("lead".into(), Entry { cleanup: Some(Cleanup { idle_min: 60, ..Cleanup::default() }), ..Entry::default() });
             })
             .unwrap();
             assert!(!std::fs::read_to_string(path()).unwrap().contains("maker_gone"), "not written until true");
@@ -1094,109 +972,69 @@ mod tests {
         });
     }
 
-    fn actor<'a>(id: &'a str, perms: Perms, group: Option<&'a str>) -> Actor<'a> {
-        Actor { id, perms, group, sub: false }
+    fn actor<'a>(id: &'a str, group: Option<&'a str>, lead: bool, sub: bool) -> Actor<'a> {
+        Actor { id, group, lead, sub }
     }
 
-    fn rule(mode: Mode, scope: Scope) -> Rule {
-        Rule { mode, scope }
-    }
-
-    fn all(r: Rule) -> Perms {
-        Perms { create: r, edit: r, delete: r, ..Perms::none() }
-    }
-
-    /// Every way and reach, for each right, on a bot the asker made, one in
-    /// its group, and one elsewhere.
+    /// The whole rule: a lead asks to make a bot in its group and changes
+    /// and removes its own sub bots at once; a plain bot, a sub bot and a
+    /// lead another bot made do none of it.
     #[test]
-    fn decide_covers_every_way_and_reach() {
-        let mine = Target { id: "kid", group: Some("other"), made_by: Some("me"), rep: false };
+    fn decide_is_the_lead_rule() {
+        let mine = Target { id: "kid", group: Some("g1"), made_by: Some("me"), rep: false };
+        let moved = Target { id: "kid2", group: Some("g2"), made_by: Some("me"), rep: false };
         let mate = Target { id: "mate", group: Some("g1"), made_by: None, rep: false };
-        let far = Target { id: "far", group: Some("g2"), made_by: Some("someone"), rep: false };
-        let loose = Target { id: "loose", group: None, made_by: None, rep: false };
-        for mode in [Mode::Allow, Mode::Ask, Mode::Deny] {
-            for scope in [Scope::Own, Scope::Group, Scope::All] {
-                let me = actor("me", all(rule(mode, scope)), Some("g1"));
-                let yes = match mode {
-                    Mode::Allow => Decision::Go,
-                    Mode::Ask => Decision::Ask,
-                    Mode::Deny => Decision::Deny(String::new()),
-                };
-                let check = |action: Action, target: &Target, reached: bool| {
-                    let got = decide(&me, action, target, true);
-                    match (&yes, reached) {
-                        (Decision::Deny(_), _) => {
-                            assert_eq!(
-                                got,
-                                Decision::Deny(say::no_right(action, true)),
-                                "{mode:?} {scope:?} {action:?} {}",
-                                target.id
-                            )
-                        }
-                        (_, true) => {
-                            assert_eq!(got, yes, "{mode:?} {scope:?} {action:?} {}", target.id)
-                        }
-                        (_, false) => assert!(
-                            matches!(&got, Decision::Deny(m) if m.contains("범위") || m.contains("자기 그룹")),
-                            "{mode:?} {scope:?} {action:?} {}: {got:?}",
-                            target.id
-                        ),
-                    }
-                };
-                for action in [Action::Edit, Action::Delete] {
-                    check(action, &mine, true);
-                    check(action, &mate, scope != Scope::Own);
-                    check(action, &far, scope == Scope::All);
-                    check(action, &loose, scope == Scope::All);
-                }
-                // Making a bot: in its own group always, elsewhere with `all`.
-                check(Action::Create, &Target { id: "new", group: Some("g1"), ..Target::default() }, true);
-                check(Action::Create, &Target { id: "new", group: Some("g2"), ..Target::default() }, scope == Scope::All);
+        let theirs = Target { id: "their", group: Some("g1"), made_by: Some("mate"), rep: false };
+        let far = Target { id: "far", group: Some("g2"), made_by: None, rep: false };
+        let here = Target { id: "n", group: Some("g1"), ..Target::default() };
+        let there = Target { id: "n", group: Some("g2"), ..Target::default() };
+        let loose = Target { id: "n", group: None, ..Target::default() };
+        let lead = actor("me", Some("g1"), true, false);
+        assert_eq!(decide(&lead, Action::Create, &here, true), Decision::Ask);
+        assert_eq!(decide(&lead, Action::Create, &there, true), Decision::Deny(say::own_group_only(true)));
+        assert_eq!(decide(&lead, Action::Create, &loose, true), Decision::Deny(say::own_group_only(true)));
+        for action in [Action::Edit, Action::Delete] {
+            assert_eq!(decide(&lead, action, &mine, true), Decision::Go, "{action:?}");
+            assert_eq!(decide(&lead, action, &moved, true), Decision::Go, "its own sub bot, wherever it is: {action:?}");
+            for t in [&mate, &theirs, &far] {
+                assert_eq!(decide(&lead, action, t, true), Decision::Deny(say::not_its_sub(action, t.id, true)), "{action:?} {}", t.id);
             }
         }
-        // A loose bot's own "group" is none: it makes bots loose.
-        let loose_me = actor("me", all(rule(Mode::Allow, Scope::Group)), None);
-        assert_eq!(decide(&loose_me, Action::Create, &Target { id: "n", ..Target::default() }, true), Decision::Go);
-        // A loose bot's group reach is not every loose bot.
-        assert!(matches!(decide(&loose_me, Action::Edit, &loose, true), Decision::Deny(_)));
+        // Everyone else: nothing, whatever the target.
+        for me in [actor("me", Some("g1"), false, false), actor("me", None, false, false)] {
+            for action in [Action::Create, Action::Edit, Action::Delete] {
+                for t in [&mine, &mate, &here] {
+                    assert_eq!(decide(&me, action, t, true), Decision::Deny(say::lead_only(action, true)), "{action:?} {}", t.id);
+                }
+            }
+        }
+        let sub = actor("me", Some("g1"), false, true);
+        assert_eq!(decide(&sub, Action::Create, &here, true), Decision::Deny(say::sub_cannot_create(true)));
+        assert_eq!(decide(&sub, Action::Delete, &mine, true), Decision::Deny(say::lead_only(Action::Delete, true)));
     }
 
     #[test]
-    fn a_sub_bot_makes_nothing_and_a_rep_is_never_removed() {
-        let mut me = actor("me", all(rule(Mode::Allow, Scope::All)), Some("g1"));
+    fn a_rep_is_never_removed() {
+        let lead = actor("me", Some("g1"), true, false);
         let rep = Target { id: "rep", group: Some("g1"), made_by: Some("me"), rep: true };
-        assert_eq!(decide(&me, Action::Delete, &rep, true), Decision::Deny(say::rep_stays("rep", true)));
-        assert_eq!(decide(&me, Action::Edit, &rep, true), Decision::Go, "a rep may still be changed");
-        me.sub = true;
-        assert_eq!(
-            decide(&me, Action::Create, &Target { id: "n", group: Some("g1"), ..Target::default() }, true),
-            Decision::Deny(say::sub_cannot_create(true))
-        );
-        assert_eq!(
-            decide(&me, Action::Delete, &Target { id: "x", made_by: Some("me"), ..Target::default() }, true),
-            Decision::Go
-        );
+        assert_eq!(decide(&lead, Action::Delete, &rep, true), Decision::Deny(say::rep_stays("rep", true)));
+        assert_eq!(decide(&lead, Action::Edit, &rep, true), Decision::Go, "a rep may still be changed");
     }
 
     #[test]
     fn a_denial_says_why_and_how_in_whole_sentences() {
         assert_eq!(
-            say::no_right(Action::Delete, true),
-            "이 봇은 봇을 지울 수 없어요. 사용자가 봇 설정 › 권한에서 허용해야 해요."
+            say::lead_only(Action::Create, true),
+            "대표 봇만 서브 봇을 만들 수 있어요. 봇이 더 필요하면 사용자에게 부탁하세요. 사용자는 Crew 창에서 봇을 만들 수 있어요."
         );
         assert_eq!(
-            say::no_right(Action::Create, true),
-            "이 봇은 봇을 만들 수 없어요. 사용자가 봇 설정 › 권한에서 허용해야 해요."
-        );
-        assert_eq!(
-            say::no_right(Action::Edit, true),
-            "이 봇은 다른 봇을 고칠 수 없어요. 사용자가 봇 설정 › 권한에서 허용해야 해요."
+            say::not_its_sub(Action::Delete, "개발자", true),
+            "개발자는 이 봇이 만든 서브 봇이 아니라서 지울 수 없어요. 대표 봇은 자기가 만든 서브 봇만 지울 수 있고, 다른 봇은 사용자가 Crew 창에서 지워요."
         );
         for ko in [true, false] {
-            for line in [
-                say::no_right(Action::Edit, ko),
-                say::out_of_reach(Action::Delete, "x", Scope::Own, ko),
-                say::out_of_reach(Action::Create, "x", Scope::Own, ko),
+            let mut lines = vec![
+                say::own_group_only(ko),
+                say::no_group_archive(ko),
                 say::sub_cannot_create(ko),
                 say::rep_stays("x", ko),
                 say::too_many_mine(ko),
@@ -1220,19 +1058,17 @@ mod tests {
                 say::unknown_group("g1", ko),
                 say::group_id_empty(ko),
                 say::rep_stays_put("x", ko),
-                say::rep_group_closed(ko),
                 say::lead_stays(ko),
-            ] {
+            ];
+            for action in [Action::Create, Action::Edit, Action::Delete] {
+                lines.push(say::lead_only(action, ko));
+                lines.push(say::not_its_sub(action, "x", ko));
+            }
+            for line in lines {
                 assert!(line.ends_with('.'), "{line}");
+                assert!(!line.contains("권한") && !line.contains("Permissions"), "no tab to point at: {line}");
             }
         }
-    }
-
-    #[test]
-    fn combine_takes_any_no_then_any_ask() {
-        assert_eq!(combine([]), Decision::Go);
-        assert_eq!(combine([Decision::Go, Decision::Ask, Decision::Go]), Decision::Ask);
-        assert_eq!(combine([Decision::Ask, Decision::Deny("no".into())]), Decision::Deny("no".into()));
     }
 
     /// Three at a time for a bot, eight for a group, and one a minute.

@@ -7142,7 +7142,7 @@ fn authorize(caller: &crate::caller::Caller, req: Request) -> Result<Request, St
             | Request::LocateFile { .. }
             | Request::RoutineRuns { .. }
             | Request::FallbackStandings
-            | Request::GetPerms { .. }
+            | Request::GetSubCleanup { .. }
     );
     if reads || *caller == Caller::App {
         return Ok(req);
@@ -7180,7 +7180,7 @@ fn authorize(caller: &crate::caller::Caller, req: Request) -> Result<Request, St
             | Request::RemoteJoin { .. }
             | Request::RemoteSet { .. }
             | Request::RemoteLeave { .. }
-            | Request::SetPerms { .. }
+            | Request::SetSubCleanup { .. }
             | Request::KeepSub { .. }
     );
     if window_only {
@@ -8052,8 +8052,10 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
                 message: err.to_string(),
             }],
         },
-        Request::GetPerms { bot } => manage::perms_event(&bot),
-        Request::SetPerms { bot, perms } => manage::set_perms(&bot, perms),
+        Request::GetSubCleanup { bot } => manage::cleanup_event(&bot),
+        Request::SetSubCleanup { bot, archive_on_remove, idle_min } => {
+            manage::set_sub_cleanup(&bot, archive_on_remove, idle_min)
+        }
         Request::KeepSub { bot } => manage::keep_sub(&bot),
         Request::GroupArchive { action, id, stop, slot } => {
             let done = match action.as_str() {
