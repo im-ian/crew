@@ -7,6 +7,7 @@ import {
   effortOptions,
   effortsFor,
   formatCmd,
+  headerChip,
   headerModelLine,
   modelLine,
   modelRows,
@@ -129,6 +130,34 @@ describe("headerModelLine", () => {
     expect(headerModelLine(agent, [{ ...crew[0], name: "  " }], null, t)).toBe(
       "Claude · opus · effort high",
     );
+  });
+});
+
+describe("headerChip", () => {
+  it("holds the AI, the model and a chosen effort", () => {
+    expect(headerChip({ cmd: ["grok"], model: "grok-4", effort: "high" }, null, t)).toEqual({
+      cli: "grok",
+      model: "grok-4",
+      effort: "high",
+    });
+  });
+
+  it("leaves the CLI's default effort out, and names the default model it reported", () => {
+    expect(headerChip({ cmd: ["claude"], model: null, effort: null }, "claude-opus-5-5", t)).toEqual({
+      cli: "claude",
+      model: "claude-opus-5-5",
+      effort: null,
+    });
+    expect(headerChip({ cmd: ["claude"], model: "  ", effort: " " }, null, t)?.model).toBe(t("model.default"));
+  });
+
+  it("shows a custom command's program, and nothing for a bot with no CLI", () => {
+    expect(headerChip({ cmd: ["/usr/local/bin/mybot", "--x"], headless: true }, null, t)).toEqual({
+      cli: "custom",
+      model: "mybot",
+      effort: null,
+    });
+    expect(headerChip({ cmd: ["python"] }, null, t)).toBeNull();
   });
 });
 

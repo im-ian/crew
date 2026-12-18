@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { useLocale } from "../LocaleContext";
-import { cliFromCmd, headerModelLine, pinnedDefault } from "../options";
+import { cliFromCmd, cliLabel, headerChip, headerModelLine, pinnedDefault } from "../options";
 import { isOnline, remoteLabel } from "../remote";
 import type { AgentInfo, CliKind, Group } from "../types";
 import { WhoButton } from "./WhoButton";
 import { ArrowRight, Info, Menu, Users, X } from "../icons";
 import { AiLogo } from "../aiLogo";
-import { coveredOf } from "../rest";
+import { coveredLine, coveredOf } from "../rest";
 import { statusView, waitingFailed, waitingList } from "../statusView";
 import { WaitStatus } from "./WaitingOn";
 import type { StatusTone } from "../statusView";
@@ -91,6 +91,17 @@ export function ChatHeader({
       : headerModelLine(currentAgent, groups, cli ? defaults[cli] : null, t);
   const status = statusView(currentAgent, Date.now(), t);
   const covered = coveredOf(currentAgent);
+  // A bot of this PC: its AI, model and effort in one chip. Its group is in
+  // the sidebar, so it is only in the words under the pointer.
+  const chip = currentAgent && !remote ? headerChip(currentAgent, cli ? defaults[cli] : null, t) : null;
+  const working = currentAgent?.status === "working";
+  // The status line names a cover only while the bot rests. The chip also
+  // keeps it through a turn the other AI is running, so the edge turns
+  // around the two logos.
+  const chipCover = covered ?? (working && !remote ? (currentAgent?.covered ?? null) : null);
+  // The chip carries these two states itself: another AI answering, and work
+  // under way (its edge turns). Other states keep their own mark.
+  const inChip = !!chip && (status?.tone === "working" || status?.tone === "covered");
 
   const identity = currentAgent ? (
     <WhoButton
@@ -124,15 +135,40 @@ export function ChatHeader({
       ) : null}
       <div className="head-identity">
         {identity}
-        {line ? (
+        {chip && currentAgent ? (
           <span
-            className={"head-run" + (remote && isOnline(currentAgent) ? " is-online" : "")}
-            title={line}
+            className={"head-chip" + (chipCover ? " is-covered" : "") + (working ? " is-working" : "")}
+            title={chipCover ? coveredLine(chipCover, t) : (line ?? undefined)}
           >
+            {chipCover ? (
+              // The bot's own AI, then the one answering for it. Its model is
+              // not the one running, and the cover's own model is set in the
+              // AI list, so the chip names the AI that is answering.
+              <>
+                <span className="cover-route" role="img" aria-label={coveredLine(chipCover, t)}>
+                  <AiLogo cli={chipCover.from} size={12} />
+                  <ArrowRight className="cover-arrow" size={10} strokeWidth={2.4} />
+                  <AiLogo cli={chipCover.to} size={12} />
+                </span>
+                <span className="head-chip-model" aria-hidden>
+                  {cliLabel(chipCover.to as CliKind, t)}
+                </span>
+              </>
+            ) : (
+              <>
+                <AiLogo cli={chip.cli} size={12} />
+                <span className="head-chip-model">{chip.model}</span>
+                {chip.effort ? <span className="head-chip-effort">{chip.effort}</span> : null}
+              </>
+            )}
+            {working ? <span className="sr-only">{t("header.statusWorking")}</span> : null}
+          </span>
+        ) : line && remote ? (
+          <span className={"head-run" + (isOnline(currentAgent) ? " is-online" : "")} title={line}>
             {line}
           </span>
         ) : null}
-        {status && status.tone !== "waiting" ? (
+        {status && status.tone !== "waiting" && !inChip ? (
           status.tone === "covered" && covered ? (
             // The bot's own AI, then the one answering for it, as their logos
             // alone; the sentence under the pointer and for screen readers

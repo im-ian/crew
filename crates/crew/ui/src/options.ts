@@ -150,6 +150,29 @@ export function modelLine(
   return line(name, model, `${t("field.effort")} ${effort}`);
 }
 
+/**
+ * The header's chip: the bot's AI (shown as its logo), its model, and its
+ * effort when one is set. Null when the bot has no CLI to show. The CLI's
+ * default effort is left out; the full line under the pointer still says it.
+ */
+export type HeaderChip = { cli: CliKind; model: string; effort: string | null };
+
+export function headerChip(
+  agent: ModelAgent,
+  defaultModel: string | null | undefined,
+  t: TFn,
+): HeaderChip | null {
+  const cli = cliFromCmd(agent.cmd, agent.headless);
+  if (!cli) return null;
+  if (cli === "custom") {
+    return { cli, model: agent.cmd?.[0]?.split(/[\\/]/).pop() || cliLabel(cli, t), effort: null };
+  }
+  const spec = CLIS.find((c) => c.value === cli);
+  const model = agent.model?.trim() || defaultModel?.trim() || t("model.default");
+  const effort = spec?.effort ? agent.effort?.trim() || null : null;
+  return { cli, model, effort };
+}
+
 /** Model line for the open chat. The mark comes from the folders passed in, so a rename or a move changes it. */
 export function headerModelLine(
   agent: ModelAgent & { id: string },
