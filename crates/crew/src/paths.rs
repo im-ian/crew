@@ -10,8 +10,7 @@ pub fn home_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("CREW_HOME") {
         return PathBuf::from(dir);
     }
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-    PathBuf::from(home).join("Library/Application Support/crew")
+    crate::sys::default_home_dir()
 }
 
 /// The Crew home, made if missing, and open to its owner only: chats, keys,
@@ -20,12 +19,7 @@ pub fn home_dir() -> PathBuf {
 pub fn ensure_home() -> anyhow::Result<PathBuf> {
     let dir = home_dir();
     fs::create_dir_all(&dir)?;
-    use std::os::unix::fs::PermissionsExt;
-    if let Ok(meta) = fs::metadata(&dir) {
-        if meta.permissions().mode() & 0o077 != 0 {
-            let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
-        }
-    }
+    crate::sys::fs::close_dir_to_others(&dir);
     Ok(dir)
 }
 
@@ -406,9 +400,7 @@ pub fn remove_stale_socket() {
 /// and the one that was unlinked has no other way to notice: its listener
 /// still works, nothing connects to it, and the path now names somebody else.
 pub fn socket_identity() -> Option<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt;
-    let meta = fs::metadata(socket_path()).ok()?;
-    Some((meta.dev(), meta.ino()))
+    crate::sys::fs::file_id(&socket_path())
 }
 
 pub fn is_socket_live() -> bool {
@@ -835,13 +827,11 @@ pub fn group_memory_path(group_id: &str) -> PathBuf {
 /// and not removed: the open fails and the other end stays as it was.
 pub fn write_created(path: &Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)?;
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    crate::sys::fs::owner_only(&mut opts);
+    crate::sys::fs::refuse_symlink(&mut opts);
+    let mut file = opts.open(path)?;
     file.write_all(data)?;
     file.sync_all()?;
     Ok(())

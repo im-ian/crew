@@ -53,6 +53,7 @@ mod secrets;
 mod site_icon;
 mod skills;
 mod storage;
+mod sys;
 mod targeting;
 mod templates;
 mod web;

@@ -308,12 +308,13 @@ fn shown_path_in(path: &Path, cache: &Path, homes: &[PathBuf]) -> Result<PathBuf
 /// reader never sees half a copy and two copiers do not trip on each other.
 fn copy_into(file: &mut fs::File, len: u64, cache: &Path, dest: &Path) -> std::io::Result<()> {
     use std::io::{Seek, SeekFrom};
-    use std::os::unix::fs::OpenOptionsExt;
     file.seek(SeekFrom::Start(0))?;
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
     let tmp = cache.join(format!(".part-{}-{nonce}", std::process::id()));
     let res = (|| {
-        let mut out = fs::File::options().write(true).create_new(true).mode(0o600).open(&tmp)?;
+        let mut opts = fs::File::options();
+        opts.write(true).create_new(true);
+        let mut out = crate::sys::fs::owner_only(&mut opts).open(&tmp)?;
         let copied = std::io::copy(&mut file.take(MAX_BYTES + 1), &mut out)?;
         out.flush()?;
         if copied != len {

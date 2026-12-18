@@ -699,10 +699,7 @@ fn fetch_cert(name: &str) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
     let cli = tailscale_cli().ok_or_else(|| anyhow::anyhow!("Tailscale is not installed"))?;
     let dir = tls_dir();
     fs::create_dir_all(&dir)?;
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
-    }
+    let _ = crate::sys::fs::make_dir_private(&dir);
     let cert = dir.join(format!("{name}.crt"));
     let key = dir.join(format!("{name}.key"));
     let out = std::process::Command::new(cli)
@@ -720,10 +717,7 @@ fn fetch_cert(name: &str) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
             String::from_utf8_lossy(&out.stderr).trim().lines().last().unwrap_or("no reason given")
         );
     }
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&key, fs::Permissions::from_mode(0o600))?;
-    }
+    crate::sys::fs::make_file_private(&key)?;
     Ok((fs::read(&cert)?, fs::read(&key)?))
 }
 

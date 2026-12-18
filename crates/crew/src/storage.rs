@@ -8,7 +8,6 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -70,9 +69,7 @@ fn card_of(name: &str) -> usize {
 /// so a file attached today could pass for a month old; the change time is
 /// this disk's own.
 fn added(path: &Path, modified: SystemTime) -> SystemTime {
-    let changed = fs::symlink_metadata(path)
-        .ok()
-        .and_then(|meta| u64::try_from(meta.ctime()).ok())
+    let changed = crate::sys::fs::added_secs(path)
         .map_or(UNIX_EPOCH, |secs| UNIX_EPOCH + Duration::from_secs(secs));
     modified.max(changed)
 }
