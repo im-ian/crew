@@ -7,6 +7,9 @@ import { offerUndo, rate, setBotFeedback, useBotFeedback } from "../feedbackStor
 import { useLocale } from "../LocaleContext";
 import { CornerDownRight, ThumbsDown, ThumbsUp, Trash2 } from "../icons";
 import { markState } from "../feedbackLessons";
+import { dateLabel, groupByDay, parseQuote } from "../feedbackFeed";
+import { resolveLocalPath } from "../markdown";
+import { fileSrc } from "../transport";
 import type { AgentInfo } from "../types";
 import { FeedbackLessons } from "./FeedbackLessons";
 
@@ -43,16 +46,12 @@ export function FeedbackPane({
   }, [open, id]);
 
   if (!id) return null;
-  const marks = [...fb.marks].sort((a, b) => b.ts - a.ts);
+  const marks = fb.marks;
   const ups = marks.filter((m) => m.up).length;
   const shown = marks.filter((m) => filter === "all" || (filter === "up") === m.up);
   const now = new Date();
-  const when = (ts: number) => {
-    const d = new Date(ts);
-    return d.toDateString() === now.toDateString()
-      ? d.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" })
-      : d.toLocaleDateString(locale, { month: "short", day: "numeric" });
-  };
+  const when = (ts: number) => new Date(ts).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" });
+  const days = groupByDay(shown, now);
   const stateChip = (mark: FeedbackMark) => {
     const st = markState(mark, fb);
     const label =
@@ -100,40 +99,75 @@ export function FeedbackPane({
         <p className="apply-note">{marks.length ? t("feedback.pane.noMatch") : t("feedback.pane.empty")}</p>
       ) : (
         <div className="feedback-list">
-          {shown.map((m) => (
-            <div key={m.id} className="feedback-item">
-              <span className={"feedback-thumb" + (m.up ? " up" : " down")}>
-                {m.up ? <ThumbsUp size={14} /> : <ThumbsDown size={14} />}
-              </span>
-              <div className="feedback-text">
-                <div className={"feedback-why" + (m.reason ? "" : " none")}>
-                  {m.reason || (m.up ? t("feedback.pane.keep") : t("feedback.pane.noReason"))}
-                </div>
-                {m.quote ? <div className="feedback-quote">{m.quote}</div> : null}
-                {stateChip(m)}
+          {days.map((day) => (
+            <section key={day.key} className="feedback-day">
+              <div className="feedback-day-head">
+                <span>
+                  {day.kind === "today"
+                    ? t("feedback.day.today")
+                    : day.kind === "yesterday"
+                      ? t("feedback.day.yesterday")
+                      : dateLabel(day.date, locale)}
+                </span>
               </div>
-              <span className="archive-when">{when(m.ts)}</span>
-              <div className="feedback-actions">
-                <button
-                  type="button"
-                  className="archive-act"
-                  title={t("archive.jump")}
-                  aria-label={t("archive.jump")}
-                  onClick={() => onJump(id, m.id)}
-                >
-                  <CornerDownRight size={15} />
-                </button>
-                <button
-                  type="button"
-                  className="archive-act"
-                  title={t("feedback.pane.remove")}
-                  aria-label={t("feedback.pane.remove")}
-                  onClick={() => remove(m)}
-                >
-                  <Trash2 size={15} />
-                </button>
-              </div>
-            </div>
+              {day.marks.map((m) => {
+                const quote = parseQuote(m.quote);
+                return (
+                  <div key={m.id} className="feedback-item">
+                    <span className={"feedback-thumb" + (m.up ? " up" : " down")}>
+                      {m.up ? <ThumbsUp size={14} /> : <ThumbsDown size={14} />}
+                    </span>
+                    <div className="feedback-text">
+                      <div className="feedback-head">
+                        <span className={"feedback-why" + (m.reason ? "" : " none")}>
+                          {m.reason || (m.up ? t("feedback.up") : t("feedback.pane.noReason"))}
+                        </span>
+                        <span className="archive-when">{when(m.ts)}</span>
+                      </div>
+                      {quote.text ? <div className="feedback-quote">{quote.text}</div> : null}
+                      {quote.pictures.length ? (
+                        <div className="feedback-pics">
+                          {quote.pictures.slice(0, 3).map((pic, k) => {
+                            const path = resolveLocalPath(pic.href);
+                            return (
+                              <img
+                                key={k}
+                                className="feedback-pic"
+                                src={path ? fileSrc(path) : pic.href}
+                                alt={pic.alt}
+                                loading="lazy"
+                                onError={(e) => (e.currentTarget.style.display = "none")}
+                              />
+                            );
+                          })}
+                        </div>
+                      ) : null}
+                      {stateChip(m)}
+                    </div>
+                    <div className="feedback-actions">
+                      <button
+                        type="button"
+                        className="archive-act"
+                        title={t("archive.jump")}
+                        aria-label={t("archive.jump")}
+                        onClick={() => onJump(id, m.id)}
+                      >
+                        <CornerDownRight size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        className="archive-act"
+                        title={t("feedback.pane.remove")}
+                        aria-label={t("feedback.pane.remove")}
+                        onClick={() => remove(m)}
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </section>
           ))}
         </div>
       )}

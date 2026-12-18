@@ -11148,25 +11148,33 @@ html[data-theme="light"] .archive-badge.is-open { color: #1a7f37; }
 .apply-note.feedback-note { margin: 0; }
 .feedback-tabs button { display: inline-flex; align-items: center; gap: 3px; }
 .feedback-tabs button svg { flex: none; }
-.feedback-list { display: flex; flex-direction: column; gap: var(--space-6); }
-.feedback-item {
-  display: flex; align-items: flex-start; gap: var(--space-10);
-  padding: var(--space-10) var(--space-10) var(--space-10) var(--space-12);
-  border: 1px solid var(--line); border-radius: var(--radius-lg);
+.feedback-list { display: flex; flex-direction: column; gap: var(--space-16, 16px); }
+.feedback-day { display: flex; flex-direction: column; }
+.feedback-day-head { display: flex; align-items: center; gap: var(--space-8); margin-bottom: var(--space-8); color: var(--muted); font-size: var(--text-sm); }
+.feedback-day-head::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.feedback-item { position: relative; display: flex; align-items: flex-start; gap: var(--space-10); padding: 0 0 var(--space-16, 16px); }
+.feedback-item:last-child { padding-bottom: var(--space-4); }
+/* The dotted line down the left joins one dot to the next. */
+.feedback-item:not(:last-child)::before {
+  content: ""; position: absolute; left: 13px; top: 32px; bottom: 4px; border-left: 1.5px dotted var(--line);
 }
-.feedback-item:hover { background: var(--hover); }
-.feedback-thumb { flex: none; display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: var(--radius-sm); }
+.feedback-thumb { flex: none; display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; }
 .feedback-thumb.up { color: var(--idle); background: color-mix(in srgb, var(--idle) 13%, transparent); }
 .feedback-thumb.down { color: var(--blocked); background: color-mix(in srgb, var(--blocked) 12%, transparent); }
-.feedback-text { flex: 1; min-width: 0; }
+.feedback-text { flex: 1; min-width: 0; padding-top: 3px; }
+.feedback-head { line-height: 1.35; }
+.feedback-head .archive-when { display: inline; width: auto; margin-left: var(--space-8); white-space: nowrap; }
 .feedback-why { font-size: var(--text-md); font-weight: calc(600 + var(--weight-shift, 0)); line-height: 1.35; overflow-wrap: anywhere; }
 .feedback-why.none { color: var(--muted); font-weight: calc(400 + var(--weight-shift, 0)); }
 .feedback-quote {
-  margin-top: var(--space-4); padding-left: var(--space-8); border-left: 2px solid var(--line);
-  color: var(--muted); font-size: var(--text-sm); line-height: 1.4;
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere;
+  margin-top: var(--space-4); color: var(--muted); font-size: var(--text-sm); line-height: 1.45;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere;
 }
-.feedback-actions { flex: none; align-self: center; display: flex; gap: 2px; }
+.feedback-pics { display: flex; flex-wrap: wrap; gap: var(--space-6); margin-top: var(--space-6); }
+.feedback-pic { display: block; max-width: 120px; max-height: 80px; border-radius: var(--radius-md); border: 1px solid var(--line); object-fit: cover; background: var(--field); }
+.feedback-actions { flex: none; align-self: flex-start; display: flex; gap: 2px; opacity: 0; transition: opacity var(--dur-fast) var(--ease); }
+.feedback-item:hover .feedback-actions, .feedback-item:focus-within .feedback-actions { opacity: 1; }
+@media (hover: none), (max-width: 640px) { .feedback-actions { opacity: 1; } }
 .feedback-marks-label { margin-top: var(--space-8); }
 .feedback-state {
   display: inline-block; margin-top: var(--space-6); padding: 1px 7px; border-radius: var(--radius-sm);
@@ -11229,7 +11237,6 @@ textarea.textin.lesson-text-in { width: 100%; resize: none; line-height: 1.45; }
   color: var(--muted); font: 12px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
 }
 @media (max-width: 640px) {
-  .feedback-item { gap: var(--space-6); }
   .feedback-actions { gap: 0; }
 }
 
