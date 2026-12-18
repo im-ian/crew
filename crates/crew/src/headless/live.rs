@@ -2847,6 +2847,7 @@ mod tests {
 
     /// A start that arrived before the prompt was written is not that
     /// prompt's, and finishing it does not idle the prompt.
+    #[cfg(unix)]
     #[test]
     fn a_self_started_turn_is_not_the_prompt_waiting_behind_it() {
         crate::paths::testing::with_home("self-turn", || {
@@ -2914,6 +2915,7 @@ mod tests {
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_start_after_the_prompt_belongs_to_that_prompt() {
         crate::paths::testing::with_home("prompted-start", || {

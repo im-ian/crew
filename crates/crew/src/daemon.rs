@@ -21609,6 +21609,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s1"}}' '{{"type"
     /// A tell a bot ran is held until its turn ends. The user cutting in ends
     /// that turn early: the tell still goes, once. A tell run after a stop
     /// fails instead of saying "ok" and going nowhere.
+    #[cfg(unix)]
     #[test]
     fn a_tell_survives_the_user_cutting_in() {
         paths::testing::with_home("tell-cut-in", || {
@@ -21656,6 +21657,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s1"}}' '{{"type"
 
     /// Stopped with the button, or ended on an error: the tells that turn ran
     /// go out all the same.
+    #[cfg(unix)]
     #[test]
     fn a_tell_survives_a_stop_or_an_error() {
         paths::testing::with_home("tell-stop-error", || {
@@ -21698,6 +21700,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s1"}}' '{{"type"
     /// The daemon went down mid-turn, and the next one does not send that turn
     /// on: the tells it ran go out once the bots are open. One to a bot that
     /// is gone says so in the sender's chat instead of vanishing.
+    #[cfg(unix)]
     #[test]
     fn a_tell_survives_a_restart_or_says_it_did_not() {
         paths::testing::with_home("tell-restart", || {
