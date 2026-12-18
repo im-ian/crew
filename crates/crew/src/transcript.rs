@@ -187,7 +187,7 @@ struct Disk {
     unread: bool,
     /// A line in the file is not its row as memory holds it: a save masked
     /// a live secret in it, or cleared a value typed into a secret field
-    /// (`stored_lines`). Read back, the file gives other rows. Only a whole
+    /// (`line_of`). Read back, the file gives other rows. Only a whole
     /// save that hides nothing, or a read, clears it.
     masked: bool,
 }
@@ -3419,14 +3419,40 @@ fn redact_secrets(m: &mut ChatMessage) {
     }
 }
 
-/// `m` as a line of its file, and whether a live secret in it was masked.
-fn stored_line(m: &ChatMessage, masking: bool) -> serde_json::Result<(String, bool)> {
-    if !masking {
-        return serde_json::to_string(m).map(|line| (line, false));
+/// `m` as a line of its file, its newline last, in `line`, which is cleared
+/// first. Values of live secrets never reach the disk
+/// (docs/design/secrets.md), and a value typed into a secret field is
+/// cleared. Whether either made the line other than the row
+/// (`Disk::masked`); None when it does not serialize, and the row gets no
+/// line.
+fn line_of(m: &ChatMessage, masking: bool, line: &mut Vec<u8>) -> Option<bool> {
+    line.clear();
+    if line.capacity() > LONG_LINE {
+        line.shrink_to(READ_BUF);
     }
-    let mut v = serde_json::to_value(m)?;
-    let hid = crate::secrets::redact_json(&mut v);
-    serde_json::to_string(&v).map(|line| (line, hid))
+    // Only a card with an answer typed into a secret field is copied to
+    // clear it.
+    let cleared = holds_secret(m);
+    let copy;
+    let m = if cleared {
+        let mut stored = m.clone();
+        redact_secrets(&mut stored);
+        copy = stored;
+        &copy
+    } else {
+        m
+    };
+    let hid = if masking {
+        let mut v = serde_json::to_value(m).ok()?;
+        let hid = crate::secrets::redact_json(&mut v);
+        serde_json::to_writer(&mut *line, &v).ok()?;
+        hid
+    } else {
+        serde_json::to_writer(&mut *line, m).ok()?;
+        false
+    };
+    line.push(b'\n');
+    Some(cleared || hid)
 }
 
 /// Chats whose file is behind their rows, each with the file it goes to,
@@ -3632,32 +3658,24 @@ struct Written {
     masked: bool,
 }
 
-/// `rows` as the file's lines, from byte `base`, with where each one starts.
-/// Values of live secrets never reach the disk (docs/design/secrets.md).
+/// `rows` as the file's lines (`line_of`), from byte `base`, with where
+/// each one starts: what a tail save writes, twice (`write_tail`).
 fn stored_lines(rows: &[ChatMessage], base: u64) -> Lines {
-    let mut out = String::new();
+    let mut out = Vec::new();
     let mut starts = Vec::with_capacity(rows.len());
     let mut masked = false;
     let masking = crate::secrets::active();
+    let mut line = Vec::new();
     for m in rows {
-        // Only a card with an answer typed into a secret field is copied to
-        // clear it.
-        let cleared = holds_secret(m);
-        let line = if cleared {
-            let mut stored = m.clone();
-            redact_secrets(&mut stored);
-            stored_line(&stored, masking)
-        } else {
-            stored_line(m, masking)
-        };
-        if let Ok((line, hid)) = line {
-            masked |= cleared || hid;
+        if let Some(hid) = line_of(m, masking, &mut line) {
+            masked |= hid;
             starts.push(base + out.len() as u64);
-            out.push_str(&line);
-            out.push('\n');
+            out.extend_from_slice(&line);
         }
     }
-    Lines { text: out, starts, masked }
+    // JSON is UTF-8 throughout.
+    let text = String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    Lines { text, starts, masked }
 }
 
 fn holds_secret(m: &ChatMessage) -> bool {
@@ -3678,17 +3696,16 @@ fn write_rows(path: &Path, rows: &[ChatMessage]) -> Option<Written> {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let Lines { text: out, starts, masked } = stored_lines(rows, 0);
-    let end = out.len() as u64;
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
-    if fs::write(&tmp, out).is_err() {
+    let masking = crate::secrets::active();
+    let Ok(written) = fs::File::create(&tmp).and_then(|file| put_rows(file, rows, masking)) else {
         let _ = fs::remove_file(&tmp);
         return None;
-    }
-    // The rows a save left half done are in `out` already: a `.redo` still
-    // there when the file is replaced would be put over the new file. If it
+    };
+    // The rows a save left half done are in the new file already: a `.redo`
+    // still there when the file is replaced would be put over it. If it
     // cannot be removed, the file is left as it is.
     if let Err(err) = fs::remove_file(redo_path(path)) {
         if err.kind() != std::io::ErrorKind::NotFound {
@@ -3700,7 +3717,31 @@ fn write_rows(path: &Path, rows: &[ChatMessage]) -> Option<Written> {
         let _ = fs::remove_file(&tmp);
         return None;
     }
-    Some(Written { starts, end, masked })
+    Some(written)
+}
+
+/// How much of a whole save gathers before it goes to the file.
+const WRITE_BUF: usize = 64 * 1024;
+
+/// `rows` as a file's lines (`line_of`), the same bytes `stored_lines` makes,
+/// written to `file` a line at a time: a 12 MB chat is never one 12 MB
+/// string, only a line and the writer's buffer.
+fn put_rows(file: fs::File, rows: &[ChatMessage], masking: bool) -> std::io::Result<Written> {
+    use std::io::Write;
+    let mut out = std::io::BufWriter::with_capacity(WRITE_BUF, file);
+    let mut starts = Vec::with_capacity(rows.len());
+    let (mut end, mut masked) = (0u64, false);
+    let mut line = Vec::new();
+    for m in rows {
+        if let Some(hid) = line_of(m, masking, &mut line) {
+            masked |= hid;
+            starts.push(end);
+            out.write_all(&line)?;
+            end += line.len() as u64;
+        }
+    }
+    out.flush()?;
+    Ok(Written { starts, end, masked })
 }
 
 /// Where the rows a tail save is about to write are kept until they are in
@@ -9823,9 +9864,9 @@ Severity must be one of: bug.";
         drop_agent(&agent);
     }
 
-    /// What the reads changed in idle-unload stage 5a-2 made before it, from
-    /// the whole chat copied out. Kept as they were, to hold the new ones to
-    /// the same bytes.
+    /// What the reads and the save changed in idle-unload stage 5a-2 made
+    /// before it, from the whole chat copied out and the whole file built as
+    /// one string. Kept as they were, to hold the new ones to the same bytes.
     mod before {
         use super::super::*;
 
@@ -9907,6 +9948,40 @@ Severity must be one of: bug.";
             }
             lines.reverse();
             Some(lines.join("\n\n"))
+        }
+
+        fn stored_line(m: &ChatMessage, masking: bool) -> serde_json::Result<(String, bool)> {
+            if !masking {
+                return serde_json::to_string(m).map(|line| (line, false));
+            }
+            let mut v = serde_json::to_value(m)?;
+            let hid = crate::secrets::redact_json(&mut v);
+            serde_json::to_string(&v).map(|line| (line, hid))
+        }
+
+        /// The file's text, where each line starts, and whether a line is
+        /// not its row.
+        pub(super) fn stored_lines(rows: &[ChatMessage], base: u64, masking: bool) -> (String, Vec<u64>, bool) {
+            let mut out = String::new();
+            let mut starts = Vec::with_capacity(rows.len());
+            let mut masked = false;
+            for m in rows {
+                let cleared = holds_secret(m);
+                let line = if cleared {
+                    let mut stored = m.clone();
+                    redact_secrets(&mut stored);
+                    stored_line(&stored, masking)
+                } else {
+                    stored_line(m, masking)
+                };
+                if let Ok((line, hid)) = line {
+                    masked |= cleared || hid;
+                    starts.push(base + out.len() as u64);
+                    out.push_str(&line);
+                    out.push('\n');
+                }
+            }
+            (out, starts, masked)
         }
     }
 
@@ -10261,6 +10336,94 @@ Severity must be one of: bug.";
             assert_eq!(room(&waiting), (22, 22, 22), "read in at a boot");
             drop_agent(&key);
             drop_agent(&waiting);
+        });
+    }
+
+    /// Rows of every kind a save writes, for the save's golden tests: every
+    /// kind `made_up_row` makes, a card with a value typed into a secret
+    /// field (cleared on disk), words with a live secret (masked while it is
+    /// live), words that JSON escapes, and one line longer than a read takes
+    /// in at once.
+    fn rows_to_save() -> Vec<ChatMessage> {
+        let mut rows: Vec<ChatMessage> = (0..20).map(|pick| made_up_row(pick, pick, 5_000 + pick as u64, 10_000)).collect();
+        let mut card = a_card("암호는?");
+        card.state = ChoiceState::Answered;
+        card.questions[0].fields.push(crate::protocol::ChoiceField {
+            id: "pw".into(),
+            label: "암호".into(),
+            value: "hunter2".into(),
+            secret: true,
+            spec: Default::default(),
+        });
+        let mut typed = made_up_row(20, 10, 5_020, 10_000);
+        typed.choice = Some(Box::new(card));
+        rows.push(typed);
+        let mut live = made_up_row(21, 1, 5_021, 10_000);
+        live.text = format!("토큰은 {RECAP_SECRET} 이에요");
+        rows.push(live);
+        let mut escaped = made_up_row(22, 0, 5_022, 10_000);
+        escaped.text = "따옴표 \" 역슬래시 \\ 줄\n바꿈\t탭 \u{1} 😀".into();
+        rows.push(escaped);
+        let mut long = made_up_row(23, 1, 5_023, 10_000);
+        long.text = "긴 줄 ".repeat(LONG_LINE / 4);
+        rows.push(long);
+        rows.push(made_up_row(24, 0, 5_024, 10_000));
+        rows
+    }
+
+    /// A whole save writes the file a line at a time, and writes the bytes
+    /// it wrote when it built the file as one string: the same lines, the
+    /// same places, the same end, and `masked` the same, with masking on and
+    /// off, a typed secret cleared, and a live one masked. A tail save's
+    /// lines are the same too.
+    #[test]
+    fn a_whole_save_streams_the_same_bytes() {
+        crate::paths::testing::with_home("save-stream", || {
+            let rows = rows_to_save();
+            let path = paths::home_dir().join("golden.jsonl");
+            let check = |what: &str, masking: bool, want_masked: bool| {
+                let (text, starts, masked) = before::stored_lines(&rows, 0, masking);
+                assert_eq!(masked, want_masked, "{what}");
+                let written = put_rows(fs::File::create(&path).unwrap(), &rows, masking).unwrap();
+                assert!(fs::read(&path).unwrap() == text.as_bytes(), "{what}: the file");
+                assert_eq!(written.starts, starts, "{what}: where the lines start");
+                assert_eq!(written.end, text.len() as u64, "{what}: the end");
+                assert_eq!(written.masked, masked, "{what}: masked");
+                let tail = stored_lines(&rows[5..], 777);
+                let (tail_text, tail_starts, tail_masked) = before::stored_lines(&rows[5..], 777, crate::secrets::active());
+                assert!(tail.text == tail_text, "{what}: a tail save's lines");
+                assert_eq!((tail.starts, tail.masked), (tail_starts, tail_masked), "{what}: a tail save");
+            };
+            // The typed secret is cleared, masking on or off.
+            check("no masking", false, true);
+            check("masking, nothing live in the rows", true, true);
+            {
+                let _live = LiveSecret::new("SAVE_STREAM_TEST", RECAP_SECRET);
+                check("masking a live secret", true, true);
+                let (text, _, _) = before::stored_lines(&rows, 0, true);
+                assert!(!text.contains(RECAP_SECRET) && !text.contains("hunter2"));
+            }
+            // Without the typed secret, masking is all that leaves a line
+            // other than its row.
+            let plain: Vec<ChatMessage> = rows.iter().filter(|m| !holds_secret(m)).cloned().collect();
+            let (_, _, masked) = before::stored_lines(&plain, 0, false);
+            assert!(!masked);
+            assert!(!put_rows(fs::File::create(&path).unwrap(), &plain, false).unwrap().masked);
+
+            // A chat's whole save, end to end, is those bytes.
+            let key = unique("savestream");
+            for m in &rows {
+                push_user(&key, "user", &m.text);
+            }
+            cancel_expect(&key);
+            flush();
+            let held = messages(&key);
+            set_text(&key, &held[0].id, "고친 첫 줄");
+            flush();
+            let held = messages(&key);
+            let (text, _, _) = before::stored_lines(&held, 0, crate::secrets::active());
+            assert!(fs::read(paths::transcript_path(&key)).unwrap() == text.as_bytes(), "the chat's file");
+            drop_agent(&key);
         });
     }
 }
