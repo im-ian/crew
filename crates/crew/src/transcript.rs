@@ -8184,6 +8184,159 @@ mod tests {
         crate::paths::testing::with_home("restore-race", || parks_race_writes("restorerace", false, false, true));
     }
 
+    /// What the reads and the save that copied a whole chat cost on the
+    /// largest chat file in `CREW_BENCH_TRANSCRIPTS` (a copy of a real
+    /// `transcripts` folder, never the live one), or a made-up chat of
+    /// 30,000 rows: one step a run, named by `CREW_BENCH_STEP`, so each
+    /// starts from a fresh process.
+    ///
+    /// - `save`: a whole save of it, loaded (`flush` with every row changed).
+    /// - `recap`: a prompt-mode turn's recap of it, loaded, then `recap`.
+    /// - `recap-parked`: the same, parked.
+    /// - `stop`: a stop's look at its open cards and their closing, with one
+    ///   card open at its end.
+    ///
+    /// Prints how long the step took, the most malloc held in use above
+    /// where it started (sampled every 250 µs), the process's footprint at
+    /// its peak during the step above where it started, and the footprint
+    /// after it. Run with `CREW_BENCH_TRANSCRIPTS=<copy> CREW_BENCH_STEP=save
+    /// cargo test --release copies_bench -- --ignored --nocapture`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn copies_bench() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Arc;
+        extern "C" {
+            fn proc_reset_footprint_interval(pid: libc::c_int) -> libc::c_int;
+        }
+        /// The footprint now, and its peak since the last reset.
+        fn footprint() -> (f64, f64) {
+            let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
+            let pid = std::process::id() as libc::c_int;
+            let ok = unsafe {
+                libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, &mut info as *mut _ as *mut libc::rusage_info_t)
+            };
+            assert_eq!(ok, 0);
+            (info.ri_phys_footprint as f64 / 1e6, info.ri_interval_max_phys_footprint as f64 / 1e6)
+        }
+        fn in_use() -> u64 {
+            let mut stats: libc::malloc_statistics_t = unsafe { std::mem::zeroed() };
+            unsafe { libc::malloc_zone_statistics(std::ptr::null_mut(), &mut stats) };
+            stats.size_in_use as u64
+        }
+        /// `step` timed, with the most malloc held in use above the start
+        /// and the footprint's peak above the start, then the footprint after.
+        fn measure<R>(what: &str, step: impl FnOnce() -> R) -> R {
+            let stop = Arc::new(AtomicBool::new(false));
+            let start = in_use();
+            let most = Arc::new(AtomicU64::new(start));
+            let sampler = {
+                let (stop, most) = (stop.clone(), most.clone());
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        most.fetch_max(in_use(), Ordering::Relaxed);
+                        std::thread::sleep(Duration::from_micros(250));
+                    }
+                })
+            };
+            std::thread::sleep(Duration::from_millis(5));
+            let (before, _) = footprint();
+            unsafe { proc_reset_footprint_interval(std::process::id() as libc::c_int) };
+            let started = Instant::now();
+            let out = step();
+            let took = started.elapsed();
+            let (after, peak) = footprint();
+            most.fetch_max(in_use(), Ordering::Relaxed);
+            stop.store(true, Ordering::Relaxed);
+            sampler.join().unwrap();
+            let held = most.load(Ordering::Relaxed).saturating_sub(start) as f64 / 1e6;
+            eprintln!(
+                "copies bench: {what} in {:.1} ms, malloc in use peak +{held:.1} MB, \
+                 footprint peak +{:.1} MB, footprint {before:.0} -> {after:.0} MB",
+                took.as_secs_f64() * 1e3,
+                peak - before,
+            );
+            out
+        }
+        crate::paths::testing::with_home("copiesbench", || {
+            let key = "copiesbench-big".to_string();
+            let path = paths::transcript_path(&key);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            match std::env::var("CREW_BENCH_TRANSCRIPTS") {
+                Ok(dir) => {
+                    let biggest = fs::read_dir(dir)
+                        .unwrap()
+                        .flatten()
+                        .map(|e| e.path())
+                        .filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
+                        .max_by_key(|p| fs::metadata(p).map(|m| m.len()).unwrap_or(0))
+                        .expect("a chat file");
+                    fs::copy(&biggest, &path).unwrap();
+                }
+                Err(_) => {
+                    let made = big_chats("copiesbench-made", 1, 30_000).remove(0);
+                    flush();
+                    store::forget(&made);
+                    fs::rename(paths::transcript_path(&made), &path).unwrap();
+                }
+            }
+            let bytes = fs::metadata(&path).unwrap().len();
+            let step = std::env::var("CREW_BENCH_STEP").unwrap_or_else(|_| "save".into());
+            if step == "recap-parked" {
+                let restored = restore_agent(&key);
+                assert_eq!(restored, Restored::Parked, "something waits in the biggest chat");
+            } else {
+                load_agent(&key);
+            }
+            let rows = store::with_resident(&key, |chat| chat.messages.len());
+            eprintln!(
+                "copies bench: {step}, {:.1} MB file, {rows:?} rows in memory, footprint {:.0} MB, malloc in use {:.1} MB",
+                bytes as f64 / 1e6,
+                footprint().0,
+                in_use() as f64 / 1e6,
+            );
+            // Let the reading settle.
+            std::thread::sleep(Duration::from_millis(200));
+            match step.as_str() {
+                "save" => {
+                    store::with_resident(&key, |chat| chat.messages.touch(0));
+                    mark_dirty(&key, &path);
+                    measure("whole save", flush);
+                }
+                "recap" | "recap-parked" => {
+                    let last = find_last(&key, |m| Some(m.id.clone())).into_iter().collect::<Vec<_>>();
+                    let prior = measure("prompt-mode recap", || prior_recap_excluding(&key, &last));
+                    let whole = measure("recap", || recap(&key));
+                    eprintln!(
+                        "copies bench: recaps of {} and {} chars",
+                        prior.map_or(0, |r| r.chars().count()),
+                        whole.map_or(0, |r| r.chars().count())
+                    );
+                    if step == "recap-parked" {
+                        assert_eq!(store::slot_of(&key), Some(store::SlotKind::Parked));
+                    }
+                }
+                "stop" => {
+                    let row = attach_choice(&key, None, a_card("계속할까요?"));
+                    let card = row.choice.expect("a card");
+                    cancel_expect(&key);
+                    flush();
+                    std::thread::sleep(Duration::from_millis(200));
+                    let closed = measure("stop", || {
+                        let open: Vec<String> = pending_choices(&key).iter().map(|c| c.id.clone()).collect();
+                        let closed = close_pending_choices(&key);
+                        assert_eq!(open, closed);
+                        closed
+                    });
+                    assert!(closed.contains(&card.id));
+                }
+                other => panic!("no step {other}"),
+            }
+            drop_agent(&key);
+        });
+    }
+
     /// What parking saves: every chat file in `CREW_BENCH_TRANSCRIPTS` (a copy
     /// of a real `transcripts` folder, never the live one), or eight made-up
     /// chats of 10,000 rows, loaded, then parked, with the process's resident
