@@ -819,7 +819,7 @@ describe("a question card's compare table", () => {
     answered.questions = [{ ...answered.questions[0], selected: ["b"] }];
     mount(<ChoiceCard card={answered} agents={[]} asker={null} />);
     expect(host!.querySelector(".choice-cmp")).toBeNull();
-    expect(host!.querySelector(".choice-picked .choice-label")?.textContent).toBe("새로 짜기추천");
+    expect(host!.querySelector(".choice-picked .choice-label")?.textContent).toBe("새로 짜기 추천");
   });
 });
 

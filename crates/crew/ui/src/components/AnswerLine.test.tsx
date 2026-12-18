@@ -90,6 +90,15 @@ describe("AnswerLine", () => {
     expect(modal?.querySelector(".the-card")?.textContent).toBe("카드 그대로");
   });
 
+  it("draws the sheet on the page body, above the composer, not inside the thread", () => {
+    mount(answer(false), card);
+    act(() => host?.querySelector<HTMLButtonElement>(".sent-answer-open")?.click());
+    const modal = document.querySelector(".answer-modal");
+    expect(modal).not.toBeNull();
+    expect(host?.contains(modal ?? null)).toBe(false);
+    expect(modal?.closest(".modal")?.parentElement).toBe(document.body);
+  });
+
   it("shows the line's own words when the card is not in the chat", () => {
     mount(answer(false));
     act(() => host?.querySelector<HTMLButtonElement>(".sent-answer-open")?.click());

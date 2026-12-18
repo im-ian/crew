@@ -2427,7 +2427,14 @@ function RequiredMark({ optional, mixed }: { optional: boolean; mixed: boolean }
 /** The asker's recommendation on an option: a small amber pill after its label. */
 function RecommendedPill({ alone = false }: { alone?: boolean }) {
   const t = useT();
-  return <span className={"choice-rec" + (alone ? " is-alone" : "")}>{t("thread.choiceRecommended")}</span>;
+  // The gap is a space, not a margin: a pill that wraps to its own line then
+  // starts at the label's left edge, in line with the words above it.
+  return (
+    <>
+      {alone ? null : " "}
+      <span className={"choice-rec" + (alone ? " is-alone" : "")}>{t("thread.choiceRecommended")}</span>
+    </>
+  );
 }
 
 /** A sent answer the daemon holds: a ring that empties, and 수정 (it takes the answer back). */
