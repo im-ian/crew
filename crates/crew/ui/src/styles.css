@@ -1771,6 +1771,8 @@ button.avatar {
   align-items: center;
   gap: 4px;
 }
+/* A resting sub bot: when Crew clears it away, in the preview's place. */
+.agent-preview.clear-line { font-variant-numeric: tabular-nums; }
 .agent-preview.task-line span {
   min-width: 0;
   overflow: hidden;
@@ -1792,6 +1794,22 @@ button.avatar {
   color: var(--muted);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
+}
+/* "서브" beside a sub bot's name: a tag on the name, not part of it. */
+.sub-chip {
+  flex-shrink: 0;
+  align-self: center;
+  margin-left: var(--space-6);
+  padding: 0 6px;
+  height: 16px;
+  box-sizing: border-box;
+  line-height: 14px;
+  font-size: 11px;
+  font-weight: calc(500 + var(--weight-shift, 0));
+  color: var(--muted);
+  border: 1px solid var(--sub-line);
+  border-radius: 999px;
+  white-space: nowrap;
 }
 /* Background tasks the bot is watching, beside its name. */
 .watch-count {
@@ -2084,6 +2102,40 @@ aside.folded .empty-rail {
 .rail-row.compact:hover .unread-dot { box-shadow: 0 0 0 2px var(--hover); }
 .rail-row.compact.in-split .unread-dot { box-shadow: 0 0 0 2px var(--in-split); }
 .rail-row.compact.in-split:hover .unread-dot { box-shadow: 0 0 0 2px var(--in-split-hover); }
+/* A sub bot under the bot that made it: indented, with a tree line from
+   the maker down and a tick to its own row. The folded rail has no room
+   for it, so there it is a plain face. */
+.rail-row.sub-nested {
+  width: calc(100% - 20px);
+  margin-left: 20px;
+}
+/* --line melts into a light group's fill; this reads on both. */
+.rail-row { --sub-line: color-mix(in srgb, var(--muted) 38%, transparent); }
+.rail-row.sub-nested::before,
+.rail-row.sub-nested::after {
+  content: "";
+  position: absolute;
+  left: -8px;
+  background: var(--sub-line);
+  pointer-events: none;
+}
+.rail-row.sub-nested::before {
+  top: calc(-1 * var(--space-4));
+  bottom: calc(-1 * var(--space-4));
+  width: 1px;
+}
+.rail-row.sub-nested.sub-last::before { bottom: 50%; }
+.rail-row.sub-nested::after {
+  top: 50%;
+  width: 8px;
+  height: 1px;
+}
+.rail-row.compact.sub-nested {
+  width: 100%;
+  margin-left: 0;
+}
+.rail-row.compact.sub-nested::before,
+.rail-row.compact.sub-nested::after { display: none; }
 main {
   /* 360px of text, plus the side safe area, so a landscape status bar does not
      eat the panel down to a letter. PEEK_MIN in peekWidth.ts. A column that
@@ -7464,6 +7516,106 @@ button.mention-chip:active {
   font-weight: calc(600 + var(--weight-shift, 0));
   box-shadow: var(--track-on-shadow);
 }
+/* Five tabs (권한 is the fifth): five columns, each label cut short rather
+   than pushed onto a second row on a narrow sheet. */
+.pane-tabs.five { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.pane-tabs.five button {
+  min-width: 0;
+  padding-inline: var(--space-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 권한: two picks as radio cards, then how its sub bots are cleared away. */
+.perms-pane { display: flex; flex-direction: column; }
+.perms-pane .perms-intro { margin: 0 0 var(--space-10); }
+.perms-pane .perms-sub-note { margin: 0 0 var(--space-10); }
+.presets { display: flex; flex-direction: column; gap: var(--space-8); }
+.preset {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-4);
+  width: 100%;
+  padding: var(--space-12) var(--space-14);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--field);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.preset:hover:not(:disabled) { border-color: var(--field-hover); }
+.preset:disabled { cursor: default; }
+.preset:disabled:not(.on) { opacity: 0.55; }
+.preset.on { border-color: var(--working); box-shadow: 0 0 0 1px var(--working) inset; }
+.preset:focus-visible { outline: 2px solid var(--field-focus); outline-offset: 2px; }
+.preset .p-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-width: 0;
+  font-weight: calc(600 + var(--weight-shift, 0));
+}
+.preset .p-name { min-width: 0; }
+.preset .p-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1.5px solid var(--faint);
+  box-sizing: border-box;
+  flex-shrink: 0;
+}
+.preset.on .p-dot {
+  border-color: var(--working);
+  background: radial-gradient(circle, var(--working) 0 3.5px, transparent 4.5px);
+}
+.preset .p-tag {
+  margin-left: auto;
+  flex-shrink: 0;
+  padding: 0 7px;
+  font-size: var(--text-xs);
+  font-weight: calc(500 + var(--weight-shift, 0));
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.preset .p-desc {
+  margin-left: 22px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+.perms-pane .perms-mismatch { margin: var(--space-10) 0 0; }
+.perms-pane .apply-note.is-error { margin: var(--space-10) 0 0; }
+.perms-sec-title {
+  margin: var(--space-20) 0 var(--space-8);
+  font-size: var(--text-sm);
+  font-weight: calc(600 + var(--weight-shift, 0));
+  color: var(--muted);
+}
+.perms-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+}
+.perms-switch-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  cursor: pointer;
+}
+.perms-switch-text small {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
+.perms-switch-row .switch { flex-shrink: 0; }
+.perms-pane .perms-idle { margin-top: var(--space-16); }
 .sheet-body {
   flex: 1;
   min-height: 0;

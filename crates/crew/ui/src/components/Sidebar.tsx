@@ -75,6 +75,7 @@ import {
   Star,
 } from "../icons";
 import { followPress, pressWokeWindow } from "../press";
+import { minutesToClear, nestSubs, type Nest } from "../subBots";
 
 const RAIL_DEFAULT = 232;
 const RAIL_MIN = 176;
@@ -189,6 +190,20 @@ function nextRailRow(row: HTMLElement): HTMLElement | null {
   return null;
 }
 
+/**
+ * The last row of `row`'s block: a maker and the sub bots shown under it.
+ * Those always sit right under their maker, so nothing lands between them.
+ */
+function blockEnd(row: HTMLElement): HTMLElement {
+  let end = row;
+  let n = nextRailRow(row);
+  while (n && n.classList.contains("sub-nested")) {
+    end = n;
+    n = nextRailRow(n);
+  }
+  return end;
+}
+
 /** The section after a one-bot loose row. A missing sibling is not the rail's end. */
 function afterLooseSection(row: HTMLElement, dragKey: string): string | null {
   const section = row.closest("[data-rail-section]");
@@ -223,7 +238,7 @@ function rowDrop(
   const key = row.dataset.railRow || null;
   const rect = row.getBoundingClientRect();
   const inset = 8;
-  const before = y < rect.top + rect.height * 0.5;
+  const before = !row.classList.contains("sub-nested") && y < rect.top + rect.height * 0.5;
   if (before) {
     return {
       kind: "item",
@@ -233,20 +248,22 @@ function rowDrop(
       line: lineAt(rect, true, inset),
     };
   }
-  const next = nextRailRow(row);
+  // Below a maker or one of its sub bots: past the whole block.
+  const end = blockEnd(row);
+  const next = nextRailRow(end);
   let insertBefore = next?.dataset.railRow || null;
   if (insertBefore === dragKey && next) {
-    insertBefore = nextRailRow(next)?.dataset.railRow || null;
+    insertBefore = nextRailRow(blockEnd(next))?.dataset.railRow || null;
   }
   if (!insertBefore && groupId == null) {
-    insertBefore = afterLooseSection(row, dragKey);
+    insertBefore = afterLooseSection(end, dragKey);
   }
   return {
     kind: "item",
     groupId,
     beforeKey: insertBefore,
     into: false,
-    line: lineAt(rect, false, inset),
+    line: lineAt(end === row ? rect : end.getBoundingClientRect(), false, inset),
   };
 }
 
@@ -262,8 +279,22 @@ function rowNear(stack: Element[], x: number, y: number): HTMLElement | null {
   return (
     pickClosest(stack, "[data-rail-row]") ??
     pickClosest(document.elementsFromPoint(x, y - ROW_GAP_REACH), "[data-rail-row]") ??
-    pickClosest(document.elementsFromPoint(x, y + ROW_GAP_REACH), "[data-rail-row]")
+    pickClosest(document.elementsFromPoint(x, y + ROW_GAP_REACH), "[data-rail-row]") ??
+    rowAcross(stack, y)
   );
+}
+
+/**
+ * The row at this height when the pointer is left of it: a sub bot's row is
+ * set in under its maker, and that margin belongs to no row.
+ */
+function rowAcross(stack: Element[], y: number): HTMLElement | null {
+  const box = pickClosest(stack, "[data-rail-group], [data-rail-section]");
+  if (!box) return null;
+  const r = box.getBoundingClientRect();
+  if (r.width <= 0) return null;
+  const row = pickClosest(document.elementsFromPoint(r.left + r.width / 2, y), "[data-rail-row]");
+  return row && box.contains(row) ? row : null;
 }
 
 // Half of .rail-row's margin-bottom, and one more, so every point in the gap reaches a row.
@@ -1102,11 +1133,12 @@ function SidebarView({
     const hidden = !searching && group.collapsed;
     const showEmpty = !hidden && !items.length && !searching;
     const lead = groupLead(group);
-    const row = (item: RailItem) => (
+    const row = (item: RailItem, nest?: Nest) => (
       <ItemRow
         day={day}
         key={item.key}
         item={item}
+        nest={nest}
         compact={folded}
         agents={agents}
         represents={representing(item.id, remotes)}
@@ -1179,13 +1211,14 @@ function SidebarView({
         />
         {hidden ? (
           // A collapsed group still shows its lead; picking it opens the chat only.
-          items.filter((item) => item.id === lead).map(row)
+          items.filter((item) => item.id === lead).map((item) => row(item))
         ) : showEmpty ? (
           <div className="empty-rail" data-rail-empty="1">
             {t(touch ? "sidebar.emptyGroup" : "sidebar.dropHere")}
           </div>
         ) : (
-          items.map(row)
+          // A sub bot sits right under the bot that made it, when that one is here.
+          nestSubs(items).map(({ item, nest }) => row(item, nest))
         )}
       </section>
     );
@@ -1825,6 +1858,7 @@ function ItemRowView({
   renaming,
   represents = [],
   lead = false,
+  nest,
   day: _day,
   onSelect,
   onContextMenu,
@@ -1839,6 +1873,8 @@ function ItemRowView({
   represents?: string[];
   /** Leads its sidebar group: a star on the face. */
   lead?: boolean;
+  /** A sub bot drawn under the bot that made it; `last` ends the tree line. */
+  nest?: Nest;
   /** Today's date: a row drawn yesterday says its time anew. */
   day?: string;
   /** The folded rail: the face alone, the name on hover. */
@@ -1886,6 +1922,9 @@ function ItemRowView({
   const restLine = asleep ? asleepLine(asleep, t) : "";
   const coverNote = covered ? coveredLine(covered, t) : undefined;
   const taskText = (a?.task ?? "").trim();
+  const sub = !remote && !!a?.sub;
+  const maker = sub ? agents.find((x) => x.id === a?.sub?.made_by) : undefined;
+  const subTitle = sub ? t("sidebar.subOf", { name: maker?.name || a?.sub?.made_by || "" }) : "";
   // While this bot is at the work, the line under the name is that work.
   // Asleep still says why. Idle, it is the last message again.
   const onTask =
@@ -1924,6 +1963,10 @@ function ItemRowView({
       }
     />
   );
+  // For the folded rail's label: the row itself keeps it current (ClearLine).
+  const clearMin = sub && !restLine && !onTask ? minutesToClear(a?.clears_at, Date.now()) : null;
+  const clearText =
+    clearMin === null ? "" : clearMin ? t("sidebar.subClears", { n: clearMin }) : t("sidebar.subClearsSoon");
   const repLabel = represents.length
     ? t("sidebar.represents", { alias: represents.join(", ") })
     : "";
@@ -1969,6 +2012,11 @@ function ItemRowView({
             {item.ordinal ? (
               <span className="name-ordinal">#{item.ordinal}</span>
             ) : null}
+            {sub ? (
+              <span className="sub-chip" title={subTitle}>
+                {t("sidebar.subChip")}
+              </span>
+            ) : null}
             {watches ? (
               <span className="watch-count" title={t("sidebar.watchCount", { count: watches })}>
                 <Layers size={11} strokeWidth={2.4} />
@@ -1996,6 +2044,8 @@ function ItemRowView({
             <ListTodo size={12} />
             <span>{taskText}</span>
           </div>
+        ) : sub && a?.clears_at ? (
+          <ClearLine at={a.clears_at} />
         ) : item.preview ? (
           <div className="agent-preview" title={coverNote}>
             {/* The preview is this bot's chat, so its group is the one left off. */}
@@ -2012,9 +2062,10 @@ function ItemRowView({
     (item.ordinal ? `${item.name} #${item.ordinal}` : item.name) +
     (remote ? ` · ${online ? t("sidebar.online") : t("sidebar.offline")}` : "") +
     (lead ? ` · ${t("sidebar.groupLead")}` : "") +
+    (sub ? ` · ${subTitle}` : "") +
     (repLabel ? ` · ${repLabel}` : "") +
     (watches ? ` · ${t("sidebar.watchCount", { count: watches })}` : "") +
-    (restLine ? ` · ${restLine}` : onTask ? ` · ${taskText}` : "") +
+    (restLine ? ` · ${restLine}` : onTask ? ` · ${taskText}` : clearText ? ` · ${clearText}` : "") +
     (coverNote ? ` · ${coverNote}` : "") +
     (drafting ? ` · ${t("sidebar.draft")}` : "");
   if (ghost) {
@@ -2031,7 +2082,8 @@ function ItemRowView({
     (unread ? " unread" : "") +
     (dragging ? " dragging" : "") +
     (asleep ? " is-asleep" : "") +
-    (online ? "" : " is-offline");
+    (online ? "" : " is-offline") +
+    (nest ? " sub-nested" + (nest === "last" ? " sub-last" : "") : "");
   const rowTitle = compact ? label : remote ? `${a?.remote}/${item.name}` : undefined;
   const onRowContext = (e: MouseEvent) => {
     e.preventDefault();
@@ -2073,6 +2125,23 @@ function ItemRowView({
     >
       {inner}
     </button>
+  );
+}
+
+/** Says when Crew clears a resting sub bot away, and keeps saying it as the minutes go. */
+function ClearLine({ at }: { at: number }) {
+  const t = useT();
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 15_000);
+    return () => window.clearInterval(timer);
+  }, [at]);
+  const n = minutesToClear(at, now);
+  return (
+    <div className="agent-preview clear-line">
+      {n ? t("sidebar.subClears", { n }) : t("sidebar.subClearsSoon")}
+    </div>
   );
 }
 

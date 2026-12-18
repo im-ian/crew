@@ -8,6 +8,8 @@ import type { DisplayPrefs } from "./displayPrefs";
 import type {
   AgentInfo,
   ArchivedGroup,
+  PermsPreset,
+  PermsView,
   ChatMessage,
   MessagesPage,
   Group,
@@ -463,6 +465,20 @@ export const api = {
   cloneAgent: (id: string, name: string | null = null, parts: CloneParts | null = null) =>
     invoke<string>("clone_agent", { id, name, parts }),
   removeAgent: (id: string) => invoke<void>("remove_agent", { id }),
+  getPerms: (bot: string) => invoke<PermsView>("get_perms", { bot }),
+  /** Fields left out stay as they are. */
+  setPerms: (
+    bot: string,
+    change: { preset?: PermsPreset; archiveOnRemove?: boolean; idleMin?: number },
+  ) =>
+    invoke<PermsView>("set_perms", {
+      bot,
+      preset: change.preset ?? null,
+      archiveOnRemove: change.archiveOnRemove ?? null,
+      idleMin: change.idleMin ?? null,
+    }),
+  /** Sub bot `id` stays for good, a bot like any other. */
+  keepSubBot: (id: string) => invoke<void>("keep_sub_bot", { id }),
   setAvatar: (id: string, data: string, name?: string | null) =>
     invoke<void>("set_avatar", { id, data, name: name ?? null }),
   clearAvatar: (id: string) => invoke<void>("clear_avatar", { id }),

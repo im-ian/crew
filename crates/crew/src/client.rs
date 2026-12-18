@@ -105,6 +105,7 @@ fn answer_timeout(req: &Request) -> Option<Duration> {
         | Request::GroupMember { .. }
         | Request::GetPerms { .. }
         | Request::SetPerms { .. }
+        | Request::KeepSub { .. }
         | Request::Shutdown => Some(ANSWER_TIMEOUT),
         // These wait on a router somewhere on the network.
         Request::RemoteProbe { .. }
@@ -333,7 +334,9 @@ fn answers(req: &Request, ev: &Event) -> bool {
         Request::GroupArchive { .. } => matches!(ev, Event::GroupArchive { .. }),
         Request::GroupAdd { .. } => matches!(ev, Event::Group { .. }),
         Request::GroupMember { .. } => matches!(ev, Event::Group { .. } | Event::Ok),
-        Request::GetPerms { .. } | Request::SetPerms { .. } => matches!(ev, Event::Perms { .. }),
+        Request::GetPerms { .. } | Request::SetPerms { .. } | Request::KeepSub { .. } => {
+            matches!(ev, Event::Perms { .. })
+        }
         Request::TeamMemoryAppend { .. } | Request::TeamMemorySet { .. } => {
             matches!(ev, Event::Ok | Event::TeamMemoryConflict)
         }
@@ -835,6 +838,9 @@ pub fn agents_json(
                 "cmd": a.cmd,
                 "sub": a.sub,
                 "group": crate::groups::group_of(groups, &a.id).map(|g| g.id.clone()),
+                "task": a.task,
+                "waiting": a.waiting,
+                "working_min": a.working_min,
             })
         })
         .collect();
@@ -1577,6 +1583,21 @@ mod tests {
         assert_eq!(row["sub"]["made_by"], "lead");
         assert_eq!(row["sub"]["task"], "문서 조사");
         assert_eq!(row["sub"]["idle_min"], 30);
+        // What a lead weighs before it makes a sub bot: the work, what waits, how long.
+        assert_eq!(row["task"], serde_json::Value::Null);
+        assert_eq!(row["waiting"], 0);
+        assert_eq!(row["working_min"], serde_json::Value::Null);
+        let mut busy = a.clone();
+        busy.status = crate::protocol::AgentStatus::Working;
+        busy.task = Some("결제 API 연동".into());
+        busy.waiting = 2;
+        busy.working_min = Some(12);
+        let row = &agents_json(std::slice::from_ref(&busy), &groups)[0];
+        assert_eq!((row["task"].as_str(), row["waiting"].as_u64(), row["working_min"].as_u64()), (Some("결제 API 연동"), Some(2), Some(12)));
+        assert_eq!(row["status"], "working");
+        let mut bare = busy.clone();
+        (bare.task, bare.waiting, bare.working_min) = (None, 0, None);
+        assert_eq!(agent_line(&busy, "ko"), agent_line(&bare, "ko"), "no new column in the plain list");
         assert_eq!(agents_json(&[a], &[])[0]["group"], serde_json::Value::Null);
         // An old daemon's list has no sub: read as none.
         let old: crate::protocol::AgentInfo =

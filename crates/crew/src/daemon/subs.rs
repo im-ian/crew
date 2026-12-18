@@ -133,6 +133,13 @@ fn tracks() -> &'static Mutex<HashMap<String, Track>> {
     TRACKS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// `id` is no longer a sub bot: what the ticker knew of it goes.
+pub(super) fn forget_track(id: &str) {
+    if let Ok(mut map) = tracks().lock() {
+        map.remove(id);
+    }
+}
+
 /// When sub bot `id` goes, for the bot list.
 pub(super) fn clears_at(id: &str) -> Option<u64> {
     tracks().lock().ok()?.get(id)?.clears_at
@@ -403,6 +410,11 @@ pub(super) fn retire(
     };
     if !known_agent(id) {
         return Ok(true);
+    }
+    // The user kept it while this tick looked: it is a bot like any other now.
+    if perms::sub_of(&perms::load(), id).is_none() {
+        unmark_and_pump(closing);
+        return Ok(false);
     }
     let moved =
         seen.is_some_and(|seen| crate::transcript::newest_row_ts(id).is_some_and(|ts| ts > seen));

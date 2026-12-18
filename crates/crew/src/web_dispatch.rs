@@ -354,6 +354,21 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let id: String = arg(&args, "id")?;
             ok(crate::desktop::delete_archived_group(id)?)
         }
+        "get_perms" => {
+            let bot: String = arg(&args, "bot")?;
+            ok(crate::desktop::get_perms(bot)?)
+        }
+        "set_perms" => {
+            let bot: String = arg(&args, "bot")?;
+            let preset: Option<crate::perms::Preset> = arg(&args, "preset")?;
+            let archive_on_remove: Option<bool> = arg(&args, "archiveOnRemove")?;
+            let idle_min: Option<u32> = arg(&args, "idleMin")?;
+            ok(crate::desktop::set_perms(bot, preset, archive_on_remove, idle_min)?)
+        }
+        "keep_sub_bot" => {
+            let id: String = arg(&args, "id")?;
+            ok(crate::desktop::keep_sub_bot(id)?)
+        }
         "plan_usage" => {
             let clis: Vec<String> = arg(&args, "clis")?;
             ok(crate::desktop::plan_usage(clis))
@@ -458,6 +473,14 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let path: String = arg(&args, "path")?;
             ok(crate::desktop::trash_file(path)?)
         }
+        "file_locks" => {
+            ok(crate::desktop::file_locks()?)
+        }
+        "set_file_lock" => {
+            let path: String = arg(&args, "path")?;
+            let locked: bool = arg(&args, "locked")?;
+            ok(crate::desktop::set_file_lock(path, locked)?)
+        }
         "path_kinds" => {
             let paths: Vec<String> = arg(&args, "paths")?;
             ok(crate::desktop::path_kinds(paths))
@@ -480,12 +503,6 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
         "link_states" => {
             let urls: Vec<String> = arg(&args, "urls")?;
             ok(crate::desktop::link_states(urls))
-        }
-        "file_locks" => ok(crate::desktop::file_locks()?),
-        "set_file_lock" => {
-            let path = arg::<String>(&args, "path")?;
-            let locked = arg::<bool>(&args, "locked")?;
-            ok(crate::desktop::set_file_lock(path, locked)?)
         }
         "get_pins" => {
             let agent: String = arg(&args, "agent")?;
@@ -699,6 +716,9 @@ pub const NAMES: &[&str] = &[
     "list_archived_groups",
     "restore_group",
     "delete_archived_group",
+    "get_perms",
+    "set_perms",
+    "keep_sub_bot",
     "plan_usage",
     "refresh_plan_usage",
     "list_models",
@@ -722,13 +742,13 @@ pub const NAMES: &[&str] = &[
     "locate_file",
     "resolve_file",
     "trash_file",
+    "file_locks",
+    "set_file_lock",
     "path_kinds",
     "file_states",
     "media_paths",
     "storage_files",
     "link_states",
-    "file_locks",
-    "set_file_lock",
     "get_pins",
     "set_pin",
     "clear_pins",

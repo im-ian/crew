@@ -226,6 +226,7 @@ fn about_bots(req: &Request) -> bool {
             | Request::GroupAdd { .. }
             | Request::GroupMember { .. }
             | Request::SetPerms { .. }
+            | Request::KeepSub { .. }
     )
 }
 
@@ -450,7 +451,9 @@ fn judge(me: &str, req: &Request, w: &World, ko: bool) -> Result<Option<Decision
             }
             Ok(Some(decided))
         }
-        Request::SetPerms { .. } => Err("only the Crew window does that: the user changes it there".into()),
+        Request::SetPerms { .. } | Request::KeepSub { .. } => {
+            Err("only the Crew window does that: the user changes it there".into())
+        }
         _ => Ok(None),
     }
 }
@@ -489,9 +492,11 @@ pub(super) fn mark_made(
 ) -> Result<Option<perms::Entry>, String> {
     perms::update(|book| {
         let before = book.get(id).cloned();
+        let idle_min = perms::sub_idle_of(book, me);
         let entry = book.entry(id.to_string()).or_default();
         entry.sub = Some(Sub {
             task,
+            idle_min,
             ..Sub::new(me, now_ms_u64())
         });
         // Made, not handed rights: whatever the line held before is gone.
@@ -786,7 +791,103 @@ pub(super) fn card_words(me: &str, req: &Request, ko: bool) -> (String, String, 
     };
     let what = summary(req, ko);
     let question = if ko { format!("{what}, 할까요?") } else { format!("Go ahead: {what}?") };
+    if let Some(card) = make_card(me, req, ko) {
+        return (title, card.about, card.question);
+    }
     (title, about, question)
+}
+
+/// The words of a card for a new sub bot, as the user reads it: why, what
+/// it would be, how it goes, what it costs.
+pub(super) struct MakeCard {
+    pub about: String,
+    pub question: String,
+    /// Under the question: name and job, AI and folder, clean-up, cost.
+    pub hint: String,
+    /// Each answer with what it does.
+    pub options: Vec<String>,
+}
+
+/// The name of an AI as people write it.
+fn cli_label(cli: AgentCli) -> &'static str {
+    match cli {
+        AgentCli::Grok => "Grok",
+        AgentCli::Claude => "Claude",
+        AgentCli::Codex => "Codex",
+        AgentCli::Agy => "Antigravity",
+        AgentCli::Gemini => "Gemini",
+        AgentCli::Copilot => "Copilot",
+        AgentCli::Opencode => "OpenCode",
+    }
+}
+
+/// A folder under the user's home as `~/…`.
+fn short_folder(path: &str) -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let home = home.trim_end_matches('/');
+    match path.strip_prefix(home) {
+        Some(rest) if !home.is_empty() && (rest.is_empty() || rest.starts_with('/')) => format!("~{rest}"),
+        _ => path.to_string(),
+    }
+}
+
+pub(super) fn make_card(me: &str, req: &Request, ko: bool) -> Option<MakeCard> {
+    let Request::AddAgent { id, name, cmd, cwd, model, effort, group, task, .. } = req else {
+        return None;
+    };
+    let who = bot_name(me);
+    let w = World::now();
+    let rest = perms::sub_idle_of(&w.book, me);
+    let kept = perms::effective(&w.book, &w.groups, me).archive_on_remove;
+    let group = group.as_deref().map(group_name);
+    let name = if name.trim().is_empty() { id.as_str() } else { name.trim() };
+    let cli = AgentCli::from_cmd(cmd).map(cli_label).unwrap_or("AI");
+    let job = task.as_deref().unwrap_or("-");
+    let folder = cwd.as_deref().map(short_folder).unwrap_or_else(|| "-".into());
+    let effort = effort.map(|e| format!(" · {}", e.as_str())).unwrap_or_default();
+    Some(if ko {
+        let model = model.as_deref().unwrap_or("기본 모델");
+        let about = match &group {
+            Some(g) => format!("{} '{g}' 그룹에 서브 봇을 만들어 일을 나눠 맡기려고 해요. 일이 끝나면 지워요.", crate::ko_particle::subject(&who)),
+            None => format!("{} 서브 봇을 만들어 일을 나눠 맡기려고 해요. 일이 끝나면 지워요.", crate::ko_particle::subject(&who)),
+        };
+        let keep = if kept { "대화는 보관해요" } else { "대화는 보관하지 않아요" };
+        MakeCard {
+            about,
+            question: "서브 봇을 만들까요?".into(),
+            hint: format!(
+                "**이름** {name} · **일** {job}\n**AI** {cli} · {model}{effort} · **폴더** {folder}\n**정리** {rest}분 쉬면 지우고, {keep}.\n{cli} 사용량을 써요."
+            ),
+            options: vec![
+                match &group {
+                    Some(g) => format!("만들기: '{g}' 그룹에 서브 봇을 만들어요"),
+                    None => "만들기: 서브 봇을 만들어요".into(),
+                },
+                "만들지 않기: 지금 있는 봇끼리 이어서 해요".into(),
+            ],
+        }
+    } else {
+        let model = model.as_deref().unwrap_or("default model");
+        let about = match &group {
+            Some(g) => format!("{who} wants to make a sub bot in the group '{g}' and hand it part of the work. It is removed once the work is done."),
+            None => format!("{who} wants to make a sub bot and hand it part of the work. It is removed once the work is done."),
+        };
+        let keep = if kept { "its chat kept" } else { "its chat not kept" };
+        MakeCard {
+            about,
+            question: "Make a sub bot?".into(),
+            hint: format!(
+                "**Name** {name} · **Job** {job}\n**AI** {cli} · {model}{effort} · **Folder** {folder}\n**Clean-up** removed after {rest} minutes at rest, {keep}.\nIt uses your {cli} plan."
+            ),
+            options: vec![
+                match &group {
+                    Some(g) => format!("Make it: The sub bot goes in the group '{g}'"),
+                    None => "Make it: The sub bot is made".into(),
+                },
+                "Don't make it: The bots you have carry on".into(),
+            ],
+        }
+    })
 }
 
 /// What goes with a removed bot: a sub bot's chat is kept when its maker
@@ -847,12 +948,14 @@ pub(super) fn ask(
         return Err(say::too_many_cards(ko));
     }
     let (title, about, question) = card_words(me, &req, ko);
-    let options = options(kind_of(&req), ko);
+    let made = make_card(me, &req, ko);
+    let hint = made.as_ref().map(|c| c.hint.clone());
+    let options = made.map(|c| c.options).unwrap_or_else(|| options(kind_of(&req), ko));
     // Two requests that read the same on a card are still two cards.
     let mut opened = None;
     for n in 1..=9 {
         let question = if n == 1 { question.clone() } else { format!("{question} ({n})") };
-        let ask = AskQuestion { question, options: options.clone(), ..Default::default() };
+        let ask = AskQuestion { question, options: options.clone(), hint: hint.clone(), ..Default::default() };
         match start_card(me, &[ask], Some(title.clone()), Some(about.clone()), true, None) {
             Ok(got) => {
                 opened = Some(got);
@@ -1056,8 +1159,45 @@ pub(super) fn set_perms(bot: &str, set: Option<perms::Perms>) -> Vec<Event> {
     if !known_agent(bot) {
         return error(format!("unknown agent {bot}"));
     }
-    match perms::update(|book| book.entry(bot.to_string()).or_default().perms = set) {
+    if let Some(min) = set.as_ref().map(|p| p.sub_idle_min) {
+        if !(1..=perms::MAX_IDLE_MIN).contains(&min) {
+            return error(format!("sub_idle_min must be 1 to {} minutes", perms::MAX_IDLE_MIN));
+        }
+    }
+    // The sub bots it made rest as long as it now says, from the next tick.
+    let rest = set.as_ref().map_or(perms::IDLE_MIN, |p| p.sub_idle_min);
+    match perms::update(|book| {
+        book.entry(bot.to_string()).or_default().perms = set;
+        perms::set_sub_idle(book, bot, rest);
+    }) {
         Ok(()) => perms_event(bot),
+        Err(err) => error(err.to_string()),
+    }
+}
+
+/// The user keeps sub bot `bot` for good: its sub bot line goes, so it is a
+/// bot like any other, with a plain bot's defaults, and is never cleared away.
+pub(super) fn keep_sub(bot: &str) -> Vec<Event> {
+    let bot = bot.trim();
+    // Not while the clean-up is removing it: that waits, or this does.
+    let _one = run_lock().lock().unwrap_or_else(|e| e.into_inner());
+    if !known_agent(bot) {
+        return error(format!("unknown agent {bot}"));
+    }
+    if perms::sub_of(&perms::load(), bot).is_none() {
+        return error(if ko() { format!("{bot} 봇은 서브 봇이 아니에요.") } else { format!("{bot} is not a sub bot.") });
+    }
+    match perms::update(|book| {
+        if let Some(entry) = book.get_mut(bot) {
+            entry.sub = None;
+        }
+    }) {
+        Ok(()) => {
+            subs::forget_track(bot);
+            // The chip and the clean-up line go at once, on phones too.
+            let _ = events().send(snapshot_event());
+            perms_event(bot)
+        }
         Err(err) => error(err.to_string()),
     }
 }
@@ -1467,6 +1607,58 @@ mod tests {
         // The phone's requests come from the daemon itself, which is the window.
         assert_eq!(crate::caller::identify(Some(std::process::id() as i32)), Caller::App);
         assert!(authorize(&Caller::App, set()).is_ok());
+        // Keeping a sub bot for good is the window's too, rest and all.
+        let keep = || Request::KeepSub { bot: "bot-a".into() };
+        let slow = || Request::SetPerms { bot: "bot-a".into(), perms: Some(Perms { sub_idle_min: 600, archive_on_remove: false, ..Perms::lead() }) };
+        for caller in [Caller::Bot("bot-a".into()), Caller::Terminal, Caller::Escaped] {
+            assert!(authorize(&caller, keep()).is_err(), "{caller:?}");
+            assert!(authorize(&caller, slow()).is_err(), "{caller:?}");
+        }
+        assert!(authorize(&Caller::App, keep()).is_ok());
+        assert!(authorize(&Caller::App, slow()).is_ok());
+        assert!(matches!(gate("bot-a", keep()), Gate::Deny(_)));
+    }
+
+    /// A maker's rest reaches the sub bots it made, now and when it makes
+    /// more; going back to the defaults is back to 30 minutes. A sub bot
+    /// the user keeps is a bot like any other.
+    #[test]
+    fn a_makers_rest_reaches_its_sub_bots_and_a_kept_one_is_plain() {
+        paths::testing::with_home("mg-rest", || {
+            let (lead, mate, kid, other) = (test_id("lead"), test_id("mate"), test_id("kid"), test_id("other"));
+            fake_bot(&lead, "");
+            fake_bot(&mate, "");
+            make_sub(&kid, &lead);
+            make_sub(&other, &mate);
+            crate::groups::save(&[group("g1", &[&lead, &mate, &kid, &other], Some(&lead))]).unwrap();
+            let rest = |id: &str| perms::sub_of(&perms::load(), id).map(|s| s.idle_min);
+            assert_eq!(rest(&kid), Some(30));
+            set_perms(&lead, Some(Perms { sub_idle_min: 120, ..Perms::lead() }));
+            assert_eq!((rest(&kid), rest(&other)), (Some(120), Some(30)), "its own sub bots only");
+            // One it makes now starts with it.
+            let n1 = test_id("n1");
+            mark_made(&lead, &n1, None).unwrap();
+            assert_eq!(rest(&n1), Some(120));
+            // A rest out of bounds is refused, and nothing changes.
+            for bad in [0, perms::MAX_IDLE_MIN + 1] {
+                assert!(matches!(set_perms(&lead, Some(Perms { sub_idle_min: bad, ..Perms::lead() })).remove(0), Event::Error { .. }));
+            }
+            assert_eq!(rest(&kid), Some(120));
+            set_perms(&lead, None);
+            assert_eq!((rest(&kid), rest(&n1)), (Some(30), Some(30)));
+            // Kept: no longer a sub bot, with a plain bot's rights, its line gone.
+            let was = perms::sub_of(&perms::load(), &kid).cloned().unwrap();
+            assert!(matches!(keep_sub(&kid).remove(0), Event::Perms { sub: None, ref perms, saved: false, .. } if *perms == Perms::none()));
+            // A clean-up that read the file before the keep leaves it be.
+            assert!(!subs::retire(&kid, subs::Why::Idle, Some(was), None).unwrap());
+            assert!(known_agent(&kid));
+            assert_eq!(rest(&kid), None);
+            assert!(!perms::load().contains_key(&kid), "an empty line leaves the file");
+            assert!(matches!(keep_sub(&kid).remove(0), Event::Error { .. }), "not a sub bot any more");
+            assert!(matches!(keep_sub(&mate).remove(0), Event::Error { .. }), "never one");
+            assert!(matches!(keep_sub("nobody").remove(0), Event::Error { .. }));
+            assert!(subs::clears_at(&kid).is_none());
+        });
     }
 
     #[test]
@@ -1616,7 +1808,8 @@ mod tests {
             assert_eq!(card.id, card_id);
             assert!(is_manage_card(&card));
             assert!(card.title.as_deref().unwrap().starts_with("서브 봇 만들기"), "{:?}", card.title);
-            assert!(card.questions[0].question.contains(&n1));
+            assert_eq!(card.questions[0].question, "서브 봇을 만들까요?");
+            assert!(card.questions[0].hint.as_deref().unwrap().contains(&format!("**이름** {n1}")), "{:?}", card.questions[0].hint);
             // The same request again is not a second card.
             assert!(ask(&lead, req.clone(), None).unwrap_err().contains("이미"));
             assert!(!known_agent(&n1), "made before the answer");
@@ -1871,8 +2064,32 @@ mod tests {
             if let Request::AddAgent { task, .. } = &mut asked {
                 *task = Some("API 문서 조사".into());
             }
-            let (_, about, _) = card_words(&lead, &asked, true);
-            assert!(about.contains("그룹: g1") && about.contains("할 일: API 문서 조사"), "{about}");
+            let (title, about, question) = card_words(&lead, &asked, true);
+            let card = make_card(&lead, &asked, true).unwrap();
+            assert!(title.starts_with("서브 봇 만들기 · ") && title.ends_with(" 요청했어요"), "{title}");
+            assert!(about.contains("'g1' 그룹에 서브 봇을 만들어 일을 나눠 맡기려고 해요. 일이 끝나면 지워요."), "{about}");
+            assert_eq!(question, "서브 봇을 만들까요?");
+            assert!(card.hint.contains("**일** API 문서 조사"), "{}", card.hint);
+            assert!(card.hint.contains("**정리** 30분 쉬면 지우고, 대화는 보관해요.\n"), "{}", card.hint);
+            assert!(card.hint.ends_with(" 사용량을 써요."), "{}", card.hint);
+            assert_eq!(card.options, ["만들기: 'g1' 그룹에 서브 봇을 만들어요", "만들지 않기: 지금 있는 봇끼리 이어서 해요"]);
+            // Each answer is its label and a line under it, and the card is known as one of these.
+            let ask = AskQuestion { question, options: card.options.clone(), hint: Some(card.hint.clone()), ..Default::default() };
+            let mut parsed = crate::choice::card_from_asks(&[ask]).unwrap();
+            let opts = &parsed.questions[0].options;
+            assert_eq!((opts[0].label.as_str(), opts[0].description.as_deref()), ("만들기", Some("'g1' 그룹에 서브 봇을 만들어요")));
+            assert_eq!(opts[1].label, "만들지 않기");
+            parsed.crew_only = true;
+            assert!(is_manage_card(&parsed));
+            // The maker's rest and keeping are what the card says.
+            set_perms(&lead, Some(Perms { create: Rule { mode: Mode::Allow, scope: Scope::All }, sub_idle_min: 60, archive_on_remove: false, ..Perms::lead() }));
+            let card = make_card(&lead, &asked, true).unwrap();
+            assert!(card.hint.contains("**정리** 60분 쉬면 지우고, 대화는 보관하지 않아요."), "{}", card.hint);
+            let en = make_card(&lead, &asked, false).unwrap();
+            assert_eq!(en.question, "Make a sub bot?");
+            assert!(en.hint.contains("removed after 60 minutes at rest, its chat not kept."), "{}", en.hint);
+            assert!(en.options[0].starts_with("Make it: ") && en.options[1].starts_with("Don't make it: "));
+            allow(Scope::All);
             // A job is one short line: it adds no line to the card.
             let mut forged = add_in("n1", None);
             if let Request::AddAgent { task, .. } = &mut forged {

@@ -24,6 +24,9 @@ use crate::groups::SidebarGroup;
 
 /// How long a sub bot rests before Crew may clear it away, by default.
 pub const IDLE_MIN: u32 = 30;
+/// The longest rest the user may give a maker's sub bots: a day, which is
+/// as long as a sub bot lives anyway.
+pub const MAX_IDLE_MIN: u32 = 24 * 60;
 /// Sub bots one bot may have at a time.
 pub const MAX_SUBS_PER_BOT: usize = 3;
 /// Sub bots of one group at a time.
@@ -83,6 +86,11 @@ pub struct Perms {
     /// A sub bot this one removes has its chat kept first.
     #[serde(default = "yes")]
     pub archive_on_remove: bool,
+    /// Minutes a sub bot this one makes may rest before Crew clears it away.
+    /// Copied to each of its sub bots (`Sub.idle_min`) when they are made
+    /// and whenever the user changes it.
+    #[serde(default = "idle_min")]
+    pub sub_idle_min: u32,
     /// Fields a later Crew wrote, kept as they are.
     #[serde(flatten)]
     pub rest: BTreeMap<String, serde_json::Value>,
@@ -91,7 +99,14 @@ pub struct Perms {
 impl Perms {
     /// A bot with no rights over other bots.
     pub fn none() -> Perms {
-        Perms { create: Rule::DENY, edit: Rule::DENY, delete: Rule::DENY, archive_on_remove: true, rest: BTreeMap::new() }
+        Perms {
+            create: Rule::DENY,
+            edit: Rule::DENY,
+            delete: Rule::DENY,
+            archive_on_remove: true,
+            sub_idle_min: IDLE_MIN,
+            rest: BTreeMap::new(),
+        }
     }
 
     /// A group's lead: asks before it makes a bot in its group, and changes
@@ -112,6 +127,62 @@ impl Perms {
             Action::Delete => self.delete,
         }
     }
+}
+
+/// The two ways the window offers: what a bot may do to other bots, as one
+/// pick. The rights underneath stay three (`Perms`); a saved set that is
+/// neither of these is shown as no pick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Preset {
+    /// Makes, changes and removes no bot: a plain bot's defaults.
+    Alone,
+    /// Asks the user on a card before it makes a sub bot in its group, and
+    /// changes and removes the sub bots it made: a lead's defaults.
+    WithSubs,
+}
+
+impl Preset {
+    pub const ALL: [Preset; 2] = [Preset::Alone, Preset::WithSubs];
+
+    /// The pick `perms` is, by its three rights alone. A right with no way
+    /// is none whatever its reach.
+    pub fn from_perms(perms: &Perms) -> Option<Preset> {
+        let same = |a: Rule, b: Rule| a == b || (a.mode == Mode::Deny && b.mode == Mode::Deny);
+        Preset::ALL.into_iter().find(|p| {
+            let want = p.to_perms();
+            same(perms.create, want.create) && same(perms.edit, want.edit) && same(perms.delete, want.delete)
+        })
+    }
+
+    /// `base` with this pick's three rights; the rest of it as it was.
+    pub fn apply(self, base: &Perms) -> Perms {
+        let want = self.to_perms();
+        Perms { create: want.create, edit: want.edit, delete: want.delete, ..base.clone() }
+    }
+
+    /// This pick's rights, the rest as a bot nobody set.
+    pub fn to_perms(self) -> Perms {
+        match self {
+            Preset::Alone => Perms::none(),
+            Preset::WithSubs => Perms::lead(),
+        }
+    }
+}
+
+/// Sub bots `maker` made, still its: each takes `minutes` as its rest.
+pub fn set_sub_idle(book: &mut Book, maker: &str, minutes: u32) {
+    for sub in book.values_mut().filter_map(|e| e.sub.as_mut()) {
+        if sub.made_by == maker && !sub.maker_gone {
+            sub.idle_min = minutes;
+        }
+    }
+}
+
+/// The rest `maker`'s sub bots get: what the user saved for it, or the
+/// default. A lead's defaults and a plain bot's have the same.
+pub fn sub_idle_of(book: &Book, maker: &str) -> u32 {
+    book.get(maker).and_then(|e| e.perms.as_ref()).map_or(IDLE_MIN, |p| p.sub_idle_min)
 }
 
 /// A bot another bot made.
@@ -900,6 +971,68 @@ mod tests {
         book.insert("mate".into(), Entry { perms: Some(saved.clone()), ..Entry::default() });
         assert_eq!(effective(&book, &groups, "mate"), saved);
         assert_eq!(effective(&book, &moved, "mate"), saved);
+    }
+
+    /// The window's two picks and the values under them: a plain bot's
+    /// defaults are `Alone`, a lead's `WithSubs`; full rights over every bot
+    /// and any other mix are no pick, and so is an old or partial line.
+    #[test]
+    fn a_preset_is_read_from_the_rights_and_written_back_as_them() {
+        let groups = vec![group("g1", &["lead", "mate"], Some("lead"))];
+        let book = Book::new();
+        assert_eq!(Preset::from_perms(&effective(&book, &groups, "mate")), Some(Preset::Alone));
+        assert_eq!(Preset::from_perms(&effective(&book, &groups, "loose")), Some(Preset::Alone));
+        assert_eq!(Preset::from_perms(&effective(&book, &groups, "lead")), Some(Preset::WithSubs));
+        let every = Rule { mode: Mode::Allow, scope: Scope::All };
+        assert_eq!(Preset::from_perms(&Perms { create: every, edit: every, delete: every, ..Perms::none() }), None);
+        // A deny is a deny whatever its reach.
+        let wide_deny = Rule { mode: Mode::Deny, scope: Scope::All };
+        assert_eq!(Preset::from_perms(&Perms { edit: wide_deny, ..Perms::none() }), Some(Preset::Alone));
+        // One right off is no pick.
+        let allow_make = Perms { create: Rule { mode: Mode::Allow, scope: Scope::Group }, ..Perms::lead() };
+        assert_eq!(Preset::from_perms(&allow_make), None);
+        assert_eq!(Preset::from_perms(&Perms { delete: Rule { mode: Mode::Ask, scope: Scope::Own }, ..Perms::lead() }), None);
+        // An older line with only one right written.
+        let old: Perms = serde_json::from_str(r#"{"create":{"mode":"ask","scope":"group"}}"#).unwrap();
+        assert_eq!(Preset::from_perms(&old), None);
+        let old: Perms = serde_json::from_str(r#"{"create":{"mode":"ask"}}"#).unwrap();
+        assert_eq!(Preset::from_perms(&old), None, "a missing scope is the narrowest, not the group");
+        // Written back: the three rights, the rest kept.
+        for p in Preset::ALL {
+            assert_eq!(Preset::from_perms(&p.to_perms()), Some(p));
+        }
+        assert_eq!(Preset::Alone.to_perms(), Perms::none());
+        assert_eq!(Preset::WithSubs.to_perms(), Perms::lead());
+        let base = Perms { archive_on_remove: false, sub_idle_min: 10, ..allow_make };
+        let applied = Preset::WithSubs.apply(&base);
+        assert_eq!((applied.create, applied.edit, applied.delete), (Perms::lead().create, Perms::lead().edit, Perms::lead().delete));
+        assert_eq!((applied.archive_on_remove, applied.sub_idle_min), (false, 10));
+        assert_eq!(serde_json::to_string(&Preset::WithSubs).unwrap(), "\"with_subs\"");
+        assert_eq!(serde_json::from_str::<Preset>("\"alone\"").unwrap(), Preset::Alone);
+    }
+
+    /// A maker's rest goes to the sub bots it made, not to others' or to
+    /// those whose maker is gone; a line with no rest has the default.
+    #[test]
+    fn a_makers_rest_goes_to_its_sub_bots() {
+        let mut book = Book::new();
+        book.insert("kid".into(), sub("lead"));
+        book.insert("other".into(), sub("mate"));
+        let mut orphan = sub("lead");
+        orphan.sub.as_mut().unwrap().maker_gone = true;
+        book.insert("orphan".into(), orphan);
+        assert_eq!(sub_idle_of(&book, "lead"), IDLE_MIN);
+        book.insert("lead".into(), Entry { perms: Some(Perms { sub_idle_min: 60, ..Perms::lead() }), ..Entry::default() });
+        assert_eq!(sub_idle_of(&book, "lead"), 60);
+        set_sub_idle(&mut book, "lead", 60);
+        assert_eq!(sub_of(&book, "kid").unwrap().idle_min, 60);
+        assert_eq!(sub_of(&book, "other").unwrap().idle_min, IDLE_MIN);
+        assert_eq!(sub_of(&book, "orphan").unwrap().idle_min, IDLE_MIN);
+        // An older file has no rest on its rights: the default.
+        let old = parse(r#"{"lead":{"perms":{"create":{"mode":"ask","scope":"group"},"archive_on_remove":false}}}"#).unwrap();
+        let p = old["lead"].perms.clone().unwrap();
+        assert_eq!((p.sub_idle_min, p.archive_on_remove), (IDLE_MIN, false));
+        assert!(serde_json::to_string(&p).unwrap().contains("\"sub_idle_min\":30"));
     }
 
     #[test]

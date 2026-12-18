@@ -3,7 +3,7 @@ export type AgentStatus = "working" | "idle" | "blocked" | "exited";
 export type Effort = string;
 export type Role = "user" | "assistant" | "system";
 export type Kind = "agent";
-export type PaneTab = "info" | "routines" | "archive" | "feedback";
+export type PaneTab = "info" | "routines" | "archive" | "feedback" | "perms";
 /** How saving an edit to a waiting message ended. "gone": it went out first. */
 export type EditResult = "saved" | "gone" | "failed";
 export type CtxKind = Kind | "group" | "create" | "split";
@@ -130,6 +130,24 @@ export type PlanUsage = {
   capturedAt?: number | null;
   /** Separate pools inside one plan, each with its own window. */
   groups?: { name: string; window: PlanWindow }[];
+};
+
+/** The two ways the Permissions tab offers for what a bot may do to other bots. */
+export type PermsPreset = "alone" | "with_subs";
+
+/** What the Permissions tab shows of a bot (`get_perms`). */
+export type PermsView = {
+  /** Which pick its rights are; null when they are neither. */
+  preset: PermsPreset | null;
+  /** The user saved them; else they are the defaults. */
+  saved: boolean;
+  lead: boolean;
+  /** Another bot made it. */
+  sub: boolean;
+  /** Sub bots it removes have their chats kept first. */
+  archive_on_remove: boolean;
+  /** Minutes the sub bots it makes may rest before Crew clears them away. */
+  idle_min: number;
 };
 
 /** A bot another bot made for one job (`perms.json`). */
