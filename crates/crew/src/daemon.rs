@@ -9443,6 +9443,19 @@ fn insert_spawned_agent(mut cfg: AgentConfig) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// What a failed test did not get to: its bots go, and with them the turns
+/// they would have gone on to start in the middle of the next test. "Claude
+/// needs its login" is process-wide, so it goes too.
+#[cfg(test)]
+pub(crate) fn clean_after_failed_test() {
+    let ids: Vec<String> = configs().lock().map(|map| map.keys().cloned().collect()).unwrap_or_default();
+    for id in ids {
+        let _ = interrupt_turn(&id);
+        let _ = remove_agent(&id);
+    }
+    crate::login::forget("claude");
+}
+
 fn remove_agent(id: &str) -> anyhow::Result<()> {
     let closing = Closing::mark(id).ok_or_else(|| already_closing(id))?;
     let removed = remove_marked(&closing, subs::Why::User, None);
@@ -12934,7 +12947,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
 
     /// The watch armed for a turn that has ended must not stop the next one.
     /// It looked at "a turn running and nothing heard", which the next turn,
-    /// two seconds old, was, and killed it.
+    /// a few seconds old, was, and killed it.
     #[cfg(unix)]
     #[test]
     fn an_old_turns_watch_does_not_stop_the_next_turn() {
@@ -12945,7 +12958,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
                 &bot,
                 &format!(
                     "printf '%s|' \"$last\" >> '{}'\n\
-                     case \"$last\" in *slow*) sleep 1.4 ;; esac\n\
+                     case \"$last\" in *slow*) sleep 3.5 ;; esac\n\
                      printf '%s\\n' '{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"ok\"}}]}}}}'",
                     log.display()
                 ),
@@ -12954,17 +12967,19 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
             // The watches here are timers of the product, so they are in real
             // seconds; a stand-in that starts late (`CREW_TEST_SPAWN_LAG`)
             // makes them as much longer, and the order they ring in stays.
-            set_output_wait(&bot, Duration::from_secs_f32(2.0 + spawn_lag_secs()));
+            set_output_wait(&bot, Duration::from_secs_f32(6.0 + spawn_lag_secs()));
             let before = assistant_texts(&bot).len();
-            // The first turn answers at once; its watch rings in two seconds.
+            // The first turn answers at once; its watch rings in six.
             send_agent(&bot, "one").unwrap();
             eventually(Duration::from_secs(5), "no answer to the first turn", || {
                 assistant_texts(&bot).len() == before + 1
             });
             wait_idle(&bot);
-            // The second starts a second later and says nothing for 1.4: its
-            // first line lands after the first turn's watch rang, before its own.
-            std::thread::sleep(Duration::from_millis(1000));
+            // The second starts three seconds later and says nothing for 3.5: its
+            // first line lands after the first turn's watch rang, before its
+            // own, each by half a second or more, and a start that is slow
+            // moves both the first turn's ring and its own by as much.
+            std::thread::sleep(Duration::from_millis(3000));
             send_agent(&bot, "slow two").unwrap();
             eventually(Duration::from_secs(8), "the second turn never answered", || {
                 assistant_texts(&bot).len() == before + 2
@@ -14663,6 +14678,25 @@ EOF"#,
         });
     }
 
+    /// A test that failed does not reach its own clean-up: `with_home` removes
+    /// its bots, or they would go on into the next test.
+    #[test]
+    fn a_failed_tests_bots_do_not_outlive_it() {
+        let left = std::panic::catch_unwind(|| {
+            paths::testing::with_home("failed-test", || {
+                let bot = test_id("left");
+                fake_bot(&bot, "");
+                assert!(known_agent(&bot));
+                std::thread::sleep(Duration::from_millis(10));
+                panic!("a failing test");
+            })
+        });
+        assert!(left.is_err());
+        paths::testing::with_home("after-failed-test", || {
+            assert!(configs().lock().unwrap().keys().all(|id| !id.starts_with("left-")), "a bot outlived its test");
+        });
+    }
+
     /// "Claude needs its login" is process-wide. One test that failed with it
     /// set, in the CI run of 2026-12-16, held back every Claude turn of the
     /// tests after it, and sixteen of them failed on a turn that never
@@ -14740,8 +14774,13 @@ fi"#,
 
             // Another message waits too: no turn starts while it is signed out.
             send_agent(&bot, "둘").unwrap();
-            std::thread::sleep(Duration::from_millis(300));
-            assert!(!agent_busy(&bot).unwrap());
+            // The second one may run the CLI once to be told again that it is
+            // signed out, which takes a moment on a slow machine: it is the
+            // end of that, with the message waiting again, that counts.
+            eventually(Duration::from_secs(5), "the second message does not wait", || {
+                !agent_busy(&bot).unwrap_or(true)
+                    && crate::transcript::messages(&bot).iter().any(|m| m.text == "둘" && m.queued)
+            });
             let lines = crate::transcript::messages(&bot)
                 .iter()
                 .filter(|m| m.kind == Some(crate::protocol::MessageKind::Login))
