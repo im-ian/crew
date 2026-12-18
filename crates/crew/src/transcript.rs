@@ -595,7 +595,6 @@ fn scan_file(path: &Path, file: &fs::File, stamp: Option<Stamp>) -> std::io::Res
 /// it (lines that are not rows, up to the next row or the end of the file)
 /// is not read.
 fn row_again(file: &fs::File, starts: &[u64], end: u64, i: usize) -> std::io::Result<Option<ChatMessage>> {
-    use std::os::unix::fs::FileExt;
     const PIECE: u64 = 4 * 1024;
     let mut at = starts[i];
     let to = starts.get(i + 1).copied().unwrap_or(end);
@@ -604,7 +603,7 @@ fn row_again(file: &fs::File, starts: &[u64], end: u64, i: usize) -> std::io::Re
         let from = line.len();
         line.resize(from + PIECE.min(to - at) as usize, 0);
         let n = loop {
-            match file.read_at(&mut line[from..], at) {
+            match crate::sys::fs::read_at(file, &mut line[from..], at) {
                 Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
                 read => break read?,
             }

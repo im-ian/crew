@@ -1,5 +1,4 @@
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use crate::groups::SidebarGroup;
@@ -96,8 +95,8 @@ fn same_name(a: &str, b: &str) -> bool {
 /// so a Korean name typed precomposed lands on a decomposed file of the same
 /// name, which a string compare would miss.
 fn same_file(a: &Path, b: &Path) -> bool {
-    match (fs::metadata(a), fs::metadata(b)) {
-        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+    match (crate::sys::fs::file_id(a), crate::sys::fs::file_id(b)) {
+        (Some(a), Some(b)) => a == b,
         _ => false,
     }
 }

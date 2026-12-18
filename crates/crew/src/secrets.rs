@@ -381,17 +381,7 @@ fn service_for(home: &Path, default: Option<&Path>) -> String {
 
 /// The user's home from the user database, not `$HOME`, which a caller sets.
 fn user_home() -> Option<PathBuf> {
-    let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
-    let mut buf = vec![0 as libc::c_char; 4096];
-    let mut out: *mut libc::passwd = std::ptr::null_mut();
-    // SAFETY: every pointer is to a buffer of the given size, owned here.
-    let rc = unsafe { libc::getpwuid_r(libc::getuid(), &mut pwd, buf.as_mut_ptr(), buf.len(), &mut out) };
-    if rc != 0 || out.is_null() || pwd.pw_dir.is_null() {
-        return None;
-    }
-    let dir = unsafe { std::ffi::CStr::from_ptr(pwd.pw_dir) };
-    use std::os::unix::ffi::OsStrExt;
-    Some(PathBuf::from(std::ffi::OsStr::from_bytes(dir.to_bytes())))
+    crate::sys::user_home()
 }
 
 #[cfg(target_os = "macos")]
@@ -1224,8 +1214,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
         // Session cookies sit beside the bot's folder. The directory itself
         // is this user only, including one an older build left at 0755.
         if dir.file_name().is_some_and(|name| name == "secret-sessions") {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+            crate::sys::fs::make_dir_private(dir)?;
         }
     }
     // Unique temp name, not followed if that name is a symlink.

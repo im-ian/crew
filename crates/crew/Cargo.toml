@@ -49,5 +49,13 @@ objc2 = "0.6"
 # The Keychain, for secrets the user asked to remember.
 security-framework = "3"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Threading",
+] }
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

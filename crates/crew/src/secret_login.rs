@@ -15,7 +15,6 @@
 //! change is never used.
 
 use std::io::Read;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -275,19 +274,7 @@ fn others_can_change(path: &Path) -> anyhow::Error {
 /// One file or folder: the user's or the system's, and written by no one
 /// else. A link is the user's to point, and goes by its target.
 fn check_entry(path: &Path, meta: &std::fs::Metadata) -> anyhow::Result<()> {
-    let me = unsafe { libc::getuid() };
-    if meta.uid() != me && meta.uid() != 0 {
-        return Err(others_can_change(path));
-    }
-    if meta.file_type().is_symlink() {
-        return Ok(());
-    }
-    let mode = meta.mode();
-    // Group "staff" is every user here: a group write is anyone's.
-    let shared = mode & 0o022 != 0;
-    // `/tmp`: anyone adds to it, but only its owner changes what is there.
-    let sticky_root = meta.is_dir() && mode & 0o1000 != 0 && meta.uid() == 0;
-    if shared && !sticky_root {
+    if crate::sys::fs::changeable_by_others(meta) {
         return Err(others_can_change(path));
     }
     Ok(())
@@ -346,7 +333,7 @@ fn hash_tree(root: &Path) -> anyhow::Result<String> {
             names.sort_unstable_by(|a, b| b.cmp(a));
             stack.extend(names.into_iter().map(|n| rel.join(n)));
         } else if kind.is_file() {
-            sha.update(if meta.mode() & 0o111 != 0 { b"x" } else { b"f" });
+            sha.update(if crate::sys::fs::is_executable(&meta) { b"x" } else { b"f" });
             sha.update(hash_file(&path)?);
         } else {
             bail!("{} is not a file or a folder, so Crew does not sign in with it", path.display());
@@ -444,8 +431,7 @@ pub fn sign_in(
         std::fs::create_dir_all(dir)?;
         // The session file holds cookies. Its directory is this user only,
         // including one an older build left world-readable.
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        crate::sys::fs::make_dir_private(dir)?;
     }
     let input = Zeroizing::new(serde_json::to_string(&serde_json::json!({
         "module": pw.module,
