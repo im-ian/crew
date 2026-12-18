@@ -126,3 +126,10 @@ jobs:
       # here (docs/windows.md).
       - name: Pipe and caller tests
         run: cargo test --locked -p crew -- sys::ipc caller
+
+      # The daemon itself, on a real Windows runner: it starts, answers over
+      # its pipe, and stops.
+      - name: Daemon smoke
+        shell: pwsh
+        timeout-minutes: 8
+        run: ./scripts/windows-smoke.ps1
