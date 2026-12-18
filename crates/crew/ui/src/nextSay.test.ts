@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ghostRest, habitual, pickSuggestion } from "./nextSay";
+import { habitual, pickSuggestion } from "./nextSay";
 import type { ChatMessage } from "./types";
 
 let n = 0;
@@ -43,18 +43,5 @@ describe("habitual", () => {
   });
   it("takes the newer of two equally common lines", () => {
     expect(habitual([user("가"), user("가"), user("나"), user("나")])).toBe("나");
-  });
-});
-
-describe("ghostRest", () => {
-  it("shows the whole line on an empty box", () => {
-    expect(ghostRest("머지해줘", "")).toBe("머지해줘");
-  });
-  it("continues what is typed", () => {
-    expect(ghostRest("머지해줘", "머")).toBe("지해줘");
-  });
-  it("hides when the typing differs or is already the whole line", () => {
-    expect(ghostRest("머지해줘", "배")).toBeNull();
-    expect(ghostRest("머지해줘", "머지해줘")).toBeNull();
   });
 });

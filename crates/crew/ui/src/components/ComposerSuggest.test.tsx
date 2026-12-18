@@ -84,6 +84,10 @@ function key(box: HTMLElement, k: string) {
   return ev;
 }
 
+function sendButton() {
+  return document.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+}
+
 describe("the next-message suggestion on a computer", () => {
   beforeEach(() => device(false));
 
@@ -91,7 +95,6 @@ describe("the next-message suggestion on a computer", () => {
     const { box } = composer();
     expect(box.getAttribute("data-placeholder")).toBe("머지해줘");
     expect(document.querySelector(".suggest-key")?.textContent).toBe("Tab");
-    expect(document.querySelector(".suggest-chip")).toBeNull();
   });
 
   it("is filled by Tab and not sent", () => {
@@ -110,15 +113,12 @@ describe("the next-message suggestion on a computer", () => {
     expect(key(box, "Tab").defaultPrevented).toBe(false);
   });
 
-  it("goes on after what is typed while it starts the same, and goes away when not", () => {
+  it("goes away at the first typed letter, and the send button is as usual", () => {
     const { box } = composer();
     type(box, "머");
-    expect(box.classList.contains("has-ghost")).toBe(true);
-    expect(box.getAttribute("data-ghost")).toBe("지해줘");
-    expect(key(box, "Tab").defaultPrevented).toBe(true);
-    expect(box.textContent).toBe("머지해줘");
-    type(box, "배");
-    expect(box.classList.contains("has-ghost")).toBe(false);
+    expect(box.getAttribute("data-placeholder")).toBe("메시지");
+    expect(document.querySelector(".suggest-key")).toBeNull();
+    expect(sendButton().getAttribute("aria-label")).toBe("보내기");
     expect(key(box, "Tab").defaultPrevented).toBe(false);
   });
 
@@ -130,29 +130,41 @@ describe("the next-message suggestion on a computer", () => {
     host?.remove();
     const none = composer({ suggest: null });
     expect(none.box.getAttribute("data-placeholder")).toBe("메시지");
-    expect(document.querySelector(".suggest-key")).toBeNull();
+    expect(sendButton().disabled).toBe(true);
   });
 });
 
-describe("the next-message suggestion on a phone", () => {
-  beforeEach(() => device(true));
+describe("sending the suggestion", () => {
+  for (const phone of [false, true]) {
+    it(`the send button sends it on ${phone ? "a phone" : "a computer"}, with no chip`, async () => {
+      device(phone);
+      const { box, onSend } = composer();
+      expect(document.querySelector(".suggest-chip")).toBeNull();
+      expect(box.getAttribute("data-placeholder")).toBe("머지해줘");
+      const btn = sendButton();
+      expect(btn.disabled).toBe(false);
+      expect(btn.title).toBe("제안 보내기: 머지해줘");
+      expect(btn.getAttribute("aria-label")).toBe("제안 보내기: 머지해줘");
+      await act(async () => {
+        btn.click();
+      });
+      expect(onSend).toHaveBeenCalledTimes(1);
+      expect((onSend.mock.calls[0] as unknown[])[0]).toBe("머지해줘");
+    });
+  }
 
-  it("is one chip that fills the box and sends nothing", () => {
+  it("Enter in the empty box sends it on a computer", async () => {
+    device(false);
     const { box, onSend } = composer();
-    const chip = document.querySelector<HTMLButtonElement>(".suggest-chip")!;
-    expect(chip.textContent).toBe("머지해줘");
-    expect(box.getAttribute("data-placeholder")).toBe("메시지");
-    act(() => chip.click());
-    expect(box.textContent).toBe("머지해줘");
-    expect(onSend).not.toHaveBeenCalled();
-    expect(document.querySelector(".suggest-chip")).toBeNull();
+    await act(async () => {
+      box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect((onSend.mock.calls[0] as unknown[])?.[0]).toBe("머지해줘");
   });
 
-  it("keeps only the part still to type once typing starts the same way", () => {
-    const { box } = composer();
-    type(box, "머");
-    expect(document.querySelector(".suggest-chip b")?.textContent).toBe("머");
-    type(box, "배");
-    expect(document.querySelector(".suggest-chip")).toBeNull();
+  it("a phone shows no Tab hint", () => {
+    device(true);
+    composer();
+    expect(document.querySelector(".suggest-key")).toBeNull();
   });
 });
