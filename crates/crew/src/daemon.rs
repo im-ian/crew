@@ -3942,6 +3942,10 @@ fn submit_delivery_then(
     origin: TurnOrigin,
     then: &mut VecDeque<SerialJob>,
 ) -> anyhow::Result<()> {
+    // A bot being removed starts nothing new either, not only queues nothing.
+    if is_closing(id) {
+        return Err(closing_error(id));
+    }
     // Lines the CLI never answered sit parked at the front. The next line the
     // user types takes them along, instead of leaving them there.
     if joins && inbox_front_parked(id) {
@@ -9187,45 +9191,64 @@ fn clone_agent(
     name: Option<String>,
     parts: crate::protocol::CloneParts,
 ) -> anyhow::Result<String> {
-    clone_agent_by(src_id, name, parts, false)
+    clone_agent_by(src_id, name, parts, None)
 }
 
-/// `by_bot`: a bot clones itself. The copy runs its AI as Crew starts it,
-/// whatever command the original runs, and takes no routines.
+/// `by_bot`: the bot that clones itself. The copy runs its AI as Crew
+/// starts it, whatever command the original runs, takes no routines, and is
+/// that bot's sub bot from before it is made.
 fn clone_agent_by(
     src_id: &str,
     name: Option<String>,
     parts: crate::protocol::CloneParts,
-    by_bot: bool,
+    by_bot: Option<&str>,
 ) -> anyhow::Result<String> {
     let src = clone_agent_cfg(src_id)?;
     let source_name = src.display_name().to_string();
-    let existing: Vec<String> = roster_vec().into_iter().map(|a| a.id).collect();
+    // An archived bot's id is still its own: a copy on it would be made
+    // over what is kept of it.
+    let existing: Vec<String> = roster_vec()
+        .into_iter()
+        .map(|a| a.id)
+        .chain(crate::group_archive::load().into_iter().flat_map(|g| g.bots.into_iter().map(|b| b.id)))
+        .collect();
     let mut cfg = src.duplicate(
         name.as_deref(),
         existing.iter().map(|s| s.as_str()),
         crate::worktree::isolates,
     );
-    if !parts.routines || by_bot {
+    if !parts.routines || by_bot.is_some() {
         cfg.routines.clear();
     }
-    if by_bot {
+    if by_bot.is_some() {
         let cli = AgentCli::from_cmd(&src.cmd).context("a bot on a command Crew does not know is not cloned")?;
         cfg.cmd = cli.default_cmd();
         cfg.headless = false;
-    }
-    if parts.avatar {
-        cfg.avatar = crate::avatar::copy_for(src.avatar.as_deref(), &cfg.id);
-    }
-    if parts.memory {
-        crate::memory::copy(src_id, &cfg.id)?;
     }
     // A terminal's chat is read off its screen. The copy's terminal would
     // show none of it, so it starts empty.
     let chat = parts.chat && !src.uses_pty();
     let new_id = cfg.id.clone();
     let prompt_mode = cfg.prompt_mode();
-    insert_spawned_agent(cfg)?;
+    let marked = match by_bot {
+        Some(me) => Some(manage::mark_made(me, &new_id).map_err(|why| anyhow::anyhow!(why))?),
+        None => None,
+    };
+    let made = (|| {
+        if parts.avatar {
+            cfg.avatar = crate::avatar::copy_for(src.avatar.as_deref(), &cfg.id);
+        }
+        if parts.memory {
+            crate::memory::copy(src_id, &cfg.id)?;
+        }
+        insert_spawned_agent(cfg)
+    })();
+    if let Err(err) = made {
+        if let Some(before) = marked {
+            manage::unmark_made(&new_id, before);
+        }
+        return Err(err);
+    }
     if chat {
         carry_chat(src_id, &new_id, prompt_mode);
     }

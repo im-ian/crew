@@ -131,6 +131,7 @@ pub(super) fn gate(me: &str, req: Request) -> Gate {
     if !about_bots(&req) {
         return Gate::Pass(req);
     }
+    let req = tidy(req);
     let w = World::now();
     match judge(me, &req, &w, ko()) {
         Ok(None) => Gate::Pass(req),
@@ -138,6 +139,31 @@ pub(super) fn gate(me: &str, req: Request) -> Gate {
         Ok(Some(Decision::Ask)) => Gate::Ask(req),
         Ok(Some(Decision::Deny(why))) | Err(why) => Gate::Deny(why),
     }
+}
+
+/// Ids and folders as they will be used, so what is checked is what runs:
+/// the daemon makes `x` from `" x"`. A changed folder keeps an empty one,
+/// which clears it.
+fn tidy(mut req: Request) -> Request {
+    fn trim(s: &mut String) {
+        *s = s.trim().to_string();
+    }
+    match &mut req {
+        Request::AddAgent { id, cwd, .. } => {
+            trim(id);
+            *cwd = cwd.take().map(|c| c.trim().to_string()).filter(|c| !c.is_empty());
+        }
+        Request::SetAgent { id, cwd, .. } => {
+            trim(id);
+            if let Some(cwd) = cwd {
+                trim(cwd);
+            }
+        }
+        Request::CloneAgent { id, .. } | Request::RemoveAgent { id } => trim(id),
+        Request::Reset { agent, .. } => trim(agent),
+        _ => {}
+    }
+    req
 }
 
 /// `None`: it touches only `me`, and is as it always was.
@@ -149,6 +175,13 @@ fn judge(me: &str, req: &Request, w: &World, ko: bool) -> Result<Option<Decision
                 perms::decide(&actor, Action::Create, &new_bot(if name.is_empty() { id } else { name }, actor.group), ko);
             if matches!(decided, Decision::Deny(_)) {
                 return Ok(Some(decided));
+            }
+            if !crate::config::valid_agent_id(id) {
+                return Err(crate::config::id_rule(id));
+            }
+            // An archived bot's id would be made over what is kept of it.
+            if known_agent(id) || crate::group_archive::holding(id).is_some() {
+                return Err(say::id_taken(id, ko));
             }
             // A known AI as Crew starts it, nothing typed: `--cmd` would run
             // anything, with every check off.
@@ -184,7 +217,7 @@ fn judge(me: &str, req: &Request, w: &World, ko: bool) -> Result<Option<Decision
             }
             Ok(Some(perms::decide(&actor, Action::Delete, &w.target(id, w.group_of(id)), ko)))
         }
-        Request::SetAgent { id, model, effort, cwd, .. } => {
+        Request::SetAgent { id, model, effort, cwd, unset_cwd, .. } => {
             let id = id.trim();
             let mine = id.is_empty() || id == me;
             let target = if mine { me } else { id };
@@ -201,6 +234,10 @@ fn judge(me: &str, req: &Request, w: &World, ko: bool) -> Result<Option<Decision
                 let caps = caps_for(&sub.made_by, cli, w);
                 caps.model(model.as_deref(), ko)?;
                 caps.effort(*effort, ko)?;
+                // A folder cleared is Crew's shared demo one, outside them all.
+                if *unset_cwd || cwd.as_deref().is_some_and(str::is_empty) {
+                    return Err(say::folder_cap(&sub.made_by, ko));
+                }
                 caps.folder(cwd.as_deref(), None, ko)?;
             }
             Ok(decided)
@@ -238,13 +275,11 @@ fn judge(me: &str, req: &Request, w: &World, ko: bool) -> Result<Option<Decision
                 // Refused as it always was.
                 _ => return Ok(None),
             };
-            // A group with no bots still needs the right.
+            // A group with no bots still needs the right and the reach: it
+            // is the group itself, which no bot made.
             if bots.is_empty() {
-                return Ok(Some(match actor.perms.rule(act).mode {
-                    perms::Mode::Allow => Decision::Go,
-                    perms::Mode::Ask => Decision::Ask,
-                    perms::Mode::Deny => Decision::Deny(say::no_right(act, ko)),
-                }));
+                let it = Target { id: &group, group: Some(&group), made_by: None, rep: false };
+                return Ok(Some(perms::decide(&actor, act, &it, ko)));
             }
             Ok(Some(perms::combine(bots.iter().map(|b| perms::decide(&actor, act, &w.target(b, Some(&group)), ko)))))
         }
@@ -280,19 +315,44 @@ fn idle_enough(id: &str, ko: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// `me` made `id`: it is a sub bot of `me`'s from now on.
-fn note_made(me: &str, id: &str) {
-    let now = now_ms_u64();
-    if let Ok(mut last) = last_made().lock() {
-        last.insert(me.to_string(), now);
-    }
-    if let Err(err) = perms::update(|book| {
+/// `me` is about to make `id`: it is written down as `me`'s sub bot first,
+/// so it is one from its first moment, and is not made at all when that
+/// cannot be written (`perms.json` broken). Gives back the line `id` had,
+/// for `unmark_made` when the bot is not made after all.
+pub(super) fn mark_made(me: &str, id: &str) -> Result<Option<perms::Entry>, String> {
+    perms::update(|book| {
+        let before = book.get(id).cloned();
         let entry = book.entry(id.to_string()).or_default();
-        entry.sub = Some(Sub::new(me, now));
+        entry.sub = Some(Sub::new(me, now_ms_u64()));
         // Made, not handed rights: whatever the line held before is gone.
         entry.perms = None;
-    }) {
-        eprintln!("[crew] {id} made by {me}, not kept in perms.json: {err:#}");
+        before
+    })
+    .map_err(|err| {
+        eprintln!("[crew] {id} for {me}: {err:#}");
+        say::not_kept(ko())
+    })
+}
+
+/// `id` was not made: its line is as it was.
+pub(super) fn unmark_made(id: &str, before: Option<perms::Entry>) {
+    let put_back = perms::update(|book| match before {
+        Some(entry) => {
+            book.insert(id.to_string(), entry);
+        }
+        None => {
+            book.remove(id);
+        }
+    });
+    if let Err(err) = put_back {
+        eprintln!("[crew] perms.json, {id} not made: {err:#}");
+    }
+}
+
+/// `me` made a bot just now, for the gap between two.
+fn note_made(me: &str) {
+    if let Ok(mut last) = last_made().lock() {
+        last.insert(me.to_string(), now_ms_u64());
     }
 }
 
@@ -309,7 +369,10 @@ pub(super) fn execute(me: &str, req: Request, approved: bool) -> Vec<Event> {
     };
     match req {
         Request::RemoveAgent { id } => {
-            if let Err(why) = idle_enough(id.trim(), ko()) {
+            // Marked before it is looked at: nothing is queued for it from
+            // then, so idle stays idle until it is gone.
+            let _closing = Closing::mark(&id);
+            if let Err(why) = idle_enough(&id, ko()) {
                 return error(why);
             }
             dispatch_here(Request::RemoveAgent { id })
@@ -317,15 +380,21 @@ pub(super) fn execute(me: &str, req: Request, approved: bool) -> Vec<Event> {
         req @ Request::AddAgent { .. } => {
             let Request::AddAgent { id, .. } = &req else { unreachable!() };
             let id = id.clone();
+            let before = match mark_made(me, &id) {
+                Ok(before) => before,
+                Err(why) => return error(why),
+            };
             let events = dispatch_here(req);
             if matches!(events.first(), Some(Event::Ok)) {
-                note_made(me, &id);
+                note_made(me);
+            } else {
+                unmark_made(&id, before);
             }
             events
         }
-        Request::CloneAgent { id, name, parts } => match clone_agent_by(&id, name, parts, true) {
+        Request::CloneAgent { id, name, parts } => match clone_agent_by(&id, name, parts, Some(me)) {
             Ok(new_id) => {
-                note_made(me, &new_id);
+                note_made(me);
                 vec![Event::Cloned { id: new_id }, snapshot_event()]
             }
             Err(err) => error(err.to_string()),
@@ -350,6 +419,9 @@ struct Asked {
     req: Request,
     waiter: Option<oneshot::Sender<Outcome>>,
 }
+
+/// Cards about bots one bot may have waiting at once.
+const MAX_OPEN_CARDS: usize = 3;
 
 fn asked() -> &'static Mutex<HashMap<String, Asked>> {
     static ASKED: OnceLock<Mutex<HashMap<String, Asked>>> = OnceLock::new();
@@ -521,6 +593,10 @@ pub(super) fn ask(
                 .into()
         });
     }
+    // A bot asks a few at a time, not a card for each bot it could think of.
+    if map.values().filter(|a| a.agent == me).count() >= MAX_OPEN_CARDS {
+        return Err(say::too_many_cards(ko));
+    }
     let (title, about, question) = card_words(me, &req, ko);
     let options = options(kind_of(&req), ko);
     // Two requests that read the same on a card are still two cards.
@@ -565,10 +641,15 @@ fn answered(card_id: &str, ev: Result<Event, oneshot::error::RecvError>, rt: Opt
             if yes {
                 let mut events = Vec::new();
                 // A representative's new name goes to its router first, as
-                // when the window renames it.
+                // when the window renames it, once the rights still allow it.
                 if let (Some(rt), Request::SetAgent { .. }) = (&rt, &asked.req) {
-                    if let Some(said) = rt.block_on(crate::remote::handle(&asked.req)) {
-                        events = said;
+                    match gate(&asked.agent, asked.req.clone()) {
+                        Gate::Deny(why) => events = error(why),
+                        _ => {
+                            if let Some(said) = rt.block_on(crate::remote::handle(&asked.req)) {
+                                events = said;
+                            }
+                        }
                     }
                 }
                 if events.is_empty() {
@@ -1164,6 +1245,100 @@ mod tests {
         });
     }
 
+    /// Ways around the gate a request could take: an id as the daemon
+    /// reads it, an archived bot's id, an empty group, a cleared folder,
+    /// a broken `perms.json`, and many cards at once.
+    #[test]
+    fn no_way_around_the_gate() {
+        paths::testing::with_home("mg-around", || {
+            let (lead, kid, gone) = (test_id("lead"), test_id("kid"), test_id("gone"));
+            fake_bot(&lead, "");
+            make_sub(&kid, &lead);
+            fake_bot(&gone, "");
+            crate::groups::save(&[group("g1", &[&lead, &kid], Some(&lead)), group("g2", &[&gone], None), group("g3", &[], None)])
+                .unwrap();
+            archive_group("g2", false, None).unwrap();
+            set_perms(&lead, Some(Perms { create: Rule { mode: Mode::Allow, scope: Scope::Group }, ..Perms::lead() }));
+
+            // The id is read as the daemon reads it: a sub bot all the same.
+            let a = test_id("a");
+            let events = execute(&lead, add_req(&format!(" {a} ")), false);
+            assert!(matches!(events.first(), Some(Event::Ok)), "{events:?}");
+            assert_eq!(perms::sub_of(&perms::load(), &a).unwrap().made_by, lead);
+            assert_eq!(deny_of(gate(&lead, add_req("Not An Id"))), crate::config::id_rule("Not An Id"));
+            // Not over an archived bot, nor over a bot that is here.
+            assert_eq!(deny_of(gate(&lead, add_req(&gone))), say::id_taken(&gone, true));
+            assert_eq!(deny_of(gate(&lead, add_req(&kid))), say::id_taken(&kid, true));
+
+            // An empty group is still out of reach.
+            let archive = |id: &str| Request::GroupArchive { action: "archive".into(), id: id.into(), stop: false, slot: None };
+            assert!(deny_of(gate(&lead, archive("g3"))).contains("범위"));
+            assert!(deny_of(gate(
+                &lead,
+                Request::GroupArchive { action: "delete".into(), id: "g2".into(), stop: false, slot: None }
+            ))
+            .contains("범위"));
+            set_perms(&lead, Some(Perms { edit: Rule { mode: Mode::Allow, scope: Scope::All }, ..Perms::lead() }));
+            assert!(matches!(gate(&lead, archive("g3")), Gate::Run(_)));
+
+            // A sub bot's folder is not cleared to Crew's shared one.
+            for f in [
+                &(|r: &mut Request| {
+                    if let Request::SetAgent { unset_cwd, .. } = r {
+                        *unset_cwd = true
+                    }
+                }) as &dyn Fn(&mut Request),
+                &|r: &mut Request| {
+                    if let Request::SetAgent { cwd, .. } = r {
+                        *cwd = Some("  ".into())
+                    }
+                },
+            ] {
+                let mut req = set_req(&kid);
+                f(&mut req);
+                assert_eq!(deny_of(gate(&lead, req)), say::folder_cap(&lead, true));
+            }
+
+            // Many cards at once: a few, then no more.
+            set_perms(&lead, None);
+            last_made().lock().unwrap().clear();
+            let ids: Vec<String> = (0..4).map(|n| test_id(&format!("c{n}"))).collect();
+            for id in &ids[..MAX_OPEN_CARDS] {
+                ask(&lead, add_req(id), None).unwrap();
+            }
+            assert_eq!(ask(&lead, add_req(&ids[3]), None).unwrap_err(), say::too_many_cards(true));
+            close_stopped_cards(&lead);
+            eventually(Duration::from_secs(10), "the cards stayed", || asked().lock().unwrap().values().all(|x| x.agent != lead));
+
+            // A `perms.json` that cannot be read: nothing is made, not a bot
+            // that is no one's sub bot.
+            std::fs::write(perms::path(), "{ not json").unwrap();
+            let b = test_id("b");
+            let events = execute(&lead, add_req(&b), true);
+            assert!(matches!(&events[0], Event::Error { message } if *message == say::not_kept(true)), "{events:?}");
+            assert!(!known_agent(&b));
+            let clone = Request::CloneAgent { id: lead.clone(), name: None, parts: Default::default() };
+            // Refused before the copy is put in.
+            let events = execute(&lead, clone, true);
+            assert!(matches!(&events[0], Event::Error { message } if *message == say::not_kept(true)), "{events:?}");
+            std::fs::remove_file(perms::path()).unwrap();
+
+            // A made bot that fails to be made leaves no line.
+            let before = perms::load();
+            let mut bad = add_req(&test_id("e"));
+            if let Request::AddAgent { avatar_color, .. } = &mut bad {
+                *avatar_color = Some("not a colour".into());
+            }
+            last_made().lock().unwrap().clear();
+            assert!(matches!(&execute(&lead, bad, true)[0], Event::Error { .. }));
+            assert_eq!(perms::load(), before);
+
+            for id in [&a, &kid, &lead] {
+                remove_agent(id).unwrap();
+            }
+        });
+    }
+
     fn pick_err(bot: &str, row: &str) -> bool {
         answer_choice(bot, row, vec![vec!["A".into()]], vec![], vec![], false, vec![], vec![]).is_err()
     }
@@ -1182,6 +1357,7 @@ mod tests {
             assert!(tell_fyi(&a, &b, "hi").is_err());
             let mut then = VecDeque::new();
             assert!(enqueue_delivery(&b, "x", true, None, false, TurnOrigin::user(), &mut then).is_err());
+            assert!(submit_delivery(&b, "x", true, None, TurnOrigin::user()).is_err(), "started instead");
             drop(mark);
             assert!(tell_fyi(&a, &b, "hi").is_ok());
             remove_agent(&a).unwrap();

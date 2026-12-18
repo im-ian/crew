@@ -658,6 +658,30 @@ pub mod say {
         }
     }
 
+    pub fn id_taken(id: &str, ko: bool) -> String {
+        if ko {
+            format!("{id}라는 id는 이미 다른 봇이 써요. 보관한 그룹의 봇도 포함이에요. 다른 id를 쓰세요.")
+        } else {
+            format!("The id {id} already belongs to a bot, counting those kept with an archived group. Pick another id.")
+        }
+    }
+
+    pub fn too_many_cards(ko: bool) -> String {
+        if ko {
+            "봇에 관한 카드가 이미 여러 장 답을 기다리고 있어요. 사용자가 답한 뒤에 다시 보내세요.".into()
+        } else {
+            "Several cards about bots already wait on the user. Send this again once they have answered.".into()
+        }
+    }
+
+    pub fn not_kept(ko: bool) -> String {
+        if ko {
+            "perms.json에 새 봇을 적을 수 없어서 만들지 않았어요. 사용자에게 그 파일을 확인해 달라고 하세요.".into()
+        } else {
+            "The new bot could not be written down in perms.json, so it was not made. Ask the user to look at that file.".into()
+        }
+    }
+
     pub fn unknown_group(id: &str, ko: bool) -> String {
         if ko {
             format!("{id}라는 그룹이 없어요. crew group list로 id를 확인하세요.")
@@ -865,6 +889,9 @@ mod tests {
                 say::clone_self_only(ko),
                 say::no_group_add(ko),
                 say::busy("x", ko),
+                say::id_taken("x", ko),
+                say::too_many_cards(ko),
+                say::not_kept(ko),
             ] {
                 assert!(line.ends_with('.'), "{line}");
             }
