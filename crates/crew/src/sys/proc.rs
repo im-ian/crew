@@ -57,6 +57,29 @@ pub fn ask_to_stop(pid: u32) {
 #[cfg(windows)]
 pub fn ask_to_stop(_pid: u32) {}
 
+/// Stop `pid` for `crew stop`: the plain stop a program can clean up after,
+/// or (`force`) the one it cannot. Windows has only the second, so both end
+/// the process there.
+#[cfg(unix)]
+pub fn terminate(pid: u32, force: bool) {
+    let signal = if force { libc::SIGKILL } else { libc::SIGTERM };
+    unsafe { libc::kill(pid as libc::pid_t, signal) };
+}
+
+#[cfg(windows)]
+pub fn terminate(pid: u32, _force: bool) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+    // SAFETY: the handle is closed before it goes out of scope.
+    unsafe {
+        let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        if !handle.is_null() {
+            TerminateProcess(handle, 1);
+            CloseHandle(handle);
+        }
+    }
+}
+
 /// Files this process creates from now on are its user's only. The system
 /// that started it (launchd, a shell) can hand down a mask that lets another
 /// account read a secret or a session.

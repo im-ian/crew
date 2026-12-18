@@ -799,7 +799,7 @@ fn stop_daemon_within(wait: Duration) -> anyhow::Result<()> {
     let asked = paths::is_socket_live() && rpc(Request::Shutdown).is_ok();
     if !asked {
         if let Some(pid) = pid {
-            let _ = Command::new("kill").arg(pid.to_string()).status();
+            crate::sys::proc::terminate(pid, false);
         }
     }
     // Gone means gone: the socket closed and the lock let go. Closing the
@@ -808,7 +808,7 @@ fn stop_daemon_within(wait: Duration) -> anyhow::Result<()> {
     if !wait_exited(wait) {
         if let Some(pid) = pid.filter(|p| paths::pid_alive(*p)) {
             crate::log::append(&format!("stop: daemon {pid} still running after {wait:?}; killing it"));
-            let _ = Command::new("kill").arg("-9").arg(pid.to_string()).status();
+            crate::sys::proc::terminate(pid, true);
             wait_exited(Duration::from_secs(2));
         }
     }
