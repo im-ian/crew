@@ -250,6 +250,49 @@ export function adoptNewGroups(local: RailLayout, remoteRaw: unknown): RailLayou
   return applyOrder(groups, order);
 }
 
+/**
+ * Bots the daemon moved between folders the window already has (`crew agent
+ * add --group`, `crew group join|leave`): the file says where they are now.
+ * Only bots the list has move, so a bot is never placed before it exists
+ * (the next prune would drop it and write that back), and a folder the window
+ * lacks is `adoptNewGroups`' to take. A bot the file has loose and the window
+ * has nowhere is shown loose already. Read the file only after the window's
+ * own writes have landed, or this undoes a drag still on its way.
+ */
+export function adoptMovedBots(
+  local: RailLayout,
+  remoteRaw: unknown,
+  known: ReadonlySet<string>,
+): RailLayout | null {
+  const remote = normalizeGroups(remoteRaw);
+  const there = new Map<string, string | null>();
+  for (const g of remote.groups) for (const k of g.items) there.set(k, g.id);
+  for (const k of remote.ungrouped) if (!there.has(k)) there.set(k, null);
+  const here = new Map<string, string | null>();
+  for (const g of local.groups) for (const k of g.items) here.set(k, g.id);
+  for (const k of local.ungrouped) if (!here.has(k)) here.set(k, null);
+  const folders = new Set(local.groups.map((g) => g.id));
+  const moves: [string, string | null][] = [];
+  for (const [key, to] of there) {
+    const item = parseItemKey(key);
+    if (!item || !known.has(item.id)) continue;
+    if (to !== null && !folders.has(to)) continue;
+    const from = here.get(key);
+    if (from === to || (to === null && from === undefined)) continue;
+    moves.push([key, to]);
+  }
+  if (moves.length === 0) return null;
+  const moved = new Set(moves.map(([key]) => key));
+  const groups = local.groups.map((g) => {
+    const items = g.items.filter((k) => !moved.has(k));
+    for (const [key, to] of moves) if (to === g.id) items.push(key);
+    return { ...g, items };
+  });
+  const slots = orderedSlots(local).filter((k) => !moved.has(k));
+  for (const [key, to] of moves) if (to === null) slots.push(key);
+  return settleLeads(applyOrder(groups, slots));
+}
+
 export function uniqueGroupName(groups: Group[], base = "새 그룹"): string {
   const taken = new Set(groups.map((g) => g.name));
   if (!taken.has(base)) return base;

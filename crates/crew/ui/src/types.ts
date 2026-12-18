@@ -132,6 +132,14 @@ export type PlanUsage = {
   groups?: { name: string; window: PlanWindow }[];
 };
 
+/** A bot another bot made for one job (`perms.json`). */
+export type SubBot = {
+  made_by: string;
+  made_at?: number;
+  task?: string | null;
+  idle_min?: number;
+};
+
 export type AgentInfo = {
   id: string;
   name: string;
@@ -153,6 +161,8 @@ export type AgentInfo = {
    * About 40 characters. Gone once that result is in and nothing else is running.
    */
   task?: string | null;
+  /** Another bot made it for one job; the sidebar shows it as a sub bot. */
+  sub?: SubBot | null;
   last_ts?: number;
   /** Unknown command that chats. A terminal stub leaves this unset. */
   headless?: boolean;
