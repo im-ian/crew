@@ -1670,9 +1670,13 @@ pub(super) fn group_add_set(
             anyhow::bail!(say::group_notes_not_written(&err.to_string(), ko));
         }
     }
-    let Some(bot) = new_lead else {
+    let Some(mut bot) = new_lead else {
         return Ok(made);
     };
+    // Its first turn waits until it leads the group, and is the onboarding
+    // rather than the usual "what should I take on".
+    let onboard = !bot.quiet;
+    bot.quiet = true;
     let id = match make_bot_in(bot, &made.id, ko) {
         Ok(id) => id,
         Err(why) => {
@@ -1688,12 +1692,26 @@ pub(super) fn group_add_set(
         g.lead = Some(id.clone());
         Ok(g.clone())
     });
-    set.inspect_err(|_| {
+    let set = set.inspect_err(|_| {
         if let Err(gone) = remove_agent(&id) {
             eprintln!("[crew] {id} not taken back: {gone:#}");
         }
         undo();
-    })
+    })?;
+    if onboard {
+        onboard_lead(&id, &set);
+    }
+    Ok(set)
+}
+
+/// The first turn of the lead made with `group`: it greets, reads the
+/// group's folder without touching it and helps the user build the team.
+/// Once, here: a lead made or chosen later, a restart or a restored chat
+/// gets no onboarding.
+fn onboard_lead(id: &str, group: &SidebarGroup) {
+    let folder = crate::config::ProjectFolder::look(group.path.as_deref());
+    let note = crate::config::lead_onboarding_ask(&group.name, &folder, crate::paths::locale() == "en");
+    ask_once(id, &note);
 }
 
 /// A bot the user makes to lead a group, as it will be made: its id (one

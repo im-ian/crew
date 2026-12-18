@@ -18630,6 +18630,106 @@ exec sleep 1"#,
         });
     }
 
+    /// Only the lead made with its group onboards the team, once, after it
+    /// leads (the group's folder read as a project, or a group with nothing
+    /// to read asked what to make). A lead made later in the group settings
+    /// gets the usual first turn, and a bot made lead gets none; either sits
+    /// first in its group.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_lead_made_with_its_group_onboards() {
+        use crate::protocol::NewBot;
+        use std::os::unix::fs::PermissionsExt;
+        paths::testing::with_home("lead-onboard", || {
+            paths::write_notifications_enabled(false);
+            let home = paths::home_dir();
+            let calls = home.join("calls");
+            let bin = home.join("oneshot");
+            fs::write(
+                &bin,
+                format!(
+                    "#!/bin/sh\nfor a; do last=$a; done\nprintf '%s\\n<<end>>\\n' \"$last\" >> '{}'\necho 네\n",
+                    calls.display()
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+            let bot = |name: &str| NewBot {
+                name: name.into(),
+                cmd: vec![bin.display().to_string()],
+                headless: true,
+                ..NewBot::default()
+            };
+            let turns = || fs::read_to_string(&calls).unwrap_or_default();
+            let count = |words: &str| turns().split("<<end>>").filter(|t| t.contains(words)).count();
+            let project = home.join("app-launch");
+            fs::create_dir_all(&project).unwrap();
+            fs::write(project.join("README.md"), "# moa-app").unwrap();
+
+            let g = manage::group_add_set(
+                "앱 출시",
+                &[],
+                Some(project.display().to_string()),
+                None,
+                Some(bot("앱 출시 대표")),
+                manage::GroupSetup::default(),
+            )
+            .unwrap();
+            let lead = g.lead.clone().unwrap();
+            eventually(Duration::from_secs(5), "the new lead never onboarded", || {
+                count("lead of the new group '앱 출시'") == 1
+            });
+            wait_idle(&lead);
+            let first = turns();
+            assert!(first.contains(&format!("그룹 작업 폴더({})를 살펴봤어요.", project.display())), "{first}");
+            assert!(first.contains("crew team propose"), "{first}");
+            assert!(!first.contains("just created"), "not the usual first turn: {first}");
+
+            // A group with nothing to read asks what to make.
+            let bare = manage::group_add_set("빈 그룹", &[], None, None, Some(bot("빈 대표")), manage::GroupSetup::default()).unwrap();
+            let bare_lead = bare.lead.clone().unwrap();
+            eventually(Duration::from_secs(5), "the bare lead never onboarded", || {
+                count("lead of the new group '빈 그룹'") == 1
+            });
+            wait_idle(&bare_lead);
+            assert!(count("이 그룹에서 무엇을 만들까요?") >= 1);
+            let bare_turn: String = turns().split("<<end>>").find(|t| t.contains("'빈 그룹'")).unwrap().to_string();
+            assert!(bare_turn.contains("이 그룹에는 아직 작업 폴더가 없어서"), "{bare_turn}");
+            assert!(!bare_turn.contains("이 프로젝트가 맞나요?"), "{bare_turn}");
+
+            // A lead made later, in the group settings: the usual first turn.
+            let later = match manage::set_group_lead(&g.id, None, Some(bot("새 대표"))).remove(0) {
+                Event::Group { group } => group,
+                other => panic!("not a group: {other:?}"),
+            };
+            let new_lead = later.lead.clone().unwrap();
+            assert_eq!(later.items.first().map(String::as_str), Some(format!("agent:{new_lead}").as_str()), "the new lead sits first");
+            eventually(Duration::from_secs(5), "the later lead never asked", || count("just created") == 1);
+            wait_idle(&new_lead);
+
+            // A bot made lead: no turn at all, and it sits first again.
+            let before = turns();
+            let back = match manage::set_group_lead(&g.id, Some(lead.clone()), None).remove(0) {
+                Event::Group { group } => group,
+                other => panic!("not a group: {other:?}"),
+            };
+            assert_eq!(back.items.first().map(String::as_str), Some(format!("agent:{lead}").as_str()));
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(turns(), before, "a bot made lead ran a turn");
+            // None leaves the order as it is.
+            let none = match manage::set_group_lead(&g.id, None, None).remove(0) {
+                Event::Group { group } => group,
+                other => panic!("not a group: {other:?}"),
+            };
+            assert_eq!(none.items, back.items);
+            // The onboarding ran once for each lead made with its group.
+            assert_eq!(count("lead of the new group"), 2);
+            for id in [&lead, &bare_lead, &new_lead] {
+                remove_agent(id).unwrap();
+            }
+        });
+    }
+
     /// "What should I work on?" matches the old allow/deny markers. That
     /// sentence is a normal reply on a new bot and on an ordinary turn.
     #[test]
