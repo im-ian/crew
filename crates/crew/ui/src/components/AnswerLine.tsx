@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { useT } from "../LocaleContext";
 import { answerLineTitle } from "../choiceView";
 import type { ChatMessage, ChoiceCard } from "../types";
-import { Modal } from "./Modal";
+import { BottomSheet } from "./BottomSheet";
 
 /** What a line names its card by: the card's title, else its first question. */
 export function answerTitle(card: ChoiceCard | null | undefined, text: string): string {
@@ -50,14 +50,14 @@ export function AnswerLine({
         <span className="sent-answer-text">{t("answer.line.done", { title })}</span>
       </button>
       {open ? (
-        <Modal open title={t("answer.modal.title", { title })} onClose={() => setOpen(false)} className="answer-modal">
+        <BottomSheet open title={t("answer.modal.title", { title })} onClose={() => setOpen(false)} className="answer-modal">
           <div className="answer-modal-body">
             {cardView ?? (
               // The card is not in the loaded chat: the line's own words, secrets already masked.
               <div className="answer-modal-a answer-modal-plain">{message.text}</div>
             )}
           </div>
-        </Modal>
+        </BottomSheet>
       ) : null}
     </div>
   );

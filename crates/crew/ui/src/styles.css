@@ -4472,12 +4472,12 @@ button.choice-option.is-on:hover:not(:disabled) {
   cursor: default;
 }
 
-/* The asker's recommendation: a small amber pill after the label. It
-   moves to the next line with the label's last word. */
+/* The asker's recommendation: a small amber pill after the label, a space
+   away. It moves to the next line with the label's last word, then starts
+   at the label's left edge. */
 .choice-rec {
   display: inline-flex;
   align-items: center;
-  margin-left: 6px;
   padding: 1px 7px;
   border-radius: var(--radius-pill);
   font-size: var(--text-xs);
@@ -11994,6 +11994,23 @@ textarea.answer-long {
 .answer-modal-body .choice-stack { margin: 0; width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; }
 .answer-modal-body .choice-card { overflow-wrap: anywhere; }
 .answer-modal-body .choice-card img { max-width: 100%; }
+/* The sheet's own title already names the card. */
+.answer-modal-body .choice-card-title-row { display: none; }
+.answer-modal-body .choice-card-head:not(:has(.choice-about)) { display: none; }
+@media (max-width: 640px), (hover: none) and (max-height: 500px) {
+  /* The sheet is as tall as its card, up to the screen less the top safe
+     area; the card scrolls inside it, so the last option is reachable. */
+  .modal .dialog.answer-modal {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .answer-modal .answer-modal-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: none;
+  }
+}
 .answer-modal-row { display: flex; flex-direction: column; gap: 4px; }
 .answer-modal-q { color: var(--muted); font-size: var(--text-sm); }
 .answer-modal-a { color: var(--ink); white-space: pre-wrap; word-break: break-word; }
