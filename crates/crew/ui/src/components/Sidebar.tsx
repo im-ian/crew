@@ -1218,8 +1218,9 @@ function SidebarView({
             {t(touch ? "sidebar.emptyGroup" : "sidebar.dropHere")}
           </div>
         ) : (
-          // A sub bot sits right under the bot that made it, when that one is here.
-          nestSubs(items).map(({ item, nest }) => row(item, nest))
+          // A sub bot sits right under the bot that made it, when that one is here;
+          // the lead is never one.
+          nestSubs(items, lead).map(({ item, nest }) => row(item, nest))
         )}
       </section>
     );
@@ -1923,7 +1924,10 @@ function ItemRowView({
   const restLine = asleep ? asleepLine(asleep, t) : "";
   const coverNote = covered ? coveredLine(covered, t) : undefined;
   const taskText = (a?.task ?? "").trim();
-  const sub = !remote && !!a?.sub;
+  // A sub bot made the group's lead drops the chip and the indent; Crew
+  // still clears it away when it rests, so that line stays.
+  const clears = !remote && !!a?.sub;
+  const sub = clears && !lead;
   const maker = sub ? agents.find((x) => x.id === a?.sub?.made_by) : undefined;
   const subTitle = sub ? t("sidebar.subOf", { name: maker?.name || a?.sub?.made_by || "" }) : "";
   // While this bot is at the work, the line under the name is that work.
@@ -1965,7 +1969,7 @@ function ItemRowView({
     />
   );
   // For the folded rail's label: the row itself keeps it current (ClearLine).
-  const clearMin = sub && !restLine && !onTask ? minutesToClear(a?.clears_at, Date.now()) : null;
+  const clearMin = clears && !restLine && !onTask ? minutesToClear(a?.clears_at, Date.now()) : null;
   const clearText =
     clearMin === null ? "" : clearMin ? t("sidebar.subClears", { n: clearMin }) : t("sidebar.subClearsSoon");
   const repLabel = represents.length
@@ -2045,7 +2049,7 @@ function ItemRowView({
             <ListTodo size={12} />
             <span>{taskText}</span>
           </div>
-        ) : sub && a?.clears_at ? (
+        ) : clears && a?.clears_at ? (
           <ClearLine at={a.clears_at} />
         ) : item.preview ? (
           <div className="agent-preview" title={coverNote}>

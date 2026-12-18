@@ -61,7 +61,7 @@ export function LeadGroupPane({
       <div className="lead-pane-body">
         {bots.length ? (
           // Sub bots sit under the bot that made it, as in the sidebar.
-          nestSubs(bots.map((bot) => ({ id: bot.id, agent: bot }))).map(({ item, nest }) => (
+          nestSubs(bots.map((bot) => ({ id: bot.id, agent: bot })), leadId).map(({ item, nest }) => (
             <GroupBotRow
               key={item.id}
               bot={item.agent}
@@ -108,7 +108,9 @@ function GroupBotRow({
   const also = alsoWaiting(bot, t);
   const asleep = !!asleepOf(bot);
   const watches = watchCount(bot);
-  const sub = !bot.remote && !!bot.sub;
+  // A sub bot made the lead drops the chip; Crew still clears it away.
+  const clears = !bot.remote && !!bot.sub;
+  const sub = clears && !lead;
   const maker = sub ? agents.find((a) => a.id === bot.sub?.made_by) : undefined;
   const subTitle = sub ? t("sidebar.subOf", { name: maker?.name || bot.sub?.made_by || "" }) : "";
   const ts = bot.last_ts || 0;
@@ -172,7 +174,7 @@ function GroupBotRow({
           <div className="lead-task" title={task}>
             {task}
           </div>
-        ) : sub && !asleep && bot.status === "idle" && bot.clears_at ? (
+        ) : clears && !asleep && bot.status === "idle" && bot.clears_at ? (
           // A resting sub bot says when Crew clears it away, as in the sidebar.
           <ClearLine at={bot.clears_at} />
         ) : (

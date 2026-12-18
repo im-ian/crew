@@ -173,6 +173,8 @@ export function NewGroupModal({ open, onClose, onPickFolder, onCreate }: Props) 
                 title={worktree ? t("common.on") : t("common.off")}
                 onChange={(e) => setWorktree(e.target.checked)}
               />
+            </div>
+            <div className="set-box ng-form">
               <SettingRow label={t("groupSettings.memoryLabel")} htmlFor="new-group-memory" note={t("groupSettings.memoryNote")} wide>
                 <textarea
                   id="new-group-memory"

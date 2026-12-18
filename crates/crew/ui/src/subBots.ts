@@ -9,13 +9,16 @@ export type Nest = "mid" | "last";
  * A group's rows with each sub bot moved right under the bot that made it,
  * in the order the group keeps them. A sub bot whose maker is not among
  * `items` (moved to another group, gone, or filtered out) stays where it is
- * and is not nested.
+ * and is not nested. The group's lead (`lead`) is never nested, even when it
+ * began as a sub bot; Crew keeps it first in the group's order.
  */
 export function nestSubs<T extends { id: string; agent?: AgentInfo }>(
   items: readonly T[],
+  lead?: string | null,
 ): { item: T; nest?: Nest }[] {
   const ids = new Set(items.map((i) => i.id));
   const makerOf = (i: T) => {
+    if (lead && i.id === lead) return null;
     const by = i.agent?.sub?.made_by;
     return by && by !== i.id && ids.has(by) ? by : null;
   };
