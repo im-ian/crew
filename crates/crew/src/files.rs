@@ -546,6 +546,7 @@ mod tests {
 
     /// The menu's Trash and Finder take only a file Crew shows; a link goes as
     /// the link; a file written relative is found under its folder.
+    #[cfg(unix)]
     #[test]
     fn a_files_menu_takes_only_a_file_that_may_be_shown() {
         use crate::web::FileState;

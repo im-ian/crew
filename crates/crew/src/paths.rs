@@ -905,6 +905,7 @@ mod tests {
     use super::*;
 
     /// The Crew home is its owner's alone, even when it was made open.
+    #[cfg(unix)]
     #[test]
     fn the_home_is_open_to_its_owner_only() {
         testing::with_home("home-mode", || {
@@ -965,6 +966,7 @@ mod tests {
     }
 
     /// A planted symlink is left alone. The bytes go to a new 0600 file.
+    #[cfg(unix)]
     #[test]
     fn a_private_write_does_not_follow_a_symlink() {
         use std::os::unix::fs::{PermissionsExt, symlink};
@@ -991,6 +993,7 @@ mod tests {
 
     /// The whole orphan check rests on this telling one socket from the next
     /// at the same path — a comparison on the path alone would never fire.
+    #[cfg(unix)]
     #[test]
     fn a_rebound_socket_is_a_different_socket() {
         testing::with_home("ident", || {
@@ -1263,6 +1266,7 @@ mod tests {
             .expect("child")
     }
 
+    #[cfg(unix)]
     #[test]
     fn wait_for_socket_sees_a_listener() {
         testing::with_home("sock-wait", || {

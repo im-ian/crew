@@ -558,11 +558,13 @@ mod tests {
     /// In a Crew home of its own, held for the whole login: the pty starts
     /// in the Crew home, and another test that points `CREW_HOME` elsewhere
     /// and deletes it would leave the login no folder to start in.
+    #[cfg(unix)]
     #[test]
     fn a_login_runs_in_a_pty_and_ends_on_its_exit() {
         crate::paths::testing::with_home("login", a_login_runs_in_a_pty);
     }
 
+    #[cfg(unix)]
     fn a_login_runs_in_a_pty() {
         let program = "test-login-sh";
         forget(program);

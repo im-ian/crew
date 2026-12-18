@@ -978,6 +978,7 @@ pub(crate) fn dir_size(dir: &Path) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::io::AsRawFd;
 
     fn git(dir: &Path, args: &[&str]) {
@@ -1503,6 +1504,7 @@ mod tests {
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn sweep_leaves_a_target_cargo_has_locked() {
         paths::testing::with_home("wt-lock", || {
@@ -1535,6 +1537,7 @@ mod tests {
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn sweep_does_not_follow_a_linked_target() {
         paths::testing::with_home("wt-link", || {
@@ -1590,6 +1593,7 @@ mod tests {
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn sweep_drops_a_stale_shared_cache_unless_a_worktree_still_points_at_it() {
         paths::testing::with_home("wt-shared-busy", || {
@@ -1645,6 +1649,7 @@ mod tests {
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_worktree_keeps_its_own_target() {
         if Command::new("git").arg("--version").output().is_err() {
@@ -1881,6 +1886,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn sweep_drops_an_idle_private_target_and_an_idle_shared_link() {
         paths::testing::with_home("wt-escape", || {

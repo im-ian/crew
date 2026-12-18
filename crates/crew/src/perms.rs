@@ -1258,6 +1258,7 @@ mod tests {
         assert!(room_to_create("me", Some("g1"), &[], &groups, Some(now - CREATE_GAP_MS), now, true).is_ok());
     }
 
+    #[cfg(unix)]
     #[test]
     fn caps_hold_model_effort_and_folder_to_the_maker() {
         let dir = std::env::temp_dir().join(format!("crew-caps-{}", std::process::id()));

@@ -420,6 +420,7 @@ mod tests {
         assert!(copy_name(Path::new("/tmp/.x/r.mov"), t, 1, Media::Video(Video::Mov)).ends_with(".mov"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn copies_a_hidden_picture_once_and_again_when_it_changes() {
         crate::paths::testing::with_home("hm-copy", || {
@@ -458,6 +459,7 @@ mod tests {
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_path_no_hidden_folder_is_in_is_shown_where_it_is() {
         crate::paths::testing::with_home("hm-plain", || {
@@ -492,6 +494,7 @@ mod tests {
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn refuses_a_sensitive_folder_and_a_link_into_one() {
         crate::paths::testing::with_home("hm-keys", || {

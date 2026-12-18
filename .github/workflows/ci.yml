@@ -115,3 +115,8 @@ jobs:
 
       - name: App build
         run: cargo build --locked -p crew --bins
+
+      # The tests that need a Unix socket, a pty or a shell are gated with
+      # #[cfg(unix)] for now, so this only checks that the rest compile.
+      - name: Test build
+        run: cargo test --locked -p crew --no-run

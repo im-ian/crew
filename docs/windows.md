@@ -34,3 +34,9 @@ rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc   # 처음 한 
 - 유닉스 전용 호출(`std::os::unix`, `libc::kill`, `flock` 같은 것)은 호출하는 곳에 쓰지 말고 `sys` 모듈에 함수를 만들어요.
 - 일을 마치면 위 스크립트로 두 타깃이 컴파일되는지 봐요.
 - 윈도우 앱 설정은 `crates/crew/tauri.windows.conf.json`에 있어요(맥 설정을 덮어씀).
+
+## 테스트
+
+유닉스 소켓·pty·셸 스크립트·`libc`에 기대는 테스트는 `#[cfg(unix)]`로 맥·리눅스에서만 돌아요. 윈도우에서는 테스트가 컴파일되는지만 CI가 봐요(`cargo test --no-run`).
+데몬이 윈도우에서 돌게 되면, 이 표시를 하나씩 풀고 `sys`를 거치게 바꿔요.
+`./scripts/windows-check.sh x86_64-pc-windows-msvc --tests`로 맥에서도 같은 컴파일을 볼 수 있어요.

@@ -13,8 +13,8 @@ root=$(git rev-parse --show-toplevel)
 stubs=$(mktemp -d)
 trap 'rm -rf "$stubs"' EXIT
 
-# C 컴파일러: -o 또는 -Fo 로 받은 출력 파일을 빈 파일로 만든다.
-cat >"$stubs/cc" <<'SH'
+# C 컴파일러(이름이 cc 면 맥의 링커까지 가로채므로 stub-cc 로 둔다): -o 또는 -Fo 로 받은 출력 파일을 빈 파일로 만든다.
+cat >"$stubs/stub-cc" <<'SH'
 #!/bin/sh
 prev=""
 for a in "$@"; do
@@ -43,9 +43,9 @@ for a in "$@"; do
 done
 exit 0
 SH
-chmod +x "$stubs/cc" "$stubs/ar" "$stubs/llvm-rc"
+chmod +x "$stubs/stub-cc" "$stubs/ar" "$stubs/llvm-rc"
 # ARM64용 ring 은 컴파일러 이름을 clang 으로 직접 부른다.
-cp "$stubs/cc" "$stubs/clang"
+cp "$stubs/stub-cc" "$stubs/clang"
 cp "$stubs/ar" "$stubs/llvm-lib"
 cp "$stubs/ar" "$stubs/llvm-ar"
 
@@ -54,5 +54,5 @@ cd "$root"
 # sccache 같은 rustc 래퍼는 흉내 컴파일러를 못 알아본다.
 export RUSTC_WRAPPER=
 export PATH="$stubs:$PATH"
-export "CC_$key=$stubs/cc" "AR_$key=$stubs/ar"
+export "CC_$key=$stubs/stub-cc" "AR_$key=$stubs/ar"
 exec cargo check -p crew --target "$target" "${@:2}"

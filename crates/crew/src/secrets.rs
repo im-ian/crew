@@ -1613,6 +1613,7 @@ pub(crate) mod tests {
 
     /// Kept: in `secrets.enc`, no plaintext anywhere, back after a restart.
     /// A Keychain copy is an extra, readable in Keychain Access by its label.
+    #[cfg(unix)]
     #[test]
     fn kept_secrets_come_back_after_a_restart() {
         let (dir, files) = temp_files(line!());
