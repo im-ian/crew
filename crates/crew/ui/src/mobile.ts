@@ -317,21 +317,174 @@ export function watchViewport(
 
 /** From this far in from the left edge, a swipe right opens the rail. */
 export const EDGE_PX = 24;
-/** How far a finger has to travel before a swipe counts. */
-export const SWIPE_PX = 56;
+/** A finger that moves this far has picked a direction: sideways or a scroll. */
+export const AXIS_PX = 8;
+/** A release faster than this (px per ms) goes the way it was moving, however far it got. */
+export const FLING_PX_MS = 0.35;
+
+/** Which way a moved finger is going, once it is past `AXIS_PX`. */
+export function dragAxis(dx: number, dy: number): "x" | "y" | null {
+  if (Math.hypot(dx, dy) < AXIS_PX) return null;
+  return Math.abs(dx) > Math.abs(dy) ? "x" : "y";
+}
 
 /**
- * Whether a finished swipe moves the drawer: `open` began at the left edge
- * with the rail shut, `close` began on the open rail. A swipe that went more
- * up or down than sideways is a scroll, not a swipe.
+ * How open the rail is while a finger drags it, 0 shut to 1 open. `open`
+ * starts shut at the left edge, `close` starts open on the rail.
  */
-export function railSwipe(
-  kind: "open" | "close",
-  dx: number,
-  dy: number,
-): boolean {
-  if (Math.abs(dy) > Math.abs(dx)) return false;
-  return kind === "open" ? dx >= SWIPE_PX : dx <= -SWIPE_PX;
+export function railDragOpen(kind: "open" | "close", dx: number, width: number): number {
+  const p = (kind === "open" ? 0 : 1) + dx / Math.max(1, width);
+  return Math.min(1, Math.max(0, p));
+}
+
+/**
+ * Where the rail goes when the finger lets go: a quick flick goes its way;
+ * otherwise it stays open when it was past half.
+ */
+export function railSettle(open: number, velocity: number): boolean {
+  if (velocity >= FLING_PX_MS) return true;
+  if (velocity <= -FLING_PX_MS) return false;
+  return open >= 0.5;
+}
+
+/**
+ * Where a rail swipe may not start: the panels and sheets over the chat, and
+ * anything that marks itself `data-no-rail-swipe` (its own sideways gesture).
+ */
+export const RAIL_SWIPE_SKIP = ".peek-room, [data-no-rail-swipe], input[type='range']";
+
+/**
+ * Whether a sideways drag that starts on `el` belongs to something that
+ * scrolls sideways: a code block, a table, the chips, the settings tabs. It
+ * does while that box can still scroll the way the finger goes (`dir` 1 is
+ * right, -1 left); at its end the drag moves the rail.
+ */
+export function canScrollToward(el: Element | null, dir: 1 | -1, stop: Element | null): boolean {
+  for (let n = el; n && n !== stop; n = n.parentElement) {
+    if (!(n instanceof HTMLElement) || n.scrollWidth <= n.clientWidth + 1) continue;
+    const x = getComputedStyle(n).overflowX;
+    if (x !== "auto" && x !== "scroll") continue;
+    // A drag right shows what is to the left, and the other way round.
+    if (dir === 1 ? n.scrollLeft > 0 : n.scrollLeft + n.clientWidth < n.scrollWidth - 1) return true;
+  }
+  return false;
+}
+
+type RailDrag = {
+  /** The page's `.app`; its rail is `> aside`, its shade `> .rail-scrim`. */
+  app: () => HTMLElement | null;
+  isOpen: () => boolean;
+  setOpen: (open: boolean) => void;
+  /** Something sits over the chat (a dialog, a sheet, a picture): no swipe. */
+  covered?: () => boolean;
+};
+
+/**
+ * The phone's rail follows a finger: a drag right from the left edge pulls
+ * it out, a drag left on the open rail or its shade pushes it back. Letting
+ * go past half, or with a flick, finishes the move; otherwise it slides back.
+ * A drag that goes up or down first is a scroll and is left alone.
+ */
+export function installRailDrag({ app, isOpen, setOpen, covered }: RailDrag, doc: Document = document): () => void {
+  let d: {
+    kind: "open" | "close";
+    x: number;
+    y: number;
+    axis: "x" | "y" | null;
+    width: number;
+    open: number;
+    last: { x: number; t: number };
+    prev: { x: number; t: number };
+  } | null = null;
+  const parts = () => {
+    const root = app();
+    return {
+      root,
+      rail: root?.querySelector<HTMLElement>(":scope > aside") ?? null,
+      scrim: root?.querySelector<HTMLElement>(":scope > .rail-scrim") ?? null,
+    };
+  };
+  const paint = (open: number) => {
+    const { root, rail, scrim } = parts();
+    if (!root || !rail) return;
+    root.classList.add("rail-dragging");
+    rail.style.transform = `translateX(${(open - 1) * 102}%)`;
+    if (scrim) scrim.style.opacity = String(open);
+  };
+  const release = (open: boolean | null) => {
+    const { root, rail, scrim } = parts();
+    if (root && open !== null) root.classList.toggle("rail-open", open);
+    rail?.style.removeProperty("transform");
+    scrim?.style.removeProperty("opacity");
+    root?.classList.remove("rail-dragging");
+  };
+  const onStart = (e: TouchEvent) => {
+    d = null;
+    const t = e.touches[0];
+    if (!t || e.touches.length !== 1 || covered?.()) return;
+    const { root, rail } = parts();
+    if (!root || !rail || !(e.target instanceof Element)) return;
+    if (e.target.closest(RAIL_SWIPE_SKIP)) return;
+    const open = isOpen();
+    let kind: "open" | "close";
+    if (open && (rail.contains(e.target) || e.target.closest(".rail-scrim"))) kind = "close";
+    else if (!open && t.clientX <= EDGE_PX && root.contains(e.target)) kind = "open";
+    else return;
+    const now = { x: t.clientX, t: e.timeStamp };
+    d = { kind, x: t.clientX, y: t.clientY, axis: null, width: rail.offsetWidth, open: open ? 1 : 0, last: now, prev: now };
+  };
+  const onMove = (e: TouchEvent) => {
+    const t = e.touches[0];
+    if (!d || !t) return;
+    const dx = t.clientX - d.x;
+    const dy = t.clientY - d.y;
+    if (d.axis === null) {
+      d.axis = dragAxis(dx, dy);
+      if (d.axis === null) return;
+      const dir = dx >= 0 ? 1 : -1;
+      // Up or down is a scroll; the wrong way, or a box that scrolls that way, is not ours.
+      if (
+        d.axis === "y" ||
+        (d.kind === "open" ? dx <= 0 : dx >= 0) ||
+        (e.target instanceof Element && canScrollToward(e.target, dir, parts().root))
+      ) {
+        d = null;
+        return;
+      }
+    }
+    if (e.cancelable) e.preventDefault();
+    d.prev = d.last;
+    d.last = { x: t.clientX, t: e.timeStamp };
+    d.open = railDragOpen(d.kind, dx, d.width);
+    paint(d.open);
+  };
+  const onEnd = (e: TouchEvent) => {
+    const drag = d;
+    d = null;
+    if (!drag || drag.axis !== "x") return;
+    const t = e.changedTouches[0];
+    const x = t ? t.clientX : drag.last.x;
+    const from = t && e.timeStamp - drag.last.t > 4 ? drag.last : drag.prev;
+    const v = (x - from.x) / Math.max(1, e.timeStamp - from.t);
+    const open = railSettle(drag.open, v);
+    release(open);
+    if (open !== isOpen()) setOpen(open);
+  };
+  const onCancel = () => {
+    const drag = d;
+    d = null;
+    if (drag?.axis === "x") release(null);
+  };
+  doc.addEventListener("touchstart", onStart, { passive: true });
+  doc.addEventListener("touchmove", onMove, { passive: false });
+  doc.addEventListener("touchend", onEnd, { passive: true });
+  doc.addEventListener("touchcancel", onCancel, { passive: true });
+  return () => {
+    doc.removeEventListener("touchstart", onStart);
+    doc.removeEventListener("touchmove", onMove);
+    doc.removeEventListener("touchend", onEnd);
+    doc.removeEventListener("touchcancel", onCancel);
+  };
 }
 
 export const LONG_PRESS_MS = 480;
