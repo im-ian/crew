@@ -1398,7 +1398,7 @@ fn run() -> anyhow::Result<()> {
         Some(Cmd::Group(GroupCmd::List)) => list_groups_cmd(),
         Some(Cmd::Group(GroupCmd::Add { name, bots, folder, lead, new_lead, new })) => {
             let new_lead = new.into_bot(new_lead, name.trim())?;
-            add_group_with(name, bots, folder, lead, new_lead)
+            add_group_with(name, bots, folder, lead, new_lead, session_agent_id().is_some())
         }
         Some(Cmd::Group(GroupCmd::Lead { group, bot, new, new_args })) => group_lead_cmd(group, bot, new, new_args),
         Some(Cmd::Group(GroupCmd::Join { group, bot })) => group_member_cmd(bot, Some(group)),
@@ -2835,18 +2835,20 @@ fn group_memory_cmd(group: Option<String>, cmd: GroupMemoryCmd) -> anyhow::Resul
 
 #[cfg(test)]
 fn add_group_cmd(name: String, bots: Vec<String>) -> anyhow::Result<()> {
-    add_group_with(name, bots, None, None, None)
+    add_group_with(name, bots, None, None, None, false)
 }
 
 /// `crew group add`: the daemon makes it, so a bot's call is checked as any
 /// other request about bots is. With no daemon, it is written here, and a
-/// new lead waits for the daemon.
+/// new lead waits for the daemon. `as_bot`: a bot runs it, which the daemon
+/// refuses, so it is not written past the daemon either.
 fn add_group_with(
     name: String,
     bots: Vec<String>,
     folder: Option<String>,
     lead: Option<String>,
     new_lead: Option<NewBot>,
+    as_bot: bool,
 ) -> anyhow::Result<()> {
     let name = name.trim();
     if name.is_empty() {
@@ -2891,6 +2893,9 @@ fn add_group_with(
             Event::Error { message } => anyhow::bail!(message),
             _ => anyhow::bail!("unexpected daemon response"),
         };
+    }
+    if as_bot {
+        anyhow::bail!("Crew is not running, and a bot cannot make groups. Ask the user to make the group in the Crew window.");
     }
     if new_lead.is_some() {
         anyhow::bail!("Crew makes the new lead while it runs, and it is not running. Start it with crew daemon, then run this again.");
@@ -4093,12 +4098,15 @@ mod tests {
             assert!(add_group_cmd("  ".into(), vec![]).is_err());
             // With no daemon a lead that is here, and a folder, are written too;
             // a new lead waits for the daemon.
-            add_group_with("리드".into(), vec![], Some(" ~/w ".into()), Some("review".into()), None).unwrap();
+            add_group_with("리드".into(), vec![], Some(" ~/w ".into()), Some("review".into()), None, false).unwrap();
+            // A bot's call waits for the daemon, which refuses it.
+            assert!(add_group_with("봇".into(), vec![], None, Some("review".into()), None, true).is_err());
+            assert!(!groups::load().unwrap().iter().any(|g| g.name == "봇"));
             let led = groups::load().unwrap().into_iter().find(|g| g.name == "리드").unwrap();
             assert_eq!((led.lead.as_deref(), led.path.as_deref()), (Some("review"), Some("~/w")));
             assert_eq!(led.items, vec!["agent:review".to_string()]);
             let bot = NewBot { name: "대표".into(), cmd: vec!["claude".into()], ..NewBot::default() };
-            assert!(add_group_with("새".into(), vec![], None, None, Some(bot)).is_err());
+            assert!(add_group_with("새".into(), vec![], None, None, Some(bot), false).is_err());
             assert!(!groups::load().unwrap().iter().any(|g| g.name == "새"));
         });
     }

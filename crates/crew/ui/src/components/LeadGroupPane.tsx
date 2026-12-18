@@ -108,7 +108,8 @@ function GroupBotRow({
   const also = alsoWaiting(bot, t);
   const asleep = !!asleepOf(bot);
   const watches = watchCount(bot);
-  // A sub bot made the lead drops the chip; Crew still clears it away.
+  // A sub bot made the lead drops the chip; Crew makes it a plain bot as it
+  // leads, so the rest goes with the next list.
   const clears = !bot.remote && !!bot.sub;
   const sub = clears && !lead;
   const maker = sub ? agents.find((a) => a.id === bot.sub?.made_by) : undefined;

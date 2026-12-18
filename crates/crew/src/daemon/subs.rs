@@ -140,6 +140,29 @@ pub(super) fn forget_track(id: &str) {
     }
 }
 
+/// `id` is a sub bot no more (the user kept it, or made it a group's lead):
+/// the ticker forgets it, and a maker already told that it goes hears that
+/// it stays, in a line that starts no turn. `sub` is the line it had.
+pub(super) fn no_longer_sub(id: &str, sub: &Sub) {
+    let warned = tracks()
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(id))
+        .is_some_and(|t| t.warned.is_some());
+    if warned && !sub.maker_gone && known_agent(&sub.made_by) && !is_closing(&sub.made_by) {
+        crate::transcript::push_crew_note(&sub.made_by, &stays_words(id, paths::locale() == "ko"));
+    }
+}
+
+pub(super) fn stays_words(id: &str, ko: bool) -> String {
+    let name = quoted(id);
+    if ko {
+        format!("{name} 봇은 이제 서브 봇이 아니어서 지우지 않아요.")
+    } else {
+        format!("{name} ({id}) is no longer a sub bot, so Crew does not remove it.")
+    }
+}
+
 /// When sub bot `id` goes, for the bot list.
 pub(super) fn clears_at(id: &str) -> Option<u64> {
     tracks().lock().ok()?.get(id)?.clears_at
@@ -233,7 +256,14 @@ pub(super) fn tick_at(now: u64) {
     }
     let groups = crate::groups::load().unwrap_or_default();
     for (id, sub) in subs {
-        let kept = perms::is_lead(&groups, &id) || crate::remote::is_rep(&id);
+        // A lead is no sub bot: one made lead another way than
+        // `set_group_lead` (while Crew was off, or by an older Crew) is let
+        // go here.
+        if perms::is_lead(&groups, &id) {
+            manage::sub_leads(&id);
+            continue;
+        }
+        let kept = crate::remote::is_rep(&id);
         let maker_here = known_agent(&sub.made_by);
         let mut track = tracks()
             .lock()
@@ -272,8 +302,22 @@ pub(super) fn tick_at(now: u64) {
         match due_now {
             Due::Keep => {}
             Due::Warn { why, due_at } => {
+                // Told only if it is still this sub bot once nothing else
+                // runs: one kept, made lead or handed on since the look above
+                // is not. Written down before the lock goes, so a keep or a
+                // lead that comes next tells the maker it stays.
+                let _one = manage::run_lock().lock().unwrap_or_else(|e| e.into_inner());
+                let still = perms::sub_of(&perms::load(), &id)
+                    .is_some_and(|now| same_line(now, &sub))
+                    && !crate::groups::load().is_ok_and(|gs| perms::is_lead(&gs, &id));
+                if !still {
+                    continue;
+                }
                 warn_maker(&id, &sub, why);
                 track.warned = Some(Warned { due_at, at: now });
+                if let Ok(mut map) = tracks().lock() {
+                    map.insert(id.clone(), track);
+                }
             }
             Due::Remove(_) if now < track.retry_at => {}
             Due::Remove(why) => {
@@ -388,6 +432,12 @@ fn warn_maker(id: &str, sub: &Sub, why: Why) {
     }
 }
 
+/// The line a look read still says the same maker, rest and maker-gone.
+fn same_line(now: &Sub, read: &Sub) -> bool {
+    (now.made_by.as_str(), now.idle_min, now.maker_gone)
+        == (read.made_by.as_str(), read.idle_min, read.maker_gone)
+}
+
 /// Sub bot `id` goes now, when it is still not busy once nothing more can
 /// come to it, and, with `seen`, nothing came into its chat since then.
 /// `false`: it stays. `sub` is its line as the tick read it.
@@ -410,7 +460,8 @@ pub(super) fn retire(
     if !known_agent(id) {
         return Ok(true);
     }
-    // The user kept it while this tick looked: it is a bot like any other now.
+    // The user kept it or made it a lead while this tick looked: it is a bot
+    // like any other now.
     let book = perms::load();
     let Some(now) = perms::sub_of(&book, id) else {
         unmark_and_pump(closing);
@@ -418,8 +469,7 @@ pub(super) fn retire(
     };
     // Its lead was handed on while this tick looked: the next tick judges it
     // by its new maker's rest.
-    let same = |s: &Sub| (s.made_by.as_str(), s.idle_min, s.maker_gone) == (now.made_by.as_str(), now.idle_min, now.maker_gone);
-    if sub.as_ref().is_some_and(|read| !same(read)) {
+    if sub.as_ref().is_some_and(|read| !same_line(read, now)) {
         unmark_and_pump(closing);
         return Ok(false);
     }

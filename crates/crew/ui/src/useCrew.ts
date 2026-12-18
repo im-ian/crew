@@ -852,11 +852,14 @@ export function useCrew() {
         makingKeys.current.add(key);
         made = { ...newLead, id };
       }
+      // A sub bot made lead is a plain bot from now: its chip and clean-up
+      // line go with a fresh list, not the next poll.
+      const wasSub = !!lead && !!agentsRef.current.find((a) => a.id === lead)?.sub;
       const group = await api.setGroupLead(groupId, lead, made);
       // Changed. Showing it may fail and is caught up by the next poll; it
       // must not read as a failure that invites making a lead again.
       try {
-        if (made) await refreshList();
+        if (made || wasSub) await refreshList();
         if (key) makingKeys.current.delete(key);
         key = null;
         await syncGroups();
