@@ -244,6 +244,78 @@ describe("the group settings' lead", () => {
     expect(document.querySelector(".lead-pick-hit")?.textContent).toContain("디자이너");
   });
 
+  it("does not undo a lead handed on elsewhere while the dialog was open", async () => {
+    const { onSetLead, onSave } = open();
+    // The 2 s poll brings the lead a bot handed on (`crew group lead mine sun`).
+    act(() =>
+      root?.render(
+        <GroupSettingsModal
+          open
+          group={{ ...group, lead: "sun" }}
+          agents={agents}
+          onClose={() => {}}
+          onPickFolder={async () => null}
+          onLoad={async () => ""}
+          onSave={onSave}
+          onSetLead={onSetLead}
+        />,
+      ),
+    );
+    await act(async () => button("저장").click());
+    await tick();
+    expect(onSetLead).not.toHaveBeenCalled();
+    expect(onSave).toHaveBeenCalledOnce();
+  });
+
+  it("keeps itself open while it saves: Cancel waits and the host hears it is busy", async () => {
+    let finish: (v: string | null) => void = () => {};
+    const onSetLead = vi.fn<SetLead>(() => new Promise((r) => (finish = r)));
+    const onBusy = vi.fn();
+    mount(
+      <GroupSettingsModal
+        open
+        group={group}
+        agents={agents}
+        onClose={() => {}}
+        onPickFolder={async () => null}
+        onLoad={async () => ""}
+        onSave={async () => true}
+        onSetLead={onSetLead}
+        onBusy={onBusy}
+      />,
+    );
+    openList();
+    choose("디자이너");
+    await act(async () => button("저장").click());
+    expect(button("취소").disabled).toBe(true);
+    expect(onBusy).toHaveBeenLastCalledWith(true);
+    await act(async () => finish("des"));
+    await tick();
+    expect(onBusy).toHaveBeenLastCalledWith(false);
+  });
+
+  it("says what leaving no lead does to the sub bots", () => {
+    open();
+    openList();
+    choose("대표 없이 두기");
+    expect(document.body.textContent).toContain(translate("ko", "groupSettings.leadNoneNote"));
+    expect(document.body.textContent).not.toContain(translate("ko", "groupSettings.leadNote"));
+  });
+
+  it("names the field by its section and tells a screen reader which row the keys are on", () => {
+    open();
+    const hit = document.querySelector(".lead-pick-hit") as HTMLButtonElement;
+    expect(hit.getAttribute("aria-labelledby")).toBe("group-lead-title group-lead");
+    expect(document.getElementById("group-lead-title")?.textContent).toBe("대표 봇");
+    act(() => hit.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
+    const list = document.querySelector('[role="listbox"]')!;
+    expect(hit.getAttribute("aria-controls")).toBe(list.id);
+    const active = document.getElementById(hit.getAttribute("aria-activedescendant") ?? "");
+    expect(active?.getAttribute("role")).toBe("option");
+    expect(active?.textContent).toContain("앱 출시 대표");
+    expect(list.querySelector('[role="separator"]')).toBeNull();
+  });
+
   it("asks for nothing when there was no lead and none is picked", () => {
     expect(leadChange({ kind: "none" }, null)).toBeNull();
     expect(leadChange({ kind: "none" }, "a")).toEqual({ lead: null, make: false });

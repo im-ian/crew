@@ -165,6 +165,20 @@ describe("the New group dialog", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  it("puts the lead first on a phone, on screen and in the reading order", () => {
+    phone.on = true;
+    open();
+    const boxes = [...document.querySelectorAll(".ng-cols > section")].map((x) => x.className);
+    expect(boxes[0]).toContain("ng-lead");
+    expect(boxes[1]).toContain("ng-group");
+  });
+
+  it("keeps the group first on a computer", () => {
+    open();
+    const boxes = [...document.querySelectorAll(".ng-cols > section")].map((x) => x.className);
+    expect(boxes[0]).toContain("ng-group");
+  });
+
   it("opens the popover on a phone tap too", async () => {
     phone.on = true;
     open();

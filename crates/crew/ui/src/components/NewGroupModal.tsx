@@ -5,6 +5,7 @@ import type { TFn } from "../i18n";
 import { LoaderCircle } from "../icons";
 import { type LeadDraft, blankLead, leadName, leadReady, newLeadInput } from "../leadBot";
 import { useT } from "../LocaleContext";
+import { useMobile } from "../mobile";
 import { SettingRow, SettingSwitch } from "./Field";
 import { FolderPick } from "./FolderPick";
 import { HelpTip } from "./HelpTip";
@@ -39,12 +40,13 @@ type Props = {
  */
 export function NewGroupModal({ open, onClose, onPickFolder, onCreate }: Props) {
   const t = useT();
+  const mobile = useMobile();
   const [name, setName] = useState("");
   const [path, setPath] = useState("");
   const [memory, setMemory] = useState("");
   const [worktree, setWorktree] = useState(true);
   const [lead, setLead] = useState<LeadDraft>(blankLead);
-  const [leadError, setLeadError] = useState<string | null>(null);
+  const [leadError, setLeadError] = useState<{ field: "name" | "cmd"; message: string } | null>(null);
   const [making, setMaking] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
@@ -75,7 +77,9 @@ export function NewGroupModal({ open, onClose, onPickFolder, onCreate }: Props) 
     }
     const botName = leadName(lead, group, t).trim();
     if (!leadReady(lead, botName)) {
-      setLeadError(botName ? t("lead.cmdRequired") : t("lead.nameRequired"));
+      setLeadError(
+        botName ? { field: "cmd", message: t("lead.cmdRequired") } : { field: "name", message: t("lead.nameRequired") },
+      );
       if (!botName) leadRef.current?.focus();
       return;
     }
@@ -99,10 +103,39 @@ export function NewGroupModal({ open, onClose, onPickFolder, onCreate }: Props) 
     }
   };
 
+  // A phone shows the lead first, in one column, and reads it first too.
+  const leadBox = (
+    <section className="set-group ng-lead">
+      <div className="set-group-title ng-lead-title">
+        <h5>{t("lead.section")}</h5>
+        <HelpTip label={t("lead.help")} active={open}>
+          {t("lead.helpText")}
+        </HelpTip>
+      </div>
+      <div className="set-box ng-form lead-form">
+        <LeadBotForm
+          draft={lead}
+          onDraft={(change) => {
+            setLead(change);
+            setLeadError(null);
+          }}
+          groupName={name}
+          active={open}
+          idBase="new-group-lead"
+          nameRef={leadRef}
+          nameError={leadError?.field === "name" ? leadError.message : null}
+          cmdError={leadError?.field === "cmd" ? leadError.message : null}
+          onEnter={() => void submit()}
+        />
+      </div>
+    </section>
+  );
+
   return (
     <Modal open={open} title={t("newGroup.title")} onClose={onClose} className="ng-dialog">
       <fieldset className="ng-fieldset" disabled={making}>
         <div className="ng-cols">
+          {mobile ? leadBox : null}
           <section className="set-group ng-group">
             <h5 className="set-group-title">{t("newGroup.groupBox")}</h5>
             <div className="set-box ng-form">
@@ -151,29 +184,7 @@ export function NewGroupModal({ open, onClose, onPickFolder, onCreate }: Props) 
               </SettingRow>
             </div>
           </section>
-          <section className="set-group ng-lead">
-            <div className="set-group-title ng-lead-title">
-              <h5>{t("lead.section")}</h5>
-              <HelpTip label={t("lead.help")} active={open}>
-                {t("lead.helpText")}
-              </HelpTip>
-            </div>
-            <div className="set-box ng-form lead-form">
-              <LeadBotForm
-                draft={lead}
-                onDraft={(change) => {
-                  setLead(change);
-                  setLeadError(null);
-                }}
-                groupName={name}
-                active={open}
-                idBase="new-group-lead"
-                nameRef={leadRef}
-                nameError={leadError}
-                onEnter={() => void submit()}
-              />
-            </div>
-          </section>
+          {mobile ? null : leadBox}
         </div>
       </fieldset>
       <NewGroupFoot

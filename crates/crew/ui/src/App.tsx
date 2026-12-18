@@ -1278,6 +1278,7 @@ export function App() {
         onLoad={crew.loadGroupMemory}
         onSave={crew.saveGroupSettings}
         onSetLead={crew.changeLead}
+        onBusy={crew.setGroupSettingsBusy}
       />
       <ContextMenu
         open={crew.ctx.open}

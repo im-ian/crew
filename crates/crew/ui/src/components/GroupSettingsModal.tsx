@@ -27,6 +27,8 @@ type Props = {
    * none. Resolves to the lead it has now; throws why it did not change.
    */
   onSetLead: (group: string, lead: string | null, newLead: NewLeadInput | null) => Promise<string | null>;
+  /** Saving: the dialog keeps itself open (Escape, the dimmed area) until done. */
+  onBusy?: (busy: boolean) => void;
 };
 
 /** The lead the group has now, as the picker's value. */
@@ -60,6 +62,7 @@ export function GroupSettingsModal({
   onLoad,
   onSave,
   onSetLead,
+  onBusy,
 }: Props) {
   const t = useT();
   const [path, setPath] = useState("");
@@ -67,13 +70,22 @@ export function GroupSettingsModal({
   const [memory, setMemory] = useState("");
   const [choice, setChoice] = useState<LeadChoice>({ kind: "none" });
   const [draft, setDraft] = useState<LeadDraft>(blankLead);
-  const [leadError, setLeadError] = useState<string | null>(null);
+  const [leadError, setLeadError] = useState<{ field: "name" | "cmd"; message: string } | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const edited = useRef(false);
   const leadRef = useRef<HTMLInputElement>(null);
   // The notes as loaded. A bot may add to them while the dialog is open.
   const base = useRef("");
+  // The lead as the dialog found it, or as this dialog last set it. A lead
+  // handed on elsewhere meanwhile is not undone by a Save that left the pick
+  // alone.
+  const leadAtOpen = useRef<string | null>(null);
+
+  useEffect(() => {
+    onBusy?.(busy);
+  }, [busy]);
+  useEffect(() => () => onBusy?.(false), []);
 
   useEffect(() => {
     if (!open || !group) return;
@@ -81,6 +93,7 @@ export function GroupSettingsModal({
     setWorktree(group.worktree === "off" ? "off" : "on");
     setMemory("");
     setChoice(leadChoiceOf(group));
+    leadAtOpen.current = groupLead(group);
     setDraft(blankLead());
     setLeadError(null);
     setFailure(null);
@@ -102,12 +115,12 @@ export function GroupSettingsModal({
 
   async function submit() {
     if (!group || busy) return;
-    const change = leadChange(choice, now);
+    const change = leadChange(choice, leadAtOpen.current);
     let newLead: NewLeadInput | null = null;
     if (change?.make) {
       const name = leadName(draft, group.name, t).trim();
       if (!leadReady(draft, name)) {
-        setLeadError(name ? t("lead.cmdRequired") : t("lead.nameRequired"));
+        setLeadError(name ? { field: "cmd", message: t("lead.cmdRequired") } : { field: "name", message: t("lead.nameRequired") });
         if (!name) leadRef.current?.focus();
         return;
       }
@@ -120,6 +133,7 @@ export function GroupSettingsModal({
         try {
           const got = await onSetLead(group.id, change.lead, newLead);
           // Saved: a second Save does not make another bot.
+          leadAtOpen.current = got;
           setChoice(got ? { kind: "bot", id: got } : { kind: "none" });
         } catch (err) {
           setFailure(t("groupSettings.leadFailed", { error: errMsg(err).trim().replace(/[.。]+$/, "") }));
@@ -138,11 +152,14 @@ export function GroupSettingsModal({
         <div className="set-page gs-page">
           <p className="apply-note">{group?.name}</p>
           <section className="set-group">
-            <h5 className="set-group-title">{t("groupSettings.lead")}</h5>
+            <h5 className="set-group-title" id="group-lead-title">
+              {t("groupSettings.lead")}
+            </h5>
             <div className="set-box ng-form lead-form">
               <div className="set-row gs-lead-row">
                 <LeadPicker
                   id="group-lead"
+                  labelledBy="group-lead-title"
                   bots={bots}
                   current={now}
                   value={choice}
@@ -153,7 +170,11 @@ export function GroupSettingsModal({
                     setFailure(null);
                   }}
                 />
-                <p className="set-note">{t("groupSettings.leadNote")}</p>
+                <p className="set-note">
+                  {choice.kind === "none" && leadAtOpen.current
+                    ? t("groupSettings.leadNoneNote")
+                    : t("groupSettings.leadNote")}
+                </p>
               </div>
               {choice.kind === "new" && group ? (
                 <LeadBotForm
@@ -166,7 +187,8 @@ export function GroupSettingsModal({
                   active={open}
                   idBase="group-new-lead"
                   nameRef={leadRef}
-                  nameError={leadError}
+                  nameError={leadError?.field === "name" ? leadError.message : null}
+                  cmdError={leadError?.field === "cmd" ? leadError.message : null}
                   onEnter={() => void submit()}
                 />
               ) : null}
@@ -208,7 +230,7 @@ export function GroupSettingsModal({
         </p>
       ) : null}
       <div className="actions spread">
-        <button type="button" className="ghost" onClick={onClose}>
+        <button type="button" className="ghost" disabled={busy} onClick={onClose}>
           {t("common.cancel")}
         </button>
         <button type="button" className="primary" disabled={busy} onClick={() => void submit()}>

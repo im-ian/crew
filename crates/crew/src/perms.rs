@@ -853,6 +853,16 @@ pub mod say {
         }
     }
 
+    /// The New group dialog's notes could not be written, so no group was made.
+    pub fn group_notes_not_written(why: &str, ko: bool) -> String {
+        let why = why.trim().trim_end_matches('.');
+        if ko {
+            format!("그룹 메모리를 저장하지 못해 그룹을 만들지 않았어요({why}).")
+        } else {
+            format!("The group's notes could not be saved, so the group was not made ({why}).")
+        }
+    }
+
     pub fn lead_and_new_lead(ko: bool) -> String {
         if ko {
             "대표로 있는 봇을 고르는 것과 새 대표 봇을 만드는 것은 함께 할 수 없어요. 하나만 하세요.".into()

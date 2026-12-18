@@ -1640,14 +1640,6 @@ pub(super) fn group_add_set(
         Ok((g.clone(), was, led))
     })?;
     let memory = setup.memory.filter(|m| !m.trim().is_empty());
-    if let Some(text) = &memory {
-        if let Err(err) = crate::memory::write_group(&made.id, text) {
-            eprintln!("[crew] notes of new group {}: {err:#}", made.id);
-        }
-    }
-    let Some(bot) = new_lead else {
-        return Ok(made);
-    };
     // Not made after all: the group goes, the bots it took in go back where
     // they were, and the groups they led are theirs again.
     let undo = || {
@@ -1669,6 +1661,17 @@ pub(super) fn group_add_set(
         if let Err(err) = undone {
             eprintln!("[crew] group {} not taken back: {err:#}", made.id);
         }
+    };
+    // Notes the user wrote that cannot be kept make no group: they would be
+    // lost without a word, and the lead's first turn would run without them.
+    if let Some(text) = &memory {
+        if let Err(err) = crate::memory::write_group(&made.id, text) {
+            undo();
+            anyhow::bail!(say::group_notes_not_written(&err.to_string(), ko));
+        }
+    }
+    let Some(bot) = new_lead else {
+        return Ok(made);
     };
     let id = match make_bot_in(bot, &made.id, ko) {
         Ok(id) => id,
@@ -3249,6 +3252,22 @@ mod tests {
             let g6 = group_add_set("빈 메모", &[], None, None, None, blank).unwrap();
             assert_eq!(g6.worktree, crate::groups::WorktreeChoice::On);
             assert!(!paths::group_memory_path(&g6.id).exists(), "blank notes write no file");
+            // Notes that cannot be written make no group and no lead.
+            let notes_dir = paths::group_memory_path("x").parent().unwrap().to_path_buf();
+            let moved_aside = notes_dir.with_extension("aside");
+            std::fs::rename(&notes_dir, &moved_aside).unwrap();
+            std::fs::write(&notes_dir, "").unwrap();
+            let before = count();
+            let mut lost = new_lead("메모 못 씀");
+            lost.id = test_id("lostnotes");
+            let lost_id = lost.id.clone();
+            let setup = GroupSetup { worktree: None, memory: Some("규칙".into()) };
+            let err = group_add_set("메모 못 씀", &[], None, None, Some(lost), setup).unwrap_err().to_string();
+            assert!(err.starts_with("그룹 메모리를 저장하지 못해 그룹을 만들지 않았어요("), "{err}");
+            assert_eq!(count(), before);
+            assert!(!known_agent(&lost_id));
+            std::fs::remove_file(&notes_dir).unwrap();
+            std::fs::rename(&moved_aside, &notes_dir).unwrap();
 
             // Refused before anything: a taken id, a bad colour, no name.
             let n = count();

@@ -10868,7 +10868,6 @@ html.kb-open {
   letter-spacing: normal;
   white-space: normal;
 }
-.dialog:has(.help-tip.open) { overflow: visible; }
 /* A new lead: its face, the name it will have and its badge. */
 .set-row.lead-hero { flex-direction: row; align-items: center; gap: var(--space-14); padding: var(--space-14) 0; }
 .lead-hero .new-avatar.lead-avatar { width: 56px; height: 56px; font-size: 20px; }

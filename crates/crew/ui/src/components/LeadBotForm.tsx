@@ -21,6 +21,8 @@ type Props = {
   nameRef?: Ref<HTMLInputElement>;
   /** A blank name, said under the name field. */
   nameError?: string | null;
+  /** A custom AI with no command, said in the AI card's command field. */
+  cmdError?: string | null;
   /** Enter in the name field. */
   onEnter?: () => void;
 };
@@ -31,7 +33,7 @@ type Props = {
  * name it will have and the lead badge, then one row each for the name and
  * the AI, their controls in the same column as the rest of the dialog's.
  */
-export function LeadBotForm({ draft, onDraft, groupName, active, idBase, nameRef, nameError, onEnter }: Props) {
+export function LeadBotForm({ draft, onDraft, groupName, active, idBase, nameRef, nameError, cmdError, onEnter }: Props) {
   const t = useT();
   const shown = draft.named ? draft.name : defaultLeadName(groupName, t);
   const set = (part: Partial<LeadDraft>) => onDraft((d) => ({ ...d, ...part }));
@@ -92,7 +94,12 @@ export function LeadBotForm({ draft, onDraft, groupName, active, idBase, nameRef
           }}
         />
       </SettingRow>
-      <SettingRow label={t("field.ai")} className="ng-row lead-ai">
+      <SettingRow
+        label={t("field.ai")}
+        className="ng-row lead-ai"
+        note={cmdError || undefined}
+        noteError={!!cmdError}
+      >
         <ModelPicker
           cli={draft.cli}
           model={draft.model}
@@ -100,6 +107,7 @@ export function LeadBotForm({ draft, onDraft, groupName, active, idBase, nameRef
           active={active}
           pickInstalled
           command={draft.cmd}
+          commandError={cmdError || undefined}
           onCli={(cli) =>
             onDraft((d) => ({
               ...d,

@@ -172,6 +172,7 @@ export function useCrew() {
   const makingKeys = useRef(new Set<string>());
   /** The New group dialog is making bots: it does not close until they are made. */
   const newGroupBusy = useRef(false);
+  const groupSettingsBusy = useRef(false);
   /** The bot the duplicate dialog is open for. */
   const [cloneId, setCloneId] = useState<string | null>(null);
   const [remoteAddOpen, setRemoteAddOpen] = useState(false);
@@ -765,19 +766,31 @@ export function useCrew() {
       if (!id) return t("newGroup.noId");
       key = itemKey("agent", id);
       makingKeys.current.add(key);
-      const group = await api.createGroup({
-        name,
-        folder: made.path.trim() || null,
-        newLead: { ...made.lead, id },
-        worktree: made.worktree,
-        memory: made.memory.trim() ? made.memory : null,
-      });
-      await refreshList();
-      makingKeys.current.delete(key);
-      key = null;
-      await syncGroups();
+      let group: Group;
+      try {
+        group = await api.createGroup({
+          name,
+          folder: made.path.trim() || null,
+          newLead: { ...made.lead, id },
+          worktree: made.worktree,
+          memory: made.memory.trim() ? made.memory : null,
+        });
+      } catch (err) {
+        return errMsg(err);
+      }
+      // Made. What follows only shows it: a read that fails here is caught up
+      // by the next poll, and must not read as a failure that invites a
+      // second group.
       setNewGroupOpen(false);
       const lead = group.lead ?? id;
+      try {
+        await refreshList();
+        makingKeys.current.delete(key);
+        key = null;
+        await syncGroups();
+      } catch (err) {
+        console.error("createNamedGroup: show the new group", err);
+      }
       selectedRef.current = { id: lead, kind: "agent" };
       setSelected(lead);
       setSelectedKind("agent");
@@ -785,7 +798,7 @@ export function useCrew() {
       setMessages([]);
       closePane();
       focusComposer();
-      await refreshMessages();
+      void refreshMessages().catch((err) => console.error("createNamedGroup: open the lead", err));
       return null;
     } catch (err) {
       return errMsg(err);
@@ -840,10 +853,16 @@ export function useCrew() {
         made = { ...newLead, id };
       }
       const group = await api.setGroupLead(groupId, lead, made);
-      if (made) await refreshList();
-      if (key) makingKeys.current.delete(key);
-      key = null;
-      await syncGroups();
+      // Changed. Showing it may fail and is caught up by the next poll; it
+      // must not read as a failure that invites making a lead again.
+      try {
+        if (made) await refreshList();
+        if (key) makingKeys.current.delete(key);
+        key = null;
+        await syncGroups();
+      } catch (err) {
+        console.error("changeLead: show the new lead", err);
+      }
       return group.lead ?? null;
     } finally {
       if (key) makingKeys.current.delete(key);
@@ -855,7 +874,13 @@ export function useCrew() {
   }
 
   function closeGroupSettings() {
+    if (groupSettingsBusy.current) return;
     setGroupSettingsId(null);
+  }
+
+  /** The group settings are saving: they stay open until it is done. */
+  function setGroupSettingsBusy(busy: boolean) {
+    groupSettingsBusy.current = busy;
   }
 
   async function loadGroupMemory(id: string) {
@@ -2132,7 +2157,7 @@ export function useCrew() {
       }
       if (groupSettingsRef.current) {
         e.preventDefault();
-        setGroupSettingsId(null);
+        if (!groupSettingsBusy.current) setGroupSettingsId(null);
         return;
       }
       // Idle Escape still leaves fullscreen. Only a layer that this key
@@ -2312,6 +2337,7 @@ export function useCrew() {
     loadGroupMemory,
     saveGroupSettings,
     changeLead,
+    setGroupSettingsBusy,
     cloneBot,
     cloneId,
     openClone,

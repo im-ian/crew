@@ -1,4 +1,4 @@
-import { useEffect, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useState, type KeyboardEvent } from "react";
 import { Check, ChevronDown, Plus, Star } from "../icons";
 import { aiLine } from "../leadBot";
 import { useT } from "../LocaleContext";
@@ -21,6 +21,8 @@ type Props = {
   value: LeadChoice;
   active: boolean;
   id?: string;
+  /** The id of the words that name the field (the section's title). */
+  labelledBy?: string;
   onChange: (next: LeadChoice) => void;
 };
 
@@ -31,8 +33,10 @@ type Props = {
  * which AI it runs; the pick has a check. ↑ ↓ move, Enter picks, Escape
  * closes.
  */
-export function LeadPicker({ bots, current, value, active, id, onChange }: Props) {
+export function LeadPicker({ bots, current, value, active, id, labelledBy, onChange }: Props) {
   const t = useT();
+  const listId = useId();
+  const optionId = (key: string) => `${listId}-${key.replace(/[^A-Za-z0-9_-]/g, "_")}`;
   const mobile = useMobile();
   const { open: popOpen, setOpen: setPopOpen, rootRef } = usePopover(active);
   const [sheet, setSheet] = useState(false);
@@ -103,6 +107,7 @@ export function LeadPicker({ bots, current, value, active, id, onChange }: Props
     const on = key === choiceKey(value);
     const cls = "lead-pick-row" + (on ? " on" : "") + (key === cursor ? " is-active" : "");
     const common = {
+      id: optionId(key),
       type: "button" as const,
       role: "option",
       "aria-selected": on,
@@ -151,9 +156,9 @@ export function LeadPicker({ bots, current, value, active, id, onChange }: Props
   };
 
   const list = (
-    <div className="lead-pick-list" role="listbox" aria-label={t("groupSettings.leadPick")}>
+    <div className="lead-pick-list" id={listId} role="listbox" aria-label={t("groupSettings.leadPick")}>
       {bots.map((b) => row({ kind: "bot", id: b.id }))}
-      {bots.length ? <div className="lead-pick-sep" role="separator" /> : null}
+      {bots.length ? <div className="lead-pick-sep" aria-hidden="true" /> : null}
       {row({ kind: "new" })}
       {row({ kind: "none" })}
     </div>
@@ -167,6 +172,9 @@ export function LeadPicker({ bots, current, value, active, id, onChange }: Props
         className="textin model-pick-hit lead-pick-hit"
         aria-haspopup={mobile ? "dialog" : "listbox"}
         aria-expanded={open}
+        aria-labelledby={labelledBy && id ? `${labelledBy} ${id}` : undefined}
+        aria-controls={open && !mobile ? listId : undefined}
+        aria-activedescendant={open && !mobile ? optionId(cursor) : undefined}
         onClick={(e) => {
           e.stopPropagation();
           setOpen((v) => !v);
@@ -179,6 +187,9 @@ export function LeadPicker({ bots, current, value, active, id, onChange }: Props
             <span className="model-pick-name lead-pick-hit-name">{chosenBot.name}</span>
             <span className="model-pick-meta">{aiLine(chosenBot, t)}</span>
           </>
+        ) : value.kind === "bot" ? (
+          // Its bot is not in the list yet (just made, or on another PC).
+          <span className="model-pick-name lead-pick-hit-name">{value.id}</span>
         ) : value.kind === "new" ? (
           <>
             <span className="lead-pick-plus sm" aria-hidden="true">
