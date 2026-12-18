@@ -14763,9 +14763,13 @@ fi"#,
             wait_idle(&bot);
             // The line is put back by the thread that read the CLI's answer,
             // and the process had already exited by then: the bot can look idle
-            // for a moment with the message not yet waiting again.
+            // for a moment with the message not yet waiting again. The row says
+            // "waiting" before the line is in the queue, and a login finished
+            // in between finds nothing to start: it is the queue, and the line
+            // not parked any more, that counts.
+            let first = crate::transcript::messages(&bot).iter().find(|m| m.text == "하나").map(|m| m.id.clone()).unwrap();
             eventually(Duration::from_secs(5), "the message does not wait", || {
-                crate::transcript::messages(&bot).iter().any(|m| m.text == "하나" && m.queued)
+                inbox_has(&bot, &first) && !inbox_front_parked(&bot) && !agent_busy(&bot).unwrap_or(true) && !is_starting(&bot)
             });
             let rows = crate::transcript::messages(&bot);
             let line = rows.iter().find(|m| m.kind == Some(crate::protocol::MessageKind::Login)).unwrap().clone();
@@ -14780,12 +14784,16 @@ fi"#,
 
             // Another message waits too: no turn starts while it is signed out.
             send_agent(&bot, "둘").unwrap();
-            // The second one may run the CLI once to be told again that it is
-            // signed out, which takes a moment on a slow machine: it is the
-            // end of that, with the message waiting again, that counts.
+            // The bot is idle, so the line starts a turn on the spot, which
+            // runs the CLI once to be told again that it is signed out, or
+            // goes into the queue. It is the end of that with both lines in
+            // the queue and not parked (a line is put back parked and let go a
+            // moment later), not the row saying "waiting", that counts:
+            // finishing the login before it left the lines put back with
+            // nothing to start them.
+            let second = crate::transcript::messages(&bot).iter().find(|m| m.text == "둘").map(|m| m.id.clone()).unwrap();
             eventually(Duration::from_secs(5), "the second message does not wait", || {
-                !agent_busy(&bot).unwrap_or(true)
-                    && crate::transcript::messages(&bot).iter().any(|m| m.text == "둘" && m.queued)
+                inbox_has(&bot, &first) && inbox_has(&bot, &second) && !inbox_front_parked(&bot) && !agent_busy(&bot).unwrap_or(true) && !is_starting(&bot)
             });
             let lines = crate::transcript::messages(&bot)
                 .iter()
