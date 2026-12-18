@@ -18283,6 +18283,7 @@ exec sleep 1"#,
 
     /// A clone takes the original's marks and lines as they are, and leaves the
     /// original's alone. Without the chat a mark has no reply to go to.
+    #[cfg(unix)]
     #[test]
     fn a_clone_takes_the_feedback_as_it_is() {
         use crate::protocol::CloneParts;
