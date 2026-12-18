@@ -1389,21 +1389,68 @@ pub(super) fn keep_sub(bot: &str) -> Vec<Event> {
     if !known_agent(bot) {
         return error(format!("unknown agent {bot}"));
     }
-    if perms::sub_of(&perms::load(), bot).is_none() {
-        return error(if ko() { format!("{bot} 봇은 서브 봇이 아니에요.") } else { format!("{bot} is not a sub bot.") });
-    }
-    match perms::update(|book| {
-        if let Some(entry) = book.get_mut(bot) {
-            entry.sub = None;
-        }
-    }) {
-        Ok(()) => {
-            subs::forget_track(bot);
+    match unmark_sub(bot) {
+        Ok(Some(sub)) => {
+            subs::no_longer_sub(bot, &sub);
             // The chip and the clean-up line go at once, on phones too.
             let _ = events().send(snapshot_event());
             cleanup_event(bot)
         }
+        Ok(None) => error(if ko() { format!("{bot} 봇은 서브 봇이 아니에요.") } else { format!("{bot} is not a sub bot.") }),
         Err(err) => error(err.to_string()),
+    }
+}
+
+/// Sub bot `id` becomes a bot like any other: its line goes, so Crew never
+/// clears it away, the bot that made it reaches it no more, and it may make
+/// sub bots of its own once it leads. Gives the line it had; none, and
+/// nothing is written, when it was not a sub bot. Once the change holds,
+/// `subs::no_longer_sub` tells the clean-up; when it does not,
+/// `remark_sub` puts the line back. Run under `run_lock`, so the clean-up
+/// reads the line again before it removes anything.
+fn unmark_sub(id: &str) -> anyhow::Result<Option<Sub>> {
+    if perms::sub_of(&perms::load(), id).is_none() {
+        return Ok(None);
+    }
+    perms::update(|book| book.get_mut(id).and_then(|entry| entry.sub.take()))
+}
+
+/// What `unmark_sub` took is back: the change it was part of was not made.
+fn remark_sub(id: &str, sub: Sub) {
+    if let Err(err) = perms::update(|book| book.entry(id.to_string()).or_default().sub = Some(sub)) {
+        eprintln!("[crew] perms.json, sub bot {id} not put back: {err:#}");
+    }
+}
+
+/// `to` leads its group from now; written inside the `groups.json` change
+/// that makes it lead, so no one sees a lead that is still a sub bot, or a
+/// sub bot let go that does not lead. `by`: a bot handing the lead on,
+/// which may not give it to a sub bot (the user may). The line taken goes
+/// in `taken`.
+fn lead_is_no_sub(to: &str, by: Option<&str>, taken: &mut Option<Sub>, ko: bool) -> anyhow::Result<()> {
+    if by.is_some() && perms::sub_of(&perms::load(), to).is_some() {
+        anyhow::bail!(say::lead_not_to_sub(ko));
+    }
+    *taken = unmark_sub(to)?;
+    Ok(())
+}
+
+/// The clean-up found sub bot `id` leading a group (made lead while Crew was
+/// off, by an older Crew, or by a window's layout save): it is let go as
+/// `set_group_lead` does, if it still leads once nothing else runs.
+pub(super) fn sub_leads(id: &str) {
+    let _one = run_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let leads = crate::groups::load().is_ok_and(|gs| perms::is_lead(&gs, id));
+    if !leads || !known_agent(id) {
+        return;
+    }
+    match unmark_sub(id) {
+        Ok(Some(sub)) => {
+            subs::no_longer_sub(id, &sub);
+            let _ = events().send(snapshot_event());
+        }
+        Ok(None) => {}
+        Err(err) => eprintln!("[crew] perms.json, lead {id} still a sub bot: {err:#}"),
     }
 }
 
@@ -1622,7 +1669,9 @@ pub(super) fn group_add_set(
     }
     // One maker at a time: the new lead's id is not taken meanwhile.
     let _one = run_lock().lock().unwrap_or_else(|e| e.into_inner());
-    let (made, was, led) = crate::groups::update(|groups| {
+    // A sub bot made lead is one no more (`lead_is_no_sub`).
+    let mut was_sub = None;
+    let made = crate::groups::update(|groups| {
         let was: Vec<(String, crate::groups::Place)> =
             ids.iter().map(|id| (id.clone(), crate::groups::place_of(groups, id))).collect();
         // The groups these bots led, which stop being led as they leave.
@@ -1640,12 +1689,29 @@ pub(super) fn group_add_set(
         if let Some(on) = setup.worktree {
             g.worktree = if on { crate::groups::WorktreeChoice::On } else { crate::groups::WorktreeChoice::Off };
         }
-        Ok((g.clone(), was, led))
-    })?;
+        let g = g.clone();
+        if let Some(lead) = &lead {
+            lead_is_no_sub(lead, None, &mut was_sub, ko)?;
+        }
+        Ok((g, was, led))
+    });
+    let (made, was, led) = match made {
+        Ok(done) => done,
+        Err(err) => {
+            if let (Some(lead), Some(sub)) = (&lead, was_sub) {
+                remark_sub(lead, sub);
+            }
+            return Err(err);
+        }
+    };
     let memory = setup.memory.filter(|m| !m.trim().is_empty());
     // Not made after all: the group goes, the bots it took in go back where
-    // they were, and the groups they led are theirs again.
+    // they were, the groups they led are theirs again, and a sub bot made
+    // its lead is one again.
     let undo = || {
+        if let (Some(lead), Some(sub)) = (&lead, was_sub.clone()) {
+            remark_sub(lead, sub);
+        }
         if memory.is_some() {
             crate::memory::remove_group(&made.id);
         }
@@ -1672,6 +1738,10 @@ pub(super) fn group_add_set(
             undo();
             anyhow::bail!(say::group_notes_not_written(&err.to_string(), ko));
         }
+    }
+    if let (Some(lead), Some(sub)) = (&lead, &was_sub) {
+        subs::no_longer_sub(lead, sub);
+        let _ = events().send(snapshot_event());
     }
     let Some(mut bot) = new_lead else {
         return Ok(made);
@@ -1810,6 +1880,8 @@ fn set_group_lead_locked(group: &str, lead: Option<String>, new_lead: Option<New
         None => None,
     };
     let to = made.clone().or(lead);
+    // A sub bot made lead is one no more (`lead_is_no_sub`).
+    let mut was_sub = None;
     let set = crate::groups::update(|gs| {
         let Some(g) = gs.iter_mut().find(|g| g.id == gid && g.id != crate::groups::UNGROUPED_ID) else {
             anyhow::bail!(say::unknown_group(&gid, ko));
@@ -1823,6 +1895,7 @@ fn set_group_lead_locked(group: &str, lead: Option<String>, new_lead: Option<New
             if !crate::groups::holds(g, to) {
                 anyhow::bail!(say::lead_not_member(to, &gid, ko));
             }
+            lead_is_no_sub(to, by, &mut was_sub, ko)?;
         }
         let old = g.lead.clone().filter(|l| crate::groups::holds(g, l));
         g.lead = to.clone();
@@ -1835,6 +1908,9 @@ fn set_group_lead_locked(group: &str, lead: Option<String>, new_lead: Option<New
     let (old, group) = match set {
         Ok(done) => done,
         Err(err) => {
+            if let (Some(to), Some(sub)) = (&to, was_sub) {
+                remark_sub(to, sub);
+            }
             if let Some(id) = &made {
                 if let Err(gone) = remove_agent(id) {
                     eprintln!("[crew] {id} not taken back: {gone:#}");
@@ -1843,6 +1919,9 @@ fn set_group_lead_locked(group: &str, lead: Option<String>, new_lead: Option<New
             return error(err.to_string());
         }
     };
+    if let (Some(to), Some(sub)) = (&to, &was_sub) {
+        subs::no_longer_sub(to, sub);
+    }
     if let Some(old) = old.filter(|old| to.as_deref() != Some(old.as_str())) {
         hand_over_subs(&old, to.as_deref());
     }
@@ -1852,9 +1931,10 @@ fn set_group_lead_locked(group: &str, lead: Option<String>, new_lead: Option<New
 
 /// The sub bots `old` made, still its, go to `new`: it changes and removes
 /// them from now, and they rest as long as its own. With no new lead, or a
-/// new lead that is itself a sub bot (which makes and keeps none), their
-/// maker is gone, and Crew clears them away once they are done. A new lead
-/// that was one of them keeps its own line. Run under `run_lock`.
+/// new lead that is still a sub bot (which makes and keeps none), their
+/// maker is gone, and Crew clears them away once they are done. A sub bot
+/// made lead is let go first (`lead_is_no_sub`), so the others become its.
+/// Run under `run_lock`.
 pub(super) fn hand_over_subs(old: &str, new: Option<&str>) {
     let heir = new.filter(|n| perms::sub_of(&perms::load(), n).is_none());
     let moved = perms::update(|book| {
@@ -3423,13 +3503,13 @@ mod tests {
             assert_eq!(error_of(set_group_lead("g1", Some("nobody".into()), None)), say::unknown_bot("nobody", true));
             assert_eq!(lead_of("g1").as_deref(), Some(lead.as_str()));
             assert_eq!(group_at(&far).as_deref(), Some("g2"));
-            // The user may make a sub bot lead (it makes none): the others'
-            // maker is gone, and it keeps its own line and is never cleared.
+            // The user may make a sub bot lead: it is a sub bot no more, so it
+            // leads like any lead, and the sub bot beside it becomes its own.
             group_of_event(set_group_lead("g1", Some(kid.clone()), None));
-            assert!(sub_line(&kid2).maker_gone);
-            assert_eq!(sub_line(&kid).made_by, lead);
-            assert!(!sub_line(&kid).maker_gone);
-            assert!(!perms::leads(&perms::load(), &crate::groups::load().unwrap(), &kid), "a sub bot makes none");
+            assert!(perms::sub_of(&perms::load(), &kid).is_none());
+            assert_eq!(sub_line(&kid2).made_by, kid);
+            assert!(!sub_line(&kid2).maker_gone);
+            assert!(perms::leads(&perms::load(), &crate::groups::load().unwrap(), &kid));
             assert!(subs::clears_at(&kid).is_none());
 
             // No lead: what the old lead made has no maker.
@@ -3468,6 +3548,166 @@ mod tests {
             assert!(matches!(gate(&rep, set_lead("g2", Some(&fresh))), Gate::Run(_)), "a rep that leads hands it on too");
             crate::remote::drop_test_link("mg-lead-router");
             for id in [&lead, &plain, &kid, &kid2, &kid3, &lead2, &far, &fresh, &rep] {
+                remove_agent(id).unwrap();
+            }
+        });
+    }
+
+    fn info(id: &str) -> AgentInfo {
+        list_agents().into_iter().find(|a| a.id == id).unwrap()
+    }
+
+    /// A sub bot the user makes a group's lead is a sub bot no more, at
+    /// once and for good: Crew never clears it away, the bot that made it
+    /// reaches it no more, and it leads like any lead.
+    #[cfg(unix)]
+    #[test]
+    fn a_sub_bot_made_lead_is_a_sub_bot_no_more() {
+        paths::testing::with_home("mg-sub-lead", || {
+            let ko = paths::locale() == "ko";
+            let (lead, plain, kid, kid2) = (test_id("lead"), test_id("plain"), test_id("kid"), test_id("kid2"));
+            let (p2, p3, kid3) = (test_id("p2"), test_id("p3"), test_id("kid3"));
+            for id in [&lead, &plain, &p2, &p3] {
+                fake_bot(id, "");
+            }
+            for id in [&kid, &kid2] {
+                make_sub(id, &lead);
+            }
+            crate::groups::save(&[group("g1", &[&lead, &plain, &kid, &kid2], Some(&lead)), group("g3", &[&p2, &p3], None)]).unwrap();
+            // Rested long ago: the first tick tells its maker it goes in two minutes.
+            let t0 = now_ms_u64();
+            subs::tick_at(t0);
+            let warned = subs::warn_words(&kid, &sub_line(&kid), subs::Why::Idle, true, ko);
+            assert!(crate::transcript::messages(&lead).iter().any(|m| m.text == warned), "the maker was told");
+            assert!(info(&kid).sub.is_some() && info(&kid).clears_at.is_some());
+            let read_before = sub_line(&kid);
+
+            // The user makes it lead (the window, the phone and `crew group lead`
+            // all ask the daemon this).
+            let g = group_of_event(dispatch_here(set_lead("g1", Some(&kid))));
+            assert_eq!(g.lead.as_deref(), Some(kid.as_str()));
+            assert_eq!(g.items.first().map(String::as_str), Some(format!("agent:{kid}").as_str()), "the lead sits first");
+            assert!(perms::sub_of(&perms::load(), &kid).is_none(), "no sub line");
+            let shown = info(&kid);
+            assert!(shown.sub.is_none() && shown.clears_at.is_none(), "no chip, no clean-up line, no indent");
+            // The maker told it goes hears it stays, in a line that starts no turn.
+            let stays = subs::stays_words(&kid, ko);
+            assert!(crate::transcript::messages(&lead).iter().any(|m| m.text == stays && m.from == "crew"));
+
+            // It leads: it may make sub bots and offer team members; the bot
+            // that made it reaches it no more.
+            let w = World::now();
+            assert!(perms::leads(&w.book, &w.groups, &kid));
+            assert!(matches!(gate(&kid, add_req("n1")), Gate::Ask(_)));
+            assert!(matches!(gate(&kid, propose(vec![tm("리뷰어", "PR을 리뷰해요", "claude")])), Gate::Ask(_)));
+            assert_eq!(deny_of(gate(&lead, set_req(&kid))), say::lead_only(Action::Edit, true));
+            assert_eq!(deny_of(gate(&lead, Request::RemoveAgent { id: kid.clone() })), say::lead_only(Action::Delete, true));
+            // The sub bot beside it is its own now.
+            assert_eq!(sub_line(&kid2).made_by, kid);
+            assert!(matches!(gate(&kid, Request::RemoveAgent { id: kid2.clone() }), Gate::Run(_)));
+
+            // A clean-up that read its line before goes no further, and later
+            // ticks, however long it rests, leave it.
+            assert!(!subs::retire(&kid, subs::Why::Idle, Some(read_before), None).unwrap());
+            assert!(!subs::retire(&kid, subs::Why::Idle, None, None).unwrap());
+            for at in [t0 + subs::WARN_BEFORE_MS, t0 + 2 * subs::LIFETIME_MS] {
+                subs::tick_at(at);
+                assert!(known_agent(&kid));
+            }
+            assert!(subs::clears_at(&kid).is_none());
+            assert_eq!(crate::transcript::messages(&lead).iter().filter(|m| m.text == warned).count(), 1, "warned once");
+
+            // Out of the lead, it stays a bot like any other.
+            group_of_event(set_group_lead("g1", Some(plain.clone()), None));
+            assert!(perms::sub_of(&perms::load(), &kid).is_none());
+            subs::tick_at(t0 + 3 * subs::LIFETIME_MS);
+            assert!(known_agent(&kid));
+            // Its maker removed: nothing happens to it.
+            remove_agent(&lead).unwrap();
+            assert!(perms::sub_of(&perms::load(), &kid).is_none());
+            subs::tick_at(now_ms_u64());
+            assert!(known_agent(&kid));
+
+            // A plain bot made lead is as before; nothing is written about it.
+            let before = std::fs::read_to_string(perms::path()).unwrap();
+            let g = group_of_event(set_group_lead("g3", Some(p3.clone()), None));
+            assert_eq!(g.lead.as_deref(), Some(p3.as_str()));
+            assert_eq!(std::fs::read_to_string(perms::path()).unwrap(), before);
+
+            // A new group led by a sub bot (`crew group add --lead`).
+            make_sub(&kid3, &plain);
+            let g = group_add("새 팀", &[], None, Some(kid3.clone()), None).unwrap();
+            assert_eq!(g.lead.as_deref(), Some(kid3.as_str()));
+            assert!(perms::sub_of(&perms::load(), &kid3).is_none());
+            for id in [&plain, &kid, &kid3, &p2, &p3] {
+                remove_agent(id).unwrap();
+            }
+            // Cleared away by the ticks above, or not.
+            let _ = remove_agent(&kid2);
+        });
+    }
+
+    /// A sub bot that leads a group only by a layout written another way
+    /// (Crew was off, an older Crew, a window's save) is let go by the clean-up
+    /// tick instead of being cleared away.
+    #[cfg(unix)]
+    #[test]
+    fn a_sub_bot_found_leading_is_let_go_by_the_tick() {
+        paths::testing::with_home("mg-sub-lead-tick", || {
+            let (lead, kid) = (test_id("lead"), test_id("kid"));
+            fake_bot(&lead, "");
+            make_sub(&kid, &lead);
+            crate::groups::save(&[group("g1", &[&kid, &lead], Some(&kid))]).unwrap();
+            assert!(info(&kid).sub.is_some());
+            subs::tick_at(now_ms_u64() + subs::LIFETIME_MS);
+            assert!(known_agent(&kid));
+            assert!(perms::sub_of(&perms::load(), &kid).is_none());
+            assert!(perms::leads(&perms::load(), &crate::groups::load().unwrap(), &kid));
+            // Not after it led: a sub bot that no longer leads stays one.
+            let kid2 = test_id("kid2");
+            make_sub(&kid2, &kid);
+            subs::tick_at(now_ms_u64());
+            assert!(perms::sub_of(&perms::load(), &kid2).is_some());
+            for id in [&lead, &kid, &kid2] {
+                remove_agent(id).unwrap();
+            }
+        });
+    }
+
+    /// The paths the user takes, over the daemon's socket: the window's (and
+    /// the phone's) `set_group_lead` command and `crew group lead`'s request.
+    #[cfg(unix)]
+    #[test]
+    fn a_sub_bot_is_made_lead_over_the_socket() {
+        paths::testing::with_home("mgsock", || {
+            let (lead, kid, kid2) = (test_id("lead"), test_id("kid"), test_id("kid2"));
+            fake_bot(&lead, "");
+            make_sub(&kid, &lead);
+            make_sub(&kid2, &lead);
+            crate::groups::save(&[group("g1", &[&lead, &kid, &kid2], Some(&lead))]).unwrap();
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let _guard = rt.enter();
+            let listener = tokio::net::UnixListener::bind(paths::socket_path()).unwrap();
+            paths::write_daemon_version(env!("CARGO_PKG_VERSION")).unwrap();
+            let (stop, _) = tokio::sync::watch::channel(false);
+            rt.spawn(async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    tokio::spawn(super::super::handle_client(stream, stop.clone()));
+                }
+            });
+
+            // The window's command.
+            let g = crate::desktop::set_group_lead("g1".into(), Some(kid.clone()), None).unwrap();
+            assert_eq!(g.lead.as_deref(), Some(kid.as_str()));
+            assert!(perms::sub_of(&perms::load(), &kid).is_none());
+            // `crew group lead`'s request.
+            match crate::client::rpc(set_lead("g1", Some(&kid2))).unwrap() {
+                Event::Group { group } => assert_eq!(group.lead.as_deref(), Some(kid2.as_str())),
+                other => panic!("{other:?}"),
+            }
+            assert!(perms::sub_of(&perms::load(), &kid2).is_none());
+            assert!(perms::sub_of(&perms::load(), &kid).is_none(), "not a sub bot again once out of the lead");
+            for id in [&lead, &kid, &kid2] {
                 remove_agent(id).unwrap();
             }
         });

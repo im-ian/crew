@@ -140,6 +140,29 @@ pub(super) fn forget_track(id: &str) {
     }
 }
 
+/// `id` is a sub bot no more (the user kept it, or made it a group's lead):
+/// the ticker forgets it, and a maker already told that it goes hears that
+/// it stays, in a line that starts no turn. `sub` is the line it had.
+pub(super) fn no_longer_sub(id: &str, sub: &Sub) {
+    let warned = tracks()
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(id))
+        .is_some_and(|t| t.warned.is_some());
+    if warned && !sub.maker_gone && known_agent(&sub.made_by) && !is_closing(&sub.made_by) {
+        crate::transcript::push_crew_note(&sub.made_by, &stays_words(id, paths::locale() == "ko"));
+    }
+}
+
+pub(super) fn stays_words(id: &str, ko: bool) -> String {
+    let name = quoted(id);
+    if ko {
+        format!("{name} 봇은 이제 서브 봇이 아니어서 지우지 않아요.")
+    } else {
+        format!("{name} ({id}) is no longer a sub bot, so Crew does not remove it.")
+    }
+}
+
 /// When sub bot `id` goes, for the bot list.
 pub(super) fn clears_at(id: &str) -> Option<u64> {
     tracks().lock().ok()?.get(id)?.clears_at
@@ -233,7 +256,14 @@ pub(super) fn tick_at(now: u64) {
     }
     let groups = crate::groups::load().unwrap_or_default();
     for (id, sub) in subs {
-        let kept = perms::is_lead(&groups, &id) || crate::remote::is_rep(&id);
+        // A lead is no sub bot: one made lead another way than
+        // `set_group_lead` (while Crew was off, or by an older Crew) is let
+        // go here.
+        if perms::is_lead(&groups, &id) {
+            manage::sub_leads(&id);
+            continue;
+        }
+        let kept = crate::remote::is_rep(&id);
         let maker_here = known_agent(&sub.made_by);
         let mut track = tracks()
             .lock()
@@ -410,7 +440,8 @@ pub(super) fn retire(
     if !known_agent(id) {
         return Ok(true);
     }
-    // The user kept it while this tick looked: it is a bot like any other now.
+    // The user kept it or made it a lead while this tick looked: it is a bot
+    // like any other now.
     let book = perms::load();
     let Some(now) = perms::sub_of(&book, id) else {
         unmark_and_pump(closing);
