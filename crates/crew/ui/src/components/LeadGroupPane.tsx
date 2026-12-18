@@ -1,15 +1,27 @@
 import { useMemo } from "react";
 import { BotLabelProvider, useLabelGroups } from "../BotLabelContext";
 import { listStamp } from "../clock";
-import { Star, Users } from "../icons";
+import { Layers, Star, Users } from "../icons";
 import { CloseButton } from "./CloseButton";
 import { useLocale, useT } from "../LocaleContext";
 import { mentionRuns } from "../mentions";
-import { alsoWaiting, askingAmong, briefStatus, restingOn, waitingUserPhrase } from "../statusView";
+import { asleepOf, coveredOf } from "../rest";
+import { alsoWaiting, askingAmong, briefStatus, restingOn, waitingUserPhrase, type StatusTone } from "../statusView";
+import { nestSubs, type Nest } from "../subBots";
 import type { AgentInfo, Group } from "../types";
+import { watchCount } from "../watchView";
 import { Avatar } from "./Avatar";
+import { ClearLine } from "./ClearLine";
+import { StatusMark } from "./StatusMark";
 import { MentionRunsView } from "./MentionChip";
 import { SidePane } from "./SidePane";
+
+/**
+ * The states a row says with its dot alone, as the header does: the colour
+ * says it, and the word stays for the pointer. Asleep and waiting keep their
+ * words, which say why or on whom.
+ */
+const LIST_DOTS: ReadonlySet<StatusTone> = new Set(["working", "blocked", "exited", "idle", "watching"]);
 
 /**
  * The bots of the group the open chat leads, beside the chat: each with its
@@ -48,13 +60,15 @@ export function LeadGroupPane({
       </header>
       <div className="lead-pane-body">
         {bots.length ? (
-          bots.map((bot) => (
+          // Sub bots sit under the bot that made it, as in the sidebar.
+          nestSubs(bots.map((bot) => ({ id: bot.id, agent: bot }))).map(({ item, nest }) => (
             <GroupBotRow
-              key={bot.id}
-              bot={bot}
+              key={item.id}
+              bot={item.agent}
               agents={agents}
-              lead={bot.id === leadId}
-              onPick={() => onPick(bot.id)}
+              lead={item.id === leadId}
+              nest={nest}
+              onPick={() => onPick(item.id)}
             />
           ))
         ) : (
@@ -69,26 +83,34 @@ function GroupBotRow({
   bot,
   agents,
   lead,
+  nest,
   onPick,
 }: {
   bot: AgentInfo;
   agents: AgentInfo[];
   /** The open chat: it leads the group, so it carries the star. */
   lead: boolean;
+  /** A sub bot under the bot that made it; `last` ends the tree line. */
+  nest?: Nest;
   onPick: () => void;
 }) {
   const t = useT();
   const { locale } = useLocale();
   const labelGroups = useLabelGroups();
   const name = bot.name || bot.id;
-  const status = briefStatus(bot, t);
+  const brief = briefStatus(bot, t);
+  // Waiting on the user says on whom; another state that also waits on bots
+  // keeps "기다리는 중 n" in words beside its dot.
+  const status =
+    brief.tone === "waiting"
+      ? { ...brief, text: waitingUserPhrase(askingAmong(restingOn(bot), agents), t) ?? brief.text }
+      : brief;
   const also = alsoWaiting(bot, t);
-  const statusText =
-    status.tone === "waiting"
-      ? (waitingUserPhrase(askingAmong(restingOn(bot), agents), t) ?? status.text)
-      : also
-        ? `${status.text} · ${also}`
-        : status.text;
+  const asleep = !!asleepOf(bot);
+  const watches = watchCount(bot);
+  const sub = !bot.remote && !!bot.sub;
+  const maker = sub ? agents.find((a) => a.id === bot.sub?.made_by) : undefined;
+  const subTitle = sub ? t("sidebar.subOf", { name: maker?.name || bot.sub?.made_by || "" }) : "";
   const ts = bot.last_ts || 0;
   const stamp = listStamp(ts, locale);
   const runs = useMemo(
@@ -99,7 +121,12 @@ function GroupBotRow({
   return (
     <button
       type="button"
-      className={"rail-row lead-row" + (lead ? " active" : "")}
+      className={
+        "rail-row lead-row" +
+        (lead ? " active" : "") +
+        (asleep ? " is-asleep" : "") +
+        (nest ? " sub-nested" + (nest === "last" ? " sub-last" : "") : "")
+      }
       aria-current={lead ? "page" : undefined}
       onClick={onPick}
     >
@@ -111,6 +138,7 @@ function GroupBotRow({
         color={bot.avatar_color}
         badge={bot.status}
         status={bot.status}
+        asleep={asleep}
         waiting={restingOn(bot).length > 0}
       />
       <div className="rail-row-text">
@@ -122,6 +150,17 @@ function GroupBotRow({
               </span>
             ) : null}
             <span className="agent-name-text">{name}</span>
+            {sub ? (
+              <span className="sub-chip" title={subTitle}>
+                {t("sidebar.subChip")}
+              </span>
+            ) : null}
+            {watches ? (
+              <span className="watch-count" title={t("sidebar.watchCount", { count: watches })}>
+                <Layers size={11} strokeWidth={2.4} />
+                {watches}
+              </span>
+            ) : null}
           </span>
           {stamp ? (
             <time className="rail-stamp" dateTime={new Date(ts).toISOString()}>
@@ -133,14 +172,13 @@ function GroupBotRow({
           <div className="lead-task" title={task}>
             {task}
           </div>
+        ) : sub && !asleep && bot.status === "idle" && bot.clears_at ? (
+          // A resting sub bot says when Crew clears it away, as in the sidebar.
+          <ClearLine at={bot.clears_at} />
         ) : (
           <div className="lead-row-line">
-            <span
-              className={"head-status is-" + status.tone}
-              title={statusText !== status.text ? statusText : undefined}
-            >
-              <span className="head-status-text">{statusText}</span>
-            </span>
+            <StatusMark status={status} covered={coveredOf(bot)} dots={LIST_DOTS} small />
+            {also ? <span className="head-status is-waiting is-quiet">{also}</span> : null}
             {bot.preview ? (
               <span className="agent-preview lead-row-preview">
                 {/* The preview is this bot's chat, so its group is the one left off. */}

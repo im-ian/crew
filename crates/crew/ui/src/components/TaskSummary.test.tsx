@@ -52,7 +52,8 @@ describe("where a teammate's current work is shown", () => {
     expect(rows[0].querySelector(".lead-task")?.getAttribute("title")).toBe(task);
     expect(rows[0].querySelector(".lead-row-line")).toBeNull();
     expect(rows[1].querySelector(".lead-task")).toBeNull();
-    expect(rows[1].querySelector(".head-status-text")?.textContent).toBeTruthy();
+    // Its status is the dot, with the word for the pointer.
+    expect(rows[1].querySelector<HTMLElement>(".head-status.is-idle.is-dot")?.title).toBe("대기");
     expect(rows[1].textContent).toContain("PR 올렸어요");
   });
 

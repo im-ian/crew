@@ -10,6 +10,7 @@ import { AiLogo } from "../aiLogo";
 import { coveredLine, coveredOf } from "../rest";
 import { statusView, waitingFailed, waitingList } from "../statusView";
 import { WaitStatus } from "./WaitingOn";
+import { StatusMark } from "./StatusMark";
 import type { StatusTone } from "../statusView";
 
 /** The header states that are one word, shown as their colored dot alone. */
@@ -169,34 +170,9 @@ export function ChatHeader({
           </span>
         ) : null}
         {status && status.tone !== "waiting" && !inChip ? (
-          status.tone === "covered" && covered ? (
-            // The bot's own AI, then the one answering for it, as their logos
-            // alone; the sentence under the pointer and for screen readers
-            // says why, and whether it is on an API key.
-            <span className="head-status is-covered" role="img" title={status.text} aria-label={status.text}>
-              <span className="cover-route" aria-hidden>
-                <AiLogo cli={covered.from} />
-                <ArrowRight className="cover-arrow" size={12} strokeWidth={2.4} />
-                <AiLogo cli={covered.to} />
-              </span>
-            </span>
-          ) : DOT_ONLY.has(status.tone) ? (
-            // A one-word state is the dot alone: its color already says it,
-            // and the word stays for the pointer and for screen readers.
-            <span
-              className={"head-status is-" + status.tone + " is-dot"}
-              role="img"
-              title={status.text}
-              aria-label={status.text}
-            />
-          ) : (
-            <span
-              className={"head-status is-" + status.tone}
-              title={status.text}
-            >
-              <span className="head-status-text">{status.text}</span>
-            </span>
-          )
+          // Another AI answering is its logos alone, a one-word state its dot
+          // alone; the sentence stays for the pointer and for screen readers.
+          <StatusMark status={status} covered={covered} dots={DOT_ONLY} />
         ) : null}
         {currentAgent ? (
           // Mounted whatever the status, so the chip of the bot that answered

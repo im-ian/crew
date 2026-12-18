@@ -76,6 +76,7 @@ import {
 } from "../icons";
 import { followPress, pressWokeWindow } from "../press";
 import { minutesToClear, nestSubs, type Nest } from "../subBots";
+import { ClearLine } from "./ClearLine";
 
 const RAIL_DEFAULT = 232;
 const RAIL_MIN = 176;
@@ -2125,23 +2126,6 @@ function ItemRowView({
     >
       {inner}
     </button>
-  );
-}
-
-/** Says when Crew clears a resting sub bot away, and keeps saying it as the minutes go. */
-function ClearLine({ at }: { at: number }) {
-  const t = useT();
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 15_000);
-    return () => window.clearInterval(timer);
-  }, [at]);
-  const n = minutesToClear(at, now);
-  return (
-    <div className="agent-preview clear-line">
-      {n ? t("sidebar.subClears", { n }) : t("sidebar.subClearsSoon")}
-    </div>
   );
 }
 
