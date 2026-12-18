@@ -5,6 +5,8 @@ import { Modal } from "./Modal";
 type Props = {
   open: boolean;
   title: string;
+  /** A small label above the title. */
+  label?: string;
   onClose: () => void;
   /** Added to the sheet's `.dialog`. */
   className?: string;
@@ -18,7 +20,7 @@ type Props = {
  * one only, not the dialog behind it), and keeps the phone's safe areas.
  * Nothing is drawn while it is shut.
  */
-export function BottomSheet({ open, title, onClose, className, children }: Props) {
+export function BottomSheet({ open, title, label, onClose, className, children }: Props) {
   useEffect(() => {
     if (!open) return;
     // Capture, so Escape shuts this sheet before the dialog behind it.
@@ -34,7 +36,7 @@ export function BottomSheet({ open, title, onClose, className, children }: Props
 
   if (!open || typeof document === "undefined") return null;
   return createPortal(
-    <Modal open title={title} onClose={onClose} className={"bottom-sheet" + (className ? " " + className : "")}>
+    <Modal open title={title} label={label} onClose={onClose} className={"bottom-sheet" + (className ? " " + className : "")}>
       {children}
     </Modal>,
     document.body,

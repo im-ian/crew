@@ -7,6 +7,8 @@ import { CloseButton } from "./CloseButton";
 type Props = {
   open: boolean;
   title: string;
+  /** A small gray word above the title that says what the sheet is ("내 답변"), so the title stays the card's own. */
+  label?: string;
   onClose: () => void;
   children: ReactNode;
   className?: string;
@@ -20,7 +22,7 @@ type Props = {
   closeButton?: boolean;
 };
 
-export function Modal({ open, title, onClose, children, className, aside, closeButton = true }: Props) {
+export function Modal({ open, title, label, onClose, children, className, aside, closeButton = true }: Props) {
   const t = useT();
   return (
     <div
@@ -30,9 +32,18 @@ export function Modal({ open, title, onClose, children, className, aside, closeB
     >
       <div className={"dialog" + (className ? " " + className : "")}>
         <div className="dialog-head">
-          <h3 className="dialog-title" title={title}>
-            <TitleParts text={title} />
-          </h3>
+          {label ? (
+            <div className="dialog-titles">
+              <span className="dialog-label">{label}</span>
+              <h3 className="dialog-title" title={title}>
+                <TitleParts text={title} />
+              </h3>
+            </div>
+          ) : (
+            <h3 className="dialog-title" title={title}>
+              <TitleParts text={title} />
+            </h3>
+          )}
           {/* One group at the right, so a control beside the title sits against
               the close button, not between the title and it. */}
           <div className="dialog-head-end">
