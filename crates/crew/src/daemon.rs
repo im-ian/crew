@@ -652,6 +652,30 @@ impl Closing {
     }
 }
 
+/// Bots held as a removal holds them while something else that could clash
+/// with one runs (a reset, a group put away). Let go of, each takes lines
+/// again and one whose start was refused meanwhile starts.
+struct HeldBots(Vec<Closing>);
+
+impl HeldBots {
+    fn all<'a>(ids: impl IntoIterator<Item = &'a str>) -> anyhow::Result<HeldBots> {
+        let mut held = HeldBots(Vec::new());
+        for id in ids {
+            let closing = Closing::mark(id).ok_or_else(|| already_closing(id))?;
+            held.0.push(closing);
+        }
+        Ok(held)
+    }
+}
+
+impl Drop for HeldBots {
+    fn drop(&mut self) {
+        for closing in std::mem::take(&mut self.0) {
+            unmark_and_pump(closing);
+        }
+    }
+}
+
 fn already_closing(id: &str) -> anyhow::Error {
     anyhow::anyhow!("{id} is being removed already")
 }
@@ -9370,7 +9394,19 @@ fn insert_spawned_agent(mut cfg: AgentConfig) -> anyhow::Result<()> {
 
 fn remove_agent(id: &str) -> anyhow::Result<()> {
     let closing = Closing::mark(id).ok_or_else(|| already_closing(id))?;
-    remove_marked(&closing, subs::Why::User, None)
+    let removed = remove_marked(&closing, subs::Why::User, None);
+    if removed.is_err() {
+        unmark_and_pump(closing);
+    }
+    removed
+}
+
+/// A removal that did not happen: the bot takes lines again, and one whose
+/// start was refused while it was marked starts now.
+fn unmark_and_pump(closing: Closing) {
+    let id = closing.0.clone();
+    drop(closing);
+    pump_inbox_inner(&id);
 }
 
 /// Removes the bot `closing` marks. `why` is what a sub bot's kept chat says
@@ -9476,10 +9512,9 @@ fn archive_group(group_id: &str, stop: bool, slot: Option<usize>) -> anyhow::Res
             .filter_map(|id| held.get(id).cloned())
             .collect()
     };
-    // One being removed is having its chat kept and cleared.
-    if let Some(gone) = cfgs.iter().find(|c| is_closing(&c.id)) {
-        return Err(already_closing(&gone.id));
-    }
+    // Marked for the whole archive, as a removal is: one being removed is
+    // left to that, and none is removed while it is put away.
+    let _held = HeldBots::all(cfgs.iter().map(|c| c.id.as_str()))?;
     // A router's representative speaks for this PC: archiving it would leave
     // teammates talking to a bot that is gone.
     if let Some(rep) = cfgs.iter().find(|c| crate::remote::is_rep(&c.id)) {
@@ -10026,10 +10061,10 @@ fn run_routine(target: &str, key: &str) -> anyhow::Result<()> {
 }
 
 fn reset_agent(id: &str, drop_routines: bool) -> anyhow::Result<String> {
-    // Its chat is being kept and cleared by the removal.
-    if is_closing(id) {
-        return Err(already_closing(id));
-    }
+    // Marked for the whole reset: a removal waits for it, or it for the
+    // removal, and neither puts back what the other took. Lines sent now
+    // would be cleared with the old session; they are refused instead.
+    let _held = HeldBots::all([id])?;
     let old = {
         let map = agents().lock().expect("agents mutex");
         map.get(id)

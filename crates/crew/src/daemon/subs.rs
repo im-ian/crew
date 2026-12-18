@@ -407,12 +407,13 @@ pub(super) fn retire(
     let moved =
         seen.is_some_and(|seen| crate::transcript::newest_row_ts(id).is_some_and(|ts| ts > seen));
     if moved || busy(id) {
-        drop(closing);
-        // A start refused while it was marked starts now.
-        pump_inbox_inner(id);
+        unmark_and_pump(closing);
         return Ok(false);
     }
-    remove_marked(&closing, why, sub)?;
+    if let Err(err) = remove_marked(&closing, why, sub) {
+        unmark_and_pump(closing);
+        return Err(err);
+    }
     // No request asked for it: the window and phones hear it here.
     let _ = events().send(snapshot_event());
     Ok(true)

@@ -545,9 +545,7 @@ pub(super) fn execute(me: &str, req: Request, approved: bool) -> Vec<Event> {
                 return error(already_closing(&id).to_string());
             };
             if let Err(why) = idle_enough(&id, ko()) {
-                drop(closing);
-                // A start refused while it was marked starts now.
-                pump_inbox_inner(&id);
+                unmark_and_pump(closing);
                 return error(why);
             }
             let sub = perms::sub_of(&perms::load(), &id).cloned();
@@ -557,7 +555,10 @@ pub(super) fn execute(me: &str, req: Request, approved: bool) -> Vec<Event> {
             };
             match remove_marked(&closing, why, sub) {
                 Ok(()) => vec![Event::Ok, snapshot_event()],
-                Err(err) => error(err.to_string()),
+                Err(err) => {
+                    unmark_and_pump(closing);
+                    error(err.to_string())
+                }
             }
         }
         mut req @ Request::AddAgent { .. } => {
@@ -1805,6 +1806,11 @@ mod tests {
             assert!(enqueue_delivery(&b, "x", true, None, false, TurnOrigin::user(), &mut then).is_err());
             assert!(submit_delivery(&b, "x", true, None, TurnOrigin::user()).is_err(), "started instead");
             assert!(claim_start(&b).is_none(), "no turn starts either");
+            // Nor is it reset or put away with its group meanwhile.
+            assert!(reset_agent(&b, false).unwrap_err().to_string().contains("already"));
+            crate::groups::save(&[group("gb", &[&b], None)]).unwrap();
+            assert!(archive_group("gb", false, None).unwrap_err().to_string().contains("already"));
+            assert!(known_agent(&b));
             drop(mark);
             assert!(tell_fyi(&a, &b, "hi").is_ok());
             remove_agent(&a).unwrap();
