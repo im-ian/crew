@@ -1987,6 +1987,39 @@ mod tests {
         });
     }
 
+    /// A card the user allows after the lead moved runs nothing: who leads
+    /// is looked at again when it runs.
+    #[cfg(unix)]
+    #[test]
+    fn a_yes_after_the_lead_moved_makes_nothing() {
+        paths::testing::with_home("mg-moved", || {
+            let (lead, mate) = (test_id("lead"), test_id("mate"));
+            fake_bot(&lead, "");
+            fake_bot(&mate, "");
+            crate::groups::save(&[group("g1", &[&lead, &mate], Some(&lead))]).unwrap();
+            let n1 = test_id("n1");
+            let Gate::Ask(req) = gate(&lead, add_req(&n1)) else { panic!("not asked") };
+            let (_, mut rx) = ask(&lead, req, None).unwrap();
+            let row = open_card(&lead).expect("no card");
+            crate::groups::update(|gs| {
+                gs.iter_mut().find(|g| g.id == "g1").unwrap().lead = Some(mate.clone());
+                Ok(())
+            })
+            .unwrap();
+            pick(&lead, &row.id, "A");
+            eventually(Duration::from_secs(10), "no result", || !rx.is_empty());
+            let got = rx.try_recv().unwrap();
+            assert!(
+                matches!(&got.events[0], Event::Error { message } if *message == say::lead_only(Action::Create, true)),
+                "{got:?}"
+            );
+            assert!(!known_agent(&n1));
+            assert!(perms::sub_of(&perms::load(), &n1).is_none());
+            remove_agent(&lead).unwrap();
+            remove_agent(&mate).unwrap();
+        });
+    }
+
     fn pick_err(bot: &str, row: &str) -> bool {
         answer_choice(bot, row, vec![vec!["A".into()]], vec![], vec![], false, vec![], vec![]).is_err()
     }

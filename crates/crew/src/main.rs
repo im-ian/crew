@@ -887,6 +887,12 @@ fn run() -> anyhow::Result<()> {
             sub,
             task,
         })) => {
+            // A lead's sub bot runs on the lead's own AI unless it names one.
+            let cli = sub_cli(cli, &cmd, sub, || {
+                let me = session_agent_id()?;
+                let cfg = Config::load().ok()?;
+                cfg.agents.iter().find(|a| a.id == me).and_then(|a| AgentCli::from_cmd(&a.cmd))
+            });
             // A typed command is its own AI; only `--cli` can be the default's.
             let (model, effort) = if cmd.is_empty() {
                 fallback::add_defaults(cli, model, effort, &fallback::load().unwrap_or_default())
@@ -1333,6 +1339,15 @@ fn run_memory(cmd: MemoryCmd) -> anyhow::Result<()> {
             Ok(())
         }
     }
+}
+
+/// The AI a new bot runs on: the one named, or for a sub bot with neither
+/// `--cli` nor `--cmd`, the calling bot's own (`own`).
+fn sub_cli(cli: Option<AgentCli>, cmd: &[String], sub: bool, own: impl FnOnce() -> Option<AgentCli>) -> Option<AgentCli> {
+    if cli.is_some() || !cmd.is_empty() || !sub {
+        return cli;
+    }
+    own()
 }
 
 fn session_agent_id() -> Option<String> {
@@ -2731,6 +2746,19 @@ fn mutate_offline_routine(
 
 #[cfg(test)]
 mod tests {
+    /// A sub bot with no AI named takes its maker's; anything named wins,
+    /// and a bot that is not a sub bot still has to name one.
+    #[test]
+    fn a_sub_bot_runs_on_its_makers_ai_unless_named() {
+        use super::{sub_cli, AgentCli};
+        let own = || Some(AgentCli::Codex);
+        assert_eq!(sub_cli(None, &[], true, own), Some(AgentCli::Codex));
+        assert_eq!(sub_cli(Some(AgentCli::Claude), &[], true, own), Some(AgentCli::Claude));
+        assert_eq!(sub_cli(None, &["x".to_string()], true, own), None);
+        assert_eq!(sub_cli(None, &[], false, own), None);
+        assert_eq!(sub_cli(None, &[], true, || None), None);
+    }
+
     use super::*;
     use clap::Parser;
 

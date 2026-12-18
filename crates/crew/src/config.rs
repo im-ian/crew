@@ -1656,7 +1656,7 @@ pub(crate) fn bots_guidance(
         let maker = &sub.made_by;
         let kept = if keeps(maker) { "your chat is kept" } else { "your chat is not kept" };
         return Some(format!(
-            "You are a sub bot that `@{maker}` ({}) made for one job. Do it, report to `@{maker}` with `crew tell`, then stop. Crew removes you after you have been idle for {} minutes, and {kept}.",
+            "You are a sub bot that `@{maker}` ({}) made for one job. Do it, report to `@{maker}` with `crew tell`, then stop. Send a question for the user to `@{maker}` with `crew tell` instead of running `crew ask`; when the user writes to you directly, answer them. Crew removes you after you have been idle for {} minutes, and {kept}.",
             name_of(maker),
             sub.idle_min
         ));
@@ -1667,7 +1667,7 @@ pub(crate) fn bots_guidance(
     let cleanup = crate::perms::cleanup_of(book, &agent.id);
     let kept = if cleanup.archive_on_remove { "keeps its chat" } else { "does not keep its chat" };
     Some(format!(
-        "When work piles up on one teammate you may make a sub bot in your group with `crew agent add --sub --name \"<short job name>\" --task \"<one line>\"`. Crew asks the user on a card every time. Make one only when the teammates who could do the work are all busy (`crew agent list --json` shows each one's `status` and `waiting`) and the work stands alone. A sub bot remembers nothing: in your first `crew tell`, give the goal, the files and what done looks like. Remove it with `crew agent remove <id>` when it has nothing more to do; Crew also removes it after it rests for {} minutes and {kept}. At most {} at a time. If the user says no or the command is refused, carry on with the teammates you have, and do not try another way (`crew agent clone`, `crew group add`, a terminal).",
+        "When work piles up on one teammate you may make a sub bot in your group with `crew agent add --sub --name \"<short job name>\" --task \"<one line>\"` (it runs on your own AI unless you add `--cli`). Crew asks the user on a card every time. Make one only when the teammates who could do the work are all busy (`crew agent list --json` shows each one's `status` and `waiting`) and the work stands alone. A sub bot remembers nothing: in your first `crew tell`, give the goal, the files and what done looks like. Remove it with `crew agent remove <id>` when it has nothing more to do; Crew also removes it after it rests for {} minutes and {kept}. At most {} at a time. If the user says no or the command is refused, carry on with the teammates you have, and do not try another way (`crew agent clone`, `crew group add`, a terminal).",
         cleanup.idle_min,
         crate::perms::MAX_SUBS_PER_BOT
     ))
@@ -3924,7 +3924,7 @@ mod tests {
         let led = say(&lead, &book, Some(&group)).unwrap();
         assert_eq!(
             led,
-            "When work piles up on one teammate you may make a sub bot in your group with `crew agent add --sub --name \"<short job name>\" --task \"<one line>\"`. Crew asks the user on a card every time. Make one only when the teammates who could do the work are all busy (`crew agent list --json` shows each one's `status` and `waiting`) and the work stands alone. A sub bot remembers nothing: in your first `crew tell`, give the goal, the files and what done looks like. Remove it with `crew agent remove <id>` when it has nothing more to do; Crew also removes it after it rests for 30 minutes and keeps its chat. At most 3 at a time. If the user says no or the command is refused, carry on with the teammates you have, and do not try another way (`crew agent clone`, `crew group add`, a terminal)."
+            "When work piles up on one teammate you may make a sub bot in your group with `crew agent add --sub --name \"<short job name>\" --task \"<one line>\"` (it runs on your own AI unless you add `--cli`). Crew asks the user on a card every time. Make one only when the teammates who could do the work are all busy (`crew agent list --json` shows each one's `status` and `waiting`) and the work stands alone. A sub bot remembers nothing: in your first `crew tell`, give the goal, the files and what done looks like. Remove it with `crew agent remove <id>` when it has nothing more to do; Crew also removes it after it rests for 30 minutes and keeps its chat. At most 3 at a time. If the user says no or the command is refused, carry on with the teammates you have, and do not try another way (`crew agent clone`, `crew group add`, a terminal)."
         );
         assert!(led.len() < 900, "short: {}", led.len());
         // The rest and the keeping the user set for it.
@@ -3947,7 +3947,7 @@ mod tests {
         // The sub bot: its maker by id and name, its rest, its chat.
         assert_eq!(
             say(&kid, &book, Some(&group)).unwrap(),
-            "You are a sub bot that `@bot-lead` (설계자) made for one job. Do it, report to `@bot-lead` with `crew tell`, then stop. Crew removes you after you have been idle for 30 minutes, and your chat is kept."
+            "You are a sub bot that `@bot-lead` (설계자) made for one job. Do it, report to `@bot-lead` with `crew tell`, then stop. Send a question for the user to `@bot-lead` with `crew tell` instead of running `crew ask`; when the user writes to you directly, answer them. Crew removes you after you have been idle for 30 minutes, and your chat is kept."
         );
         let mut slow_kid = slow.clone();
         crate::perms::set_sub_idle(&mut slow_kid, "bot-lead", 60);

@@ -91,7 +91,10 @@ pub fn set_sub_idle(book: &mut Book, maker: &str, minutes: u32) {
 /// How `maker`'s sub bots are cleared away: what the user saved, or the
 /// defaults.
 pub fn cleanup_of(book: &Book, maker: &str) -> Cleanup {
-    book.get(maker).and_then(|e| e.cleanup.clone()).unwrap_or_default()
+    let mut cleanup = book.get(maker).and_then(|e| e.cleanup.clone()).unwrap_or_default();
+    // A rest written by hand out of bounds is the nearest one in them.
+    cleanup.idle_min = cleanup.idle_min.clamp(1, MAX_IDLE_MIN);
+    cleanup
 }
 
 /// The rest `maker`'s sub bots get.
@@ -910,6 +913,8 @@ mod tests {
         // A clean-up with only one value written: the other is the default.
         let one = parse(r#"{"lead":{"cleanup":{"archive_on_remove":false}}}"#).unwrap();
         assert_eq!(cleanup_of(&one, "lead"), Cleanup { archive_on_remove: false, ..Cleanup::default() });
+        let odd = parse(r#"{"a":{"cleanup":{"idle_min":0}},"b":{"cleanup":{"idle_min":99999}}}"#).unwrap();
+        assert_eq!((cleanup_of(&odd, "a").idle_min, cleanup_of(&odd, "b").idle_min), (1, MAX_IDLE_MIN));
     }
 
     #[test]
