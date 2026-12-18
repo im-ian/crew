@@ -5897,33 +5897,62 @@ mod tests {
         });
     }
 
-    /// Runs `look` on this thread, and `save` on another once the look has
-    /// read its first row of `key`, the look waiting until the save is done.
-    /// The rows the look saw of `key`, as JSON.
-    fn look_across(key: &str, save: impl FnOnce() + Send + 'static) -> Vec<serde_json::Value> {
+    /// Runs `read` on this thread and `save` on another: the save is made
+    /// while the read waits where it first calls the `pause` it is given,
+    /// and the read goes on once the save is done. What the read gave.
+    fn read_across<R>(read: impl FnOnce(&mut dyn FnMut()) -> R, save: impl FnOnce() + Send + 'static) -> R {
         use std::sync::{Arc, Barrier};
         let (begun, saved) = (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)));
         let saver = {
             let (begun, saved) = (begun.clone(), saved.clone());
             std::thread::spawn(move || {
                 begun.wait();
-                save();
+                // The read waits for this: a save that panics lets it go too.
+                let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(save));
                 saved.wait();
+                if let Err(panic) = done {
+                    std::panic::resume_unwind(panic);
+                }
             })
         };
-        let mut seen = Vec::new();
-        for_each_message(|k, m| {
-            if k != key {
-                return;
-            }
-            if seen.is_empty() {
+        let paused = std::cell::Cell::new(false);
+        let mut pause = || {
+            if !paused.replace(true) {
                 begun.wait();
                 saved.wait();
             }
-            seen.push(serde_json::to_value(m).unwrap());
-        });
-        saver.join().unwrap();
-        seen
+        };
+        let out = read(&mut pause);
+        let waited = paused.get();
+        // A read that never paused lets the save go after it, not wait forever.
+        pause();
+        if let Err(panic) = saver.join() {
+            std::panic::resume_unwind(panic);
+        }
+        assert!(waited, "the read never came to where it waits for the save");
+        out
+    }
+
+    /// Runs `look` on this thread, and `save` on another once the look has
+    /// read its first row of `key`, the look waiting until the save is done.
+    /// The rows the look saw of `key`, as JSON.
+    fn look_across(key: &str, save: impl FnOnce() + Send + 'static) -> Vec<serde_json::Value> {
+        read_across(
+            |pause| {
+                let mut seen = Vec::new();
+                for_each_message(|k, m| {
+                    if k != key {
+                        return;
+                    }
+                    if seen.is_empty() {
+                        pause();
+                    }
+                    seen.push(serde_json::to_value(m).unwrap());
+                });
+                seen
+            },
+            save,
+        )
     }
 
     /// A save that comes while a look reads a parked chat's file, line by
@@ -6090,9 +6119,11 @@ mod tests {
         });
     }
 
+    /// About 3 KB a row: the rows a race's save writes again are several
+    /// times what a read takes in at once (`READ_BUF`).
     fn race_pad() -> &'static str {
         static PAD: OnceLock<String> = OnceLock::new();
-        PAD.get_or_init(|| "가".repeat(300))
+        PAD.get_or_init(|| "가".repeat(1000))
     }
 
     fn race_said(i: usize) -> String {
@@ -6103,118 +6134,110 @@ mod tests {
         format!("{i} 고침 {}", race_pad())
     }
 
-    /// How many of the race's newest rows are not changed yet: each tail save
-    /// writes them again, a little longer, so every row after the change
-    /// moves.
+    /// How many of the race's newest rows are not changed yet: each save
+    /// changes the row this far up, a little longer, so every row after the
+    /// change moves.
     const RACE_FRESH: usize = 60;
 
-    /// The race's chat as it was at one moment: at least `from` rows, each in
-    /// its place, all changed but the newest `RACE_FRESH` (one more while a
-    /// row is added and the change has not come).
-    fn one_moment(texts: &[String], from: usize) -> Result<(), String> {
-        let n = texts.len();
-        if n < from {
-            return Err(format!("{n} rows"));
+    /// Whether `texts` are the race's chat when it had `n` rows: each in its
+    /// place, all changed but the newest `RACE_FRESH`.
+    fn the_race_at(texts: &[String], n: usize) -> Result<(), String> {
+        if texts.len() != n {
+            return Err(format!("{} rows, not {n}", texts.len()));
         }
-        let changed = texts.iter().enumerate().take_while(|(i, text)| **text == race_changed(*i)).count();
-        if let Some((i, text)) = texts.iter().enumerate().skip(changed).find(|(i, text)| **text != race_said(*i)) {
-            return Err(format!("row {i} of {n}: {}", text.chars().take(20).collect::<String>()));
+        let want = |i: usize| if i < n - RACE_FRESH { race_changed(i) } else { race_said(i) };
+        match texts.iter().enumerate().find(|(i, text)| **text != want(*i)) {
+            Some((i, text)) => Err(format!("row {i} of {n}: {}", text.chars().take(20).collect::<String>())),
+            None => Ok(()),
         }
-        if !(RACE_FRESH..=RACE_FRESH + 1).contains(&(n - changed)) {
-            return Err(format!("{} of {n} rows not changed", n - changed));
-        }
-        Ok(())
     }
 
-    /// Looks a line at a time race saves and parks: one thread adds a row,
-    /// changes the one `RACE_FRESH` above it (a tail save that moves every
-    /// row after it) and parks the chat, over and over; one reads the file's
-    /// lines, one the chat's rows. Each read sees the chat as it was at one
-    /// moment: every line whole and a row, every row in its place. No `.redo`
-    /// is left.
+    /// A save in the middle of a look a line at a time, in the rows it
+    /// writes again, over and over: each round the look stops right after
+    /// the first row the save changes, with more of the file still to read
+    /// than a read takes in at once, and a save adds a row, changes that
+    /// one (a tail save that moves every row after it) and parks the chat.
+    /// The look, of the file's lines or of the parked chat's rows, sees
+    /// every line whole and every row as the file was when it began, and
+    /// the save goes to a new file. Written in place under the look, the
+    /// rest of the read would come from other bytes: this fails every round
+    /// if `pinned` says no. No `.redo` is left.
     #[test]
     fn read_stored_racing_park_sees_whole_files() {
-        use std::sync::atomic::AtomicBool;
-        use std::sync::Arc;
         const FIRST: usize = 200;
+        const ROUNDS: usize = 6;
+        // Every round changes one of the first rows.
+        const _: () = assert!(ROUNDS <= FIRST - RACE_FRESH);
         crate::paths::testing::with_home("stream-race", || {
             let key = unique("streamrace");
-            let mut ids: Vec<String> = (0..FIRST).map(|i| push_notice(&key, "a", &race_said(i), None).id).collect();
+            let ids: Vec<String> = (0..FIRST).map(|i| push_notice(&key, "a", &race_said(i), None).id).collect();
             for (i, id) in ids.iter().enumerate().take(FIRST - RACE_FRESH) {
                 set_text(&key, id, &race_changed(i));
             }
             flush();
+            park_now(&key);
             let path = paths::transcript_path(&key);
-            let stop = Arc::new(AtomicBool::new(false));
-            let writer = {
-                let (key, stop) = (key.clone(), stop.clone());
-                std::thread::spawn(move || {
-                    let mut parks = 0;
-                    while !stop.load(Ordering::Relaxed) {
-                        let i = ids.len();
-                        ids.push(push_notice(&key, "a", &race_said(i), None).id);
-                        set_text(&key, &ids[i - RACE_FRESH], &race_changed(i - RACE_FRESH));
-                        parks += usize::from(park(&key, Duration::ZERO).is_ok());
+            // Without the pin, the save is a tail save, and the look is in
+            // the middle of what it writes, short of the end.
+            let (_, layout) = read_rows(&path);
+            assert!(!rewrites_whole(FIRST - RACE_FRESH, FIRST));
+            assert!(layout.end - layout.starts[FIRST - RACE_FRESH + 1] > 2 * READ_BUF as u64);
+            for round in 0..ROUNDS {
+                let n = FIRST + round;
+                let from = n - RACE_FRESH;
+                assert_eq!(slot_of(&key), PARKED, "round {round}");
+                let file = inode(&key);
+                let save = {
+                    let (key, id) = (key.clone(), ids[from].clone());
+                    move || {
+                        push_notice(&key, "a", &race_said(n), None);
+                        set_text(&key, &id, &race_changed(from));
+                        flush();
+                        let _ = park(&key, Duration::ZERO);
                     }
-                    (ids.len() - FIRST, parks)
-                })
-            };
-            let line_reader = {
-                let (path, stop) = (path.clone(), stop.clone());
-                std::thread::spawn(move || {
-                    let mut reads = 0;
-                    while !stop.load(Ordering::Relaxed) {
-                        let mut texts = Vec::new();
-                        for_each_stored_line(&path, |line| {
-                            assert!(line.ends_with(b"\n"), "half a line");
-                            texts.push(row_of(line).expect("a line that is not a row").text);
-                            // A reader that takes its time, as a search does: saves
-                            // come while most of the file is still to be read.
-                            if texts.len() % 40 == 0 {
-                                std::thread::sleep(Duration::from_micros(300));
-                            }
-                        })
-                        .unwrap();
-                        one_moment(&texts, FIRST).unwrap_or_else(|e| panic!("the file's lines: {e}"));
-                        reads += 1;
-                    }
-                    reads
-                })
-            };
-            let row_reader = {
-                let (key, stop) = (key.clone(), stop.clone());
-                std::thread::spawn(move || {
-                    let mut reads = 0;
-                    while !stop.load(Ordering::Relaxed) {
-                        let texts: Vec<String> = messages(&key).into_iter().map(|m| m.text).collect();
-                        one_moment(&texts, FIRST).unwrap_or_else(|e| panic!("a look's rows: {e}"));
-                        let mut texts = Vec::new();
-                        for_each_message(|k, m| {
-                            if k == key {
-                                texts.push(m.text.clone());
-                                if texts.len() % 40 == 0 {
-                                    std::thread::sleep(Duration::from_micros(300));
+                };
+                let (what, texts) = if round % 2 == 0 {
+                    let texts = read_across(
+                        |pause| {
+                            let mut texts = Vec::new();
+                            for_each_stored_line(&path, |line| {
+                                assert!(line.ends_with(b"\n"), "round {round}: half a line");
+                                texts.push(row_of(line).expect("a line that is not a row").text);
+                                if texts.len() == from + 1 {
+                                    pause();
                                 }
-                            }
-                        });
-                        one_moment(&texts, FIRST).unwrap_or_else(|e| panic!("a pass over every chat: {e}"));
-                        reads += 1;
-                    }
-                    reads
-                })
-            };
-            std::thread::sleep(Duration::from_millis(1000));
-            stop.store(true, Ordering::Relaxed);
-            let (written, parks) = writer.join().unwrap();
-            let (lines, rows) = (line_reader.join().unwrap(), row_reader.join().unwrap());
-            flush();
-            eprintln!("stream race: {written} rows, {parks} parks, {lines} reads of the lines, {rows} of the rows");
-            assert!(written > 10 && parks > 10 && lines > 10 && rows > 10);
-            assert!(!redo_path(&path).exists(), "a .redo was left");
-            saved_matches(&key);
+                            })
+                            .unwrap();
+                            texts
+                        },
+                        save,
+                    );
+                    ("the file's lines", texts)
+                } else {
+                    let texts = read_across(
+                        |pause| {
+                            let mut texts = Vec::new();
+                            for_each_message(|k, m| {
+                                if k == key {
+                                    texts.push(m.text.clone());
+                                    if texts.len() == from + 1 {
+                                        pause();
+                                    }
+                                }
+                            });
+                            texts
+                        },
+                        save,
+                    );
+                    ("a parked chat's rows", texts)
+                };
+                the_race_at(&texts, n).unwrap_or_else(|e| panic!("round {round}, {what}: {e}"));
+                assert_ne!(inode(&key), file, "round {round}: the file was written in place under the look");
+                assert!(!redo_path(&path).exists(), "round {round}: a .redo was left");
+            }
             let texts: Vec<String> = messages(&key).into_iter().map(|m| m.text).collect();
-            assert_eq!(texts.len(), FIRST + written);
-            one_moment(&texts, FIRST + written).unwrap();
+            the_race_at(&texts, FIRST + ROUNDS).unwrap();
+            saved_matches(&key);
             drop_agent(&key);
         });
     }
