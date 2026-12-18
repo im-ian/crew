@@ -155,19 +155,20 @@ html[data-theme="light"] {
   --rec: #c27a00;
   --rec-ink: #a36500;
   color-scheme: light;
-  /* Neutral greys after the Mac App Store: a #efefef sidebar, a white page,
-     #f7f7f8 cards, a #dbdadc selected row. The blue and the secondary grey sit a step darker
-     than Apple's so they keep AA on white and on the group layer. */
+  /* White surfaces with only the sidebar a faint grey: a #f7f7f8 sidebar, a white
+     page, #fbfbfc cards, a #e6e6e9 selected row. Grey never sits on a much darker grey.
+     The blue and the secondary greys stay dark enough for AA on every surface
+     (styles.test.ts checks it). */
   --bg: #ffffff;
-  --rail: #efefef;
+  --rail: #f7f7f8;
   --ink: #1d1d1f;
   --muted: #636366;
-  --faint: #737373;
-  --line: #e5e5e5;
-  --hover: #e5e5e5;
-  --active: #dbdadc;
-  --field: #f4f4f5;
-  --elevated: #f7f7f8;
+  --faint: #666669;
+  --line: #ebebee;
+  --hover: #efeff1;
+  --active: #e6e6e9;
+  --field: #f6f6f7;
+  --elevated: #fbfbfc;
   --track: color-mix(in srgb, var(--ink) 6%, var(--elevated));
   --track-deep: color-mix(in srgb, var(--ink) 3%, var(--elevated));
   --track-line: color-mix(in srgb, var(--ink) 7%, transparent);
@@ -179,11 +180,11 @@ html[data-theme="light"] {
   --menu: #ffffff;
   --btn: #3a3a3c;
   --btn-hover: #2c2c2e;
-  --chip: #ebebeb;
-  --chip-hover: #e0e0e0;
+  --chip: #efeff1;
+  --chip-hover: #e6e6e9;
   --chip-me: #c4d3ea;
   --chip-me-hover: #b6c8e3;
-  --btn-disabled: #efefef;
+  --btn-disabled: #f2f2f4;
   --btn-disabled-ink: #8e8e93;
   --user: #d9e4f5;
   --idle: #248a3d;
@@ -196,8 +197,8 @@ html[data-theme="light"] {
   --link: #0066cc;
   --link-me: #0b4aa2;
   --bubble-me-ink: #1d1d1f;
-  --pre-bg: #e6e6e6;
-  --pre-me-bg: #c9d6ea;
+  --pre-bg: #ebedf0;
+  --pre-me-bg: #cfdbee;
   --code-bg: rgba(0, 0, 0, 0.05);
   --code-me-bg: rgba(0, 0, 0, 0.07);
   --drop-line: #1c1c1e;
@@ -212,12 +213,15 @@ html[data-theme="light"] {
   --shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
   /* Rows on the group layer lift toward white: a darker grey than the layer
      would sink the preview text under AA. */
-  --group: #e6e6e6;
-  --group-hover: #ececec;
-  --group-active: #fafafa;
+  --group: #efeff1;
+  --group-hover: #e8e8eb;
+  --group-active: #ffffff;
   /* A grey balloon on the white thread, filled rather than outlined. */
-  --bubble-them: #f0f0f0;
+  --bubble-them: #f4f4f6;
   --bubble-edge: none;
+  /* How much ink the option rows on a card take: lighter than dark's 6% and 10%. */
+  --option-mix: 4%;
+  --option-mix-hover: 7%;
 }
 html[data-theme="light"],
 html[data-theme="light"] body,
@@ -3973,7 +3977,7 @@ button.sys-note:focus-visible {
   margin: 0;
   border: 0;
   border-radius: var(--radius-lg);
-  background: color-mix(in srgb, var(--ink) 6%, var(--elevated));
+  background: color-mix(in srgb, var(--ink) var(--option-mix, 6%), var(--elevated));
   box-shadow: inset 0 0 0 1px transparent;
   padding: var(--space-8) var(--space-12) var(--space-8) var(--space-8);
   text-align: left;
@@ -3983,7 +3987,7 @@ button.sys-note:focus-visible {
 }
 button.choice-option:hover:not(:disabled),
 .choice-other:focus-within {
-  background: color-mix(in srgb, var(--ink) 10%, var(--elevated));
+  background: color-mix(in srgb, var(--ink) var(--option-mix-hover, 10%), var(--elevated));
 }
 button.choice-option:disabled {
   cursor: default;
@@ -12080,12 +12084,12 @@ textarea.answer-long {
   display: flex; align-items: center; gap: var(--space-10); width: 100%;
   padding: var(--space-8) var(--space-12) var(--space-8) var(--space-10);
   border: 0; border-radius: var(--radius-lg);
-  background: color-mix(in srgb, var(--ink) 6%, var(--elevated));
+  background: color-mix(in srgb, var(--ink) var(--option-mix, 6%), var(--elevated));
   box-shadow: inset 0 0 0 1px transparent;
   color: var(--ink); font: inherit; text-align: left; cursor: pointer;
   transition: background-color var(--dur, .15s) var(--ease), box-shadow var(--dur, .15s) var(--ease);
 }
-.acct-row:hover:not(:disabled) { background: color-mix(in srgb, var(--ink) 10%, var(--elevated)); }
+.acct-row:hover:not(:disabled) { background: color-mix(in srgb, var(--ink) var(--option-mix-hover, 10%), var(--elevated)); }
 .acct-row:disabled { cursor: default; }
 .acct-row.is-on { background: color-mix(in srgb, var(--working) 16%, var(--elevated)); box-shadow: inset 0 0 0 1.5px var(--working); }
 .acct-row:focus-visible { outline: 2px solid var(--working); outline-offset: 2px; }
