@@ -10,6 +10,8 @@
 
 pub mod fs;
 pub mod ipc;
+#[cfg(windows)]
+pub mod job;
 pub mod lock;
 pub mod log;
 pub mod proc;

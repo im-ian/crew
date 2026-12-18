@@ -1,19 +1,40 @@
 //! Who is on the other end of the daemon's pipe, on Windows.
 //!
-//! `caller.rs` tells the window from a bot by asking macOS which process is
-//! responsible for the one that connected. Windows has nothing the same, and
-//! the way to tell them there is built in the next phase (the pipe's client
-//! process, and a Job Object around what a bot starts).
+//! A request says which bot it is from, but a bot runs the same `crew` as the
+//! window and can write any name: the daemon looks at the process instead.
+//! macOS has the process the system holds responsible; Windows has not, so
+//! the same four answers come from two other facts:
 //!
-//! Until then nobody is known, and nobody who is not known may do more than
-//! read: `identify` says `Escaped` for every caller, which is the answer the
-//! macOS code gives for a process that cannot be traced to a bot or the
-//! window. The daemon cannot take a connection on Windows yet either
-//! (`sys::ipc`), so this is the safe side to be on, not a limit anyone meets.
+//! - A bot: a process in the bot's Job Object (`sys::job`: a job is inherited
+//!   by everything a process starts and cannot be left), or under a process
+//!   the daemon started for a bot by its parent chain.
+//! - Escaped: everything else that cannot be shown to come from the user's
+//!   own session: a process whose parents cannot be followed back to the
+//!   user's shell (`explorer.exe`) because one is gone or the pid was reused,
+//!   which is what a process that was started by a service for someone else,
+//!   or left behind by its parent, looks like. It may only read.
+//! - The window: Crew's own program with no arguments, in that chain.
+//! - A terminal: anything else in that chain, like `crew` typed in a console.
+//!
+//! What this does not stop: a bot that asks the user's own `explorer.exe` to
+//! start a program. That program is a child of the shell and looks like the
+//! user's. The macOS check has the same kind of limit with `open`. The
+//! protection is against a bot acting on its own, not against a program that
+//! sets out to be the user.
 
-/// The same four answers as on macOS. `Bot` and `Terminal` are not made until
-/// the callers can be told apart.
-#[allow(dead_code)]
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+
+use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
+use windows_sys::Win32::System::Threading::{
+    GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+
+/// The same four answers as on macOS.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Caller {
     App,
@@ -22,11 +43,321 @@ pub enum Caller {
     Terminal,
 }
 
-/// A bot's process is remembered by the macOS code so a request from under it
-/// is that bot's. Nothing is remembered here yet.
-pub fn note_bot(_pid: u32, _id: &str) {}
+/// A process the daemon started for a bot, by pid, with its start time so a
+/// pid used again by another process is not taken for it.
+fn bots() -> &'static Mutex<HashMap<u32, (u64, String)>> {
+    static BOTS: OnceLock<Mutex<HashMap<u32, (u64, String)>>> = OnceLock::new();
+    BOTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
-/// Who `pid` is. Nobody is known on Windows yet, so everybody is `Escaped`.
-pub fn identify(_pid: Option<i32>) -> Caller {
-    Caller::Escaped
+/// Remember that `pid` was started for bot `id`: in its job, and in the list
+/// the parent chain is read against. Entries of processes gone are dropped as
+/// new ones come.
+pub fn note_bot(pid: u32, id: &str) {
+    let Some(start) = start_time(pid) else { return };
+    if !crate::sys::job::assign(pid, id) {
+        eprintln!("[crew] caller: {id}'s process {pid} could not be put in its job; it is told apart by its parent chain only");
+    }
+    let mut map = bots().lock().unwrap_or_else(|e| e.into_inner());
+    map.retain(|p, (s, _)| start_time(*p) == Some(*s));
+    map.insert(pid, (start, id.to_string()));
+}
+
+fn bot_of(pid: u32, start: u64) -> Option<String> {
+    let map = bots().lock().unwrap_or_else(|e| e.into_inner());
+    map.get(&pid).filter(|(s, _)| *s == start).map(|(_, id)| id.clone())
+}
+
+/// A process handle that closes itself.
+struct Process(HANDLE);
+
+impl Process {
+    fn open(pid: u32) -> Option<Process> {
+        // SAFETY: the handle is owned by the value from here.
+        let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        (!h.is_null()).then_some(Process(h))
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        // SAFETY: opened in `open`, closed once.
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// When `pid` started, in 100 ns units since 1601. A pid that is used again
+/// has a later one.
+fn start_time(pid: u32) -> Option<u64> {
+    let process = Process::open(pid)?;
+    let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let (mut created, mut exit, mut kernel, mut user) = (zero, zero, zero, zero);
+    // SAFETY: the handle is open and each out value is a `FILETIME`.
+    let ok = unsafe { GetProcessTimes(process.0, &mut created, &mut exit, &mut kernel, &mut user) };
+    (ok != 0).then(|| (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+}
+
+fn exe_path(pid: u32) -> Option<PathBuf> {
+    let process = Process::open(pid)?;
+    let mut buf = vec![0u16; 4096];
+    let mut len = buf.len() as u32;
+    // SAFETY: `len` is the room in `buf`, and is set to what was written.
+    let ok = unsafe { QueryFullProcessImageNameW(process.0, 0, buf.as_mut_ptr(), &mut len) };
+    (ok != 0).then(|| PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])))
+}
+
+/// The arguments of a process after its program, as the system split them.
+fn args(pid: u32) -> Option<Vec<String>> {
+    use windows_sys::Wdk::System::Threading::NtQueryInformationProcess;
+    use windows_sys::Win32::Foundation::{LocalFree, UNICODE_STRING};
+    use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
+    /// `ProcessCommandLineInformation`.
+    const COMMAND_LINE: i32 = 60;
+    let process = Process::open(pid)?;
+    // The text follows the `UNICODE_STRING` that points at it. Eight-byte
+    // units, so the struct laid over the start is aligned.
+    let mut buf = vec![0u64; 4096];
+    let mut got = 0u32;
+    // SAFETY: `buf` is the size given; the call writes at most that.
+    let status = unsafe {
+        NtQueryInformationProcess(process.0, COMMAND_LINE, buf.as_mut_ptr().cast(), (buf.len() * 8) as u32, &mut got)
+    };
+    if status != 0 {
+        return None;
+    }
+    // SAFETY: the call filled `buf` with a `UNICODE_STRING` and its text.
+    let text = unsafe {
+        let s = &*(buf.as_ptr().cast::<UNICODE_STRING>());
+        if s.Buffer.is_null() {
+            return None;
+        }
+        let mut v = std::slice::from_raw_parts(s.Buffer, (s.Length / 2) as usize).to_vec();
+        v.push(0);
+        v
+    };
+    let mut argc = 0;
+    // SAFETY: `text` is NUL-ended; the array is freed below.
+    let argv = unsafe { CommandLineToArgvW(text.as_ptr(), &mut argc) };
+    if argv.is_null() {
+        return None;
+    }
+    let all: Vec<String> = (0..argc as usize)
+        .map(|i| unsafe {
+            let p = *argv.add(i);
+            let mut n = 0;
+            while *p.add(n) != 0 {
+                n += 1;
+            }
+            String::from_utf16_lossy(std::slice::from_raw_parts(p, n))
+        })
+        .collect();
+    // SAFETY: allocated by the call above.
+    unsafe { LocalFree(argv.cast()) };
+    Some(all.into_iter().skip(1).collect())
+}
+
+/// Every process now, as pid to its parent's pid.
+fn parents() -> HashMap<u32, u32> {
+    let mut map = HashMap::new();
+    // SAFETY: the snapshot is closed below, and `entry` is the size it needs.
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return map;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = Process32FirstW(snap, &mut entry) != 0;
+        while more {
+            map.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+            more = Process32NextW(snap, &mut entry) != 0;
+        }
+        CloseHandle(snap);
+    }
+    map
+}
+
+/// `pid` and the processes above it, each shown to be the parent that really
+/// started the one below it: it exists, and began before it. Windows keeps the
+/// parent's pid after the parent is gone, and the pid can be given to another
+/// program, so a link that does not hold ends the chain.
+fn chain(pid: u32) -> Vec<(u32, u64)> {
+    let parents = parents();
+    let mut out = Vec::new();
+    let Some(mut start) = start_time(pid) else { return out };
+    let mut at = pid;
+    for _ in 0..64 {
+        out.push((at, start));
+        let Some(&up) = parents.get(&at) else { break };
+        let Some(up_start) = start_time(up) else { break };
+        if up == 0 || up == at || up_start >= start {
+            break;
+        }
+        at = up;
+        start = up_start;
+    }
+    out
+}
+
+/// The shell of the user's own session: Windows' `explorer.exe`, by its path
+/// (a copy under another folder is not it).
+fn is_shell(pid: u32) -> bool {
+    let Some(windir) = std::env::var_os("SystemRoot") else { return false };
+    let shell = PathBuf::from(windir).join("explorer.exe");
+    exe_path(pid).is_some_and(|p| p.to_string_lossy().eq_ignore_ascii_case(&shell.to_string_lossy()))
+}
+
+/// The window's program: Crew's own, started with no arguments.
+fn is_window_program(pid: u32) -> bool {
+    let me = std::env::current_exe().ok().and_then(|p| p.canonicalize().ok());
+    let it = exe_path(pid).and_then(|p| p.canonicalize().ok());
+    me.is_some() && me == it && args(pid).is_some_and(|a| a.is_empty())
+}
+
+/// Who `pid` is, as the daemon sees it.
+pub fn identify(pid: Option<i32>) -> Caller {
+    let Some(pid) = pid.and_then(|p| u32::try_from(p).ok()).filter(|p| *p != 0) else {
+        return Caller::Escaped;
+    };
+    // The daemon itself: the phone's requests, already checked by web.rs.
+    if pid == std::process::id() {
+        return Caller::App;
+    }
+    // In a bot's job: whatever it started, however it was left.
+    if let Some(id) = crate::sys::job::bot_of(pid) {
+        return Caller::Bot(id);
+    }
+    let chain = chain(pid);
+    // Under a bot's process.
+    for (at, start) in &chain {
+        if let Some(id) = bot_of(*at, *start) {
+            return Caller::Bot(id);
+        }
+    }
+    // Not shown to come from the user's session: read only.
+    if !chain.iter().skip(1).any(|(at, _)| is_shell(*at)) {
+        return Caller::Escaped;
+    }
+    if is_window_program(pid) {
+        Caller::App
+    } else {
+        Caller::Terminal
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    const WAIT: &str = "ping -n 30 127.0.0.1 >nul";
+
+    fn cmd(script: &str) -> Child {
+        Command::new("cmd")
+            .args(["/c", script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    /// A process whose parent is `root`, once there is one.
+    fn child_of(root: &Child) -> u32 {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            if let Some((child, _)) = parents().into_iter().find(|(_, up)| *up == root.id()) {
+                return child;
+            }
+            assert!(Instant::now() < deadline, "a process under cmd");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn end(mut root: Child) {
+        let _ = root.kill();
+        let _ = root.wait();
+    }
+
+    #[test]
+    fn a_bots_process_and_what_it_starts_are_that_bot() {
+        // A first ping, then a second one that starts after the bot is noted.
+        let root = cmd(&format!("ping -n 3 127.0.0.1 >nul & {WAIT}"));
+        let first = child_of(&root);
+        note_bot(root.id(), "bot-job");
+        assert_eq!(identify(Some(root.id() as i32)), Caller::Bot("bot-job".into()));
+        // Already running when the job was made: found by its parent.
+        assert_eq!(identify(Some(first as i32)), Caller::Bot("bot-job".into()));
+        // Started later: in the job itself, with no parent needed.
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let second = loop {
+            let found = parents().into_iter().find(|(p, up)| *up == root.id() && *p != first);
+            if let Some((p, _)) = found {
+                break p;
+            }
+            assert!(Instant::now() < deadline, "the second ping");
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        assert_eq!(crate::sys::job::bot_of(second), Some("bot-job".into()));
+        assert_eq!(identify(Some(second as i32)), Caller::Bot("bot-job".into()));
+        end(root);
+    }
+
+    #[test]
+    fn this_process_is_the_daemon_and_a_stranger_is_no_bot() {
+        assert_eq!(identify(Some(std::process::id() as i32)), Caller::App);
+        let root = cmd(WAIT);
+        let child = child_of(&root);
+        for pid in [root.id(), child] {
+            assert!(!matches!(identify(Some(pid as i32)), Caller::Bot(_)));
+        }
+        end(root);
+    }
+
+    #[test]
+    fn no_pid_is_nobody() {
+        assert_eq!(identify(None), Caller::Escaped);
+        assert_eq!(identify(Some(0)), Caller::Escaped);
+        assert_eq!(identify(Some(-5)), Caller::Escaped);
+    }
+
+    #[test]
+    fn a_pid_used_again_is_not_the_bot() {
+        let root = cmd(WAIT);
+        note_bot(root.id(), "bot-reuse");
+        let start = start_time(root.id()).unwrap();
+        assert_eq!(bot_of(root.id(), start), Some("bot-reuse".into()));
+        // The same pid with another start is another process.
+        assert_eq!(bot_of(root.id(), start + 1), None);
+        end(root);
+    }
+
+    #[test]
+    fn a_process_args_are_read() {
+        let root = cmd(WAIT);
+        assert_eq!(args(root.id()), Some(vec!["/c".to_string(), WAIT.to_string()]));
+        end(root);
+    }
+
+    #[test]
+    fn a_chain_goes_up_through_parents_that_began_earlier() {
+        let root = cmd(WAIT);
+        let child = child_of(&root);
+        let up = chain(child);
+        assert_eq!(up[0].0, child);
+        assert_eq!(up[1].0, root.id());
+        assert!(up.windows(2).all(|w| w[1].1 < w[0].1), "each parent started first");
+        end(root);
+    }
+
+    #[test]
+    fn the_shell_is_known_by_its_path() {
+        let me = std::process::id();
+        assert!(!is_shell(me));
+        // explorer.exe itself runs on a desktop session; a runner may have none.
+        let explorer = parents().keys().copied().find(|p| exe_path(*p).is_some_and(|e| e.ends_with("explorer.exe")));
+        if let Some(p) = explorer {
+            assert!(is_shell(p));
+        }
+    }
 }

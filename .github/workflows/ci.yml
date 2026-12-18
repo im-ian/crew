@@ -121,7 +121,8 @@ jobs:
       - name: Test build
         run: cargo test --locked -p crew --no-run
 
-      # What runs on Windows so far: the daemon's pipe. The rest of the
-      # tests are gated until the daemon runs here (docs/windows.md).
-      - name: Pipe tests
-        run: cargo test --locked -p crew sys::ipc
+      # What runs on Windows so far: the daemon's pipe and who is on the
+      # other end of it. The rest of the tests are gated until the daemon runs
+      # here (docs/windows.md).
+      - name: Pipe and caller tests
+        run: cargo test --locked -p crew -- sys::ipc caller::
