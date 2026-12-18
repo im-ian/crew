@@ -715,7 +715,7 @@ fn summary(req: &Request, ko: bool) -> String {
 }
 
 /// The card's title, the lines under it, and its question.
-fn card_words(me: &str, req: &Request, ko: bool) -> (String, String, String) {
+pub(super) fn card_words(me: &str, req: &Request, ko: bool) -> (String, String, String) {
     let who = bot_name(me);
     let title = match (kind_of(req), ko) {
         (Action::Create, true) => format!("서브 봇 만들기 · {} 요청했어요", crate::ko_particle::subject(&who)),

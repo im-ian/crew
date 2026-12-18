@@ -937,6 +937,30 @@ mod tests {
         });
     }
 
+    #[test]
+    fn a_gone_maker_is_written_on_its_sub_bots_and_gone_bots_leave_the_file() {
+        crate::paths::testing::with_home("perms-gone", || {
+            update(|b| {
+                b.insert("kid".into(), sub("lead"));
+                b.insert("lead".into(), Entry { perms: Some(Perms::lead()), ..Entry::default() });
+            })
+            .unwrap();
+            assert!(!std::fs::read_to_string(path()).unwrap().contains("maker_gone"), "not written until true");
+            forget("lead");
+            let book = load();
+            assert!(!book.contains_key("lead"));
+            assert!(book["kid"].sub.as_ref().unwrap().maker_gone);
+            // A bot given the id later does not take the line back.
+            update(|b| b.insert("kid2".into(), sub("lead"))).unwrap();
+            update(|b| b.insert("ghost".into(), sub("nobody"))).unwrap();
+            assert_eq!(prune(|id| id != "ghost" && id != "nobody").unwrap(), 1);
+            let book = load();
+            assert!(!book.contains_key("ghost"));
+            assert!(!book["kid2"].sub.as_ref().unwrap().maker_gone, "its maker is here");
+            assert_eq!(prune(|id| id != "ghost").unwrap(), 0, "nothing more to do");
+        });
+    }
+
     fn actor<'a>(id: &'a str, perms: Perms, group: Option<&'a str>) -> Actor<'a> {
         Actor { id, perms, group, sub: false }
     }

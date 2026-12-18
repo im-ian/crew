@@ -328,6 +328,8 @@ pub(super) fn retire(id: &str, why: Why) -> anyhow::Result<bool> {
         return Ok(false);
     }
     remove_agent_as(id, why)?;
+    // No request asked for it: the window and phones hear it here.
+    let _ = events().send(snapshot_event());
     Ok(true)
 }
 
@@ -418,4 +420,408 @@ pub(super) fn roster_audience(id: &str) -> Option<HashSet<String>> {
         .unwrap_or_default();
     who.insert(sub.made_by);
     Some(who)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::daemon_tests::{fake_bot, test_id};
+    use super::*;
+    use crate::groups::{SidebarGroup, WorktreeChoice};
+    use crate::perms::Perms;
+
+    const MIN: u64 = 60_000;
+    const T: u64 = 1_000 * 24 * 60 * MIN;
+
+    fn sub_made(at: u64) -> Sub {
+        Sub::new("lead", at)
+    }
+
+    fn here(active_at: u64) -> State {
+        State { maker_here: true, active_at, ..State::default() }
+    }
+
+    fn warned(due_at: u64, at: u64) -> Option<Warned> {
+        Some(Warned { due_at, at })
+    }
+
+    #[test]
+    fn a_sub_bot_goes_after_it_rested_and_its_maker_heard_once() {
+        let sub = sub_made(T);
+        let st = here(0);
+        assert_eq!(due(&sub, &st, T + 27 * MIN), Due::Keep);
+        // Two minutes before: the maker hears, once.
+        assert_eq!(due(&sub, &st, T + 28 * MIN), Due::Warn { why: Why::Idle, due_at: T + 30 * MIN });
+        let told = State { warned: warned(T + 30 * MIN, T + 28 * MIN), ..st };
+        assert_eq!(due(&sub, &told, T + 29 * MIN), Due::Keep, "no second warning");
+        assert_eq!(due(&sub, &told, T + 30 * MIN - 1), Due::Keep, "not a moment early");
+        assert_eq!(due(&sub, &told, T + 30 * MIN), Due::Remove(Why::Idle));
+        // Its own time: 10 minutes.
+        let short = Sub { idle_min: 10, ..sub.clone() };
+        assert_eq!(due(&short, &st, T + 8 * MIN), Due::Warn { why: Why::Idle, due_at: T + 10 * MIN });
+    }
+
+    #[test]
+    fn nothing_goes_while_it_works_and_a_new_line_starts_the_clock_again() {
+        let sub = sub_made(T);
+        let busy = State { busy: true, warned: warned(T + 30 * MIN, T + 28 * MIN), ..here(0) };
+        for now in [T + 30 * MIN, T + 5 * 60 * MIN, T + LIFETIME_MS + 60 * MIN] {
+            assert_eq!(due(&sub, &busy, now), Due::Keep, "{now}");
+        }
+        // A line at 29 minutes: it rests from then, and the warning given
+        // for the old time is spent.
+        let again = State { warned: warned(T + 30 * MIN, T + 28 * MIN), ..here(T + 29 * MIN) };
+        assert_eq!(due(&sub, &again, T + 31 * MIN), Due::Keep);
+        assert_eq!(due(&sub, &again, T + 57 * MIN), Due::Warn { why: Why::Idle, due_at: T + 59 * MIN });
+        // A group's lead and a router representative stay.
+        let kept = State { kept: true, ..here(0) };
+        assert_eq!(due(&sub, &kept, T + LIFETIME_MS * 2), Due::Keep);
+        assert_eq!(due(&sub, &State { maker_here: false, ..kept }, T + LIFETIME_MS * 2), Due::Keep);
+    }
+
+    #[test]
+    fn after_a_restart_the_maker_hears_before_anything_goes() {
+        let sub = sub_made(T);
+        // Long past its time, nothing said yet in this daemon.
+        let now = T + 5 * 60 * MIN;
+        assert_eq!(due(&sub, &here(0), now), Due::Warn { why: Why::Idle, due_at: T + 30 * MIN });
+        let told = State { warned: warned(T + 30 * MIN, now), ..here(0) };
+        assert_eq!(due(&sub, &told, now + MIN), Due::Keep);
+        assert_eq!(due(&sub, &told, now + WARN_BEFORE_MS), Due::Remove(Why::Idle));
+    }
+
+    #[test]
+    fn a_day_old_sub_bot_goes_once_it_is_done() {
+        let sub = sub_made(T);
+        let day = T + LIFETIME_MS;
+        // Busy all day, then a line just now: the day is up first.
+        let st = here(day - 10 * MIN);
+        assert_eq!(due_at(&sub, st.active_at), (day, Why::Lifetime));
+        assert_eq!(due(&sub, &st, day - 3 * MIN), Due::Keep);
+        assert_eq!(due(&sub, &st, day - 2 * MIN), Due::Warn { why: Why::Lifetime, due_at: day });
+        let told = State { warned: warned(day, day - 2 * MIN), ..st };
+        // Working past its day: it waits.
+        assert_eq!(due(&sub, &State { busy: true, ..told }, day + 60 * MIN), Due::Keep);
+        // Done since (busy again moved `active_at`): it goes, no new warning.
+        let done = State { warned: warned(day, day - 2 * MIN), ..here(day + 60 * MIN) };
+        assert_eq!(due(&sub, &done, day + 61 * MIN), Due::Remove(Why::Lifetime));
+        // A line with no time has no day's end.
+        assert_eq!(due_at(&sub_made(0), T), (T + 30 * MIN, Why::Idle));
+    }
+
+    #[test]
+    fn a_sub_bot_whose_maker_is_gone_goes_once_done_with_no_one_to_tell() {
+        let sub = sub_made(T);
+        let gone = State { maker_here: false, ..here(T) };
+        assert_eq!(due(&sub, &gone, T + MIN), Due::Remove(Why::MakerGone));
+        assert_eq!(due(&sub, &State { busy: true, ..gone }, T + MIN), Due::Keep, "working: after it is done");
+        // A bot that took the maker's id later is not its maker.
+        let reused = Sub { maker_gone: true, ..sub };
+        assert_eq!(due(&reused, &here(T), T + MIN), Due::Remove(Why::MakerGone));
+    }
+
+    #[test]
+    fn the_words_are_whole_sentences() {
+        let sub = Sub { idle_min: 30, ..sub_made(T) };
+        for ko in [true, false] {
+            for why in [Why::Idle, Why::Lifetime] {
+                for keeps in [true, false] {
+                    let words = warn_words("kid", &sub, why, keeps, ko);
+                    assert!(words.ends_with('.'), "{words}");
+                    assert!(words.contains("kid"), "{words}");
+                }
+            }
+        }
+        assert!(warn_words("kid", &sub, Why::Idle, true, true).contains("30분 동안 쉬어서 2분 뒤에 지워요. 대화는 보관해요."));
+        let kept = |archived| Kept { maker: "lead".into(), name: "'API 조사'".into(), archived };
+        assert_eq!(kept(true).words(true), "서브 봇 'API 조사'를 정리했어요. 대화는 보관해 뒀어요.");
+        assert_eq!(kept(false).words(true), "서브 봇 'API 조사'를 정리했어요. 대화는 보관하지 않았어요.");
+        assert_eq!(kept(true).words(false), "Crew cleared away the sub bot 'API 조사'. Its chat is kept.");
+    }
+
+    fn group(id: &str, bots: &[&str], lead: Option<&str>) -> SidebarGroup {
+        SidebarGroup {
+            id: id.into(),
+            name: id.into(),
+            collapsed: false,
+            items: bots.iter().map(|b| format!("agent:{b}")).collect(),
+            path: None,
+            lead: lead.map(Into::into),
+            worktree: WorktreeChoice::On,
+        }
+    }
+
+    /// `kid` is `lead`'s sub bot, made `ago` ms back.
+    fn make_sub(lead: &str, kid: &str, ago: u64) -> u64 {
+        let made_at = now_ms_u64() - ago;
+        perms::update(|book| book.entry(kid.to_string()).or_default().sub = Some(Sub::new(lead, made_at))).unwrap();
+        made_at
+    }
+
+    fn kept_dirs(id: &str) -> Vec<std::path::PathBuf> {
+        let root = paths::home_dir().join("archive").join(paths::safe_agent_id(id));
+        std::fs::read_dir(root).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default()
+    }
+
+    fn meta(dir: &std::path::Path) -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(dir.join("meta.json")).unwrap()).unwrap()
+    }
+
+    fn said(id: &str, text: &str) -> bool {
+        crate::transcript::messages(id).iter().any(|m| m.text.contains(text))
+    }
+
+    fn forget_track(id: &str) {
+        tracks().lock().unwrap().remove(id);
+    }
+
+    #[test]
+    fn a_resting_sub_bot_is_cleared_away_with_its_chat_kept_and_its_maker_told() {
+        paths::testing::with_home("subs-rest", || {
+            let ko = paths::locale() == "ko";
+            let (lead, kid, plain) = (test_id("lead"), test_id("kid"), test_id("plain"));
+            for id in [&lead, &kid, &plain] {
+                fake_bot(id, "");
+            }
+            crate::groups::save(&[group("g1", &[&lead, &kid, &plain], Some(&lead))]).unwrap();
+            crate::transcript::push_crew_note(&kid, "found the API docs");
+            let made_at = make_sub(&lead, &kid, 0);
+            let t0 = now_ms_u64();
+
+            tick_at(t0 + 27 * MIN);
+            assert!(!crate::transcript::messages(&lead).iter().any(|m| m.from == "crew"), "too early to tell");
+            // 28 minutes rested: the maker hears, once, and nothing goes yet.
+            tick_at(t0 + 28 * MIN);
+            let warning = warn_words(&kid, perms::sub_of(&perms::load(), &kid).unwrap(), Why::Idle, true, ko);
+            assert!(said(&lead, &warning), "the maker was told");
+            assert!(known_agent(&kid));
+            let due = clears_at(&kid).unwrap();
+            assert!(due >= made_at + 30 * MIN && due <= t0 + 30 * MIN, "{due}");
+            tick_at(t0 + 29 * MIN);
+            let told = crate::transcript::messages(&lead).iter().filter(|m| m.text == warning).count();
+            assert_eq!(told, 1, "told once");
+            assert!(known_agent(&kid));
+
+            // Its time and the two minutes are up: gone, its chat kept.
+            tick_at(t0 + 30 * MIN);
+            assert!(!known_agent(&kid));
+            assert!(perms::sub_of(&perms::load(), &kid).is_none());
+            let dirs = kept_dirs(&kid);
+            assert_eq!(dirs.len(), 1);
+            let m = meta(&dirs[0]);
+            assert_eq!((m["sub"].as_bool(), m["reason"].as_str(), m["made_by"].as_str()), (Some(true), Some("idle"), Some(lead.as_str())));
+            assert!(std::fs::read_to_string(dirs[0].join("messages.jsonl")).unwrap().contains("found the API docs"));
+            let note = Kept { maker: lead.clone(), name: format!("'{kid}'"), archived: true }.words(ko);
+            assert!(said(&lead, &note), "the maker's chat says so");
+            assert!(clears_at(&kid).is_none());
+
+            // A plain bot is never cleared away, however long it rests.
+            tick_at(t0 + 10 * LIFETIME_MS);
+            assert!(known_agent(&plain) && known_agent(&lead));
+            for id in [&lead, &plain] {
+                remove_agent(id).unwrap();
+            }
+        });
+    }
+
+    #[test]
+    fn a_busy_sub_bot_stays_and_a_line_to_it_starts_its_clock_again() {
+        paths::testing::with_home("subs-busy", || {
+            let (lead, kid, kid2) = (test_id("lead"), test_id("kid"), test_id("kid2"));
+            for id in [&lead, &kid, &kid2] {
+                fake_bot(id, "");
+            }
+            make_sub(&lead, &kid, 0);
+            let t0 = now_ms_u64();
+
+            // A card open in its chat, then a line waiting for it: it stays,
+            // and its maker hears nothing.
+            let ask = AskQuestion { question: "Which API?".into(), options: vec!["A".into(), "B".into()], ..Default::default() };
+            let (card, _rx) = start_card(&kid, &[ask], None, None, false, None).unwrap();
+            for at in [t0 + 40 * MIN, t0 + LIFETIME_MS + MIN] {
+                tick_at(at);
+                assert!(known_agent(&kid), "an open card keeps it");
+            }
+            assert!(clears_at(&kid).is_none(), "no time while busy");
+            close_crew_card(&kid, &card, "done");
+            forget_track(&kid);
+            inbox().lock().unwrap().entry(kid.clone()).or_default().push_back(PendingDelivery {
+                text: "more work".into(),
+                newline: true,
+                msg_id: None,
+                joins: false,
+                origin: TurnOrigin::user(),
+                then: VecDeque::new(),
+                parked: false,
+            });
+            tick_at(t0 + 40 * MIN);
+            tick_at(t0 + 42 * MIN);
+            assert!(known_agent(&kid), "a waiting line keeps it");
+            assert!(!crate::transcript::messages(&lead).iter().any(|m| m.from == "crew"), "nobody told");
+            clear_inbox(&kid);
+            forget_track(&kid);
+            tick_at(t0 + 40 * MIN);
+            tick_at(t0 + 42 * MIN);
+            assert!(!known_agent(&kid), "done: cleared away");
+
+            // Warned, then a line comes: the clock starts again from it, and
+            // the old warning does not let it go.
+            make_sub(&lead, &kid2, 29 * MIN);
+            let now = now_ms_u64();
+            tick_at(now);
+            assert!(tracks().lock().unwrap()[&kid2].warned.is_some(), "warned");
+            crate::transcript::push_crew_note(&kid2, "a new job");
+            tick_at(now + WARN_BEFORE_MS);
+            assert!(known_agent(&kid2));
+            assert!(clears_at(&kid2).unwrap() >= now + 29 * MIN, "rests from the new line");
+
+            // Being removed by someone else: left to that.
+            let closing = Closing::mark(&kid2);
+            tick_at(now + LIFETIME_MS * 2);
+            assert!(known_agent(&kid2));
+            drop(closing);
+            for id in [&lead, &kid2] {
+                remove_agent(id).unwrap();
+            }
+        });
+    }
+
+    #[test]
+    fn a_sub_bot_outlives_a_maker_removed_while_it_works_and_goes_once_done() {
+        paths::testing::with_home("subs-maker", || {
+            let (lead, kid, other) = (test_id("lead"), test_id("kid"), test_id("other"));
+            for id in [&lead, &kid, &other] {
+                fake_bot(id, "");
+            }
+            make_sub(&lead, &kid, MIN);
+            let ask = AskQuestion { question: "Go on?".into(), options: vec!["Yes".into(), "No".into()], ..Default::default() };
+            let (card, _rx) = start_card(&kid, &[ask], None, None, false, None).unwrap();
+            remove_agent(&lead).unwrap();
+            assert!(perms::sub_of(&perms::load(), &kid).unwrap().maker_gone, "its line says its maker is gone");
+            tick_at(now_ms_u64());
+            assert!(known_agent(&kid), "working: not touched");
+            close_crew_card(&kid, &card, "done");
+            tick_at(now_ms_u64());
+            assert!(!known_agent(&kid), "done: cleared away");
+            assert_eq!(meta(&kept_dirs(&kid)[0])["reason"], "maker gone");
+            remove_agent(&other).unwrap();
+        });
+    }
+
+    #[test]
+    fn the_start_drops_lines_of_gone_bots_and_clears_away_orphans() {
+        paths::testing::with_home("subs-start", || {
+            let (orphan, lead, kid, held) = (test_id("orphan"), test_id("lead"), test_id("kid"), test_id("held"));
+            for id in [&orphan, &lead, &kid, &held] {
+                fake_bot(id, "");
+            }
+            make_sub("nobody-left", &orphan, MIN);
+            make_sub(&lead, &kid, MIN);
+            perms::update(|book| {
+                book.entry("ghost".into()).or_default().perms = Some(Perms::lead());
+                book.entry(held.clone()).or_default().perms = Some(Perms::lead());
+            })
+            .unwrap();
+            // `held` is kept with an archived group: its line stays.
+            crate::groups::save(&[group("ga", &[&held], None)]).unwrap();
+            archive_group("ga", false, None).unwrap();
+            sweep_at_start();
+            let book = perms::load();
+            assert!(!book.contains_key("ghost"));
+            assert!(book.contains_key(&held), "a bot kept with its group is still here");
+            assert!(book[&orphan].sub.as_ref().unwrap().maker_gone);
+            assert!(!book[&kid].sub.as_ref().unwrap().maker_gone);
+            tick_at(now_ms_u64());
+            assert!(!known_agent(&orphan), "the orphan is cleared away");
+            assert!(known_agent(&kid), "a sub bot with its maker stays");
+            for id in [&lead, &kid] {
+                remove_agent(id).unwrap();
+            }
+        });
+    }
+
+    #[test]
+    fn a_maker_that_keeps_no_chats_and_a_chat_that_cannot_be_kept() {
+        paths::testing::with_home("subs-keep", || {
+            let ko = paths::locale() == "ko";
+            let (lead, kid, kid2) = (test_id("lead"), test_id("kid"), test_id("kid2"));
+            for id in [&lead, &kid, &kid2] {
+                fake_bot(id, "");
+            }
+            crate::transcript::push_crew_note(&kid2, "keep me");
+            make_sub(&lead, &kid2, 0);
+            let t0 = now_ms_u64();
+
+            // The kept chat cannot be written: the bot stays with its chat,
+            // and is not tried again for a while.
+            let blocker = paths::home_dir().join("archive").join(paths::safe_agent_id(&kid2));
+            std::fs::create_dir_all(blocker.parent().unwrap()).unwrap();
+            std::fs::write(&blocker, "in the way").unwrap();
+            tick_at(t0 + 28 * MIN);
+            tick_at(t0 + 30 * MIN);
+            assert!(known_agent(&kid2), "not removed");
+            assert!(said(&kid2, "keep me"), "its chat is all there");
+            std::fs::remove_file(&blocker).unwrap();
+            tick_at(t0 + 31 * MIN);
+            assert!(known_agent(&kid2), "it waits before trying again");
+            tick_at(t0 + 30 * MIN + RETRY_MS);
+            assert!(!known_agent(&kid2), "tried again");
+            assert_eq!(kept_dirs(&kid2).len(), 1);
+
+            // Its maker keeps none: gone with no copy, and the note says so.
+            perms::update(|book| {
+                book.entry(lead.clone()).or_default().perms = Some(Perms { archive_on_remove: false, ..Perms::lead() })
+            })
+            .unwrap();
+            make_sub(&lead, &kid, 0);
+            let t1 = now_ms_u64();
+            tick_at(t1 + 28 * MIN);
+            assert!(said(&lead, &warn_words(&kid, perms::sub_of(&perms::load(), &kid).unwrap(), Why::Idle, false, ko)));
+            tick_at(t1 + 30 * MIN);
+            assert!(!known_agent(&kid));
+            assert!(kept_dirs(&kid).is_empty(), "no copy kept");
+            let note = Kept { maker: lead.clone(), name: format!("'{kid}'"), archived: false }.words(ko);
+            assert!(said(&lead, &note));
+            remove_agent(&lead).unwrap();
+        });
+    }
+
+    #[test]
+    fn removing_a_sub_bot_keeps_its_chat_and_a_plain_bot_goes_as_before() {
+        paths::testing::with_home("subs-remove", || {
+            let (lead, kid, kid2, plain) = (test_id("lead"), test_id("kid"), test_id("kid2"), test_id("plain"));
+            for id in [&lead, &kid, &kid2, &plain] {
+                fake_bot(id, "");
+            }
+            crate::groups::save(&[group("g1", &[&lead, &kid, &kid2], Some(&lead)), group("g2", &[&plain], None)]).unwrap();
+            make_sub(&lead, &kid, MIN);
+            make_sub(&lead, &kid2, MIN);
+            crate::transcript::push_crew_note(&kid, "kept line");
+
+            // Who hears a sub bot come and go: its group and its maker.
+            let heard = roster_audience(&kid).unwrap();
+            assert!(heard.contains(&lead) && heard.contains(&kid2) && !heard.contains(&plain));
+            assert!(roster_audience(&plain).is_none(), "any other bot: everyone");
+
+            // The card for removing it says its chat is kept.
+            let ko = paths::locale() == "ko";
+            let (_, about, _) = manage::card_words(&lead, &Request::RemoveAgent { id: kid.clone() }, ko);
+            assert!(about.contains(if ko { "대화는 보관하고" } else { "chat is kept" }), "{about}");
+            let (_, about, _) = manage::card_words(&lead, &Request::RemoveAgent { id: plain.clone() }, ko);
+            assert!(!about.contains(if ko { "보관" } else { "kept" }), "{about}");
+
+            // Its maker removes it.
+            assert!(matches!(manage::execute(&lead, Request::RemoveAgent { id: kid.clone() }, false).first(), Some(Event::Ok)));
+            assert!(!known_agent(&kid));
+            let dirs = kept_dirs(&kid);
+            assert_eq!(meta(&dirs[0])["reason"], "removed by lead");
+            assert!(std::fs::read_to_string(dirs[0].join("messages.jsonl")).unwrap().contains("kept line"));
+            // The user removes one.
+            remove_agent(&kid2).unwrap();
+            assert_eq!(meta(&kept_dirs(&kid2)[0])["reason"], "removed by user");
+            // A plain bot: nothing kept, as before.
+            remove_agent(&plain).unwrap();
+            assert!(kept_dirs(&plain).is_empty());
+            remove_agent(&lead).unwrap();
+        });
+    }
 }
