@@ -12048,10 +12048,14 @@ fi
     /// just been given, and the waits of these tests have to outlast that:
     /// `CREW_TEST_SPAWN_LAG=12 cargo test daemon_tests` shows one that does not.
     fn spawn_lag() -> String {
-        match std::env::var("CREW_TEST_SPAWN_LAG").ok().and_then(|s| s.parse::<f32>().ok()) {
-            Some(secs) if secs > 0.0 => format!("sleep {secs}\n"),
+        match spawn_lag_secs() {
+            secs if secs > 0.0 => format!("sleep {secs}\n"),
             _ => String::new(),
         }
+    }
+
+    fn spawn_lag_secs() -> f32 {
+        std::env::var("CREW_TEST_SPAWN_LAG").ok().and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0)
     }
 
     /// A stand-in grok's command with a flag `grok agent` does not take, so it
@@ -12925,7 +12929,10 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
                 ),
             );
             wait_idle(&bot);
-            set_output_wait(&bot, Duration::from_secs(2));
+            // The watches here are timers of the product, so they are in real
+            // seconds; a stand-in that starts late (`CREW_TEST_SPAWN_LAG`)
+            // makes them as much longer, and the order they ring in stays.
+            set_output_wait(&bot, Duration::from_secs_f32(2.0 + spawn_lag_secs()));
             let before = assistant_texts(&bot).len();
             // The first turn answers at once; its watch rings in two seconds.
             send_agent(&bot, "one").unwrap();
@@ -21145,7 +21152,7 @@ printf '%s\n' '{"type":"system","subtype":"background_tasks_changed","tasks":[]}
                 r#"case "$last" in
 *CI-watch*)
 printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s1"}}' '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"CI 끝나면 머지할게요"}}]}}}}' '{{"type":"system","subtype":"background_tasks_changed","tasks":[{{"task_id":"t1","description":"Watch PR 7"}}]}}' '{{"type":"result","subtype":"success","result":"CI 끝나면 머지할게요"}}'
-sleep 2
+{until}
 printf '%s\n' '{{"type":"system","subtype":"background_tasks_changed","tasks":[]}}' '{{"type":"system","subtype":"init","session_id":"s1"}}' '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"머지했어요"}}]}}}}' '{{"type":"result","subtype":"success","result":"머지했어요"}}'
 ;;
 *)
@@ -21153,7 +21160,8 @@ printf '%s\n---\n' "$last" >> '{log}'
 printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"확인했어요"}}]}}}}' '{{"type":"result","subtype":"success","result":"확인했어요"}}'
 ;;
 esac"#,
-                log = log.display()
+                log = log.display(),
+                until = watch_until_ended()
             );
             fake_bot_running(&lead, &body);
             fake_bot_running(&worker, &body);
@@ -21183,6 +21191,8 @@ esac"#,
                 "the watch did not keep the wait",
                 || watch_of(&worker) == ["Watch PR 7"] && waiting(&lead) == [worker.clone()],
             );
+            // The watch ends when the test says, not after a time it could miss.
+            end_watch();
             eventually(
                 Duration::from_secs(8),
                 "the later reply never came back",
