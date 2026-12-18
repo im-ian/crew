@@ -24,9 +24,9 @@ function Step($name, [scriptblock]$body) {
     Write-Host "::endgroup::"
 }
 
-# `crew agent list` starts the daemon when none runs, then asks it.
-Step 'start the daemon and list agents' { & $crew agent list --json }
-Step 'the daemon answers a second caller' { & $crew agent list --json }
+# `crew remote list` starts the daemon when none runs, then asks it (`agent list` only reads the config).
+Step 'start the daemon and ask it something' { & $crew remote list }
+Step 'the daemon answers a second caller' { & $crew remote list }
 Step 'the pipe marker is where the rest of Crew looks' {
     if (-not (Test-Path (Join-Path $env:CREW_HOME 'crew.sock'))) { throw 'crew.sock is missing' }
     $global:LASTEXITCODE = 0
