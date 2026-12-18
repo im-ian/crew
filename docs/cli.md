@@ -16,6 +16,7 @@ crew agent add impl --cli grok --cwd ~/Projects/app
 crew agent add hack --cli codex
 crew agent set grok --name "그록봇 테스터"
 crew agent set grok --model grok-4 --effort high --shape circle --color "#ff6a00"
+crew agent set review --effort xhigh   # claude: low medium high xhigh max, grok: low~xhigh, agy: none~max
 crew agent clone grok --name "Grok 복사본"
 crew agent remove shell
 crew agent add --cli grok --name "리뷰어"

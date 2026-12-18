@@ -101,9 +101,9 @@ describe("templateFromGroup", () => {
 });
 
 describe("templateBotLine", () => {
-  const t = ((key: string) => ({ "field.effort": "노력", "effort.high": "꼼꼼하게", "model.default": "기본값" })[key] ?? key) as never;
+  const t = ((key: string) => ({ "field.effort": "노력", "model.default": "기본값" })[key] ?? key) as never;
   it("names the tier's model when the bot has none", () => {
-    expect(templateBotLine({ cli: "claude", model: "", tier: "strong", effort: "high" }, t)).toBe("Claude · opus · 노력 꼼꼼하게");
+    expect(templateBotLine({ cli: "claude", model: "", tier: "strong", effort: "high" }, t)).toBe("Claude · opus · 노력 high");
     expect(templateBotLine({ cli: "codex", model: "", tier: "strong", effort: "" }, t)).toBe("Codex · 기본값");
   });
 });

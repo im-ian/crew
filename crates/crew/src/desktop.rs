@@ -18,12 +18,12 @@ use crate::groups::SidebarGroup;
 use crate::protocol::{AgentInfo, ChatMessage, CloneParts, Event, Request};
 
 fn parse_effort(effort: Option<String>) -> Result<Option<Effort>, String> {
-    match effort.as_deref() {
+    match effort.as_deref().map(str::trim) {
         None | Some("") => Ok(None),
-        Some("low") => Ok(Some(Effort::Low)),
-        Some("medium") => Ok(Some(Effort::Medium)),
-        Some("high") => Ok(Some(Effort::High)),
-        Some(other) => Err(format!("effort must be low, medium, or high (got {other})")),
+        Some(name) => Effort::parse(name).map(Some).ok_or_else(|| {
+            let all: Vec<&str> = Effort::ALL.iter().map(|e| e.as_str()).collect();
+            format!("effort must be one of {} (got {name})", all.join(", "))
+        }),
     }
 }
 
@@ -2258,6 +2258,18 @@ pub fn run() -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_window_sets_any_effort_a_cli_names() {
+        use super::*;
+        assert_eq!(parse_effort(None), Ok(None));
+        assert_eq!(parse_effort(Some(String::new())), Ok(None));
+        for effort in Effort::ALL {
+            assert_eq!(parse_effort(Some(effort.as_str().into())), Ok(Some(effort)));
+        }
+        let err = parse_effort(Some("careful".into())).unwrap_err();
+        assert!(err.contains("none, minimal, low, medium, high, xhigh, max, ultra") && err.contains("careful"), "{err}");
+    }
+
     #[test]
     fn a_relaunch_opens_the_bundle_the_binary_is_in() {
         use std::path::{Path, PathBuf};

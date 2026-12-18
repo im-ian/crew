@@ -1,6 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { translate, type TFn } from "./i18n";
-import { cliFromCmd, formatCmd, headerModelLine, modelLine, modelRows, pinnedDefault } from "./options";
+import {
+  CLI_EFFORTS,
+  cliFromCmd,
+  effortOnCli,
+  effortOptions,
+  effortsFor,
+  formatCmd,
+  headerModelLine,
+  modelLine,
+  modelRows,
+  pinnedDefault,
+} from "./options";
 import type { Group } from "./types";
 
 const t: TFn = (key, vars) => translate("ko", key, vars);
@@ -31,18 +42,18 @@ describe("modelLine", () => {
   it("names the CLI, the chosen model, and how hard it thinks", () => {
     expect(
       modelLine({ cmd: ["claude"], model: "opus", effort: "high" }, null, t),
-    ).toBe("Claude · opus · 생각 꼼꼼하게");
+    ).toBe("Claude · opus · effort high");
   });
 
   it("uses the CLI's reported default when the bot left the model empty", () => {
     expect(
       modelLine({ cmd: ["/opt/grok"], model: null, effort: "low" }, "grok-4.6", t),
-    ).toBe("Grok · grok-4.6 · 생각 가볍게");
+    ).toBe("Grok · grok-4.6 · effort low");
   });
 
   it("says default until a model id is known, and for an unset effort", () => {
     expect(modelLine({ cmd: ["codex"], model: "  ", effort: "" }, "  ", t)).toBe(
-      "Codex · 기본값 · 생각 기본",
+      "Codex · 기본값 · effort 기본",
     );
   });
 
@@ -58,7 +69,7 @@ describe("modelLine", () => {
     );
     expect(
       modelLine({ cmd: ["agy"], model: "gemini-3.8-flash-low", effort: "low" }, null, t),
-    ).toBe("Antigravity · gemini-3.8-flash-low · 생각 가볍게");
+    ).toBe("Antigravity · gemini-3.8-flash-low · effort low");
   });
 
   it("names a headless command by its program", () => {
@@ -72,13 +83,13 @@ describe("modelLine", () => {
       "#Crew · Gemini · flash",
     );
     expect(modelLine({ cmd: ["claude"], model: "opus", effort: "high" }, null, t, "#Crew")).toBe(
-      "#Crew · Claude · opus · 생각 꼼꼼하게",
+      "#Crew · Claude · opus · effort high",
     );
     expect(
       modelLine({ cmd: ["my-ai", "--print"], headless: true, model: "", effort: "" }, null, t, "#Crew"),
     ).toBe("#Crew · 명령 · my-ai");
     expect(modelLine({ cmd: ["claude"], model: "opus", effort: "high" }, null, t, "  ")).toBe(
-      "Claude · opus · 생각 꼼꼼하게",
+      "Claude · opus · effort high",
     );
   });
 });
@@ -90,21 +101,21 @@ describe("headerModelLine", () => {
   ];
 
   it("puts #group at the start of the line", () => {
-    expect(headerModelLine(agent, crew, null, t)).toBe("#Crew · Claude · opus · 생각 꼼꼼하게");
+    expect(headerModelLine(agent, crew, null, t)).toBe("#Crew · Claude · opus · effort high");
   });
 
   it("follows a rename and a move, and adds nothing for a loose bot", () => {
     expect(headerModelLine(agent, [{ ...crew[0], name: "디자인" }], null, t)).toBe(
-      "#디자인 · Claude · opus · 생각 꼼꼼하게",
+      "#디자인 · Claude · opus · effort high",
     );
     const moved: Group[] = [
       { ...crew[0], items: [] },
       { id: "g2", name: "서버", collapsed: false, items: ["agent:dev"] },
     ];
-    expect(headerModelLine(agent, moved, null, t)).toBe("#서버 · Claude · opus · 생각 꼼꼼하게");
-    expect(headerModelLine(agent, [], null, t)).toBe("Claude · opus · 생각 꼼꼼하게");
+    expect(headerModelLine(agent, moved, null, t)).toBe("#서버 · Claude · opus · effort high");
+    expect(headerModelLine(agent, [], null, t)).toBe("Claude · opus · effort high");
     expect(headerModelLine({ ...agent, id: "solo" }, crew, null, t)).toBe(
-      "Claude · opus · 생각 꼼꼼하게",
+      "Claude · opus · effort high",
     );
   });
 
@@ -116,7 +127,7 @@ describe("headerModelLine", () => {
 
   it("ignores a blank group name", () => {
     expect(headerModelLine(agent, [{ ...crew[0], name: "  " }], null, t)).toBe(
-      "Claude · opus · 생각 꼼꼼하게",
+      "Claude · opus · effort high",
     );
   });
 });
@@ -141,5 +152,65 @@ describe("pinnedDefault", () => {
 
   it("leaves a missing CLI unknown even when a default string came back", () => {
     expect(pinnedDefault({ installed: false, default: "gpt-5.4" })).toBeUndefined();
+  });
+});
+
+describe("efforts", () => {
+  const names = (efforts: readonly string[], saved = "") =>
+    effortOptions(efforts, saved, t).map((o) => [o.value, o.label]);
+
+  it("shows each effort by the name its CLI takes, after the default", () => {
+    expect(names(CLI_EFFORTS.claude!)).toEqual([
+      ["", "기본"],
+      ["low", "low"],
+      ["medium", "medium"],
+      ["high", "high"],
+      ["xhigh", "xhigh"],
+      ["max", "max"],
+    ]);
+    expect(names(CLI_EFFORTS.agy!).map(([v]) => v)).toEqual(["", "none", "low", "medium", "high", "xhigh", "max"]);
+  });
+
+  it("lists what each CLI takes, and none for one that takes none", () => {
+    expect(CLI_EFFORTS.grok).toEqual(["low", "medium", "high", "xhigh"]);
+    expect(CLI_EFFORTS.codex).toEqual(["low", "medium", "high", "xhigh", "max"]);
+    expect(effortsFor("gemini", undefined, "")).toEqual([]);
+    expect(effortsFor("claude", undefined, "")).toEqual(CLI_EFFORTS.claude);
+  });
+
+  it("takes the daemon's list once it has answered, and a model's own over it", () => {
+    const list = {
+      models: ["gpt-a", "gpt-b"],
+      default: "gpt-a",
+      installed: true,
+      efforts: ["low", "high", "ultra"],
+      modelEfforts: { "gpt-a": ["low", "medium"], "gpt-b": ["xhigh", "ultra"] },
+    };
+    expect(effortsFor("codex", list, "gpt-b")).toEqual(["xhigh", "ultra"]);
+    // No model chosen is the CLI's default model.
+    expect(effortsFor("codex", list, "")).toEqual(["low", "medium"]);
+    expect(effortsFor("codex", list, "other")).toEqual(["low", "high", "ultra"]);
+  });
+
+  it("keeps a saved effort the CLI no longer lists, once", () => {
+    expect(names(["low", "high"], "max").map(([v]) => v)).toEqual(["", "low", "high", "max"]);
+    expect(names(["low", "high"], "high").map(([v]) => v)).toEqual(["", "low", "high"]);
+  });
+
+  it("keeps an effort moved to a CLI that takes it, and drops one it does not", () => {
+    expect(effortOnCli("claude", "max")).toBe("max");
+    expect(effortOnCli("grok", "max")).toBe("");
+    expect(effortOnCli("agy", "none")).toBe("none");
+    expect(effortOnCli("gemini", "high")).toBe("");
+    expect(effortOnCli("claude", "")).toBe("");
+  });
+
+  it("names every effort as it is in the header", () => {
+    for (const effort of ["none", "low", "medium", "high", "xhigh", "max"]) {
+      expect(modelLine({ cmd: ["agy"], model: "m", effort }, null, t)).toBe(`Antigravity · m · effort ${effort}`);
+    }
+    expect(modelLine({ cmd: ["claude"], model: "opus", effort: "xhigh" }, null, t)).toBe(
+      "Claude · opus · effort xhigh",
+    );
   });
 });

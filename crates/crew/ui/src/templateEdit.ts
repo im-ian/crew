@@ -1,7 +1,7 @@
 import { moveAi } from "./aiList";
 import { groupLead } from "./groups";
 import { groupBots } from "./leadGroup";
-import { cliFromCmd, cliLabel, EFFORT_LABEL } from "./options";
+import { cliFromCmd, cliLabel } from "./options";
 import type { TFn } from "./i18n";
 import { tierModel, tierOf, type Template, type TemplateBot } from "./templates";
 import type { AgentInfo, Group } from "./types";
@@ -115,6 +115,6 @@ export function templateBotLine(
   const cli = bot.cli as Parameters<typeof cliLabel>[0];
   const model = bot.model || tierModel(bot.cli, bot.tier, models ? { models } : undefined) || t("model.default");
   const parts = [cliLabel(cli, t), model];
-  if (bot.effort) parts.push(`${t("field.effort")} ${t(EFFORT_LABEL[bot.effort] ?? "effort.default")}`);
+  if (bot.effort) parts.push(`${t("field.effort")} ${bot.effort}`);
   return parts.join(" · ");
 }

@@ -15,7 +15,7 @@ import {
   type GroupFields,
   type TeamBot,
 } from "../newTeam";
-import { CLIS } from "../options";
+import { CLIS, effortOnCli } from "../options";
 import { exhaustedClis, type CliState, type Template } from "../templates";
 import { templateBotLine } from "../templateEdit";
 import type { CliKind } from "../types";
@@ -267,7 +267,9 @@ export function NewGroupModal({ open, onClose, onPickFolder, onCreate }: Props) 
                             effort={bot.ai.effort}
                             active={open}
                             noCustom
-                            onCli={(cli) => setPicks({ ...picks, [i]: { cli, model: "", effort: bot.ai.effort } })}
+                            onCli={(cli) =>
+                              setPicks({ ...picks, [i]: { cli, model: "", effort: effortOnCli(cli as CliKind, bot.ai.effort) } })
+                            }
                             onModel={(model) =>
                               setPicks({ ...picks, [i]: { cli: bot.ai.cli, model, effort: bot.ai.effort } })
                             }

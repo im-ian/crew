@@ -15,6 +15,7 @@ import {
   toggleLead,
 } from "../templateEdit";
 import { TIERS, tierOf, type Template, type Tier } from "../templates";
+import { effortOnCli } from "../options";
 import type { AgentInfo, CliKind, Group } from "../types";
 import { FacePop } from "./FacePicker";
 import { Field } from "./Field";
@@ -318,7 +319,7 @@ export function TemplateEditModal({
                             active={open}
                             allowMissing
                             noCustom
-                            onCli={(cli) => setTpl(changeBot(tpl, at, { cli, model: "" }))}
+                            onCli={(cli) => setTpl(changeBot(tpl, at, { cli, model: "", effort: effortOnCli(cli, bot.effort) }))}
                             onModel={(model) =>
                               setTpl(changeBot(tpl, at, { model, tier: model ? tierOf(bot.cli, model) : bot.tier }))
                             }
