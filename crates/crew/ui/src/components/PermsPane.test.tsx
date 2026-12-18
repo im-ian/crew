@@ -9,7 +9,7 @@ import type { AgentInfo, PermsView } from "../types";
 
 const { calls, state } = vi.hoisted(() => ({
   calls: [] as unknown[][],
-  state: { view: null as unknown, fail: "" },
+  state: { view: null as unknown, fail: "", hold: null as Promise<void> | null },
 }));
 
 vi.mock("../api", () => ({
@@ -20,6 +20,7 @@ vi.mock("../api", () => ({
     },
     setPerms: async (bot: string, change: Record<string, unknown>) => {
       calls.push(["set", bot, change]);
+      if (state.hold) await state.hold;
       if (state.fail) throw new Error(state.fail);
       const v = state.view as PermsView;
       const next = {
@@ -74,6 +75,7 @@ beforeEach(() => {
   calls.length = 0;
   state.view = view();
   state.fail = "";
+  state.hold = null;
 });
 
 afterEach(() => {
@@ -159,6 +161,28 @@ describe("the Permissions tab", () => {
     expect(host!.querySelector(".perms-sub-note")).not.toBeNull();
     expect(host!.querySelector(".perms-switch-row")).toBeNull();
     expect(host!.querySelector(".perms-mismatch")).toBeNull();
+  });
+
+  it("has no clean-up for one that works alone, as it makes no sub bots", async () => {
+    state.view = view({ preset: "alone", lead: false });
+    await mount();
+    expect(host!.querySelector(".perms-switch-row")).toBeNull();
+    expect(host!.querySelector(".perms-idle")).toBeNull();
+    await act(async () => presets()[1].click());
+    expect(host!.querySelector(".perms-switch-row")).not.toBeNull();
+  });
+
+  it("can be used again when another bot is shown before a save comes back", async () => {
+    await mount();
+    let let_go = () => {};
+    state.hold = new Promise<void>((done) => (let_go = done));
+    await act(async () => presets()[0].click());
+    expect(presets().every((p) => p.disabled)).toBe(true);
+    const dev = { id: "dev", name: "개발자" } as AgentInfo;
+    await act(async () => root?.render(<PermsPane open agent={dev} />));
+    await act(async () => let_go());
+    expect(calls[calls.length - 1]).toEqual(["get", "dev"]);
+    expect(presets().some((p) => p.disabled)).toBe(false);
   });
 
   it("says so when the rights cannot be read", async () => {

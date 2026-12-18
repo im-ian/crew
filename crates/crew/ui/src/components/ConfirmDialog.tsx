@@ -62,6 +62,7 @@ export function ConfirmDialog({
         : removingSub.kept
           ? t("confirm.removeSub.bodyKept")
           : t("confirm.removeSub.bodyGone");
+    if (represents.length) note = t("confirm.removeSub.rep", { alias: represents.join(", ") });
     ok = t("common.delete");
     okClass = "danger";
     showToggle = false;

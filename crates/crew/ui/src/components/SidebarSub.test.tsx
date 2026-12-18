@@ -5,6 +5,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { translate } from "../i18n";
+import { setFocusedAt } from "../press";
 import type { AgentInfo, Group } from "../types";
 
 vi.mock("../LocaleContext", () => {
@@ -40,7 +41,9 @@ afterEach(() => {
   root = undefined;
   host = undefined;
   document.body.innerHTML = "";
+  document.documentElement.classList.remove("rail-dragging");
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 const bot = (id: string, name: string, over: Partial<AgentInfo> = {}): AgentInfo =>
@@ -49,6 +52,8 @@ const lead = bot("lead", "설계자", { status: "working", task: "API 조사 맡
 const dev = bot("dev", "개발자");
 const resting = bot("sub1", "API 조사", { sub: { made_by: "lead" }, clears_at: NOW + 18 * 60_000 });
 const working = bot("sub2", "문서 정리", { status: "working", task: "README 초안 쓰기", sub: { made_by: "lead" } });
+
+const moved = vi.fn();
 
 function sidebar(agents: AgentInfo[], groups: Group[], folded = false) {
   if (folded) localStorage.setItem("crew.rail-folded", "on");
@@ -75,7 +80,7 @@ function sidebar(agents: AgentInfo[], groups: Group[], folded = false) {
       onStartRenameGroup={noop}
       onRenameAgent={noop}
       onRenameDone={noop}
-      onMove={noop}
+      onMove={moved}
       onReorderGroup={noop}
     />,
   );
@@ -134,6 +139,54 @@ describe("sub bots in the sidebar (S2)", () => {
     expect(kid.className).toContain("sub-nested");
     expect(kid.getAttribute("aria-label")).toContain("설계자가 만든 서브 봇이에요");
     expect(kid.getAttribute("aria-label")).toContain("쉬는 중 · 18분 뒤에 지워요");
+  });
+});
+
+describe("dropping a bot by a maker and its sub bots", () => {
+  const box = (top: number, left = 0, width = 200) =>
+    ({ top, bottom: top + 20, height: 20, left, right: left + width, width, x: left, y: top, toJSON: () => ({}) }) as DOMRect;
+  const el = (sel: string) => host!.querySelector<HTMLElement>(sel)!;
+
+  function drop(at: (x: number, y: number) => Element[], x: number, y: number) {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    setFocusedAt(Number.NEGATIVE_INFINITY);
+    (document as unknown as { elementsFromPoint: (x: number, y: number) => Element[] }).elementsFromPoint = at;
+    const from = el('[data-rail-row="agent:x"]');
+    const pointer = (type: string, px: number, py: number, buttons: number) =>
+      act(() => {
+        (type === "pointerdown" ? from : window).dispatchEvent(
+          new PointerEvent(type, { pointerId: 1, button: 0, buttons, clientX: px, clientY: py, bubbles: true, pointerType: "mouse" }),
+        );
+      });
+    pointer("pointerdown", 100, 10, 1);
+    pointer("pointermove", 100, 40, 1);
+    pointer("pointermove", x, y, 1);
+    pointer("pointerup", x, y, 0);
+  }
+
+  // Kept as [sub1, x, lead, dev], shown as x, lead, sub1, dev: the sub bot under its maker.
+  function mountKept() {
+    moved.mockClear();
+    const x = bot("x", "새 봇");
+    sidebar([lead, resting, x, dev], [{ id: "g1", name: "쇼핑몰", collapsed: false, items: ["agent:sub1", "agent:x", "agent:lead", "agent:dev"], lead: "lead" }]);
+    expect(rows().map((r) => r.id)).toEqual(["x", "lead", "sub1", "dev"]);
+    el('[data-rail-row="agent:lead"]').getBoundingClientRect = () => box(100);
+    el('[data-rail-row="agent:sub1"]').getBoundingClientRect = () => box(124, 20, 180);
+    el('[data-rail-group="g1"]').getBoundingClientRect = () => box(60, 0, 200);
+  }
+
+  it("lands below the sub bots, not where a sub bot is kept, when let go under the maker", () => {
+    mountKept();
+    drop(() => [el('[data-rail-row="agent:lead"]')], 100, 115);
+    expect(moved).toHaveBeenCalledWith("agent", "x", "g1", "agent:dev", expect.any(Function));
+  });
+
+  it("lands below the sub bots when let go over the indent left of one", () => {
+    mountKept();
+    const kid = el('[data-rail-row="agent:sub1"]');
+    const group = el('[data-rail-group="g1"]');
+    drop((px) => (px < 20 ? [group] : [kid, group]), 8, 128);
+    expect(moved).toHaveBeenCalledWith("agent", "x", "g1", "agent:dev", expect.any(Function));
   });
 });
 

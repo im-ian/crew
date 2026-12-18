@@ -190,6 +190,20 @@ function nextRailRow(row: HTMLElement): HTMLElement | null {
   return null;
 }
 
+/**
+ * The last row of `row`'s block: a maker and the sub bots shown under it.
+ * Those always sit right under their maker, so nothing lands between them.
+ */
+function blockEnd(row: HTMLElement): HTMLElement {
+  let end = row;
+  let n = nextRailRow(row);
+  while (n && n.classList.contains("sub-nested")) {
+    end = n;
+    n = nextRailRow(n);
+  }
+  return end;
+}
+
 /** The section after a one-bot loose row. A missing sibling is not the rail's end. */
 function afterLooseSection(row: HTMLElement, dragKey: string): string | null {
   const section = row.closest("[data-rail-section]");
@@ -224,7 +238,7 @@ function rowDrop(
   const key = row.dataset.railRow || null;
   const rect = row.getBoundingClientRect();
   const inset = 8;
-  const before = y < rect.top + rect.height * 0.5;
+  const before = !row.classList.contains("sub-nested") && y < rect.top + rect.height * 0.5;
   if (before) {
     return {
       kind: "item",
@@ -234,20 +248,22 @@ function rowDrop(
       line: lineAt(rect, true, inset),
     };
   }
-  const next = nextRailRow(row);
+  // Below a maker or one of its sub bots: past the whole block.
+  const end = blockEnd(row);
+  const next = nextRailRow(end);
   let insertBefore = next?.dataset.railRow || null;
   if (insertBefore === dragKey && next) {
-    insertBefore = nextRailRow(next)?.dataset.railRow || null;
+    insertBefore = nextRailRow(blockEnd(next))?.dataset.railRow || null;
   }
   if (!insertBefore && groupId == null) {
-    insertBefore = afterLooseSection(row, dragKey);
+    insertBefore = afterLooseSection(end, dragKey);
   }
   return {
     kind: "item",
     groupId,
     beforeKey: insertBefore,
     into: false,
-    line: lineAt(rect, false, inset),
+    line: lineAt(end === row ? rect : end.getBoundingClientRect(), false, inset),
   };
 }
 
@@ -263,8 +279,22 @@ function rowNear(stack: Element[], x: number, y: number): HTMLElement | null {
   return (
     pickClosest(stack, "[data-rail-row]") ??
     pickClosest(document.elementsFromPoint(x, y - ROW_GAP_REACH), "[data-rail-row]") ??
-    pickClosest(document.elementsFromPoint(x, y + ROW_GAP_REACH), "[data-rail-row]")
+    pickClosest(document.elementsFromPoint(x, y + ROW_GAP_REACH), "[data-rail-row]") ??
+    rowAcross(stack, y)
   );
+}
+
+/**
+ * The row at this height when the pointer is left of it: a sub bot's row is
+ * set in under its maker, and that margin belongs to no row.
+ */
+function rowAcross(stack: Element[], y: number): HTMLElement | null {
+  const box = pickClosest(stack, "[data-rail-group], [data-rail-section]");
+  if (!box) return null;
+  const r = box.getBoundingClientRect();
+  if (r.width <= 0) return null;
+  const row = pickClosest(document.elementsFromPoint(r.left + r.width / 2, y), "[data-rail-row]");
+  return row && box.contains(row) ? row : null;
 }
 
 // Half of .rail-row's margin-bottom, and one more, so every point in the gap reaches a row.

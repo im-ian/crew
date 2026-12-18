@@ -59,6 +59,15 @@ describe("the window's confirm for removing a bot", () => {
     expect(body).toBe("이 서브 봇을 지워요. 기억은 함께 지워져요.");
   });
 
+  it("still warns when the sub bot represents this PC on a router", () => {
+    mount(
+      <ConfirmDialog open kind="remove" removingSub={{ kept: true }} represents={["office"]} onCancel={vi.fn()} onConfirm={vi.fn()} />,
+    );
+    expect(document.querySelector(".confirm-note")?.textContent).toBe(
+      "office 라우터의 대표 봇이라, 라우터의 이름도 바로 풀리고 팀원이 보낸 일은 실패로 돌아가요.",
+    );
+  });
+
   it("is as before for any other bot", () => {
     const { title, body } = removing(null);
     expect(title).toBe("봇을 삭제할까요?");

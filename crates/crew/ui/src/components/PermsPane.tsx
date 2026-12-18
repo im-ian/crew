@@ -35,6 +35,8 @@ export function PermsPane({ open, agent }: { open: boolean; agent: AgentInfo | n
     setView(null);
     setLoadError("");
     setSaveError("");
+    // A save still on its way is dropped below: nothing would clear this.
+    setSaving(false);
     if (!open || !id) return;
     let live = true;
     const mine = ++seq.current;
@@ -125,7 +127,9 @@ export function PermsPane({ open, agent }: { open: boolean; agent: AgentInfo | n
           {t("perms.saveFailed", { error: saveError })}
         </p>
       ) : null}
-      {view.sub ? null : (
+      {/* One that works alone makes and removes no sub bots, and a clean-up
+          change would save its rights as they are now. */}
+      {view.sub || view.preset === "alone" ? null : (
         <>
           <div className="perms-sec-title">{t("perms.cleanup")}</div>
           <div className="perms-switch-row">
