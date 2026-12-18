@@ -2320,6 +2320,91 @@ header .who-name {
   color: var(--ink);
 }
 .cover-route .cover-arrow { color: var(--muted); margin: 0 1px; }
+/* The chat's AI, model and effort in one chip beside the name. Covered by
+   another AI, it shows the two logos and turns blue. */
+.head-chip {
+  --chip-fill: var(--active);
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 50%;
+  margin-left: var(--space-2);
+  padding: 3px 9px 3px 7px;
+  border-radius: 999px;
+  background: var(--chip-fill);
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-weight: calc(400 + var(--weight-shift, 0));
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.head-chip .ai-logo,
+.head-chip .cover-route { color: var(--ink); }
+.head-chip .cover-route { gap: 2px; }
+.head-chip-model {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.head-chip-effort { flex: none; }
+.head-chip-effort::before {
+  content: "·";
+  margin-right: 5px;
+  color: var(--faint);
+}
+.head-chip.is-covered {
+  --chip-fill: color-mix(in srgb, var(--working) 14%, var(--bg));
+  color: var(--working);
+}
+/* At work: the chip's edge turns, the way a spinner does. A wide conic
+   square turns behind the chip (a transform, so the compositor runs it with
+   no repaint), and an opaque fill 1.5px in from the edge leaves only a ring
+   of it showing. The words sit above both and stay still. */
+.head-chip.is-working::before,
+.head-chip.is-working::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+}
+.head-chip.is-working::before {
+  top: 50%;
+  left: 50%;
+  width: 150%;
+  aspect-ratio: 1;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg 200deg,
+    color-mix(in srgb, var(--working) 35%, transparent) 270deg,
+    var(--working) 345deg,
+    transparent 360deg
+  );
+  transform: translate(-50%, -50%) rotate(0deg);
+  will-change: transform;
+  animation: head-chip-turn 1.2s linear infinite;
+}
+.head-chip.is-working::after {
+  inset: 1.5px;
+  border-radius: inherit;
+  background: linear-gradient(var(--chip-fill), var(--chip-fill)), var(--bg);
+}
+.head-chip.is-working { background: color-mix(in srgb, var(--working) 22%, var(--chip-fill)); }
+@keyframes head-chip-turn {
+  to { transform: translate(-50%, -50%) rotate(360deg); }
+}
+/* No motion: the whole edge stays lit instead. */
+@media (prefers-reduced-motion: reduce) {
+  .head-chip.is-working::before {
+    animation: none;
+    background: var(--working);
+    will-change: auto;
+  }
+}
 /* An AI's logo, one colour, in the colour of the text around it. */
 .ai-logo { display: inline-flex; flex: none; line-height: 1; }
 .ai-logo svg { display: block; }
@@ -10142,6 +10227,17 @@ html.kb-open {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  /* The chip stays on the name's row: the name and the model give way
+     before it wraps, and the effort is left to the words under the pointer. */
+  header .head-identity:has(.head-chip) {
+    flex-wrap: nowrap;
+  }
+  header .head-chip {
+    max-width: 55%;
+  }
+  header .head-chip-effort {
+    display: none;
   }
   header .head-run {
     order: 2;
