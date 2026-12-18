@@ -9650,7 +9650,8 @@ fn inject_roster_update_to(skip: Option<&str>, only: Option<&HashSet<String>>) {
         Ok(map) => map
             .iter()
             .filter(|(id, session)| {
-                if skip == Some(id.as_str()) || only.is_some_and(|only| !only.contains(id.as_str())) {
+                if skip == Some(id.as_str()) || only.is_some_and(|only| !only.contains(id.as_str()))
+                {
                     return false;
                 }
                 session.pty().is_some() && session.is_live()

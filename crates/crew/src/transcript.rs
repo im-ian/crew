@@ -859,7 +859,15 @@ pub fn last_ts(key: &str) -> u64 {
 /// no file is read.
 pub fn newest_row_ts(key: &str) -> Option<u64> {
     store::with_slot(key, |slot| match slot {
-        SlotRef::Loaded(chat) => Some(chat.messages.iter().rev().take(8).map(|m| m.ts).max().unwrap_or(0)),
+        SlotRef::Loaded(chat) => Some(
+            chat.messages
+                .iter()
+                .rev()
+                .take(8)
+                .map(|m| m.ts)
+                .max()
+                .unwrap_or(0),
+        ),
         SlotRef::Parked(_) => None,
     })
     .flatten()

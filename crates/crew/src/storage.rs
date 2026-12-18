@@ -368,7 +368,10 @@ pub fn prune_sub_archives(home: &Path, now_ms: u64) -> usize {
             };
             let sub = meta.get("sub").and_then(serde_json::Value::as_bool) == Some(true);
             let at = meta.get("archived_ms").and_then(serde_json::Value::as_u64);
-            if sub && at.is_some_and(|at| now_ms.saturating_sub(at) >= keep_ms) && fs::remove_dir_all(stamp.path()).is_ok() {
+            if sub
+                && at.is_some_and(|at| now_ms.saturating_sub(at) >= keep_ms)
+                && fs::remove_dir_all(stamp.path()).is_ok()
+            {
                 gone += 1;
             }
         }
@@ -396,15 +399,16 @@ mod tests {
             fs::write(dir.join("meta.json"), meta.to_string()).unwrap();
             dir
         };
-        let old = put("kid", "old", serde_json::json!({ "sub": true, "archived_ms": now - 30 * day }));
-        let young = put("kid", "young", serde_json::json!({ "sub": true, "archived_ms": now - 29 * day }));
-        let lone = put("gone", "old", serde_json::json!({ "sub": true, "archived_ms": now - 40 * day }));
+        let aged = |days: u64| serde_json::json!({ "sub": true, "archived_ms": now - days * day });
+        let old = put("kid", "old", aged(30));
+        let young = put("kid", "young", aged(29));
+        let lone = put("gone", "old", aged(40));
         // A reset's archive, however old, and one with no time are kept.
-        let reset = put("bot", "old", serde_json::json!({ "agent": "bot", "archived_at": "2020-01-01T00-00-00Z" }));
+        let reset = put("bot", "old", serde_json::json!({ "agent": "bot" }));
         let untimed = put("kid2", "x", serde_json::json!({ "sub": true }));
         assert_eq!(prune_sub_archives(&home, now), 2);
         assert!(!old.exists() && young.exists() && reset.exists() && untimed.exists());
-        assert!(!lone.exists() && !lone.parent().unwrap().exists(), "the emptied bot folder goes too");
+        assert!(!lone.exists() && !lone.parent().unwrap().exists());
         assert_eq!(prune_sub_archives(&home, now), 0);
         assert_eq!(prune_sub_archives(&home.join("nowhere"), now), 0);
         let _ = fs::remove_dir_all(&home);
