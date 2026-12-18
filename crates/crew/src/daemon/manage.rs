@@ -2221,7 +2221,7 @@ mod tests {
 
             // Groups: no bot makes, archives, restores or deletes one.
             assert_eq!(
-                deny_of(gate(&lead, Request::GroupAdd { name: "x".into(), bots: vec![other.clone()] })),
+                deny_of(gate(&lead, Request::GroupAdd { name: "x".into(), bots: vec![other.clone()], folder: None, lead: None, new_lead: None })),
                 say::no_group_add(true)
             );
             for action in ["archive", "restore", "delete"] {
@@ -3071,8 +3071,8 @@ mod tests {
         paths::testing::with_home("mg-group", || {
             let a = test_id("a");
             fake_bot(&a, "");
-            assert!(group_add("x", &["nobody".into()]).is_err());
-            let g = group_add("팀", std::slice::from_ref(&a)).unwrap();
+            assert!(group_add("x", &["nobody".into()], None, None, None).is_err());
+            let g = group_add("팀", std::slice::from_ref(&a), None, None, None).unwrap();
             assert_eq!(g.items, vec![format!("agent:{a}")]);
             assert_eq!(crate::groups::load().unwrap().len(), 1);
             remove_agent(&a).unwrap();
