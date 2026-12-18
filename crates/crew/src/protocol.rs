@@ -317,6 +317,14 @@ pub enum Request {
         /// the bot are made together or not at all.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         new_lead: Option<NewBot>,
+        /// Whether its bots work in folders of their own (git worktrees):
+        /// on when left out, as a group made any other way.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree: Option<bool>,
+        /// The group's notes, written before a new lead is made, so its
+        /// first turn reads them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        memory: Option<String>,
     },
     /// `crew group lead`: `lead` leads `group` (an id, a name, or `mine` for
     /// a bot's own), `None` leaves it without one, or `new_lead` is made in

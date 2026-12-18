@@ -285,8 +285,8 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let name: String = arg(&args, "name")?;
             let schedule: String = arg(&args, "schedule")?;
             let prompt: String = arg(&args, "prompt")?;
-            let skip: Option<bool> = arg(&args, "skipIfRunning")?;
-            ok(crate::desktop::add_routine(agent, name, schedule, prompt, skip)?)
+            let skip_if_running: Option<bool> = arg(&args, "skipIfRunning")?;
+            ok(crate::desktop::add_routine(agent, name, schedule, prompt, skip_if_running)?)
         }
         "remove_routine" => {
             let agent: String = arg(&args, "agent")?;
@@ -310,8 +310,8 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let name: Option<String> = arg(&args, "name")?;
             let schedule: Option<String> = arg(&args, "schedule")?;
             let prompt: Option<String> = arg(&args, "prompt")?;
-            let skip: Option<bool> = arg(&args, "skipIfRunning")?;
-            ok(crate::desktop::edit_routine(agent, key, name, schedule, prompt, skip)?)
+            let skip_if_running: Option<bool> = arg(&args, "skipIfRunning")?;
+            ok(crate::desktop::edit_routine(agent, key, name, schedule, prompt, skip_if_running)?)
         }
         "list_routine_runs" => {
             let agent: String = arg(&args, "agent")?;
@@ -346,7 +346,9 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let bots: Option<Vec<String>> = arg(&args, "bots")?;
             let lead: Option<String> = arg(&args, "lead")?;
             let new_lead: Option<crate::desktop::NewLeadInput> = arg(&args, "newLead")?;
-            ok(crate::desktop::create_group(name, folder, bots, lead, new_lead)?)
+            let worktree: Option<bool> = arg(&args, "worktree")?;
+            let memory: Option<String> = arg(&args, "memory")?;
+            ok(crate::desktop::create_group(name, folder, bots, lead, new_lead, worktree, memory)?)
         }
         "set_group_lead" => {
             let group: String = arg(&args, "group")?;

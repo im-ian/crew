@@ -947,7 +947,8 @@ fn group_rpc(req: Request) -> Result<SidebarGroup, String> {
 /// A new group, made by the daemon: `bots` are taken in from where they
 /// were, `lead` (one of them or another bot that is here) leads it, or
 /// `new_lead` is made in it to lead it. With a new lead, the group and the
-/// bot are made together or not at all.
+/// bot are made together or not at all. `worktree` and `memory` are in place
+/// before the new lead's first turn.
 #[tauri::command(async)]
 pub(crate) fn create_group(
     name: String,
@@ -955,6 +956,8 @@ pub(crate) fn create_group(
     bots: Option<Vec<String>>,
     lead: Option<String>,
     new_lead: Option<crate::desktop::NewLeadInput>,
+    worktree: Option<bool>,
+    memory: Option<String>,
 ) -> Result<SidebarGroup, String> {
     let name = name.trim().to_string();
     if name.is_empty() {
@@ -967,6 +970,8 @@ pub(crate) fn create_group(
         folder: folder.and_then(empty_to_none),
         lead: lead.and_then(empty_to_none),
         new_lead,
+        worktree,
+        memory: memory.filter(|m| !m.trim().is_empty()),
     })
 }
 
