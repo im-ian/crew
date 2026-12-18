@@ -1,11 +1,12 @@
 //! What a bot started, as one unit: a Job Object per bot.
 //!
 //! The daemon puts the process it starts for a bot into that bot's job. A
-//! job is inherited by everything the process starts after that, and cannot
-//! be left (no breakaway is allowed), so "is this process in bot X's job" is
-//! the Windows answer to what macOS gets from process groups and its
-//! responsible process: whatever a bot runs, however it detaches from its
-//! parent, belongs to the bot.
+//! job is inherited by everything the process starts itself after that, and
+//! no breakaway is allowed, so "is this process in bot X's job" tells what a
+//! bot runs, however it detaches from its parent. It is not the whole answer:
+//! a bot can ask a process outside the job (the user's `explorer.exe`) to
+//! start something, and can start a process with that process as its parent.
+//! `caller_windows.rs` says what that leaves open.
 
 use std::collections::HashMap;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -48,6 +49,36 @@ pub fn assign(pid: u32, id: &str) -> bool {
         CloseHandle(process);
         ok
     }
+}
+
+/// When `pid` started, in 100 ns units since 1601. A pid used again has a
+/// later one.
+pub fn start_time(pid: u32) -> Option<u64> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::GetProcessTimes;
+    // SAFETY: the handle is closed before returning, and each out value is a
+    // `FILETIME`.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+        let (mut created, mut exit, mut kernel, mut user) = (zero, zero, zero, zero);
+        let ok = GetProcessTimes(process, &mut created, &mut exit, &mut kernel, &mut user);
+        CloseHandle(process);
+        (ok != 0).then(|| (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+    }
+}
+
+/// The time now, as `start_time` counts it.
+pub fn now() -> u64 {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
+    let mut t = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    // SAFETY: writes the one `FILETIME`.
+    unsafe { GetSystemTimeAsFileTime(&mut t) };
+    (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)
 }
 
 /// The bot whose job `pid` is in, if any.

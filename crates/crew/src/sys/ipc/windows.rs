@@ -429,7 +429,12 @@ impl Write for Client {
 // ----------------------------------------------------------------- daemon
 
 /// One connection the daemon accepted.
-pub struct Conn(NamedPipeServer);
+pub struct Conn {
+    pipe: NamedPipeServer,
+    /// When it was accepted (`sys::job::now`): a process that began after
+    /// this is not the one that connected.
+    accepted: u64,
+}
 
 impl Conn {
     pub fn into_split(self) -> (tokio::io::ReadHalf<Conn>, WriteHalf) {
@@ -441,19 +446,19 @@ pub type WriteHalf = tokio::io::WriteHalf<Conn>;
 
 impl AsyncRead for Conn {
     fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.0).poll_read(cx, buf)
+        Pin::new(&mut self.pipe).poll_read(cx, buf)
     }
 }
 
 impl AsyncWrite for Conn {
     fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.0).poll_write(cx, buf)
+        Pin::new(&mut self.pipe).poll_write(cx, buf)
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.0).poll_flush(cx)
+        Pin::new(&mut self.pipe).poll_flush(cx)
     }
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.0).poll_shutdown(cx)
+        Pin::new(&mut self.pipe).poll_shutdown(cx)
     }
 }
 
@@ -461,8 +466,17 @@ impl AsyncWrite for Conn {
 pub fn peer_pid(conn: &Conn) -> Option<i32> {
     let mut pid = 0u32;
     // SAFETY: the handle is an open, connected pipe, and `pid` is written.
-    let ok = unsafe { GetNamedPipeClientProcessId(conn.0.as_raw_handle() as HANDLE, &mut pid) };
-    (ok != 0).then_some(pid as i32)
+    let ok = unsafe { GetNamedPipeClientProcessId(conn.pipe.as_raw_handle() as HANDLE, &mut pid) };
+    if ok == 0 {
+        return None;
+    }
+    // The caller may have connected, passed the pipe on and gone, and its pid
+    // been given to a new process. A process that began after the connection
+    // is not the caller: nobody is named, and nobody is read only.
+    match super::super::job::start_time(pid) {
+        Some(began) if began <= conn.accepted => Some(pid as i32),
+        _ => None,
+    }
 }
 
 /// What the daemon takes connections from.
@@ -515,14 +529,16 @@ impl Listener {
     /// The address half of the pair is only there to match the socket's.
     pub async fn accept(&self) -> io::Result<(Conn, ())> {
         let mut next = self.next.lock().await;
+        let accepted;
         // Cancel-safe: dropped before it completes, the instance stays here.
         if let Err(err) = next.connect().await {
             // A failed instance would fail every accept after it.
             *next = make(&self.name, &self.descriptor, false)?;
             return Err(err);
         }
+        accepted = super::super::job::now();
         let replacement = make(&self.name, &self.descriptor, false)?;
-        Ok((Conn(std::mem::replace(&mut *next, replacement)), ()))
+        Ok((Conn { pipe: std::mem::replace(&mut *next, replacement), accepted }, ()))
     }
 }
 
