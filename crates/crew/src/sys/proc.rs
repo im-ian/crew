@@ -206,15 +206,31 @@ pub fn user_id() -> Option<String> {
     None
 }
 
+/// What `feed_files` leaves to do once the child is running. Nothing on
+/// Unix, where the files are in the child from the start.
+#[cfg(unix)]
+pub struct Feeder;
+
+#[cfg(unix)]
+impl Feeder {
+    pub fn after_spawn(self, _child: &mut std::process::Child) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+pub use super::feed::Feeder;
+
 /// Give `cmd`'s child each of `feed` as an open file with that number,
 /// holding those bytes and nothing else. They go into pipes made in the
 /// child, after the fork: a pipe made here would be open, for a moment, to
-/// any other process the daemon starts meanwhile.
+/// any other process the daemon starts meanwhile. Call `after_spawn` on the
+/// result once the child is started.
 #[cfg(unix)]
-pub fn feed_files(cmd: &mut Command, feed: Vec<(i32, zeroize::Zeroizing<Vec<u8>>)>) -> std::io::Result<()> {
+pub fn feed_files(cmd: &mut Command, feed: Vec<(i32, zeroize::Zeroizing<Vec<u8>>)>) -> std::io::Result<Feeder> {
     use std::os::unix::process::CommandExt;
     if feed.is_empty() {
-        return Ok(());
+        return Ok(Feeder);
     }
     // SAFETY: only async-signal-safe calls between fork and exec.
     unsafe {
@@ -244,16 +260,13 @@ pub fn feed_files(cmd: &mut Command, feed: Vec<(i32, zeroize::Zeroizing<Vec<u8>>
             Ok(())
         });
     }
-    Ok(())
+    Ok(Feeder)
 }
 
-/// A Windows child is given a file by number only through an inherited
-/// handle, which is not built yet; asking for one fails instead of running
-/// the helper without its credential.
+/// A Windows child cannot be given a file by number. It is given a pipe it
+/// finds by name in `CREW_FEED_<number>` instead (see `sys::feed`), and
+/// standard input (0) by its own pipe.
 #[cfg(windows)]
-pub fn feed_files(_cmd: &mut Command, feed: Vec<(i32, zeroize::Zeroizing<Vec<u8>>)>) -> std::io::Result<()> {
-    if feed.is_empty() {
-        return Ok(());
-    }
-    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "giving a helper a file by number is not supported on Windows yet"))
+pub fn feed_files(cmd: &mut Command, feed: Vec<(i32, zeroize::Zeroizing<Vec<u8>>)>) -> std::io::Result<Feeder> {
+    super::feed::prepare(cmd, feed)
 }

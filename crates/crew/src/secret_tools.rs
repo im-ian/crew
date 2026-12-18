@@ -335,9 +335,10 @@ fn run(mut cmd: Command, input: Option<&[u8]>, fd3: Option<&[u8]>, limit: Durati
     cmd.stdin(if input.is_some() && small_input.is_none() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    crate::sys::proc::feed_files(&mut cmd, feed).context("give the helper its files")?;
+    let feeder = crate::sys::proc::feed_files(&mut cmd, feed).context("give the helper its files")?;
     let spawned = cmd.spawn();
     let mut child = spawned.context("start the helper")?;
+    feeder.after_spawn(&mut child).context("give the helper its files")?;
     if let (Some(input), Some(mut stdin)) = (input.filter(|_| small_input.is_none()), child.stdin.take()) {
         let _ = stdin.write_all(input);
     }

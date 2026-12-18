@@ -178,7 +178,7 @@ fn parents() -> HashMap<u32, u32> {
 /// started the one below it: it exists, and did not begin after it. Windows keeps the
 /// parent's pid after the parent is gone, and the pid can be given to another
 /// program, so a link that does not hold ends the chain.
-fn chain(pid: u32) -> Vec<(u32, u64)> {
+pub(crate) fn chain(pid: u32) -> Vec<(u32, u64)> {
     let parents = parents();
     let mut out = Vec::new();
     let Some(mut start) = start_time(pid) else { return out };

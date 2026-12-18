@@ -38,7 +38,7 @@ pub fn peer_pid(conn: &Conn) -> Option<i32> {
 }
 
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 
 #[cfg(windows)]
 pub use self::windows::{connect, peer_pid, Client, Conn, Listener, WriteHalf};
