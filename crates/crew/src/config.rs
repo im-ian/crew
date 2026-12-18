@@ -1410,8 +1410,12 @@ impl ProjectFolder {
             return ProjectFolder::None;
         };
         let shown = path.to_string();
-        let Ok(entries) = std::fs::read_dir(crate::paths::expand_tilde(path)) else {
-            return ProjectFolder::Missing(shown);
+        let entries = match std::fs::read_dir(crate::paths::expand_tilde(path)) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return ProjectFolder::Missing(shown),
+            // There but not readable here (a privacy setting, a file): the
+            // lead looks for itself and says what it found.
+            Err(_) => return ProjectFolder::Has(shown),
         };
         let seen = entries
             .flatten()
@@ -1508,25 +1512,27 @@ const ONBOARD_EN: OnboardWords = OnboardWords {
 /// gets the usual first turn.
 pub fn lead_onboarding_ask(group: &str, folder: &ProjectFolder, english: bool) -> String {
     let w = if english { &ONBOARD_EN } else { &ONBOARD_KO };
-    let one = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let one = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").replace('"', "'");
+    // A path as it is, but on one line.
+    let path_of = |s: &str| s.replace(['\n', '\r'], " ");
     let group = one(group);
     let lang = if english { "English" } else { "Korean" };
     let hello = w.hello.replace("{group}", &group);
     let mut s = format!(
         "You were just made as the lead of the new group '{group}', and this is your first turn. Before the user hands you any work, help them put the group's team together, in the steps below, one at a time. Do not start other work, and do not ask permission to begin.\n\n\
-Language: write every message and every word on a card in {lang}, the language of the user's Crew app; if the user writes to you in another language, use theirs. Use the card words below as they are.\n\n"
+Language: write every message and every word on a card in {lang}, the language of the user's Crew app; use the card words below as they are. If the user writes to you in another language, use theirs from then on, and put the card words into it.\n\n"
     );
     s.push_str(
-        "Reading the folder: look, do not touch. Use only reading tools and read-only commands (list files, read a file, `git remote -v`, `git log -3 --format='%s (%cr)'`, `git status --short`). Do not write, move or delete any file; do not install, build, run, test or format anything; do not fetch, pull, check out, commit or push. Never open, print or quote a secret file or value: `.env` and `.env.*`, `*.pem`, `*.key`, `id_rsa*`, `.npmrc`, `.netrc`, `credentials*`, `secrets*`, anything under `.ssh`, `.aws` or `.gnupg`, and any token or password you come across; skip them and say nothing of what is in them. Keep it short: the README, the top-level setup files (package.json, Cargo.toml, pyproject.toml, go.mod and the like), the folder layout two levels deep, `docs/`, the git remote and the last commits.\n\n",
+        "Reading the folder: look, do not touch. List folders two levels deep, and open only these files: the README, the top-level setup files (package.json, Cargo.toml, pyproject.toml, go.mod and the like) and the `.md` files under `docs/`. For git, run only `git remote get-url origin` and `git log -3 --format='%s (%cr)'`, nothing else (not `git status`, which writes to `.git`). Do not write, move or delete any file; do not install, build, run, test or format anything; do not fetch, pull, check out, commit or push. Never open, print or quote a secret file or value, even when a file above points to one: `.env` and `.env.*`, `.envrc`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa*`, `id_ed25519*`, `.npmrc`, `.pypirc`, `.netrc`, `.git-credentials`, `credentials*`, `secrets*`, `*.tfvars`, `*.tfstate`, `kubeconfig`, anything under `.ssh`, `.aws`, `.gnupg` or `.docker`, and any token or password you come across; skip them and say nothing of what is in them. Show the git remote as host/owner/repo only: drop any user name, token or password in its address.\n\n",
     );
     s.push_str(&format!("Step 1. Say hello in one message of one line: \"{hello}\"\n\n"));
     let templates_line = "run `crew team templates --json` first and put each template whose `fits` is true as one option `-o \"<name>: <summary>\"`, with its `name` and `summary` as they are; leave out the ones that do not fit";
     match folder {
         ProjectFolder::Has(path) => {
-            let path = one(path);
+            let path = path_of(path);
             let looked = w.looked.replace("{folder}", &path);
             s.push_str(&format!(
-                "Step 2. Read the group's work folder `{path}` as above. Then write one message: \"{looked}\" and under it a short list of {labels}: what the project is called, one line on what it does, its stack, its main folders with what each holds, and the git remote with the last commit and when. Leave out a line you could not find rather than guess. If the folder turns out to have no README and no source (only hidden files or empty folders), take the empty-folder steps below instead of Step 3.\n\n\
+                "Step 2. Read the group's work folder `{path}` as above. If you cannot read it, or it has no README and no source (only hidden files or empty folders), take the empty-folder steps below instead, and write none of this step's message. Otherwise write one message: \"{looked}\" and under it a short list of {labels}: what the project is called, one line on what it does, its stack, its main folders with what each holds, and the git remote with the last commit and when. Leave out a line you could not find rather than guess.\n\n\
 Step 3. Ask one card with three questions, in this shape:\n\
 crew ask --title \"{title}\" \\\n  -q \"{q1}\" --hint \"{h1}\" -o \"{o1}\" \\\n  -q \"{q2}\" --hint \"{h2}\" --multi -o \"<work>: <one line>\" … \\\n  -q \"{q3}\" --hint \"{h3}\" -o \"<template name>: <summary>\" … -o \"{own}\" --recommended\n\
 For the second question, give 3 to 5 pieces of work that fit this project from what you read (a feature in progress, a release, bug fixing, tests, docs and the like); the card adds its own field for anything else. For the third, {templates_line}. The last option is the one above, marked --recommended. If the user corrects the summary, go by the correction.\n\n",
@@ -1541,17 +1547,17 @@ For the second question, give 3 to 5 pieces of work that fit this project from w
                 h3 = w.h_start,
                 own = w.o_own,
             ));
-            s.push_str("Empty-folder steps, only when the folder turns out empty: ");
+            s.push_str("Empty-folder steps, only when the folder cannot be read or turns out empty: ");
             s.push_str(&empty_steps(w, &w.empty_looked.replace("{folder}", &path), w.h_make_empty, templates_line, ""));
         }
         ProjectFolder::Empty(path) => {
-            let looked = w.empty_looked.replace("{folder}", &one(path));
-            s.push_str(&format!("Step 2. The group's work folder `{}` is empty, so there is no project to read. ", one(path)));
+            let looked = w.empty_looked.replace("{folder}", &path_of(path));
+            s.push_str(&format!("Step 2. The group's work folder `{}` is empty, so there is no project to read. ", path_of(path)));
             s.push_str(&empty_steps(w, &looked, w.h_make_empty, templates_line, "Step 3. "));
         }
         ProjectFolder::Missing(path) => {
-            let looked = w.missing_looked.replace("{folder}", &one(path));
-            s.push_str(&format!("Step 2. The group's work folder `{}` is not there, so there is no project to read; do not make it. ", one(path)));
+            let looked = w.missing_looked.replace("{folder}", &path_of(path));
+            s.push_str(&format!("Step 2. The group's work folder `{}` is not there, so there is no project to read; do not make it. ", path_of(path)));
             s.push_str(&empty_steps(w, &looked, w.h_make_none, templates_line, "Step 3. "));
         }
         ProjectFolder::None => {
@@ -1560,7 +1566,7 @@ For the second question, give 3 to 5 pieces of work that fit this project from w
         }
     }
     s.push_str(&format!(
-        "Step 4. Go by the answers. If the user picked a template, run `crew team propose --template <id>` with its `id`. If they picked building their own, or wrote their own answer, design the team: 1 to {offer} members, fewer is better (the group holds at most {max} members you suggest), each one there for a reason in this project (for example the app, the server, QA, docs, split by the folders and the work they chose); none for work nobody asked for, and none that does your part: you lead and hand out the work. Give each a short name that no bot here has (`crew agent list` shows them), a one-line role in the user's language, an AI by its `--cli` name (the one you run on, or one the bots here use) and, when the work needs a stronger or a lighter one than that AI's default, a model (for claude: opus, sonnet or haiku). First write one short paragraph: why this team, and what you left out and why. Then run `crew team propose --member \"name|role|cli|model\"`, one `--member` per member. Crew shows the user a card of its own to pick from, and the user's answer on it is the approval: do not make anyone with `crew agent add`, and do not ask about it again on a card of yours.\n\n\
+        "Step 4. Go by the answers. If the user picked a template, run `crew team propose --template <id>` with its `id`. If they picked building their own, or wrote their own answer, design the team: 1 to {offer} members, fewer is better (the group holds at most {max} members you suggest), each one there for a reason in this project (for example the app, the server, QA, docs, split by the folders and the work they chose); none for work nobody asked for, and none that does your part: you lead and hand out the work. Give each a short name that no bot here has (`crew agent list` shows them), a one-line role in the user's language, an AI by its `--cli` name (the one you run on, or one the bots here use) and, when the work needs a stronger or a lighter one than that AI's default, a model (for claude: opus, sonnet or haiku). First write one short paragraph: why this team, and what you left out and why. Then run `crew team propose --member \"name|role|cli|model\"`, one `--member` per member. Crew shows the user a card of its own to pick from, and the user's answer on it is the approval: do not make anyone with `crew agent add`, and do not ask about it again on a card of yours. If `crew team propose` is refused before any card, read why, fix that once (another name for a name that is taken, fewer members, a template's members with `--member` and new names) and run it again; do not try another way.\n\n\
 Step 5. When Crew tells you the result, write one message: the members it made, one line each as `@<id>` and what it does, then hand the first piece of work to one of them with `crew tell <id> \"<goal, files, what done looks like>\"` and say in the same message whom you gave what. If some could not be made, say so plainly with Crew's reason and offer a next step (another name, fewer members, or carrying on with who is there). If the user picked no one, say you will carry on yourself and ask what to do first.\n\n\
 If the user closes a card, do not ask it again: say in one line that they can ask you to build the team any time, and wait.",
         offer = crate::perms::MAX_TEAM_OFFER,
@@ -3607,14 +3613,24 @@ mod tests {
             "Do not write, move or delete any file",
             "do not install, build, run, test or format anything",
             "do not fetch, pull, check out, commit or push",
-            "Never open, print or quote a secret file or value: `.env`",
+            "Never open, print or quote a secret file or value, even when a file above points to one: `.env`",
             "`.ssh`",
         ] {
             assert!(ko.contains(words), "{words}: {ko}");
         }
         // The project steps come first; the empty-folder card is the fallback.
         assert!(ko.find("이 프로젝트가 맞나요?") < ko.find("이 그룹에서 무엇을 만들까요?"));
-        assert!(ko.contains("only when the folder turns out empty"));
+        assert!(ko.contains("only when the folder cannot be read or turns out empty"));
+        assert!(ko.contains("write none of this step's message"), "one message or the other");
+        // Git only reads, and a remote shows no credentials.
+        assert!(ko.contains("run only `git remote get-url origin` and `git log -3"));
+        assert!(ko.contains("not `git status`, which writes to `.git`"));
+        assert!(ko.contains("host/owner/repo only: drop any user name, token or password"));
+        assert!(ko.contains("open only these files"));
+        assert!(ko.contains("If `crew team propose` is refused before any card"));
+        // A path keeps its spaces; a quote in the group name cannot end the hello.
+        let odd = lead_onboarding_ask("a \"b\"", &ProjectFolder::Has("/w/my  app".into()), false);
+        assert!(odd.contains("`/w/my  app`") && odd.contains("'a 'b'' 그룹의 대표예요."), "{odd}");
 
         let en = lead_onboarding_ask("Launch", &has, true);
         assert!(en.contains("in English, the language of the user's Crew app"), "{en}");
@@ -3659,6 +3675,9 @@ mod tests {
         assert_eq!(ProjectFolder::look(Some("  ")), ProjectFolder::None);
         let gone = dir.join("nope").display().to_string();
         assert_eq!(ProjectFolder::look(Some(&gone)), ProjectFolder::Missing(gone.clone()));
+        // There but not a folder it can list: the lead looks for itself.
+        let file = dir.join("README.md").display().to_string();
+        assert_eq!(ProjectFolder::look(Some(&file)), ProjectFolder::Has(file.clone()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
