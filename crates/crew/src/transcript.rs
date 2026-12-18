@@ -2236,7 +2236,7 @@ pub fn attach_choice(agent: &str, call_id: Option<&str>, mut card: ChoiceCard) -
                 if let Some(existing) = row.choice.as_ref() {
                     card.id = existing.id.clone();
                 }
-                row.choice = Some(card);
+                row.choice = Some(Box::new(card));
             }
             if let Some(id) = call_id {
                 chat.tool_ids.insert(id.to_string(), row.id.clone());
@@ -2256,7 +2256,7 @@ pub fn attach_choice(agent: &str, call_id: Option<&str>, mut card: ChoiceCard) -
                 peer: chat.peer.clone(),
                 kind: None,
                 approval: None,
-                choice: Some(card),
+                choice: Some(Box::new(card)),
                 secret: None,
                 secret_event: None,
                 mention: false,
@@ -2314,7 +2314,7 @@ pub fn attach_secret(agent: &str, mut card: crate::protocol::SecretCard) -> Chat
                 .is_some_and(|row| row.choice.is_none() && row.secret.is_none())
         });
         let out = if let Some(idx) = pending {
-            chat.messages[idx].secret = Some(card);
+            chat.messages[idx].secret = Some(Box::new(card));
             close_at_card(chat, idx);
             chat.messages[idx].clone()
         } else {
@@ -2329,7 +2329,7 @@ pub fn attach_secret(agent: &str, mut card: crate::protocol::SecretCard) -> Chat
                 kind: None,
                 approval: None,
                 choice: None,
-                secret: Some(card),
+                secret: Some(Box::new(card)),
                 secret_event: None,
                 mention: false,
                 answer: false,
@@ -2355,7 +2355,7 @@ pub fn push_secret_event(agent: &str, event: crate::protocol::SecretEvent) -> Ch
     let what = event.site.clone().unwrap_or_else(|| event.names.join(", "));
     let text = format!("🔒 {what} · {}", event.kind);
     let mut msg = new_row(Role::System, "crew", &text, None, None);
-    msg.secret_event = Some(event);
+    msg.secret_event = Some(Box::new(event));
     let kept = store::with_loaded(agent, |chat| {
         msg.peer = chat.peer.clone();
         chat.messages.push(msg.clone());
@@ -2391,7 +2391,7 @@ pub fn update_secret_event(
 pub fn set_secret(key: &str, message_id: &str, card: crate::protocol::SecretCard) {
     let msg = store::with_existing(key, |chat| {
         let m = chat.messages.rfind_mut(|m| m.id == message_id)?;
-        m.secret = Some(card);
+        m.secret = Some(Box::new(card));
         let out = m.clone();
         persist(key, chat);
         Some(out)
@@ -2408,7 +2408,7 @@ pub fn secret_by_message(key: &str, message_id: &str) -> Option<ChatMessage> {
 pub fn set_choice(key: &str, message_id: &str, card: ChoiceCard) {
     let msg = store::with_existing(key, |chat| {
         let m = chat.messages.rfind_mut(|m| m.id == message_id)?;
-        m.choice = Some(card);
+        m.choice = Some(Box::new(card));
         let out = m.clone();
         persist(key, chat);
         Some(out)
@@ -2442,7 +2442,7 @@ pub fn resolve_choice(
         store::with_existing(&key, |chat| {
             let mut dirty = false;
             chat.messages.each_mut(|m| {
-                let Some(card) = m.choice.as_mut() else {
+                let Some(card) = m.choice.as_deref_mut() else {
                     return false;
                 };
                 if card.id != choice_id {
@@ -2487,7 +2487,7 @@ pub fn choice_by_id(card_id: &str) -> Option<(String, String, ChoiceCard)> {
     for key in store::keys_with_card(card_id) {
         store::with_rows(&key, |rows| {
             found.extend(rows.iter().filter_map(|m| {
-                let card = m.choice.as_ref().filter(|c| c.id == card_id)?;
+                let card = m.choice.as_deref().filter(|c| c.id == card_id)?;
                 Some((key.clone(), m.id.clone(), card.clone(), m.from == key))
             }));
         });
@@ -2520,6 +2520,7 @@ pub fn pending_choices(agent: &str) -> Vec<ChoiceCard> {
         .into_iter()
         .filter_map(|m| m.choice)
         .filter(|c| c.state == ChoiceState::Pending)
+        .map(|c| *c)
         .collect()
 }
 
@@ -2534,7 +2535,7 @@ pub fn close_choice_by_bot(agent: &str, choice_id: &str, reason: &str) -> Option
     let mut closed: Option<(ChoiceCard, ChatMessage)> = None;
     store::with_existing(agent, |chat| {
         chat.messages.each_mut(|m| {
-            let Some(card) = m.choice.as_mut() else {
+            let Some(card) = m.choice.as_deref_mut() else {
                 return false;
             };
             if card.id != choice_id || card.state != ChoiceState::Pending {
@@ -3192,7 +3193,7 @@ fn finish_pending(agent: &str, chat: &mut AgentChat) -> Option<ChatMessage> {
             if card.id.is_empty() {
                 card.id = chat.messages[idx].id.clone();
             }
-            chat.messages[idx].choice = Some(card);
+            chat.messages[idx].choice = Some(Box::new(card));
             chat.messages[idx].text = rest;
         }
     }
@@ -4094,7 +4095,7 @@ mod tests {
     #[test]
     fn a_page_reaches_back_for_a_waiting_secret_card() {
         let mut all = rows(1000);
-        all[10].secret = Some(crate::protocol::SecretCard {
+        all[10].secret = Some(Box::new(crate::protocol::SecretCard {
             id: "s".into(),
             fields: Vec::new(),
             login: false,
@@ -4106,7 +4107,7 @@ mod tests {
             state: crate::protocol::SecretCardState::Pending,
             short: Vec::new(),
             close_row: None,
-        });
+        }));
         assert_eq!(page_start(&all, None, 200, None, None), 10);
     }
 
@@ -5008,7 +5009,7 @@ mod tests {
             let other = attach_choice(&key, None, a_card("둘?"));
             let event = push_secret_event(&key, a_secret_event()).id;
             let other_id = other.choice.as_ref().unwrap().id.clone();
-            let mut closed = card.choice.clone().unwrap();
+            let mut closed = card.choice.as_deref().cloned().unwrap();
             closed.state = ChoiceState::Closed;
 
             let changes: Vec<Box<dyn Fn()>> = vec![
@@ -5348,7 +5349,7 @@ mod tests {
             on_assistant_delta(&key, "반가워요");
             end_turn(&key);
             let secret = attach_secret(&key, a_secret_card());
-            let mut saved = secret.secret.clone().unwrap();
+            let mut saved = secret.secret.as_deref().cloned().unwrap();
             saved.state = crate::protocol::SecretCardState::Saved;
             set_secret(&key, &secret.id, saved);
             let card = attach_choice(&key, None, a_card("어느 쪽?"));
@@ -5452,7 +5453,7 @@ mod tests {
             resolve_choice(&key, &card_id, &[], &[], &[], true);
             let event = push_secret_event(&key, a_secret_event()).id;
             cancel_expect(&key);
-            let mut retitled = choice_by_message(&key, &card.id).unwrap().choice.unwrap();
+            let mut retitled = *choice_by_message(&key, &card.id).unwrap().choice.unwrap();
             retitled.title = Some("다시 붙인 제목".into());
 
             let changes: Vec<(&str, Box<dyn Fn()>)> = vec![
@@ -6812,28 +6813,28 @@ mod tests {
                 m.answer = true;
                 m.text = "A".into();
             }
-            8 => m.choice = Some(card(ChoiceState::Pending)),
-            9 => m.choice = Some(card(ChoiceState::Closed)),
-            10 => m.choice = Some(card(ChoiceState::Answered)),
+            8 => m.choice = Some(Box::new(card(ChoiceState::Pending))),
+            9 => m.choice = Some(Box::new(card(ChoiceState::Closed))),
+            10 => m.choice = Some(Box::new(card(ChoiceState::Answered))),
             11 => {
                 let mut c = card(ChoiceState::Pending);
                 c.snoozed_until = Some(now + 3_600_000);
-                m.choice = Some(c);
+                m.choice = Some(Box::new(c));
             }
             12 => {
                 let mut c = card(ChoiceState::Pending);
                 c.snoozed_until = Some(1_000);
-                m.choice = Some(c);
+                m.choice = Some(Box::new(c));
             }
             13 => {
                 let mut c = card(ChoiceState::Pending);
                 c.handed_to = Some("bot-y".into());
-                m.choice = Some(c);
+                m.choice = Some(Box::new(c));
             }
             14 => {
                 let mut c = card(ChoiceState::Answered);
                 c.delivery = Some(crate::protocol::AnswerDelivery::Held);
-                m.choice = Some(c);
+                m.choice = Some(Box::new(c));
             }
             15 => {
                 tool(&mut m);
@@ -6849,7 +6850,7 @@ mod tests {
                 m.from = "sub:helper".into();
                 m.kind = Some(MessageKind::Received);
             }
-            18 => m.secret = Some(a_secret_card()),
+            18 => m.secret = Some(Box::new(a_secret_card())),
             _ => {
                 m.role = Role::System;
                 m.from = "crew".into();
@@ -7152,7 +7153,7 @@ mod tests {
             resolve_choice(&key, &card_id, &[], &[], &[], true);
             let event = push_secret_event(&key, a_secret_event()).id;
             cancel_expect(&key);
-            let mut retitled = choice_by_message(&key, &card.id).unwrap().choice.unwrap();
+            let mut retitled = *choice_by_message(&key, &card.id).unwrap().choice.unwrap();
             retitled.title = Some("다시 붙인 제목".into());
 
             let changes: Vec<(&str, Box<dyn Fn()>)> = vec![
@@ -7608,7 +7609,8 @@ mod tests {
     /// of a real `transcripts` folder, never the live one), or eight made-up
     /// chats of 10,000 rows, restored as a boot restores them, then read in
     /// whole as a boot read them before. The process's resident size and,
-    /// on macOS, its footprint after each, and how long each took. Run with
+    /// on macOS, its footprint and what malloc holds allocated after each,
+    /// and how long each took. Run with
     /// `CREW_BENCH_TRANSCRIPTS=<copy> cargo test --release boot_memory_bench
     /// -- --ignored --nocapture`.
     #[test]
@@ -7637,6 +7639,23 @@ mod tests {
                 })
                 .unwrap_or_else(|| "?".into())
         }
+        /// What malloc holds allocated, as `vmmap` counts it: the
+        /// ALLOCATED column of its MALLOC ZONE total ("129.1M").
+        fn allocated() -> String {
+            std::process::Command::new("vmmap")
+                .args(["--summary", &std::process::id().to_string()])
+                .output()
+                .ok()
+                .and_then(|out| {
+                    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+                    // The zone table's own header, not the region rows that
+                    // point to it ("see MALLOC ZONE table below").
+                    let zones = &text[text.find("\nMALLOC ZONE")?..];
+                    let total = zones.lines().find(|l| l.starts_with("TOTAL"))?;
+                    Some(total.split_whitespace().nth(6)?.to_string())
+                })
+                .unwrap_or_else(|| "?".into())
+        }
         crate::paths::testing::with_home("bootbench", || {
             let keys: Vec<String> = match std::env::var("CREW_BENCH_TRANSCRIPTS") {
                 Ok(dir) => {
@@ -7661,31 +7680,34 @@ mod tests {
                 }
             };
             let bytes: u64 = keys.iter().map(|k| fs::metadata(paths::transcript_path(k)).unwrap().len()).sum();
-            let before = (rss_mb(), footprint());
+            let before = (rss_mb(), footprint(), allocated());
             let started = Instant::now();
             let restored: Vec<Restored> = keys.iter().map(|k| restore_agent(k)).collect();
             let restore_took = started.elapsed();
             let parked = restored.iter().filter(|r| **r == Restored::Parked).count();
-            let after_restore = (rss_mb(), footprint());
+            let after_restore = (rss_mb(), footprint(), allocated());
             for key in &keys {
                 store::forget(key);
             }
             let started = Instant::now();
             keys.iter().for_each(|k| load_agent(k));
             let load_took = started.elapsed();
-            let after_load = (rss_mb(), footprint());
+            let after_load = (rss_mb(), footprint(), allocated());
             eprintln!(
-                "boot bench: {} chats, {:.1} MB of files. Before: RSS {:.0} MB, footprint {}. \
-                 Restore ({parked} parked) in {restore_took:?}: RSS {:.0} MB, footprint {}. \
-                 Load all in {load_took:?}: RSS {:.0} MB, footprint {}.",
+                "boot bench: {} chats, {:.1} MB of files. Before: RSS {:.0} MB, footprint {}, allocated {}. \
+                 Restore ({parked} parked) in {restore_took:?}: RSS {:.0} MB, footprint {}, allocated {}. \
+                 Load all in {load_took:?}: RSS {:.0} MB, footprint {}, allocated {}.",
                 keys.len(),
                 bytes as f64 / 1e6,
                 before.0,
                 before.1,
+                before.2,
                 after_restore.0,
                 after_restore.1,
+                after_restore.2,
                 after_load.0,
                 after_load.1,
+                after_load.2,
             );
             for key in &keys {
                 store::forget(key);
@@ -8809,7 +8831,7 @@ mod tests {
             let (id, mut card) = messages(&agent)
                 .into_iter()
                 .rev()
-                .find_map(|m| m.choice.map(|c| (m.id, c)))
+                .find_map(|m| m.choice.map(|c| (m.id, *c)))
                 .expect("the card");
             card.title = Some("미리보기 규칙 정하기".into());
             set_choice(&agent, &id, card);
@@ -8819,7 +8841,7 @@ mod tests {
             let (id, mut card) = messages(&agent)
                 .into_iter()
                 .rev()
-                .find_map(|m| m.choice.map(|c| (m.id, c)))
+                .find_map(|m| m.choice.map(|c| (m.id, *c)))
                 .expect("the card");
             card.title = Some("가".repeat(200));
             set_choice(&agent, &id, card);

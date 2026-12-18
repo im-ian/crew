@@ -1380,7 +1380,7 @@ fn late_answer(agent: &str, choice_id: &str, ev: Event) {
     if let Err(err) = send_answer(agent, &shown, &text) {
         eprintln!("[crew] late answer {agent}: {err:#}");
     } else if closed {
-        if let Some((id, mut card)) = row().and_then(|m| Some((m.id, m.choice?))) {
+        if let Some((id, mut card)) = row().and_then(|m| Some((m.id, *m.choice?))) {
             card.close_row = last_answer_row(agent);
             crate::transcript::set_choice(agent, &id, card);
         }
@@ -1628,7 +1628,7 @@ fn start_secret(call: &mut SecretCall, agent: &str, asked: SecretAsk) -> anyhow:
 fn answer_secret(agent: &str, message_id: &str, typed: SecretTyped, closed: bool) -> anyhow::Result<()> {
     use crate::protocol::SecretCardState;
     use crate::secrets::{clean_domains, now_ms, NewAccount, NewSecret, Scope, Storage};
-    let Some(mut card) = crate::transcript::secret_by_message(agent, message_id).and_then(|m| m.secret) else {
+    let Some(mut card) = crate::transcript::secret_by_message(agent, message_id).and_then(|m| m.secret.map(|c| *c)) else {
         anyhow::bail!("no secret card on that message");
     };
     if card.state != SecretCardState::Pending {
@@ -2982,7 +2982,7 @@ fn ask_close(
     let card = match id.map(str::trim).filter(|id| !id.is_empty()) {
         Some(id) => {
             let mine = crate::transcript::find_last(agent, |m| {
-                m.choice.as_ref().filter(|c| c.id == id).cloned()
+                m.choice.as_deref().filter(|c| c.id == id).cloned()
             });
             match mine {
                 None => anyhow::bail!("no question card {id} in your chat"),
@@ -3078,7 +3078,7 @@ fn start_card(
     // After the check, so a repeated ask does not fetch its pictures again.
     crate::ask_images::fill(&mut card, asks)?;
     let msg = crate::transcript::attach_choice(agent, None, card);
-    let Some(choice) = msg.choice.clone() else {
+    let Some(choice) = msg.choice.as_ref() else {
         anyhow::bail!("failed to open choice");
     };
     let (tx, rx) = oneshot::channel();
@@ -3126,7 +3126,7 @@ fn answer_choice_by(
     let Some(msg) = crate::transcript::choice_by_message(agent, message_id) else {
         anyhow::bail!("no choice on that message");
     };
-    let Some(card) = msg.choice.as_ref() else {
+    let Some(card) = msg.choice.as_deref() else {
         anyhow::bail!("no choice on that message");
     };
     if card.state != crate::protocol::ChoiceState::Pending {
@@ -3282,7 +3282,7 @@ fn take_hold(card_id: &str, hold: Option<u64>) -> bool {
 
 /// The hold is over: the answer goes on.
 fn release_answer(agent: &str, message_id: &str) {
-    let Some(card) = crate::transcript::choice_by_message(agent, message_id).and_then(|m| m.choice) else {
+    let Some(card) = crate::transcript::choice_by_message(agent, message_id).and_then(|m| m.choice.map(|c| *c)) else {
         return;
     };
     if card.state != crate::protocol::ChoiceState::Answered
@@ -3345,7 +3345,7 @@ fn send_held_now(agent: &str, message_id: &str) -> anyhow::Result<()> {
 /// The user takes back an answer still held: it never goes, and the card is
 /// open again.
 fn undo_answer(agent: &str, message_id: &str) -> anyhow::Result<()> {
-    let Some(mut card) = crate::transcript::choice_by_message(agent, message_id).and_then(|m| m.choice) else {
+    let Some(mut card) = crate::transcript::choice_by_message(agent, message_id).and_then(|m| m.choice.map(|c| *c)) else {
         anyhow::bail!("no choice on that message");
     };
     if card.delivery != Some(crate::protocol::AnswerDelivery::Held) || !take_hold(&card.id, None) {
@@ -3369,7 +3369,7 @@ fn reopen_card_of_answer(agent: &str, row: &str) {
     if let Some(msg) = found {
         if let Some(mut card) = msg.choice {
             reopen(&mut card);
-            crate::transcript::set_choice(agent, &msg.id, card);
+            crate::transcript::set_choice(agent, &msg.id, *card);
         }
     }
 }
@@ -3418,7 +3418,7 @@ fn take_back_queued(agent: &str, card: &crate::protocol::ChoiceCard) -> bool {
 /// A bot still waiting on it in `crew ask` is let go with why; one that is
 /// not hears it as a note. The answer comes later as a message either way.
 fn snooze_choice(agent: &str, message_id: &str, until: Option<u64>, when: &str) -> anyhow::Result<()> {
-    let Some(mut card) = crate::transcript::choice_by_message(agent, message_id).and_then(|m| m.choice) else {
+    let Some(mut card) = crate::transcript::choice_by_message(agent, message_id).and_then(|m| m.choice.map(|c| *c)) else {
         anyhow::bail!("no choice on that message");
     };
     if card.state != crate::protocol::ChoiceState::Pending {
@@ -3461,7 +3461,7 @@ fn arm_snooze(agent: &str, message_id: &str, until: u64) {
     std::thread::spawn(move || {
         let wait = until.saturating_sub(now_ms_u64());
         std::thread::sleep(Duration::from_millis(wait));
-        let Some(mut card) = crate::transcript::choice_by_message(&agent, &message_id).and_then(|m| m.choice) else {
+        let Some(mut card) = crate::transcript::choice_by_message(&agent, &message_id).and_then(|m| m.choice.map(|c| *c)) else {
             return;
         };
         if card.state != crate::protocol::ChoiceState::Pending || card.snoozed_until != Some(until) {
@@ -3501,7 +3501,7 @@ fn bot_name(id: &str) -> String {
 /// question as a tell from the user and answers it with `crew answer`,
 /// straight to `agent`. An empty `to` takes it back.
 fn hand_off_choice(agent: &str, message_id: &str, to: &str, note: &str) -> anyhow::Result<()> {
-    let Some(card) = crate::transcript::choice_by_message(agent, message_id).and_then(|m| m.choice) else {
+    let Some(card) = crate::transcript::choice_by_message(agent, message_id).and_then(|m| m.choice.map(|c| *c)) else {
         anyhow::bail!("no choice on that message");
     };
     if card.state != crate::protocol::ChoiceState::Pending {
@@ -14129,13 +14129,13 @@ esac; done ;; esac"#
                 resting_rows(bot);
             }
             let row = crate::transcript::attach_choice(&held, None, test_card("보낼까요?"));
-            let mut card = row.choice.clone().unwrap();
+            let mut card = row.choice.as_deref().cloned().unwrap();
             card.state = crate::protocol::ChoiceState::Answered;
             card.delivery = Some(crate::protocol::AnswerDelivery::Held);
             crate::transcript::set_choice(&held, &row.id, card);
             let later = crate::transcript::attach_choice(&snoozed, None, test_card("나중에?"));
             let until = now_ms_u64() + 3_600_000;
-            let mut card = later.choice.clone().unwrap();
+            let mut card = later.choice.as_deref().cloned().unwrap();
             card.snoozed_until = Some(until);
             crate::transcript::set_choice(&snoozed, &later.id, card);
             for bot in [&held, &snoozed] {
@@ -14991,7 +14991,7 @@ fi"#,
             assert!(seen.iter().all(|r| r.contains(&format!("X-Token: {value}"))), "the site did not get it");
 
             let lines: Vec<crate::protocol::SecretEvent> =
-                crate::transcript::messages(&bot).into_iter().filter_map(|m| m.secret_event).collect();
+                crate::transcript::messages(&bot).into_iter().filter_map(|m| m.secret_event.map(|e| *e)).collect();
             assert_eq!(lines.len(), 1, "two uses in one turn are one line");
             let line = &lines[0];
             assert_eq!((line.kind.as_str(), line.names.clone()), ("used", vec!["LOCAL_TOKEN".to_string()]));
@@ -15440,7 +15440,7 @@ fi"#,
             let asking = ask("pick.example.com");
             eventually(Duration::from_secs(10), "no card about the accounts", || open_card().is_some());
             let row = open_card().unwrap();
-            let card = row.choice.clone().unwrap();
+            let card = row.choice.as_deref().cloned().unwrap();
             let shown = serde_json::to_string(&card).unwrap();
             assert!(card.questions[0].question.contains("pick.example.com"), "{shown}");
             assert!(shown.contains("HOME_PW") && shown.contains("me@work"), "{shown}");
@@ -17110,7 +17110,7 @@ exec sleep 5"#,
     fn card_state(bot: &str, id: &str) -> crate::protocol::ChoiceCard {
         crate::transcript::messages(bot)
             .into_iter()
-            .filter_map(|m| m.choice)
+            .filter_map(|m| m.choice.map(|c| *c))
             .find(|c| c.id == id)
             .expect("the card is in the chat")
     }
