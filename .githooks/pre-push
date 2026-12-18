@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# Quick checks before a push: does it still build and type-check?
+# The full test suites run in CI. Only the side that changed is checked:
+# Rust files run `cargo check --all-targets`, UI files run `tsc --noEmit`.
+# Skip once in a hurry: git push --no-verify
+set -u
+
+root=$(git rev-parse --show-toplevel) || exit 0
+cd "$root" || exit 0
+zero=0000000000000000000000000000000000000000
+
+# What this push adds: each ref against what the remote has, or against
+# origin/main for a new branch.
+changed=""
+while read -r _local_ref local_sha _remote_ref remote_sha; do
+  [ "$local_sha" = "$zero" ] && continue # deleting a branch
+  if [ "$remote_sha" = "$zero" ] || ! git cat-file -e "$remote_sha" 2>/dev/null; then
+    base=$(git merge-base "$local_sha" origin/main 2>/dev/null) || base=""
+  else
+    base=$remote_sha
+  fi
+  if [ -n "$base" ]; then
+    changed+=$(git diff --name-only "$base" "$local_sha")$'\n'
+  else
+    changed+="*all*"$'\n'
+  fi
+done
+
+rust=0
+ui=0
+while IFS= read -r f; do
+  case "$f" in
+    "") ;;
+    "*all*") rust=1; ui=1 ;;
+    crates/crew/ui/*) ui=1 ;;
+    *.rs | Cargo.toml | Cargo.lock | */Cargo.toml | */build.rs | rust-toolchain* | crates/*/tauri.conf.json) rust=1 ;;
+  esac
+done <<<"$changed"
+
+[ $rust -eq 0 ] && [ $ui -eq 0 ] && exit 0
+
+failed=""
+now() { date +%s; }
+
+if [ $rust -eq 1 ]; then
+  if command -v cargo >/dev/null 2>&1; then
+    echo "pre-push: cargo check --all-targets …"
+    t=$(now)
+    if ! out=$(cargo check --workspace --all-targets --quiet --message-format short 2>&1); then
+      echo "$out" | grep -E '^(error|[^ ].*: error)' | head -20
+      failed+=" Rust"
+    fi
+    echo "pre-push: Rust $(($(now) - t))s"
+  else
+    echo "pre-push: no cargo here, Rust not checked"
+  fi
+fi
+
+if [ $ui -eq 1 ]; then
+  ui_dir=crates/crew/ui
+  node=$(command -v node || ls -d "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | sort -V | tail -1)
+  tsc=$ui_dir/node_modules/typescript/bin/tsc
+  if [ -n "$node" ] && [ -f "$tsc" ]; then
+    echo "pre-push: tsc --noEmit …"
+    t=$(now)
+    if ! out=$(cd "$ui_dir" && "$node" node_modules/typescript/bin/tsc --noEmit -p . 2>&1); then
+      echo "$out" | grep -E 'error TS' | head -20
+      failed+=" UI"
+    fi
+    echo "pre-push: UI $(($(now) - t))s"
+  else
+    echo "pre-push: no node or no $ui_dir/node_modules (npm ci), UI not checked"
+  fi
+fi
+
+if [ -n "$failed" ]; then
+  echo "pre-push: blocked, broken:$failed. Fix it, or push anyway with git push --no-verify."
+  exit 1
+fi
+exit 0
