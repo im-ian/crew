@@ -28,6 +28,8 @@ vi.mock("../api", () => ({
   },
 }));
 
+vi.mock("../transport", () => ({ fileSrc: (p: string) => `asset://${p}`, invoke: async () => undefined }));
+
 vi.mock("../LocaleContext", () => {
   const t = (key: Parameters<typeof translate>[1], vars?: Parameters<typeof translate>[2]) =>
     translate("ko", key, vars);
@@ -69,6 +71,7 @@ async function click(el: Element | null | undefined) {
 }
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
   store.clear();
   rateCalls.length = 0;
   undoSeen = null;
@@ -83,6 +86,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   act(() => root?.unmount());
   host?.remove();
   document.body.innerHTML = "";
@@ -94,10 +98,42 @@ describe("the 피드백 tab", () => {
     expect(rows().map((r) => r.querySelector(".feedback-why")?.textContent)).toEqual([
       "너무 길어요",
       "이유 없음",
-      "이 방식 유지",
+      "좋아요",
     ]);
     expect(rows()[0].querySelector(".feedback-quote")?.textContent).toBe("세 가지 방법을…");
     expect(rows()[0].querySelector(".feedback-thumb.down")).not.toBeNull();
+  });
+
+  it("groups the marks by day under a dated divider", async () => {
+    const day = (d: number) => new Date(2026, 11, d, 10).getTime();
+    vi.setSystemTime(new Date(2026, 11, 18, 12));
+    store.set("impl", {
+      marks: [
+        { id: "x", up: true, ts: day(18) },
+        { id: "y", up: false, reason: "길어요", ts: day(17) },
+        { id: "z", up: false, ts: day(16) },
+      ],
+    });
+    await mount();
+    expect([...document.querySelectorAll(".feedback-day-head")].map((h) => h.textContent)).toEqual([
+      "오늘",
+      "어제",
+      "12월 16일(수)",
+    ]);
+  });
+
+  it("shows a picture in the quote as a thumbnail, not as markdown", async () => {
+    store.set("impl", {
+      marks: [
+        { id: "p", up: false, quote: "헤더를 바꿨어요. ![칩](/tmp/chip.png)", ts: 5000 },
+        { id: "q", up: false, quote: "끝났어요 ![캡처](/tmp/sho", ts: 4000 },
+      ],
+    });
+    await mount();
+    expect(rows()[0].querySelector(".feedback-quote")?.textContent).toBe("헤더를 바꿨어요.");
+    expect(rows()[0].querySelector("img.feedback-pic")?.getAttribute("alt")).toBe("칩");
+    expect(rows()[1].querySelector(".feedback-quote")?.textContent).toBe("끝났어요 캡처");
+    expect(rows()[1].querySelector("img")).toBeNull();
   });
 
   it("filters by thumb and counts each", async () => {
