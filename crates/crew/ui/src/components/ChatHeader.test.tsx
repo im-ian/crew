@@ -66,7 +66,7 @@ describe("the chat header's status", () => {
     expect(el.getAttribute("aria-label")).toBe(word);
   });
 
-  it("shows the bot's own AI and the one answering for it as their logos", () => {
+  it("shows the bot's own AI and the one answering for it as their logos alone, the sentence only for the pointer and readers", () => {
     const el = header(bot({ covered: { from: "grok", to: "claude" } }))!;
     expect(el.classList.contains("is-covered")).toBe(true);
     const logos = [...el.querySelectorAll(".cover-route .ai-logo")];
@@ -74,7 +74,9 @@ describe("the chat header's status", () => {
     expect(logos.every((l) => l.querySelector("svg path"))).toBe(true);
     // The files' own <title> would add a tooltip over the header's.
     expect(el.querySelector("title")).toBeNull();
-    expect(el.querySelector(".head-status-text")?.textContent).toBe("대신 답하고 있어요");
+    // Logos only: no words beside them.
+    expect(el.querySelector(".head-status-text")).toBeNull();
+    expect(el.textContent?.trim()).toBe("");
     expect(el.title).toBe("Grok 한도가 차서 Claude가 대신 답하고 있어요");
     expect(el.getAttribute("aria-label")).toBe(el.title);
   });
