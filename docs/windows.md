@@ -1,0 +1,36 @@
+# 윈도우
+
+Crew를 Windows 11(x64·ARM64)에서 돌리려고 단계별로 만들고 있어요. 지금은 **빌드만 되는** 단계예요. 데몬은 아직 윈도우에서 뜨지 않아요.
+
+## 구조
+
+맥(유닉스)에 묶인 호출은 `crates/crew/src/sys/` 뒤에 있어요. 호출하는 쪽은 "소유자만 읽는 파일", "이 pid가 살아 있나"처럼 원하는 것만 말하고, 모듈마다 `#[cfg(unix)]` 본문(예전부터 쓰던 코드를 그대로 옮긴 것)과 `#[cfg(windows)]` 본문이 같은 시그니처로 나란히 있어요. 그래서 호출하는 쪽에 `cfg`가 필요 없어요.
+
+| 모듈 | 맡는 것 |
+| --- | --- |
+| `sys::fs` | 파일 권한, 파일 식별(`file_id`), 오프셋 읽기, 다른 사용자가 바꿀 수 있는지 |
+| `sys::proc` | pid 확인, 종료 요청, 프로세스 그룹, 종료 신호, 자식에게 번호 붙은 파일 주기 |
+| `sys::lock` | 파일 잠금(데몬 락, 그룹 파일, cargo 락) |
+| `sys::time` | 이 기기 시간대의 벽시계 시간 |
+| `sys::log` | stdout·stderr를 파이프로 돌리기 |
+| `sys::ipc` | 데몬과 `crew`·창이 이야기하는 연결 |
+
+`caller.rs`는 맥 전용이라 그대로 두고, 윈도우에서는 `caller_windows.rs`가 대신 들어가요(모두 "읽기만"으로 취급).
+
+윈도우 본문 중에 아직 안 만든 것은 doc 주석에 "아직"이라고 적혀 있어요: 프로세스 트리 종료(Job Object), 파이프 서버·클라이언트, 비밀값을 번호 붙은 파일로 주기, 접근 목록(ACL) 확인.
+
+## 맥에서 윈도우 컴파일 확인
+
+```bash
+rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc   # 처음 한 번
+./scripts/windows-check.sh                      # x64
+./scripts/windows-check.sh aarch64-pc-windows-msvc
+```
+
+링크는 하지 않아요. Rust 코드가 윈도우에서 컴파일되는지만 봐요. 실행은 CI의 `Windows` 잡이 해요.
+
+## 윈도우 파일을 건드릴 때
+
+- 유닉스 전용 호출(`std::os::unix`, `libc::kill`, `flock` 같은 것)은 호출하는 곳에 쓰지 말고 `sys` 모듈에 함수를 만들어요.
+- 일을 마치면 위 스크립트로 두 타깃이 컴파일되는지 봐요.
+- 윈도우 앱 설정은 `crates/crew/tauri.windows.conf.json`에 있어요(맥 설정을 덮어씀).

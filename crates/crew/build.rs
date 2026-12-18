@@ -191,7 +191,10 @@ fn build_frontend() {
 }
 
 fn npm(dir: &Path, args: &[&str]) {
-    let mut cmd = Command::new("npm");
+    // This runs on the machine that builds, and on Windows npm is a `.cmd`
+    // file, which `Command` does not find under the bare name.
+    let program = if cfg!(windows) { "npm.cmd" } else { "npm" };
+    let mut cmd = Command::new(program);
     cmd.args(args).current_dir(dir).env("CI", "true");
     let status = cmd
         .status()
