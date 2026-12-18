@@ -82,13 +82,11 @@ jobs:
       - name: Test
         run: cargo test --locked -p crew
 
-  # The Windows port is built in phases (see docs/windows.md), so this does
-  # not gate a merge yet: a failure shows as a failed step but not a failed
-  # check. It becomes required when the daemon runs on Windows.
+  # The Windows port is built in phases (see docs/windows.md). The daemon
+  # starts and answers here, so a failure is a failed check like the others.
   windows:
     name: Windows (${{ matrix.arch }})
     runs-on: ${{ matrix.os }}
-    continue-on-error: true
     timeout-minutes: 45
     strategy:
       fail-fast: false
