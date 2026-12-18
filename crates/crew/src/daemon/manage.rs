@@ -1183,6 +1183,47 @@ mod tests {
             description: None,
             avatar_shape: None,
             avatar_color: None,
+            group: None,
+            sub: false,
+            task: None,
+        }
+    }
+
+    fn add_in(id: &str, to: Option<&str>) -> Request {
+        let mut req = add_req(id);
+        if let Request::AddAgent { group, .. } = &mut req {
+            *group = to.map(Into::into);
+        }
+        req
+    }
+
+    fn user_add(id: &str, to: Option<&str>, sub: bool, task: Option<&str>) -> Request {
+        let mut req = add_in(id, to);
+        if let Request::AddAgent { sub: s, task: t, .. } = &mut req {
+            *s = sub;
+            *t = task.map(Into::into);
+        }
+        req
+    }
+
+    fn member(bot: &str, to: Option<&str>) -> Request {
+        Request::GroupMember { bot: bot.into(), group: to.map(Into::into) }
+    }
+
+    fn group_at(id: &str) -> Option<String> {
+        crate::groups::group_of(&crate::groups::load().unwrap(), id).map(|g| g.id.clone())
+    }
+
+    /// The places a bot sits in the layout file: one at most.
+    fn places(id: &str) -> usize {
+        let key = format!("agent:{id}");
+        crate::groups::load().unwrap().iter().map(|g| g.items.iter().filter(|i| **i == key).count()).sum()
+    }
+
+    fn error_of(events: Vec<Event>) -> String {
+        match events.into_iter().next() {
+            Some(Event::Error { message }) => message,
+            other => panic!("not an error: {other:?}"),
         }
     }
 
@@ -1680,6 +1721,312 @@ mod tests {
             assert!(tell_fyi(&a, &b, "hi").is_ok());
             remove_agent(&a).unwrap();
             remove_agent(&b).unwrap();
+        });
+    }
+
+
+    /// A bot's new bot goes in its own group, or in the one it names when
+    /// its reach allows; a group that is not there, or is archived, is
+    /// refused with what to do; the job is written down.
+    #[test]
+    fn a_bots_new_bot_goes_in_a_group_it_may_reach() {
+        paths::testing::with_home("mg-add-group", || {
+            let (lead, mate, other, gone, loose) =
+                (test_id("lead"), test_id("mate"), test_id("other"), test_id("gone"), test_id("loose"));
+            for b in [&lead, &mate, &other, &gone, &loose] {
+                fake_bot(b, "");
+            }
+            let work = paths::home_dir().join("g1-work");
+            let far = paths::home_dir().join("g2-work");
+            std::fs::create_dir_all(&work).unwrap();
+            std::fs::create_dir_all(&far).unwrap();
+            let mut g1 = group("g1", &[&lead, &mate], Some(&lead));
+            g1.path = Some(work.display().to_string());
+            let mut g2 = group("g2", &[&other], None);
+            g2.path = Some(far.display().to_string());
+            crate::groups::save(&[g1, g2, group("garch", &[&gone], None)]).unwrap();
+            archive_group("garch", false, None).unwrap();
+            let allow = |scope| {
+                set_perms(&lead, Some(Perms { create: Rule { mode: Mode::Allow, scope }, ..Perms::lead() }));
+                last_made().lock().unwrap().clear();
+            };
+            allow(Scope::Group);
+            let run = |g: Gate| match g {
+                Gate::Run(Request::AddAgent { group, cwd, .. }) => (group, cwd),
+                Gate::Deny(why) => panic!("denied: {why}"),
+                _ => panic!("not run"),
+            };
+            // No group named, or `mine`: its own, and that group's folder.
+            let own = (Some("g1".to_string()), Some(work.display().to_string()));
+            assert_eq!(run(gate(&lead, add_in("n1", None))), own);
+            assert_eq!(run(gate(&lead, add_in("n1", Some("mine")))), own);
+            assert_eq!(run(gate(&lead, add_in("n1", Some(" g1 ")))), own);
+            // Another group needs every group in reach.
+            assert_eq!(deny_of(gate(&lead, add_in("n1", Some("g2")))), say::out_of_reach(Action::Create, "n1", Scope::Group, true));
+            assert_eq!(deny_of(gate(&lead, add_in("n1", Some("nope")))), say::unknown_group("nope", true));
+            assert_eq!(deny_of(gate(&lead, add_in("n1", Some("garch")))), say::group_archived("garch", true));
+            allow(Scope::All);
+            assert_eq!(run(gate(&lead, add_in("n1", Some("g2")))), (Some("g2".into()), Some(far.display().to_string())));
+            assert_eq!(deny_of(gate(&lead, add_in("n1", Some("garch")))), say::group_archived("garch", true));
+            // A bot in no group makes loose bots, and has no `mine`.
+            set_perms(&loose, Some(Perms { create: Rule { mode: Mode::Allow, scope: Scope::Group }, ..Perms::none() }));
+            assert_eq!(run(gate(&loose, add_in("n1", None))), (None, None));
+            assert_eq!(deny_of(gate(&loose, add_in("n1", Some("mine")))), say::no_group_of_mine(true));
+            // The card says where it goes and for what.
+            let mut asked = add_in("n1", Some("g1"));
+            if let Request::AddAgent { task, .. } = &mut asked {
+                *task = Some("API 문서 조사".into());
+            }
+            let (_, about, _) = card_words(&lead, &asked, true);
+            assert!(about.contains("그룹: g1") && about.contains("할 일: API 문서 조사"), "{about}");
+
+            // Made: in its group once, a sub bot with its job, in the list.
+            allow(Scope::Group);
+            let kid = test_id("kid");
+            let mut req = add_in(&kid, None);
+            if let Request::AddAgent { task, sub, .. } = &mut req {
+                *task = Some("  API 문서 조사 ".into());
+                *sub = true;
+            }
+            let events = execute(&lead, req, false);
+            assert!(matches!(events.first(), Some(Event::Ok)), "{events:?}");
+            assert_eq!(group_at(&kid).as_deref(), Some("g1"));
+            assert_eq!(places(&kid), 1);
+            let sub = perms::sub_of(&perms::load(), &kid).cloned().unwrap();
+            assert_eq!((sub.made_by.as_str(), sub.task.as_deref(), sub.idle_min), (lead.as_str(), Some("API 문서 조사"), 30));
+            assert_eq!(agent_config(&kid).unwrap().cwd.as_deref(), Some(work.display().to_string().as_str()));
+            let listed = list_agents().into_iter().find(|a| a.id == kid).unwrap();
+            assert_eq!(listed.sub.map(|s| s.made_by), Some(lead.clone()));
+            assert!(list_agents().into_iter().find(|a| a.id == mate).unwrap().sub.is_none());
+            // In another group, with the reach for it (a minute on).
+            allow(Scope::All);
+            perms::update(|b| {
+                for s in b.values_mut().filter_map(|e| e.sub.as_mut()) {
+                    s.made_at = 0;
+                }
+            })
+            .unwrap();
+            let far_kid = test_id("far");
+            assert!(matches!(execute(&lead, add_in(&far_kid, Some("g2")), false).first(), Some(Event::Ok)));
+            assert_eq!(group_at(&far_kid).as_deref(), Some("g2"));
+            assert_eq!(places(&far_kid), 1);
+            for id in [&kid, &far_kid, &lead, &mate, &other, &loose] {
+                remove_agent(id).unwrap();
+            }
+        });
+    }
+
+    /// The user (window, phone, terminal) puts a new bot in any group by id,
+    /// and makes a sub bot for a group's lead with `--sub`.
+    #[test]
+    fn the_user_puts_a_new_bot_in_a_group_and_makes_sub_bots_for_a_lead() {
+        paths::testing::with_home("mg-user-add", || {
+            let (lead, gone) = (test_id("lead"), test_id("gone"));
+            fake_bot(&lead, "");
+            fake_bot(&gone, "");
+            let work = paths::home_dir().join("g1-work");
+            std::fs::create_dir_all(&work).unwrap();
+            let mut g1 = group("g1", &[&lead], Some(&lead));
+            g1.path = Some(work.display().to_string());
+            crate::groups::save(&[g1, group("g2", &[], None), group("garch", &[&gone], None)]).unwrap();
+            archive_group("garch", false, None).unwrap();
+
+            let a = test_id("a");
+            assert!(matches!(add_agent(user_add(&a, Some("g2"), false, None)).first(), Some(Event::Ok)));
+            assert_eq!(group_at(&a).as_deref(), Some("g2"));
+            assert!(perms::sub_of(&perms::load(), &a).is_none(), "the user's bot is no sub bot");
+            assert_eq!(agent_config(&a).unwrap().cwd, Some(crate::config::default_add_cwd(&a)), "g2 has no folder");
+            let b = test_id("b");
+            assert!(matches!(add_agent(user_add(&b, Some("g1"), false, None)).first(), Some(Event::Ok)));
+            assert_eq!(agent_config(&b).unwrap().cwd.as_deref(), Some(work.display().to_string().as_str()));
+            // No group: loose, as before.
+            let c = test_id("c");
+            assert!(matches!(add_agent(user_add(&c, None, false, None)).first(), Some(Event::Ok)));
+            assert_eq!(places(&c), 0);
+
+            // Refused before anything is made, in words that say what to do.
+            let n = test_id("n");
+            for (req, why) in [
+                (user_add(&n, Some("mine"), false, None), say::mine_needs_bot(true)),
+                (user_add(&n, Some("nope"), false, None), say::unknown_group("nope", true)),
+                (user_add(&n, Some("garch"), false, None), say::group_archived("garch", true)),
+                (user_add(&n, Some("g1"), false, Some("일")), say::task_needs_sub(true)),
+                (user_add(&n, None, true, None), say::sub_needs_group(true)),
+                (user_add(&n, Some("g2"), true, None), say::sub_needs_lead("g2", true)),
+                (user_add(&a, Some("g1"), true, None), say::id_taken(&a, true)),
+            ] {
+                assert_eq!(error_of(add_agent(req)), why);
+                assert!(!known_agent(&n));
+            }
+            assert_eq!(group_at(&a).as_deref(), Some("g2"), "a refused add moved no bot");
+
+            // `--sub`: the lead's sub bot, with its job, in the lead's group.
+            let kid = test_id("kid");
+            assert!(matches!(add_agent(user_add(&kid, Some("g1"), true, Some("테스트 보강"))).first(), Some(Event::Ok)));
+            let sub = perms::sub_of(&perms::load(), &kid).cloned().unwrap();
+            assert_eq!((sub.made_by.as_str(), sub.task.as_deref()), (lead.as_str(), Some("테스트 보강")));
+            assert_eq!(group_at(&kid).as_deref(), Some("g1"));
+            // A lead that is a sub bot has none of its own.
+            let grand = test_id("grand");
+            crate::groups::update(|gs| {
+                gs.iter_mut().find(|g| g.id == "g2").unwrap().lead = None;
+                crate::groups::move_member(gs, &kid, Some("g2"))?;
+                gs.iter_mut().find(|g| g.id == "g2").unwrap().lead = Some(kid.clone());
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(error_of(add_agent(user_add(&grand, Some("g2"), true, None))), say::lead_is_sub(&kid, true));
+
+            // The window writes the layout it had before the daemon put `b`
+            // in g1: `b` stays there, and the window's own moves stand.
+            let stale: Vec<SidebarGroup> = crate::groups::load()
+                .unwrap()
+                .into_iter()
+                .map(|mut g| {
+                    g.items.retain(|i| *i != format!("agent:{b}"));
+                    g
+                })
+                .collect();
+            crate::desktop::set_groups(stale).unwrap();
+            assert_eq!(group_at(&b).as_deref(), Some("g1"));
+            for id in [&a, &b, &c, &kid, &lead] {
+                remove_agent(id).unwrap();
+            }
+        });
+    }
+
+    /// Moving a bot is changing it: the rights and their reach decide, the
+    /// place it goes has to be in reach too, and a bot reaches itself.
+    #[test]
+    fn moving_bots_between_groups_follows_the_rights() {
+        paths::testing::with_home("mg-move", || {
+            let (lead, mate, kid, far_kid, other, gone) =
+                (test_id("lead"), test_id("mate"), test_id("kid"), test_id("farkid"), test_id("other"), test_id("gone"));
+            for b in [&lead, &mate, &other, &gone] {
+                fake_bot(b, "");
+            }
+            make_sub(&kid, &lead);
+            make_sub(&far_kid, &lead);
+            crate::groups::save(&[
+                group("g1", &[&lead, &mate, &kid], Some(&lead)),
+                group("g2", &[&other, &far_kid], None),
+                group("garch", &[&gone], None),
+            ])
+            .unwrap();
+            archive_group("garch", false, None).unwrap();
+
+            // A plain bot moves nothing, itself included.
+            assert_eq!(deny_of(gate(&mate, member(&kid, None))), say::no_right(Action::Edit, true));
+            assert_eq!(deny_of(gate(&mate, member(&mate, Some("g2")))), say::no_right(Action::Edit, true));
+            // A sub bot has no rights.
+            assert_eq!(deny_of(gate(&kid, member(&kid, None))), say::no_right(Action::Edit, true));
+
+            // The lead: its own sub bots and itself, into its own group.
+            assert!(matches!(gate(&lead, member(&kid, None)), Gate::Run(_)));
+            match gate(&lead, member(&far_kid, Some("mine"))) {
+                Gate::Run(Request::GroupMember { group, .. }) => assert_eq!(group.as_deref(), Some("g1")),
+                _ => panic!("not run"),
+            }
+            assert!(matches!(gate(&lead, member(&lead, None)), Gate::Run(_)), "it reaches itself");
+            assert_eq!(deny_of(gate(&lead, member(&kid, Some("g2")))), say::move_out_of_reach(true));
+            assert_eq!(deny_of(gate(&lead, member(&lead, Some("g2")))), say::move_out_of_reach(true));
+            assert!(deny_of(gate(&lead, member(&mate, None))).contains("범위"), "not its sub bot");
+            assert!(deny_of(gate(&lead, member(&other, Some("g1")))).contains("범위"));
+            // Already there: nothing to decide.
+            assert!(matches!(gate(&lead, member(&kid, Some("g1"))), Gate::Pass(_)));
+            assert!(matches!(gate(&mate, member(&kid, Some("mine"))), Gate::Pass(_)));
+            // What is not there.
+            assert_eq!(deny_of(gate(&lead, member("nobody", None))), say::unknown_bot("nobody", true));
+            assert_eq!(deny_of(gate(&lead, member(&kid, Some("nope")))), say::unknown_group("nope", true));
+            assert_eq!(deny_of(gate(&lead, member(&kid, Some("garch")))), say::group_archived("garch", true));
+
+            // Asked on a card when the rights say so; its group's bots.
+            set_perms(&lead, Some(Perms { edit: Rule { mode: Mode::Ask, scope: Scope::Group }, ..Perms::lead() }));
+            assert!(matches!(gate(&lead, member(&mate, None)), Gate::Ask(_)));
+            assert!(deny_of(gate(&lead, member(&other, Some("g1")))).contains("범위"));
+            // Every bot, anywhere.
+            set_perms(&lead, Some(Perms { edit: Rule { mode: Mode::Allow, scope: Scope::All }, ..Perms::lead() }));
+            assert!(matches!(gate(&lead, member(&other, Some("g1"))), Gate::Run(_)));
+            assert!(matches!(gate(&lead, member(&mate, Some("g2"))), Gate::Run(_)));
+
+            // Run: one group at a time.
+            assert!(matches!(execute(&lead, member(&other, Some("mine")), false).first(), Some(Event::Group { .. })));
+            assert_eq!(group_at(&other).as_deref(), Some("g1"));
+            assert_eq!(places(&other), 1);
+            for id in [&lead, &mate, &kid, &far_kid, &other] {
+                remove_agent(id).unwrap();
+            }
+        });
+    }
+
+    /// `crew group join|leave` as the user runs it: one group at a time, a
+    /// lead that leaves leads no more, a group's folder becomes the bot's.
+    #[test]
+    fn a_join_moves_one_bot_with_its_lead_and_folder() {
+        paths::testing::with_home("mg-join", || {
+            let (lead, mate) = (test_id("lead"), test_id("mate"));
+            fake_bot(&lead, "");
+            fake_bot(&mate, "");
+            let far = paths::home_dir().join("g2-work");
+            std::fs::create_dir_all(&far).unwrap();
+            let mut g2 = group("g2", &[], None);
+            g2.path = Some(far.display().to_string());
+            crate::groups::save(&[group("g1", &[&lead, &mate], Some(&lead)), g2]).unwrap();
+            let before = agent_config(&lead).unwrap().cwd;
+
+            match group_member(&lead, Some("g2".into())).remove(0) {
+                Event::Group { group } => assert_eq!(group.items, vec![format!("agent:{lead}")]),
+                other => panic!("{other:?}"),
+            }
+            let gs = crate::groups::load().unwrap();
+            assert_eq!(gs[0].lead, None, "it leads g1 no more");
+            assert_eq!(places(&lead), 1);
+            assert_eq!(agent_config(&lead).unwrap().cwd.as_deref(), Some(far.display().to_string().as_str()));
+            assert_ne!(agent_config(&lead).unwrap().cwd, before);
+            // Into a group with no folder: its folder stays.
+            assert!(matches!(group_member(&lead, Some("g1".into())).remove(0), Event::Group { .. }));
+            assert_eq!(agent_config(&lead).unwrap().cwd.as_deref(), Some(far.display().to_string().as_str()));
+            // Out: in no group, last among the loose rows.
+            assert!(matches!(group_member(&mate, None).remove(0), Event::Ok));
+            assert_eq!(group_at(&mate), None);
+            assert_eq!(places(&mate), 1, "in the loose rows");
+            assert!(matches!(group_member(&mate, None).remove(0), Event::Ok), "out already");
+            assert_eq!(error_of(group_member("nobody", None)), say::unknown_bot("nobody", true));
+            assert_eq!(error_of(group_member(&mate, Some("nope".into()))), say::unknown_group("nope", true));
+            assert_eq!(error_of(group_member(&mate, Some("mine".into()))), say::mine_needs_bot(true));
+            remove_agent(&lead).unwrap();
+            remove_agent(&mate).unwrap();
+        });
+    }
+
+    /// A copy is nobody's sub bot and has no rights of its own: not the
+    /// user's copy of a sub bot or of a bot with rights. A bot's copy of
+    /// itself is its sub bot, in its group.
+    #[test]
+    fn a_copy_takes_no_sub_and_no_rights() {
+        paths::testing::with_home("mg-copy", || {
+            let (lead, kid) = (test_id("lead"), test_id("kid"));
+            fake_bot(&lead, "");
+            make_sub(&kid, &lead);
+            crate::groups::save(&[group("g1", &[&lead, &kid], Some(&lead))]).unwrap();
+            set_perms(&lead, Some(Perms { create: Rule { mode: Mode::Allow, scope: Scope::Group }, ..Perms::lead() }));
+            let mut copies = Vec::new();
+            for src in [&lead, &kid] {
+                let id = clone_agent(src, None, Default::default()).unwrap();
+                assert!(!perms::load().contains_key(&id), "{src}'s copy took its line");
+                assert_eq!(perms::effective(&perms::load(), &crate::groups::load().unwrap(), &id), Perms::none());
+                copies.push(id);
+            }
+            let events = execute(&lead, Request::CloneAgent { id: lead.clone(), name: None, parts: Default::default() }, false);
+            let Some(Event::Cloned { id }) = events.first() else { panic!("{events:?}") };
+            let entry = perms::load().get(id).cloned().unwrap();
+            assert_eq!(entry.sub.map(|s| s.made_by), Some(lead.clone()));
+            assert!(entry.perms.is_none(), "the maker's rights are not the copy's");
+            assert_eq!(group_at(id).as_deref(), Some("g1"));
+            copies.push(id.clone());
+            for id in copies.iter().chain([&lead, &kid]) {
+                remove_agent(id).unwrap();
+            }
         });
     }
 

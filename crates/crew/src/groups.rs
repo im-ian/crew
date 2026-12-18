@@ -634,6 +634,95 @@ mod tests {
         assert_eq!(groups[0].lead, None);
     }
 
+    fn g(id: &str, items: &[&str], lead: Option<&str>) -> SidebarGroup {
+        SidebarGroup {
+            id: id.into(),
+            name: id.into(),
+            collapsed: false,
+            items: items.iter().map(|b| format!("agent:{b}")).collect(),
+            path: None,
+            lead: lead.map(Into::into),
+            worktree: WorktreeChoice::On,
+        }
+    }
+
+    fn bots(group: &SidebarGroup) -> Vec<&str> {
+        group.items.iter().filter_map(|i| i.strip_prefix("agent:")).collect()
+    }
+
+    /// A bot sits in one group: a join takes it out of the other one and
+    /// the loose rows, a leave puts it last among the loose rows, and a lead
+    /// that goes leads no more.
+    #[test]
+    fn a_bot_joins_and_leaves_one_group_at_a_time() {
+        let mut groups = vec![
+            g(UNGROUPED_ID, &["loose"], None),
+            g("g1", &["a1", "lead"], Some("lead")),
+            g("g2", &["b1"], None),
+        ];
+        assert!(move_member(&mut groups, "a1", Some("g2")).unwrap());
+        assert_eq!(bots(&groups[1]), ["lead"]);
+        assert_eq!(bots(&groups[2]), ["b1", "a1"]);
+        assert!(!move_member(&mut groups, "a1", Some("g2")).unwrap(), "already there");
+        assert_eq!(bots(&groups[2]), ["b1", "a1"]);
+        assert!(move_member(&mut groups, "loose", Some("g1")).unwrap());
+        assert!(groups[0].items.is_empty(), "out of the loose rows");
+        // The lead leaves: its group has none.
+        assert!(move_member(&mut groups, "lead", Some("g2")).unwrap());
+        assert_eq!(groups[1].lead, None);
+        // A leave goes last among the loose rows, in a row of its own when
+        // the last one is a group.
+        assert!(move_member(&mut groups, "a1", None).unwrap());
+        assert_eq!(groups.last().map(|x| (x.id.as_str(), bots(x))), Some((UNGROUPED_ID, vec!["a1"])));
+        assert!(group_of(&groups, "a1").is_none());
+        assert!(!move_member(&mut groups, "a1", None).unwrap(), "in no group already");
+        assert!(!move_member(&mut groups, "nobody", None).unwrap());
+        assert!(move_member(&mut groups, "b1", None).unwrap());
+        assert_eq!(bots(groups.last().unwrap()), ["a1", "b1"], "the same loose row");
+        assert!(move_member(&mut groups, "a1", Some("nope")).is_err());
+        assert!(move_member(&mut groups, "a1", Some(UNGROUPED_ID)).is_err(), "the loose rows are no group");
+        let held: usize = groups.iter().map(|x| x.items.iter().filter(|i| *i == "agent:lead").count()).sum();
+        assert_eq!(held, 1, "one place only");
+        assert!(forget_member(&mut groups, "lead"));
+        assert!(groups.iter().all(|x| !x.items.contains(&"agent:lead".to_string())));
+        assert!(!forget_member(&mut groups, "lead"));
+    }
+
+    /// The window writes its whole layout. A bot the daemon put in a group
+    /// since the window last read the file stays there, if it exists and the
+    /// window still has that group; anything the window placed is its own.
+    #[test]
+    fn a_window_write_keeps_a_bot_the_daemon_put_in_a_group() {
+        let on_disk = vec![g("g1", &["a1", "new", "gone"], None), g("g2", &["b1"], None), g("g3", &["c1"], None)];
+        let mut incoming = vec![g(UNGROUPED_ID, &["b1"], None), g("g1", &["a1"], None), g("g2", &[], None)];
+        keep_members_put_elsewhere(&mut incoming, &on_disk, |id| id != "gone");
+        assert_eq!(bots(&incoming[1]), ["a1", "new"], "the daemon's new bot stays");
+        assert_eq!(bots(&incoming[0]), ["b1"], "the window moved it out: it is out");
+        assert!(incoming.iter().all(|x| x.id != "g3"), "a group the window removed stays removed");
+        assert!(!incoming.iter().any(|x| x.items.contains(&"agent:gone".to_string())), "a removed bot is dropped");
+    }
+
+    #[test]
+    fn an_old_groups_file_reads_and_takes_moves() {
+        let mut groups: Vec<SidebarGroup> =
+            serde_json::from_str(r#"[{"id":"g1","name":"개인"},{"id":"g2","name":"일","items":["agent:a"],"lead":"a"}]"#)
+                .unwrap();
+        assert!(move_member(&mut groups, "a", Some("g1")).unwrap());
+        assert_eq!(bots(&groups[0]), ["a"]);
+        assert_eq!(groups[1].lead, None);
+    }
+
+    #[test]
+    fn update_writes_what_it_changed() {
+        crate::paths::testing::with_home("groups-update", || {
+            save(&[g("g1", &["a"], None), g("g2", &[], None)]).unwrap();
+            update(|gs| move_member(gs, "a", Some("g2"))).unwrap();
+            assert_eq!(bots(&load().unwrap()[1]), ["a"]);
+            assert!(update(|gs| move_member(gs, "a", Some("g9"))).is_err());
+            assert_eq!(bots(&load().unwrap()[1]), ["a"], "a failed change writes nothing");
+        });
+    }
+
     #[test]
     fn add_group_drops_the_lead_of_a_bot_it_takes() {
         let mut groups = vec![SidebarGroup {

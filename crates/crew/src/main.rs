@@ -3370,6 +3370,42 @@ mod tests {
     }
 
     #[test]
+    fn agent_add_takes_a_group_and_a_sub_bot_job() {
+        match parse_ok(&[
+            "crew", "agent", "add", "--sub", "--name", "API 조사", "--task", "문서 읽기", "--group", "mine", "--cli",
+            "claude",
+        ])
+        .cmd
+        {
+            Some(Cmd::Agent(AgentCmd::Add { group, sub, task, .. })) => {
+                assert_eq!(group.as_deref(), Some("mine"));
+                assert!(sub);
+                assert_eq!(task.as_deref(), Some("문서 읽기"));
+            }
+            _ => panic!("expected agent add"),
+        }
+        match parse_ok(&["crew", "agent", "add", "x", "--cli", "grok"]).cmd {
+            Some(Cmd::Agent(AgentCmd::Add { group, sub, task, .. })) => {
+                assert!(group.is_none() && !sub && task.is_none());
+            }
+            _ => panic!("expected agent add"),
+        }
+        assert!(matches!(parse_ok(&["crew", "agent", "list"]).cmd, Some(Cmd::Agent(AgentCmd::List { json: false }))));
+        assert!(matches!(
+            parse_ok(&["crew", "agent", "list", "--json"]).cmd,
+            Some(Cmd::Agent(AgentCmd::List { json: true }))
+        ));
+        match parse_ok(&["crew", "group", "join", "g1", "kid"]).cmd {
+            Some(Cmd::Group(GroupCmd::Join { group, bot })) => assert_eq!((group.as_str(), bot.as_str()), ("g1", "kid")),
+            _ => panic!("expected group join"),
+        }
+        match parse_ok(&["crew", "group", "leave", "kid"]).cmd {
+            Some(Cmd::Group(GroupCmd::Leave { bot })) => assert_eq!(bot, "kid"),
+            _ => panic!("expected group leave"),
+        }
+    }
+
+    #[test]
     fn a_custom_bot_keeps_the_name_when_cmd_comes_last() {
         match parse_ok(&[
             "crew",
@@ -3493,6 +3529,38 @@ mod tests {
             )
             .unwrap();
             assert_eq!(crate::memory::read_group("g1"), "fresh");
+        });
+    }
+
+    /// With no daemon, `crew group join|leave` writes the file itself, for
+    /// a bot and a group that exist; `mine` needs a bot to ask.
+    #[test]
+    fn group_join_and_leave_write_the_file_with_no_daemon() {
+        paths::testing::with_home("group-join", || {
+            let cfg = Config {
+                agents: vec![AgentConfig::new("review".into(), "리뷰어".into(), vec!["grok".into()], None)],
+            };
+            cfg.save().unwrap();
+            let folder = |id: &str| groups::SidebarGroup {
+                id: id.into(),
+                name: id.into(),
+                collapsed: false,
+                items: vec![],
+                path: None,
+                lead: None,
+                worktree: crate::groups::WorktreeChoice::On,
+            };
+            groups::save(&[folder("g1"), folder("g2")]).unwrap();
+            group_member_cmd("review".into(), Some("g1".into())).unwrap();
+            group_member_cmd("review".into(), Some("g2".into())).unwrap();
+            let gs = groups::load().unwrap();
+            assert_eq!(groups::group_of(&gs, "review").map(|g| g.id.as_str()), Some("g2"));
+            assert!(gs[0].items.is_empty(), "one group only");
+            assert!(group_member_cmd("missing".into(), Some("g1".into())).is_err());
+            assert!(group_member_cmd("review".into(), Some("g9".into())).is_err());
+            assert!(group_member_cmd("review".into(), Some("mine".into())).is_err());
+            group_member_cmd("review".into(), None).unwrap();
+            assert!(groups::group_of(&groups::load().unwrap(), "review").is_none());
         });
     }
 
