@@ -36,6 +36,7 @@ mod nerd_font;
 mod nl_routine;
 mod notify;
 mod paths;
+mod perms;
 mod pins;
 mod archive_drops;
 mod feedback;
@@ -2420,6 +2421,7 @@ fn group_archive_cmd(action: &str, id: String, stop: bool) -> anyhow::Result<()>
             Ok(())
         }
         Event::Error { message } => anyhow::bail!(message),
+        ev @ Event::Pending { .. } => client::print_event(ev),
         _ => anyhow::bail!("unexpected daemon response"),
     }
 }
@@ -2464,10 +2466,22 @@ fn group_memory_cmd(group: Option<String>, cmd: GroupMemoryCmd) -> anyhow::Resul
     }
 }
 
+/// `crew group add`: the daemon makes it, so a bot's call is checked as any
+/// other request about bots is. With no daemon, it is written here.
 fn add_group_cmd(name: String, bots: Vec<String>) -> anyhow::Result<()> {
     let name = name.trim();
     if name.is_empty() {
         anyhow::bail!("group name is empty");
+    }
+    if paths::is_socket_live() {
+        return match client::rpc(Request::GroupAdd {
+            name: name.to_string(),
+            bots: config::unique_ids(bots),
+        })? {
+            ev @ Event::Group { .. } => client::print_event(ev),
+            Event::Error { message } => anyhow::bail!(message),
+            _ => anyhow::bail!("unexpected daemon response"),
+        };
     }
     let cfg = Config::load()?;
     let ids = config::unique_ids(bots);

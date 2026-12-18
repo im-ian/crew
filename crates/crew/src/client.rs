@@ -101,6 +101,9 @@ fn answer_timeout(req: &Request) -> Option<Duration> {
         | Request::TeamMemory { .. }
         | Request::Mobile { .. }
         | Request::GroupArchive { .. }
+        | Request::GroupAdd { .. }
+        | Request::GetPerms { .. }
+        | Request::SetPerms { .. }
         | Request::Shutdown => Some(ANSWER_TIMEOUT),
         // These wait on a router somewhere on the network.
         Request::RemoteProbe { .. }
@@ -212,16 +215,29 @@ fn read_answer(
 ) -> anyhow::Result<Event> {
     let mut reader = BufReader::new(stream);
     let mut buf = String::new();
+    let mut deadline = deadline;
+    // A bot's request the daemon took to the user on a card. Waiting on it
+    // runs out like `crew ask`, and then this is what is said.
+    let mut pending: Option<Event> = None;
     loop {
         if let Some(deadline) = deadline {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return Err(no_answer());
+                return pending.ok_or_else(no_answer);
             }
             arm_read(reader.get_ref(), left)?;
         }
         buf.clear();
-        let n = reader.read_line(&mut buf).map_err(stalled)?;
+        let n = match reader.read_line(&mut buf) {
+            Ok(n) => n,
+            Err(err)
+                if pending.is_some()
+                    && matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) =>
+            {
+                return Ok(pending.take().expect("pending"));
+            }
+            Err(err) => return Err(stalled(err)),
+        };
         if n == 0 {
             bail!("daemon closed the connection");
         }
@@ -231,9 +247,24 @@ fn read_answer(
             continue;
         }
         let ev = Event::from_line(buf.trim_end())?;
+        if let Event::Pending { note, .. } = &ev {
+            eprintln!("{note}");
+            deadline = Some(Instant::now() + ASK_WAIT);
+            pending = Some(ev);
+            continue;
+        }
         if answers(req, &ev) {
             return Ok(ev);
         }
+    }
+}
+
+/// What a bot's command says when the card it waited on has no answer yet.
+pub fn pending_still_open(ko: bool) -> &'static str {
+    if ko {
+        "아직 답이 없어요. 카드는 채팅에 그대로 열려 있어요. 사용자가 허락하면 Crew가 실행하고 결과를 메시지로 알려 줘요. 같은 명령을 다시 하지 말고 지금 턴을 끝내세요."
+    } else {
+        "No answer yet. The card is still open in your chat. If the user allows it, Crew does it and tells you the result in a message. Do not run the command again; end your turn now."
     }
 }
 
@@ -299,6 +330,8 @@ fn answers(req: &Request, ev: &Event) -> bool {
         Request::TeamMemory { .. } => matches!(ev, Event::TeamMemory { .. }),
         Request::Mobile { .. } => matches!(ev, Event::Mobile { .. }),
         Request::GroupArchive { .. } => matches!(ev, Event::GroupArchive { .. }),
+        Request::GroupAdd { .. } => matches!(ev, Event::Group { .. }),
+        Request::GetPerms { .. } | Request::SetPerms { .. } => matches!(ev, Event::Perms { .. }),
         Request::TeamMemoryAppend { .. } | Request::TeamMemorySet { .. } => {
             matches!(ev, Event::Ok | Event::TeamMemoryConflict)
         }
@@ -822,6 +855,11 @@ pub fn print_event(ev: Event) -> anyhow::Result<()> {
             }
         }
         Event::Cloned { id } => println!("ok {id}"),
+        Event::Pending { .. } => println!("{}", pending_still_open(crate::paths::locale() == "ko")),
+        Event::Group { group } => {
+            let bots: Vec<&str> = group.items.iter().filter_map(|i| i.strip_prefix("agent:")).collect();
+            println!("ok {}\t{}\t{}", group.id, group.name, bots.join(","));
+        }
         Event::Messages { agent, messages } => {
             println!("# {agent} ({} messages)", messages.len());
             for m in messages {
@@ -1323,6 +1361,27 @@ mod tests {
         drop(daemon);
         let err = read_answer(client, &Request::Ping, deadline).expect_err("nothing came");
         assert!(connection_lost(&err), "{err:#}");
+    }
+
+    /// A bot's request the daemon took to the user on a card: "pending" is
+    /// not the answer, and the wait grows from the usual seconds to the
+    /// card's, so a slow yes still reaches the command.
+    #[test]
+    fn a_request_on_a_card_waits_past_its_usual_time() {
+        let (client, mut daemon) = UnixStream::pair().expect("pair");
+        let req = Request::RemoveAgent { id: "kid".into() };
+        let pending = Event::Pending { id: "c1".into(), note: "asked".into() }.to_line().unwrap();
+        writeln!(daemon, "{pending}").unwrap();
+        let writer = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(400));
+            writeln!(daemon, "{}", Event::Ok.to_line().unwrap()).unwrap();
+            daemon
+        });
+        let ev = read_answer(client, &req, Some(Instant::now() + Duration::from_millis(150))).expect("the answer");
+        assert!(matches!(ev, Event::Ok), "{ev:?}");
+        drop(writer.join());
+        // A plain "pending" is no answer to a request that never had one.
+        assert!(!answers(&req, &Event::Pending { id: "c1".into(), note: String::new() }));
     }
 
     #[test]

@@ -290,6 +290,25 @@ pub enum Request {
         #[serde(default)]
         slot: Option<usize>,
     },
+    /// `crew group add`: a new group holding `bots`, each taken out of the
+    /// group it was in. Answered with `Group`.
+    GroupAdd {
+        name: String,
+        #[serde(default)]
+        bots: Vec<String>,
+    },
+    /// What `bot` may do to other bots now, its defaults worked out.
+    /// Answered with `Perms`.
+    GetPerms {
+        bot: String,
+    },
+    /// The user sets what `bot` may do to other bots; `None` goes back to
+    /// the defaults. The window's (and the phone's) alone.
+    SetPerms {
+        bot: String,
+        #[serde(default)]
+        perms: Option<crate::perms::Perms>,
+    },
     /// Mobile access: `status`, `on`, `off`, `pair` (a new code), or
     /// `revoke` with the device id in `arg`.
     Mobile {
@@ -694,6 +713,31 @@ pub enum Event {
     /// What `Request::GroupArchive` did.
     GroupArchive {
         info: serde_json::Value,
+    },
+    /// The group `Request::GroupAdd` made.
+    Group {
+        group: crate::groups::SidebarGroup,
+    },
+    /// What a bot may do to other bots (`GetPerms`, `SetPerms`).
+    Perms {
+        bot: String,
+        perms: crate::perms::Perms,
+        /// The user set them; else they are the defaults.
+        #[serde(default)]
+        saved: bool,
+        /// It leads a group, which its defaults follow.
+        #[serde(default)]
+        lead: bool,
+        /// Another bot made it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sub: Option<crate::perms::Sub>,
+    },
+    /// A bot's request waits on the user: Crew asked on card `id` in its
+    /// chat. Not the answer: the result comes after it on the same
+    /// connection, or to the bot as a message once the command is gone.
+    Pending {
+        id: String,
+        note: String,
     },
     Error {
         message: String,

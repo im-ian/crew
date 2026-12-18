@@ -25,6 +25,8 @@ use crate::protocol::{AgentInfo, AgentStatus, AskQuestion, ChatMessage, Event, R
 use crate::pty_agent::{self, PtySession};
 use crate::targeting::{self, TurnOrigin};
 
+mod manage;
+
 const DEFAULT_COLS: u16 = 100;
 const DEFAULT_ROWS: u16 = 32;
 const MAX_INBOX: usize = 32;
@@ -619,6 +621,43 @@ fn clear_inbox(id: &str) {
     }
 }
 
+/// Bots being removed. From the moment a removal starts, a tell to the bot
+/// is refused: one let in then would be said "sent" and go nowhere.
+fn closing() -> &'static Mutex<HashSet<String>> {
+    static CLOSING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    CLOSING.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn is_closing(id: &str) -> bool {
+    closing().lock().is_ok_and(|set| set.contains(id))
+}
+
+fn closing_error(id: &str) -> anyhow::Error {
+    anyhow::anyhow!("{id} is being removed, so this was not sent")
+}
+
+/// A removal under way, marked inside the inbox lock so nothing is queued
+/// for the bot after it; the mark goes when it is dropped.
+struct Closing(String);
+
+impl Closing {
+    fn mark(id: &str) -> Closing {
+        let _inbox = inbox().lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(mut set) = closing().lock() {
+            set.insert(id.to_string());
+        }
+        Closing(id.to_string())
+    }
+}
+
+impl Drop for Closing {
+    fn drop(&mut self) {
+        if let Ok(mut set) = closing().lock() {
+            set.remove(&self.0);
+        }
+    }
+}
+
 fn prompts() -> &'static Mutex<HashMap<String, Vec<PendingDelivery>>> {
     PROMPTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
@@ -791,6 +830,9 @@ fn enqueue_delivery(
 ) -> anyhow::Result<()> {
     let saved = {
         let mut map = inbox().lock().expect("inbox mutex");
+        if is_closing(id) {
+            return Err(closing_error(id));
+        }
         let q = map.entry(id.to_string()).or_default();
         if q.len() >= MAX_INBOX {
             anyhow::bail!("agent {id} is busy (inbox full)");
@@ -3236,6 +3278,14 @@ fn send_on(agent: &str, message_id: &str, mut card: crate::protocol::ChoiceCard)
         }
     }
     card.delivery = None;
+    // A card asking to make or remove a bot is run only by what waits on it.
+    // With nothing waiting it was asked before a restart: its yes is no
+    // go-ahead, and the bot must not read it as one.
+    if manage::is_manage_card(&card) {
+        crate::transcript::set_choice(agent, message_id, card.clone());
+        manage::answer_unheard(agent, &card);
+        return;
+    }
     if !text.trim().is_empty() {
         // The picker is for the human. Continue only the bot that asked.
         match send_answer(agent, &answer_for_asker(&card, true), &text) {
@@ -3892,6 +3942,10 @@ fn submit_delivery_then(
     origin: TurnOrigin,
     then: &mut VecDeque<SerialJob>,
 ) -> anyhow::Result<()> {
+    // A bot being removed starts nothing new either, not only queues nothing.
+    if is_closing(id) {
+        return Err(closing_error(id));
+    }
     // Lines the CLI never answered sit parked at the front. The next line the
     // user types takes them along, instead of leaving them there.
     if joins && inbox_front_parked(id) {
@@ -6431,6 +6485,9 @@ pub async fn run() -> anyhow::Result<()> {
     }
     // Waiting lines come back with the transcripts. Parked ones stay parked.
     // A tell is only started here when that bot has no user line ready.
+    // Cards that asked to make or remove bots before the restart: nothing
+    // waits on them, so they close before anything is answered.
+    manage::close_leftover_cards(&cfg.agents.iter().map(|a| a.id.clone()).collect::<Vec<_>>());
     for agent_cfg in &cfg.agents {
         pump_inbox_inner(&agent_cfg.id);
     }
@@ -7018,6 +7075,7 @@ fn authorize(caller: &crate::caller::Caller, req: Request) -> Result<Request, St
             | Request::LocateFile { .. }
             | Request::RoutineRuns { .. }
             | Request::FallbackStandings
+            | Request::GetPerms { .. }
     );
     if reads || *caller == Caller::App {
         return Ok(req);
@@ -7055,6 +7113,7 @@ fn authorize(caller: &crate::caller::Caller, req: Request) -> Result<Request, St
             | Request::RemoteJoin { .. }
             | Request::RemoteSet { .. }
             | Request::RemoteLeave { .. }
+            | Request::SetPerms { .. }
     );
     if window_only {
         return Err("only the Crew window does that: the user changes it there".into());
@@ -7132,6 +7191,57 @@ async fn handle_client(
                         write_event(&mut write, &Event::Error { message }).await?;
                         continue;
                     }
+                };
+                // A bot's request about other bots: its rights decide, before
+                // anything acts on it (a router's representative is renamed
+                // in `remote::handle` below).
+                let req = match &caller {
+                    crate::caller::Caller::Bot(me) => match manage::gate(me, req) {
+                        manage::Gate::Pass(req) => req,
+                        manage::Gate::Deny(message) => {
+                            write_event(&mut write, &Event::Error { message }).await?;
+                            continue;
+                        }
+                        manage::Gate::Run(req) => {
+                            let events = match crate::remote::handle(&req).await {
+                                Some(events) => events,
+                                None => manage::execute(me, req, false),
+                            };
+                            for ev in events {
+                                write_event(&mut write, &ev).await?;
+                            }
+                            continue;
+                        }
+                        manage::Gate::Ask(req) => {
+                            let rt = tokio::runtime::Handle::try_current().ok();
+                            match manage::ask(me, req, rt) {
+                                Err(message) => write_event(&mut write, &Event::Error { message }).await?,
+                                Ok((card_id, mut rx)) => {
+                                    let pending = Event::Pending { id: card_id.clone(), note: manage::pending_note() };
+                                    let opened = write_event(&mut write, &pending).await.is_ok();
+                                    tokio::select! {
+                                        got = &mut rx, if opened => {
+                                            if let Ok(outcome) = got {
+                                                let mut told = true;
+                                                for ev in &outcome.events {
+                                                    if write_event(&mut write, ev).await.is_err() {
+                                                        told = false;
+                                                        break;
+                                                    }
+                                                }
+                                                if !told {
+                                                    manage::untold(me, outcome.line);
+                                                }
+                                            }
+                                        }
+                                        _ = lines.next_line() => manage::left(me, &card_id, rx),
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                    },
+                    _ => req,
                 };
                 if matches!(req, Request::Subscribe) {
                     subscribed = true;
@@ -7903,6 +8013,14 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
                 message: err.to_string(),
             }],
         },
+        Request::GroupAdd { name, bots } => match manage::group_add(&name, &bots) {
+            Ok(group) => vec![Event::Group { group }],
+            Err(err) => vec![Event::Error {
+                message: err.to_string(),
+            }],
+        },
+        Request::GetPerms { bot } => manage::perms_event(&bot),
+        Request::SetPerms { bot, perms } => manage::set_perms(&bot, perms),
         Request::GroupArchive { action, id, stop, slot } => {
             let done = match action.as_str() {
                 "archive" => archive_group(&id, stop, slot),
@@ -8471,6 +8589,9 @@ fn tell_fyi(from: &str, to: &str, text: &str) -> anyhow::Result<Option<String>> 
     if !known_agent(to) {
         return Err(unknown_agent(to));
     }
+    if is_closing(to) {
+        return Err(closing_error(to));
+    }
     let from = from_id(from);
     if from == to {
         anyhow::bail!("a note to yourself goes in `crew memory`");
@@ -8620,6 +8741,9 @@ fn tell_agent_origin(
         if !map.contains_key(to) {
             return Err(unknown_agent(to));
         }
+    }
+    if is_closing(to) {
+        return Err(closing_error(to));
     }
     let from = from_id(from);
     ensure_accepts_turn(to)?;
@@ -9067,29 +9191,64 @@ fn clone_agent(
     name: Option<String>,
     parts: crate::protocol::CloneParts,
 ) -> anyhow::Result<String> {
+    clone_agent_by(src_id, name, parts, None)
+}
+
+/// `by_bot`: the bot that clones itself. The copy runs its AI as Crew
+/// starts it, whatever command the original runs, takes no routines, and is
+/// that bot's sub bot from before it is made.
+fn clone_agent_by(
+    src_id: &str,
+    name: Option<String>,
+    parts: crate::protocol::CloneParts,
+    by_bot: Option<&str>,
+) -> anyhow::Result<String> {
     let src = clone_agent_cfg(src_id)?;
     let source_name = src.display_name().to_string();
-    let existing: Vec<String> = roster_vec().into_iter().map(|a| a.id).collect();
+    // An archived bot's id is still its own: a copy on it would be made
+    // over what is kept of it.
+    let existing: Vec<String> = roster_vec()
+        .into_iter()
+        .map(|a| a.id)
+        .chain(crate::group_archive::load().into_iter().flat_map(|g| g.bots.into_iter().map(|b| b.id)))
+        .collect();
     let mut cfg = src.duplicate(
         name.as_deref(),
         existing.iter().map(|s| s.as_str()),
         crate::worktree::isolates,
     );
-    if !parts.routines {
+    if !parts.routines || by_bot.is_some() {
         cfg.routines.clear();
     }
-    if parts.avatar {
-        cfg.avatar = crate::avatar::copy_for(src.avatar.as_deref(), &cfg.id);
-    }
-    if parts.memory {
-        crate::memory::copy(src_id, &cfg.id)?;
+    if by_bot.is_some() {
+        let cli = AgentCli::from_cmd(&src.cmd).context("a bot on a command Crew does not know is not cloned")?;
+        cfg.cmd = cli.default_cmd();
+        cfg.headless = false;
     }
     // A terminal's chat is read off its screen. The copy's terminal would
     // show none of it, so it starts empty.
     let chat = parts.chat && !src.uses_pty();
     let new_id = cfg.id.clone();
     let prompt_mode = cfg.prompt_mode();
-    insert_spawned_agent(cfg)?;
+    let marked = match by_bot {
+        Some(me) => Some(manage::mark_made(me, &new_id).map_err(|why| anyhow::anyhow!(why))?),
+        None => None,
+    };
+    let made = (|| {
+        if parts.avatar {
+            cfg.avatar = crate::avatar::copy_for(src.avatar.as_deref(), &cfg.id);
+        }
+        if parts.memory {
+            crate::memory::copy(src_id, &cfg.id)?;
+        }
+        insert_spawned_agent(cfg)
+    })();
+    if let Err(err) = made {
+        if let Some(before) = marked {
+            manage::unmark_made(&new_id, before);
+        }
+        return Err(err);
+    }
     if chat {
         carry_chat(src_id, &new_id, prompt_mode);
     }
@@ -9169,6 +9328,7 @@ fn insert_spawned_agent(mut cfg: AgentConfig) -> anyhow::Result<()> {
 }
 
 fn remove_agent(id: &str) -> anyhow::Result<()> {
+    let _closing = Closing::mark(id);
     let session = {
         let mut map = agents().lock().expect("agents mutex");
         map.remove(id)
@@ -9200,6 +9360,7 @@ fn remove_agent(id: &str) -> anyhow::Result<()> {
     let _ = crate::archive_drops::clear(id);
     let _ = crate::feedback::clear(id);
     forget_auto_approve(id);
+    crate::perms::forget(id);
     note_turn_failed(id, false);
     if let Ok(mut map) = failed_waits().lock() {
         map.remove(id);
@@ -9432,6 +9593,7 @@ fn delete_archived_group(group_id: &str) -> anyhow::Result<serde_json::Value> {
         let _ = crate::pins::clear(id);
         let _ = crate::archive_drops::clear(id);
         let _ = crate::feedback::clear(id);
+        crate::perms::forget(id);
     }
     crate::memory::remove_group(&held.group.id);
     crate::group_archive::save(&archived)?;
@@ -10352,7 +10514,7 @@ mod daemon_tests {
         }
     }
 
-    fn test_id(prefix: &str) -> String {
+    pub(super) fn test_id(prefix: &str) -> String {
         format!(
             "{prefix}-{}",
             std::time::SystemTime::now()
@@ -11990,7 +12152,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
     }
 
     /// A bot on `fake_claude` that prints `lines` as its turn.
-    fn fake_bot(id: &str, lines: &str) {
+    pub(super) fn fake_bot(id: &str, lines: &str) {
         fake_bot_running(id, &format!("cat <<'EOF'\n{lines}\nEOF"));
     }
 
@@ -12032,7 +12194,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
         fs::write(watch_end_path(), "").unwrap();
     }
 
-    fn eventually(within: Duration, what: &str, done: impl Fn() -> bool) {
+    pub(super) fn eventually(within: Duration, what: &str, done: impl Fn() -> bool) {
         let deadline = Instant::now() + within;
         while !done() {
             assert!(Instant::now() < deadline, "{what}");
