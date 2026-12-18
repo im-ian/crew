@@ -2276,6 +2276,7 @@ fn session_is_dead(
 
 /// The CLI process for `argv`, stdout and stderr piped. The caller sets stdin.
 fn cli_command(session: &HeadlessSession, argv: &[String], cwd: &Path) -> Command {
+    let argv = &crate::config::prompt_off_command_line(&session.id, argv);
     let program = paths::resolve_program(&argv[0]);
     let mut cmd = Command::new(program.as_os_str());
     for arg in argv.iter().skip(1) {

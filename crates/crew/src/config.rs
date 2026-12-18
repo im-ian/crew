@@ -2485,6 +2485,52 @@ fn inject_memory(program: &str, args: &mut Vec<String>, memory: &str) {
     }
 }
 
+/// `argv` with Claude's system prompt moved into a file the CLI reads at start
+/// (`--append-system-prompt-file`). A command line is what `ps` lists and
+/// `pkill -f` matches: a bot that ran `pkill -f "vite --port 1431"` to stop
+/// its preview also stopped, mid-turn, every Claude bot whose memory held
+/// those words, background work and all. The file is the bot's own and is
+/// written whole before each start; a CLI already up has read its copy. Left
+/// as it is for other CLIs, which have no such flag, and when the file cannot
+/// be written.
+pub fn prompt_off_command_line(agent: &str, argv: &[String]) -> Vec<String> {
+    const FLAG: &str = "--append-system-prompt";
+    let is_claude = argv.first().is_some_and(|program| {
+        Path::new(program)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("claude"))
+    });
+    if !is_claude {
+        return argv.to_vec();
+    }
+    let prefix = format!("{FLAG}=");
+    let at = argv.iter().enumerate().skip(1).find_map(|(i, arg)| {
+        if arg == FLAG {
+            argv.get(i + 1).map(|text| (i, 2, text.as_str()))
+        } else {
+            arg.strip_prefix(&prefix).map(|text| (i, 1, text))
+        }
+    });
+    let Some((i, len, text)) = at else {
+        return argv.to_vec();
+    };
+    let path = paths::cli_prompt_path(agent);
+    let written = path
+        .parent()
+        .map_or(Ok(()), fs::create_dir_all)
+        .and_then(|()| paths::write_atomic(&path, text.as_bytes()));
+    if let Err(err) = written {
+        eprintln!("[crew] {agent}: system prompt file {}: {err}", path.display());
+        return argv.to_vec();
+    }
+    let mut out = argv[..i].to_vec();
+    out.push(format!("{FLAG}-file"));
+    out.push(path.to_string_lossy().into_owned());
+    out.extend_from_slice(&argv[i + len..]);
+    out
+}
+
 /// `-c key=value`. Repeating the same key appends to its value so team_rules
 /// stay in front of memory, matching grok `--rules`.
 fn append_codex_config(args: &mut Vec<String>, key: &str, extra: &str) {
@@ -3343,6 +3389,79 @@ mod tests {
         assert_eq!(argv[1], "--append-system-prompt");
         assert!(!argv[2].contains("reviewer"));
         assert!(argv[2].contains("crew tell"));
+    }
+
+    /// Claude's system prompt goes to the bot's own file, the flag pointing
+    /// at it, so nothing of it is on the command line. Its memory and the
+    /// flags after it are kept; other CLIs are left as they are.
+    #[test]
+    fn claude_reads_its_system_prompt_from_a_file() {
+        crate::paths::testing::with_home("prompt-file", || {
+            let argv = cfg(&["claude", "--verbose"], None, None).argv_with_memory(false, &[], "remember: vite --port 1431", None);
+            let text = argv[argv.iter().position(|a| a == "--append-system-prompt").unwrap() + 1].clone();
+            let moved = prompt_off_command_line("t", &argv);
+            assert!(!moved.iter().any(|a| a.contains("vite --port 1431") || a == "--append-system-prompt"), "{moved:?}");
+            let at = moved.iter().position(|a| a == "--append-system-prompt-file").expect("file flag");
+            let path = std::path::PathBuf::from(&moved[at + 1]);
+            assert_eq!(path, crate::paths::cli_prompt_path("t"));
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+            assert!(text.contains("crew tell") && text.contains("vite --port 1431"));
+            assert!(moved.contains(&"--verbose".to_string()), "{moved:?}");
+            assert_eq!(moved.len(), argv.len());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0, "the bot's memory is the user's");
+            }
+            // `--flag=text` too.
+            let joined = vec!["/usr/local/bin/claude".to_string(), format!("--append-system-prompt={text}"), "-p".into()];
+            let moved = prompt_off_command_line("t", &joined);
+            assert_eq!(moved[1], "--append-system-prompt-file");
+            assert_eq!(moved[3], "-p");
+            // A CLI with no such flag keeps its argv.
+            let grok = cfg(&["grok"], None, None).argv_with_memory(false, &[], "x", None);
+            assert_eq!(prompt_off_command_line("t", &grok), grok);
+        });
+    }
+
+    /// What `pkill -f` matches. Another bot's `pkill -f "vite --port 1431"`
+    /// stopped every Claude bot whose memory held those words: their system
+    /// prompt was on the command line. Started from Crew's argv now, a
+    /// Claude process does not match words of its memory. Read with
+    /// `pgrep`, so the test stops nothing but its own process.
+    #[cfg(unix)]
+    #[test]
+    fn a_pattern_in_a_bots_memory_does_not_match_its_cli() {
+        crate::paths::testing::with_home("prompt-pgrep", || {
+            let dir = crate::paths::home_dir().join("fake-cli");
+            fs::create_dir_all(&dir).unwrap();
+            let claude = dir.join("claude");
+            fs::write(&claude, "#!/bin/sh\nsleep 30\n").unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+            let marker = format!("crew-pkill-probe-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+            let mut bot = cfg(&[claude.to_str().unwrap()], None, None);
+            bot.id = "probe".into();
+            let argv = bot.argv_with_memory(false, &[], &format!("preview: {marker}"), None);
+            let matches = || {
+                let out = std::process::Command::new("pgrep").args(["-f", &marker]).output().unwrap();
+                String::from_utf8_lossy(&out.stdout).split_whitespace().count()
+            };
+            let start = |argv: &[String]| std::process::Command::new(&argv[0]).args(&argv[1..]).spawn().unwrap();
+            // As Crew started it before: the memory is on the command line.
+            let mut before = start(&argv);
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let seen_before = matches();
+            let _ = before.kill();
+            let _ = before.wait();
+            let mut now = start(&prompt_off_command_line(&bot.id, &argv));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let seen_now = matches();
+            let _ = now.kill();
+            let _ = now.wait();
+            assert_eq!(seen_before, 1, "the old command line held the memory");
+            assert_eq!(seen_now, 0, "the CLI's command line holds its memory");
+        });
     }
 
     #[test]
