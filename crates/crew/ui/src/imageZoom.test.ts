@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clampView, FIT, gesturePoint, MAX_SCALE, pinchView, turnedSize, wheelFactor, zoomAt, zoomKey } from "./imageZoom";
+import { isDoubleTap, pinchOpens, clampView, FIT, gesturePoint, MAX_SCALE, pinchView, turnedSize, wheelFactor, zoomAt, zoomKey } from "./imageZoom";
 
 const picture = { width: 400, height: 300 };
 const room = { width: 1000, height: 800 };
@@ -98,5 +98,27 @@ describe("gesturePoint", () => {
     expect(gesturePoint({ clientX: 3, clientY: 4 }, { x: 0, y: 0 })).toEqual({ x: 3, y: 4 });
     expect(gesturePoint({}, { x: 7, y: 8 })).toEqual({ x: 7, y: 8 });
     expect(gesturePoint({ clientX: NaN, clientY: 4 }, { x: 7, y: 8 })).toEqual({ x: 7, y: 8 });
+  });
+});
+
+describe("isDoubleTap", () => {
+  it("takes two quick taps in one place", () => {
+    expect(isDoubleTap({ t: 100, x: 10, y: 10 }, { t: 350, x: 14, y: 12 })).toBe(true);
+  });
+  it("leaves out a first tap, slow taps and far ones", () => {
+    expect(isDoubleTap(null, { t: 350, x: 0, y: 0 })).toBe(false);
+    expect(isDoubleTap({ t: 100, x: 10, y: 10 }, { t: 700, x: 10, y: 10 })).toBe(false);
+    expect(isDoubleTap({ t: 100, x: 10, y: 10 }, { t: 200, x: 90, y: 10 })).toBe(false);
+    expect(isDoubleTap({ t: 300, x: 10, y: 10 }, { t: 200, x: 10, y: 10 })).toBe(false);
+  });
+});
+
+describe("pinchOpens", () => {
+  it("waits for the fingers to spread, and ignores squeezing and bad numbers", () => {
+    expect(pinchOpens(100, 105)).toBe(false);
+    expect(pinchOpens(100, 120)).toBe(true);
+    expect(pinchOpens(100, 60)).toBe(false);
+    expect(pinchOpens(0, 120)).toBe(false);
+    expect(pinchOpens(100, NaN)).toBe(false);
   });
 });

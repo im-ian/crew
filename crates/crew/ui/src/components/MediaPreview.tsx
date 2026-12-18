@@ -19,8 +19,10 @@ import {
   MIN_SCALE,
   turnedSize,
   gesturePoint,
+  isDoubleTap,
   pinchView,
   type PinchPair,
+  type Tap,
   wheelFactor,
   zoomAt,
   zoomKey,
@@ -1066,9 +1068,13 @@ function useImageZoom(
       const start = pairOf(list);
       pinch = start && start.dist > 0 ? { from: viewRef.current, start } : null;
     };
+    // A tap with one finger that did not travel, for the double tap: iOS sends no dblclick.
+    let down: { x: number; y: number; moved: boolean } | null = null;
+    let lastTap: Tap | null = null;
     const onTouchStart = (e: TouchEvent) => {
       if (fingers === 0 && e.touches.length === 1) pinched.current = false;
       fingers = e.touches.length;
+      down = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY, moved: false } : null;
       if (e.touches.length < 2) return;
       e.preventDefault();
       pinched.current = true;
@@ -1077,6 +1083,10 @@ function useImageZoom(
       beginPinch(e.touches);
     };
     const onTouchMove = (e: TouchEvent) => {
+      if (down && e.touches.length === 1) {
+        const t0 = e.touches[0];
+        if (Math.hypot(t0.clientX - down.x, t0.clientY - down.y) > 10) down.moved = true;
+      }
       if (e.touches.length < 2) return;
       e.preventDefault();
       if (!pinch) beginPinch(e.touches);
@@ -1088,6 +1098,33 @@ function useImageZoom(
     };
     const onTouchEnd = (e: TouchEvent) => {
       fingers = e.touches.length;
+      const tapped = down;
+      down = null;
+      const lifted = e.changedTouches[0];
+      if (
+        tapped &&
+        !tapped.moved &&
+        fingers === 0 &&
+        !pinched.current &&
+        lifted &&
+        e.type === "touchend" &&
+        e.target instanceof HTMLImageElement &&
+        !stage.classList.contains("is-selecting")
+      ) {
+        const tap = { t: e.timeStamp, x: lifted.clientX, y: lifted.clientY };
+        if (isDoubleTap(lastTap, tap)) {
+          lastTap = null;
+          // The second tap is this gesture: no click or dblclick of its own after it.
+          if (e.cancelable) e.preventDefault();
+          setLive(false);
+          if (viewRef.current.scale > MIN_SCALE) setView(FIT);
+          else zoomBy(DOUBLE_CLICK_SCALE, pointAt(tap.x, tap.y));
+          return;
+        }
+        lastTap = tap;
+      } else if (e.touches.length > 0 || pinched.current) {
+        lastTap = null;
+      }
       if (!pinch && !pinched.current) return;
       // A third finger lifting leaves two: carry on from where the picture is.
       if (e.touches.length >= 2) {

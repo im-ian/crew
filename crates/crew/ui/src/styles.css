@@ -11171,6 +11171,7 @@ html[data-theme="light"] .archive-badge.is-open { color: #1a7f37; }
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere;
 }
 .feedback-pics { display: flex; flex-wrap: wrap; gap: var(--space-6); margin-top: var(--space-6); }
+.feedback-pic-open { display: block; padding: 0; border: 0; background: none; cursor: zoom-in; border-radius: var(--radius-md); }
 .feedback-pic { display: block; max-width: 120px; max-height: 80px; border-radius: var(--radius-md); border: 1px solid var(--line); object-fit: cover; background: var(--field); }
 .feedback-actions { flex: none; align-self: flex-start; display: flex; gap: 2px; opacity: 0; transition: opacity var(--dur-fast) var(--ease); }
 .feedback-item:hover .feedback-actions, .feedback-item:focus-within .feedback-actions { opacity: 1; }

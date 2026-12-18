@@ -15,6 +15,7 @@ import { applyTheme, loadThemePref } from "./theme";
 import { isWeb } from "./web";
 import { loadHomeDir } from "./homeDir";
 import { watchViewport } from "./mobile";
+import { watchPinchOpen } from "./pinchOpen";
 import { followLaptopPrefs, mirrorDisplayPrefs } from "./displayPrefs";
 import { followNotifyPrefs } from "./notifyPref";
 import { saveLastChat } from "./lastChat";
@@ -38,6 +39,8 @@ blockNativeMenu(document);
 installBubbleCopy(document);
 watchAway();
 installAppZoom();
+// Two fingers spreading over a small picture open it big, on a phone and a tablet.
+watchPinchOpen();
 // The laptop's window tells the daemon how it shows chat; a phone follows it.
 mirrorDisplayPrefs();
 followLaptopPrefs();
