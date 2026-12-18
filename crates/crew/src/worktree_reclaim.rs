@@ -86,7 +86,7 @@ pub fn mark_used(root: &Path) {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    if let Ok(file) = fs::OpenOptions::new().create(true).append(true).open(&path) {
+    if let Ok(file) = fs::OpenOptions::new().create(true).write(true).truncate(false).open(&path) {
         let _ = file.set_modified(SystemTime::now());
     }
 }
