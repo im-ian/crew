@@ -10356,8 +10356,16 @@ fn continued_origin(prev: &TurnOrigin, id: &str) -> Option<TurnOrigin> {
 pub(crate) fn turn_ended(id: &str) {
     // A reply waiting on the user's approval is not the answer yet. The turn
     // goes on once they answer, and ends after that.
-    if matches!(live_status(id), Ok(AgentStatus::Blocked)) {
+    let status = live_status(id);
+    if matches!(status, Ok(AgentStatus::Blocked)) {
         return;
+    }
+    // How long it worked counts this turn only: a later one the user starts
+    // in the terminal has no start here. One already started is left.
+    if !matches!(status, Ok(AgentStatus::Working)) {
+        if let Ok(mut map) = turn_starts().lock() {
+            map.remove(id);
+        }
     }
     // Only a headless turn has a record, and `close_turn` dropped it already,
     // before the bot was free: by now the next turn may have written its own.

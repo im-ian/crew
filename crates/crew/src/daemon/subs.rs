@@ -411,6 +411,11 @@ pub(super) fn retire(
     if !known_agent(id) {
         return Ok(true);
     }
+    // The user kept it while this tick looked: it is a bot like any other now.
+    if perms::sub_of(&perms::load(), id).is_none() {
+        unmark_and_pump(closing);
+        return Ok(false);
+    }
     let moved =
         seen.is_some_and(|seen| crate::transcript::newest_row_ts(id).is_some_and(|ts| ts > seen));
     if moved || busy(id) {

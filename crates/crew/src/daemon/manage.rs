@@ -1179,6 +1179,8 @@ pub(super) fn set_perms(bot: &str, set: Option<perms::Perms>) -> Vec<Event> {
 /// bot like any other, with a plain bot's defaults, and is never cleared away.
 pub(super) fn keep_sub(bot: &str) -> Vec<Event> {
     let bot = bot.trim();
+    // Not while the clean-up is removing it: that waits, or this does.
+    let _one = run_lock().lock().unwrap_or_else(|e| e.into_inner());
     if !known_agent(bot) {
         return error(format!("unknown agent {bot}"));
     }
@@ -1192,6 +1194,8 @@ pub(super) fn keep_sub(bot: &str) -> Vec<Event> {
     }) {
         Ok(()) => {
             subs::forget_track(bot);
+            // The chip and the clean-up line go at once, on phones too.
+            let _ = events().send(snapshot_event());
             perms_event(bot)
         }
         Err(err) => error(err.to_string()),
@@ -1643,7 +1647,11 @@ mod tests {
             set_perms(&lead, None);
             assert_eq!((rest(&kid), rest(&n1)), (Some(30), Some(30)));
             // Kept: no longer a sub bot, with a plain bot's rights, its line gone.
+            let was = perms::sub_of(&perms::load(), &kid).cloned().unwrap();
             assert!(matches!(keep_sub(&kid).remove(0), Event::Perms { sub: None, ref perms, saved: false, .. } if *perms == Perms::none()));
+            // A clean-up that read the file before the keep leaves it be.
+            assert!(!subs::retire(&kid, subs::Why::Idle, Some(was), None).unwrap());
+            assert!(known_agent(&kid));
             assert_eq!(rest(&kid), None);
             assert!(!perms::load().contains_key(&kid), "an empty line leaves the file");
             assert!(matches!(keep_sub(&kid).remove(0), Event::Error { .. }), "not a sub bot any more");

@@ -150,23 +150,19 @@ impl Preset {
     pub fn from_perms(perms: &Perms) -> Option<Preset> {
         let same = |a: Rule, b: Rule| a == b || (a.mode == Mode::Deny && b.mode == Mode::Deny);
         Preset::ALL.into_iter().find(|p| {
-            let want = p.rules();
+            let want = p.to_perms();
             same(perms.create, want.create) && same(perms.edit, want.edit) && same(perms.delete, want.delete)
         })
     }
 
     /// `base` with this pick's three rights; the rest of it as it was.
     pub fn apply(self, base: &Perms) -> Perms {
-        let want = self.rules();
+        let want = self.to_perms();
         Perms { create: want.create, edit: want.edit, delete: want.delete, ..base.clone() }
     }
 
     /// This pick's rights, the rest as a bot nobody set.
     pub fn to_perms(self) -> Perms {
-        self.rules()
-    }
-
-    fn rules(self) -> Perms {
         match self {
             Preset::Alone => Perms::none(),
             Preset::WithSubs => Perms::lead(),
