@@ -8,6 +8,8 @@ $crew = (Resolve-Path $crew).Path
 $env:CREW_HOME = Join-Path ([System.IO.Path]::GetTempPath()) ("crew-smoke-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $env:CREW_HOME | Out-Null
 Write-Host "CREW_HOME=$env:CREW_HOME"
+# A runner has no explorer.exe; this shell stands in for it, so `crew stop` comes from a terminal.
+$env:CREW_TRUSTED_SHELL = (Get-Process -Id $PID).Path
 $marker = Join-Path $env:CREW_HOME 'crew.sock'
 
 $failed = $false
@@ -38,7 +40,8 @@ function Step($name, [string[]]$crewArgs, [scriptblock]$check = $null) {
 Step 'start the daemon and ask it something' @('remote', 'list')
 Step 'the daemon answers a second caller' @('remote', 'list')
 Step 'the pipe marker is where the rest of Crew looks' @('remote', 'list') { if (-not (Test-Path $marker)) { throw 'crew.sock is missing' } }
-Step 'stop the daemon' @('stop')
+$stopStart = Get-Date
+Step 'stop the daemon (quickly, not by force)' @('stop') { if (((Get-Date) - $script:stopStart).TotalSeconds -gt 10) { throw 'stop took as long as a forced kill' } }
 
 Write-Host '::group::the daemon is gone and its marker removed'
 $deadline = (Get-Date).AddSeconds(20)

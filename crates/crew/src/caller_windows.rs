@@ -202,8 +202,22 @@ fn chain(pid: u32) -> Vec<(u32, u64)> {
 /// The shell of the user's own session: Windows' `explorer.exe`, by its path
 /// (a copy under another folder is not it).
 fn is_shell(pid: u32) -> bool {
-    let Some(shell) = windows_dir().map(|d| d.join("explorer.exe")) else { return false };
-    exe_path(pid).is_some_and(|p| p.to_string_lossy().eq_ignore_ascii_case(&shell.to_string_lossy()))
+    let Some(path) = exe_path(pid) else { return false };
+    let same = |shell: &std::path::Path| path.to_string_lossy().eq_ignore_ascii_case(&shell.to_string_lossy());
+    if windows_dir().map(|d| d.join("explorer.exe")).is_some_and(|s| same(&s)) {
+        return true;
+    }
+    // A machine with no desktop (a CI runner) has no `explorer.exe`: the
+    // program that started the daemon says which shell is the user's. The
+    // daemon reads this from its own environment, which a bot cannot change.
+    trusted_shell().as_deref().is_some_and(same)
+}
+
+/// `CREW_TRUSTED_SHELL`: the full path of a program to treat like
+/// `explorer.exe`, read once when the daemon starts.
+fn trusted_shell() -> &'static Option<PathBuf> {
+    static SHELL: OnceLock<Option<PathBuf>> = OnceLock::new();
+    SHELL.get_or_init(|| std::env::var_os("CREW_TRUSTED_SHELL").map(PathBuf::from).filter(|p| p.is_absolute()))
 }
 
 /// The system's own Windows folder, not what the environment of this process
