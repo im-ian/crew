@@ -12,6 +12,7 @@ import { resolveLocalPath } from "../markdown";
 import { fileSrc } from "../transport";
 import type { AgentInfo } from "../types";
 import { FeedbackLessons } from "./FeedbackLessons";
+import { MediaPreview, type Shot } from "./MediaPreview";
 
 type Filter = "all" | "up" | "down";
 
@@ -29,6 +30,8 @@ export function FeedbackPane({
   const id = agent?.id ?? null;
   const fb = useBotFeedback(id);
   const [filter, setFilter] = useState<Filter>("all");
+  // A thumbnail opened big, with the other pictures of the same reply beside it.
+  const [big, setBig] = useState<{ shots: Shot[]; start: number } | null>(null);
 
   // A mark left from the phone lands in the daemon, not in this copy.
   useEffect(() => {
@@ -127,19 +130,31 @@ export function FeedbackPane({
                       {quote.text ? <div className="feedback-quote">{quote.text}</div> : null}
                       {quote.pictures.length ? (
                         <div className="feedback-pics">
-                          {quote.pictures.slice(0, 3).map((pic, k) => {
-                            const path = resolveLocalPath(pic.href);
-                            return (
-                              <img
+                          {(() => {
+                            const pics = quote.pictures.slice(0, 3).map((pic) => {
+                              const path = resolveLocalPath(pic.href);
+                              return { src: path ? fileSrc(path) : pic.href, alt: pic.alt, path: path ?? undefined };
+                            });
+                            const shots: Shot[] = pics.map((p) => ({ src: p.src, alt: p.alt, kind: "image", path: p.path }));
+                            return pics.map((p, k) => (
+                              <button
                                 key={k}
-                                className="feedback-pic"
-                                src={path ? fileSrc(path) : pic.href}
-                                alt={pic.alt}
-                                loading="lazy"
-                                onError={(e) => (e.currentTarget.style.display = "none")}
-                              />
-                            );
-                          })}
+                                type="button"
+                                className="feedback-pic-open"
+                                aria-label={t("thread.choiceImageOpen")}
+                                title={t("thread.choiceImageOpen")}
+                                onClick={() => setBig({ shots, start: k })}
+                              >
+                                <img
+                                  className="feedback-pic"
+                                  src={p.src}
+                                  alt={p.alt}
+                                  loading="lazy"
+                                  onError={(e) => (e.currentTarget.parentElement!.style.display = "none")}
+                                />
+                              </button>
+                            ));
+                          })()}
                         </div>
                       ) : null}
                       {stateChip(m)}
@@ -173,6 +188,7 @@ export function FeedbackPane({
           ))}
         </div>
       )}
+      {big ? <MediaPreview shots={big.shots} start={big.start} onClose={() => setBig(null)} reply={false} /> : null}
     </div>
   );
 }

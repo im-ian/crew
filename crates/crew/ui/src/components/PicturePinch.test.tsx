@@ -135,3 +135,38 @@ describe("a pinch in the picture preview", () => {
     expect(view().scale).toBe(1);
   });
 });
+
+describe("a double tap in the picture preview", () => {
+  const tap = (spot: [number, number], at: number) => {
+    const img = document.querySelector<HTMLElement>(".img-preview-frame img")!;
+    const f = fingers(spot);
+    act(() => {
+      img.dispatchEvent(new TouchEvent("touchstart", { touches: f, bubbles: true, cancelable: true }));
+    });
+    const end = new TouchEvent("touchend", { touches: [], changedTouches: f, bubbles: true, cancelable: true });
+    vi.spyOn(end, "timeStamp", "get").mockReturnValue(at);
+    act(() => img.dispatchEvent(end));
+    return end;
+  };
+
+  it("zooms in on the second tap, and back out on the next two, with no dblclick after it", () => {
+    mount(<MediaPreview shots={shots} start={0} onClose={() => {}} />);
+    expect(tap([100, 100], 1000).defaultPrevented).toBe(false);
+    expect(view().scale).toBe(1);
+    expect(tap([102, 101], 1200).defaultPrevented).toBe(true);
+    expect(view().scale).toBeGreaterThan(1);
+    tap([100, 100], 3000);
+    tap([100, 100], 3150);
+    expect(view().scale).toBe(1);
+  });
+
+  it("does not count two taps that are slow or far apart", () => {
+    mount(<MediaPreview shots={shots} start={0} onClose={() => {}} />);
+    tap([100, 100], 1000);
+    tap([100, 100], 1600);
+    expect(view().scale).toBe(1);
+    tap([300, 300], 1700);
+    expect(view().scale).toBe(1);
+  });
+});
+

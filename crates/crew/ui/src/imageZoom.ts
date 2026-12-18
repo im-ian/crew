@@ -120,3 +120,29 @@ export function gesturePoint(
   }
   return fallback;
 }
+
+/** One finger lifted off the picture: when and where. */
+export type Tap = { t: number; x: number; y: number };
+
+/** A second tap this soon and this close to the first is a double tap. */
+export const DOUBLE_TAP_MS = 320;
+export const DOUBLE_TAP_PX = 32;
+
+/**
+ * iOS Safari sends no `dblclick` for a finger, so the preview counts the two
+ * taps itself.
+ */
+export function isDoubleTap(prev: Tap | null, now: Tap): boolean {
+  if (!prev) return false;
+  const gap = now.t - prev.t;
+  if (!(gap >= 0 && gap <= DOUBLE_TAP_MS)) return false;
+  return Math.hypot(now.x - prev.x, now.y - prev.y) <= DOUBLE_TAP_PX;
+}
+
+/** Two fingers on a small picture opens it big once they have spread this far (px) from where they began. */
+export const PINCH_OPEN_PX = 14;
+
+export function pinchOpens(startDist: number, nowDist: number): boolean {
+  if (!(startDist > 0) || !Number.isFinite(nowDist)) return false;
+  return nowDist - startDist >= PINCH_OPEN_PX;
+}
