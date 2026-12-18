@@ -75,6 +75,7 @@ import {
   Star,
 } from "../icons";
 import { followPress, pressWokeWindow } from "../press";
+import { minutesToClear, nestSubs, type Nest } from "../subBots";
 
 const RAIL_DEFAULT = 232;
 const RAIL_MIN = 176;
@@ -1102,11 +1103,12 @@ function SidebarView({
     const hidden = !searching && group.collapsed;
     const showEmpty = !hidden && !items.length && !searching;
     const lead = groupLead(group);
-    const row = (item: RailItem) => (
+    const row = (item: RailItem, nest?: Nest) => (
       <ItemRow
         day={day}
         key={item.key}
         item={item}
+        nest={nest}
         compact={folded}
         agents={agents}
         represents={representing(item.id, remotes)}
@@ -1179,13 +1181,14 @@ function SidebarView({
         />
         {hidden ? (
           // A collapsed group still shows its lead; picking it opens the chat only.
-          items.filter((item) => item.id === lead).map(row)
+          items.filter((item) => item.id === lead).map((item) => row(item))
         ) : showEmpty ? (
           <div className="empty-rail" data-rail-empty="1">
             {t(touch ? "sidebar.emptyGroup" : "sidebar.dropHere")}
           </div>
         ) : (
-          items.map(row)
+          // A sub bot sits right under the bot that made it, when that one is here.
+          nestSubs(items).map(({ item, nest }) => row(item, nest))
         )}
       </section>
     );
@@ -1825,6 +1828,7 @@ function ItemRowView({
   renaming,
   represents = [],
   lead = false,
+  nest,
   day: _day,
   onSelect,
   onContextMenu,
@@ -1839,6 +1843,8 @@ function ItemRowView({
   represents?: string[];
   /** Leads its sidebar group: a star on the face. */
   lead?: boolean;
+  /** A sub bot drawn under the bot that made it; `last` ends the tree line. */
+  nest?: Nest;
   /** Today's date: a row drawn yesterday says its time anew. */
   day?: string;
   /** The folded rail: the face alone, the name on hover. */
@@ -1886,6 +1892,9 @@ function ItemRowView({
   const restLine = asleep ? asleepLine(asleep, t) : "";
   const coverNote = covered ? coveredLine(covered, t) : undefined;
   const taskText = (a?.task ?? "").trim();
+  const sub = !remote && !!a?.sub;
+  const maker = sub ? agents.find((x) => x.id === a?.sub?.made_by) : undefined;
+  const subTitle = sub ? t("sidebar.subOf", { name: maker?.name || a?.sub?.made_by || "" }) : "";
   // While this bot is at the work, the line under the name is that work.
   // Asleep still says why. Idle, it is the last message again.
   const onTask =
@@ -1924,6 +1933,10 @@ function ItemRowView({
       }
     />
   );
+  // For the folded rail's label: the row itself keeps it current (ClearLine).
+  const clearMin = sub && !restLine && !onTask ? minutesToClear(a?.clears_at, Date.now()) : null;
+  const clearText =
+    clearMin === null ? "" : clearMin ? t("sidebar.subClears", { n: clearMin }) : t("sidebar.subClearsSoon");
   const repLabel = represents.length
     ? t("sidebar.represents", { alias: represents.join(", ") })
     : "";
@@ -1969,6 +1982,11 @@ function ItemRowView({
             {item.ordinal ? (
               <span className="name-ordinal">#{item.ordinal}</span>
             ) : null}
+            {sub ? (
+              <span className="sub-chip" title={subTitle}>
+                {t("sidebar.subChip")}
+              </span>
+            ) : null}
             {watches ? (
               <span className="watch-count" title={t("sidebar.watchCount", { count: watches })}>
                 <Layers size={11} strokeWidth={2.4} />
@@ -1996,6 +2014,8 @@ function ItemRowView({
             <ListTodo size={12} />
             <span>{taskText}</span>
           </div>
+        ) : sub && a?.clears_at ? (
+          <ClearLine at={a.clears_at} />
         ) : item.preview ? (
           <div className="agent-preview" title={coverNote}>
             {/* The preview is this bot's chat, so its group is the one left off. */}
@@ -2012,9 +2032,10 @@ function ItemRowView({
     (item.ordinal ? `${item.name} #${item.ordinal}` : item.name) +
     (remote ? ` · ${online ? t("sidebar.online") : t("sidebar.offline")}` : "") +
     (lead ? ` · ${t("sidebar.groupLead")}` : "") +
+    (sub ? ` · ${subTitle}` : "") +
     (repLabel ? ` · ${repLabel}` : "") +
     (watches ? ` · ${t("sidebar.watchCount", { count: watches })}` : "") +
-    (restLine ? ` · ${restLine}` : onTask ? ` · ${taskText}` : "") +
+    (restLine ? ` · ${restLine}` : onTask ? ` · ${taskText}` : clearText ? ` · ${clearText}` : "") +
     (coverNote ? ` · ${coverNote}` : "") +
     (drafting ? ` · ${t("sidebar.draft")}` : "");
   if (ghost) {
@@ -2031,7 +2052,8 @@ function ItemRowView({
     (unread ? " unread" : "") +
     (dragging ? " dragging" : "") +
     (asleep ? " is-asleep" : "") +
-    (online ? "" : " is-offline");
+    (online ? "" : " is-offline") +
+    (nest ? " sub-nested" + (nest === "last" ? " sub-last" : "") : "");
   const rowTitle = compact ? label : remote ? `${a?.remote}/${item.name}` : undefined;
   const onRowContext = (e: MouseEvent) => {
     e.preventDefault();
@@ -2073,6 +2095,23 @@ function ItemRowView({
     >
       {inner}
     </button>
+  );
+}
+
+/** Says when Crew clears a resting sub bot away, and keeps saying it as the minutes go. */
+function ClearLine({ at }: { at: number }) {
+  const t = useT();
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 15_000);
+    return () => window.clearInterval(timer);
+  }, [at]);
+  const n = minutesToClear(at, now);
+  return (
+    <div className="agent-preview clear-line">
+      {n ? t("sidebar.subClears", { n }) : t("sidebar.subClearsSoon")}
+    </div>
   );
 }
 

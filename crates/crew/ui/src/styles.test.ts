@@ -54,6 +54,15 @@ describe("styles.css", () => {
     for (const t of themes) for (const token of ["--input-bg:", "--input-line:"]) expect(t, token).toContain(token);
   });
 
+  it("lays five sheet tabs in five columns and keeps four in four", () => {
+    const rule = (sel: string) => source.match(new RegExp(`^${sel.replace(/\./g, "\\.")} \\{[^}]*\\}`, "m"))?.[0] ?? "";
+    expect(rule(".pane-tabs")).toContain("grid-template-columns: repeat(4, minmax(0, 1fr));");
+    expect(rule(".pane-tabs.five")).toContain("grid-template-columns: repeat(5, minmax(0, 1fr));");
+    // A nested sub bot drops its indent and tree line on the folded rail.
+    expect(rule(".rail-row.compact.sub-nested")).toContain("margin-left: 0;");
+    expect(source).toMatch(/\.rail-row\.compact\.sub-nested::before,\n\.rail-row\.compact\.sub-nested::after \{ display: none; \}/);
+  });
+
   it("lifts the picked tab out of the well softly, not as a black pill", () => {
     const rule = (sel: string) => source.match(new RegExp(`^\\${sel.replace(/ /g, "\\s")} \\{[^}]*\\}`, "m"))?.[0] ?? "";
     for (const sel of [".seg button.on", ".pane-tabs button.on", ".settings-nav button.on"]) {

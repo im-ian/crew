@@ -88,7 +88,7 @@ import { publishCaret } from "./caretPoint";
 import { stopTurn } from "./sendGate";
 import { useCrew } from "./useCrew";
 import { botsAtWork, useUpdater } from "./updater";
-import { api } from "./api";
+import { api, errMsg } from "./api";
 import { escapeLayerOpen } from "./escapeLayer";
 import { watchHoldsSend } from "./watchView";
 import { loadAiList } from "./aiListSync";
@@ -209,6 +209,31 @@ export function App() {
   // Asked from settings, so it is drawn over them and Escape shuts it first.
   // The alias outlives the dialog, so its title holds while it fades out.
   const [leaveOpen, setLeaveOpen] = useState(false);
+  // A sub bot being removed: whether its maker keeps its chat, as the daemon will.
+  const removingId =
+    crew.confirmOpen && crew.confirmKind === "remove" ? crew.confirmId : null;
+  const removingMaker = removingId
+    ? crew.agents.find((a) => a.id === removingId)?.sub?.made_by ?? null
+    : null;
+  const [makerKeeps, setMakerKeeps] = useState<{ maker: string; keeps: boolean } | null>(null);
+  useEffect(() => {
+    if (!removingMaker) return;
+    let live = true;
+    api.getPerms(removingMaker).then(
+      (v) => {
+        if (live) setMakerKeeps({ maker: removingMaker, keeps: v.archive_on_remove });
+      },
+      () => {
+        if (live) setMakerKeeps(null);
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [removingMaker]);
+  const removingSub = removingMaker
+    ? { kept: makerKeeps?.maker === removingMaker ? makerKeeps.keeps : null }
+    : null;
   const [leaveAlias, setLeaveAlias] = useState("");
   const [theme, setTheme] = useState<ThemePref>(loadThemePref);
   const [showTools, setShowTools] = useState(loadShowTools);
@@ -1197,6 +1222,7 @@ export function App() {
             ? representing(crew.confirmId, crew.remotes)
             : []
         }
+        removingSub={removingSub}
         archiving={(() => {
           if (crew.confirmKind !== "archive-group") return null;
           const group = crew.groups.find((g) => g.id === crew.confirmId);
@@ -1608,9 +1634,25 @@ export function menuItems(
     });
   }
   items.push({ type: "sep" });
+  const sub = crew.agents.find((a) => a.id === id)?.sub;
+  if (sub && id) {
+    // A sub bot: keep it as a bot of its own, or clear it away now.
+    const name = crew.agents.find((a) => a.id === id)?.name || id;
+    items.push({
+      type: "action",
+      label: t("menu.keepSub"),
+      onClick: () => {
+        crew.hideCtx();
+        api.keepSubBot(id).then(
+          () => crew.showToast(t("subKeep.done", { name }), "ok", true),
+          (err) => crew.showToast(t("subKeep.failed", { error: errMsg(err) }), "error"),
+        );
+      },
+    });
+  }
   items.push({
     type: "action",
-    label: t("menu.deleteBot"),
+    label: sub ? t("menu.removeSubNow") : t("menu.deleteBot"),
     danger: true,
     onClick: () => {
       crew.hideCtx();

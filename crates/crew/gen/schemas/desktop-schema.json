@@ -399,6 +399,12 @@
           "markdownDescription": "Enables the get_notify_prefs command without any pre-configured scope."
         },
         {
+          "description": "Enables the get_perms command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-perms",
+          "markdownDescription": "Enables the get_perms command without any pre-configured scope."
+        },
+        {
           "description": "Enables the get_pins command without any pre-configured scope.",
           "type": "string",
           "const": "allow-get-pins",
@@ -427,6 +433,12 @@
           "type": "string",
           "const": "allow-hold-message",
           "markdownDescription": "Enables the hold_message command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the keep_sub_bot command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-keep-sub-bot",
+          "markdownDescription": "Enables the keep_sub_bot command without any pre-configured scope."
         },
         {
           "description": "Enables the link_states command without any pre-configured scope.",
@@ -891,6 +903,12 @@
           "markdownDescription": "Enables the set_notifications command without any pre-configured scope."
         },
         {
+          "description": "Enables the set_perms command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-perms",
+          "markdownDescription": "Enables the set_perms command without any pre-configured scope."
+        },
+        {
           "description": "Enables the set_pin command without any pre-configured scope.",
           "type": "string",
           "const": "allow-set-pin",
@@ -1197,6 +1215,12 @@
           "markdownDescription": "Denies the get_notify_prefs command without any pre-configured scope."
         },
         {
+          "description": "Denies the get_perms command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-perms",
+          "markdownDescription": "Denies the get_perms command without any pre-configured scope."
+        },
+        {
           "description": "Denies the get_pins command without any pre-configured scope.",
           "type": "string",
           "const": "deny-get-pins",
@@ -1225,6 +1249,12 @@
           "type": "string",
           "const": "deny-hold-message",
           "markdownDescription": "Denies the hold_message command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the keep_sub_bot command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-keep-sub-bot",
+          "markdownDescription": "Denies the keep_sub_bot command without any pre-configured scope."
         },
         {
           "description": "Denies the link_states command without any pre-configured scope.",
@@ -1687,6 +1717,12 @@
           "type": "string",
           "const": "deny-set-notifications",
           "markdownDescription": "Denies the set_notifications command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_perms command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-perms",
+          "markdownDescription": "Denies the set_perms command without any pre-configured scope."
         },
         {
           "description": "Denies the set_pin command without any pre-configured scope.",

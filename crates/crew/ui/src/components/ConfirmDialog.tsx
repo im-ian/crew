@@ -19,6 +19,11 @@ type Props = {
   deleting?: { name: string; bots: number } | null;
   /** A group's lead being moved out of it, and the group it leads. */
   movingLead?: { bot: string; from: string } | null;
+  /**
+   * The bot being removed is a sub bot: whether its maker keeps its chat
+   * (`archive_on_remove`), or null while that is not known.
+   */
+  removingSub?: { kept: boolean | null } | null;
 };
 
 export function ConfirmDialog({
@@ -31,6 +36,7 @@ export function ConfirmDialog({
   archiving = null,
   deleting = null,
   movingLead = null,
+  removingSub = null,
 }: Props) {
   const { locale, t } = useLocale();
   const [drop, setDrop] = useState(false);
@@ -47,7 +53,19 @@ export function ConfirmDialog({
   /** A short second line under the body. */
   let note = "";
 
-  if (kind === "remove") {
+  if (kind === "remove" && removingSub) {
+    // Its chat goes or stays as its maker set, as the daemon removes it.
+    title = t("confirm.removeSub.title");
+    body =
+      removingSub.kept === null
+        ? t("confirm.removeSub.body")
+        : removingSub.kept
+          ? t("confirm.removeSub.bodyKept")
+          : t("confirm.removeSub.bodyGone");
+    ok = t("common.delete");
+    okClass = "danger";
+    showToggle = false;
+  } else if (kind === "remove") {
     title = t("confirm.remove.title");
     body = represents.length
       ? t("confirm.remove.bodyRep", { alias: represents.join(", ") })

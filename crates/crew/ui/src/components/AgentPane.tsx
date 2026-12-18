@@ -4,18 +4,25 @@ import type { AgentInfo, ChatMessage, CliKind, Group, PaneTab, Routine } from ".
 import { ArchivePane } from "./ArchivePane";
 import { FeedbackPane } from "./FeedbackPane";
 import { InfoPane } from "./InfoPane";
+import { PermsPane } from "./PermsPane";
 import { RoutinesModal } from "./RoutinesModal";
 import { CloseButton } from "./CloseButton";
 
 const TABS: {
   id: PaneTab;
-  labelKey: "pane.tab.info" | "pane.tab.routines" | "pane.tab.archive" | "pane.tab.feedback";
+  labelKey: "pane.tab.info" | "pane.tab.routines" | "pane.tab.archive" | "pane.tab.feedback" | "pane.tab.perms";
 }[] = [
   { id: "info", labelKey: "pane.tab.info" },
   { id: "routines", labelKey: "pane.tab.routines" },
   { id: "archive", labelKey: "pane.tab.archive" },
   { id: "feedback", labelKey: "pane.tab.feedback" },
+  { id: "perms", labelKey: "pane.tab.perms" },
 ];
+
+/** The tab row's class: five tabs take five columns, four keep four. */
+export function paneTabsClass(count: number): string {
+  return "pane-tabs" + (count === 5 ? " five" : "");
+}
 
 type Props = {
   open: boolean;
@@ -72,7 +79,7 @@ export function AgentPane({
           <h3>{agent?.name || agent?.id || t("common.bot")}</h3>
           <CloseButton label={t("common.close")} onClick={onClose} />
         </div>
-        <div className="pane-tabs" role="tablist">
+        <div className={paneTabsClass(TABS.length)} role="tablist">
           {TABS.map((tabDef) => (
             <button
               key={tabDef.id}
@@ -118,6 +125,9 @@ export function AgentPane({
           </div>
           <div hidden={tab !== "feedback"}>
             <FeedbackPane open={open && tab === "feedback"} agent={agent} onJump={onJump} />
+          </div>
+          <div hidden={tab !== "perms"}>
+            <PermsPane open={open && tab === "perms"} agent={agent} />
           </div>
         </div>
       </div>
