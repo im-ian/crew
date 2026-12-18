@@ -9351,12 +9351,16 @@ fn clone_agent_by(
         if parts.memory {
             crate::memory::copy(src_id, &cfg.id)?;
         }
+        if parts.feedback {
+            crate::feedback::copy(src_id, &cfg.id, chat).map_err(|why| anyhow::anyhow!(why))?;
+        }
         insert_placed(cfg, group.as_deref())
     })();
     if let Err(err) = made {
         if let Some(before) = marked {
             manage::unmark_made(&new_id, before);
         }
+        let _ = crate::feedback::clear(&new_id);
         return Err(err);
     }
     if chat {
@@ -18269,6 +18273,54 @@ exec sleep 1"#,
                 );
             }));
             for id in [&carried, &plain, &src] {
+                let _ = remove_agent(id);
+            }
+            if let Err(payload) = check {
+                std::panic::resume_unwind(payload);
+            }
+        });
+    }
+
+    /// A clone takes the original's marks and lines as they are, and leaves the
+    /// original's alone. Without the chat a mark has no reply to go to.
+    #[test]
+    fn a_clone_takes_the_feedback_as_it_is() {
+        use crate::protocol::CloneParts;
+        paths::testing::with_home("clone-feedback", || {
+            let src = test_id("src");
+            fake_bot(&src, "안녕하세요");
+            crate::feedback::rate(&src, "m1", Some(false), "너무 길어요", "세 가지 방법을…").unwrap();
+            crate::feedback::rate(&src, "m2", Some(true), "", "PR 올렸어요.").unwrap();
+            crate::feedback::update(&src, |fb| {
+                fb.lessons.push(crate::feedback::Lesson {
+                    id: "L1".into(),
+                    text: "결론부터 말하기".into(),
+                    count: 2,
+                    ..Default::default()
+                });
+                fb.marks[0].lesson = Some("L1".into());
+                Ok(())
+            })
+            .unwrap();
+            let before = crate::feedback::get(&src);
+
+            let plain = clone_agent(&src, None, CloneParts::default()).unwrap();
+            let with_chat =
+                clone_agent(&src, None, CloneParts { chat: true, ..CloneParts::default() }).unwrap();
+            let without = clone_agent(&src, None, CloneParts { feedback: false, ..CloneParts::default() }).unwrap();
+            let check = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                assert_eq!(crate::feedback::get(&src), before, "the original is not changed");
+                let copy = crate::feedback::get(&plain);
+                assert_eq!(copy.lessons, before.lessons);
+                assert_eq!(copy.marks.len(), 2);
+                assert!(copy.marks.iter().all(|m| m.gone), "no chat, nothing to go to");
+                assert_eq!(copy.marks[0].lesson.as_deref(), Some("L1"));
+                let kept = crate::feedback::get(&with_chat);
+                assert_eq!(kept.lessons, before.lessons);
+                assert_eq!(kept.marks, before.marks, "with the chat the marks are as they were");
+                assert!(crate::feedback::get(&without).marks.is_empty());
+            }));
+            for id in [&without, &with_chat, &plain, &src] {
                 let _ = remove_agent(id);
             }
             if let Err(payload) = check {

@@ -1156,6 +1156,7 @@ fn run() -> anyhow::Result<()> {
                 );
                 agent.avatar = crate::avatar::copy_for(src.avatar.as_deref(), &agent.id);
                 crate::memory::copy(&id, &agent.id)?;
+                crate::feedback::copy(&id, &agent.id, false).map_err(|why| anyhow::anyhow!(why))?;
                 let new_id = agent.id.clone();
                 cfg.agents.push(agent);
                 cfg.save()?;

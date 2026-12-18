@@ -68,6 +68,10 @@ pub struct Mark {
     /// The bot was asked for a line about it. It is asked once.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub asked: bool,
+    /// The reply is not in this bot's chat, as on a copy made without the
+    /// chat, so there is nothing to go to.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gone: bool,
 }
 
 /// A bot's marks, newest last, and the lessons drawn from them.
@@ -338,7 +342,7 @@ pub fn rate(
                         }
                     }
                     None => {
-                        mine.marks.push(Mark { id: id.to_string(), up, reason, quote, ts: now_ms(), lesson: None, asked: false });
+                        mine.marks.push(Mark { id: id.to_string(), up, reason, quote, ts: now_ms(), lesson: None, asked: false, gone: false });
                         if mine.marks.len() > MAX_ITEMS {
                             let extra = mine.marks.len() - MAX_ITEMS;
                             mine.marks.drain(..extra);
@@ -586,6 +590,28 @@ pub fn lesson_restore(agent: &str, id: &str) -> Result<BotFeedback, String> {
         mine.line(id)?.dropped = false;
         mine.settle(now_ms(), Some(id));
         Ok(mine.clone())
+    })
+}
+
+/// Gives `dst` the marks and lines of `src` as they are, for a bot copied
+/// from another. `with_chat` says the replies came along too: without them a
+/// mark has no reply to go to. `src` is not changed.
+pub fn copy(src: &str, dst: &str, with_chat: bool) -> Result<(), String> {
+    if src == dst {
+        return Ok(());
+    }
+    let mut mine = get(src);
+    if mine.is_empty() {
+        return Ok(());
+    }
+    if !with_chat {
+        for mark in &mut mine.marks {
+            mark.gone = true;
+        }
+    }
+    update(dst, |theirs| {
+        *theirs = mine;
+        Ok(())
     })
 }
 

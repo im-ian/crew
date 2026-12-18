@@ -145,15 +145,17 @@ export function FeedbackPane({
                       {stateChip(m)}
                     </div>
                     <div className="feedback-actions">
-                      <button
-                        type="button"
-                        className="archive-act"
-                        title={t("archive.jump")}
-                        aria-label={t("archive.jump")}
-                        onClick={() => onJump(id, m.id)}
-                      >
-                        <CornerDownRight size={15} />
-                      </button>
+                      {m.gone ? null : (
+                        <button
+                          type="button"
+                          className="archive-act"
+                          title={t("archive.jump")}
+                          aria-label={t("archive.jump")}
+                          onClick={() => onJump(id, m.id)}
+                        >
+                          <CornerDownRight size={15} />
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="archive-act"

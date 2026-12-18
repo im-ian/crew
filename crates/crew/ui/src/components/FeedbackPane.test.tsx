@@ -156,6 +156,13 @@ describe("the 피드백 tab", () => {
     expect(undoSeen).toMatchObject({ agent: "impl", mark: { id: "b" } });
   });
 
+  it("has no way to the reply of a mark whose reply is not in the chat", async () => {
+    store.set("impl", { marks: [{ id: "z", up: false, quote: "복사본이에요.", ts: 5000, gone: true }] });
+    await mount();
+    const buttons = [...rows()[0].querySelectorAll(".feedback-actions button")];
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["피드백 지우기"]);
+  });
+
   it("says so when there is none", async () => {
     store.set("impl", { marks: [] });
     await mount();

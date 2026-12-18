@@ -1841,6 +1841,9 @@ pub struct CloneParts {
     pub routines: bool,
     #[serde(default = "yes")]
     pub memory: bool,
+    /// The 👍 and 👎 marks and the lines drawn from them, as they stand.
+    #[serde(default = "yes")]
+    pub feedback: bool,
     /// The conversation so far. The clone's chat shows it, and its first CLI
     /// session reads it once, on a session of its own.
     #[serde(default)]
@@ -1857,6 +1860,7 @@ impl Default for CloneParts {
             avatar: true,
             routines: true,
             memory: true,
+            feedback: true,
             chat: false,
         }
     }

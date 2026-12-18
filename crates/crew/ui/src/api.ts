@@ -129,6 +129,8 @@ export type FeedbackMark = {
   quote?: string;
   ts: number;
   lesson?: string | null;
+  /** The reply is not in this bot's chat (a copy made without the chat). */
+  gone?: boolean;
 };
 
 /** A line the bot keeps from the user's feedback. */
