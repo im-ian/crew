@@ -123,6 +123,16 @@ describe("sub bots in the sidebar (S2)", () => {
     expect(rows()[1].line).toBe("쉬는 중 · 곧 지워요");
   });
 
+  it("sits first without the indent or the chip once it is the group's lead, and still says when it goes", () => {
+    // Crew moves a new lead first in its group's order.
+    sidebar([lead, dev, resting], [group(["sub1", "lead", "dev"], "sub1")]);
+    const r = rows();
+    expect(r.map((x) => x.id)).toEqual(["sub1", "lead", "dev"]);
+    expect(r[0].cls).not.toContain("sub-nested");
+    expect(r[0].chip).toBeNull();
+    expect(r[0].line).toBe("쉬는 중 · 18분 뒤에 지워요");
+  });
+
   it("is a plain row with its chip when its maker is in another group", () => {
     const other: Group = { id: "g2", name: "다른 팀", collapsed: false, items: ["agent:sub1"] };
     sidebar([lead, dev, resting], [group(["lead", "dev"]), other]);

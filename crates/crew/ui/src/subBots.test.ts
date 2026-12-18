@@ -27,6 +27,11 @@ describe("sub bots in a group", () => {
     // A bot that names itself is not its own sub bot.
     expect(shape(nestSubs([row("self", "self")]))).toEqual(["self"]);
   });
+
+  it("never nest the group's lead, even when it began as a sub bot", () => {
+    const items = [row("lead", "maker"), row("maker"), row("kid", "lead"), row("dev")];
+    expect(shape(nestSubs(items, "lead"))).toEqual(["lead", "kid:last", "maker", "dev"]);
+  });
 });
 
 describe("when a resting sub bot is cleared away", () => {
