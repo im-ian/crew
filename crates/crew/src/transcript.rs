@@ -52,7 +52,13 @@ static ROWS_REV: AtomicU64 = AtomicU64::new(1);
 
 impl Rows {
     fn new(list: Vec<ChatMessage>) -> Self {
-        Self::at(list, ROWS_REV.fetch_add(1, Ordering::Relaxed))
+        Self::at(list, Self::fresh_rev())
+    }
+
+    /// A `rev` no rows had before: for new rows, and for a chat a boot
+    /// parks without reading it in (`scan`).
+    fn fresh_rev() -> u64 {
+        ROWS_REV.fetch_add(1, Ordering::Relaxed)
     }
 
     /// Rows read back in that are the ones `rev` named: a parked chat whose
@@ -63,7 +69,7 @@ impl Rows {
 
     /// Row `at` is about to change.
     fn touch(&mut self, at: usize) {
-        self.rev = ROWS_REV.fetch_add(1, Ordering::Relaxed);
+        self.rev = Self::fresh_rev();
         self.low = self.low.min(at);
     }
 
@@ -426,29 +432,174 @@ struct ReadIn {
 /// caller's to say (`store::read_in`).
 fn read_held(held: &DiskGuard, path: &Path, hint: Option<usize>) -> std::io::Result<ReadIn> {
     match settle(held, path) {
-        Ok(Settled { body: Body::Unsaved(bytes), .. }) => {
+        Ok(settled) => read_settled(path, settled, hint),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(ReadIn::none()),
+        Err(err) => Err(err),
+    }
+}
+
+impl ReadIn {
+    /// No file yet: no rows, and the first save writes it whole.
+    fn none() -> Self {
+        ReadIn { rows: Vec::new(), disk: Disk::default(), stamp: None, recovered: false, unsaved: false }
+    }
+}
+
+/// The rows of a file `settle` left to be read, read to its end with `DISK`
+/// still held (`read_held`).
+fn read_settled(path: &Path, settled: Settled, hint: Option<usize>) -> std::io::Result<ReadIn> {
+    match settled {
+        Settled { body: Body::Unsaved(bytes), .. } => {
             #[cfg(test)]
             tests::note_whole_read();
             let (rows, _) = parse_rows(&bytes);
             Ok(ReadIn { rows, disk: Disk::default(), stamp: None, recovered: true, unsaved: true })
         }
-        Ok(Settled { body: Body::File { file, .. }, stamp, recovered }) => {
+        Settled { body: Body::File { file, .. }, stamp, recovered } => {
             #[cfg(test)]
             let file = tests::reads_as(path, file);
+            #[cfg(not(test))]
+            let _ = path;
             let mut lines = RowStream::new(BufReader::with_capacity(READ_BUF, file));
             let (rows, disk) = gather(&mut lines, hint.unwrap_or(0))?;
             Ok(ReadIn { rows, disk, stamp, recovered, unsaved: false })
         }
-        // No file yet: the first save writes it whole.
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(ReadIn {
-            rows: Vec::new(),
-            disk: Disk::default(),
-            stamp: None,
-            recovered: false,
-            unsaved: false,
-        }),
-        Err(err) => Err(err),
     }
+}
+
+/// What a boot's pass over a chat file found, a line at a time and never the
+/// whole file: what a chat parked without being read in keeps
+/// (`store::Parked`). Its rows are counted as a read-in counts them
+/// (`row_of`), so the read-in that finds the same file takes `rev` back.
+struct Scan {
+    rows: usize,
+    rev: u64,
+    /// In Korean and in English, both taken at `rev`.
+    summary: [Summary; 2],
+    /// Every question card's id, whatever its state: sorted, once each.
+    card_ids: Vec<String>,
+    /// A row waits on the user or the bot (`waits_on_user_row`).
+    waits: bool,
+    /// The open file's, taken after a save cut short was finished on it.
+    stamp: Option<Stamp>,
+}
+
+/// What a boot makes of a chat file (`scan`).
+enum Scanned {
+    /// Nothing in it waits on anything: it may stay on disk.
+    Resting(Scan),
+    /// Read in, as a load reads it: no file, a row that waits, or a save cut
+    /// short that is not done with.
+    Read(ReadIn),
+}
+
+/// A chat file looked over at boot, with `DISK` held: once, a line at a time,
+/// as a load reads it (`settle`, then `row_of` on each line), with no row
+/// kept. One with a row that waits (`waits_on_user_row`) is read in after
+/// all, from the same open file: the lookups that find those rows go over
+/// chats in memory. So is one `settle` did not leave as a save left it: a
+/// save cut short that could not be finished (`Body::Unsaved`), or a `.redo`
+/// still beside it, which a park would refuse (`Busy::Unsettled`).
+///
+/// `Err`: the file is there and could not be read, or not to its end. What
+/// becomes of the chat is the caller's to say, as for `read_held`.
+fn scan(held: &DiskGuard, path: &Path) -> std::io::Result<Scanned> {
+    let settled = match settle(held, path) {
+        Ok(settled) => settled,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Scanned::Read(ReadIn::none())),
+        Err(err) => return Err(err),
+    };
+    match settled {
+        Settled { body: Body::File { file, redo_left: false }, stamp, recovered } => {
+            let scan = scan_file(path, &file, stamp)?;
+            if !scan.waits {
+                return Ok(Scanned::Resting(scan));
+            }
+            use std::io::Seek;
+            (&file).seek(std::io::SeekFrom::Start(0))?;
+            let settled = Settled { body: Body::File { file, redo_left: false }, stamp, recovered };
+            read_settled(path, settled, Some(scan.rows)).map(Scanned::Read)
+        }
+        settled => read_settled(path, settled, None).map(Scanned::Read),
+    }
+}
+
+/// `scan`'s pass over an open chat file. The summary is worked out as for
+/// rows in memory (`SummaryFold`, `preview_from_end`): the fold over each row
+/// as it is read, the quote from the rows at the end, read again
+/// (`row_again`).
+fn scan_file(path: &Path, file: &fs::File, stamp: Option<Stamp>) -> std::io::Result<Scan> {
+    #[cfg(test)]
+    let read = tests::reads_as(path, file.try_clone()?);
+    #[cfg(not(test))]
+    let read = {
+        let _ = path;
+        file
+    };
+    let mut lines = RowStream::new(BufReader::with_capacity(READ_BUF, read));
+    let mut fold = SummaryFold::new(now_ms());
+    let (mut ts, mut starts) = (Vec::new(), Vec::new());
+    let mut card_ids = Vec::new();
+    let mut waits = false;
+    for (start, m) in lines.by_ref() {
+        fold.row(&m);
+        waits |= waits_on_user_row(&m);
+        if let Some(card) = &m.choice {
+            card_ids.push(card.id.clone());
+        }
+        ts.push(m.ts);
+        starts.push(start);
+    }
+    lines.finish()?;
+    let end = lines.end;
+    card_ids.sort_unstable();
+    card_ids.dedup();
+    // Both languages quote the same rows: each is read once.
+    let mut again: HashMap<usize, Option<ChatMessage>> = HashMap::new();
+    let mut failed = None;
+    let rev = Rows::fresh_rev();
+    let summary = [false, true].map(|en| {
+        let preview = preview_from_end(
+            ts.len(),
+            |i| ts[i],
+            |i| {
+                for j in [i.checked_sub(1), Some(i)].into_iter().flatten() {
+                    if let std::collections::hash_map::Entry::Vacant(slot) = again.entry(j) {
+                        match row_again(file, &starts, end, j) {
+                            Ok(row) => {
+                                slot.insert(row);
+                            }
+                            Err(err) => {
+                                failed.get_or_insert(err);
+                                return None;
+                            }
+                        }
+                    }
+                }
+                let prev = i.checked_sub(1).and_then(|j| again[&j].as_ref());
+                preview_line(again[&i].as_ref()?, prev, en)
+            },
+        );
+        fold.summary(rev, en, preview)
+    });
+    if let Some(err) = failed {
+        return Err(err);
+    }
+    Ok(Scan { rows: ts.len(), rev, summary, card_ids, waits, stamp })
+}
+
+/// Row `i` of a file a pass laid out (`starts`, `end`), read again from
+/// where its line starts to its newline.
+fn row_again(file: &fs::File, starts: &[u64], end: u64, i: usize) -> std::io::Result<Option<ChatMessage>> {
+    use std::os::unix::fs::FileExt;
+    let from = starts[i];
+    let to = starts.get(i + 1).copied().unwrap_or(end);
+    let mut line = vec![0; (to - from) as usize];
+    file.read_exact_at(&mut line, from)?;
+    if let Some(nl) = line.iter().position(|b| *b == b'\n') {
+        line.truncate(nl + 1);
+    }
+    Ok(row_of(&line))
 }
 
 /// The chat files a read has open (`Pin`), and how many reads each.
@@ -596,8 +747,29 @@ pub fn for_each_stored_line(path: &Path, mut f: impl FnMut(&[u8])) -> std::io::R
     stored.finish()
 }
 
+/// `agent`'s chat read again from its file, after what memory has not saved
+/// yet is written (`store::load`). A boot and a group brought back use
+/// `restore_agent`, which leaves a chat with nothing waiting on disk.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn load_agent(agent: &str) {
     store::load(agent, &paths::transcript_path(agent));
+}
+
+pub use store::Restored;
+
+/// `agent`'s chat as a daemon that starts finds it: when nothing in it waits
+/// on anything, parked from one pass over its file, its rows never read in
+/// (`scan`); when something does, read in, as `load_agent` reads it. One in
+/// memory already is read again (`load_agent`).
+pub fn restore_agent(agent: &str) -> Restored {
+    store::restore(agent, &paths::transcript_path(agent))
+}
+
+/// The chat leaves memory with nothing written, as a crash or a daemon that
+/// stops leaves it: the next `restore_agent` finds only its file.
+#[cfg(test)]
+pub(crate) fn forget_for_test(key: &str) {
+    store::forget(key);
 }
 
 pub fn drop_agent(agent: &str) {
@@ -833,6 +1005,30 @@ pub fn any_row(agent: &str, hit: impl Fn(&ChatMessage) -> bool) -> bool {
     find_last(agent, |m| hit(m).then_some(())).is_some()
 }
 
+/// The lines of `agent`'s chat still marked waiting to go out, oldest
+/// first, each with whether the bot answered the user below it (a reply of
+/// its own, not one to another bot). For a boot, which sends them again: one
+/// pass, and only those rows copied. A parked chat has none (it would not
+/// have parked), and its file is not read.
+pub fn queued_rows(agent: &str) -> Vec<(ChatMessage, bool)> {
+    if store::is_parked(agent) {
+        debug_assert!(!any_row(agent, |m| m.queued), "{agent} was parked with a line waiting");
+        return Vec::new();
+    }
+    store::with_rows(agent, |rows| {
+        let mut answered = false;
+        let mut out = Vec::new();
+        for m in rows.iter().rev() {
+            if m.queued {
+                out.push((m.clone(), answered));
+            }
+            answered |= m.role == Role::Assistant && m.peer.is_none();
+        }
+        out.reverse();
+        out
+    })
+}
+
 /// The chat's last `n` rows.
 pub fn last_rows(agent: &str, n: usize) -> Vec<ChatMessage> {
     store::with_rows(agent, |rows| rows[rows.len().saturating_sub(n)..].to_vec())
@@ -900,43 +1096,91 @@ pub fn summary(agent: &str, en: bool) -> Summary {
 }
 
 fn summarize(rows: &[ChatMessage], rev: u64, en: bool, now: u64) -> Summary {
-    let mut out = Summary { rev, en, until: u64::MAX, ..Summary::default() };
-    let mut card: Option<&ChoiceCard> = None;
-    for m in rows {
+    let mut fold = SummaryFold::new(now);
+    rows.iter().for_each(|m| fold.row(m));
+    let preview = preview_from_end(
+        rows.len(),
+        |i| rows[i].ts,
+        |i| preview_line(&rows[i], i.checked_sub(1).map(|j| &rows[j]), en),
+    );
+    fold.summary(rev, en, preview)
+}
+
+/// What a summary takes from a chat's rows in order, one row at a time: when
+/// it last got news, and the card waiting on the user. `summarize` folds the
+/// rows in memory, and a boot's pass over a chat file folds its lines
+/// (`scan`), so the two cannot come to different summaries.
+struct SummaryFold {
+    now: u64,
+    last_ts: u64,
+    /// The newest card waiting on the user, by what it is called.
+    card: Option<Option<String>>,
+    /// When the first card put off comes back.
+    until: u64,
+}
+
+impl SummaryFold {
+    fn new(now: u64) -> Self {
+        Self { now, last_ts: 0, card: None, until: u64::MAX }
+    }
+
+    fn row(&mut self, m: &ChatMessage) {
         if is_news(m) {
-            out.last_ts = out.last_ts.max(m.ts);
+            self.last_ts = self.last_ts.max(m.ts);
         }
-        let Some(c) = m.choice.as_ref() else { continue };
+        let Some(c) = m.choice.as_ref() else { return };
         if c.state == ChoiceState::Pending && c.handed_to.is_none() {
             match c.snoozed_until {
-                Some(t) if t > now => out.until = out.until.min(t),
-                _ => card = Some(c),
+                Some(t) if t > self.now => self.until = self.until.min(t),
+                _ => self.card = Some(card_label(c)),
             }
         }
     }
-    out.asking = card.is_some();
-    out.ask_title = card.and_then(card_label).map(|label| {
-        if label.chars().count() > 120 {
-            label.chars().take(119).collect::<String>() + "…"
-        } else {
-            label
-        }
-    });
-    // The newest row by time the thread quotes, the later one on a tie. From
-    // the end, a row no newer than the one found cannot win, so only the few
-    // rows written out of order are looked at closely.
-    let mut best: Option<u64> = None;
-    for (i, msg) in rows.iter().enumerate().rev() {
-        if best.is_some_and(|ts| msg.ts <= ts) {
-            continue;
-        }
-        let prev = i.checked_sub(1).map(|j| &rows[j]);
-        if let Some(line) = preview_line(msg, prev, en) {
-            best = Some(msg.ts);
-            out.preview = Some(line);
+
+    /// The summary of the rows folded, quoting `preview` (`preview_from_end`).
+    fn summary(&self, rev: u64, en: bool, preview: Option<String>) -> Summary {
+        Summary {
+            preview,
+            last_ts: self.last_ts,
+            asking: self.card.is_some(),
+            ask_title: self.card.clone().flatten().map(|label| {
+                if label.chars().count() > 120 {
+                    label.chars().take(119).collect::<String>() + "…"
+                } else {
+                    label
+                }
+            }),
+            rev,
+            en,
+            until: self.until,
         }
     }
-    out
+}
+
+/// What the channel list quotes of `n` rows: the newest row by time the
+/// thread quotes, the later one on a tie. `ts_at(i)` is row `i`'s time, and
+/// `quote_at(i)` what the list can quote of it (`preview_line`). From the
+/// end, a row no newer than the one found cannot win, so only the few rows
+/// written out of order are looked at closely: a pass over a file reads
+/// those rows again, and no others.
+fn preview_from_end(
+    n: usize,
+    ts_at: impl Fn(usize) -> u64,
+    mut quote_at: impl FnMut(usize) -> Option<String>,
+) -> Option<String> {
+    let mut best: Option<u64> = None;
+    let mut preview = None;
+    for i in (0..n).rev() {
+        let ts = ts_at(i);
+        if best.is_some_and(|best| ts <= best) {
+            continue;
+        }
+        if let Some(line) = quote_at(i) {
+            best = Some(ts);
+            preview = Some(line);
+        }
+    }
+    preview
 }
 
 /// The bot's last message in its own chat, as words: a balloon the thread
@@ -2221,6 +2465,11 @@ pub fn held_choices() -> Vec<(String, String)> {
 
 /// `agent`'s question cards that nobody has answered, oldest first.
 pub fn pending_choices(agent: &str) -> Vec<ChoiceCard> {
+    // A parked chat has no card waiting (it would not have parked): its file
+    // is not read. A boot asks this of every bot.
+    if store::is_parked(agent) {
+        return Vec::new();
+    }
     messages(agent)
         .into_iter()
         .filter_map(|m| m.choice)
@@ -2262,6 +2511,10 @@ pub fn close_choice_by_bot(agent: &str, choice_id: &str, reason: &str) -> Option
 }
 
 pub fn close_pending_choices(agent: &str) -> Vec<String> {
+    // A parked chat has no card waiting (it would not have parked).
+    if store::is_parked(agent) {
+        return Vec::new();
+    }
     let ids: Vec<String> = messages(agent)
         .into_iter()
         .filter_map(|m| {
@@ -6444,6 +6697,825 @@ mod tests {
         });
     }
 
+    // A boot parks a chat with nothing waiting in it from one pass over its
+    // file, its rows never read in (`restore_agent`).
+
+    /// `key`'s chat as a daemon that starts again finds it: saved, gone from
+    /// memory, and restored from its file.
+    fn restart(key: &str) -> Restored {
+        flush();
+        store::forget(key);
+        restore_agent(key)
+    }
+
+    /// The rows a chat restored as `key` was given, and the rev its first
+    /// page names.
+    fn restored_rows(key: &str) -> (Vec<serde_json::Value>, String) {
+        let page = page_of(key, None);
+        (as_json(&page.messages), page.rev)
+    }
+
+    /// The waiting kinds a scan looks for, and the ones it does not.
+    const RESTING_PICKS: [usize; 12] = [0, 1, 2, 3, 4, 5, 7, 9, 10, 16, 17, 19];
+    const WAITING_PICKS: [usize; 8] = [6, 8, 11, 12, 13, 14, 15, 18];
+
+    /// Row `i` of a made-up chat at `ts`, of the kind `pick` names: each kind
+    /// a summary weighs, and each kind of row that waits on the user.
+    fn made_up_row(i: usize, pick: usize, ts: u64, now: u64) -> ChatMessage {
+        let mut m: ChatMessage = serde_json::from_value(serde_json::json!({
+            "id": format!("r{i}"), "role": "assistant", "from": "bot", "text": format!("답 {i}"), "ts": ts,
+        }))
+        .unwrap();
+        let card = |state: ChoiceState| {
+            let mut card = a_card(&format!("질문 {i}?"));
+            // Ids come again: a chat's card ids are kept once each.
+            card.id = format!("card-{}", i % 7);
+            card.state = state;
+            card
+        };
+        let tool = |m: &mut ChatMessage| {
+            m.role = Role::System;
+            m.from = "Bash".into();
+            m.kind = Some(MessageKind::Tool);
+            m.text = "ls".into();
+        };
+        let user = |m: &mut ChatMessage| {
+            m.role = Role::User;
+            m.from = "user".into();
+            m.text = format!("사용자 말 {i}");
+        };
+        match pick {
+            0 => user(&mut m),
+            1 => m.text = format!("첫 문단 {i}\n\n둘째 문단 {i}"),
+            2 => m.text = "{\"raw\": 1, \"list\": [1, 2]}".into(),
+            3 => m.text = format!("정리했어요 {i}\n\n{{\n  \"a\": 1\n}}"),
+            4 => tool(&mut m),
+            5 => m.peer = Some("bot-x".into()),
+            6 => {
+                user(&mut m);
+                m.queued = true;
+            }
+            7 => {
+                user(&mut m);
+                m.answer = true;
+                m.text = "A".into();
+            }
+            8 => m.choice = Some(card(ChoiceState::Pending)),
+            9 => m.choice = Some(card(ChoiceState::Closed)),
+            10 => m.choice = Some(card(ChoiceState::Answered)),
+            11 => {
+                let mut c = card(ChoiceState::Pending);
+                c.snoozed_until = Some(now + 3_600_000);
+                m.choice = Some(c);
+            }
+            12 => {
+                let mut c = card(ChoiceState::Pending);
+                c.snoozed_until = Some(1_000);
+                m.choice = Some(c);
+            }
+            13 => {
+                let mut c = card(ChoiceState::Pending);
+                c.handed_to = Some("bot-y".into());
+                m.choice = Some(c);
+            }
+            14 => {
+                let mut c = card(ChoiceState::Answered);
+                c.delivery = Some(crate::protocol::AnswerDelivery::Held);
+                m.choice = Some(c);
+            }
+            15 => {
+                tool(&mut m);
+                m.approval = Some(ApprovalState::Pending);
+            }
+            16 => {
+                m.role = Role::System;
+                m.from = "crew".into();
+                m.kind = Some(MessageKind::Received);
+            }
+            17 => {
+                m.role = Role::System;
+                m.from = "sub:helper".into();
+                m.kind = Some(MessageKind::Received);
+            }
+            18 => m.secret = Some(a_secret_card()),
+            _ => {
+                m.role = Role::System;
+                m.from = "crew".into();
+            }
+        }
+        m
+    }
+
+    /// A boot's pass over a file sums its rows up exactly as the rows in
+    /// memory are summed up (`summarize`), in both languages: over made-up
+    /// chats with rows out of order by time and at the same time, cards in
+    /// every state (waiting, closed, put off and back, handed, held), tool,
+    /// side-chat, queued and answer rows, replies that are raw JSON or end in
+    /// it, replies of several balloons, and lines that are not rows between
+    /// them. It counts the rows, keeps every card id once, and says whether a
+    /// row waits on the user.
+    #[test]
+    fn a_scanned_summary_is_the_summary_of_the_rows() {
+        crate::paths::testing::with_home("scan-summary", || {
+            let dir = paths::home_dir().join("scans");
+            fs::create_dir_all(&dir).unwrap();
+            let now = now_ms();
+            let mut seed = 0x2545_f491_4f6c_dd1du64;
+            let mut next = move |n: usize| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                (seed % n as u64) as usize
+            };
+            let (mut resting, mut waiting, mut quoted) = (0, 0, 0);
+            for c in 0..300 {
+                let only_resting = c % 2 == 0;
+                let n = next(40);
+                let mut ts = 5_000u64;
+                let mut out = Vec::new();
+                for i in 0..n {
+                    ts = match next(6) {
+                        0 => ts,                            // the same time
+                        1 => ts.saturating_sub(next(50) as u64), // written out of order
+                        _ => ts + 1 + next(20) as u64,
+                    };
+                    let pick = if only_resting {
+                        RESTING_PICKS[next(RESTING_PICKS.len())]
+                    } else {
+                        next(20)
+                    };
+                    out.extend_from_slice(serde_json::to_string(&made_up_row(i, pick, ts, now)).unwrap().as_bytes());
+                    out.push(b'\n');
+                    match next(12) {
+                        0 => out.extend_from_slice(b"\n"),
+                        1 => out.extend_from_slice(b"not a row\n"),
+                        _ => {}
+                    }
+                }
+                if next(5) == 0 {
+                    out.extend_from_slice(b"{\"id\":\"cut\",\"role\":\"user\",\"te");
+                }
+                let path = dir.join(format!("{c}.jsonl"));
+                fs::write(&path, &out).unwrap();
+
+                let file = fs::File::open(&path).unwrap();
+                let stamp = file.metadata().ok().as_ref().and_then(Stamp::of);
+                let scan = scan_file(&path, &file, stamp).unwrap();
+                let (rows, _) = parse_rows(&out);
+                for en in [false, true] {
+                    assert_eq!(scan.summary[usize::from(en)], summarize(&rows, scan.rev, en, now), "chat {c}, en {en}");
+                }
+                let mut ids: Vec<String> = rows.iter().filter_map(|m| m.choice.as_ref().map(|c| c.id.clone())).collect();
+                ids.sort_unstable();
+                ids.dedup();
+                assert_eq!(scan.card_ids, ids, "chat {c}");
+                assert_eq!(scan.rows, rows.len(), "chat {c}");
+                assert_eq!(scan.waits, rows.iter().any(waits_on_user_row), "chat {c}");
+                assert_eq!(scan.stamp, stamp, "chat {c}");
+                if scan.waits {
+                    waiting += 1;
+                } else {
+                    resting += 1;
+                }
+                quoted += usize::from(scan.summary[0].preview.is_some());
+            }
+            assert!(resting > 100 && waiting > 100, "{resting} resting, {waiting} waiting");
+            assert!(quoted > 150, "only {quoted} quoted anything");
+        });
+    }
+
+    /// A boot's pass counts the rows a read-in finds, whatever lines are not
+    /// rows: so the read-in of a chat parked at boot takes back the rev it
+    /// was given, and a window's next poll is `unchanged`.
+    #[test]
+    fn a_scan_counts_the_rows_a_read_in_finds() {
+        crate::paths::testing::with_home("scan-count", || {
+            let a = row_line("a", "첫 줄");
+            let b = row_line("b", "둘째 줄");
+            let long = row_line("long", &"긴 줄 ".repeat(400_000));
+            let cases: Vec<(&str, Vec<u8>)> = vec![
+                ("only a newline", b"\n".to_vec()),
+                ("whole", format!("{a}\n{b}\n").into_bytes()),
+                ("half a last line", format!("{a}\n{b}\n{{\"id\":\"cut\",\"role\":\"user\",\"te").into_bytes()),
+                ("no last newline", format!("{a}\n{b}").into_bytes()),
+                ("blank lines", format!("\n\n{a}\n   \n\t\n{b}\n\n").into_bytes()),
+                ("not JSON", format!("{a}\nnot a row\n{{\"id\":7}}\n{b}\n").into_bytes()),
+                ("not UTF-8", [format!("{a}\n").as_bytes(), b"{\"id\":\"x\xff\"}\n", format!("{b}\n").as_bytes()].concat()),
+                ("CRLF", format!("{a}\r\n{b}\r\n").into_bytes()),
+                ("a 3 MB line", format!("{a}\n{long}\n{b}\n").into_bytes()),
+            ];
+            fs::create_dir_all(paths::transcripts_dir()).unwrap();
+            for (name, bytes) in cases {
+                let key = unique("scancount");
+                let path = paths::transcript_path(&key);
+                fs::write(&path, &bytes).unwrap();
+                let read = read_held(&disk(), &path, None).unwrap();
+                let Scanned::Resting(scan) = scan(&disk(), &path).unwrap() else {
+                    panic!("{name}: a resting chat was read in");
+                };
+                assert_eq!(scan.rows, read.rows.len(), "{name}");
+
+                assert_eq!(restore_agent(&key), Restored::Parked, "{name}");
+                let page = page_of(&key, None);
+                assert_eq!(as_json(&page.messages), as_json(&read.rows), "{name}");
+                assert_eq!(slot_of(&key), LOADED, "{name}");
+                assert_eq!(store::reloads_of(&key), 1, "{name}");
+                assert!(page_of(&key, Some(&page.rev)).unchanged, "{name}: the rev was not taken back");
+                assert_eq!(fs::read(&path).unwrap(), bytes, "{name}: the file changed");
+                drop_agent(&key);
+            }
+        });
+    }
+
+    /// A chat with nothing waiting in it is parked at restore from one pass
+    /// over its file, a line at a time: never read in, no file read whole.
+    /// The roster reads it in both languages as it would the chat in memory.
+    #[test]
+    fn a_resting_chat_is_parked_at_restore_without_being_read_in() {
+        crate::paths::testing::with_home("restore-rest", || {
+            let key = unique("restorerest");
+            push_user(&key, "user", "안녕");
+            begin_turn(&key);
+            on_assistant_delta(&key, "살펴볼게요.\n\n다 됐어요.");
+            push_tool(&key, Some("c1"), "Bash", "ls");
+            end_turn(&key);
+            let card = attach_choice(&key, None, a_card("어느 쪽?"));
+            let card_id = card.choice.as_ref().unwrap().id.clone();
+            resolve_choice(&key, &card_id, &[vec!["A".into()]], &[], &[], false);
+            cancel_expect(&key);
+            let (ko, en) = (summary(&key, false), summary(&key, true));
+            let rows = as_json(&messages(&key));
+            assert!(ko.preview.is_some() && ko.last_ts > 0);
+
+            reads_since();
+            assert_eq!(restart(&key), Restored::Parked);
+            assert_eq!(reads_since().0, 0, "the file was read whole");
+            assert_eq!(slot_of(&key), PARKED);
+            assert_eq!(store::reloads_of(&key), 0);
+            assert_eq!(summary(&key, false).preview, ko.preview);
+            assert_eq!(summary(&key, true).preview, en.preview);
+            assert_eq!(last_ts(&key), ko.last_ts);
+            assert!(!has_pending_choice(&key));
+            assert_eq!(pending_card_label(&key), None);
+            assert!(pending_choices(&key).is_empty());
+            assert!(queued_rows(&key).is_empty());
+            assert_eq!(slot_of(&key), PARKED, "a question about it read it in");
+            assert_eq!(store::reloads_of(&key), 0);
+
+            assert_eq!(as_json(&messages(&key)), rows);
+            assert_eq!(slot_of(&key), PARKED, "a look read it in");
+            drop_agent(&key);
+        });
+    }
+
+    /// A chat with any row that waits on the user or the bot is read in at
+    /// restore, one case for each kind: a line to send, a card waiting, put
+    /// off or handed on, an answer held back, an approval and a secret card
+    /// waiting. The lookups that find those go over chats in memory only.
+    #[test]
+    fn a_chat_with_something_waiting_is_loaded_at_restore() {
+        crate::paths::testing::with_home("restore-waiting", || {
+            let now = now_ms();
+            for pick in WAITING_PICKS {
+                let key = unique("restorewaiting");
+                let rows: Vec<ChatMessage> = (0..5).map(|i| made_up_row(i, RESTING_PICKS[i], 1_000 + i as u64, now)).collect();
+                let mut rows = rows;
+                rows.push(made_up_row(5, pick, 2_000, now));
+                assert!(waits_on_user_row(&rows[5]), "pick {pick}");
+                let text: String = rows.iter().map(|m| serde_json::to_string(m).unwrap() + "\n").collect();
+                fs::create_dir_all(paths::transcripts_dir()).unwrap();
+                fs::write(paths::transcript_path(&key), &text).unwrap();
+                assert_eq!(restore_agent(&key), Restored::Loaded, "pick {pick}");
+                assert_eq!(slot_of(&key), LOADED, "pick {pick}");
+                assert_eq!(as_json(&messages(&key)), as_json(&rows), "pick {pick}");
+                assert_eq!(park(&key, Duration::ZERO), Err(Busy::Waiting), "pick {pick}");
+                drop_agent(&key);
+            }
+        });
+    }
+
+    /// A chat parked at restore reads back in with the rev it was given: a
+    /// window's second page is `unchanged`, and so is one after the chat
+    /// parks and reads in again.
+    #[test]
+    fn a_restored_chat_reads_back_in_with_the_rev_it_was_given() {
+        crate::paths::testing::with_home("restore-rev", || {
+            let (key, _) = resting_chat("restorerev", 4);
+            assert_eq!(restart(&key), Restored::Parked);
+            let (rows, rev) = restored_rows(&key);
+            assert_eq!(rows.len(), 4);
+            assert!(page_of(&key, Some(&rev)).unchanged);
+            assert!(page_of(&key, Some(&rev)).unchanged);
+            park_now(&key);
+            assert!(page_of(&key, Some(&rev)).unchanged, "a park lost the rev");
+            assert_eq!(store::reloads_of(&key), 2);
+            // A daemon that starts again gives it another.
+            assert_eq!(restart(&key), Restored::Parked);
+            let again = page_of(&key, Some(&rev));
+            assert!(!again.unchanged);
+            assert_eq!(as_json(&again.messages), rows);
+            drop_agent(&key);
+        });
+    }
+
+    /// A row added to a chat parked at restore goes after the rows in its
+    /// file, by every way in: read in first, the new row is a tail save, and
+    /// the file is the same file with one more line.
+    #[test]
+    fn a_row_for_a_restored_chat_goes_after_its_file() {
+        crate::paths::testing::with_home("restore-add", || {
+            for (what, add) in row_adds() {
+                let (key, _) = resting_chat("restoreadd", 3);
+                assert_eq!(restart(&key), Restored::Parked, "{what}");
+                let before = file_lines(&key);
+                let file = inode(&key);
+                add(&key);
+                assert_eq!(slot_of(&key), LOADED, "{what}");
+                assert_eq!(messages(&key).len(), 4, "{what}: the chat in memory");
+                flush();
+                let after = file_lines(&key);
+                assert_eq!(after.len(), 4, "{what}: {after:?}");
+                assert_eq!(after[..3], before[..], "{what}: the rows on disk changed");
+                assert_eq!(inode(&key), file, "{what}: the file was written whole");
+                drop_agent(&key);
+            }
+            // A copy's rows go first, above the ones in the file.
+            let src = unique("restore-src");
+            push_user(&src, "user", "원본 줄");
+            let (dst, _) = resting_chat("restoreadd", 3);
+            assert_eq!(restart(&dst), Restored::Parked);
+            let before = file_lines(&dst);
+            copy_chat(&src, &dst);
+            flush();
+            let after = file_lines(&dst);
+            assert_eq!(after.len(), 4, "copy_chat: {after:?}");
+            assert_eq!(after[1..], before[..], "copy_chat: the rows on disk changed");
+            drop_agent(&src);
+            drop_agent(&dst);
+        });
+    }
+
+    /// A change to a row of a chat parked at restore lands, in memory and in
+    /// its file, and the chat is the same after the next restart.
+    #[test]
+    fn a_change_to_a_restored_chat_lands() {
+        crate::paths::testing::with_home("restore-change", || {
+            let key = unique("restorechange");
+            let text = push_user(&key, "user", "원래").id;
+            let kind = push_system(&key, "crew", "원래", None).id;
+            let gone = push_user(&key, "user", "지울 줄").id;
+            let queued = push_user(&key, "user", "기다림").id;
+            let tool = push_tool(&key, None, "Bash", "ls").id;
+            let card = attach_choice(&key, None, a_card("하나?"));
+            let card_id = card.choice.as_ref().unwrap().id.clone();
+            resolve_choice(&key, &card_id, &[], &[], &[], true);
+            let event = push_secret_event(&key, a_secret_event()).id;
+            cancel_expect(&key);
+            let mut retitled = choice_by_message(&key, &card.id).unwrap().choice.unwrap();
+            retitled.title = Some("다시 붙인 제목".into());
+
+            let changes: Vec<(&str, Box<dyn Fn()>)> = vec![
+                ("set_text", Box::new(|| set_text(&key, &text, "고친 말"))),
+                ("set_kind_text", Box::new(|| set_kind_text(&key, &kind, MessageKind::Compact, "접음"))),
+                ("remove_row", Box::new(|| remove_row(&key, &gone))),
+                ("set_choice", Box::new(|| set_choice(&key, &card.id, retitled.clone()))),
+                ("resolve_choice", Box::new(|| {
+                    assert!(resolve_choice(&key, &card_id, &[], &[], &[], true).is_some());
+                })),
+                ("update_secret_event", Box::new(|| {
+                    assert!(update_secret_event(&key, &event, |ev| ev.kind = "used".into()));
+                })),
+                ("set_approval", Box::new(|| set_approval(&key, &tool, ApprovalState::Denied))),
+                // Last: a line waits now, and the chat is read in at restore.
+                ("set_queued", Box::new(|| set_queued(&key, &queued, true))),
+            ];
+            for (what, change) in &changes {
+                assert_eq!(restart(&key), Restored::Parked, "{what}");
+                change();
+                assert_eq!(slot_of(&key), LOADED, "{what}");
+            }
+            flush();
+            let held = as_json(&messages(&key));
+            assert_eq!(held, as_json(&read_rows(&paths::transcript_path(&key)).0));
+            assert_eq!(restart(&key), Restored::Loaded, "a line waits in it");
+            assert_eq!(as_json(&messages(&key)), held);
+            let rows = messages(&key);
+            let row = |id: &str| rows.iter().find(|m| m.id == id).cloned();
+            assert_eq!(row(&text).unwrap().text, "고친 말");
+            let k = row(&kind).unwrap();
+            assert_eq!((k.kind, k.text.as_str()), (Some(MessageKind::Compact), "접음"));
+            assert!(row(&gone).is_none());
+            assert!(row(&queued).unwrap().queued);
+            assert_eq!(row(&tool).unwrap().approval, Some(ApprovalState::Denied));
+            assert_eq!(row(&card.id).unwrap().choice.unwrap().title.as_deref(), Some("다시 붙인 제목"));
+            assert_eq!(row(&event).unwrap().secret_event.unwrap().kind, "used");
+            drop_agent(&key);
+        });
+    }
+
+    /// Restored, written to, saved and restored again, a chat is the same:
+    /// every row, and the page a window is given.
+    #[test]
+    fn a_restored_chat_reads_back_the_same_after_a_restart() {
+        crate::paths::testing::with_home("restore-again", || {
+            let (key, ids) = resting_chat("restoreagain", 30);
+            let writes: Vec<(&str, Box<dyn Fn()>)> = vec![
+                ("a new row", Box::new(|| {
+                    push_notice(&key, "user", "새 줄", None);
+                })),
+                ("a row near the end", Box::new(|| set_text(&key, &ids[28], &"끝 줄을 바꿈 ".repeat(20)))),
+                ("a row far up", Box::new(|| set_text(&key, &ids[2], &"길게 ".repeat(50)))),
+                ("a row out", Box::new(|| remove_row(&key, &ids[10]))),
+                ("a turn", Box::new(|| {
+                    begin_turn(&key);
+                    on_assistant_delta(&key, "답이에요");
+                    end_turn(&key);
+                })),
+            ];
+            for (what, write) in &writes {
+                assert_eq!(restart(&key), Restored::Parked, "{what}");
+                write();
+                flush();
+                let held = as_json(&messages(&key));
+                let page = page_of(&key, None);
+                assert_eq!(restart(&key), Restored::Parked, "{what}");
+                assert_eq!(as_json(&messages(&key)), held, "{what}");
+                let back = page_of(&key, None);
+                assert_eq!(as_json(&back.messages), as_json(&page.messages), "{what}");
+                assert_eq!((back.start, back.total), (page.start, page.total), "{what}");
+                saved_matches(&key);
+            }
+            drop_agent(&key);
+        });
+    }
+
+    /// A tail save the last daemon did not finish is finished by the restore
+    /// before its pass: the chat parks with the rows the save meant to leave,
+    /// and the `.redo` is gone. One that was itself cut short is dropped, and
+    /// the file is parked as it is.
+    #[test]
+    fn a_restore_finishes_a_cut_tail_save_first() {
+        crate::paths::testing::with_home("restore-redo", || {
+            let (key, ids) = resting_chat("restoreredo", 30);
+            let path = paths::transcript_path(&key);
+            let redo = redo_path(&path);
+            unload_agent(&key);
+            let (original, log, at, out) = cut_save(&key, 28, "되살린 줄");
+            let cases: [(&str, Vec<u8>); 3] = [
+                ("cut", original[..at].to_vec()),
+                ("half", [&original[..at], &out.as_bytes()[..out.len() / 2]].concat()),
+                ("done", [&original[..at], out.as_bytes()].concat()),
+            ];
+            for (name, file) in cases {
+                store::forget(&key);
+                fs::write(&path, &file).unwrap();
+                fs::write(&redo, &log).unwrap();
+                assert_eq!(restore_agent(&key), Restored::Parked, "{name}");
+                assert!(!redo.exists(), "{name}: the .redo stayed");
+                assert_eq!(slot_of(&key), PARKED, "{name}");
+                let back = messages(&key);
+                assert_eq!(back.iter().map(|m| m.id.clone()).collect::<Vec<_>>(), ids, "{name}");
+                assert_eq!(back[28].text, "되살린 줄", "{name}");
+                let (rows, rev) = restored_rows(&key);
+                assert_eq!(rows.len(), 30, "{name}");
+                assert!(page_of(&key, Some(&rev)).unchanged, "{name}");
+                saved_matches(&key);
+                assert_eq!(read_rows(&path).0[28].text, "되살린 줄", "{name}");
+                // As it was before the next case.
+                set_text(&key, &ids[28], "줄 28");
+                flush();
+            }
+            // A .redo cut short itself is dropped: the file is as it was.
+            store::forget(&key);
+            let intact = fs::read(&path).unwrap();
+            let (_, log, _, _) = cut_save(&key, 28, "되살린 줄");
+            fs::write(&redo, &log[..log.len() - 5]).unwrap();
+            assert_eq!(restore_agent(&key), Restored::Parked);
+            assert_eq!(fs::read(&path).unwrap(), intact);
+            assert!(!redo.exists());
+            assert_eq!(messages(&key).len(), 30);
+            drop_agent(&key);
+        });
+    }
+
+    /// A `.redo` the restore finds for another file (one written whole since)
+    /// is dropped, not put over the file, and the chat parks as the file is.
+    #[test]
+    fn a_restore_drops_a_redo_for_another_file() {
+        crate::paths::testing::with_home("restore-redo-old", || {
+            let (key, ids) = resting_chat("restoreredoold", 30);
+            let path = paths::transcript_path(&key);
+            let (rows, layout) = read_rows(&path);
+            let mut changed = rows.clone();
+            changed[28].queued = true;
+            let (old_log, _) = tail_log(&path, layout.starts[28], &changed[28..]);
+            // A whole save moves every row after the first, to a new file.
+            set_text(&key, &ids[0], &"길게 ".repeat(40));
+            flush();
+            let file = fs::read(&path).unwrap();
+            fs::write(redo_path(&path), &old_log).unwrap();
+            assert_eq!(restart(&key), Restored::Parked);
+            assert_eq!(fs::read(&path).unwrap(), file, "an old .redo changed the file");
+            assert!(!redo_path(&path).exists());
+            let back = messages(&key);
+            assert_eq!(back.len(), 30);
+            assert!(back.iter().all(|m| !m.queued));
+            drop_agent(&key);
+        });
+    }
+
+    /// A cut save the restore cannot finish is read in from the `.redo`, and
+    /// written whole by the next save, which takes the `.redo` away. One it
+    /// cannot finish, nor read the file to hand on, is read in empty and
+    /// never saved, the `.redo` and the cut file kept for the next try. One
+    /// whose `.redo` cannot be removed is read in, never parked with it
+    /// beside its file.
+    #[test]
+    fn a_restore_that_cannot_finish_a_save_loads_it_and_writes_it_whole() {
+        crate::paths::testing::with_home("restore-redo-fails", || {
+            let (key, ids) = resting_chat("restoreredofails", 10);
+            let path = paths::transcript_path(&key);
+            let redo = redo_path(&path);
+            unload_agent(&key);
+            // The file cut where a save of row 8 was cut short, and its
+            // `.redo`, named for the file as it is now: the file before the
+            // cut, the `.redo`, and where the cut is.
+            let cut = || {
+                let (original, log, at, _) = cut_save(&key, 8, "되살린 줄");
+                store::forget(&key);
+                fs::write(&path, &original[..at]).unwrap();
+                fs::write(&redo, &log).unwrap();
+                (original, log, at)
+            };
+            let finished = |what: &str| {
+                let back = messages(&key);
+                assert_eq!(back.iter().map(|m| m.id.clone()).collect::<Vec<_>>(), ids, "{what}");
+                assert_eq!(back[8].text, "되살린 줄", "{what}");
+            };
+
+            // Not finished: read in from the `.redo`, and written whole.
+            cut();
+            {
+                let _fail = fail_saves(&path);
+                assert_eq!(restore_agent(&key), Restored::Loaded);
+            }
+            assert_eq!(slot_of(&key), LOADED);
+            assert!(is_dirty(&key), "a chat its file is behind is not saved");
+            assert!(redo.exists());
+            finished("not finished");
+            let file = inode(&key);
+            flush();
+            assert!(!redo.exists(), "the whole save left the .redo");
+            assert_ne!(inode(&key), file, "not written whole");
+            saved_matches(&key);
+            finished("written whole");
+
+            // Neither finished nor handed on: empty, never saved, all kept.
+            for (name, kind) in [("an error", 0), ("not found", 1)] {
+                let (original, log, at) = cut();
+                {
+                    let _fail = (fail_saves(&path), seam("head-fails", &path, kind));
+                    assert_eq!(restore_agent(&key), Restored::Unread, "{name}");
+                }
+                assert!(messages(&key).is_empty(), "{name}: the cut file was read as the chat");
+                push_notice(&key, "user", "그 뒤 새 줄", None);
+                flush();
+                assert_eq!(fs::read(&redo).ok().as_ref(), Some(&log), "{name}: the .redo was written over");
+                assert_eq!(fs::read(&path).unwrap(), &original[..at], "{name}: the file was written");
+                store::forget(&key);
+                assert_eq!(restore_agent(&key), Restored::Parked, "{name}");
+                finished(name);
+                assert!(!redo.exists(), "{name}");
+            }
+
+            // Finished, and its `.redo` cannot be removed: read in.
+            cut();
+            {
+                let _stays = seam("redo-stays", &path, 0);
+                assert_eq!(restore_agent(&key), Restored::Loaded);
+                assert!(redo.exists());
+            }
+            assert_eq!(slot_of(&key), LOADED);
+            finished("its .redo stays");
+            assert_eq!(park(&key, Duration::ZERO), Err(Busy::Unsettled));
+            drop_agent(&key);
+        });
+    }
+
+    /// A chat whose file cannot be read at restore (no permission, or a read
+    /// that fails part way) is read in empty and never saved over its file;
+    /// once the file reads, the next restore parks it whole.
+    #[cfg(unix)]
+    #[test]
+    fn a_restore_of_a_file_it_cannot_read_never_saves_over_it() {
+        use std::os::unix::fs::PermissionsExt;
+        crate::paths::testing::with_home("restore-unread", || {
+            let (key, ids) = resting_chat("restoreunread", 3);
+            let path = paths::transcript_path(&key);
+            let before = fs::read(&path).unwrap();
+            let mode = |m| fs::set_permissions(&path, fs::Permissions::from_mode(m)).unwrap();
+            store::forget(&key);
+            mode(0o000);
+            if fs::read(&path).is_ok() {
+                // Root reads anything: nothing to show.
+                mode(0o644);
+                drop_agent(&key);
+                return;
+            }
+            assert_eq!(restore_agent(&key), Restored::Unread);
+            assert_eq!(slot_of(&key), LOADED);
+            push_user(&key, "user", "못 들어간 줄");
+            flush();
+            mode(0o644);
+            assert_eq!(fs::read(&path).unwrap(), before, "the file changed");
+
+            // A read that fails part way through.
+            store::forget(&key);
+            {
+                let _fails = seam("read-fails", &path, 10);
+                assert_eq!(restore_agent(&key), Restored::Unread);
+            }
+            push_user(&key, "user", "못 들어간 줄");
+            flush();
+            assert_eq!(fs::read(&path).unwrap(), before, "the file changed");
+
+            store::forget(&key);
+            assert_eq!(restore_agent(&key), Restored::Parked);
+            assert_eq!(messages(&key).iter().map(|m| m.id.clone()).collect::<Vec<_>>(), ids);
+            drop_agent(&key);
+        });
+    }
+
+    /// A key with no file is restored as an empty chat in memory, written
+    /// whole by its first save.
+    #[test]
+    fn a_restore_with_no_file_gives_an_empty_chat_written_whole() {
+        crate::paths::testing::with_home("restore-none", || {
+            let key = unique("restorenone");
+            assert_eq!(restore_agent(&key), Restored::Empty);
+            assert_eq!(slot_of(&key), LOADED);
+            assert!(messages(&key).is_empty());
+            assert!(!paths::transcript_path(&key).exists());
+            push_user(&key, "user", "첫 줄");
+            flush();
+            assert_eq!(file_lines(&key).len(), 1);
+            drop_agent(&key);
+        });
+    }
+
+    /// A restore of a chat in memory already reads it again, as a load does,
+    /// after what memory has not saved yet is written; a parked one keeps its
+    /// turn count.
+    #[test]
+    fn a_restore_leaves_a_loaded_chat_to_load() {
+        crate::paths::testing::with_home("restore-loaded", || {
+            let (key, _) = resting_chat("restoreloaded", 3);
+            push_user(&key, "user", "아직 저장 안 된 줄");
+            cancel_expect(&key);
+            assert!(is_dirty(&key));
+            assert_eq!(restore_agent(&key), Restored::Loaded);
+            assert_eq!(slot_of(&key), LOADED);
+            assert_eq!(messages(&key).len(), 4);
+            assert_eq!(file_lines(&key).len(), 4, "what memory had was not saved first");
+
+            begin_turn(&key);
+            end_turn(&key);
+            let gen = store::with_resident(&key, |c| c.turn_gen).unwrap();
+            park_now(&key);
+            assert_eq!(restore_agent(&key), Restored::Loaded);
+            assert_eq!(slot_of(&key), LOADED);
+            assert_eq!(store::with_resident(&key, |c| c.turn_gen), Some(gen));
+            drop_agent(&key);
+        });
+    }
+
+    /// A card in a chat parked at restore is found by its id, and answered
+    /// where it is: the asker's chat is read in for it, and no other.
+    #[test]
+    fn a_card_in_a_restored_chat_is_found_without_loading_it() {
+        crate::paths::testing::with_home("restore-card", || {
+            let asker = unique("restoreasker");
+            push_user(&asker, "user", "물어봐 줘");
+            let card = attach_choice(&asker, None, a_card("어느 쪽?"));
+            let id = card.choice.as_ref().unwrap().id.clone();
+            resolve_choice(&asker, &id, &[vec!["A".into()]], &[], &[], false);
+            cancel_expect(&asker);
+            let (other, _) = resting_chat("restoreother", 2);
+            for key in [&asker, &other] {
+                assert_eq!(restart(key), Restored::Parked);
+            }
+
+            let (key, row, found) = choice_by_id(&id).expect("the card was not found");
+            assert_eq!((key.as_str(), row.as_str()), (asker.as_str(), card.id.as_str()));
+            assert_eq!(found.state, ChoiceState::Answered);
+            assert_eq!(slot_of(&asker), PARKED);
+
+            let closed = resolve_choice(&asker, &id, &[], &[], &[], true).expect("not answered");
+            assert_eq!(closed.state, ChoiceState::Closed);
+            assert_eq!(slot_of(&asker), LOADED);
+            assert_eq!(slot_of(&other), PARKED, "a chat without the card was read in");
+            flush();
+            let state = read_rows(&paths::transcript_path(&asker))
+                .0
+                .into_iter()
+                .find_map(|m| m.choice.filter(|c| c.id == id))
+                .map(|c| c.state);
+            assert_eq!(state, Some(ChoiceState::Closed));
+            for key in [&asker, &other] {
+                drop_agent(key);
+            }
+        });
+    }
+
+    /// What a boot takes: every chat file in `CREW_BENCH_TRANSCRIPTS` (a copy
+    /// of a real `transcripts` folder, never the live one), or eight made-up
+    /// chats of 10,000 rows, restored as a boot restores them, then read in
+    /// whole as a boot read them before. The process's resident size and,
+    /// on macOS, its footprint after each, and how long each took. Run with
+    /// `CREW_BENCH_TRANSCRIPTS=<copy> cargo test --release boot_memory_bench
+    /// -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn boot_memory_bench() {
+        fn rss_mb() -> f64 {
+            let out = std::process::Command::new("ps")
+                .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().parse::<f64>().unwrap_or(0.0) / 1024.0
+        }
+        /// macOS's `footprint` of this process ("77 MB"), and its peak.
+        fn footprint() -> String {
+            std::process::Command::new("footprint")
+                .arg(std::process::id().to_string())
+                .output()
+                .ok()
+                .and_then(|out| {
+                    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+                    let size = |word: &str| -> Option<String> {
+                        let at = text.find(word)?;
+                        Some(text[at + word.len()..].split('(').next()?.trim().lines().next()?.trim().to_string())
+                    };
+                    Some(format!("{} (peak {})", size("Footprint:")?, size("Peak:").unwrap_or_else(|| "?".into())))
+                })
+                .unwrap_or_else(|| "?".into())
+        }
+        crate::paths::testing::with_home("bootbench", || {
+            let keys: Vec<String> = match std::env::var("CREW_BENCH_TRANSCRIPTS") {
+                Ok(dir) => {
+                    let into = paths::transcripts_dir();
+                    fs::create_dir_all(&into).unwrap();
+                    let mut keys = Vec::new();
+                    for entry in fs::read_dir(dir).unwrap().flatten() {
+                        let path = entry.path();
+                        if path.extension().is_none_or(|e| e != "jsonl") {
+                            continue;
+                        }
+                        let key = format!("bootbench-{}", path.file_stem().unwrap().to_string_lossy());
+                        fs::copy(&path, paths::transcript_path(&key)).unwrap();
+                        keys.push(key);
+                    }
+                    keys
+                }
+                Err(_) => {
+                    let keys = big_chats("bootbench", 8, 10_000);
+                    keys.iter().for_each(|k| store::forget(k));
+                    keys
+                }
+            };
+            let bytes: u64 = keys.iter().map(|k| fs::metadata(paths::transcript_path(k)).unwrap().len()).sum();
+            let before = (rss_mb(), footprint());
+            let started = Instant::now();
+            let restored: Vec<Restored> = keys.iter().map(|k| restore_agent(k)).collect();
+            let restore_took = started.elapsed();
+            let parked = restored.iter().filter(|r| **r == Restored::Parked).count();
+            let after_restore = (rss_mb(), footprint());
+            for key in &keys {
+                store::forget(key);
+            }
+            let started = Instant::now();
+            keys.iter().for_each(|k| load_agent(k));
+            let load_took = started.elapsed();
+            let after_load = (rss_mb(), footprint());
+            eprintln!(
+                "boot bench: {} chats, {:.1} MB of files. Before: RSS {:.0} MB, footprint {}. \
+                 Restore ({parked} parked) in {restore_took:?}: RSS {:.0} MB, footprint {}. \
+                 Load all in {load_took:?}: RSS {:.0} MB, footprint {}.",
+                keys.len(),
+                bytes as f64 / 1e6,
+                before.0,
+                before.1,
+                after_restore.0,
+                after_restore.1,
+                after_load.0,
+                after_load.1,
+            );
+            for key in &keys {
+                store::forget(key);
+            }
+        });
+    }
+
     /// Parks race writes and looks. Writers add rows to eight chats, and now
     /// and then change one of their own or mark it queued and back; one
     /// thread parks every chat it can, over and over; one reads pages, the
@@ -6454,8 +7526,12 @@ mod tests {
     /// row, and the rows the first of the chat's, in order. At the end each
     /// chat, in memory and in its file, holds every row each writer sent
     /// since the last removal, once, in the order it sent them, with its last
-    /// text, and no `.redo` is left.
-    fn parks_race_writes(tag: &str, drops: bool, streams: bool) {
+    /// text, and no `.redo` is left. With `restores`, each chat starts from a
+    /// file of twenty rows a boot restores, and one more thread restarts a
+    /// chat now and then, as a daemon that stops and starts again: saved, out
+    /// of memory, and restored from its file while the writers go on; those
+    /// twenty rows stay first, as they were.
+    fn parks_race_writes(tag: &str, drops: bool, streams: bool, restores: bool) {
         use std::hash::Hasher;
         use std::sync::atomic::AtomicBool;
         use std::sync::{Arc, RwLock};
@@ -6482,6 +7558,25 @@ mod tests {
         };
 
         let pad: Arc<str> = if streams { "가".repeat(300).into() } else { "".into() };
+        // What each chat's file held before a boot restored it.
+        let first: Vec<Vec<(String, String)>> = keys
+            .iter()
+            .map(|key| {
+                if !restores {
+                    return Vec::new();
+                }
+                let rows: Vec<(String, String)> = (0..20)
+                    .map(|i| {
+                        let text = format!("처음 {i}");
+                        (push_notice(key, "orig", &text, None).id, text)
+                    })
+                    .collect();
+                flush();
+                store::forget(key);
+                assert_eq!(restore_agent(key), Restored::Parked, "{key}");
+                rows
+            })
+            .collect();
         // The ids of rows in order, as one number: a prefix of a chat's ids
         // has the hash its rows had after that many.
         fn ids_hash<'a>(ids: impl IntoIterator<Item = &'a str>) -> u64 {
@@ -6600,6 +7695,27 @@ mod tests {
                 views
             })
         });
+        // Restarts one chat after another, as a daemon that stops and starts
+        // again: saved, out of memory and restored with no writer at it
+        // (a daemon that starts has none yet), while the other chats are
+        // written, parked and read. A look may read it in meanwhile, and the
+        // restore then reads it again (`load`).
+        let restorer = restores.then(|| {
+            let (keys, gates, stop) = (keys.clone(), gates.clone(), stop.clone());
+            std::thread::spawn(move || {
+                let (mut restarts, mut parked) = (0, 0);
+                while !stop.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(5));
+                    let k = restarts % KEYS;
+                    let _gate = gates[k].write().unwrap();
+                    flush();
+                    store::forget(&keys[k]);
+                    parked += usize::from(restore_agent(&keys[k]) == Restored::Parked);
+                    restarts += 1;
+                }
+                (restarts, parked)
+            })
+        });
         let dropper = drops.then(|| {
             let (keys, sent, gates, stop) = (keys.clone(), sent.clone(), gates.clone(), stop.clone());
             std::thread::spawn(move || {
@@ -6624,22 +7740,26 @@ mod tests {
         let parked = parker.join().unwrap();
         let reads = reader.join().unwrap();
         let dropped = dropper.map(|d| d.join().unwrap());
+        let restarted = restorer.map(|r| r.join().unwrap());
         let views = streamer.map(|s| s.join().unwrap());
         flush();
 
         let reloads: usize = keys.iter().map(|k| store::reloads_of(k)).sum();
         let streamed = views.as_ref().map(Vec::len);
-        eprintln!("{tag}: {written} writes, {parked} parks, {reloads} reloads, {reads} reads, {dropped:?} removals, {streamed:?} streamed views");
+        eprintln!("{tag}: {written} writes, {parked} parks, {reloads} reloads, {reads} reads, {dropped:?} removals, {streamed:?} streamed views, {restarted:?} restarts (parked)");
         assert!(parked > 20, "only {parked} parks");
         assert!(reloads > 20, "only {reloads} reloads");
         assert!(dropped.is_none_or(|d| d > 5));
+        assert!(restarted.is_none_or(|(all, parked)| all > 20 && parked > 5), "{restarted:?}");
         let row = |m: &ChatMessage| (m.id.clone(), m.text.clone(), m.queued);
         for (k, key) in keys.iter().enumerate() {
             let on_disk = read_rows(&paths::transcript_path(key)).0;
             let held = store::with_existing(key, |chat| chat.messages.to_vec()).unwrap_or_default();
             assert_eq!(held.iter().map(row).collect::<Vec<_>>(), on_disk.iter().map(row).collect::<Vec<_>>(), "{key}: the file is not the chat");
             assert!(held.iter().all(|m| !m.queued), "{key}: a line left queued");
-            let mut total = 0;
+            let held_first: Vec<(String, String)> = held.iter().take(first[k].len()).map(|m| (m.id.clone(), m.text.clone())).collect();
+            assert_eq!(held_first, first[k], "{key}: the rows its file had");
+            let mut total = first[k].len();
             for (w, mine) in sent[k].iter().enumerate() {
                 let mine = mine.lock().unwrap();
                 let theirs: Vec<(String, String)> = held
@@ -6671,17 +7791,24 @@ mod tests {
 
     #[test]
     fn a_park_racing_writes_loses_nothing() {
-        crate::paths::testing::with_home("park-race", || parks_race_writes("parkrace", false, false));
+        crate::paths::testing::with_home("park-race", || parks_race_writes("parkrace", false, false, false));
     }
 
     #[test]
     fn a_park_racing_writes_and_removals_loses_nothing() {
-        crate::paths::testing::with_home("park-race-drop", || parks_race_writes("parkracedrop", true, false));
+        crate::paths::testing::with_home("park-race-drop", || parks_race_writes("parkracedrop", true, false, false));
     }
 
     #[test]
     fn a_park_racing_writes_and_streamed_reads_loses_nothing() {
-        crate::paths::testing::with_home("park-race-stream", || parks_race_writes("parkracestream", false, true));
+        crate::paths::testing::with_home("park-race-stream", || parks_race_writes("parkracestream", false, true, false));
+    }
+
+    /// Restores race writes, parks and looks: a chat restarted while it is
+    /// written to, parked and read loses no row, and keeps no row twice.
+    #[test]
+    fn a_restore_racing_writes_loses_nothing() {
+        crate::paths::testing::with_home("restore-race", || parks_race_writes("restorerace", false, false, true));
     }
 
     /// What parking saves: every chat file in `CREW_BENCH_TRANSCRIPTS` (a copy

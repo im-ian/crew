@@ -6165,16 +6165,15 @@ fn restore_waiting(cfg: &Config) {
         // Or the bot had answered and was watching background work.
         let watch_wake = restart_watch_wake(id, agent_cfg, resumed.is_some());
         restore_fyis(id, &saved.fyis);
-        let msgs = crate::transcript::messages(id);
+        // Only the rows that wait: a chat parked at boot has none, and is
+        // not read.
+        let queued = crate::transcript::queued_rows(id);
         let mut users = Vec::new();
-        for (i, message) in msgs.iter().enumerate() {
-            if message.role != Role::User || !message.queued {
+        for (message, answered) in &queued {
+            if message.role != Role::User {
                 continue;
             }
-            let answered = msgs[i + 1..]
-                .iter()
-                .any(|later| later.role == Role::Assistant && later.peer.is_none());
-            if answered {
+            if *answered {
                 crate::transcript::set_queued(id, &message.id, false);
                 forget_wait(id, &message.id);
                 continue;
@@ -6222,8 +6221,8 @@ fn restore_waiting(cfg: &Config) {
             *q = front;
         }
         let mut tells = VecDeque::new();
-        for message in &msgs {
-            if message.role != Role::System || !message.queued {
+        for (message, _) in &queued {
+            if message.role != Role::System {
                 continue;
             }
             let Some(meta) = saved.tells.iter().find(|tell| tell.msg_id == message.id) else {
@@ -6386,10 +6385,28 @@ fn prune_unpaired_waits(id: &str, live: &HashSet<String>) {
 /// Boot reads back what every configured bot already owns on disk. Creating a
 /// bot drops that id's transcript first, so a freed id cannot open onto the
 /// old conversation.
+///
+/// A chat with nothing waiting in it is parked from one pass over its file,
+/// its rows never read in (`transcript::restore_agent`): the boot holds no
+/// chat whole that nobody is at. One with a line to send again or a card
+/// still open is read in, for `restore_waiting` and the lookups that find
+/// those. No daemon lock is held meanwhile.
 fn restore_transcripts(cfg: &Config) {
+    use crate::transcript::Restored;
+    let started = Instant::now();
+    let (mut parked, mut loaded, mut unread) = (0, 0, 0);
     for agent_cfg in &cfg.agents {
-        crate::transcript::load_agent(&agent_cfg.id);
+        match crate::transcript::restore_agent(&agent_cfg.id) {
+            Restored::Parked => parked += 1,
+            Restored::Loaded => loaded += 1,
+            Restored::Unread => unread += 1,
+            Restored::Empty => {}
+        }
     }
+    eprintln!(
+        "[crew] boot: {parked} parked, {loaded} loaded (waiting), {unread} unread in {} ms",
+        started.elapsed().as_millis()
+    );
     restore_waiting(cfg);
 }
 
@@ -9517,10 +9534,9 @@ fn park_agent(id: &str) {
 /// The lines of `id`'s chat marked waiting are marked sent. They stay in the
 /// chat; only the claim that they wait goes, and with it the sending again.
 fn settle_waiting_rows(id: &str) {
-    let rows: Vec<String> = crate::transcript::messages(id)
+    let rows: Vec<String> = crate::transcript::queued_rows(id)
         .into_iter()
-        .filter(|m| m.queued)
-        .map(|m| m.id)
+        .map(|(m, _)| m.id)
         .collect();
     for row in rows {
         crate::transcript::set_queued(id, &row, false);
@@ -9559,7 +9575,7 @@ fn restore_archived_group(group_id: &str) -> anyhow::Result<serde_json::Value> {
         }
     }
     for cfg in &held.bots {
-        crate::transcript::load_agent(&cfg.id);
+        crate::transcript::restore_agent(&cfg.id);
         // Nothing waits in an archived bot: archiving cancelled it all. A line
         // still marked waiting was left by an older archive, and the next
         // start of the daemon would send it, however late.
@@ -10670,6 +10686,7 @@ mod daemon_tests {
             let cfg = Config {
                 agents: vec![headless_cfg(&bot)],
             };
+            stop_chats(&cfg);
             restore_transcripts(&cfg);
 
             let waits = load_waits(&bot);
@@ -10700,6 +10717,7 @@ mod daemon_tests {
                     None,
                 )],
             };
+            stop_chats(&cfg);
             restore_transcripts(&cfg);
 
             assert!(bot_path.exists(), "boot must not unlink a bot's transcript");
@@ -10728,6 +10746,7 @@ mod daemon_tests {
                     None,
                 )],
             };
+            stop_chats(&cfg);
             restore_transcripts(&cfg);
 
             let row = crate::transcript::messages(&bot)
@@ -10790,6 +10809,7 @@ mod daemon_tests {
             let cfg = Config {
                 agents: vec![headless_cfg(&bot)],
             };
+            stop_chats(&cfg);
             restore_transcripts(&cfg);
 
             let item = inbox()
@@ -10858,6 +10878,7 @@ mod daemon_tests {
             let cfg = Config {
                 agents: vec![headless_cfg(&bot)],
             };
+            stop_chats(&cfg);
             restore_transcripts(&cfg);
             assert!(inbox_is_empty(&bot));
             assert!(load_waits(&bot).turn.is_none());
@@ -10883,6 +10904,7 @@ mod daemon_tests {
             let cfg = Config {
                 agents: vec![headless_cfg(&bot)],
             };
+            stop_chats(&cfg);
             restore_transcripts(&cfg);
             assert!(inbox_is_empty(&bot));
             assert!(load_waits(&bot).turn.is_none());
@@ -13291,6 +13313,16 @@ esac; done ;; esac"#
         });
     }
 
+    /// The chats of `cfg`'s bots as a daemon that starts again finds them:
+    /// saved, and gone from memory, so the boot restores them from their
+    /// files (`restore_transcripts`), a chat with nothing waiting parked.
+    fn stop_chats(cfg: &Config) {
+        crate::transcript::flush();
+        for agent in &cfg.agents {
+            crate::transcript::forget_for_test(&agent.id);
+        }
+    }
+
     const HELLO: &str = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"hello there"}]}}
 {"type":"result","subtype":"success","is_error":false,"result":"hello there"}"#;
 
@@ -13550,7 +13582,8 @@ esac; done ;; esac"#
     /// lately nor one the daemon keeps. A tell to it and a line the user
     /// types read it back in first: the file keeps the rows it had, and the
     /// new ones go after them. The next round says it was read back in. A
-    /// daemon that starts again reads the parked chat's file as it was.
+    /// daemon that starts again parks the chat from its file as it was, not
+    /// read in, and its first page reads it in under the rev the boot gave.
     #[test]
     fn a_park_round_parks_a_resting_bot_and_its_chat_stays_whole() {
         paths::testing::with_home("park-round", || {
@@ -13614,7 +13647,8 @@ esac; done ;; esac"#
                 round(Duration::ZERO).0 == 1
             });
 
-            // A daemon that starts again reads it whole from its file.
+            // A daemon that starts again parks it from its file, not read
+            // in, and its first page reads it in whole.
             let rows: Vec<serde_json::Value> = crate::transcript::messages(&bot)
                 .iter()
                 .map(|m| serde_json::to_value(m).unwrap())
@@ -13625,16 +13659,370 @@ esac; done ;; esac"#
             };
             crate::transcript::unload_agent(&bot);
             assert_eq!(chat_lines(&bot), after, "taking a parked chat out wrote it");
+            let reloads = crate::transcript::reloads_of(&bot);
             restore_transcripts(&cfg);
-            assert!(!crate::transcript::is_parked(&bot));
+            assert!(crate::transcript::is_parked(&bot), "a resting chat was read in at boot");
+            assert_eq!(crate::transcript::reloads_of(&bot), reloads);
             let back: Vec<serde_json::Value> = crate::transcript::messages(&bot)
                 .iter()
                 .map(|m| serde_json::to_value(m).unwrap())
                 .collect();
             assert_eq!(back, rows);
+            assert!(crate::transcript::is_parked(&bot), "a look read it in");
             let page = crate::transcript::messages_page(&bot, None, None, 200, None, None, None).unwrap();
             assert_eq!(page.total, rows.len());
+            assert!(!crate::transcript::is_parked(&bot));
+            assert_eq!(crate::transcript::reloads_of(&bot), reloads + 1);
+            let again = crate::transcript::messages_page(&bot, None, None, 200, None, None, Some(&page.rev)).unwrap();
+            assert!(again.unchanged, "the rev the boot gave it was not kept");
+            assert_eq!(chat_lines(&bot), after, "the boot wrote its file");
             remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// A card for a test, waiting on the user.
+    fn test_card(question: &str) -> crate::protocol::ChoiceCard {
+        crate::choice::card_from_cli(question, &["A".to_string(), "B".to_string()], &[], None).unwrap()
+    }
+
+    /// Rows of each part the roster shows, put straight into `bot`'s chat
+    /// with no turn: a line of the user's, a reply of two balloons, a tool
+    /// call, and a card answered.
+    fn resting_rows(bot: &str) {
+        crate::transcript::push_user(bot, "user", "정리해 줘");
+        crate::transcript::begin_turn(bot);
+        crate::transcript::on_assistant_delta(bot, "살펴봤어요.\n\n세 군데를 고쳤어요.");
+        crate::transcript::end_turn(bot);
+        crate::transcript::push_tool(bot, Some("c1"), "Bash", "ls");
+        let card = crate::transcript::attach_choice(bot, None, test_card("어느 쪽?"));
+        let id = card.choice.as_ref().unwrap().id.clone();
+        crate::transcript::resolve_choice(bot, &id, &[vec!["A".into()]], &[], &[], false);
+        crate::transcript::cancel_expect(bot);
+    }
+
+    /// What the roster shows of `bot`: its quote, when it last got news,
+    /// whether it asks, and what.
+    fn roster_view(bot: &str) -> (Option<String>, u64, bool, Option<String>) {
+        let a = list_agents().into_iter().find(|a| a.id == bot).expect("in the roster");
+        (a.preview, a.last_ts, a.asking, a.ask_title)
+    }
+
+    /// The roster's view of `bots` in Korean, then in English.
+    fn roster_views(bots: &[&String]) -> Vec<(Option<String>, u64, bool, Option<String>)> {
+        let mut views = Vec::new();
+        for lang in ["ko", "en"] {
+            paths::write_locale(lang);
+            views.extend(bots.iter().map(|bot| roster_view(bot)));
+        }
+        paths::write_locale("ko");
+        views
+    }
+
+    fn config_of(bots: &[&String]) -> Config {
+        let cfgs = configs().lock().unwrap();
+        Config {
+            agents: bots.iter().map(|bot| cfgs.get(*bot).cloned().unwrap()).collect(),
+        }
+    }
+
+    /// A boot parks a resting bot's chat, and reads in one with a line to
+    /// send and one with a card open. The roster reads each as it read it in
+    /// memory before the restart, in Korean and in English: its quote, when
+    /// it last got news, whether it asks and what. Neither that nor closing
+    /// the cards a restart leaves reads the parked one in.
+    #[test]
+    fn boot_parks_resting_chats_and_the_roster_reads_the_same() {
+        paths::testing::with_home("boot-roster", || {
+            let [rest, queued, asks] = ["bootrest", "bootqueued", "bootasks"].map(test_id);
+            let bots = [&rest, &queued, &asks];
+            for bot in bots {
+                fake_bot(bot, "");
+                resting_rows(bot);
+            }
+            let line = crate::transcript::push_user(&queued, "user", "이따 보내 줘");
+            crate::transcript::set_queued(&queued, &line.id, true);
+            let mut card = test_card("배포할까요?");
+            card.title = Some("배포 결정".into());
+            crate::transcript::attach_choice(&asks, None, card);
+            for bot in bots {
+                crate::transcript::cancel_expect(bot);
+            }
+            let before = roster_views(&bots);
+            assert!(before.iter().all(|v| v.0.is_some() && v.1 > 0), "{before:?}");
+            assert_eq!((before[2].2, before[2].3.as_deref()), (true, Some("배포 결정")));
+            assert_ne!(before[2].0, before[5].0, "the card is quoted in each language");
+
+            let cfg = config_of(&bots);
+            stop_chats(&cfg);
+            restore_transcripts(&cfg);
+            let parked = bots.map(|bot| crate::transcript::is_parked(bot));
+            assert_eq!(parked, [true, false, false]);
+            assert_eq!(roster_views(&bots), before);
+            manage::close_leftover_cards(&bots.map(|bot| bot.clone()));
+            assert!(crate::transcript::is_parked(&rest), "the roster or the cards read it in");
+            assert_eq!(crate::transcript::reloads_of(&rest), 0);
+
+            clear_inbox(&queued);
+            for bot in bots {
+                drop_waits(bot);
+                remove_agent(bot).unwrap();
+            }
+        });
+    }
+
+    /// The unread dot weighs a chat's news, not its last row: one whose last
+    /// row is a tool call, a turn another bot asked for, or a subagent's note
+    /// keeps the time of the news before it after a boot parks it.
+    #[test]
+    fn the_unread_dot_after_boot_matches_the_loaded_chat() {
+        paths::testing::with_home("boot-unread", || {
+            let [tool, peer, sub] = ["boottool", "bootpeer", "bootsub"].map(test_id);
+            let bots = [&tool, &peer, &sub];
+            for bot in bots {
+                fake_bot(bot, "");
+                resting_rows(bot);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            crate::transcript::push_tool(&tool, Some("c9"), "Read", "a.txt");
+            crate::transcript::set_peer(&peer, Some("bot-x".into()));
+            crate::transcript::begin_turn(&peer);
+            crate::transcript::on_assistant_delta(&peer, "다른 봇에게 답해요");
+            crate::transcript::end_turn(&peer);
+            crate::transcript::set_peer(&peer, None);
+            crate::transcript::push_subagent(&sub, "sub-1", "sub:helper", "보고");
+            let mut before = Vec::new();
+            for bot in bots {
+                crate::transcript::cancel_expect(bot);
+                let last = crate::transcript::last_rows(bot, 1)[0].ts;
+                let (_, last_ts, ..) = roster_view(bot);
+                assert!(last_ts > 0 && last_ts < last, "{bot}: its last row counted as news");
+                before.push(last_ts);
+            }
+
+            let cfg = config_of(&bots);
+            stop_chats(&cfg);
+            restore_transcripts(&cfg);
+            for (bot, last_ts) in bots.iter().zip(before) {
+                assert!(crate::transcript::is_parked(bot), "{bot}");
+                assert_eq!(roster_view(bot).1, last_ts, "{bot}");
+                assert_eq!(crate::transcript::last_ts(bot), last_ts, "{bot}");
+            }
+            for bot in bots {
+                remove_agent(bot).unwrap();
+            }
+        });
+    }
+
+    /// A word said only in a chat the boot parked is found by a search right
+    /// after, and the chat stays parked.
+    #[test]
+    fn a_search_right_after_boot_finds_words_only_in_parked_chats() {
+        paths::testing::with_home("boot-search", || {
+            let bot = test_id("bootsearch");
+            fake_bot(&bot, "");
+            resting_rows(&bot);
+            let row = crate::transcript::push_crew_note(&bot, "보라고래가 지나갔어요");
+            let cfg = config_of(&[&bot]);
+            stop_chats(&cfg);
+            restore_transcripts(&cfg);
+            assert!(crate::transcript::is_parked(&bot));
+            let hits = search_corpus("보라고래");
+            assert!(
+                hits.iter().any(|h| h.kind == "message" && h.id == format!("{bot}:{}", row.id)),
+                "{hits:?}"
+            );
+            assert!(crate::transcript::is_parked(&bot), "search read the chat in");
+            assert_eq!(crate::transcript::reloads_of(&bot), 0);
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// A boot sends the lines still waiting in a chat it reads in, as before:
+    /// one the bot answered since is marked sent, one it did not goes first in
+    /// the inbox, held back as it was. A parked chat has no line waiting, so
+    /// what its waits file says waits (a held line, a tell) goes.
+    #[test]
+    fn boot_restores_waiting_lines_and_prunes_a_parked_chats_waits() {
+        paths::testing::with_home("boot-waits", || {
+            let [rest, busy] = ["bootwaitrest", "bootwaitbusy"].map(|tag| test_id(tag));
+            for bot in [&rest, &busy] {
+                resting_rows(bot);
+            }
+            note_parked(&rest, vec!["1794470935969-6411".into()]);
+            update_waits(&rest, |saved| {
+                saved.tells.push(SavedTell {
+                    msg_id: "orphan-tell".into(),
+                    from: "moon-mwdb3xx8".into(),
+                    text: "없어진 말".into(),
+                    wake_spent: false,
+                    epoch: 1,
+                    reply_agent: None,
+                    routine: None,
+                    skip_judgment: false,
+                    watch_wake: false,
+                });
+            });
+            // A line marked waiting with the bot's reply below it, then one
+            // with none: as the file of a daemon that went down has them.
+            crate::transcript::flush();
+            let row = |id: &str, role: &str, text: &str, queued: bool| {
+                let mut row = serde_json::json!({ "id": id, "role": role, "from": role, "text": text, "ts": 1 });
+                if queued {
+                    row["queued"] = true.into();
+                }
+                format!("{row}\n")
+            };
+            let mut file = fs::read_to_string(paths::transcript_path(&busy)).unwrap();
+            file.push_str(&row("q-answered", "user", "먼저 보낸 말", true));
+            file.push_str(&row("q-reply", "assistant", "받았어요", false));
+            file.push_str(&row("q-waiting", "user", "이따 보낼 말", true));
+            fs::write(paths::transcript_path(&busy), file).unwrap();
+            let (answered, waiting) = ("q-answered".to_string(), "q-waiting".to_string());
+            note_parked(&busy, vec![waiting.clone()]);
+
+            let cfg = Config {
+                agents: vec![headless_cfg(&rest), headless_cfg(&busy)],
+            };
+            stop_chats(&cfg);
+            restore_transcripts(&cfg);
+
+            assert!(crate::transcript::is_parked(&rest));
+            let waits = load_waits(&rest);
+            assert!(waits.parked.is_empty() && waits.tells.is_empty(), "a parked chat's waits stayed");
+            assert!(inbox_is_empty(&rest));
+
+            assert!(!crate::transcript::is_parked(&busy));
+            let item = inbox()
+                .lock()
+                .unwrap()
+                .get(&busy)
+                .and_then(|q| q.front().cloned())
+                .expect("the waiting line goes first");
+            assert_eq!(item.msg_id.as_deref(), Some(waiting.as_str()));
+            assert!(item.parked, "held back as it was");
+            assert_eq!(inbox().lock().unwrap().get(&busy).map(VecDeque::len), Some(1));
+            assert_eq!(load_waits(&busy).parked, vec![waiting.clone()]);
+            let rows = crate::transcript::messages(&busy);
+            let queued = |id: &str| rows.iter().find(|m| m.id == id).unwrap().queued;
+            assert!(!queued(&answered), "a line the bot answered still waits");
+            assert!(queued(&waiting));
+
+            for bot in [&rest, &busy] {
+                clear_inbox(bot);
+                drop_waits(bot);
+                crate::transcript::drop_agent(bot);
+            }
+        });
+    }
+
+    /// A tell to a bot whose chat a boot parked reads the chat in first: the
+    /// rows it had stay in its file as they were, the new ones after them.
+    #[test]
+    fn a_tell_to_a_bot_parked_at_boot_keeps_its_chat_whole() {
+        paths::testing::with_home("boot-tell", || {
+            let bot = test_id("boottell");
+            fake_bot(&bot, HELLO);
+            send_agent(&bot, "먼저").unwrap();
+            wait_idle(&bot);
+            let cfg = config_of(&[&bot]);
+            stop_chats(&cfg);
+            restore_transcripts(&cfg);
+            assert!(crate::transcript::is_parked(&bot));
+            let before = chat_lines(&bot);
+            assert!(before.len() >= 2, "{before:?}");
+
+            tell_with("user", &bot, "다시 해 줘", false).unwrap();
+            wait_idle(&bot);
+            crate::transcript::flush();
+            let after = chat_lines(&bot);
+            assert!(after.len() > before.len(), "{after:?}");
+            assert_eq!(after[..before.len()], before[..], "the rows it had changed");
+            assert!(told(&bot, "다시 해 줘"));
+            assert_eq!(crate::transcript::reloads_of(&bot), 1);
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// A turn the restart cut off is sent on from a chat with nothing else
+    /// waiting: the boot parks the chat, and the line that says so reads it
+    /// in and goes after the rows its file had.
+    #[test]
+    fn boot_sends_a_cut_off_turn_on_from_a_chat_parked_at_boot() {
+        paths::testing::with_home("boot-resume-parked", || {
+            let bot = test_id("bootresume");
+            resting_rows(&bot);
+            crate::transcript::flush();
+            let before = chat_lines(&bot);
+            update_waits(&bot, |saved| {
+                saved.epoch = 4;
+                saved.turn = Some(saved_turn("하던 일", TurnOrigin::user(), 4, 0));
+            });
+            let cfg = Config {
+                agents: vec![headless_cfg(&bot)],
+            };
+            stop_chats(&cfg);
+            restore_transcripts(&cfg);
+
+            let item = inbox()
+                .lock()
+                .unwrap()
+                .get(&bot)
+                .and_then(|q| q.front().cloned())
+                .expect("the cut-off turn waits first");
+            assert!(item.text.starts_with("[crew system] Crew restarted"), "{}", item.text);
+            assert!(item.text.ends_with("하던 일"), "{}", item.text);
+            assert!(!crate::transcript::is_parked(&bot), "the line that says so did not read it in");
+            assert_eq!(crate::transcript::reloads_of(&bot), 1, "not parked first");
+            crate::transcript::flush();
+            let after = chat_lines(&bot);
+            assert_eq!(after.len(), before.len() + 1, "{after:?}");
+            assert_eq!(after[..before.len()], before[..], "the rows it had changed");
+            assert!(after.last().unwrap().contains(resumed_line("ko")));
+            clear_inbox(&bot);
+            drop_waits(&bot);
+            crate::transcript::drop_agent(&bot);
+        });
+    }
+
+    /// An answer held back and a card put off keep their chats in memory at
+    /// boot: what brings them back (`release_held_answers`, `rearm_snoozes`)
+    /// goes over chats in memory only. A resting chat beside them is parked.
+    #[test]
+    fn held_answers_and_snoozes_come_back_after_a_lazy_boot() {
+        paths::testing::with_home("boot-held", || {
+            let [held, snoozed, rest] = ["boothold", "bootsnooze", "bootheldrest"].map(test_id);
+            for bot in [&held, &snoozed, &rest] {
+                resting_rows(bot);
+            }
+            let row = crate::transcript::attach_choice(&held, None, test_card("보낼까요?"));
+            let mut card = row.choice.clone().unwrap();
+            card.state = crate::protocol::ChoiceState::Answered;
+            card.delivery = Some(crate::protocol::AnswerDelivery::Held);
+            crate::transcript::set_choice(&held, &row.id, card);
+            let later = crate::transcript::attach_choice(&snoozed, None, test_card("나중에?"));
+            let until = now_ms_u64() + 3_600_000;
+            let mut card = later.choice.clone().unwrap();
+            card.snoozed_until = Some(until);
+            crate::transcript::set_choice(&snoozed, &later.id, card);
+            for bot in [&held, &snoozed] {
+                crate::transcript::cancel_expect(bot);
+            }
+
+            let cfg = Config {
+                agents: vec![headless_cfg(&held), headless_cfg(&snoozed), headless_cfg(&rest)],
+            };
+            stop_chats(&cfg);
+            restore_transcripts(&cfg);
+            assert!(!crate::transcript::is_parked(&held));
+            assert!(!crate::transcript::is_parked(&snoozed));
+            assert!(crate::transcript::is_parked(&rest));
+            assert!(crate::transcript::held_choices().contains(&(held.clone(), row.id.clone())));
+            assert!(crate::transcript::snoozed_choices().contains(&(snoozed.clone(), later.id.clone(), until)));
+            assert!(crate::transcript::held_choices().iter().all(|(key, _)| *key != rest));
+            for bot in [&held, &snoozed, &rest] {
+                drop_waits(bot);
+                crate::transcript::drop_agent(bot);
+            }
         });
     }
 
@@ -17185,6 +17573,7 @@ exec sleep 5"#,
             let cfg = Config {
                 agents: vec![configs().lock().unwrap().get(&worker).cloned().unwrap()],
             };
+            stop_chats(&cfg);
             restore_transcripts(&cfg);
             assert!(inbox_is_empty(&worker), "no turn for a note after a restart");
             assert!(!agent_busy(&worker).unwrap());
@@ -17201,6 +17590,7 @@ exec sleep 5"#,
             assert!(load_waits(&worker).fyis.is_empty(), "gone from the file once sent");
 
             // Another restart and another prompt do not bring it back.
+            stop_chats(&cfg);
             restore_transcripts(&cfg);
             assert!(take_handoffs(&worker).is_empty(), "read once");
             fs::remove_file(&calls).unwrap();
@@ -20843,6 +21233,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s1"}}' '{{"type"
             let cfg = Config {
                 agents: vec![configs().lock().unwrap().get(&lead).cloned().unwrap()],
             };
+            stop_chats(&cfg);
             restore_transcripts(&cfg);
             release_boot_tells();
             eventually(
@@ -20933,6 +21324,7 @@ esac"#,
             let cfg = Config {
                 agents: vec![configs().lock().unwrap().get(&worker).cloned().unwrap()],
             };
+            stop_chats(&cfg);
             restore_transcripts(&cfg);
             assert!(load_waits(&worker).watch.is_none(), "read once");
             pump_inbox(&worker);
@@ -20948,6 +21340,7 @@ esac"#,
             wait_idle(&worker);
             wait_idle(&lead);
 
+            stop_chats(&cfg);
             restore_transcripts(&cfg);
             pump_inbox(&worker);
             std::thread::sleep(Duration::from_millis(500));
@@ -21375,6 +21768,7 @@ sleep 1"#,
                     AgentConfig::new(peer.clone(), peer.clone(), vec!["claude".into()], None),
                 ],
             };
+            stop_chats(&cfg);
             restore_transcripts(&cfg);
             let waiting = inbox().lock().unwrap().get(&bot).cloned().unwrap();
             assert_eq!(waiting.len(), 1);
@@ -21523,6 +21917,7 @@ sleep 1"#,
                     None,
                 )],
             };
+            stop_chats(&cfg);
             restore_transcripts(&cfg);
 
             let waiting = inbox_texts(&bot);
@@ -21568,6 +21963,7 @@ sleep 1"#,
             clear_serial_after(&bot);
             clear_inbox(&bot);
             recovered_tells().lock().unwrap().remove(&bot);
+            stop_chats(&cfg);
             restore_transcripts(&cfg);
             assert!(recovered_tells().lock().unwrap().get(&bot).is_none());
             assert!(!crate::transcript::messages(&bot)
@@ -21644,6 +22040,7 @@ sleep 1"#,
             clear_inbox(&peer);
             recovered_tells().lock().unwrap().remove(&bot);
             recovered_tells().lock().unwrap().remove(&peer);
+            stop_chats(&cfg);
             restore_transcripts(&cfg);
 
             let waiting = inbox().lock().unwrap().get(&bot).cloned().unwrap();

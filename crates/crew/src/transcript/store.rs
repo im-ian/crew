@@ -33,8 +33,8 @@ use std::time::{Duration, Instant};
 
 use super::{
     disk, flush_locked, forget_dirty, is_dirty, mark_dirty, now_ms, persist, persist_path,
-    read_held, redo_path, settle, stamp_of, summarize, waits_on_user_row, write_rows, Disk,
-    DiskGuard, Rows, Stamp, Stored, Summary,
+    read_held, redo_path, scan, settle, stamp_of, summarize, waits_on_user_row, write_rows, Disk,
+    DiskGuard, ReadIn, Rows, Scan, Scanned, Stamp, Stored, Summary,
 };
 use crate::protocol::ChatMessage;
 
@@ -185,6 +185,22 @@ impl Parked {
             touched: chat.touched,
         }
     }
+
+    /// A chat a boot parks from one pass over its file, never read in
+    /// (`scan`): as a load would leave it, with no turn yet and no result
+    /// handed on, under a `rev` of its own.
+    fn scanned(scan: Scan) -> Self {
+        Self {
+            rev: scan.rev,
+            rows: scan.rows,
+            turn_gen: 0,
+            summary: scan.summary,
+            card_ids: scan.card_ids,
+            sealed_result: None,
+            stamp: scan.stamp,
+            touched: Instant::now(),
+        }
+    }
 }
 
 /// A chat in the map as a closure sees it: loaded, or parked.
@@ -244,7 +260,7 @@ fn read_in(held: &DiskGuard, path: &Path, parked: Option<Parked>) -> std::io::Re
     let read = read_held(held, path, parked.as_ref().map(|parked| parked.rows))?;
     let unsaved = read.unsaved;
     let Some(parked) = parked else {
-        return Ok(ReadBack { chat: AgentChat::of(Rows::new(read.rows), read.disk), unsaved, anew: false });
+        return Ok(ReadBack::of(read));
     };
     let same = !read.recovered
         && read.stamp.is_some()
@@ -261,6 +277,13 @@ fn read_in(held: &DiskGuard, path: &Path, parked: Option<Parked>) -> std::io::Re
         chat.summary = Some(if crate::paths::locale() == "en" { en } else { ko });
     }
     Ok(ReadBack { chat, unsaved, anew })
+}
+
+impl ReadBack {
+    /// A chat not in the map, as its file was read.
+    fn of(read: ReadIn) -> Self {
+        ReadBack { chat: AgentChat::of(Rows::new(read.rows), read.disk), unsaved: read.unsaved, anew: false }
+    }
 }
 
 /// The chat for a file that is there and could not be read, when the map
@@ -643,6 +666,68 @@ pub(super) fn load(key: &str, path: &Path) {
         Err(err) => unread(path, &err),
     };
     put_in(&mut chats(), key, back, path);
+}
+
+/// What `restore` made of a chat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Restored {
+    /// Nothing in it waits: it stays on disk (`Parked`), never read in.
+    Parked,
+    /// Read in: a row in it waits on the user or the bot, a save cut short
+    /// is not done with, or it was in memory already.
+    Loaded,
+    /// No file, or no rows in it: an empty chat, written whole by its first
+    /// save.
+    Empty,
+    /// A file that could not be read: an empty chat that is never saved this
+    /// run (`unread`).
+    Unread,
+}
+
+/// `key`'s chat as a daemon that starts finds it in `path`. When the map has
+/// none, nothing is written first, and the file is looked over once, a line
+/// at a time (`scan`): a chat with nothing waiting in it is parked, its rows
+/// never in memory; one with a row that waits on the user is read in, since
+/// the lookups that find those rows go over chats in memory (a parked chat
+/// never has one). One in the map already is read again, as `load` does.
+///
+/// Locks: `DISK`, then chats, then the dirty list, as `load`. No daemon lock.
+pub(super) fn restore(key: &str, path: &Path) -> Restored {
+    {
+        let _inside = Inside::enter();
+        let held = disk();
+        if !chats().contains_key(key) {
+            return bring_in(&held, key, path, Need::Make);
+        }
+    }
+    load(key, path);
+    Restored::Loaded
+}
+
+/// `key`'s chat, not in the map, from its file, with `DISK` held: parked
+/// when nothing in it waits, else read in (`restore`). With `need` other than
+/// `Make`, a key with no file, or one whose file could not be read, is left
+/// out of the map, as `reach` leaves it.
+fn bring_in(held: &DiskGuard, key: &str, path: &Path, need: Need) -> Restored {
+    let back = match scan(held, path) {
+        Ok(Scanned::Resting(scan)) => {
+            chats().insert(key.to_string(), Slot::Parked(Parked::scanned(scan)));
+            return Restored::Parked;
+        }
+        Ok(Scanned::Read(read)) => ReadBack::of(read),
+        Err(err) => unread(path, &err),
+    };
+    let made = if back.chat.disk.unread {
+        Restored::Unread
+    } else if back.chat.disk.known || !back.chat.messages.is_empty() {
+        Restored::Loaded
+    } else {
+        Restored::Empty
+    };
+    if need == Need::Make || made == Restored::Loaded {
+        put_in(&mut chats(), key, back, path);
+    }
+    made
 }
 
 /// The chat leaves the map and stays on disk. One not in memory is left as
