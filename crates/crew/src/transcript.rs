@@ -7608,7 +7608,8 @@ mod tests {
     /// of a real `transcripts` folder, never the live one), or eight made-up
     /// chats of 10,000 rows, restored as a boot restores them, then read in
     /// whole as a boot read them before. The process's resident size and,
-    /// on macOS, its footprint after each, and how long each took. Run with
+    /// on macOS, its footprint and what malloc holds allocated after each,
+    /// and how long each took. Run with
     /// `CREW_BENCH_TRANSCRIPTS=<copy> cargo test --release boot_memory_bench
     /// -- --ignored --nocapture`.
     #[test]
@@ -7637,6 +7638,23 @@ mod tests {
                 })
                 .unwrap_or_else(|| "?".into())
         }
+        /// What malloc holds allocated, as `vmmap` counts it: the
+        /// ALLOCATED column of its MALLOC ZONE total ("129.1M").
+        fn allocated() -> String {
+            std::process::Command::new("vmmap")
+                .args(["--summary", &std::process::id().to_string()])
+                .output()
+                .ok()
+                .and_then(|out| {
+                    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+                    // The zone table's own header, not the region rows that
+                    // point to it ("see MALLOC ZONE table below").
+                    let zones = &text[text.find("\nMALLOC ZONE")?..];
+                    let total = zones.lines().find(|l| l.starts_with("TOTAL"))?;
+                    Some(total.split_whitespace().nth(6)?.to_string())
+                })
+                .unwrap_or_else(|| "?".into())
+        }
         crate::paths::testing::with_home("bootbench", || {
             let keys: Vec<String> = match std::env::var("CREW_BENCH_TRANSCRIPTS") {
                 Ok(dir) => {
@@ -7661,31 +7679,34 @@ mod tests {
                 }
             };
             let bytes: u64 = keys.iter().map(|k| fs::metadata(paths::transcript_path(k)).unwrap().len()).sum();
-            let before = (rss_mb(), footprint());
+            let before = (rss_mb(), footprint(), allocated());
             let started = Instant::now();
             let restored: Vec<Restored> = keys.iter().map(|k| restore_agent(k)).collect();
             let restore_took = started.elapsed();
             let parked = restored.iter().filter(|r| **r == Restored::Parked).count();
-            let after_restore = (rss_mb(), footprint());
+            let after_restore = (rss_mb(), footprint(), allocated());
             for key in &keys {
                 store::forget(key);
             }
             let started = Instant::now();
             keys.iter().for_each(|k| load_agent(k));
             let load_took = started.elapsed();
-            let after_load = (rss_mb(), footprint());
+            let after_load = (rss_mb(), footprint(), allocated());
             eprintln!(
-                "boot bench: {} chats, {:.1} MB of files. Before: RSS {:.0} MB, footprint {}. \
-                 Restore ({parked} parked) in {restore_took:?}: RSS {:.0} MB, footprint {}. \
-                 Load all in {load_took:?}: RSS {:.0} MB, footprint {}.",
+                "boot bench: {} chats, {:.1} MB of files. Before: RSS {:.0} MB, footprint {}, allocated {}. \
+                 Restore ({parked} parked) in {restore_took:?}: RSS {:.0} MB, footprint {}, allocated {}. \
+                 Load all in {load_took:?}: RSS {:.0} MB, footprint {}, allocated {}.",
                 keys.len(),
                 bytes as f64 / 1e6,
                 before.0,
                 before.1,
+                before.2,
                 after_restore.0,
                 after_restore.1,
+                after_restore.2,
                 after_load.0,
                 after_load.1,
+                after_load.2,
             );
             for key in &keys {
                 store::forget(key);
