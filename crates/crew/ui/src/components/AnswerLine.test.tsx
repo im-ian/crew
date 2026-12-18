@@ -86,7 +86,8 @@ describe("AnswerLine", () => {
     );
     act(() => host?.querySelector<HTMLButtonElement>(".sent-answer-open")?.click());
     const modal = document.querySelector(".answer-modal");
-    expect(modal?.textContent).toContain("배포 순서 · 내 답변");
+    expect(modal?.querySelector(".dialog-label")?.textContent).toBe("내 답변");
+    expect(modal?.querySelector(".dialog-title")?.textContent).toBe("배포 순서");
     expect(modal?.querySelector(".the-card")?.textContent).toBe("카드 그대로");
   });
 

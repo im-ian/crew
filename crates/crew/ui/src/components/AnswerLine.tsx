@@ -50,7 +50,7 @@ export function AnswerLine({
         <span className="sent-answer-text">{t("answer.line.done", { title })}</span>
       </button>
       {open ? (
-        <BottomSheet open title={t("answer.modal.title", { title })} onClose={() => setOpen(false)} className="answer-modal">
+        <BottomSheet open title={title} label={t("answer.modal.label")} onClose={() => setOpen(false)} className="answer-modal">
           <div className="answer-modal-body">
             {cardView ?? (
               // The card is not in the loaded chat: the line's own words, secrets already masked.

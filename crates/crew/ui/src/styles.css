@@ -7982,6 +7982,9 @@ button.mention-chip:active {
   display: inline-block;
   max-width: 100%;
   vertical-align: top;
+  /* Inside a part Korean breaks between words, not between letters. */
+  word-break: keep-all;
+  overflow-wrap: anywhere;
 }
 .dialog-title,
 .choice-card-title {
@@ -7991,6 +7994,11 @@ button.mention-chip:active {
   line-clamp: 2;
   overflow: hidden;
 }
+.dialog-titles { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.dialog-label { color: var(--muted); font-size: var(--text-sm); }
+.title-flow .title-part { display: inline; }
+/* The · that opens a part is left out when the part starts a line. */
+.title-part-start .title-dot { display: none; }
 .dialog-head {
   display: flex;
   align-items: center;
