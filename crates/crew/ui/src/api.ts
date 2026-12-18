@@ -8,8 +8,6 @@ import type { DisplayPrefs } from "./displayPrefs";
 import type {
   AgentInfo,
   ArchivedGroup,
-  PermsPreset,
-  PermsView,
   ChatMessage,
   MessagesPage,
   Group,
@@ -28,6 +26,7 @@ import type {
   Skill,
   SkillOnly,
   StorageCardId,
+  SubCleanupView,
   StorageReport,
   TeamMemory,
   TextFile,
@@ -468,15 +467,11 @@ export const api = {
   cloneAgent: (id: string, name: string | null = null, parts: CloneParts | null = null) =>
     invoke<string>("clone_agent", { id, name, parts }),
   removeAgent: (id: string) => invoke<void>("remove_agent", { id }),
-  getPerms: (bot: string) => invoke<PermsView>("get_perms", { bot }),
-  /** Fields left out stay as they are. */
-  setPerms: (
-    bot: string,
-    change: { preset?: PermsPreset; archiveOnRemove?: boolean; idleMin?: number },
-  ) =>
-    invoke<PermsView>("set_perms", {
+  getSubCleanup: (bot: string) => invoke<SubCleanupView>("get_sub_cleanup", { bot }),
+  /** Fields left out stay as they are. It changes no right. */
+  setSubCleanup: (bot: string, change: { archiveOnRemove?: boolean; idleMin?: number }) =>
+    invoke<SubCleanupView>("set_sub_cleanup", {
       bot,
-      preset: change.preset ?? null,
       archiveOnRemove: change.archiveOnRemove ?? null,
       idleMin: change.idleMin ?? null,
     }),

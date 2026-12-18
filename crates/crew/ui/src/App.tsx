@@ -219,7 +219,7 @@ export function App() {
   useEffect(() => {
     if (!removingMaker) return;
     let live = true;
-    api.getPerms(removingMaker).then(
+    api.getSubCleanup(removingMaker).then(
       (v) => {
         if (live) setMakerKeeps({ maker: removingMaker, keeps: v.archive_on_remove });
       },
