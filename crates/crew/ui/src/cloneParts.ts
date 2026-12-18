@@ -3,6 +3,8 @@ export type CloneParts = {
   avatar: boolean;
   routines: boolean;
   memory: boolean;
+  /** The 👍 and 👎 marks and the lines drawn from them. */
+  feedback: boolean;
   /** The conversation so far. The copy's CLI reads it once, on its own session. */
   chat: boolean;
 };
@@ -15,7 +17,7 @@ export type ClonePick = CloneParts & {
 
 /** What a duplicate took before there was a choice: all of it but the chat. */
 export function cloneDefaults(): ClonePick {
-  return { avatar: true, routines: true, memory: true, group: true, chat: false };
+  return { avatar: true, routines: true, memory: true, feedback: true, group: true, chat: false };
 }
 
 const CHAT_CLIS = ["grok", "claude", "codex", "gemini", "agy", "copilot", "opencode"];
@@ -36,6 +38,7 @@ export function partsOf(pick: ClonePick, carriesChat: boolean): CloneParts {
     avatar: pick.avatar,
     routines: pick.routines,
     memory: pick.memory,
+    feedback: pick.feedback,
     chat: pick.chat && carriesChat,
   };
 }

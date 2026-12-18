@@ -45,6 +45,7 @@ export function CloneBotModal({ open, sourceName, inGroup, carriesChat, onClose,
     { key: "avatar", label: t("cloneBot.avatar") },
     { key: "routines", label: t("cloneBot.routines") },
     { key: "memory", label: t("cloneBot.memory") },
+    { key: "feedback", label: t("cloneBot.feedback"), hint: t("cloneBot.feedbackHint") },
     { key: "group", label: t("cloneBot.group"), hidden: !inGroup },
     {
       key: "chat",

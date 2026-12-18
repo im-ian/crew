@@ -7,6 +7,7 @@ describe("cloneDefaults", () => {
       avatar: true,
       routines: true,
       memory: true,
+      feedback: true,
       group: true,
       chat: false,
     });
@@ -26,7 +27,7 @@ describe("canCarryChat", () => {
 describe("partsOf", () => {
   it("keeps the group out of what goes to the daemon", () => {
     const pick = { ...cloneDefaults(), memory: false, chat: true, group: false };
-    expect(partsOf(pick, true)).toEqual({ avatar: true, routines: true, memory: false, chat: true });
+    expect(partsOf(pick, true)).toEqual({ avatar: true, routines: true, memory: false, feedback: true, chat: true });
   });
 
   it("does not ask a terminal for its chat", () => {
