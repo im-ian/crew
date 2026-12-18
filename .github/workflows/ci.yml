@@ -131,4 +131,5 @@ jobs:
       # its pipe, and stops.
       - name: Daemon smoke
         shell: pwsh
+        timeout-minutes: 8
         run: ./scripts/windows-smoke.ps1

@@ -8,36 +8,43 @@ $crew = (Resolve-Path $crew).Path
 $env:CREW_HOME = Join-Path ([System.IO.Path]::GetTempPath()) ("crew-smoke-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $env:CREW_HOME | Out-Null
 Write-Host "CREW_HOME=$env:CREW_HOME"
+$marker = Join-Path $env:CREW_HOME 'crew.sock'
 
 $failed = $false
-function Step($name, [scriptblock]$body) {
+# crew.exe runs as its own process, output to files, with a time limit: a daemon it starts can keep
+# an inherited pipe open, and a pipe reader would then wait for it forever.
+function Step($name, [string[]]$crewArgs, [scriptblock]$check = $null) {
     Write-Host "::group::$name"
-    try {
-        $out = & $body 2>&1 | Out-String
-        Write-Host $out
-        if ($LASTEXITCODE -ne 0) { throw "exit code $LASTEXITCODE" }
-        Write-Host "ok: $name"
-    } catch {
-        Write-Host "FAILED: $name : $_"
+    $out = Join-Path $env:CREW_HOME 'step.out'
+    $err = Join-Path $env:CREW_HOME 'step.err'
+    $p = Start-Process -FilePath $crew -ArgumentList $crewArgs -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+    $done = $p.WaitForExit(90000)
+    Get-Content $out, $err -ErrorAction SilentlyContinue | Write-Host
+    if (-not $done) {
+        Write-Host "FAILED: $name : no answer in 90 s"
         $script:failed = $true
+        Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+    } elseif ($p.ExitCode -ne 0) {
+        Write-Host "FAILED: $name : exit code $($p.ExitCode)"
+        $script:failed = $true
+    } else {
+        try { if ($check) { & $check }; Write-Host "ok: $name" }
+        catch { Write-Host "FAILED: $name : $_"; $script:failed = $true }
     }
-    Write-Host "::endgroup::"
+    Write-Host '::endgroup::'
 }
 
 # `crew remote list` starts the daemon when none runs, then asks it (`agent list` only reads the config).
-Step 'start the daemon and ask it something' { & $crew remote list }
-Step 'the daemon answers a second caller' { & $crew remote list }
-Step 'the pipe marker is where the rest of Crew looks' {
-    if (-not (Test-Path (Join-Path $env:CREW_HOME 'crew.sock'))) { throw 'crew.sock is missing' }
-    $global:LASTEXITCODE = 0
-}
-Step 'stop the daemon' { & $crew stop }
-Step 'the daemon is gone and its marker removed' {
-    $deadline = (Get-Date).AddSeconds(20)
-    while ((Test-Path (Join-Path $env:CREW_HOME 'crew.sock')) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
-    if (Test-Path (Join-Path $env:CREW_HOME 'crew.sock')) { throw 'crew.sock is still there' }
-    $global:LASTEXITCODE = 0
-}
+Step 'start the daemon and ask it something' @('remote', 'list')
+Step 'the daemon answers a second caller' @('remote', 'list')
+Step 'the pipe marker is where the rest of Crew looks' @('remote', 'list') { if (-not (Test-Path $marker)) { throw 'crew.sock is missing' } }
+Step 'stop the daemon' @('stop')
+
+Write-Host '::group::the daemon is gone and its marker removed'
+$deadline = (Get-Date).AddSeconds(20)
+while ((Test-Path $marker) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+if (Test-Path $marker) { Write-Host 'FAILED: crew.sock is still there'; $failed = $true } else { Write-Host 'ok' }
+Write-Host '::endgroup::'
 
 Write-Host '::group::daemon log'
 Get-ChildItem $env:CREW_HOME -Filter *.log -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "--- $($_.Name)"; Get-Content $_.FullName -Tail 80 }

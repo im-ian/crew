@@ -702,6 +702,13 @@ fn start_daemon() -> anyhow::Result<()> {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW: the daemon outlives the
+        // console that started it and gets no window of its own.
+        cmd.creation_flags(0x0000_0200 | 0x0800_0000);
+    }
     let mut child = cmd.spawn().context("spawn crew daemon")?;
 
     let deadline = Instant::now() + DAEMON_WAIT;
