@@ -4794,7 +4794,6 @@ mod tests {
 
     /// grok closes its session and its `monitor` tasks on SIGTERM. Killed
     /// outright, it left a session no resume could open.
-    #[cfg(unix)]
     #[test]
     fn a_stop_lets_the_cli_close_before_the_kill() {
         let dir = std::env::temp_dir().join(format!("crew-stop-grace-{}", std::process::id()));

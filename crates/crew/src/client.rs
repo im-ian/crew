@@ -1134,7 +1134,6 @@ mod tests {
 
     /// Stopping waits until the old daemon has let go of its lock, not only
     /// its socket, and one that will not stop is killed.
-    #[cfg(unix)]
     #[test]
     fn a_stop_waits_for_the_daemon_to_let_go() {
         crate::paths::testing::with_home("stop-wait", || {
