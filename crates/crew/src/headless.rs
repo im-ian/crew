@@ -1991,11 +1991,8 @@ fn run_on_fallback(
         crate::fallback::set_told(&session.id, &own, &program);
         // The bot's own session is told what it missed when it answers again,
         // from the message this turn answers on.
-        let since = crate::transcript::messages(&session.id)
-            .iter()
-            .filter(|m| skip_rows.iter().any(|id| id == &m.id))
-            .map(|m| m.ts as i64)
-            .min()
+        let since = crate::transcript::earliest_ts(&session.id, skip_rows)
+            .map(|ts| ts as i64)
             .or_else(|| row.as_ref().map(|r| r.ts as i64))
             .unwrap_or_else(|| (unix_now() * 1000) as i64);
         crate::fallback::mark_since(&session.id, since);
