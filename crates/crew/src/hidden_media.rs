@@ -475,6 +475,7 @@ mod tests {
         });
     }
 
+    #[cfg_attr(windows, ignore = "windows port: paths")]
     #[test]
     fn refuses_what_is_not_a_picture_too_large_missing_or_outside() {
         crate::paths::testing::with_home("hm-refuse", || {

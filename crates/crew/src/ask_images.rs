@@ -615,6 +615,7 @@ mod tests {
     /// for the pictures of its cards still waiting: one past a line longer
     /// than a read takes in at once is found, and an answered card's, a line
     /// that is not a row and one cut short are not.
+    #[cfg_attr(windows, ignore = "windows port: paths: the picture list is not read back on Windows")]
     #[test]
     fn an_archived_bots_waiting_card_images_are_found_line_by_line() {
         crate::paths::testing::with_home("asks-lines", || {
@@ -704,6 +705,7 @@ mod tests {
         assert!(fetch("http://127.0.0.1/x.png", Path::new("/dev/null")).is_err());
     }
 
+    #[cfg_attr(windows, ignore = "windows port: paths: the picture list is not read back on Windows")]
     #[test]
     fn copies_a_picture_and_refuses_what_is_not_one() {
         let base = std::env::temp_dir().join(format!("crew-askimg-{}", std::process::id()));

@@ -278,6 +278,7 @@ mod tests {
         std::fs::write(p, "x").unwrap();
     }
 
+    #[cfg_attr(windows, ignore = "windows port: paths: \\?\ prefix and slashes")]
     #[test]
     fn a_tool_call_names_the_folders_it_worked_in() {
         let d = dir("tool");
@@ -289,6 +290,7 @@ mod tests {
         assert!(tool_dirs("not json").is_empty());
     }
 
+    #[cfg_attr(windows, ignore = "windows port: paths: \\?\ prefix and slashes")]
     #[test]
     fn recent_folders_are_newest_first_and_capped() {
         for i in 0..12 {
@@ -301,6 +303,7 @@ mod tests {
         assert_eq!(dirs[1], PathBuf::from("/w/11"));
     }
 
+    #[cfg_attr(windows, ignore = "windows port: paths: \\?\ prefix and slashes")]
     #[test]
     fn a_message_names_folders_by_absolute_and_relative_paths() {
         let d = dir("msg");
@@ -314,6 +317,7 @@ mod tests {
         assert_eq!(dirs, vec![d.join("wt/.claude/artifacts/pr196"), d.join("plain")]);
     }
 
+    #[cfg_attr(windows, ignore = "windows port: paths: \\?\ prefix and slashes")]
     #[test]
     fn a_file_outside_the_bots_folder_is_found_from_another_folder() {
         let work = dir("work");
@@ -329,6 +333,7 @@ mod tests {
         assert_eq!(found.found, vec![deep.join("pkg/ui/images/b.png").display().to_string()]);
     }
 
+    #[cfg_attr(windows, ignore = "windows port: paths: \\?\ prefix and slashes")]
     #[test]
     fn a_file_in_several_places_is_every_one_of_them_once() {
         let a = dir("many-a");

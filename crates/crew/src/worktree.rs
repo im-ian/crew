@@ -1037,6 +1037,7 @@ mod tests {
         });
     }
 
+    #[cfg_attr(windows, ignore = "windows port: git on Windows: CRLF, HOME, mtime")]
     #[test]
     fn an_enabled_bot_gets_one_worktree_and_reuses_it() {
         let bin = Command::new("git").arg("--version").output();
@@ -1156,6 +1157,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(windows, ignore = "windows port: git on Windows: CRLF, HOME, mtime")]
     #[test]
     fn an_empty_worktree_dir_is_created_again() {
         if Command::new("git").arg("--version").output().is_err() {
@@ -1266,6 +1268,7 @@ mod tests {
         });
     }
 
+    #[cfg_attr(windows, ignore = "windows port: git on Windows: CRLF, HOME, mtime")]
     #[test]
     fn a_skipped_checkout_keeps_its_own_target() {
         if Command::new("git").arg("--version").output().is_err() {
@@ -1422,6 +1425,7 @@ mod tests {
         });
     }
 
+    #[cfg_attr(windows, ignore = "windows port: git on Windows: CRLF, HOME, mtime")]
     #[test]
     fn sweep_drops_an_idle_target_and_keeps_a_busy_one() {
         paths::testing::with_home("wt-sweep", || {
@@ -1473,6 +1477,7 @@ mod tests {
 
     /// Cargo writes under `debug/deps` and does not touch `target/` or
     /// `debug/`. That gap, with no `.cargo-lock` held, used to look idle.
+    #[cfg_attr(windows, ignore = "windows port: git on Windows: CRLF, HOME, mtime")]
     #[test]
     fn sweep_keeps_a_target_written_under_deps() {
         paths::testing::with_home("wt-deep", || {
@@ -1560,6 +1565,7 @@ mod tests {
         });
     }
 
+    #[cfg_attr(windows, ignore = "windows port: git on Windows: CRLF, HOME, mtime")]
     #[test]
     fn sweep_drops_a_shared_cache_when_the_worktrees_are_gone_or_stale() {
         paths::testing::with_home("wt-shared", || {
@@ -1804,6 +1810,7 @@ mod tests {
         });
     }
 
+    #[cfg_attr(windows, ignore = "windows port: git on Windows: CRLF, HOME, mtime")]
     #[test]
     fn two_worktrees_do_not_mix_build_script_output() {
         if Command::new("git").arg("--version").output().is_err()

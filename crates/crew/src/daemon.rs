@@ -10764,6 +10764,7 @@ mod daemon_tests {
     /// The turn is over (`turn_running` is false, status is idle) but the bot
     /// is the one the "waiting on N background task" line describes. Its old
     /// `target/` stays. An idle bot with nothing running still loses its own.
+    #[cfg_attr(windows, ignore = "windows port: turn and mtime helpers need a shell or an append-opened file")]
     #[test]
     fn sweep_keeps_the_target_of_a_bot_waiting_on_background_work() {
         paths::testing::with_home("sweep-wait", || {
@@ -18231,6 +18232,7 @@ exec sleep 1"#,
     ///
     /// The holder is `sh -c`, not `sleep`. A custom headless turn appends the
     /// prompt as the last argument, and `sleep` treats that as a time and exits.
+    #[cfg_attr(windows, ignore = "windows port: turn and mtime helpers need a shell or an append-opened file")]
     #[test]
     fn a_cloned_headless_bot_asks_what_to_take() {
         paths::testing::with_home("clone-greet", || {

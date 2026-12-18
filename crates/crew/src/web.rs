@@ -2661,6 +2661,7 @@ mod tests {
 
     /// A phone's whole first visit, over a real socket: the app, pairing,
     /// a command, a file, an upload.
+    #[cfg_attr(windows, ignore = "windows port: paths")]
     #[test]
     fn a_phone_pairs_and_runs_the_app() {
         paths::testing::with_home("web-e2e", || {

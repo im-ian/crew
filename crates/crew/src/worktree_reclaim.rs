@@ -629,6 +629,7 @@ mod tests {
         });
     }
 
+    #[cfg_attr(windows, ignore = "windows port: mtime helper opens append-only")]
     #[test]
     fn a_deleted_bot_does_not_wait_and_a_turn_counts_as_use() {
         paths::testing::with_home("reclaim-deleted", || {

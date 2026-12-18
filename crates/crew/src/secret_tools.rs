@@ -744,6 +744,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(windows, ignore = "windows port: git and curl stand-ins are shell scripts")]
     #[test]
     fn a_git_command_says_which_host_it_talks_to() {
         let dir = std::env::temp_dir().join(format!("crew-git-host-{}", std::process::id()));
@@ -896,6 +897,7 @@ mod tests {
     }
 
     /// The helper answers git only for the secret's site, from file 3.
+    #[cfg_attr(windows, ignore = "windows port: git and curl stand-ins are shell scripts")]
     #[test]
     fn the_git_helper_answers_only_its_site() {
         let script = git_helper(&["github.com".to_string()]);
@@ -934,6 +936,7 @@ mod tests {
     /// A real git against a server that asks for a login: the credential
     /// reaches it through Crew's helper, and a repository's own helper and
     /// hooks get nothing.
+    #[cfg_attr(windows, ignore = "windows port: git and curl stand-ins are shell scripts")]
     #[test]
     fn git_gets_its_login_through_the_helper_only() {
         use std::net::TcpListener;
@@ -994,6 +997,7 @@ mod tests {
 
     /// A real curl against a local server: the value arrives, and was never
     /// on curl's command line.
+    #[cfg_attr(windows, ignore = "windows port: git and curl stand-ins are shell scripts")]
     #[test]
     fn curl_sends_the_value_it_was_given_on_stdin() {
         use std::net::TcpListener;
