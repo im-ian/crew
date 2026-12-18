@@ -8493,6 +8493,8 @@ textarea.textin.skill-body {
 }
 .seg[data-cols="2"] { grid-template-columns: repeat(2, 1fr); }
 .seg[data-cols="3"] { grid-template-columns: repeat(3, 1fr); }
+.seg[data-cols="5"] { grid-template-columns: repeat(5, 1fr); }
+.seg[data-cols="6"] { grid-template-columns: repeat(3, 1fr); }
 .seg button {
   background: transparent;
   border: 0;

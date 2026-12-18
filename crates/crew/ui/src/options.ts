@@ -58,13 +58,45 @@ export function modelRows(
   return rows;
 }
 
-export const EFFORTS = ["", "low", "medium", "high"] as const;
+// The efforts each CLI takes, under its own names, as the installed versions
+// list them (`Effort::of` in config.rs). The daemon's list says the same once
+// it has answered; this is what shows before then, or for a CLI not installed.
+export const CLI_EFFORTS: Partial<Record<CliKind, readonly string[]>> = {
+  claude: ["low", "medium", "high", "xhigh", "max"],
+  grok: ["low", "medium", "high", "xhigh"],
+  codex: ["low", "medium", "high", "xhigh", "max"],
+  agy: ["none", "low", "medium", "high", "xhigh", "max"],
+  opencode: ["low", "medium", "high"],
+};
 
-export function effortOptions(t: TFn): { value: string; label: string }[] {
-  return EFFORTS.map((value) => ({
-    value,
-    label: t((value ? `effort.${value}` : "effort.default") as MessageKey),
-  }));
+/** What `model` of `cli` takes: the model's own list, else the CLI's. */
+export function effortsFor(
+  cli: CliKind,
+  list: ModelList | undefined,
+  model: string,
+): readonly string[] {
+  const own = list?.modelEfforts?.[model || list.default || ""];
+  if (own?.length) return own;
+  if (list?.efforts?.length) return list.efforts;
+  return CLI_EFFORTS[cli] ?? [];
+}
+
+/** The effort a bot keeps when it moves to `cli`: its own if that CLI takes it, else none. */
+export function effortOnCli(cli: CliKind, effort: string): string {
+  return effort && CLI_EFFORTS[cli]?.includes(effort) ? effort : "";
+}
+
+/** The default, then each effort by its CLI's name. A saved one the CLI no longer lists still shows, last. */
+export function effortOptions(
+  efforts: readonly string[],
+  saved: string,
+  t: TFn,
+): { value: string; label: string }[] {
+  const values = saved && !efforts.includes(saved) ? [...efforts, saved] : efforts;
+  return [
+    { value: "", label: t("effort.default") },
+    ...values.map((value) => ({ value, label: value })),
+  ];
 }
 
 export function cliFromCmd(cmd?: string[] | null, headless?: boolean): CliKind | null {
@@ -86,12 +118,6 @@ function quoteArg(arg: string): string {
   }
   return arg;
 }
-
-export const EFFORT_LABEL: Record<string, MessageKey> = {
-  low: "effort.low",
-  medium: "effort.medium",
-  high: "effort.high",
-};
 
 type ModelAgent = {
   cmd?: string[] | null;
@@ -120,7 +146,7 @@ export function modelLine(
   }
   const model = agent.model?.trim() || defaultModel?.trim() || t("model.default");
   if (!spec?.effort) return line(name, model);
-  const effort = t(EFFORT_LABEL[agent.effort?.trim() || ""] ?? "effort.default");
+  const effort = agent.effort?.trim() || t("effort.default");
   return line(name, model, `${t("field.effort")} ${effort}`);
 }
 

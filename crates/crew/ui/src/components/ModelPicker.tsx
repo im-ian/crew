@@ -3,7 +3,7 @@ import { api } from "../api";
 import { ChevronDown } from "../icons";
 import { useT } from "../LocaleContext";
 import { clippingAncestor, clipContentTop, modelCardMaxPx } from "../modelPick";
-import { CLIS, cliLabel, effortOptions, modelRows } from "../options";
+import { CLIS, cliLabel, effortOptions, effortsFor, modelRows } from "../options";
 import type { CliKind, ModelList } from "../types";
 import { useMobile } from "../mobile";
 import { usePopover } from "../usePopover";
@@ -125,7 +125,7 @@ export function ModelPicker({
   const list = lists[cli];
   const spec = CLIS.find((c) => c.value === cli);
   const showsEffort = spec?.effort ?? false;
-  const efforts = effortOptions(t);
+  const efforts = effortOptions(effortsFor(cli, list, model), effort, t);
   const name = cliLabel(cli, t);
   const modelLabel =
     cli === "custom"

@@ -470,6 +470,9 @@ enum AgentCmd {
         cwd: Option<String>,
         #[arg(long)]
         model: Option<String>,
+        /// Reasoning effort, by the name the AI's CLI takes: claude low, medium, high,
+        /// xhigh, max; codex low to max (and ultra on some models); grok low, medium,
+        /// high, xhigh; agy none, low, medium, high, xhigh, max; opencode low, medium, high.
         #[arg(long, value_enum)]
         effort: Option<Effort>,
         /// Fill default argv for a known CLI. Ignored if --cmd is set.
@@ -499,6 +502,9 @@ enum AgentCmd {
         name: Option<String>,
         #[arg(long)]
         model: Option<String>,
+        /// Reasoning effort, by the name the AI's CLI takes: claude low, medium, high,
+        /// xhigh, max; codex low to max (and ultra on some models); grok low, medium,
+        /// high, xhigh; agy none, low, medium, high, xhigh, max; opencode low, medium, high.
         #[arg(long, value_enum)]
         effort: Option<Effort>,
         #[arg(long)]
@@ -2540,6 +2546,22 @@ mod tests {
 
     fn parse_ok(args: &[&str]) -> Cli {
         Cli::try_parse_from(args).expect("parse")
+    }
+
+    /// `--effort` takes every name an AI's CLI uses, on `agent set` and `agent add`.
+    #[test]
+    fn agent_set_and_add_take_every_effort() {
+        for effort in Effort::ALL {
+            match parse_ok(&["crew", "agent", "set", "bot", "--effort", effort.as_str()]).cmd {
+                Some(Cmd::Agent(AgentCmd::Set { effort: got, .. })) => assert_eq!(got, Some(effort)),
+                _ => panic!("not agent set"),
+            }
+            match parse_ok(&["crew", "agent", "add", "--cli", "claude", "--effort", effort.as_str()]).cmd {
+                Some(Cmd::Agent(AgentCmd::Add { effort: got, .. })) => assert_eq!(got, Some(effort)),
+                _ => panic!("not agent add"),
+            }
+        }
+        assert!(Cli::try_parse_from(["crew", "agent", "set", "bot", "--effort", "careful"]).is_err());
     }
 
     /// The name comes first and is required; what it is for is optional.

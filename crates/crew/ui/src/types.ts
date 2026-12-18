@@ -1,5 +1,6 @@
 export type AgentStatus = "working" | "idle" | "blocked" | "exited";
-export type Effort = "low" | "medium" | "high";
+/** An effort under the name its CLI takes it by: low, medium, high, xhigh, max... */
+export type Effort = string;
 export type Role = "user" | "assistant" | "system";
 export type Kind = "agent";
 export type PaneTab = "info" | "routines" | "archive" | "feedback";
@@ -63,6 +64,10 @@ export type ModelList = {
   models: string[];
   default?: string | null;
   installed: boolean;
+  /** The efforts the CLI takes, weakest first. */
+  efforts?: string[];
+  /** Models that take other efforts than `efforts`. */
+  modelEfforts?: Record<string, string[]>;
 };
 
 export type Routine = {

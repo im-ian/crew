@@ -33,21 +33,73 @@ pub fn unique_ids(ids: impl IntoIterator<Item = String>) -> Vec<String> {
     out
 }
 
+/// A reasoning effort, under the name the AI's own CLI takes it by, and passed
+/// on to it as it is. Which of these a CLI takes is `Effort::of`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]
 #[value(rename_all = "lowercase")]
 pub enum Effort {
+    #[serde(rename = "none")]
+    #[value(name = "none")]
+    Off,
+    Minimal,
     Low,
     Medium,
     High,
+    Xhigh,
+    Max,
+    Ultra,
 }
 
 impl Effort {
+    /// Weakest to strongest, as a picker lists them.
+    pub const ALL: [Effort; 8] = [
+        Effort::Off,
+        Effort::Minimal,
+        Effort::Low,
+        Effort::Medium,
+        Effort::High,
+        Effort::Xhigh,
+        Effort::Max,
+        Effort::Ultra,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
+            Effort::Off => "none",
+            Effort::Minimal => "minimal",
             Effort::Low => "low",
             Effort::Medium => "medium",
             Effort::High => "high",
+            Effort::Xhigh => "xhigh",
+            Effort::Max => "max",
+            Effort::Ultra => "ultra",
+        }
+    }
+
+    /// The effort named `name`, as a CLI spells it.
+    pub fn parse(name: &str) -> Option<Effort> {
+        let name = name.trim();
+        Effort::ALL.into_iter().find(|e| e.as_str().eq_ignore_ascii_case(name))
+    }
+
+    /// What `cli` takes, from `--help` of the versions checked on 2026-12-18:
+    /// claude 2.1.346 `--effort` (low, medium, high, xhigh, max); grok 1.0.112
+    /// `--reasoning-effort` (low, medium, high, xhigh); agy 1.5.32 `--effort`
+    /// (none, low, medium, high, xhigh, max); codex 0.167.2
+    /// `model_reasoning_effort`, which each model narrows (its model cache
+    /// lists them, `models::parse_codex_models`); opencode's variants are the
+    /// provider's own, so only the three every provider has. The others take
+    /// none.
+    pub fn of(cli: AgentCli) -> &'static [Effort] {
+        use Effort::*;
+        match cli {
+            AgentCli::Claude => &[Low, Medium, High, Xhigh, Max],
+            AgentCli::Grok => &[Low, Medium, High, Xhigh],
+            AgentCli::Codex => &[Low, Medium, High, Xhigh, Max],
+            AgentCli::Agy => &[Off, Low, Medium, High, Xhigh, Max],
+            AgentCli::Opencode => &[Low, Medium, High],
+            AgentCli::Gemini | AgentCli::Copilot => &[],
         }
     }
 }
@@ -2638,6 +2690,60 @@ mod tests {
             .windows(2)
             .any(|w| { w[0] == "-c" && w[1] == "model_reasoning_effort=medium" }));
         assert!(codex_config_after(&argv, "developer_instructions").contains("crew tell"));
+    }
+
+    /// Every effort a CLI takes is passed to it under its own name, as the
+    /// flag or setting that CLI reads, and a saved one reads back as it was.
+    #[test]
+    fn every_effort_a_cli_takes_reaches_it_by_its_own_name() {
+        let has = |argv: &[String], flag: &str, value: &str| argv.windows(2).any(|w| w[0] == flag && w[1] == value);
+        for effort in Effort::of(AgentCli::Claude) {
+            let argv = cfg(&["claude"], None, Some(*effort)).spawn_cmd(false);
+            assert!(has(&argv, "--effort", effort.as_str()), "claude {effort:?}: {argv:?}");
+        }
+        for effort in Effort::of(AgentCli::Grok) {
+            let argv = cfg(&["grok"], None, Some(*effort)).spawn_cmd(false);
+            assert!(has(&argv, "--reasoning-effort", effort.as_str()), "grok {effort:?}: {argv:?}");
+        }
+        for effort in Effort::of(AgentCli::Codex) {
+            let argv = cfg(&["codex"], None, Some(*effort)).spawn_cmd(false);
+            assert!(
+                has(&argv, "-c", &format!("model_reasoning_effort={}", effort.as_str())),
+                "codex {effort:?}: {argv:?}"
+            );
+        }
+        for effort in Effort::of(AgentCli::Agy) {
+            let argv = cfg(&["agy"], Some("gemini-3.8-flash"), Some(*effort)).turn_cmd("hi", None, &[], "");
+            assert!(has(&argv, "--effort", effort.as_str()), "agy {effort:?}: {argv:?}");
+        }
+        for effort in Effort::of(AgentCli::Opencode) {
+            let argv = cfg(&["opencode"], Some("anthropic/claude"), Some(*effort)).turn_cmd("hi", None, &[], "");
+            assert!(
+                argv.iter().any(|a| a == &format!("anthropic/claude#{}", effort.as_str())),
+                "opencode {effort:?}: {argv:?}"
+            );
+        }
+        // The value `none` is a name too: agy takes it.
+        assert_eq!(Effort::Off.as_str(), "none");
+        for effort in Effort::ALL {
+            assert_eq!(Effort::parse(effort.as_str()), Some(effort));
+            let saved = serde_json::to_string(&effort).unwrap();
+            assert_eq!(saved, format!("\"{}\"", effort.as_str()));
+            assert_eq!(serde_json::from_str::<Effort>(&saved).unwrap(), effort);
+            assert_eq!(<Effort as clap::ValueEnum>::from_str(effort.as_str(), false).unwrap(), effort);
+        }
+        assert_eq!(Effort::parse(" XHigh "), Some(Effort::Xhigh));
+        assert_eq!(Effort::parse("careful"), None);
+        assert!(Effort::of(AgentCli::Gemini).is_empty() && Effort::of(AgentCli::Copilot).is_empty());
+    }
+
+    /// A config saved before the other efforts existed still loads.
+    #[test]
+    fn a_saved_effort_from_before_still_reads() {
+        for (old, effort) in [("low", Effort::Low), ("medium", Effort::Medium), ("high", Effort::High)] {
+            let got: Option<Effort> = serde_json::from_str(&format!("\"{old}\"")).unwrap();
+            assert_eq!(got, Some(effort));
+        }
     }
 
     #[test]

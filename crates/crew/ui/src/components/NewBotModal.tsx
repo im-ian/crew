@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { randomFace, type AvatarShape } from "../avatar";
 import { loadBotDefault } from "../botDefault";
 import { useT } from "../LocaleContext";
+import { effortOnCli } from "../options";
 import type { CliKind, Group } from "../types";
 import { Avatar } from "./Avatar";
 import { FacePop } from "./FacePicker";
@@ -171,6 +172,7 @@ export function NewBotModal({
             onCli={(next) => {
               setCli(next);
               setModel("");
+              setEffort((e) => effortOnCli(next, e));
               if (next === "custom") setCommand("");
               if (next !== "custom") setProblem((p) => (p?.field === "cmd" ? null : p));
             }}

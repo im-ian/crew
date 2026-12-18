@@ -100,12 +100,7 @@ pub fn config_for(bot: &AgentConfig, c: &Candidate) -> Option<AgentConfig> {
         cfg.cmd[0] = c.cmd.trim().to_string();
     }
     cfg.model = Some(c.model.trim().to_string()).filter(|m| !m.is_empty());
-    cfg.effort = match c.effort.trim() {
-        "low" => Some(Effort::Low),
-        "medium" => Some(Effort::Medium),
-        "high" => Some(Effort::High),
-        _ => None,
-    };
+    cfg.effort = Effort::parse(&c.effort);
     cfg.headless = false;
     // The bot's own key is for its own CLI; this AI has its key or none.
     cfg.api_key = None;

@@ -9600,9 +9600,15 @@ fn set_cli(id: &str, cli: &str, cmd: Vec<String>) -> anyhow::Result<()> {
         cfg.cmd = parsed.expect("known cli").default_cmd();
         cfg.headless = false;
     }
-    // Model names, and the API key, belong to the old CLI.
+    // Model names, and the API key, belong to the old CLI. So does an effort
+    // the new one does not take: it would refuse to start with it.
     cfg.model = None;
     cfg.api_key = None;
+    if let (Some(effort), Some(cli)) = (cfg.effort, parsed) {
+        if !Effort::of(cli).contains(&effort) {
+            cfg.effort = None;
+        }
+    }
     persist_config(&cfg)?;
     emit_agent_frame(id);
     Ok(())
@@ -10899,6 +10905,15 @@ mod daemon_tests {
             assert_eq!(session.inner.lock().unwrap().session_id, None);
             let recap = fs::read_to_string(paths::cli_recap_path(&bot)).unwrap();
             assert!(recap.contains("user: 어제 시킨 일"), "{recap}");
+
+            // An effort moves with the bot only to a CLI that takes it.
+            let mut cfg = clone_agent_cfg(&bot).unwrap();
+            cfg.effort = Some(Effort::Max);
+            persist_config(&cfg).unwrap();
+            set_cli(&bot, "claude", Vec::new()).unwrap();
+            assert_eq!(clone_agent_cfg(&bot).unwrap().effort, Some(Effort::Max));
+            set_cli(&bot, "grok", Vec::new()).unwrap();
+            assert_eq!(clone_agent_cfg(&bot).unwrap().effort, None, "grok has no max");
 
             remove_agent(&bot).unwrap();
             assert!(!paths::cli_recap_path(&bot).exists());

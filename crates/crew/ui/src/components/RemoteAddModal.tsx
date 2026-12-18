@@ -15,6 +15,7 @@ import {
   ROUTER_REPO,
   slugAlias,
 } from "../remote";
+import { effortOnCli } from "../options";
 import type { CliKind, RemoteJoin, RemoteServer } from "../types";
 import { CircleHelp, LoaderCircle } from "../icons";
 import { Avatar } from "./Avatar";
@@ -406,6 +407,7 @@ function ProfileStep({
             onCli={(next) => {
               setCli(next);
               setModel("");
+              setEffort((e) => effortOnCli(next, e));
               if (next === "custom") setCommand("");
             }}
             onModel={setModel}

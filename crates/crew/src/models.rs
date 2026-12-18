@@ -4,7 +4,9 @@ use std::process::{Command, Stdio};
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::AgentCli;
+use std::collections::BTreeMap;
+
+use crate::config::{AgentCli, Effort};
 use crate::paths;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -13,6 +15,12 @@ pub struct ModelList {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default: Option<String>,
     pub installed: bool,
+    /// The efforts this AI's CLI takes, under its own names, weakest first.
+    /// Empty for one that takes none.
+    pub efforts: Vec<String>,
+    /// Models that take fewer or other efforts than `efforts`.
+    #[serde(rename = "modelEfforts", skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_efforts: BTreeMap<String, Vec<String>>,
 }
 
 const CLAUDE_MODELS: &[&str] = &["sonnet", "opus", "haiku", "fable"];
@@ -33,6 +41,9 @@ pub fn list_models(cli: AgentCli) -> anyhow::Result<ModelList> {
         AgentCli::Gemini | AgentCli::Copilot | AgentCli::Opencode => ModelList::default(),
     };
     list.installed = installed;
+    if list.efforts.is_empty() {
+        list.efforts = Effort::of(cli).iter().map(|e| e.as_str().to_string()).collect();
+    }
     Ok(list)
 }
 
@@ -177,6 +188,7 @@ pub fn parse_codex_models(json: &str, config_toml: Option<&str>) -> ModelList {
         }
     };
     let mut models = Vec::new();
+    let mut model_efforts = BTreeMap::new();
     for item in cache.models {
         if item.slug.trim().is_empty() {
             continue;
@@ -185,7 +197,13 @@ pub fn parse_codex_models(json: &str, config_toml: Option<&str>) -> ModelList {
             continue;
         }
         push_unique(&mut models, item.slug.trim());
+        let levels = known_efforts(item.supported_reasoning_levels.iter().map(|l| l.effort.as_str()));
+        if !levels.is_empty() {
+            model_efforts.insert(item.slug.trim().to_string(), levels);
+        }
     }
+    // What any model takes; a model that takes fewer is narrowed by `model_efforts`.
+    let efforts = known_efforts(model_efforts.values().flatten().map(String::as_str));
     if let Some(id) = default.as_deref() {
         if !models.iter().any(|m| m == id) {
             models.insert(0, id.to_string());
@@ -194,8 +212,16 @@ pub fn parse_codex_models(json: &str, config_toml: Option<&str>) -> ModelList {
     ModelList {
         models,
         default,
+        efforts,
+        model_efforts,
         ..ModelList::default()
     }
+}
+
+/// The efforts among `names` that Crew knows, once each, weakest first.
+fn known_efforts<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let found: Vec<Effort> = names.filter_map(Effort::parse).collect();
+    Effort::ALL.into_iter().filter(|e| found.contains(e)).map(|e| e.as_str().to_string()).collect()
 }
 
 fn parse_codex_default_model(toml: &str) -> Option<String> {
@@ -259,6 +285,14 @@ struct CodexModel {
     slug: String,
     #[serde(default)]
     visibility: Option<String>,
+    #[serde(default)]
+    supported_reasoning_levels: Vec<CodexLevel>,
+}
+
+#[derive(Deserialize)]
+struct CodexLevel {
+    #[serde(default)]
+    effort: String,
 }
 
 #[cfg(test)]
@@ -349,6 +383,42 @@ Available models:
         let list = parse_codex_models(json, Some(toml));
         assert_eq!(list.default.as_deref(), Some("gpt-5.6-sol"));
         assert_eq!(list.models, vec!["gpt-5.6-sol", "gpt-5.4"]);
+    }
+
+    /// Codex narrows the efforts by model: the cache says which each takes.
+    #[test]
+    fn codex_models_say_which_efforts_each_takes() {
+        let json = r#"{"models": [
+            {"slug": "gpt-a", "visibility": "list", "supported_reasoning_levels": [
+                {"effort": "low"}, {"effort": "medium"}, {"effort": "high"}]},
+            {"slug": "gpt-b", "visibility": "list", "supported_reasoning_levels": [
+                {"effort": "xhigh"}, {"effort": "ultra"}, {"effort": "max"}, {"effort": "future"}, {"effort": "low"}]},
+            {"slug": "gpt-hidden", "visibility": "hide", "supported_reasoning_levels": [{"effort": "minimal"}]},
+            {"slug": "gpt-plain", "visibility": "list"}
+        ]}"#;
+        let list = parse_codex_models(json, None);
+        assert_eq!(list.model_efforts["gpt-a"], vec!["low", "medium", "high"]);
+        // Weakest first, and a name Crew does not know is left out.
+        assert_eq!(list.model_efforts["gpt-b"], vec!["low", "xhigh", "max", "ultra"]);
+        assert!(!list.model_efforts.contains_key("gpt-hidden") && !list.model_efforts.contains_key("gpt-plain"));
+        assert_eq!(list.efforts, vec!["low", "medium", "high", "xhigh", "max", "ultra"]);
+    }
+
+    /// What `list_models` gives for the CLIs that take an effort and the ones
+    /// that do not.
+    #[test]
+    fn every_cli_lists_the_efforts_it_takes() {
+        let names = |cli| Effort::of(cli).iter().map(|e| e.as_str()).collect::<Vec<_>>();
+        assert_eq!(names(AgentCli::Claude), ["low", "medium", "high", "xhigh", "max"]);
+        assert_eq!(names(AgentCli::Grok), ["low", "medium", "high", "xhigh"]);
+        assert_eq!(names(AgentCli::Agy), ["none", "low", "medium", "high", "xhigh", "max"]);
+        assert_eq!(names(AgentCli::Codex), ["low", "medium", "high", "xhigh", "max"]);
+        assert_eq!(names(AgentCli::Opencode), ["low", "medium", "high"]);
+        assert!(names(AgentCli::Gemini).is_empty() && names(AgentCli::Copilot).is_empty());
+        let claude = list_models(AgentCli::Claude).unwrap();
+        assert_eq!(claude.efforts, ["low", "medium", "high", "xhigh", "max"]);
+        let json = serde_json::to_value(&claude).unwrap();
+        assert!(json.get("modelEfforts").is_none());
     }
 
     #[test]
