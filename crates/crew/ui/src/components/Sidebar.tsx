@@ -1924,8 +1924,9 @@ function ItemRowView({
   const restLine = asleep ? asleepLine(asleep, t) : "";
   const coverNote = covered ? coveredLine(covered, t) : undefined;
   const taskText = (a?.task ?? "").trim();
-  // A sub bot made the group's lead drops the chip and the indent; Crew
-  // still clears it away when it rests, so that line stays.
+  // A sub bot made the group's lead drops the chip and the indent. Crew
+  // makes it a plain bot (no `sub`) as it leads, so the rest goes with the
+  // next list.
   const clears = !remote && !!a?.sub;
   const sub = clears && !lead;
   const maker = sub ? agents.find((x) => x.id === a?.sub?.made_by) : undefined;
