@@ -649,6 +649,7 @@ describe("adoptLeads", () => {
     const base = [g("g1", ["a", "b"], "a")];
     const next = adoptLeads(layout(g("g1", ["a", "b"], "a")), [g("g1", ["a", "b"], "b")], base);
     expect(next?.groups[0].lead).toBe("b");
+    expect(next?.groups[0].items).toEqual(["agent:b", "agent:a"]);
   });
 
   it("takes a lead cleared elsewhere", () => {
@@ -656,6 +657,7 @@ describe("adoptLeads", () => {
     const next = adoptLeads(layout(g("g1", ["a", "b"], "a")), [g("g1", ["a", "b"])], base);
     expect(next).not.toBeNull();
     expect(next?.groups[0].lead).toBeUndefined();
+    expect(next?.groups[0].items).toEqual(["agent:a", "agent:b"]);
   });
 
   it("keeps a lead the window changed itself, and does nothing when nothing changed", () => {
@@ -670,5 +672,6 @@ describe("adoptLeads", () => {
     expect(adoptLeads(layout(g("g1", ["a"], "a")), [g("g1", ["a", "new"], "new")], base)).toBeNull();
     const next = adoptLeads(layout(g("g1", ["a", "new"], "a")), [g("g1", ["a", "new"], "new")], base);
     expect(next?.groups[0].lead).toBe("new");
+    expect(next?.groups[0].items).toEqual(["agent:new", "agent:a"]);
   });
 });

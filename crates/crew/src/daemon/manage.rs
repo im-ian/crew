@@ -1822,6 +1822,10 @@ fn set_group_lead_locked(group: &str, lead: Option<String>, new_lead: Option<New
         }
         let old = g.lead.clone().filter(|l| crate::groups::holds(g, l));
         g.lead = to.clone();
+        // The lead sits first in its group; with none, the order stays.
+        if let Some(to) = &to {
+            crate::groups::lead_first(g, to);
+        }
         Ok((old, g.clone()))
     });
     let (old, group) = match set {
