@@ -1045,6 +1045,7 @@ mod tests {
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_start_takes_a_socket_that_comes_up() {
         crate::paths::testing::with_home("wait-live", || {
@@ -1058,6 +1059,7 @@ mod tests {
 
     /// Stopping waits until the old daemon has let go of its lock, not only
     /// its socket, and one that will not stop is killed.
+    #[cfg(unix)]
     #[test]
     fn a_stop_waits_for_the_daemon_to_let_go() {
         crate::paths::testing::with_home("stop-wait", || {
@@ -1113,6 +1115,7 @@ mod tests {
     /// Run on a worker with a deadline, because the regression this guards is
     /// "blocks forever": asserting inline would hang the suite instead of
     /// failing it.
+    #[cfg(unix)]
     #[test]
     fn a_socket_that_never_answers_gives_up() {
         paths::testing::with_home("rpc", || {
@@ -1142,6 +1145,7 @@ mod tests {
     /// `connect` puts a fifteen-second read deadline on the socket. An unbounded
     /// read must clear it, or the call fails while the person is still looking
     /// at the card.
+    #[cfg(unix)]
     #[test]
     fn an_ask_waits_past_the_socket_deadline() {
         paths::testing::with_home("ask-wait", || {
@@ -1194,6 +1198,7 @@ mod tests {
     /// the wait back first, as "still open", but only for a card the daemon
     /// said it opened. An answer the daemon was writing as it left still
     /// counts, and a daemon that hangs up is a failure.
+    #[cfg(unix)]
     #[test]
     fn an_ask_gives_the_wait_back_before_a_cli_would_cut_it() {
         assert!(ASK_WAIT < Duration::from_secs(10 * 60), "{ASK_WAIT:?}");
@@ -1295,6 +1300,7 @@ mod tests {
     /// `crew show` put the file in the chat and the daemon said `Ok`, but the
     /// CLI skipped that `Ok` and failed fifteen seconds later; the bot tried
     /// again and the file showed twice.
+    #[cfg(unix)]
     #[test]
     fn crew_show_takes_the_daemons_ok() {
         paths::testing::with_home("show-ok", || {
@@ -1351,6 +1357,7 @@ mod tests {
         assert!(!answers(&Request::Subscribe, &Event::Ok));
     }
 
+    #[cfg(unix)]
     fn answer_pong(listener: std::os::unix::net::UnixListener) {
         let (mut stream, _) = listener.accept().expect("accept");
         let mut line = String::new();
@@ -1360,6 +1367,7 @@ mod tests {
         writeln!(stream, "{pong}").expect("write");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_dead_daemon_is_brought_back_for_the_same_ping() {
         paths::testing::with_home("reconn", || {
@@ -1393,6 +1401,7 @@ mod tests {
     /// the option then. The answer is already in the buffer, so it is the
     /// answer, not a lost connection: a `crew tell` reported as failed is
     /// sent again by the bot.
+    #[cfg(unix)]
     #[test]
     fn an_answer_the_daemon_closed_behind_is_still_read() {
         let (client, mut daemon) = UnixStream::pair().expect("pair");
@@ -1412,6 +1421,7 @@ mod tests {
     /// A bot's request the daemon took to the user on a card: "pending" is
     /// not the answer, and the wait grows from the usual seconds to the
     /// card's, so a slow yes still reaches the command.
+    #[cfg(unix)]
     #[test]
     fn a_request_on_a_card_waits_past_its_usual_time() {
         let (client, mut daemon) = UnixStream::pair().expect("pair");
@@ -1430,6 +1440,7 @@ mod tests {
         assert!(!answers(&req, &Event::Pending { id: "c1".into(), note: String::new() }));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_daemon_that_drops_one_socket_is_not_replaced() {
         paths::testing::with_home("reconn-drop", || {
@@ -1455,6 +1466,7 @@ mod tests {
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_quiet_daemon_is_left_alone() {
         paths::testing::with_home("reconn-quiet", || {

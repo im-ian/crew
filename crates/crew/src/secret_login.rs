@@ -493,6 +493,7 @@ pub(crate) mod tests {
     /// A folder's hash covers every file, name and run bit in it, and one
     /// that another user could change, or that links out of itself, is
     /// refused.
+    #[cfg(unix)]
     #[test]
     fn a_tool_folder_is_hashed_whole_and_must_be_the_users_own() {
         use std::os::unix::fs::PermissionsExt;
@@ -561,6 +562,7 @@ pub(crate) mod tests {
 
     /// A real headless sign-in against a local page. Needs Playwright:
     /// `CREW_PLAYWRIGHT=/path/to/node_modules/playwright-core`.
+    #[cfg(unix)]
     #[test]
     fn a_headless_sign_in_is_judged_and_keeps_its_session() {
         if std::env::var("CREW_PLAYWRIGHT").is_err() {

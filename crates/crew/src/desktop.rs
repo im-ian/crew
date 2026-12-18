@@ -2509,6 +2509,7 @@ mod tests {
     /// The archive asks the window's own rule for each file, and a path the
     /// rule shuts out is blocked without a look at the disk, so a hidden file
     /// that is there and one that is not answer alike.
+    #[cfg(unix)]
     #[test]
     fn file_states_say_exists_missing_or_blocked() {
         use crate::web::FileState::*;

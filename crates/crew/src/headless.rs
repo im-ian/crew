@@ -4737,6 +4737,7 @@ fn fill_random(buf: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::process::CommandExt;
 
     fn grok_line(line: &str) -> (Option<String>, ParseState) {
@@ -4777,6 +4778,7 @@ mod tests {
     }
 
     /// A shell in its own group, as a turn's CLI runs, once it printed `ready`.
+    #[cfg(unix)]
     fn group_shell(script: &str) -> (Child, BufReader<std::process::ChildStdout>) {
         let mut child = Command::new("/bin/sh")
             .arg("-c")
@@ -4794,6 +4796,7 @@ mod tests {
 
     /// grok closes its session and its `monitor` tasks on SIGTERM. Killed
     /// outright, it left a session no resume could open.
+    #[cfg(unix)]
     #[test]
     fn a_stop_lets_the_cli_close_before_the_kill() {
         let dir = std::env::temp_dir().join(format!("crew-stop-grace-{}", std::process::id()));
@@ -4811,6 +4814,7 @@ mod tests {
     }
 
     /// The CLI is gone, and what it left in its group that would not stop goes too.
+    #[cfg(unix)]
     #[test]
     fn what_the_cli_leaves_in_its_group_is_killed() {
         let (mut child, mut out) =
@@ -5480,6 +5484,7 @@ mod tests {
 
     /// A session is trusted only in the folder it was opened in. One saved
     /// before the folder was kept has no folder, and still resumes.
+    #[cfg(unix)]
     #[test]
     fn a_session_knows_its_folder() {
         paths::testing::with_home("session-at", || {
@@ -5527,6 +5532,7 @@ mod tests {
 
     /// The pid file is what a new daemon reaps. A reused pid, whose group is
     /// no longer the one we started, is left alone.
+    #[cfg(unix)]
     #[test]
     fn reap_kills_a_recorded_group_and_spares_a_mismatched_one() {
         paths::testing::with_home("reap-cli", || {

@@ -551,7 +551,9 @@ pub(super) fn roster_audience(id: &str) -> Option<HashSet<String>> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::daemon_tests::{fake_bot, test_id};
+    #[cfg(unix)]
+    use super::super::daemon_tests::fake_bot;
+    use super::super::daemon_tests::test_id;
     use super::*;
     use crate::groups::{SidebarGroup, WorktreeChoice};
     use crate::perms::Perms;
@@ -820,6 +822,7 @@ mod tests {
         tracks().lock().unwrap().remove(id);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_resting_sub_bot_is_cleared_away_with_its_chat_kept_and_its_maker_told() {
         paths::testing::with_home("subs-rest", || {
@@ -897,6 +900,7 @@ mod tests {
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_busy_sub_bot_stays_and_a_line_to_it_starts_its_clock_again() {
         paths::testing::with_home("subs-busy", || {
@@ -982,6 +986,7 @@ mod tests {
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_sub_bot_outlives_a_maker_removed_while_it_works_and_goes_once_done() {
         paths::testing::with_home("subs-maker", || {
@@ -1011,6 +1016,7 @@ mod tests {
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_start_drops_lines_of_gone_bots_and_clears_away_orphans() {
         paths::testing::with_home("subs-start", || {
@@ -1058,6 +1064,7 @@ mod tests {
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_maker_that_keeps_no_chats_and_a_chat_that_cannot_be_kept() {
         paths::testing::with_home("subs-keep", || {
@@ -1123,6 +1130,7 @@ mod tests {
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn removing_a_sub_bot_keeps_its_chat_and_a_plain_bot_goes_as_before() {
         paths::testing::with_home("subs-remove", || {

@@ -1376,7 +1376,9 @@ pub(super) fn group_add(name: &str, bots: &[String]) -> anyhow::Result<SidebarGr
 
 #[cfg(test)]
 mod tests {
-    use super::super::daemon_tests::{eventually, fake_bot, test_id};
+    use super::super::daemon_tests::{eventually, test_id};
+    #[cfg(unix)]
+    use super::super::daemon_tests::fake_bot;
     use super::*;
     use crate::caller::Caller;
     use crate::groups::WorktreeChoice;
@@ -1485,6 +1487,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn make_sub(id: &str, by: &str) {
         fake_bot(id, "");
         perms::update(|b| b.entry(id.into()).or_default().sub = Some(Sub::new(by, 0))).unwrap();
@@ -1503,6 +1506,7 @@ mod tests {
 
     /// The gate goes by the bot the process is, whatever id the request
     /// names, and the rights decide the rest.
+    #[cfg(unix)]
     #[test]
     fn the_gate_goes_by_the_caller_and_its_rights() {
         paths::testing::with_home("mg-gate", || {
@@ -1622,6 +1626,7 @@ mod tests {
     /// A maker's rest reaches the sub bots it made, now and when it makes
     /// more; going back to the defaults is back to 30 minutes. A sub bot
     /// the user keeps is a bot like any other.
+    #[cfg(unix)]
     #[test]
     fn a_makers_rest_reaches_its_sub_bots_and_a_kept_one_is_plain() {
         paths::testing::with_home("mg-rest", || {
@@ -1661,6 +1666,7 @@ mod tests {
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn rights_read_and_set_with_their_defaults() {
         paths::testing::with_home("mg-perms", || {
@@ -1685,6 +1691,7 @@ mod tests {
 
     /// What a bot makes runs as Crew starts that AI, no more than its maker,
     /// and is a copy only of itself.
+    #[cfg(unix)]
     #[test]
     fn a_bot_makes_bots_within_its_own_bounds() {
         paths::testing::with_home("mg-bounds", || {
@@ -1748,6 +1755,7 @@ mod tests {
 
     /// Three sub bots for a bot, and one a minute, counted again right
     /// before one is made.
+    #[cfg(unix)]
     #[test]
     fn making_bots_is_counted_again_when_it_runs() {
         paths::testing::with_home("mg-count", || {
@@ -1789,6 +1797,7 @@ mod tests {
     /// The card's way: it opens and the command hears it is pending; yes
     /// runs the request, here or as a message; no, a stop or a restart runs
     /// nothing; the same request is one card.
+    #[cfg(unix)]
     #[test]
     fn a_card_runs_the_request_only_on_yes() {
         paths::testing::with_home("mg-card", || {
@@ -1886,6 +1895,7 @@ mod tests {
     /// Ways around the gate a request could take: an id as the daemon
     /// reads it, an archived bot's id, an empty group, a cleared folder,
     /// a broken `perms.json`, and many cards at once.
+    #[cfg(unix)]
     #[test]
     fn no_way_around_the_gate() {
         paths::testing::with_home("mg-around", || {
@@ -1983,6 +1993,7 @@ mod tests {
 
     /// A bot being removed takes no more tells: one sent then fails instead
     /// of going nowhere.
+    #[cfg(unix)]
     #[test]
     fn a_bot_being_removed_takes_no_tell() {
         paths::testing::with_home("mg-closing", || {
@@ -2015,6 +2026,7 @@ mod tests {
     /// A bot's new bot goes in its own group, or in the one it names when
     /// its reach allows; a group that is not there, or is archived, is
     /// refused with what to do; the job is written down.
+    #[cfg(unix)]
     #[test]
     fn a_bots_new_bot_goes_in_a_group_it_may_reach() {
         paths::testing::with_home("mg-add-group", || {
@@ -2137,6 +2149,7 @@ mod tests {
 
     /// The user (window, phone, terminal) puts a new bot in any group by id,
     /// and makes a sub bot for a group's lead with `--sub`.
+    #[cfg(unix)]
     #[test]
     fn the_user_puts_a_new_bot_in_a_group_and_makes_sub_bots_for_a_lead() {
         paths::testing::with_home("mg-user-add", || {
@@ -2225,6 +2238,7 @@ mod tests {
 
     /// Moving a bot is changing it: the rights and their reach decide, the
     /// place it goes has to be in reach too, and a bot reaches itself.
+    #[cfg(unix)]
     #[test]
     fn moving_bots_between_groups_follows_the_rights() {
         paths::testing::with_home("mg-move", || {
@@ -2323,6 +2337,7 @@ mod tests {
 
     /// `crew group join|leave` as the user runs it: one group at a time, a
     /// lead that leaves leads no more, a group's folder becomes the bot's.
+    #[cfg(unix)]
     #[test]
     fn a_join_moves_one_bot_with_its_lead_and_folder() {
         paths::testing::with_home("mg-join", || {
@@ -2364,6 +2379,7 @@ mod tests {
     /// A copy is nobody's sub bot and has no rights of its own: not the
     /// user's copy of a sub bot or of a bot with rights. A bot's copy of
     /// itself is its sub bot, in its group.
+    #[cfg(unix)]
     #[test]
     fn a_copy_takes_no_sub_and_no_rights() {
         paths::testing::with_home("mg-copy", || {
@@ -2392,6 +2408,7 @@ mod tests {
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn group_add_checks_its_bots() {
         paths::testing::with_home("mg-group", || {

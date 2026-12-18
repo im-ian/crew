@@ -4345,6 +4345,7 @@ mod tests {
         assert_eq!(ids(&on_disk), ids(&held));
     }
 
+    #[cfg(unix)]
     fn inode(key: &str) -> u64 {
         use std::os::unix::fs::MetadataExt;
         fs::metadata(paths::transcript_path(key)).unwrap().ino()
@@ -4354,6 +4355,7 @@ mod tests {
     /// changed near the end is written again from there: the file is not
     /// replaced. A change far up writes it whole, and it reads back the same
     /// every time.
+    #[cfg(unix)]
     #[test]
     fn a_save_adds_to_the_file_and_rewrites_only_from_a_change() {
         crate::paths::testing::with_home("append-save", || {
@@ -4641,6 +4643,7 @@ mod tests {
 
     /// A whole save that cannot put the `.redo` away does not replace the
     /// file: an old `.redo` is never left beside a newer file.
+    #[cfg(unix)]
     #[test]
     fn a_whole_save_that_cannot_remove_the_redo_fails() {
         crate::paths::testing::with_home("redo-stuck", || {
@@ -4666,6 +4669,7 @@ mod tests {
     /// A save that cannot be finished when the chat is read leaves the chat
     /// whole in memory, not cut at the save, and the next save does not write
     /// over the `.redo` that still holds the rows.
+    #[cfg(unix)]
     #[test]
     fn a_save_that_cannot_be_finished_is_read_from_the_redo() {
         use std::os::unix::fs::PermissionsExt;
@@ -4705,6 +4709,7 @@ mod tests {
 
     /// The same, when the whole save cannot be written either: the `.redo` is
     /// left as it was, and the rows are kept in memory until a save works.
+    #[cfg(unix)]
     #[test]
     fn a_failed_save_after_an_unfinished_one_keeps_the_redo() {
         use std::os::unix::fs::PermissionsExt;
@@ -5096,6 +5101,7 @@ mod tests {
 
     /// Putting away a chat that is not in memory writes nothing: its file is
     /// the chat, and an empty one must not go over it.
+    #[cfg(unix)]
     #[test]
     fn an_unload_of_a_chat_not_in_memory_writes_nothing() {
         crate::paths::testing::with_home("unload-away", || {
@@ -5402,6 +5408,7 @@ mod tests {
     /// A row added to a parked chat goes after the rows in its file, by every
     /// way in: read back in first, the new row is a tail save, so the file
     /// is the same file with one more line.
+    #[cfg(unix)]
     #[test]
     fn a_row_for_a_parked_chat_goes_after_its_file() {
         crate::paths::testing::with_home("park-add", || {
@@ -6296,6 +6303,7 @@ mod tests {
     /// opened and nothing of the save, though most of the file was still to
     /// be read, and the new file holds the rows and the change, with no
     /// `.redo` left. With the look done, saves go in place again.
+    #[cfg(unix)]
     #[test]
     fn a_save_during_a_streamed_read_goes_to_a_new_file() {
         crate::paths::testing::with_home("stream-save", || {
@@ -6426,6 +6434,7 @@ mod tests {
     /// A look that cannot read its file to the end, or whose caller panics
     /// part way, lets go of the file: saves go in place again. A look that
     /// stopped short gives no rows, and the next read-in takes a new rev.
+    #[cfg(unix)]
     #[test]
     fn a_streamed_read_that_fails_or_panics_lets_go_of_its_file() {
         crate::paths::testing::with_home("stream-fails", || {
@@ -6509,6 +6518,7 @@ mod tests {
     /// the save goes to a new file. Written in place under the look, the
     /// rest of the read would come from other bytes: this fails every round
     /// if `pinned` says no. No `.redo` is left.
+    #[cfg(unix)]
     #[test]
     fn read_stored_racing_park_sees_whole_files() {
         const FIRST: usize = 200;
@@ -6705,6 +6715,7 @@ mod tests {
     /// chat (a group put away). Removing one removes its file, and a later
     /// row does not bring the old ones back. Emptying one keeps a copy of the
     /// file it had. Loading one keeps its turn count.
+    #[cfg(unix)]
     #[test]
     fn a_parked_chat_goes_and_comes_back_whole() {
         crate::paths::testing::with_home("park-life", || {
@@ -7102,6 +7113,7 @@ mod tests {
     /// A row added to a chat parked at restore goes after the rows in its
     /// file, by every way in: read in first, the new row is a tail save, and
     /// the file is the same file with one more line.
+    #[cfg(unix)]
     #[test]
     fn a_row_for_a_restored_chat_goes_after_its_file() {
         crate::paths::testing::with_home("restore-add", || {
@@ -7311,6 +7323,7 @@ mod tests {
     /// never saved, the `.redo` and the cut file kept for the next try. One
     /// whose `.redo` cannot be removed is read in, never parked with it
     /// beside its file.
+    #[cfg(unix)]
     #[test]
     fn a_restore_that_cannot_finish_a_save_loads_it_and_writes_it_whole() {
         crate::paths::testing::with_home("restore-redo-fails", || {

@@ -615,6 +615,7 @@ mod tests {
         assert_eq!(sent_from_status(429), Sent::Failed);
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_key_is_made_once_and_kept_private() {
         crate::paths::testing::with_home("vapid", || {

@@ -1,0 +1,53 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Crew",
+        "width": 1120,
+        "height": 740,
+        "resizable": true,
+        "theme": "Dark"
+      }
+    ],
+    "security": {
+      "assetProtocol": {
+        "scope": {
+          "allow": [
+            "$HOME/**",
+            "$TEMP/**"
+          ],
+          "deny": [
+            "$LOCALDATA/crew/*",
+            "$LOCALDATA/crew/tls/**",
+            "$LOCALDATA/crew/secret-sessions/**",
+            "$LOCALDATA/crew/archive/**",
+            "$LOCALDATA/crew/channels/**",
+            "$LOCALDATA/crew/cli-fallback/**",
+            "$LOCALDATA/crew/cli-memory/**",
+            "$LOCALDATA/crew/cli-recaps/**",
+            "$LOCALDATA/crew/cli-sessions/**",
+            "$LOCALDATA/crew/cli-shared/**",
+            "$LOCALDATA/crew/cli-tell/**",
+            "$LOCALDATA/crew/transcripts/**",
+            "$LOCALDATA/crew/memory/**",
+            "$LOCALDATA/crew/group-memory/**",
+            "$LOCALDATA/crew/team-memory/**",
+            "$LOCALDATA/crew/waits/**",
+            "$LOCALDATA/crew/routine_runs/**",
+            "$LOCALDATA/crew/skills/**",
+            "$LOCALDATA/crew/cargo-target/**",
+            "$LOCALDATA/crew/bot-target/**"
+          ],
+          "requireLiteralLeadingDot": false
+        }
+      }
+    }
+  },
+  "bundle": {
+    "targets": [
+      "nsis"
+    ]
+  }
+}

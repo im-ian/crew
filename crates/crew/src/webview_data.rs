@@ -126,6 +126,7 @@ pub fn carry_over_at_start() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     /// A fresh `HOME` and Crew home under the temp folder.
@@ -147,6 +148,7 @@ mod tests {
         /// What WebKit left for `id` on a recent macOS: page data in
         /// `WebsiteData/Default/<hash>/<hash>/LocalStorage` (with its journal
         /// files), IndexedDB, and a salt that names those folders.
+        #[cfg(unix)]
         fn leave(&self, id: &str) {
             let site = data_dir(&self.home, id).join("WebsiteData/Default/kJ_hash/kJ_hash");
             fs::create_dir_all(site.join("LocalStorage")).unwrap();
@@ -192,6 +194,7 @@ mod tests {
         assert!(script.contains(&format!("legacy_bundle_id=\"{OLD_ID}\"")));
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_old_identifiers_page_data_is_copied_whole_and_left_where_it_was() {
         let d = Dirs::new("copy");
@@ -215,6 +218,7 @@ mod tests {
         assert!(marker(&d.crew, OLD_ID).exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn it_happens_once() {
         let d = Dirs::new("once");
@@ -226,6 +230,7 @@ mod tests {
         assert!(!data_dir(&d.home, NEW_ID).exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn data_the_new_identifier_has_is_not_written_over() {
         let d = Dirs::new("newer");
@@ -239,6 +244,7 @@ mod tests {
         assert!(marker(&d.crew, OLD_ID).exists(), "and it is not looked at again");
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_empty_folder_in_the_way_is_filled() {
         let d = Dirs::new("empty");
@@ -301,6 +307,7 @@ mod tests {
         eprintln!("{} entries copied, {storage} localstorage database(s)", before.len());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_copy_that_fails_leaves_no_half_folder_and_is_tried_again() {
         let d = Dirs::new("fail");

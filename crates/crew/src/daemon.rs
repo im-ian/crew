@@ -10628,6 +10628,7 @@ mod daemon_tests {
     /// A daemon winding down refuses connections at once. Accepted into the
     /// backlog and never read, the window's ping waited out its timeout and
     /// showed the banner instead of waiting for the next daemon.
+    #[cfg(unix)]
     #[test]
     fn a_closing_daemon_refuses_connections_and_unlinks_its_socket() {
         use std::os::unix::fs::MetadataExt;
@@ -10647,6 +10648,7 @@ mod daemon_tests {
     }
 
     /// Someone else's socket at the path (issue #25) is left where it is.
+    #[cfg(unix)]
     #[test]
     fn a_closing_daemon_leaves_another_daemons_socket() {
         let dir = std::env::temp_dir().join(format!("crew-close-{}-{}", std::process::id(), line!()));
@@ -11055,6 +11057,7 @@ mod daemon_tests {
     /// While a turn runs its record is on disk, with the tell the bot ran on
     /// the way; a crash at that moment leaves both for the next daemon. Once
     /// the turn is over, nothing is left to send again.
+    #[cfg(unix)]
     #[test]
     fn a_running_turn_is_on_disk_until_it_is_over() {
         paths::testing::with_home("turn-record", || {
@@ -11111,6 +11114,7 @@ mod daemon_tests {
     /// The daemon going down stops the turn but does not end it: the record
     /// stays for the next daemon, and the prompt is not put back in line,
     /// where it would come back a second time.
+    #[cfg(unix)]
     #[test]
     fn going_down_keeps_the_turn_to_send_on() {
         paths::testing::with_home("turn-cut", || {
@@ -11136,6 +11140,7 @@ mod daemon_tests {
 
     /// A stop ends the turn on purpose. A restart after it has nothing to
     /// send on.
+    #[cfg(unix)]
     #[test]
     fn a_stopped_turn_leaves_no_record() {
         paths::testing::with_home("turn-stop", || {
@@ -11587,6 +11592,7 @@ mod daemon_tests {
 
     /// 가위바위보의 신 answered 클로드 "**바위.**" and also ran `crew tell` back
     /// with "바위.". 클로드 heard the tell alone, and its chat showed both.
+    #[cfg(unix)]
     #[test]
     fn a_tell_back_takes_the_place_of_the_reply() {
         paths::testing::with_home("tell-back", || {
@@ -12013,6 +12019,7 @@ fi
     /// as a stream-json line. This one reads that first line into `$last`,
     /// as the prompt argument it used to get, and exits when `body` ends, so
     /// the next turn starts it again on the saved session.
+    #[cfg(unix)]
     fn fake_claude(body: &str) -> String {
         use std::os::unix::fs::PermissionsExt;
         paths::write_notifications_enabled(false);
@@ -12035,6 +12042,7 @@ fi
 
     /// grok answers, then its wait on a CI `monitor` runs out and it stops the
     /// watch. The answer stays, and the chat says the watch is over.
+    #[cfg(unix)]
     #[test]
     fn an_error_after_the_answer_is_said_in_the_chat() {
         use std::os::unix::fs::PermissionsExt;
@@ -12073,6 +12081,7 @@ fi
 
     /// grok's wait on the CI watch runs out after it said it would merge. Crew
     /// wakes it once to look again. The woken turn runs out too, and stops there.
+    #[cfg(unix)]
     #[test]
     fn a_watch_that_ran_out_wakes_the_bot_once() {
         use std::os::unix::fs::PermissionsExt;
@@ -12129,6 +12138,7 @@ fi
 
     /// The same, on work a bot handed over: the look Crew starts carries on
     /// that work, so what it finds goes back to the bot that asked.
+    #[cfg(unix)]
     #[test]
     fn a_watch_that_ran_out_answers_the_asker() {
         use std::os::unix::fs::PermissionsExt;
@@ -12199,6 +12209,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
 
     /// An error the CLI got past, in a run that answered and exited well, is
     /// not said: the chat would read it as the end of the work.
+    #[cfg(unix)]
     #[test]
     fn an_error_the_cli_got_past_is_not_said() {
         paths::testing::with_home("error-got-past", || {
@@ -12223,6 +12234,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
     /// tell goes once more; failing again, the bot that asked gets one line
     /// saying so, is not woken, and shows that teammate as failed among the
     /// bots it waits on. The same error again counts on that line.
+    #[cfg(unix)]
     #[test]
     fn a_failed_turn_is_tried_once_more_and_then_said_to_the_asker() {
         paths::testing::with_home("failed-turn", || {
@@ -12323,10 +12335,12 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
     }
 
     /// A bot on `fake_claude` that prints `lines` as its turn.
+    #[cfg(unix)]
     pub(super) fn fake_bot(id: &str, lines: &str) {
         fake_bot_running(id, &format!("cat <<'EOF'\n{lines}\nEOF"));
     }
 
+    #[cfg(unix)]
     fn fake_bot_running(id: &str, body: &str) {
         let cwd = paths::home_dir().display().to_string();
         insert_spawned_agent(AgentConfig::new(
@@ -12383,6 +12397,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
     /// answers in words instead starts a new turn, and the card has nothing
     /// left to hold back: a click on it later flipped the bot to idle in the
     /// middle of that turn and sent "Continue." after it.
+    #[cfg(unix)]
     #[test]
     fn talking_to_a_blocked_bot_takes_its_card_down() {
         paths::testing::with_home("blocked-talk", || {
@@ -12408,6 +12423,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
 
     /// Lines typed while a bot works go out together as its next prompt, and
     /// none stays "대기 중" once it starts. A command still goes alone.
+    #[cfg(unix)]
     #[test]
     fn lines_sent_while_busy_start_the_next_turn_together() {
         paths::testing::with_home("joined", || {
@@ -12504,6 +12520,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
     /// Four lines already joined into one prompt, and the CLI has written
     /// nothing. Stop puts each line back, still waiting, and does not start
     /// them again. The next line the user types leaves with them.
+    #[cfg(unix)]
     #[test]
     fn a_stop_before_any_output_puts_the_lines_back() {
         paths::testing::with_home("silent-stop", || {
@@ -12561,6 +12578,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
 
     /// No stdout for the watch's limit: the turn ends, the line is waiting
     /// again, and the chat says the CLI did not answer. It does not restart.
+    #[cfg(unix)]
     #[test]
     fn no_first_output_within_the_limit_puts_the_line_back() {
         paths::testing::with_home("silent-limit", || {
@@ -12626,6 +12644,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
     /// The CLI could not open the session it was told to resume. The same
     /// message goes once more on a new session that reads the chat so far,
     /// instead of ending the turn on the CLI's error.
+    #[cfg(unix)]
     #[test]
     fn a_session_the_cli_lost_is_retried_on_a_new_one() {
         paths::testing::with_home("lost-session", || {
@@ -12677,6 +12696,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
 
     /// A CLI that wrote anything before failing may have acted on the prompt,
     /// so the prompt is not sent again even when the error names the session.
+    #[cfg(unix)]
     #[test]
     fn a_session_lost_after_output_is_not_sent_again() {
         paths::testing::with_home("lost-after-output", || {
@@ -12706,6 +12726,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
 
     /// The new session the retry opens fails too. It was not resumed, so its
     /// failure is the CLI's own: the prompt is not sent a third time.
+    #[cfg(unix)]
     #[test]
     fn a_failed_retry_is_not_sent_again() {
         paths::testing::with_home("lost-twice", || {
@@ -12736,6 +12757,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
     /// claude and grok keep a session under the folder it was opened in. A bot
     /// whose folder changed since starts a new session that reads the chat so
     /// far, instead of resuming one the CLI cannot find.
+    #[cfg(unix)]
     #[test]
     fn a_session_from_another_folder_is_not_resumed() {
         paths::testing::with_home("moved-folder", || {
@@ -12779,6 +12801,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
     /// A resumed session that never answers (grok waiting on a background task
     /// its last process left) hangs every later resume too. The watch drops
     /// that session and sends the same prompt once more on a new one.
+    #[cfg(unix)]
     #[test]
     fn a_resumed_session_that_never_answers_is_retried_on_a_new_one() {
         paths::testing::with_home("stuck-resume", || {
@@ -12815,6 +12838,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
 
     /// The new session hangs as well. That is one retry, not a loop: the line
     /// waits again and the chat says the CLI is not responding.
+    #[cfg(unix)]
     #[test]
     fn a_retry_that_never_answers_either_is_parked() {
         paths::testing::with_home("stuck-twice", || {
@@ -12851,6 +12875,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
     /// The watch armed for a turn that has ended must not stop the next one.
     /// It looked at "a turn running and nothing heard", which the next turn,
     /// two seconds old, was, and killed it.
+    #[cfg(unix)]
     #[test]
     fn an_old_turns_watch_does_not_stop_the_next_turn() {
         paths::testing::with_home("stale-watch", || {
@@ -12894,6 +12919,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
     /// A new session whose turn never answered is not kept: the CLI may not
     /// have written it, and the next turn resuming it was told the session
     /// did not exist. The next turn opens another and reads the chat so far.
+    #[cfg(unix)]
     #[test]
     fn a_new_session_that_never_answered_is_not_resumed() {
         paths::testing::with_home("fresh-unheard", || {
@@ -12940,6 +12966,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
     /// A tell that was parked (the CLI never answered it) sat at the front, and
     /// every tell that came while the bot was busy waited behind it for good:
     /// only the user's own line released it. A teammate's tell takes it along.
+    #[cfg(unix)]
     #[test]
     fn a_teammates_tell_releases_a_parked_one() {
         paths::testing::with_home("parked-tell", || {
@@ -12991,6 +13018,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
     /// Claude's own words for a session it cannot find: one `result` on stdout,
     /// `num_turns` 0. It is the only line, so the prompt was not read and goes
     /// again on a new session; a second such error is not sent a third time.
+    #[cfg(unix)]
     #[test]
     fn a_session_claude_could_not_find_is_retried_once() {
         paths::testing::with_home("lost-result-line", || {
@@ -13038,6 +13066,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
     }
 
     /// A line already arrived. Stopping keeps the prompt sent.
+    #[cfg(unix)]
     #[test]
     fn a_stop_after_the_first_line_keeps_what_was_sent() {
         paths::testing::with_home("heard-stop", || {
@@ -13062,6 +13091,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
     }
 
     /// Quiet after the first line is a tool running, not a stuck CLI.
+    #[cfg(unix)]
     #[test]
     fn silence_after_the_first_line_is_not_a_stall() {
         paths::testing::with_home("heard-quiet", || {
@@ -13094,6 +13124,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
 
     /// The line the user asks for leaves on its own. The ones still parked stay
     /// parked, and nothing starts them.
+    #[cfg(unix)]
     #[test]
     fn a_waiting_line_goes_out_on_its_own() {
         paths::testing::with_home("send-queued", || {
@@ -13145,6 +13176,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
 
     /// Sending a waiting line stops the turn that is already answering and
     /// starts in its place, as a steer does.
+    #[cfg(unix)]
     #[test]
     fn sending_a_waiting_line_stops_the_running_turn() {
         paths::testing::with_home("send-queued-busy", || {
@@ -13190,6 +13222,7 @@ esac; done ;; esac"#
     /// `/compact` reads as a command only when the prompt starts with it. A
     /// teammate's reply waiting for the next prompt went in front of it, and
     /// the CLI took the command for words.
+    #[cfg(unix)]
     #[test]
     fn a_slash_command_goes_out_alone() {
         assert!(is_slash_command("/compact keep the API notes"));
@@ -13225,6 +13258,7 @@ esac; done ;; esac"#
 
     /// The window draws a bot's face from the list, so a turn that errored and
     /// said nothing has to show there, and only until the next turn starts.
+    #[cfg(unix)]
     #[test]
     fn a_turn_that_errors_without_a_word_is_marked_failed() {
         paths::testing::with_home("turn-failed", || {
@@ -13261,6 +13295,7 @@ esac; done ;; esac"#
     /// A group put away takes its bots off the daemon, the roster, the routines
     /// and the tells, and keeps what they were. Restored, they are back with
     /// their chat, their routines as they were, and the group in the list.
+    #[cfg(unix)]
     #[test]
     fn an_archived_group_leaves_everything_and_comes_back_as_it_was() {
         paths::testing::with_home("group-archive", || {
@@ -13344,6 +13379,7 @@ esac; done ;; esac"#
 
     /// Bots at work are stopped only when the user said yes, and a restore
     /// makes a new id for a group whose id or name was taken meanwhile.
+    #[cfg(unix)]
     #[test]
     fn archiving_asks_before_stopping_work_and_restore_avoids_a_taken_name() {
         paths::testing::with_home("group-archive-busy", || {
@@ -13378,6 +13414,7 @@ esac; done ;; esac"#
     /// A line the stop of an archive cut off (the CLI had written nothing for
     /// it yet) is not put back to wait. It would sit in the chat file as
     /// `queued`, and the restart after a restore would send it days late.
+    #[cfg(unix)]
     #[test]
     fn a_line_cut_off_by_archiving_is_not_sent_again_after_a_restore_and_a_restart() {
         paths::testing::with_home("group-archive-cut", || {
@@ -13411,6 +13448,7 @@ esac; done ;; esac"#
 
     /// A chat archived before this was fixed may hold a `queued` line that no
     /// inbox holds. Nothing waits in an archived bot, so a restore settles it.
+    #[cfg(unix)]
     #[test]
     fn a_restore_settles_a_line_an_older_archive_left_waiting() {
         paths::testing::with_home("group-archive-stale", || {
@@ -13482,6 +13520,7 @@ esac; done ;; esac"#
 
     /// A tell to a bot whose chat is parked reads the chat back in first:
     /// the rows it had stay in its file as they were, the new ones after them.
+    #[cfg(unix)]
     #[test]
     fn a_tell_to_a_parked_bot_keeps_its_chat() {
         paths::testing::with_home("park-tell", || {
@@ -13504,6 +13543,7 @@ esac; done ;; esac"#
     }
 
     /// A word said only in a parked chat is found, and the chat stays parked.
+    #[cfg(unix)]
     #[test]
     fn search_finds_a_word_in_a_parked_chat() {
         paths::testing::with_home("park-search", || {
@@ -13543,6 +13583,7 @@ esac; done ;; esac"#
     /// order, over two bots' chats with more than a hundred hits of each
     /// kind between them, one chat parked, twelve rows at a time as old as
     /// one another, and a chat of no bot in the list with the newest rows.
+    #[cfg(unix)]
     #[test]
     fn a_search_keeping_the_newest_hits_finds_what_keeping_every_hit_did() {
         paths::testing::with_home("search-newest", || {
@@ -13601,6 +13642,7 @@ esac; done ;; esac"#
 
     /// A group put away with a parked bot keeps its chat as the file has it,
     /// and brings it back whole.
+    #[cfg(unix)]
     #[test]
     fn an_archived_group_with_a_parked_bot_keeps_its_chat() {
         paths::testing::with_home("park-archive", || {
@@ -13628,6 +13670,7 @@ esac; done ;; esac"#
 
     /// A restored group's bots with nothing waiting in their chat come back
     /// parked, their rows not read in, as a boot leaves them, and whole.
+    #[cfg(unix)]
     #[test]
     fn a_restored_group_brings_its_resting_bots_back_parked() {
         paths::testing::with_home("restore-parked", || {
@@ -13680,6 +13723,7 @@ esac; done ;; esac"#
     /// or (a teammate's bot) has a tell out; and while a lock it looks at is
     /// taken, rather than wait on it. A resting bot's chat, and one with no
     /// bot here, may go.
+    #[cfg(unix)]
     #[test]
     fn the_daemon_keeps_a_busy_bots_chat_in_memory() {
         paths::testing::with_home("may-park", || {
@@ -13751,6 +13795,7 @@ esac; done ;; esac"#
     /// new ones go after them. The next round says it was read back in. A
     /// daemon that starts again parks the chat from its file as it was, not
     /// read in, and its first page reads it in under the rev the boot gave.
+    #[cfg(unix)]
     #[test]
     fn a_park_round_parks_a_resting_bot_and_its_chat_stays_whole() {
         paths::testing::with_home("park-round", || {
@@ -13897,6 +13942,7 @@ esac; done ;; esac"#
     /// memory before the restart, in Korean and in English: its quote, when
     /// it last got news, whether it asks and what. Neither that nor closing
     /// the cards a restart leaves reads the parked one in.
+    #[cfg(unix)]
     #[test]
     fn boot_parks_resting_chats_and_the_roster_reads_the_same() {
         paths::testing::with_home("boot-roster", || {
@@ -13940,6 +13986,7 @@ esac; done ;; esac"#
     /// The unread dot weighs a chat's news, not its last row: one whose last
     /// row is a tool call, a turn another bot asked for, or a subagent's note
     /// keeps the time of the news before it after a boot parks it.
+    #[cfg(unix)]
     #[test]
     fn the_unread_dot_after_boot_matches_the_loaded_chat() {
         paths::testing::with_home("boot-unread", || {
@@ -13982,6 +14029,7 @@ esac; done ;; esac"#
 
     /// A word said only in a chat the boot parked is found by a search right
     /// after, and the chat stays parked.
+    #[cfg(unix)]
     #[test]
     fn a_search_right_after_boot_finds_words_only_in_parked_chats() {
         paths::testing::with_home("boot-search", || {
@@ -14084,6 +14132,7 @@ esac; done ;; esac"#
 
     /// A tell to a bot whose chat a boot parked reads the chat in first: the
     /// rows it had stay in its file as they were, the new ones after them.
+    #[cfg(unix)]
     #[test]
     fn a_tell_to_a_bot_parked_at_boot_keeps_its_chat_whole() {
         paths::testing::with_home("boot-tell", || {
@@ -14194,6 +14243,7 @@ esac; done ;; esac"#
     }
 
     /// A router's representative speaks for this PC, so its group stays.
+    #[cfg(unix)]
     #[test]
     fn a_group_with_a_router_representative_is_not_archived() {
         paths::testing::with_home("group-archive-rep", || {
@@ -14217,6 +14267,7 @@ esac; done ;; esac"#
     }
 
     /// Deleting an archived group is final, the way removing a bot is.
+    #[cfg(unix)]
     #[test]
     fn deleting_an_archived_group_removes_its_bots_for_good() {
         paths::testing::with_home("group-archive-delete", || {
@@ -14248,6 +14299,7 @@ esac; done ;; esac"#
     /// Claude turns the turn away for its limit. The same turn runs on the next
     /// AI on the list, which says so above its answer, and the bot keeps its
     /// own command. The next turn goes straight to that AI until the reset.
+    #[cfg(unix)]
     #[test]
     fn a_turn_past_the_limit_runs_on_the_next_ai() {
         use std::os::unix::fs::PermissionsExt;
@@ -14401,6 +14453,7 @@ EOF"#,
     /// A bot whose CLI used up its plan rests when no other AI on the list
     /// can take a turn, and is covered when one can. Only an idle bot is
     /// marked: one at work, asking, or exited shows what it is doing.
+    #[cfg(unix)]
     #[test]
     fn a_bot_out_of_its_plan_sleeps_unless_another_ai_covers_it() {
         use std::os::unix::fs::PermissionsExt;
@@ -14468,6 +14521,7 @@ EOF"#,
     /// A line typed for a sleeping bot is kept, not sent. Once the limit is
     /// over it is sent under the row id the window drew it with; a line taken
     /// back is never sent.
+    #[cfg(unix)]
     #[test]
     fn a_line_held_for_a_sleeping_bot_is_sent_when_its_limit_is_over() {
         paths::testing::with_home("held-flow", || {
@@ -14515,6 +14569,7 @@ EOF"#,
     /// error"). Sending the turn again changes nothing, so it is not sent
     /// again. With no other AI to take it, the chat says what happened and
     /// what to do, once for the turn, not the CLI's raw error.
+    #[cfg(unix)]
     #[test]
     fn a_turn_past_the_balance_is_not_sent_again_and_says_so() {
         paths::testing::with_home("balance-out", || {
@@ -14548,6 +14603,7 @@ EOF"#,
     /// The CLI's sign-in ran out. The chat gets Crew's login line, not the
     /// CLI's error as an answer; the message waits, and so does the next one.
     /// Once the login worked the line folds and what waited goes.
+    #[cfg(unix)]
     #[test]
     fn a_signed_out_cli_waits_for_its_login_then_sends_again() {
         paths::testing::with_home("login-wait", || {
@@ -14619,6 +14675,7 @@ fi"#,
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_turn_that_answers_is_not_marked_failed_and_clears_an_old_failure() {
         paths::testing::with_home("turn-ok", || {
@@ -14638,6 +14695,7 @@ fi"#,
     }
 
     /// A stop is the user's choice, not a failure.
+    #[cfg(unix)]
     #[test]
     fn a_stopped_turn_is_not_marked_failed() {
         paths::testing::with_home("turn-stopped", || {
@@ -14690,6 +14748,7 @@ fi"#,
     /// A secret goes from the card into the store and nowhere else: not the
     /// bot's line, the chat, its file, a socket event, the log, a push, or a
     /// later prompt, and a user's line holding it is not sent.
+    #[cfg(unix)]
     #[test]
     fn a_secret_reaches_the_store_and_nothing_else() {
         paths::testing::with_home("secret", || {
@@ -14797,6 +14856,7 @@ fi"#,
     }
 
     /// The card closed: the bot is told, nothing is saved, and the card says so.
+    #[cfg(unix)]
     #[test]
     fn a_closed_secret_card_saves_nothing() {
         paths::testing::with_home("secret-closed", || {
@@ -14819,6 +14879,7 @@ fi"#,
 
     /// Not kept: the asking bot's alone whatever the card said, never on
     /// disk or in Settings, no saved line, and gone when the turn ends.
+    #[cfg(unix)]
     #[test]
     fn a_one_off_secret_is_the_bots_for_this_turn() {
         paths::testing::with_home("secret-once", || {
@@ -14896,6 +14957,7 @@ fi"#,
 
     /// A login needs its site; a bot forgetting either of its names forgets
     /// the account, said by its site and id.
+    #[cfg(unix)]
     #[test]
     fn a_login_is_one_account_from_its_card_to_its_deletion() {
         paths::testing::with_home("secret-login", || {
@@ -14983,6 +15045,7 @@ fi"#,
 
     /// `crew secret curl`: the value goes only to its site, comes back
     /// masked, and a turn's uses are one line with the command as written.
+    #[cfg(unix)]
     #[test]
     fn a_bot_uses_a_secret_through_crews_curl() {
         paths::testing::with_home("secret-curl", || {
@@ -15084,6 +15147,7 @@ fi"#,
     /// starts a browser; with Playwright (`CREW_PLAYWRIGHT`), it signs in,
     /// keeps the session until the login is deleted, and says how it went
     /// by the site and id.
+    #[cfg(unix)]
     #[test]
     fn a_bot_signs_in_through_crews_browser() {
         paths::testing::with_home("secret-fill", || {
@@ -15185,6 +15249,7 @@ fi"#,
     }
 
     /// A bot's own `crew secret forget` is said in its chat as deleted.
+    #[cfg(unix)]
     #[test]
     fn a_bot_forgetting_a_secret_is_said_in_its_chat() {
         paths::testing::with_home("secret-forget", || {
@@ -15218,6 +15283,7 @@ fi"#,
     }
 
     /// Bad names, empty values, and a group scope for a bot outside a group are refused.
+    #[cfg(unix)]
     #[test]
     fn a_secret_request_checks_what_it_is_given() {
         paths::testing::with_home("secret-check", || {
@@ -15267,6 +15333,7 @@ fi"#,
 
     /// The face leans in while a card waits, so the list has to say so, and stop
     /// saying so once it is answered.
+    #[cfg(unix)]
     #[test]
     fn the_list_says_when_a_question_card_is_waiting() {
         paths::testing::with_home("asking", || {
@@ -15302,6 +15369,7 @@ fi"#,
     /// still the card's answer), so the window can say it went.
     /// The user cancels a card's answer that waits in the bot's line: the
     /// line goes, and the card is open again, not saying the answer went.
+    #[cfg(unix)]
     #[test]
     fn cancelling_a_waiting_answer_opens_its_card_again() {
         paths::testing::with_home("answer-cancel", || {
@@ -15343,6 +15411,7 @@ fi"#,
     /// `crew secret fill` asks the user, on a card that shows each tool's path
     /// and hash, before it signs in with tools it has not been let use; a
     /// yes pins them, a change asks again, a no types nothing.
+    #[cfg(unix)]
     #[test]
     fn a_fill_signs_in_only_with_tools_the_user_let_it_use() {
         paths::testing::with_home("fill-tools", || {
@@ -15416,6 +15485,7 @@ fi"#,
     /// A bot that names no account gets the only one on the site, or the one
     /// the user picks on a card that only the user answers; "always" is kept
     /// for that bot and site until Settings takes it back.
+    #[cfg(unix)]
     #[test]
     fn a_bot_that_names_no_account_gets_the_one_the_user_picks() {
         paths::testing::with_home("acct-pick", || {
@@ -15579,6 +15649,7 @@ fi"#,
     /// A bot's shell may give up on `crew secret` while its card waits. The
     /// answer then goes to the bot as a message, once; an answer a command's
     /// output brought is not said again.
+    #[cfg(unix)]
     #[test]
     fn a_card_answer_whose_command_is_gone_goes_to_the_bot_once() {
         paths::testing::with_home("card-left", || {
@@ -15741,6 +15812,7 @@ fi"#,
     /// The user closing a card cancels what it asked, and the bot is told so:
     /// by the command that waits, or in a message when it is gone. A card the
     /// bot took back and a stopped turn's say no such thing.
+    #[cfg(unix)]
     #[test]
     fn a_card_the_user_closes_is_a_cancel() {
         paths::testing::with_home("card-cancel", || {
@@ -15862,6 +15934,7 @@ fi"#,
 
     /// A message sent while `crew ask` waits lets the command go so the line
     /// is read; the card stays open and its answer reaches the bot once.
+    #[cfg(unix)]
     #[test]
     fn a_message_past_a_waiting_card_leaves_it_open() {
         paths::testing::with_home("card-past", || {
@@ -15904,6 +15977,7 @@ fi"#,
 
     /// A message that cuts in keeps the card too, and the bot hears with it
     /// that the card is still there.
+    #[cfg(unix)]
     #[test]
     fn a_steer_past_a_card_leaves_it_open() {
         paths::testing::with_home("card-steer", || {
@@ -15952,6 +16026,7 @@ fi"#,
 
     /// A teammate's `crew tell --now` is not the user's stop: the cards stay,
     /// Crew's own too, and no command goes on waiting for a turn that is gone.
+    #[cfg(unix)]
     #[test]
     fn a_teammates_stop_keeps_the_cards() {
         paths::testing::with_home("card-keep", || {
@@ -16007,6 +16082,7 @@ fi"#,
 
     /// The user's stop, or their own `--now`, closes the card. The bot hears
     /// so with its next message, and is not started to be told.
+    #[cfg(unix)]
     #[test]
     fn the_users_stop_closes_the_card_and_the_bot_hears_next() {
         paths::testing::with_home("card-stop", || {
@@ -16054,6 +16130,7 @@ fi"#,
     }
 
     /// The daemon's own retries are not the user's stop either.
+    #[cfg(unix)]
     #[test]
     fn an_automatic_retry_keeps_the_card() {
         // A resumed session that never answers.
@@ -16138,6 +16215,7 @@ fi"#,
     /// Words left on closing a card reach the bot with the close, once: in the
     /// waiting command's output, or as one message when it is gone. Either way
     /// they stay under the card as the user's line.
+    #[cfg(unix)]
     #[test]
     fn a_card_closed_with_words_is_heard_once() {
         paths::testing::with_home("card-note", || {
@@ -16261,6 +16339,7 @@ fi"#,
 
     /// The user takes back the waiting line a card's close left: the words go,
     /// and the bot still hears that the card was closed, once.
+    #[cfg(unix)]
     #[test]
     fn a_taken_back_close_line_still_closes_the_card_for_the_bot() {
         paths::testing::with_home("card-note-cancel", || {
@@ -16353,6 +16432,7 @@ fi"#,
 
     /// The waiting line shows only the words left on the card, so editing it
     /// changes those words; the bot still hears that the card was closed.
+    #[cfg(unix)]
     #[test]
     fn a_waiting_close_line_takes_an_edit_of_its_words() {
         paths::testing::with_home("card-note-edit", || {
@@ -16411,6 +16491,7 @@ fi"#,
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_queued_card_answer_sent_now_reaches_the_bot_once_and_stays() {
         paths::testing::with_home("answer-now", || {
@@ -16452,6 +16533,7 @@ fi"#,
     /// A CLI stopped `crew ask` and the bot told the user the card had closed.
     /// The card stays open when `crew ask` leaves, and the answer goes to the
     /// bot as the card's answer, masked, even one that came just as it left.
+    #[cfg(unix)]
     #[test]
     fn a_card_outlives_the_crew_ask_that_opened_it() {
         paths::testing::with_home("ask-left", || {
@@ -16505,6 +16587,7 @@ fi"#,
     /// A card handed to another bot leaves the waiting count; that bot
     /// hears the question, and its answer reaches the asker's `crew ask`,
     /// saying who answered.
+    #[cfg(unix)]
     #[test]
     fn a_handed_card_is_answered_by_the_bot_it_went_to() {
         paths::testing::with_home("hand-answer", || {
@@ -16572,6 +16655,7 @@ fi"#,
 
     /// The bot a card went to can send it back, and the user can take it
     /// back or answer it themselves; each time the card waits on the user.
+    #[cfg(unix)]
     #[test]
     fn a_handed_card_comes_back_to_the_user() {
         paths::testing::with_home("hand-back", || {
@@ -16683,6 +16767,7 @@ fi"#,
 
     /// A card put off leaves the waiting count and lets its `crew ask` go
     /// with why; at its time it is back, marked as such.
+    #[cfg(unix)]
     #[test]
     fn a_card_put_off_comes_back_at_its_time() {
         paths::testing::with_home("ask-snooze", || {
@@ -16734,6 +16819,7 @@ fi"#,
 
     /// The user's setting is how long an answer waits: its length is on the
     /// card while held, and off sends it at once.
+    #[cfg(unix)]
     #[test]
     fn an_answer_waits_as_long_as_the_setting_says() {
         paths::testing::with_home("ask-hold-setting", || {
@@ -16781,6 +16867,7 @@ fi"#,
 
     /// A held answer sent now goes at once, and can no longer be undone or
     /// sent again.
+    #[cfg(unix)]
     #[test]
     fn a_held_answer_can_be_sent_at_once() {
         paths::testing::with_home("ask-send-now", || {
@@ -16816,6 +16903,7 @@ fi"#,
 
     /// A sent answer is held: undone, the card opens again and the bot's
     /// ask hears nothing; let go, the ask gets it and the card says read.
+    #[cfg(unix)]
     #[test]
     fn a_held_answer_can_be_taken_back_until_it_goes() {
         paths::testing::with_home("ask-hold", || {
@@ -16867,6 +16955,7 @@ fi"#,
 
     /// An answer whose ask had gone goes in the bot's line; while it still
     /// waits there, a changed answer takes its place.
+    #[cfg(unix)]
     #[test]
     fn a_queued_answer_can_be_changed_while_it_waits() {
         paths::testing::with_home("ask-queued", || {
@@ -16909,6 +16998,7 @@ fi"#,
     /// "멈춰" kills the CLI, but what it printed on its way out is still read
     /// from the pipe. It came back as a reply under "멈춰", or at the front of
     /// the answer to a message that was waiting.
+    #[cfg(unix)]
     #[test]
     fn a_stopped_cli_gets_no_last_word() {
         paths::testing::with_home("stop-tail", || {
@@ -16949,6 +17039,7 @@ exec sleep 5"#,
 
     /// A headless CLI Crew does not know: one process a turn, the prompt as
     /// its last argument. It runs `body`.
+    #[cfg(unix)]
     fn fake_one_shot_bot(id: &str, body: &str) {
         use std::os::unix::fs::PermissionsExt;
         paths::write_notifications_enabled(false);
@@ -16970,6 +17061,7 @@ exec sleep 5"#,
     /// CLI under it kept working, on the session the next turn resumes. Claude
     /// stays up through a stop; one that is stuck goes the same way (see
     /// `claude_that_ignores_a_stop_is_killed`).
+    #[cfg(unix)]
     #[test]
     fn a_stop_ends_the_whole_cli() {
         paths::testing::with_home("stop-group", || {
@@ -17000,6 +17092,7 @@ exec sleep 5"#,
     /// after a stop. When the pipe closed, the stopped turn's reader waited,
     /// holding the bot's lock, on whatever child was there: the next turn's.
     /// Everything that looked at the bot hung with it.
+    #[cfg(unix)]
     #[test]
     fn a_stopped_turn_does_not_wait_on_the_next_one() {
         paths::testing::with_home("stale-wait", || {
@@ -17038,6 +17131,7 @@ exec sleep 5"#,
 
     /// A steer stops the turn under way and starts at once, ahead of a message
     /// that was already waiting. That one keeps its place for after.
+    #[cfg(unix)]
     #[test]
     fn a_steer_goes_ahead_of_the_queue() {
         paths::testing::with_home("steer", || {
@@ -17531,6 +17625,7 @@ exec sleep 5"#,
 
     /// `crew tell --now` from a bot mid-turn: it does not wait for that turn,
     /// and the working teammate stops and starts on it at once.
+    #[cfg(unix)]
     #[test]
     fn a_tell_now_cuts_into_the_teammates_turn() {
         paths::testing::with_home("tell-now", || {
@@ -17672,6 +17767,7 @@ exec sleep 5"#,
 
     /// `crew tell --fyi` starts no turn. A reply from the same bot does not
     /// replace it, and the receiver reads it with its next message.
+    #[cfg(unix)]
     #[test]
     fn a_fyi_waits_for_the_next_prompt() {
         paths::testing::with_home("tell-fyi", || {
@@ -17715,6 +17811,7 @@ exec sleep 5"#,
     /// A note not read yet lives in the waits file as well, so a restart
     /// before the next prompt does not lose it. After the restart it still
     /// starts no turn, goes on the next prompt once, and leaves the file.
+    #[cfg(unix)]
     #[test]
     fn a_fyi_outlives_a_restart_and_goes_once() {
         paths::testing::with_home("tell-fyi-restart", || {
@@ -17794,6 +17891,7 @@ exec sleep 5"#,
     /// A bot blocked on "진행할까요?" moves on to something else without an
     /// answer: what waited on that turn goes out then, instead of waiting on
     /// the new turn and dying with it on a stop.
+    #[cfg(unix)]
     #[test]
     fn a_blocked_turn_left_unanswered_lets_its_followers_go() {
         paths::testing::with_home("blocked-moved-on", || {
@@ -17821,6 +17919,7 @@ exec sleep 5"#,
     /// A reply in words to a blocked bot answers it, as Allow does: the turn
     /// goes on, and the teammates its message named and the tells it ran wait
     /// on the answer's turn instead of being dropped or sent before it.
+    #[cfg(unix)]
     #[test]
     fn answering_a_blocked_bot_in_words_keeps_what_waited() {
         paths::testing::with_home("blocked-words", || {
@@ -17869,6 +17968,7 @@ exec sleep 5"#,
     /// Allow clicked while the CLI is still on its way out queues the
     /// "Continue." turn. What waited on the blocked turn waits on that one,
     /// not on the CLI's exit.
+    #[cfg(unix)]
     #[test]
     fn allow_during_the_cli_tail_keeps_followers_for_the_turn_it_continues() {
         paths::testing::with_home("allow-tail", || {
@@ -18199,6 +18299,7 @@ exec sleep 1"#,
 
     /// A clone that brings the chat shows it, minus what still waits on the
     /// original, and its first CLI session reads it. That session is its own.
+    #[cfg(unix)]
     #[test]
     fn a_clone_with_the_chat_tells_its_cli() {
         use crate::protocol::CloneParts;
@@ -18345,6 +18446,7 @@ exec sleep 1"#,
 
     /// A new bot asks what to take on, unless it is made quiet: a bot from a
     /// template has its role, and its first turn waits for its group.
+    #[cfg(unix)]
     #[test]
     fn a_quiet_new_bot_does_not_ask() {
         use std::os::unix::fs::PermissionsExt;
@@ -18445,6 +18547,7 @@ exec sleep 1"#,
 
     /// Allow once answers this card only. Always allow remembers the bot.
     /// A later "삭제할까요?" is still a normal reply: no card, no Continue.
+    #[cfg(unix)]
     #[test]
     fn always_allow_skips_the_next_question() {
         paths::testing::with_home("always-allow", || {
@@ -18658,6 +18761,7 @@ exec sleep 1"#,
 
     /// "@B @C" in A's chat: only A answers. B and C are not started: the user
     /// named them to A, and A decides whether to `crew tell` them.
+    #[cfg(unix)]
     #[test]
     fn naming_two_bots_in_a_chat_starts_only_that_bot() {
         paths::testing::with_home("chain", || {
@@ -18695,6 +18799,7 @@ exec sleep 1"#,
     /// "@B @C" from A's chat while B is busy with other work: B's turn queues,
     /// and C waits on that turn. Talking to B, or stopping what B was doing,
     /// is about the other work: C still answers once B has.
+    #[cfg(unix)]
     #[test]
     fn the_rest_of_a_chain_waits_with_its_queued_turn() {
         paths::testing::with_home("chain-tail", || {
@@ -18737,6 +18842,7 @@ exec sleep 1"#,
     /// A tell the bot ran goes out when that turn ends. The user asking how it
     /// is going does not take it back, and the message waiting behind the turn
     /// can take as long as it likes.
+    #[cfg(unix)]
     #[test]
     fn a_tell_goes_out_when_its_turn_ends() {
         paths::testing::with_home("tell-first", || {
@@ -18766,6 +18872,7 @@ exec sleep 1"#,
 
     /// A bot that hands work to three teammates starts all three. The second
     /// does not wait for the first one's turn to end.
+    #[cfg(unix)]
     #[test]
     fn the_tells_a_bot_ran_start_together() {
         paths::testing::with_home("tell-fan-out", || {
@@ -18838,6 +18945,7 @@ exec sleep 1"#,
     /// A turn that ends with background work running (a deploy it waits on)
     /// is not "done": that is said once, when the work is over, after the
     /// result turn or, with none, when the work just stops.
+    #[cfg(unix)]
     #[test]
     fn done_waits_for_background_work() {
         for result_turn in [true, false] {
@@ -18888,6 +18996,7 @@ while IFS= read -r line; do :; done"#,
     /// when the answer has come and the turn it starts is over. The answer is
     /// the teammate's reply, or a `crew tell` back. A `--fyi` waits for
     /// nothing, and a teammate that is gone or fails is not waited for.
+    #[cfg(unix)]
     #[test]
     fn done_waits_for_teammates() {
         for case in ["reply", "tell-back", "gone", "failed", "fyi"] {
@@ -19038,6 +19147,7 @@ esac"#,
     /// task, and the bot is idle and shows what it watches: a send goes to the
     /// same process at once, and the task runs on. When the task ends Claude
     /// answers on its own, and that answer is a reply of its own.
+    #[cfg(unix)]
     #[test]
     fn claude_takes_a_send_while_it_watches() {
         paths::testing::with_home("claude-watch", || {
@@ -19099,6 +19209,7 @@ while IFS= read -r line; do printf '%s\n' '{{"type":"system","subtype":"init","s
     /// after a `deaf` one, which also leaves a child that touches `outlived`
     /// in a while. With `resume-fails` in the home, the next start on
     /// `--resume` finds no session, as the real one says it.
+    #[cfg(unix)]
     fn fake_live_claude(id: &str) -> (PathBuf, PathBuf) {
         let home = paths::home_dir();
         let (starts, stdin) = (home.join("starts"), home.join("stdin"));
@@ -19145,6 +19256,7 @@ while IFS= read -r line; do handle "$line"; done"#,
         (starts, stdin)
     }
 
+    #[cfg(unix)]
     fn pid_alive(pid: &str) -> bool {
         unsafe { libc::kill(pid.parse().unwrap(), 0) == 0 }
     }
@@ -19184,6 +19296,7 @@ while IFS= read -r line; do handle "$line"; done"#,
     /// Claude stays up between turns: the second prompt goes to the stdin of
     /// the process that answered the first, not to a new one, and a prompt
     /// that starts with a dash is just text there.
+    #[cfg(unix)]
     #[test]
     fn claude_answers_every_turn_from_one_process() {
         paths::testing::with_home("live-one", || {
@@ -19219,6 +19332,7 @@ while IFS= read -r line; do handle "$line"; done"#,
     /// word, does not kill it: the CLI reads the stop once loaded and ends the
     /// turn. The line it never answered stays sent and goes again with the
     /// new one, in the same process.
+    #[cfg(unix)]
     #[test]
     fn a_cut_in_on_a_loading_cli_keeps_it_and_takes_the_first_line_along() {
         paths::testing::with_home("live-loading", || {
@@ -19257,6 +19371,7 @@ while IFS= read -r line; do handle "$line"; done"#,
     /// of its own. When that answer ends while the prompt's thread is still
     /// letting go, the bot is still freed once it has, and the tell that waited
     /// goes at once, instead of the bot reading as working with nothing open.
+    #[cfg(unix)]
     #[test]
     fn a_tell_goes_once_the_answer_after_a_restart_notice_ends() {
         paths::testing::with_home("live-notice", || {
@@ -19284,6 +19399,7 @@ while IFS= read -r line; do handle "$line"; done"#,
 
     /// The Claude kept up between turns is the bot's own process: what it
     /// runs may write as that bot (crew tell, ask, memory), not only read.
+    #[cfg(unix)]
     #[test]
     fn the_cli_kept_up_between_turns_speaks_as_its_bot() {
         paths::testing::with_home("live-caller", || {
@@ -19307,6 +19423,7 @@ while IFS= read -r line; do handle "$line"; done"#,
 
     /// A Claude process that went away between turns is started again for the
     /// next one, on the session it had.
+    #[cfg(unix)]
     #[test]
     fn claude_that_exited_starts_again_on_its_session() {
         paths::testing::with_home("live-respawn", || {
@@ -19341,6 +19458,7 @@ while IFS= read -r line; do handle "$line"; done"#,
     /// it runs in the background. The next prompt goes to that same process,
     /// even while the stopped turn has not closed yet, and its answer is not
     /// read as the stopped turn's.
+    #[cfg(unix)]
     #[test]
     fn a_stop_ends_the_claude_turn_and_keeps_the_process() {
         paths::testing::with_home("live-stop", || {
@@ -19377,6 +19495,7 @@ while IFS= read -r line; do handle "$line"; done"#,
 
     /// A stop before Claude said a word puts the prompt back, as before, and
     /// still only asks Claude to drop it: the process stays up.
+    #[cfg(unix)]
     #[test]
     fn a_stop_before_claude_speaks_keeps_the_process() {
         paths::testing::with_home("live-stop-mute", || {
@@ -19410,6 +19529,7 @@ while IFS= read -r line; do handle "$line"; done"#,
     /// Claude that does not end a stopped turn is stuck, and goes as a stop
     /// took it before, with all it started. The next turn starts it again on
     /// its session.
+    #[cfg(unix)]
     #[test]
     fn claude_that_ignores_a_stop_is_killed() {
         paths::testing::with_home("live-stop-deaf", || {
@@ -19445,6 +19565,7 @@ while IFS= read -r line; do handle "$line"; done"#,
     /// `result` and nothing else on stdout: no turn ran, so the prompt was not
     /// read. The message goes once more on a new session, with the chat so far,
     /// the chat says so, and the lost session's error never reaches it.
+    #[cfg(unix)]
     #[test]
     fn a_gone_claude_session_is_retried_on_a_new_one() {
         paths::testing::with_home("live-gone", || {
@@ -19487,6 +19608,7 @@ while IFS= read -r line; do handle "$line"; done"#,
 
     /// What Claude was started with changed, here the model: the next turn
     /// starts a new process on the same session, and the old one goes.
+    #[cfg(unix)]
     #[test]
     fn a_model_change_starts_claude_again() {
         paths::testing::with_home("live-model", || {
@@ -19529,6 +19651,7 @@ while IFS= read -r line; do handle "$line"; done"#,
     /// so in a reply of its own. With `stray` it says a word after the answer.
     /// With `spawn` a subagent answers for it. With
     /// `load-fails` in the home, the next load finds no session.
+    #[cfg(unix)]
     fn fake_acp(id: &str, cli: &str, args: &[&str]) -> (PathBuf, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
         paths::write_notifications_enabled(false);
@@ -19660,6 +19783,7 @@ done
     /// grok stays up between turns as an ACP server: the process that
     /// answered the first prompt answers the second, in the session it opened
     /// with the team rules, and no prompt goes on its command line.
+    #[cfg(unix)]
     #[test]
     fn grok_answers_every_turn_from_one_process() {
         paths::testing::with_home("acp-one", || {
@@ -19726,6 +19850,7 @@ done
     /// grok answered and left a CI watch running. The bot is idle and shows
     /// the watch, a send goes to the same process at once while it runs, and
     /// grok's word when the watch ends is a reply of its own.
+    #[cfg(unix)]
     #[test]
     fn grok_takes_a_send_while_it_watches() {
         paths::testing::with_home("acp-watch", || {
@@ -19778,6 +19903,7 @@ done
 
     /// A grok subagent's words are a side chat, not the bot's reply, as with
     /// one-shot grok. Over ACP they come a token at a time, spaces and all.
+    #[cfg(unix)]
     #[test]
     fn a_grok_subagent_speaks_in_a_side_chat() {
         paths::testing::with_home("acp-spawn", || {
@@ -19808,6 +19934,7 @@ done
 
     /// grok answered and left a subagent running in the background. The bot
     /// shows working until the subagent reports, and a send waits for it.
+    #[cfg(unix)]
     #[test]
     fn a_grok_bot_works_while_its_subagent_runs() {
         paths::testing::with_home("acp-bgwork", || {
@@ -19832,6 +19959,7 @@ done
 
     /// A subagent grok left running when it answered talks between turns.
     /// The next send goes to the same process, so the subagent goes on.
+    #[cfg(unix)]
     #[test]
     fn a_send_while_a_grok_subagent_runs_keeps_the_process() {
         paths::testing::with_home("acp-bgkid", || {
@@ -19867,6 +19995,7 @@ done
     /// A grok process that went away between turns is started again for the
     /// next one and loads the session it had. What the load tells over again
     /// is not a reply.
+    #[cfg(unix)]
     #[test]
     fn grok_that_exited_loads_its_session_again() {
         paths::testing::with_home("acp-respawn", || {
@@ -19909,6 +20038,7 @@ done
     /// `crew reconnect` during a turn: once it ends, grok goes, starts again
     /// on the same session, and hears it may go on. Three in ten minutes, no
     /// more.
+    #[cfg(unix)]
     #[test]
     fn a_bot_starts_its_cli_again_to_reconnect_its_tools() {
         paths::testing::with_home("acp-reconnect", || {
@@ -19973,6 +20103,7 @@ done
     /// runs in the background. The next prompt goes to the same process.
     /// A routine whose last run is still waiting in line is skipped, with a
     /// line in the chat. Once that run has started, the next one queues.
+    #[cfg(unix)]
     #[test]
     fn a_routine_whose_last_run_still_waits_is_skipped() {
         paths::testing::with_home("routine-skip", || {
@@ -20017,6 +20148,7 @@ done
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_stop_cancels_the_grok_turn_and_keeps_the_process() {
         paths::testing::with_home("acp-stop", || {
@@ -20057,6 +20189,7 @@ done
 
     /// grok that does not end a cancelled turn is stuck, and goes as a stop
     /// took it before. The next turn starts it again on its session.
+    #[cfg(unix)]
     #[test]
     fn grok_that_ignores_a_stop_is_killed() {
         paths::testing::with_home("acp-deaf", || {
@@ -20087,6 +20220,7 @@ done
     /// A session grok cannot load is dropped, as a one-shot resume that found
     /// no session was, and the same message goes once more on a new one. A
     /// cloned bot met this on the first message after its folder was set.
+    #[cfg(unix)]
     #[test]
     fn a_grok_session_that_will_not_load_is_dropped() {
         paths::testing::with_home("acp-gone", || {
@@ -20130,6 +20264,7 @@ done
 
     /// What grok was started with changed, here the model: the next turn
     /// starts a new process on the same session, and the old one goes.
+    #[cfg(unix)]
     #[test]
     fn a_model_change_starts_grok_again() {
         paths::testing::with_home("acp-model", || {
@@ -20167,6 +20302,7 @@ done
     /// agy starts no reply by itself and has nothing that would end one, so
     /// a word it says between turns opens no turn: the bot stays idle, and
     /// the next send goes through.
+    #[cfg(unix)]
     #[test]
     fn a_stray_agy_line_between_turns_opens_no_turn() {
         paths::testing::with_home("acp-agy-stray", || {
@@ -20200,6 +20336,7 @@ done
     /// agy stays up as an ACP server too. It gets its model, effort and the
     /// team rules on the session, and keeps the conversation itself, so a
     /// later prompt is the message alone.
+    #[cfg(unix)]
     #[test]
     fn agy_answers_every_turn_from_one_session() {
         paths::testing::with_home("acp-agy", || {
@@ -20272,6 +20409,7 @@ done
     /// once that command ends a moment later says so in a reply of its own.
     /// The first ordinary turn also asks for a command approval. With
     /// `load-fails` in the home, the next resume finds no thread.
+    #[cfg(unix)]
     fn fake_codex(id: &str) -> (PathBuf, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
         paths::write_notifications_enabled(false);
@@ -20379,6 +20517,7 @@ done
     /// Codex stays up between turns as `codex app-server`: the process that
     /// answered the first prompt answers the second, `--yolo` is the thread's
     /// approval policy rather than a flag, and a command approval is accepted.
+    #[cfg(unix)]
     #[test]
     fn codex_answers_every_turn_from_one_process() {
         paths::testing::with_home("codex-one", || {
@@ -20462,6 +20601,7 @@ done
     /// Codex answered and left a command running. The bot is idle and shows
     /// it, a send goes to the same process at once, and the word when the
     /// command ends is a reply of its own. The command is a tool card.
+    #[cfg(unix)]
     #[test]
     fn codex_takes_a_send_while_it_watches() {
         paths::testing::with_home("codex-watch", || {
@@ -20514,6 +20654,7 @@ done
 
     /// A codex process that went away between turns is started again and
     /// resumes the thread it had.
+    #[cfg(unix)]
     #[test]
     fn codex_that_exited_resumes_its_thread() {
         paths::testing::with_home("codex-respawn", || {
@@ -20557,6 +20698,7 @@ done
 
     /// A stop on the next turn interrupts that turn, not the one that already
     /// finished, and its request id is not a `turn/start`.
+    #[cfg(unix)]
     #[test]
     fn a_stop_interrupts_the_codex_turn_that_just_started() {
         paths::testing::with_home("codex-stop-next", || {
@@ -20614,6 +20756,7 @@ done
 
     /// Without `--yolo` Codex does not stay on app-server. Each message is
     /// `codex exec`, and Crew never answers an approval for it.
+    #[cfg(unix)]
     #[test]
     fn codex_without_yolo_stays_on_exec() {
         paths::testing::with_home("codex-noyolo", || {
@@ -20651,6 +20794,7 @@ done
 
     /// A stop asks codex to interrupt the turn and leaves the process up.
     /// The next prompt goes to that same process.
+    #[cfg(unix)]
     #[test]
     fn a_stop_interrupts_the_codex_turn_and_keeps_the_process() {
         paths::testing::with_home("codex-stop", || {
@@ -20685,6 +20829,7 @@ done
 
     /// Codex that does not end a stopped turn is stuck, and goes as a stop
     /// took it before, with all it started. The next turn resumes its thread.
+    #[cfg(unix)]
     #[test]
     fn codex_that_ignores_a_stop_is_killed() {
         paths::testing::with_home("codex-deaf", || {
@@ -20722,6 +20867,7 @@ done
 
     /// What codex was started with changed, here the model. The next turn
     /// starts a new process, resumes the thread, and the old process goes.
+    #[cfg(unix)]
     #[test]
     fn a_model_change_starts_codex_again() {
         paths::testing::with_home("codex-model", || {
@@ -20760,6 +20906,7 @@ done
 
     /// A resume of a thread codex no longer has drops that id. The same message
     /// goes once more on a new thread instead of failing.
+    #[cfg(unix)]
     #[test]
     fn a_gone_codex_thread_is_dropped() {
         paths::testing::with_home("codex-gone", || {
@@ -20792,6 +20939,7 @@ done
     /// Grok has no event for "the reply is over". A response with no tool call
     /// after it, while a `monitor` runs, is that. The reply closes, the bot
     /// shows the watch, and grok's answer when the watch ends is a new reply.
+    #[cfg(unix)]
     #[test]
     fn grok_shows_what_it_watches_after_answering() {
         use std::os::unix::fs::PermissionsExt;
@@ -20839,6 +20987,7 @@ printf '%s\n' '{"type":"tool_call_update","toolCallId":"c1","status":null,"rawOu
     /// runs, then answers again on its own. The tell goes out at `result`, the
     /// bot is idle while only the task runs, and the later answer is a reply
     /// of its own instead of being dropped.
+    #[cfg(unix)]
     #[test]
     fn a_background_task_does_not_hold_the_tell() {
         paths::testing::with_home("tell-background", || {
@@ -20891,6 +21040,7 @@ printf '%s\n' '{"type":"system","subtype":"background_tasks_changed","tasks":[]}
     /// own when the watch ends goes back to the asker and wakes it once, and
     /// the asker's answer to that wake goes nowhere. The user's own work is
     /// `claude_takes_a_send_while_it_watches`.
+    #[cfg(unix)]
     #[test]
     fn a_handed_over_watch_reports_back_to_the_asker() {
         paths::testing::with_home("watch-asker", || {
@@ -20984,6 +21134,7 @@ esac"#,
     /// bot that gave it, once: with its reply, the note going on that same
     /// prompt, or with the note alone when the turn said nothing. A note to a
     /// bot that gave it no work wakes no one.
+    #[cfg(unix)]
     #[test]
     fn a_result_sent_as_fyi_wakes_the_asker_once() {
         paths::testing::with_home("fyi-report", || {
@@ -21080,6 +21231,7 @@ esac"#,
 
     /// A new mark rides in with the bot's next turn, once. The lessons reach
     /// its CLI when they change, after a compact, and with a new session.
+    #[cfg(unix)]
     #[test]
     fn feedback_reaches_the_bot_on_its_turns() {
         paths::testing::with_home("feedback-turns", || {
@@ -21158,6 +21310,7 @@ esac"#,
     /// turn to carry on. That turn answers whoever gave the cut-off one its
     /// work. A turn the wake starts that is cut short too gets no second one,
     /// and a turn that answered after its compact is left alone.
+    #[cfg(unix)]
     #[test]
     fn a_turn_a_compact_cut_short_carries_on_once() {
         paths::testing::with_home("compact-wake", || {
@@ -21252,6 +21405,7 @@ esac"#,
 
     /// A bot whose own script answers `long-work` slowly and everything else
     /// at once, logging each prompt it gets under its id.
+    #[cfg(unix)]
     fn slow_bots(ids: &[&String]) -> std::path::PathBuf {
         let logs = paths::home_dir().join("logs");
         fs::create_dir_all(&logs).unwrap();
@@ -21288,6 +21442,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s1"}}' '{{"type"
     /// A tell a bot ran is held until its turn ends. The user cutting in ends
     /// that turn early: the tell still goes, once. A tell run after a stop
     /// fails instead of saying "ok" and going nowhere.
+    #[cfg(unix)]
     #[test]
     fn a_tell_survives_the_user_cutting_in() {
         paths::testing::with_home("tell-cut-in", || {
@@ -21335,6 +21490,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s1"}}' '{{"type"
 
     /// Stopped with the button, or ended on an error: the tells that turn ran
     /// go out all the same.
+    #[cfg(unix)]
     #[test]
     fn a_tell_survives_a_stop_or_an_error() {
         paths::testing::with_home("tell-stop-error", || {
@@ -21377,6 +21533,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s1"}}' '{{"type"
     /// The daemon went down mid-turn, and the next one does not send that turn
     /// on: the tells it ran go out once the bots are open. One to a bot that
     /// is gone says so in the sender's chat instead of vanishing.
+    #[cfg(unix)]
     #[test]
     fn a_tell_survives_a_restart_or_says_it_did_not() {
         paths::testing::with_home("tell-restart", || {
@@ -21426,6 +21583,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s1"}}' '{{"type"
     /// the work died with the CLI. The next daemon wakes it once, on the work
     /// the lead gave it, so what it finds goes back to the lead. Not again on
     /// the restart after, and not a bot that was watching nothing.
+    #[cfg(unix)]
     #[test]
     fn a_restart_wakes_a_bot_whose_background_work_it_stopped() {
         paths::testing::with_home("restart-watch", || {
@@ -21579,6 +21737,7 @@ esac"#,
     /// then: waiting on background work it started, or idle with nothing
     /// going on. A report can end on "next I will…" either way; this is the
     /// fact. The user's own turn hands nothing to a bot.
+    #[cfg(unix)]
     #[test]
     fn a_handoff_says_whether_the_teammate_is_idle_or_waiting() {
         paths::testing::with_home("handoff-state", || {
@@ -21689,6 +21848,7 @@ esac"#,
     /// A subagent still running at `result` keeps the bot working. Its report
     /// arrives while that reply is sealed, and the bot is idle again before
     /// the process exits. The answer it writes after that is a new reply.
+    #[cfg(unix)]
     #[test]
     fn a_finished_subagent_lets_the_sealed_reply_go_idle() {
         paths::testing::with_home("subagent-idle", || {
@@ -21829,6 +21989,7 @@ sleep 1"#,
 
     /// A stop returns, adds no transcript row, and a follower from before the
     /// stop does not attach. Closing an approval is bookkeeping, not a new row.
+    #[cfg(unix)]
     #[test]
     fn a_stop_returns_without_a_new_row() {
         paths::testing::with_home("halt-return", || {
@@ -21863,6 +22024,7 @@ sleep 1"#,
     /// The inbox error path used to clear the waiting mark when a start failed.
     /// The lines stay at the front, still queued, and a second pump does not
     /// spin. A send that fails before the turn starts is put back the same way.
+    #[cfg(unix)]
     #[test]
     fn a_failed_start_keeps_the_user_line_queued_at_the_front() {
         paths::testing::with_home("start-rollback", || {
@@ -21898,6 +22060,7 @@ sleep 1"#,
 
     /// A start that fails keeps the user line queued, hint and all, and a
     /// restart still has it. The `@`-named bot is not messaged either way.
+    #[cfg(unix)]
     #[test]
     fn a_failed_start_keeps_the_queued_mention() {
         paths::testing::with_home("fail-mention", || {
@@ -21959,6 +22122,7 @@ sleep 1"#,
     }
 
     /// Cancel and edit only reach a line that is still in the inbox.
+    #[cfg(unix)]
     #[test]
     fn an_accepted_line_cannot_be_cancelled_or_edited() {
         paths::testing::with_home("accepted-line", || {
@@ -22027,6 +22191,7 @@ sleep 1"#,
     /// in order. A parked line does not start. A turn that already spoke is not
     /// put back. An unaccepted tell comes back on its own list, with the hops
     /// it had, and is dropped once the target's epoch has moved past it.
+    #[cfg(unix)]
     #[test]
     fn a_restart_restores_queued_user_lines_and_tells_apart() {
         paths::testing::with_home("restore-waits", || {

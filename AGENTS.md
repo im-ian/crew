@@ -9,6 +9,7 @@
 | --- | --- |
 | UI 아이콘을 넣거나 바꿈 | [`docs/icons.md`](docs/icons.md) |
 | 휴대폰(웹) 원격을 고침 | [`docs/mobile.md`](docs/mobile.md) |
+| 맥에서만 되던 코드(`std::os::unix`·`libc`·경로 등)를 건드림 | [`docs/windows.md`](docs/windows.md) |
 
 ## 코드가 있는 곳
 

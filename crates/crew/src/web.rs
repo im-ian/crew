@@ -2350,6 +2350,7 @@ mod tests {
     /// read `~/.ssh` before anything looked at the path. Every command that
     /// reads a file, or says whether one is there, now keeps `/api/file`'s rule,
     /// from the window and from the phone alike.
+    #[cfg(unix)]
     #[test]
     fn window_commands_read_only_what_the_file_rule_shows() {
         paths::testing::with_home("web-guard", || {
@@ -2439,6 +2440,7 @@ mod tests {
     /// The Crew home holds Crew's own keys and logs next to what the chat
     /// shows. Only attachments, worktrees, remote work folders and avatars
     /// are shown from it, by `/api/file` and every window command.
+    #[cfg(unix)]
     #[test]
     fn crews_own_files_are_never_shown() {
         paths::testing::with_home("web-crew-own", || {
