@@ -7191,6 +7191,7 @@ fn authorize(caller: &crate::caller::Caller, req: Request) -> Result<Request, St
             | Request::RemoteSet { .. }
             | Request::RemoteLeave { .. }
             | Request::SetPerms { .. }
+            | Request::KeepSub { .. }
     );
     if window_only {
         return Err("only the Crew window does that: the user changes it there".into());
@@ -8066,6 +8067,7 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
         },
         Request::GetPerms { bot } => manage::perms_event(&bot),
         Request::SetPerms { bot, perms } => manage::set_perms(&bot, perms),
+        Request::KeepSub { bot } => manage::keep_sub(&bot),
         Request::GroupArchive { action, id, stop, slot } => {
             let done = match action.as_str() {
                 "archive" => archive_group(&id, stop, slot),
@@ -8267,6 +8269,8 @@ fn list_agents() -> Vec<AgentInfo> {
                 compacting: false,
                 sub: None,
                 clears_at: None,
+                waiting: 0,
+                working_min: None,
             }
         })
         .collect();
@@ -8297,6 +8301,10 @@ fn list_agents() -> Vec<AgentInfo> {
         a.held = crate::held::of(&a.id);
         a.task = task_of(&a.id);
         a.compacting = is_compacting(&a.id);
+        a.waiting = lines_waiting(&a.id);
+        a.working_min = (a.status == AgentStatus::Working)
+            .then(|| working_since(&a.id))
+            .flatten();
     }
     mark_rests(&mut list);
     // Sub bots, for the sidebar and `crew agent list`.
@@ -8672,6 +8680,36 @@ fn tell_fyi(from: &str, to: &str, text: &str) -> anyhow::Result<Option<String>> 
 fn turn_starts() -> &'static Mutex<HashMap<String, Instant>> {
     static STARTS: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
     STARTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Whole minutes since `id`'s turn began, when Crew started that turn.
+fn working_since(id: &str) -> Option<u64> {
+    turn_starts()
+        .lock()
+        .ok()?
+        .get(id)
+        .map(|at| at.elapsed().as_secs() / 60)
+}
+
+/// Lines that wait for `id` to take them: in its inbox, and tells still
+/// behind their sender's turn. Memory only, as the bot list reads it often.
+fn lines_waiting(id: &str) -> u32 {
+    let inbox = inbox()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(id).map(VecDeque::len))
+        .unwrap_or(0);
+    let behind = serial_board()
+        .lock()
+        .map(|board| {
+            board
+                .queues
+                .values()
+                .map(|q| q.iter().filter(|job| job.to == id).count())
+                .sum::<usize>()
+        })
+        .unwrap_or(0);
+    u32::try_from(inbox + behind).unwrap_or(u32::MAX)
 }
 
 fn minutes_working(id: &str) -> u64 {

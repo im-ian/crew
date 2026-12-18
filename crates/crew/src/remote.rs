@@ -2554,6 +2554,8 @@ pub fn agent_infos() -> Vec<AgentInfo> {
                 compacting: false,
                 sub: None,
                 clears_at: None,
+                waiting: 0,
+                working_min: None,
             });
         }
     }

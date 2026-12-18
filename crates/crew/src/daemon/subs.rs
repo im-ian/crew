@@ -133,6 +133,13 @@ fn tracks() -> &'static Mutex<HashMap<String, Track>> {
     TRACKS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// `id` is no longer a sub bot: what the ticker knew of it goes.
+pub(super) fn forget_track(id: &str) {
+    if let Ok(mut map) = tracks().lock() {
+        map.remove(id);
+    }
+}
+
 /// When sub bot `id` goes, for the bot list.
 pub(super) fn clears_at(id: &str) -> Option<u64> {
     tracks().lock().ok()?.get(id)?.clears_at

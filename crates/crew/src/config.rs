@@ -1623,6 +1623,83 @@ fn lead_guidance(
     ))
 }
 
+/// What this bot may do about other bots, worked out from its rights now
+/// (`perms.json`, or the defaults) so it never says what is no longer so:
+/// a sub bot hears what it is for and when it goes, a bot that may make sub
+/// bots hears when and how, and any other bot that it cannot.
+///
+/// Like `lead_guidance` it rides the shared memory note, which is attached
+/// again when its text changes, so a right the user changes reaches a
+/// resumed session on its next turn.
+pub(crate) fn bots_guidance(
+    agent: &AgentConfig,
+    roster: &[AgentConfig],
+    folder: Option<&crate::groups::SidebarGroup>,
+    book: &crate::perms::Book,
+) -> String {
+    use crate::perms::Mode;
+    let groups: Vec<crate::groups::SidebarGroup> = folder.into_iter().cloned().collect();
+    let me = crate::perms::effective(book, &groups, &agent.id);
+    let name_of = |id: &str| {
+        roster
+            .iter()
+            .find(|a| a.id == id)
+            .map(|a| a.display_name().split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| id.to_string())
+    };
+    let keeps = |maker: &str| crate::perms::effective(book, &groups, maker).archive_on_remove;
+    if let Some(sub) = crate::perms::sub_of(book, &agent.id) {
+        let cannot = if me.delete.mode == Mode::Deny { "You cannot make or remove bots." } else { "You cannot make bots." };
+        if sub.maker_gone {
+            return format!(
+                "You are a sub bot made for one job, and the bot that made you is gone. Finish what you are doing, report to the user, then stop. {cannot} Crew removes you once you are done."
+            );
+        }
+        let maker = &sub.made_by;
+        let kept = if keeps(maker) { "your chat is kept" } else { "your chat is not kept" };
+        return format!(
+            "You are a sub bot that `@{maker}` ({}) made for one job. Do it, report to `@{maker}` with `crew tell`, then stop. {cannot} Crew removes you after you have been idle for {} minutes, and {kept}.",
+            name_of(maker),
+            sub.idle_min
+        );
+    }
+    if me.create.mode == Mode::Deny {
+        let cannot = if me.delete.mode == Mode::Deny { "You cannot make or remove bots." } else { "You cannot make bots." };
+        let lead = folder
+            .filter(|g| crate::groups::holds(g, &agent.id))
+            .and_then(|g| g.lead.as_deref().filter(|l| *l != agent.id && crate::groups::holds(g, l)));
+        return match lead {
+            Some(_) => format!("{cannot} If a task needs one, ask your lead with `crew tell`."),
+            None => format!("{cannot} If a task needs one, ask the user."),
+        };
+    }
+    let asks = match me.create.mode {
+        Mode::Ask => "Crew asks the user on a card every time",
+        _ => "Crew makes it without asking the user",
+    };
+    let rest = crate::perms::sub_idle_of(book, &agent.id);
+    let kept = if me.archive_on_remove { "and keeps its chat" } else { "and does not keep its chat" };
+    let remove = match me.delete.mode {
+        Mode::Deny => String::new(),
+        mode => format!(
+            "When it has nothing more to do (its final report is in and you have no further work for it; a question or a progress report is not the end), `crew agent remove <id>`{}. ",
+            if mode == Mode::Ask { " (Crew asks the user first)" } else { "" }
+        ),
+    };
+    let place = if folder.is_some_and(|g| crate::groups::holds(g, &agent.id)) { " in your group" } else { "" };
+    format!(
+        "You can make a sub bot when work piles up on one teammate. Decide like this:\n\
+1. Look first. `crew agent list --json` shows each bot's `status`, `task`, `waiting` (lines waiting for it) and `working_min` (minutes into its current turn). If any teammate who can do the work is idle or has fewer than 2 lines waiting, give the work to them with `crew tell`; do not make a bot.\n\
+2. Make one only when every teammate who can do the work is busy, one of them has 2 or more lines waiting (or has been working longer than 10 minutes while more work for it waits), the new work can stand alone (its own files and its own done-criteria, no need for that teammate's running context), and it will take more than 5 minutes.\n\
+3. `crew agent add --sub --name \"<short job name>\" --task \"<one line>\"` makes it{place}. {asks}. If the user says no or the command is refused, say so and carry on with the teammates you have, and do not try again another way (not `crew agent clone`, not `crew group add`, not a terminal). Never try to change permissions.\n\
+4. A sub bot remembers nothing. In your first `crew tell`, give the goal, the files, what done looks like, and \"report to me with `crew tell`\".\n\
+5. {remove}Crew also removes a sub bot that has been idle for {rest} minutes, {kept}.\n\
+6. At most {} sub bots at a time. A sub bot cannot make bots.",
+        crate::perms::MAX_SUBS_PER_BOT
+    )
+}
+
 /// What `crew share show` prints, and the body of the per-turn note. The
 /// teammate list is built from the live roster, not from the notes file.
 /// `folder` is the group `agent` sits in.
@@ -1644,6 +1721,8 @@ pub fn shared_memory_body(
             s.push('\n');
             s.push_str(&line);
         }
+        s.push('\n');
+        s.push_str(&bots_guidance(agent, roster, folder, &crate::perms::load_cached()));
     } else {
         s.push_str(&all_teammates_sentence(roster));
     }
@@ -3836,6 +3915,97 @@ mod tests {
             let s = teammates_sentence(&me, &roster, g);
             assert_eq!(s, "Teammates: far — Far; mate — Mate.");
         }
+    }
+
+    /// What a bot hears about making bots follows its rights now: a lead on
+    /// its defaults is asked on a card, one the user let make bots freely is
+    /// not, one with no right is told to ask, and a sub bot hears what it is
+    /// for and when it goes. The rest and the keeping are the saved ones.
+    #[test]
+    fn the_bots_guidance_says_what_the_rights_say() {
+        use crate::perms::{Book, Entry, Mode, Perms, Rule, Scope, Sub};
+        let bot = |id: &str, name: &str| AgentConfig::new(id.into(), name.into(), vec!["grok".into()], None);
+        let lead = bot("bot-lead", "설계자");
+        let mate = bot("bot-mate", "개발자");
+        let kid = bot("bot-kid", "API 조사");
+        let roster = [lead.clone(), mate.clone(), kid.clone()];
+        let group = crate::groups::SidebarGroup {
+            id: "g1".into(),
+            name: "쇼핑몰".into(),
+            collapsed: false,
+            items: ["bot-lead", "bot-mate", "bot-kid"].iter().map(|id| format!("agent:{id}")).collect(),
+            path: None,
+            lead: Some("bot-lead".into()),
+            worktree: crate::groups::WorktreeChoice::On,
+        };
+        let mut book = Book::new();
+        book.insert("bot-kid".into(), Entry { sub: Some(Sub { task: Some("문서 조사".into()), ..Sub::new("bot-lead", 1) }), ..Entry::default() });
+        let say = |who: &AgentConfig, book: &Book, folder: Option<&crate::groups::SidebarGroup>| bots_guidance(who, &roster, folder, book);
+
+        // A lead on its defaults: the whole way, asked every time.
+        let led = say(&lead, &book, Some(&group));
+        assert!(led.starts_with("You can make a sub bot when work piles up on one teammate. Decide like this:\n1. Look first. `crew agent list --json` shows each bot's `status`, `task`, `waiting` (lines waiting for it) and `working_min`"), "{led}");
+        for part in [
+            "If any teammate who can do the work is idle or has fewer than 2 lines waiting, give the work to them with `crew tell`; do not make a bot.",
+            "2. Make one only when every teammate who can do the work is busy, one of them has 2 or more lines waiting (or has been working longer than 10 minutes while more work for it waits), the new work can stand alone",
+            "and it will take more than 5 minutes.",
+            "3. `crew agent add --sub --name \"<short job name>\" --task \"<one line>\"` makes it in your group. Crew asks the user on a card every time.",
+            "do not try again another way (not `crew agent clone`, not `crew group add`, not a terminal). Never try to change permissions.",
+            "4. A sub bot remembers nothing.",
+            "5. When it has nothing more to do (its final report is in and you have no further work for it; a question or a progress report is not the end), `crew agent remove <id>`. Crew also removes a sub bot that has been idle for 30 minutes, and keeps its chat.",
+            "6. At most 3 sub bots at a time. A sub bot cannot make bots.",
+        ] {
+            assert!(led.contains(part), "{part}\n---\n{led}");
+        }
+        assert!(!led.contains("without asking"));
+
+        // The user lets it make bots without a card, rest an hour, no keeping.
+        let mut free = book.clone();
+        free.insert(
+            "bot-lead".into(),
+            Entry { perms: Some(Perms { create: Rule { mode: Mode::Allow, scope: Scope::Group }, archive_on_remove: false, sub_idle_min: 60, ..Perms::lead() }), ..Entry::default() },
+        );
+        let led = say(&lead, &free, Some(&group));
+        assert!(led.contains("makes it in your group. Crew makes it without asking the user."), "{led}");
+        assert!(!led.contains("Crew asks the user on a card"), "{led}");
+        assert!(led.contains("idle for 60 minutes, and does not keep its chat."), "{led}");
+        // Removing asks: it says so. No removing: no remove step.
+        let mut asks = book.clone();
+        asks.insert("bot-lead".into(), Entry { perms: Some(Perms { delete: Rule { mode: Mode::Ask, scope: Scope::Own }, ..Perms::lead() }), ..Entry::default() });
+        assert!(say(&lead, &asks, Some(&group)).contains("`crew agent remove <id>` (Crew asks the user first). Crew also removes"));
+        asks.insert("bot-lead".into(), Entry { perms: Some(Perms { delete: Rule::DENY, ..Perms::lead() }), ..Entry::default() });
+        let no_remove = say(&lead, &asks, Some(&group));
+        assert!(!no_remove.contains("crew agent remove") && no_remove.contains("5. Crew also removes a sub bot"), "{no_remove}");
+
+        // The user takes the right away: the making part is gone.
+        let mut alone = book.clone();
+        alone.insert("bot-lead".into(), Entry { perms: Some(Perms::none()), ..Entry::default() });
+        assert_eq!(say(&lead, &alone, Some(&group)), "You cannot make or remove bots. If a task needs one, ask the user.");
+        // A teammate with a lead asks it; a bot with none asks the user.
+        assert_eq!(say(&mate, &book, Some(&group)), "You cannot make or remove bots. If a task needs one, ask your lead with `crew tell`.");
+        assert_eq!(say(&mate, &book, None), "You cannot make or remove bots. If a task needs one, ask the user.");
+        // A plain bot given the right hears it, made where it is.
+        let mut given = book.clone();
+        given.insert("bot-mate".into(), Entry { perms: Some(Perms::lead()), ..Entry::default() });
+        let loose = say(&mate, &given, None);
+        assert!(loose.contains("--task \"<one line>\"` makes it. Crew asks the user"), "{loose}");
+
+        // The sub bot: its maker by id and name, its rest, its chat.
+        assert_eq!(
+            say(&kid, &book, Some(&group)),
+            "You are a sub bot that `@bot-lead` (설계자) made for one job. Do it, report to `@bot-lead` with `crew tell`, then stop. You cannot make or remove bots. Crew removes you after you have been idle for 30 minutes, and your chat is kept."
+        );
+        let mut slow = free.clone();
+        crate::perms::set_sub_idle(&mut slow, "bot-lead", 60);
+        assert!(say(&kid, &slow, Some(&group)).ends_with("idle for 60 minutes, and your chat is not kept."));
+        let mut gone = book.clone();
+        gone.get_mut("bot-kid").unwrap().sub.as_mut().unwrap().maker_gone = true;
+        assert!(say(&kid, &gone, Some(&group)).contains("the bot that made you is gone"));
+
+        // In the note, after the lead's line, and never in the standing rules.
+        let note = shared_memory_body(Some(&mate), &roster, "", Some(&group));
+        assert!(note.contains("ask your lead with `crew tell`.\n# Notes"), "{note}");
+        assert!(!team_rules(&mate, &roster).contains("You cannot make or remove bots"));
     }
 
     /// A group with a lead tells each bot how to report. The lead's id and

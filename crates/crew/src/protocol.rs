@@ -328,6 +328,12 @@ pub enum Request {
         #[serde(default)]
         perms: Option<crate::perms::Perms>,
     },
+    /// The user keeps sub bot `bot` as a bot of its own: it is no longer
+    /// anyone's sub bot, and Crew no longer clears it away. The window's
+    /// (and the phone's) alone. Answered with `Perms`.
+    KeepSub {
+        bot: String,
+    },
     /// Mobile access: `status`, `on`, `off`, `pair` (a new code), or
     /// `revoke` with the device id in `arg`.
     Mobile {
@@ -981,6 +987,17 @@ pub struct AgentInfo {
     /// things stand. None while it works, or for any other bot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clears_at: Option<u64>,
+    /// Lines waiting for it to take them: tells and messages not started yet.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub waiting: u32,
+    /// While it works: whole minutes since its turn began. None at rest, or
+    /// when Crew does not know when it began (a terminal bot).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_min: Option<u64>,
+}
+
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
 }
 
 /// A bot resting because its CLI used up its plan.
