@@ -489,7 +489,9 @@ export const api = {
       last reading is in `usage` as before. */
   refreshPlanUsage: (clis: string[]) =>
     invoke<{ usage: PlanUsage[]; failed: string[] }>("refresh_plan_usage", { clis }),
-  setGroups: (groups: Group[]) => invoke<void>("set_groups", { groups }),
+  /** `base`: the layout the window last read or wrote, so a bot the daemon
+      placed since, and the window left alone, keeps its place. */
+  setGroups: (groups: Group[], base: Group[] | null) => invoke<void>("set_groups", { groups, base }),
   searchCrew: (query: string) => invoke<SearchHit[]>("search_crew", { query }),
   /** With a bot, the skills it can use; without, all of them. */
   listSkills: (agent?: string) => invoke<Skill[]>("list_skills", { agent }),

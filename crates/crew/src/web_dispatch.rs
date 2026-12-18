@@ -334,7 +334,8 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
         }
         "set_groups" => {
             let groups: Vec<SidebarGroup> = arg(&args, "groups")?;
-            ok(crate::desktop::set_groups(groups)?)
+            let base: Option<Vec<SidebarGroup>> = arg(&args, "base")?;
+            ok(crate::desktop::set_groups(groups, base)?)
         }
         "archive_group" => {
             let id: String = arg(&args, "id")?;

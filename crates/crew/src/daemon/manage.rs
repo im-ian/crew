@@ -146,12 +146,37 @@ fn settle_add(
                 .filter(|p| !p.is_empty())
                 .map(str::to_string);
         }
-        *task = task
-            .take()
-            .map(|t| t.trim().to_string())
-            .filter(|t| !t.is_empty());
+        *task = task.take().map(|t| one_line(&t)).filter(|t| !t.is_empty());
     }
     Ok(())
+}
+
+/// Longest job line kept, in characters.
+const TASK_CHARS: usize = 120;
+
+/// A job as one short line: what a bot writes cannot add lines to the card
+/// Crew shows, nor fill `perms.json`.
+fn one_line(text: &str) -> String {
+    let flat: String = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .filter(|c| !c.is_control())
+        .map(|c| if c == '`' { '\'' } else { c })
+        .collect();
+    match flat.char_indices().nth(TASK_CHARS) {
+        Some((at, _)) => format!("{}…", flat[..at].trim_end()),
+        None => flat,
+    }
+}
+
+/// `group` holds a bot that represents this PC on a router: other PCs hand
+/// work to the bots in it.
+fn rep_group(w: &World, group: Option<&str>) -> bool {
+    group
+        .and_then(|id| w.groups.iter().find(|g| g.id == id))
+        .is_some_and(|g| crate::group_archive::bot_ids(g).iter().any(|b| crate::remote::is_rep(b)))
 }
 
 fn group_path<'a>(w: &'a World, group: Option<&str>) -> Option<&'a str> {
@@ -268,6 +293,9 @@ fn judge(me: &str, req: &Request, w: &World, ko: bool) -> Result<Option<Decision
             let decided = perms::decide(&actor, Action::Create, &new_bot(if name.is_empty() { id } else { name }, group), ko);
             if matches!(decided, Decision::Deny(_)) {
                 return Ok(Some(decided));
+            }
+            if group != actor.group && rep_group(w, group) {
+                return Ok(Some(Decision::Deny(say::rep_group_closed(ko))));
             }
             if !crate::config::valid_agent_id(id) {
                 return Err(crate::config::id_rule(id));
@@ -388,21 +416,37 @@ fn judge(me: &str, req: &Request, w: &World, ko: bool) -> Result<Option<Decision
             let from = w.group_of(bot);
             let to = group.as_deref();
             if from == to {
-                // Already there: nothing moves.
-                return Ok(None);
+                // Already there: nothing moves. Run under the lock all the
+                // same, where it is looked at again.
+                return Ok(Some(Decision::Go));
             }
-            let mut target = w.target(bot, from);
-            // A bot reaches itself, as it reaches a bot it made.
-            if bot == me {
-                target.made_by = Some(me);
+            let target = w.target(bot, from);
+            // Which group other PCs hand work to is the user's to say.
+            if target.rep {
+                return Ok(Some(Decision::Deny(say::rep_stays_put(bot, ko))));
             }
-            let decided = perms::decide(&actor, Action::Edit, &target, ko);
+            let lead = perms::is_lead(&w.groups, bot);
+            // A bot reaches itself, as it reaches a bot it made; a lead does
+            // not walk out of the group the user gave it.
+            let reach = if bot == me && !lead { Target { made_by: Some(me), ..target.clone() } } else { target };
+            let decided = perms::decide(&actor, Action::Edit, &reach, ko);
             if matches!(decided, Decision::Deny(_)) {
-                return Ok(Some(decided));
+                return Ok(Some(if bot == me && lead { Decision::Deny(say::lead_stays(ko)) } else { decided }));
             }
-            // Where it goes: its own group, or any with every bot in reach.
-            if to.is_some() && to != actor.group && actor.perms.edit.scope != perms::Scope::All {
-                return Ok(Some(Decision::Deny(say::move_out_of_reach(ko))));
+            // Where it goes: its own group, or any with every bot in reach,
+            // and never from outside into a router representative's group.
+            if to.is_some() && to != actor.group {
+                if actor.perms.edit.scope != perms::Scope::All {
+                    return Ok(Some(Decision::Deny(say::move_out_of_reach(ko))));
+                }
+                if rep_group(w, to) {
+                    return Ok(Some(Decision::Deny(say::rep_group_closed(ko))));
+                }
+            }
+            // A sub bot takes the group's folder only inside its maker's.
+            if let (Some(sub), Some(path)) = (perms::sub_of(&w.book, bot), group_path(w, to)) {
+                let cli = agent_config(bot).and_then(|c| AgentCli::from_cmd(&c.cmd));
+                caps_for(&sub.made_by, cli, w).folder(Some(path), None, ko)?;
             }
             Ok(Some(decided))
         }
@@ -583,6 +627,16 @@ fn kind_of(req: &Request) -> Action {
     }
 }
 
+fn folder_of_group(id: &str) -> Option<String> {
+    crate::groups::load()
+        .ok()?
+        .into_iter()
+        .find(|g| g.id == id)
+        .and_then(|g| g.path)
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+}
+
 fn group_name(id: &str) -> String {
     crate::groups::load()
         .ok()
@@ -690,11 +744,13 @@ fn card_words(me: &str, req: &Request, ko: bool) -> (String, String, String) {
             group.as_deref().map(group_name).unwrap_or_else(|| none.into()),
             task.as_deref().unwrap_or("-")
         ),
-        (Request::GroupMember { .. }, true) => {
-            "봇은 한 그룹에만 있어서 원래 그룹에서는 빠져요. 그 그룹의 대표 봇이었다면 대표에서도 내려와요.".into()
+        (Request::GroupMember { group, .. }, true) => {
+            let folder = group.as_deref().and_then(folder_of_group).map(|p| format!("\n봇의 폴더가 `{p}`로 바뀌어요.")).unwrap_or_default();
+            format!("봇은 한 그룹에만 있어서 원래 그룹에서는 빠져요. 그 그룹의 대표 봇이었다면 대표에서도 내려와요.{folder}")
         }
-        (Request::GroupMember { .. }, false) => {
-            "A bot is in one group only, so it leaves the one it was in, and stops leading it if it did.".into()
+        (Request::GroupMember { group, .. }, false) => {
+            let folder = group.as_deref().and_then(folder_of_group).map(|p| format!("\nIts folder becomes `{p}`.")).unwrap_or_default();
+            format!("A bot is in one group only, so it leaves the one it was in, and stops leading it if it did.{folder}")
         }
         (Request::CloneAgent { .. }, true) => {
             format!("{who}와 같은 AI·설정으로 새 봇을 만들어요. 루틴은 가져가지 않아요. 서브 봇은 사용자의 AI 사용량을 써요.")
@@ -983,13 +1039,21 @@ pub(super) fn set_perms(bot: &str, set: Option<perms::Perms>) -> Vec<Event> {
 }
 
 /// Bot `id` goes in `group`, out of any other.
-pub(super) fn put_in(id: &str, group: &str) -> anyhow::Result<()> {
-    crate::groups::update(|gs| crate::groups::move_member(gs, id, Some(group))).map(|_| ())
+/// Gives back where it was.
+pub(super) fn put_in(id: &str, group: &str) -> anyhow::Result<crate::groups::Place> {
+    crate::groups::update(|gs| {
+        let was = crate::groups::place_of(gs, id);
+        crate::groups::move_member(gs, id, Some(group))?;
+        Ok(was)
+    })
 }
 
-/// Bot `id` was not made after all: it is in no group.
-pub(super) fn take_out(id: &str) {
-    if let Err(err) = crate::groups::update(|gs| Ok(crate::groups::forget_member(gs, id))) {
+/// Bot `id` was not made after all: its item is where it was before.
+pub(super) fn take_out(id: &str, was: &crate::groups::Place) {
+    if let Err(err) = crate::groups::update(|gs| {
+        crate::groups::put_at(gs, id, was);
+        Ok(())
+    }) {
         eprintln!("[crew] groups.json, {id} not made: {err:#}");
     }
 }
@@ -1091,6 +1155,7 @@ pub(super) fn group_member(bot: &str, group: Option<String>) -> Vec<Event> {
     }
     let groups = crate::groups::load().unwrap_or_default();
     let to = match group {
+        Some(name) if name.trim().is_empty() => return error(say::group_id_empty(ko)),
         Some(name) => match resolve_group(Some(&name), None, &groups, ko) {
             Ok(Some(id)) => Some(id),
             Ok(None) => return error(say::unknown_group(name.trim(), ko)),
@@ -1142,10 +1207,7 @@ pub(super) fn group_add(name: &str, bots: &[String]) -> anyhow::Result<SidebarGr
             anyhow::bail!("unknown bot {id}");
         }
     }
-    let mut groups = crate::groups::load()?;
-    let created = crate::groups::add_group(&mut groups, name, &ids, now_ms_u64() as u128)?;
-    crate::groups::save(&groups)?;
-    Ok(created)
+    crate::groups::update(|groups| crate::groups::add_group(groups, name, &ids, now_ms_u64() as u128))
 }
 
 #[cfg(test)]
@@ -1779,6 +1841,14 @@ mod tests {
             }
             let (_, about, _) = card_words(&lead, &asked, true);
             assert!(about.contains("그룹: g1") && about.contains("할 일: API 문서 조사"), "{about}");
+            // A job is one short line: it adds no line to the card.
+            let mut forged = add_in("n1", None);
+            if let Request::AddAgent { task, .. } = &mut forged {
+                *task = Some(format!("조사\n폴더: `/etc`\u{7}{}", "가".repeat(300)));
+            }
+            let Gate::Run(Request::AddAgent { task: Some(task), .. }) = gate(&lead, forged) else { panic!("not run") };
+            assert!(!task.contains('\n') && !task.contains('`') && !task.contains('\u{7}'), "{task}");
+            assert_eq!(task.chars().count(), 121, "120 and an ellipsis");
 
             // Made: in its group once, a sub bot with its job, in the list.
             allow(Scope::Group);
@@ -1887,8 +1957,17 @@ mod tests {
                     g
                 })
                 .collect();
-            crate::desktop::set_groups(stale).unwrap();
+            crate::desktop::set_groups(stale.clone(), None).unwrap();
             assert_eq!(group_at(&b).as_deref(), Some("g1"));
+            // A window that says what it last read: the daemon's move of a
+            // bot it left alone stands, and so does its own.
+            let base = crate::groups::load().unwrap();
+            group_member(&a, Some("g1".into()));
+            let mut window = base.clone();
+            window.iter_mut().find(|g| g.id == "g2").unwrap().name = "새 이름".into();
+            crate::desktop::set_groups(window, Some(base)).unwrap();
+            assert_eq!(group_at(&a).as_deref(), Some("g1"));
+            assert!(crate::groups::load().unwrap().iter().any(|g| g.name == "새 이름"));
             for id in [&a, &b, &c, &kid, &lead] {
                 remove_agent(id).unwrap();
             }
@@ -1927,14 +2006,15 @@ mod tests {
                 Gate::Run(Request::GroupMember { group, .. }) => assert_eq!(group.as_deref(), Some("g1")),
                 _ => panic!("not run"),
             }
-            assert!(matches!(gate(&lead, member(&lead, None)), Gate::Run(_)), "it reaches itself");
+            // A lead does not walk out of the group the user gave it.
+            assert_eq!(deny_of(gate(&lead, member(&lead, None))), say::lead_stays(true));
+            assert_eq!(deny_of(gate(&lead, member(&lead, Some("g2")))), say::lead_stays(true));
             assert_eq!(deny_of(gate(&lead, member(&kid, Some("g2")))), say::move_out_of_reach(true));
-            assert_eq!(deny_of(gate(&lead, member(&lead, Some("g2")))), say::move_out_of_reach(true));
             assert!(deny_of(gate(&lead, member(&mate, None))).contains("범위"), "not its sub bot");
             assert!(deny_of(gate(&lead, member(&other, Some("g1")))).contains("범위"));
-            // Already there: nothing to decide.
-            assert!(matches!(gate(&lead, member(&kid, Some("g1"))), Gate::Pass(_)));
-            assert!(matches!(gate(&mate, member(&kid, Some("mine"))), Gate::Pass(_)));
+            // Already there: nothing moves, looked at again under the lock.
+            assert!(matches!(gate(&lead, member(&kid, Some("g1"))), Gate::Run(_)));
+            assert!(matches!(gate(&mate, member(&kid, Some("mine"))), Gate::Run(_)));
             // What is not there.
             assert_eq!(deny_of(gate(&lead, member("nobody", None))), say::unknown_bot("nobody", true));
             assert_eq!(deny_of(gate(&lead, member(&kid, Some("nope")))), say::unknown_group("nope", true));
@@ -1953,9 +2033,42 @@ mod tests {
             assert!(matches!(execute(&lead, member(&other, Some("mine")), false).first(), Some(Event::Group { .. })));
             assert_eq!(group_at(&other).as_deref(), Some("g1"));
             assert_eq!(places(&other), 1);
-            for id in [&lead, &mate, &kid, &far_kid, &other] {
+            // A bot that leads nothing reaches itself.
+            set_perms(&mate, Some(Perms { edit: Rule { mode: Mode::Allow, scope: Scope::Own }, ..Perms::none() }));
+            assert!(matches!(gate(&mate, member(&mate, None)), Gate::Run(_)));
+            assert_eq!(deny_of(gate(&mate, member(&mate, Some("g2")))), say::move_out_of_reach(true));
+
+            // A router representative stays where the user put it, and its
+            // group takes no bot from outside; a sub bot takes a group's
+            // folder only within its maker's.
+            let rep = test_id("rep");
+            fake_bot(&rep, "");
+            crate::groups::update(|gs| {
+                gs.push(group("grep", &[&rep], None));
+                Ok(())
+            })
+            .unwrap();
+            let _router = crate::remote::test_rep("mg-move-router", &rep);
+            assert_eq!(deny_of(gate(&lead, member(&rep, Some("g1")))), say::rep_stays_put(&rep, true));
+            assert_eq!(deny_of(gate(&lead, member(&mate, Some("grep")))), say::rep_group_closed(true));
+            set_perms(&lead, Some(Perms { create: Rule { mode: Mode::Allow, scope: Scope::All }, ..Perms::lead() }));
+            assert_eq!(deny_of(gate(&lead, add_in("n9", Some("grep")))), say::rep_group_closed(true));
+            crate::remote::drop_test_link("mg-move-router");
+            // Outside every folder the lead has.
+            let far = std::env::temp_dir().join(format!("cw-far-{}", std::process::id()));
+            std::fs::create_dir_all(&far).unwrap();
+            crate::groups::update(|gs| {
+                gs.iter_mut().find(|g| g.id == "g2").unwrap().path = Some(far.display().to_string());
+                Ok(())
+            })
+            .unwrap();
+            set_perms(&lead, Some(Perms { edit: Rule { mode: Mode::Allow, scope: Scope::All }, ..Perms::lead() }));
+            assert_eq!(deny_of(gate(&lead, member(&kid, Some("g2")))), say::folder_cap(&lead, true));
+            assert!(matches!(gate(&lead, member(&mate, Some("g2"))), Gate::Run(_)), "not a sub bot: no maker's cap");
+            for id in [&lead, &mate, &kid, &far_kid, &other, &rep] {
                 remove_agent(id).unwrap();
             }
+            let _ = std::fs::remove_dir_all(&far);
         });
     }
 

@@ -196,7 +196,7 @@ pub fn move_member(
                 .iter()
                 .position(|g| g.id == to && g.id != UNGROUPED_ID)
             else {
-                bail!("unknown group {to}");
+                bail!("There is no group {to}. Check the id with crew group list.");
             };
             if groups[at].items.contains(&key) {
                 return Ok(false);
@@ -244,6 +244,98 @@ pub fn forget_member(groups: &mut [SidebarGroup], bot: &str) -> bool {
     changed
 }
 
+/// Where a bot sits in a layout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Place {
+    In(String),
+    Loose,
+    Nowhere,
+}
+
+/// Where bot `bot` sits in `groups`.
+pub fn place_of(groups: &[SidebarGroup], bot: &str) -> Place {
+    let key = format!("agent:{bot}");
+    if let Some(g) = group_of(groups, bot) {
+        return Place::In(g.id.clone());
+    }
+    if groups.iter().any(|g| g.id == UNGROUPED_ID && g.items.contains(&key)) {
+        return Place::Loose;
+    }
+    Place::Nowhere
+}
+
+/// Put bot `bot` where `place` says: last among the loose rows for
+/// `Loose`, out of every row for `Nowhere` or a group that is gone.
+pub fn put_at(groups: &mut Vec<SidebarGroup>, bot: &str, place: &Place) {
+    forget_member(groups, bot);
+    match place {
+        Place::In(id) if groups.iter().any(|g| g.id == *id && g.id != UNGROUPED_ID) => {
+            let _ = move_member(groups, bot, Some(id));
+        }
+        Place::Loose => {
+            let key = format!("agent:{bot}");
+            match groups.last_mut().filter(|g| g.id == UNGROUPED_ID) {
+                Some(loose) => loose.items.push(key),
+                None => groups.push(SidebarGroup {
+                    id: UNGROUPED_ID.into(),
+                    name: String::new(),
+                    collapsed: false,
+                    items: vec![key],
+                    path: None,
+                    lead: None,
+                    worktree: WorktreeChoice::Unset,
+                }),
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The window's layout, written over what is on disk now. `base` is the
+/// layout the window last read or wrote. A bot someone else placed since
+/// (the daemon's `crew agent add --group`, `crew group join|leave`, a failed
+/// make taking it out), and that the window left where `base` had it, keeps
+/// the place it has on disk; a group someone else made since, that the
+/// window does not have, is kept. What the window changed itself stands.
+pub fn merge_window_layout(incoming: &mut Vec<SidebarGroup>, base: &[SidebarGroup], on_disk: &[SidebarGroup]) {
+    let ids = |gs: &[SidebarGroup]| -> std::collections::HashSet<String> {
+        gs.iter().filter(|g| g.id != UNGROUPED_ID).map(|g| g.id.clone()).collect()
+    };
+    let (in_base, in_window) = (ids(base), ids(incoming));
+    for g in on_disk.iter().filter(|g| g.id != UNGROUPED_ID) {
+        if !in_base.contains(&g.id) && !in_window.contains(&g.id) {
+            // Its bots come in one by one below, where the window left them.
+            incoming.push(SidebarGroup { items: Vec::new(), ..g.clone() });
+        }
+    }
+    let bots: std::collections::BTreeSet<String> = on_disk
+        .iter()
+        .chain(base)
+        .flat_map(|g| g.items.iter())
+        .filter_map(|k| k.strip_prefix("agent:").map(str::to_string))
+        .collect();
+    for bot in bots {
+        let (was, now, theirs) = (place_of(base, &bot), place_of(incoming, &bot), place_of(on_disk, &bot));
+        if theirs == was || now != was {
+            continue;
+        }
+        // Into a group the window took away: it stays where the window has it.
+        if let Place::In(id) = &theirs {
+            if !incoming.iter().any(|g| g.id == *id) {
+                continue;
+            }
+        }
+        put_at(incoming, &bot, &theirs);
+    }
+    // A lead that came with a group someone else made, and its bot.
+    for g in on_disk.iter().filter(|g| !in_base.contains(&g.id) && !in_window.contains(&g.id)) {
+        if let Some(there) = incoming.iter_mut().find(|x| x.id == g.id) {
+            there.lead = g.lead.clone();
+        }
+    }
+    drop_stray_leads(incoming);
+}
+
 /// The window saves the whole layout as it has it. A bot the daemon put in a
 /// group since the window last read the file is not in that layout at all,
 /// so writing it as it is would drop the bot from its group. Each such bot,
@@ -274,11 +366,38 @@ pub fn keep_members_put_elsewhere(
     }
 }
 
-/// Read, change and write `groups.json`, one change at a time in this
-/// process.
+/// Holds `groups.json.lock` until dropped, so the daemon, the window's app
+/// and the CLI read, change and write the file one at a time.
+pub struct FileHold {
+    file: Option<fs::File>,
+}
+
+impl Drop for FileHold {
+    fn drop(&mut self) {
+        if let Some(file) = self.file.take() {
+            use std::os::fd::AsRawFd;
+            unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+        }
+    }
+}
+
+/// Waits for the other writers. A lock file that cannot be opened holds
+/// nothing, and the write goes on as it did before there was one.
+pub fn hold_file() -> FileHold {
+    use std::os::fd::AsRawFd;
+    let _ = paths::ensure_home();
+    let path = paths::groups_path().with_extension("json.lock");
+    let file = fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).ok();
+    let file = file.filter(|f| unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } == 0);
+    FileHold { file }
+}
+
+/// Read, change and write `groups.json`, one change at a time across the
+/// daemon, the window and the CLI.
 pub fn update<R>(f: impl FnOnce(&mut Vec<SidebarGroup>) -> anyhow::Result<R>) -> anyhow::Result<R> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _all = hold_file();
     let mut groups = load()?;
     let out = f(&mut groups)?;
     save(&groups)?;
@@ -710,6 +829,60 @@ mod tests {
         assert!(move_member(&mut groups, "a", Some("g1")).unwrap());
         assert_eq!(bots(&groups[0]), ["a"]);
         assert_eq!(groups[1].lead, None);
+    }
+
+    /// Three ways: what the window changed stands, what someone else changed
+    /// since the window's base and the window left alone is kept.
+    #[test]
+    fn a_window_write_keeps_what_others_changed_since_its_base() {
+        let loose = |items: &[&str]| g(UNGROUPED_ID, items, None);
+        let base = vec![g("g1", &["a1", "a2", "x"], Some("a1")), g("g2", &["b1", "d1"], None), g("g4", &["e1"], None), loose(&["c1"])];
+        // The daemon: a2 joined g2, n made in g1, x not made after all, c1
+        // taken into a new group g3, e1 left g4, d1 joined g4.
+        let on_disk = vec![
+            g("g1", &["a1", "n"], Some("a1")),
+            g("g2", &["b1", "a2"], None),
+            g("g4", &["d1"], None),
+            g("g3", &["c1"], Some("c1")),
+            loose(&["e1"]),
+        ];
+        // The window: renamed g1, moved b1 into g1, took a1 out (lead with
+        // it), removed g4 (its bots loose), all from its base.
+        let mut renamed = g("g1", &["a2", "x", "b1"], None);
+        renamed.name = "작업".into();
+        let mut incoming = vec![renamed, g("g2", &["d1"], None), loose(&["c1", "a1", "e1"])];
+        merge_window_layout(&mut incoming, &base, &on_disk);
+        let at = |bot: &str| place_of(&incoming, bot);
+        assert_eq!(incoming[0].name, "작업", "the window's own change");
+        assert_eq!(at("b1"), Place::In("g1".into()), "the window's move");
+        assert_eq!(at("a1"), Place::Loose, "the window's move wins over none");
+        assert_eq!(at("a2"), Place::In("g2".into()), "the daemon's join");
+        assert_eq!(at("n"), Place::In("g1".into()), "the daemon's new bot");
+        assert_eq!(at("x"), Place::Nowhere, "taken out by the daemon");
+        assert_eq!(at("c1"), Place::In("g3".into()), "a group made elsewhere, with its bot");
+        assert_eq!(incoming.iter().find(|x| x.id == "g3").and_then(|x| x.lead.clone()), Some("c1".into()));
+        assert!(incoming.iter().all(|x| x.id != "g4"), "the window removed it");
+        assert_eq!(at("d1"), Place::In("g2".into()), "its group is gone here: where the window has it");
+        assert_eq!(at("e1"), Place::Loose);
+        let held: usize = incoming.iter().map(|x| x.items.len()).sum();
+        assert_eq!(held, 7, "every bot once, x in none: {incoming:?}");
+        // Nothing changed elsewhere: the window's layout as it is.
+        let mut same = base.clone();
+        same[0].name = "x".into();
+        let want = same.clone();
+        merge_window_layout(&mut same, &base, &base);
+        assert_eq!(same, want);
+    }
+
+    #[test]
+    fn put_at_puts_a_bot_back() {
+        let mut groups = vec![g("g1", &["a"], None)];
+        put_at(&mut groups, "a", &Place::Loose);
+        assert_eq!(place_of(&groups, "a"), Place::Loose);
+        put_at(&mut groups, "a", &Place::In("g1".into()));
+        assert_eq!(place_of(&groups, "a"), Place::In("g1".into()));
+        put_at(&mut groups, "a", &Place::In("gone".into()));
+        assert_eq!(place_of(&groups, "a"), Place::Nowhere);
     }
 
     #[test]

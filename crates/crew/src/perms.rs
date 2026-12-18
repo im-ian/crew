@@ -185,6 +185,26 @@ pub fn load() -> Book {
     }
 }
 
+/// `load`, read again only when the file changed: the bot list asks for it
+/// several times a second.
+pub fn load_cached() -> Book {
+    type Seen = (Option<std::time::SystemTime>, u64);
+    static CACHE: Mutex<Option<(Seen, Book)>> = Mutex::new(None);
+    let seen: Seen = match std::fs::metadata(path()) {
+        Ok(m) => (m.modified().ok(), m.len()),
+        Err(_) => (None, 0),
+    };
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, book)) = cache.as_ref() {
+        if *at == seen && seen.0.is_some() {
+            return book.clone();
+        }
+    }
+    let book = load();
+    *cache = Some((seen, book.clone()));
+    book
+}
+
 fn gate() -> &'static Mutex<()> {
     static GATE: Mutex<()> = Mutex::new(());
     &GATE
@@ -748,6 +768,41 @@ pub mod say {
         }
     }
 
+    pub fn group_id_empty(ko: bool) -> String {
+        if ko {
+            "그룹 id가 비어 있어요. crew group list로 확인해 넣으세요.".into()
+        } else {
+            "The group id is empty. Pass one from crew group list.".into()
+        }
+    }
+
+    pub fn rep_stays_put(id: &str, ko: bool) -> String {
+        if ko {
+            format!(
+                "{} 라우터 대표 봇이라 봇이 다른 그룹으로 옮길 수 없어요. 대표 봇의 그룹은 다른 PC가 일을 맡기는 범위라 사용자가 창에서 옮겨야 해요.",
+                crate::ko_particle::topic(id)
+            )
+        } else {
+            format!("{id} represents this PC on a router, so no bot may move it: its group is what other PCs hand work to. The user moves it in the window.")
+        }
+    }
+
+    pub fn rep_group_closed(ko: bool) -> String {
+        if ko {
+            "그 그룹에는 라우터 대표 봇이 있어서 다른 PC가 그 그룹의 봇에게 일을 맡겨요. 그래서 봇은 다른 그룹에서 그 그룹으로 봇을 넣거나 만들 수 없어요. 사용자가 창에서 해야 해요.".into()
+        } else {
+            "That group holds a router representative, so other PCs hand work to its bots. A bot from another group may not put or make bots in it; the user does that in the window.".into()
+        }
+    }
+
+    pub fn lead_stays(ko: bool) -> String {
+        if ko {
+            "그룹의 대표 봇은 스스로 그룹을 떠날 수 없어요. 대표를 바꾸거나 옮기려면 사용자가 창에서 해야 해요.".into()
+        } else {
+            "A group's lead may not take itself out of its group. The user changes or moves the lead in the window.".into()
+        }
+    }
+
     pub fn unknown_group(id: &str, ko: bool) -> String {
         if ko {
             format!("{id}라는 그룹이 없어요. crew group list로 id를 확인하세요.")
@@ -967,6 +1022,10 @@ mod tests {
                 say::lead_is_sub("x", ko),
                 say::move_out_of_reach(ko),
                 say::unknown_group("g1", ko),
+                say::group_id_empty(ko),
+                say::rep_stays_put("x", ko),
+                say::rep_group_closed(ko),
+                say::lead_stays(ko),
             ] {
                 assert!(line.ends_with('.'), "{line}");
             }

@@ -8222,7 +8222,7 @@ fn list_agents() -> Vec<AgentInfo> {
     }
     mark_rests(&mut list);
     // Sub bots, for the sidebar and `crew agent list`.
-    let book = crate::perms::load();
+    let book = crate::perms::load_cached();
     for a in &mut list {
         a.sub = crate::perms::sub_of(&book, &a.id).cloned();
     }
@@ -9145,11 +9145,12 @@ fn insert_placed(cfg: AgentConfig, group: Option<&str>) -> anyhow::Result<()> {
     let id = cfg.id.trim().to_string();
     // Moving it first would take a bot that has the id out of its group.
     if known_agent(&id) {
-        anyhow::bail!("agent {id} already exists");
+        anyhow::bail!(crate::perms::say::id_taken(&id, paths::locale() == "ko"));
     }
-    manage::put_in(&id, group)?;
+    let was = manage::put_in(&id, group)?;
     if let Err(err) = insert_spawned_agent(cfg) {
-        manage::take_out(&id);
+        // Back where it was: one made with the same id meanwhile keeps its place.
+        manage::take_out(&id, &was);
         return Err(err);
     }
     if let Err(err) = manage::put_in(&id, group) {

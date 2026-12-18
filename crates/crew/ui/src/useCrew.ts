@@ -250,6 +250,9 @@ export function useCrew() {
   /** Layout writes started, and those not landed yet: a read of the file
       taken across one of them is older than the window. */
   const layoutWrites = useRef({ started: 0, open: 0 });
+  /** The layout as the window last read or wrote it: what its next write
+      changes, and so what it leaves to the daemon. */
+  const layoutBase = useRef<Group[] | null>(null);
   const focusedGroup = focusedGroupId(groups, pinnedGroup, selectedKind, selected);
   const focusedGroupRef = useRef(focusedGroup);
   focusedGroupRef.current = focusedGroup;
@@ -682,8 +685,12 @@ export function useCrew() {
     const writes = layoutWrites.current;
     writes.started += 1;
     writes.open += 1;
+    const out = toPersist(layout);
     return api
-      .setGroups(toPersist(layout))
+      .setGroups(out, layoutBase.current)
+      .then(() => {
+        layoutBase.current = out;
+      })
       .catch((err) => showError(err))
       .finally(() => {
         writes.open -= 1;
@@ -1918,6 +1925,7 @@ export function useCrew() {
       if (groupsLoaded.current) return;
       const next = normalizeGroups(raw);
       groupsLoaded.current = true;
+      layoutBase.current = toPersist(next);
       groupsRef.current = next;
       setGroups(next.groups);
       setUngrouped(next.ungrouped);

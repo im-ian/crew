@@ -922,18 +922,32 @@ fn run() -> anyhow::Result<()> {
             };
             let name = name_given.unwrap_or_else(|| id.clone());
             let live = paths::is_socket_live();
+            let group = group.and_then(|g| empty_to_none(g.trim().to_string()));
             // With none given, the daemon picks it: the group's folder when
             // the bot goes in a group that has one, else the demo folder.
+            // With no daemon, the same is worked out here.
             let cwd = cwd.filter(|s| !s.trim().is_empty());
             let cwd = if live {
                 cwd
             } else {
-                Some(cwd.unwrap_or_else(|| config::default_add_cwd(&id)))
+                let group_folder = group.as_deref().and_then(|g| {
+                    groups::load()
+                        .ok()?
+                        .into_iter()
+                        .find(|x| x.id == g)?
+                        .path
+                        .filter(|p| !p.trim().is_empty())
+                });
+                Some(cwd.or(group_folder).unwrap_or_else(|| config::default_add_cwd(&id)))
             };
+            if !live && (group.is_some() || sub) && session_agent_id().is_some() {
+                anyhow::bail!(
+                    "Crew is not running, so a bot cannot make bots now. Wait for Crew to start again, then run this again."
+                );
+            }
             if let Some(ref cwd) = cwd {
                 paths::create_cwd(&paths::expand_tilde(cwd))?;
             }
-            let group = group.and_then(|g| empty_to_none(g.trim().to_string()));
             let task = task.and_then(|t| empty_to_none(t.trim().to_string()));
             if live {
                 match client::rpc(Request::AddAgent {
@@ -2590,13 +2604,11 @@ fn add_group_cmd(name: String, bots: Vec<String>) -> anyhow::Result<()> {
             anyhow::bail!("unknown bot {id}");
         }
     }
-    let mut groups = groups::load()?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    let created = groups::add_group(&mut groups, name, &ids, now)?;
-    groups::save(&groups)?;
+    let created = groups::update(|groups| groups::add_group(groups, name, &ids, now))?;
     println!(
         "ok {}\t{}\t{}",
         created.id,
@@ -2632,6 +2644,16 @@ fn group_member_cmd(bot: String, group: Option<String>) -> anyhow::Result<()> {
             ev @ Event::Pending { .. } => client::print_event(ev),
             _ => anyhow::bail!("unexpected daemon response"),
         };
+    }
+    group_member_offline(&bot, group, session_agent_id().is_some())
+}
+
+/// `crew group join|leave` with no daemon. `as_bot`: a bot runs it, and a
+/// bot's move is the daemon's to check, so it waits for one.
+fn group_member_offline(bot: &str, group: Option<String>, as_bot: bool) -> anyhow::Result<()> {
+    let bot = bot.to_string();
+    if as_bot {
+        anyhow::bail!("Crew is not running, so a bot cannot move bots now. Wait for Crew to start again, then run this again.");
     }
     if group.as_deref() == Some("mine") {
         anyhow::bail!("mine is the calling bot's group, and only a bot can use it. Pass a group id from crew group list.");
@@ -3551,15 +3573,16 @@ mod tests {
                 worktree: crate::groups::WorktreeChoice::On,
             };
             groups::save(&[folder("g1"), folder("g2")]).unwrap();
-            group_member_cmd("review".into(), Some("g1".into())).unwrap();
-            group_member_cmd("review".into(), Some("g2".into())).unwrap();
+            assert!(group_member_offline("review", Some("g1".into()), true).is_err(), "a bot waits for Crew");
+            group_member_offline("review", Some("g1".into()), false).unwrap();
+            group_member_offline("review", Some("g2".into()), false).unwrap();
             let gs = groups::load().unwrap();
             assert_eq!(groups::group_of(&gs, "review").map(|g| g.id.as_str()), Some("g2"));
             assert!(gs[0].items.is_empty(), "one group only");
-            assert!(group_member_cmd("missing".into(), Some("g1".into())).is_err());
-            assert!(group_member_cmd("review".into(), Some("g9".into())).is_err());
-            assert!(group_member_cmd("review".into(), Some("mine".into())).is_err());
-            group_member_cmd("review".into(), None).unwrap();
+            assert!(group_member_offline("missing", Some("g1".into()), false).is_err());
+            assert!(group_member_offline("review", Some("g9".into()), false).is_err());
+            assert!(group_member_offline("review", Some("mine".into()), false).is_err());
+            group_member_offline("review", None, false).unwrap();
             assert!(groups::group_of(&groups::load().unwrap(), "review").is_none());
         });
     }
