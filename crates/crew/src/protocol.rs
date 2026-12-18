@@ -316,21 +316,24 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         group: Option<String>,
     },
-    /// What `bot` may do to other bots now, its defaults worked out.
-    /// Answered with `Perms`.
-    GetPerms {
+    /// How the sub bots `bot` makes are cleared away, and whether it leads.
+    /// Answered with `SubCleanup`.
+    GetSubCleanup {
         bot: String,
     },
-    /// The user sets what `bot` may do to other bots; `None` goes back to
-    /// the defaults. The window's (and the phone's) alone.
-    SetPerms {
+    /// The user sets how the sub bots `bot` makes are cleared away; what is
+    /// left out stays. It gives no right. The window's (and the phone's)
+    /// alone.
+    SetSubCleanup {
         bot: String,
-        #[serde(default)]
-        perms: Option<crate::perms::Perms>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        archive_on_remove: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        idle_min: Option<u32>,
     },
     /// The user keeps sub bot `bot` as a bot of its own: it is no longer
     /// anyone's sub bot, and Crew no longer clears it away. The window's
-    /// (and the phone's) alone. Answered with `Perms`.
+    /// (and the phone's) alone. Answered with `SubCleanup`.
     KeepSub {
         bot: String,
     },
@@ -743,19 +746,18 @@ pub enum Event {
     Group {
         group: crate::groups::SidebarGroup,
     },
-    /// What a bot may do to other bots (`GetPerms`, `SetPerms`).
-    Perms {
+    /// How a bot's sub bots are cleared away (`GetSubCleanup`,
+    /// `SetSubCleanup`, `KeepSub`).
+    SubCleanup {
         bot: String,
-        perms: crate::perms::Perms,
-        /// The user set them; else they are the defaults.
-        #[serde(default)]
-        saved: bool,
-        /// It leads a group, which its defaults follow.
+        /// It leads its group, so it may make sub bots.
         #[serde(default)]
         lead: bool,
         /// Another bot made it.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        sub: Option<crate::perms::Sub>,
+        #[serde(default)]
+        sub: bool,
+        archive_on_remove: bool,
+        idle_min: u32,
     },
     /// A bot's request waits on the user: Crew asked on card `id` in its
     /// chat. Not the answer: the result comes after it on the same

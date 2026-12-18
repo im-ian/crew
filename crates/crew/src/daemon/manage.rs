@@ -1,6 +1,6 @@
 //! A bot that makes, changes or removes bots: the gate its requests pass
-//! (`perms.rs` holds the rule), and the card that asks the user when its
-//! rights say so. The bot is the one the daemon found from its process,
+//! (`perms.rs` holds the rule: a lead's own sub bots, nothing else), and the
+//! card that asks the user before a lead makes one. The bot is the one the daemon found from its process,
 //! never one a request names.
 //!
 //! A card's request is kept here with the card's id and run by the daemon
@@ -47,14 +47,16 @@ impl World {
     fn actor<'a>(&'a self, me: &'a str) -> Actor<'a> {
         Actor {
             id: me,
-            perms: perms::effective(&self.book, &self.groups, me),
             group: self.group_of(me),
+            lead: perms::leads(&self.book, &self.groups, me),
             sub: perms::sub_of(&self.book, me).is_some(),
         }
     }
 
     fn target<'a>(&'a self, id: &'a str, group: Option<&'a str>) -> Target<'a> {
-        Target { id, group, made_by: perms::sub_of(&self.book, id).map(|s| s.made_by.as_str()), rep: crate::remote::is_rep(id) }
+        // A maker that is gone made nothing: a bot given its id later is not it.
+        let made_by = perms::sub_of(&self.book, id).filter(|s| !s.maker_gone).map(|s| s.made_by.as_str());
+        Target { id, group, made_by, rep: crate::remote::is_rep(id) }
     }
 
     /// Sub bots that are still here.
@@ -171,14 +173,6 @@ fn one_line(text: &str) -> String {
     }
 }
 
-/// `group` holds a bot that represents this PC on a router: other PCs hand
-/// work to the bots in it.
-fn rep_group(w: &World, group: Option<&str>) -> bool {
-    group
-        .and_then(|id| w.groups.iter().find(|g| g.id == id))
-        .is_some_and(|g| crate::group_archive::bot_ids(g).iter().any(|b| crate::remote::is_rep(b)))
-}
-
 fn group_path<'a>(w: &'a World, group: Option<&str>) -> Option<&'a str> {
     let group = group?;
     w.groups
@@ -225,7 +219,7 @@ fn about_bots(req: &Request) -> bool {
             | Request::GroupArchive { .. }
             | Request::GroupAdd { .. }
             | Request::GroupMember { .. }
-            | Request::SetPerms { .. }
+            | Request::SetSubCleanup { .. }
             | Request::KeepSub { .. }
     )
 }
@@ -294,9 +288,6 @@ fn judge(me: &str, req: &Request, w: &World, ko: bool) -> Result<Option<Decision
             let decided = perms::decide(&actor, Action::Create, &new_bot(if name.is_empty() { id } else { name }, group), ko);
             if matches!(decided, Decision::Deny(_)) {
                 return Ok(Some(decided));
-            }
-            if group != actor.group && rep_group(w, group) {
-                return Ok(Some(Decision::Deny(say::rep_group_closed(ko))));
             }
             if !crate::config::valid_agent_id(id) {
                 return Err(crate::config::id_rule(id));
@@ -380,35 +371,13 @@ fn judge(me: &str, req: &Request, w: &World, ko: bool) -> Result<Option<Decision
         }
         Request::AddRoutine { .. } if actor.sub => Err(say::sub_no_routine(ko)),
         Request::AddRoutine { .. } => Ok(None),
-        Request::GroupArchive { action, id, .. } => {
-            let (bots, group, act) = match action.as_str() {
-                "archive" => {
-                    let g = w
-                        .groups
-                        .iter()
-                        .find(|g| g.id == *id && g.id != crate::groups::UNGROUPED_ID)
-                        .ok_or_else(|| say::unknown_group(id, ko))?;
-                    (crate::group_archive::bot_ids(g), g.id.clone(), Action::Edit)
-                }
-                "restore" | "delete" => {
-                    let held = crate::group_archive::load()
-                        .into_iter()
-                        .find(|g| g.group.id == *id)
-                        .ok_or_else(|| say::unknown_group(id, ko))?;
-                    let act = if action == "delete" { Action::Delete } else { Action::Edit };
-                    (held.bots.iter().map(|b| b.id.clone()).collect(), held.group.id, act)
-                }
-                // Refused as it always was.
-                _ => return Ok(None),
-            };
-            // A group with no bots still needs the right and the reach: it
-            // is the group itself, which no bot made.
-            if bots.is_empty() {
-                let it = Target { id: &group, group: Some(&group), made_by: None, rep: false };
-                return Ok(Some(perms::decide(&actor, act, &it, ko)));
-            }
-            Ok(Some(perms::combine(bots.iter().map(|b| perms::decide(&actor, act, &w.target(b, Some(&group)), ko)))))
+        // A group's bots, chats and memory are the user's to put away,
+        // bring back or delete.
+        Request::GroupArchive { action, .. } if matches!(action.as_str(), "archive" | "restore" | "delete") => {
+            Ok(Some(Decision::Deny(say::no_group_archive(ko))))
         }
+        // Refused as it always was.
+        Request::GroupArchive { .. } => Ok(None),
         Request::GroupAdd { .. } => Err(say::no_group_add(ko)),
         Request::GroupMember { bot, group } => {
             if !known_agent(bot) {
@@ -426,23 +395,17 @@ fn judge(me: &str, req: &Request, w: &World, ko: bool) -> Result<Option<Decision
             if target.rep {
                 return Ok(Some(Decision::Deny(say::rep_stays_put(bot, ko))));
             }
-            let lead = perms::is_lead(&w.groups, bot);
-            // A bot reaches itself, as it reaches a bot it made; a lead does
-            // not walk out of the group the user gave it.
-            let reach = if bot == me && !lead { Target { made_by: Some(me), ..target.clone() } } else { target };
-            let decided = perms::decide(&actor, Action::Edit, &reach, ko);
-            if matches!(decided, Decision::Deny(_)) {
-                return Ok(Some(if bot == me && lead { Decision::Deny(say::lead_stays(ko)) } else { decided }));
+            // A lead does not walk out of the group the user gave it.
+            if bot == me && actor.lead {
+                return Ok(Some(Decision::Deny(say::lead_stays(ko))));
             }
-            // Where it goes: its own group, or any with every bot in reach,
-            // and never from outside into a router representative's group.
+            let decided = perms::decide(&actor, Action::Edit, &target, ko);
+            if matches!(decided, Decision::Deny(_)) {
+                return Ok(Some(decided));
+            }
+            // Into its own group or out of a group, never into another.
             if to.is_some() && to != actor.group {
-                if actor.perms.edit.scope != perms::Scope::All {
-                    return Ok(Some(Decision::Deny(say::move_out_of_reach(ko))));
-                }
-                if rep_group(w, to) {
-                    return Ok(Some(Decision::Deny(say::rep_group_closed(ko))));
-                }
+                return Ok(Some(Decision::Deny(say::move_out_of_reach(ko))));
             }
             // A sub bot takes the group's folder only inside its maker's.
             if let (Some(sub), Some(path)) = (perms::sub_of(&w.book, bot), group_path(w, to)) {
@@ -451,7 +414,7 @@ fn judge(me: &str, req: &Request, w: &World, ko: bool) -> Result<Option<Decision
             }
             Ok(Some(decided))
         }
-        Request::SetPerms { .. } | Request::KeepSub { .. } => {
+        Request::SetSubCleanup { .. } | Request::KeepSub { .. } => {
             Err("only the Crew window does that: the user changes it there".into())
         }
         _ => Ok(None),
@@ -499,8 +462,9 @@ pub(super) fn mark_made(
             idle_min,
             ..Sub::new(me, now_ms_u64())
         });
-        // Made, not handed rights: whatever the line held before is gone.
-        entry.perms = None;
+        // A new bot: whatever a line of the same id held before is gone.
+        entry.cleanup = None;
+        entry.old = None;
         before
     })
     .map_err(|err| {
@@ -838,7 +802,7 @@ pub(super) fn make_card(me: &str, req: &Request, ko: bool) -> Option<MakeCard> {
     let who = bot_name(me);
     let w = World::now();
     let rest = perms::sub_idle_of(&w.book, me);
-    let kept = perms::effective(&w.book, &w.groups, me).archive_on_remove;
+    let kept = perms::cleanup_of(&w.book, me).archive_on_remove;
     let group = group.as_deref().map(group_name);
     let name = if name.trim().is_empty() { id.as_str() } else { name.trim() };
     let cli = AgentCli::from_cmd(cmd).map(cli_label).unwrap_or("AI");
@@ -893,9 +857,8 @@ pub(super) fn make_card(me: &str, req: &Request, ko: bool) -> Option<MakeCard> {
 /// What goes with a removed bot: a sub bot's chat is kept when its maker
 /// keeps them (`subs::keep_chat`), any other bot's goes.
 fn remove_words(id: &str, ko: bool) -> String {
-    let keeps = perms::sub_of(&perms::load(), id).is_some_and(|sub| {
-        perms::effective(&perms::load(), &crate::groups::load().unwrap_or_default(), &sub.made_by).archive_on_remove
-    });
+    let book = perms::load();
+    let keeps = perms::sub_of(&book, id).is_some_and(|sub| perms::cleanup_of(&book, &sub.made_by).archive_on_remove);
     match (keeps, ko) {
         (true, true) => "대화는 보관하고 지워요. 기억은 함께 지워져요.".into(),
         (true, false) => "Its chat is kept, and its memory goes with it.".into(),
@@ -1136,47 +1099,55 @@ pub(super) fn answer_unheard(bot: &str, card: &crate::protocol::ChoiceCard) {
     enqueue_fyi(bot, "crew", &note, None);
 }
 
-/// What `bot` may do to bots, for Settings.
-pub(super) fn perms_event(bot: &str) -> Vec<Event> {
+/// How the sub bots `bot` makes are cleared away, for its settings.
+pub(super) fn cleanup_event(bot: &str) -> Vec<Event> {
     let bot = bot.trim();
     if !known_agent(bot) {
         return error(format!("unknown agent {bot}"));
     }
     let w = World::now();
-    let entry = w.book.get(bot);
-    vec![Event::Perms {
+    let cleanup = perms::cleanup_of(&w.book, bot);
+    vec![Event::SubCleanup {
         bot: bot.to_string(),
-        perms: perms::effective(&w.book, &w.groups, bot),
-        saved: entry.is_some_and(|e| e.perms.is_some()),
-        lead: perms::is_lead(&w.groups, bot),
-        sub: entry.and_then(|e| e.sub.clone()),
+        lead: perms::leads(&w.book, &w.groups, bot),
+        sub: perms::sub_of(&w.book, bot).is_some(),
+        archive_on_remove: cleanup.archive_on_remove,
+        idle_min: cleanup.idle_min,
     }]
 }
 
-/// The user sets what `bot` may do; `None` is back to the defaults.
-pub(super) fn set_perms(bot: &str, set: Option<perms::Perms>) -> Vec<Event> {
+/// The user sets how the sub bots `bot` makes are cleared away; what is
+/// left out stays. A new rest reaches the sub bots it already made, from
+/// the next tick. No right comes with it.
+pub(super) fn set_sub_cleanup(bot: &str, archive_on_remove: Option<bool>, idle_min: Option<u32>) -> Vec<Event> {
     let bot = bot.trim();
     if !known_agent(bot) {
         return error(format!("unknown agent {bot}"));
     }
-    if let Some(min) = set.as_ref().map(|p| p.sub_idle_min) {
-        if !(1..=perms::MAX_IDLE_MIN).contains(&min) {
-            return error(format!("sub_idle_min must be 1 to {} minutes", perms::MAX_IDLE_MIN));
-        }
+    if idle_min.is_some_and(|m| !(1..=perms::MAX_IDLE_MIN).contains(&m)) {
+        return error(format!("idle_min must be 1 to {} minutes", perms::MAX_IDLE_MIN));
     }
-    // The sub bots it made rest as long as it now says, from the next tick.
-    let rest = set.as_ref().map_or(perms::IDLE_MIN, |p| p.sub_idle_min);
     match perms::update(|book| {
-        book.entry(bot.to_string()).or_default().perms = set;
-        perms::set_sub_idle(book, bot, rest);
+        let entry = book.entry(bot.to_string()).or_default();
+        let mut cleanup = entry.cleanup.clone().unwrap_or_default();
+        if let Some(on) = archive_on_remove {
+            cleanup.archive_on_remove = on;
+        }
+        if let Some(min) = idle_min {
+            cleanup.idle_min = min;
+        }
+        entry.cleanup = (!cleanup.is_default()).then_some(cleanup);
+        if let Some(min) = idle_min {
+            perms::set_sub_idle(book, bot, min);
+        }
     }) {
-        Ok(()) => perms_event(bot),
+        Ok(()) => cleanup_event(bot),
         Err(err) => error(err.to_string()),
     }
 }
 
 /// The user keeps sub bot `bot` for good: its sub bot line goes, so it is a
-/// bot like any other, with a plain bot's defaults, and is never cleared away.
+/// bot like any other, and is never cleared away.
 pub(super) fn keep_sub(bot: &str) -> Vec<Event> {
     let bot = bot.trim();
     // Not while the clean-up is removing it: that waits, or this does.
@@ -1196,7 +1167,7 @@ pub(super) fn keep_sub(bot: &str) -> Vec<Event> {
             subs::forget_track(bot);
             // The chip and the clean-up line go at once, on phones too.
             let _ = events().send(snapshot_event());
-            perms_event(bot)
+            cleanup_event(bot)
         }
         Err(err) => error(err.to_string()),
     }
@@ -1382,7 +1353,6 @@ mod tests {
     use super::*;
     use crate::caller::Caller;
     use crate::groups::WorktreeChoice;
-    use crate::perms::{Mode, Perms, Rule, Scope};
 
     fn group(id: &str, bots: &[&str], lead: Option<&str>) -> SidebarGroup {
         SidebarGroup {
@@ -1505,10 +1475,10 @@ mod tests {
     }
 
     /// The gate goes by the bot the process is, whatever id the request
-    /// names, and the rights decide the rest.
+    /// names, and by who leads now: a lead's own sub bots and nothing else.
     #[cfg(unix)]
     #[test]
-    fn the_gate_goes_by_the_caller_and_its_rights() {
+    fn the_gate_goes_by_the_caller_and_whether_it_leads() {
         paths::testing::with_home("mg-gate", || {
             let (lead, mate, kid, other) = (test_id("lead"), test_id("mate"), test_id("kid"), test_id("other"));
             fake_bot(&lead, "");
@@ -1520,14 +1490,16 @@ mod tests {
             // A plain bot: nothing about other bots, in exact words.
             assert_eq!(
                 deny_of(gate(&mate, Request::RemoveAgent { id: kid.clone() })),
-                "이 봇은 봇을 지울 수 없어요. 사용자가 봇 설정 › 권한에서 허용해야 해요."
+                "대표 봇만 자기가 만든 서브 봇을 지울 수 있어요. 다른 봇을 지워야 하면 사용자에게 부탁하세요. 사용자는 Crew 창에서 지울 수 있어요."
             );
-            assert_eq!(deny_of(gate(&mate, add_req("n1"))), say::no_right(Action::Create, true));
-            assert_eq!(deny_of(gate(&mate, set_req(&lead))), say::no_right(Action::Edit, true));
+            assert_eq!(deny_of(gate(&mate, add_req("n1"))), say::lead_only(Action::Create, true));
+            assert_eq!(deny_of(gate(&mate, set_req(&lead))), say::lead_only(Action::Edit, true));
             assert_eq!(
                 deny_of(gate(&mate, Request::Reset { agent: lead.clone(), drop_routines: false })),
-                say::no_right(Action::Edit, true)
+                say::lead_only(Action::Edit, true)
             );
+            let clone = |id: &str| Request::CloneAgent { id: id.into(), name: None, parts: Default::default() };
+            assert_eq!(deny_of(gate(&mate, clone(&mate))), say::lead_only(Action::Create, true));
             // Its own profile, always; resetting itself too.
             assert!(matches!(gate(&mate, set_req(&mate)), Gate::Pass(_)));
             assert!(matches!(gate(&mate, set_req("")), Gate::Pass(_)));
@@ -1537,21 +1509,29 @@ mod tests {
 
             // A false id buys nothing: the request is the caller's. The
             // window's `authorize` keeps the id it names, and the gate asks
-            // the caller's rights about it.
+            // about the caller.
             let bot = Caller::Bot(mate.clone());
             let req = authorize(&bot, Request::RemoveAgent { id: kid.clone() }).unwrap();
             assert!(matches!(gate(&mate, req), Gate::Deny(_)), "the lead's sub, asked by a plain bot");
 
-            // The lead: removes and changes its own sub bot at once, asks to
-            // make one, and reaches no further.
+            // The lead: removes, changes and starts over its own sub bot at
+            // once, asks to make one, and reaches no further.
             assert!(matches!(gate(&lead, Request::RemoveAgent { id: kid.clone() }), Gate::Run(_)));
             assert!(matches!(gate(&lead, set_req(&kid)), Gate::Run(_)));
+            assert!(matches!(gate(&lead, Request::Reset { agent: kid.clone(), drop_routines: false }), Gate::Run(_)));
             assert!(matches!(gate(&lead, add_req("n2")), Gate::Ask(_)));
-            assert!(deny_of(gate(&lead, Request::RemoveAgent { id: mate.clone() })).contains("범위"));
-            assert!(deny_of(gate(&lead, set_req(&other))).contains("범위"));
+            assert!(matches!(gate(&lead, clone(&lead)), Gate::Ask(_)));
+            assert_eq!(deny_of(gate(&lead, Request::RemoveAgent { id: mate.clone() })), say::not_its_sub(Action::Delete, &mate, true));
+            assert_eq!(deny_of(gate(&lead, set_req(&other))), say::not_its_sub(Action::Edit, &other, true));
+            assert_eq!(
+                deny_of(gate(&lead, Request::Reset { agent: mate.clone(), drop_routines: false })),
+                say::not_its_sub(Action::Edit, &mate, true)
+            );
 
-            // The sub bot: makes nothing, adds no routine, has no rights.
+            // The sub bot: makes nothing, adds no routine, touches no bot.
             assert_eq!(deny_of(gate(&kid, add_req("n3"))), say::sub_cannot_create(true));
+            assert_eq!(deny_of(gate(&kid, clone(&kid))), say::sub_cannot_create(true));
+            assert_eq!(deny_of(gate(&kid, Request::RemoveAgent { id: mate.clone() })), say::lead_only(Action::Delete, true));
             assert_eq!(
                 deny_of(gate(
                     &kid,
@@ -1577,55 +1557,69 @@ mod tests {
                 Gate::Pass(_)
             ));
 
-            // Groups: no bot makes one; archiving and deleting need the rights.
+            // Groups: no bot makes, archives, restores or deletes one.
             assert_eq!(
                 deny_of(gate(&lead, Request::GroupAdd { name: "x".into(), bots: vec![other.clone()] })),
                 say::no_group_add(true)
             );
-            assert!(matches!(
-                gate(&lead, Request::GroupArchive { action: "archive".into(), id: "g1".into(), stop: false, slot: None }),
-                Gate::Deny(_)
-            ));
-            assert!(matches!(
-                gate(&mate, Request::GroupArchive { action: "delete".into(), id: "g9".into(), stop: false, slot: None }),
-                Gate::Deny(_)
-            ));
+            for action in ["archive", "restore", "delete"] {
+                for (me, g) in [(&lead, "g1"), (&lead, "g2"), (&mate, "g9")] {
+                    let req = Request::GroupArchive { action: action.into(), id: g.into(), stop: false, slot: None };
+                    assert_eq!(deny_of(gate(me, req)), say::no_group_archive(true), "{action} {g}");
+                }
+            }
             // Settings are the window's.
-            assert!(matches!(gate(&lead, Request::SetPerms { bot: lead.clone(), perms: Some(Perms::lead()) }), Gate::Deny(_)));
+            let cleanup = Request::SetSubCleanup { bot: lead.clone(), archive_on_remove: Some(false), idle_min: None };
+            assert!(matches!(gate(&lead, cleanup), Gate::Deny(_)));
 
-            // The user widens the mate's rights: they hold at once.
-            set_perms(&mate, Some(Perms { delete: Rule { mode: Mode::Allow, scope: Scope::Group }, ..Perms::none() }));
-            assert!(matches!(gate(&mate, Request::RemoveAgent { id: kid.clone() }), Gate::Run(_)));
-            assert!(deny_of(gate(&mate, Request::RemoveAgent { id: other.clone() })).contains("범위"));
+            // What an older Crew saved changes nothing: the mate "manages
+            // every bot", the lead "may not": both as the rule says.
+            let every = r#"{"create":{"mode":"allow","scope":"all"},"edit":{"mode":"allow","scope":"all"},"delete":{"mode":"allow","scope":"all"}}"#;
+            let none = r#"{"create":{"mode":"deny"},"edit":{"mode":"deny"},"delete":{"mode":"deny"}}"#;
+            let old = format!(r#"{{"{mate}":{{"perms":{every}}},"{lead}":{{"perms":{none}}},"{kid}":{{"sub":{{"made_by":"{lead}"}}}}}}"#);
+            std::fs::write(perms::path(), old).unwrap();
+            assert_eq!(deny_of(gate(&mate, Request::RemoveAgent { id: kid.clone() })), say::lead_only(Action::Delete, true));
+            assert_eq!(deny_of(gate(&mate, add_in("n4", Some("g2")))), say::lead_only(Action::Create, true));
+            assert_eq!(deny_of(gate(&mate, member(&other, Some("g1")))), say::lead_only(Action::Edit, true));
+            assert!(matches!(gate(&lead, Request::RemoveAgent { id: kid.clone() }), Gate::Run(_)));
+            assert!(matches!(gate(&lead, add_req("n5")), Gate::Ask(_)));
+
+            // The lead moves: the rule follows at once, and its sub bots stay
+            // the old lead's, which no longer reaches them.
+            crate::groups::update(|gs| {
+                gs.iter_mut().find(|g| g.id == "g1").unwrap().lead = Some(mate.clone());
+                Ok(())
+            })
+            .unwrap();
+            assert!(matches!(gate(&mate, add_req("n6")), Gate::Ask(_)));
+            assert_eq!(deny_of(gate(&mate, Request::RemoveAgent { id: kid.clone() })), say::not_its_sub(Action::Delete, &kid, true));
+            assert_eq!(deny_of(gate(&lead, Request::RemoveAgent { id: kid.clone() })), say::lead_only(Action::Delete, true));
+            assert_eq!(deny_of(gate(&lead, add_req("n7"))), say::lead_only(Action::Create, true));
         });
     }
 
-    /// A bot never changes rights, and nor does a terminal; the window does.
+    /// A bot never changes the clean-up, nor keeps a sub bot, and nor does a
+    /// terminal; the window and the phone do.
     #[test]
-    fn only_the_window_sets_rights() {
-        let set = || Request::SetPerms { bot: "bot-a".into(), perms: Some(Perms::lead()) };
+    fn only_the_window_sets_the_clean_up() {
+        let set = || Request::SetSubCleanup { bot: "bot-a".into(), archive_on_remove: Some(false), idle_min: Some(600) };
+        let keep = || Request::KeepSub { bot: "bot-a".into() };
         for caller in [Caller::Bot("bot-a".into()), Caller::Terminal, Caller::Escaped] {
             assert!(authorize(&caller, set()).is_err(), "{caller:?}");
-            assert!(authorize(&caller, Request::GetPerms { bot: "bot-a".into() }).is_ok(), "{caller:?} reads");
+            assert!(authorize(&caller, keep()).is_err(), "{caller:?}");
+            assert!(authorize(&caller, Request::GetSubCleanup { bot: "bot-a".into() }).is_ok(), "{caller:?} reads");
         }
         // The phone's requests come from the daemon itself, which is the window.
         assert_eq!(crate::caller::identify(Some(std::process::id() as i32)), Caller::App);
         assert!(authorize(&Caller::App, set()).is_ok());
-        // Keeping a sub bot for good is the window's too, rest and all.
-        let keep = || Request::KeepSub { bot: "bot-a".into() };
-        let slow = || Request::SetPerms { bot: "bot-a".into(), perms: Some(Perms { sub_idle_min: 600, archive_on_remove: false, ..Perms::lead() }) };
-        for caller in [Caller::Bot("bot-a".into()), Caller::Terminal, Caller::Escaped] {
-            assert!(authorize(&caller, keep()).is_err(), "{caller:?}");
-            assert!(authorize(&caller, slow()).is_err(), "{caller:?}");
-        }
         assert!(authorize(&Caller::App, keep()).is_ok());
-        assert!(authorize(&Caller::App, slow()).is_ok());
         assert!(matches!(gate("bot-a", keep()), Gate::Deny(_)));
+        assert!(matches!(gate("bot-a", set()), Gate::Deny(_)));
     }
 
     /// A maker's rest reaches the sub bots it made, now and when it makes
-    /// more; going back to the defaults is back to 30 minutes. A sub bot
-    /// the user keeps is a bot like any other.
+    /// more; going back to 30 minutes is back to the defaults. A sub bot the
+    /// user keeps is a bot like any other.
     #[cfg(unix)]
     #[test]
     fn a_makers_rest_reaches_its_sub_bots_and_a_kept_one_is_plain() {
@@ -1638,22 +1632,27 @@ mod tests {
             crate::groups::save(&[group("g1", &[&lead, &mate, &kid, &other], Some(&lead))]).unwrap();
             let rest = |id: &str| perms::sub_of(&perms::load(), id).map(|s| s.idle_min);
             assert_eq!(rest(&kid), Some(30));
-            set_perms(&lead, Some(Perms { sub_idle_min: 120, ..Perms::lead() }));
+            set_sub_cleanup(&lead, None, Some(120));
             assert_eq!((rest(&kid), rest(&other)), (Some(120), Some(30)), "its own sub bots only");
+            // The keeping alone leaves the rest as it is.
+            set_sub_cleanup(&lead, Some(false), None);
+            assert_eq!(rest(&kid), Some(120));
+            assert_eq!(perms::cleanup_of(&perms::load(), &lead).idle_min, 120);
             // One it makes now starts with it.
             let n1 = test_id("n1");
             mark_made(&lead, &n1, None).unwrap();
             assert_eq!(rest(&n1), Some(120));
             // A rest out of bounds is refused, and nothing changes.
             for bad in [0, perms::MAX_IDLE_MIN + 1] {
-                assert!(matches!(set_perms(&lead, Some(Perms { sub_idle_min: bad, ..Perms::lead() })).remove(0), Event::Error { .. }));
+                assert!(matches!(set_sub_cleanup(&lead, None, Some(bad)).remove(0), Event::Error { .. }));
             }
             assert_eq!(rest(&kid), Some(120));
-            set_perms(&lead, None);
+            set_sub_cleanup(&lead, Some(true), Some(30));
             assert_eq!((rest(&kid), rest(&n1)), (Some(30), Some(30)));
-            // Kept: no longer a sub bot, with a plain bot's rights, its line gone.
+            assert!(perms::load().get(&lead).is_none_or(|e| e.cleanup.is_none()), "the defaults are not written");
+            // Kept: no longer a sub bot, its line gone.
             let was = perms::sub_of(&perms::load(), &kid).cloned().unwrap();
-            assert!(matches!(keep_sub(&kid).remove(0), Event::Perms { sub: None, ref perms, saved: false, .. } if *perms == Perms::none()));
+            assert!(matches!(keep_sub(&kid).remove(0), Event::SubCleanup { sub: false, lead: false, .. }));
             // A clean-up that read the file before the keep leaves it be.
             assert!(!subs::retire(&kid, subs::Why::Idle, Some(was), None).unwrap());
             assert!(known_agent(&kid));
@@ -1666,26 +1665,35 @@ mod tests {
         });
     }
 
+    /// The clean-up reads and saves on its own: it says whether the bot
+    /// leads, and saving it gives no right.
     #[cfg(unix)]
     #[test]
-    fn rights_read_and_set_with_their_defaults() {
-        paths::testing::with_home("mg-perms", || {
-            let (lead, mate) = (test_id("lead"), test_id("mate"));
+    fn the_clean_up_reads_and_saves_and_gives_no_right() {
+        paths::testing::with_home("mg-cleanup", || {
+            let (lead, mate, kid) = (test_id("lead"), test_id("mate"), test_id("kid"));
             fake_bot(&lead, "");
             fake_bot(&mate, "");
-            crate::groups::save(&[group("g1", &[&lead, &mate], Some(&lead))]).unwrap();
-            let read = |bot: &str| match perms_event(bot).remove(0) {
-                Event::Perms { perms, saved, lead, sub, .. } => (perms, saved, lead, sub),
+            make_sub(&kid, &lead);
+            crate::groups::save(&[group("g1", &[&lead, &mate, &kid], Some(&lead))]).unwrap();
+            let read = |bot: &str| match cleanup_event(bot).remove(0) {
+                Event::SubCleanup { lead, sub, archive_on_remove, idle_min, .. } => (lead, sub, archive_on_remove, idle_min),
                 other => panic!("{other:?}"),
             };
-            assert_eq!(read(&lead), (Perms::lead(), false, true, None));
-            assert_eq!(read(&mate), (Perms::none(), false, false, None));
-            assert!(!perms::path().exists(), "defaults are not written");
-            set_perms(&mate, Some(Perms::lead()));
-            assert_eq!(read(&mate), (Perms::lead(), true, false, None));
-            set_perms(&mate, None);
-            assert_eq!(read(&mate), (Perms::none(), false, false, None));
-            assert!(matches!(perms_event("nobody").remove(0), Event::Error { .. }));
+            assert_eq!(read(&lead), (true, false, true, 30));
+            assert_eq!(read(&mate), (false, false, true, 30));
+            assert_eq!(read(&kid), (false, true, true, 30));
+            assert!(!perms::load().contains_key(&lead), "the defaults are not written");
+            assert!(matches!(set_sub_cleanup(&lead, Some(false), Some(60)).remove(0), Event::SubCleanup { archive_on_remove: false, idle_min: 60, .. }));
+            assert_eq!(read(&lead), (true, false, false, 60));
+            let raw = std::fs::read_to_string(perms::path()).unwrap();
+            assert!(raw.contains("\"cleanup\"") && !raw.contains("\"perms\""), "{raw}");
+            // Saved for a bot that does not lead: still no right.
+            set_sub_cleanup(&mate, Some(false), Some(10));
+            assert_eq!(deny_of(gate(&mate, add_req("n1"))), say::lead_only(Action::Create, true));
+            assert_eq!(deny_of(gate(&mate, Request::RemoveAgent { id: kid.clone() })), say::lead_only(Action::Delete, true));
+            assert!(matches!(cleanup_event("nobody").remove(0), Event::Error { .. }));
+            assert!(matches!(set_sub_cleanup("nobody", Some(true), None).remove(0), Event::Error { .. }));
         });
     }
 
@@ -1698,13 +1706,12 @@ mod tests {
             let lead = test_id("lead");
             fake_bot(&lead, "");
             crate::groups::save(&[group("g1", &[&lead], Some(&lead))]).unwrap();
-            set_perms(&lead, Some(Perms { create: Rule { mode: Mode::Allow, scope: Scope::Group }, ..Perms::lead() }));
             let with = |f: &dyn Fn(&mut Request)| {
                 let mut req = add_req("n1");
                 f(&mut req);
                 gate(&lead, req)
             };
-            assert!(matches!(with(&|_| {}), Gate::Run(_)));
+            assert!(matches!(with(&|_| {}), Gate::Ask(_)));
             let custom = |cmd: Vec<&str>| {
                 with(&move |r| {
                     if let Request::AddAgent { cmd: c, .. } = r {
@@ -1729,14 +1736,14 @@ mod tests {
                 with(&|r| if let Request::AddAgent { cwd, .. } = r {
                     *cwd = Some(crate::config::default_add_cwd("n1"))
                 }),
-                Gate::Run(_)
+                Gate::Ask(_)
             ));
             let here = paths::home_dir().join("sub-work").display().to_string();
             assert!(matches!(
                 with(&|r| if let Request::AddAgent { cwd, .. } = r {
                     *cwd = Some(here.clone())
                 }),
-                Gate::Run(_)
+                Gate::Ask(_)
             ));
             assert!(deny_of(with(&|r| if let Request::AddAgent { model, .. } = r {
                 *model = Some("opus-max".into())
@@ -1748,7 +1755,7 @@ mod tests {
             .contains("노력"));
             // A copy only of itself.
             let clone = |id: &str| Request::CloneAgent { id: id.into(), name: None, parts: Default::default() };
-            assert!(matches!(gate(&lead, clone(&lead)), Gate::Run(_)));
+            assert!(matches!(gate(&lead, clone(&lead)), Gate::Ask(_)));
             assert_eq!(deny_of(gate(&lead, clone("someone"))), say::clone_self_only(true));
         });
     }
@@ -1762,17 +1769,16 @@ mod tests {
             let lead = test_id("lead");
             fake_bot(&lead, "");
             crate::groups::save(&[group("g1", &[&lead], Some(&lead))]).unwrap();
-            set_perms(&lead, Some(Perms { create: Rule { mode: Mode::Allow, scope: Scope::Group }, ..Perms::lead() }));
             let a = test_id("a");
-            assert!(matches!(execute(&lead, add_req(&a), false).first(), Some(Event::Ok)));
+            // Not without the user's yes.
+            assert!(matches!(&execute(&lead, add_req(&a), false)[0], Event::Error { message } if message.contains("card")));
+            assert!(!known_agent(&a));
+            assert!(matches!(execute(&lead, add_req(&a), true).first(), Some(Event::Ok)));
             assert_eq!(perms::sub_of(&perms::load(), &a).unwrap().made_by, lead, "made, so a sub bot");
-            assert!(
-                matches!(perms_event(&a).remove(0), Event::Perms { perms, sub: Some(_), .. } if perms == Perms::none()),
-                "a sub bot has no rights of its own"
-            );
+            assert_eq!(deny_of(gate(&a, add_req("n9"))), say::sub_cannot_create(true), "a sub bot makes none");
             // A minute between two.
             assert!(
-                matches!(&execute(&lead, add_req(&test_id("b")), false)[0], Event::Error { message } if message.contains("1분"))
+                matches!(&execute(&lead, add_req(&test_id("b")), true)[0], Event::Error { message } if message.contains("1분"))
             );
             // Three at a time.
             last_made().lock().unwrap().clear();
@@ -1790,7 +1796,7 @@ mod tests {
             // A sub bot it removes makes room again.
             assert!(matches!(execute(&lead, Request::RemoveAgent { id: b.clone() }, false).first(), Some(Event::Ok)));
             assert!(perms::sub_of(&perms::load(), &b).is_none(), "its line went with it");
-            assert!(matches!(gate(&lead, add_req(&test_id("d"))), Gate::Run(_)));
+            assert!(matches!(gate(&lead, add_req(&test_id("d"))), Gate::Ask(_)));
         });
     }
 
@@ -1805,8 +1811,6 @@ mod tests {
             fake_bot(&lead, "");
             make_sub(&kid, &lead);
             crate::groups::save(&[group("g1", &[&lead, &kid], Some(&lead))]).unwrap();
-            // Removing asks too, here.
-            set_perms(&lead, Some(Perms { delete: Rule { mode: Mode::Ask, scope: Scope::Own }, ..Perms::lead() }));
 
             // Yes, with the command still there: it hears the result.
             let n1 = test_id("n1");
@@ -1830,8 +1834,9 @@ mod tests {
             assert!(known_agent(&n1));
             assert_eq!(perms::sub_of(&perms::load(), &n1).unwrap().made_by, lead);
 
-            // No: nothing is done, and the command hears why.
-            let Gate::Ask(req) = gate(&lead, Request::RemoveAgent { id: kid.clone() }) else { panic!() };
+            // No: nothing is done, and the command hears why. A card is
+            // asked the same way for any request: here, a removal.
+            let req = Request::RemoveAgent { id: kid.clone() };
             let (_, mut rx) = ask(&lead, req.clone(), None).unwrap();
             let row = open_card(&lead).unwrap();
             pick(&lead, &row.id, "B");
@@ -1906,11 +1911,10 @@ mod tests {
             crate::groups::save(&[group("g1", &[&lead, &kid], Some(&lead)), group("g2", &[&gone], None), group("g3", &[], None)])
                 .unwrap();
             archive_group("g2", false, None).unwrap();
-            set_perms(&lead, Some(Perms { create: Rule { mode: Mode::Allow, scope: Scope::Group }, ..Perms::lead() }));
 
             // The id is read as the daemon reads it: a sub bot all the same.
             let a = test_id("a");
-            let events = execute(&lead, add_req(&format!(" {a} ")), false);
+            let events = execute(&lead, add_req(&format!(" {a} ")), true);
             assert!(matches!(events.first(), Some(Event::Ok)), "{events:?}");
             assert_eq!(perms::sub_of(&perms::load(), &a).unwrap().made_by, lead);
             assert_eq!(deny_of(gate(&lead, add_req("Not An Id"))), crate::config::id_rule("Not An Id"));
@@ -1918,16 +1922,13 @@ mod tests {
             assert_eq!(deny_of(gate(&lead, add_req(&gone))), say::id_taken(&gone, true));
             assert_eq!(deny_of(gate(&lead, add_req(&kid))), say::id_taken(&kid, true));
 
-            // An empty group is still out of reach.
+            // An empty group, or one put away, is still the user's.
             let archive = |id: &str| Request::GroupArchive { action: "archive".into(), id: id.into(), stop: false, slot: None };
-            assert!(deny_of(gate(&lead, archive("g3"))).contains("범위"));
-            assert!(deny_of(gate(
-                &lead,
-                Request::GroupArchive { action: "delete".into(), id: "g2".into(), stop: false, slot: None }
-            ))
-            .contains("범위"));
-            set_perms(&lead, Some(Perms { edit: Rule { mode: Mode::Allow, scope: Scope::All }, ..Perms::lead() }));
-            assert!(matches!(gate(&lead, archive("g3")), Gate::Run(_)));
+            assert_eq!(deny_of(gate(&lead, archive("g3"))), say::no_group_archive(true));
+            assert_eq!(
+                deny_of(gate(&lead, Request::GroupArchive { action: "delete".into(), id: "g2".into(), stop: false, slot: None })),
+                say::no_group_archive(true)
+            );
 
             // A sub bot's folder is not cleared to Crew's shared one.
             for f in [
@@ -1948,7 +1949,6 @@ mod tests {
             }
 
             // Many cards at once: a few, then no more.
-            set_perms(&lead, None);
             last_made().lock().unwrap().clear();
             let ids: Vec<String> = (0..4).map(|n| test_id(&format!("c{n}"))).collect();
             for id in &ids[..MAX_OPEN_CARDS] {
@@ -2023,9 +2023,9 @@ mod tests {
     }
 
 
-    /// A bot's new bot goes in its own group, or in the one it names when
-    /// its reach allows; a group that is not there, or is archived, is
-    /// refused with what to do; the job is written down.
+    /// A lead's new bot goes in its own group and nowhere else; a group that
+    /// is not there, or is archived, is refused with what to do; the job is
+    /// written down.
     #[cfg(unix)]
     #[test]
     fn a_bots_new_bot_goes_in_a_group_it_may_reach() {
@@ -2045,31 +2045,23 @@ mod tests {
             g2.path = Some(far.display().to_string());
             crate::groups::save(&[g1, g2, group("garch", &[&gone], None)]).unwrap();
             archive_group("garch", false, None).unwrap();
-            let allow = |scope| {
-                set_perms(&lead, Some(Perms { create: Rule { mode: Mode::Allow, scope }, ..Perms::lead() }));
-                last_made().lock().unwrap().clear();
-            };
-            allow(Scope::Group);
+            let fresh = || last_made().lock().unwrap().clear();
             let run = |g: Gate| match g {
-                Gate::Run(Request::AddAgent { group, cwd, .. }) => (group, cwd),
+                Gate::Ask(Request::AddAgent { group, cwd, .. }) => (group, cwd),
                 Gate::Deny(why) => panic!("denied: {why}"),
-                _ => panic!("not run"),
+                _ => panic!("not asked"),
             };
             // No group named, or `mine`: its own, and that group's folder.
             let own = (Some("g1".to_string()), Some(work.display().to_string()));
             assert_eq!(run(gate(&lead, add_in("n1", None))), own);
             assert_eq!(run(gate(&lead, add_in("n1", Some("mine")))), own);
             assert_eq!(run(gate(&lead, add_in("n1", Some(" g1 ")))), own);
-            // Another group needs every group in reach.
-            assert_eq!(deny_of(gate(&lead, add_in("n1", Some("g2")))), say::out_of_reach(Action::Create, "n1", Scope::Group, true));
+            // Another group: never, however it is named.
+            assert_eq!(deny_of(gate(&lead, add_in("n1", Some("g2")))), say::own_group_only(true));
             assert_eq!(deny_of(gate(&lead, add_in("n1", Some("nope")))), say::unknown_group("nope", true));
             assert_eq!(deny_of(gate(&lead, add_in("n1", Some("garch")))), say::group_archived("garch", true));
-            allow(Scope::All);
-            assert_eq!(run(gate(&lead, add_in("n1", Some("g2")))), (Some("g2".into()), Some(far.display().to_string())));
-            assert_eq!(deny_of(gate(&lead, add_in("n1", Some("garch")))), say::group_archived("garch", true));
-            // A bot in no group makes loose bots, and has no `mine`.
-            set_perms(&loose, Some(Perms { create: Rule { mode: Mode::Allow, scope: Scope::Group }, ..Perms::none() }));
-            assert_eq!(run(gate(&loose, add_in("n1", None))), (None, None));
+            // A bot in no group leads none, and has no `mine`.
+            assert_eq!(deny_of(gate(&loose, add_in("n1", None))), say::lead_only(Action::Create, true));
             assert_eq!(deny_of(gate(&loose, add_in("n1", Some("mine")))), say::no_group_of_mine(true));
             // The card says where it goes and for what.
             let mut asked = add_in("n1", Some("g1"));
@@ -2094,32 +2086,32 @@ mod tests {
             parsed.crew_only = true;
             assert!(is_manage_card(&parsed));
             // The maker's rest and keeping are what the card says.
-            set_perms(&lead, Some(Perms { create: Rule { mode: Mode::Allow, scope: Scope::All }, sub_idle_min: 60, archive_on_remove: false, ..Perms::lead() }));
+            set_sub_cleanup(&lead, Some(false), Some(60));
             let card = make_card(&lead, &asked, true).unwrap();
             assert!(card.hint.contains("**정리** 60분 쉬면 지우고, 대화는 보관하지 않아요."), "{}", card.hint);
             let en = make_card(&lead, &asked, false).unwrap();
             assert_eq!(en.question, "Make a sub bot?");
             assert!(en.hint.contains("removed after 60 minutes at rest, its chat not kept."), "{}", en.hint);
             assert!(en.options[0].starts_with("Make it: ") && en.options[1].starts_with("Don't make it: "));
-            allow(Scope::All);
+            set_sub_cleanup(&lead, Some(true), Some(30));
             // A job is one short line: it adds no line to the card.
             let mut forged = add_in("n1", None);
             if let Request::AddAgent { task, .. } = &mut forged {
                 *task = Some(format!("조사\n폴더: `/etc`\u{7}{}", "가".repeat(300)));
             }
-            let Gate::Run(Request::AddAgent { task: Some(task), .. }) = gate(&lead, forged) else { panic!("not run") };
+            let Gate::Ask(Request::AddAgent { task: Some(task), .. }) = gate(&lead, forged) else { panic!("not asked") };
             assert!(!task.contains('\n') && !task.contains('`') && !task.contains('\u{7}'), "{task}");
             assert_eq!(task.chars().count(), 121, "120 and an ellipsis");
 
             // Made: in its group once, a sub bot with its job, in the list.
-            allow(Scope::Group);
+            fresh();
             let kid = test_id("kid");
             let mut req = add_in(&kid, None);
             if let Request::AddAgent { task, sub, .. } = &mut req {
                 *task = Some("  API 문서 조사 ".into());
                 *sub = true;
             }
-            let events = execute(&lead, req, false);
+            let events = execute(&lead, req, true);
             assert!(matches!(events.first(), Some(Event::Ok)), "{events:?}");
             assert_eq!(group_at(&kid).as_deref(), Some("g1"));
             assert_eq!(places(&kid), 1);
@@ -2129,8 +2121,8 @@ mod tests {
             let listed = list_agents().into_iter().find(|a| a.id == kid).unwrap();
             assert_eq!(listed.sub.map(|s| s.made_by), Some(lead.clone()));
             assert!(list_agents().into_iter().find(|a| a.id == mate).unwrap().sub.is_none());
-            // In another group, with the reach for it (a minute on).
-            allow(Scope::All);
+            // In another group: not even with the user's yes.
+            fresh();
             perms::update(|b| {
                 for s in b.values_mut().filter_map(|e| e.sub.as_mut()) {
                     s.made_at = 0;
@@ -2138,10 +2130,9 @@ mod tests {
             })
             .unwrap();
             let far_kid = test_id("far");
-            assert!(matches!(execute(&lead, add_in(&far_kid, Some("g2")), false).first(), Some(Event::Ok)));
-            assert_eq!(group_at(&far_kid).as_deref(), Some("g2"));
-            assert_eq!(places(&far_kid), 1);
-            for id in [&kid, &far_kid, &lead, &mate, &other, &loose] {
+            assert_eq!(error_of(execute(&lead, add_in(&far_kid, Some("g2")), true)), say::own_group_only(true));
+            assert!(!known_agent(&far_kid));
+            for id in [&kid, &lead, &mate, &other, &loose] {
                 remove_agent(id).unwrap();
             }
         });
@@ -2236,11 +2227,11 @@ mod tests {
         });
     }
 
-    /// Moving a bot is changing it: the rights and their reach decide, the
-    /// place it goes has to be in reach too, and a bot reaches itself.
+    /// Moving a bot is changing it: a lead moves its own sub bots into its
+    /// own group or out of a group, and nothing else; no other bot moves any.
     #[cfg(unix)]
     #[test]
-    fn moving_bots_between_groups_follows_the_rights() {
+    fn only_a_lead_moves_its_own_sub_bots() {
         paths::testing::with_home("mg-move", || {
             let (lead, mate, kid, far_kid, other, gone) =
                 (test_id("lead"), test_id("mate"), test_id("kid"), test_id("farkid"), test_id("other"), test_id("gone"));
@@ -2257,13 +2248,12 @@ mod tests {
             .unwrap();
             archive_group("garch", false, None).unwrap();
 
-            // A plain bot moves nothing, itself included.
-            assert_eq!(deny_of(gate(&mate, member(&kid, None))), say::no_right(Action::Edit, true));
-            assert_eq!(deny_of(gate(&mate, member(&mate, Some("g2")))), say::no_right(Action::Edit, true));
-            // A sub bot has no rights.
-            assert_eq!(deny_of(gate(&kid, member(&kid, None))), say::no_right(Action::Edit, true));
+            // A plain bot moves nothing, itself included; nor does a sub bot.
+            assert_eq!(deny_of(gate(&mate, member(&kid, None))), say::lead_only(Action::Edit, true));
+            assert_eq!(deny_of(gate(&mate, member(&mate, Some("g2")))), say::lead_only(Action::Edit, true));
+            assert_eq!(deny_of(gate(&kid, member(&kid, None))), say::lead_only(Action::Edit, true));
 
-            // The lead: its own sub bots and itself, into its own group.
+            // The lead: its own sub bots, into its own group or out.
             assert!(matches!(gate(&lead, member(&kid, None)), Gate::Run(_)));
             match gate(&lead, member(&far_kid, Some("mine"))) {
                 Gate::Run(Request::GroupMember { group, .. }) => assert_eq!(group.as_deref(), Some("g1")),
@@ -2273,8 +2263,8 @@ mod tests {
             assert_eq!(deny_of(gate(&lead, member(&lead, None))), say::lead_stays(true));
             assert_eq!(deny_of(gate(&lead, member(&lead, Some("g2")))), say::lead_stays(true));
             assert_eq!(deny_of(gate(&lead, member(&kid, Some("g2")))), say::move_out_of_reach(true));
-            assert!(deny_of(gate(&lead, member(&mate, None))).contains("범위"), "not its sub bot");
-            assert!(deny_of(gate(&lead, member(&other, Some("g1")))).contains("범위"));
+            assert_eq!(deny_of(gate(&lead, member(&mate, None))), say::not_its_sub(Action::Edit, &mate, true));
+            assert_eq!(deny_of(gate(&lead, member(&other, Some("g1")))), say::not_its_sub(Action::Edit, &other, true));
             // Already there: nothing moves, looked at again under the lock.
             assert!(matches!(gate(&lead, member(&kid, Some("g1"))), Gate::Run(_)));
             assert!(matches!(gate(&mate, member(&kid, Some("mine"))), Gate::Run(_)));
@@ -2283,29 +2273,15 @@ mod tests {
             assert_eq!(deny_of(gate(&lead, member(&kid, Some("nope")))), say::unknown_group("nope", true));
             assert_eq!(deny_of(gate(&lead, member(&kid, Some("garch")))), say::group_archived("garch", true));
 
-            // Asked on a card when the rights say so; its group's bots.
-            set_perms(&lead, Some(Perms { edit: Rule { mode: Mode::Ask, scope: Scope::Group }, ..Perms::lead() }));
-            assert!(matches!(gate(&lead, member(&mate, None)), Gate::Ask(_)));
-            assert!(deny_of(gate(&lead, member(&other, Some("g1")))).contains("범위"));
-            // Every bot, anywhere.
-            set_perms(&lead, Some(Perms { edit: Rule { mode: Mode::Allow, scope: Scope::All }, ..Perms::lead() }));
-            assert!(matches!(gate(&lead, member(&other, Some("g1"))), Gate::Run(_)));
-            assert!(matches!(gate(&lead, member(&mate, Some("g2"))), Gate::Run(_)));
-
             // Run: one group at a time.
-            assert!(matches!(execute(&lead, member(&other, Some("mine")), false).first(), Some(Event::Group { .. })));
-            assert_eq!(group_at(&other).as_deref(), Some("g1"));
-            assert_eq!(places(&other), 1);
-            // A bot that leads nothing reaches itself.
-            set_perms(&mate, Some(Perms { edit: Rule { mode: Mode::Allow, scope: Scope::Own }, ..Perms::none() }));
-            assert!(matches!(gate(&mate, member(&mate, None)), Gate::Run(_)));
-            assert_eq!(deny_of(gate(&mate, member(&mate, Some("g2")))), say::move_out_of_reach(true));
+            assert!(matches!(execute(&lead, member(&far_kid, Some("mine")), false).first(), Some(Event::Group { .. })));
+            assert_eq!(group_at(&far_kid).as_deref(), Some("g1"));
+            assert_eq!(places(&far_kid), 1);
 
-            // A router representative stays where the user put it, and its
-            // group takes no bot from outside; a sub bot takes a group's
-            // folder only within its maker's.
+            // A router representative stays where the user put it, even when
+            // the lead made it.
             let rep = test_id("rep");
-            fake_bot(&rep, "");
+            make_sub(&rep, &lead);
             crate::groups::update(|gs| {
                 gs.push(group("grep", &[&rep], None));
                 Ok(())
@@ -2313,25 +2289,11 @@ mod tests {
             .unwrap();
             let _router = crate::remote::test_rep("mg-move-router", &rep);
             assert_eq!(deny_of(gate(&lead, member(&rep, Some("g1")))), say::rep_stays_put(&rep, true));
-            assert_eq!(deny_of(gate(&lead, member(&mate, Some("grep")))), say::rep_group_closed(true));
-            set_perms(&lead, Some(Perms { create: Rule { mode: Mode::Allow, scope: Scope::All }, ..Perms::lead() }));
-            assert_eq!(deny_of(gate(&lead, add_in("n9", Some("grep")))), say::rep_group_closed(true));
+            assert_eq!(deny_of(gate(&lead, member(&kid, Some("grep")))), say::move_out_of_reach(true));
             crate::remote::drop_test_link("mg-move-router");
-            // Outside every folder the lead has.
-            let far = std::env::temp_dir().join(format!("cw-far-{}", std::process::id()));
-            std::fs::create_dir_all(&far).unwrap();
-            crate::groups::update(|gs| {
-                gs.iter_mut().find(|g| g.id == "g2").unwrap().path = Some(far.display().to_string());
-                Ok(())
-            })
-            .unwrap();
-            set_perms(&lead, Some(Perms { edit: Rule { mode: Mode::Allow, scope: Scope::All }, ..Perms::lead() }));
-            assert_eq!(deny_of(gate(&lead, member(&kid, Some("g2")))), say::folder_cap(&lead, true));
-            assert!(matches!(gate(&lead, member(&mate, Some("g2"))), Gate::Run(_)), "not a sub bot: no maker's cap");
             for id in [&lead, &mate, &kid, &far_kid, &other, &rep] {
                 remove_agent(id).unwrap();
             }
-            let _ = std::fs::remove_dir_all(&far);
         });
     }
 
@@ -2376,9 +2338,9 @@ mod tests {
         });
     }
 
-    /// A copy is nobody's sub bot and has no rights of its own: not the
-    /// user's copy of a sub bot or of a bot with rights. A bot's copy of
-    /// itself is its sub bot, in its group.
+    /// A copy is nobody's sub bot and leads nothing: not the user's copy of
+    /// a sub bot or of a lead. A lead's copy of itself, which the user
+    /// allowed on a card, is its sub bot, in its group.
     #[cfg(unix)]
     #[test]
     fn a_copy_takes_no_sub_and_no_rights() {
@@ -2387,19 +2349,19 @@ mod tests {
             fake_bot(&lead, "");
             make_sub(&kid, &lead);
             crate::groups::save(&[group("g1", &[&lead, &kid], Some(&lead))]).unwrap();
-            set_perms(&lead, Some(Perms { create: Rule { mode: Mode::Allow, scope: Scope::Group }, ..Perms::lead() }));
+            set_sub_cleanup(&lead, Some(false), None);
             let mut copies = Vec::new();
             for src in [&lead, &kid] {
                 let id = clone_agent(src, None, Default::default()).unwrap();
                 assert!(!perms::load().contains_key(&id), "{src}'s copy took its line");
-                assert_eq!(perms::effective(&perms::load(), &crate::groups::load().unwrap(), &id), Perms::none());
+                assert!(!perms::leads(&perms::load(), &crate::groups::load().unwrap(), &id));
                 copies.push(id);
             }
-            let events = execute(&lead, Request::CloneAgent { id: lead.clone(), name: None, parts: Default::default() }, false);
+            let events = execute(&lead, Request::CloneAgent { id: lead.clone(), name: None, parts: Default::default() }, true);
             let Some(Event::Cloned { id }) = events.first() else { panic!("{events:?}") };
             let entry = perms::load().get(id).cloned().unwrap();
             assert_eq!(entry.sub.map(|s| s.made_by), Some(lead.clone()));
-            assert!(entry.perms.is_none(), "the maker's rights are not the copy's");
+            assert!(entry.cleanup.is_none(), "the maker's clean-up is not the copy's");
             assert_eq!(group_at(id).as_deref(), Some("g1"));
             copies.push(id.clone());
             for id in copies.iter().chain([&lead, &kid]) {

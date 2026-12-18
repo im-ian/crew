@@ -103,8 +103,8 @@ fn answer_timeout(req: &Request) -> Option<Duration> {
         | Request::GroupArchive { .. }
         | Request::GroupAdd { .. }
         | Request::GroupMember { .. }
-        | Request::GetPerms { .. }
-        | Request::SetPerms { .. }
+        | Request::GetSubCleanup { .. }
+        | Request::SetSubCleanup { .. }
         | Request::KeepSub { .. }
         | Request::Shutdown => Some(ANSWER_TIMEOUT),
         // These wait on a router somewhere on the network.
@@ -334,8 +334,8 @@ fn answers(req: &Request, ev: &Event) -> bool {
         Request::GroupArchive { .. } => matches!(ev, Event::GroupArchive { .. }),
         Request::GroupAdd { .. } => matches!(ev, Event::Group { .. }),
         Request::GroupMember { .. } => matches!(ev, Event::Group { .. } | Event::Ok),
-        Request::GetPerms { .. } | Request::SetPerms { .. } | Request::KeepSub { .. } => {
-            matches!(ev, Event::Perms { .. })
+        Request::GetSubCleanup { .. } | Request::SetSubCleanup { .. } | Request::KeepSub { .. } => {
+            matches!(ev, Event::SubCleanup { .. })
         }
         Request::TeamMemoryAppend { .. } | Request::TeamMemorySet { .. } => {
             matches!(ev, Event::Ok | Event::TeamMemoryConflict)

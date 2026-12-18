@@ -355,16 +355,15 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let id: String = arg(&args, "id")?;
             ok(crate::desktop::delete_archived_group(id)?)
         }
-        "get_perms" => {
+        "get_sub_cleanup" => {
             let bot: String = arg(&args, "bot")?;
-            ok(crate::desktop::get_perms(bot)?)
+            ok(crate::desktop::get_sub_cleanup(bot)?)
         }
-        "set_perms" => {
+        "set_sub_cleanup" => {
             let bot: String = arg(&args, "bot")?;
-            let preset: Option<crate::perms::Preset> = arg(&args, "preset")?;
             let archive_on_remove: Option<bool> = arg(&args, "archiveOnRemove")?;
             let idle_min: Option<u32> = arg(&args, "idleMin")?;
-            ok(crate::desktop::set_perms(bot, preset, archive_on_remove, idle_min)?)
+            ok(crate::desktop::set_sub_cleanup(bot, archive_on_remove, idle_min)?)
         }
         "keep_sub_bot" => {
             let id: String = arg(&args, "id")?;
@@ -717,8 +716,8 @@ pub const NAMES: &[&str] = &[
     "list_archived_groups",
     "restore_group",
     "delete_archived_group",
-    "get_perms",
-    "set_perms",
+    "get_sub_cleanup",
+    "set_sub_cleanup",
     "keep_sub_bot",
     "plan_usage",
     "refresh_plan_usage",
