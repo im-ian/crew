@@ -1,14 +1,20 @@
+import { splitRegionNote, type RegionNote } from "./pictureRegions";
+
 export type ReplyTarget = {
   id: string;
   from: string;
   who: string;
   text: string;
+  /** Boxes drawn on a picture this replies to, kept so an edit does not drop them. */
+  regions?: RegionNote;
 };
 
 export type ReplyHead = {
   id: string;
   from: string;
   snippet: string;
+  /** Boxes the user drew on a picture they replied to. Only a picture reply has them. */
+  regions?: RegionNote;
 };
 
 const SNIPPET = 80;
@@ -124,7 +130,7 @@ export function withReply(
 ): string {
   if (reply) {
     return reply.from === PICTURE_FROM
-      ? wrapPictureReply(raw, reply.text)
+      ? wrapPictureReply(raw, reply.text, reply.regions?.raw ?? "")
       : wrapReply(raw, { id: reply.id, from: reply.from, snippet: reply.text });
   }
   if (looking && !editing && !raw.startsWith("/")) return wrapPictureReply(raw, looking.ref, regions);
@@ -133,14 +139,14 @@ export function withReply(
 
 /** What a picture quote points at: where it is, and its name. Null for any other reply. */
 export function pictureQuote(
-  reply: { from: string; snippet: string } | null | undefined,
-): { ref: string; name: string; src: "path" | "url" | "name" } | null {
+  reply: { from: string; snippet: string; regions?: RegionNote } | null | undefined,
+): { ref: string; name: string; src: "path" | "url" | "name"; regions?: RegionNote } | null {
   if (!reply || reply.from !== PICTURE_FROM) return null;
   const ref = reply.snippet.trim();
   if (!ref) return null;
   const src = /^https?:\/\//i.test(ref) ? "url" : ref.startsWith("/") || ref.startsWith("~") ? "path" : "name";
   const name = src === "name" ? ref : decodeURIComponent(ref.split(/[?#]/)[0].split("/").filter(Boolean).pop() ?? ref);
-  return { ref, name, src };
+  return { ref, name, src, regions: reply.regions };
 }
 
 export function splitReply(text: string): { reply: ReplyHead | null; body: string } {
@@ -152,10 +158,17 @@ export function splitReply(text: string): { reply: ReplyHead | null; body: strin
   const rest = text.slice(nl + 1);
   const split = rest.indexOf("\n\n");
   if (split < 0) return { reply: null, body: text };
-  return {
-    reply: { id: m[1], from: m[2], snippet: rest.slice(0, split) },
-    body: rest.slice(split + 2),
-  };
+  const reply: ReplyHead = { id: m[1], from: m[2], snippet: rest.slice(0, split) };
+  let body = rest.slice(split + 2);
+  // The boxes ride in the body for the bot; people see them on the quote.
+  if (reply.from === PICTURE_FROM) {
+    const { note, body: after } = splitRegionNote(body);
+    if (note) {
+      reply.regions = note;
+      body = after;
+    }
+  }
+  return { reply, body };
 }
 
 export function replyBody(text: string): string {

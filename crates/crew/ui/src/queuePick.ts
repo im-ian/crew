@@ -71,7 +71,7 @@ export function waitingEdit(
   if (!reply) return { body, reply: null };
   // A reply to a picture is edited as it is: the quote stays on it.
   if (reply.from === PICTURE_FROM) {
-    return { body, reply: { id: reply.id, from: reply.from, who: "", text: reply.snippet } };
+    return { body, reply: { id: reply.id, from: reply.from, who: "", text: reply.snippet, regions: reply.regions } };
   }
   const id = sentTarget(reply.from) ?? reply.from;
   const who =

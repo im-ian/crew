@@ -870,8 +870,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
           // Drawn as the quote at the top of the reply's balloon, so what is
           // written here reads the same once it is sent.
           <div className="reply-draft">
-            {reply.from === PICTURE_FROM && pictureQuote({ from: reply.from, snippet: reply.text }) ? (
-              <PictureQuote quote={pictureQuote({ from: reply.from, snippet: reply.text })!} />
+            {reply.from === PICTURE_FROM && pictureQuote({ from: reply.from, snippet: reply.text, regions: reply.regions }) ? (
+              <PictureQuote quote={pictureQuote({ from: reply.from, snippet: reply.text, regions: reply.regions })!} />
             ) : (
               <ReplyQuote
                 agent={replyAgent}

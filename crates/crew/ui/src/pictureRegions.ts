@@ -69,6 +69,41 @@ export function regionNote(width: number, height: number, regions: PictureRegion
   return lines.join("\n");
 }
 
+/** What regionNote wrote, read back: the picture's size, how many boxes, and the marked copy. */
+export type RegionNote = {
+  width: number;
+  height: number;
+  count: number;
+  marked: string;
+  /** The lines as sent, so an edit sends them again unchanged. */
+  raw: string;
+};
+
+const NOTE_SIZE = /^image (\d+)x(\d+)$/;
+const NOTE_BOX = /^\d+: x=-?\d+ y=-?\d+ w=\d+ h=\d+$/;
+
+/**
+ * The one place that reads regionNote's lines back. A body that starts with
+ * exactly that shape gives the note and the words after it; anything else
+ * (a person typing "image 3x4") is left alone.
+ */
+export function splitRegionNote(body: string): { note: RegionNote | null; body: string } {
+  const end = body.indexOf("\n\n");
+  const head = end < 0 ? body : body.slice(0, end);
+  const lines = head.split("\n");
+  const size = NOTE_SIZE.exec(lines[0] ?? "");
+  const last = lines[lines.length - 1] ?? "";
+  if (!size || lines.length < 3 || !last.startsWith("marked: ")) return { note: null, body };
+  const boxes = lines.slice(1, -1);
+  if (!boxes.every((l) => NOTE_BOX.test(l))) return { note: null, body };
+  const marked = last.slice("marked: ".length).trim();
+  if (!marked) return { note: null, body };
+  return {
+    note: { width: Number(size[1]), height: Number(size[2]), count: boxes.length, marked, raw: head },
+    body: end < 0 ? "" : body.slice(end + 2),
+  };
+}
+
 const MARK = "#3b82f6";
 
 /** Blue boxes and a numbered circle on each top-right corner, in picture pixels. */
