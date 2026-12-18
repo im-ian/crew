@@ -8086,7 +8086,14 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             }],
         },
         Request::GroupMember { bot, group } => manage::group_member(&bot, group),
-        Request::GroupAdd { name, bots, folder, lead, new_lead } => match manage::group_add(&name, &bots, folder, lead, new_lead) {
+        Request::GroupAdd { name, bots, folder, lead, new_lead, worktree, memory } => match manage::group_add_set(
+            &name,
+            &bots,
+            folder,
+            lead,
+            new_lead,
+            manage::GroupSetup { worktree, memory },
+        ) {
             Ok(group) => vec![Event::Group { group }, snapshot_event()],
             Err(err) => vec![Event::Error {
                 message: err.to_string(),

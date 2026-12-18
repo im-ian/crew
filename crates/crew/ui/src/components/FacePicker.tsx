@@ -318,11 +318,15 @@ export function FacePicker({
 type FacePopProps = Props & {
   active?: boolean;
   children: ReactNode;
+  /** In place of the pencil in the corner, when words beside the face say it
+      is a button (a new lead's star). */
+  badge?: ReactNode;
 };
 
 export function FacePop({
   active = true,
   children,
+  badge,
   ...picker
 }: FacePopProps) {
   const t = useT();
@@ -342,9 +346,11 @@ export function FacePop({
         }}
       >
         {children}
-        <span className="face-pop-badge" aria-hidden="true">
-          <Pencil size={12} />
-        </span>
+        {badge ?? (
+          <span className="face-pop-badge" aria-hidden="true">
+            <Pencil size={12} />
+          </span>
+        )}
       </button>
       {open ? (
         <div className="face-pop-card" role="dialog" aria-label={t("face.avatar")}>

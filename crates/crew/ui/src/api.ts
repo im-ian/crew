@@ -1,4 +1,22 @@
 import { invoke } from "./transport";
+
+/** A bot to make as a group's lead: the fields of `addAgent`. */
+export type NewLeadInput = {
+  /** One from `reserveAgentIds`. Without it the daemon makes one up. */
+  id?: string | null;
+  name: string;
+  cli: string;
+  model?: string | null;
+  effort?: string | null;
+  /** Only for `custom`. */
+  cmd?: string | null;
+  shape?: string | null;
+  color?: string | null;
+  role?: string | null;
+  description?: string | null;
+  /** No first turn. */
+  quiet?: boolean | null;
+};
 import type { CloneParts } from "./cloneParts";
 import type { AnswerAttach } from "./answerFiles";
 import type { MobilePair, MobileStatus } from "./mobileAccess";
@@ -502,6 +520,36 @@ export const api = {
     invoke<boolean>("set_group_memory", { group, text, base }),
   removeGroupMemory: (group: string) => invoke<void>("remove_group_memory", { group }),
   listGroups: () => invoke<Group[]>("list_groups"),
+  /**
+   * A new group made by the daemon. With `newLead` the group and its lead are
+   * made together or not at all; `worktree` and `memory` are in place before
+   * the lead's first turn. Answers the group as the daemon wrote it.
+   */
+  createGroup: (args: {
+    name: string;
+    folder?: string | null;
+    bots?: string[] | null;
+    lead?: string | null;
+    newLead?: NewLeadInput | null;
+    worktree?: boolean | null;
+    memory?: string | null;
+  }) =>
+    invoke<Group>("create_group", {
+      name: args.name,
+      folder: args.folder ?? null,
+      bots: args.bots ?? null,
+      lead: args.lead ?? null,
+      newLead: args.newLead ?? null,
+      worktree: args.worktree ?? null,
+      memory: args.memory ?? null,
+    }),
+  /**
+   * Who leads `group` from now: `lead` (a bot of the group), `newLead` made in
+   * it, or neither for no lead. The old lead's sub bots go to the new one.
+   * The window's layout save does not do this, so a lead changes only here.
+   */
+  setGroupLead: (group: string, lead: string | null, newLead: NewLeadInput | null = null) =>
+    invoke<Group>("set_group_lead", { group, lead, newLead }),
   /** Put a group away with its bots. `stop` is the user's yes to stopping bots at work. */
   archiveGroup: (id: string, stop: boolean, slot: number | null) =>
     invoke<{ bots: number; routines: number; stopped: number }>("archive_group", { id, stop, slot }),

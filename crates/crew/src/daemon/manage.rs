@@ -1565,16 +1565,41 @@ pub(super) fn group_member(bot: &str, group: Option<String>) -> Vec<Event> {
     }
 }
 
-/// `crew group add`, which the daemon writes so a bot's call is checked.
-/// `lead` is a bot that is here, taken in as `bots` are; `new_lead` is made
-/// in the group to lead it, and when it cannot be, the group is not made
-/// either and the bots it took in are back where they were.
+/// `group_add_set` with no worktree choice or notes.
+#[cfg(test)]
 pub(super) fn group_add(
     name: &str,
     bots: &[String],
     folder: Option<String>,
     lead: Option<String>,
     new_lead: Option<NewBot>,
+) -> anyhow::Result<SidebarGroup> {
+    group_add_set(name, bots, folder, lead, new_lead, GroupSetup::default())
+}
+
+/// What the window's New group dialog sets on a group as it is made, so a
+/// new lead's first turn already works by it.
+#[derive(Debug, Default)]
+pub(super) struct GroupSetup {
+    /// Folders of their own (git worktrees) for its bots. On when `None`.
+    pub worktree: Option<bool>,
+    /// The group's notes. Blank writes none.
+    pub memory: Option<String>,
+}
+
+/// `crew group add`, which the daemon writes so a bot's call is checked.
+/// `lead` is a bot that is here, taken in as `bots` are; `new_lead` is made
+/// in the group to lead it, and when it cannot be, the group is not made
+/// either and the bots it took in are back where they were. `setup` (the
+/// window's worktree choice and notes) is in place before the new lead is
+/// made; a group not made leaves no notes behind.
+pub(super) fn group_add_set(
+    name: &str,
+    bots: &[String],
+    folder: Option<String>,
+    lead: Option<String>,
+    new_lead: Option<NewBot>,
+    setup: GroupSetup,
 ) -> anyhow::Result<SidebarGroup> {
     let ko = ko();
     let lead = lead.map(|l| l.trim().to_string()).filter(|l| !l.is_empty());
@@ -1609,14 +1634,18 @@ pub(super) fn group_add(
         let g = groups.iter_mut().find(|g| g.id == made.id).expect("just made");
         g.path = folder.clone();
         g.lead = lead.clone();
+        if let Some(on) = setup.worktree {
+            g.worktree = if on { crate::groups::WorktreeChoice::On } else { crate::groups::WorktreeChoice::Off };
+        }
         Ok((g.clone(), was, led))
     })?;
-    let Some(bot) = new_lead else {
-        return Ok(made);
-    };
+    let memory = setup.memory.filter(|m| !m.trim().is_empty());
     // Not made after all: the group goes, the bots it took in go back where
     // they were, and the groups they led are theirs again.
     let undo = || {
+        if memory.is_some() {
+            crate::memory::remove_group(&made.id);
+        }
         let undone = crate::groups::update(|groups| {
             groups.retain(|g| g.id != made.id);
             for (id, place) in &was {
@@ -1632,6 +1661,17 @@ pub(super) fn group_add(
         if let Err(err) = undone {
             eprintln!("[crew] group {} not taken back: {err:#}", made.id);
         }
+    };
+    // Notes the user wrote that cannot be kept make no group: they would be
+    // lost without a word, and the lead's first turn would run without them.
+    if let Some(text) = &memory {
+        if let Err(err) = crate::memory::write_group(&made.id, text) {
+            undo();
+            anyhow::bail!(say::group_notes_not_written(&err.to_string(), ko));
+        }
+    }
+    let Some(bot) = new_lead else {
+        return Ok(made);
     };
     let id = match make_bot_in(bot, &made.id, ko) {
         Ok(id) => id,
@@ -2265,7 +2305,7 @@ mod tests {
 
             // Groups: no bot makes, archives, restores or deletes one.
             assert_eq!(
-                deny_of(gate(&lead, Request::GroupAdd { name: "x".into(), bots: vec![other.clone()], folder: None, lead: None, new_lead: None })),
+                deny_of(gate(&lead, Request::GroupAdd { name: "x".into(), bots: vec![other.clone()], folder: None, lead: None, new_lead: None, worktree: None, memory: None })),
                 say::no_group_add(true)
             );
             for action in ["archive", "restore", "delete"] {
@@ -3199,6 +3239,35 @@ mod tests {
             let g4 = group_add("빈 이름", &[], None, None, Some(new_lead("Lead Two"))).unwrap();
             let minted = g4.lead.unwrap();
             assert!(minted.starts_with("lead-two-"), "{minted}");
+            assert_eq!(g4.worktree, crate::groups::WorktreeChoice::On, "on when the window says nothing");
+            assert_eq!(crate::memory::read_group(&g4.id), "");
+            // The window's worktree choice and notes are there for the lead's first turn.
+            let setup = GroupSetup { worktree: Some(false), memory: Some("규칙: 한국어".into()) };
+            let g5 = group_add_set("메모", &[], None, None, Some(new_lead("메모 대표")), setup).unwrap();
+            assert_eq!(g5.worktree, crate::groups::WorktreeChoice::Off);
+            assert_eq!(crate::memory::read_group(&g5.id), "규칙: 한국어");
+            let saved = crate::groups::load().unwrap();
+            assert_eq!(saved.iter().find(|g| g.id == g5.id).unwrap().worktree, crate::groups::WorktreeChoice::Off);
+            let blank = GroupSetup { worktree: Some(true), memory: Some("  ".into()) };
+            let g6 = group_add_set("빈 메모", &[], None, None, None, blank).unwrap();
+            assert_eq!(g6.worktree, crate::groups::WorktreeChoice::On);
+            assert!(!paths::group_memory_path(&g6.id).exists(), "blank notes write no file");
+            // Notes that cannot be written make no group and no lead.
+            let notes_dir = paths::group_memory_path("x").parent().unwrap().to_path_buf();
+            let moved_aside = notes_dir.with_extension("aside");
+            std::fs::rename(&notes_dir, &moved_aside).unwrap();
+            std::fs::write(&notes_dir, "").unwrap();
+            let before = count();
+            let mut lost = new_lead("메모 못 씀");
+            lost.id = test_id("lostnotes");
+            let lost_id = lost.id.clone();
+            let setup = GroupSetup { worktree: None, memory: Some("규칙".into()) };
+            let err = group_add_set("메모 못 씀", &[], None, None, Some(lost), setup).unwrap_err().to_string();
+            assert!(err.starts_with("그룹 메모리를 저장하지 못해 그룹을 만들지 않았어요("), "{err}");
+            assert_eq!(count(), before);
+            assert!(!known_agent(&lost_id));
+            std::fs::remove_file(&notes_dir).unwrap();
+            std::fs::rename(&moved_aside, &notes_dir).unwrap();
 
             // Refused before anything: a taken id, a bad colour, no name.
             let n = count();
@@ -3219,8 +3288,13 @@ mod tests {
             broken.id = test_id("broken");
             let broken_id = broken.id.clone();
             let was = group_at(&plain);
-            assert!(group_add("깨짐", std::slice::from_ref(&plain), Some(bad), None, Some(broken)).is_err());
+            let notes = GroupSetup { worktree: Some(false), memory: Some("남으면 안 됨".into()) };
+            assert!(group_add_set("깨짐", std::slice::from_ref(&plain), Some(bad), None, Some(broken), notes).is_err());
             assert_eq!(count(), n);
+            let notes_left = std::fs::read_dir(paths::group_memory_path("x").parent().unwrap())
+                .map(|dir| dir.flatten().any(|f| std::fs::read_to_string(f.path()).unwrap_or_default().contains("남으면 안 됨")))
+                .unwrap_or(false);
+            assert!(!notes_left, "a group not made leaves no notes");
             assert!(!crate::groups::load().unwrap().iter().any(|g| g.name == "깨짐"));
             assert_eq!(group_at(&plain), was);
             assert_eq!(lead_of(was.as_deref().unwrap()).as_deref(), Some(plain.as_str()), "its lead stays");
@@ -3228,7 +3302,7 @@ mod tests {
             assert_eq!(places(&broken_id), 0);
 
             // A bot may not make a group, with a lead or not.
-            let req = Request::GroupAdd { name: "x".into(), bots: vec![], folder: None, lead: None, new_lead: Some(new_lead("y")) };
+            let req = Request::GroupAdd { name: "x".into(), bots: vec![], folder: None, lead: None, new_lead: Some(new_lead("y")), worktree: None, memory: None };
             assert_eq!(deny_of(gate(&old, req)), say::no_group_add(true));
             for id in [&old, &plain, &kid, &lead_id, &minted] {
                 remove_agent(id).unwrap();

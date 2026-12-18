@@ -9998,10 +9998,9 @@ button.wait-chip:focus-visible {
 
 /* New group: group details on the left, the bot template and its bots on the right. */
 .dialog.ng-dialog { width: min(880px, calc(100% - 40px)); min-width: 720px; padding-bottom: 20px; }
-.ng-cols { display: grid; grid-template-columns: minmax(300px, 360px) minmax(0, 1fr); gap: 0; margin-top: var(--space-16); }
+/* The group on the left, its lead on the right: two boxes of the same width. */
+.ng-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-20); align-items: start; margin-top: var(--space-16); }
 .ng-col { display: flex; flex-direction: column; gap: var(--space-14); min-width: 0; }
-.ng-info { padding-right: 22px; border-right: 1px solid var(--line); }
-.ng-pick { padding-left: 22px; gap: var(--space-10); }
 .ng-h { margin: 0 0 2px; font-size: var(--text-xs); font-weight: calc(650 + var(--weight-shift, 0)); letter-spacing: 0.04em; color: var(--muted); }
 .dialog .ng-col .ng-sub { margin: 6px 0 0; font-size: var(--text-xs); font-weight: calc(600 + var(--weight-shift, 0)); color: var(--faint); }
 .ng-pick .tpl-opts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -10046,12 +10045,11 @@ button.wait-chip:focus-visible {
 .ng-bots .ng-ai .icon-btn.sm { width: 22px; height: 22px; }
 .ng-bots .ng-swap { grid-column: 2 / -1; color: color-mix(in srgb, var(--lead) 70%, var(--ink)); font-size: var(--text-xs); line-height: 1.4; }
 .ng-bots .ng-ai-pick { grid-column: 2 / -1; display: block; margin-top: 4px; }
-/* A narrow window stacks them: the template and its bots first. */
+/* A narrow window stacks them in one column, the lead first. */
 @media (max-width: 760px) {
   .dialog.ng-dialog { width: min(460px, calc(100% - 40px)); min-width: 0; }
-  .ng-dialog .ng-cols { grid-template-columns: minmax(0, 1fr); }
-  .ng-dialog .ng-pick { order: -1; padding: 0 0 18px; border-bottom: 1px solid var(--line); }
-  .ng-dialog .ng-info { padding: 18px 0 0; border-right: 0; }
+  .ng-dialog .ng-cols { grid-template-columns: minmax(0, 1fr); gap: var(--space-22); }
+  .ng-dialog .ng-lead { order: -1; }
   .ng-dialog .ng-bots li { grid-template-columns: auto minmax(0, 1fr); }
   .ng-dialog .ng-bots .ng-ai { grid-column: 2; margin-top: -6px; }
 }
@@ -10859,6 +10857,171 @@ html.kb-open {
 
 /* New group: the form locks while its bots are made. */
 .ng-fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+/* One rule for every field row of the New group dialog and the group
+   settings, in both boxes: the name in a column of one width, the control
+   from the same start to the box's end, at one height. A switch keeps its
+   place at the row's end; a text box for notes goes under its name. */
+.ng-form { --ng-name-w: 5.5em; --ng-control-h: 40px; }
+.ng-form .ng-row > .set-head {
+  display: grid;
+  grid-template-columns: var(--ng-name-w) minmax(0, 1fr);
+  column-gap: var(--space-12);
+}
+.ng-form .ng-row > .set-head > .set-ctl { justify-content: stretch; }
+.ng-form .ng-row > .set-head > .set-ctl > * { flex: 1 1 auto; min-width: 0; }
+.ng-form .ng-row input.textin,
+.ng-form .ng-row .model-pick-hit,
+.ng-form .lead-pick-hit { height: var(--ng-control-h); min-height: var(--ng-control-h); padding-top: 0; padding-bottom: 0; }
+.ng-form .ng-row .path-pick .ghost { height: var(--ng-control-h); }
+.ng-form .set-row p.set-note,
+.ng-form .set-row.is-wide p.set-note { margin-top: 0; }
+/* The section's name with its ? beside it. */
+.set-group-title.ng-lead-title { display: flex; align-items: center; gap: var(--space-4); }
+.set-group-title.ng-lead-title h5 { margin: 0; font: inherit; color: inherit; }
+/* The ? takes no more height than the title's line, so both boxes start level. */
+.ng-lead-title .help-tip { margin: -4px 0; }
+.help-tip { position: relative; display: inline-flex; }
+.help-tip-hit {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: none;
+  color: var(--faint);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.help-tip-hit svg { display: block; }
+.help-tip-hit:hover,
+.help-tip.open .help-tip-hit { background: var(--field); color: var(--ink); }
+.help-tip-hit:focus-visible { outline: 2px solid var(--field-focus); outline-offset: 1px; }
+.help-tip-card {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: -8px;
+  z-index: 6;
+  width: min(300px, calc(100vw - 48px));
+  padding: var(--space-10) var(--space-12);
+  background: var(--menu);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.32);
+  color: var(--ink);
+  font-size: var(--text-md);
+  font-weight: calc(400 + var(--weight-shift, 0));
+  line-height: 1.5;
+  letter-spacing: normal;
+  white-space: normal;
+}
+/* A new lead: its face, the name it will have and its badge. */
+.set-row.lead-hero { flex-direction: row; align-items: center; gap: var(--space-14); padding: var(--space-14) 0; }
+.lead-hero .new-avatar.lead-avatar { width: 56px; height: 56px; font-size: 20px; }
+.lead-hero .face-pop { flex: none; }
+.lead-hero-star {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  z-index: 4;
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  color: var(--lead);
+  pointer-events: none;
+}
+.lead-hero-star svg { fill: currentColor; stroke: var(--elevated); stroke-width: 1.5px; }
+.lead-hero-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.lead-hero-name { display: flex; align-items: center; gap: var(--space-6); min-width: 0; font-size: var(--text-lg); font-weight: calc(650 + var(--weight-shift, 0)); }
+.lead-hero-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lead-hero-name .lead-tag { flex: none; font-size: var(--text-xs); line-height: 18px; padding: 0 6px; }
+.lead-hero-hint { color: var(--muted); font-size: var(--text-sm); line-height: 1.4; }
+/* The AI card is wider than the field it opens from, so it hangs from the
+   field's right end over the column beside it. */
+.lead-form .lead-ai .model-pick-card { left: auto; right: 0; width: max(100%, 440px); }
+/* Group settings: the lead and the rest, each in its box. */
+.dialog.gs-dialog { width: min(540px, calc(100% - 40px)); }
+.gs-page { margin-top: var(--space-12); gap: var(--space-18); }
+.set-row.gs-lead-row { padding: var(--space-12) 0; }
+.gs-lead-row > .lead-pick { width: 100%; }
+/* The lead picker: the pick's face and name, its AI at the end. */
+.lead-pick { position: relative; }
+.lead-pick-hit { display: flex; align-items: center; gap: var(--space-8); width: 100%; }
+.lead-pick-hit-name { font-weight: calc(600 + var(--weight-shift, 0)); flex: 0 1 auto; }
+.lead-pick-hit-none { color: var(--muted); }
+.lead-pick-hit .model-pick-meta { font-size: var(--text-sm); }
+/* The list opens in place under the field and pushes the rest down, so it
+   covers nothing. */
+.lead-pick .model-pick-card.lead-pick-card {
+  position: static;
+  margin-top: var(--space-8);
+  padding: 6px;
+  gap: 0;
+  max-height: none;
+  overflow: visible;
+  background: color-mix(in srgb, var(--ink) 5%, var(--elevated));
+  box-shadow: none;
+}
+/* The face in the field is not the chevron: it does not turn or fade. */
+.lead-pick-hit .lead-pick-face svg { rotate: none; color: inherit; transition: none; }
+.lead-pick.open .lead-pick-hit { border-color: var(--field-focus); }
+.lead-pick.open .lead-pick-hit > svg:last-child { rotate: 180deg; }
+.lead-pick-hit .lead-pick-face .lead-star { color: var(--lead); }
+.lead-pick-list { display: flex; flex-direction: column; gap: 2px; }
+.lead-pick-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-10);
+  width: 100%;
+  min-height: 48px;
+  padding: var(--space-6) var(--space-10) var(--space-6) var(--space-6);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.lead-pick-row.is-active { background: var(--chip); }
+.lead-pick-row.on { background: var(--chip-hover); }
+.lead-pick-check { width: 16px; flex: none; display: grid; place-items: center; }
+.lead-pick-face { position: relative; flex: none; width: 32px; height: 32px; }
+.lead-pick-face.sm { width: 24px; height: 24px; }
+.lead-pick-face .avatar { width: 100%; height: 100%; font-size: 12px; }
+.lead-pick-face .lead-star { right: -3px; bottom: -3px; width: 12px; height: 12px; }
+.lead-pick-face.sm .lead-star { width: 11px; height: 11px; }
+.lead-pick-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1 1 auto; }
+.lead-pick-name { font-size: var(--text-md); font-weight: calc(600 + var(--weight-shift, 0)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lead-pick-desc { color: var(--muted); font-size: var(--text-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lead-pick-sep { height: 1px; margin: 4px 10px; background: var(--line); }
+.lead-pick-plus {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border: 1.5px dashed currentColor;
+  border-radius: 50%;
+  color: var(--link);
+}
+.lead-pick-plus.sm { width: 22px; height: 22px; border-width: 1.2px; }
+.lead-pick-row.is-new .lead-pick-name { color: var(--link); font-weight: calc(550 + var(--weight-shift, 0)); }
+.lead-pick-row.is-none { min-height: 40px; }
+.lead-pick-row.is-none .lead-pick-main { padding-left: 42px; }
+.lead-pick-row.is-none .lead-pick-name { color: var(--muted); font-weight: calc(450 + var(--weight-shift, 0)); }
+.lead-pick-sheet .lead-pick-list { margin-top: var(--space-8); }
+.lead-pick-sheet .lead-pick-row { min-height: 56px; }
+/* A phone puts every control under its name, full width, one rule again;
+   switches stay at the row's end. */
+@media (max-width: 640px), (hover: none) and (max-height: 500px) {
+  .ng-form .ng-row > .set-head { grid-template-columns: minmax(0, 1fr); row-gap: var(--space-8); }
+  .ng-form { --ng-control-h: 44px; }
+  .lead-form .lead-ai .model-pick-card { width: auto; left: 0; }
+  /* A sheet as wide as the screen, as every dialog on a phone. */
+  .modal .dialog.gs-dialog { width: 100%; max-width: 100%; }
+}
 .ng-fieldset:disabled { opacity: 0.7; }
 .ng-create { display: inline-flex; align-items: center; gap: 6px; }
 .ng-error { margin: var(--space-14) 0 0; padding: 10px 12px; border-radius: var(--radius-md); background: color-mix(in srgb, var(--blocked) 12%, transparent); color: var(--ink); font-size: var(--text-md); line-height: 1.45; }

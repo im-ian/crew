@@ -1271,8 +1271,11 @@ export function App() {
         group={crew.groups.find((g) => g.id === crew.groupSettingsId) ?? null}
         onClose={crew.closeGroupSettings}
         onPickFolder={crew.pickFolder}
+        agents={crew.agents}
         onLoad={crew.loadGroupMemory}
         onSave={crew.saveGroupSettings}
+        onSetLead={crew.changeLead}
+        onBusy={crew.setGroupSettingsBusy}
       />
       <ContextMenu
         open={crew.ctx.open}

@@ -2774,6 +2774,8 @@ fn add_group_with(
             folder,
             lead,
             new_lead,
+            worktree: None,
+            memory: None,
         })? {
             ev @ Event::Group { .. } => {
                 let lead = match &ev {

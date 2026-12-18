@@ -11,7 +11,7 @@ import {
   type MouseEvent,
 } from "react";
 import { watchHoldsSend } from "./watchView";
-import { api, errMsg, newestOnly, oneAtATime } from "./api";
+import { api, errMsg, newestOnly, oneAtATime, type NewLeadInput } from "./api";
 import { missStreak } from "./connGrace";
 import { daemonReplaced, listHealth, mayReload } from "./listHealth";
 import {
@@ -28,7 +28,6 @@ import { freeBotName, loadBotDefault } from "./botDefault";
 import { canCarryChat, partsOf, type ClonePick } from "./cloneParts";
 import type { NewBotProblem } from "./components/NewBotModal";
 import type { NewGroup } from "./components/NewGroupModal";
-import { makeTeam, type GroupMade } from "./makeTeam";
 import { openPendingOnFocus } from "./focusChat";
 import { useT } from "./LocaleContext";
 import { loadLastChat, pickOpenAgent, saveLastChat } from "./lastChat";
@@ -80,7 +79,7 @@ import {
   pruneLayout,
   railSlots,
   setGroupFolder,
-  setGroupLead,
+  adoptLeads,
   setGroupWorktree,
   groupWorktree,
   settleLeads,
@@ -173,6 +172,7 @@ export function useCrew() {
   const makingKeys = useRef(new Set<string>());
   /** The New group dialog is making bots: it does not close until they are made. */
   const newGroupBusy = useRef(false);
+  const groupSettingsBusy = useRef(false);
   /** The bot the duplicate dialog is open for. */
   const [cloneId, setCloneId] = useState<string | null>(null);
   const [remoteAddOpen, setRemoteAddOpen] = useState(false);
@@ -748,117 +748,125 @@ export function useCrew() {
     }
   }
 
-  /** A folder is optional. With one, it becomes the working folder of the group's bots. */
   /**
-   * A group from the New group dialog, with the bots its template gives it.
-   * The bots' ids are reserved and placed in the group first, so each bot is
-   * in it from the moment it exists; then each is made, quietly (it has its
-   * role, and eight bots asking what to do is noise), with its template's
-   * face shape, a color of its own, and its role. The dialog stays open
-   * through it and shows `progress`; it closes on success, and on failure it
-   * shows why and what was left.
+   * A group from the New group dialog, made by the daemon with its lead in
+   * one request: both are there or neither is, and the group's worktree
+   * choice and notes are in place for the lead's first turn. The lead's id
+   * is reserved and kept from the sidebar's clean-up until the bot list has
+   * it. On success the dialog closes and the lead's chat opens; otherwise
+   * resolves to why, and the dialog says it.
    */
-  async function createNamedGroup(
-    made: NewGroup,
-    progress: (done: number, total: number) => void = () => {},
-  ): Promise<GroupMade> {
+  async function createNamedGroup(made: NewGroup): Promise<string | null> {
     newGroupBusy.current = true;
+    let key: string | null = null;
     try {
-      return await makeNamedGroup(made, progress);
-    } finally {
-      newGroupBusy.current = false;
-    }
-  }
-
-  async function makeNamedGroup(
-    made: NewGroup,
-    progress: (done: number, total: number) => void,
-  ): Promise<GroupMade> {
-    const trimmed = made.name.trim();
-    if (!trimmed) return { ok: false, stage: "reserve", error: t("error.nameRequired"), made: [], total: 0, groupName: "" };
-    const current = groupsRef.current;
-    const id = newGroupId(current.groups.map((g) => g.id));
-    const groupName = uniqueGroupName(current.groups, trimmed);
-    const created: Group = {
-      id,
-      name: groupName,
-      collapsed: false,
-      items: [],
-      worktree: made.worktree ? "on" : "off",
-    };
-    const folder = made.path.trim();
-    if (folder) created.path = folder;
-    const saveMemory = () => {
-      // A memory that fails to save can be written again from the settings.
-      if (made.memory.trim()) {
-        void api.setGroupMemory(id, made.memory, "").catch((err) => showError(err));
+      const name = made.name.trim();
+      if (!name) return t("error.nameRequired");
+      const [id] = await api.reserveAgentIds([made.lead.name]);
+      if (!id) return t("newGroup.noId");
+      key = itemKey("agent", id);
+      makingKeys.current.add(key);
+      let group: Group;
+      try {
+        group = await api.createGroup({
+          name,
+          folder: made.path.trim() || null,
+          newLead: { ...made.lead, id },
+          worktree: made.worktree,
+          memory: made.memory.trim() ? made.memory : null,
+        });
+      } catch (err) {
+        return errMsg(err);
       }
-    };
-    if (!made.team.length) {
-      persistLayout({ groups: [...current.groups, created], ungrouped: current.ungrouped, order: current.order });
-      saveMemory();
+      // Made. What follows only shows it: a read that fails here is caught up
+      // by the next poll, and must not read as a failure that invites a
+      // second group.
       setNewGroupOpen(false);
-      return { ok: true, made: [] };
-    }
-    const lead = made.team.findIndex((b) => b.lead);
-    const result = await makeTeam(made.team, {
-      reserve: (names) => api.reserveAgentIds(names),
-      place: async (ids) => {
-        for (const botId of ids) makingKeys.current.add(itemKey("agent", botId));
-        const now = groupsRef.current;
-        const group: Group = { ...created, items: ids.map((botId) => itemKey("agent", botId)) };
-        if (lead >= 0) group.lead = ids[lead];
-        // Written before any bot exists: the daemon reads the group (its
-        // folder rule, its lead) from the file on the bots' first turn.
-        await persistLayout({ groups: [...now.groups, group], ungrouped: now.ungrouped, order: now.order });
-        saveMemory();
-      },
-      add: async (bot, botId) => {
-        await api.addAgent({
-          id: botId,
-          name: bot.name,
-          cli: bot.ai.cli,
-          model: bot.ai.model || null,
-          effort: bot.ai.effort || null,
-          role: bot.role || null,
-          description: null,
-          cmd: null,
-          cwd: folder || null,
-          quiet: true,
-          shape: bot.shape || randomFace().shape,
-          color: randomFace().color,
-        });
-        makingKeys.current.delete(itemKey("agent", botId));
-      },
-      drop: (ids) => {
-        const gone = new Set(ids.map((botId) => itemKey("agent", botId)));
-        for (const k of gone) makingKeys.current.delete(k);
-        const now = groupsRef.current;
-        persistLayout({
-          groups: now.groups.map((g) =>
-            g.id === id ? { ...g, items: g.items.filter((k) => !gone.has(k)) } : g,
-          ),
-          ungrouped: now.ungrouped,
-          order: now.order,
-        });
-      },
-      progress,
-    });
-    await refreshList();
-    if (!result.ok) return { ...result, groupName };
-    setNewGroupOpen(false);
-    const first = (lead >= 0 ? result.made[lead] : null) ?? result.made[0];
-    if (first) {
-      selectedRef.current = { id: first, kind: "agent" };
-      setSelected(first);
+      const lead = group.lead ?? id;
+      try {
+        await refreshList();
+        makingKeys.current.delete(key);
+        key = null;
+        await syncGroups();
+      } catch (err) {
+        console.error("createNamedGroup: show the new group", err);
+      }
+      selectedRef.current = { id: lead, kind: "agent" };
+      setSelected(lead);
       setSelectedKind("agent");
       setStick(true);
       setMessages([]);
       closePane();
       focusComposer();
-      await refreshMessages();
+      void refreshMessages().catch((err) => console.error("createNamedGroup: open the lead", err));
+      return null;
+    } catch (err) {
+      return errMsg(err);
+    } finally {
+      if (key) makingKeys.current.delete(key);
+      newGroupBusy.current = false;
     }
-    return result;
+  }
+
+  /**
+   * The layout file as others left it: groups the daemon made, bots it moved,
+   * leads it changed. Skipped while a write of this window is on its way.
+   */
+  async function syncGroups(cancelled: () => boolean = () => false) {
+    if (!groupsLoaded.current) return;
+    const writes = layoutWrites.current;
+    if (writes.open > 0) return;
+    const started = writes.started;
+    const raw = await api.listGroups();
+    if (cancelled()) return;
+    const added = adoptNewGroups(groupsRef.current, raw);
+    // Moves only from a file no write of this window crossed: one that
+    // did may be older than what the window shows.
+    const settled = writes.open === 0 && writes.started === started;
+    const known = new Set(localAgents(agentsRef.current).map((a) => a.id));
+    const moved = settled ? adoptMovedBots(added ?? groupsRef.current, raw, known) : null;
+    const led = settled ? adoptLeads(moved ?? added ?? groupsRef.current, raw, layoutBase.current) : null;
+    const next = led ?? moved ?? added;
+    if (!next) return;
+    await persistLayout(next);
+  }
+
+  /**
+   * Who leads a group from now, through the daemon (`set_group_lead`): the
+   * old lead's sub bots go to the new one, which the layout save cannot do.
+   * `lead` is a bot of the group, `newLead` one to make in it, neither for
+   * none. Resolves to the group's new lead, or throws why it did not change.
+   */
+  async function changeLead(
+    groupId: string,
+    lead: string | null,
+    newLead: NewLeadInput | null = null,
+  ): Promise<string | null> {
+    let key: string | null = null;
+    try {
+      let made = newLead;
+      if (newLead) {
+        const [id] = await api.reserveAgentIds([newLead.name]);
+        if (!id) throw new Error(t("newGroup.noId"));
+        key = itemKey("agent", id);
+        makingKeys.current.add(key);
+        made = { ...newLead, id };
+      }
+      const group = await api.setGroupLead(groupId, lead, made);
+      // Changed. Showing it may fail and is caught up by the next poll; it
+      // must not read as a failure that invites making a lead again.
+      try {
+        if (made) await refreshList();
+        if (key) makingKeys.current.delete(key);
+        key = null;
+        await syncGroups();
+      } catch (err) {
+        console.error("changeLead: show the new lead", err);
+      }
+      return group.lead ?? null;
+    } finally {
+      if (key) makingKeys.current.delete(key);
+    }
   }
 
   function openGroupSettings(id: string) {
@@ -866,7 +874,13 @@ export function useCrew() {
   }
 
   function closeGroupSettings() {
+    if (groupSettingsBusy.current) return;
     setGroupSettingsId(null);
+  }
+
+  /** The group settings are saving: they stay open until it is done. */
+  function setGroupSettingsBusy(busy: boolean) {
+    groupSettingsBusy.current = busy;
   }
 
   async function loadGroupMemory(id: string) {
@@ -1090,7 +1104,7 @@ export function useCrew() {
 
   /** Make `botId` lead the group it sits in, or clear that group's lead. */
   function setLead(groupId: string, botId: string | null) {
-    persistLayout(setGroupLead(groupsRef.current, groupId, botId));
+    void changeLead(groupId, botId).catch((err) => showError(err));
   }
 
   function itemGroupId(kind: Kind, id: string): string | null {
@@ -1990,22 +2004,8 @@ export function useCrew() {
       }
     }
     async function refreshGroups() {
-      if (!groupsLoaded.current) return;
-      const writes = layoutWrites.current;
-      if (writes.open > 0) return;
-      const started = writes.started;
       try {
-        const raw = await api.listGroups();
-        if (cancelled) return;
-        const added = adoptNewGroups(groupsRef.current, raw);
-        // Moves only from a file no write of this window crossed: one that
-        // did may be older than what the window shows.
-        const settled = writes.open === 0 && writes.started === started;
-        const known = new Set(localAgents(agentsRef.current).map((a) => a.id));
-        const moved = settled ? adoptMovedBots(added ?? groupsRef.current, raw, known) : null;
-        const next = moved ?? added;
-        if (!next) return;
-        persistLayout(next);
+        await syncGroups(() => cancelled);
       } catch (err) {
         console.error("refreshGroups", err);
       }
@@ -2157,7 +2157,7 @@ export function useCrew() {
       }
       if (groupSettingsRef.current) {
         e.preventDefault();
-        setGroupSettingsId(null);
+        if (!groupSettingsBusy.current) setGroupSettingsId(null);
         return;
       }
       // Idle Escape still leaves fullscreen. Only a layer that this key
@@ -2336,6 +2336,8 @@ export function useCrew() {
     closeGroupSettings,
     loadGroupMemory,
     saveGroupSettings,
+    changeLead,
+    setGroupSettingsBusy,
     cloneBot,
     cloneId,
     openClone,
