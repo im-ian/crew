@@ -7,6 +7,7 @@
 
 | 할 일 | 먼저 읽을 것 |
 | --- | --- |
+| UI 화면·설정을 만들거나 고침 | [`docs/design.md`](docs/design.md) |
 | UI 아이콘을 넣거나 바꿈 | [`docs/icons.md`](docs/icons.md) |
 | 휴대폰(웹) 원격을 고침 | [`docs/mobile.md`](docs/mobile.md) |
 | 맥에서만 되던 코드(`std::os::unix`·`libc`·경로 등)를 건드림 | [`docs/windows.md`](docs/windows.md) |

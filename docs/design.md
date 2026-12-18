@@ -1,0 +1,143 @@
+# 화면 디자인 가이드
+
+Crew 데스크톱 창과 휴대폰 웹은 같은 컴포넌트와 같은 CSS(`crates/crew/ui/src/styles.css`)를 써요.
+새 화면이나 설정을 만들 때는 아래 규칙과 이미 있는 컴포넌트를 먼저 써요.
+값은 숫자 대신 `styles.css`의 변수로 적어요. 라이트·다크·글래스 테마가 변수만 바꿔 끼우기 때문이에요.
+
+아이콘은 [icons.md](icons.md), 휴대폰 화면 규칙 전체는 [mobile.md](mobile.md#휴대폰-화면-규칙)에 있어요.
+
+## 설정 화면
+
+### 줄 하나
+
+설정 하나는 한 줄이에요. **이름 왼쪽 · 컨트롤 오른쪽 끝 · 설명은 그 아래**예요.
+
+- 컨트롤은 줄 끝에 붙어요. 줄 가운데 떠 있거나, 일정 폭(예: 340px)에서 멈추지 않아요.
+- 설명은 이름 아래 줄 전체 폭이에요. 빈칸을 만드는 `min-height`를 주지 않아요.
+- 넓은 컨트롤(입력칸, 목록, 숫자 조절, 주소)은 이름 옆에 두지 않아요. **이름 → 컨트롤 → 설명** 순서로 쌓아요(`wide`).
+- 좁은 화면에서 이름과 컨트롤이 한 줄에 안 들어가면, 그때만 컨트롤이 이름 아래로 내려가 줄을 채워요. 크기를 재는 코드는 없어요. `.set-head`의 flex 규칙이 해요(이름 `flex: 999 1 auto`, 컨트롤 `flex: 1 0 auto`).
+
+```tsx
+import { SettingRow, SettingSwitch, SettingsGroup } from "./Field";
+
+<SettingsGroup title={t("settings.section.sending")}>
+  <SettingRow label={t("settings.delivery")} note={deliveryNote}>
+    <Seg value={delivery} options={deliveryOptions} onChange={onDelivery} />
+  </SettingRow>
+  <SettingSwitch
+    id="settings-tools"
+    label={t("settings.tools")}
+    checked={showTools}
+    title={showTools ? t("common.on") : t("common.off")}
+    onChange={(e) => onShowTools(e.target.checked)}
+    note={t("settings.tools.note")}
+  />
+  <SettingRow wide label={t("settings.font")} htmlFor="settings-font" note={fontNote} noteError={missing}>
+    <input id="settings-font" className="textin" />
+  </SettingRow>
+</SettingsGroup>
+```
+
+| 컴포넌트 | 쓰는 곳 | 클래스 |
+| --- | --- | --- |
+| `SettingsGroup` | 관련 설정 묶음 | `.set-group`, `.set-group-title`, `.set-box` |
+| `SettingRow` | 줄 하나. `wide`, `note`, `noteError`, `after`(설명 아래 버튼·작은 폼) | `.set-row`, `.set-head`, `.set-name`, `.set-ctl`, `.set-note` |
+| `SettingSwitch` | 켜기/끄기 줄. 이름 전체를 눌러도 바뀌어요 | `.set-row.is-switch`, `input.switch` |
+| `Field`, `SwitchRow` | 설정이 아닌 대화상자의 칸(새 봇, 템플릿 등) | `.field-block`, `.settings-notify` |
+
+### 그룹 박스
+
+관련된 설정은 둥근 박스 하나에 묶어요(iOS 설정처럼).
+
+- 섹션 제목은 박스 **위**에 작게(`--text-sm`, `--muted`) 둬요.
+- 박스 안 줄 사이는 얇은 선 하나예요. 첫 줄 위에는 선이 없어요.
+- 줄이 하나뿐이고 그 이름이 제목과 같으면(언어, 스킬, 업데이트) 제목 없이 박스만 둬요.
+- 박스와 박스 사이는 `--space-22`예요(`.set-page`).
+- 무엇끼리 묶는지는 "사용자가 같이 바꾸는 것"이 기준이에요. 예: 알림 켜기·대표 알림만·웹 알림·앱 안 알림은 한 박스예요.
+- 하나를 켜야 보이는 설정(답 보내기 전 대기 → 대기 시간)은 같은 박스 바로 아래 줄에서 접혔다 펴져요.
+
+### 고르는 컨트롤
+
+- **켜기/끄기는 스위치**(`input.switch`, `role="switch"`)예요. 켬/끔·켜짐/꺼짐 두 칸짜리 세그먼트로 만들지 않아요. 스위치의 `title`은 `common.on`/`common.off`(켜짐/꺼짐)예요.
+- **2~3개 중 하나는 세그먼트**(`Seg`)예요. 세그먼트는 줄 전체로 늘리지 않아요. 내용 폭이고, 한 세그먼트 안의 칸은 가장 긴 라벨에 맞춘 같은 폭이에요(`grid-auto-columns: 1fr`). 이름 아래로 내려가면 그 줄을 채워요.
+- **4개 이상**은 폰에서 선택 시트(`SelectSheet`)로 바뀌어요(`Seg`의 `SHEET_FROM`). 데스크톱은 세그먼트 그대로예요.
+- 목록에서 고르는 칸은 `Select`예요. 데스크톱은 기본 `<select>`, 폰은 시트를 여는 버튼이에요.
+- 버튼은 `.ghost`(보통), `.primary`(그 화면에서 할 일 하나), `.danger`(지우기·끊기)예요. 작은 버튼은 `.sm`을 붙이고, 설정 안 버튼은 `button.settings-action`이에요.
+
+## 토큰
+
+### 간격
+
+`--space-2`·`4`·`6`·`8`·`10`·`12`·`14`·`16`·`18`·`20`·`22`·`24`·`32`·`40`(px)이 있어요.
+
+- 줄 안 위아래: 11px(`.set-row`), 이름과 설명 사이 `--space-4`
+- 박스 안 좌우: `--space-14`
+- 박스 사이: `--space-22`, 섹션 제목과 박스 사이 `--space-8`
+- 설정 본문 여백: 데스크톱 `--space-20` `--space-24`, 폰 `--space-16`
+
+### 글자
+
+| 변수 | 크기 | 쓰는 곳 |
+| --- | --- | --- |
+| `--text-xs` | 11px | 아주 작은 꼬리표 |
+| `--text-sm` | 12px | 설명(`.set-note`), 섹션 제목, 칸 이름(`label.field`) |
+| `--text-md` | 13px | 세그먼트 칸, 작은 버튼 |
+| `--text-lg` | 14px | 설정 이름(`.set-name`), 본문, 버튼 |
+| `--text-xl`·`2xl`·`3xl` | 15·16·18px | 페이지 제목(설정 `h4`는 `--text-2xl`) |
+
+굵기는 숫자에 `--weight-shift`를 더해요: `font-weight: calc(600 + var(--weight-shift, 0))`. 사용자가 고른 글자 굵기를 따라가게 하려는 거예요.
+
+### 색
+
+| 변수 | 뜻 |
+| --- | --- |
+| `--bg`, `--elevated` | 창 바탕, 떠 있는 면(대화상자·메뉴) |
+| `--ink`, `--muted`, `--faint` | 본문 글자, 설명 글자, 더 흐린 글자 |
+| `--line` | 테두리·구분선 |
+| `--hover`, `--active` | 마우스를 올렸을 때, 누른 것 |
+| `--field`, `--input-bg`, `--input-line` | 입력칸 바탕·테두리 |
+| `--track`, `--track-on`, `--track-on-ink`, `--track-on-shadow` | 세그먼트 바탕, 고른 칸 |
+| `--working` | 파랑: 작업 중, 켜진 스위치, 할 일 하나(`.primary` 설정 버튼) |
+| `--idle`, `--blocked`, `--exited`, `--lead` | 초록 대기, 빨강 확인 필요·오류, 회색 꺼짐, 노랑 대표 ★ |
+| `--danger-line` | 지우기 버튼 테두리 |
+| `--link` | 링크 |
+
+- 색을 섞을 때는 `color-mix(in srgb, var(--ink) 4%, transparent)`처럼 변수로 섞어요. 새 hex를 쓰지 않아요.
+- 그룹 박스 바탕은 다크·글래스에서 `--ink` 4%, 라이트에서 `--input-bg`예요. 라이트는 `html[data-theme="light"]`로 따로 줘요.
+- 라이트 대비는 `lightContrast.test.ts`가 지켜요.
+
+### 모서리·높이·움직임
+
+- 모서리: `--radius-sm` 6 · `--radius-md` 8(버튼·입력칸) · `--radius-lg` 10(그룹 박스) · `--radius-xl` 14 · `--radius-pill` 24
+- 높이: `--control-h` 32px(입력칸·선택칸), `--btn-h-sm` 30px(작은 버튼)
+- 움직임: `--dur-fast` 0.12s, `--dur` 0.16s, `--ease`, `--ease-out`. 움직임은 `@media (prefers-reduced-motion: reduce)`에서 끄거나 줄여요.
+
+## 데스크톱과 폰
+
+폰 화면은 폭 640px 아래(`MOBILE_QUERY`, `useMobile()`)에서만 바뀌어요. 데스크톱 모양은 그대로예요.
+
+| | 데스크톱 | 폰 |
+| --- | --- | --- |
+| 대화상자 | 가운데 창, Esc·자기 버튼으로 닫기 | 아래에서 올라오는 시트, 제목 줄에 `CloseButton`(X) |
+| 설정 카테고리 | 왼쪽 목록 | 위쪽 가로 탭(아이콘+이름, 옆으로 밀기) |
+| 설정 줄 | 이름과 컨트롤이 한 줄 | 안 들어갈 때만 컨트롤이 이름 아래 |
+| 4개 이상 고르기 | 세그먼트 | 선택 시트 |
+| 손가락 | 마우스 오버로 보이는 버튼 | 늘 보이게(`@media (hover: none)`) |
+| 눌림 영역 | 그린 크기 그대로 | 44px 이상(그린 것보다 작으면 둘레를 넓혀요) |
+
+- 폰에서 위쪽·아래쪽은 safe area(`--safe-top`, `--safe-bottom`)를 더해요.
+- 폰 웹은 `__CREW_WEB__` 모드예요. 그 화면을 헤드리스로 찍을 때도 이 값을 켜고 찍어요.
+
+## 문구
+
+- 끝나지 않은 문장을 쓰지 않아요. "채팅에서 안 쓰는 것만" 대신 "작업 완료된 파일 지우기"처럼 무엇을 하는지 바로 아는 완결된 문구로 써요.
+- 버튼은 하는 일을 써요("연결 코드 만들기", "스킬 관리"). "확인"·"실행" 같은 말만 두지 않아요.
+- 설명은 한두 문장으로, 켜면 무엇이 되는지를 써요.
+- 문구는 `locales.ts`의 한글(`KO`)·영어(`EN`)에 같이 넣어요. 화면에 글자를 바로 쓰지 않아요.
+- 짧은 상태는 글자 대신 점이나 아이콘으로 보이고, 문장은 `title`·`aria-label`에 둬요(헤더·봇 목록의 `StatusMark`).
+
+## 새 화면을 만들 때
+
+1. 이미 있는 컴포넌트(`SettingRow`, `Seg`, `Select`, `Modal`, `BottomSheet`, `SelectSheet`, `CloseButton`, `CopyButton`)로 만들 수 있는지 봐요.
+2. 값은 토큰으로 써요. 새 토큰이 필요하면 다크 `:root`와 라이트 `html[data-theme="light"]`에 둘 다 넣어요.
+3. 라이트·다크, 데스크톱·폰(640px 아래) 네 가지를 헤드리스로 찍어 봐요. 창을 띄우지 않아요.
