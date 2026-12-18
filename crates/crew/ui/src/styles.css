@@ -10973,6 +10973,8 @@ html.kb-open {
   .ng-form .ng-row > .set-head { grid-template-columns: minmax(0, 1fr); row-gap: var(--space-8); }
   .ng-form { --ng-control-h: 44px; }
   .lead-form .lead-ai .model-pick-card { width: auto; left: 0; }
+  /* A sheet as wide as the screen, as every dialog on a phone. */
+  .modal .dialog.gs-dialog { width: 100%; max-width: 100%; }
 }
 .ng-fieldset:disabled { opacity: 0.7; }
 .ng-create { display: inline-flex; align-items: center; gap: 6px; }
