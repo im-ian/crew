@@ -183,6 +183,8 @@ fn serve(pipe: OwnedHandle, bytes: Zeroizing<Vec<u8>>, child: u32, began: Option
     let mut client = 0u32;
     // SAFETY: a connected pipe, and `client` is written.
     let known = unsafe { GetNamedPipeClientProcessId(handle, &mut client) } != 0;
+    #[cfg(test)]
+    eprintln!("feed: client {client} known {known} child {child} chain {:?} began {began:?}", crate::caller::chain(client));
     if !(known && from_the_child(client, child, began)) {
         // Someone else got there first. The pipe is not offered again.
         unsafe { DisconnectNamedPipe(handle) };
@@ -223,13 +225,18 @@ mod tests {
     }
 
     fn run_to_end(mut cmd: Command, feed: Vec<(i32, Zeroizing<Vec<u8>>)>) -> String {
-        cmd.stdout(Stdio::piped()).stderr(Stdio::null());
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let feeder = prepare(&mut cmd, feed).unwrap();
         let mut child = cmd.spawn().unwrap();
         feeder.after_spawn(&mut child).unwrap();
         let mut out = String::new();
         child.stdout.take().unwrap().read_to_string(&mut out).unwrap();
+        let mut err = String::new();
+        child.stderr.take().unwrap().read_to_string(&mut err).unwrap();
         let _ = child.wait();
+        if !err.is_empty() {
+            out.push_str(&format!(" [stderr: {err}]"));
+        }
         out
     }
 
