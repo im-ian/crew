@@ -599,6 +599,13 @@ pub struct Routine {
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_run: Option<String>,
+    /// Skip a run while the last run of this routine is still going. Off: the
+    /// run waits its turn behind it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub skip_if_running: bool,
+    /// The last time this routine came due it was skipped, not run.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub last_skipped: bool,
 }
 
 impl Routine {
@@ -618,6 +625,8 @@ impl Routine {
             schedule,
             enabled: true,
             last_run: None,
+            skip_if_running: false,
+            last_skipped: false,
         })
     }
 
@@ -1447,7 +1456,7 @@ pub fn team_rules_for(
         s.push_str(note);
     }
     s.push_str(
-        "Commands that change Crew: rename yourself with `crew agent set --name \"New Name\"` (the id defaults to CREW_AGENT_ID). `crew group list` prints each group's id, name, and bots. Schedule recurring work with `crew routine add --name \"...\" --schedule \"0 8 * * 1-5\" --prompt \"...\"` (a Crew routine, not a chat reminder): write the 5-field cron yourself, numbers only, minute hour day month weekday (0 = Sunday), local time, and if the day or time is unclear, ask with `crew ask` first. `crew routine list|edit|remove|pause|resume <name>` manage yours (`crew routine --help`); each prints your routines with their next run, so tell the user the schedule and next run it shows. Actually run these: do not only claim you renamed yourself or scheduled something.\n",
+        "Commands that change Crew: rename yourself with `crew agent set --name \"New Name\"` (the id defaults to CREW_AGENT_ID). `crew group list` prints each group's id, name, and bots. Schedule recurring work with `crew routine add --name \"...\" --schedule \"0 8 * * 1-5\" --prompt \"...\"` (a Crew routine, not a chat reminder): write the 5-field cron yourself, numbers only, minute hour day month weekday (0 = Sunday), local time, and if the day or time is unclear, ask with `crew ask` first. `crew routine list|edit|remove|pause|resume <name>` manage yours (`crew routine --help`); a run that comes due while the routine's last run is still going queues behind it, and `--skip-if-running` on add or `--skip-if-running true` on edit skips it instead; each prints your routines with their next run, so tell the user the schedule and next run it shows. Actually run these: do not only claim you renamed yourself or scheduled something.\n",
     );
     s.push_str(
         "Judge the size of a task first: a small one, or anything you can answer right away, gets just the answer, with no plan or progress lines. Otherwise, before you run a tool, say in one or two short sentences how you will go about it; as you go, add a one-line note on what you are on now, what just finished, or what changed your plan, the way a colleague at the next desk would, so they can follow along without asking; then finish with the result, which is where findings go. Write every line in the language the user wrote in, including a progress line and a short line between tools. Each of these lines starts after a blank line, so it is a balloon of its own.\n",
@@ -2545,7 +2554,7 @@ pub fn format_roster(agents: &[AgentConfig]) -> String {
     out.push_str("crew is on PATH; CREW_AGENT_ID is set in each agent session.\n");
     out.push_str("Rename yourself with `crew agent set --name \"New Name\"`.\n");
     out.push_str(
-        "Schedule work with `crew routine add --name \"...\" --schedule \"0 8 * * 1-5\" --prompt \"...\"` (numeric 5-field cron); see yours with `crew routine list`, change one with `crew routine edit|remove|pause|resume <name>`.\n",
+        "Schedule work with `crew routine add --name \"...\" --schedule \"0 8 * * 1-5\" --prompt \"...\"` (numeric 5-field cron); see yours with `crew routine list`, change one with `crew routine edit|remove|pause|resume <name>` (`--skip-if-running` skips a run while the last one is still going).\n",
     );
     out.push_str(
         "Ask the human user to pick with `crew ask --question \"...\" --option A --option B` (`--multi` for more than one), or to type with `--input 아이디`. A card with options already takes the user's own words, so never pair an option like \"기타: 아래에 적어 주세요\" with an `--input` for a free answer. The card must make sense on its own: say in your reply what is being decided and why, and if you stop to ask instead of doing the task, what stopped you and why any option the user did not ask for (such as leaving it as it is) is there; put the background and that reason in `--hint`, and write each option as `\"label: what it leads to\"`; a plain yes/no can skip this. A yes/no question (머지할까요?) is a pick too: ask it with `--option 네 --option 아니요`, not in your reply. Repeat `--question` to ask several things on one card; each flag belongs to the question before it. A question about a screen, a design, a mockup, a screenshot or how something looks must attach a picture with `--image <path or https URL>`, never as a bare path in the text: after an `--option` it goes on that option, after a `--question` on the question. For an HTML mockup, capture a PNG headlessly first, opening no window: one scene per question, and one picture per option when the options are compared. A decision in words only (a name, a behavior, a number) gets no picture. Mark the option you recommend with `--recommended` right after it, not '(추천)' in its label. Title the card with `--title` (`--about` when needed), give every question a one- or two-line `--hint`, and spell out what a question means instead of pointing at another (\"B·C일 때\"): a follow-up takes `--if \"N=label\"`, compared options take `--field \"기준=값\"` rows, and what may stay empty takes `--optional` (an `--input` beside options already may; `--required` makes it a must). If it ends without an answer, or your CLI stops it, the card stays open and the answer comes later as a message: do not ask again. The user may also send a message while your card is open: the card stays open, and its answer comes later on its own. A card the user closes is a cancel: the command, or a message, says so; do not go on with what it asked about, and do not ask it again. When they leave words on closing it, go by those words instead, still without asking that card again. Until the user answers, do not carry out any option yourself, including the one you recommend, and do not decide that no answer means you will take one. While you wait, do only work that does not depend on that decision. Do not use this to ask a teammate.\n\n",
@@ -3553,6 +3562,21 @@ mod tests {
         r.last_run = None;
         r.enabled = false;
         assert!(!r.is_due(&now));
+    }
+
+    /// The setting is off for a routine saved before it existed, and a routine
+    /// that does not use it writes nothing new to the file.
+    #[test]
+    fn a_routine_skips_while_running_only_when_asked() {
+        let old: Routine = serde_json::from_str(r#"{"id":"r1","name":"a","prompt":"p","schedule":"* * * * *"}"#).unwrap();
+        assert!(!old.skip_if_running && !old.last_skipped);
+        let json = serde_json::to_string(&old).unwrap();
+        assert!(!json.contains("skip_if_running") && !json.contains("last_skipped"), "{json}");
+        let mut on = old.clone();
+        on.skip_if_running = true;
+        on.last_skipped = true;
+        let back: Routine = serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
+        assert!(back.skip_if_running && back.last_skipped);
     }
 
     #[test]

@@ -6972,7 +6972,7 @@ fn tick_routines() {
             return;
         }
     };
-    let mut due: Vec<(String, String, String, String)> = Vec::new();
+    let mut due: Vec<(String, String, String, String, bool)> = Vec::new();
     {
         let cfgs = match configs().lock() {
             Ok(c) => c,
@@ -6986,13 +6986,14 @@ fn tick_routines() {
                         r.id.clone(),
                         r.name.clone(),
                         r.prompt.clone(),
+                        r.skip_if_running,
                     ));
                 }
             }
         }
     }
     let key = now.minute_key();
-    for (target, rid, name, prompt) in due {
+    for (target, rid, name, prompt, skip_if_running) in due {
         let exited = {
             let map = match agents().lock() {
                 Ok(m) => m,
@@ -7011,11 +7012,15 @@ fn tick_routines() {
         let fired = if exited {
             Err(anyhow::anyhow!("agent {target} has exited"))
         } else {
-            fire_routine(&target, &name, &prompt)
+            fire_routine_with(&target, &name, &prompt, skip_if_running)
         };
         match fired {
-            Ok(()) => {
-                let _ = crate::routine_log::record(&target, &rid, true, "ok");
+            Ok(skipped) => {
+                let detail = if skipped { "skipped" } else { "ok" };
+                let _ = crate::routine_log::record(&target, &rid, true, detail);
+                if let Err(err) = mark_routine_skipped(&target, &rid, skipped) {
+                    eprintln!("[crew] routine skipped mark {target}/{name}: {err:#}");
+                }
             }
             Err(err) => {
                 let _ = crate::routine_log::record(&target, &rid, false, &err.to_string());
@@ -7027,19 +7032,36 @@ fn tick_routines() {
 }
 
 fn fire_routine(agent: &str, name: &str, prompt: &str) -> anyhow::Result<()> {
+    fire_routine_with(agent, name, prompt, false).map(|_| ())
+}
+
+/// True when this run was skipped, not sent.
+fn fire_routine_with(
+    agent: &str,
+    name: &str,
+    prompt: &str,
+    skip_if_running: bool,
+) -> anyhow::Result<bool> {
     ensure_accepts_turn(agent)?;
     // The last run has not started yet: a second copy behind it would only
     // do the same work twice. A run that started, or subagents it left, do
-    // not count: this one waits its turn as before.
-    if routine_waiting(agent, name) {
-        let line = if crate::paths::locale() == "en" {
-            format!("Skipped the “{name}” routine: its last run is still waiting to start.")
-        } else {
-            format!("‘{name}’ 루틴의 이전 실행이 아직 시작 전이라 이번 실행은 건너뛰었어요.")
+    // not count unless the routine asks to skip while its last run goes on;
+    // without that this one waits its turn behind it.
+    let waiting = routine_waiting(agent, name);
+    if waiting || (skip_if_running && routine_running(agent, name)) {
+        let en = crate::paths::locale() == "en";
+        let line = match (waiting, en) {
+            (true, true) => format!("Skipped the “{name}” routine: its last run is still waiting to start."),
+            (true, false) => format!("‘{name}’ 루틴의 이전 실행이 아직 시작 전이라 이번 실행은 건너뛰었어요."),
+            (false, true) => format!("Skipped the “{name}” routine: its last run is still going."),
+            (false, false) => format!("‘{name}’ 루틴의 이전 실행이 아직 끝나지 않아 이번 실행은 건너뛰었어요."),
         };
         crate::transcript::push_system(agent, "crew", &line, None);
-        eprintln!("[crew] routine {agent}/{name}: skipped, the last run still waits");
-        return Ok(());
+        eprintln!(
+            "[crew] routine {agent}/{name}: skipped, the last run {}",
+            if waiting { "still waits" } else { "is still going" }
+        );
+        return Ok(true);
     }
     let msg = crate::transcript::push_routine(agent, name, prompt);
     let envelope = crate::protocol::routine_envelope(name, prompt);
@@ -7051,7 +7073,25 @@ fn fire_routine(agent: &str, name: &str, prompt: &str) -> anyhow::Result<()> {
         TurnOrigin::routine(name),
     )?;
     eprintln!("[crew] routine {agent}/{name}");
-    Ok(())
+    Ok(false)
+}
+
+/// The turn on now was started by a run of routine `name`.
+fn routine_running(agent: &str, name: &str) -> bool {
+    get_origin(agent).is_some_and(|o| o.routine.as_deref() == Some(name))
+        && agent_busy(agent).unwrap_or(false)
+}
+
+/// Keep what the list shows: the last time this came due it was skipped.
+fn mark_routine_skipped(target: &str, key: &str, skipped: bool) -> anyhow::Result<()> {
+    let mut routines = read_routines(target)?;
+    let idx = find_routine_index(&routines, key)
+        .ok_or_else(|| anyhow::anyhow!("unknown routine {key}"))?;
+    if routines[idx].last_skipped == skipped {
+        return Ok(());
+    }
+    routines[idx].last_skipped = skipped;
+    write_routines(target, routines)
 }
 
 /// A run of routine `name` is in `agent`'s inbox, not started yet.
@@ -7217,11 +7257,11 @@ fn authorize(caller: &crate::caller::Caller, req: Request) -> Result<Request, St
         Request::ShowFile { path, .. } => Request::ShowFile { agent: me, path },
         // A bot starts only its own CLI again.
         Request::Reconnect { .. } => Request::Reconnect { agent: me },
-        Request::AddRoutine { name, schedule, prompt, .. } => Request::AddRoutine { agent: me, name, schedule, prompt },
+        Request::AddRoutine { name, schedule, prompt, skip_if_running, .. } => Request::AddRoutine { agent: me, name, schedule, prompt, skip_if_running },
         Request::RemoveRoutine { key, .. } => Request::RemoveRoutine { agent: me, key },
         Request::SetRoutineEnabled { key, enabled, notify, .. } => Request::SetRoutineEnabled { agent: me, key, enabled, notify },
         Request::RunRoutine { key, .. } => Request::RunRoutine { agent: me, key },
-        Request::EditRoutine { key, name, schedule, prompt, .. } => Request::EditRoutine { agent: me, key, name, schedule, prompt },
+        Request::EditRoutine { key, name, schedule, prompt, skip_if_running, .. } => Request::EditRoutine { agent: me, key, name, schedule, prompt, skip_if_running },
         other => other,
     })
 }
@@ -8142,7 +8182,8 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             name,
             schedule,
             prompt,
-        } => match add_routine(&agent, name, schedule, prompt) {
+            skip_if_running,
+        } => match add_routine(&agent, name, schedule, prompt, skip_if_running) {
             Ok(()) => vec![Event::Ok, snapshot_event()],
             Err(err) => vec![Event::Error {
                 message: err.to_string(),
@@ -8182,7 +8223,8 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             name,
             schedule,
             prompt,
-        } => match edit_routine(&agent, &key, name, schedule, prompt) {
+            skip_if_running,
+        } => match edit_routine(&agent, &key, name, schedule, prompt, skip_if_running) {
             Ok(()) => vec![Event::Ok, snapshot_event()],
             Err(err) => vec![Event::Error {
                 message: err.to_string(),
@@ -9954,11 +9996,19 @@ fn clone_agent_cfg(id: &str) -> anyhow::Result<AgentConfig> {
         .with_context(|| format!("unknown agent {id}"))
 }
 
-fn add_routine(target: &str, name: String, schedule: String, prompt: String) -> anyhow::Result<()> {
+fn add_routine(
+    target: &str,
+    name: String,
+    schedule: String,
+    prompt: String,
+    skip_if_running: bool,
+) -> anyhow::Result<()> {
     let (name, schedule, prompt) =
         crate::nl_routine::resolve_routine_fields(name, schedule, prompt)?;
     let mut routines = read_routines(target)?;
-    routines.push(Routine::new(name, schedule, prompt)?);
+    let mut routine = Routine::new(name, schedule, prompt)?;
+    routine.skip_if_running = skip_if_running;
+    routines.push(routine);
     write_routines(target, routines)
 }
 
@@ -9968,11 +10018,15 @@ fn edit_routine(
     name: Option<String>,
     schedule: Option<String>,
     prompt: Option<String>,
+    skip_if_running: Option<bool>,
 ) -> anyhow::Result<()> {
     let mut routines = read_routines(target)?;
     let idx = find_routine_index(&routines, key)
         .ok_or_else(|| anyhow::anyhow!("unknown routine {key}"))?;
     routines[idx].edit(name, schedule, prompt)?;
+    if let Some(skip) = skip_if_running {
+        routines[idx].skip_if_running = skip;
+    }
     write_routines(target, routines)
 }
 
@@ -13314,8 +13368,8 @@ esac; done ;; esac"#
 {"type":"result","subtype":"success","is_error":false,"result":"hello there"}"#,
                 );
             }
-            add_routine(&a, "morning".into(), "0 9 * * *".into(), "go".into()).unwrap();
-            add_routine(&a, "evening".into(), "0 18 * * *".into(), "stop".into()).unwrap();
+            add_routine(&a, "morning".into(), "0 9 * * *".into(), "go".into(), false).unwrap();
+            add_routine(&a, "evening".into(), "0 18 * * *".into(), "stop".into(), false).unwrap();
             let key = list_agents().into_iter().find(|x| x.id == a).unwrap().routines[1].id.clone();
             set_routine_enabled(&a, &key, false).unwrap();
             crate::groups::save(&[
@@ -20199,6 +20253,51 @@ done
                 .filter(|m| m.text.contains("이번 실행은 건너뛰었어요"))
                 .count();
             assert_eq!(skipped, 1, "a run behind one that started was skipped");
+            wait_idle(&bot);
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// With "skip while running" on, a run that comes due while the last run
+    /// of the same routine is still going is skipped, with a line in the chat.
+    /// Off, it queues behind it. A run of another routine queues either way.
+    #[cfg(unix)]
+    #[test]
+    fn a_routine_that_skips_while_running_is_skipped_behind_its_own_turn() {
+        paths::testing::with_home("routine-skip-running", || {
+            let bot = test_id("routineskiprun");
+            fake_acp(&bot, "grok", &["--always-approve"]);
+            wait_idle(&bot);
+            let waiting = |name: &str| {
+                inbox()
+                    .lock()
+                    .unwrap()
+                    .get(&bot)
+                    .map_or(0, |q| q.iter().filter(|i| i.origin.routine.as_deref() == Some(name)).count())
+            };
+            let skipped_lines = || {
+                crate::transcript::messages(&bot)
+                    .into_iter()
+                    .filter(|m| m.text.contains("아직 끝나지 않아 이번 실행은 건너뛰었어요"))
+                    .count()
+            };
+            // The first run starts at once and hangs.
+            assert!(!fire_routine_with(&bot, "점검", "hang on", true).unwrap());
+            eventually(Duration::from_secs(5), "the turn never spoke", || turn_heard(&bot));
+            assert!(routine_running(&bot, "점검"));
+            assert!(!routine_running(&bot, "다른 일"));
+            // On: the next run of it is skipped, with a line in the chat.
+            assert!(fire_routine_with(&bot, "점검", "check-a", true).unwrap());
+            assert_eq!(skipped_lines(), 1);
+            assert_eq!(waiting("점검"), 0);
+            // Another routine is not in its way.
+            assert!(!fire_routine_with(&bot, "다른 일", "other-b", true).unwrap());
+            assert_eq!(waiting("다른 일"), 1);
+            // Off: it queues behind the run that is going.
+            assert!(!fire_routine_with(&bot, "점검", "check-c", false).unwrap());
+            assert_eq!(waiting("점검"), 1);
+            assert_eq!(skipped_lines(), 1);
+            interrupt_turn(&bot).unwrap();
             wait_idle(&bot);
             remove_agent(&bot).unwrap();
         });

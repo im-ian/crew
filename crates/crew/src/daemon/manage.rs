@@ -1539,7 +1539,8 @@ mod tests {
                         agent: kid.clone(),
                         name: "r".into(),
                         schedule: "* * * * *".into(),
-                        prompt: "x".into()
+                        prompt: "x".into(),
+                        skip_if_running: false
                     }
                 )),
                 say::sub_no_routine(true)
@@ -1551,7 +1552,8 @@ mod tests {
                         agent: lead.clone(),
                         name: "r".into(),
                         schedule: "* * * * *".into(),
-                        prompt: "x".into()
+                        prompt: "x".into(),
+                        skip_if_running: false
                     }
                 ),
                 Gate::Pass(_)

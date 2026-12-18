@@ -1066,6 +1066,9 @@ export const KO = {
 
   "routine.list": "등록된 루틴",
   "routine.menuHint": "우클릭해서 지금 실행하거나 삭제해요",
+  "routine.skip": "이전 실행 중이면 건너뛰기",
+  "routine.skipNote": "켜 두면 이전 실행이 아직 끝나지 않았을 때 이번 실행을 건너뛰어요. 꺼 두면 이전 실행 뒤에서 차례를 기다려요.",
+  "routine.lastSkipped": "마지막 실행: 건너뜀(이전 실행 중)",
   "routine.empty": "아직 예약된 일이 없습니다.\n채팅에서 “평일 9시에 PR 정리해줘”처럼 부탁해 보세요",
   "dow.0": "일요일",
   "dow.1": "월요일",
@@ -2383,6 +2386,9 @@ export const EN: { [K in MessageKey]: string } = {
 
   "routine.list": "Scheduled routines",
   "routine.menuHint": "Right-click to run now or delete",
+  "routine.skip": "Skip if the last run is still going",
+  "routine.skipNote": "When on, a run that comes due while the last run is still going is skipped. When off, it waits its turn behind that run.",
+  "routine.lastSkipped": "Last run: skipped (the previous run was still going)",
   "routine.empty": "Nothing scheduled yet.\nAsk in chat, like “every weekday at 9, tidy up my PRs”",
   "dow.0": "Sunday",
   "dow.1": "Monday",

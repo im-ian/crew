@@ -1003,14 +1003,16 @@ fn routine_rows(
                 None
             };
             rows.push(format!(
-                "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 host,
                 r.id,
                 r.name,
                 r.schedule,
                 if r.enabled { "on" } else { "off" },
                 next.as_deref().unwrap_or("-"),
-                r.last_run.as_deref().unwrap_or("-")
+                r.last_run.as_deref().unwrap_or("-"),
+                if r.skip_if_running { "skip-if-running" } else { "-" },
+                if r.last_skipped { "skipped" } else { "-" }
             ));
         }
     }
@@ -1025,7 +1027,7 @@ fn print_routine_rows(
     if rows.is_empty() {
         println!("(no routines)");
     } else {
-        println!("bot\tid\tname\tschedule\tstate\tnext\tlast");
+        println!("bot\tid\tname\tschedule\tstate\tnext\tlast\tskip\tlast_result");
     }
     for row in rows {
         println!("{row}");
@@ -1602,7 +1604,18 @@ mod tests {
         assert_eq!(cols[..5], ["alpha", "id-daily", "daily", "0 9 * * *", "on"]);
         assert!(cols[5].ends_with("T09:00"), "next run: {}", cols[5]);
         assert_eq!(cols[6], "-");
+        assert_eq!(cols[7..], ["-", "-"]);
         assert!(rows[1].starts_with("beta\tid-standup\tstandup"));
+    }
+
+    #[test]
+    fn rows_show_the_skip_switch_and_a_skipped_last_run() {
+        let mut r = routine("daily");
+        r.skip_if_running = true;
+        r.last_skipped = true;
+        let rows = routine_rows(&[("alpha".into(), vec![r])], None, 1_790_000_000).unwrap();
+        let cols: Vec<&str> = rows[0].split('\t').collect();
+        assert_eq!(cols[7..], ["skip-if-running", "skipped"]);
     }
 
     #[test]

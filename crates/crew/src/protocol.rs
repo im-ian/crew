@@ -408,6 +408,9 @@ pub enum Request {
         name: String,
         schedule: String,
         prompt: String,
+        /// Skip a run while this routine's last run is still going.
+        #[serde(default)]
+        skip_if_running: bool,
     },
     RemoveRoutine {
         agent: String,
@@ -434,6 +437,8 @@ pub enum Request {
         schedule: Option<String>,
         #[serde(default)]
         prompt: Option<String>,
+        #[serde(default)]
+        skip_if_running: Option<bool>,
     },
     RoutineRuns {
         agent: String,

@@ -8554,6 +8554,11 @@ textarea.textin {
   overflow: hidden;
   overflow-wrap: anywhere;
 }
+.routine-skip {
+  margin-top: var(--space-8);
+  border-top: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+}
+.routine-skip .set-row { padding-bottom: 0; }
 .routine.is-off .routine-name,
 .routine.is-off .routine-meta,
 .routine.is-off .routine-prompt {

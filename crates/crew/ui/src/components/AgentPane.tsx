@@ -37,6 +37,7 @@ type Props = {
   }) => Promise<void>;
   onSetCli: (cli: CliKind, cmd?: string) => Promise<boolean>;
   onToggleRoutine: (r: Routine) => Promise<void>;
+  onSkipRoutine?: (r: Routine, skip: boolean) => Promise<void>;
   onDeleteRoutine: (r: Routine) => Promise<void>;
   onRunRoutine: (r: Routine) => Promise<void>;
   agents: readonly AgentInfo[];
@@ -58,6 +59,7 @@ export function AgentPane({
   onSave,
   onSetCli,
   onToggleRoutine,
+  onSkipRoutine,
   onDeleteRoutine,
   onRunRoutine,
   agents,
@@ -107,6 +109,7 @@ export function AgentPane({
               open={open}
               agent={agent}
               onToggle={onToggleRoutine}
+              onSkip={onSkipRoutine}
               onDelete={onDeleteRoutine}
               onRun={onRunRoutine}
             />

@@ -285,7 +285,8 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let name: String = arg(&args, "name")?;
             let schedule: String = arg(&args, "schedule")?;
             let prompt: String = arg(&args, "prompt")?;
-            ok(crate::desktop::add_routine(agent, name, schedule, prompt)?)
+            let skip: Option<bool> = arg(&args, "skipIfRunning")?;
+            ok(crate::desktop::add_routine(agent, name, schedule, prompt, skip)?)
         }
         "remove_routine" => {
             let agent: String = arg(&args, "agent")?;
@@ -309,7 +310,8 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let name: Option<String> = arg(&args, "name")?;
             let schedule: Option<String> = arg(&args, "schedule")?;
             let prompt: Option<String> = arg(&args, "prompt")?;
-            ok(crate::desktop::edit_routine(agent, key, name, schedule, prompt)?)
+            let skip: Option<bool> = arg(&args, "skipIfRunning")?;
+            ok(crate::desktop::edit_routine(agent, key, name, schedule, prompt, skip)?)
         }
         "list_routine_runs" => {
             let agent: String = arg(&args, "agent")?;

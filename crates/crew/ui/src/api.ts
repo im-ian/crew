@@ -486,6 +486,15 @@ export const api = {
     invoke<void>("remove_routine", { agent, key }),
   setRoutineEnabled: (agent: string, key: string, enabled: boolean) =>
     invoke<void>("set_routine_enabled", { agent, key, enabled }),
+  setRoutineSkipIfRunning: (agent: string, key: string, skipIfRunning: boolean) =>
+    invoke<void>("edit_routine", {
+      agent,
+      key,
+      name: null,
+      schedule: null,
+      prompt: null,
+      skipIfRunning,
+    }),
   runRoutine: (agent: string, key: string) =>
     invoke<void>("run_routine", { agent, key }),
   getGroupMemory: (group: string) => invoke<string>("get_group_memory", { group }),
