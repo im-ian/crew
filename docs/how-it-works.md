@@ -172,7 +172,7 @@ Claude, Grok, Antigravity가 상주일 때는 이 문단을 넣지 않아요. �
 | `cli-memory/<id>` | 그 세션이 아는 메모리 (바뀌면 알려 주려고) |
 | `cli-shared/<id>` | 그 세션에 마지막으로 보낸 공유 메모리 노트 (바뀌거나 압축되면 다시 보내려고) |
 | `cli-tell/<id>` | 압축될 때 처리 중이던 팀원의 tell. 다음 프롬프트에 다시 붙이고, 그 턴이 글을 남기면 지움 |
-| `archive/` | 지운 대화 |
+| `archive/<id>/<시각>` | 지운 대화(`crew reset`, 정리한 서브 봇). 서브 봇 보관본(`meta.json`의 `"sub": true`)은 30일 뒤에 지움 |
 | `uploads/` | 첨부 파일 |
 | `crew.sock` / `crew.pid` | 데몬 |
 | `crew.log` | 데몬 로그. 데몬이 내려간 까닭도 남김(`crew stop`, 다른 버전 앱이 넘겨받음, 시그널, `ui: the app quit`) |

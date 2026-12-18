@@ -2553,6 +2553,7 @@ pub fn agent_infos() -> Vec<AgentInfo> {
                 task: None,
                 compacting: false,
                 sub: None,
+                clears_at: None,
             });
         }
     }

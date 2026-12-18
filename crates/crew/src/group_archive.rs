@@ -36,6 +36,16 @@ fn store_path() -> PathBuf {
     paths::home_dir().join("archived-groups.json")
 }
 
+/// `load`, or None when the file is there and cannot be read: a sweep that
+/// takes what is not in it for gone must not run on that.
+pub fn try_load() -> Option<Vec<ArchivedGroup>> {
+    match fs::read_to_string(store_path()) {
+        Ok(raw) => serde_json::from_str(&raw).ok(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
+        Err(_) => None,
+    }
+}
+
 pub fn load() -> Vec<ArchivedGroup> {
     fs::read_to_string(store_path())
         .ok()

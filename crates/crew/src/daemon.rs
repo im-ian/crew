@@ -26,6 +26,7 @@ use crate::pty_agent::{self, PtySession};
 use crate::targeting::{self, TurnOrigin};
 
 mod manage;
+mod subs;
 
 const DEFAULT_COLS: u16 = 100;
 const DEFAULT_ROWS: u16 = 32;
@@ -641,13 +642,42 @@ fn closing_error(id: &str) -> anyhow::Error {
 struct Closing(String);
 
 impl Closing {
-    fn mark(id: &str) -> Closing {
+    /// None when a removal of `id` is under way already: one at a time, so
+    /// two do not both keep (and clear) its chat, and the first to end does
+    /// not take the mark from the other.
+    fn mark(id: &str) -> Option<Closing> {
         let _inbox = inbox().lock().unwrap_or_else(|e| e.into_inner());
-        if let Ok(mut set) = closing().lock() {
-            set.insert(id.to_string());
-        }
-        Closing(id.to_string())
+        let mut set = closing().lock().unwrap_or_else(|e| e.into_inner());
+        set.insert(id.to_string()).then(|| Closing(id.to_string()))
     }
+}
+
+/// Bots held as a removal holds them while something else that could clash
+/// with one runs (a reset, a group put away). Let go of, each takes lines
+/// again and one whose start was refused meanwhile starts.
+struct HeldBots(Vec<Closing>);
+
+impl HeldBots {
+    fn all<'a>(ids: impl IntoIterator<Item = &'a str>) -> anyhow::Result<HeldBots> {
+        let mut held = HeldBots(Vec::new());
+        for id in ids {
+            let closing = Closing::mark(id).ok_or_else(|| already_closing(id))?;
+            held.0.push(closing);
+        }
+        Ok(held)
+    }
+}
+
+impl Drop for HeldBots {
+    fn drop(&mut self) {
+        for closing in std::mem::take(&mut self.0) {
+            unmark_and_pump(closing);
+        }
+    }
+}
+
+fn already_closing(id: &str) -> anyhow::Error {
+    anyhow::anyhow!("{id} is being removed already")
 }
 
 impl Drop for Closing {
@@ -4559,13 +4589,24 @@ impl Drop for Starting {
     }
 }
 
-/// None while another start is under way on `agent`.
+/// None while another start is under way on `agent`, or it is being
+/// removed: a removal that looks after the mark sees this start
+/// (`subs::busy`), and one marked first starts nothing.
 fn claim_start(agent: &str) -> Option<Starting> {
     let mut board = serial_board().lock().ok()?;
+    if is_closing(agent) {
+        return None;
+    }
     board
         .starting
         .insert(agent.to_string())
         .then(|| Starting(agent.to_string()))
+}
+
+fn is_starting(agent: &str) -> bool {
+    serial_board()
+        .lock()
+        .is_ok_and(|board| board.starting.contains(agent))
 }
 
 fn serial_epoch(agent: &str) -> u64 {
@@ -6517,6 +6558,9 @@ pub async fn run() -> anyhow::Result<()> {
     // Cards that asked to make or remove bots before the restart: nothing
     // waits on them, so they close before anything is answered.
     manage::close_leftover_cards(&cfg.agents.iter().map(|a| a.id.clone()).collect::<Vec<_>>());
+    // Every bot is held now, and no request is taken yet: `perms.json` loses
+    // the lines of bots that are gone.
+    subs::sweep_at_start();
     for agent_cfg in &cfg.agents {
         pump_inbox_inner(&agent_cfg.id);
     }
@@ -6918,6 +6962,10 @@ fn spawn_routine_ticker() {
         .spawn(|| loop {
             tick_routines();
             tick_held();
+            // Its own fault stops neither routines nor held lines.
+            if std::panic::catch_unwind(subs::tick).is_err() {
+                eprintln!("[crew] sub bot tick failed");
+            }
             std::thread::sleep(Duration::from_secs(15));
             if EVENTS.get().is_none() {
                 return;
@@ -8218,6 +8266,7 @@ fn list_agents() -> Vec<AgentInfo> {
                 task: None,
                 compacting: false,
                 sub: None,
+                clears_at: None,
             }
         })
         .collect();
@@ -8254,6 +8303,9 @@ fn list_agents() -> Vec<AgentInfo> {
     let book = crate::perms::load_cached();
     for a in &mut list {
         a.sub = crate::perms::sub_of(&book, &a.id).cloned();
+        if a.sub.is_some() {
+            a.clears_at = subs::clears_at(&a.id);
+        }
     }
     list.extend(crate::remote::agent_infos());
     // Read only when the setting is on: the window asks for this list often.
@@ -9356,12 +9408,44 @@ fn insert_spawned_agent(mut cfg: AgentConfig) -> anyhow::Result<()> {
         .expect("configs mutex")
         .insert(id.clone(), cfg);
     save_state()?;
-    inject_roster_update(Some(&id));
+    inject_roster_update_to(Some(&id), subs::roster_audience(&id).as_ref());
     Ok(())
 }
 
 fn remove_agent(id: &str) -> anyhow::Result<()> {
-    let _closing = Closing::mark(id);
+    let closing = Closing::mark(id).ok_or_else(|| already_closing(id))?;
+    let removed = remove_marked(&closing, subs::Why::User, None);
+    if removed.is_err() {
+        unmark_and_pump(closing);
+    }
+    removed
+}
+
+/// A removal that did not happen: the bot takes lines again, and one whose
+/// start was refused while it was marked starts now.
+fn unmark_and_pump(closing: Closing) {
+    let id = closing.0.clone();
+    drop(closing);
+    pump_inbox_inner(&id);
+}
+
+/// Removes the bot `closing` marks. `why` is what a sub bot's kept chat says
+/// of its going, and `sub` its line as the caller read it (a removal Crew
+/// starts keeps the chat even when `perms.json` cannot be read now).
+fn remove_marked(
+    closing: &Closing,
+    why: subs::Why,
+    sub: Option<crate::perms::Sub>,
+) -> anyhow::Result<()> {
+    let id = closing.0.as_str();
+    if !agents().lock().expect("agents mutex").contains_key(id) {
+        anyhow::bail!("unknown agent {id}");
+    }
+    // Read while it is still a sub bot in its group.
+    let audience = subs::roster_audience(id);
+    // A sub bot's chat is kept first when its maker keeps them. One that
+    // cannot be kept stops the removal here, with nothing gone.
+    let kept = subs::keep_chat(id, why, sub)?;
     let session = {
         let mut map = agents().lock().expect("agents mutex");
         map.remove(id)
@@ -9400,8 +9484,11 @@ fn remove_agent(id: &str) -> anyhow::Result<()> {
         map.values_mut().for_each(|list| list.retain(|w| w.bot != id));
         map.retain(|_, list| !list.is_empty());
     }
+    if let Some(kept) = &kept {
+        kept.say();
+    }
     save_state()?;
-    inject_roster_update(None);
+    inject_roster_update_to(None, audience.as_ref());
     Ok(())
 }
 
@@ -9445,6 +9532,9 @@ fn archive_group(group_id: &str, stop: bool, slot: Option<usize>) -> anyhow::Res
             .filter_map(|id| held.get(id).cloned())
             .collect()
     };
+    // Marked for the whole archive, as a removal is: one being removed is
+    // left to that, and none is removed while it is put away.
+    let _held = HeldBots::all(cfgs.iter().map(|c| c.id.as_str()))?;
     // A router's representative speaks for this PC: archiving it would leave
     // teammates talking to a bot that is gone.
     if let Some(rep) = cfgs.iter().find(|c| crate::remote::is_rep(&c.id)) {
@@ -9633,12 +9723,19 @@ fn delete_archived_group(group_id: &str) -> anyhow::Result<serde_json::Value> {
 }
 
 fn inject_roster_update(skip: Option<&str>) {
+    inject_roster_update_to(skip, None);
+}
+
+/// `only`: just these bots hear it. A sub bot comes and goes often, and only
+/// its group and its maker work with it (`subs::roster_audience`).
+fn inject_roster_update_to(skip: Option<&str>, only: Option<&HashSet<String>>) {
     let roster = roster_vec();
     let ids: Vec<String> = match agents().lock() {
         Ok(map) => map
             .iter()
             .filter(|(id, session)| {
-                if skip == Some(id.as_str()) {
+                if skip == Some(id.as_str()) || only.is_some_and(|only| !only.contains(id.as_str()))
+                {
                     return false;
                 }
                 session.pty().is_some() && session.is_live()
@@ -9983,6 +10080,10 @@ fn run_routine(target: &str, key: &str) -> anyhow::Result<()> {
 }
 
 fn reset_agent(id: &str, drop_routines: bool) -> anyhow::Result<String> {
+    // Marked for the whole reset: a removal waits for it, or it for the
+    // removal, and neither puts back what the other took. Lines sent now
+    // would be cleared with the old session; they are refused instead.
+    let _held = HeldBots::all([id])?;
     let old = {
         let map = agents().lock().expect("agents mutex");
         map.get(id)
@@ -10016,8 +10117,7 @@ fn reset_agent(id: &str, drop_routines: bool) -> anyhow::Result<String> {
     }
 
     let stamp = paths::utc_timestamp();
-    let dir = paths::archive_agent_dir(id, &stamp);
-    fs::create_dir_all(&dir)?;
+    let dir = paths::new_archive_dir(id, &stamp)?;
     fs::write(dir.join("pane.txt"), pane)?;
     crate::transcript::archive_and_clear(id, &dir)?;
     let meta = serde_json::json!({

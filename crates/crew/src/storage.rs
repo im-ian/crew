@@ -342,11 +342,77 @@ fn report_at(
     report
 }
 
+/// Days the chat of a sub bot Crew cleared away is kept.
+pub const SUB_ARCHIVE_DAYS: u64 = 30;
+
+/// The chats of sub bots kept under `archive/<id>/<stamp>` (their `meta.json`
+/// says `"sub": true`) go once they are `SUB_ARCHIVE_DAYS` old, and a bot's
+/// folder left empty with them. Any other archive, a reset's, is left as it
+/// is. How many went.
+pub fn prune_sub_archives(home: &Path, now_ms: u64) -> usize {
+    let keep_ms = SUB_ARCHIVE_DAYS * 86_400_000;
+    let mut gone = 0;
+    let Ok(bots) = fs::read_dir(home.join("archive")) else {
+        return 0;
+    };
+    for bot in bots.flatten() {
+        let Ok(stamps) = fs::read_dir(bot.path()) else {
+            continue;
+        };
+        for stamp in stamps.flatten() {
+            let Ok(raw) = fs::read_to_string(stamp.path().join("meta.json")) else {
+                continue;
+            };
+            let Ok(meta) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                continue;
+            };
+            let sub = meta.get("sub").and_then(serde_json::Value::as_bool) == Some(true);
+            let at = meta.get("archived_ms").and_then(serde_json::Value::as_u64);
+            if sub
+                && at.is_some_and(|at| now_ms.saturating_sub(at) >= keep_ms)
+                && fs::remove_dir_all(stamp.path()).is_ok()
+            {
+                gone += 1;
+            }
+        }
+        // Only when nothing is left in it.
+        let _ = fs::remove_dir(bot.path());
+    }
+    gone
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const DAY: u64 = 24 * 60 * 60;
+
+    #[test]
+    fn a_sub_bots_kept_chat_goes_after_thirty_days_and_nothing_else_does() {
+        let home = home("sub-archives");
+        let day = 86_400_000u64;
+        let now = 100 * day;
+        let put = |bot: &str, stamp: &str, meta: serde_json::Value| {
+            let dir = home.join("archive").join(bot).join(stamp);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("messages.jsonl"), "").unwrap();
+            fs::write(dir.join("meta.json"), meta.to_string()).unwrap();
+            dir
+        };
+        let aged = |days: u64| serde_json::json!({ "sub": true, "archived_ms": now - days * day });
+        let old = put("kid", "old", aged(30));
+        let young = put("kid", "young", aged(29));
+        let lone = put("gone", "old", aged(40));
+        // A reset's archive, however old, and one with no time are kept.
+        let reset = put("bot", "old", serde_json::json!({ "agent": "bot" }));
+        let untimed = put("kid2", "x", serde_json::json!({ "sub": true }));
+        assert_eq!(prune_sub_archives(&home, now), 2);
+        assert!(!old.exists() && young.exists() && reset.exists() && untimed.exists());
+        assert!(!lone.exists() && !lone.parent().unwrap().exists());
+        assert_eq!(prune_sub_archives(&home, now), 0);
+        assert_eq!(prune_sub_archives(&home.join("nowhere"), now), 0);
+        let _ = fs::remove_dir_all(&home);
+    }
 
     /// A clock a year ahead, so the time a test sets is later than the change
     /// time the disk gave the file.

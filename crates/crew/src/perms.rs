@@ -126,6 +126,10 @@ pub struct Sub {
     pub task: Option<String>,
     #[serde(default = "idle_min")]
     pub idle_min: u32,
+    /// Its maker was removed. Kept, so a bot given the same id later is not
+    /// taken for its maker.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub maker_gone: bool,
     #[serde(flatten)]
     pub rest: BTreeMap<String, serde_json::Value>,
 }
@@ -134,9 +138,13 @@ fn idle_min() -> u32 {
     IDLE_MIN
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 impl Sub {
     pub fn new(made_by: &str, made_at: u64) -> Sub {
-        Sub { made_by: made_by.to_string(), made_at, task: None, idle_min: IDLE_MIN, rest: BTreeMap::new() }
+        Sub { made_by: made_by.to_string(), made_at, task: None, idle_min: IDLE_MIN, maker_gone: false, rest: BTreeMap::new() }
     }
 }
 
@@ -226,14 +234,45 @@ pub fn update<R>(f: impl FnOnce(&mut Book) -> R) -> anyhow::Result<R> {
     Ok(out)
 }
 
-/// A removed bot leaves the file. The sub bots it made keep their line.
+/// A removed bot leaves the file. The sub bots it made keep their line, and
+/// it says their maker is gone (Crew clears them away once they are done).
 pub fn forget(id: &str) {
-    if !load().contains_key(id) {
+    let book = load();
+    let made = |book: &Book| book.values().any(|e| e.sub.as_ref().is_some_and(|s| s.made_by == id && !s.maker_gone));
+    if !book.contains_key(id) && !made(&book) {
         return;
     }
-    if let Err(err) = update(|book| book.remove(id)) {
+    if let Err(err) = update(|book| {
+        book.remove(id);
+        for sub in book.values_mut().filter_map(|e| e.sub.as_mut()).filter(|s| s.made_by == id) {
+            sub.maker_gone = true;
+        }
+    }) {
         eprintln!("[crew] perms.json: {err:#}");
     }
+}
+
+/// Lines of bots that are no longer anywhere (`here` says which are) leave
+/// the file, and a sub bot whose maker is one of them hears its maker is
+/// gone. Run once the daemon holds every bot, never before.
+pub fn prune(here: impl Fn(&str) -> bool) -> anyhow::Result<usize> {
+    let book = load();
+    let stale = |book: &Book| {
+        book.iter().any(|(id, e)| !here(id) || e.sub.as_ref().is_some_and(|s| !s.maker_gone && !here(&s.made_by)))
+    };
+    if !stale(&book) {
+        return Ok(0);
+    }
+    update(|book| {
+        let before = book.len();
+        book.retain(|id, _| here(id));
+        for sub in book.values_mut().filter_map(|e| e.sub.as_mut()) {
+            if !here(&sub.made_by) {
+                sub.maker_gone = true;
+            }
+        }
+        before - book.len()
+    })
 }
 
 pub fn is_lead(groups: &[SidebarGroup], id: &str) -> bool {
@@ -895,6 +934,30 @@ mod tests {
             assert!(load().is_empty(), "a broken file reads as defaults");
             assert!(update(|b| b.insert("b2".into(), sub("x"))).is_err());
             assert_eq!(std::fs::read_to_string(path()).unwrap(), "{broken", "a broken file is left as it is");
+        });
+    }
+
+    #[test]
+    fn a_gone_maker_is_written_on_its_sub_bots_and_gone_bots_leave_the_file() {
+        crate::paths::testing::with_home("perms-gone", || {
+            update(|b| {
+                b.insert("kid".into(), sub("lead"));
+                b.insert("lead".into(), Entry { perms: Some(Perms::lead()), ..Entry::default() });
+            })
+            .unwrap();
+            assert!(!std::fs::read_to_string(path()).unwrap().contains("maker_gone"), "not written until true");
+            forget("lead");
+            let book = load();
+            assert!(!book.contains_key("lead"));
+            assert!(book["kid"].sub.as_ref().unwrap().maker_gone);
+            // A bot given the id later does not take the line back.
+            update(|b| b.insert("kid2".into(), sub("lead"))).unwrap();
+            update(|b| b.insert("ghost".into(), sub("nobody"))).unwrap();
+            assert_eq!(prune(|id| id != "ghost" && id != "nobody").unwrap(), 1);
+            let book = load();
+            assert!(!book.contains_key("ghost"));
+            assert!(!book["kid2"].sub.as_ref().unwrap().maker_gone, "its maker is here");
+            assert_eq!(prune(|id| id != "ghost").unwrap(), 0, "nothing more to do");
         });
     }
 
