@@ -1,6 +1,6 @@
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
+use crate::sys::ipc::Client as UnixStream;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::thread;
@@ -501,7 +501,7 @@ fn stalled(err: std::io::Error) -> anyhow::Error {
 /// Deadlines belong to the connection, so nothing that reaches for one gets an
 /// untimed socket. `rpc_within` narrows the read budget per request.
 pub fn connect() -> anyhow::Result<UnixStream> {
-    let stream = UnixStream::connect(paths::socket_path()).with_context(|| {
+    let stream = crate::sys::ipc::connect(&paths::socket_path()).with_context(|| {
         format!(
             "cannot connect to daemon at {}",
             paths::socket_path().display()

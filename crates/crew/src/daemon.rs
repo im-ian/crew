@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{UnixListener, UnixStream};
+use crate::sys::ipc::{Conn as UnixStream, Listener as UnixListener};
 use tokio::sync::{broadcast, oneshot};
 
 use crate::config::{
@@ -6698,9 +6698,7 @@ pub async fn run() -> anyhow::Result<()> {
 /// bound its own at the path since (issue #25): that one is not ours to remove.
 fn close_listener(listener: UnixListener, path: &std::path::Path, bound: (u64, u64)) {
     drop(listener);
-    use std::os::unix::fs::MetadataExt;
-    let now = fs::metadata(path).ok().map(|m| (m.dev(), m.ino()));
-    if now == Some(bound) {
+    if crate::sys::fs::file_id(path) == Some(bound) {
         let _ = fs::remove_file(path);
     }
 }
@@ -7232,10 +7230,7 @@ async fn handle_client(
     stream: UnixStream,
     shutdown: tokio::sync::watch::Sender<bool>,
 ) -> anyhow::Result<()> {
-    let caller = {
-        use std::os::fd::AsRawFd;
-        crate::caller::identify(crate::caller::peer_pid(stream.as_raw_fd()))
-    };
+    let caller = crate::caller::identify(crate::sys::ipc::peer_pid(&stream));
     let (read, mut write) = stream.into_split();
     let mut lines = BufReader::new(read).lines();
     let mut rx = events().subscribe();
@@ -7504,7 +7499,7 @@ async fn handle_client(
 }
 
 async fn write_event(
-    write: &mut tokio::net::unix::OwnedWriteHalf,
+    write: &mut crate::sys::ipc::WriteHalf,
     ev: &Event,
 ) -> anyhow::Result<()> {
     let line = event_line(ev)?;

@@ -9,6 +9,7 @@
 //! as it was.
 
 pub mod fs;
+pub mod ipc;
 pub mod lock;
 pub mod log;
 pub mod proc;

@@ -3,6 +3,7 @@ use clap::{ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand}
 mod account_pick;
 mod ask_images;
 mod avatar;
+#[cfg_attr(windows, path = "caller_windows.rs")]
 mod caller;
 mod choice;
 mod client;
