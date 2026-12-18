@@ -755,6 +755,10 @@ fn run() -> anyhow::Result<()> {
     match cli.cmd {
         None => desktop::run(),
         Some(Cmd::Daemon) => {
+            // First, while this is the only thread.
+            if client::forget_space_efficient() {
+                eprintln!("[crew] allocator: gives freed memory back (MallocSpaceEfficient)");
+            }
             let rt = tokio::runtime::Runtime::new()?;
             rt.block_on(daemon::run())
         }

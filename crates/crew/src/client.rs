@@ -696,6 +696,7 @@ fn start_daemon() -> anyhow::Result<()> {
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);
+    space_efficient(&mut cmd);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -725,6 +726,38 @@ fn start_daemon() -> anyhow::Result<()> {
             Err(err) => return Err(err).context("wait for daemon"),
         }
     }
+}
+
+/// Asks the allocator to give freed memory back, which the default
+/// allocator mostly keeps once a big chat is read in and parked again
+/// (docs/design/unload-idle-chats.md, F5). Measured on a copy of real chats,
+/// a daemon with every chat parked held 38–88 MB with the default and 24–27 MB
+/// with this. The cost is a few ms on a big read (16 MB chat: 13 ms → 15 ms).
+///
+/// macOS reads `MallocSpaceEfficient` only when a process starts, so the
+/// daemon gets it here. A marker says Crew set it, so the daemon takes both
+/// back out before it starts anything (`forget_space_efficient`): the CLIs
+/// and tools it runs keep the user's own allocator. One the user set
+/// themselves is left as it is.
+const SPACE_EFFICIENT: &str = "MallocSpaceEfficient";
+const SPACE_EFFICIENT_BY_CREW: &str = "CREW_MALLOC_SPACE_EFFICIENT";
+
+fn space_efficient(cmd: &mut Command) {
+    if cfg!(target_os = "macos") && std::env::var_os(SPACE_EFFICIENT).is_none() {
+        cmd.env(SPACE_EFFICIENT, "1").env(SPACE_EFFICIENT_BY_CREW, "1");
+    }
+}
+
+/// Takes out what `space_efficient` put in this daemon's environment, so
+/// nothing it starts inherits it; whether it was there. Called first, while
+/// the daemon has one thread.
+pub fn forget_space_efficient() -> bool {
+    if std::env::var_os(SPACE_EFFICIENT_BY_CREW).is_none() {
+        return false;
+    }
+    std::env::remove_var(SPACE_EFFICIENT);
+    std::env::remove_var(SPACE_EFFICIENT_BY_CREW);
+    true
 }
 
 fn log_tail() -> String {
@@ -1006,6 +1039,24 @@ pub fn print_routines_from_config(
 
 #[cfg(test)]
 mod tests {
+    /// The daemon Crew starts on macOS asks for the space-efficient
+    /// allocator, with the marker that has it take the setting back out.
+    #[test]
+    fn the_daemon_starts_with_the_space_efficient_allocator_on_macos() {
+        let mut cmd = std::process::Command::new("/usr/bin/true");
+        super::space_efficient(&mut cmd);
+        let envs: Vec<(String, Option<String>)> = cmd
+            .get_envs()
+            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned())))
+            .collect();
+        if cfg!(target_os = "macos") && std::env::var_os(super::SPACE_EFFICIENT).is_none() {
+            assert!(envs.contains(&(super::SPACE_EFFICIENT.into(), Some("1".into()))), "{envs:?}");
+            assert!(envs.contains(&(super::SPACE_EFFICIENT_BY_CREW.into(), Some("1".into()))), "{envs:?}");
+        } else {
+            assert!(envs.is_empty(), "{envs:?}");
+        }
+    }
+
     /// A stand-in daemon: holds crew.lock, writes its pid, and exits after
     /// `secs`, or never lets SIGTERM stop it with `stubborn`.
     fn lock_holder(secs: f32, stubborn: bool) -> std::process::Child {
