@@ -1634,6 +1634,9 @@ pub(super) fn group_add_set(
         let g = groups.iter_mut().find(|g| g.id == made.id).expect("just made");
         g.path = folder.clone();
         g.lead = lead.clone();
+        if let Some(lead) = &lead {
+            crate::groups::lead_first(g, lead);
+        }
         if let Some(on) = setup.worktree {
             g.worktree = if on { crate::groups::WorktreeChoice::On } else { crate::groups::WorktreeChoice::Off };
         }
@@ -1670,9 +1673,13 @@ pub(super) fn group_add_set(
             anyhow::bail!(say::group_notes_not_written(&err.to_string(), ko));
         }
     }
-    let Some(bot) = new_lead else {
+    let Some(mut bot) = new_lead else {
         return Ok(made);
     };
+    // Its first turn waits until it leads the group, and is the onboarding
+    // rather than the usual "what should I take on".
+    let onboard = !bot.quiet;
+    bot.quiet = true;
     let id = match make_bot_in(bot, &made.id, ko) {
         Ok(id) => id,
         Err(why) => {
@@ -1686,14 +1693,29 @@ pub(super) fn group_add_set(
             anyhow::bail!(say::lead_not_member(&id, &made.id, ko));
         }
         g.lead = Some(id.clone());
+        crate::groups::lead_first(g, &id);
         Ok(g.clone())
     });
-    set.inspect_err(|_| {
+    let set = set.inspect_err(|_| {
         if let Err(gone) = remove_agent(&id) {
             eprintln!("[crew] {id} not taken back: {gone:#}");
         }
         undo();
-    })
+    })?;
+    if onboard {
+        onboard_lead(&id, &set);
+    }
+    Ok(set)
+}
+
+/// The first turn of the lead made with `group`: it greets, reads the
+/// group's folder without touching it and helps the user build the team.
+/// Once, here: a lead made or chosen later, a restart or a restored chat
+/// gets no onboarding.
+fn onboard_lead(id: &str, group: &SidebarGroup) {
+    let folder = crate::config::ProjectFolder::look(group.path.as_deref());
+    let note = crate::config::lead_onboarding_ask(&group.name, &folder, crate::paths::locale() == "en");
+    ask_once(id, &note);
 }
 
 /// A bot the user makes to lead a group, as it will be made: its id (one
@@ -1804,6 +1826,10 @@ fn set_group_lead_locked(group: &str, lead: Option<String>, new_lead: Option<New
         }
         let old = g.lead.clone().filter(|l| crate::groups::holds(g, l));
         g.lead = to.clone();
+        // The lead sits first in its group; with none, the order stays.
+        if let Some(to) = &to {
+            crate::groups::lead_first(g, to);
+        }
         Ok((old, g.clone()))
     });
     let (old, group) = match set {
@@ -1880,7 +1906,10 @@ fn team_card(me: &str, req: &Request, ko: bool) -> Option<TeamCard> {
         let effort = m.effort.map(|e| format!(" · {}", e.as_str())).unwrap_or_default();
         format!("{cli} · {model}{effort}")
     };
-    let mut options: Vec<String> = members.iter().map(|m| format!("{}: {} · {}", m.name, m.role, ai(m))).collect();
+    // "…만들어요. Claude · sonnet": a role that ends its sentence needs no dot between.
+    let sep = |role: &str| if role.ends_with(['.', '!', '?', '。']) { " " } else { " · " };
+    let mut options: Vec<String> =
+        members.iter().map(|m| format!("{}: {}{}{}", m.name, m.role, sep(&m.role), ai(m))).collect();
     Some(if ko {
         options.push(format!("{}: 지금 있는 봇끼리 이어서 해요", TEAM_NONE[0]));
         TeamCard {
@@ -3218,6 +3247,16 @@ mod tests {
             assert_eq!(group_add("x", &[], None, Some(plain.clone()), Some(new_lead("대표"))).unwrap_err().to_string(), say::lead_and_new_lead(true));
             assert!(group_add("x", &[], None, Some("nobody".into()), None).is_err());
             assert_eq!(count(), n);
+            // The lead sits first, whatever bots came along.
+            let (one, two) = (test_id("one"), test_id("two"));
+            fake_bot(&one, "");
+            fake_bot(&two, "");
+            let led = group_add("앞", &[one.clone()], None, Some(two.clone()), None).unwrap();
+            assert_eq!(led.items, [format!("agent:{two}"), format!("agent:{one}")]);
+            let made = group_add("새 앞", &[one.clone()], None, None, Some(new_lead("새 앞 대표"))).unwrap();
+            let first = made.lead.clone().unwrap();
+            assert_eq!(made.items, [format!("agent:{first}"), format!("agent:{one}")]);
+            remove_agent(&first).unwrap();
 
             // A new lead: in the group, in its folder, leading, nobody's sub bot.
             let dir = paths::home_dir().join("work-a").display().to_string();
@@ -3599,7 +3638,10 @@ mod tests {
             assert!(q.hint.as_deref().unwrap().contains("사용량을 써요"), "{:?}", q.hint);
             let labels: Vec<&str> = q.options.iter().map(|o| o.label.as_str()).collect();
             assert_eq!(labels, ["리뷰어", "기록자", "코더", "아무도 만들지 않기"]);
-            assert!(q.options[2].description.as_deref().unwrap().contains("Codex"), "{:?}", q.options[2]);
+            assert_eq!(q.options[2].description.as_deref(), Some("기능을 만들어요 · Codex · 기본 모델 · low"));
+            // A role that ends its sentence runs straight into its AI.
+            let Some(TeamCard { options, .. }) = team_card(&lead, &propose(vec![tm("앱 개발자", "화면을 만들어요.", "claude")]), true) else { panic!("no card") };
+            assert_eq!(options[0], "앱 개발자: 화면을 만들어요. Claude · 기본 모델");
             assert!(q.options.iter().all(|o| !o.recommended));
             // One card for it, and one team card at a time.
             assert!(ask(&lead, req.clone(), None).unwrap_err().contains("이미"));

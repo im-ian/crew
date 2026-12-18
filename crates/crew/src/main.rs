@@ -445,6 +445,15 @@ enum TeamCmd {
         /// A JSON array of {name, role, cli, model?, effort?}; `-` reads stdin.
         #[arg(long)]
         json: Option<String>,
+        /// A template's members, all but its lead (`crew team templates`)
+        #[arg(long, conflicts_with_all = ["members", "json"])]
+        template: Option<String>,
+    },
+    /// The templates a lead can offer with `crew team propose --template`:
+    /// each one's members (all but its lead), and whether they fit on a card
+    Templates {
+        #[arg(long)]
+        json: bool,
     },
     /// The router's team notes
     Memory {
@@ -766,8 +775,11 @@ fn parse_member(raw: &str) -> anyhow::Result<TeamMember> {
 
 /// `crew team propose`: the members from `--member` and `--json` (a JSON
 /// array of `{name, role, cli, model?, effort?}`; `-` reads it from stdin).
-fn team_propose_cmd(members: Vec<String>, json: Option<String>) -> anyhow::Result<()> {
+fn team_propose_cmd(members: Vec<String>, json: Option<String>, template: Option<String>) -> anyhow::Result<()> {
     let mut list: Vec<TeamMember> = members.iter().map(|m| parse_member(m)).collect::<anyhow::Result<_>>()?;
+    if let Some(id) = template {
+        list.extend(template_members(&id, paths::locale() == "en")?);
+    }
     if let Some(json) = json {
         let raw = if json.trim() == "-" {
             let mut buf = String::new();
@@ -790,6 +802,81 @@ fn team_propose_cmd(members: Vec<String>, json: Option<String>) -> anyhow::Resul
         Event::Error { message } => anyhow::bail!(message),
         ev => client::print_event(ev),
     }
+}
+
+/// The members `crew team propose --template` offers: the template's bots
+/// but its lead, by its id or its name. One that does not fit on a card is
+/// refused here, with what to do instead.
+fn template_members(id: &str, english: bool) -> anyhow::Result<Vec<TeamMember>> {
+    let key = id.trim();
+    let offers = templates::team_offers(english);
+    let named: Vec<&templates::TeamOffer> = offers.iter().filter(|o| o.name.trim() == key).collect();
+    if !offers.iter().any(|o| o.id == key) && named.len() > 1 {
+        anyhow::bail!(if english {
+            format!("Several templates are called {key:?}. Use the id `crew team templates` prints.")
+        } else {
+            format!("{key:?} 템플릿이 여럿이에요. `crew team templates`에 나온 id로 고르세요.")
+        });
+    }
+    let Some(offer) = offers.iter().find(|o| o.id == key).or(named.first().copied()) else {
+        anyhow::bail!(if english {
+            format!("No template is called {key:?}. `crew team templates` lists them.")
+        } else {
+            format!("{key:?} 템플릿이 없어요. `crew team templates`로 목록을 보세요.")
+        });
+    };
+    if !offer.fits && (1..=perms::MAX_TEAM_OFFER).contains(&offer.members.len()) {
+        anyhow::bail!(if english {
+            format!("The template {:?} has a member with no name, no role or an unknown AI, or a name twice. Suggest its members with --member instead.", offer.name)
+        } else {
+            format!("{:?} 템플릿에 이름·역할·AI가 빠졌거나 이름이 겹치는 팀원이 있어요. --member로 팀원을 적어 제안하세요.", offer.name)
+        });
+    }
+    if !offer.fits {
+        anyhow::bail!(if english {
+            format!(
+                "The template {:?} has {} members, more than one card holds ({}). Suggest up to {} of them with --member instead.",
+                offer.name,
+                offer.members.len(),
+                perms::MAX_TEAM_OFFER,
+                perms::MAX_TEAM_OFFER
+            )
+        } else {
+            format!(
+                "{:?} 템플릿은 팀원이 {}명이라 카드 한 장({}명까지)에 담을 수 없어요. 그중 {}명까지 --member로 골라 제안하세요.",
+                offer.name,
+                offer.members.len(),
+                perms::MAX_TEAM_OFFER,
+                perms::MAX_TEAM_OFFER
+            )
+        });
+    }
+    Ok(offer.members.clone())
+}
+
+/// `crew team templates`: one block per template, or `--json`.
+fn team_templates_cmd(json: bool) -> anyhow::Result<()> {
+    let offers = templates::team_offers(paths::locale() == "en");
+    if json {
+        println!("{}", serde_json::to_string_pretty(&offers)?);
+        return Ok(());
+    }
+    print!("{}", templates_text(&offers));
+    Ok(())
+}
+
+fn templates_text(offers: &[templates::TeamOffer]) -> String {
+    let mut out = String::new();
+    for o in offers {
+        let fits = if o.fits { "" } else { "\t(not offerable as it is)" };
+        out.push_str(&format!("{}\t{}\t{}{fits}\n", o.id, o.name, o.summary));
+        for m in &o.members {
+            let model = m.model.as_deref().unwrap_or("");
+            let effort = m.effort.map(|e| e.as_str()).unwrap_or("");
+            out.push_str(&format!("  {}|{}|{}|{model}|{effort}\n", m.name, m.role, m.cli));
+        }
+    }
+    out
 }
 
 // `KEY` alone is a routine of $CREW_AGENT_ID, so a bot can name its own
@@ -1334,7 +1421,8 @@ fn run() -> anyhow::Result<()> {
         Some(Cmd::Share(sub)) => run_share(sub),
         Some(Cmd::Remote(RemoteCmd::List)) => remote_list_cmd(),
         Some(Cmd::Team(TeamCmd::Memory { remote, cmd })) => team_memory_cmd(remote, cmd),
-        Some(Cmd::Team(TeamCmd::Propose { members, json })) => team_propose_cmd(members, json),
+        Some(Cmd::Team(TeamCmd::Propose { members, json, template })) => team_propose_cmd(members, json, template),
+        Some(Cmd::Team(TeamCmd::Templates { json })) => team_templates_cmd(json),
     }
 }
 
@@ -3795,8 +3883,8 @@ mod tests {
         assert!(Cli::try_parse_from(["crew", "group", "lead", "g1"]).is_err(), "a bot, none or --new");
         assert!(Cli::try_parse_from(["crew", "group", "lead", "g1", "a", "--new"]).is_err());
         match parse_ok(&["crew", "team", "propose", "--member", "리뷰어|PR을 리뷰해요|claude", "--member", "코더 | 기능 | codex | | high"]).cmd {
-            Some(Cmd::Team(TeamCmd::Propose { members, json })) => {
-                assert!(json.is_none());
+            Some(Cmd::Team(TeamCmd::Propose { members, json, template })) => {
+                assert!(json.is_none() && template.is_none());
                 let got: Vec<TeamMember> = members.iter().map(|m| parse_member(m).unwrap()).collect();
                 assert_eq!(got[0], TeamMember { name: "리뷰어".into(), role: "PR을 리뷰해요".into(), cli: "claude".into(), model: None, effort: None });
                 assert_eq!(got[1], TeamMember { name: "코더".into(), role: "기능".into(), cli: "codex".into(), model: None, effort: Some(Effort::High) });
@@ -3807,6 +3895,60 @@ mod tests {
         assert!(parse_member("a|b|c|d|e|f").is_err());
         assert!(parse_member("a|b|claude|opus|careful").is_err());
         assert_eq!(parse_member("a|b|claude|opus").unwrap().model.as_deref(), Some("opus"));
+    }
+
+    /// `crew team templates` lists what a lead may offer, `--template` turns
+    /// one into its members (by id or name), and one that does not fit on a
+    /// card, or is not there, is refused with what to do.
+    #[test]
+    fn team_templates_and_propose_by_template() {
+        match parse_ok(&["crew", "team", "propose", "--template", "crew-dev"]).cmd {
+            Some(Cmd::Team(TeamCmd::Propose { members, json, template })) => {
+                assert!(members.is_empty() && json.is_none());
+                assert_eq!(template.as_deref(), Some("crew-dev"));
+            }
+            _ => panic!("expected team propose"),
+        }
+        assert!(Cli::try_parse_from(["crew", "team", "propose", "--template", "crew-dev", "--member", "a|b|claude"]).is_err());
+        match parse_ok(&["crew", "team", "templates", "--json"]).cmd {
+            Some(Cmd::Team(TeamCmd::Templates { json })) => assert!(json),
+            _ => panic!("expected team templates"),
+        }
+        paths::testing::with_home("team-templates", || {
+            let offers = templates::team_offers(false);
+            let by_id = template_members("crew-dev", false).unwrap();
+            assert_eq!(by_id, offers[0].members);
+            assert_eq!(template_members(" 개발 팀 ", false).unwrap(), by_id, "by name");
+            assert_eq!(template_members("Dev team", true).unwrap().len(), 3);
+            let big = template_members("crew-ops", false).unwrap_err().to_string();
+            assert!(big.contains("7명") && big.contains("--member"), "{big}");
+            assert!(template_members("nope", false).unwrap_err().to_string().contains("crew team templates"));
+
+            // Two of the user's with one name: the id picks.
+            for _ in 0..2 {
+                templates::save(templates::Template { id: String::new(), name: "둘".into(), description: String::new(), bots: vec![], lead: None, memory: String::new(), worktree: true, builtin: false }).unwrap();
+            }
+            assert!(template_members("둘", false).unwrap_err().to_string().contains("여럿"));
+            let mut broken = templates::save(templates::Template { id: String::new(), name: "빈 역할".into(), description: String::new(), bots: vec![], lead: None, memory: String::new(), worktree: true, builtin: false }).unwrap();
+            broken.bots.push(templates::TemplateBot { name: "a".into(), role: String::new(), cli: "claude".into(), model: String::new(), tier: templates::Tier::Normal, effort: String::new(), shape: None });
+            templates::save(broken).unwrap();
+            assert!(template_members("빈 역할", false).unwrap_err().to_string().contains("--member"));
+
+            let offers: Vec<templates::TeamOffer> =
+                templates::list(false).iter().take(4).map(|t| templates::team_offer(t, false, &templates::ALL_CLIS)).collect();
+            let text = templates_text(&offers);
+            assert!(text.starts_with("crew-dev\t개발 팀\t개발자, 주니어 개발자, 디버거로 3명이에요.\n"), "{text}");
+            assert!(text.contains("  개발자|맡은 기능을 구현하고 테스트까지 돌려요.|claude|opus|high\n"), "{text}");
+            assert!(text.contains("  주니어 개발자|작고 분명한 일을 빠르게 처리해요.|grok||medium\n"), "{text}");
+            assert!(text.contains("crew-ops\t복잡한 업무\t"), "{text}");
+            assert!(text.lines().any(|l| l.starts_with("crew-ops") && l.ends_with("(not offerable as it is)")), "{text}");
+            let json: serde_json::Value = serde_json::to_value(&offers).unwrap();
+            assert_eq!(json[0]["id"], "crew-dev");
+            assert_eq!(json[0]["fits"], true);
+            assert_eq!(json[0]["members"][0]["model"], "opus");
+            assert_eq!(json[0]["members"][1].get("model"), None, "no model: the AI's default");
+            assert_eq!(json[3]["fits"], false);
+        });
     }
 
     #[test]

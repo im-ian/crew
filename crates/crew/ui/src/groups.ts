@@ -299,7 +299,8 @@ export function adoptMovedBots(
  * through the daemon): the file's lead stands, as the daemon's merge of a
  * window save keeps it. A group whose lead the window changed too keeps the
  * window's. A lead whose bot the window does not have in that group yet
- * waits for it, so the lead is never dropped as a stray.
+ * waits for it, so the lead is never dropped as a stray. A lead taken in
+ * sits first in its group; with none, the order stays.
  */
 export function adoptLeads(local: RailLayout, remoteRaw: unknown, base: Group[] | null): RailLayout | null {
   if (!base) return null;
@@ -315,7 +316,11 @@ export function adoptLeads(local: RailLayout, remoteRaw: unknown, base: Group[] 
     if (now === before || mine !== before) return g;
     if (now && !g.items.includes(itemKey("agent", now))) return g;
     changed = true;
-    if (now) return { ...g, lead: now };
+    if (now) {
+      // The lead sits first, as the daemon put it.
+      const key = itemKey("agent", now);
+      return { ...g, lead: now, items: [key, ...g.items.filter((k) => k !== key)] };
+    }
     const { lead: _gone, ...rest } = g;
     return rest;
   });

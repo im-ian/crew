@@ -1390,6 +1390,207 @@ pub fn cloned_bot_ask(source_name: &str, english: bool, memory: bool, chat: bool
     )
 }
 
+/// What a new group's work folder holds, looked at before its lead's first
+/// turn: the onboarding reads a project, or asks what to make.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProjectFolder {
+    /// The group has no folder; its lead works in a scratch folder.
+    None,
+    /// The folder the group names is not there.
+    Missing(String),
+    /// Nothing in it but hidden files (`.git`, `.DS_Store`).
+    Empty(String),
+    /// Something to read.
+    Has(String),
+}
+
+impl ProjectFolder {
+    pub fn look(path: Option<&str>) -> Self {
+        let Some(path) = path.map(str::trim).filter(|p| !p.is_empty()) else {
+            return ProjectFolder::None;
+        };
+        let shown = path.to_string();
+        let entries = match std::fs::read_dir(crate::paths::expand_tilde(path)) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return ProjectFolder::Missing(shown),
+            // There but not readable here (a privacy setting, a file): the
+            // lead looks for itself and says what it found.
+            Err(_) => return ProjectFolder::Has(shown),
+        };
+        let seen = entries
+            .flatten()
+            .any(|e| !e.file_name().to_string_lossy().starts_with('.'));
+        if seen {
+            ProjectFolder::Has(shown)
+        } else {
+            ProjectFolder::Empty(shown)
+        }
+    }
+}
+
+/// The words the onboarding puts on its messages and cards, in the user's
+/// language, as the mockups have them.
+struct OnboardWords {
+    hello: &'static str,
+    looked: &'static str,
+    labels: &'static str,
+    title: &'static str,
+    q_project: &'static str,
+    h_project: &'static str,
+    o_project: &'static str,
+    q_work: &'static str,
+    h_work: &'static str,
+    q_start: &'static str,
+    h_start: &'static str,
+    o_own: &'static str,
+    empty_title: &'static str,
+    empty_looked: &'static str,
+    none_looked: &'static str,
+    missing_looked: &'static str,
+    q_make: &'static str,
+    h_make_empty: &'static str,
+    h_make_none: &'static str,
+    i_make: &'static str,
+    h_start_empty: &'static str,
+    o_own_empty: &'static str,
+}
+
+const ONBOARD_KO: OnboardWords = OnboardWords {
+    hello: "안녕하세요, '{group}' 그룹의 대표예요.",
+    looked: "팀원을 꾸리기 전에 그룹 작업 폴더({folder})를 살펴봤어요.",
+    labels: "**이름**, **한 줄 설명**, **스택**, **주요 폴더**, **git**",
+    title: "팀원 꾸리기 · 프로젝트와 할 일",
+    q_project: "이 프로젝트가 맞나요?",
+    h_project: "위 요약을 보고 골라 주세요. 고칠 점이 있으면 '직접 입력'에 적어 주세요.",
+    o_project: "맞아요: 요약대로 팀원을 제안해요.",
+    q_work: "이 그룹에서 어떤 일을 하나요?",
+    h_work: "이번에 할 일을 모두 골라 주세요. 목록에 없으면 '직접 입력'에 적어 주세요. 이 일에 맞춰 팀원을 나눠요.",
+    q_start: "어떻게 시작할까요?",
+    h_start: "템플릿은 정해 둔 팀원을 그대로 제안해요. 직접 꾸리면 이 프로젝트에 맞춰 제가 팀원을 제안해요.",
+    o_own: "직접 꾸리기: 프로젝트와 할 일을 보고 팀원을 제안해요.",
+    empty_title: "팀원 꾸리기 · 무엇을 만들지",
+    empty_looked: "팀원을 꾸리기 전에 그룹 작업 폴더({folder})를 살펴봤는데, 아직 비어 있어요.",
+    none_looked: "이 그룹에는 아직 작업 폴더가 없어서 살펴볼 프로젝트가 없어요.",
+    missing_looked: "그룹 작업 폴더({folder})를 찾지 못해서 살펴볼 프로젝트가 없어요.",
+    q_make: "이 그룹에서 무엇을 만들까요?",
+    h_make_empty: "작업 폴더가 비어 있어서 프로젝트를 알 수 없어요. 만들 것과 쓰고 싶은 언어나 프레임워크를 적어 주세요.",
+    h_make_none: "살펴볼 작업 폴더가 없어서 프로젝트를 알 수 없어요. 만들 것과 쓰고 싶은 언어나 프레임워크를 적어 주세요.",
+    i_make: "만들 것",
+    h_start_empty: "템플릿은 정해 둔 팀원을 그대로 제안해요. 직접 꾸리면 적어 주신 것에 맞춰 제가 팀원을 제안해요.",
+    o_own_empty: "직접 꾸리기: 적어 주신 것을 보고 팀원을 제안해요.",
+};
+
+const ONBOARD_EN: OnboardWords = OnboardWords {
+    hello: "Hello, I'm the lead of the '{group}' group.",
+    looked: "Before putting the team together, I looked through the group's work folder ({folder}).",
+    labels: "**Name**, **In one line**, **Stack**, **Main folders**, **git**",
+    title: "Build the team · Project and work",
+    q_project: "Is this the right project?",
+    h_project: "Check the summary above. If something is off, write it under 'Other'.",
+    o_project: "Yes: Suggest team members from this summary.",
+    q_work: "What work does this group do?",
+    h_work: "Pick all the work for now. If it is not listed, write it under 'Other'. The team is split by this work.",
+    q_start: "How should we start?",
+    h_start: "A template suggests its set team members as they are. If you build your own, I suggest team members that fit this project.",
+    o_own: "Build my own: I suggest team members from the project and the work.",
+    empty_title: "Build the team · What to make",
+    empty_looked: "Before putting the team together, I looked through the group's work folder ({folder}), and it is still empty.",
+    none_looked: "This group has no work folder yet, so there is no project to look through.",
+    missing_looked: "I could not find the group's work folder ({folder}), so there is no project to look through.",
+    q_make: "What should this group make?",
+    h_make_empty: "The work folder is empty, so I cannot tell the project. Write what to make and any language or framework you want.",
+    h_make_none: "There is no work folder to look through, so I cannot tell the project. Write what to make and any language or framework you want.",
+    i_make: "What to make",
+    h_start_empty: "A template suggests its set team members as they are. If you build your own, I suggest team members that fit what you wrote.",
+    o_own_empty: "Build my own: I suggest team members from what you wrote.",
+};
+
+/// One-shot note for the lead made with a new group (`GroupAdd.new_lead`):
+/// instead of asking what to take on, it greets, reads the group's folder
+/// without touching it, asks about the project on one card, and offers a
+/// team the user picks from on Crew's card. A lead made or chosen later
+/// gets the usual first turn.
+pub fn lead_onboarding_ask(group: &str, folder: &ProjectFolder, english: bool) -> String {
+    let w = if english { &ONBOARD_EN } else { &ONBOARD_KO };
+    let one = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").replace('"', "'");
+    // A path as it is, but on one line.
+    let path_of = |s: &str| s.replace(['\n', '\r'], " ");
+    let group = one(group);
+    let lang = if english { "English" } else { "Korean" };
+    let hello = w.hello.replace("{group}", &group);
+    let mut s = format!(
+        "You were just made as the lead of the new group '{group}', and this is your first turn. Before the user hands you any work, help them put the group's team together, in the steps below, one at a time. Do not start other work, and do not ask permission to begin.\n\n\
+Language: write every message and every word on a card in {lang}, the language of the user's Crew app; use the card words below as they are. If the user writes to you in another language, use theirs from then on, and put the card words into it.\n\n"
+    );
+    s.push_str(
+        "Reading the folder: look, do not touch. List folders two levels deep, and open only these files: the README, the top-level setup files (package.json, Cargo.toml, pyproject.toml, go.mod and the like) and the `.md` files under `docs/`. For git, run only `git remote get-url origin` and `git log -3 --format='%s (%cr)'`, nothing else (not `git status`, which writes to `.git`). Do not write, move or delete any file; do not install, build, run, test or format anything; do not fetch, pull, check out, commit or push. Never open, print or quote a secret file or value, even when a file above points to one: `.env` and `.env.*`, `.envrc`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa*`, `id_ed25519*`, `.npmrc`, `.pypirc`, `.netrc`, `.git-credentials`, `credentials*`, `secrets*`, `*.tfvars`, `*.tfstate`, `kubeconfig`, anything under `.ssh`, `.aws`, `.gnupg` or `.docker`, and any token or password you come across; skip them and say nothing of what is in them. Show the git remote as host/owner/repo only: drop any user name, token or password in its address.\n\n",
+    );
+    s.push_str(&format!("Step 1. Say hello in one message of one line: \"{hello}\"\n\n"));
+    let templates_line = "run `crew team templates --json` first and put each template whose `fits` is true as one option `-o \"<name>: <summary>\"`, with its `name` and `summary` as they are; leave out the ones that do not fit";
+    match folder {
+        ProjectFolder::Has(path) => {
+            let path = path_of(path);
+            let looked = w.looked.replace("{folder}", &path);
+            s.push_str(&format!(
+                "Step 2. Read the group's work folder `{path}` as above. If you cannot read it, or it has no README and no source (only hidden files or empty folders), take the empty-folder steps below instead, and write none of this step's message. Otherwise write one message: \"{looked}\" and under it a short list of {labels}: what the project is called, one line on what it does, its stack, its main folders with what each holds, and the git remote with the last commit and when. Leave out a line you could not find rather than guess.\n\n\
+Step 3. Ask one card with three questions, in this shape:\n\
+crew ask --title \"{title}\" \\\n  -q \"{q1}\" --hint \"{h1}\" -o \"{o1}\" \\\n  -q \"{q2}\" --hint \"{h2}\" --multi -o \"<work>: <one line>\" … \\\n  -q \"{q3}\" --hint \"{h3}\" -o \"<template name>: <summary>\" … -o \"{own}\" --recommended\n\
+For the second question, give 3 to 5 pieces of work that fit this project from what you read (a feature in progress, a release, bug fixing, tests, docs and the like); the card adds its own field for anything else. For the third, {templates_line}. The last option is the one above, marked --recommended. If the user corrects the summary, go by the correction.\n\n",
+                labels = w.labels,
+                title = w.title,
+                q1 = w.q_project,
+                h1 = w.h_project,
+                o1 = w.o_project,
+                q2 = w.q_work,
+                h2 = w.h_work,
+                q3 = w.q_start,
+                h3 = w.h_start,
+                own = w.o_own,
+            ));
+            s.push_str("Empty-folder steps, only when the folder cannot be read or turns out empty: ");
+            s.push_str(&empty_steps(w, &w.empty_looked.replace("{folder}", &path), w.h_make_empty, templates_line, ""));
+        }
+        ProjectFolder::Empty(path) => {
+            let looked = w.empty_looked.replace("{folder}", &path_of(path));
+            s.push_str(&format!("Step 2. The group's work folder `{}` is empty, so there is no project to read. ", path_of(path)));
+            s.push_str(&empty_steps(w, &looked, w.h_make_empty, templates_line, "Step 3. "));
+        }
+        ProjectFolder::Missing(path) => {
+            let looked = w.missing_looked.replace("{folder}", &path_of(path));
+            s.push_str(&format!("Step 2. The group's work folder `{}` is not there, so there is no project to read; do not make it. ", path_of(path)));
+            s.push_str(&empty_steps(w, &looked, w.h_make_none, templates_line, "Step 3. "));
+        }
+        ProjectFolder::None => {
+            s.push_str("Step 2. The group has no work folder (you work in a scratch folder), so there is no project to read. ");
+            s.push_str(&empty_steps(w, w.none_looked, w.h_make_none, templates_line, "Step 3. "));
+        }
+    }
+    s.push_str(&format!(
+        "Step 4. Go by the answers. If the user picked a template, run `crew team propose --template <id>` with its `id`. If they picked building their own, or wrote their own answer, design the team: 1 to {offer} members, fewer is better (the group holds at most {max} members you suggest), each one there for a reason in this project (for example the app, the server, QA, docs, split by the folders and the work they chose); none for work nobody asked for, and none that does your part: you lead and hand out the work. Give each a short name that no bot here has (`crew agent list` shows them), a one-line role in the user's language, an AI by its `--cli` name (the one you run on, or one the bots here use) and, when the work needs a stronger or a lighter one than that AI's default, a model (for claude: opus, sonnet or haiku). First write one short paragraph: why this team, and what you left out and why. Then run `crew team propose --member \"name|role|cli|model\"`, one `--member` per member. Crew shows the user a card of its own to pick from, and the user's answer on it is the approval: do not make anyone with `crew agent add`, and do not ask about it again on a card of yours. If `crew team propose` is refused before any card, read why, fix that once (another name for a name that is taken, fewer members, a template's members with `--member` and new names) and run it again; do not try another way.\n\n\
+Step 5. When Crew tells you the result, write one message: the members it made, one line each as `@<id>` and what it does, then hand the first piece of work to one of them with `crew tell <id> \"<goal, files, what done looks like>\"` and say in the same message whom you gave what. If some could not be made, say so plainly with Crew's reason and offer a next step (another name, fewer members, or carrying on with who is there). If the user picked no one, say you will carry on yourself and ask what to do first.\n\n\
+If the user closes a card, do not ask it again: say in one line that they can ask you to build the team any time, and wait.",
+        offer = crate::perms::MAX_TEAM_OFFER,
+        max = crate::perms::MAX_TEAM_PER_GROUP,
+    ));
+    s
+}
+
+/// The onboarding's steps for a group with nothing to read: one message,
+/// then a card that asks what to make and how to start.
+fn empty_steps(w: &OnboardWords, looked: &str, hint: &str, templates_line: &str, step: &str) -> String {
+    format!(
+        "Write one message: \"{looked}\" Then {step}ask one card with two questions, in this shape:\n\
+crew ask --title \"{title}\" \\\n  -q \"{q1}\" --hint \"{hint}\" --input \"{input}\" --type long \\\n  -q \"{q2}\" --hint \"{h2}\" -o \"<template name>: <summary>\" … -o \"{own}\" --recommended\n\
+For the second question, {templates_line}. The last option is the one above, marked --recommended.\n\n",
+        title = w.empty_title,
+        q1 = w.q_make,
+        input = w.i_make,
+        q2 = w.q_start,
+        h2 = w.h_start_empty,
+        own = w.o_own_empty,
+    )
+}
+
 /// What to say about a program that should outlive the reply.
 /// None when the CLI stays up and keeps that work running, so the next
 /// message already reaches it. A process per turn still hears that the task
@@ -1683,9 +1884,10 @@ pub(crate) fn bots_guidance(
     let cleanup = crate::perms::cleanup_of(book, &agent.id);
     let kept = if cleanup.archive_on_remove { "keeps its chat" } else { "does not keep its chat" };
     Some(format!(
-        "When work piles up on one teammate you may make a sub bot in your group with `crew agent add --sub --name \"<short job name>\" --task \"<one line>\"` (it runs on your own AI unless you add `--cli`). Crew asks the user on a card every time. Make one only when the teammates who could do the work are all busy (`crew agent list --json` shows each one's `status` and `waiting`) and the work stands alone. A sub bot remembers nothing: in your first `crew tell`, give the goal, the files and what done looks like. Remove it with `crew agent remove <id>` when it has nothing more to do; Crew also removes it after it rests for {} minutes and {kept}. At most {} at a time. If the user says no or the command is refused, carry on with the teammates you have, and do not try another way (`crew agent clone`, `crew group add`, a terminal).",
+        "When work piles up and the teammates who could do it are all busy (`crew agent list --json`: `status`, `waiting`), you may make a sub bot for one job with `crew agent add --sub --name \"<job>\" --task \"<one line>\"` (your AI unless `--cli`). Crew asks the user on a card each time; at most {} at a time. It remembers nothing: in your first `crew tell`, give the goal, the files and what done looks like. It goes when done: `crew agent remove <id>`, or by itself after {} idle minutes, and it {kept}. A team member stays: at any time, suggest ones the group lacks with `crew team propose --member \"name|role|cli\"` ({} in the group at most); Crew makes only those the user picks on its card, and that answer is the approval. If the user says no or a command is refused, carry on with the teammates you have; do not try another way (`crew agent clone`, `crew group add`, a terminal).",
+        crate::perms::MAX_SUBS_PER_BOT,
         cleanup.idle_min,
-        crate::perms::MAX_SUBS_PER_BOT
+        crate::perms::MAX_TEAM_PER_GROUP
     ))
 }
 
@@ -3376,6 +3578,109 @@ mod tests {
         assert!(new_bot_ask(true).contains("Write in English."));
     }
 
+    /// The new group's lead builds the team: it reads the folder without
+    /// touching it or its secrets, asks one card of three questions in the
+    /// mockup's words, offers the team on Crew's card through
+    /// `crew team propose`, and writes in the user's language. A folder with
+    /// nothing to read asks what to make instead.
+    #[test]
+    fn a_new_groups_lead_onboards_the_team() {
+        let has = ProjectFolder::Has("~/Documents/app-launch".into());
+        let ko = lead_onboarding_ask("앱\n출시", &has, false);
+        for words in [
+            "lead of the new group '앱 출시'",
+            "in Korean, the language of the user's Crew app",
+            "\"안녕하세요, '앱 출시' 그룹의 대표예요.\"",
+            "팀원을 꾸리기 전에 그룹 작업 폴더(~/Documents/app-launch)를 살펴봤어요.",
+            "**이름**, **한 줄 설명**, **스택**, **주요 폴더**, **git**",
+            "crew ask --title \"팀원 꾸리기 · 프로젝트와 할 일\"",
+            "-q \"이 프로젝트가 맞나요?\" --hint \"위 요약을 보고 골라 주세요. 고칠 점이 있으면 '직접 입력'에 적어 주세요.\" -o \"맞아요: 요약대로 팀원을 제안해요.\"",
+            "-q \"이 그룹에서 어떤 일을 하나요?\"",
+            "--multi -o \"<work>: <one line>\"",
+            "-q \"어떻게 시작할까요?\"",
+            "-o \"직접 꾸리기: 프로젝트와 할 일을 보고 팀원을 제안해요.\" --recommended",
+            "one card with three questions",
+            "crew team templates --json",
+            "whose `fits` is true",
+            "crew team propose --template <id>",
+            "crew team propose --member \"name|role|cli|model\"",
+            "do not make anyone with `crew agent add`",
+            "1 to 6 members",
+            "crew tell <id>",
+            "If some could not be made, say so plainly",
+            // Read only, and never a secret.
+            "look, do not touch",
+            "Do not write, move or delete any file",
+            "do not install, build, run, test or format anything",
+            "do not fetch, pull, check out, commit or push",
+            "Never open, print or quote a secret file or value, even when a file above points to one: `.env`",
+            "`.ssh`",
+        ] {
+            assert!(ko.contains(words), "{words}: {ko}");
+        }
+        // The project steps come first; the empty-folder card is the fallback.
+        assert!(ko.find("이 프로젝트가 맞나요?") < ko.find("이 그룹에서 무엇을 만들까요?"));
+        assert!(ko.contains("only when the folder cannot be read or turns out empty"));
+        assert!(ko.contains("write none of this step's message"), "one message or the other");
+        // Git only reads, and a remote shows no credentials.
+        assert!(ko.contains("run only `git remote get-url origin` and `git log -3"));
+        assert!(ko.contains("not `git status`, which writes to `.git`"));
+        assert!(ko.contains("host/owner/repo only: drop any user name, token or password"));
+        assert!(ko.contains("open only these files"));
+        assert!(ko.contains("If `crew team propose` is refused before any card"));
+        // A path keeps its spaces; a quote in the group name cannot end the hello.
+        let odd = lead_onboarding_ask("a \"b\"", &ProjectFolder::Has("/w/my  app".into()), false);
+        assert!(odd.contains("`/w/my  app`") && odd.contains("'a 'b'' 그룹의 대표예요."), "{odd}");
+
+        let en = lead_onboarding_ask("Launch", &has, true);
+        assert!(en.contains("in English, the language of the user's Crew app"), "{en}");
+        assert!(en.contains("\"Hello, I'm the lead of the 'Launch' group.\""));
+        assert!(en.contains("crew ask --title \"Build the team · Project and work\""));
+        assert!(!en.contains("팀원"), "{en}");
+
+        // Nothing to read: one message and a card that asks what to make.
+        for (folder, said) in [
+            (ProjectFolder::Empty("/w/empty".into()), "그룹 작업 폴더(/w/empty)를 살펴봤는데, 아직 비어 있어요."),
+            (ProjectFolder::Missing("/w/gone".into()), "그룹 작업 폴더(/w/gone)를 찾지 못해서 살펴볼 프로젝트가 없어요."),
+            (ProjectFolder::None, "이 그룹에는 아직 작업 폴더가 없어서 살펴볼 프로젝트가 없어요."),
+        ] {
+            let text = lead_onboarding_ask("앱", &folder, false);
+            assert!(text.contains(said), "{folder:?}: {text}");
+            assert!(text.contains("crew ask --title \"팀원 꾸리기 · 무엇을 만들지\""), "{text}");
+            assert!(text.contains("-q \"이 그룹에서 무엇을 만들까요?\""), "{text}");
+            assert!(text.contains("--input \"만들 것\" --type long"), "{text}");
+            assert!(text.contains("-o \"직접 꾸리기: 적어 주신 것을 보고 팀원을 제안해요.\" --recommended"), "{text}");
+            assert!(text.contains("one card with two questions"), "{text}");
+            assert!(!text.contains("이 프로젝트가 맞나요?"), "no project to confirm: {text}");
+            assert!(text.contains("crew team propose"), "{text}");
+            assert!(text.contains("Never open, print or quote a secret"), "{text}");
+        }
+        assert!(lead_onboarding_ask("앱", &ProjectFolder::Missing("/w/gone".into()), false).contains("do not make it"));
+        assert!(!ko.contains("just created"), "not the usual first turn");
+    }
+
+    /// A folder reads as a project only with something in it besides hidden
+    /// files; no folder and a folder that is not there are told apart.
+    #[test]
+    fn a_project_folder_is_looked_at() {
+        let dir = std::env::temp_dir().join(format!("crew-onboard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::write(dir.join(".DS_Store"), "").unwrap();
+        let path = dir.display().to_string();
+        assert_eq!(ProjectFolder::look(Some(&path)), ProjectFolder::Empty(path.clone()));
+        std::fs::write(dir.join("README.md"), "# app").unwrap();
+        assert_eq!(ProjectFolder::look(Some(&path)), ProjectFolder::Has(path.clone()));
+        assert_eq!(ProjectFolder::look(None), ProjectFolder::None);
+        assert_eq!(ProjectFolder::look(Some("  ")), ProjectFolder::None);
+        let gone = dir.join("nope").display().to_string();
+        assert_eq!(ProjectFolder::look(Some(&gone)), ProjectFolder::Missing(gone.clone()));
+        // There but not a folder it can list: the lead looks for itself.
+        let file = dir.join("README.md").display().to_string();
+        assert_eq!(ProjectFolder::look(Some(&file)), ProjectFolder::Has(file.clone()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn cloned_bot_ask_greets_as_the_copy() {
         let ko = cloned_bot_ask("리뷰어", false, true, false);
@@ -4084,13 +4389,20 @@ mod tests {
         let led = say(&lead, &book, Some(&group)).unwrap();
         assert_eq!(
             led,
-            "When work piles up on one teammate you may make a sub bot in your group with `crew agent add --sub --name \"<short job name>\" --task \"<one line>\"` (it runs on your own AI unless you add `--cli`). Crew asks the user on a card every time. Make one only when the teammates who could do the work are all busy (`crew agent list --json` shows each one's `status` and `waiting`) and the work stands alone. A sub bot remembers nothing: in your first `crew tell`, give the goal, the files and what done looks like. Remove it with `crew agent remove <id>` when it has nothing more to do; Crew also removes it after it rests for 30 minutes and keeps its chat. At most 3 at a time. If the user says no or the command is refused, carry on with the teammates you have, and do not try another way (`crew agent clone`, `crew group add`, a terminal)."
+            "When work piles up and the teammates who could do it are all busy (`crew agent list --json`: `status`, `waiting`), you may make a sub bot for one job with `crew agent add --sub --name \"<job>\" --task \"<one line>\"` (your AI unless `--cli`). Crew asks the user on a card each time; at most 3 at a time. It remembers nothing: in your first `crew tell`, give the goal, the files and what done looks like. It goes when done: `crew agent remove <id>`, or by itself after 30 idle minutes, and it keeps its chat. A team member stays: at any time, suggest ones the group lacks with `crew team propose --member \"name|role|cli\"` (6 in the group at most); Crew makes only those the user picks on its card, and that answer is the approval. If the user says no or a command is refused, carry on with the teammates you have; do not try another way (`crew agent clone`, `crew group add`, a terminal)."
         );
         assert!(led.len() < 900, "short: {}", led.len());
+        // A sub bot against a team member, one sentence each, and the bound.
+        assert!(led.contains("A team member stays: at any time"), "{led}");
+        assert!(led.contains("that answer is the approval"), "{led}");
+        let mut slowest = book.clone();
+        slowest.insert("bot-lead".into(), Entry { cleanup: Some(Cleanup { archive_on_remove: false, idle_min: 120, ..Cleanup::default() }), ..Entry::default() });
+        let longest = say(&lead, &slowest, Some(&group)).unwrap();
+        assert!(longest.len() < 900, "short: {}", longest.len());
         // The rest and the keeping the user set for it.
         let mut slow = book.clone();
         slow.insert("bot-lead".into(), Entry { cleanup: Some(Cleanup { archive_on_remove: false, idle_min: 60, ..Cleanup::default() }), ..Entry::default() });
-        assert!(say(&lead, &slow, Some(&group)).unwrap().contains("after it rests for 60 minutes and does not keep its chat."));
+        assert!(say(&lead, &slow, Some(&group)).unwrap().contains("after 60 idle minutes, and it does not keep its chat."));
 
         // A plain bot, in a group with a lead or in none: nothing at all,
         // whatever rights an older Crew saved for it.
@@ -4123,7 +4435,7 @@ mod tests {
         // bots goes in the standing rules.
         let note = shared_memory_body(Some(&mate), &roster, "", Some(&group));
         assert!(note.contains("The lead of this group is `@bot-lead`"), "{note}");
-        for words in ["crew agent add", "crew agent remove", "make or remove bots", "sub bot"] {
+        for words in ["crew agent add", "crew agent remove", "make or remove bots", "sub bot", "crew team propose", "team member"] {
             assert!(!note.contains(words), "{words}: {note}");
             assert!(!team_rules(&mate, &roster).contains(words), "{words}");
         }

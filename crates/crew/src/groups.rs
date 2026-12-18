@@ -345,6 +345,10 @@ pub fn merge_window_layout(incoming: &mut Vec<SidebarGroup>, base: &[SidebarGrou
         if let Some(there) = incoming.iter_mut().find(|x| x.id == g.id) {
             if g.lead != was.lead && there.lead == was.lead {
                 there.lead = g.lead.clone();
+                // It sits first, as the daemon put it.
+                if let Some(lead) = &g.lead {
+                    lead_first(there, lead);
+                }
             }
         }
     }
@@ -378,6 +382,16 @@ pub fn keep_members_put_elsewhere(
                 placed.insert(key.clone());
             }
         }
+    }
+}
+
+/// Puts `lead`'s row first in `group`, the rest in their order. A bot not
+/// in the group changes nothing.
+pub fn lead_first(group: &mut SidebarGroup, lead: &str) {
+    let key = format!("agent:{lead}");
+    if let Some(at) = group.items.iter().position(|k| *k == key) {
+        let row = group.items.remove(at);
+        group.items.insert(0, row);
     }
 }
 
@@ -913,7 +927,29 @@ mod tests {
         let mut incoming = vec![g("g1", &["l", "m"], Some("l")), g("g2", &["p", "q"], None)];
         merge_window_layout(&mut incoming, &base, &on_disk);
         assert_eq!(incoming[0].lead.as_deref(), Some("m"), "the daemon's hand-over stands");
+        assert_eq!(bots(&incoming[0]), ["m", "l"], "and its lead sits first");
         assert_eq!(incoming[1].lead, None, "the window's own change wins");
+        assert_eq!(bots(&incoming[1]), ["p", "q"], "with no lead the order stays");
+    }
+
+    /// A lead made in its group elsewhere (the group settings' new lead)
+    /// comes in with its row, first; a window that moved rows itself keeps
+    /// its order where the lead did not change.
+    #[test]
+    fn a_new_lead_made_elsewhere_comes_in_first() {
+        let base = vec![g("g1", &["l", "m"], Some("l")), g("g2", &["p", "q"], Some("p"))];
+        let on_disk = vec![g("g1", &["n", "l", "m"], Some("n")), g("g2", &["p", "q"], Some("p"))];
+        let mut incoming = vec![g("g1", &["l", "m"], Some("l")), g("g2", &["q", "p"], Some("p"))];
+        merge_window_layout(&mut incoming, &base, &on_disk);
+        assert_eq!(incoming[0].lead.as_deref(), Some("n"));
+        assert_eq!(bots(&incoming[0]), ["n", "l", "m"]);
+        assert_eq!(bots(&incoming[1]), ["q", "p"], "the window's own order stands");
+
+        let mut one = g("g", &["a", "b", "c"], None);
+        lead_first(&mut one, "c");
+        assert_eq!(bots(&one), ["c", "a", "b"]);
+        lead_first(&mut one, "zz");
+        assert_eq!(bots(&one), ["c", "a", "b"], "a bot not in it changes nothing");
     }
 
     #[test]
