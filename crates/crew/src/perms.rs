@@ -372,12 +372,9 @@ pub struct Caps {
     pub folders: Vec<PathBuf>,
 }
 
-fn effort_rank(e: Effort) -> u8 {
-    match e {
-        Effort::Low => 0,
-        Effort::Medium => 1,
-        Effort::High => 2,
-    }
+/// Weakest first, as `Effort::ALL` lists them.
+fn effort_rank(e: Effort) -> usize {
+    Effort::ALL.iter().position(|x| *x == e).unwrap_or(usize::MAX)
 }
 
 impl Caps {
@@ -949,6 +946,13 @@ mod tests {
         assert!(caps.effort(Some(Effort::High), true).is_ok(), "the user's default");
         let plain = Caps { default_effort: None, ..caps.clone() };
         assert!(plain.effort(Some(Effort::High), true).is_err());
+        // Every effort a CLI takes has its place: none and minimal sit under
+        // low, xhigh, max and ultra over high.
+        assert!(caps.effort(Some(Effort::Off), true).is_ok());
+        assert!(caps.effort(Some(Effort::Minimal), true).is_ok());
+        for over in [Effort::Xhigh, Effort::Max, Effort::Ultra] {
+            assert!(caps.effort(Some(over), true).is_err(), "{over:?}");
+        }
         let w = dir.join("work");
         assert!(caps.folder(None, None, true).is_ok());
         assert!(caps.folder(Some(&w.display().to_string()), None, true).is_ok());
