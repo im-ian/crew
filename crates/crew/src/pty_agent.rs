@@ -44,7 +44,7 @@ pub fn spawn(
     let cwd = place.cwd;
     paths::create_cwd(&cwd)?;
 
-    let argv = cfg.spawn_cmd_with(fresh_session, roster);
+    let argv = crate::config::prompt_off_command_line(&cfg.id, &cfg.spawn_cmd_with(fresh_session, roster));
     let program = paths::resolve_program(&argv[0]);
     let mut builder = CommandBuilder::new(program.as_os_str());
     for arg in argv.iter().skip(1) {

@@ -842,6 +842,12 @@ pub fn cli_memory_path(agent_id: &str) -> PathBuf {
     home_dir().join("cli-memory").join(safe_agent_id(agent_id))
 }
 
+/// The system prompt a Claude bot's CLI reads at start
+/// (`config::prompt_off_command_line`).
+pub fn cli_prompt_path(agent_id: &str) -> PathBuf {
+    home_dir().join("cli-prompts").join(format!("{}.md", safe_agent_id(agent_id)))
+}
+
 /// `cli_memory_path` for the feedback lessons.
 pub fn cli_lessons_path(agent_id: &str) -> PathBuf {
     home_dir().join("cli-lessons").join(safe_agent_id(agent_id))

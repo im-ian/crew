@@ -9551,6 +9551,8 @@ fn remove_marked(
     // back moments after we unlink it.
     crate::transcript::drop_agent(id);
     crate::memory::remove(id);
+    // The system prompt its Claude CLI read, memory and all.
+    let _ = std::fs::remove_file(paths::cli_prompt_path(id));
     let _ = crate::pins::clear(id);
     let _ = crate::archive_drops::clear(id);
     let _ = crate::feedback::clear(id);
@@ -21415,10 +21417,13 @@ esac"#,
                         && fs::metadata(home.join("args")).ok().and_then(|m| m.modified().ok()) != before
                 });
                 wait_idle(&bot);
-                (
-                    fs::read_to_string(home.join("prompt")).unwrap(),
-                    fs::read_to_string(home.join("args")).unwrap(),
-                )
+                // Claude's instructions are in the file its argv names.
+                let mut args = fs::read_to_string(home.join("args")).unwrap();
+                if args.contains("--append-system-prompt-file") {
+                    args.push('\n');
+                    args.push_str(&fs::read_to_string(paths::cli_prompt_path(&bot)).unwrap());
+                }
+                (fs::read_to_string(home.join("prompt")).unwrap(), args)
             };
             const BLOCK: &str = "From the user's 👍/👎";
             let (prompt, args) = turn("one");
