@@ -1,3 +1,6 @@
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashSet};
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,13 +141,131 @@ fn matches_q(q: &str, fields: &[&str]) -> bool {
     fields.iter().any(|f| f.to_lowercase().contains(q))
 }
 
-/// Whether `search` would take a message for `query`, before the bot it is
-/// in and the cap are looked at: a caller that goes over every chat keeps
-/// only these rather than every row. The query is made ready once, not
-/// again for every row.
-pub fn message_hit(query: &str) -> impl Fn(&SearchMessage<'_>) -> bool {
-    let q = query.trim().to_lowercase();
-    move |m| !q.is_empty() && message_matches(&q, m)
+/// A message kept for `search`, its own copy of what it looks at.
+#[derive(Debug, Clone)]
+pub struct FoundMessage {
+    scope: String,
+    id: String,
+    from: String,
+    text: String,
+    ts: u64,
+    tool: bool,
+}
+
+impl FoundMessage {
+    pub fn as_message(&self) -> SearchMessage<'_> {
+        SearchMessage {
+            scope: &self.scope,
+            id: &self.id,
+            from: &self.from,
+            text: &self.text,
+            ts: self.ts,
+            tool: self.tool,
+        }
+    }
+}
+
+/// The messages `search` would show for a query, gathered while every
+/// chat's rows go by: of the ones a bot in the list wrote that match, only
+/// the newest `MAX_MESSAGES` of each kind, so a broad query holds a few
+/// hundred rows instead of a copy of every one that matches. Given to
+/// `search` in the order they came, they come out as every match would
+/// have: the same hits, in the same order.
+pub struct NewestHits<'b> {
+    q: String,
+    bots: HashSet<&'b str>,
+    said: BinaryHeap<Kept>,
+    tools: BinaryHeap<Kept>,
+    came: u64,
+}
+
+/// A message kept, ranked so the heap's top is the first to go: the oldest,
+/// and of those as old the one that came last, as `search`'s stable sort
+/// puts it last.
+struct Kept {
+    came: u64,
+    m: FoundMessage,
+}
+
+impl Kept {
+    fn rank(&self) -> (Reverse<u64>, u64) {
+        (Reverse(self.m.ts), self.came)
+    }
+}
+
+impl PartialEq for Kept {
+    fn eq(&self, other: &Self) -> bool {
+        self.rank() == other.rank()
+    }
+}
+
+impl Eq for Kept {}
+
+impl PartialOrd for Kept {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Kept {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.rank().cmp(&other.rank())
+    }
+}
+
+impl<'b> NewestHits<'b> {
+    /// For `query` over the chats of `bots`, the ones `search` is given.
+    /// The query is made ready once, not again for every row.
+    pub fn new(query: &str, bots: &[SearchBot<'b>]) -> Self {
+        Self {
+            q: query.trim().to_lowercase(),
+            bots: bots.iter().map(|b| b.id).collect(),
+            said: BinaryHeap::new(),
+            tools: BinaryHeap::new(),
+            came: 0,
+        }
+    }
+
+    /// `m`, copied when `search` would show it among what came so far.
+    pub fn offer(&mut self, m: &SearchMessage<'_>) {
+        // As `search` takes them: a chat of a bot in the list, a match.
+        if self.q.is_empty() || !self.bots.contains(m.scope) || !message_matches(&self.q, m) {
+            return;
+        }
+        let came = self.came;
+        self.came += 1;
+        let kept = if m.tool {
+            &mut self.tools
+        } else {
+            &mut self.said
+        };
+        if kept.len() >= MAX_MESSAGES {
+            // Older than every one kept, or as old and later: dropped.
+            if kept
+                .peek()
+                .is_some_and(|last| (Reverse(m.ts), came) > last.rank())
+            {
+                return;
+            }
+            kept.pop();
+        }
+        let m = FoundMessage {
+            scope: m.scope.to_string(),
+            id: m.id.to_string(),
+            from: m.from.to_string(),
+            text: m.text.to_string(),
+            ts: m.ts,
+            tool: m.tool,
+        };
+        kept.push(Kept { came, m });
+    }
+
+    /// The messages kept, in the order they came.
+    pub fn into_kept(self) -> Vec<FoundMessage> {
+        let mut kept: Vec<Kept> = self.said.into_iter().chain(self.tools).collect();
+        kept.sort_unstable_by_key(|k| k.came);
+        kept.into_iter().map(|k| k.m).collect()
+    }
 }
 
 fn message_matches(q: &str, m: &SearchMessage<'_>) -> bool {
@@ -301,6 +422,78 @@ mod tests {
             MAX_MESSAGES
         );
         assert!(hits.iter().any(|h| h.id == "alpha:m1"), "{}", hits.len());
+    }
+
+    /// Keeping only the newest hits of each kind while the rows go by gives
+    /// what keeping every hit gives: the same hits in the same order, over
+    /// more than a hundred hits of each kind, many of them as old as one
+    /// another within a chat and across chats, a chat of a bot not in the
+    /// list with the newest rows of all, and rows that do not match.
+    #[test]
+    fn the_newest_hits_are_what_every_hit_gives() {
+        let bots = [
+            SearchBot {
+                id: "alpha",
+                name: "Alpha",
+                role: None,
+            },
+            SearchBot {
+                id: "beta",
+                name: "",
+                role: None,
+            },
+        ];
+        let scopes = ["alpha", "beta", "gone"];
+        let ids: Vec<String> = (0..1200).map(|i| format!("m{i}")).collect();
+        let messages: Vec<SearchMessage<'_>> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| {
+                let scope = scopes[i % 3];
+                SearchMessage {
+                    scope,
+                    id,
+                    from: if i % 5 < 2 { "Bash" } else { "user" },
+                    text: match i % 7 {
+                        0 => "nothing to see",
+                        1 => "the Needle\nis here",
+                        _ => "a needle",
+                    },
+                    // Few times, so many hits share one; the bot not in the
+                    // list has the newest.
+                    ts: if scope == "gone" {
+                        1_000 + i as u64
+                    } else {
+                        (i as u64 * 7919) % 53
+                    },
+                    tool: i % 5 < 2,
+                }
+            })
+            .collect();
+        for query in [" NEEDLE ", "bash", "nothing", "", "nope-xyz"] {
+            let every = search(query, &bots, &[], &messages);
+            let mut newest = NewestHits::new(query, &bots);
+            for m in &messages {
+                newest.offer(m);
+            }
+            let kept = newest.into_kept();
+            assert!(
+                kept.len() <= 2 * MAX_MESSAGES,
+                "{query}: {} kept",
+                kept.len()
+            );
+            let kept: Vec<_> = kept.iter().map(FoundMessage::as_message).collect();
+            assert_eq!(search(query, &bots, &[], &kept), every, "{query}");
+        }
+        let every = search("needle", &bots, &[], &messages);
+        for kind in ["message", "tool"] {
+            assert_eq!(
+                every.iter().filter(|h| h.kind == kind).count(),
+                MAX_MESSAGES,
+                "{kind}"
+            );
+        }
+        assert!(every.iter().all(|h| h.bot != "gone"));
     }
 
     #[test]

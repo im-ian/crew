@@ -247,7 +247,7 @@ struct Stamp { len: u64, mtime: SystemTime, ino: u64 } // Whole 저장은 rename
 
 ### 대량 읽기
 
-- `all_messages`(검색)와 `storage::report`는 `for_each_message(|key, &ChatMessage|)`로 바꿨다. 키 목록을 먼저 떠 두고 대화마다 잠금을 따로 잡는다. `Loaded`는 chats 아래서 줄을 넘기고, `Parked`는 DISK 아래서 `settle`로 연 파일을 DISK를 놓은 뒤 한 줄씩 읽어 넘긴다. 파일 크기만 한 버퍼는 없다. 한 대화를 넘기는 동안 다른 대화의 쓰기는 기다리지 않는다. 검색은 콜백 안에서 `search::message_hit(query)`가 돌려준 판정(`search`와 같은 `matches_q`, 질의는 한 번만 소문자로)으로 걸러 적중만 복사한다(`search_corpus`가 모든 줄을 한 슬라이스로 모으면 힙이 잠깐 되살아난다).
+- `all_messages`(검색)와 `storage::report`는 `for_each_message(|key, &ChatMessage|)`로 바꿨다. 키 목록을 먼저 떠 두고 대화마다 잠금을 따로 잡는다. `Loaded`는 chats 아래서 줄을 넘기고, `Parked`는 DISK 아래서 `settle`로 연 파일을 DISK를 놓은 뒤 한 줄씩 읽어 넘긴다. 파일 크기만 한 버퍼는 없다. 한 대화를 넘기는 동안 다른 대화의 쓰기는 기다리지 않는다. 검색은 콜백 안에서 `search::NewestHits`에 줄을 넘긴다. `search`와 같은 판정(목록에 있는 봇의 대화, `message_matches`, 질의는 한 번만 소문자로)으로 거르고, 종류(말·도구 카드)마다 가장 새 100개만 힙에 남긴다. 같은 시각이면 먼저 온 줄을 남겨 `search`의 안정 정렬과 같은 것을 고른다. 남은 줄은 온 순서대로 `search`에 넘겨 결과와 순서가 전과 같다(`search_corpus`가 모든 줄을 한 슬라이스로 모으면 힙이 잠깐 되살아나고, 맞는 줄을 모두 복사해도 넓은 질의에서는 수십 MB다).
 - 저장 카드(`storage.rs`)는 `unread`에 `Queued` 전달 상태의 카드를 센다. 내린 대화에도 그런 카드가 있을 수 있어서 `for_each_message`를 쓴다. 직렬화한 줄에 `uploads/`가 있는 줄만 모은다(`Names::find`가 찾는 접두와 같다). 홈 아래 레코드를 훑을 때 채팅 파일은 `for_each_stored_line`으로 한 줄씩 본다. 이름은 한 줄의 JSON 문자열 안에 있으니 줄마다 찾아도 결과가 같다.
 - `ask_images`의 `open_paths`는 `Loaded`의 줄만 메모리에서 본다(`for_each_loaded_message`). `Parked`는 `Pending` 카드가 없으니 파일을 읽지 않는다. 카드를 넣으려면 먼저 올라온다. 디스크 훑기는 파일 이름에서 키를 먼저 구해 맵에 있는(`Loaded`·`Parked`, `held_keys`) 키는 읽지 않는다. **디스크 훑기는 메모리에 없는 키(보관한 그룹)를 위해 남긴다.** 디스크 훑기도 `for_each_stored_line`으로 한 줄씩 읽고, `/asks/`가 있는 줄만 `row_of`로 파싱한다(전에는 파일 전체를 읽고 lossy UTF-8 사본을 하나 더 만들었다).
 - `List|Subscribe`는 `messages()`를 그대로 쓴다. 1단계 뒤에는 `with_rows`라 내린 파일을 올리지 않고 읽는다.
@@ -298,7 +298,7 @@ struct Stamp { len: u64, mtime: SystemTime, ino: u64 } // Whole 저장은 rename
 - 큰 대화 7개를 연 뒤 allocated가 10~11 MB 적다. 다시 읽을 때 줄 `Vec`과 `starts`를 `Parked.rows`만큼 미리 잡으니 두 배씩 늘리다 남는 자리가 없다.
 - 한 바퀴 뒤, 검색 뒤, 다시 내린 뒤의 footprint는 같은 바이너리끼리도 최대 110 MB 흔들린다. 재는 동안 시스템이 메모리에 쫓겨 페이지를 압축했다(`vmmap` SWAPPED 최대 130 MB). 이 세 줄의 allocated는 두 바이너리 모두 34.7 MB다. footprint 차이는 이 변경 때문이 아니다.
 - 검색의 읽는 비용은 맞는 줄이 없는 검색으로 따로 쟀다(모든 파일을 끝까지 읽는다). 한 바퀴 뒤와 비교해 main은 +3, +14 MB였다(`Malloc Large (empty)` +0, +14 MB). 5b는 0, +1 MB였다(`Malloc Large (empty)` 그대로).
-- "작업"은 191k 줄 중 10,251줄(JSON 22 MB)에 맞는다. `search_corpus`가 맞은 줄을 모두 복제해 둔 뒤에야 종류별 100개로 자른다. 그래서 두 검색을 합친 증가는 main +23, +27 MB, 5b +23, +31 MB로 같다. 이 몫은 5b가 줄이는 것이 아니다. 읽으면서 종류별로 가장 새 100개만 남기면 사라진다(따로 고칠 것).
+- "작업"은 191k 줄 중 10,251줄(JSON 22 MB)에 맞는다. 이 측정 때 `search_corpus`는 맞은 줄을 모두 복제해 둔 뒤에야 종류별 100개로 잘랐다. 그래서 두 검색을 합친 증가는 main +23, +27 MB, 5b +23, +31 MB로 같다. 이 몫은 5b가 줄이는 것이 아니다. 이제는 읽으면서 종류별로 가장 새 100개만 남긴다(`NewestHits`, 위 "대량 읽기"). 결과가 전과 같은지는 `the_newest_hits_are_what_every_hit_gives`(search.rs)와 `a_search_keeping_the_newest_hits_finds_what_keeping_every_hit_did`(daemon.rs)가 종류마다 100개가 넘는 적중으로 본다.
 
 ## 바뀐 줄부터 저장 (#580, main에 있음)
 

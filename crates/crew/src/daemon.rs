@@ -5439,10 +5439,13 @@ fn last_status() -> &'static Mutex<HashMap<String, AgentStatus>> {
     LAST.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn search_corpus(query: &str) -> Vec<crate::search::SearchHit> {
-    let roster = roster_vec();
-    // Teammates' bots on other PCs are in the list too, so their chats count.
-    let remote = crate::remote::agent_infos();
+/// What a search looks through besides the chats: the bots, whose chats
+/// count, and their routines. Teammates' bots on other PCs are in the list
+/// too, so their chats count.
+fn search_lists<'a>(
+    roster: &'a [AgentConfig],
+    remote: &'a [AgentInfo],
+) -> (Vec<crate::search::SearchBot<'a>>, Vec<crate::search::SearchRoutine<'a>>) {
     let bots: Vec<_> = roster
         .iter()
         .map(|a| crate::search::SearchBot {
@@ -5467,26 +5470,32 @@ fn search_corpus(query: &str) -> Vec<crate::search::SearchHit> {
             })
         })
         .collect();
-    fn as_found<'a>(scope: &'a str, m: &'a ChatMessage) -> crate::search::SearchMessage<'a> {
-        crate::search::SearchMessage {
-            scope,
-            id: m.id.as_str(),
-            from: m.from.as_str(),
-            text: m.text.as_str(),
-            ts: m.ts,
-            tool: m.kind == Some(crate::protocol::MessageKind::Tool),
-        }
+    (bots, routines)
+}
+
+/// A chat's row as a search looks at it.
+fn as_found<'a>(scope: &'a str, m: &'a ChatMessage) -> crate::search::SearchMessage<'a> {
+    crate::search::SearchMessage {
+        scope,
+        id: m.id.as_str(),
+        from: m.from.as_str(),
+        text: m.text.as_str(),
+        ts: m.ts,
+        tool: m.kind == Some(crate::protocol::MessageKind::Tool),
     }
-    // Only the rows that match are kept: a parked chat is read from its
-    // file, and a copy of every row would bring them all back at once.
-    let hit = crate::search::message_hit(query);
-    let mut stored: Vec<(String, ChatMessage)> = Vec::new();
-    crate::transcript::for_each_message(|scope, m| {
-        if hit(&as_found(scope, m)) {
-            stored.push((scope.to_string(), m.clone()));
-        }
-    });
-    let messages: Vec<_> = stored.iter().map(|(scope, m)| as_found(scope, m)).collect();
+}
+
+fn search_corpus(query: &str) -> Vec<crate::search::SearchHit> {
+    let roster = roster_vec();
+    let remote = crate::remote::agent_infos();
+    let (bots, routines) = search_lists(&roster, &remote);
+    // Only the rows the search shows are kept, the newest of each kind, as
+    // they go by: a parked chat is read from its file, a copy of every row
+    // would bring them all back at once, and a broad word matches thousands.
+    let mut newest = crate::search::NewestHits::new(query, &bots);
+    crate::transcript::for_each_message(|scope, m| newest.offer(&as_found(scope, m)));
+    let kept = newest.into_kept();
+    let messages: Vec<_> = kept.iter().map(crate::search::FoundMessage::as_message).collect();
     crate::search::search(query, &bots, &routines, &messages)
 }
 
@@ -13337,6 +13346,84 @@ esac; done ;; esac"#
             );
             assert!(crate::transcript::is_parked(&bot), "search read the chat in");
             remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// `search_corpus` as it was: every matching row copied, then cut to the
+    /// newest of each kind.
+    fn search_keeping_every_hit(query: &str) -> Vec<crate::search::SearchHit> {
+        let roster = roster_vec();
+        let remote = crate::remote::agent_infos();
+        let (bots, routines) = search_lists(&roster, &remote);
+        let q = query.trim().to_lowercase();
+        let mut stored: Vec<(String, ChatMessage)> = Vec::new();
+        crate::transcript::for_each_message(|scope, m| {
+            if m.text.to_lowercase().contains(&q) || m.from.to_lowercase().contains(&q) {
+                stored.push((scope.to_string(), m.clone()));
+            }
+        });
+        let messages: Vec<_> = stored.iter().map(|(scope, m)| as_found(scope, m)).collect();
+        crate::search::search(query, &bots, &routines, &messages)
+    }
+
+    /// A search keeps only the newest hits of each kind as it reads, and
+    /// finds what it found when it kept every hit: the same hits in the same
+    /// order, over two bots' chats with more than a hundred hits of each
+    /// kind between them, one chat parked, twelve rows at a time as old as
+    /// one another, and a chat of no bot in the list with the newest rows.
+    #[test]
+    fn a_search_keeping_the_newest_hits_finds_what_keeping_every_hit_did() {
+        paths::testing::with_home("search-newest", || {
+            const WORD: &str = "청록고래";
+            let (one, two, stray) = (test_id("newestone"), test_id("newesttwo"), test_id("neweststray"));
+            // Written straight to the files, for their times: the two bots'
+            // chats never share one, so the hits do not hang on the order
+            // the chats are gone over in.
+            let write = |key: &str, ts: &dyn Fn(usize) -> u64| {
+                let mut out = String::new();
+                for i in 0..480 {
+                    let (from, text, kind) = match i % 4 {
+                        0 => ("user", format!("{WORD} {i}번"), None),
+                        1 => ("Bash", format!("grep {WORD} {i}"), Some("tool")),
+                        2 => ("user", format!("다른 말 {i}"), None),
+                        _ => ("Read", format!("다른 도구 {i}"), Some("tool")),
+                    };
+                    let role = if kind.is_some() { "system" } else { "user" };
+                    let row = serde_json::json!({
+                        "id": format!("{key}-{i}"), "role": role, "from": from,
+                        "text": text, "ts": ts(i), "kind": kind,
+                    });
+                    out.push_str(&row.to_string());
+                    out.push('\n');
+                }
+                let path = paths::transcript_path(key);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(&path, out).unwrap();
+            };
+            // A bot added starts on a chat of its own: added first.
+            fake_bot(&one, "");
+            fake_bot(&two, "");
+            // Twelve rows at a time share one: three hits of each kind, a
+            // tool card before a message among them.
+            write(&one, &|i| 10_000 + 2 * (i / 12) as u64);
+            write(&two, &|i| 10_001 + 2 * (i / 12) as u64);
+            write(&stray, &|i| 50_000 + i as u64);
+            for key in [&one, &two, &stray] {
+                crate::transcript::load_agent(key);
+            }
+            park_when_idle(&one);
+
+            let hits = search_corpus(WORD);
+            assert_eq!(hits, search_keeping_every_hit(WORD));
+            for kind in ["message", "tool"] {
+                assert_eq!(hits.iter().filter(|h| h.kind == kind).count(), 100, "{kind}");
+            }
+            assert!(hits.iter().any(|h| h.bot == one) && hits.iter().any(|h| h.bot == two));
+            assert!(hits.iter().all(|h| h.bot != stray));
+            assert!(crate::transcript::is_parked(&one), "search read the chat in");
+            crate::transcript::drop_agent(&stray);
+            remove_agent(&one).unwrap();
+            remove_agent(&two).unwrap();
         });
     }
 
