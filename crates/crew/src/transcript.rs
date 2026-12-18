@@ -520,7 +520,7 @@ impl Stored {
                 let file = tests::reads_as(path, file);
                 let lines = RowStream::new(Box::new(BufReader::with_capacity(READ_BUF, file)) as Box<dyn BufRead>);
                 if redo_left {
-                    eprintln!("[crew] {}: a .redo is still beside it; read with saves held off", path.display());
+                    let _ = say_redo_left(path);
                     Stored { lines, hint, _pin: None, _held: Some(held) }
                 } else {
                     Stored { lines, hint, _pin: Some(Pin::new(&held, path)), _held: None }
@@ -556,11 +556,36 @@ impl Iterator for Stored {
     }
 }
 
+/// A look found a `.redo` still beside `path` and reads it with saves held
+/// off (`Stored::of`). Said once a minute at most for each file: a search
+/// looks at every chat, and would say it every time. Whether it was said.
+fn say_redo_left(path: &Path) -> bool {
+    const EVERY: Duration = Duration::from_secs(60);
+    static SAID: OnceLock<Mutex<HashMap<PathBuf, Instant>>> = OnceLock::new();
+    let now = Instant::now();
+    {
+        let mut said = SAID.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+        if said.get(path).is_some_and(|at| now.duration_since(*at) < EVERY) {
+            return false;
+        }
+        said.retain(|_, at| now.duration_since(*at) < EVERY);
+        said.insert(path.to_path_buf(), now);
+    }
+    eprintln!("[crew] {}: a .redo is still beside it; read with saves held off", path.display());
+    true
+}
+
 /// `f` over each line of a chat file, with its newline when it has one, as
 /// the writer leaves it between saves: opened with the writer held off
 /// (`settle`), then read a line at a time from the open file, which no save
 /// writes in place meanwhile (`Stored`). For a pass that looks for words in
 /// the lines and needs no rows.
+///
+/// `f` may run with `DISK` held: when a `.redo` stays beside the file (its
+/// removal failed), the read holds the writer off to its end instead of
+/// pinning the file. So `f` must not save or read a chat file itself, not
+/// `flush`, not `for_each_stored_line`, not a look at a parked chat: `DISK`
+/// is not reentrant, and that would wait forever (debug builds panic).
 pub fn for_each_stored_line(path: &Path, mut f: impl FnMut(&[u8])) -> std::io::Result<()> {
     let held = disk();
     let settled = settle(&held, path)?;
@@ -2260,6 +2285,12 @@ pub fn close_pending_choices(agent: &str) -> Vec<String> {
 /// parked. A chat not held (a bot put away with its group) is not gone over.
 /// For a pass over everything that keeps little of it: collecting every row
 /// would bring every parked chat back into memory at once.
+///
+/// `f` runs under the chats lock for a loaded chat, and may run with `DISK`
+/// held for a parked one whose `.redo` stays beside its file (`Stored`). So
+/// `f` must not reach the transcripts again: not `flush`, not
+/// `for_each_stored_line`, not a look or a change at any chat. Neither lock
+/// is reentrant, and that would wait forever (debug builds panic).
 pub fn for_each_message(f: impl FnMut(&str, &ChatMessage)) {
     store::for_each_message(f);
 }
@@ -6074,6 +6105,17 @@ mod tests {
             assert_eq!(back[28].text, "되살린 줄");
             drop_agent(&key);
         });
+    }
+
+    /// A `.redo` stuck beside a file is said once a minute at most for that
+    /// file, however many looks find it.
+    #[test]
+    fn a_stuck_redo_is_said_once_a_minute_for_each_file() {
+        let (one, other) = (PathBuf::from(unique("/said/one")), PathBuf::from(unique("/said/other")));
+        assert!(say_redo_left(&one));
+        assert!(!say_redo_left(&one));
+        assert!(!say_redo_left(&one));
+        assert!(say_redo_left(&other));
     }
 
     /// A look that cannot read its file to the end, or whose caller panics

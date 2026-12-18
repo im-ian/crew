@@ -268,7 +268,7 @@ struct Stamp { len: u64, mtime: SystemTime, ino: u64 } // Whole 저장은 rename
 - `settle`은 `Body::File { file, redo_left }` 또는 `Body::Unsaved(bytes)`를 돌려준다. `Unsaved`는 끝내지 못한 저장(`Recovery::Pending`)뿐이다. 끝내지도 넘기지도 못한 저장(`Recovery::Failed`)은 읽기 오류다.
 - 다시 읽기(`read_held`)는 DISK를 쥔 채 끝까지 읽는다. 줄 `Vec`과 `starts`는 `Parked.rows`만큼 미리 잡는다.
 - 들여다보기(`look` → `Stored`)와 `for_each_stored_line`: DISK 아래서 `settle`하고, 경로를 `READING`에 올린 뒤(`Pin`, 경로별 참조 수) DISK를 놓고 열린 fd를 읽는다. `Pin`은 drop할 때 내려온다. 읽다가 오류가 나도, `f`가 panic해도 풀린다. `Stored`의 필드는 파일, 고정, DISK 순으로 놓인다.
-- `settle` 뒤에도 `.redo`가 남아 있으면(지우기 실패) 그 읽기는 고정하지 않고 DISK를 끝까지 쥔다. 다음 읽기의 `recover_tail`이 같은 저장을 제자리에서 다시 끝낼 것이기 때문이다. 드문 경우라 DISK를 쥐는 비용을 받아들인다.
+- `settle` 뒤에도 `.redo`가 남아 있으면(지우기 실패) 그 읽기는 고정하지 않고 DISK를 끝까지 쥔다. 다음 읽기의 `recover_tail`이 같은 저장을 제자리에서 다시 끝낼 것이기 때문이다. 드문 경우라 DISK를 쥐는 비용을 받아들인다. 그래서 `for_each_message`·`for_each_stored_line`의 `f`는 DISK 아래서 돌 수 있고, 그 안에서 `flush`·`for_each_stored_line`·들여다보기를 부르면 안 된다(두 함수의 문서 주석). 이 경우의 로그는 검색마다 남지 않게 파일마다 1분에 한 번만 남긴다.
 - `with_rows`는 다 읽은 뒤 DISK·고정을 놓고 `f`를 부른다. `for_each_message`는 줄마다 `f`를 부른다(`.redo`가 남은 경우만 DISK 아래).
 - `read_stored`는 `for_each_stored_line(path, FnMut(&[u8]))`이 됐다. 줄은 개행을 붙인 채 넘긴다.
 

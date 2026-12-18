@@ -530,6 +530,9 @@ pub(super) fn with_rows<R>(key: &str, f: impl FnOnce(&[ChatMessage]) -> R) -> R 
 /// one's read from its file a row at a time, with no lock held (`DISK`
 /// only while a `.redo` stays beside it, `Stored`), and left parked. A key
 /// not in the map (a bot put away with its group) is not gone over.
+///
+/// Since `f` may run under either lock, it must not call `flush` or
+/// `for_each_stored_line`, or reach the store: neither is reentrant.
 pub(super) fn for_each_message(mut f: impl FnMut(&str, &ChatMessage)) {
     let _inside = Inside::enter();
     let keys: Vec<String> = chats().keys().cloned().collect();
