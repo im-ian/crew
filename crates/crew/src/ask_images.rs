@@ -534,6 +534,9 @@ pub fn fill(card: &mut ChoiceCard, asks: &[AskQuestion]) -> anyhow::Result<()> {
     res
 }
 
+/// What every path to a card's picture holds (`asks_dir`).
+const ASKS: &[u8] = b"/asks/";
+
 /// The pictures of every card still waiting, in chats in memory and on disk.
 pub(crate) fn open_paths() -> std::collections::HashSet<PathBuf> {
     let mut open = std::collections::HashSet::new();
@@ -568,19 +571,15 @@ pub(crate) fn open_paths() -> std::collections::HashSet<PathBuf> {
             if held.contains(&key) {
                 continue;
             }
-            let Ok(text) = crate::transcript::read_stored(&path).map(|b| String::from_utf8_lossy(&b).into_owned()) else {
-                continue;
-            };
-            if !text.contains("/asks/") {
-                continue;
-            }
-            for line in text.lines() {
-                if let Ok(m) = serde_json::from_str::<crate::protocol::ChatMessage>(line) {
-                    if let Some(card) = &m.choice {
-                        add(card);
-                    }
+            // A line at a time: only a line that names a card's picture is read as a row.
+            let _ = crate::transcript::for_each_stored_line(&path, |line| {
+                if !line.windows(ASKS.len()).any(|w| w == ASKS) {
+                    return;
                 }
-            }
+                if let Some(card) = crate::transcript::row_of(line).and_then(|m| m.choice) {
+                    add(&card);
+                }
+            });
         }
     }
     open
@@ -611,6 +610,44 @@ mod tests {
         0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0, 0, 1, 0, 0, 0, 2,
         8, 6, 0, 0, 0,
     ];
+
+    /// The file of a bot put away with its group is read a line at a time
+    /// for the pictures of its cards still waiting: one past a line longer
+    /// than a read takes in at once is found, and an answered card's, a line
+    /// that is not a row and one cut short are not.
+    #[test]
+    fn an_archived_bots_waiting_card_images_are_found_line_by_line() {
+        crate::paths::testing::with_home("asks-lines", || {
+            let key = format!(
+                "asks-lines-{}",
+                std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+            );
+            let waiting = asks_dir().join("c1/1.png");
+            let answered = asks_dir().join("c2/1.png");
+            let card = |id: &str, state: &str, image: &Path| {
+                serde_json::json!({
+                    "id": id, "role": "assistant", "from": key, "text": "", "ts": 1,
+                    "choice": {
+                        "id": id, "state": state,
+                        "questions": [{ "question": "q", "options": [], "images": [{ "path": image.display().to_string() }] }],
+                    },
+                })
+            };
+            let long = serde_json::json!({ "id": "m", "role": "user", "from": "user", "text": "긴 줄 ".repeat(30_000), "ts": 0 });
+            let file = format!(
+                "{long}\n{}\nnot a row /asks/ c9\n{}\n{{\"id\":\"c3\",\"choice\":{{\"id\":\"c3\",\"questions\":[{{\"question\":\"q\",\"images\":[{{\"path\":\"/x/asks/c3/1.png\"",
+                card("c1", "pending", &waiting),
+                card("c2", "answered", &answered),
+            );
+            fs::create_dir_all(crate::paths::transcripts_dir()).unwrap();
+            fs::write(crate::paths::transcript_path(&key), file).unwrap();
+
+            let open = open_paths();
+            assert!(open.contains(&waiting), "the waiting card's picture was not found");
+            assert!(!open.contains(&answered));
+            assert!(!open.iter().any(|p| p.ends_with("c3/1.png")));
+        });
+    }
 
     #[test]
     fn tells_pictures_by_their_bytes() {

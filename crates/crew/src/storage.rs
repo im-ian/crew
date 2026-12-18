@@ -250,19 +250,22 @@ fn report_at(
             names.find(&text, &mut waiting);
         }
     }
+    let chats = crate::paths::transcripts_dir();
     for path in records(home) {
-        // A chat's file is changed in place: read it with the writer held off.
-        let read = if path.starts_with(crate::paths::transcripts_dir()) {
-            crate::transcript::read_stored(&path)
-        } else {
-            fs::read(&path)
+        let waits = path == home.join(HELD_SENDS) || path.starts_with(home.join(WAITS));
+        let mut find = |text: &[u8]| {
+            names.find(text, &mut used);
+            if waits {
+                names.find(text, &mut waiting);
+            }
         };
-        let Ok(text) = read else {
-            continue;
-        };
-        names.find(&text, &mut used);
-        if path == home.join(HELD_SENDS) || path.starts_with(home.join(WAITS)) {
-            names.find(&text, &mut waiting);
+        if path.starts_with(&chats) {
+            // A chat's file is changed in place, and may be tens of MB: read
+            // a line at a time, as the writer leaves it. A name sits inside
+            // one line's JSON string, so it is found in its line.
+            let _ = crate::transcript::for_each_stored_line(&path, &mut find);
+        } else if let Ok(text) = fs::read(&path) {
+            find(&text);
         }
     }
 
@@ -503,6 +506,45 @@ mod tests {
             let after = report(None, None).unwrap();
             assert_eq!(after.cards[1].locked_files, 1, "the parked chat's card was not read");
             assert!(crate::transcript::is_parked(&key), "the report read the chat in");
+            crate::transcript::drop_agent(&key);
+        });
+    }
+
+    /// Chat files are read for names a line at a time: an upload named in a
+    /// parked chat, past a line longer than a read takes in at once, and one
+    /// named in the file of a bot put away with its group, after a line that
+    /// is cut short, are both found, and the parked chat stays parked.
+    #[test]
+    fn the_report_finds_an_upload_named_in_a_parked_chat_line_by_line() {
+        crate::paths::testing::with_home("storage-lines", || {
+            let home = crate::paths::home_dir();
+            let parked = put(&home, &format!("{STAMP}-image_png"), 10, 40);
+            let away = put(&home, &format!("{STAMP}-2-image_png"), 20, 40);
+            let unused = put(&home, &format!("{STAMP}-3-image_png"), 30, 40);
+            let key = format!(
+                "storage-lines-{}",
+                SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+            );
+            crate::transcript::push_notice(&key, "bot", &"긴 줄 ".repeat(30_000), None);
+            crate::transcript::push_notice(&key, "bot", &format!("![a]({}) 봐요", parked.display()), None);
+            crate::transcript::flush();
+            assert_eq!(crate::transcript::park(&key, Duration::ZERO), Ok(()));
+            let line = |text: String| serde_json::json!({ "id": "m", "role": "user", "from": "user", "text": text, "ts": 0 });
+            fs::write(
+                crate::paths::transcript_path(&format!("{key}-away")),
+                format!(
+                    "{}\n{{\"id\":\"cut\",\"te\n{}\n",
+                    line("긴 줄 ".repeat(30_000)),
+                    line(format!("[b]({})", away.display()))
+                ),
+            )
+            .unwrap();
+
+            let after = report_at(&home, &[], &BTreeSet::new(), &HashSet::new(), None, None, now());
+            let images = &after.cards[0];
+            assert_eq!((images.used_files, images.unused_files), (2, 1));
+            assert!(crate::transcript::is_parked(&key), "the report read the chat in");
+            assert!(unused.exists());
             crate::transcript::drop_agent(&key);
         });
     }
