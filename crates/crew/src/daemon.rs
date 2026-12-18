@@ -642,13 +642,18 @@ fn closing_error(id: &str) -> anyhow::Error {
 struct Closing(String);
 
 impl Closing {
-    fn mark(id: &str) -> Closing {
+    /// None when a removal of `id` is under way already: one at a time, so
+    /// two do not both keep (and clear) its chat, and the first to end does
+    /// not take the mark from the other.
+    fn mark(id: &str) -> Option<Closing> {
         let _inbox = inbox().lock().unwrap_or_else(|e| e.into_inner());
-        if let Ok(mut set) = closing().lock() {
-            set.insert(id.to_string());
-        }
-        Closing(id.to_string())
+        let mut set = closing().lock().unwrap_or_else(|e| e.into_inner());
+        set.insert(id.to_string()).then(|| Closing(id.to_string()))
     }
+}
+
+fn already_closing(id: &str) -> anyhow::Error {
+    anyhow::anyhow!("{id} is being removed already")
 }
 
 impl Drop for Closing {
@@ -4560,13 +4565,24 @@ impl Drop for Starting {
     }
 }
 
-/// None while another start is under way on `agent`.
+/// None while another start is under way on `agent`, or it is being
+/// removed: a removal that looks after the mark sees this start
+/// (`subs::busy`), and one marked first starts nothing.
 fn claim_start(agent: &str) -> Option<Starting> {
     let mut board = serial_board().lock().ok()?;
+    if is_closing(agent) {
+        return None;
+    }
     board
         .starting
         .insert(agent.to_string())
         .then(|| Starting(agent.to_string()))
+}
+
+fn is_starting(agent: &str) -> bool {
+    serial_board()
+        .lock()
+        .is_ok_and(|board| board.starting.contains(agent))
 }
 
 fn serial_epoch(agent: &str) -> u64 {
@@ -6902,7 +6918,10 @@ fn spawn_routine_ticker() {
         .spawn(|| loop {
             tick_routines();
             tick_held();
-            subs::tick();
+            // Its own fault stops neither routines nor held lines.
+            if std::panic::catch_unwind(subs::tick).is_err() {
+                eprintln!("[crew] sub bot tick failed");
+            }
             std::thread::sleep(Duration::from_secs(15));
             if EVENTS.get().is_none() {
                 return;
@@ -9350,12 +9369,19 @@ fn insert_spawned_agent(mut cfg: AgentConfig) -> anyhow::Result<()> {
 }
 
 fn remove_agent(id: &str) -> anyhow::Result<()> {
-    remove_agent_as(id, subs::Why::User)
+    let closing = Closing::mark(id).ok_or_else(|| already_closing(id))?;
+    remove_marked(&closing, subs::Why::User, None)
 }
 
-/// `why` is what a sub bot's kept chat says of its going.
-fn remove_agent_as(id: &str, why: subs::Why) -> anyhow::Result<()> {
-    let _closing = Closing::mark(id);
+/// Removes the bot `closing` marks. `why` is what a sub bot's kept chat says
+/// of its going, and `sub` its line as the caller read it (a removal Crew
+/// starts keeps the chat even when `perms.json` cannot be read now).
+fn remove_marked(
+    closing: &Closing,
+    why: subs::Why,
+    sub: Option<crate::perms::Sub>,
+) -> anyhow::Result<()> {
+    let id = closing.0.as_str();
     if !agents().lock().expect("agents mutex").contains_key(id) {
         anyhow::bail!("unknown agent {id}");
     }
@@ -9363,7 +9389,7 @@ fn remove_agent_as(id: &str, why: subs::Why) -> anyhow::Result<()> {
     let audience = subs::roster_audience(id);
     // A sub bot's chat is kept first when its maker keeps them. One that
     // cannot be kept stops the removal here, with nothing gone.
-    let kept = subs::keep_chat(id, why)?;
+    let kept = subs::keep_chat(id, why, sub)?;
     let session = {
         let mut map = agents().lock().expect("agents mutex");
         map.remove(id)
@@ -9450,6 +9476,10 @@ fn archive_group(group_id: &str, stop: bool, slot: Option<usize>) -> anyhow::Res
             .filter_map(|id| held.get(id).cloned())
             .collect()
     };
+    // One being removed is having its chat kept and cleared.
+    if let Some(gone) = cfgs.iter().find(|c| is_closing(&c.id)) {
+        return Err(already_closing(&gone.id));
+    }
     // A router's representative speaks for this PC: archiving it would leave
     // teammates talking to a bot that is gone.
     if let Some(rep) = cfgs.iter().find(|c| crate::remote::is_rep(&c.id)) {
@@ -9996,6 +10026,10 @@ fn run_routine(target: &str, key: &str) -> anyhow::Result<()> {
 }
 
 fn reset_agent(id: &str, drop_routines: bool) -> anyhow::Result<String> {
+    // Its chat is being kept and cleared by the removal.
+    if is_closing(id) {
+        return Err(already_closing(id));
+    }
     let old = {
         let map = agents().lock().expect("agents mutex");
         map.get(id)
@@ -10029,8 +10063,7 @@ fn reset_agent(id: &str, drop_routines: bool) -> anyhow::Result<String> {
     }
 
     let stamp = paths::utc_timestamp();
-    let dir = paths::archive_agent_dir(id, &stamp);
-    fs::create_dir_all(&dir)?;
+    let dir = paths::new_archive_dir(id, &stamp)?;
     fs::write(dir.join("pane.txt"), pane)?;
     crate::transcript::archive_and_clear(id, &dir)?;
     let meta = serde_json::json!({

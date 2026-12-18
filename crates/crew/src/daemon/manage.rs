@@ -541,15 +541,21 @@ pub(super) fn execute(me: &str, req: Request, approved: bool) -> Vec<Event> {
         Request::RemoveAgent { id } => {
             // Marked before it is looked at: nothing is queued for it from
             // then, so idle stays idle until it is gone.
-            let _closing = Closing::mark(&id);
+            let Some(closing) = Closing::mark(&id) else {
+                return error(already_closing(&id).to_string());
+            };
             if let Err(why) = idle_enough(&id, ko()) {
+                drop(closing);
+                // A start refused while it was marked starts now.
+                pump_inbox_inner(&id);
                 return error(why);
             }
-            let why = match perms::sub_of(&perms::load(), &id) {
+            let sub = perms::sub_of(&perms::load(), &id).cloned();
+            let why = match &sub {
                 Some(sub) if sub.made_by == me => subs::Why::Lead,
                 _ => subs::Why::Bot,
             };
-            match remove_agent_as(&id, why) {
+            match remove_marked(&closing, why, sub) {
                 Ok(()) => vec![Event::Ok, snapshot_event()],
                 Err(err) => error(err.to_string()),
             }
@@ -1789,13 +1795,16 @@ mod tests {
             let (a, b) = (test_id("a"), test_id("b"));
             fake_bot(&a, "");
             fake_bot(&b, "");
-            let mark = Closing::mark(&b);
+            let mark = Closing::mark(&b).unwrap();
+            assert!(Closing::mark(&b).is_none(), "one removal at a time");
+            assert!(remove_agent(&b).unwrap_err().to_string().contains("already"));
             let err = tell_with(&a, &b, "hi", false).unwrap_err();
             assert!(err.to_string().contains("being removed"), "{err}");
             assert!(tell_fyi(&a, &b, "hi").is_err());
             let mut then = VecDeque::new();
             assert!(enqueue_delivery(&b, "x", true, None, false, TurnOrigin::user(), &mut then).is_err());
             assert!(submit_delivery(&b, "x", true, None, TurnOrigin::user()).is_err(), "started instead");
+            assert!(claim_start(&b).is_none(), "no turn starts either");
             drop(mark);
             assert!(tell_fyi(&a, &b, "hi").is_ok());
             remove_agent(&a).unwrap();

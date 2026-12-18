@@ -92,7 +92,7 @@ pub(super) fn due_at(sub: &Sub, active_at: u64) -> (u64, Why) {
         .saturating_add(u64::from(sub.idle_min) * 60_000);
     // A line with no time (none is written so) has no day's end.
     if sub.made_at > 0 && sub.made_at.saturating_add(LIFETIME_MS) <= idle {
-        return (sub.made_at + LIFETIME_MS, Why::Lifetime);
+        return (sub.made_at.saturating_add(LIFETIME_MS), Why::Lifetime);
     }
     (idle, Why::Idle)
 }
@@ -138,12 +138,20 @@ pub(super) fn clears_at(id: &str) -> Option<u64> {
     tracks().lock().ok()?.get(id)?.clears_at
 }
 
-/// Working or about to: what a look at the bot itself says, cheaply.
+/// Working, about to, or asking: what a look at the bot itself says,
+/// cheaply.
 fn working(id: &str) -> bool {
     matches!(
         live_status(id),
         Ok(AgentStatus::Working | AgentStatus::Blocked)
     ) || !inbox_is_empty(id)
+        || is_starting(id)
+        || crate::transcript::has_pending_choice(id)
+        || agents()
+            .lock()
+            .ok()
+            .and_then(|m| m.get(id).map(|a| !a.watch().is_empty()))
+            .unwrap_or(false)
 }
 
 /// Nothing runs in `id` and nothing waits on it or for it: no turn, no line
@@ -156,30 +164,30 @@ pub(super) fn busy(id: &str) -> bool {
         || !crate::held::of(id).is_empty()
         || is_compacting(id)
         || working_in_background(id)
-        || agents()
-            .lock()
-            .ok()
-            .and_then(|m| m.get(id).map(|a| !a.watch().is_empty()))
-            .unwrap_or(false)
         || crate::transcript::pending_approval(id).is_some()
         || !crate::transcript::pending_choices(id).is_empty()
         || waiting_map().get(id).is_some_and(|w| !w.is_empty())
 }
 
-/// Bots that are here: in the daemon, or kept with an archived group.
-fn here_now() -> impl Fn(&str) -> bool {
-    let archived: HashSet<String> = crate::group_archive::load()
+/// Bots that are here: in the daemon, or kept with an archived group. None
+/// when the archived groups cannot be read: then nobody can say.
+fn here_now() -> Option<impl Fn(&str) -> bool> {
+    let archived: HashSet<String> = crate::group_archive::try_load()?
         .into_iter()
         .flat_map(|g| g.bots.into_iter().map(|b| b.id))
         .collect();
-    move |id: &str| known_agent(id) || archived.contains(id)
+    Some(move |id: &str| known_agent(id) || archived.contains(id))
 }
 
 /// Once, as the daemon starts and before it takes requests: lines of bots
 /// that are gone leave `perms.json`, and sub bots whose maker is one of them
 /// are marked so; the first tick clears those away once they are done.
 pub(super) fn sweep_at_start() {
-    match perms::prune(here_now()) {
+    let Some(here) = here_now() else {
+        eprintln!("[crew] archived-groups.json cannot be read, so perms.json was not swept");
+        return;
+    };
+    match perms::prune(here) {
         Ok(0) => {}
         Ok(n) => eprintln!("[crew] perms.json: {n} lines of removed bots dropped"),
         Err(err) => eprintln!("[crew] perms.json: {err:#}"),
@@ -193,13 +201,20 @@ pub(super) fn tick() {
 
 pub(super) fn tick_at(now: u64) {
     prune_archives(now);
-    let book = perms::load();
+    // Read again only when it changed: a broken file is said once.
+    let book = perms::load_cached();
+    // Running ones: one that did not open has no chat to keep or turn to
+    // wait for, and nothing would remove it.
+    let live: HashSet<String> = agents()
+        .lock()
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default();
     let subs: Vec<(String, Sub)> = book
         .iter()
         .filter_map(|(id, e)| {
             e.sub
                 .clone()
-                .filter(|_| known_agent(id))
+                .filter(|_| live.contains(id))
                 .map(|s| (id.clone(), s))
         })
         .collect();
@@ -255,7 +270,9 @@ pub(super) fn tick_at(now: u64) {
             }
             Due::Remove(_) if now < track.retry_at => {}
             Due::Remove(why) => {
-                match retire(&id, why) {
+                // Gone for rest only if nothing came since this look.
+                let seen = (why == Why::Idle).then_some(track.active_at);
+                match retire(&id, why, Some(sub.clone()), seen) {
                     Ok(true) => {
                         if let Ok(mut map) = tracks().lock() {
                             map.remove(&id);
@@ -272,7 +289,7 @@ pub(super) fn tick_at(now: u64) {
         }
         track.clears_at = (!st.busy && !kept).then(|| {
             if !maker_here || sub.maker_gone {
-                return now;
+                return now.max(track.retry_at);
             }
             let (at, _) = due_at(&sub, track.active_at);
             let at = match track.warned {
@@ -354,30 +371,48 @@ fn warn_maker(id: &str, sub: &Sub, why: Why) {
         paths::locale() == "ko",
     );
     if let Err(err) = wake_from_crew(&sub.made_by, &words) {
+        // It cannot take a turn now (it exited): the line waits in its chat.
         eprintln!(
-            "[crew] sub bot {id}: its maker {} was not told: {err:#}",
+            "[crew] sub bot {id}: its maker {} was not woken: {err:#}",
             sub.made_by
         );
+        if known_agent(&sub.made_by) {
+            crate::transcript::push_crew_note(&sub.made_by, &words);
+        }
     }
 }
 
 /// Sub bot `id` goes now, when it is still not busy once nothing more can
-/// come to it. `false`: it was busy after all, and stays.
-pub(super) fn retire(id: &str, why: Why) -> anyhow::Result<bool> {
+/// come to it, and, with `seen`, nothing came into its chat since then.
+/// `false`: it stays. `sub` is its line as the tick read it.
+pub(super) fn retire(
+    id: &str,
+    why: Why,
+    sub: Option<Sub>,
+    seen: Option<u64>,
+) -> anyhow::Result<bool> {
     // One change about bots at a time: a bot's own request about this one
     // waits, or this does.
     let _one = manage::run_lock().lock().unwrap_or_else(|e| e.into_inner());
     // Marked first, inside the inbox lock: a tell from here on is refused
-    // with an error instead of said "sent", so idle stays idle until it is
-    // gone (the order `crew agent remove` keeps).
-    let _closing = Closing::mark(id);
+    // with an error instead of said "sent", and no turn starts, so idle
+    // stays idle until it is gone (the order `crew agent remove` keeps).
+    let Some(closing) = Closing::mark(id) else {
+        // Another removal has it.
+        return Ok(false);
+    };
     if !known_agent(id) {
         return Ok(true);
     }
-    if busy(id) {
+    let moved =
+        seen.is_some_and(|seen| crate::transcript::newest_row_ts(id).is_some_and(|ts| ts > seen));
+    if moved || busy(id) {
+        drop(closing);
+        // A start refused while it was marked starts now.
+        pump_inbox_inner(id);
         return Ok(false);
     }
-    remove_agent_as(id, why)?;
+    remove_marked(&closing, why, sub)?;
     // No request asked for it: the window and phones hear it here.
     let _ = events().send(snapshot_event());
     Ok(true)
@@ -421,10 +456,11 @@ impl Kept {
 }
 
 /// Before sub bot `id` is removed: its chat is kept when its maker keeps
-/// them. A plain bot is left as it always was (`None`). An error stops the
-/// removal with nothing gone.
-pub(super) fn keep_chat(id: &str, why: Why) -> anyhow::Result<Option<Kept>> {
-    let Some(sub) = perms::sub_of(&perms::load(), id).cloned() else {
+/// them. `sub` is its line as the caller read it; without one it is read
+/// now. A plain bot is left as it always was (`None`). An error stops the
+/// removal.
+pub(super) fn keep_chat(id: &str, why: Why, sub: Option<Sub>) -> anyhow::Result<Option<Kept>> {
+    let Some(sub) = sub.or_else(|| perms::sub_of(&perms::load(), id).cloned()) else {
         return Ok(None);
     };
     let archived = keeps_chats(&sub.made_by);
@@ -443,13 +479,14 @@ pub(super) fn keep_chat(id: &str, why: Why) -> anyhow::Result<Option<Kept>> {
 /// The chat is emptied only once all of it is written.
 fn archive_chat(id: &str, sub: &Sub, why: Why) -> anyhow::Result<std::path::PathBuf> {
     let stamp = paths::utc_timestamp();
-    let mut dir = paths::archive_agent_dir(id, &stamp);
-    // A reset in the same second.
-    if dir.exists() {
-        dir = paths::archive_agent_dir(id, &format!("{stamp}-sub"));
-    }
+    // Its own folder, never one a reset in the same second writes into.
+    let dir = paths::new_archive_dir(id, &stamp).with_context(|| {
+        format!(
+            "its chat could not be kept under {}",
+            paths::archive_agent_dir(id, "").display()
+        )
+    })?;
     let written = (|| -> anyhow::Result<()> {
-        fs::create_dir_all(&dir)?;
         let meta = serde_json::json!({
             "agent": id,
             "name": bot_name(id),
@@ -472,7 +509,11 @@ fn archive_chat(id: &str, sub: &Sub, why: Why) -> anyhow::Result<std::path::Path
         crate::transcript::archive_and_clear(id, &dir)
     })();
     if let Err(err) = written {
-        let _ = fs::remove_dir_all(&dir);
+        // A copy made before the failure may be all that is left of the
+        // chat: only a folder without one goes.
+        if !dir.join("messages.jsonl").exists() {
+            let _ = fs::remove_dir_all(&dir);
+        }
         return Err(err.context(format!("its chat could not be kept in {}", dir.display())));
     }
     eprintln!(
@@ -911,11 +952,17 @@ mod tests {
                 "rests from the new line"
             );
 
-            // Being removed by someone else: left to that.
-            let closing = Closing::mark(&kid2);
+            // Being removed by someone else, or a turn starting: left alone.
+            let closing = Closing::mark(&kid2).unwrap();
             tick_at(now + LIFETIME_MS * 2);
             assert!(known_agent(&kid2));
             drop(closing);
+            let start = claim_start(&kid2).unwrap();
+            assert!(busy(&kid2));
+            tick_at(now + LIFETIME_MS * 2);
+            tick_at(now + LIFETIME_MS * 2 + WARN_BEFORE_MS);
+            assert!(known_agent(&kid2), "a start under way keeps it");
+            drop(start);
             for id in [&lead, &kid2] {
                 remove_agent(id).unwrap();
             }
@@ -973,6 +1020,13 @@ mod tests {
             // `held` is kept with an archived group: its line stays.
             crate::groups::save(&[group("ga", &[&held], None)]).unwrap();
             archive_group("ga", false, None).unwrap();
+            // With the archived groups unreadable, nothing is swept.
+            let archived = paths::home_dir().join("archived-groups.json");
+            let raw = std::fs::read_to_string(&archived).unwrap();
+            std::fs::write(&archived, "{broken").unwrap();
+            sweep_at_start();
+            assert!(perms::load().contains_key("ghost") && perms::load().contains_key(&held));
+            std::fs::write(&archived, raw).unwrap();
             sweep_at_start();
             let book = perms::load();
             assert!(!book.contains_key("ghost"));

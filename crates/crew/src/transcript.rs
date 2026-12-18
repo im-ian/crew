@@ -2944,7 +2944,11 @@ pub fn sealed_result(agent: &str, id: &str) -> Option<String> {
 pub fn archive_and_clear(agent: &str, archive_dir: &Path) -> anyhow::Result<()> {
     seal_now(agent);
     let held = disk();
-    flush_locked(&held, agent);
+    // Rows a failed save left only in memory would be missing from the copy,
+    // and gone once cleared.
+    if !flush_locked(&held, agent) {
+        anyhow::bail!("{agent}'s chat could not be saved, so it was not archived");
+    }
     let src = paths::transcript_path(agent);
     fs::create_dir_all(archive_dir)?;
     if src.exists() {
@@ -3117,9 +3121,10 @@ enum Save {
 /// is let go: new rows go on the end of the file, and a row changed above
 /// them is written again with everything after it. Writing the whole file on
 /// every change wrote hundreds of MB a minute while bots worked.
-fn flush_locked(held: &DiskGuard, key: &str) {
+/// `false` when the save was tried and failed.
+fn flush_locked(held: &DiskGuard, key: &str) -> bool {
     let Some(path) = dirty().0.lock().ok().and_then(|mut set| set.remove(key)) else {
-        return;
+        return true;
     };
     // A read has the file open: what would go in place goes to a new file.
     let pinned = pinned(held, &path);
@@ -3147,7 +3152,7 @@ fn flush_locked(held: &DiskGuard, key: &str) {
     // with nothing left to save, and a read puts a chat on the list only
     // once it is in (`store::put_in`): a parked one is never on it.
     debug_assert!(save.is_some() || !store::is_parked(key), "{key} was parked with a save to make");
-    let Some(save) = save.flatten() else { return };
+    let Some(save) = save.flatten() else { return true };
     let (from, written) = match save {
         Save::Whole(rows) => (0, write_rows(&path, &rows)),
         Save::Tail { from, at, newline, rows } => (from, write_tail(&path, at, newline, &rows)),
@@ -3175,6 +3180,7 @@ fn flush_locked(held: &DiskGuard, key: &str) {
             set.insert(key.to_string(), path);
         }
     }
+    saved
 }
 
 fn forget_dirty(key: &str) {

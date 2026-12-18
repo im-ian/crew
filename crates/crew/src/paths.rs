@@ -755,6 +755,32 @@ pub fn archive_agent_dir(agent_id: &str, stamp: &str) -> PathBuf {
         .join(stamp)
 }
 
+/// A new folder for `agent_id`'s kept chat, made here and by no one else:
+/// one taken already in the same second gets a number after it, so two
+/// keepings never write into one folder.
+pub fn new_archive_dir(agent_id: &str, stamp: &str) -> std::io::Result<PathBuf> {
+    let first = archive_agent_dir(agent_id, stamp);
+    if let Some(parent) = first.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    for n in 0..100 {
+        let dir = if n == 0 {
+            first.clone()
+        } else {
+            archive_agent_dir(agent_id, &format!("{stamp}-{n}"))
+        };
+        match fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(std::io::Error::other(format!(
+        "ran out of names in {}",
+        first.display()
+    )))
+}
+
 pub fn transcripts_dir() -> PathBuf {
     home_dir().join("transcripts")
 }
