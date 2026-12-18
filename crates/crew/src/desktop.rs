@@ -562,8 +562,17 @@ pub(crate) fn list_groups() -> Result<Vec<SidebarGroup>, String> {
     crate::groups::load().map_err(|e| e.to_string())
 }
 
+/// The window's whole layout. A bot the daemon put in a group since the
+/// window last read the file (`crew agent add --group`, `crew group join`)
+/// stays in it: the window adopts it on its next read.
 #[tauri::command]
 pub(crate) fn set_groups(groups: Vec<SidebarGroup>) -> Result<(), String> {
+    let mut groups = groups;
+    let on_disk = crate::groups::load_from(&crate::paths::groups_path()).unwrap_or_default();
+    let bots: std::collections::HashSet<String> = crate::config::Config::load()
+        .map(|cfg| cfg.agents.into_iter().map(|a| a.id).collect())
+        .unwrap_or_default();
+    crate::groups::keep_members_put_elsewhere(&mut groups, &on_disk, |id| bots.contains(id));
     crate::groups::save(&groups).map_err(|e| e.to_string())
 }
 
@@ -847,6 +856,10 @@ pub(crate) fn add_agent(
         description,
         avatar_shape,
         avatar_color: color.and_then(empty_to_none),
+        // The window places its own bots in the layout it writes.
+        group: None,
+        sub: false,
+        task: None,
     }) {
         Ok(Event::Ok) | Ok(Event::Agents { .. }) => {}
         Ok(Event::Error { message }) => return Err(message),

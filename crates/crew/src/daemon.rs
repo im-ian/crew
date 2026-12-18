@@ -7937,40 +7937,7 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
                 message: err.to_string(),
             }],
         },
-        Request::AddAgent {
-            id,
-            name,
-            cmd,
-            cwd,
-            model,
-            effort,
-            headless,
-            quiet,
-            role,
-            description,
-            avatar_shape,
-            avatar_color,
-        } => match add_agent_with(
-            id,
-            name,
-            cmd,
-            cwd,
-            model,
-            effort,
-            headless,
-            quiet,
-            BotLook {
-                role,
-                description,
-                shape: avatar_shape,
-                color: avatar_color,
-            },
-        ) {
-            Ok(()) => vec![Event::Ok, snapshot_event()],
-            Err(err) => vec![Event::Error {
-                message: err.to_string(),
-            }],
-        },
+        req @ Request::AddAgent { .. } => manage::add_agent(req),
         Request::Mobile { action, arg } => {
             let done = match action.as_str() {
                 "status" => Ok(crate::web::status()),
@@ -8013,6 +7980,7 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
                 message: err.to_string(),
             }],
         },
+        Request::GroupMember { bot, group } => manage::group_member(&bot, group),
         Request::GroupAdd { name, bots } => match manage::group_add(&name, &bots) {
             Ok(group) => vec![Event::Group { group }],
             Err(err) => vec![Event::Error {
@@ -8220,6 +8188,7 @@ fn list_agents() -> Vec<AgentInfo> {
                 held: Vec::new(),
                 task: None,
                 compacting: false,
+                sub: None,
             }
         })
         .collect();
@@ -8252,6 +8221,11 @@ fn list_agents() -> Vec<AgentInfo> {
         a.compacting = is_compacting(&a.id);
     }
     mark_rests(&mut list);
+    // Sub bots, for the sidebar and `crew agent list`.
+    let book = crate::perms::load();
+    for a in &mut list {
+        a.sub = crate::perms::sub_of(&book, &a.id).cloned();
+    }
     list.extend(crate::remote::agent_infos());
     // Read only when the setting is on: the window asks for this list often.
     if paths::lead_only_notify() {
@@ -9105,6 +9079,8 @@ struct BotLook {
     description: Option<String>,
     shape: Option<AvatarShape>,
     color: Option<String>,
+    /// The group it goes in, an id `groups.json` has.
+    group: Option<String>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -9150,9 +9126,34 @@ fn add_agent_with(
     cfg.description = look.description.filter(|s| !s.trim().is_empty());
     cfg.avatar_shape = look.shape;
     cfg.avatar_color = color;
-    insert_spawned_agent(cfg)?;
+    insert_placed(cfg, look.group.as_deref())?;
     if !quiet {
         ask_new_bot(&ask_id);
+    }
+    Ok(())
+}
+
+/// Make the bot, in `group` when one is given. It is put in the group
+/// before it starts, so its first turn already works as one of the group
+/// (its folder rule, its worktree), and again once it is in the list, as a
+/// window that wrote its layout meanwhile may have left it out. Not made, it
+/// is in no group.
+fn insert_placed(cfg: AgentConfig, group: Option<&str>) -> anyhow::Result<()> {
+    let Some(group) = group else {
+        return insert_spawned_agent(cfg);
+    };
+    let id = cfg.id.trim().to_string();
+    // Moving it first would take a bot that has the id out of its group.
+    if known_agent(&id) {
+        anyhow::bail!("agent {id} already exists");
+    }
+    manage::put_in(&id, group)?;
+    if let Err(err) = insert_spawned_agent(cfg) {
+        manage::take_out(&id);
+        return Err(err);
+    }
+    if let Err(err) = manage::put_in(&id, group) {
+        eprintln!("[crew] {id} into {group}: {err:#}");
     }
     Ok(())
 }
@@ -9231,9 +9232,13 @@ fn clone_agent_by(
     let new_id = cfg.id.clone();
     let prompt_mode = cfg.prompt_mode();
     let marked = match by_bot {
-        Some(me) => Some(manage::mark_made(me, &new_id).map_err(|why| anyhow::anyhow!(why))?),
+        Some(me) => Some(manage::mark_made(me, &new_id, None).map_err(|why| anyhow::anyhow!(why))?),
         None => None,
     };
+    // A bot's copy is its sub bot, in its group.
+    let group = by_bot
+        .and_then(|me| crate::groups::folder_of(me))
+        .map(|g| g.id);
     let made = (|| {
         if parts.avatar {
             cfg.avatar = crate::avatar::copy_for(src.avatar.as_deref(), &cfg.id);
@@ -9241,7 +9246,7 @@ fn clone_agent_by(
         if parts.memory {
             crate::memory::copy(src_id, &cfg.id)?;
         }
-        insert_spawned_agent(cfg)
+        insert_placed(cfg, group.as_deref())
     })();
     if let Err(err) = made {
         if let Some(before) = marked {
@@ -17660,6 +17665,7 @@ exec sleep 1"#,
                     description: None,
                     shape: Some(AvatarShape::Crown),
                     color: Some("#FF6A00".into()),
+                    group: None,
                 },
             )
             .unwrap();

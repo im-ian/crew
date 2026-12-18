@@ -180,6 +180,111 @@ pub fn add_group(
     Ok(created)
 }
 
+/// Put bot `bot` in group `to`, out of every other group and the loose rows,
+/// or with `None` take it out of its group and put it last among the loose
+/// rows. A lead that leaves its group leads it no more. False: it was
+/// already there, and nothing changed.
+pub fn move_member(
+    groups: &mut Vec<SidebarGroup>,
+    bot: &str,
+    to: Option<&str>,
+) -> anyhow::Result<bool> {
+    let key = format!("agent:{bot}");
+    match to {
+        Some(to) => {
+            let Some(at) = groups
+                .iter()
+                .position(|g| g.id == to && g.id != UNGROUPED_ID)
+            else {
+                bail!("unknown group {to}");
+            };
+            if groups[at].items.contains(&key) {
+                return Ok(false);
+            }
+            for group in groups.iter_mut() {
+                group.items.retain(|item| item != &key);
+            }
+            groups[at].items.push(key);
+        }
+        None => {
+            if group_of(groups, bot).is_none() {
+                return Ok(false);
+            }
+            for group in groups.iter_mut() {
+                group.items.retain(|item| item != &key);
+            }
+            match groups.last_mut().filter(|g| g.id == UNGROUPED_ID) {
+                Some(loose) => loose.items.push(key),
+                None => groups.push(SidebarGroup {
+                    id: UNGROUPED_ID.into(),
+                    name: String::new(),
+                    collapsed: false,
+                    items: vec![key],
+                    path: None,
+                    lead: None,
+                    worktree: WorktreeChoice::Unset,
+                }),
+            }
+        }
+    }
+    drop_stray_leads(groups);
+    Ok(true)
+}
+
+/// Take bot `bot` out of every group and the loose rows: it was not made.
+pub fn forget_member(groups: &mut [SidebarGroup], bot: &str) -> bool {
+    let key = format!("agent:{bot}");
+    let mut changed = false;
+    for group in groups.iter_mut() {
+        let before = group.items.len();
+        group.items.retain(|item| item != &key);
+        changed |= group.items.len() != before;
+    }
+    drop_stray_leads(groups);
+    changed
+}
+
+/// The window saves the whole layout as it has it. A bot the daemon put in a
+/// group since the window last read the file is not in that layout at all,
+/// so writing it as it is would drop the bot from its group. Each such bot,
+/// one that exists and sits in a group of `on_disk` the window still has,
+/// stays there. A bot the window has anywhere is the window's to place.
+pub fn keep_members_put_elsewhere(
+    incoming: &mut [SidebarGroup],
+    on_disk: &[SidebarGroup],
+    exists: impl Fn(&str) -> bool,
+) {
+    let mut placed: std::collections::HashSet<String> = incoming
+        .iter()
+        .flat_map(|g| g.items.iter().cloned())
+        .collect();
+    for group in on_disk.iter().filter(|g| g.id != UNGROUPED_ID) {
+        for key in &group.items {
+            let Some(bot) = key.strip_prefix("agent:") else {
+                continue;
+            };
+            if placed.contains(key) || !exists(bot) {
+                continue;
+            }
+            if let Some(there) = incoming.iter_mut().find(|g| g.id == group.id) {
+                there.items.push(key.clone());
+                placed.insert(key.clone());
+            }
+        }
+    }
+}
+
+/// Read, change and write `groups.json`, one change at a time in this
+/// process.
+pub fn update<R>(f: impl FnOnce(&mut Vec<SidebarGroup>) -> anyhow::Result<R>) -> anyhow::Result<R> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut groups = load()?;
+    let out = f(&mut groups)?;
+    save(&groups)?;
+    Ok(out)
+}
+
 /// The folder `agent_id` sits in, read from disk. Loose bots have none.
 pub fn folder_of(agent_id: &str) -> Option<SidebarGroup> {
     let groups = load().ok()?;
@@ -247,7 +352,8 @@ pub fn save_to(path: &Path, groups: &[SidebarGroup]) -> anyhow::Result<()> {
     drop_channel_items(&mut groups);
     drop_stray_leads(&mut groups);
     let raw = serde_json::to_string_pretty(&groups)?;
-    fs::write(path, raw + "\n")?;
+    // Whole or not at all: the window and the daemon both read it.
+    paths::write_atomic(path, (raw + "\n").as_bytes())?;
     Ok(())
 }
 

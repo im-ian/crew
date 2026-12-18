@@ -102,6 +102,7 @@ fn answer_timeout(req: &Request) -> Option<Duration> {
         | Request::Mobile { .. }
         | Request::GroupArchive { .. }
         | Request::GroupAdd { .. }
+        | Request::GroupMember { .. }
         | Request::GetPerms { .. }
         | Request::SetPerms { .. }
         | Request::Shutdown => Some(ANSWER_TIMEOUT),
@@ -331,6 +332,7 @@ fn answers(req: &Request, ev: &Event) -> bool {
         Request::Mobile { .. } => matches!(ev, Event::Mobile { .. }),
         Request::GroupArchive { .. } => matches!(ev, Event::GroupArchive { .. }),
         Request::GroupAdd { .. } => matches!(ev, Event::Group { .. }),
+        Request::GroupMember { .. } => matches!(ev, Event::Group { .. } | Event::Ok),
         Request::GetPerms { .. } | Request::SetPerms { .. } => matches!(ev, Event::Perms { .. }),
         Request::TeamMemoryAppend { .. } | Request::TeamMemorySet { .. } => {
             matches!(ev, Event::Ok | Event::TeamMemoryConflict)
@@ -787,6 +789,41 @@ fn cleanup() {
     paths::remove_daemon_version();
 }
 
+/// A bot's name as `crew agent list` shows it: a sub bot's says so after
+/// it, so the columns a bot reads by place stay where they are.
+pub fn listed_name(name: &str, sub: bool, lang: &str) -> String {
+    match (sub, lang == "en") {
+        (false, _) => name.to_string(),
+        (true, true) => format!("{name} [sub]"),
+        (true, false) => format!("{name} [서브]"),
+    }
+}
+
+/// `crew agent list --json`: one object per bot, its group from the layout
+/// file. `status` is the daemon's word for it, or `off` with no daemon.
+pub fn agents_json(
+    agents: &[crate::protocol::AgentInfo],
+    groups: &[crate::groups::SidebarGroup],
+) -> serde_json::Value {
+    let rows: Vec<serde_json::Value> = agents
+        .iter()
+        .map(|a| {
+            serde_json::json!({
+                "id": a.id,
+                "name": a.name,
+                "status": a.status,
+                "model": a.model,
+                "effort": a.effort.map(|e| e.as_str()),
+                "cwd": a.cwd,
+                "cmd": a.cmd,
+                "sub": a.sub,
+                "group": crate::groups::group_of(groups, &a.id).map(|g| g.id.clone()),
+            })
+        })
+        .collect();
+    serde_json::Value::Array(rows)
+}
+
 pub fn print_event(ev: Event) -> anyhow::Result<()> {
     match ev {
         Event::Agents { agents, .. } => {
@@ -803,7 +840,7 @@ pub fn print_event(ev: Event) -> anyhow::Result<()> {
                 println!(
                     "{:<12} {:<12} {:<8} {:<16} {:<8} {}  {}",
                     a.id,
-                    a.name,
+                    listed_name(&a.name, a.sub.is_some(), &lang),
                     a.status.label(&lang),
                     model,
                     effort,

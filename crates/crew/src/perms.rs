@@ -679,6 +679,75 @@ pub mod say {
         }
     }
 
+    pub fn mine_needs_bot(ko: bool) -> String {
+        if ko {
+            "mine은 명령을 부른 봇의 그룹이라 봇만 쓸 수 있어요. crew group list로 그룹 id를 확인해 넣으세요.".into()
+        } else {
+            "mine is the calling bot's group, and only a bot can use it. Pass a group id from crew group list.".into()
+        }
+    }
+
+    pub fn no_group_of_mine(ko: bool) -> String {
+        if ko {
+            "이 봇은 어느 그룹에도 없어서 mine을 쓸 수 없어요. crew group list로 그룹 id를 확인해 넣으세요.".into()
+        } else {
+            "This bot is in no group, so mine names none. Pass a group id from crew group list."
+                .into()
+        }
+    }
+
+    pub fn group_archived(id: &str, ko: bool) -> String {
+        if ko {
+            format!("{id} 그룹은 보관돼 있어서 봇을 넣을 수 없어요. 사용자가 창에서 그룹을 되살린 뒤에 다시 하세요.")
+        } else {
+            format!("The group {id} is archived, so no bot goes in it. The user has to restore it in the window first.")
+        }
+    }
+
+    pub fn task_needs_sub(ko: bool) -> String {
+        if ko {
+            "--task는 서브 봇이 맡을 일이에요. --sub와 함께 쓰세요.".into()
+        } else {
+            "--task is the job of a sub bot. Use it with --sub.".into()
+        }
+    }
+
+    pub fn sub_needs_group(ko: bool) -> String {
+        if ko {
+            "서브 봇은 그룹의 대표 봇 밑에 만들어요. --group으로 대표 봇이 있는 그룹을 정하세요."
+                .into()
+        } else {
+            "A sub bot is made under a group's lead. Name a group that has a lead with --group."
+                .into()
+        }
+    }
+
+    pub fn sub_needs_lead(group: &str, ko: bool) -> String {
+        if ko {
+            format!("그룹 {group}에 대표 봇이 없어서 서브 봇을 만들 수 없어요. 대표 봇을 먼저 정하거나 --sub 없이 만드세요.")
+        } else {
+            format!("The group {group} has no lead, so no sub bot can be made in it. Set a lead first, or make it without --sub.")
+        }
+    }
+
+    pub fn lead_is_sub(lead: &str, ko: bool) -> String {
+        if ko {
+            format!(
+                "대표 봇 {lead}도 서브 봇이라 그 밑에 서브 봇을 둘 수 없어요. --sub 없이 만드세요."
+            )
+        } else {
+            format!("The lead {lead} is a sub bot itself, so it cannot have sub bots. Make it without --sub.")
+        }
+    }
+
+    pub fn move_out_of_reach(ko: bool) -> String {
+        if ko {
+            "이 봇은 자기 그룹으로만 봇을 옮길 수 있어요. 다른 그룹으로 옮기려면 사용자가 봇 설정 › 권한에서 고치기 범위를 모든 봇으로 넓혀야 해요.".into()
+        } else {
+            "This bot may move bots into its own group only. The user has to widen its change reach to every bot in the bot's settings › Permissions.".into()
+        }
+    }
+
     pub fn unknown_group(id: &str, ko: bool) -> String {
         if ko {
             format!("{id}라는 그룹이 없어요. crew group list로 id를 확인하세요.")
@@ -889,6 +958,15 @@ mod tests {
                 say::id_taken("x", ko),
                 say::too_many_cards(ko),
                 say::not_kept(ko),
+                say::mine_needs_bot(ko),
+                say::no_group_of_mine(ko),
+                say::group_archived("g1", ko),
+                say::task_needs_sub(ko),
+                say::sub_needs_group(ko),
+                say::sub_needs_lead("g1", ko),
+                say::lead_is_sub("x", ko),
+                say::move_out_of_reach(ko),
+                say::unknown_group("g1", ko),
             ] {
                 assert!(line.ends_with('.'), "{line}");
             }
