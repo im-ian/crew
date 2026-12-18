@@ -6390,21 +6390,24 @@ fn prune_unpaired_waits(id: &str, live: &HashSet<String>) {
 /// its rows never read in (`transcript::restore_agent`): the boot holds no
 /// chat whole that nobody is at. One with a line to send again or a card
 /// still open is read in, for `restore_waiting` and the lookups that find
-/// those. No daemon lock is held meanwhile.
+/// those, and so is one a save cut short left unsettled. No daemon lock is
+/// held meanwhile.
 fn restore_transcripts(cfg: &Config) {
     use crate::transcript::Restored;
     let started = Instant::now();
-    let (mut parked, mut loaded, mut unread) = (0, 0, 0);
+    let (mut parked, mut waiting, mut unsettled, mut unread) = (0, 0, 0, 0);
     for agent_cfg in &cfg.agents {
         match crate::transcript::restore_agent(&agent_cfg.id) {
             Restored::Parked => parked += 1,
-            Restored::Loaded => loaded += 1,
+            Restored::Loaded => waiting += 1,
+            Restored::Unsettled => unsettled += 1,
             Restored::Unread => unread += 1,
             Restored::Empty => {}
         }
     }
     eprintln!(
-        "[crew] boot: {parked} parked, {loaded} loaded (waiting), {unread} unread in {} ms",
+        "[crew] boot: {parked} parked, {waiting} loaded (waiting), {unsettled} loaded (save cut short), \
+         {unread} unread in {} ms",
         started.elapsed().as_millis()
     );
     restore_waiting(cfg);
@@ -13487,6 +13490,37 @@ esac; done ;; esac"#
             assert_eq!(back.len(), said);
             assert!(back.iter().all(|m| !m.queued));
             remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// A restored group's bots with nothing waiting in their chat come back
+    /// parked, their rows not read in, as a boot leaves them, and whole.
+    #[test]
+    fn a_restored_group_brings_its_resting_bots_back_parked() {
+        paths::testing::with_home("restore-parked", || {
+            let (one, two) = (test_id("restpark1"), test_id("restpark2"));
+            for bot in [&one, &two] {
+                fake_bot(bot, HELLO);
+            }
+            crate::groups::save(&[group_of_bots("g1", "Destia", &[&one, &two])]).unwrap();
+            for bot in [&one, &two] {
+                send_agent(bot, "먼저").unwrap();
+                wait_idle(bot);
+            }
+            // One was parked before the archive, one was in memory.
+            park_when_idle(&one);
+            let said: Vec<usize> = [&one, &two].map(|b| crate::transcript::messages(b).len()).to_vec();
+
+            archive_group("g1", false, None).unwrap();
+            restore_archived_group("g1").unwrap();
+            for (bot, said) in [&one, &two].into_iter().zip(said) {
+                assert!(crate::transcript::is_parked(bot), "{bot} came back read in");
+                assert_eq!(crate::transcript::reloads_of(bot), 0, "{bot}");
+                assert_eq!(crate::transcript::messages(bot).len(), said, "{bot}");
+            }
+            for bot in [&one, &two] {
+                remove_agent(bot).unwrap();
+            }
         });
     }
 

@@ -488,9 +488,11 @@ struct Scan {
 enum Scanned {
     /// Nothing in it waits on anything: it may stay on disk.
     Resting(Scan),
-    /// Read in, as a load reads it: no file, a row that waits, or a save cut
-    /// short that is not done with.
+    /// Read in, as a load reads it: no file, or a row that waits.
     Read(ReadIn),
+    /// Read in, as a load reads it, because `settle` did not leave the file
+    /// as a save left it: not looked over for what waits.
+    Unsettled(ReadIn),
 }
 
 /// A chat file looked over at boot, with `DISK` held: once, a line at a time,
@@ -520,7 +522,7 @@ fn scan(held: &DiskGuard, path: &Path) -> std::io::Result<Scanned> {
             let settled = Settled { body: Body::File { file, redo_left: false }, stamp, recovered };
             read_settled(path, settled, Some(scan.rows)).map(Scanned::Read)
         }
-        settled => read_settled(path, settled, None).map(Scanned::Read),
+        settled => read_settled(path, settled, None).map(Scanned::Unsettled),
     }
 }
 
@@ -589,15 +591,34 @@ fn scan_file(path: &Path, file: &fs::File, stamp: Option<Stamp>) -> std::io::Res
 }
 
 /// Row `i` of a file a pass laid out (`starts`, `end`), read again from
-/// where its line starts to its newline.
+/// where its line starts to its newline, a piece at a time: what lies after
+/// it (lines that are not rows, up to the next row or the end of the file)
+/// is not read.
 fn row_again(file: &fs::File, starts: &[u64], end: u64, i: usize) -> std::io::Result<Option<ChatMessage>> {
     use std::os::unix::fs::FileExt;
-    let from = starts[i];
+    const PIECE: u64 = 4 * 1024;
+    let mut at = starts[i];
     let to = starts.get(i + 1).copied().unwrap_or(end);
-    let mut line = vec![0; (to - from) as usize];
-    file.read_exact_at(&mut line, from)?;
-    if let Some(nl) = line.iter().position(|b| *b == b'\n') {
-        line.truncate(nl + 1);
+    let mut line = Vec::new();
+    while at < to {
+        let from = line.len();
+        line.resize(from + PIECE.min(to - at) as usize, 0);
+        let n = loop {
+            match file.read_at(&mut line[from..], at) {
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                read => break read?,
+            }
+        };
+        line.truncate(from + n);
+        if let Some(nl) = line[from..].iter().position(|b| *b == b'\n') {
+            line.truncate(from + nl + 1);
+            break;
+        }
+        // The end of the file: a last row with no newline, as a pass reads it.
+        if n == 0 {
+            break;
+        }
+        at += n as u64;
     }
     Ok(row_of(&line))
 }
@@ -748,9 +769,10 @@ pub fn for_each_stored_line(path: &Path, mut f: impl FnMut(&[u8])) -> std::io::R
 }
 
 /// `agent`'s chat read again from its file, after what memory has not saved
-/// yet is written (`store::load`). A boot and a group brought back use
-/// `restore_agent`, which leaves a chat with nothing waiting on disk.
-#[cfg_attr(not(test), allow(dead_code))]
+/// yet is written (`store::load`), for tests only. A boot and a group brought
+/// back use `restore_agent`, which leaves a chat with nothing waiting on
+/// disk, and one in memory as it is.
+#[cfg(test)]
 pub fn load_agent(agent: &str) {
     store::load(agent, &paths::transcript_path(agent));
 }
@@ -759,8 +781,8 @@ pub use store::Restored;
 
 /// `agent`'s chat as a daemon that starts finds it: when nothing in it waits
 /// on anything, parked from one pass over its file, its rows never read in
-/// (`scan`); when something does, read in, as `load_agent` reads it. One in
-/// memory already is read again (`load_agent`).
+/// (`scan`); when something does, read in. One in the map already is left as
+/// it is, loaded or parked (`store::restore`).
 pub fn restore_agent(agent: &str) -> Restored {
     store::restore(agent, &paths::transcript_path(agent))
 }
@@ -1013,7 +1035,9 @@ pub fn any_row(agent: &str, hit: impl Fn(&ChatMessage) -> bool) -> bool {
 /// have parked), and its file is not read.
 pub fn queued_rows(agent: &str) -> Vec<(ChatMessage, bool)> {
     if store::is_parked(agent) {
-        debug_assert!(!any_row(agent, |m| m.queued), "{agent} was parked with a line waiting");
+        // Reads the whole file: in tests only, not in every debug build.
+        #[cfg(test)]
+        assert!(!any_row(agent, |m| m.queued), "{agent} was parked with a line waiting");
         return Vec::new();
     }
     store::with_rows(agent, |rows| {
@@ -6886,6 +6910,35 @@ mod tests {
         });
     }
 
+    /// A row read again for a boot's summary (`row_again`) is read from its
+    /// start to its newline, a piece at a time, and no further: not the
+    /// lines after it that are not rows, up to the next row or the end of
+    /// the file. So an end past what the file holds is never reached.
+    #[test]
+    fn a_row_read_again_stops_at_its_newline() {
+        crate::paths::testing::with_home("row-again", || {
+            let mut both = rows(2);
+            both[0].text = "긴 줄 ".repeat(3_000);
+            both[1].text = "끝 줄".into();
+            let line = |m: &ChatMessage| serde_json::to_string(m).unwrap() + "\n";
+            let first = line(&both[0]);
+            let not_rows = "줄이 아닌 줄\n".repeat(1_000);
+            let bytes = format!("{first}{not_rows}{}", line(&both[1]));
+            let path = paths::transcripts_dir().join("row-again.jsonl");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, &bytes).unwrap();
+            let file = fs::File::open(&path).unwrap();
+            let starts = [0, (first.len() + not_rows.len()) as u64];
+            let past = bytes.len() as u64 + (1 << 20);
+            for (i, row) in both.iter().enumerate() {
+                let again = row_again(&file, &starts, past, i).unwrap().expect("not a row");
+                assert_eq!(serde_json::to_value(&again).unwrap(), serde_json::to_value(row).unwrap(), "row {i}");
+            }
+            // Row 0 alone: what follows it, to an end past the file, is not read.
+            assert!(row_again(&file, &starts[..1], past, 0).unwrap().is_some());
+        });
+    }
+
     /// A boot's pass counts the rows a read-in finds, whatever lines are not
     /// rows: so the read-in of a chat parked at boot takes back the rev it
     /// was given, and a window's next poll is `unchanged`.
@@ -7259,7 +7312,7 @@ mod tests {
             cut();
             {
                 let _fail = fail_saves(&path);
-                assert_eq!(restore_agent(&key), Restored::Loaded);
+                assert_eq!(restore_agent(&key), Restored::Unsettled);
             }
             assert_eq!(slot_of(&key), LOADED);
             assert!(is_dirty(&key), "a chat its file is behind is not saved");
@@ -7294,7 +7347,7 @@ mod tests {
             cut();
             {
                 let _stays = seam("redo-stays", &path, 0);
-                assert_eq!(restore_agent(&key), Restored::Loaded);
+                assert_eq!(restore_agent(&key), Restored::Unsettled);
                 assert!(redo.exists());
             }
             assert_eq!(slot_of(&key), LOADED);
@@ -7365,28 +7418,63 @@ mod tests {
         });
     }
 
-    /// A restore of a chat in memory already reads it again, as a load does,
-    /// after what memory has not saved yet is written; a parked one keeps its
-    /// turn count.
+    /// A restore of a chat in the map already leaves it as it is, and says
+    /// which it is: a loaded one keeps what memory has not saved yet, unsaved,
+    /// and its turn; a parked one stays parked, its file not read in.
     #[test]
-    fn a_restore_leaves_a_loaded_chat_to_load() {
+    fn a_restore_leaves_a_chat_in_the_map_as_it_is() {
         crate::paths::testing::with_home("restore-loaded", || {
             let (key, _) = resting_chat("restoreloaded", 3);
             push_user(&key, "user", "아직 저장 안 된 줄");
             cancel_expect(&key);
+            let gen = begin_turn(&key);
             assert!(is_dirty(&key));
             assert_eq!(restore_agent(&key), Restored::Loaded);
             assert_eq!(slot_of(&key), LOADED);
             assert_eq!(messages(&key).len(), 4);
-            assert_eq!(file_lines(&key).len(), 4, "what memory had was not saved first");
-
-            begin_turn(&key);
+            assert!(is_dirty(&key), "what memory had was saved");
+            assert_eq!(file_lines(&key).len(), 3, "the restore wrote the chat");
+            assert_eq!(
+                store::with_resident(&key, |c| (c.turn_gen, c.expecting)),
+                Some((gen, true)),
+                "the turn started over"
+            );
             end_turn(&key);
-            let gen = store::with_resident(&key, |c| c.turn_gen).unwrap();
+
             park_now(&key);
-            assert_eq!(restore_agent(&key), Restored::Loaded);
-            assert_eq!(slot_of(&key), LOADED);
-            assert_eq!(store::with_resident(&key, |c| c.turn_gen), Some(gen));
+            assert_eq!(restore_agent(&key), Restored::Parked);
+            assert_eq!(slot_of(&key), PARKED);
+            assert_eq!(store::reloads_of(&key), 0, "the parked chat was read in");
+            assert_eq!(messages(&key).len(), 4);
+            drop_agent(&key);
+        });
+    }
+
+    /// A restore of a chat in memory while another thread writes to it loses
+    /// none of the lines: nothing read from the file is put over memory.
+    #[test]
+    fn a_restore_of_a_chat_being_written_loses_nothing() {
+        crate::paths::testing::with_home("restore-racing", || {
+            const LINES: usize = 300;
+            let (key, _) = resting_chat("restoreracing", 3);
+            let writer = {
+                let key = key.clone();
+                std::thread::spawn(move || {
+                    for i in 0..LINES {
+                        push_notice(&key, "user", &format!("쓰는 줄 {i}"), None);
+                    }
+                })
+            };
+            let mut restores = 0;
+            while !writer.is_finished() {
+                assert_eq!(restore_agent(&key), Restored::Loaded);
+                restores += 1;
+            }
+            writer.join().unwrap();
+            assert!(restores > 0);
+            assert_eq!(messages(&key).len(), 3 + LINES, "a line written during a restore was lost");
+            flush();
+            assert_eq!(file_lines(&key).len(), 3 + LINES);
             drop_agent(&key);
         });
     }
@@ -7762,7 +7850,7 @@ mod tests {
         // again: saved, out of memory and restored with no writer at it
         // (a daemon that starts has none yet), while the other chats are
         // written, parked and read. A look may read it in meanwhile, and the
-        // restore then reads it again (`load`).
+        // restore then leaves it as it is.
         let restorer = restores.then(|| {
             let (keys, gates, stop) = (keys.clone(), gates.clone(), stop.clone());
             std::thread::spawn(move || {

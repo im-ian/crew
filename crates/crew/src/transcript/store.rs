@@ -656,6 +656,12 @@ pub(super) fn loaded_keys() -> Vec<String> {
 /// is written. A parked chat is read in as a change reads it in, and keeps
 /// its turn count. When the file cannot be read, a chat in the map is left
 /// as it is, loaded or parked (`reach`).
+///
+/// For tests only: a change that lands between the save and the read is
+/// lost when the read is put in, and a loaded chat's turn starts over. The
+/// daemon brings a chat in with `restore` or `ensure_loaded`, which leave
+/// one in the map as it is.
+#[cfg(test)]
 pub(super) fn load(key: &str, path: &Path) {
     // Not from a closure: `flush_locked` below reaches the store itself.
     drop(Inside::enter());
@@ -684,9 +690,13 @@ pub(super) fn load(key: &str, path: &Path) {
 pub enum Restored {
     /// Nothing in it waits: it stays on disk (`Parked`), never read in.
     Parked,
-    /// Read in: a row in it waits on the user or the bot, a save cut short
-    /// is not done with, or it was in memory already.
+    /// Read in: a row in it waits on the user or the bot. Or it was in
+    /// memory already, and is left as it was.
     Loaded,
+    /// Read in because a save cut short is not done with: a `.redo` still
+    /// beside the file, or a save that could not be finished. Whatever waits
+    /// in it.
+    Unsettled,
     /// No file, or no rows in it: an empty chat, written whole by its first
     /// save.
     Empty,
@@ -700,19 +710,21 @@ pub enum Restored {
 /// at a time (`scan`): a chat with nothing waiting in it is parked, its rows
 /// never in memory; one with a row that waits on the user is read in, since
 /// the lookups that find those rows go over chats in memory (a parked chat
-/// never has one). One in the map already is read again, as `load` does.
+/// never has one). One in the map already is left as it is, loaded or
+/// parked, and said to be that: memory is never older than its file, and a
+/// read put over it would lose a change that landed meanwhile, and start a
+/// loaded chat's turn over.
 ///
-/// Locks: `DISK`, then chats, then the dirty list, as `load`. No daemon lock.
+/// Locks: `DISK`, then chats, then the dirty list. No daemon lock.
 pub(super) fn restore(key: &str, path: &Path) -> Restored {
-    {
-        let _inside = Inside::enter();
-        let held = disk();
-        if !chats().contains_key(key) {
-            return bring_in(&held, key, path, Need::Make);
-        }
-    }
-    load(key, path);
-    Restored::Loaded
+    let _inside = Inside::enter();
+    let held = disk();
+    let there = match chats().get(key) {
+        Some(Slot::Loaded(_)) => Some(Restored::Loaded),
+        Some(Slot::Parked(_)) => Some(Restored::Parked),
+        None => None,
+    };
+    there.unwrap_or_else(|| bring_in(&held, key, path, Need::Make))
 }
 
 /// `key`'s chat, not in the map, from its file, with `DISK` held: parked
@@ -720,22 +732,25 @@ pub(super) fn restore(key: &str, path: &Path) -> Restored {
 /// `Make`, a key with no file, or one whose file could not be read, is left
 /// out of the map, as `reach` leaves it.
 fn bring_in(held: &DiskGuard, key: &str, path: &Path, need: Need) -> Restored {
-    let back = match scan(held, path) {
+    let (back, unsettled) = match scan(held, path) {
         Ok(Scanned::Resting(scan)) => {
             chats().insert(key.to_string(), Slot::Parked(Parked::scanned(scan)));
             return Restored::Parked;
         }
-        Ok(Scanned::Read(read)) => ReadBack::of(read),
-        Err(err) => unread(path, &err),
+        Ok(Scanned::Read(read)) => (ReadBack::of(read), false),
+        Ok(Scanned::Unsettled(read)) => (ReadBack::of(read), true),
+        Err(err) => (unread(path, &err), false),
     };
     let made = if back.chat.disk.unread {
         Restored::Unread
+    } else if unsettled {
+        Restored::Unsettled
     } else if back.chat.disk.known || !back.chat.messages.is_empty() {
         Restored::Loaded
     } else {
         Restored::Empty
     };
-    if need == Need::Make || made == Restored::Loaded {
+    if need == Need::Make || matches!(made, Restored::Loaded | Restored::Unsettled) {
         put_in(&mut chats(), key, back, path);
     }
     made
