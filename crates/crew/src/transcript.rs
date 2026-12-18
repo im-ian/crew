@@ -7906,7 +7906,7 @@ mod tests {
     /// twenty rows stay first, as they were.
     fn parks_race_writes(tag: &str, drops: bool, streams: bool, restores: bool) {
         use std::hash::Hasher;
-        use std::sync::atomic::AtomicBool;
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
         use std::sync::{Arc, RwLock};
         const KEYS: usize = 8;
         const WRITERS: usize = 6;
@@ -8005,13 +8005,18 @@ mod tests {
                 })
             })
             .collect();
+        // How far the race got, read while it runs: parks, removals,
+        // restarts, restarts that came back parked.
+        let progress: Arc<[AtomicUsize; 4]> = Arc::new(Default::default());
         let parker = {
-            let (keys, stop) = (keys.clone(), stop.clone());
+            let (keys, stop, progress) = (keys.clone(), stop.clone(), progress.clone());
             std::thread::spawn(move || {
                 let mut parked = 0;
                 while !stop.load(Ordering::Relaxed) {
                     // Only this test's chats: others in the map are not ours to park.
-                    parked += park_idle(Duration::ZERO, |key| keys.iter().any(|k| k == key));
+                    let now = park_idle(Duration::ZERO, |key| keys.iter().any(|k| k == key));
+                    parked += now;
+                    progress[0].fetch_add(now, Ordering::Relaxed);
                     std::thread::yield_now();
                 }
                 parked
@@ -8074,7 +8079,7 @@ mod tests {
         // written, parked and read. A look may read it in meanwhile, and the
         // restore then leaves it as it is.
         let restorer = restores.then(|| {
-            let (keys, gates, stop) = (keys.clone(), gates.clone(), stop.clone());
+            let (keys, gates, stop, progress) = (keys.clone(), gates.clone(), stop.clone(), progress.clone());
             std::thread::spawn(move || {
                 let (mut restarts, mut parked) = (0, 0);
                 while !stop.load(Ordering::Relaxed) {
@@ -8083,14 +8088,18 @@ mod tests {
                     let _gate = gates[k].write().unwrap();
                     flush();
                     store::forget(&keys[k]);
-                    parked += usize::from(restore_agent(&keys[k]) == Restored::Parked);
+                    let back = usize::from(restore_agent(&keys[k]) == Restored::Parked);
+                    parked += back;
                     restarts += 1;
+                    progress[2].fetch_add(1, Ordering::Relaxed);
+                    progress[3].fetch_add(back, Ordering::Relaxed);
                 }
                 (restarts, parked)
             })
         });
         let dropper = drops.then(|| {
-            let (keys, sent, gates, stop) = (keys.clone(), sent.clone(), gates.clone(), stop.clone());
+            let (keys, sent, gates, stop, progress) =
+                (keys.clone(), sent.clone(), gates.clone(), stop.clone(), progress.clone());
             std::thread::spawn(move || {
                 let mut dropped = 0;
                 while !stop.load(Ordering::Relaxed) {
@@ -8102,12 +8111,28 @@ mod tests {
                         mine.lock().unwrap().clear();
                     }
                     dropped += 1;
+                    progress[1].fetch_add(1, Ordering::Relaxed);
                 }
                 dropped
             })
         });
 
+        // At least 1.2 s, and on until each racer has had its turns: a
+        // loaded machine gives the threads fewer, and the race is what is
+        // tested, not how fast it runs.
+        let started = Instant::now();
+        let enough = || {
+            let got = |i: usize| progress[i].load(Ordering::Relaxed);
+            let reloads: usize = keys.iter().map(|k| store::reloads_of(k)).sum();
+            got(0) > 20
+                && reloads > 20
+                && (!drops || got(1) > 5)
+                && (!restores || (got(2) > 20 && got(3) > 5))
+        };
         std::thread::sleep(Duration::from_millis(1200));
+        while !enough() && started.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         stop.store(true, Ordering::Relaxed);
         let written: usize = writers.into_iter().map(|w| w.join().unwrap()).sum();
         let parked = parker.join().unwrap();
