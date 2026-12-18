@@ -12029,6 +12029,11 @@ fi
     #[cfg(unix)]
     fn fake_claude(body: &str) -> String {
         use std::os::unix::fs::PermissionsExt;
+        // "Claude needs its login" is kept for the whole process, not per
+        // home. A test that failed while it was set left it set, and every
+        // test after it that started a Claude turn found the turn held back
+        // for the login: sixteen failures in a row, from one.
+        crate::login::forget("claude");
         paths::write_notifications_enabled(false);
         let dir = paths::home_dir();
         let bin = dir.join("claude");
@@ -12040,6 +12045,23 @@ fi
         fs::write(&bin, script).unwrap();
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
         bin.display().to_string()
+    }
+
+    /// Clears "Claude needs its login" now and when it is dropped, a panic
+    /// included, for the tests that set it on purpose.
+    struct LoginReset;
+
+    impl LoginReset {
+        fn new() -> Self {
+            crate::login::forget("claude");
+            LoginReset
+        }
+    }
+
+    impl Drop for LoginReset {
+        fn drop(&mut self) {
+            crate::login::forget("claude");
+        }
     }
 
     /// What a stand-in CLI does first when `CREW_TEST_SPAWN_LAG` is set (seconds):
@@ -14641,6 +14663,30 @@ EOF"#,
         });
     }
 
+    /// "Claude needs its login" is process-wide. One test that failed with it
+    /// set, in the CI run of 2026-12-16, held back every Claude turn of the
+    /// tests after it, and sixteen of them failed on a turn that never
+    /// started. A stand-in Claude now clears it, so none inherits it.
+    #[test]
+    fn a_login_left_set_by_an_earlier_test_does_not_hold_back_the_next() {
+        paths::testing::with_home("login-left", || {
+            let _login = LoginReset::new();
+            crate::login::note_needed("an-earlier-test", "claude", "Claude");
+            assert!(crate::login::needed("claude"), "the earlier test left it set");
+            let bot = test_id("inherits");
+            fake_bot(&bot, r#"{"type":"assistant","message":{"content":[{"type":"text","text":"안녕"}]}}"#);
+            assert!(!crate::login::needed("claude"), "a stand-in Claude left it set");
+            wait_idle(&bot);
+            send_agent(&bot, "하나").unwrap();
+            eventually(Duration::from_secs(5), "the turn never ran", || {
+                crate::transcript::messages(&bot).iter().any(|m| m.role == Role::Assistant && m.text == "안녕")
+            });
+            wait_idle(&bot);
+            remove_agent(&bot).unwrap();
+            crate::transcript::drop_agent("an-earlier-test");
+        });
+    }
+
     /// The CLI's sign-in ran out. The chat gets Crew's login line, not the
     /// CLI's error as an answer; the message waits, and so does the next one.
     /// Once the login worked the line folds and what waited goes.
@@ -14648,7 +14694,7 @@ EOF"#,
     #[test]
     fn a_signed_out_cli_waits_for_its_login_then_sends_again() {
         paths::testing::with_home("login-wait", || {
-            crate::login::forget("claude");
+            let _login = LoginReset::new();
             let bot = test_id("signed-out");
             let flag = paths::home_dir().join("signed-in");
             fake_bot_running(
@@ -14675,6 +14721,12 @@ fi"#,
                     .any(|m| m.kind == Some(crate::protocol::MessageKind::Login))
             });
             wait_idle(&bot);
+            // The line is put back by the thread that read the CLI's answer,
+            // and the process had already exited by then: the bot can look idle
+            // for a moment with the message not yet waiting again.
+            eventually(Duration::from_secs(5), "the message does not wait", || {
+                crate::transcript::messages(&bot).iter().any(|m| m.text == "하나" && m.queued)
+            });
             let rows = crate::transcript::messages(&bot);
             let line = rows.iter().find(|m| m.kind == Some(crate::protocol::MessageKind::Login)).unwrap().clone();
             assert_eq!(line.text, "Claude 로그인이 필요해요.");
@@ -16231,7 +16283,7 @@ fi"#,
         });
         // A CLI that needs its login.
         paths::testing::with_home("keep-login", || {
-            crate::login::forget("claude");
+            let _login = LoginReset::new();
             let bot = test_id("signed-out");
             fake_bot_running(
                 &bot,
