@@ -1,294 +1,180 @@
-import { useEffect, useRef, useState } from "react";
-import { loadAiList } from "../aiListSync";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import type { NewLeadInput } from "../api";
 import { folderName } from "../groups";
 import type { TFn } from "../i18n";
-import { LoaderCircle, Pencil } from "../icons";
-import { api, errMsg } from "../api";
-import type { GroupMade } from "../makeTeam";
+import { LoaderCircle } from "../icons";
+import { type LeadDraft, blankLead, leadName, leadReady, newLeadInput } from "../leadBot";
 import { useT } from "../LocaleContext";
-import {
-  NO_TEMPLATE,
-  refill,
-  swapLine,
-  teamOf,
-  type BotAi,
-  type GroupFields,
-  type TeamBot,
-} from "../newTeam";
-import { CLIS, effortOnCli } from "../options";
-import { exhaustedClis, type CliState, type Template } from "../templates";
-import { templateBotLine } from "../templateEdit";
-import type { CliKind } from "../types";
-import { Field } from "./Field";
+import { SettingRow, SettingSwitch } from "./Field";
 import { FolderPick } from "./FolderPick";
+import { HelpTip } from "./HelpTip";
+import { LeadBotForm } from "./LeadBotForm";
 import { Modal } from "./Modal";
-import { ModelPicker } from "./ModelPicker";
-import { Seg } from "./Seg";
-import { TemplateFace } from "./TemplateFace";
-import { TemplateSelect } from "./TemplateSelect";
 
 export type NewGroup = {
   name: string;
   path: string;
   memory: string;
   worktree: boolean;
-  /** The bots to make in it, the lead marked. Empty for a group with none. */
-  team: TeamBot[];
+  /** The bot made with the group to lead it. */
+  lead: NewLeadInput;
 };
 
 type Props = {
   open: boolean;
   onClose: () => void;
   onPickFolder: () => Promise<string | null>;
-  /** Resolves when the bots are made or making them stopped. On success the
-      dialog is closed by the caller. */
-  onCreate: (group: NewGroup, progress: (done: number, total: number) => void) => Promise<GroupMade>;
+  /**
+   * Makes the group and its lead together. Resolves to why it could not, or
+   * null once it is made; the caller closes the dialog then.
+   */
+  onCreate: (group: NewGroup) => Promise<string | null>;
 };
 
-const BLANK: GroupFields = { memory: "", worktree: true, memoryEdited: false, worktreeEdited: false };
-
-/** What the app knows of each CLI here: installed, its models, out of its limit. */
-async function readCliStates(): Promise<Record<string, CliState>> {
-  const clis = CLIS.map((c) => c.value).filter((c) => c !== "custom");
-  const lists = await Promise.allSettled(clis.map((cli) => api.listModels(cli)));
-  const usage = await api.planUsage(["claude", "grok", "codex"]).catch(() => []);
-  const out = exhaustedClis(usage, Date.now() / 1000);
-  const states: Record<string, CliState> = {};
-  clis.forEach((cli, i) => {
-    const got = lists[i];
-    if (got.status !== "fulfilled") return;
-    states[cli] = { installed: got.value.installed, models: got.value.models, exhausted: out.has(cli) };
-  });
-  return states;
-}
-
 /**
- * A new group: its name, folder, memory and worktree switch on the left, and
- * on the right the template whose bots it starts with. Each bot shows the AI
- * it gets on this PC, and the user can change it before the group is made.
+ * A new group with its lead bot: on the left the group (name, folder,
+ * worktrees, notes), on the right the lead as the New bot form makes a bot
+ * (face, name, AI). Its name follows the group's until the user types one.
+ * A phone shows the lead first, in one column.
  */
 export function NewGroupModal({ open, onClose, onPickFolder, onCreate }: Props) {
   const t = useT();
   const [name, setName] = useState("");
   const [path, setPath] = useState("");
-  const [fields, setFields] = useState<GroupFields>(BLANK);
-  const [templates, setTemplates] = useState<Template[]>([]);
-  const [templateId, setTemplateId] = useState(NO_TEMPLATE);
-  const [states, setStates] = useState<Record<string, CliState>>({});
-  const [aiOrder, setAiOrder] = useState<string[]>([]);
-  const [picks, setPicks] = useState<Record<number, BotAi>>({});
-  const [editing, setEditing] = useState<number | null>(null);
-  const [making, setMaking] = useState<{ done: number; total: number } | null>(null);
-  const [failure, setFailure] = useState<Extract<GroupMade, { ok: false }> | null>(null);
+  const [memory, setMemory] = useState("");
+  const [worktree, setWorktree] = useState(true);
+  const [lead, setLead] = useState<LeadDraft>(blankLead);
+  const [leadError, setLeadError] = useState<string | null>(null);
+  const [making, setMaking] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
+  const leadRef = useRef<HTMLInputElement>(null);
   const nameEdited = useRef(false);
 
   useEffect(() => {
     if (!open) return;
-    setMaking(null);
+    setMaking(false);
     setFailure(null);
     setName("");
     setPath("");
-    setFields(BLANK);
-    setTemplateId(NO_TEMPLATE);
-    setPicks({});
-    setEditing(null);
+    setMemory("");
+    setWorktree(true);
+    setLead(blankLead());
+    setLeadError(null);
     nameEdited.current = false;
-    let gone = false;
-    void api
-      .listTemplates()
-      .then((list) => !gone && setTemplates(list))
-      .catch(() => {});
-    void readCliStates().then((s) => !gone && setStates(s));
-    void loadAiList()
-      .then((list) => !gone && setAiOrder(list.map((a) => a.cli)))
-      .catch(() => {});
     const timer = window.setTimeout(() => nameRef.current?.focus(), 0);
-    return () => {
-      gone = true;
-      window.clearTimeout(timer);
-    };
+    return () => window.clearTimeout(timer);
   }, [open]);
-
-  const template = templates.find((x) => x.id === templateId) ?? null;
-  const team = teamOf(template, states, aiOrder, picks);
-
-  function chooseTemplate(id: string) {
-    setTemplateId(id);
-    setPicks({});
-    setEditing(null);
-    setFields((cur) => refill(cur, templates.find((x) => x.id === id) ?? null));
-  }
 
   async function submit() {
     if (making) return;
-    const trimmed = name.trim();
-    if (!trimmed) {
+    const group = name.trim();
+    if (!group) {
       nameRef.current?.focus();
       return;
     }
+    const botName = leadName(lead, group, t).trim();
+    if (!leadReady(lead, botName)) {
+      setLeadError(botName ? t("lead.cmdRequired") : t("lead.nameRequired"));
+      if (!botName) leadRef.current?.focus();
+      return;
+    }
+    setLeadError(null);
     setFailure(null);
-    setMaking({ done: 0, total: team.length });
+    setMaking(true);
     try {
-      const result = await onCreate(
-        { name: trimmed, path: path.trim(), memory: fields.memory, worktree: fields.worktree, team },
-        (done, total) => setMaking({ done, total }),
-      );
-      if (!result.ok) setFailure(result);
+      const why = await onCreate({ name: group, path: path.trim(), memory, worktree, lead: newLeadInput(lead, botName) });
+      if (why) setFailure(why);
     } catch (err) {
-      setFailure({ ok: false, stage: "reserve", error: errMsg(err), made: [], total: team.length, groupName: trimmed });
+      setFailure(err instanceof Error ? err.message : String(err));
     } finally {
-      setMaking(null);
+      setMaking(false);
     }
   }
 
-  // Some bots were made: the group is there, so making it again would make
-  // a second one. Only closing is left.
-  const stuck = failure?.stage === "add";
-  const locked = !!making || stuck;
-
-  const from = template ? t("newGroup.fromTemplate", { name: template.name }) : null;
+  const enter = (e: KeyboardEvent) => {
+    if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      void submit();
+    }
+  };
 
   return (
     <Modal open={open} title={t("newGroup.title")} onClose={onClose} className="ng-dialog">
-      <fieldset className="ng-fieldset" disabled={locked}>
-      <div className="ng-cols">
-        <div className="ng-col ng-info">
-          <h4 className="ng-h">{t("newGroup.info")}</h4>
-          <Field label={t("field.name")} htmlFor="new-group-name" hint={t("newGroup.nameHint")}>
-            <input
-              id="new-group-name"
-              ref={nameRef}
-              className="textin"
-              placeholder={t("newGroup.namePh")}
-              autoComplete="off"
-              value={name}
-              onChange={(e) => {
-                nameEdited.current = true;
-                setName(e.target.value);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  submit();
-                }
-              }}
-            />
-          </Field>
-          <Field label={t("group.folderLabel")} htmlFor="new-group-path" hint={t("group.folderHint")}>
-            <FolderPick
-              id="new-group-path"
-              path={path}
-              onPick={onPickFolder}
-              onChange={(picked) => {
-                setPath(picked);
-                if (picked && !nameEdited.current) setName(folderName(picked));
-              }}
-            />
-          </Field>
-          <Field
-            label={t("groupSettings.memoryLabel")}
-            htmlFor="new-group-memory"
-            hint={
-              from && !fields.memoryEdited && fields.memory
-                ? t("newGroup.memoryFromTemplate", { name: template?.name ?? "" })
-                : t("groupSettings.memoryNote")
-            }
-          >
-            <textarea
-              id="new-group-memory"
-              className="textin memory"
-              placeholder={t("groupSettings.memoryPh")}
-              value={fields.memory}
-              onChange={(e) => setFields({ ...fields, memory: e.target.value, memoryEdited: true })}
-            />
-          </Field>
-          <Field
-            label={t("templateEdit.worktree")}
-            hint={
-              from && !fields.worktreeEdited
-                ? t("newGroup.worktreeFromTemplate", { name: template?.name ?? "" })
-                : t("newGroup.worktreeHint")
-            }
-          >
-            <Seg
-              value={fields.worktree ? "on" : "off"}
-              options={[
-                { value: "on", label: t("templateEdit.on") },
-                { value: "off", label: t("templateEdit.off") },
-              ]}
-              onChange={(v) => setFields({ ...fields, worktree: v === "on", worktreeEdited: true })}
-            />
-          </Field>
-        </div>
-        <div className="ng-col ng-pick">
-          <h4 className="ng-h">{t("newGroup.bots")}</h4>
-          <Field label={t("newGroup.template")} htmlFor="new-group-template">
-            <TemplateSelect templates={templates} value={templateId} active={open} onChange={chooseTemplate} />
-          </Field>
-          {team.length ? (
-            <div className="ng-bots with-roles">
-              <p className="ng-sub">{t("newGroup.willMake", { n: String(team.length) })}</p>
-              <ul>
-                {team.map((bot, i) => {
-                  const swap = swapLine(bot, t);
-                  const line = templateBotLine(
-                    { ...bot.ai, tier: template?.bots[i]?.tier ?? "normal" },
-                    t,
-                    states[bot.ai.cli]?.models,
-                  );
-                  return (
-                    <li key={i}>
-                      <TemplateFace seed={`${templateId}-${i}`} shape={bot.shape} lead={bot.lead} size="sm" />
-                      <span className="nm">
-                        {bot.name}
-                        {bot.lead ? <span className="lead-tag">{t("templates.lead")}</span> : null}
-                      </span>
-                      <span className="ng-ai">
-                        <small>{line}</small>
-                        <button
-                          type="button"
-                          className="icon-btn sm"
-                          title={t("newGroup.changeAi")}
-                          aria-label={t("newGroup.changeAi")}
-                          aria-expanded={editing === i}
-                          onClick={() => setEditing(editing === i ? null : i)}
-                        >
-                          <Pencil size={12} />
-                        </button>
-                      </span>
-                      {bot.role ? <span className="role">{bot.role}</span> : null}
-                      {swap ? <span className="ng-swap">{swap}</span> : null}
-                      {editing === i ? (
-                        <span className="ng-ai-pick">
-                          <ModelPicker
-                            cli={bot.ai.cli as CliKind}
-                            model={bot.ai.model}
-                            effort={bot.ai.effort}
-                            active={open}
-                            noCustom
-                            onCli={(cli) =>
-                              setPicks({ ...picks, [i]: { cli, model: "", effort: effortOnCli(cli as CliKind, bot.ai.effort) } })
-                            }
-                            onModel={(model) =>
-                              setPicks({ ...picks, [i]: { cli: bot.ai.cli, model, effort: bot.ai.effort } })
-                            }
-                            onEffort={(effort) =>
-                              setPicks({ ...picks, [i]: { cli: bot.ai.cli, model: bot.ai.model, effort } })
-                            }
-                          />
-                        </span>
-                      ) : null}
-                    </li>
-                  );
-                })}
-              </ul>
+      <fieldset className="ng-fieldset" disabled={making}>
+        <div className="ng-cols">
+          <section className="set-group ng-group">
+            <h5 className="set-group-title">{t("newGroup.groupBox")}</h5>
+            <div className="set-box ng-form">
+              <SettingRow label={t("field.name")} htmlFor="new-group-name" note={t("newGroup.nameHint")} className="ng-row">
+                <input
+                  id="new-group-name"
+                  ref={nameRef}
+                  className="textin"
+                  placeholder={t("newGroup.namePh")}
+                  autoComplete="off"
+                  value={name}
+                  onChange={(e) => {
+                    nameEdited.current = true;
+                    setName(e.target.value);
+                  }}
+                  onKeyDown={enter}
+                />
+              </SettingRow>
+              <SettingRow label={t("newGroup.folder")} htmlFor="new-group-path" note={t("group.folderHint")} className="ng-row">
+                <FolderPick
+                  id="new-group-path"
+                  path={path}
+                  onPick={onPickFolder}
+                  onChange={(picked) => {
+                    setPath(picked);
+                    if (picked && !nameEdited.current) setName(folderName(picked));
+                  }}
+                />
+              </SettingRow>
+              <SettingSwitch
+                id="new-group-worktree"
+                label={t("groupSettings.worktree")}
+                note={t("newGroup.worktreeHint")}
+                checked={worktree}
+                title={worktree ? t("common.on") : t("common.off")}
+                onChange={(e) => setWorktree(e.target.checked)}
+              />
+              <SettingRow label={t("groupSettings.memoryLabel")} htmlFor="new-group-memory" note={t("groupSettings.memoryNote")} wide>
+                <textarea
+                  id="new-group-memory"
+                  className="textin memory"
+                  placeholder={t("groupSettings.memoryPh")}
+                  value={memory}
+                  onChange={(e) => setMemory(e.target.value)}
+                />
+              </SettingRow>
             </div>
-          ) : (
-            <p className="field-hint">{t("newGroup.noTemplateDesc")}</p>
-          )}
+          </section>
+          <section className="set-group ng-lead">
+            <div className="set-group-title ng-lead-title">
+              <h5>{t("lead.section")}</h5>
+              <HelpTip label={t("lead.help")} active={open}>
+                {t("lead.helpText")}
+              </HelpTip>
+            </div>
+            <div className="set-box ng-form lead-form">
+              <LeadBotForm
+                draft={lead}
+                onDraft={(change) => {
+                  setLead(change);
+                  setLeadError(null);
+                }}
+                groupName={name}
+                active={open}
+                idBase="new-group-lead"
+                nameRef={leadRef}
+                nameError={leadError}
+                onEnter={() => void submit()}
+              />
+            </div>
+          </section>
         </div>
-      </div>
       </fieldset>
       <NewGroupFoot
         t={t}
@@ -302,10 +188,15 @@ export function NewGroupModal({ open, onClose, onPickFolder, onCreate }: Props) 
   );
 }
 
+/** "…: {error}. …" reads once whether or not the error ends a sentence. */
+function bare(error: string): string {
+  return error.trim().replace(/[.。]+$/, "");
+}
+
 /**
- * The dialog's foot: the create button, its progress while the bots are made,
- * and why making them stopped. After some bots were made only closing is
- * left, since creating again would make a second group.
+ * The dialog's foot: the create button, spinning while the group and its
+ * lead are made, and why they could not be. Nothing is left behind by a
+ * failure (the daemon makes both or neither), so the button stays.
  */
 export function NewGroupFoot({
   t,
@@ -316,51 +207,39 @@ export function NewGroupFoot({
   onCreate,
 }: {
   t: TFn;
-  making: { done: number; total: number } | null;
-  failure: Extract<GroupMade, { ok: false }> | null;
+  making: boolean;
+  failure: string | null;
   canCreate: boolean;
   onClose: () => void;
   onCreate: () => void;
 }) {
-  const stuck = failure?.stage === "add";
   return (
     <>
       {failure ? (
         <p className="ng-error" role="alert">
-          {stuck
-            ? t("newGroup.failAdd", {
-                made: String(failure.made.length),
-                total: String(failure.total),
-                error: failure.error,
-                group: failure.groupName,
-              })
-            : t("newGroup.failReserve", { error: failure.error })}
+          {t("newGroup.failReserve", { error: bare(failure) })}
         </p>
       ) : null}
       <div className="actions spread">
-        <button type="button" className="ghost" disabled={!!making} onClick={onClose}>
-          {stuck ? t("common.close") : t("common.cancel")}
+        <button type="button" className="ghost" disabled={making} onClick={onClose}>
+          {t("common.cancel")}
         </button>
-        {stuck ? null : (
-          <button
-            type="button"
-            className="primary ng-create"
-            disabled={!canCreate || !!making}
-            aria-busy={!!making}
-            onClick={onCreate}
-          >
-            {making ? (
-              <>
-                <LoaderCircle className="spin" size={14} />
-                {making.total
-                  ? t("newGroup.making", { done: String(making.done), total: String(making.total) })
-                  : t("newGroup.makingGroup")}
-              </>
-            ) : (
-              t("common.create")
-            )}
-          </button>
-        )}
+        <button
+          type="button"
+          className="primary ng-create"
+          disabled={!canCreate || making}
+          aria-busy={making}
+          onClick={onCreate}
+        >
+          {making ? (
+            <>
+              <LoaderCircle className="spin" size={14} />
+              {t("newGroup.makingGroup")}
+            </>
+          ) : (
+            t("newGroup.create")
+          )}
+        </button>
       </div>
     </>
   );

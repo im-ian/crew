@@ -6,40 +6,33 @@ import { NewGroupFoot } from "./NewGroupModal";
 const t = makeT("ko");
 const foot = (props: Partial<Parameters<typeof NewGroupFoot>[0]>) =>
   renderToStaticMarkup(
-    <NewGroupFoot t={t} making={null} failure={null} canCreate onClose={() => {}} onCreate={() => {}} {...props} />,
+    <NewGroupFoot t={t} making={false} failure={null} canCreate onClose={() => {}} onCreate={() => {}} {...props} />,
   );
 
 describe("the New group dialog's foot", () => {
-  it("offers to create", () => {
+  it("offers to create the group", () => {
     const html = foot({});
-    expect(html).toContain("만들기");
+    expect(html).toContain("그룹 만들기");
     expect(html).not.toContain("disabled");
   });
 
-  it("shows how many bots are made, and locks both buttons", () => {
-    const html = foot({ making: { done: 2, total: 8 } });
-    expect(html).toContain("만드는 중 2/8");
+  it("locks both buttons while the group and its lead are made", () => {
+    const html = foot({ making: true });
+    expect(html).toContain("만드는 중");
     expect(html).toContain('aria-busy="true"');
     expect(html.match(/disabled=""/g)?.length).toBe(2);
   });
 
-  it("says what was left when a bot failed, and only closes", () => {
-    const html = foot({
-      failure: { ok: false, stage: "add", error: "claude 없음", made: ["a", "b"], total: 8, groupName: "팀" },
-    });
-    expect(html).toContain("봇 8개 중 2개를 만들고 멈췄어요: claude 없음");
-    expect(html).toContain("팀");
-    expect(html).toContain("그룹에 남겨 뒀고");
-    expect(html).toContain("닫기");
-    expect(html).not.toContain("만들기<");
+  it("says why in a whole sentence and lets the user try again, since nothing was made", () => {
+    const html = foot({ failure: "데몬 없음." });
+    expect(html).toContain("그룹을 만들지 못했어요: 데몬 없음. 아무것도 만들지 않았으니 다시 눌러도 돼요.");
+    expect(html).toContain('role="alert"');
+    expect(html).toContain("그룹 만들기");
+    expect(html).toContain("취소");
   });
 
-  it("lets the user try again when nothing was made", () => {
-    const html = foot({
-      failure: { ok: false, stage: "reserve", error: "데몬 없음", made: [], total: 8, groupName: "팀" },
-    });
-    expect(html).toContain("아무것도 만들지 않았으니 다시 눌러도 돼요");
-    expect(html).toContain("만들기");
-    expect(html).toContain("취소");
+  it("waits for a group name", () => {
+    expect(foot({ canCreate: false })).toMatch(/disabled=""[^>]*>그룹 만들기|그룹 만들기/);
+    expect(foot({ canCreate: false }).match(/disabled=""/g)?.length).toBe(1);
   });
 });

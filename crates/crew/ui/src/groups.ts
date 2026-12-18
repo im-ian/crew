@@ -293,6 +293,36 @@ export function adoptMovedBots(
   return settleLeads(applyOrder(groups, slots));
 }
 
+/**
+ * Leads changed outside the window since it last read or wrote the file
+ * (`crew group lead`, a lead handing on, the group settings' lead, which go
+ * through the daemon): the file's lead stands, as the daemon's merge of a
+ * window save keeps it. A group whose lead the window changed too keeps the
+ * window's. A lead whose bot the window does not have in that group yet
+ * waits for it, so the lead is never dropped as a stray.
+ */
+export function adoptLeads(local: RailLayout, remoteRaw: unknown, base: Group[] | null): RailLayout | null {
+  if (!base) return null;
+  const remote = normalizeGroups(remoteRaw);
+  const was = new Map(base.map((g) => [g.id, g.lead ?? null]));
+  const there = new Map(remote.groups.map((g) => [g.id, g.lead ?? null]));
+  let changed = false;
+  const groups = local.groups.map((g) => {
+    if (!was.has(g.id) || !there.has(g.id)) return g;
+    const before = was.get(g.id) ?? null;
+    const now = there.get(g.id) ?? null;
+    const mine = g.lead ?? null;
+    if (now === before || mine !== before) return g;
+    if (now && !g.items.includes(itemKey("agent", now))) return g;
+    changed = true;
+    if (now) return { ...g, lead: now };
+    const { lead: _gone, ...rest } = g;
+    return rest;
+  });
+  if (!changed) return null;
+  return { groups, ungrouped: local.ungrouped, ...(local.order ? { order: local.order } : {}) };
+}
+
 export function uniqueGroupName(groups: Group[], base = "새 그룹"): string {
   const taken = new Set(groups.map((g) => g.name));
   if (!taken.has(base)) return base;
