@@ -1,3 +1,4 @@
+import { TitleParts } from "./TitleParts";
 import { LoginLine } from "./LoginLine";
 import {
   forwardRef,
@@ -3969,8 +3970,10 @@ function QuestionCard({
       <div className="choice-card-head">
         {cardTitle ? (
           <div className="choice-card-title-row">
-            <div className="choice-card-title">
-              <strong>{cardTitle}</strong>
+            <div className="choice-card-title" title={cardTitle}>
+              <strong>
+                <TitleParts text={cardTitle} />
+              </strong>
               {position ? <span className="choice-card-step"> · {position}</span> : null}
             </div>
           </div>

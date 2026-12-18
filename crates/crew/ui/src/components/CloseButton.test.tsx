@@ -91,7 +91,7 @@ describe("the close control", () => {
     const head = document.querySelector(".dialog-head");
     // The bar holds the title and one group, so the group is what goes to the right edge.
     expect([...(head?.children ?? [])].map((c) => c.tagName + "." + c.className)).toEqual([
-      "H3.",
+      "H3.dialog-title",
       "DIV.dialog-head-end",
     ]);
     const end = head?.querySelector(".dialog-head-end");

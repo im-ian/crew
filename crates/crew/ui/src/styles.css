@@ -7991,6 +7991,20 @@ button.mention-chip:active {
   font-weight: calc(650 + var(--weight-shift, 0));
   line-height: 1.3;
 }
+/* A title wraps by its `·` parts (see TitleParts) and stops at two lines. */
+.title-part {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: top;
+}
+.dialog-title,
+.choice-card-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
 .dialog-head {
   display: flex;
   align-items: center;
