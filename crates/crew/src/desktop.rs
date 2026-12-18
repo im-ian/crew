@@ -1619,6 +1619,19 @@ pub(crate) fn set_answer_hold(enabled: bool, secs: u64) -> Result<(), String> {
     Ok(())
 }
 
+/// The switch for "next say" suggestions. The daemon's file is the one value,
+/// so a window and a paired phone read and change the same thing.
+#[tauri::command]
+pub(crate) fn set_next_suggest(enabled: bool) -> Result<(), String> {
+    crate::paths::write_next_suggest(enabled);
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn get_next_suggest() -> bool {
+    crate::paths::next_suggest()
+}
+
 #[tauri::command]
 pub(crate) fn get_answer_hold() -> crate::paths::AnswerHold {
     crate::paths::answer_hold()
@@ -2410,6 +2423,8 @@ pub fn run() -> anyhow::Result<()> {
             get_notify_prefs,
             set_answer_hold,
             get_answer_hold,
+            set_next_suggest,
+            get_next_suggest,
             set_user_name,
             set_display_prefs,
             get_display_prefs,

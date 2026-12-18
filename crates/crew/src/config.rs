@@ -1418,6 +1418,10 @@ fn subagent_size_note(agent: &AgentConfig) -> Option<&'static str> {
     }
 }
 
+/// How a bot offers the user's next line. The marker is a Crew marker line, so
+/// the daemon takes it off the reply (`rows::next_say`) before anyone reads it.
+const NEXT_SAY_NOTE: &str = "When your reply ends and the user has a natural next thing to send you, end it with one last line `[crew next: <that message>]`: the single short message the user would most likely send next, written as the user would say it, in the language and speech level (formal or casual) of their recent messages. Crew hides that line and offers it in the user's input box; do not mention it. Leave the line out when there is no obvious next message, when you asked the user a question with a card, or when the reply is only a progress report.\n";
+
 /// Short spawn-time prompt: identity, where the live team list lives, and how to `crew tell`.
 pub fn team_rules(agent: &AgentConfig, roster: &[AgentConfig]) -> String {
     team_rules_for(agent, roster, None)
@@ -1461,6 +1465,9 @@ pub fn team_rules_for(
     s.push_str(
         "Judge the size of a task first: a small one, or anything you can answer right away, gets just the answer, with no plan or progress lines. Otherwise, before you run a tool, say in one or two short sentences how you will go about it; as you go, add a one-line note on what you are on now, what just finished, or what changed your plan, the way a colleague at the next desk would, so they can follow along without asking; then finish with the result, which is where findings go. Write every line in the language the user wrote in, including a progress line and a short line between tools. Each of these lines starts after a blank line, so it is a balloon of its own.\n",
     );
+    if crate::paths::next_suggest() {
+        s.push_str(NEXT_SAY_NOTE);
+    }
     s.push_str(
         "In a paragraph of your reply, start each sentence on a new line, with no blank line between them; a blank line starts a new chat balloon. Keep list items, options, tables, headings and code as they are.\n",
     );
@@ -3559,6 +3566,16 @@ mod tests {
             // The rest of the subagent rule is every CLI's.
             assert!(rules.contains("Subagents are not teammates"), "{cmd:?}");
         }
+    }
+
+    #[test]
+    fn the_next_say_note_is_in_the_rules_until_the_switch_is_off() {
+        crate::paths::testing::with_home("next-say-note", || {
+            let bot = cfg(&["claude", "--dangerously-skip-permissions"], None, None);
+            assert!(team_rules_for(&bot, &[], None).contains("[crew next: <that message>]"));
+            crate::paths::write_next_suggest(false);
+            assert!(!team_rules_for(&bot, &[], None).contains("crew next"));
+        });
     }
 
     #[test]

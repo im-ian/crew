@@ -182,6 +182,8 @@ export type AgentInfo = {
   /** A sub bot at rest: when Crew clears it away (ms since the epoch). Unset while it works. */
   clears_at?: number | null;
   last_ts?: number;
+  /** What the bot's last reply said the user could send next (the input box offers it). */
+  suggest?: string | null;
   /** Unknown command that chats. A terminal stub leaves this unset. */
   headless?: boolean;
   /** The last turn ended in an error with nothing said. Clears when the next turn starts. */

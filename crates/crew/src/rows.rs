@@ -24,6 +24,22 @@ pub fn is_crew_marker_line(line: &str) -> bool {
         || inner.starts_with("from:")
         || inner.starts_with("routine:")
         || inner.starts_with("channel:")
+        || inner.starts_with("next:")
+}
+
+/// The line a bot may end its reply with to say what the user could send
+/// next: `[crew next: <words>]`. It is a marker like the rest, so it never
+/// shows in a bubble, a search, a preview, a notification or a handoff; the
+/// daemon takes the words off (`next_say`) before the markers are stripped.
+/// The last such line wins. None when there is none or it says nothing.
+pub fn next_say(text: &str) -> Option<String> {
+    text.lines().rev().find_map(|line| {
+        let t = line.trim();
+        let inner = t.strip_prefix("[crew next:")?.strip_suffix(']')?;
+        let words = inner.trim();
+        (!words.is_empty() && !words.contains('\n') && words.chars().count() <= 200)
+            .then(|| words.to_string())
+    })
 }
 
 pub fn strip_crew_markers(s: &str) -> String {
@@ -359,6 +375,17 @@ mod tests {
         // Only a picture reply carries the note.
         let other = format!("[crew reply:1-2 from:alice]\nhi\n\n{note}");
         assert_eq!(split_reply(&other).1, note);
+    }
+
+    #[test]
+    fn next_say_is_a_hidden_last_line() {
+        let raw = "끝냈어요.\n[crew next: 머지해줘]";
+        assert_eq!(next_say(raw).as_deref(), Some("머지해줘"));
+        assert_eq!(strip_crew_markers(raw), "끝냈어요.");
+        assert_eq!(next_say("[crew next: 하나]\n본문\n[crew next:  둘 ]").as_deref(), Some("둘"));
+        assert_eq!(next_say("[crew next: ]"), None);
+        assert_eq!(next_say("no marker"), None);
+        assert_eq!(next_say("[crew next: a"), None);
     }
 
     #[test]

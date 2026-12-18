@@ -2532,6 +2532,7 @@ pub fn agent_infos() -> Vec<AgentInfo> {
                 routines: Vec::new(),
                 preview: None,
                 last_ts: 0,
+                suggest: None,
                 headless: true,
                 failed: false,
                 asking: online && m.status == "asking",

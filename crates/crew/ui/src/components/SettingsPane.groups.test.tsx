@@ -56,7 +56,7 @@ const row = (name: string) =>
 
 it("groups the chat settings in boxes, each control at its row's end", async () => {
   await openChat();
-  expect(titles()).toEqual(["메시지 보내기", "대화 표시"]);
+  expect(titles()).toEqual(["메시지 보내기", "입력칸", "대화 표시"]);
   // Skills is a box of one row and needs no title of its own.
   expect(row("스킬").closest(".set-group")?.querySelector(".set-group-title")).toBeNull();
   // The choices sit in the head line beside the name, the note under them.

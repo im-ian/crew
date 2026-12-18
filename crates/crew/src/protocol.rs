@@ -952,6 +952,10 @@ pub struct AgentInfo {
     pub task: Option<String>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub last_ts: u64,
+    /// What the bot's last reply said the user could send next: the composer's
+    /// suggestion. Gone when the next reply has none, or the setting is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggest: Option<String>,
     /// Unknown command that chats, instead of a long-lived terminal.
     #[serde(default, skip_serializing_if = "is_false")]
     pub headless: bool,
