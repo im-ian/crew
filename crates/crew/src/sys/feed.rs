@@ -16,6 +16,12 @@
 //!   client, each link checked as in `caller_windows`, reaches the child).
 //!   Anyone else who connects first is turned away and the pipe is closed:
 //!   the credential is not given again.
+//!
+//!   This keeps out a program that stumbles on the pipe, not a bot that sets
+//!   out to read it: the same user can name any of its processes as the
+//!   parent of a new one, or read the name from the child's memory. Nothing
+//!   that keeps a secret from the same user holds on Windows until bots run
+//!   under another token (see `caller_windows`).
 //! * Nothing is given after the child has exited, or after a minute.
 //! * Standard input (file 0) is the child's own anonymous pipe, which is
 //!   written after the child starts.
@@ -194,9 +200,12 @@ fn serve(pipe: OwnedHandle, bytes: Zeroizing<Vec<u8>>, child: u32, began: Option
             Ok(n) => done += n,
         }
     }
+    // The credential is not kept in this process while the flush waits.
+    drop(bytes);
     // The pipe is closed only when the reader has taken what is in it:
     // closing earlier would throw the rest away. This ends when the reader
-    // closes its end, or the child is gone.
+    // closes its end; a reader that stays open and never reads keeps this
+    // thread and the pipe until it goes.
     // SAFETY: an open pipe.
     unsafe { FlushFileBuffers(handle) };
     unsafe { DisconnectNamedPipe(handle) };
