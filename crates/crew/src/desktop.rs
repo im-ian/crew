@@ -1263,12 +1263,14 @@ pub(crate) fn add_routine(
     name: String,
     schedule: String,
     prompt: String,
+    skip_if_running: Option<bool>,
 ) -> Result<(), String> {
     match client::rpc(Request::AddRoutine {
         agent,
         name,
         schedule,
         prompt,
+        skip_if_running: skip_if_running.unwrap_or(false),
     }) {
         Ok(Event::Ok) | Ok(Event::Agents { .. }) => Ok(()),
         Ok(Event::Error { message }) => Err(message),
@@ -1319,6 +1321,7 @@ pub(crate) fn edit_routine(
     name: Option<String>,
     schedule: Option<String>,
     prompt: Option<String>,
+    skip_if_running: Option<bool>,
 ) -> Result<(), String> {
     match client::rpc(Request::EditRoutine {
         agent,
@@ -1326,6 +1329,7 @@ pub(crate) fn edit_routine(
         name,
         schedule,
         prompt,
+        skip_if_running,
     }) {
         Ok(Event::Ok) | Ok(Event::Agents { .. }) => Ok(()),
         Ok(Event::Error { message }) => Err(message),

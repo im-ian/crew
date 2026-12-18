@@ -9,6 +9,7 @@ import { useT } from "../LocaleContext";
 import { formatSchedule } from "../schedule";
 import type { Routine } from "../types";
 import { ContextMenu } from "./ContextMenu";
+import { SettingSwitch } from "./Field";
 
 /// A bot, or a channel addressed as `#room` — both keep a routine list.
 export type RoutineHost = { id: string; routines?: Routine[] };
@@ -17,6 +18,7 @@ type Props = {
   open: boolean;
   agent: RoutineHost | null;
   onToggle: (r: Routine) => Promise<void>;
+  onSkip?: (r: Routine, skip: boolean) => Promise<void>;
   onDelete: (r: Routine) => Promise<void>;
   onRun: (r: Routine) => Promise<void>;
 };
@@ -27,6 +29,7 @@ export function RoutinesModal({
   open,
   agent,
   onToggle,
+  onSkip,
   onDelete,
   onRun,
 }: Props) {
@@ -134,8 +137,21 @@ export function RoutinesModal({
                   <div className="routine-meta">
                     {formatSchedule(r.schedule || "", t)}
                   </div>
+                  {r.last_skipped ? (
+                    <div className="routine-meta">{t("routine.lastSkipped")}</div>
+                  ) : null}
                   {r.prompt ? (
                     <div className="routine-prompt">{r.prompt}</div>
+                  ) : null}
+                  {onSkip ? (
+                    <div className="routine-skip">
+                      <SettingSwitch
+                        label={t("routine.skip")}
+                        note={t("routine.skipNote")}
+                        checked={r.skip_if_running === true}
+                        onChange={(e) => void onSkip(r, e.target.checked)}
+                      />
+                    </div>
                   ) : null}
                 </div>
                 {/* The state was a word in the meta line and a button that

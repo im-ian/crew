@@ -1164,6 +1164,7 @@ export function App() {
           onSave={crew.saveAgentInfo}
           onSetCli={crew.saveAgentCli}
           onToggleRoutine={crew.toggleRoutine}
+          onSkipRoutine={crew.setRoutineSkip}
           onDeleteRoutine={crew.deleteRoutine}
           onRunRoutine={crew.runRoutine}
           agents={crew.agents}

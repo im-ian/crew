@@ -1622,6 +1622,17 @@ export function useCrew() {
     }
   }
 
+  async function setRoutineSkip(r: Routine, skip: boolean) {
+    const id = routineTarget();
+    if (!id || !r) return;
+    try {
+      await api.setRoutineSkipIfRunning(id, r.id || r.name, skip);
+      await refreshList();
+    } catch (err) {
+      showError(err);
+    }
+  }
+
   async function runRoutine(r: Routine) {
     const id = routineTarget();
     if (!id || !r) return;
@@ -2369,6 +2380,7 @@ export function useCrew() {
     saveAgentCli,
     saveAgentFace,
     toggleRoutine,
+    setRoutineSkip,
     deleteRoutine,
     runRoutine,
     showError,

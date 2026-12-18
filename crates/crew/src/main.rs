@@ -638,8 +638,11 @@ enum RoutineCmd {
         schedule: String,
         #[arg(long)]
         prompt: String,
+        /// Skip a run while this routine's last run is still going, instead of queuing behind it.
+        #[arg(long)]
+        skip_if_running: bool,
     },
-    /// Change a routine's name, schedule, or prompt. Fields left out stay.
+    /// Change a routine's name, schedule, prompt, or skip-if-running. Fields left out stay.
     Edit {
         #[command(flatten)]
         target: RoutineRef,
@@ -649,6 +652,9 @@ enum RoutineCmd {
         schedule: Option<String>,
         #[arg(long)]
         prompt: Option<String>,
+        /// Skip a run while the last run is still going (true), or queue behind it (false).
+        #[arg(long, value_name = "BOOL")]
+        skip_if_running: Option<bool>,
     },
     /// Delete a routine.
     Remove(RoutineRef),
@@ -2403,6 +2409,7 @@ fn run_routine(cmd: RoutineCmd) -> anyhow::Result<()> {
             name,
             schedule,
             prompt,
+            skip_if_running,
         } => {
             let agent = require_agent_id(agent, "routine add")?;
             let (name, schedule, prompt) =
@@ -2413,9 +2420,10 @@ fn run_routine(cmd: RoutineCmd) -> anyhow::Result<()> {
                     name,
                     schedule,
                     prompt,
+                    skip_if_running,
                 })?;
             } else {
-                add_offline_routine(&agent, name, schedule, prompt)?;
+                add_offline_routine(&agent, name, schedule, prompt, skip_if_running)?;
             }
             agent
         }
@@ -2424,10 +2432,11 @@ fn run_routine(cmd: RoutineCmd) -> anyhow::Result<()> {
             name,
             schedule,
             prompt,
+            skip_if_running,
         } => {
             let (agent, key) = target.resolve("routine edit")?;
-            if name.is_none() && schedule.is_none() && prompt.is_none() {
-                anyhow::bail!("routine edit needs --name, --schedule, or --prompt");
+            if name.is_none() && schedule.is_none() && prompt.is_none() && skip_if_running.is_none() {
+                anyhow::bail!("routine edit needs --name, --schedule, --prompt, or --skip-if-running");
             }
             if paths::is_socket_live() {
                 routine_rpc(Request::EditRoutine {
@@ -2436,10 +2445,15 @@ fn run_routine(cmd: RoutineCmd) -> anyhow::Result<()> {
                     name,
                     schedule,
                     prompt,
+                    skip_if_running,
                 })?;
             } else {
                 mutate_offline_routine(&agent, &key, |routines, idx| {
-                    routines[idx].edit(name, schedule, prompt)
+                    routines[idx].edit(name, schedule, prompt)?;
+                    if let Some(skip) = skip_if_running {
+                        routines[idx].skip_if_running = skip;
+                    }
+                    Ok(())
                 })?;
             }
             agent
@@ -2718,8 +2732,10 @@ fn add_offline_routine(
     name: String,
     schedule: String,
     prompt: String,
+    skip_if_running: bool,
 ) -> anyhow::Result<()> {
-    let routine = Routine::new(name, schedule, prompt)?;
+    let mut routine = Routine::new(name, schedule, prompt)?;
+    routine.skip_if_running = skip_if_running;
     let mut cfg = Config::load()?;
     let slot = cfg
         .agents
@@ -3682,6 +3698,7 @@ mod tests {
                 name,
                 schedule,
                 prompt,
+                ..
             })) => {
                 assert!(agent.is_none());
                 assert_eq!(name, "아침");
@@ -3744,13 +3761,24 @@ mod tests {
                 name,
                 schedule,
                 prompt,
+                skip_if_running,
             })) => {
                 assert_eq!(target.first, "아침");
                 assert!(target.second.is_none());
-                assert!(name.is_none() && prompt.is_none());
+                assert!(name.is_none() && prompt.is_none() && skip_if_running.is_none());
                 assert_eq!(schedule.as_deref(), Some("0 9 * * 1-5"));
             }
             _ => panic!("expected routine edit"),
+        }
+        match parse_ok(&["crew", "routine", "edit", "아침", "--skip-if-running", "true"]).cmd {
+            Some(Cmd::Routine(RoutineCmd::Edit { skip_if_running, .. })) => {
+                assert_eq!(skip_if_running, Some(true));
+            }
+            _ => panic!("expected routine edit"),
+        }
+        match parse_ok(&["crew", "routine", "add", "--name", "a", "--schedule", "0 9 * * *", "--prompt", "p", "--skip-if-running"]).cmd {
+            Some(Cmd::Routine(RoutineCmd::Add { skip_if_running, .. })) => assert!(skip_if_running),
+            _ => panic!("expected routine add"),
         }
     }
 

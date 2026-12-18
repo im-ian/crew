@@ -53,6 +53,7 @@ crew routine add grok --name "아침" --schedule "0 8 * * 1-5" --prompt "오늘 
 crew routine add grok --name "아침" --schedule "평일 8시에 브리핑" --prompt "오늘 할 일 브리핑"
 crew routine list grok
 crew routine edit grok 아침 --schedule "0 9 * * 1-5"
+crew routine edit grok 아침 --skip-if-running true   # 이전 실행이 아직 진행 중이면 이번 실행은 건너뛰어요 (add에는 --skip-if-running)
 crew routine pause grok 아침
 crew routine remove grok 아침
 crew routine run grok 아침

@@ -77,6 +77,10 @@ export type Routine = {
   schedule: string;
   enabled: boolean;
   last_run?: string | null;
+  /** Skip a run while this routine's last run is still going. */
+  skip_if_running?: boolean;
+  /** The last time it came due it was skipped, not run. */
+  last_skipped?: boolean;
 };
 
 export type Skill = {
