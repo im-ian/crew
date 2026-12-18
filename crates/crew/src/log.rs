@@ -8,7 +8,6 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::io::FromRawFd;
 use std::sync::Mutex;
 use std::thread;
 
@@ -24,26 +23,12 @@ pub fn install() {
     if *installed {
         return;
     }
-    let mut pipe = [0; 2];
-    if unsafe { libc::pipe(pipe.as_mut_ptr()) } != 0 {
+    let Some(reader) = crate::sys::log::capture_stdio() else {
         return;
-    }
-    let read_fd = pipe[0];
-    let write_fd = pipe[1];
-    unsafe {
-        let _ = libc::fcntl(read_fd, libc::F_SETFD, libc::FD_CLOEXEC);
-        if libc::dup2(write_fd, libc::STDOUT_FILENO) < 0
-            || libc::dup2(write_fd, libc::STDERR_FILENO) < 0
-        {
-            libc::close(read_fd);
-            libc::close(write_fd);
-            return;
-        }
-        libc::close(write_fd);
-    }
+    };
     thread::Builder::new()
         .name("crew-log".into())
-        .spawn(move || stamp_loop(read_fd))
+        .spawn(move || stamp_loop(reader))
         .ok();
     *installed = true;
 }
@@ -54,9 +39,8 @@ pub fn append(line: &str) {
     emit(&mut file, line, MAX_LOG);
 }
 
-fn stamp_loop(fd: libc::c_int) {
-    let file = unsafe { File::from_raw_fd(fd) };
-    let mut reader = BufReader::new(file);
+fn stamp_loop(source: Box<dyn std::io::Read + Send>) {
+    let mut reader = BufReader::new(source);
     let mut buf = String::new();
     let mut out = open_log();
     loop {
@@ -114,19 +98,20 @@ fn rotate() {
 }
 
 fn stamp() -> String {
-    let now = unsafe { libc::time(std::ptr::null_mut()) };
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe {
-        libc::localtime_r(&now, &mut tm);
-    }
+    // A clock that cannot be read stamps as the epoch, as `localtime_r` left
+    // an empty `tm` there.
+    let tm = crate::sys::time::wall_at(crate::sys::time::now_unix()).unwrap_or(crate::sys::time::Wall {
+        year: 1900,
+        month: 1,
+        day: 0,
+        hour: 0,
+        minute: 0,
+        second: 0,
+        weekday: 0,
+    });
     format!(
         "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
-        tm.tm_year + 1900,
-        tm.tm_mon + 1,
-        tm.tm_mday,
-        tm.tm_hour,
-        tm.tm_min,
-        tm.tm_sec
+        tm.year, tm.month, tm.day, tm.hour, tm.minute, tm.second
     )
 }
 

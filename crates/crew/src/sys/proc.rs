@@ -1,0 +1,236 @@
+//! Processes: whether one is running, stopping it and what it started, the
+//! stop signal the daemon waits for, and what a child is given at start.
+
+use std::process::Command;
+
+/// `pid` is a process this user can signal. A pid this user may not signal
+/// does not count.
+#[cfg(unix)]
+pub fn is_running(pid: u32) -> bool {
+    unsafe { libc::kill(pid as i32, 0) == 0 }
+}
+
+#[cfg(windows)]
+pub fn is_running(pid: u32) -> bool {
+    process_state(pid) == Some(true)
+}
+
+/// `pid` is a process, even one this user may not signal.
+#[cfg(unix)]
+pub fn exists(pid: u32) -> bool {
+    let rc = unsafe { libc::kill(pid as i32, 0) };
+    rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(windows)]
+pub fn exists(pid: u32) -> bool {
+    process_state(pid) != Some(false)
+}
+
+/// `Some(true)` for a process that runs, `Some(false)` for one that is gone,
+/// `None` for one that is there but may not be asked.
+#[cfg(windows)]
+fn process_state(pid: u32) -> Option<bool> {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: the handle is closed before it goes out of scope, and `code`
+    // is the size the call writes.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return if GetLastError() == ERROR_ACCESS_DENIED { None } else { Some(false) };
+        }
+        let mut code = 0u32;
+        let ok = GetExitCodeProcess(handle, &mut code);
+        CloseHandle(handle);
+        Some(ok != 0 && code == STILL_ACTIVE as u32)
+    }
+}
+
+/// Ask `pid` to stop and clean up. Windows has no such ask for a program
+/// without a window, so it is not made there; the caller's kill follows.
+#[cfg(unix)]
+pub fn ask_to_stop(pid: u32) {
+    unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+}
+
+#[cfg(windows)]
+pub fn ask_to_stop(_pid: u32) {}
+
+/// Files this process creates from now on are its user's only. The system
+/// that started it (launchd, a shell) can hand down a mask that lets another
+/// account read a secret or a session.
+#[cfg(unix)]
+pub fn keep_new_files_private() {
+    let _ = unsafe { libc::umask(0o077) };
+}
+
+/// Files made under the user's profile are the user's by its access list.
+#[cfg(windows)]
+pub fn keep_new_files_private() {}
+
+/// The stop signal a service gets from the system (SIGTERM on Unix). Ctrl-C
+/// is separate.
+pub struct TerminateSignal {
+    #[cfg(unix)]
+    signal: Option<tokio::signal::unix::Signal>,
+}
+
+impl TerminateSignal {
+    #[cfg(unix)]
+    pub fn new() -> Self {
+        Self { signal: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok() }
+    }
+
+    #[cfg(windows)]
+    pub fn new() -> Self {
+        Self {}
+    }
+
+    /// Ready when the signal comes. Never ready when it could not be listened for.
+    #[cfg(unix)]
+    pub async fn recv(&mut self) {
+        match self.signal.as_mut() {
+            Some(term) => {
+                term.recv().await;
+            }
+            None => std::future::pending::<()>().await,
+        }
+    }
+
+    /// A Windows service is stopped by the service manager, which is not
+    /// listened for yet.
+    #[cfg(windows)]
+    pub async fn recv(&mut self) {
+        std::future::pending::<()>().await
+    }
+}
+
+/// `cmd`'s process leads a group of its own, so a stop can reach all it
+/// started (see `stop_group`).
+#[cfg(unix)]
+pub fn lead_own_group(cmd: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    cmd.process_group(0);
+}
+
+#[cfg(windows)]
+pub fn lead_own_group(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP;
+    cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
+}
+
+/// The group `pid` is in, when it is running.
+#[cfg(unix)]
+pub fn group_of(pid: u32) -> Option<u32> {
+    let pgid = unsafe { libc::getpgid(pid as libc::pid_t) };
+    (pgid > 0).then_some(pgid as u32)
+}
+
+/// A Windows process does not name a group that can be asked later. Stopping
+/// what a bot started goes by a Job Object, which is not made yet.
+#[cfg(windows)]
+pub fn group_of(_pid: u32) -> Option<u32> {
+    None
+}
+
+/// Signal every process in `group`: a plain stop, or the one that cannot be
+/// caught.
+#[cfg(unix)]
+pub fn stop_group(group: u32, force: bool) {
+    let signal = if force { libc::SIGKILL } else { libc::SIGTERM };
+    unsafe {
+        libc::killpg(group as libc::pid_t, signal);
+    }
+}
+
+#[cfg(windows)]
+pub fn stop_group(_group: u32, _force: bool) {}
+
+/// Whether child `pid` exited, without reaping it.
+#[cfg(unix)]
+pub fn has_exited(pid: u32) -> bool {
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let rc = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    // With WNOHANG a running child leaves the pid at zero.
+    rc != 0 || unsafe { info.si_pid() } != 0
+}
+
+/// Nothing is asked of a Windows group yet (`stop_group`), so there is
+/// nothing to wait for: the caller goes on to kill the child itself.
+#[cfg(windows)]
+pub fn has_exited(_pid: u32) -> bool {
+    true
+}
+
+/// The user's id, as a string a tool such as `lsof -u` takes. Windows has
+/// none that those tools know.
+#[cfg(unix)]
+pub fn user_id() -> Option<String> {
+    Some(unsafe { libc::getuid() }.to_string())
+}
+
+#[cfg(windows)]
+pub fn user_id() -> Option<String> {
+    None
+}
+
+/// Give `cmd`'s child each of `feed` as an open file with that number,
+/// holding those bytes and nothing else. They go into pipes made in the
+/// child, after the fork: a pipe made here would be open, for a moment, to
+/// any other process the daemon starts meanwhile.
+#[cfg(unix)]
+pub fn feed_files(cmd: &mut Command, feed: Vec<(i32, zeroize::Zeroizing<Vec<u8>>)>) -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    if feed.is_empty() {
+        return Ok(());
+    }
+    // SAFETY: only async-signal-safe calls between fork and exec.
+    unsafe {
+        cmd.pre_exec(move || {
+            for (target, bytes) in &feed {
+                let mut fds = [0; 2];
+                if libc::pipe(fds.as_mut_ptr()) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                let [read, write] = fds;
+                let mut done = 0;
+                while done < bytes.len() {
+                    let n = libc::write(write, bytes[done..].as_ptr() as *const libc::c_void, bytes.len() - done);
+                    if n <= 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    done += n as usize;
+                }
+                libc::close(write);
+                if read != *target {
+                    if libc::dup2(read, *target) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    libc::close(read);
+                }
+            }
+            Ok(())
+        });
+    }
+    Ok(())
+}
+
+/// A Windows child is given a file by number only through an inherited
+/// handle, which is not built yet; asking for one fails instead of running
+/// the helper without its credential.
+#[cfg(windows)]
+pub fn feed_files(_cmd: &mut Command, feed: Vec<(i32, zeroize::Zeroizing<Vec<u8>>)>) -> std::io::Result<()> {
+    if feed.is_empty() {
+        return Ok(());
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "giving a helper a file by number is not supported on Windows yet"))
+}

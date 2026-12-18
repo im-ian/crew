@@ -1,5 +1,4 @@
 use std::fs::{self, File, OpenOptions};
-use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -285,7 +284,7 @@ pub fn ui_is_live() -> bool {
         Ok(n) if n > 0 => n,
         _ => return false,
     };
-    unsafe { libc::kill(pid, 0) == 0 }
+    crate::sys::proc::is_running(pid as u32)
 }
 
 fn window_active_path() -> PathBuf {
@@ -431,8 +430,7 @@ pub fn pid_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
-    let rc = unsafe { libc::kill(pid as i32, 0) };
-    rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    crate::sys::proc::exists(pid)
 }
 
 pub fn lock_path() -> PathBuf {
@@ -455,7 +453,7 @@ pub fn try_daemon_lock() -> anyhow::Result<Option<DaemonLock>> {
         .create(true)
         .open(lock_path())
         .with_context(|| format!("open {}", lock_path().display()))?;
-    match lock_exclusive(&file) {
+    match crate::sys::lock::try_lock(&file) {
         Ok(true) => Ok(Some(DaemonLock { _file: file })),
         Ok(false) => Ok(None),
         Err(err) => Err(err).context("lock crew.lock"),
@@ -472,11 +470,7 @@ pub fn daemon_lock_held() -> bool {
     else {
         return false;
     };
-    let mut fl: libc::flock = unsafe { std::mem::zeroed() };
-    fl.l_type = libc::F_WRLCK;
-    fl.l_whence = libc::SEEK_SET as i16;
-    let rc = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &mut fl) };
-    rc == 0 && fl.l_type != libc::F_UNLCK
+    crate::sys::lock::held_by_other(&file)
 }
 
 /// A daemon has the lock, or the pid file names a live process, so a start
@@ -526,22 +520,6 @@ pub fn wait_for_socket(timeout: Duration) -> bool {
             return is_socket_live();
         }
         thread::sleep(Duration::from_millis(50));
-    }
-}
-
-fn lock_exclusive(file: &File) -> std::io::Result<bool> {
-    let mut fl: libc::flock = unsafe { std::mem::zeroed() };
-    fl.l_type = libc::F_WRLCK;
-    fl.l_whence = libc::SEEK_SET as i16;
-    let rc = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLK, &mut fl) };
-    if rc == 0 {
-        return Ok(true);
-    }
-    let err = std::io::Error::last_os_error();
-    if err.raw_os_error() == Some(libc::EAGAIN) || err.raw_os_error() == Some(libc::EACCES) {
-        Ok(false)
-    } else {
-        Err(err)
     }
 }
 

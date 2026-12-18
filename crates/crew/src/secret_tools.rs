@@ -6,7 +6,6 @@
 //! A value never sits in an argument list, an environment, or a file.
 
 use std::io::{Read, Write};
-use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -326,7 +325,7 @@ fn run(mut cmd: Command, input: Option<&[u8]>, fd3: Option<&[u8]>, limit: Durati
     if fd3.is_some_and(|f| f.len() > IN_CHILD) {
         bail!("the credential is too long");
     }
-    let mut feed: Vec<(libc::c_int, Zeroizing<Vec<u8>>)> = Vec::new();
+    let mut feed: Vec<(i32, Zeroizing<Vec<u8>>)> = Vec::new();
     if let Some(i) = small_input {
         feed.push((0, Zeroizing::new(i.to_vec())));
     }
@@ -336,36 +335,7 @@ fn run(mut cmd: Command, input: Option<&[u8]>, fd3: Option<&[u8]>, limit: Durati
     cmd.stdin(if input.is_some() && small_input.is_none() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if !feed.is_empty() {
-        // SAFETY: only async-signal-safe calls between fork and exec.
-        unsafe {
-            cmd.pre_exec(move || {
-                for (target, bytes) in &feed {
-                    let mut fds = [0; 2];
-                    if libc::pipe(fds.as_mut_ptr()) != 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    let [read, write] = fds;
-                    let mut done = 0;
-                    while done < bytes.len() {
-                        let n = libc::write(write, bytes[done..].as_ptr() as *const libc::c_void, bytes.len() - done);
-                        if n <= 0 {
-                            return Err(std::io::Error::last_os_error());
-                        }
-                        done += n as usize;
-                    }
-                    libc::close(write);
-                    if read != *target {
-                        if libc::dup2(read, *target) < 0 {
-                            return Err(std::io::Error::last_os_error());
-                        }
-                        libc::close(read);
-                    }
-                }
-                Ok(())
-            });
-        }
-    }
+    crate::sys::proc::feed_files(&mut cmd, feed).context("give the helper its files")?;
     let spawned = cmd.spawn();
     let mut child = spawned.context("start the helper")?;
     if let (Some(input), Some(mut stdin)) = (input.filter(|_| small_input.is_none()), child.stdin.take()) {

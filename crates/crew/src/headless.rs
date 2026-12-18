@@ -1,7 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -1001,8 +1000,7 @@ fn forget_live_cli(pid: u32) {
 }
 
 fn process_group_of(pid: u32) -> Option<u32> {
-    let pgid = unsafe { libc::getpgid(pid as libc::pid_t) };
-    (pgid > 0).then_some(pgid as u32)
+    crate::sys::proc::group_of(pid)
 }
 
 /// Kill resident CLIs the last daemon recorded and did not get to stop.
@@ -1017,17 +1015,13 @@ pub fn reap_orphaned_clis() {
         if process_group_of(row.pid) != Some(row.pgid) {
             continue;
         }
-        unsafe {
-            libc::killpg(row.pgid as libc::pid_t, libc::SIGTERM);
-        }
+        crate::sys::proc::stop_group(row.pgid, false);
         let deadline = Instant::now() + STOP_GRACE;
         while process_group_of(row.pid) == Some(row.pgid) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));
         }
         if process_group_of(row.pid) == Some(row.pgid) {
-            unsafe {
-                libc::killpg(row.pgid as libc::pid_t, libc::SIGKILL);
-            }
+            crate::sys::proc::stop_group(row.pgid, true);
         }
     }
     write_live_clis(&[]);
@@ -1036,36 +1030,22 @@ pub fn reap_orphaned_clis() {
 /// The CLI and what it started. npm's codex is a node launcher, and killing
 /// the launcher alone left the CLI under it running on the bot's session.
 fn kill_all(child: &mut Child) {
-    let group = child.id() as libc::pid_t;
+    let group = child.id();
     // Not reaped yet, so its pid still names the group it leads.
-    unsafe {
-        libc::killpg(group, libc::SIGTERM);
-    }
+    crate::sys::proc::stop_group(group, false);
     let deadline = Instant::now() + STOP_GRACE;
     while !has_exited(group) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
     }
     // Still unreaped, so the group is still this one. What stayed goes now.
-    unsafe {
-        libc::killpg(group, libc::SIGKILL);
-    }
+    crate::sys::proc::stop_group(group, true);
     let _ = child.kill();
     let _ = child.wait();
 }
 
 /// Whether `pid` exited, without reaping it.
-fn has_exited(pid: libc::pid_t) -> bool {
-    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-    let rc = unsafe {
-        libc::waitid(
-            libc::P_PID,
-            pid as libc::id_t,
-            &mut info,
-            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-        )
-    };
-    // With WNOHANG a running child leaves the pid at zero.
-    rc != 0 || unsafe { info.si_pid() } != 0
+fn has_exited(pid: u32) -> bool {
+    crate::sys::proc::has_exited(pid)
 }
 
 pub fn is_interrupted(session: &HeadlessSession) -> bool {
@@ -2321,7 +2301,7 @@ fn cli_command(session: &HeadlessSession, argv: &[String], cwd: &Path) -> Comman
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
     // Its own group, so a stop reaches all of it (see `kill_all`).
-    cmd.process_group(0);
+    crate::sys::proc::lead_own_group(&mut cmd);
     cmd
 }
 
@@ -4757,6 +4737,7 @@ fn fill_random(buf: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::process::CommandExt;
 
     fn grok_line(line: &str) -> (Option<String>, ParseState) {
         let mut st = ParseState::default();
