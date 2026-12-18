@@ -375,8 +375,7 @@ pub struct FileHold {
 impl Drop for FileHold {
     fn drop(&mut self) {
         if let Some(file) = self.file.take() {
-            use std::os::fd::AsRawFd;
-            unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+            crate::sys::lock::unlock(&file);
         }
     }
 }
@@ -384,11 +383,10 @@ impl Drop for FileHold {
 /// Waits for the other writers. A lock file that cannot be opened holds
 /// nothing, and the write goes on as it did before there was one.
 pub fn hold_file() -> FileHold {
-    use std::os::fd::AsRawFd;
     let _ = paths::ensure_home();
     let path = paths::groups_path().with_extension("json.lock");
     let file = fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).ok();
-    let file = file.filter(|f| unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } == 0);
+    let file = file.filter(crate::sys::lock::lock_waiting);
     FileHold { file }
 }
 

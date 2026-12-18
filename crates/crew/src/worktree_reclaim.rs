@@ -116,7 +116,7 @@ struct Running {
 impl Running {
     /// `None` when either list cannot be read.
     fn now() -> Option<Self> {
-        let uid = unsafe { libc::getuid() }.to_string();
+        let uid = crate::sys::proc::user_id()?;
         let lsof = if Path::new("/usr/sbin/lsof").exists() {
             "/usr/sbin/lsof"
         } else {

@@ -764,18 +764,7 @@ fn month_of(word: &str) -> Option<u8> {
 
 /// A local wall-clock time as unix seconds. `day` may run past the month's end.
 fn local_unix(year: i32, month: u8, day: u8, hour: u8, minute: u8) -> Option<i64> {
-    // SAFETY: `mktime` reads and normalises the `tm` it is given, nothing else.
-    unsafe {
-        let mut tm: libc::tm = std::mem::zeroed();
-        tm.tm_year = year - 1900;
-        tm.tm_mon = month as i32 - 1;
-        tm.tm_mday = day as i32;
-        tm.tm_hour = hour as i32;
-        tm.tm_min = minute as i32;
-        tm.tm_isdst = -1;
-        let t = libc::mktime(&mut tm);
-        (t != -1).then_some(t as i64)
-    }
+    crate::sys::time::unix_at(year, month, day, hour, minute)
 }
 
 /// Whether `zone` (`asia/seoul`) is this Mac's: `TZ`, or where

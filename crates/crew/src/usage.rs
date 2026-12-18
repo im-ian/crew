@@ -732,7 +732,7 @@ fn probe_grok_billing() {
     // SIGTERM lets Grok flush and exit. A later kill is only if it is still up.
     // pid 0 would signal this process's group, so it is never used.
     if let Some(pid) = pid.filter(|pid| *pid > 0) {
-        unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+        crate::sys::proc::ask_to_stop(pid as u32);
     }
     let grace = std::time::Instant::now() + std::time::Duration::from_secs(2);
     loop {

@@ -63,20 +63,17 @@ pub fn next_after(expr: &str, after: libc::time_t) -> anyhow::Result<Option<Loca
 }
 
 pub(crate) fn local_at(t: libc::time_t) -> anyhow::Result<LocalTime> {
-    unsafe {
-        let mut tm: libc::tm = std::mem::zeroed();
-        if libc::localtime_r(&t, &mut tm).is_null() {
-            bail!("localtime_r failed");
-        }
-        Ok(LocalTime {
-            year: tm.tm_year + 1900,
-            month: (tm.tm_mon + 1) as u8,
-            day: tm.tm_mday as u8,
-            hour: tm.tm_hour as u8,
-            minute: tm.tm_min as u8,
-            wday: tm.tm_wday as u8,
-        })
-    }
+    let Some(wall) = crate::sys::time::wall_at(t as i64) else {
+        bail!("localtime_r failed");
+    };
+    Ok(LocalTime {
+        year: wall.year,
+        month: wall.month,
+        day: wall.day,
+        hour: wall.hour,
+        minute: wall.minute,
+        wday: wall.weekday,
+    })
 }
 
 /// Parses every field. Running `matches` at one instant stopped at the first

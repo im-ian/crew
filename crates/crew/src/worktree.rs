@@ -34,7 +34,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use std::os::unix::io::AsRawFd;
 
 use crate::paths;
 
@@ -900,7 +899,7 @@ struct CargoHold {
 impl Drop for CargoHold {
     fn drop(&mut self) {
         if let Some(file) = self.file.take() {
-            unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+            crate::sys::lock::unlock(&file);
         }
     }
 }
@@ -913,8 +912,7 @@ fn try_hold(dir: &Path) -> Option<CargoHold> {
         .open(dir.join(".cargo-lock"))
     {
         Ok(file) => {
-            let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-            if rc == 0 {
+            if crate::sys::lock::try_lock_flock(&file) {
                 Some(CargoHold { file: Some(file) })
             } else {
                 None
@@ -980,6 +978,7 @@ pub(crate) fn dir_size(dir: &Path) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::io::AsRawFd;
 
     fn git(dir: &Path, args: &[&str]) {
         let out = Command::new("git")

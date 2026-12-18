@@ -6481,7 +6481,7 @@ impl Drop for HeldDaemon {
 pub async fn run() -> anyhow::Result<()> {
     // Files this process creates are this user's. launchd and a shell can
     // hand down a mask that lets another account read a secret or a session.
-    let _ = unsafe { libc::umask(0o077) };
+    crate::sys::proc::keep_new_files_private();
     paths::ensure_home()?;
     // A daemon that finds another running says so before stderr goes to the
     // log through a pipe: it exits before that pipe is read, and its error
@@ -6613,8 +6613,7 @@ pub async fn run() -> anyhow::Result<()> {
     let mut strikes = 0u8;
     // `kill` (a stop that could not ask) goes down the same way as a Shutdown,
     // and says so: it used to end the daemon with no line in crew.log.
-    let mut terminate =
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+    let mut terminate = crate::sys::proc::TerminateSignal::new();
     loop {
         tokio::select! {
             _ = still_ours.tick() => {
@@ -6654,14 +6653,7 @@ pub async fn run() -> anyhow::Result<()> {
                 eprintln!("[crew] SIGINT, shutting down");
                 break;
             }
-            _ = async {
-                match terminate.as_mut() {
-                    Some(term) => {
-                        term.recv().await;
-                    }
-                    None => std::future::pending::<()>().await,
-                }
-            } => {
+            _ = terminate.recv() => {
                 eprintln!("[crew] SIGTERM, shutting down");
                 break;
             }

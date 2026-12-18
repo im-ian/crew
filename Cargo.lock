@@ -706,6 +706,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.3.4",
  "hkdf",
+ "jiff",
  "libc",
  "objc2",
  "p256",

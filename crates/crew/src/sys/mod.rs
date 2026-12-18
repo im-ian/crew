@@ -9,6 +9,10 @@
 //! as it was.
 
 pub mod fs;
+pub mod lock;
+pub mod log;
+pub mod proc;
+pub mod time;
 
 use std::path::PathBuf;
 
