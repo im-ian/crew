@@ -183,8 +183,6 @@ fn serve(pipe: OwnedHandle, bytes: Zeroizing<Vec<u8>>, child: u32, began: Option
     let mut client = 0u32;
     // SAFETY: a connected pipe, and `client` is written.
     let known = unsafe { GetNamedPipeClientProcessId(handle, &mut client) } != 0;
-    #[cfg(test)]
-    eprintln!("feed: client {client} known {known} child {child} chain {:?} began {began:?}", crate::caller::chain(client));
     if !(known && from_the_child(client, child, began)) {
         // Someone else got there first. The pipe is not offered again.
         unsafe { DisconnectNamedPipe(handle) };
@@ -244,7 +242,9 @@ mod tests {
     fn a_child_reads_its_file_by_the_name_in_its_environment_and_its_stdin() {
         let out = run_to_end(
             powershell(
-                "$r = [IO.StreamReader]::new($env:CREW_FEED_3); $a = $r.ReadToEnd(); \
+                "$n = $env:CREW_FEED_3.Substring(9); \
+                 $p = [IO.Pipes.NamedPipeClientStream]::new('.', $n, [IO.Pipes.PipeDirection]::In); $p.Connect(5000); \
+                 $a = [IO.StreamReader]::new($p).ReadToEnd(); \
                  $b = [Console]::In.ReadToEnd(); [Console]::Out.Write(\"$a|$b\")",
             ),
             vec![(3, Zeroizing::new(b"cred".to_vec())), (0, Zeroizing::new(b"in".to_vec()))],
