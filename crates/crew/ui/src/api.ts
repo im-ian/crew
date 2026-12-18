@@ -570,6 +570,9 @@ export const api = {
     invoke<void>("set_answer_hold", { enabled, secs }),
   /** How long the daemon holds an answer to a question card. */
   getAnswerHold: () => invoke<{ enabled: boolean; secs: number }>("get_answer_hold"),
+  setNextSuggest: (enabled: boolean) => invoke<void>("set_next_suggest", { enabled }),
+  /** Whether the input box offers the user's next message. */
+  getNextSuggest: () => invoke<boolean>("get_next_suggest"),
   /** The window's fonts and text size, for a paired phone to read. */
   setDisplayPrefs: (prefs: DisplayPrefs) => invoke<void>("set_display_prefs", { prefs }),
   getDisplayPrefs: () => invoke<DisplayPrefs>("get_display_prefs"),

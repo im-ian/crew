@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, useSyncExternalStore, type KeyboardEvent,
 import { loadBotDefault } from "../botDefault";
 import type { AiChoice } from "../aiList";
 import { ANSWER_HOLD_SECS, useAnswerHold } from "../answerHoldPref";
+import { useNextSuggest } from "../nextSuggestPref";
 import { loadAiList, saveAiList } from "../aiListSync";
 import { useLocale, useT } from "../LocaleContext";
 import type { Locale } from "../i18n";
@@ -129,6 +130,7 @@ export function SettingsPane({
   }, [open]);
   const [noticeKeep, setNoticeKeep] = useState(loadNoticeKeep);
   const [answerHold, setAnswerHold] = useAnswerHold(open);
+  const [nextSuggest, setNextSuggest] = useNextSuggest();
 
   function changeNoticeKeep(next: NoticeKeep) {
     setNoticeKeep(next);
@@ -568,6 +570,16 @@ export function SettingsPane({
                     </div>
                   </div>
                 </div>
+              </SettingsGroup>
+              <SettingsGroup title={t("settings.section.input")}>
+                <SettingSwitch
+                  id="settings-suggest"
+                  label={t("settings.suggest")}
+                  checked={nextSuggest}
+                  title={nextSuggest ? t("common.on") : t("common.off")}
+                  onChange={(e) => setNextSuggest(e.target.checked)}
+                  note={t(touch ? "settings.suggest.noteTouch" : "settings.suggest.note")}
+                />
               </SettingsGroup>
               <SettingsGroup title={t("settings.section.chatView")}>
                 <SettingSwitch

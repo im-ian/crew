@@ -24,6 +24,7 @@ import { thumbSrc } from "../answerFiles";
 import { fileExt, FILE_DROP } from "../answerFiles";
 import { enterAction, enterBreaksLine, enterHint, useEnterBreaksLine } from "../composerEnter";
 import { fitInput, focusWentToCard, foldInput } from "../composerFit";
+import { ghostRest } from "../nextSay";
 import { GroupChip, MentionChip } from "./MentionChip";
 import { MentionMenu } from "./MentionMenu";
 import {
@@ -88,6 +89,12 @@ type Props = {
   onDrafts?: (ids: string[]) => void;
   /** Caret while a prompt is being typed. Null when the field is idle. */
   onCaret?: (point: CaretPoint | null) => void;
+  /**
+   * What to offer as the next message: a faint line with Tab on a computer, a
+   * chip on a phone. The window leaves it null while the bot works, a card is
+   * open, or the setting is off.
+   */
+  suggest?: string | null;
 };
 
 type Mention = { start: number; query: string };
@@ -130,6 +137,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   onJump,
   onDrafts,
   onCaret,
+  suggest = null,
 }, ref) {
   const t = useT();
   // A picture preview is open over the chat: the bar asks for a note about it.
@@ -148,6 +156,10 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   const [mention, setMention] = useState<MentionQuery | null>(null);
   const [mentionIdx, setMentionIdx] = useState(0);
   const [empty, setEmpty] = useState(true);
+  // What is typed when it is plain words, null with a chip or a line break in it.
+  const [typed, setTyped] = useState<string | null>("");
+  // The suggestion Esc put away: it stays away until a different one comes.
+  const [dismissed, setDismissed] = useState<string | null>(null);
   const [slash, setSlash] = useState<Mention | null>(null);
   const [slashIdx, setSlashIdx] = useState(0);
   // Whose list it is goes with it: another chat's is never offered here.
@@ -338,6 +350,22 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     // Not mid-composition: the IME's own nodes are not leftovers yet.
     if (el && !composing.current) clearLeftovers(el);
     setEmpty(!el || isEditorEmpty(el));
+    setTyped(!el ? "" : plainTyped(el));
+  }
+
+  function takeSuggestion(text: string) {
+    const el = inputRef.current;
+    if (!el) return;
+    el.textContent = text;
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    range.collapse(false);
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+    el.focus();
+    refreshEmpty();
+    fit();
   }
 
   function scanMention() {
@@ -717,6 +745,15 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     if (mentionIdx >= menuCount) setMentionIdx(0);
   }, [mentionIdx, menuCount]);
 
+  // Offered on an empty box, or one whose words the suggestion goes on with.
+  const offered =
+    suggest && dismissed !== suggest && !editing && !reply && attaches.length === 0 && !busy && !watching && !drawing
+      ? suggest
+      : null;
+  const ghost = offered && typed !== null ? ghostRest(offered, typed) : null;
+  const ghostLine = ghost !== null && !phoneEnter ? ghost : null;
+  const chipLine = ghost !== null && phoneEnter ? offered : null;
+
   const mentionOpen = !!mention && menuCount > 0;
   const slashOpen = !!slash && skillMatches.length > 0;
   const photos = attaches.filter((a) => a.preview && (a.image || a.media === "video"));
@@ -1064,15 +1101,41 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
             }}
           />
         ) : null}
+        {chipLine ? (
+          <button
+            type="button"
+            className="suggest-chip"
+            title={t("composer.suggest.take")}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => takeSuggestion(chipLine)}
+          >
+            {typed ? (
+              <>
+                <b>{typed}</b>
+                <span className="suggest-rest">{chipLine.slice(typed.length)}</span>
+              </>
+            ) : (
+              chipLine
+            )}
+          </button>
+        ) : null}
         <div
           ref={inputRef}
-          className={"composer-input" + (empty ? " is-empty" : "") + (resting ? " is-resting" : "")}
+          className={
+            "composer-input" +
+            (empty ? " is-empty" : "") +
+            (resting ? " is-resting" : "") +
+            (ghostLine !== null && !empty ? " has-ghost" : "")
+          }
+          data-ghost={ghostLine !== null && !empty ? ghostLine : undefined}
           contentEditable
           role="textbox"
           aria-multiline="true"
           enterKeyHint={enterHint(phoneEnter)}
           data-placeholder={
-            watching
+            ghostLine !== null && empty && offered
+              ? offered
+              : watching
               ? t("composer.watching")
               : busy
                 ? t("composer.busy")
@@ -1161,6 +1224,20 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
                 return;
               }
             }
+            if (ghostLine !== null && offered && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+              // Tab takes the line into the box and sends nothing. A menu above
+              // has already taken its own Tab.
+              if (e.key === "Tab" && !composing.current) {
+                e.preventDefault();
+                takeSuggestion(offered);
+                return;
+              }
+              if (e.key === "Escape") {
+                e.preventDefault();
+                setDismissed(offered);
+                return;
+              }
+            }
             if (
               !editing &&
               !reply &&
@@ -1235,6 +1312,11 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
             }
           }}
         />
+        {ghostLine !== null && empty ? (
+          <span className="suggest-key" aria-hidden="true">
+            Tab
+          </span>
+        ) : null}
         {busy && onStop ? (
           <button
             type="button"
@@ -1322,3 +1404,11 @@ function insertSlashText(editor: HTMLElement | null, body: string): boolean {
 }
 
 
+
+/** What is typed, when it is only words: no chip, no line break. Else null. */
+function plainTyped(el: HTMLElement): string | null {
+  for (const n of Array.from(el.childNodes)) {
+    if (n.nodeType !== Node.TEXT_NODE) return null;
+  }
+  return (el.textContent ?? "").replace(/\u200b/g, "");
+}

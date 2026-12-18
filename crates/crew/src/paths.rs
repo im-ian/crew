@@ -88,6 +88,24 @@ pub fn write_lead_only_notify(on: bool) {
     let _ = fs::write(lead_only_notify_path(), if on { "on" } else { "off" });
 }
 
+pub fn suggest_path() -> PathBuf {
+    home_dir().join("next-suggest")
+}
+
+/// Whether a bot ends its replies with a line saying what the user could send
+/// next, which the composer offers as a suggestion. On when unset.
+pub fn next_suggest() -> bool {
+    match fs::read_to_string(suggest_path()) {
+        Ok(s) => s.trim() != "off",
+        Err(_) => true,
+    }
+}
+
+pub fn write_next_suggest(on: bool) {
+    let _ = fs::create_dir_all(home_dir());
+    let _ = fs::write(suggest_path(), if on { "on" } else { "off" });
+}
+
 pub fn answer_hold_path() -> PathBuf {
     home_dir().join("answer-hold.json")
 }
@@ -1097,6 +1115,17 @@ mod tests {
             assert_eq!(old.font_weight, "");
             fs::write(display_prefs_path(), "not json").unwrap();
             assert_eq!(display_prefs().font, "");
+        });
+    }
+
+    #[test]
+    fn next_suggest_is_on_until_turned_off() {
+        testing::with_home("next-suggest", || {
+            assert!(next_suggest());
+            write_next_suggest(false);
+            assert!(!next_suggest());
+            write_next_suggest(true);
+            assert!(next_suggest());
         });
     }
 

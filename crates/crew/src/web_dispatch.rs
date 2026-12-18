@@ -609,6 +609,13 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
         "get_answer_hold" => {
             ok(crate::desktop::get_answer_hold())
         }
+        "set_next_suggest" => {
+            let enabled: bool = arg(&args, "enabled")?;
+            ok(crate::desktop::set_next_suggest(enabled)?)
+        }
+        "get_next_suggest" => {
+            ok(crate::desktop::get_next_suggest())
+        }
         "set_user_name" => {
             let name: String = arg(&args, "name")?;
             ok(crate::desktop::set_user_name(name)?)
@@ -786,6 +793,8 @@ pub const NAMES: &[&str] = &[
     "get_notify_prefs",
     "set_answer_hold",
     "get_answer_hold",
+    "set_next_suggest",
+    "get_next_suggest",
     "set_user_name",
     "set_display_prefs",
     "get_display_prefs",

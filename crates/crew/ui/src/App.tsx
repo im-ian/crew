@@ -86,6 +86,8 @@ import { loadShowTools, saveShowTools } from "./tools";
 import { enterOnWaiting, waitingAnswer, waitingEdit, waitingIds } from "./queuePick";
 import { publishCaret } from "./caretPoint";
 import { stopTurn } from "./sendGate";
+import { pickSuggestion } from "./nextSay";
+import { useNextSuggest } from "./nextSuggestPref";
 import { useCrew } from "./useCrew";
 import { botsAtWork, useUpdater } from "./updater";
 import { api, errMsg } from "./api";
@@ -243,6 +245,15 @@ export function App() {
   const [jumpSeq, setJumpSeq] = useState(0);
   const [queuePick, setQueuePick] = useState<string | null>(null);
   const waiting = useMemo(() => waitingIds(crew.messages), [crew.messages]);
+  // The next message to offer in the input box: not while the bot works, a
+  // question card waits for the user, or the setting is off.
+  const [suggestOn] = useNextSuggest();
+  const nextSay = useMemo(() => {
+    const bot = crew.currentAgent;
+    if (!suggestOn || !bot || crew.selectedKind !== "agent") return null;
+    if (bot.status === "working" || bot.status === "blocked" || bot.asking) return null;
+    return pickSuggestion(bot.suggest, crew.messagesFor === bot.id ? crew.messages : []);
+  }, [suggestOn, crew.currentAgent, crew.selectedKind, crew.messages, crew.messagesFor]);
   // `focus` is the run that was clicked, flashed where it sits; the panel
   // opens at the bottom. A search hit is opened on instead (`openAtFocus`).
   const [peek, setPeek] = useState<{
@@ -1122,6 +1133,7 @@ export function App() {
             onStop={() => stopTurn(() => void crew.stopAgent())}
             onOpenSkills={() => setSkillsOpen(true)}
             onCaret={publishCaret}
+            suggest={nextSay}
             onDrafts={(ids) =>
               setDrafting((prev) =>
                 prev.length === ids.length && prev.every((id, i) => id === ids[i])

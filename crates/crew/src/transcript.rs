@@ -3321,6 +3321,8 @@ fn finish_pending(agent: &str, chat: &mut AgentChat) -> Option<ChatMessage> {
             chat.sealed_result = Some((chat.messages[idx].id.clone(), tail));
         }
     }
+    // Before the markers go: the suggestion rides on one of them.
+    crate::suggest::on_reply(agent, &chat.messages[idx].text);
     chat.messages[idx].text = strip_crew_markers(&chat.messages[idx].text)
         .trim_end()
         .to_string();

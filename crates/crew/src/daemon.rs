@@ -8283,6 +8283,7 @@ fn list_agents() -> Vec<AgentInfo> {
                 routines: cfg.map(|c| c.routines.clone()).unwrap_or_default(),
                 preview: None,
                 last_ts: 0,
+                suggest: None,
                 headless: cfg.is_some_and(|c| c.headless),
                 failed: false,
                 asking: false,
@@ -8326,6 +8327,7 @@ fn list_agents() -> Vec<AgentInfo> {
         let chat = crate::transcript::summary(&a.id, en);
         a.preview = chat.preview;
         a.last_ts = chat.last_ts;
+        a.suggest = crate::suggest::of(&a.id);
         a.failed = turn_failed(&a.id);
         a.asking = chat.asking;
         if a.asking {
