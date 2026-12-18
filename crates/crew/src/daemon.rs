@@ -14686,6 +14686,7 @@ EOF"#,
 
     /// A test that failed does not reach its own clean-up: `with_home` removes
     /// its bots, or they would go on into the next test.
+    #[cfg(unix)]
     #[test]
     fn a_failed_tests_bots_do_not_outlive_it() {
         let left = std::panic::catch_unwind(|| {
@@ -14707,6 +14708,7 @@ EOF"#,
     /// set, in the CI run of 2026-12-16, held back every Claude turn of the
     /// tests after it, and sixteen of them failed on a turn that never
     /// started. A stand-in Claude now clears it, so none inherits it.
+    #[cfg(unix)]
     #[test]
     fn a_login_left_set_by_an_earlier_test_does_not_hold_back_the_next() {
         paths::testing::with_home("login-left", || {
