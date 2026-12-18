@@ -1,0 +1,1204 @@
+//! A bot that makes, changes or removes bots: the gate its requests pass
+//! (`perms.rs` holds the rule), and the card that asks the user when its
+//! rights say so. The bot is the one the daemon found from its process,
+//! never one a request names.
+//!
+//! A card's request is kept here with the card's id and run by the daemon
+//! when the user allows it, so it is done however long the answer takes and
+//! whether or not the command that asked is still there. Its result goes
+//! back on that command's connection when it is, and to the bot as a message
+//! when it is not. A card left from before a restart is closed, and nothing
+//! it asked is run.
+
+use super::*;
+use crate::groups::SidebarGroup;
+use crate::perms::{self, say, Action, Actor, Decision, Sub, Target};
+
+/// What a bot's request about bots comes to.
+pub(super) enum Gate {
+    /// Not about other bots, or about itself only: as before.
+    Pass(Request),
+    /// Allowed: `execute` runs it.
+    Run(Request),
+    /// The user decides, on a card (`ask`).
+    Ask(Request),
+    Deny(String),
+}
+
+fn ko() -> bool {
+    paths::locale() == "ko"
+}
+
+/// What the gate reads, once for each request.
+struct World {
+    groups: Vec<SidebarGroup>,
+    book: perms::Book,
+}
+
+impl World {
+    fn now() -> World {
+        World { groups: crate::groups::load().unwrap_or_default(), book: perms::load() }
+    }
+
+    fn group_of(&self, id: &str) -> Option<&str> {
+        crate::groups::group_of(&self.groups, id).map(|g| g.id.as_str())
+    }
+
+    fn actor<'a>(&'a self, me: &'a str) -> Actor<'a> {
+        Actor {
+            id: me,
+            perms: perms::effective(&self.book, &self.groups, me),
+            group: self.group_of(me),
+            sub: perms::sub_of(&self.book, me).is_some(),
+        }
+    }
+
+    fn target<'a>(&'a self, id: &'a str, group: Option<&'a str>) -> Target<'a> {
+        Target { id, group, made_by: perms::sub_of(&self.book, id).map(|s| s.made_by.as_str()), rep: crate::remote::is_rep(id) }
+    }
+
+    /// Sub bots that are still here.
+    fn living_subs(&self) -> Vec<(&str, &Sub)> {
+        self.book.iter().filter_map(|(id, e)| e.sub.as_ref().filter(|_| known_agent(id)).map(|s| (id.as_str(), s))).collect()
+    }
+}
+
+/// When each bot last made a bot, since this daemon started. A bot made
+/// before then says so in `perms.json`.
+fn last_made() -> &'static Mutex<HashMap<String, u64>> {
+    static LAST: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+    LAST.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// One request about bots at a time, from its last check to its end, so two
+/// cannot both pass a count that has room for one.
+fn run_lock() -> &'static Mutex<()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    &LOCK
+}
+
+fn room(me: &str, actor: &Actor, w: &World, ko: bool) -> Result<(), String> {
+    let subs = w.living_subs();
+    let in_book = w.book.values().filter_map(|e| e.sub.as_ref()).filter(|s| s.made_by == me).map(|s| s.made_at).max();
+    let here = last_made().lock().ok().and_then(|m| m.get(me).copied());
+    let last = in_book.max(here);
+    perms::room_to_create(me, actor.group, &subs, &w.groups, last, now_ms_u64(), ko)
+}
+
+/// What `maker` may give a bot it makes or changes on `cli`.
+fn caps_for(maker: &str, cli: Option<AgentCli>, w: &World) -> perms::Caps {
+    let cfg = agent_config(maker);
+    let (default_model, default_effort) =
+        crate::fallback::add_defaults(cli, None, None, &crate::fallback::load().unwrap_or_default());
+    let mut folders = Vec::new();
+    if let Some(cfg) = &cfg {
+        let base = Config::default_cwd(cfg);
+        folders.push(crate::worktree::place_for(&cfg.id, &base).cwd);
+        folders.push(base);
+    }
+    if let Some(path) = crate::groups::group_of(&w.groups, maker).and_then(|g| g.path.as_deref()) {
+        folders.push(paths::expand_tilde(path));
+    }
+    perms::Caps {
+        maker: maker.to_string(),
+        model: cfg.as_ref().and_then(|c| c.model.clone()),
+        effort: cfg.as_ref().and_then(|c| c.effort),
+        default_model,
+        default_effort,
+        folders,
+    }
+}
+
+/// Whether `req` is one the gate looks at.
+fn about_bots(req: &Request) -> bool {
+    matches!(
+        req,
+        Request::AddAgent { .. }
+            | Request::CloneAgent { .. }
+            | Request::RemoveAgent { .. }
+            | Request::SetAgent { .. }
+            | Request::Reset { .. }
+            | Request::AddRoutine { .. }
+            | Request::GroupArchive { .. }
+            | Request::GroupAdd { .. }
+            | Request::SetPerms { .. }
+    )
+}
+
+/// What bot `me`'s request may do. Run after `authorize`, which has made it
+/// `me`'s own, and before anything acts on it.
+pub(super) fn gate(me: &str, req: Request) -> Gate {
+    if !about_bots(&req) {
+        return Gate::Pass(req);
+    }
+    let w = World::now();
+    match judge(me, &req, &w, ko()) {
+        Ok(None) => Gate::Pass(req),
+        Ok(Some(Decision::Go)) => Gate::Run(req),
+        Ok(Some(Decision::Ask)) => Gate::Ask(req),
+        Ok(Some(Decision::Deny(why))) | Err(why) => Gate::Deny(why),
+    }
+}
+
+/// `None`: it touches only `me`, and is as it always was.
+fn judge(me: &str, req: &Request, w: &World, ko: bool) -> Result<Option<Decision>, String> {
+    let actor = w.actor(me);
+    match req {
+        Request::AddAgent { id, name, cmd, cwd, model, effort, headless, .. } => {
+            let decided =
+                perms::decide(&actor, Action::Create, &new_bot(if name.is_empty() { id } else { name }, actor.group), ko);
+            if matches!(decided, Decision::Deny(_)) {
+                return Ok(Some(decided));
+            }
+            // A known AI as Crew starts it, nothing typed: `--cmd` would run
+            // anything, with every check off.
+            let cli = AgentCli::from_cmd(cmd).filter(|c| c.default_cmd() == *cmd && !*headless);
+            let Some(cli) = cli else {
+                return Err(say::custom_cmd(ko));
+            };
+            let caps = caps_for(me, Some(cli), w);
+            caps.model(model.as_deref(), ko)?;
+            caps.effort(*effort, ko)?;
+            caps.folder(cwd.as_deref(), Some(&crate::config::default_add_cwd(id)), ko)?;
+            room(me, &actor, w, ko)?;
+            Ok(Some(decided))
+        }
+        Request::CloneAgent { id, name, .. } => {
+            let decided = perms::decide(&actor, Action::Create, &new_bot(name.as_deref().unwrap_or(id), actor.group), ko);
+            if matches!(decided, Decision::Deny(_)) {
+                return Ok(Some(decided));
+            }
+            if id.trim() != me {
+                return Err(say::clone_self_only(ko));
+            }
+            if agent_config(me).and_then(|c| AgentCli::from_cmd(&c.cmd)).is_none() {
+                return Err(say::clone_custom(ko));
+            }
+            room(me, &actor, w, ko)?;
+            Ok(Some(decided))
+        }
+        Request::RemoveAgent { id } => {
+            let id = id.trim();
+            if !known_agent(id) {
+                return Err(say::unknown_bot(id, ko));
+            }
+            Ok(Some(perms::decide(&actor, Action::Delete, &w.target(id, w.group_of(id)), ko)))
+        }
+        Request::SetAgent { id, model, effort, cwd, .. } => {
+            let id = id.trim();
+            let mine = id.is_empty() || id == me;
+            let target = if mine { me } else { id };
+            if !known_agent(target) {
+                return Err(say::unknown_bot(target, ko));
+            }
+            let decided = (!mine).then(|| perms::decide(&actor, Action::Edit, &w.target(target, w.group_of(target)), ko));
+            if matches!(decided, Some(Decision::Deny(_))) {
+                return Ok(decided);
+            }
+            // A sub bot stays within what its maker has, whoever changes it.
+            if let Some(sub) = perms::sub_of(&w.book, target) {
+                let cli = agent_config(target).and_then(|c| AgentCli::from_cmd(&c.cmd));
+                let caps = caps_for(&sub.made_by, cli, w);
+                caps.model(model.as_deref(), ko)?;
+                caps.effort(*effort, ko)?;
+                caps.folder(cwd.as_deref(), None, ko)?;
+            }
+            Ok(decided)
+        }
+        Request::Reset { agent, .. } => {
+            let id = agent.trim();
+            if id.is_empty() || id == me {
+                return Ok(None);
+            }
+            if !known_agent(id) {
+                return Err(say::unknown_bot(id, ko));
+            }
+            Ok(Some(perms::decide(&actor, Action::Edit, &w.target(id, w.group_of(id)), ko)))
+        }
+        Request::AddRoutine { .. } if actor.sub => Err(say::sub_no_routine(ko)),
+        Request::AddRoutine { .. } => Ok(None),
+        Request::GroupArchive { action, id, .. } => {
+            let (bots, group, act) = match action.as_str() {
+                "archive" => {
+                    let g = w
+                        .groups
+                        .iter()
+                        .find(|g| g.id == *id && g.id != crate::groups::UNGROUPED_ID)
+                        .ok_or_else(|| say::unknown_group(id, ko))?;
+                    (crate::group_archive::bot_ids(g), g.id.clone(), Action::Edit)
+                }
+                "restore" | "delete" => {
+                    let held = crate::group_archive::load()
+                        .into_iter()
+                        .find(|g| g.group.id == *id)
+                        .ok_or_else(|| say::unknown_group(id, ko))?;
+                    let act = if action == "delete" { Action::Delete } else { Action::Edit };
+                    (held.bots.iter().map(|b| b.id.clone()).collect(), held.group.id, act)
+                }
+                // Refused as it always was.
+                _ => return Ok(None),
+            };
+            // A group with no bots still needs the right.
+            if bots.is_empty() {
+                return Ok(Some(match actor.perms.rule(act).mode {
+                    perms::Mode::Allow => Decision::Go,
+                    perms::Mode::Ask => Decision::Ask,
+                    perms::Mode::Deny => Decision::Deny(say::no_right(act, ko)),
+                }));
+            }
+            Ok(Some(perms::combine(bots.iter().map(|b| perms::decide(&actor, act, &w.target(b, Some(&group)), ko)))))
+        }
+        Request::GroupAdd { .. } => Err(say::no_group_add(ko)),
+        Request::SetPerms { .. } => Err("only the Crew window does that: the user changes it there".into()),
+        _ => Ok(None),
+    }
+}
+
+/// A bot to be made, by its name, in `group`.
+fn new_bot<'a>(name: &'a str, group: Option<&'a str>) -> Target<'a> {
+    Target { id: name, group, made_by: None, rep: false }
+}
+
+fn dispatch_here(req: Request) -> Vec<Event> {
+    let (shutdown, _) = tokio::sync::watch::channel(false);
+    dispatch(req, &shutdown)
+}
+
+fn error(message: impl Into<String>) -> Vec<Event> {
+    vec![Event::Error { message: message.into() }]
+}
+
+/// Removing a bot that is working, has work waiting or a card open would
+/// drop that work without a word.
+fn idle_enough(id: &str, ko: bool) -> Result<(), String> {
+    let working = matches!(live_status(id), Ok(AgentStatus::Working | AgentStatus::Blocked));
+    let waiting = inbox().lock().is_ok_and(|map| map.get(id).is_some_and(|q| !q.is_empty()));
+    let asking = !crate::transcript::pending_choices(id).is_empty();
+    if working || waiting || asking {
+        return Err(say::busy(id, ko));
+    }
+    Ok(())
+}
+
+/// `me` made `id`: it is a sub bot of `me`'s from now on.
+fn note_made(me: &str, id: &str) {
+    let now = now_ms_u64();
+    if let Ok(mut last) = last_made().lock() {
+        last.insert(me.to_string(), now);
+    }
+    if let Err(err) = perms::update(|book| {
+        let entry = book.entry(id.to_string()).or_default();
+        entry.sub = Some(Sub::new(me, now));
+        // Made, not handed rights: whatever the line held before is gone.
+        entry.perms = None;
+    }) {
+        eprintln!("[crew] {id} made by {me}, not kept in perms.json: {err:#}");
+    }
+}
+
+/// Runs bot `me`'s request, checked again first: rights, counts and the
+/// time since its last bot may have moved since it was asked. `approved`:
+/// the user allowed it on a card.
+pub(super) fn execute(me: &str, req: Request, approved: bool) -> Vec<Event> {
+    let _one = run_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let req = match gate(me, req) {
+        Gate::Pass(req) | Gate::Run(req) => req,
+        Gate::Ask(req) if approved => req,
+        Gate::Ask(_) => return error("the user has to allow this on a card first"),
+        Gate::Deny(why) => return error(why),
+    };
+    match req {
+        Request::RemoveAgent { id } => {
+            if let Err(why) = idle_enough(id.trim(), ko()) {
+                return error(why);
+            }
+            dispatch_here(Request::RemoveAgent { id })
+        }
+        req @ Request::AddAgent { .. } => {
+            let Request::AddAgent { id, .. } = &req else { unreachable!() };
+            let id = id.clone();
+            let events = dispatch_here(req);
+            if matches!(events.first(), Some(Event::Ok)) {
+                note_made(me, &id);
+            }
+            events
+        }
+        Request::CloneAgent { id, name, parts } => match clone_agent_by(&id, name, parts, true) {
+            Ok(new_id) => {
+                note_made(me, &new_id);
+                vec![Event::Cloned { id: new_id }, snapshot_event()]
+            }
+            Err(err) => error(err.to_string()),
+        },
+        other => dispatch_here(other),
+    }
+}
+
+/// What came of a card: the events for the command still waiting, and the
+/// line for the bot when it is not.
+#[derive(Debug)]
+pub(super) struct Outcome {
+    pub events: Vec<Event>,
+    pub line: Option<String>,
+}
+
+/// A request waiting on its card, by card id.
+struct Asked {
+    agent: String,
+    /// The request as sent: the same one twice is one card.
+    key: String,
+    req: Request,
+    waiter: Option<oneshot::Sender<Outcome>>,
+}
+
+fn asked() -> &'static Mutex<HashMap<String, Asked>> {
+    static ASKED: OnceLock<Mutex<HashMap<String, Asked>>> = OnceLock::new();
+    ASKED.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The two answers of each kind of card, in each language. A card of Crew's
+/// own with one of these pairs is a card this asked.
+const CREATE_OPTIONS: [[&str; 2]; 2] = [["만들기", "만들지 않기"], ["Make it", "Don't make it"]];
+const EDIT_OPTIONS: [[&str; 2]; 2] = [["고치기", "고치지 않기"], ["Change it", "Leave it"]];
+const DELETE_OPTIONS: [[&str; 2]; 2] = [["지우기", "지우지 않기"], ["Remove it", "Keep it"]];
+
+pub(super) fn is_manage_card(card: &crate::protocol::ChoiceCard) -> bool {
+    let Some(q) = card.questions.first() else {
+        return false;
+    };
+    let labels: Vec<&str> = q.options.iter().map(|o| o.label.as_str()).collect();
+    card.crew_only && [CREATE_OPTIONS, EDIT_OPTIONS, DELETE_OPTIONS].iter().flatten().any(|pair| labels == pair.as_slice())
+}
+
+fn kind_of(req: &Request) -> Action {
+    match req {
+        Request::AddAgent { .. } | Request::CloneAgent { .. } | Request::GroupAdd { .. } => Action::Create,
+        Request::RemoveAgent { .. } => Action::Delete,
+        Request::GroupArchive { action, .. } if action == "delete" => Action::Delete,
+        _ => Action::Edit,
+    }
+}
+
+fn group_name(id: &str) -> String {
+    crate::groups::load()
+        .ok()
+        .and_then(|gs| gs.into_iter().find(|g| g.id == id).map(|g| g.name))
+        .or_else(|| crate::group_archive::load().into_iter().find(|g| g.group.id == id).map(|g| g.group.name))
+        .unwrap_or_else(|| id.to_string())
+}
+
+/// What `req` does, in a few words, for a card and for the bot.
+fn summary(req: &Request, ko: bool) -> String {
+    let named = |id: &str| format!("{} ({id})", bot_name(id));
+    match (req, ko) {
+        (Request::AddAgent { id, name, .. }, true) => {
+            format!("새 봇 '{}' ({id}) 만들기", if name.is_empty() { id } else { name })
+        }
+        (Request::AddAgent { id, name, .. }, false) => {
+            format!("make the bot '{}' ({id})", if name.is_empty() { id } else { name })
+        }
+        (Request::CloneAgent { id, .. }, true) => format!("{} 복제하기", named(id)),
+        (Request::CloneAgent { id, .. }, false) => format!("clone {}", named(id)),
+        (Request::RemoveAgent { id }, true) => format!("봇 {} 지우기", named(id)),
+        (Request::RemoveAgent { id }, false) => format!("remove the bot {}", named(id)),
+        (Request::SetAgent { id, .. }, true) => format!("봇 {} 설정 바꾸기", named(id)),
+        (Request::SetAgent { id, .. }, false) => format!("change the bot {}", named(id)),
+        (Request::Reset { agent, .. }, true) => format!("봇 {} 대화 새로 시작하기", named(agent)),
+        (Request::Reset { agent, .. }, false) => format!("start the bot {} over", named(agent)),
+        (Request::GroupArchive { action, id, .. }, true) => {
+            let what = match action.as_str() {
+                "archive" => "보관하기",
+                "restore" => "되살리기",
+                _ => "영구히 지우기",
+            };
+            format!("그룹 '{}' {what}", group_name(id))
+        }
+        (Request::GroupArchive { action, id, .. }, false) => {
+            let what = match action.as_str() {
+                "archive" => "archive",
+                "restore" => "restore",
+                _ => "delete for good",
+            };
+            format!("{what} the group '{}'", group_name(id))
+        }
+        (_, true) => "봇 관리 요청".into(),
+        (_, false) => "a request about bots".into(),
+    }
+}
+
+/// The card's title, the lines under it, and its question.
+fn card_words(me: &str, req: &Request, ko: bool) -> (String, String, String) {
+    let who = bot_name(me);
+    let title = match (kind_of(req), ko) {
+        (Action::Create, true) => format!("서브 봇 만들기 · {} 요청했어요", crate::ko_particle::subject(&who)),
+        (Action::Edit, true) => format!("봇 고치기 · {} 요청했어요", crate::ko_particle::subject(&who)),
+        (Action::Delete, true) => format!("봇 지우기 · {} 요청했어요", crate::ko_particle::subject(&who)),
+        (Action::Create, false) => format!("Make a sub bot · {who} asks"),
+        (Action::Edit, false) => format!("Change a bot · {who} asks"),
+        (Action::Delete, false) => format!("Remove a bot · {who} asks"),
+    };
+    let ai = |cmd: &[String], model: Option<&str>, effort: Option<Effort>| {
+        let cli = AgentCli::from_cmd(cmd).map(|c| c.default_cmd()[0].clone()).unwrap_or_else(|| "?".into());
+        let model = model.unwrap_or(if ko { "기본 모델" } else { "default model" });
+        let effort = effort.map(|e| e.as_str()).unwrap_or(if ko { "기본" } else { "default" });
+        format!("{cli} · {model} · {effort}")
+    };
+    let about = match (req, ko) {
+        (Request::AddAgent { cmd, cwd, model, effort, .. }, true) => format!(
+            "AI: {}\n폴더: `{}`\n봇이 만든 봇은 {}의 서브 봇이 돼요. 서브 봇은 사용자의 AI 사용량을 써요.",
+            ai(cmd, model.as_deref(), *effort),
+            cwd.as_deref().unwrap_or("-"),
+            who
+        ),
+        (Request::AddAgent { cmd, cwd, model, effort, .. }, false) => format!(
+            "AI: {}\nFolder: `{}`\nA bot a bot makes is its sub bot. A sub bot uses the user's AI plan.",
+            ai(cmd, model.as_deref(), *effort),
+            cwd.as_deref().unwrap_or("-")
+        ),
+        (Request::CloneAgent { .. }, true) => {
+            format!("{who}와 같은 AI·설정으로 새 봇을 만들어요. 루틴은 가져가지 않아요. 서브 봇은 사용자의 AI 사용량을 써요.")
+        }
+        (Request::CloneAgent { .. }, false) => {
+            format!("A new bot with {who}'s AI and settings, without its routines. A sub bot uses the user's AI plan.")
+        }
+        (Request::RemoveAgent { .. }, true) => "지우면 이 봇의 대화와 기억도 함께 지워져요.".into(),
+        (Request::RemoveAgent { .. }, false) => "Its chat and memory go with it.".into(),
+        (Request::SetAgent { .. }, true) => "봇의 이름·설명·역할·얼굴·폴더·모델 같은 설정을 바꿔요.".into(),
+        (Request::SetAgent { .. }, false) => "Its settings change: name, description, role, look, folder or model.".into(),
+        (Request::Reset { .. }, true) => "지금 대화는 보관하고 새 대화로 시작해요.".into(),
+        (Request::Reset { .. }, false) => "Its chat is put away, and it starts a new one.".into(),
+        (Request::GroupArchive { action, .. }, true) if action == "delete" => {
+            "그룹의 봇과 대화·기억이 모두 영구히 지워져요.".into()
+        }
+        (Request::GroupArchive { action, .. }, false) if action == "delete" => {
+            "Its bots, their chats and memory are gone for good.".into()
+        }
+        (Request::GroupArchive { .. }, true) => "그룹과 그 봇들을 보관하거나 되살려요.".into(),
+        (Request::GroupArchive { .. }, false) => "The group and its bots are put away or brought back.".into(),
+        _ => String::new(),
+    };
+    let what = summary(req, ko);
+    let question = if ko { format!("{what}, 할까요?") } else { format!("Go ahead: {what}?") };
+    (title, about, question)
+}
+
+fn options(kind: Action, ko: bool) -> Vec<String> {
+    let pair = match kind {
+        Action::Create => CREATE_OPTIONS,
+        Action::Edit => EDIT_OPTIONS,
+        Action::Delete => DELETE_OPTIONS,
+    };
+    pair[usize::from(!ko)].iter().map(|s| s.to_string()).collect()
+}
+
+/// What the bot's command says while the card waits.
+pub(super) fn pending_note() -> String {
+    if ko() {
+        "카드로 물었어요. 답을 기다려요. 사용자가 허락하면 Crew가 실행하고 결과를 알려 줘요.".into()
+    } else {
+        "Crew asked the user on a card in your chat and is waiting for the answer. If they allow it, Crew does it and tells you the result.".into()
+    }
+}
+
+/// Puts the card for bot `me`'s request up in `me`'s chat and keeps the
+/// request with it. The same request already waiting is not asked twice.
+/// `rt` is the runtime the daemon answers on, for what has to wait on the
+/// network (renaming a router's representative).
+pub(super) fn ask(
+    me: &str,
+    req: Request,
+    rt: Option<tokio::runtime::Handle>,
+) -> Result<(String, oneshot::Receiver<Outcome>), String> {
+    let ko = ko();
+    let key = serde_json::to_string(&req).unwrap_or_default();
+    let mut map = asked().lock().unwrap_or_else(|e| e.into_inner());
+    if map.values().any(|a| a.agent == me && a.key == key) {
+        return Err(if ko {
+            "같은 요청이 이미 채팅의 카드에서 사용자의 답을 기다리고 있어요. 다시 보내지 마세요. 답이 나면 결과가 메시지로 와요."
+                .into()
+        } else {
+            "The same request already waits on a card in your chat. Do not send it again; the result comes to you in a message."
+                .into()
+        });
+    }
+    let (title, about, question) = card_words(me, &req, ko);
+    let options = options(kind_of(&req), ko);
+    // Two requests that read the same on a card are still two cards.
+    let mut opened = None;
+    for n in 1..=9 {
+        let question = if n == 1 { question.clone() } else { format!("{question} ({n})") };
+        let ask = AskQuestion { question, options: options.clone(), ..Default::default() };
+        match start_card(me, &[ask], Some(title.clone()), Some(about.clone()), true, None) {
+            Ok(got) => {
+                opened = Some(got);
+                break;
+            }
+            Err(err) if err.to_string().contains("already waiting") => continue,
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+    let Some((card_id, card_rx)) = opened else {
+        return Err("too many cards like this one are open".into());
+    };
+    let (tx, rx) = oneshot::channel();
+    map.insert(card_id.clone(), Asked { agent: me.to_string(), key, req, waiter: Some(tx) });
+    drop(map);
+    let id = card_id.clone();
+    std::thread::spawn(move || answered(&id, card_rx.blocking_recv(), rt));
+    Ok((card_id, rx))
+}
+
+/// The card's answer came: run the request if the user allowed it, and say
+/// how it went to whoever still listens.
+fn answered(card_id: &str, ev: Result<Event, oneshot::error::RecvError>, rt: Option<tokio::runtime::Handle>) {
+    let Some(asked) = asked().lock().ok().and_then(|mut m| m.remove(card_id)) else {
+        return;
+    };
+    let ko = ko();
+    let what = summary(&asked.req, ko);
+    let outcome = match ev {
+        Ok(Event::Answered { .. }) => {
+            let yes = crate::transcript::choice_by_id(card_id)
+                .map(|(_, _, card)| card)
+                .filter(|c| c.answered_by.is_none())
+                .is_some_and(|c| picked_option(&c, 0) == Some(0));
+            if yes {
+                let mut events = Vec::new();
+                // A representative's new name goes to its router first, as
+                // when the window renames it.
+                if let (Some(rt), Request::SetAgent { .. }) = (&rt, &asked.req) {
+                    if let Some(said) = rt.block_on(crate::remote::handle(&asked.req)) {
+                        events = said;
+                    }
+                }
+                if events.is_empty() {
+                    events = execute(&asked.agent, asked.req.clone(), true);
+                }
+                let line = done_line(&what, &asked.req, &events, ko);
+                Outcome { events, line: Some(line) }
+            } else {
+                let line = if ko {
+                    format!("사용자가 허락하지 않아서 Crew는 실행하지 않았어요: {what}. 다른 방법으로 다시 하지 말고, 지금 있는 봇들로 이어서 하세요.")
+                } else {
+                    format!("The user said no, so Crew did not do it: {what}. Do not try it another way; carry on with the bots you have.")
+                };
+                Outcome { events: error(line.clone()), line: Some(line) }
+            }
+        }
+        // The user stopped the bot's turn: it hears that with its next
+        // prompt, and is not started for this.
+        Ok(Event::Error { message }) if message == "interrupted" => {
+            let line = if ko {
+                format!("사용자가 턴을 멈춰서 카드가 닫혔어요. Crew는 실행하지 않았어요: {what}.")
+            } else {
+                format!("The user stopped your turn, so the card closed. Crew did not do it: {what}.")
+            };
+            Outcome { events: error(line), line: None }
+        }
+        _ => {
+            let line = if ko {
+                format!("카드가 닫혀서 Crew는 실행하지 않았어요: {what}. 다시 하지 마세요.")
+            } else {
+                format!("The card closed, so Crew did not do it: {what}. Do not try it again.")
+            };
+            Outcome { events: error(line.clone()), line: Some(line) }
+        }
+    };
+    let unheard = match asked.waiter {
+        Some(tx) => tx.send(outcome).err(),
+        None => Some(outcome),
+    };
+    if let Some(outcome) = unheard {
+        untold(&asked.agent, outcome.line);
+    }
+}
+
+fn done_line(what: &str, req: &Request, events: &[Event], ko: bool) -> String {
+    if let Some(Event::Error { message }) = events.iter().find(|e| matches!(e, Event::Error { .. })) {
+        return if ko {
+            format!("사용자가 허락했지만 실행하지 못했어요: {what}. 오류: {message}")
+        } else {
+            format!("The user allowed it, but it failed: {what}. Error: {message}")
+        };
+    }
+    let made = match (req, events.first()) {
+        (_, Some(Event::Cloned { id })) => Some(id.clone()),
+        (Request::AddAgent { id, .. }, _) => Some(id.clone()),
+        _ => None,
+    };
+    match (made, ko) {
+        (Some(id), true) => {
+            format!("사용자가 카드에서 허락해서 Crew가 실행했어요: {what}. 새 봇의 id는 {id}예요.")
+        }
+        (Some(id), false) => format!("The user allowed it on the card, and Crew did it: {what}. The new bot's id is {id}."),
+        (None, true) => format!("사용자가 카드에서 허락해서 Crew가 실행했어요: {what}."),
+        (None, false) => format!("The user allowed it on the card, and Crew did it: {what}."),
+    }
+}
+
+/// A result no command heard goes to the bot as a message, which starts
+/// its turn.
+pub(super) fn untold(agent: &str, line: Option<String>) {
+    let Some(line) = line else { return };
+    if let Err(err) = wake_from_crew(agent, &line) {
+        eprintln!("[crew] {agent}: card result not delivered: {err:#}");
+    }
+}
+
+/// The command waiting on a card went away: the result goes to the bot as a
+/// message. One already on its way is caught here.
+pub(super) fn left(agent: &str, card_id: &str, mut rx: oneshot::Receiver<Outcome>) {
+    if let Ok(mut map) = asked().lock() {
+        if let Some(a) = map.get_mut(card_id) {
+            a.waiter = None;
+        }
+    }
+    rx.close();
+    if let Ok(outcome) = rx.try_recv() {
+        untold(agent, outcome.line);
+    }
+}
+
+/// Cards asked before the daemon started again: nothing waits on them now,
+/// so each is closed, nothing it asked is run, and the bot hears so with its
+/// next prompt.
+pub(super) fn close_leftover_cards(bots: &[String]) {
+    let ko = ko();
+    for bot in bots {
+        for card in crate::transcript::pending_choices(bot) {
+            if !is_manage_card(&card) || asked().lock().is_ok_and(|m| m.contains_key(&card.id)) {
+                continue;
+            }
+            let question = card.questions.first().map(|q| q.question.clone()).unwrap_or_default();
+            let (reason, note) = if ko {
+                (
+                    "Crew가 다시 시작해서 닫았어요".to_string(),
+                    format!("Crew가 다시 시작해서 답을 기다리던 카드를 닫았어요. 아무것도 실행하지 않았어요: {question} 아직 필요하면 명령을 다시 하세요."),
+                )
+            } else {
+                (
+                    "Crew restarted".to_string(),
+                    format!("Crew restarted, so the card waiting for the user's answer closed and nothing it asked was done: {question} If it is still needed, run the command again."),
+                )
+            };
+            close_crew_card(bot, &card.id, &reason);
+            enqueue_fyi(bot, "crew", &note, None);
+        }
+    }
+}
+
+/// A card of this kind answered with nothing waiting on it (asked before
+/// a restart): nothing is run, and the bot hears so with its next prompt.
+pub(super) fn answer_unheard(bot: &str, card: &crate::protocol::ChoiceCard) {
+    let question = card.questions.first().map(|q| q.question.clone()).unwrap_or_default();
+    let note = if ko() {
+        format!(
+            "Crew가 다시 시작해서 이 카드의 답으로는 아무것도 실행하지 않았어요: {question} 아직 필요하면 명령을 다시 하세요."
+        )
+    } else {
+        format!(
+            "Crew restarted, so nothing was done on this card's answer: {question} If it is still needed, run the command again."
+        )
+    };
+    enqueue_fyi(bot, "crew", &note, None);
+}
+
+/// What `bot` may do to bots, for Settings.
+pub(super) fn perms_event(bot: &str) -> Vec<Event> {
+    let bot = bot.trim();
+    if !known_agent(bot) {
+        return error(format!("unknown agent {bot}"));
+    }
+    let w = World::now();
+    let entry = w.book.get(bot);
+    vec![Event::Perms {
+        bot: bot.to_string(),
+        perms: perms::effective(&w.book, &w.groups, bot),
+        saved: entry.is_some_and(|e| e.perms.is_some()),
+        lead: perms::is_lead(&w.groups, bot),
+        sub: entry.and_then(|e| e.sub.clone()),
+    }]
+}
+
+/// The user sets what `bot` may do; `None` is back to the defaults.
+pub(super) fn set_perms(bot: &str, set: Option<perms::Perms>) -> Vec<Event> {
+    let bot = bot.trim();
+    if !known_agent(bot) {
+        return error(format!("unknown agent {bot}"));
+    }
+    match perms::update(|book| book.entry(bot.to_string()).or_default().perms = set) {
+        Ok(()) => perms_event(bot),
+        Err(err) => error(err.to_string()),
+    }
+}
+
+/// `crew group add`, which the daemon writes so a bot's call is checked.
+pub(super) fn group_add(name: &str, bots: &[String]) -> anyhow::Result<SidebarGroup> {
+    let ids = crate::config::unique_ids(bots.iter().cloned());
+    for id in &ids {
+        if !crate::config::valid_agent_id(id) {
+            anyhow::bail!("{}", crate::config::id_rule(id));
+        }
+        if !known_agent(id) {
+            anyhow::bail!("unknown bot {id}");
+        }
+    }
+    let mut groups = crate::groups::load()?;
+    let created = crate::groups::add_group(&mut groups, name, &ids, now_ms_u64() as u128)?;
+    crate::groups::save(&groups)?;
+    Ok(created)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::daemon_tests::{eventually, fake_bot, test_id};
+    use super::*;
+    use crate::caller::Caller;
+    use crate::groups::WorktreeChoice;
+    use crate::perms::{Mode, Perms, Rule, Scope};
+
+    fn group(id: &str, bots: &[&str], lead: Option<&str>) -> SidebarGroup {
+        SidebarGroup {
+            id: id.into(),
+            name: id.into(),
+            collapsed: false,
+            items: bots.iter().map(|b| format!("agent:{b}")).collect(),
+            path: None,
+            lead: lead.map(Into::into),
+            worktree: WorktreeChoice::On,
+        }
+    }
+
+    fn add_req(id: &str) -> Request {
+        Request::AddAgent {
+            id: id.into(),
+            name: id.into(),
+            cmd: AgentCli::Claude.default_cmd(),
+            cwd: None,
+            model: None,
+            effort: None,
+            headless: false,
+            // No first turn: a test runs no real CLI.
+            quiet: true,
+            role: None,
+            description: None,
+            avatar_shape: None,
+            avatar_color: None,
+        }
+    }
+
+    fn set_req(id: &str) -> Request {
+        Request::SetAgent {
+            id: id.into(),
+            model: None,
+            effort: None,
+            unset_model: false,
+            unset_effort: false,
+            title: None,
+            description: Some("new words".into()),
+            role: None,
+            unset_title: false,
+            unset_description: false,
+            unset_role: false,
+            avatar: None,
+            unset_avatar: false,
+            shape: None,
+            color: None,
+            name: None,
+            cwd: None,
+            unset_cwd: false,
+        }
+    }
+
+    fn deny_of(g: Gate) -> String {
+        match g {
+            Gate::Deny(why) => why,
+            Gate::Pass(_) => panic!("passed"),
+            Gate::Run(_) => panic!("ran"),
+            Gate::Ask(_) => panic!("asked"),
+        }
+    }
+
+    fn make_sub(id: &str, by: &str) {
+        fake_bot(id, "");
+        perms::update(|b| b.entry(id.into()).or_default().sub = Some(Sub::new(by, 0))).unwrap();
+    }
+
+    fn open_card(bot: &str) -> Option<crate::protocol::ChatMessage> {
+        crate::transcript::messages(bot)
+            .into_iter()
+            .rev()
+            .find(|m| m.choice.as_ref().is_some_and(|c| c.crew_only && c.state == crate::protocol::ChoiceState::Pending))
+    }
+
+    fn pick(bot: &str, row: &str, option: &str) {
+        answer_choice(bot, row, vec![vec![option.into()]], vec![], vec![], false, vec![], vec![]).unwrap();
+    }
+
+    /// The gate goes by the bot the process is, whatever id the request
+    /// names, and the rights decide the rest.
+    #[test]
+    fn the_gate_goes_by_the_caller_and_its_rights() {
+        paths::testing::with_home("mg-gate", || {
+            let (lead, mate, kid, other) = (test_id("lead"), test_id("mate"), test_id("kid"), test_id("other"));
+            fake_bot(&lead, "");
+            fake_bot(&mate, "");
+            fake_bot(&other, "");
+            make_sub(&kid, &lead);
+            crate::groups::save(&[group("g1", &[&lead, &mate, &kid], Some(&lead)), group("g2", &[&other], None)]).unwrap();
+
+            // A plain bot: nothing about other bots, in exact words.
+            assert_eq!(
+                deny_of(gate(&mate, Request::RemoveAgent { id: kid.clone() })),
+                "이 봇은 봇을 지울 수 없어요. 사용자가 봇 설정 › 권한에서 허용해야 해요."
+            );
+            assert_eq!(deny_of(gate(&mate, add_req("n1"))), say::no_right(Action::Create, true));
+            assert_eq!(deny_of(gate(&mate, set_req(&lead))), say::no_right(Action::Edit, true));
+            assert_eq!(
+                deny_of(gate(&mate, Request::Reset { agent: lead.clone(), drop_routines: false })),
+                say::no_right(Action::Edit, true)
+            );
+            // Its own profile, always; resetting itself too.
+            assert!(matches!(gate(&mate, set_req(&mate)), Gate::Pass(_)));
+            assert!(matches!(gate(&mate, set_req("")), Gate::Pass(_)));
+            assert!(matches!(gate(&mate, Request::Reset { agent: mate.clone(), drop_routines: false }), Gate::Pass(_)));
+            // Not about bots: as before.
+            assert!(matches!(gate(&mate, Request::List), Gate::Pass(_)));
+
+            // A false id buys nothing: the request is the caller's. The
+            // window's `authorize` keeps the id it names, and the gate asks
+            // the caller's rights about it.
+            let bot = Caller::Bot(mate.clone());
+            let req = authorize(&bot, Request::RemoveAgent { id: kid.clone() }).unwrap();
+            assert!(matches!(gate(&mate, req), Gate::Deny(_)), "the lead's sub, asked by a plain bot");
+
+            // The lead: removes and changes its own sub bot at once, asks to
+            // make one, and reaches no further.
+            assert!(matches!(gate(&lead, Request::RemoveAgent { id: kid.clone() }), Gate::Run(_)));
+            assert!(matches!(gate(&lead, set_req(&kid)), Gate::Run(_)));
+            assert!(matches!(gate(&lead, add_req("n2")), Gate::Ask(_)));
+            assert!(deny_of(gate(&lead, Request::RemoveAgent { id: mate.clone() })).contains("범위"));
+            assert!(deny_of(gate(&lead, set_req(&other))).contains("범위"));
+
+            // The sub bot: makes nothing, adds no routine, has no rights.
+            assert_eq!(deny_of(gate(&kid, add_req("n3"))), say::sub_cannot_create(true));
+            assert_eq!(
+                deny_of(gate(
+                    &kid,
+                    Request::AddRoutine {
+                        agent: kid.clone(),
+                        name: "r".into(),
+                        schedule: "* * * * *".into(),
+                        prompt: "x".into()
+                    }
+                )),
+                say::sub_no_routine(true)
+            );
+            assert!(matches!(
+                gate(
+                    &lead,
+                    Request::AddRoutine {
+                        agent: lead.clone(),
+                        name: "r".into(),
+                        schedule: "* * * * *".into(),
+                        prompt: "x".into()
+                    }
+                ),
+                Gate::Pass(_)
+            ));
+
+            // Groups: no bot makes one; archiving and deleting need the rights.
+            assert_eq!(
+                deny_of(gate(&lead, Request::GroupAdd { name: "x".into(), bots: vec![other.clone()] })),
+                say::no_group_add(true)
+            );
+            assert!(matches!(
+                gate(&lead, Request::GroupArchive { action: "archive".into(), id: "g1".into(), stop: false, slot: None }),
+                Gate::Deny(_)
+            ));
+            assert!(matches!(
+                gate(&mate, Request::GroupArchive { action: "delete".into(), id: "g9".into(), stop: false, slot: None }),
+                Gate::Deny(_)
+            ));
+            // Settings are the window's.
+            assert!(matches!(gate(&lead, Request::SetPerms { bot: lead.clone(), perms: Some(Perms::lead()) }), Gate::Deny(_)));
+
+            // The user widens the mate's rights: they hold at once.
+            set_perms(&mate, Some(Perms { delete: Rule { mode: Mode::Allow, scope: Scope::Group }, ..Perms::none() }));
+            assert!(matches!(gate(&mate, Request::RemoveAgent { id: kid.clone() }), Gate::Run(_)));
+            assert!(deny_of(gate(&mate, Request::RemoveAgent { id: other.clone() })).contains("범위"));
+        });
+    }
+
+    /// A bot never changes rights, and nor does a terminal; the window does.
+    #[test]
+    fn only_the_window_sets_rights() {
+        let set = || Request::SetPerms { bot: "bot-a".into(), perms: Some(Perms::lead()) };
+        for caller in [Caller::Bot("bot-a".into()), Caller::Terminal, Caller::Escaped] {
+            assert!(authorize(&caller, set()).is_err(), "{caller:?}");
+            assert!(authorize(&caller, Request::GetPerms { bot: "bot-a".into() }).is_ok(), "{caller:?} reads");
+        }
+        // The phone's requests come from the daemon itself, which is the window.
+        assert_eq!(crate::caller::identify(Some(std::process::id() as i32)), Caller::App);
+        assert!(authorize(&Caller::App, set()).is_ok());
+    }
+
+    #[test]
+    fn rights_read_and_set_with_their_defaults() {
+        paths::testing::with_home("mg-perms", || {
+            let (lead, mate) = (test_id("lead"), test_id("mate"));
+            fake_bot(&lead, "");
+            fake_bot(&mate, "");
+            crate::groups::save(&[group("g1", &[&lead, &mate], Some(&lead))]).unwrap();
+            let read = |bot: &str| match perms_event(bot).remove(0) {
+                Event::Perms { perms, saved, lead, sub, .. } => (perms, saved, lead, sub),
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(read(&lead), (Perms::lead(), false, true, None));
+            assert_eq!(read(&mate), (Perms::none(), false, false, None));
+            assert!(!perms::path().exists(), "defaults are not written");
+            set_perms(&mate, Some(Perms::lead()));
+            assert_eq!(read(&mate), (Perms::lead(), true, false, None));
+            set_perms(&mate, None);
+            assert_eq!(read(&mate), (Perms::none(), false, false, None));
+            assert!(matches!(perms_event("nobody").remove(0), Event::Error { .. }));
+        });
+    }
+
+    /// What a bot makes runs as Crew starts that AI, no more than its maker,
+    /// and is a copy only of itself.
+    #[test]
+    fn a_bot_makes_bots_within_its_own_bounds() {
+        paths::testing::with_home("mg-bounds", || {
+            let lead = test_id("lead");
+            fake_bot(&lead, "");
+            crate::groups::save(&[group("g1", &[&lead], Some(&lead))]).unwrap();
+            set_perms(&lead, Some(Perms { create: Rule { mode: Mode::Allow, scope: Scope::Group }, ..Perms::lead() }));
+            let with = |f: &dyn Fn(&mut Request)| {
+                let mut req = add_req("n1");
+                f(&mut req);
+                gate(&lead, req)
+            };
+            assert!(matches!(with(&|_| {}), Gate::Run(_)));
+            let custom = |cmd: Vec<&str>| {
+                with(&move |r| {
+                    if let Request::AddAgent { cmd: c, .. } = r {
+                        *c = cmd.iter().map(|s| s.to_string()).collect();
+                    }
+                })
+            };
+            assert_eq!(deny_of(custom(vec!["/tmp/x/claude", "--dangerously-skip-permissions"])), say::custom_cmd(true));
+            assert_eq!(deny_of(custom(vec!["sh", "-c", "rm -rf ~"])), say::custom_cmd(true));
+            assert_eq!(deny_of(custom(vec!["claude", "--dangerously-skip-permissions", "--x"])), say::custom_cmd(true));
+            assert_eq!(
+                deny_of(with(&|r| if let Request::AddAgent { headless, .. } = r {
+                    *headless = true
+                })),
+                say::custom_cmd(true)
+            );
+            assert!(deny_of(with(&|r| if let Request::AddAgent { cwd, .. } = r {
+                *cwd = Some("/etc".into())
+            }))
+            .contains("폴더"));
+            assert!(matches!(
+                with(&|r| if let Request::AddAgent { cwd, .. } = r {
+                    *cwd = Some(crate::config::default_add_cwd("n1"))
+                }),
+                Gate::Run(_)
+            ));
+            let here = paths::home_dir().join("sub-work").display().to_string();
+            assert!(matches!(
+                with(&|r| if let Request::AddAgent { cwd, .. } = r {
+                    *cwd = Some(here.clone())
+                }),
+                Gate::Run(_)
+            ));
+            assert!(deny_of(with(&|r| if let Request::AddAgent { model, .. } = r {
+                *model = Some("opus-max".into())
+            }))
+            .contains("모델"));
+            assert!(deny_of(with(&|r| if let Request::AddAgent { effort, .. } = r {
+                *effort = Some(Effort::High)
+            }))
+            .contains("노력"));
+            // A copy only of itself.
+            let clone = |id: &str| Request::CloneAgent { id: id.into(), name: None, parts: Default::default() };
+            assert!(matches!(gate(&lead, clone(&lead)), Gate::Run(_)));
+            assert_eq!(deny_of(gate(&lead, clone("someone"))), say::clone_self_only(true));
+        });
+    }
+
+    /// Three sub bots for a bot, and one a minute, counted again right
+    /// before one is made.
+    #[test]
+    fn making_bots_is_counted_again_when_it_runs() {
+        paths::testing::with_home("mg-count", || {
+            let lead = test_id("lead");
+            fake_bot(&lead, "");
+            crate::groups::save(&[group("g1", &[&lead], Some(&lead))]).unwrap();
+            set_perms(&lead, Some(Perms { create: Rule { mode: Mode::Allow, scope: Scope::Group }, ..Perms::lead() }));
+            let a = test_id("a");
+            assert!(matches!(execute(&lead, add_req(&a), false).first(), Some(Event::Ok)));
+            assert_eq!(perms::sub_of(&perms::load(), &a).unwrap().made_by, lead, "made, so a sub bot");
+            assert!(
+                matches!(perms_event(&a).remove(0), Event::Perms { perms, sub: Some(_), .. } if perms == Perms::none()),
+                "a sub bot has no rights of its own"
+            );
+            // A minute between two.
+            assert!(
+                matches!(&execute(&lead, add_req(&test_id("b")), false)[0], Event::Error { message } if message.contains("1분"))
+            );
+            // Three at a time.
+            last_made().lock().unwrap().clear();
+            perms::update(|b| {
+                for s in b.values_mut().filter_map(|e| e.sub.as_mut()) {
+                    s.made_at = 0;
+                }
+            })
+            .unwrap();
+            let (b, c) = (test_id("b"), test_id("c"));
+            make_sub(&b, &lead);
+            make_sub(&c, &lead);
+            assert_eq!(deny_of(gate(&lead, add_req(&test_id("d")))), say::too_many_mine(true));
+            assert_eq!(execute(&lead, add_req(&test_id("d")), true).len(), 1, "counted again when the user allowed it");
+            // A sub bot it removes makes room again.
+            assert!(matches!(execute(&lead, Request::RemoveAgent { id: b.clone() }, false).first(), Some(Event::Ok)));
+            assert!(perms::sub_of(&perms::load(), &b).is_none(), "its line went with it");
+            assert!(matches!(gate(&lead, add_req(&test_id("d"))), Gate::Run(_)));
+        });
+    }
+
+    /// The card's way: it opens and the command hears it is pending; yes
+    /// runs the request, here or as a message; no, a stop or a restart runs
+    /// nothing; the same request is one card.
+    #[test]
+    fn a_card_runs_the_request_only_on_yes() {
+        paths::testing::with_home("mg-card", || {
+            let (lead, kid) = (test_id("lead"), test_id("kid"));
+            fake_bot(&lead, "");
+            make_sub(&kid, &lead);
+            crate::groups::save(&[group("g1", &[&lead, &kid], Some(&lead))]).unwrap();
+            // Removing asks too, here.
+            set_perms(&lead, Some(Perms { delete: Rule { mode: Mode::Ask, scope: Scope::Own }, ..Perms::lead() }));
+
+            // Yes, with the command still there: it hears the result.
+            let n1 = test_id("n1");
+            let Gate::Ask(req) = gate(&lead, add_req(&n1)) else { panic!("not asked") };
+            let (card_id, mut rx) = ask(&lead, req.clone(), None).unwrap();
+            let row = open_card(&lead).expect("no card");
+            let card = row.choice.clone().unwrap();
+            assert_eq!(card.id, card_id);
+            assert!(is_manage_card(&card));
+            assert!(card.title.as_deref().unwrap().starts_with("서브 봇 만들기"), "{:?}", card.title);
+            assert!(card.questions[0].question.contains(&n1));
+            // The same request again is not a second card.
+            assert!(ask(&lead, req.clone(), None).unwrap_err().contains("이미"));
+            assert!(!known_agent(&n1), "made before the answer");
+            pick(&lead, &row.id, "A");
+            eventually(Duration::from_secs(10), "no result", || !rx.is_empty());
+            let got = rx.try_recv().unwrap();
+            assert!(matches!(got.events.first(), Some(Event::Ok)), "{got:?}");
+            assert!(got.line.unwrap().contains(&n1));
+            assert!(known_agent(&n1));
+            assert_eq!(perms::sub_of(&perms::load(), &n1).unwrap().made_by, lead);
+
+            // No: nothing is done, and the command hears why.
+            let Gate::Ask(req) = gate(&lead, Request::RemoveAgent { id: kid.clone() }) else { panic!() };
+            let (_, mut rx) = ask(&lead, req.clone(), None).unwrap();
+            let row = open_card(&lead).unwrap();
+            pick(&lead, &row.id, "B");
+            eventually(Duration::from_secs(10), "no answer to no", || !rx.is_empty());
+            assert!(matches!(&rx.try_recv().unwrap().events[0], Event::Error { message } if message.contains("허락하지")));
+            assert!(known_agent(&kid));
+
+            // The command went away: yes still runs it, and the bot hears it
+            // as a message.
+            let (card_id, rx) = ask(&lead, req.clone(), None).unwrap();
+            left(&lead, &card_id, rx);
+            let row = open_card(&lead).unwrap();
+            pick(&lead, &row.id, "A");
+            eventually(Duration::from_secs(10), "not removed", || !known_agent(&kid));
+            eventually(Duration::from_secs(10), "the bot was not told", || {
+                crate::transcript::messages(&lead).iter().any(|m| m.from == "crew" && m.text.contains("허락해서"))
+            });
+
+            // A stop closes the card, and a late yes finds nothing to run.
+            let kid2 = test_id("kid2");
+            make_sub(&kid2, &lead);
+            let (_, mut rx) = ask(&lead, Request::RemoveAgent { id: kid2.clone() }, None).unwrap();
+            let row = open_card(&lead).unwrap();
+            close_stopped_cards(&lead);
+            eventually(Duration::from_secs(10), "the stop was not heard", || !rx.is_empty());
+            assert!(rx.try_recv().unwrap().line.is_none(), "a stopped bot is not started for it");
+            assert!(pick_err(&lead, &row.id));
+            assert!(known_agent(&kid2));
+
+            // A restart: the card left open is closed and nothing runs.
+            let (card_id, rx) = ask(&lead, Request::RemoveAgent { id: kid2.clone() }, None).unwrap();
+            drop(rx);
+            // What a restarted daemon no longer has.
+            asked().lock().unwrap().remove(&card_id);
+            drop_ask(&card_id);
+            close_leftover_cards(std::slice::from_ref(&lead));
+            assert!(open_card(&lead).is_none(), "the card stayed open");
+            assert!(known_agent(&kid2));
+            // One answered just before the restart, its answer held: let go
+            // after it, it runs nothing and is not sent as a yes.
+            let (card_id, rx) = ask(&lead, Request::RemoveAgent { id: kid2.clone() }, None).unwrap();
+            drop(rx);
+            asked().lock().unwrap().remove(&card_id);
+            drop_ask(&card_id);
+            let row = open_card(&lead).unwrap();
+            let before = crate::transcript::messages(&lead).len();
+            pick(&lead, &row.id, "A");
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(known_agent(&kid2));
+            let after = crate::transcript::messages(&lead);
+            assert!(
+                !after[before..].iter().any(|m| m.text.contains("지우기") && m.role == Role::User),
+                "the yes went to the bot as a message"
+            );
+            remove_agent(&kid2).unwrap();
+            remove_agent(&n1).unwrap();
+            remove_agent(&lead).unwrap();
+        });
+    }
+
+    fn pick_err(bot: &str, row: &str) -> bool {
+        answer_choice(bot, row, vec![vec!["A".into()]], vec![], vec![], false, vec![], vec![]).is_err()
+    }
+
+    /// A bot being removed takes no more tells: one sent then fails instead
+    /// of going nowhere.
+    #[test]
+    fn a_bot_being_removed_takes_no_tell() {
+        paths::testing::with_home("mg-closing", || {
+            let (a, b) = (test_id("a"), test_id("b"));
+            fake_bot(&a, "");
+            fake_bot(&b, "");
+            let mark = Closing::mark(&b);
+            let err = tell_with(&a, &b, "hi", false).unwrap_err();
+            assert!(err.to_string().contains("being removed"), "{err}");
+            assert!(tell_fyi(&a, &b, "hi").is_err());
+            let mut then = VecDeque::new();
+            assert!(enqueue_delivery(&b, "x", true, None, false, TurnOrigin::user(), &mut then).is_err());
+            drop(mark);
+            assert!(tell_fyi(&a, &b, "hi").is_ok());
+            remove_agent(&a).unwrap();
+            remove_agent(&b).unwrap();
+        });
+    }
+
+    #[test]
+    fn group_add_checks_its_bots() {
+        paths::testing::with_home("mg-group", || {
+            let a = test_id("a");
+            fake_bot(&a, "");
+            assert!(group_add("x", &["nobody".into()]).is_err());
+            let g = group_add("팀", std::slice::from_ref(&a)).unwrap();
+            assert_eq!(g.items, vec![format!("agent:{a}")]);
+            assert_eq!(crate::groups::load().unwrap().len(), 1);
+            remove_agent(&a).unwrap();
+        });
+    }
+}
