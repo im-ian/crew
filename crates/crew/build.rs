@@ -58,6 +58,8 @@ fn main() {
             "remove_group_memory",
             "list_groups",
             "set_groups",
+            "create_group",
+            "set_group_lead",
             "archive_group",
             "list_archived_groups",
             "restore_group",

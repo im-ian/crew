@@ -73,7 +73,7 @@ use config::{
     empty_to_none, parse_hex_color, resolve_add_cmd, write_roster, AgentCli, AgentConfig,
     AvatarShape, Config, Effort, Routine,
 };
-use protocol::{AskImage, AskQuestion, Event, Request};
+use protocol::{AskImage, AskQuestion, Event, NewBot, Request, TeamMember};
 
 #[derive(Parser)]
 #[command(name = "crew", about = "Local multi-agent crew (desktop)", version)]
@@ -435,6 +435,16 @@ enum RemoteCmd {
 
 #[derive(Subcommand)]
 enum TeamCmd {
+    /// A group's lead suggests team members; the user picks on a card which
+    /// to make, and only those are made, in the lead's group.
+    Propose {
+        /// "name|role|cli" with an optional "|model|effort". Repeat for more.
+        #[arg(long = "member")]
+        members: Vec<String>,
+        /// A JSON array of {name, role, cli, model?, effort?}; `-` reads stdin.
+        #[arg(long)]
+        json: Option<String>,
+    },
     /// The router's team notes
     Memory {
         /// Router alias. Without it: the router this bot represents, or the only one.
@@ -567,6 +577,30 @@ enum GroupCmd {
         /// Bot id to put in the new group. Repeat for more than one.
         #[arg(long = "bot")]
         bots: Vec<String>,
+        /// The group's working folder.
+        #[arg(long)]
+        folder: Option<String>,
+        /// A bot that is here leads the group; it is taken in as `--bot` is.
+        #[arg(long, conflicts_with = "new_lead")]
+        lead: Option<String>,
+        /// Make a new bot with the group, in it, to lead it.
+        #[arg(long)]
+        new_lead: bool,
+        #[command(flatten)]
+        new: NewLeadArgs,
+    },
+    /// Who leads a group: a bot of the group, `none`, or a new bot with `--new`.
+    Lead {
+        /// Group id or name, from `crew group list`; `mine` is the calling bot's own.
+        group: String,
+        /// Bot id, or `none`.
+        #[arg(required_unless_present = "new")]
+        bot: Option<String>,
+        /// Make a new bot in the group to lead it.
+        #[arg(long, conflicts_with = "bot")]
+        new: bool,
+        #[command(flatten)]
+        new_args: NewLeadArgs,
     },
     /// Put a bot in a group, taking it out of the one it was in.
     Join {
@@ -664,6 +698,97 @@ enum RoutineCmd {
     Resume(RoutineRef),
     /// Fire immediately (test hook). Does not wait for cron.
     Run(RoutineRef),
+}
+
+/// A new bot to lead a group (`crew group add --new-lead`, `crew group lead --new`).
+#[derive(Args, Debug, Default)]
+struct NewLeadArgs {
+    /// The new lead's name. Without it, the group's name and "대표" (or "lead").
+    #[arg(long = "lead-name")]
+    lead_name: Option<String>,
+    /// The new lead's AI. Without it, the first AI of the default list.
+    #[arg(long, value_enum)]
+    cli: Option<AgentCli>,
+    #[arg(long)]
+    model: Option<String>,
+    /// Reasoning effort, by the name the AI's CLI takes.
+    #[arg(long, value_enum)]
+    effort: Option<Effort>,
+}
+
+impl NewLeadArgs {
+    fn is_empty(&self) -> bool {
+        self.lead_name.is_none() && self.cli.is_none() && self.model.is_none() && self.effort.is_none()
+    }
+
+    /// The bot to make, for the group named `group`. `want`: the new lead
+    /// was asked for; its flags without it are an error.
+    fn into_bot(self, want: bool, group: &str) -> anyhow::Result<Option<NewBot>> {
+        if !want {
+            if !self.is_empty() {
+                anyhow::bail!("--lead-name, --cli, --model and --effort are for a new lead: add --new-lead (crew group add) or --new (crew group lead).");
+            }
+            return Ok(None);
+        }
+        let list = fallback::load().unwrap_or_default();
+        let cli = match self.cli {
+            Some(cli) => cli,
+            None => list
+                .first()
+                .filter(|c| c.cmd.trim().is_empty())
+                .and_then(|c| AgentCli::from_key(&c.cli).ok())
+                .ok_or_else(|| anyhow::anyhow!("Pick the new lead's AI with --cli grok|claude|codex|agy|gemini|copilot|opencode."))?,
+        };
+        let (model, effort) = fallback::add_defaults(Some(cli), self.model, self.effort, &list);
+        let name = self
+            .lead_name
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| if paths::locale() == "ko" { format!("{group} 대표") } else { format!("{group} lead") });
+        Ok(Some(NewBot { name, cmd: cli.default_cmd(), model, effort, ..NewBot::default() }))
+    }
+}
+
+/// `crew team propose --member "이름|역할|cli[|model[|effort]]"`: one member.
+fn parse_member(raw: &str) -> anyhow::Result<TeamMember> {
+    let parts: Vec<&str> = raw.split('|').map(str::trim).collect();
+    if !(3..=5).contains(&parts.len()) {
+        anyhow::bail!("--member is \"name|role|cli\" with an optional \"|model|effort\" after it (got {raw:?}).");
+    }
+    let model = parts.get(3).filter(|m| !m.is_empty()).map(|m| m.to_string());
+    let effort = match parts.get(4).filter(|e| !e.is_empty()) {
+        Some(e) => Some(Effort::parse(e).ok_or_else(|| anyhow::anyhow!("--member {raw:?}: unknown effort {e}."))?),
+        None => None,
+    };
+    Ok(TeamMember { name: parts[0].to_string(), role: parts[1].to_string(), cli: parts[2].to_string(), model, effort })
+}
+
+/// `crew team propose`: the members from `--member` and `--json` (a JSON
+/// array of `{name, role, cli, model?, effort?}`; `-` reads it from stdin).
+fn team_propose_cmd(members: Vec<String>, json: Option<String>) -> anyhow::Result<()> {
+    let mut list: Vec<TeamMember> = members.iter().map(|m| parse_member(m)).collect::<anyhow::Result<_>>()?;
+    if let Some(json) = json {
+        let raw = if json.trim() == "-" {
+            let mut buf = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)?;
+            buf
+        } else {
+            json
+        };
+        let more: Vec<TeamMember> = serde_json::from_str(&raw)
+            .map_err(|e| anyhow::anyhow!("--json is an array of {{name, role, cli, model?, effort?}}: {e}"))?;
+        list.extend(more);
+    }
+    if list.is_empty() {
+        anyhow::bail!("Name at least one member with --member \"name|role|cli\" or --json.");
+    }
+    if !paths::is_socket_live() {
+        anyhow::bail!("Crew is not running, so no team members can be suggested now. Wait for Crew to start again, then run this again.");
+    }
+    match client::rpc(Request::TeamPropose { members: list, group: None })? {
+        Event::Error { message } => anyhow::bail!(message),
+        ev => client::print_event(ev),
+    }
 }
 
 // `KEY` alone is a routine of $CREW_AGENT_ID, so a bot can name its own
@@ -856,6 +981,7 @@ fn run() -> anyhow::Result<()> {
                                 "cmd": a.cmd,
                                 "sub": crate::perms::sub_of(&book, &a.id),
                                 "group": groups::group_of(&groups, &a.id).map(|g| g.id.clone()),
+                                "lead": crate::perms::leads(&book, &groups, &a.id),
                             })
                         })
                         .collect();
@@ -1182,7 +1308,11 @@ fn run() -> anyhow::Result<()> {
             }
         }
         Some(Cmd::Group(GroupCmd::List)) => list_groups_cmd(),
-        Some(Cmd::Group(GroupCmd::Add { name, bots })) => add_group_cmd(name, bots),
+        Some(Cmd::Group(GroupCmd::Add { name, bots, folder, lead, new_lead, new })) => {
+            let new_lead = new.into_bot(new_lead, name.trim())?;
+            add_group_with(name, bots, folder, lead, new_lead)
+        }
+        Some(Cmd::Group(GroupCmd::Lead { group, bot, new, new_args })) => group_lead_cmd(group, bot, new, new_args),
         Some(Cmd::Group(GroupCmd::Join { group, bot })) => group_member_cmd(bot, Some(group)),
         Some(Cmd::Group(GroupCmd::Leave { bot })) => group_member_cmd(bot, None),
         Some(Cmd::Group(GroupCmd::Archive { id, stop })) => group_archive_cmd("archive", id, stop),
@@ -1203,6 +1333,7 @@ fn run() -> anyhow::Result<()> {
         Some(Cmd::Share(sub)) => run_share(sub),
         Some(Cmd::Remote(RemoteCmd::List)) => remote_list_cmd(),
         Some(Cmd::Team(TeamCmd::Memory { remote, cmd })) => team_memory_cmd(remote, cmd),
+        Some(Cmd::Team(TeamCmd::Propose { members, json })) => team_propose_cmd(members, json),
     }
 }
 
@@ -2613,25 +2744,68 @@ fn group_memory_cmd(group: Option<String>, cmd: GroupMemoryCmd) -> anyhow::Resul
     }
 }
 
-/// `crew group add`: the daemon makes it, so a bot's call is checked as any
-/// other request about bots is. With no daemon, it is written here.
+#[cfg(test)]
 fn add_group_cmd(name: String, bots: Vec<String>) -> anyhow::Result<()> {
+    add_group_with(name, bots, None, None, None)
+}
+
+/// `crew group add`: the daemon makes it, so a bot's call is checked as any
+/// other request about bots is. With no daemon, it is written here, and a
+/// new lead waits for the daemon.
+fn add_group_with(
+    name: String,
+    bots: Vec<String>,
+    folder: Option<String>,
+    lead: Option<String>,
+    new_lead: Option<NewBot>,
+) -> anyhow::Result<()> {
     let name = name.trim();
     if name.is_empty() {
         anyhow::bail!("group name is empty");
     }
+    let folder = folder.map(|f| f.trim().to_string()).filter(|f| !f.is_empty());
+    let lead = lead.map(|l| l.trim().to_string()).filter(|l| !l.is_empty());
     if paths::is_socket_live() {
+        let asked = lead.clone().or_else(|| new_lead.as_ref().map(|_| String::new()));
         return match client::rpc(Request::GroupAdd {
             name: name.to_string(),
             bots: config::unique_ids(bots),
+            folder,
+            lead,
+            new_lead,
         })? {
-            ev @ Event::Group { .. } => client::print_event(ev),
+            ev @ Event::Group { .. } => {
+                let lead = match &ev {
+                    Event::Group { group } => group.lead.clone(),
+                    _ => None,
+                };
+                // A daemon older than this command makes the group and leaves
+                // the lead out: say so rather than print a plain "ok".
+                let missed = match (&asked, &lead) {
+                    (Some(want), Some(got)) => !want.is_empty() && want != got,
+                    (Some(_), None) => true,
+                    (None, _) => false,
+                };
+                if missed {
+                    anyhow::bail!(
+                        "the running Crew made the group but did not set its lead; it may be older than this command. Restart Crew, then set the lead with crew group lead."
+                    );
+                }
+                client::print_event(ev)?;
+                if let Some(lead) = lead {
+                    println!("lead {lead}");
+                }
+                Ok(())
+            }
             Event::Error { message } => anyhow::bail!(message),
             _ => anyhow::bail!("unexpected daemon response"),
         };
     }
+    if new_lead.is_some() {
+        anyhow::bail!("Crew makes the new lead while it runs, and it is not running. Start it with crew daemon, then run this again.");
+    }
     let cfg = Config::load()?;
-    let ids = config::unique_ids(bots);
+    let ids = config::unique_ids(bots.into_iter().chain(lead.clone()));
     for id in &ids {
         if !config::valid_agent_id(id) {
             anyhow::bail!("{}", config::id_rule(id));
@@ -2644,7 +2818,13 @@ fn add_group_cmd(name: String, bots: Vec<String>) -> anyhow::Result<()> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    let created = groups::update(|groups| groups::add_group(groups, name, &ids, now))?;
+    let created = groups::update(|groups| {
+        let made = groups::add_group(groups, name, &ids, now)?;
+        let g = groups.iter_mut().find(|g| g.id == made.id).expect("just made");
+        g.path = folder.clone();
+        g.lead = lead.clone();
+        Ok(g.clone())
+    })?;
     println!(
         "ok {}\t{}\t{}",
         created.id,
@@ -2652,6 +2832,39 @@ fn add_group_cmd(name: String, bots: Vec<String>) -> anyhow::Result<()> {
         bot_ids(&created.items)
     );
     Ok(())
+}
+
+/// `crew group lead <group> <bot|none>` or `--new`: the daemon changes it,
+/// so the sub bots the old lead made go with the lead.
+fn group_lead_cmd(group: String, bot: Option<String>, new: bool, new_args: NewLeadArgs) -> anyhow::Result<()> {
+    let group = group.trim().to_string();
+    if group.is_empty() {
+        anyhow::bail!("The group id is empty. Pass one from crew group list.");
+    }
+    let lead = match bot.map(|b| b.trim().to_string()) {
+        Some(b) if b.eq_ignore_ascii_case("none") => None,
+        Some(b) if b.is_empty() => anyhow::bail!("The bot id is empty. Pass one from crew agent list, or none."),
+        other => other,
+    };
+    // The default name is the group's own, when it can be read here.
+    let shown = groups::load()
+        .ok()
+        .and_then(|gs| gs.into_iter().find(|g| g.id == group).map(|g| g.name))
+        .unwrap_or_else(|| group.clone());
+    let new_lead = new_args.into_bot(new, &shown)?;
+    if !paths::is_socket_live() {
+        anyhow::bail!("Crew is not running, so the lead cannot change now: its sub bots go with it. Start it with crew daemon, then run this again.");
+    }
+    match client::rpc(Request::GroupSetLead { group, lead, new_lead })? {
+        Event::Group { group } => {
+            let bots: Vec<&str> = group.items.iter().filter_map(|i| i.strip_prefix("agent:")).collect();
+            println!("ok {}\t{}\t{}", group.id, group.name, bots.join(","));
+            println!("lead {}", group.lead.as_deref().unwrap_or("none"));
+            Ok(())
+        }
+        Event::Error { message } => anyhow::bail!(message),
+        _ => anyhow::bail!("unexpected daemon response"),
+    }
 }
 
 /// `crew group join|leave`: the daemon moves the bot, so a bot's call is
@@ -3516,12 +3729,80 @@ mod tests {
         ])
         .cmd
         {
-            Some(Cmd::Group(GroupCmd::Add { name, bots })) => {
+            Some(Cmd::Group(GroupCmd::Add { name, bots, .. })) => {
                 assert_eq!(name, "리뷰");
                 assert_eq!(bots, vec!["review", "impl"]);
             }
             _ => panic!("expected group add"),
         }
+    }
+
+    #[test]
+    fn group_lead_and_team_flags() {
+        match parse_ok(&[
+            "crew", "group", "add", "--name", "작업", "--folder", "~/w", "--new-lead", "--lead-name", "대표", "--cli", "codex",
+            "--effort", "low",
+        ])
+        .cmd
+        {
+            Some(Cmd::Group(GroupCmd::Add { name, folder, lead, new_lead, new, .. })) => {
+                assert_eq!((name.as_str(), folder.as_deref(), lead, new_lead), ("작업", Some("~/w"), None, true));
+                let bot = new.into_bot(true, "작업").unwrap().unwrap();
+                assert_eq!(bot.name, "대표");
+                assert_eq!(bot.cmd, AgentCli::Codex.default_cmd());
+                assert_eq!(bot.effort, Some(Effort::Low));
+                assert!(bot.id.is_empty());
+            }
+            _ => panic!("expected group add"),
+        }
+        match parse_ok(&["crew", "group", "add", "--name", "작업", "--lead", "review"]).cmd {
+            Some(Cmd::Group(GroupCmd::Add { lead, new_lead, new, .. })) => {
+                assert_eq!((lead.as_deref(), new_lead), (Some("review"), false));
+                assert!(new.into_bot(false, "작업").unwrap().is_none());
+            }
+            _ => panic!("expected group add"),
+        }
+        assert!(Cli::try_parse_from(["crew", "group", "add", "--name", "x", "--lead", "a", "--new-lead"]).is_err());
+        // The new lead's flags without it are a mistake, said so.
+        match parse_ok(&["crew", "group", "add", "--name", "x", "--cli", "claude"]).cmd {
+            Some(Cmd::Group(GroupCmd::Add { new_lead, new, .. })) => assert!(new.into_bot(new_lead, "x").is_err()),
+            _ => panic!("expected group add"),
+        }
+        match parse_ok(&["crew", "group", "add", "--name", "x", "--new-lead", "--cli", "claude"]).cmd {
+            Some(Cmd::Group(GroupCmd::Add { new_lead, new, .. })) => {
+                let name = new.into_bot(new_lead, "x").unwrap().unwrap().name;
+                assert!(name == "x 대표" || name == "x lead", "{name}");
+            }
+            _ => panic!("expected group add"),
+        }
+        match parse_ok(&["crew", "group", "lead", "g1", "none"]).cmd {
+            Some(Cmd::Group(GroupCmd::Lead { group, bot, new, .. })) => {
+                assert_eq!((group.as_str(), bot.as_deref(), new), ("g1", Some("none"), false));
+            }
+            _ => panic!("expected group lead"),
+        }
+        match parse_ok(&["crew", "group", "lead", "mine", "--new", "--lead-name", "새 대표", "--cli", "claude"]).cmd {
+            Some(Cmd::Group(GroupCmd::Lead { bot, new, new_args, .. })) => {
+                assert_eq!((bot, new), (None, true));
+                assert_eq!(new_args.into_bot(true, "g").unwrap().unwrap().name, "새 대표");
+            }
+            _ => panic!("expected group lead"),
+        }
+        assert!(Cli::try_parse_from(["crew", "group", "lead", "g1"]).is_err(), "a bot, none or --new");
+        assert!(Cli::try_parse_from(["crew", "group", "lead", "g1", "a", "--new"]).is_err());
+        match parse_ok(&["crew", "team", "propose", "--member", "리뷰어|PR을 리뷰해요|claude", "--member", "코더 | 기능 | codex | | high"]).cmd {
+            Some(Cmd::Team(TeamCmd::Propose { members, json })) => {
+                assert!(json.is_none());
+                let got: Vec<TeamMember> = members.iter().map(|m| parse_member(m).unwrap()).collect();
+                assert_eq!(got[0], TeamMember { name: "리뷰어".into(), role: "PR을 리뷰해요".into(), cli: "claude".into(), model: None, effort: None });
+                assert_eq!(got[1], TeamMember { name: "코더".into(), role: "기능".into(), cli: "codex".into(), model: None, effort: Some(Effort::High) });
+            }
+            _ => panic!("expected team propose"),
+        }
+        assert!(parse_member("이름|역할").is_err());
+        assert!(parse_member("a|b|c|d|e|f").is_err());
+        assert!(parse_member("a|b|claude|opus|careful").is_err());
+        assert_eq!(parse_member("a|b|claude|opus").unwrap().model.as_deref(), Some("opus"));
     }
 
     #[test]
@@ -3664,6 +3945,15 @@ mod tests {
             assert_eq!(named[1].name, "작업 2");
             assert_eq!(named[1].items, vec!["agent:review".to_string()]);
             assert!(add_group_cmd("  ".into(), vec![]).is_err());
+            // With no daemon a lead that is here, and a folder, are written too;
+            // a new lead waits for the daemon.
+            add_group_with("리드".into(), vec![], Some(" ~/w ".into()), Some("review".into()), None).unwrap();
+            let led = groups::load().unwrap().into_iter().find(|g| g.name == "리드").unwrap();
+            assert_eq!((led.lead.as_deref(), led.path.as_deref()), (Some("review"), Some("~/w")));
+            assert_eq!(led.items, vec!["agent:review".to_string()]);
+            let bot = NewBot { name: "대표".into(), cmd: vec!["claude".into()], ..NewBot::default() };
+            assert!(add_group_with("새".into(), vec![], None, None, Some(bot)).is_err());
+            assert!(!groups::load().unwrap().iter().any(|g| g.name == "새"));
         });
     }
 

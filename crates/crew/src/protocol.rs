@@ -307,6 +307,38 @@ pub enum Request {
         name: String,
         #[serde(default)]
         bots: Vec<String>,
+        /// The group's working folder.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
+        /// A bot that is already there leads it; it is taken in as `bots` are.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lead: Option<String>,
+        /// A new bot made with the group, in it, as its lead. The group and
+        /// the bot are made together or not at all.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new_lead: Option<NewBot>,
+    },
+    /// `crew group lead`: `lead` leads `group` (an id, a name, or `mine` for
+    /// a bot's own), `None` leaves it without one, or `new_lead` is made in
+    /// it to lead it. The sub bots the old lead made become the new lead's.
+    /// Answered with `Group`.
+    GroupSetLead {
+        group: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lead: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new_lead: Option<NewBot>,
+    },
+    /// `crew team propose`: a group's lead offers team members, and Crew asks
+    /// the user on a card which of them to make. Only the ones the user picks
+    /// are made, as bots of the lead's group that stay (not sub bots).
+    /// Answered with `Pending`, then `Team`.
+    TeamPropose {
+        members: Vec<TeamMember>,
+        /// The lead's group, written by the daemon; what a request says here
+        /// is not read.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
     },
     /// `crew group join|leave`: `bot` goes into `group` (an id, or `mine`
     /// for the calling bot's own), out of any other; `None` takes it out of
@@ -747,9 +779,19 @@ pub enum Event {
     GroupArchive {
         info: serde_json::Value,
     },
-    /// The group `Request::GroupAdd` made.
+    /// The group `Request::GroupAdd` made, or `GroupSetLead` changed.
     Group {
         group: crate::groups::SidebarGroup,
+    },
+    /// What came of a `TeamPropose` card: the members made, the ones that
+    /// could not be, and the same words the lead gets as a message.
+    Team {
+        #[serde(default)]
+        made: Vec<TeamMade>,
+        #[serde(default)]
+        failed: Vec<TeamFailed>,
+        #[serde(default)]
+        note: String,
     },
     /// How a bot's sub bots are cleared away (`GetSubCleanup`,
     /// `SetSubCleanup`, `KeepSub`).
@@ -1835,6 +1877,62 @@ pub fn progress_envelope(from: &str, text: &str) -> String {
     let from = from.trim();
     let from = if from.is_empty() { "user" } else { from };
     format!("[crew progress from:{from}]\n{text}")
+}
+
+/// A bot the user makes with a group, or for it, to lead it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewBot {
+    /// Empty: Crew makes one from `name`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    pub name: String,
+    pub cmd: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Effort>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub headless: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_shape: Option<AvatarShape>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_color: Option<String>,
+    /// No first turn asking what to take on.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub quiet: bool,
+}
+
+/// One team member a lead offers (`crew team propose`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamMember {
+    pub name: String,
+    /// What it does, in one line.
+    #[serde(default)]
+    pub role: String,
+    /// The AI it runs on, by name: `claude`, `codex`, …
+    pub cli: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Effort>,
+}
+
+/// A team member made.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamMade {
+    pub id: String,
+    pub name: String,
+}
+
+/// A team member the user picked that could not be made, and why.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamFailed {
+    pub name: String,
+    pub why: String,
 }
 
 /// What a clone takes from its original besides the settings (command, model,

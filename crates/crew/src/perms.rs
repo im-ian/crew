@@ -35,6 +35,13 @@ pub const MAX_SUBS_PER_BOT: usize = 3;
 pub const MAX_SUBS_PER_GROUP: usize = 8;
 /// The least time between two bots one bot makes.
 pub const CREATE_GAP_MS: u64 = 60_000;
+/// Team members one lead's card may offer at once: one screen of choices.
+pub const MAX_TEAM_OFFER: usize = 6;
+/// Team members leads made (the user picked them on a card) that one group
+/// may have. Bots the user makes count for nothing.
+pub const MAX_TEAM_PER_GROUP: usize = 6;
+/// Bots that bots made, team members and sub bots together, in one group.
+pub const MAX_MADE_PER_GROUP: usize = 12;
 
 fn yes() -> bool {
     true
@@ -136,11 +143,28 @@ impl Sub {
     }
 }
 
+/// A team member a lead offered and the user picked on its card: a bot that
+/// stays, not a sub bot. Written down only so the group's count of bots that
+/// bots made can be kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Member {
+    /// The lead whose card it was on.
+    pub offered_by: String,
+    /// Ms since the epoch.
+    #[serde(default)]
+    pub made_at: u64,
+    #[serde(flatten)]
+    pub rest: BTreeMap<String, serde_json::Value>,
+}
+
 /// One bot's line in `perms.json`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub: Option<Sub>,
+    /// It was made as a team member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<Member>,
     /// Set by the user. None: the defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cleanup: Option<Cleanup>,
@@ -153,7 +177,7 @@ pub struct Entry {
 
 impl Entry {
     fn is_empty(&self) -> bool {
-        self.sub.is_none() && self.cleanup.is_none() && self.rest.is_empty()
+        self.sub.is_none() && self.member.is_none() && self.cleanup.is_none() && self.rest.is_empty()
     }
 
     /// The clean-up an older Crew saved with its rights, when none is saved
@@ -783,6 +807,17 @@ pub mod say {
         }
     }
 
+    pub fn lead_not_to_rep(id: &str, ko: bool) -> String {
+        if ko {
+            format!(
+                "{} 라우터 대표 봇이라 봇이 그룹의 대표를 넘길 수 없어요. 다른 PC가 일을 맡기는 봇에게 대표를 맡기는 건 사용자가 정해요.",
+                crate::ko_particle::topic(id)
+            )
+        } else {
+            format!("{id} represents this PC on a router, so no bot may hand it a group's lead: other PCs hand it work. The user decides that.")
+        }
+    }
+
     pub fn rep_stays_put(id: &str, ko: bool) -> String {
         if ko {
             format!(
@@ -807,6 +842,186 @@ pub mod say {
             format!("{id}라는 그룹이 없어요. crew group list로 id를 확인하세요.")
         } else {
             format!("There is no group {id}. Check the id with crew group list.")
+        }
+    }
+
+    pub fn group_name_shared(name: &str, ko: bool) -> String {
+        if ko {
+            format!("이름이 '{name}'인 그룹이 여럿이에요. crew group list로 id를 확인해 id로 하세요.")
+        } else {
+            format!("More than one group is named '{name}'. Check the id with crew group list and use the id.")
+        }
+    }
+
+    pub fn lead_and_new_lead(ko: bool) -> String {
+        if ko {
+            "대표로 있는 봇을 고르는 것과 새 대표 봇을 만드는 것은 함께 할 수 없어요. 하나만 하세요.".into()
+        } else {
+            "Pick a bot to lead or make a new lead, not both.".into()
+        }
+    }
+
+    pub fn new_lead_needs_name(ko: bool) -> String {
+        if ko {
+            "새 대표 봇의 이름이 비어 있어요. --lead-name으로 이름을 정하세요.".into()
+        } else {
+            "The new lead has no name. Give it one with --lead-name.".into()
+        }
+    }
+
+    pub fn handover_lead_only(ko: bool) -> String {
+        if ko {
+            "그룹의 대표 봇만 대표를 넘길 수 있어요. 대표를 바꾸려면 사용자에게 부탁하세요. 사용자는 Crew 창에서 바꿀 수 있어요.".into()
+        } else {
+            "Only a group's lead may hand the lead on. To change it, ask the user, who can change it in the Crew window.".into()
+        }
+    }
+
+    pub fn handover_own_group_only(ko: bool) -> String {
+        if ko {
+            "대표 봇은 자기 그룹의 대표만 넘길 수 있어요. 다른 그룹의 대표는 사용자가 Crew 창에서 바꿔요.".into()
+        } else {
+            "A lead hands on the lead of its own group only. The user changes another group's lead in the Crew window.".into()
+        }
+    }
+
+    pub fn lead_not_member(bot: &str, group: &str, ko: bool) -> String {
+        if ko {
+            format!(
+                "{} 그룹 {group}에 없어서 대표가 될 수 없어요. 그 그룹의 봇을 고르거나, 사용자가 먼저 crew group join {group} {bot} 명령으로 그룹에 넣은 뒤 다시 하세요.",
+                crate::ko_particle::topic(bot)
+            )
+        } else {
+            format!("{bot} is not in the group {group}, so it cannot lead it. Pick a bot of that group, or have the user put it in first with crew group join {group} {bot}, then try again.")
+        }
+    }
+
+    pub fn lead_not_to_sub(ko: bool) -> String {
+        if ko {
+            "봇은 서브 봇에게 대표를 넘길 수 없어요. 그룹의 다른 봇을 고르거나 사용자에게 부탁하세요.".into()
+        } else {
+            "A bot may not hand the lead to a sub bot. Pick another bot of the group, or ask the user.".into()
+        }
+    }
+
+    pub fn no_new_lead_by_bot(ko: bool) -> String {
+        if ko {
+            "봇은 새 봇을 만들어 대표로 세울 수 없어요. 팀원이 필요하면 crew team propose로 사용자에게 고르게 하세요.".into()
+        } else {
+            "A bot may not make a new bot to lead. If team members are needed, let the user pick them with crew team propose.".into()
+        }
+    }
+
+    pub fn team_lead_only(ko: bool) -> String {
+        if ko {
+            "그룹의 대표 봇만 팀원을 제안할 수 있어요. 봇이 더 필요하면 사용자에게 부탁하세요. 사용자는 Crew 창에서 봇을 만들 수 있어요.".into()
+        } else {
+            "Only a group's lead may suggest team members. If another bot is needed, ask the user, who can make one in the Crew window.".into()
+        }
+    }
+
+    pub fn team_user_not_here(ko: bool) -> String {
+        if ko {
+            "팀원 제안은 그룹의 대표 봇이 하는 일이에요. 사용자는 Crew 창이나 crew agent add --group으로 봇을 바로 만들 수 있어요.".into()
+        } else {
+            "Suggesting team members is a group lead's job. The user makes bots directly in the Crew window or with crew agent add --group.".into()
+        }
+    }
+
+    pub fn team_count(ko: bool) -> String {
+        if ko {
+            format!("팀원은 한 번에 1명부터 {}명까지 제안할 수 있어요. --member 수를 맞춰 다시 하세요.", super::MAX_TEAM_OFFER)
+        } else {
+            format!("Suggest 1 to {} team members at a time. Fix the number of --member and try again.", super::MAX_TEAM_OFFER)
+        }
+    }
+
+    pub fn team_no_room(room: usize, ko: bool) -> String {
+        match (room, ko) {
+            (0, true) => format!(
+                "이 그룹에는 봇이 만든 팀원이 이미 {}명이거나, 봇이 만든 봇이 {}개라서 더 만들 수 없어요. 더 필요하면 사용자에게 부탁하세요.",
+                super::MAX_TEAM_PER_GROUP,
+                super::MAX_MADE_PER_GROUP
+            ),
+            (0, false) => format!(
+                "This group already has {} team members that leads made, or {} bots that bots made, so no more can be made. If more are needed, ask the user.",
+                super::MAX_TEAM_PER_GROUP,
+                super::MAX_MADE_PER_GROUP
+            ),
+            (n, true) => format!("이 그룹에는 팀원을 {n}명 더 만들 수 있어요. 제안을 {n}명 이하로 줄여 다시 하세요."),
+            (n, false) => format!("This group has room for {n} more team members. Suggest {n} or fewer and try again."),
+        }
+    }
+
+    pub fn member_name(name: &str, ko: bool) -> String {
+        if ko {
+            format!("이 팀원 이름은 쓸 수 없어요: '{name}'. 이름은 40자까지 영문·한글·일본어·한자·숫자와 빈칸 한 칸·- _ . · ' 만 쓰고, \"아무도 만들지 않기\"로 읽히면 안 돼요.")
+        } else {
+            format!("The team member name '{name}' cannot be used. Keep it to 40 characters of Latin, Hangul, Japanese or Han letters, digits, single spaces and - _ . · ' only, and do not make it read as \"None of them\".")
+        }
+    }
+
+    pub fn member_name_twice(name: &str, ko: bool) -> String {
+        if ko {
+            format!("팀원 이름이 두 번 나와요: '{name}'. 팀원마다 다른 이름을 쓰세요.")
+        } else {
+            format!("The team member name '{name}' comes twice. Give each member its own name.")
+        }
+    }
+
+    pub fn member_name_taken(name: &str, ko: bool) -> String {
+        if ko {
+            format!("이름이 '{name}'인 봇이 이미 있어요. 다른 이름을 쓰세요.")
+        } else {
+            format!("A bot named '{name}' is already here. Pick another name.")
+        }
+    }
+
+    pub fn member_role(name: &str, ko: bool) -> String {
+        if ko {
+            format!("팀원 '{name}'의 역할이 비어 있어요. 무슨 일을 맡는지 한 줄로 적으세요.")
+        } else {
+            format!("The team member '{name}' has no role. Say in one line what it does.")
+        }
+    }
+
+    pub fn member_cli(name: &str, cli: &str, ko: bool) -> String {
+        if ko {
+            format!("팀원 '{name}'의 AI는 Crew가 모르는 값이에요: '{cli}'. grok, claude, codex, agy, gemini, copilot, opencode 중 하나를 쓰세요.")
+        } else {
+            format!("The team member '{name}' has an AI Crew does not know: '{cli}'. Use one of grok, claude, codex, agy, gemini, copilot, opencode.")
+        }
+    }
+
+    pub fn member_model(name: &str, model: &str, ko: bool) -> String {
+        if ko {
+            format!("팀원 '{name}'의 모델은 그 AI에서 Crew가 아는 모델이 아니에요: '{model}'. 모델을 빼면 기본 모델로 만들어요.")
+        } else {
+            format!("The team member '{name}' has a model Crew does not know for its AI: '{model}'. Leave the model out for the default one.")
+        }
+    }
+
+    pub fn member_effort(name: &str, effort: Effort, ko: bool) -> String {
+        if ko {
+            format!("팀원 '{name}'의 AI는 이 노력을 받지 않아요: {}. 노력을 빼거나 그 AI가 받는 값을 쓰세요.", effort.as_str())
+        } else {
+            format!("The AI of team member '{name}' does not take the effort '{}'. Leave it out or use one that AI takes.", effort.as_str())
+        }
+    }
+
+    pub fn team_card_open(ko: bool) -> String {
+        if ko {
+            "팀원 제안 카드가 이미 채팅에서 사용자의 답을 기다리고 있어요. 다시 보내지 말고, 답이 나면 결과가 메시지로 와요.".into()
+        } else {
+            "A team card already waits on the user in your chat. Do not send another; the result comes to you in a message.".into()
+        }
+    }
+
+    pub fn team_lead_moved(ko: bool) -> String {
+        if ko {
+            "카드를 띄운 뒤 대표나 그룹이 바뀌어서 팀원을 만들지 않았어요. 아직 필요하면 지금 대표 봇이 다시 제안하세요.".into()
+        } else {
+            "The lead or its group changed after the card went up, so no team member was made. If they are still needed, the current lead can suggest them again.".into()
         }
     }
 }

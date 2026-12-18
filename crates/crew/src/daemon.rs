@@ -8086,12 +8086,17 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             }],
         },
         Request::GroupMember { bot, group } => manage::group_member(&bot, group),
-        Request::GroupAdd { name, bots } => match manage::group_add(&name, &bots) {
-            Ok(group) => vec![Event::Group { group }],
+        Request::GroupAdd { name, bots, folder, lead, new_lead } => match manage::group_add(&name, &bots, folder, lead, new_lead) {
+            Ok(group) => vec![Event::Group { group }, snapshot_event()],
             Err(err) => vec![Event::Error {
                 message: err.to_string(),
             }],
         },
+        Request::GroupSetLead { group, lead, new_lead } => manage::set_group_lead(&group, lead, new_lead),
+        // A lead's, on a card (`manage::gate`): the user makes bots directly.
+        Request::TeamPropose { .. } => vec![Event::Error {
+            message: crate::perms::say::team_user_not_here(paths::locale() == "ko"),
+        }],
         Request::GetSubCleanup { bot } => manage::cleanup_event(&bot),
         Request::SetSubCleanup { bot, archive_on_remove, idle_min } => {
             manage::set_sub_cleanup(&bot, archive_on_remove, idle_min)

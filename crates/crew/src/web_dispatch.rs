@@ -340,6 +340,20 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let base: Option<Vec<SidebarGroup>> = arg(&args, "base")?;
             ok(crate::desktop::set_groups(groups, base)?)
         }
+        "create_group" => {
+            let name: String = arg(&args, "name")?;
+            let folder: Option<String> = arg(&args, "folder")?;
+            let bots: Option<Vec<String>> = arg(&args, "bots")?;
+            let lead: Option<String> = arg(&args, "lead")?;
+            let new_lead: Option<crate::desktop::NewLeadInput> = arg(&args, "newLead")?;
+            ok(crate::desktop::create_group(name, folder, bots, lead, new_lead)?)
+        }
+        "set_group_lead" => {
+            let group: String = arg(&args, "group")?;
+            let lead: Option<String> = arg(&args, "lead")?;
+            let new_lead: Option<crate::desktop::NewLeadInput> = arg(&args, "newLead")?;
+            ok(crate::desktop::set_group_lead(group, lead, new_lead)?)
+        }
         "archive_group" => {
             let id: String = arg(&args, "id")?;
             let stop: bool = arg(&args, "stop")?;
@@ -714,6 +728,8 @@ pub const NAMES: &[&str] = &[
     "remove_group_memory",
     "list_groups",
     "set_groups",
+    "create_group",
+    "set_group_lead",
     "archive_group",
     "list_archived_groups",
     "restore_group",

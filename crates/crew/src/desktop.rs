@@ -879,6 +879,110 @@ pub(crate) fn add_agent(
     Ok(id)
 }
 
+/// A new bot to lead a group, as the window sends it: the fields of
+/// `add_agent` (`cli` is a known AI or `custom` with `cmd`).
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct NewLeadInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    pub cli: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub cmd: Option<String>,
+    #[serde(default)]
+    pub shape: Option<String>,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub quiet: Option<bool>,
+}
+
+fn new_bot_of(input: NewLeadInput) -> Result<crate::protocol::NewBot, String> {
+    let name = input.name.trim().to_string();
+    if name.is_empty() {
+        return Err("name is required".into());
+    }
+    let (cmd, headless) = if input.cli.trim().eq_ignore_ascii_case("custom") {
+        let argv = crate::config::split_cmd(input.cmd.as_deref().unwrap_or("")).map_err(|e| e.to_string())?;
+        let headless = crate::config::headless_cmd(true, &argv);
+        (argv, headless)
+    } else {
+        let cli = AgentCli::from_key(&input.cli).map_err(|e| e.to_string())?;
+        (resolve_add_cmd(Some(cli), Vec::new()).map_err(|e| e.to_string())?, false)
+    };
+    Ok(crate::protocol::NewBot {
+        id: input.id.and_then(empty_to_none).unwrap_or_default(),
+        name,
+        cmd,
+        model: input.model.and_then(empty_to_none),
+        effort: parse_effort(input.effort)?,
+        headless,
+        role: input.role.and_then(empty_to_none),
+        description: input.description.and_then(empty_to_none),
+        avatar_shape: parse_shape(input.shape)?,
+        avatar_color: input.color.and_then(empty_to_none),
+        quiet: input.quiet.unwrap_or(false),
+    })
+}
+
+fn group_rpc(req: Request) -> Result<SidebarGroup, String> {
+    client::ensure_daemon().map_err(|e| e.to_string())?;
+    match client::rpc(req) {
+        Ok(Event::Group { group }) => Ok(group),
+        Ok(Event::Error { message }) => Err(message),
+        Ok(_) => Err("unexpected daemon response".into()),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+/// A new group, made by the daemon: `bots` are taken in from where they
+/// were, `lead` (one of them or another bot that is here) leads it, or
+/// `new_lead` is made in it to lead it. With a new lead, the group and the
+/// bot are made together or not at all.
+#[tauri::command(async)]
+pub(crate) fn create_group(
+    name: String,
+    folder: Option<String>,
+    bots: Option<Vec<String>>,
+    lead: Option<String>,
+    new_lead: Option<crate::desktop::NewLeadInput>,
+) -> Result<SidebarGroup, String> {
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err("name is required".into());
+    }
+    let new_lead = new_lead.map(new_bot_of).transpose()?;
+    group_rpc(Request::GroupAdd {
+        name,
+        bots: bots.unwrap_or_default(),
+        folder: folder.and_then(empty_to_none),
+        lead: lead.and_then(empty_to_none),
+        new_lead,
+    })
+}
+
+/// Who leads `group` (an id or its name): `lead`, a bot of the group; none;
+/// or `new_lead`, made in it. The sub bots the old lead made become the new
+/// lead's; with none, Crew clears them away once they are done.
+#[tauri::command(async)]
+pub(crate) fn set_group_lead(
+    group: String,
+    lead: Option<String>,
+    new_lead: Option<crate::desktop::NewLeadInput>,
+) -> Result<SidebarGroup, String> {
+    let new_lead = new_lead.map(new_bot_of).transpose()?;
+    group_rpc(Request::GroupSetLead { group, lead: lead.and_then(empty_to_none), new_lead })
+}
+
 /// Ids for bots about to be made, one per name, unused by any bot now and by
 /// each other. The window puts them in a new group before it makes the bots.
 #[tauri::command(async)]
@@ -2241,6 +2345,8 @@ pub fn run() -> anyhow::Result<()> {
             remove_group_memory,
             list_groups,
             set_groups,
+            create_group,
+            set_group_lead,
             archive_group,
             list_archived_groups,
             restore_group,
@@ -2349,6 +2455,26 @@ mod tests {
         }
         let err = parse_effort(Some("careful".into())).unwrap_err();
         assert!(err.contains("none, minimal, low, medium, high, xhigh, max, ultra") && err.contains("careful"), "{err}");
+    }
+
+    /// The window's new lead is read as `add_agent` reads a new bot.
+    #[test]
+    fn a_new_lead_from_the_window_is_read_as_a_new_bot() {
+        use super::*;
+        let input = |cli: &str| NewLeadInput { name: " 대표 ".into(), cli: cli.into(), ..NewLeadInput::default() };
+        let bot = new_bot_of(NewLeadInput { effort: Some("high".into()), color: Some(" ".into()), ..input("claude") }).unwrap();
+        assert_eq!((bot.name.as_str(), bot.cmd.clone(), bot.effort, bot.headless), ("대표", AgentCli::Claude.default_cmd(), Some(Effort::High), false));
+        assert_eq!(bot.avatar_color, None);
+        assert!(bot.id.is_empty());
+        let custom = new_bot_of(NewLeadInput { cmd: Some("my-ai --print".into()), ..input("custom") }).unwrap();
+        assert_eq!(custom.cmd, vec!["my-ai".to_string(), "--print".into()]);
+        assert!(new_bot_of(input("bash")).is_err());
+        assert!(new_bot_of(NewLeadInput { effort: Some("careful".into()), ..input("claude") }).is_err());
+        assert!(new_bot_of(NewLeadInput { shape: Some("blob".into()), ..input("claude") }).is_err());
+        assert!(new_bot_of(NewLeadInput { name: "  ".into(), ..input("claude") }).is_err());
+        // What the window sends, camel-cased.
+        let sent: NewLeadInput = serde_json::from_value(serde_json::json!({"name": "a", "cli": "codex", "quiet": true})).unwrap();
+        assert_eq!(sent.quiet, Some(true));
     }
 
     #[test]

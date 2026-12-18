@@ -103,6 +103,8 @@ fn answer_timeout(req: &Request) -> Option<Duration> {
         | Request::GroupArchive { .. }
         | Request::GroupAdd { .. }
         | Request::GroupMember { .. }
+        | Request::GroupSetLead { .. }
+        | Request::TeamPropose { .. }
         | Request::GetSubCleanup { .. }
         | Request::SetSubCleanup { .. }
         | Request::KeepSub { .. }
@@ -334,6 +336,8 @@ fn answers(req: &Request, ev: &Event) -> bool {
         Request::GroupArchive { .. } => matches!(ev, Event::GroupArchive { .. }),
         Request::GroupAdd { .. } => matches!(ev, Event::Group { .. }),
         Request::GroupMember { .. } => matches!(ev, Event::Group { .. } | Event::Ok),
+        Request::GroupSetLead { .. } => matches!(ev, Event::Group { .. }),
+        Request::TeamPropose { .. } => matches!(ev, Event::Team { .. }),
         Request::GetSubCleanup { .. } | Request::SetSubCleanup { .. } | Request::KeepSub { .. } => {
             matches!(ev, Event::SubCleanup { .. })
         }
@@ -878,6 +882,8 @@ pub fn agents_json(
                 "cmd": a.cmd,
                 "sub": a.sub,
                 "group": crate::groups::group_of(groups, &a.id).map(|g| g.id.clone()),
+                // The lead that manages sub bots: a sub bot made lead makes none.
+                "lead": a.sub.is_none() && crate::perms::is_lead(groups, &a.id),
                 "task": a.task,
                 "waiting": a.waiting,
                 "working_min": a.working_min,
@@ -945,6 +951,15 @@ pub fn print_event(ev: Event) -> anyhow::Result<()> {
         Event::Group { group } => {
             let bots: Vec<&str> = group.items.iter().filter_map(|i| i.strip_prefix("agent:")).collect();
             println!("ok {}\t{}\t{}", group.id, group.name, bots.join(","));
+        }
+        Event::Team { made, failed, note } => {
+            for m in &made {
+                println!("ok {}\t{}", m.id, m.name);
+            }
+            for f in &failed {
+                println!("failed {}\t{}", f.name, f.why);
+            }
+            println!("{note}");
         }
         Event::Messages { agent, messages } => {
             println!("# {agent} ({} messages)", messages.len());
@@ -1663,6 +1678,13 @@ mod tests {
         assert_eq!(row["status"], "idle");
         assert_eq!(row["effort"], "low");
         assert_eq!(row["group"], "g1");
+        assert_eq!(row["lead"], false);
+        let mut led = groups.clone();
+        led[0].lead = Some("kid".into());
+        assert_eq!(agents_json(std::slice::from_ref(&a), &led)[0]["lead"], false, "a sub bot made lead makes none");
+        let mut own = a.clone();
+        own.sub = None;
+        assert_eq!(agents_json(std::slice::from_ref(&own), &led)[0]["lead"], true, "who leads its group");
         assert_eq!(row["sub"]["made_by"], "lead");
         assert_eq!(row["sub"]["task"], "문서 조사");
         assert_eq!(row["sub"]["idle_min"], 30);
