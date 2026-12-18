@@ -40,7 +40,7 @@ import { SettingRow, SettingSwitch, SettingsGroup } from "./Field";
 
 | 컴포넌트 | 쓰는 곳 | 클래스 |
 | --- | --- | --- |
-| `SettingsGroup` | 관련 설정 묶음 | `.set-group`, `.set-group-title`, `.set-box` |
+| `SettingsGroup` | 관련 설정 묶음. `lede`는 제목 아래에 묶음 전체를 한 문장으로 설명해요(서브 봇 정리, 봇 복제) | `.set-group`, `.set-group-title`, `.set-group-lede`, `.set-box` |
 | `SettingRow` | 줄 하나. `wide`, `note`, `noteError`, `after`(설명 아래 버튼·작은 폼) | `.set-row`, `.set-head`, `.set-name`, `.set-ctl`, `.set-note` |
 | `SettingSwitch` | 켜기/끄기 줄. 이름 전체를 눌러도 바뀌어요 | `.set-row.is-switch`, `input.switch` |
 | `Field`, `SwitchRow` | 설정이 아닌 대화상자의 칸(새 봇, 템플릿 등) | `.field-block`, `.settings-notify` |
@@ -55,6 +55,8 @@ import { SettingRow, SettingSwitch, SettingsGroup } from "./Field";
 - 박스와 박스 사이는 `--space-22`예요(`.set-page`).
 - 무엇끼리 묶는지는 "사용자가 같이 바꾸는 것"이 기준이에요. 예: 알림 켜기·대표 알림만·웹 알림·앱 안 알림은 한 박스예요.
 - 하나를 켜야 보이는 설정(답 보내기 전 대기 → 대기 시간)은 같은 박스 바로 아래 줄에서 접혔다 펴져요.
+- 같은 모양의 항목이 여러 개면(루틴) 항목마다 박스 하나예요. 머리 줄은 이름과 일정이 왼쪽, 켜기 스위치가 줄 끝이고, 그 항목의 다른 설정은 박스 안 다음 줄이에요(`.routine.set-box`).
+- 사이드 패널(봇 정보·루틴)과 대화상자 안에서도 같은 박스와 줄을 써요.
 
 ### 고르는 컨트롤
 

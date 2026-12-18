@@ -5,7 +5,7 @@ import { cliFromCmd, formatCmd } from "../options";
 import type { AgentInfo, CliKind } from "../types";
 import { Avatar } from "./Avatar";
 import { FacePop } from "./FacePicker";
-import { Field } from "./Field";
+import { SettingRow, SettingsGroup } from "./Field";
 import { ModelPicker } from "./ModelPicker";
 import { commitName } from "../rename";
 
@@ -141,7 +141,8 @@ export function InfoPane({
           />
         </FacePop>
       </div>
-      <Field label={t("field.name")} htmlFor="info-name">
+      <SettingsGroup>
+      <SettingRow wide label={t("field.name")} htmlFor="info-name">
         <input
           id="info-name"
           className="textin"
@@ -164,10 +165,10 @@ export function InfoPane({
           }}
           onBlur={commitNameDraft}
         />
-      </Field>
+      </SettingRow>
       {/* A bot on its own command has no CLI to pick for. */}
       {cli ? (
-        <Field label={t("field.ai")}>
+        <SettingRow wide label={t("field.ai")} note={agent?.api_key ? t("info.onKey", { name: agent.api_key }) : null}>
           <ModelPicker
             cli={cli}
             model={model}
@@ -232,10 +233,9 @@ export function InfoPane({
               void flushSave({ effort: next });
             }}
           />
-        </Field>
+        </SettingRow>
       ) : null}
-      {agent?.api_key ? <p className="apply-note">{t("info.onKey", { name: agent.api_key })}</p> : null}
-      <Field label={t("field.cwd")} htmlFor="info-cwd">
+      <SettingRow wide label={t("field.cwd")} htmlFor="info-cwd" note={t("info.applyNote")}>
         <input
           id="info-cwd"
           className="textin"
@@ -247,8 +247,8 @@ export function InfoPane({
           }}
           onBlur={() => void flushSave()}
         />
-      </Field>
-      <p className="apply-note">{t("info.applyNote")}</p>
+      </SettingRow>
+      </SettingsGroup>
       <div className="actions">
         <button type="button" className="danger" onClick={onReset}>
           {t("info.clearChat")}
