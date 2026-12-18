@@ -265,7 +265,7 @@ struct Stamp { len: u64, mtime: SystemTime, ino: u64 } // Whole 저장은 rename
 
 ### 읽는 쪽
 
-- `settle`은 `Body::File { file, redo_left }` 또는 `Body::Unsaved(bytes)`를 돌려준다. `Unsaved`는 끝내지 못한 저장(`Recovery::Pending`)뿐이다.
+- `settle`은 `Body::File { file, redo_left }` 또는 `Body::Unsaved(bytes)`를 돌려준다. `Unsaved`는 끝내지 못한 저장(`Recovery::Pending`)뿐이다. 끝내지도 넘기지도 못한 저장(`Recovery::Failed`)은 읽기 오류다.
 - 다시 읽기(`read_held`)는 DISK를 쥔 채 끝까지 읽는다. 줄 `Vec`과 `starts`는 `Parked.rows`만큼 미리 잡는다.
 - 들여다보기(`look` → `Stored`)와 `for_each_stored_line`: DISK 아래서 `settle`하고, 경로를 `READING`에 올린 뒤(`Pin`, 경로별 참조 수) DISK를 놓고 열린 fd를 읽는다. `Pin`은 drop할 때 내려온다. 읽다가 오류가 나도, `f`가 panic해도 풀린다. `Stored`의 필드는 파일, 고정, DISK 순으로 놓인다.
 - `settle` 뒤에도 `.redo`가 남아 있으면(지우기 실패) 그 읽기는 고정하지 않고 DISK를 끝까지 쥔다. 다음 읽기의 `recover_tail`이 같은 저장을 제자리에서 다시 끝낼 것이기 때문이다. 드문 경우라 DISK를 쥐는 비용을 받아들인다.
@@ -320,6 +320,7 @@ struct Stamp { len: u64, mtime: SystemTime, ino: u64 } // Whole 저장은 rename
 - 꼬리 저장이 중간에 끊기면 본 파일은 `at`에서 잘렸거나 반만 쓰였을 수 있고 redo가 남는다. 다음 읽기(`settle`)가 `recover_tail`로 끝낸다. redo가 온전하면(본문 길이가 맞고 파일이 `at` 이상) 적용하고, 깨졌으면 버린다.
 - `put_tail`이 실패하면 redo는 남고 `disk = default`, `low = 0`이 되어 키가 다시 dirty로 간다. 다음 저장은 Whole이고 redo를 지운다.
 - #668이 남은 두 위험을 닫았다. `.redo` 헤더가 파일 id(inode)를 들고 있어 다른 파일의 낡은 redo는 버린다. 전체 저장은 파일을 바꾸기 전에 `.redo`를 지우고, 못 지우면 실패한다. 로드 때 복구가 실패하면 대화는 그 저장의 줄로 올라오고 레이아웃 없이 dirty가 되어 통째로 쓰인다(`read_held`가 알리고, 맵에 넣을 때 `put_in`이 dirty에 올린다). 그 전에는 어떤 저장도 `.redo`를 덮지 않는다.
+- 복구도 실패하고 그 저장의 줄을 넘기려고 파일 앞부분을 읽는 것(`file_head`)도 실패하면 `recover_tail`은 `Recovery::Failed`를 돌려주고, `settle`은 그 오류를 돌려준다. 파일을 못 여는 것과 같다. 맵에 없는 대화는 `unread`로 올라와 저장되지 않고, 내린 대화는 내린 채로 남고, 들여다보기는 읽기 오류다. `.redo`는 다음 시도까지 남는다. 전에는 `Nothing`으로 넘어가 `put_tail`이 자른 파일을 온전한 대화로 읽었고, 다음 꼬리 저장이 제 `.redo`로 그 `.redo`를 덮어 줄이 사라졌다. "파일 없음"(`NotFound`)도 다른 오류로 바꿔 돌려준다. 그대로 두면 새 대화로 시작해 첫 전체 저장이 `.redo`를 지운다.
 
 ### 이 설계에서 달라지는 것
 
@@ -372,6 +373,7 @@ struct Stamp { len: u64, mtime: SystemTime, ino: u64 } // Whole 저장은 rename
 16. 스트레스 `a_park_racing_writes_loses_nothing`: 키 8개, 쓰기 6개가 키마다 무작위로 `push_user`(고유 텍스트)와 가끔 `set_queued`/`set_text`를 2,000번, 정리 스레드는 `idle = 0`으로 쉬지 않고 `park_idle`, 읽기 스레드는 `messages_page`와 `summary`. 끝에 `flush` 후 키마다 파일 줄 = 메모리 줄 = 보낸 텍스트(빠짐·중복 없음, 순서 보존), 마지막 `set_text`가 남음. `drop_agent` 섞은 변형과, 무작위로 `fail_saves`를 거는 변형(성공한 내리기에는 redo가 없었고, 해제·`flush` 뒤 `transcripts_dir`에 `.redo`가 없다). 1~2초 안에 끝나게 맞추고 큰 판은 `#[ignore]`.
 17. `a_failed_save_then_crash_is_finished_on_reload`: `fail_saves`로 꼬리 저장이 실패해 잘린 파일과 redo가 남는다. 테스트 전용 `forget(key)`로 쓰지 않고 슬롯을 버린다(충돌). `with_loaded`가 `recover_tail`로 끝내고 줄이 실패한 스냅샷과 같다.
 18. 끝내지 못한 redo가 내린 대화에 줄을 하나도 남기지 않으면 고침은 줄을 못 찾고, 대화는 `Parked`이며 dirty에 오르지 않는다. 그래서 `flush_locked`의 "내린 대화에 저장할 것" assert가 서지 않는다(`an_unfinished_redo_with_no_rows_leaves_a_parked_chat_off_the_dirty_list`).
+19. 끊긴 저장을 끝내지도(`fail_saves`) 파일 앞부분을 읽지도(`head-fails` 이음새, 보통 오류와 `NotFound` 둘 다) 못하면: 메모리에 없는 10줄 대화는 빈 채로 올라오고, 새 줄과 `flush` 뒤에도 `.redo`와 잘린 파일이 그대로다. 내린 대화는 내린 채이고 dirty가 아니며, 들여다보기는 빈 줄, `for_each_stored_line`과 페이지는 오류다. 이음새를 풀면 다음 읽기가 저장을 끝내 10줄이 된다(`a_cut_save_that_can_be_neither_finished_nor_read_keeps_its_redo`).
 
 **줄 단위로 읽기(5b) 테스트**
 

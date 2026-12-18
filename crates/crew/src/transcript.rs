@@ -369,6 +369,9 @@ enum Recovery {
     Done,
     /// They could not be: the chat as it is to be, and the `.redo` stays.
     Pending(Vec<u8>),
+    /// They could not be, and the file could not be read to hand the chat
+    /// on either: the `.redo` stays, and the read fails with this.
+    Failed(std::io::Error),
 }
 
 /// A chat file as the writer leaves it between saves, opened with `DISK`
@@ -378,6 +381,11 @@ enum Recovery {
 ///
 /// It does not hold rows still only in memory. Read once `DISK` is let go,
 /// the open file has to be pinned (`Stored`): a save may come meanwhile.
+///
+/// A cut save that can be neither finished nor handed on is an error, as a
+/// file that cannot be opened is: the file may be cut at the save, and the
+/// `.redo` is the one copy of the rows after it. Read as the whole chat, the
+/// next save would put its own `.redo` over that one.
 fn settle(held: &DiskGuard, path: &Path) -> std::io::Result<Settled> {
     let recovered = match recover_tail(held, path) {
         // The save could not be finished: the chat as it is to be is not the
@@ -385,6 +393,7 @@ fn settle(held: &DiskGuard, path: &Path) -> std::io::Result<Settled> {
         Recovery::Pending(whole) => {
             return Ok(Settled { body: Body::Unsaved(whole), stamp: None, recovered: true });
         }
+        Recovery::Failed(err) => return Err(err),
         Recovery::Done => true,
         Recovery::Nothing => false,
     };
@@ -3302,8 +3311,9 @@ fn write_tail(path: &Path, at: u64, newline: bool, rows: &[ChatMessage]) -> Opti
 /// file where they belong. A `.redo` that was itself cut short, or is for
 /// another file than this one, is dropped, and the file is as the save found
 /// it. When the rows cannot be put in the file now, the `.redo` stays and the
-/// chat as it is to be (the file as far as the save, and the rows) is returned.
-/// The file is read whole only for that: its length is enough otherwise.
+/// chat as it is to be (the file as far as the save, and the rows) is returned,
+/// or why the file could not be read for that either. The file is read whole
+/// only for that: its length is enough otherwise.
 fn recover_tail(held: &DiskGuard, path: &Path) -> Recovery {
     let redo = redo_path(path);
     let Ok(log) = fs::read(&redo) else { return Recovery::Nothing };
@@ -3336,9 +3346,17 @@ fn recover_tail(held: &DiskGuard, path: &Path) -> Recovery {
         debug_assert!(!pinned, "a .redo beside {} while a read has it open", path.display());
         if pinned || put_tail(path, at, body).is_err() {
             // Not now: keep the `.redo`, and hand the chat on.
-            let Ok(mut whole) = file_head(path, at) else { return Recovery::Nothing };
-            whole.extend_from_slice(body);
-            return Recovery::Pending(whole);
+            return match file_head(path, at) {
+                Ok(mut whole) => {
+                    whole.extend_from_slice(body);
+                    Recovery::Pending(whole)
+                }
+                // Nor that: the read fails, and the `.redo` stays for the
+                // next one. Not as "no file", which would start the chat
+                // afresh, and its first save would put the `.redo` away.
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Recovery::Failed(std::io::Error::other(err)),
+                Err(err) => Recovery::Failed(err),
+            };
         }
         done = Recovery::Done;
     }
@@ -3355,6 +3373,10 @@ fn file_head(path: &Path, at: u64) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     #[cfg(test)]
     tests::note_whole_read();
+    #[cfg(test)]
+    if let Some(err) = tests::head_fails(path) {
+        return Err(err);
+    }
     let mut head = Vec::new();
     fs::File::open(path)?.take(at).read_to_end(&mut head)?;
     if head.len() as u64 != at {
@@ -3581,7 +3603,8 @@ mod tests {
 
     /// What a test makes go wrong for one path, until the guard is dropped:
     /// `redo-stays`, a `.redo` `recover_tail` cannot remove; `read-fails`, a
-    /// read a line at a time that fails after this many bytes.
+    /// read a line at a time that fails after this many bytes; `head-fails`,
+    /// a `file_head` that fails (`head_fails`).
     fn seams() -> &'static Mutex<HashMap<(&'static str, PathBuf), u64>> {
         static SEAMS: OnceLock<Mutex<HashMap<(&'static str, PathBuf), u64>>> = OnceLock::new();
         SEAMS.get_or_init(Default::default)
@@ -3606,6 +3629,15 @@ mod tests {
 
     pub(super) fn redo_stays(path: &Path) -> bool {
         seam_of("redo-stays", path).is_some()
+    }
+
+    /// The error `file_head` fails with, under a `head-fails` seam: 1 for a
+    /// file not found, anything else for another error.
+    pub(super) fn head_fails(path: &Path) -> Option<std::io::Error> {
+        seam_of("head-fails", path).map(|kind| match kind {
+            1 => std::io::ErrorKind::NotFound.into(),
+            _ => std::io::Error::other("a read made to fail"),
+        })
     }
 
     /// A read that fails after `left` more bytes.
@@ -5299,6 +5331,77 @@ mod tests {
             flush();
             drop(fails);
             drop_agent(&key);
+        });
+    }
+
+    /// A cut save that can be neither finished (its file cannot be written)
+    /// nor handed on (the file's start cannot be read either) fails the
+    /// read, as a file that cannot be opened does, and the `.redo` keeps its
+    /// rows: a chat not in memory comes up empty and is never saved, a parked
+    /// one stays parked, and a look gives no rows. The cut file is never
+    /// taken for the whole chat, so no save puts its own `.redo` over that
+    /// one. Once the file can be written, the next read finishes the save.
+    /// A file not found is no exception: it is not taken for a new chat.
+    #[test]
+    fn a_cut_save_that_can_be_neither_finished_nor_read_keeps_its_redo() {
+        crate::paths::testing::with_home("redo-head-fails", || {
+            for (name, kind) in [("an error", 0), ("not found", 1)] {
+                let (key, ids) = resting_chat("redoheadfails", 10);
+                let path = paths::transcript_path(&key);
+                let redo = redo_path(&path);
+                // Put away first: putting it away writes a new file, and the
+                // `.redo` names the file it is for.
+                unload_agent(&key);
+                let (original, log, at, _) = cut_save(&key, 8, "되살린 줄");
+                let cut = || {
+                    fs::write(&path, &original[..at]).unwrap();
+                    fs::write(&redo, &log).unwrap();
+                };
+                let both_fail = || (fail_saves(&path), seam("head-fails", &path, kind));
+                let kept = |what: &str| {
+                    assert_eq!(fs::read(&redo).ok().as_ref(), Some(&log), "{name}, {what}: the .redo was written over");
+                    assert_eq!(fs::read(&path).unwrap(), &original[..at], "{name}, {what}: the file was written");
+                };
+                let finished = |what: &str| {
+                    let back = messages(&key);
+                    assert_eq!(back.iter().map(|m| m.id.clone()).collect::<Vec<_>>(), ids, "{name}, {what}");
+                    assert_eq!(back[8].text, "되살린 줄", "{name}, {what}");
+                    assert!(!redo.exists(), "{name}, {what}: the .redo stayed");
+                    saved_matches(&key);
+                };
+
+                // Not in memory: read in empty, and never saved.
+                cut();
+                {
+                    let _fail = both_fail();
+                    load_agent(&key);
+                }
+                assert!(messages(&key).is_empty(), "{name}: the cut file was read as the chat");
+                push_notice(&key, "user", "그 뒤 새 줄", None);
+                flush();
+                kept("not in memory");
+                load_agent(&key);
+                finished("not in memory");
+
+                // Parked: it stays parked, a change is dropped, a look gives
+                // nothing, and a page is an error.
+                park_now(&key);
+                cut();
+                {
+                    let _fail = both_fail();
+                    push_notice(&key, "user", "못 들어간 줄", None);
+                    set_text(&key, &ids[0], "못 고친 말");
+                    assert!(messages(&key).is_empty(), "{name}: a look read the cut file");
+                    assert!(for_each_stored_line(&path, |_| {}).is_err(), "{name}: the lines of the cut file");
+                    assert!(messages_page(&key, None, None, 200, None, None, None).is_err(), "{name}: a page");
+                    assert_eq!(slot_of(&key), PARKED, "{name}");
+                    assert!(!is_dirty(&key), "{name}");
+                    flush();
+                }
+                kept("parked");
+                finished("parked");
+                drop_agent(&key);
+            }
         });
     }
 
