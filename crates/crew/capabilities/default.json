@@ -125,6 +125,8 @@
     "allow-get-notify-prefs",
     "allow-set-answer-hold",
     "allow-get-answer-hold",
+    "allow-set-next-suggest",
+    "allow-get-next-suggest",
     "allow-set-user-name",
     "allow-set-display-prefs",
     "allow-get-display-prefs",

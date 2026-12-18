@@ -7448,6 +7448,9 @@ button.mention-chip:active {
   text-overflow: ellipsis;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
 }
+.composer.has-suggest-chip {
+  padding-top: calc(var(--space-8) + 32px + var(--space-8));
+}
 .suggest-chip b {
   font-weight: 700;
 }

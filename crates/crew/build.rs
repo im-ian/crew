@@ -123,6 +123,8 @@ fn main() {
             "get_notify_prefs",
             "set_answer_hold",
             "get_answer_hold",
+            "set_next_suggest",
+            "get_next_suggest",
             "set_user_name",
             "set_display_prefs",
             "get_display_prefs",

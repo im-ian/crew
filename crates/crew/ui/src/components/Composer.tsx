@@ -761,7 +761,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
 
   return (
     <form
-      className="composer"
+      className={"composer" + (chipLine ? " has-suggest-chip" : "")}
       onSubmit={async (e) => {
         e.preventDefault();
         const el = inputRef.current;

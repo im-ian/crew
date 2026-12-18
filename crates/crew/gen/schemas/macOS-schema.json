@@ -399,6 +399,12 @@
           "markdownDescription": "Enables the get_messages_page command without any pre-configured scope."
         },
         {
+          "description": "Enables the get_next_suggest command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-next-suggest",
+          "markdownDescription": "Enables the get_next_suggest command without any pre-configured scope."
+        },
+        {
           "description": "Enables the get_notify_prefs command without any pre-configured scope.",
           "type": "string",
           "const": "allow-get-notify-prefs",
@@ -915,6 +921,12 @@
           "markdownDescription": "Enables the set_locale command without any pre-configured scope."
         },
         {
+          "description": "Enables the set_next_suggest command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-next-suggest",
+          "markdownDescription": "Enables the set_next_suggest command without any pre-configured scope."
+        },
+        {
           "description": "Enables the set_notifications command without any pre-configured scope.",
           "type": "string",
           "const": "allow-set-notifications",
@@ -1237,6 +1249,12 @@
           "type": "string",
           "const": "deny-get-messages-page",
           "markdownDescription": "Denies the get_messages_page command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_next_suggest command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-next-suggest",
+          "markdownDescription": "Denies the get_next_suggest command without any pre-configured scope."
         },
         {
           "description": "Denies the get_notify_prefs command without any pre-configured scope.",
@@ -1753,6 +1771,12 @@
           "type": "string",
           "const": "deny-set-locale",
           "markdownDescription": "Denies the set_locale command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_next_suggest command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-next-suggest",
+          "markdownDescription": "Denies the set_next_suggest command without any pre-configured scope."
         },
         {
           "description": "Denies the set_notifications command without any pre-configured scope.",
