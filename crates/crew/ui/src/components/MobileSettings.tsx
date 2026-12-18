@@ -10,8 +10,7 @@ import {
   type MobileStatus,
 } from "../mobileAccess";
 import { CopyButton } from "./CopyButton";
-import { Field, SwitchRow } from "./Field";
-import { Seg } from "./Seg";
+import { SettingRow, SettingSwitch, SettingsGroup } from "./Field";
 
 /**
  * Mobile access: Crew's UI and commands on this Mac's Tailscale address, for
@@ -75,151 +74,176 @@ export function MobileSettings({ active }: { active: boolean }) {
   const { m, s } = minutesSeconds(left);
 
   return (
-    <div className="form-stack mobile-settings">
-      <Field label={t("mobile.access")} hint={t("mobile.accessHint")}>
-        <Seg
-          value={on ? "on" : "off"}
-          options={[
-            { value: "on", label: t("templateEdit.on") },
-            { value: "off", label: t("templateEdit.off") },
-          ]}
-          onChange={(v) => {
+    <div className="set-page mobile-settings">
+      <SettingsGroup title={t("settings.section.access")}>
+        <SettingSwitch
+          id="mobile-access-on"
+          label={t("mobile.access")}
+          checked={on}
+          disabled={busy}
+          title={on ? t("common.on") : t("common.off")}
+          onChange={(e) => {
             setPair(null);
-            void run(() => api.mobileSet(v === "on"));
+            void run(() => api.mobileSet(e.target.checked));
           }}
+          note={t("mobile.accessHint")}
+          after={error ? <p className="set-note is-error mobile-error">{error}</p> : null}
         />
-      </Field>
-      {error ? <p className="field-hint mobile-error">{error}</p> : null}
-      {on && status ? (
-        <>
-          <Field label={t("mobile.address")} hint={main ? t("mobile.addressHint") : t("mobile.noTailscale")}>
-            {main ? (
-              <div className="mobile-main" title={main.url}>
-                <code className="mobile-main-url">{main.label}</code>
-                <span className="mobile-kind">{kindLabel(main, t)}</span>
-                <CopyButton text={main.url} className="mobile-copy" />
-              </div>
-            ) : (
-              <div className="mobile-main is-empty">{t("mobile.noPhoneAddress")}</div>
-            )}
-          </Field>
-          {others.length ? (
-            <details className="mobile-others" open={!main}>
-              <summary>{t("mobile.otherAddresses", { n: others.length })}</summary>
-              <ul>
-                {others.map((a) => (
-                  <li key={a.url} className={a.kind === "local" ? "is-local" : undefined} title={a.url}>
-                    <span className="mobile-kind">{kindLabel(a, t)}</span>
-                    <code>{a.label}</code>
-                    <CopyButton text={a.url} className="mobile-copy" />
-                  </li>
-                ))}
-              </ul>
-            </details>
-          ) : null}
-          {status.error ? <p className="field-hint mobile-error">{status.error}</p> : null}
-          <Field label={t("mobile.https")} hint={t("mobile.httpsHint")}>
-            <Seg
-              value={status.https?.on ? "on" : "off"}
-              options={[
-                { value: "on", label: t("templateEdit.on") },
-                { value: "off", label: t("templateEdit.off") },
-              ]}
-              onChange={(v) => void run(() => api.mobileSetHttps(v === "on"))}
+        {on && status ? (
+          <>
+            <SettingRow
+              wide
+              label={t("mobile.address")}
+              note={main ? t("mobile.addressHint") : t("mobile.noTailscale")}
+              after={
+                <>
+                  {others.length ? (
+                    <details className="mobile-others" open={!main}>
+                      <summary>{t("mobile.otherAddresses", { n: others.length })}</summary>
+                      <ul>
+                        {others.map((a) => (
+                          <li key={a.url} className={a.kind === "local" ? "is-local" : undefined} title={a.url}>
+                            <span className="mobile-kind">{kindLabel(a, t)}</span>
+                            <code>{a.label}</code>
+                            <CopyButton text={a.url} className="mobile-copy" />
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  ) : null}
+                  {status.error ? <p className="set-note is-error mobile-error">{status.error}</p> : null}
+                </>
+              }
+            >
+              {main ? (
+                <div className="mobile-main" title={main.url}>
+                  <code className="mobile-main-url">{main.label}</code>
+                  <span className="mobile-kind">{kindLabel(main, t)}</span>
+                  <CopyButton text={main.url} className="mobile-copy" />
+                </div>
+              ) : (
+                <div className="mobile-main is-empty">{t("mobile.noPhoneAddress")}</div>
+              )}
+            </SettingRow>
+            <SettingSwitch
+              id="mobile-https-on"
+              label={t("mobile.https")}
+              checked={!!status.https?.on}
+              disabled={busy}
+              title={status.https?.on ? t("common.on") : t("common.off")}
+              onChange={(e) => void run(() => api.mobileSetHttps(e.target.checked))}
+              note={t("mobile.httpsHint")}
+              after={
+                status.https?.on && !status.https.url ? (
+                  status.https.error ? (
+                    <p className="set-note is-error mobile-error">
+                      {certsOff(status.https.error) ? t("mobile.httpsCerts") : status.https.error}
+                    </p>
+                  ) : (
+                    <p className="set-note">{t("mobile.httpsWaiting")}</p>
+                  )
+                ) : null
+              }
             />
-          </Field>
-          {status.https?.on ? (
-            status.https.url ? (
-              <Field label={t("mobile.httpsAddress")} hint={t("mobile.httpsSteps")}>
+            {status.https?.on && status.https.url ? (
+              <SettingRow wide label={t("mobile.httpsAddress")} note={t("mobile.httpsSteps")}>
                 <div className="mobile-main" title={status.https.url}>
                   <code className="mobile-main-url">{status.https.url.replace(/^https:\/\//, "")}</code>
                   <span className="mobile-kind">https</span>
                   <CopyButton text={status.https.url} className="mobile-copy" />
                 </div>
-              </Field>
-            ) : status.https.error ? (
-              <p className="field-hint mobile-error">
-                {certsOff(status.https.error) ? t("mobile.httpsCerts") : status.https.error}
-              </p>
-            ) : (
-              <p className="field-hint">{t("mobile.httpsWaiting")}</p>
-            )
-          ) : null}
-          <PasswordField status={status} busy={busy} run={run} />
-          <Field label={t("mobile.pair")} hint={status.password ? t("mobile.pairHintPassword") : t("mobile.pairHint")}>
-            {pair ? (
-              <div className="mobile-pair">
-                <div
-                  className="mobile-qr"
-                  aria-label={t("mobile.qr")}
-                  // The daemon draws it from the address; it holds no input.
-                  dangerouslySetInnerHTML={{ __html: pair.qrSvg }}
-                />
-                <div className="mobile-code">
-                  <b>{pair.code}</b>
-                  <small>{t("mobile.expires", { m: String(m), s: String(s).padStart(2, "0") })}</small>
+              </SettingRow>
+            ) : null}
+          </>
+        ) : null}
+      </SettingsGroup>
+      {on && status ? (
+        <>
+          <SettingsGroup title={t("settings.section.security")}>
+            <PasswordField status={status} busy={busy} run={run} />
+          </SettingsGroup>
+          <SettingsGroup title={t("settings.section.devices")}>
+            <SettingRow
+              wide={!!pair}
+              label={t("mobile.pair")}
+              note={status.password ? t("mobile.pairHintPassword") : t("mobile.pairHint")}
+            >
+              {pair ? (
+                <div className="mobile-pair">
+                  <div
+                    className="mobile-qr"
+                    aria-label={t("mobile.qr")}
+                    // The daemon draws it from the address; it holds no input.
+                    dangerouslySetInnerHTML={{ __html: pair.qrSvg }}
+                  />
+                  <div className="mobile-code">
+                    <b>{pair.code}</b>
+                    <small>{t("mobile.expires", { m: String(m), s: String(s).padStart(2, "0") })}</small>
+                  </div>
                 </div>
-              </div>
-            ) : (
-              <button
-                type="button"
-                className="ghost"
-                disabled={busy}
-                onClick={() =>
-                  void run(async () => {
-                    const next = await api.mobilePair();
-                    setNow(Date.now());
-                    setPair({ ...next, until: Date.now() + next.expiresIn * 1000 });
-                  })
-                }
-              >
-                {t("mobile.newCode")}
-              </button>
-            )}
-          </Field>
-          <Field label={t("mobile.devices")}>
-            {status.devices.length ? (
-              <ul className="mobile-devices">
-                {status.devices.map((d) => (
-                  <li key={d.id}>
-                    {/* The name, cut short when long, and when it was last used under it. */}
-                    <div className="mobile-device-who">
-                      <span className="mobile-device-name" title={d.name}>
-                        {d.name}
-                      </span>
-                      <small>{new Date((d.lastSeen || d.created) * 1000).toLocaleString()}</small>
-                    </div>
-                    {d.push ? (
-                      <label className="mobile-device-push" title={t("webPush.title")}>
-                        <input
-                          type="checkbox"
-                          role="switch"
-                          className="switch"
-                          checked={d.push.enabled}
-                          disabled={busy}
-                          aria-label={`${d.name}: ${t("webPush.title")}`}
-                          onChange={(e) => void run(() => api.mobileDevicePush(d.id, e.target.checked))}
-                        />
-                        <small>{d.push.enabled ? t("mobile.devicePushOn") : t("mobile.devicePushOff")}</small>
-                      </label>
-                    ) : (
-                      <small className="mobile-device-push is-none">{t("mobile.devicePushNone")}</small>
-                    )}
-                    <button
-                      type="button"
-                      className="ghost sm"
-                      disabled={busy}
-                      onClick={() => void run(() => api.mobileRevoke(d.id))}
-                    >
-                      {t("mobile.revoke")}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="field-hint">{t("mobile.noDevices")}</p>
-            )}
-          </Field>
+              ) : (
+                <button
+                  type="button"
+                  className="ghost settings-action"
+                  disabled={busy}
+                  onClick={() =>
+                    void run(async () => {
+                      const next = await api.mobilePair();
+                      setNow(Date.now());
+                      setPair({ ...next, until: Date.now() + next.expiresIn * 1000 });
+                    })
+                  }
+                >
+                  {t("mobile.newCode")}
+                </button>
+              )}
+            </SettingRow>
+            <SettingRow
+              wide={status.devices.length > 0}
+              label={t("mobile.devices")}
+              note={status.devices.length ? null : t("mobile.noDevices")}
+            >
+              {status.devices.length ? (
+                <ul className="mobile-devices">
+                  {status.devices.map((d) => (
+                    <li key={d.id}>
+                      {/* The name, cut short when long, and when it was last used under it. */}
+                      <div className="mobile-device-who">
+                        <span className="mobile-device-name" title={d.name}>
+                          {d.name}
+                        </span>
+                        <small>{new Date((d.lastSeen || d.created) * 1000).toLocaleString()}</small>
+                      </div>
+                      {d.push ? (
+                        <label className="mobile-device-push" title={t("webPush.title")}>
+                          <input
+                            type="checkbox"
+                            role="switch"
+                            className="switch"
+                            checked={d.push.enabled}
+                            disabled={busy}
+                            aria-label={`${d.name}: ${t("webPush.title")}`}
+                            onChange={(e) => void run(() => api.mobileDevicePush(d.id, e.target.checked))}
+                          />
+                          <small>{d.push.enabled ? t("mobile.devicePushOn") : t("mobile.devicePushOff")}</small>
+                        </label>
+                      ) : (
+                        <small className="mobile-device-push is-none">{t("mobile.devicePushNone")}</small>
+                      )}
+                      <button
+                        type="button"
+                        className="ghost sm"
+                        disabled={busy}
+                        onClick={() => void run(() => api.mobileRevoke(d.id))}
+                      >
+                        {t("mobile.revoke")}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </SettingRow>
+          </SettingsGroup>
         </>
       ) : null}
     </div>
@@ -281,22 +305,22 @@ function PasswordField({
   const hint = on ? t("mobile.passwordHintOn") : saved ? t("mobile.passwordHintSaved") : t("mobile.passwordHint");
 
   return (
-    <div className="field-block mobile-password">
-      <SwitchRow
-        id="mobile-password-on"
-        label={t("mobile.password")}
-        checked={on || mode === "new" || mode === "resume"}
-        disabled={busy}
-        title={on ? t("common.on") : t("common.off")}
-        onChange={(e) => toggle(e.target.checked)}
-      />
-      <p className="field-hint">{hint}</p>
-      {on && mode === null ? (
-        <button type="button" className="ghost sm mobile-password-change" disabled={busy} onClick={() => setMode("change")}>
-          {t("mobile.passwordChange")}
-        </button>
-      ) : null}
-      {mode ? (
+    <SettingSwitch
+      id="mobile-password-on"
+      label={t("mobile.password")}
+      checked={on || mode === "new" || mode === "resume"}
+      disabled={busy}
+      title={on ? t("common.on") : t("common.off")}
+      onChange={(e) => toggle(e.target.checked)}
+      note={hint}
+      after={
+        <>
+          {on && mode === null ? (
+            <button type="button" className="ghost sm mobile-password-change set-after" disabled={busy} onClick={() => setMode("change")}>
+              {t("mobile.passwordChange")}
+            </button>
+          ) : null}
+          {mode ? (
         <form
           className="mobile-password-form"
           onSubmit={(e) => {
@@ -350,7 +374,9 @@ function PasswordField({
           </div>
         </form>
       ) : null}
-    </div>
+        </>
+      }
+    />
   );
 }
 
