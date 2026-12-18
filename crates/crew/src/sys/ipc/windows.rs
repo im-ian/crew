@@ -2,23 +2,29 @@
 //!
 //! What this keeps the same as the Unix socket, and where it cannot:
 //!
-//! * One name per `CREW_HOME`: `\\.\pipe\crew-<hash of the path>`.
+//! * One name per daemon: `\\.\pipe\crew-<128 random bits>`, chosen at `bind`
+//!   and written into the file at the socket's path, which sits in the user's
+//!   private Crew folder. Another user cannot guess it, so cannot make the
+//!   daemon fail to start by taking the name first.
 //! * Only the user who runs the daemon can open it. The pipe is made with a
 //!   DACL that names that user's SID and nobody else (not even Administrators
 //!   or `Everyone`, which the default pipe DACL lets read), and it refuses
 //!   clients on other machines.
 //! * Only one daemon owns the name: the first instance is created with
 //!   `FILE_FLAG_FIRST_PIPE_INSTANCE`, so a second `bind` fails.
-//! * A client checks who owns the other end before it sends anything. Another
-//!   user's program could have made a pipe of the same name first, and the
-//!   daemon's requests carry bots' words and secrets.
-//! * `bind` also writes a small file at the socket's path, so `paths.rs`'s
-//!   "does it exist", "is it stale" and "is it still the one I bound" (the
-//!   file's id) work unchanged. A pipe has no file of its own to ask.
-//! * A pipe cannot be half-closed: `Client::shutdown` does nothing, and the
-//!   daemon hears that a caller left when the caller's end closes.
+//! * A client checks the pipe's owner (a SID the daemon sets when it makes the
+//!   pipe) before it sends anything. A pipe made by another user cannot name
+//!   this user as its owner, and the daemon's requests carry bots' words and
+//!   secrets.
+//! * `bind` also writes that file (the pipe's name), so `paths.rs`'s "does it
+//!   exist", "is it stale" and "is it still the one I bound" (the file's id)
+//!   work unchanged. A pipe has no file of its own to ask.
+//! * A pipe cannot be half-closed: `Client::shutdown(Write)` sends an empty
+//!   line instead, which the daemon takes as "the caller left" the way it
+//!   takes the end of a Unix stream.
 
 use std::ffi::{c_void, OsStr};
+use std::hash::{BuildHasher, Hasher};
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
 use std::os::windows::ffi::OsStrExt;
@@ -27,7 +33,7 @@ use std::path::Path;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
@@ -37,21 +43,22 @@ use windows_sys::Win32::Foundation::{
     WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
+    SDDL_REVISION_1, SE_KERNEL_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    EqualSid, GetTokenInformation, TokenUser, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
+    EqualSid, GetTokenInformation, TokenUser, OWNER_SECURITY_INFORMATION, SECURITY_ATTRIBUTES,
+    TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, ReadFile, WriteFile, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Pipes::{
-    GetNamedPipeClientProcessId, GetNamedPipeServerProcessId, WaitNamedPipeW,
+    GetNamedPipeClientProcessId, WaitNamedPipeW,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, OpenProcess, OpenProcessToken, WaitForSingleObject, INFINITE,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    CreateEventW, GetCurrentProcess, OpenProcessToken, WaitForSingleObject, INFINITE,
 };
 
 /// Open the pipe so its owner cannot act as this user (`SECURITY_ANONYMOUS`
@@ -60,38 +67,50 @@ const SECURITY_SQOS_PRESENT: u32 = 0x0010_0000;
 const SECURITY_ANONYMOUS: u32 = 0;
 const GENERIC_READ: u32 = 0x8000_0000;
 const GENERIC_WRITE: u32 = 0x4000_0000;
-/// How long a caller waits for a pipe that has no free instance (the daemon
-/// is between one accept and the next) before giving up.
-const BUSY_WAIT_MS: u32 = 2000;
+/// How long a caller keeps trying while every instance of the pipe is taken
+/// (the daemon is between one accept and the next, or many callers arrive at
+/// once) before giving up. A Unix socket queues them; a pipe does not.
+const BUSY_FOR: Duration = Duration::from_secs(5);
 
 fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain(std::iter::once(0)).collect()
 }
 
-/// `\\.\pipe\crew-<hash>` for the socket path `path`. The same path always
-/// gives the same name, and two `CREW_HOME`s never share one.
-pub(crate) fn pipe_name(path: &Path) -> String {
-    // FNV-1a over the path as Windows compares it (case does not matter).
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    let text = path.to_string_lossy().to_lowercase().replace('/', "\\");
-    for b in text.as_bytes() {
-        hash ^= u64::from(*b);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+/// A name for a new pipe that nobody else can know in advance.
+fn fresh_pipe_name() -> String {
+    let word = || {
+        // `RandomState` is seeded by the system, differently each time.
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u32(std::process::id());
+        h.finish()
+    };
+    format!(r"\\.\pipe\crew-{:016x}{:016x}", word(), word())
+}
+
+/// The pipe's name, from the file `bind` wrote at the socket's path.
+fn read_pipe_name(path: &Path) -> io::Result<String> {
+    let text = std::fs::read_to_string(path)?;
+    let name = text.trim();
+    if name.starts_with(r"\\.\pipe\crew-") && !name.contains(char::is_whitespace) {
+        Ok(name.to_string())
+    } else {
+        // Half written, or not ours: no daemon to be found here.
+        Err(io::Error::new(io::ErrorKind::NotFound, "the daemon's pipe name is not there"))
     }
-    format!(r"\\.\pipe\crew-{hash:016x}")
 }
 
 // ---------------------------------------------------------------- identity
 
 /// The user's token, as bytes laid out as `TOKEN_USER`.
-fn token_user(token: HANDLE) -> Option<Vec<u8>> {
+fn token_user(token: HANDLE) -> Option<Vec<u64>> {
     let mut needed = 0u32;
     // SAFETY: the first call only asks for the size.
     unsafe { GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut needed) };
     if needed == 0 {
         return None;
     }
-    let mut buf = vec![0u8; needed as usize];
+    // Eight-byte units, so the `TOKEN_USER` laid over it is aligned.
+    let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
     // SAFETY: `buf` is `needed` bytes, which the call said it writes.
     let ok = unsafe { GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), needed, &mut needed) };
     (ok != 0).then_some(buf)
@@ -99,7 +118,7 @@ fn token_user(token: HANDLE) -> Option<Vec<u8>> {
 
 /// The SID of the user a process runs as, or `None` when its token cannot be
 /// read (another user's process, a protected one, a higher integrity level).
-fn process_user(process: HANDLE) -> Option<Vec<u8>> {
+fn process_user(process: HANDLE) -> Option<Vec<u64>> {
     let mut token: HANDLE = std::ptr::null_mut();
     // SAFETY: `token` is written on success and closed below.
     if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
@@ -111,7 +130,7 @@ fn process_user(process: HANDLE) -> Option<Vec<u8>> {
     user
 }
 
-fn same_sid(a: &[u8], b: &[u8]) -> bool {
+fn same_sid(a: &[u64], b: &[u64]) -> bool {
     // SAFETY: both buffers came from `token_user`, so each starts with a
     // `TOKEN_USER` whose SID points into the same buffer.
     unsafe {
@@ -121,13 +140,15 @@ fn same_sid(a: &[u8], b: &[u8]) -> bool {
     }
 }
 
-fn my_user() -> io::Result<Vec<u8>> {
+fn my_user() -> io::Result<Vec<u64>> {
     // SAFETY: the pseudo handle of the current process needs no closing.
     process_user(unsafe { GetCurrentProcess() }).ok_or_else(io::Error::last_os_error)
 }
 
-/// The security descriptor of the pipe: this user, all access, and no one
-/// else. `D:P` stops it inheriting anything from a parent.
+/// The security descriptor of the pipe: owned by this user (an elevated
+/// process would otherwise own it as Administrators, and callers check the
+/// owner), all access for this user, and no one else. `D:P` stops it
+/// inheriting anything from a parent.
 struct Descriptor(*mut c_void);
 
 // SAFETY: it is plain memory that `LocalFree` releases, and never changes.
@@ -151,7 +172,7 @@ impl Descriptor {
             LocalFree(text.cast());
             sid
         };
-        let sddl = wide(format!("D:P(A;;GA;;;{sid})"));
+        let sddl = wide(format!("O:{sid}D:P(A;;GA;;;{sid})"));
         let mut sd: *mut c_void = std::ptr::null_mut();
         // SAFETY: `sddl` is NUL-ended, and `sd` is a `LocalAlloc`ed descriptor.
         let ok = unsafe {
@@ -199,11 +220,11 @@ fn ms(limit: Option<Duration>) -> u64 {
     limit.map_or(0, |d| (d.as_millis() as u64).max(1))
 }
 
-/// Open the pipe that belongs to `path`, and refuse it unless the program on
-/// the other end is run by this user.
+/// Open the pipe that belongs to `path`, and refuse it unless this user owns
+/// it.
 pub fn connect(path: &Path) -> io::Result<Client> {
-    let name = wide(pipe_name(path));
-    let mut waited = false;
+    let name = wide(read_pipe_name(path)?);
+    let give_up = Instant::now() + BUSY_FOR;
     let handle = loop {
         // SAFETY: `name` is NUL-ended. Anonymous impersonation: the daemon
         // learns nothing of this process's identity beyond its pid.
@@ -223,15 +244,17 @@ pub fn connect(path: &Path) -> io::Result<Client> {
             break unsafe { OwnedHandle::from_raw_handle(h as RawHandle) };
         }
         let err = unsafe { GetLastError() };
-        if err == ERROR_PIPE_BUSY && !waited {
-            waited = true;
+        // Every instance is taken. Another caller can win the one that frees
+        // up, so wait and try again until the time is out.
+        let left = give_up.saturating_duration_since(Instant::now());
+        if err == ERROR_PIPE_BUSY && !left.is_zero() {
             // SAFETY: `name` is NUL-ended.
-            unsafe { WaitNamedPipeW(name.as_ptr(), BUSY_WAIT_MS) };
+            unsafe { WaitNamedPipeW(name.as_ptr(), left.as_millis().clamp(1, 500) as u32) };
             continue;
         }
         return Err(io::Error::from_raw_os_error(err as i32));
     };
-    check_server(&handle)?;
+    check_owner(&handle)?;
     Ok(Client {
         handle,
         read_ms: AtomicU64::new(0),
@@ -239,28 +262,39 @@ pub fn connect(path: &Path) -> io::Result<Client> {
     })
 }
 
-/// The pipe's owner must be this user. A pipe of the same name made first by
-/// someone else would otherwise be handed the bots' requests.
-fn check_server(handle: &OwnedHandle) -> io::Result<()> {
+/// The pipe must be owned by this user. A pipe made by someone else would
+/// otherwise be handed the bots' requests. (The owner, not the server's pid:
+/// the pid can be reused, and an elevated daemon's token cannot be read.)
+fn check_owner(handle: &OwnedHandle) -> io::Result<()> {
     let denied = |why: &str| io::Error::new(io::ErrorKind::PermissionDenied, format!("not talking to this user's daemon: {why}"));
-    let mut pid = 0u32;
-    // SAFETY: the handle is an open pipe, and `pid` is written.
-    if unsafe { GetNamedPipeServerProcessId(handle.as_raw_handle() as HANDLE, &mut pid) } == 0 {
-        return Err(denied("the pipe's owner is unknown"));
+    let mut owner: *mut c_void = std::ptr::null_mut();
+    let mut sd: *mut c_void = std::ptr::null_mut();
+    // SAFETY: the handle is an open pipe; `owner` points into `sd`, which is
+    // freed below.
+    let rc = unsafe {
+        GetSecurityInfo(
+            handle.as_raw_handle() as HANDLE,
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut sd,
+        )
+    };
+    if rc != 0 || owner.is_null() {
+        return Err(denied("the pipe's owner cannot be read"));
     }
-    // SAFETY: opens a handle that is closed below.
-    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-    if process.is_null() {
-        return Err(denied("its process cannot be opened"));
-    }
-    let theirs = process_user(process);
-    // SAFETY: opened above.
-    unsafe { CloseHandle(process) };
-    let theirs = theirs.ok_or_else(|| denied("its user cannot be read"))?;
-    if same_sid(&theirs, &my_user()?) {
-        Ok(())
-    } else {
-        Err(denied("it belongs to another user"))
+    let mine = my_user();
+    // SAFETY: both SIDs are valid; `mine` lives through the call.
+    let same = mine.map(|me| unsafe { EqualSid(owner, (*(me.as_ptr().cast::<TOKEN_USER>())).User.Sid) != 0 });
+    // SAFETY: allocated by `GetSecurityInfo`, freed once.
+    unsafe { LocalFree(sd) };
+    match same {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(denied("it belongs to another user")),
+        Err(err) => Err(err),
     }
 }
 
@@ -289,8 +323,13 @@ fn run(handle: &OwnedHandle, limit_ms: u64, start: impl FnOnce(*mut OVERLAPPED) 
                 // with before `ov` goes away, so wait for the cancel to land.
                 unsafe { CancelIoEx(raw, &ov) };
                 let mut n = 0;
-                unsafe { GetOverlappedResult(raw, &ov, &mut n, 1) };
-                return Err(WAIT_TIMEOUT);
+                // The call can finish between the wait and the cancel, and
+                // then its bytes are real: dropping them would cut a line.
+                if unsafe { GetOverlappedResult(raw, &ov, &mut n, 1) } != 0 {
+                    return Ok(n as usize);
+                }
+                let err = unsafe { GetLastError() };
+                return Err(if err == ERROR_OPERATION_ABORTED { WAIT_TIMEOUT } else { err });
             }
             if state != WAIT_OBJECT_0 {
                 unsafe { CancelIoEx(raw, &ov) };
@@ -330,10 +369,19 @@ impl Client {
         Ok(())
     }
 
-    /// A pipe has no half-close; the daemon hears of the end when this
-    /// `Client` is dropped.
-    pub fn shutdown(&self, _how: Shutdown) -> io::Result<()> {
-        Ok(())
+    /// A pipe has no half-close, so "I will write no more" is an empty line,
+    /// which the daemon reads as the caller leaving. Reading stays open.
+    pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
+        if how == Shutdown::Read {
+            return Ok(());
+        }
+        let raw = self.handle.as_raw_handle() as HANDLE;
+        let line = b"\n";
+        run(&self.handle, self.write_ms.load(Ordering::Relaxed), |ov| {
+            // SAFETY: the byte outlives the call, which `run` finishes.
+            unsafe { WriteFile(raw, line.as_ptr().cast(), 1, std::ptr::null_mut(), ov) }
+        })
+        .map(|_| ())
     }
 }
 
@@ -436,26 +484,27 @@ fn make(name: &str, descriptor: &Descriptor, first: bool) -> io::Result<NamedPip
 }
 
 impl Listener {
-    /// Take the pipe's name and write the file at `path`. Fails with
-    /// `AddrInUse` when a daemon already has the name or the file exists,
-    /// like a bind on a Unix socket.
+    /// Make the pipe and write its name to the file at `path`. Fails with
+    /// `AddrInUse` when the file is already there, like a bind on a Unix
+    /// socket.
     pub fn bind(path: impl AsRef<Path>) -> io::Result<Listener> {
         let path = path.as_ref();
-        let name = pipe_name(path);
+        let name = fresh_pipe_name();
         let descriptor = Descriptor::for_me()?;
-        let server = make(&name, &descriptor, true).map_err(|err| {
-            // A second first instance is refused as "access denied".
-            if err.kind() == io::ErrorKind::PermissionDenied {
-                io::Error::new(io::ErrorKind::AddrInUse, format!("{name} is taken: {err}"))
+        let server = make(&name, &descriptor, true)?;
+        // Whole or not there: written beside, then linked into place, so a
+        // caller never reads half a name.
+        let part = path.with_extension(format!("part{}", std::process::id()));
+        std::fs::write(&part, &name)?;
+        let linked = std::fs::hard_link(&part, path);
+        let _ = std::fs::remove_file(&part);
+        linked.map_err(|err| {
+            if err.kind() == io::ErrorKind::AlreadyExists {
+                io::Error::new(io::ErrorKind::AddrInUse, format!("{} is taken", path.display()))
             } else {
                 err
             }
         })?;
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)?
-            .write_all(std::process::id().to_string().as_bytes())?;
         Ok(Listener {
             name,
             descriptor,
@@ -467,7 +516,11 @@ impl Listener {
     pub async fn accept(&self) -> io::Result<(Conn, ())> {
         let mut next = self.next.lock().await;
         // Cancel-safe: dropped before it completes, the instance stays here.
-        next.connect().await?;
+        if let Err(err) = next.connect().await {
+            // A failed instance would fail every accept after it.
+            *next = make(&self.name, &self.descriptor, false)?;
+            return Err(err);
+        }
         let replacement = make(&self.name, &self.descriptor, false)?;
         Ok((Conn(std::mem::replace(&mut *next, replacement)), ()))
     }
@@ -501,11 +554,50 @@ mod tests {
     }
 
     #[test]
-    fn a_name_belongs_to_one_path() {
-        let a = pipe_name(Path::new(r"C:\Users\a\crew\crew.sock"));
-        assert_eq!(a, pipe_name(Path::new(r"c:\users\a\crew\crew.sock")));
-        assert_ne!(a, pipe_name(Path::new(r"C:\Users\b\crew\crew.sock")));
-        assert!(a.starts_with(r"\\.\pipe\crew-"));
+    fn every_daemon_gets_a_name_of_its_own() {
+        let (a, b) = (fresh_pipe_name(), fresh_pipe_name());
+        assert_ne!(a, b);
+        assert!(a.starts_with(r"\\.\pipe\crew-") && a.len() == r"\\.\pipe\crew-".len() + 32);
+    }
+
+    #[test]
+    fn a_marker_that_is_not_a_pipe_name_finds_no_daemon() {
+        let dir = Dir::new();
+        let path = socket_in(&dir);
+        for text in ["", "crew", r"\\.\pipe\other-1", "\n"] {
+            std::fs::write(&path, text).unwrap();
+            assert_eq!(read_pipe_name(&path).unwrap_err().kind(), io::ErrorKind::NotFound, "{text:?}");
+        }
+        assert_eq!(connect(&dir.0.join("none")).err().unwrap().kind(), io::ErrorKind::NotFound);
+    }
+
+    #[tokio::test]
+    async fn a_marker_naming_a_pipe_nobody_serves_is_stale() {
+        let dir = Dir::new();
+        let path = socket_in(&dir);
+        std::fs::write(&path, fresh_pipe_name()).unwrap();
+        assert_eq!(connect(&path).err().unwrap().kind(), io::ErrorKind::NotFound);
+    }
+
+    #[tokio::test]
+    async fn leaving_is_an_empty_line_the_daemon_reads() {
+        let dir = Dir::new();
+        let path = socket_in(&dir);
+        let listener = Listener::bind(&path).unwrap();
+        let caller = std::thread::spawn({
+            let path = path.clone();
+            move || {
+                let c = connect(&path).unwrap();
+                c.shutdown(Shutdown::Write).unwrap();
+                c
+            }
+        });
+        let (conn, ()) = listener.accept().await.unwrap();
+        let (read, _write) = conn.into_split();
+        let mut line = String::new();
+        BufReader::new(read).read_line(&mut line).await.unwrap();
+        assert_eq!(line, "\n");
+        drop(caller.join().unwrap());
     }
 
     #[tokio::test]
@@ -638,5 +730,7 @@ mod tests {
         assert_ne!(ok, 0);
         assert_eq!(info.AceCount, 1, "one entry: this user");
         unsafe { LocalFree(sd) };
+        // The owner is this user too, which is what `connect` checked.
+        check_owner(&client.handle).unwrap();
     }
 }
