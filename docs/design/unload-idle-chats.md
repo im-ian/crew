@@ -1,6 +1,6 @@
 # 쉬는 대화 메모리에서 내리기 설계
 
-> 상태: 제안(2026-12-14). 1단계 단일 경로는 구현됨(`transcript/store.rs`). 메모리에 없는 대화에 쓰면 파일을 먼저 읽는 것 말고는 동작이 같다. 2단계 내리기·다시 읽기 → 3단계 자동 정리 → 4단계 게으른 부팅 → (선택) 5단계 바이트 상한. 2단계 계획은 검토를 거쳐 아래에 반영했다. 2단계(`Slot::Parked`, `transcript::park`/`park_idle`, 다시 읽기, 줄 없이 읽기)도 구현됨. 3단계(데몬 티커가 60초마다 `park_idle`)도 구현됨(park-ticker). 쉬는 대화가 실제로 내려간다. 5b단계(채팅 파일을 한 줄씩 읽기, 읽는 파일은 제자리에서 쓰지 않음)도 구현됨(stream-read). 4단계의 훑기가 같은 줄 세기를 쓰도록 4단계보다 먼저 넣었다. 4단계(부팅이 쉬는 대화를 파일 한 번 훑어 내린 채로 올림, (b)안)도 구현됨(lazy-boot).
+> 상태: 제안(2026-12-14). 1단계 단일 경로는 구현됨(`transcript/store.rs`). 메모리에 없는 대화에 쓰면 파일을 먼저 읽는 것 말고는 동작이 같다. 2단계 내리기·다시 읽기 → 3단계 자동 정리 → 4단계 게으른 부팅 → (선택) 5단계 바이트 상한. 2단계 계획은 검토를 거쳐 아래에 반영했다. 2단계(`Slot::Parked`, `transcript::park`/`park_idle`, 다시 읽기, 줄 없이 읽기)도 구현됨. 3단계(데몬 티커가 60초마다 `park_idle`)도 구현됨(park-ticker). 쉬는 대화가 실제로 내려간다. 5b단계(채팅 파일을 한 줄씩 읽기, 읽는 파일은 제자리에서 쓰지 않음)도 구현됨(stream-read). 4단계의 훑기가 같은 줄 세기를 쓰도록 4단계보다 먼저 넣었다. 4단계(부팅이 쉬는 대화를 파일 한 번 훑어 내린 채로 올림, (b)안)도 구현됨(lazy-boot). 5a-1단계(줄의 카드 필드 3개를 `Box`로, #682)와 5a-2단계(자주 도는 길에서 대화 통째 복사를 없앰, fewer-copies)도 구현됨.
 > 아래 줄 번호는 `origin/main` f5bc3821 기준이라 낡았다. 새로 쓰는 곳은 `파일:함수` 이름으로 적는다. #578(`messages_page`의 `rev`/`unchanged`)과 #580(바뀐 줄부터 저장)은 main에 들어갔다.
 
 ## 목표
@@ -250,7 +250,7 @@ struct Stamp { len: u64, mtime: SystemTime, ino: u64 } // Whole 저장은 rename
 - `all_messages`(검색)와 `storage::report`는 `for_each_message(|key, &ChatMessage|)`로 바꿨다. 키 목록을 먼저 떠 두고 대화마다 잠금을 따로 잡는다. `Loaded`는 chats 아래서 줄을 넘기고, `Parked`는 DISK 아래서 `settle`로 연 파일을 DISK를 놓은 뒤 한 줄씩 읽어 넘긴다. 파일 크기만 한 버퍼는 없다. 한 대화를 넘기는 동안 다른 대화의 쓰기는 기다리지 않는다. 검색은 콜백 안에서 `search::NewestHits`에 줄을 넘긴다. `search`와 같은 판정(목록에 있는 봇의 대화, `message_matches`, 질의는 한 번만 소문자로)으로 거르고, 종류(말·도구 카드)마다 가장 새 100개만 힙에 남긴다. 같은 시각이면 먼저 온 줄을 남겨 `search`의 안정 정렬과 같은 것을 고른다. 남은 줄은 온 순서대로 `search`에 넘겨 결과와 순서가 전과 같다(`search_corpus`가 모든 줄을 한 슬라이스로 모으면 힙이 잠깐 되살아나고, 맞는 줄을 모두 복사해도 넓은 질의에서는 수십 MB다).
 - 저장 카드(`storage.rs`)는 `unread`에 `Queued` 전달 상태의 카드를 센다. 내린 대화에도 그런 카드가 있을 수 있어서 `for_each_message`를 쓴다. 직렬화한 줄에 `uploads/`가 있는 줄만 모은다(`Names::find`가 찾는 접두와 같다). 홈 아래 레코드를 훑을 때 채팅 파일은 `for_each_stored_line`으로 한 줄씩 본다. 이름은 한 줄의 JSON 문자열 안에 있으니 줄마다 찾아도 결과가 같다.
 - `ask_images`의 `open_paths`는 `Loaded`의 줄만 메모리에서 본다(`for_each_loaded_message`). `Parked`는 `Pending` 카드가 없으니 파일을 읽지 않는다. 카드를 넣으려면 먼저 올라온다. 디스크 훑기는 파일 이름에서 키를 먼저 구해 맵에 있는(`Loaded`·`Parked`, `held_keys`) 키는 읽지 않는다. **디스크 훑기는 메모리에 없는 키(보관한 그룹)를 위해 남긴다.** 디스크 훑기도 `for_each_stored_line`으로 한 줄씩 읽고, `/asks/`가 있는 줄만 `row_of`로 파싱한다(전에는 파일 전체를 읽고 lossy UTF-8 사본을 하나 더 만들었다).
-- `List|Subscribe`는 `messages()`를 그대로 쓴다. 1단계 뒤에는 `with_rows`라 내린 파일을 올리지 않고 읽는다.
+- `List|Subscribe`와 `Messages`는 `messages()`를 그대로 쓴다. 1단계 뒤에는 내린 파일을 올리지 않고 읽는다. 5a-2 뒤에는 올라 있는 대화만 복사하고, 내린 대화는 파일에서 읽은 줄을 그대로 돌려준다(읽은 `Vec`을 한 번 더 복사하지 않는다).
 
 ## 줄 단위로 읽기 (5b, stream-read)
 
@@ -351,7 +351,7 @@ struct Stamp { len: u64, mtime: SystemTime, ino: u64 } // Whole 저장은 rename
 | `messages_page`(창·휴대폰) | 다시 읽기가 부팅 rev를 잇는다 |
 | `ask_images` | 올라 있는 대화의 줄만 메모리에서, 디스크 훑기는 맵에 있는 키를 건너뛴다 |
 | `scrub`, 저장·봉인 티커, `end_turn_gen`, `sealed_result` | 올라 있는 대화만. `turn_gen` 0과 `sealed_result` 없음은 로드와 같다 |
-| `park_agent`/`unload`, `copy_chat`·`recap`·`last_rows`·`find_last` | `Parked`를 이미 다룬다(`with_rows`) |
+| `park_agent`/`unload`, `copy_chat`·`recap`·`last_rows`·`find_last` | `Parked`를 이미 다룬다(`with_rows`, 5a-2 뒤에는 `find_last` 말고 `with_rows_at`) |
 
 ### 측정
 
@@ -378,6 +378,75 @@ struct Stamp { len: u64, mtime: SystemTime, ino: u64 } // Whole 저장은 rename
 - `daemon.rs`: `a_park_round_parks_a_resting_bot_and_its_chat_stays_whole`를 뒤집었다(부팅 뒤 바로 `Parked`, 다시 읽은 횟수 0, 첫 페이지가 다시 읽고 둘째 페이지는 `unchanged`). `boot_parks_resting_chats_and_the_roster_reads_the_same`(두 언어 봇 목록이 메모리 대화와 같음, `close_leftover_cards` 뒤에도 다시 읽기 0번), `the_unread_dot_after_boot_matches_the_loaded_chat`, `a_search_right_after_boot_finds_words_only_in_parked_chats`, `boot_restores_waiting_lines_and_prunes_a_parked_chats_waits`, `a_tell_to_a_bot_parked_at_boot_keeps_its_chat_whole`, `boot_sends_a_cut_off_turn_on_from_a_chat_parked_at_boot`, `held_answers_and_snoozes_come_back_after_a_lazy_boot`, `a_restored_group_brings_its_resting_bots_back_parked`(내렸던 봇과 올라 있던 봇 모두 복원 뒤 `Parked`, 다시 읽기 0번, 줄 수 그대로). 재시작을 흉내 내던 부팅 테스트들은 `restore_transcripts` 전에 `stop_chats`(저장하고 슬롯 버리기)를 불러 진짜 부팅처럼 빈 맵에서 시작한다.
 - `remote.rs`: `presence_after_boot_reads_the_parked_summary`, `a_member_chat_is_parked_when_its_link_connects`.
 
+## 대화 통째 복사 줄이기 (5a-2, fewer-copies)
+
+5a-1(#682)이 줄 하나를 1016 B에서 136 B로 줄인 뒤에도, 자주 도는 길 몇 곳이 대화를 통째로 복사했다. `messages()`(`with_rows(.., to_vec)`)로 대화 전체를 복제해 몇 줄만 보고 버렸고, 전체 저장은 줄 복사본에 더해 파일 크기의 `String`을 만들었다. 이 메모리는 잠깐 쓰고 풀지만 xzone이 쥐고 있는다(F5). 이 변경은 그런 곳이 읽을 곳에서 필요한 것만 가져가게 한다. 결과는 바이트 단위로 같다.
+
+### 읽는 곳에서 읽기: `store::with_rows_at`
+
+- 클로저가 `RowsAt::Mem(&[ChatMessage])`(올라 있는 대화, chats 잠금 아래) 또는 `RowsAt::File(&mut Stored)`(내린 대화나 맵에 없는 키의 파일, DISK를 놓고 한 줄씩, 줄은 읽는 쪽 것)를 받는다. 내린 대화는 내린 채로 남는다.
+- 파일도 대화도 없거나 파일을 끝까지 못 읽으면 `Mem(&[])`로 한 번 더 부르고 처음 값은 버린다. `with_rows`가 보던 "빈 줄"과 같다. 그래서 클로저는 찾은 것을 돌려주는 값에만 담는다.
+- 클로저가 일찍 멈춰도(`any_row`) 나머지는 파싱 없이 줄만 끝까지 읽는다. 멈춘 뒤에서 읽기가 실패해도 전처럼 빈 줄이다.
+- 클로저는 DISK 아래서 돌 수 있고(`.redo`가 남은 경우, `Stored`) 스토어를 다시 부르면 안 된다. `for_each_message`와 같다.
+
+### 바뀐 곳 (자주 도는 순)
+
+| 곳 | 언제 | 전 | 후 |
+| --- | --- | --- | --- |
+| `prior_recap_excluding`·`recap_since`·`recap` | 프롬프트 모드 턴마다(`headless` 두 곳), agy가 새 세션을 열 때, 폴백 턴, 멈춘 세션을 버릴 때, CLI를 바꾸거나 봇을 복제할 때 | 대화 통째 복사 1번, 건너뛸 id가 있거나 시각으로 거르면 거른 복사 1번 더. 내린 대화는 파일에서 읽은 `Vec` + 그 복사 | 올라 있으면 복사 없음. 잠금 아래 끝에서부터 예산(12,000자)이 닿는 데까지만 본다. 내린 대화는 줄을 하나씩 읽고 리캡이 닿을 수 있는 줄만 남긴다(`RecapTail`) |
+| 전체 저장(`write_rows`) | 처음 저장, 위쪽 줄이 바뀜(`rewrites_whole`), 줄이 줄어듦(빈 답 줄 지우기, 대기 줄 취소), 고정된 경로 | 줄 복사 + 파일 크기 `String` | 줄 복사 + 64 KB 버퍼 |
+| `pending_choices`·`close_pending_choices` | 사용자 중지(`close_stopped_cards`가 둘 다), `let_go_asks`, 채우기 신뢰·계정 카드, 서브 봇 `busy`(15초 티커가 할 일이 있을 때), 부팅의 `close_leftover_cards` | 올라 있으면 대화 통째 복사(중지 한 번에 두 번) | 열린 카드만, 닫기는 id만 |
+| 폴백 턴의 시작 시각(`earliest_ts`) | 폴백 턴마다 | 대화 통째 복사 | 시각만 |
+| `last_rows` | 서브 봇을 처음 볼 때(재시작 뒤 티커), `locate_file` | 내린 대화는 파일 전체 `Vec` | n줄짜리 고리 |
+| `any_row`(`said_since` 등) | compact 끝 확인 등 | 올라 있으면 복사 없음, 내린 대화는 `Vec` | 내린 대화는 한 줄씩, 하나도 남기지 않음 |
+| `copy_chat` | 봇 복제 | 내린 원본은 `Vec` + 거른 복사 | 내린 원본은 읽은 줄을 그대로 |
+| `messages()` | `Subscribe`·`Messages` 요청(창의 오류 복구, 보관 창) | 내린 대화는 `Vec` + 복사 | 내린 대화는 읽은 줄을 그대로 |
+| `park_agent` | 그룹 보관 | 대화 통째 복사 | 대기 줄만(`queued_rows`) |
+
+`find_last`·`last_reply_text`·`choice_by_id`는 그대로 `with_rows`다. 올라 있는 대화는 복사하지 않고, 내린 대화만 읽은 줄을 `Vec`에 모은다. 복사는 아니다.
+
+### 리캡
+
+- 규칙은 하나다. `recap_said`(누가, 무엇을, 살아 있는 시크릿을 가린 뒤)와 `recap_len`(문자 수)을 `recap_of`와 `RecapTail`이 함께 쓴다. `recap_of`는 최신부터 받는 반복자 위에서 전과 같은 일을 한다. `prior`(건너뛸 id가 없을 때)는 최신의 "말한 줄"(queued도 작업 줄도 아님)이 봇 것이 아니면 빼는 필터다. 전의 `prior_of`는 그 줄부터 끝까지 잘랐지만 그 뒤의 줄은 queued나 작업 줄이라 리캡이 어차피 건너뛴다.
+- 올라 있는 대화는 chats 잠금 아래서 거꾸로 돈다. 시크릿 가리기(`secrets::redact`)가 잠금 아래서 secrets 잠금을 잡는다(chats → secrets). secrets는 자기 잠금을 쥔 채 대화를 부르지 않는다(`secrets::end_turn`은 놓은 뒤 `scrub`을 부른다). 저장은 전부터 DISK → secrets 순이다.
+- 내린 대화의 `RecapTail`: 줄마다 길이를 재고 앞에서부터 버린다. 맨 앞 줄은 그 뒤 줄들(최신 한 줄은 빼고)의 길이 합이 예산을 넘으면 버린다. 길이는 0 이상이라 거꾸로 도는 리캡은 그 줄까지 가지 않는다. 최신 줄을 뺀 합으로 재는 것은 `prior`가 그 줄을 빼도 같게 하려는 것이다. 리캡이 건너뛰는 줄(queued, 작업 줄)은 담지 않고, 보일 글이 없는 줄은 최신일 때만 둔다(`prior`가 볼 수 있으니). 그래서 예산만큼의 줄과 두 줄만 남는다.
+
+### 전체 저장
+
+- `line_of(m, masking, line)`이 줄 하나를 만든다. 비밀 칸에 친 값을 지우고, 시크릿을 가릴 때는 `Value`로 거쳐 가린다. 전의 `stored_line`과 `stored_lines` 본문 그대로다. `put_rows`는 이 줄을 64 KB `BufWriter`로 임시 파일에 바로 쓴다. 줄 시작, 끝, `masked`는 전과 같다. 임시 파일, `.redo` 지우기, rename 순서도 같다.
+- 꼬리 저장은 줄을 `.redo`와 본 파일에 두 번 쓰므로 `stored_lines`가 전처럼 만든다(같은 `line_of`).
+- 줄 복사(`Save::Whole(list.clone())`)는 남는다. 쓰기를 chats 잠금 밖에서 하려고서다. 계획의 "끝 줄만 지운 저장은 자르기만 하는 꼬리 저장으로"는 `.redo` 규칙을 건드려서 이 변경에 넣지 않았다.
+
+### 정확한 자리
+
+다시 읽기는 `Parked.rows`만큼, 부팅이 기다리는 대화를 읽어 들일 때는 훑기의 줄 수만큼 줄 `Vec`과 `starts`를 미리 잡는다(5b, 4단계). 내린 대화의 `messages()`도 같은 수로 잡는다. 맵에 없는 키를 처음 읽거나 `.redo` 때문에 읽어 들이는 경우만 수를 모른다.
+
+### 측정
+
+`copies_bench`(release, `#[ignore]`)로 쟀다. 실제 홈의 `transcripts/`만 임시 폴더에 복사하고(파일 877개 175 MB), 가장 큰 파일(12.4 MB, 11,043줄)을 테스트 홈에 넣어 한 단계마다 새 프로세스로 돌렸다. 데몬의 요청으로는 이 길들(빈 답 줄 지우기 같은 전체 저장, 프롬프트 모드 턴, 열린 카드가 있는 중지)을 CLI 없이 부를 수 없어서 프로세스 안에서 쟀다. box-cards(aa6c8955)와 이 변경을 번갈아 두 번씩 돌렸다. "malloc 정점"은 단계 시작 때보다 늘어난 malloc in-use의 최댓값(250 µs마다 표본)이고, footprint 정점은 `proc_reset_footprint_interval` 뒤의 interval max다. 올라 있는 대화의 malloc in-use는 15.4 MB였다. 시스템 swap은 재기 전후 모두 10.4 GB를 쓰고 있었고 재는 동안 늘지 않았다.
+
+| 단계 | box-cards: 시간 / malloc 정점 / footprint 정점 | 이 변경 |
+| --- | --- | --- |
+| 전체 저장(올라 있음) | 25.6, 26.9 ms / +30.3, +30.3 MB / +29.9, +30.0 MB | 20.9, 15.8 ms / +14.6, +14.6 MB / +15.3, +14.9 MB |
+| 프롬프트 모드 리캡(올라 있음, 마지막 줄 건너뜀) | 11.0, 11.1 ms / +28.2, +28.4 MB / +30.9, +30.8 MB | 0.2, 0.1 ms / 0.0, 0.0 MB / 0.0, +0.1 MB |
+| `recap`(올라 있음) | 4.1, 4.1 ms / +14.0, +14.1 MB | 0.0, 0.0 ms / 0.0, 0.0 MB |
+| 프롬프트 모드 리캡(내림) | 59.8, 58.5 ms / +28.3, +28.7 MB / +30.7, +30.9 MB | 56.6, 62.6 ms / +0.2, +0.2 MB / +0.2, +0.5 MB |
+| `recap`(내림) | 56.2, 54.1 ms / +28.5, +28.1 MB | 55.0, 56.4 ms / +0.2, +0.2 MB |
+| 중지(열린 카드 하나, `pending_choices` + `close_pending_choices`) | 8.8, 8.2 ms / +13.9, +13.5 MB / +15.3, +15.3 MB | 0.2, 0.2 ms / 0.0, 0.0 MB / 0.0, 0.0 MB |
+
+- 전체 저장은 파일 크기 `String`(12.4 MB)이 빠져 정점이 절반이 됐다. 남은 +14.6 MB는 줄 복사다. 저장 뒤 footprint는 50~51 MB에서 36 MB다.
+- 올라 있는 대화의 리캡과 중지는 대화 크기와 상관없이 복사가 없다. 리캡 길이(11,977자, 11,850자)도 두 바이너리가 같다. 바이트가 같은지는 아래 테스트가 본다.
+- 내린 대화의 리캡은 줄을 모두 파싱하는 시간은 그대로이고, 대화 두 벌(`Vec`과 복사)이 0.2 MB로 줄었다.
+
+### 테스트
+
+- `a_recap_is_the_same_wherever_the_chat_is`: 만든 대화 60개(줄 종류 모두, 서브 에이전트 메모, 다른 봇의 말, 빈 글, 예산 근처와 넘는 글, 살아 있는 시크릿으로 길이가 바뀌는 글)에서 세 리캡을 턴이 묻는 세 방식(건너뛸 것 없음, 마지막 줄, 임의의 id와 시각)으로 부른다. 테스트에 남긴 옛 코드(`before`)의 바이트와 같은지 메모리, 내림, 맵에 없음 세 곳에서 본다. 내린 대화는 그대로 내려 있고 다시 읽기·통째 읽기 0번이다.
+- `a_recap_of_a_file_keeps_only_the_rows_it_can_reach`: 만든 대화 2,000개에서 `RecapTail`의 리캡이 옛 리캡과 같고(`prior` 둘 다), 남긴 줄이 예산/4 + 2를 넘지 않는다. 짧은 줄 10,000개에서 130줄 미만이다.
+- `the_reads_that_keep_little_give_what_the_whole_chat_gave`: `last_rows`(0, 1, 8, 전체, 넘침), `messages`, `any_row`, `earliest_ts`, `pending_choices`, `copy_chat`이 대화 전체로 계산한 값과 같다. 메모리, 내림, 맵에 없음 세 곳.
+- `a_read_that_fails_gives_no_rows_even_past_what_it_wanted`: 파일 중간에서 읽기가 실패하면(`read-fails`) 첫 줄을 찾은 `any_row`도 거짓, 나머지도 비었다.
+- `pending_choices_of_a_parked_chat_leaves_it_parked`, `a_read_in_takes_exactly_the_room_its_rows_need`(다시 읽기, 부팅의 읽어 들이기, 내린 대화의 `messages()` 모두 capacity = len).
+- `a_whole_save_streams_the_same_bytes`: 모든 줄 종류, 비밀 칸에 친 값, 살아 있는 시크릿, JSON이 이스케이프하는 글, 1 MiB가 넘는 줄로 가리기 꺼짐·켜짐·살아 있는 시크릿 세 경우에 파일 바이트, 줄 시작, 끝, `masked`가 옛 `stored_lines`와 같다. 꼬리 저장의 줄도 같고, 실제 대화의 전체 저장도 같은 바이트를 쓴다.
+
 ## 바뀐 줄부터 저장 (#580, main에 있음)
 
 내리기·다시 읽기는 #580의 저장 방식(지금 코드) 위에 선다.
@@ -389,7 +458,7 @@ struct Stamp { len: u64, mtime: SystemTime, ino: u64 } // Whole 저장은 rename
 ### `low`와 저장 두 가지
 
 - `Rows.low`는 마지막 저장 뒤 바뀐 가장 낮은 줄이다. `push`는 끝에, 고침은 그 줄에 걸린다. `flush_locked`만 `take_low`로 가져간다. `AgentChat.dirty`는 이벤트 쏘는 간격 조절용이고 저장 목록이 아니다.
-- **Whole**(`write_rows`): 임시 파일에 쓰고 rename한다. 새 inode이고 `.redo`를 지운다.
+- **Whole**(`write_rows`): 임시 파일에 한 줄씩(64 KB 버퍼) 쓰고 rename한다. 새 inode이고 `.redo`를 지운다. 5a-2 전에는 파일 전체를 `String` 하나로 만든 뒤 썼다.
 - **Tail**(`write_tail`): 줄 `low`부터 끝까지를 `<chat>.jsonl.redo`에 `"{at} {len}\n"` + 바이트로 쓰고 fsync한 뒤, 본 파일을 `set_len(at)`로 자르고 **제자리에** 쓰고, redo를 지운다. 락 밖으로 복사하는 것은 바뀐 줄뿐이다.
 - 저장은 언제나 DISK 아래다(`flush_locked`).
 
@@ -486,6 +555,8 @@ struct Stamp { len: u64, mtime: SystemTime, ino: u64 } // Whole 저장은 rename
 | 3 (끝, park-ticker) | 데몬 티커에서 60초마다 `park_idle(10분, daemon_may_park)`, 내림/올림 횟수 로그, `CREW_PARK_IDLE_SECS`, 메모리 측정을 PR 본문에. 2e에서 미룬 15번은 5b에 들어갔고, `fail_saves`를 무작위로 거는 스트레스 변형은 아직 없다 | 쉬는 대화가 내려감 |
 | 5b (끝, stream-read) | 줄 단위로 읽기: `row_of`·`RowStream`, `settle`이 연 파일을 돌려줌, 들여다보기는 경로를 고정하고 DISK 밖에서 읽음, 고정된 경로의 저장은 전체 저장, `archive_and_clear`는 새 파일, `recover_tail`은 파일을 통째로 읽지 않음, `read_stored` → `for_each_stored_line`. 4단계의 훑기가 같은 줄 세기를 쓰도록 먼저 넣었다 | 없음. 읽기마다 생기던 파일 크기 버퍼가 사라짐 |
 | 4 (끝, lazy-boot) | 게으른 부팅((b)안): 봇마다 파일을 한 번 한 줄씩 훑어(`scan`) 기다리는 것이 없으면 `Parked`를 바로 만든다. 기다리는 대화, 끝내지 못한 저장, 남은 `.redo`, 못 읽는 파일만 전처럼. `store::restore`/`restore_agent`, `SummaryFold`·`preview_from_end`를 `summarize`와 나눔, `queued_rows`, `pending_choices`의 짧은 길, 보관 그룹 복원, `ensure_loaded`도 같은 길 | 부팅 정점이 "전체"에서 "올라 있는 대화 + 훑는 파일의 줄 하나"로 |
+| 5a-1 (끝, #682) | `ChatMessage`의 `choice`·`secret`·`secret_event`를 `Box`로. 디스크와 전송 JSON은 바이트 단위로 같다 | 없음. 줄 하나가 1016 B → 136 B |
+| 5a-2 (끝, fewer-copies) | `store::with_rows_at`. 리캡, 열린 카드, 폴백 시작 시각, `last_rows`, `any_row`, `copy_chat`, `messages`, `park_agent`가 읽는 곳에서 필요한 것만 가져감. 전체 저장은 한 줄씩 | 없음. 프롬프트 모드 턴·중지·전체 저장의 대화 크기만 한 순간 할당이 사라짐 |
 | 5 (선택) | 3의 실측을 보고 올라 있는 대화의 추정 바이트(파일 × 2.5) 상한. 넘으면 `touched`가 가장 오래된 쉬는 대화부터 내림. 최근 10초 안에 읽힌 대화는 제외 | 최악의 경우에도 상한 |
 
 `park`는 데몬의 `park_agent`와 이름이 겹치지만 그대로 둔다. `transcript::park`는 대화 줄만 메모리에서 내리고 봇은 그대로 둔다. `park_agent`는 그룹을 보관할 때 봇을 데몬에서 내보내고 대화도 맵에서 지운다(`unload_agent`). 두 함수의 문서 주석에 차이를 적었다.
