@@ -10367,6 +10367,20 @@ html.kb-open {
     opacity: 1;
     pointer-events: auto;
   }
+  /* Under a finger the rail and its shade follow it, then slide on from there. */
+  .app.rail-dragging > aside,
+  .app.rail-dragging > .rail-scrim {
+    transition: none;
+  }
+  .app.rail-dragging > aside {
+    box-shadow: 0 0 40px rgba(0, 0, 0, 0.35);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .app > aside,
+    .rail-scrim {
+      transition: none;
+    }
+  }
   .app > aside .drag-top,
   .app > aside .rail-resize {
     display: none;

@@ -3,29 +3,36 @@ import {
   KEYBOARD_PX,
   REPLY_PX,
   SWIPE_MAX,
-  SWIPE_PX,
   isLongPress,
   keyboardOpen,
-  railSwipe,
+  railDragOpen,
+  railSettle,
+  dragAxis,
+  AXIS_PX,
+  FLING_PX_MS,
   swipeIntent,
   swipeOffset,
 } from "./mobile";
 
-describe("railSwipe", () => {
-  it("opens on a swipe right from the edge", () => {
-    expect(railSwipe("open", SWIPE_PX, 4)).toBe(true);
-    expect(railSwipe("open", SWIPE_PX - 1, 0)).toBe(false);
-    expect(railSwipe("open", -SWIPE_PX, 0)).toBe(false);
+describe("rail drag", () => {
+  it("picks a direction only once the finger has moved", () => {
+    expect(dragAxis(AXIS_PX - 2, 1)).toBeNull();
+    expect(dragAxis(30, 6)).toBe("x");
+    expect(dragAxis(6, 30)).toBe("y");
   });
 
-  it("closes on a swipe left on the rail", () => {
-    expect(railSwipe("close", -SWIPE_PX - 10, 8)).toBe(true);
-    expect(railSwipe("close", SWIPE_PX, 0)).toBe(false);
+  it("follows the finger from shut or from open", () => {
+    expect(railDragOpen("open", 150, 300)).toBe(0.5);
+    expect(railDragOpen("open", 900, 300)).toBe(1);
+    expect(railDragOpen("close", -75, 300)).toBe(0.75);
+    expect(railDragOpen("close", 40, 300)).toBe(1);
   });
 
-  it("leaves a scroll alone", () => {
-    expect(railSwipe("open", 80, 120)).toBe(false);
-    expect(railSwipe("close", -80, -90)).toBe(false);
+  it("finishes past half, or on a flick whichever way it went", () => {
+    expect(railSettle(0.6, 0)).toBe(true);
+    expect(railSettle(0.4, 0)).toBe(false);
+    expect(railSettle(0.2, FLING_PX_MS)).toBe(true);
+    expect(railSettle(0.9, -FLING_PX_MS)).toBe(false);
   });
 });
 

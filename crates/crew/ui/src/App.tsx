@@ -108,11 +108,10 @@ import {
 } from "./split";
 import { usePaneMessages } from "./usePaneMessages";
 import {
-  EDGE_PX,
   installLongPress,
   installSwipeReply,
   installTapActions,
-  railSwipe,
+  installRailDrag,
   useMobile,
   useTouch,
   watchViewport,
@@ -157,31 +156,17 @@ export function App() {
     if (!mobile) return;
     // The web page watches the viewport from main.tsx at any width.
     const unwatch = isWeb() ? () => {} : watchViewport();
-    // A swipe right from the left edge opens the rail; left on it shuts it.
-    let swipe: { kind: "open" | "close"; x: number; y: number } | null = null;
-    const onStart = (e: TouchEvent) => {
-      const t = e.touches[0];
-      swipe = null;
-      if (!t || e.touches.length !== 1) return;
-      const onRail = e.target instanceof Element && !!e.target.closest(".app > aside");
-      if (railOpenRef.current && onRail) swipe = { kind: "close", x: t.clientX, y: t.clientY };
-      else if (!railOpenRef.current && t.clientX <= EDGE_PX) swipe = { kind: "open", x: t.clientX, y: t.clientY };
-    };
-    const onEnd = (e: TouchEvent) => {
-      const t = e.changedTouches[0];
-      if (!swipe || !t) return;
-      if (railSwipe(swipe.kind, t.clientX - swipe.x, t.clientY - swipe.y)) {
-        setRailOpen(swipe.kind === "open");
-      }
-      swipe = null;
-    };
-    document.addEventListener("touchstart", onStart, { passive: true });
-    document.addEventListener("touchend", onEnd, { passive: true });
+    // A drag right from the left edge pulls the rail out under the finger;
+    // a drag left on it, or on its shade, pushes it back.
+    const undrag = installRailDrag({
+      app: () => document.querySelector<HTMLElement>(".app"),
+      isOpen: () => railOpenRef.current,
+      setOpen: setRailOpen,
+      covered: () => !!document.querySelector(".modal.open, .img-preview"),
+    });
     return () => {
       unwatch();
-      
-      document.removeEventListener("touchstart", onStart);
-      document.removeEventListener("touchend", onEnd);
+      undrag();
     };
   }, [mobile]);
   // On any touch screen, an unfolded phone or a tablet too: a held rail row
