@@ -145,7 +145,7 @@ import { MediaPreview, type Shot } from "./MediaPreview";
 import { MAX_PHOTOS, optionsHaveImages } from "../askImages";
 import { fileSrc } from "../transport";
 import { api } from "../api";
-import { isWeb } from "../web";
+import { isWeb, openInTab } from "../web";
 import { useStepHeight } from "../choiceHeight";
 import { WhoButton, WhoLabel } from "./WhoButton";
 import { STICK_PX, rebuiltTop, stickMove, type StickMove } from "../stick";
@@ -2966,7 +2966,7 @@ function QuestionCard({
   }
   function showFile(path: string) {
     if (openFile) openFile.open({ path });
-    else if (isWeb()) window.open(fileSrc(path), "_blank", "noopener");
+    else if (isWeb()) openInTab(fileSrc(path));
     else void api.openPath(path);
   }
   useEffect(() => {

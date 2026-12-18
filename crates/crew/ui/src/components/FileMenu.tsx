@@ -8,7 +8,7 @@ import { expandHome } from "../homeDir";
 import { useT } from "../LocaleContext";
 import { fileSrc } from "../transport";
 import { isCrewUpload } from "../uploadGone";
-import { isWeb } from "../web";
+import { isWeb, openInTab } from "../web";
 import { ContextMenu } from "./ContextMenu";
 import { copyText } from "./CopyButton";
 import { fileMedia, splitFilePath } from "./FileView";
@@ -151,7 +151,7 @@ export function FileMenu({
         : undefined,
       t,
       on: {
-        open: run(() => (shows ? openFile(menu.target) : void window.open(fileSrc(path), "_blank", "noopener"))),
+        open: run(() => (shows ? openFile(menu.target) : void openInTab(fileSrc(path)))),
         openWith: run(() => void api.openPath(path).catch(failed)),
         reveal: run(() => void api.revealPath(path).catch(failed)),
         copyPath: run(() => copy(path)),
