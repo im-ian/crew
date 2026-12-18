@@ -7,6 +7,7 @@ import { api } from "../api";
 import { useLocale } from "../LocaleContext";
 import type { AgentInfo, Group, SubCleanupView } from "../types";
 import { Select } from "./Select";
+import { SettingRow, SettingSwitch, SettingsGroup } from "./Field";
 
 /** How long a maker's sub bots may rest, in minutes. */
 export const IDLE_CHOICES = [10, 30, 60, 120];
@@ -67,11 +68,14 @@ export function SubCleanup({
   if (!wanted || !id) return null;
   if (loadError) {
     return (
-      <section className="sub-cleanup">
-        <div className="sub-cleanup-title">{t("subCleanup.title")}</div>
-        <p className="apply-note is-error" role="alert">
-          {t("subCleanup.loadFailed", { error: loadError })}
-        </p>
+      <section className="sub-cleanup" aria-label={t("subCleanup.title")}>
+        <SettingsGroup title={t("subCleanup.title")}>
+          <div className="set-row">
+            <p className="set-note is-error" role="alert">
+              {t("subCleanup.loadFailed", { error: loadError })}
+            </p>
+          </div>
+        </SettingsGroup>
       </section>
     );
   }
@@ -104,42 +108,39 @@ export function SubCleanup({
 
   return (
     <section className="sub-cleanup" aria-label={t("subCleanup.title")}>
-      <div className="sub-cleanup-title">{t("subCleanup.title")}</div>
-      <p className="apply-note sub-cleanup-intro">{t("subCleanup.intro")}</p>
-      <div className="sub-cleanup-switch-row">
-        <label className="sub-cleanup-switch-text" htmlFor={`sub-cleanup-archive-${id}`}>
-          <span>{t("subCleanup.archive")}</span>
-          <small>{t("subCleanup.archiveHint")}</small>
-        </label>
-        <input
+      <SettingsGroup title={t("subCleanup.title")} lede={t("subCleanup.intro")}>
+        <SettingSwitch
           id={`sub-cleanup-archive-${id}`}
-          type="checkbox"
-          role="switch"
-          className="switch"
+          label={t("subCleanup.archive")}
+          note={t("subCleanup.archiveHint")}
           checked={view.archive_on_remove}
           disabled={saving}
+          title={view.archive_on_remove ? t("common.on") : t("common.off")}
           onChange={(e) => save({ archiveOnRemove: e.target.checked })}
         />
-      </div>
-      <div className="field-block sub-cleanup-idle">
-        <label className="field" htmlFor={`sub-cleanup-idle-${id}`}>
-          {t("subCleanup.idle")}
-        </label>
-        <Select
-          id={`sub-cleanup-idle-${id}`}
-          value={String(view.idle_min)}
-          title={t("subCleanup.idle")}
-          disabled={saving}
-          options={idleChoices.map((n) => ({ value: String(n), label: minutes(n) }))}
-          onChange={(v) => save({ idleMin: Number(v) })}
-        />
-        <p className="field-hint">{t("subCleanup.idleHint")}</p>
-      </div>
-      {saveError ? (
-        <p className="apply-note is-error" role="alert">
-          {t("subCleanup.saveFailed", { error: saveError })}
-        </p>
-      ) : null}
+        <SettingRow
+          className="sub-cleanup-idle"
+          label={t("subCleanup.idle")}
+          htmlFor={`sub-cleanup-idle-${id}`}
+          note={t("subCleanup.idleHint")}
+          after={
+            saveError ? (
+              <p className="set-note is-error" role="alert">
+                {t("subCleanup.saveFailed", { error: saveError })}
+              </p>
+            ) : null
+          }
+        >
+          <Select
+            id={`sub-cleanup-idle-${id}`}
+            value={String(view.idle_min)}
+            title={t("subCleanup.idle")}
+            disabled={saving}
+            options={idleChoices.map((n) => ({ value: String(n), label: minutes(n) }))}
+            onChange={(v) => save({ idleMin: Number(v) })}
+          />
+        </SettingRow>
+      </SettingsGroup>
     </section>
   );
 }

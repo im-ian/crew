@@ -41,12 +41,13 @@ export function SwitchRow({ label, id, ...input }: SwitchRowProps) {
 /**
  * A box of related settings, like iOS Settings: its title above, its rows
  * inside with a thin line between them. A box of one row whose name says it
- * all goes without a title.
+ * all goes without a title. A `lede` says in a sentence what the box is for.
  */
-export function SettingsGroup({ title, children }: { title?: ReactNode; children: ReactNode }) {
+export function SettingsGroup({ title, lede, children }: { title?: ReactNode; lede?: ReactNode; children: ReactNode }) {
   return (
     <section className="set-group">
       {title ? <h5 className="set-group-title">{title}</h5> : null}
+      {lede ? <p className="set-group-lede">{lede}</p> : null}
       <div className="set-box">{children}</div>
     </section>
   );

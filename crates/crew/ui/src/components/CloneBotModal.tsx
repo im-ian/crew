@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { cloneDefaults, type ClonePick } from "../cloneParts";
 import { useT } from "../LocaleContext";
-import { Field } from "./Field";
+import { Field, SettingSwitch, SettingsGroup } from "./Field";
 import { Modal } from "./Modal";
 
 type Props = {
@@ -75,24 +75,23 @@ export function CloneBotModal({ open, sourceName, inGroup, carriesChat, onClose,
           />
         </Field>
       </div>
-      <p className="field-hint clone-settings">{t("cloneBot.settings")}</p>
       <div className="clone-parts">
-        {parts.map((part) =>
-          part.hidden ? null : (
-            <div key={part.key}>
-              <label className="toggle">
-                <input
-                  type="checkbox"
-                  checked={pick[part.key] && !part.disabled}
-                  disabled={part.disabled}
-                  onChange={(e) => setPick({ ...pick, [part.key]: e.target.checked })}
-                />
-                {part.label}
-              </label>
-              {part.hint ? <p className="field-hint clone-part-hint">{part.hint}</p> : null}
-            </div>
-          ),
-        )}
+        <SettingsGroup lede={t("cloneBot.settings")}>
+          {parts.map((part) =>
+            part.hidden ? null : (
+              <SettingSwitch
+                key={part.key}
+                id={`clone-part-${part.key}`}
+                label={part.label}
+                note={part.hint}
+                checked={pick[part.key] && !part.disabled}
+                disabled={part.disabled}
+                title={pick[part.key] && !part.disabled ? t("common.on") : t("common.off")}
+                onChange={(e) => setPick({ ...pick, [part.key]: e.target.checked })}
+              />
+            ),
+          )}
+        </SettingsGroup>
       </div>
       <div className="actions spread">
         <button type="button" className="ghost" onClick={onClose}>

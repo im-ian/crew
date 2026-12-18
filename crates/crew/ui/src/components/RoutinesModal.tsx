@@ -121,7 +121,7 @@ export function RoutinesModal({
           ) : (
             routines.map((r) => (
               <div
-                className={"routine" + (r.enabled === false ? " is-off" : "")}
+                className={"routine set-box" + (r.enabled === false ? " is-off" : "")}
                 key={r.id || r.name}
                 tabIndex={0}
                 title={t("routine.menuHint")}
@@ -132,39 +132,42 @@ export function RoutinesModal({
                   }
                 }}
               >
-                <div className="routine-text">
-                  <div className="routine-name">{r.name || r.id}</div>
-                  <div className="routine-meta">
-                    {formatSchedule(r.schedule || "", t)}
-                  </div>
-                  {r.last_skipped ? (
-                    <div className="routine-meta">{t("routine.lastSkipped")}</div>
-                  ) : null}
-                  {r.prompt ? (
-                    <div className="routine-prompt">{r.prompt}</div>
-                  ) : null}
-                  {onSkip ? (
-                    <div className="routine-skip">
-                      <SettingSwitch
-                        label={t("routine.skip")}
-                        note={t("routine.skipNote")}
-                        checked={r.skip_if_running === true}
-                        onChange={(e) => void onSkip(r, e.target.checked)}
+                {/* Its name and when it runs on the left, on or off at the end;
+                    what it asks under them. */}
+                <div className="set-row routine-head">
+                  <div className="set-head">
+                    <div className="set-name routine-text">
+                      <div className="routine-name">{r.name || r.id}</div>
+                      <div className="routine-meta">{formatSchedule(r.schedule || "", t)}</div>
+                      {r.last_skipped ? <div className="routine-meta">{t("routine.lastSkipped")}</div> : null}
+                    </div>
+                    <div className="set-ctl">
+                      {/* The state was a word in the meta line and a button that
+                          said the opposite; a switch is both. */}
+                      <input
+                        type="checkbox"
+                        role="switch"
+                        className="switch"
+                        checked={r.enabled !== false}
+                        aria-label={r.name || r.id}
+                        title={r.enabled === false ? t("common.off") : t("common.on")}
+                        onChange={() => void onToggle(r)}
                       />
                     </div>
-                  ) : null}
+                  </div>
+                  {r.prompt ? <p className="set-note routine-prompt">{r.prompt}</p> : null}
                 </div>
-                {/* The state was a word in the meta line and a button that
-                    said the opposite; a switch is both. */}
-                <input
-                  type="checkbox"
-                  role="switch"
-                  className="switch"
-                  checked={r.enabled !== false}
-                  aria-label={r.name || r.id}
-                  title={r.enabled === false ? t("common.off") : t("common.on")}
-                  onChange={() => void onToggle(r)}
-                />
+                {onSkip ? (
+                  <div className="routine-skip">
+                    <SettingSwitch
+                      label={t("routine.skip")}
+                      note={t("routine.skipNote")}
+                      checked={r.skip_if_running === true}
+                      title={r.skip_if_running ? t("common.on") : t("common.off")}
+                      onChange={(e) => void onSkip(r, e.target.checked)}
+                    />
+                  </div>
+                ) : null}
               </div>
             ))
           )}

@@ -18,7 +18,7 @@ import { TIERS, tierOf, type Template, type Tier } from "../templates";
 import { effortOnCli } from "../options";
 import type { AgentInfo, CliKind, Group } from "../types";
 import { FacePop } from "./FacePicker";
-import { Field } from "./Field";
+import { Field, SettingRow, SettingSwitch, SettingsGroup } from "./Field";
 import { Modal } from "./Modal";
 import { ModelPicker } from "./ModelPicker";
 import { Seg } from "./Seg";
@@ -326,13 +326,13 @@ export function TemplateEditModal({
                             onEffort={(effort) => setTpl(changeBot(tpl, at, { effort }))}
                           />
                         </Field>
-                        <Field label={t("templateEdit.tier")} hint={t("templateEdit.tierHint")}>
+                        <SettingRow label={t("templateEdit.tier")} note={t("templateEdit.tierHint")}>
                           <Seg
                             value={bot.tier}
                             options={tierOptions}
                             onChange={(tier) => setTpl(changeBot(tpl, at, { tier }))}
                           />
-                        </Field>
+                        </SettingRow>
                       </div>
                     ) : null}
                   </Fragment>
@@ -357,16 +357,16 @@ export function TemplateEditModal({
             onChange={(e) => setTpl({ ...tpl, memory: e.target.value })}
           />
         </Field>
-        <Field label={t("templateEdit.worktree")} hint={t("templateEdit.worktreeHint")}>
-          <Seg
-            value={tpl.worktree ? "on" : "off"}
-            options={[
-              { value: "on", label: t("templateEdit.on") },
-              { value: "off", label: t("templateEdit.off") },
-            ]}
-            onChange={(v) => setTpl({ ...tpl, worktree: v === "on" })}
+        <SettingsGroup>
+          <SettingSwitch
+            id="tpl-worktree"
+            label={t("templateEdit.worktree")}
+            note={t("templateEdit.worktreeHint")}
+            checked={tpl.worktree}
+            title={tpl.worktree ? t("common.on") : t("common.off")}
+            onChange={(e) => setTpl({ ...tpl, worktree: e.target.checked })}
           />
-        </Field>
+        </SettingsGroup>
         {problem === "botName" ? <p className="field-hint">{t("templateEdit.botNameNeeded")}</p> : null}
       </div>
       <div className="actions spread">

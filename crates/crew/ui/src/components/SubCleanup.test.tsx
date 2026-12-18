@@ -77,7 +77,7 @@ async function mount(agent: AgentInfo = lead, leads = true) {
 }
 
 const section = () => host!.querySelector(".sub-cleanup");
-const sw = () => host!.querySelector<HTMLInputElement>(".sub-cleanup-switch-row .switch")!;
+const sw = () => host!.querySelector<HTMLInputElement>(".sub-cleanup .is-switch .switch")!;
 const idle = () => host!.querySelector<HTMLSelectElement>(".sub-cleanup-idle select")!;
 
 beforeEach(() => {
@@ -100,8 +100,8 @@ describe("the sub bot clean-up", () => {
   it("shows a lead its clean-up, with what it means in whole sentences", async () => {
     await mount();
     expect(calls).toEqual([["get", "lead"]]);
-    expect(host!.querySelector(".sub-cleanup-title")?.textContent).toBe("서브 봇 정리");
-    expect(host!.querySelector(".sub-cleanup-intro")?.textContent).toBe(
+    expect(host!.querySelector(".sub-cleanup .set-group-title")?.textContent).toBe("서브 봇 정리");
+    expect(host!.querySelector(".sub-cleanup .set-group-lede")?.textContent).toBe(
       "이 봇은 그룹의 대표 봇이라 일이 몰리면 서브 봇을 만들 수 있어요. 만들 때마다 카드로 묻고, 다 쓴 서브 봇은 정리돼요.",
     );
     expect(sw().checked).toBe(true);
@@ -133,7 +133,7 @@ describe("the sub bot clean-up", () => {
     await mount();
     state.fail = "daemon is not running";
     await act(async () => sw().click());
-    expect(host!.querySelector(".apply-note.is-error")?.textContent).toBe(
+    expect(host!.querySelector(".sub-cleanup .set-note.is-error")?.textContent).toBe(
       "서브 봇 정리 설정을 저장하지 못했어요. 다시 해 주세요. (daemon is not running)",
     );
     expect(sw().checked).toBe(true);
@@ -142,7 +142,7 @@ describe("the sub bot clean-up", () => {
   it("says so when it cannot be read", async () => {
     state.view = Promise.reject(new Error("no daemon"));
     await mount();
-    expect(host!.querySelector(".apply-note.is-error")?.textContent).toBe(
+    expect(host!.querySelector(".sub-cleanup .set-note.is-error")?.textContent).toBe(
       "서브 봇 정리 설정을 불러오지 못했어요. 봇 설정을 다시 열어 주세요. (no daemon)",
     );
   });

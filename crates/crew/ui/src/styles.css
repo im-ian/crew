@@ -7525,42 +7525,8 @@ button.mention-chip:active {
   font-weight: calc(600 + var(--weight-shift, 0));
   box-shadow: var(--track-on-shadow);
 }
-/* 서브 봇 정리: under a lead's 정보 tab, how its sub bots are cleared away. */
-.sub-cleanup {
-  display: flex;
-  flex-direction: column;
-  margin-top: var(--space-24);
-  padding-top: var(--space-18);
-  border-top: 1px solid var(--line);
-}
-.sub-cleanup-title {
-  margin: 0 0 var(--space-6);
-  font-size: var(--text-md);
-  font-weight: calc(600 + var(--weight-shift, 0));
-  color: var(--ink);
-}
-.sub-cleanup .sub-cleanup-intro { margin: 0 0 var(--space-14); }
-.sub-cleanup-switch-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-12);
-}
-.sub-cleanup-switch-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  cursor: pointer;
-}
-.sub-cleanup-switch-text small {
-  color: var(--muted);
-  font-size: var(--text-sm);
-  line-height: 1.4;
-}
-.sub-cleanup-switch-row .switch { flex-shrink: 0; }
-.sub-cleanup .sub-cleanup-idle { margin-top: var(--space-16); }
-.sub-cleanup .apply-note.is-error { margin: var(--space-10) 0 0; }
+/* 서브 봇 정리: under a lead's 정보 tab, its own box after the bot's. */
+.sub-cleanup { margin-top: var(--space-22); }
 .sheet-body {
   flex: 1;
   min-height: 0;
@@ -7765,6 +7731,7 @@ button.mention-chip:active {
 }
 /* The card covers the field label but for its rounded corner. */
 .field-block:has(> .model-pick.open) > .field { visibility: hidden; }
+.set-row:has(> .set-ctl > .model-pick.open) > .set-head { visibility: hidden; }
 .model-pick-card {
   position: absolute;
   left: 0;
@@ -8136,6 +8103,13 @@ button.mention-chip:active {
   font-weight: calc(600 + var(--weight-shift, 0));
   color: var(--muted);
 }
+p.set-group-lede {
+  margin: calc(-1 * var(--space-4)) 0 var(--space-8);
+  padding: 0 var(--space-4);
+  font-size: var(--text-sm);
+  color: var(--muted);
+  line-height: 1.45;
+}
 .set-box {
   padding: 0 var(--space-14);
   background: color-mix(in srgb, var(--ink) 4%, transparent);
@@ -8188,7 +8162,7 @@ label.set-name { cursor: pointer; }
 .set-ctl .switch { flex: none; }
 /* A row of choices: cells as wide as the longest label, the row only as wide
    as its cells. Under the name it fills the line. */
-.settings-body .set-head .seg {
+.set-head .seg[data-cols] {
   display: grid;
   grid-template-columns: none;
   grid-auto-flow: column;
@@ -8514,24 +8488,16 @@ textarea.textin {
   flex-direction: column;
   gap: var(--space-8);
 }
-/* Only the switch is a control; run and delete live on right-click, so the
-   card itself is the target and shows focus like one. */
+/* A routine is a settings box of its own: its name and schedule with the
+   on/off switch at the end, then the skip switch. Run and delete live on
+   right-click, so the card itself is the target and shows focus like one. */
 .routine {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-12);
-  padding: var(--space-12) var(--space-14);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
   cursor: context-menu;
   outline: none;
 }
 .routine:hover { border-color: var(--field-hover); }
 .routine:focus-visible { border-color: var(--field-focus); }
-.routine-text {
-  flex: 1;
-  min-width: 0;
-}
+.routine-text { display: flex; flex-direction: column; gap: var(--space-2); }
 .routine-name {
   font-size: var(--text-lg);
   font-weight: calc(600 + var(--weight-shift, 0));
@@ -8541,24 +8507,15 @@ textarea.textin {
 .routine-meta {
   font-size: var(--text-sm);
   color: var(--muted);
-  margin-top: var(--space-2);
 }
-.routine-prompt {
-  margin-top: var(--space-6);
-  color: var(--muted);
-  font-size: var(--text-sm);
-  line-height: 1.45;
+.set-row p.routine-prompt {
+  margin-top: var(--space-2);
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   overflow: hidden;
   overflow-wrap: anywhere;
 }
-.routine-skip {
-  margin-top: var(--space-8);
-  border-top: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
-}
-.routine-skip .set-row { padding-bottom: 0; }
 .routine.is-off .routine-name,
 .routine.is-off .routine-meta,
 .routine.is-off .routine-prompt {
@@ -8858,10 +8815,7 @@ textarea.textin.skill-body {
 .toggle[hidden] { display: none; }
 .toggle input { accent-color: var(--btn-disabled-ink); }
 .toggle:has(input:disabled) { cursor: default; color: var(--muted); }
-.clone-settings { margin-top: var(--space-14); }
-.clone-parts { margin-bottom: var(--space-16); }
-.clone-parts .toggle { margin-top: var(--space-10); }
-.clone-part-hint { margin: var(--space-4) 0 0 calc(13px + var(--space-10)); }
+.clone-parts { margin: var(--space-16) 0; }
 .modal {
   position: fixed;
   inset: 0;
