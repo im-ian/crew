@@ -134,16 +134,15 @@ export function ChatHeader({
         ) : null}
         {status && status.tone !== "waiting" ? (
           status.tone === "covered" && covered ? (
-            // The bot's own AI, then the one answering for it, as their
-            // logos; the words under the pointer say why, and whether it is
-            // on an API key.
+            // The bot's own AI, then the one answering for it, as their logos
+            // alone; the sentence under the pointer and for screen readers
+            // says why, and whether it is on an API key.
             <span className="head-status is-covered" role="img" title={status.text} aria-label={status.text}>
               <span className="cover-route" aria-hidden>
                 <AiLogo cli={covered.from} />
                 <ArrowRight className="cover-arrow" size={12} strokeWidth={2.4} />
                 <AiLogo cli={covered.to} />
               </span>
-              <span className="head-status-text">{t("header.statusCovered")}</span>
             </span>
           ) : DOT_ONLY.has(status.tone) ? (
             // A one-word state is the dot alone: its color already says it,
