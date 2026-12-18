@@ -3647,6 +3647,35 @@ mod tests {
         });
     }
 
+    /// A tick that read a sub bot's line just before the user made it lead
+    /// tells its maker nothing: the warning is looked at again with nothing
+    /// else running.
+    #[cfg(unix)]
+    #[test]
+    fn a_tick_that_read_a_sub_bot_before_it_led_warns_no_one() {
+        paths::testing::with_home("mg-sub-lead-warn", || {
+            let ko = paths::locale() == "ko";
+            let (lead, kid) = (test_id("lead"), test_id("kid"));
+            fake_bot(&lead, "");
+            make_sub(&kid, &lead);
+            crate::groups::save(&[group("g1", &[&lead, &kid], Some(&lead))]).unwrap();
+            let warned = subs::warn_words(&kid, &sub_line(&kid), subs::Why::Idle, true, ko);
+            // The tick runs while the change about bots holds the lock.
+            let held = run_lock().lock().unwrap();
+            let tick = std::thread::spawn(|| subs::tick_at(now_ms_u64()));
+            std::thread::sleep(Duration::from_millis(500));
+            group_of_event(set_group_lead_locked("g1", Some(kid.clone()), None, None));
+            drop(held);
+            tick.join().unwrap();
+            assert!(perms::sub_of(&perms::load(), &kid).is_none());
+            assert!(!crate::transcript::messages(&lead).iter().any(|m| m.text == warned), "no warning");
+            assert!(subs::clears_at(&kid).is_none());
+            for id in [&lead, &kid] {
+                remove_agent(id).unwrap();
+            }
+        });
+    }
+
     /// A sub bot that leads a group only by a layout written another way
     /// (Crew was off, an older Crew, a window's save) is let go by the clean-up
     /// tick instead of being cleared away.

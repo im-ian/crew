@@ -302,8 +302,22 @@ pub(super) fn tick_at(now: u64) {
         match due_now {
             Due::Keep => {}
             Due::Warn { why, due_at } => {
+                // Told only if it is still this sub bot once nothing else
+                // runs: one kept, made lead or handed on since the look above
+                // is not. Written down before the lock goes, so a keep or a
+                // lead that comes next tells the maker it stays.
+                let _one = manage::run_lock().lock().unwrap_or_else(|e| e.into_inner());
+                let still = perms::sub_of(&perms::load(), &id)
+                    .is_some_and(|now| same_line(now, &sub))
+                    && !crate::groups::load().is_ok_and(|gs| perms::is_lead(&gs, &id));
+                if !still {
+                    continue;
+                }
                 warn_maker(&id, &sub, why);
                 track.warned = Some(Warned { due_at, at: now });
+                if let Ok(mut map) = tracks().lock() {
+                    map.insert(id.clone(), track);
+                }
             }
             Due::Remove(_) if now < track.retry_at => {}
             Due::Remove(why) => {
@@ -418,6 +432,12 @@ fn warn_maker(id: &str, sub: &Sub, why: Why) {
     }
 }
 
+/// The line a look read still says the same maker, rest and maker-gone.
+fn same_line(now: &Sub, read: &Sub) -> bool {
+    (now.made_by.as_str(), now.idle_min, now.maker_gone)
+        == (read.made_by.as_str(), read.idle_min, read.maker_gone)
+}
+
 /// Sub bot `id` goes now, when it is still not busy once nothing more can
 /// come to it, and, with `seen`, nothing came into its chat since then.
 /// `false`: it stays. `sub` is its line as the tick read it.
@@ -449,8 +469,7 @@ pub(super) fn retire(
     };
     // Its lead was handed on while this tick looked: the next tick judges it
     // by its new maker's rest.
-    let same = |s: &Sub| (s.made_by.as_str(), s.idle_min, s.maker_gone) == (now.made_by.as_str(), now.idle_min, now.maker_gone);
-    if sub.as_ref().is_some_and(|read| !same(read)) {
+    if sub.as_ref().is_some_and(|read| !same_line(read, now)) {
         unmark_and_pump(closing);
         return Ok(false);
     }
