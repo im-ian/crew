@@ -56,6 +56,7 @@ describe("the splash index.html draws", () => {
     boot({ theme: "light" });
     expect(document.documentElement.style.background).toMatch(/#ffffff|rgb\(255, 255, 255\)/);
     handle().done();
+    vi.advanceTimersByTime(1500);
     expect(splash()).toBeNull();
     expect(document.documentElement.style.background).toBe("");
     boot({ theme: "dark" });
@@ -68,31 +69,36 @@ describe("the splash index.html draws", () => {
     expect(document.documentElement.style.background).toBe("");
   });
 
-  it("never shows when loading is over within 0.15s", () => {
+  it("shows from the first frame, and a quick start still plays the whole motion before it leaves", () => {
     boot();
-    vi.advanceTimersByTime(100);
-    expect(has("shown")).toBe(false);
-    handle().done();
-    expect(splash()).toBeNull();
-    vi.advanceTimersByTime(1000);
-    expect(document.getElementById("splash")).toBeNull();
-  });
-
-  it("once shown stays at least 0.4s, then scatters out over 0.3s", () => {
-    boot();
-    vi.advanceTimersByTime(150);
     expect(has("shown")).toBe(true);
     handle().stage(1);
-    expect(has("gather")).toBe(true);
-    vi.advanceTimersByTime(50); // 0.2s in: loading is over
-    handle().done();
-    vi.advanceTimersByTime(340); // 0.39s on screen
+    handle().done(); // loading was over at once
+    // Faces fly in 0.6s + the last one's 0.24s wait, then the 0.32s blink: 1.16s.
+    vi.advanceTimersByTime(1150);
     expect(has("leaving")).toBe(false);
-    vi.advanceTimersByTime(20); // 0.41s
+    expect(splash()).not.toBeNull();
+    vi.advanceTimersByTime(20);
     expect(has("leaving")).toBe(true);
     expect(has("scatter")).toBe(true);
     vi.advanceTimersByTime(330);
     expect(splash()).toBeNull();
+  });
+
+  it("leaves right after the motion when loading ends later", () => {
+    boot();
+    handle().stage(1);
+    vi.advanceTimersByTime(2000);
+    handle().done();
+    vi.advanceTimersByTime(10);
+    expect(has("leaving")).toBe(true);
+    vi.advanceTimersByTime(330);
+    expect(splash()).toBeNull();
+  });
+
+  it("has a top strip that moves the window", () => {
+    boot();
+    expect(splash()!.querySelector(".splash-drag")!.hasAttribute("data-tauri-drag-region")).toBe(true);
   });
 
   it("says each step, in the app's language, and marks the steps behind", () => {
