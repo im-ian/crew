@@ -3205,6 +3205,79 @@ mod tests {
         st.links.remove(alias);
     }
 
+    /// Right after a boot, a representative whose chat the boot parked says
+    /// it is idle, from the summary the boot kept, and its chat stays parked.
+    /// One with a card open, read in at boot, says it is asking.
+    #[test]
+    fn presence_after_boot_reads_the_parked_summary() {
+        crate::paths::testing::with_home("presence-boot", || {
+            let at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let (rest, asks) = (format!("presencerest-{at}"), format!("presenceasks-{at}"));
+            let card = |q: &str| crate::choice::card_from_cli(q, &["A".into(), "B".into()], &[], None).unwrap();
+            crate::transcript::push_user(&rest, "user", "안녕");
+            let row = crate::transcript::attach_choice(&rest, None, card("끝난 질문?"));
+            let id = row.choice.as_ref().unwrap().id.clone();
+            crate::transcript::resolve_choice(&rest, &id, &[], &[], &[], true);
+            crate::transcript::push_user(&asks, "user", "물어봐");
+            crate::transcript::attach_choice(&asks, None, card("어느 쪽?"));
+            for key in [&rest, &asks] {
+                crate::transcript::cancel_expect(key);
+            }
+            crate::transcript::flush();
+            for key in [&rest, &asks] {
+                crate::transcript::forget_for_test(key);
+            }
+            assert_eq!(crate::transcript::restore_agent(&rest), crate::transcript::Restored::Parked);
+            assert_eq!(crate::transcript::restore_agent(&asks), crate::transcript::Restored::Loaded);
+
+            for (n, (bot, want)) in [(&rest, "idle"), (&asks, "asking")].into_iter().enumerate() {
+                let alias = format!("presboot{n}");
+                let mut rx = test_rep(&alias, bot);
+                on_welcome(&alias, &json!({ "members": [] }));
+                let frames: Vec<Value> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+                let said: Vec<&Value> = frames.iter().filter(|f| f["type"] == "presence").collect();
+                assert_eq!(said.len(), 1, "{bot}: {frames:?}");
+                assert_eq!(said[0]["status"], want, "{bot}");
+                drop_test_link(&alias);
+            }
+            assert!(crate::transcript::is_parked(&rest), "presence read the chat in");
+            assert_eq!(crate::transcript::reloads_of(&rest), 0);
+            for key in [&rest, &asks] {
+                crate::transcript::drop_agent(key);
+            }
+        });
+    }
+
+    /// A link that connects puts each member's chat in as a boot does: one
+    /// with nothing waiting in it is parked, never read in.
+    #[test]
+    fn a_member_chat_is_parked_when_its_link_connects() {
+        crate::paths::testing::with_home("member-park", || {
+            let at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let alias = format!("memberpark{at}");
+            let id = remote_id(&alias, "acc_member00001");
+            crate::transcript::push_user(&id, "user", "안녕");
+            crate::transcript::cancel_expect(&id);
+            let rows = crate::transcript::messages(&id).len();
+            crate::transcript::flush();
+            crate::transcript::forget_for_test(&id);
+
+            let _rx = test_link(&alias);
+            on_welcome(&alias, &json!({ "members": [{ "account": "acc_member00001", "name": "멤버" }] }));
+            assert!(crate::transcript::is_parked(&id), "the member's chat was read in");
+            assert_eq!(crate::transcript::reloads_of(&id), 0);
+            assert_eq!(crate::transcript::messages(&id).len(), rows);
+            drop_test_link(&alias);
+            crate::transcript::drop_agent(&id);
+        });
+    }
+
     /// A one-shot router on a local port: answers `hello`, then `signup`.
     async fn fake_router(signup_reply: Value) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
