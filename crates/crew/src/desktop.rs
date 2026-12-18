@@ -562,8 +562,25 @@ pub(crate) fn list_groups() -> Result<Vec<SidebarGroup>, String> {
     crate::groups::load().map_err(|e| e.to_string())
 }
 
+/// The window's whole layout. `base` is the layout the window last read or
+/// wrote: a bot the daemon placed since (`crew agent add --group`, `crew
+/// group join|leave`) and the window left where it was stays where the
+/// daemon put it, and the window takes it on its next read. A window that
+/// sends no `base` keeps only the daemon's new bots.
 #[tauri::command]
-pub(crate) fn set_groups(groups: Vec<SidebarGroup>) -> Result<(), String> {
+pub(crate) fn set_groups(groups: Vec<SidebarGroup>, base: Option<Vec<SidebarGroup>>) -> Result<(), String> {
+    let mut groups = groups;
+    let _one = crate::groups::hold_file();
+    let on_disk = crate::groups::load_from(&crate::paths::groups_path()).unwrap_or_default();
+    match base {
+        Some(base) => crate::groups::merge_window_layout(&mut groups, &base, &on_disk),
+        None => {
+            let bots: std::collections::HashSet<String> = crate::config::Config::load()
+                .map(|cfg| cfg.agents.into_iter().map(|a| a.id).collect())
+                .unwrap_or_default();
+            crate::groups::keep_members_put_elsewhere(&mut groups, &on_disk, |id| bots.contains(id));
+        }
+    }
     crate::groups::save(&groups).map_err(|e| e.to_string())
 }
 
@@ -847,6 +864,10 @@ pub(crate) fn add_agent(
         description,
         avatar_shape,
         avatar_color: color.and_then(empty_to_none),
+        // The window places its own bots in the layout it writes.
+        group: None,
+        sub: false,
+        task: None,
     }) {
         Ok(Event::Ok) | Ok(Event::Agents { .. }) => {}
         Ok(Event::Error { message }) => return Err(message),

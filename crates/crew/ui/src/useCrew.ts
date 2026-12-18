@@ -60,6 +60,7 @@ import { mergeAbove, mergeTail, pollStart, type PageWindow } from "./messagePage
 import { expectsAnswer, GROUPS_SYNC_MS, pollPace } from "./pollPace";
 import { usePageHidden } from "./usePageHidden";
 import {
+  adoptMovedBots,
   adoptNewGroups,
   archiveSummary,
   firstOpenAgent,
@@ -246,6 +247,12 @@ export function useCrew() {
   const groupsRef = useRef<RailLayout>({ groups, ungrouped, order });
   groupsRef.current = order ? { groups, ungrouped, order } : { groups, ungrouped };
   const groupsLoaded = useRef(false);
+  /** Layout writes started, and those not landed yet: a read of the file
+      taken across one of them is older than the window. */
+  const layoutWrites = useRef({ started: 0, open: 0 });
+  /** The layout as the window last read or wrote it: what its next write
+      changes, and so what it leaves to the daemon. */
+  const layoutBase = useRef<Group[] | null>(null);
   const focusedGroup = focusedGroupId(groups, pinnedGroup, selectedKind, selected);
   const focusedGroupRef = useRef(focusedGroup);
   focusedGroupRef.current = focusedGroup;
@@ -675,7 +682,19 @@ export function useCrew() {
     setGroups(layout.groups);
     setUngrouped(layout.ungrouped);
     setOrder(layout.order);
-    return api.setGroups(toPersist(layout)).catch((err) => showError(err));
+    const writes = layoutWrites.current;
+    writes.started += 1;
+    writes.open += 1;
+    const out = toPersist(layout);
+    return api
+      .setGroups(out, layoutBase.current)
+      .then(() => {
+        layoutBase.current = out;
+      })
+      .catch((err) => showError(err))
+      .finally(() => {
+        writes.open -= 1;
+      });
   }
 
   function createGroup(withItem?: { kind: Kind; id: string } | null) {
@@ -1906,6 +1925,7 @@ export function useCrew() {
       if (groupsLoaded.current) return;
       const next = normalizeGroups(raw);
       groupsLoaded.current = true;
+      layoutBase.current = toPersist(next);
       groupsRef.current = next;
       setGroups(next.groups);
       setUngrouped(next.ungrouped);
@@ -1957,10 +1977,19 @@ export function useCrew() {
     }
     async function refreshGroups() {
       if (!groupsLoaded.current) return;
+      const writes = layoutWrites.current;
+      if (writes.open > 0) return;
+      const started = writes.started;
       try {
         const raw = await api.listGroups();
         if (cancelled) return;
-        const next = adoptNewGroups(groupsRef.current, raw);
+        const added = adoptNewGroups(groupsRef.current, raw);
+        // Moves only from a file no write of this window crossed: one that
+        // did may be older than what the window shows.
+        const settled = writes.open === 0 && writes.started === started;
+        const known = new Set(localAgents(agentsRef.current).map((a) => a.id));
+        const moved = settled ? adoptMovedBots(added ?? groupsRef.current, raw, known) : null;
+        const next = moved ?? added;
         if (!next) return;
         persistLayout(next);
       } catch (err) {

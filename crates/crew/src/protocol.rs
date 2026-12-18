@@ -274,6 +274,17 @@ pub enum Request {
         avatar_shape: Option<AvatarShape>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         avatar_color: Option<String>,
+        /// The group it goes in: a group id, or `mine` for the calling
+        /// bot's own. A bot that names none makes it in its own group.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
+        /// A sub bot: the user makes it for the lead of `group`. A bot's
+        /// bot is always one, said or not.
+        #[serde(default, skip_serializing_if = "is_false")]
+        sub: bool,
+        /// The one line of work a sub bot is made for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<String>,
     },
     RemoveAgent {
         id: String,
@@ -296,6 +307,14 @@ pub enum Request {
         name: String,
         #[serde(default)]
         bots: Vec<String>,
+    },
+    /// `crew group join|leave`: `bot` goes into `group` (an id, or `mine`
+    /// for the calling bot's own), out of any other; `None` takes it out of
+    /// its group. Answered with `Group` for a join and `Ok` for a leave.
+    GroupMember {
+        bot: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
     },
     /// What `bot` may do to other bots now, its defaults worked out.
     /// Answered with `Perms`.
@@ -955,6 +974,9 @@ pub struct AgentInfo {
     /// is kept in the transcript.
     #[serde(default, skip_serializing_if = "is_false")]
     pub compacting: bool,
+    /// Another bot made it, for one job (`perms.json`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub: Option<crate::perms::Sub>,
 }
 
 /// A bot resting because its CLI used up its plan.

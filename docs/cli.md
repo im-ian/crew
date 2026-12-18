@@ -1,6 +1,6 @@
 # CLI
 
-CLI도 데스크톱과 같은 데몬, 같은 `agents.json`을 써요. 데몬이 꺼져 있어도 `agent` / `memory` / `routine`의 설정 변경은 파일에 바로 반영돼요. `group`은 데몬을 거치지 않고 `groups.json`에 바로 써요. 켜져 있는 창은 새 그룹을 다음 목록 갱신에서 가져와요. `tell`, `send`, `reset`, `routine run`처럼 살아 있는 세션이 필요한 명령은 데몬을 띄운 뒤에 실행해요.
+CLI도 데스크톱과 같은 데몬, 같은 `agents.json`을 써요. 데몬이 꺼져 있어도 `agent` / `memory` / `routine`의 설정 변경은 파일에 바로 반영돼요. `group add|join|leave`는 데몬이 떠 있으면 데몬이 `groups.json`에 쓰고, 꺼져 있으면 CLI가 바로 써요. 켜져 있는 창은 새 그룹과 옮겨진 봇을 다음 목록 갱신(2초)에서 가져와요. 그 사이 창이 배치를 저장해도, 창이 마지막으로 읽은 배치와 비교해서 창이 건드리지 않은 봇은 데몬이 둔 자리에 남아요. `groups.json`은 `groups.json.lock`으로 한 번에 하나씩만 고쳐요. `tell`, `send`, `reset`, `routine run`처럼 살아 있는 세션이 필요한 명령은 데몬을 띄운 뒤에 실행해요.
 
 봇 세션 안에서 `crew tell`을 실행하면 `CREW_AGENT_ID`가 보낸 사람이 돼요. `routine`은 봇 id를 생략하면 그 봇의 루틴을 가리켜요 (`crew routine edit 아침 …`). 루틴을 바꾸면 그 봇의 루틴이 다음 실행 시각과 함께 출력돼요. 에이전트 프로세스가 데몬을 새로 띄우지는 않아요.
 
@@ -11,7 +11,10 @@ crew daemon             # 백그라운드 서버만
 crew stop
 
 crew agent list
+crew agent list --json
 crew agent add review --cli claude --name "리뷰어"
+crew agent add --cli claude --name "API 조사" --group <그룹 id>
+crew agent add --cli claude --sub --name "API 조사" --task "결제 API 문서 정리" --group <그룹 id>
 crew agent add impl --cli grok --cwd ~/Projects/app
 crew agent add hack --cli codex
 crew agent set grok --name "그록봇 테스터"
@@ -26,6 +29,8 @@ crew agent add --headless --name "내 봇" --cmd my-ai --print
 crew group list
 crew group add --name "작업"
 crew group add --name "리뷰" --bot review --bot impl
+crew group join <그룹 id> review      # 다른 그룹에 있으면 옮겨요
+crew group leave review
 crew group memory show --group <그룹 id>
 crew group memory append 이 그룹은 develop 브랜치에서 일한다   # 봇 세션 안에선 그 봇의 그룹
 
@@ -73,11 +78,16 @@ crew reset grok --drop-routines
 
 ## `crew agent add`
 
-`--cli grok|claude|codex|agy|gemini|copilot|opencode` 또는 `--cmd …`가 필요해요. `--cmd`를 주면 `--cli`는 무시돼요. `--cmd`는 꼭 맨 끝에 두세요. 그 뒤에 오는 건 `--name` 같은 플래그까지 모두 명령의 인자로 들어가요. 모르는 명령을 대화로 쓰려면 `--headless`를 같이 주세요. 메시지는 그 명령의 마지막 인자로 붙어요. `--headless`가 없으면 모르는 명령은 터미널로 남아요. id를 생략하고 `--name`을 주면 id를 만들어서 `ok <id>`로 출력해요. id를 직접 주면 그 id를 그대로 써요. 작업 폴더를 생략하면 `/tmp/crew-demo/<id>`가 돼요.
+`--cli grok|claude|codex|agy|gemini|copilot|opencode` 또는 `--cmd …`가 필요해요. `--cmd`를 주면 `--cli`는 무시돼요. `--cmd`는 꼭 맨 끝에 두세요. 그 뒤에 오는 건 `--name` 같은 플래그까지 모두 명령의 인자로 들어가요. 모르는 명령을 대화로 쓰려면 `--headless`를 같이 주세요. 메시지는 그 명령의 마지막 인자로 붙어요. `--headless`가 없으면 모르는 명령은 터미널로 남아요. id를 생략하고 `--name`을 주면 id를 만들어서 `ok <id>`로 출력해요. id를 직접 주면 그 id를 그대로 써요. 작업 폴더를 생략하면 그룹에 넣을 때는 그 그룹의 폴더, 그룹에 폴더가 없거나 그룹 없이 만들면 `/tmp/crew-demo/<id>`가 돼요.
+
+- `--group <그룹 id>`는 만들면서 그 그룹에 넣어요. 사용자는 아무 그룹이나 넣을 수 있어요. 봇이 부르면 생략했을 때도 자기 그룹(`mine`)에 만들고, 다른 그룹에는 만들기 범위가 "모든 그룹"일 때만 만들어요. `mine`은 봇만 써요. 없는 그룹이나 보관한 그룹이면 이유와 할 일을 말하고 아무것도 만들지 않아요.
+- `--sub`은 서브 봇으로 만들어요. 봇이 만든 봇은 `--sub`이 없어도 늘 서브 봇이에요. 사용자가 쓰면 `--group` 그룹의 대표 봇이 만든 서브 봇이 되므로 대표 봇이 있는 그룹이 필요해요. `--task "<한 줄>"`은 그 서브 봇이 맡은 일이고 `--sub`과 함께 써요(봇은 생략해도 돼요). 서브 봇 기록은 데몬이 하므로 `--sub`은 데몬이 떠 있어야 해요.
+
+`crew agent list`는 열 순서(id, 이름, 상태, 모델, 노력, 폴더, 명령)가 그대로이고, 서브 봇은 이름 뒤에 `[서브]`(영어면 `[sub]`)가 붙어요. `--json`은 봇마다 `id`, `name`, `status`, `model`, `effort`, `cwd`, `cmd`, `sub`(`made_by`, `made_at`, `task`, `idle_min`), `group`을 담은 배열을 출력해요.
 
 ## `crew group`
 
-`crew group add --name`은 사이드바 그룹을 만들어요. `--bot <id>`를 반복하면 그 봇을 다른 그룹에서 빼 새 그룹에 넣어요. 없는 봇 id는 거절해요. 데몬이 떠 있으면 데몬이 만들어요(봇이 부르면 거절돼요). `crew group list`는 `id`, 이름, 봇 id를 탭으로 나눠 출력해요. `crew group memory show|set|append`는 `--group <id>`의 노트를 다뤄요. 생략하면 `CREW_AGENT_ID` 봇이 있는 그룹이에요.
+`crew group add --name`은 사이드바 그룹을 만들어요. `--bot <id>`를 반복하면 그 봇을 다른 그룹에서 빼 새 그룹에 넣어요. 없는 봇 id는 거절해요. 데몬이 떠 있으면 데몬이 만들어요(봇이 부르면 거절돼요). `crew group join <그룹 id> <봇 id>`는 이미 있는 봇을 그 그룹에 넣어요. 한 봇은 한 그룹에만 있어서 다른 그룹에 있던 봇은 옮겨지고, 그 그룹의 대표 봇이었다면 대표에서 내려와요. 넣는 그룹에 폴더가 있으면 그 폴더가 봇의 작업 폴더가 돼요(창에서 끌어 넣을 때와 같아요). `crew group leave <봇 id>`는 봇을 그룹에서 빼 그룹 없는 봇 맨 아래에 둬요. `crew group list`는 `id`, 이름, 봇 id를 탭으로 나눠 출력해요. `crew group memory show|set|append`는 `--group <id>`의 노트를 다뤄요. 생략하면 `CREW_AGENT_ID` 봇이 있는 그룹이에요.
 
 ## 봇이 봇을 만들고 고치고 지울 때
 
@@ -86,10 +96,15 @@ crew reset grok --drop-routines
 | 권한 | 일반 봇(기본) | 그룹의 대표 봇(기본) |
 | --- | --- | --- |
 | 봇 만들기(`agent add`, 자기 자신 `clone`) | 못 해요 | 카드로 물어요 · 자기 그룹 |
-| 봇 고치기(남의 `agent set`, 남의 `reset`, 그룹 보관·되살리기) | 못 해요 | 바로 해요 · 내가 만든 서브 봇 |
+| 봇 고치기(남의 `agent set`, 남의 `reset`, `group join`·`leave`, 그룹 보관·되살리기) | 못 해요 | 바로 해요 · 내가 만든 서브 봇 |
 | 봇 지우기(`agent remove`, 보관한 그룹 지우기) | 못 해요 | 바로 해요 · 내가 만든 서브 봇 |
 
 - 자기 프로필을 고치는 `crew agent set`(id 생략)과 자기 `reset`은 늘 돼요.
+- `crew group join|leave`는 봇을 고치는 일이에요. 자기 자신은 범위 안이지만 고치기 권한이 있어야 하고, 봇을 넣는 그룹은 자기 그룹이거나 고치기 범위가 "모든 봇"이어야 해요. 그룹의 대표 봇은 스스로 그룹을 떠날 수 없어요. 서브 봇을 폴더가 있는 그룹에 넣을 때 그 폴더도 만든 봇의 폴더 범위 안이어야 해요.
+- 라우터 대표 봇은 봇이 다른 그룹으로 옮길 수 없고, 대표 봇이 있는 그룹에는 다른 그룹의 봇이 봇을 넣거나 만들 수 없어요(다른 PC가 그 그룹 봇에게 일을 맡기기 때문이에요).
+- 서브 봇의 일(`--task`)은 한 줄로 바꾸고 120자까지만 남겨요.
+- 데몬이 꺼져 있으면 봇의 `crew group join|leave`와 `crew agent add --group|--sub`은 거절돼요. Crew가 다시 뜬 뒤에 하세요.
+- 봇이 만든 봇은 `--group`으로 정한 그룹(생략하면 자기 그룹)에 들어가고, 자기 복제본은 자기 그룹에 들어가요. 서브 봇 수의 그룹 상한은 들어갈 그룹으로 세요.
 - 봇이 만든 봇은 그 봇의 서브 봇이에요. 권한 없이 태어나고, 봇을 만들거나 루틴을 더할 수 없어요.
 - 봇이 만들 때는 `--cli`로 AI 종류만 골라요(`--cmd`·`--headless`는 거절). 모델은 만든 봇과 같거나 기본, 노력은 만든 봇 이하이거나 기본, 폴더는 만든 봇의 폴더·그룹 폴더 안이에요. 서브 봇을 고칠 때도 같고, 서브 봇의 폴더를 비울 수는 없어요. 복제는 자기 자신만 되고, 명령은 그 AI의 기본으로 다시 만들고 루틴은 가져가지 않아요.
 - 서브 봇은 만든 봇당 3개, 그룹당 8개까지이고, 한 봇은 1분에 하나만 만들어요. 실행 직전에 다시 세요. 이미 있는 봇이나 보관한 그룹의 봇과 같은 id로는 만들 수 없어요. `perms.json`을 읽을 수 없으면 봇은 아무 봇도 만들지 못해요.

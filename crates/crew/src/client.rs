@@ -102,6 +102,7 @@ fn answer_timeout(req: &Request) -> Option<Duration> {
         | Request::Mobile { .. }
         | Request::GroupArchive { .. }
         | Request::GroupAdd { .. }
+        | Request::GroupMember { .. }
         | Request::GetPerms { .. }
         | Request::SetPerms { .. }
         | Request::Shutdown => Some(ANSWER_TIMEOUT),
@@ -331,6 +332,7 @@ fn answers(req: &Request, ev: &Event) -> bool {
         Request::Mobile { .. } => matches!(ev, Event::Mobile { .. }),
         Request::GroupArchive { .. } => matches!(ev, Event::GroupArchive { .. }),
         Request::GroupAdd { .. } => matches!(ev, Event::Group { .. }),
+        Request::GroupMember { .. } => matches!(ev, Event::Group { .. } | Event::Ok),
         Request::GetPerms { .. } | Request::SetPerms { .. } => matches!(ev, Event::Perms { .. }),
         Request::TeamMemoryAppend { .. } | Request::TeamMemorySet { .. } => {
             matches!(ev, Event::Ok | Event::TeamMemoryConflict)
@@ -787,6 +789,58 @@ fn cleanup() {
     paths::remove_daemon_version();
 }
 
+/// A bot's name as `crew agent list` shows it: a sub bot's says so after
+/// it, so the columns a bot reads by place stay where they are.
+pub fn listed_name(name: &str, sub: bool, lang: &str) -> String {
+    match (sub, lang == "en") {
+        (false, _) => name.to_string(),
+        (true, true) => format!("{name} [sub]"),
+        (true, false) => format!("{name} [서브]"),
+    }
+}
+
+/// One row of `crew agent list`: id, name, status, model, effort, folder,
+/// command. Bots read it by place, so a new fact never gets a column.
+pub fn agent_line(a: &crate::protocol::AgentInfo, lang: &str) -> String {
+    let model = a.model.as_deref().unwrap_or("-");
+    let effort = a.effort.map(|e| e.as_str().to_string()).unwrap_or_else(|| "-".into());
+    format!(
+        "{:<12} {:<12} {:<8} {:<16} {:<8} {}  {}",
+        a.id,
+        listed_name(&a.name, a.sub.is_some(), lang),
+        a.status.label(lang),
+        model,
+        effort,
+        a.cwd,
+        a.cmd.join(" ")
+    )
+}
+
+/// `crew agent list --json`: one object per bot, its group from the layout
+/// file. `status` is the daemon's word for it, or `off` with no daemon.
+pub fn agents_json(
+    agents: &[crate::protocol::AgentInfo],
+    groups: &[crate::groups::SidebarGroup],
+) -> serde_json::Value {
+    let rows: Vec<serde_json::Value> = agents
+        .iter()
+        .map(|a| {
+            serde_json::json!({
+                "id": a.id,
+                "name": a.name,
+                "status": a.status,
+                "model": a.model,
+                "effort": a.effort.map(|e| e.as_str()),
+                "cwd": a.cwd,
+                "cmd": a.cmd,
+                "sub": a.sub,
+                "group": crate::groups::group_of(groups, &a.id).map(|g| g.id.clone()),
+            })
+        })
+        .collect();
+    serde_json::Value::Array(rows)
+}
+
 pub fn print_event(ev: Event) -> anyhow::Result<()> {
     match ev {
         Event::Agents { agents, .. } => {
@@ -795,21 +849,7 @@ pub fn print_event(ev: Event) -> anyhow::Result<()> {
                 println!("(no agents)");
             }
             for a in agents {
-                let model = a.model.as_deref().unwrap_or("-");
-                let effort = a
-                    .effort
-                    .map(|e| e.as_str().to_string())
-                    .unwrap_or_else(|| "-".into());
-                println!(
-                    "{:<12} {:<12} {:<8} {:<16} {:<8} {}  {}",
-                    a.id,
-                    a.name,
-                    a.status.label(&lang),
-                    model,
-                    effort,
-                    a.cwd,
-                    a.cmd.join(" ")
-                );
+                println!("{}", agent_line(&a, &lang));
             }
         }
         Event::Reset {
@@ -1497,5 +1537,51 @@ mod tests {
         // A host with no routines still resolves; it just prints nothing.
         assert!(routine_rows(&hosts(), Some("gamma"), 0).unwrap().is_empty());
         assert!(routine_rows(&hosts(), Some("nope"), 0).is_err());
+    }
+
+    /// `crew agent list` keeps its columns where bots read them: a sub bot
+    /// says so after its name, and `--json` has the rest.
+    #[test]
+    fn the_agent_list_marks_a_sub_bot_without_a_new_column() {
+        let mut a: crate::protocol::AgentInfo = serde_json::from_value(serde_json::json!({
+            "id": "kid", "name": "API 조사", "status": "idle", "cmd": ["claude", "--x"], "cwd": "/w",
+            "model": "sonnet", "effort": "low",
+        }))
+        .unwrap();
+        let plain = agent_line(&a, "ko");
+        a.sub = Some(crate::perms::Sub { task: Some("문서 조사".into()), ..crate::perms::Sub::new("lead", 5) });
+        let sub = agent_line(&a, "ko");
+        assert!(sub.starts_with("kid          API 조사 [서브] "), "{sub}");
+        assert!(agent_line(&a, "en").contains("API 조사 [sub] "));
+        // The same columns in the same order after the name.
+        let after = |line: &str, name: &str| line.split_once(name).unwrap().1.split_whitespace().map(String::from).collect::<Vec<_>>();
+        assert_eq!(after(&plain, "API 조사"), after(&sub, "[서브]"));
+        assert_eq!(after(&sub, "[서브]").last().map(String::as_str), Some("--x"), "the command stays last");
+
+        let groups = vec![crate::groups::SidebarGroup {
+            id: "g1".into(),
+            name: "g1".into(),
+            collapsed: false,
+            items: vec!["agent:kid".into()],
+            path: None,
+            lead: None,
+            worktree: crate::groups::WorktreeChoice::On,
+        }];
+        let json = agents_json(std::slice::from_ref(&a), &groups);
+        let row = &json[0];
+        assert_eq!(row["id"], "kid");
+        assert_eq!(row["name"], "API 조사", "the name as it is, no mark");
+        assert_eq!(row["status"], "idle");
+        assert_eq!(row["effort"], "low");
+        assert_eq!(row["group"], "g1");
+        assert_eq!(row["sub"]["made_by"], "lead");
+        assert_eq!(row["sub"]["task"], "문서 조사");
+        assert_eq!(row["sub"]["idle_min"], 30);
+        assert_eq!(agents_json(&[a], &[])[0]["group"], serde_json::Value::Null);
+        // An old daemon's list has no sub: read as none.
+        let old: crate::protocol::AgentInfo =
+            serde_json::from_value(serde_json::json!({"id": "x", "name": "x", "status": "idle", "cmd": [], "cwd": ""}))
+                .unwrap();
+        assert!(old.sub.is_none());
     }
 }

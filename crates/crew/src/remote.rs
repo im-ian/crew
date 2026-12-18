@@ -2552,6 +2552,7 @@ pub fn agent_infos() -> Vec<AgentInfo> {
                 held: Vec::new(),
                 task: None,
                 compacting: false,
+                sub: None,
             });
         }
     }

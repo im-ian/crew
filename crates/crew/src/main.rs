@@ -460,7 +460,11 @@ enum TeamMemoryCmd {
 
 #[derive(Subcommand)]
 enum AgentCmd {
-    List,
+    List {
+        /// One JSON array: id, name, status, model, effort, cwd, cmd, sub, group.
+        #[arg(long)]
+        json: bool,
+    },
     Add {
         /// Agent id. Leave this out with `--name` and Crew mints one.
         #[arg(value_name = "ID")]
@@ -486,6 +490,17 @@ enum AgentCmd {
         /// Without this, a command Crew does not know stays a terminal.
         #[arg(long)]
         headless: bool,
+        /// Group id to put it in, from `crew group list`; `mine` is the calling
+        /// bot's own. A bot that leaves this out makes it in its own group.
+        #[arg(long)]
+        group: Option<String>,
+        /// A sub bot, made for one job. A bot's bot is always one. The user
+        /// makes one for the lead of --group.
+        #[arg(long)]
+        sub: bool,
+        /// The one line of work the sub bot is for.
+        #[arg(long)]
+        task: Option<String>,
     },
     Remove {
         id: String,
@@ -550,6 +565,18 @@ enum GroupCmd {
         /// Bot id to put in the new group. Repeat for more than one.
         #[arg(long = "bot")]
         bots: Vec<String>,
+    },
+    /// Put a bot in a group, taking it out of the one it was in.
+    Join {
+        /// Group id, from `crew group list`; `mine` is the calling bot's own.
+        group: String,
+        /// Bot id.
+        bot: String,
+    },
+    /// Take a bot out of its group.
+    Leave {
+        /// Bot id.
+        bot: String,
     },
     /// Put a group away with its bots. Chats and memory are kept.
     #[command(hide = true)]
@@ -787,19 +814,55 @@ fn run() -> anyhow::Result<()> {
                 ev => client::print_event(ev),
             }
         }
-        Some(Cmd::Agent(AgentCmd::List)) => {
+        Some(Cmd::Agent(AgentCmd::List { json })) => {
             if paths::is_socket_live() {
-                client::print_event(client::rpc(Request::List)?)
+                let ev = client::rpc(Request::List)?;
+                match ev {
+                    Event::Agents { agents } if json => {
+                        let groups = groups::load().unwrap_or_default();
+                        println!("{}", client::agents_json(&agents, &groups));
+                        Ok(())
+                    }
+                    ev => client::print_event(ev),
+                }
             } else {
                 let cfg = Config::load()?;
+                let book = crate::perms::load();
+                if json {
+                    let groups = groups::load().unwrap_or_default();
+                    let rows: Vec<serde_json::Value> = cfg
+                        .agents
+                        .iter()
+                        .map(|a| {
+                            serde_json::json!({
+                                "id": a.id,
+                                "name": a.display_name(),
+                                "status": "off",
+                                "model": a.model,
+                                "effort": a.effort.map(|e| e.as_str()),
+                                "cwd": Config::default_cwd(a).display().to_string(),
+                                "cmd": a.cmd,
+                                "sub": crate::perms::sub_of(&book, &a.id),
+                                "group": groups::group_of(&groups, &a.id).map(|g| g.id.clone()),
+                            })
+                        })
+                        .collect();
+                    println!("{}", serde_json::Value::Array(rows));
+                    return Ok(());
+                }
                 if cfg.agents.is_empty() {
                     println!("(no agents)");
                 }
+                let lang = paths::locale();
                 for a in cfg.agents {
                     println!(
                         "{}\t{}\toff\t{}\t{}\t{}\t{}",
                         a.id,
-                        a.display_name(),
+                        client::listed_name(
+                            a.display_name(),
+                            crate::perms::sub_of(&book, &a.id).is_some(),
+                            &lang
+                        ),
                         a.model.as_deref().unwrap_or("-"),
                         a.effort.map(|e| e.as_str()).unwrap_or("-"),
                         Config::default_cwd(&a).display(),
@@ -818,6 +881,9 @@ fn run() -> anyhow::Result<()> {
             effort,
             cli,
             headless,
+            group,
+            sub,
+            task,
         })) => {
             // A typed command is its own AI; only `--cli` can be the default's.
             let (model, effort) = if cmd.is_empty() {
@@ -855,14 +921,35 @@ fn run() -> anyhow::Result<()> {
                 }
             };
             let name = name_given.unwrap_or_else(|| id.clone());
-            let cwd = Some(
-                cwd.filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| config::default_add_cwd(&id)),
-            );
+            let live = paths::is_socket_live();
+            let group = group.and_then(|g| empty_to_none(g.trim().to_string()));
+            // With none given, the daemon picks it: the group's folder when
+            // the bot goes in a group that has one, else the demo folder.
+            // With no daemon, the same is worked out here.
+            let cwd = cwd.filter(|s| !s.trim().is_empty());
+            let cwd = if live {
+                cwd
+            } else {
+                let group_folder = group.as_deref().and_then(|g| {
+                    groups::load()
+                        .ok()?
+                        .into_iter()
+                        .find(|x| x.id == g)?
+                        .path
+                        .filter(|p| !p.trim().is_empty())
+                });
+                Some(cwd.or(group_folder).unwrap_or_else(|| config::default_add_cwd(&id)))
+            };
+            if !live && (group.is_some() || sub) && session_agent_id().is_some() {
+                anyhow::bail!(
+                    "Crew is not running, so a bot cannot make bots now. Wait for Crew to start again, then run this again."
+                );
+            }
             if let Some(ref cwd) = cwd {
                 paths::create_cwd(&paths::expand_tilde(cwd))?;
             }
-            if paths::is_socket_live() {
+            let task = task.and_then(|t| empty_to_none(t.trim().to_string()));
+            if live {
                 match client::rpc(Request::AddAgent {
                     id: id.clone(),
                     name,
@@ -876,6 +963,9 @@ fn run() -> anyhow::Result<()> {
                     description: None,
                     avatar_shape: None,
                     avatar_color: None,
+                    group,
+                    sub,
+                    task,
                 })? {
                     Event::Error { message } => anyhow::bail!("{message}"),
                     Event::Ok => {
@@ -885,6 +975,22 @@ fn run() -> anyhow::Result<()> {
                     ev => client::print_event(ev),
                 }
             } else {
+                if sub || task.is_some() {
+                    anyhow::bail!(
+                        "A sub bot is made by Crew while it runs, and it is not running. Start it with crew daemon, then run this again."
+                    );
+                }
+                if group.as_deref() == Some("mine") {
+                    anyhow::bail!("--group mine is the calling bot's group, and only a bot can use it. Pass a group id from crew group list.");
+                }
+                if let Some(g) = &group {
+                    if !groups::load()?
+                        .iter()
+                        .any(|x| x.id == *g && x.id != groups::UNGROUPED_ID)
+                    {
+                        anyhow::bail!("There is no group {g}. Check the id with crew group list.");
+                    }
+                }
                 let mut cfg = Config::load()?;
                 if cfg.agents.iter().any(|a| a.id == id) {
                     anyhow::bail!("agent {id} already exists");
@@ -896,6 +1002,9 @@ fn run() -> anyhow::Result<()> {
                 cfg.agents.push(agent);
                 cfg.save()?;
                 write_roster(&cfg.agents)?;
+                if let Some(g) = &group {
+                    groups::update(|gs| groups::move_member(gs, &id, Some(g)))?;
+                }
                 println!("ok {id}");
                 Ok(())
             }
@@ -1055,6 +1164,8 @@ fn run() -> anyhow::Result<()> {
         }
         Some(Cmd::Group(GroupCmd::List)) => list_groups_cmd(),
         Some(Cmd::Group(GroupCmd::Add { name, bots })) => add_group_cmd(name, bots),
+        Some(Cmd::Group(GroupCmd::Join { group, bot })) => group_member_cmd(bot, Some(group)),
+        Some(Cmd::Group(GroupCmd::Leave { bot })) => group_member_cmd(bot, None),
         Some(Cmd::Group(GroupCmd::Archive { id, stop })) => group_archive_cmd("archive", id, stop),
         Some(Cmd::Group(GroupCmd::Restore { id })) => group_archive_cmd("restore", id, false),
         Some(Cmd::Group(GroupCmd::Memory { group, cmd })) => group_memory_cmd(group, cmd),
@@ -2493,19 +2604,82 @@ fn add_group_cmd(name: String, bots: Vec<String>) -> anyhow::Result<()> {
             anyhow::bail!("unknown bot {id}");
         }
     }
-    let mut groups = groups::load()?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    let created = groups::add_group(&mut groups, name, &ids, now)?;
-    groups::save(&groups)?;
+    let created = groups::update(|groups| groups::add_group(groups, name, &ids, now))?;
     println!(
         "ok {}\t{}\t{}",
         created.id,
         created.name,
         bot_ids(&created.items)
     );
+    Ok(())
+}
+
+/// `crew group join|leave`: the daemon moves the bot, so a bot's call is
+/// checked as any other request about bots is. With no daemon, it is written
+/// here.
+fn group_member_cmd(bot: String, group: Option<String>) -> anyhow::Result<()> {
+    let bot = bot.trim().to_string();
+    if bot.is_empty() {
+        anyhow::bail!("The bot id is empty. Pass one from crew agent list.");
+    }
+    let group = group.map(|g| g.trim().to_string());
+    if group.as_deref() == Some("") {
+        anyhow::bail!("The group id is empty. Pass one from crew group list.");
+    }
+    if paths::is_socket_live() {
+        return match client::rpc(Request::GroupMember {
+            bot: bot.clone(),
+            group,
+        })? {
+            ev @ Event::Group { .. } => client::print_event(ev),
+            Event::Ok => {
+                println!("ok {bot}");
+                Ok(())
+            }
+            Event::Error { message } => anyhow::bail!(message),
+            ev @ Event::Pending { .. } => client::print_event(ev),
+            _ => anyhow::bail!("unexpected daemon response"),
+        };
+    }
+    group_member_offline(&bot, group, session_agent_id().is_some())
+}
+
+/// `crew group join|leave` with no daemon. `as_bot`: a bot runs it, and a
+/// bot's move is the daemon's to check, so it waits for one.
+fn group_member_offline(bot: &str, group: Option<String>, as_bot: bool) -> anyhow::Result<()> {
+    let bot = bot.to_string();
+    if as_bot {
+        anyhow::bail!("Crew is not running, so a bot cannot move bots now. Wait for Crew to start again, then run this again.");
+    }
+    if group.as_deref() == Some("mine") {
+        anyhow::bail!("mine is the calling bot's group, and only a bot can use it. Pass a group id from crew group list.");
+    }
+    let cfg = Config::load()?;
+    if !cfg.agents.iter().any(|a| a.id == bot) {
+        anyhow::bail!("There is no bot {bot}. Check the id with crew agent list.");
+    }
+    let now = groups::update(|gs| {
+        if let Some(g) = &group {
+            if !gs
+                .iter()
+                .any(|x| x.id == *g && x.id != groups::UNGROUPED_ID)
+            {
+                anyhow::bail!("There is no group {g}. Check the id with crew group list.");
+            }
+        }
+        groups::move_member(gs, &bot, group.as_deref())?;
+        Ok(group
+            .as_ref()
+            .and_then(|g| gs.iter().find(|x| x.id == *g).cloned()))
+    })?;
+    match now {
+        Some(g) => println!("ok {}\t{}\t{}", g.id, g.name, bot_ids(&g.items)),
+        None => println!("ok {bot}"),
+    }
     Ok(())
 }
 
@@ -3218,6 +3392,42 @@ mod tests {
     }
 
     #[test]
+    fn agent_add_takes_a_group_and_a_sub_bot_job() {
+        match parse_ok(&[
+            "crew", "agent", "add", "--sub", "--name", "API 조사", "--task", "문서 읽기", "--group", "mine", "--cli",
+            "claude",
+        ])
+        .cmd
+        {
+            Some(Cmd::Agent(AgentCmd::Add { group, sub, task, .. })) => {
+                assert_eq!(group.as_deref(), Some("mine"));
+                assert!(sub);
+                assert_eq!(task.as_deref(), Some("문서 읽기"));
+            }
+            _ => panic!("expected agent add"),
+        }
+        match parse_ok(&["crew", "agent", "add", "x", "--cli", "grok"]).cmd {
+            Some(Cmd::Agent(AgentCmd::Add { group, sub, task, .. })) => {
+                assert!(group.is_none() && !sub && task.is_none());
+            }
+            _ => panic!("expected agent add"),
+        }
+        assert!(matches!(parse_ok(&["crew", "agent", "list"]).cmd, Some(Cmd::Agent(AgentCmd::List { json: false }))));
+        assert!(matches!(
+            parse_ok(&["crew", "agent", "list", "--json"]).cmd,
+            Some(Cmd::Agent(AgentCmd::List { json: true }))
+        ));
+        match parse_ok(&["crew", "group", "join", "g1", "kid"]).cmd {
+            Some(Cmd::Group(GroupCmd::Join { group, bot })) => assert_eq!((group.as_str(), bot.as_str()), ("g1", "kid")),
+            _ => panic!("expected group join"),
+        }
+        match parse_ok(&["crew", "group", "leave", "kid"]).cmd {
+            Some(Cmd::Group(GroupCmd::Leave { bot })) => assert_eq!(bot, "kid"),
+            _ => panic!("expected group leave"),
+        }
+    }
+
+    #[test]
     fn a_custom_bot_keeps_the_name_when_cmd_comes_last() {
         match parse_ok(&[
             "crew",
@@ -3341,6 +3551,39 @@ mod tests {
             )
             .unwrap();
             assert_eq!(crate::memory::read_group("g1"), "fresh");
+        });
+    }
+
+    /// With no daemon, `crew group join|leave` writes the file itself, for
+    /// a bot and a group that exist; `mine` needs a bot to ask.
+    #[test]
+    fn group_join_and_leave_write_the_file_with_no_daemon() {
+        paths::testing::with_home("group-join", || {
+            let cfg = Config {
+                agents: vec![AgentConfig::new("review".into(), "리뷰어".into(), vec!["grok".into()], None)],
+            };
+            cfg.save().unwrap();
+            let folder = |id: &str| groups::SidebarGroup {
+                id: id.into(),
+                name: id.into(),
+                collapsed: false,
+                items: vec![],
+                path: None,
+                lead: None,
+                worktree: crate::groups::WorktreeChoice::On,
+            };
+            groups::save(&[folder("g1"), folder("g2")]).unwrap();
+            assert!(group_member_offline("review", Some("g1".into()), true).is_err(), "a bot waits for Crew");
+            group_member_offline("review", Some("g1".into()), false).unwrap();
+            group_member_offline("review", Some("g2".into()), false).unwrap();
+            let gs = groups::load().unwrap();
+            assert_eq!(groups::group_of(&gs, "review").map(|g| g.id.as_str()), Some("g2"));
+            assert!(gs[0].items.is_empty(), "one group only");
+            assert!(group_member_offline("missing", Some("g1".into()), false).is_err());
+            assert!(group_member_offline("review", Some("g9".into()), false).is_err());
+            assert!(group_member_offline("review", Some("mine".into()), false).is_err());
+            group_member_offline("review", None, false).unwrap();
+            assert!(groups::group_of(&groups::load().unwrap(), "review").is_none());
         });
     }
 

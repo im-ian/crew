@@ -7,6 +7,7 @@ import {
   groupOrderChanges,
   moveGroup,
   moveItem,
+  adoptMovedBots,
   adoptNewGroups,
   folderName,
   normalizeGroups,
@@ -204,6 +205,67 @@ describe("adoptNewGroups", () => {
       ["g2", []],
       ["g3", ["agent:a1"]],
     ]);
+  });
+});
+
+describe("adoptMovedBots", () => {
+  const known = new Set(["a1", "a2", "a3", "new"]);
+  const local = {
+    groups: [
+      { ...group("g1", ["agent:a1", "agent:a2"]), lead: "a1" },
+      group("g2", []),
+    ],
+    ungrouped: ["agent:a3"],
+  };
+  const file = (g1: string[], g2: string[], loose: string[] = []) => [
+    { id: "g1", name: "g1", items: g1 },
+    { id: "g2", name: "g2", items: g2 },
+    { id: UNGROUPED_ID, name: "", items: loose },
+  ];
+
+  it("takes a bot the daemon made into a group the window has", () => {
+    const next = adoptMovedBots(local, file(["agent:a1", "agent:a2", "agent:new"], [], ["agent:a3"]), known);
+    expect(next?.groups[0].items).toEqual(["agent:a1", "agent:a2", "agent:new"]);
+    expect(next?.ungrouped).toEqual(["agent:a3"]);
+  });
+
+  it("moves a bot joined to another group, and its old group loses the lead it was", () => {
+    const next = adoptMovedBots(local, file(["agent:a2"], ["agent:a1"], ["agent:a3"]), known);
+    expect(next?.groups.map((g) => [g.id, g.items])).toEqual([
+      ["g1", ["agent:a2"]],
+      ["g2", ["agent:a1"]],
+    ]);
+    expect(next?.groups[0].lead).toBeUndefined();
+  });
+
+  it("puts a bot that left its group with the loose bots, last", () => {
+    const next = adoptMovedBots(local, file(["agent:a1"], [], ["agent:a3", "agent:a2"]), known);
+    expect(next?.groups[0].items).toEqual(["agent:a1"]);
+    expect(next?.ungrouped).toEqual(["agent:a3", "agent:a2"]);
+  });
+
+  it("waits for a bot the list does not have yet, so a prune cannot drop it", () => {
+    expect(adoptMovedBots(local, file(["agent:a1", "agent:a2", "agent:soon"], [], ["agent:a3"]), known)).toBeNull();
+  });
+
+  it("changes nothing when the file says what the window shows", () => {
+    expect(adoptMovedBots(local, file(["agent:a1", "agent:a2"], [], ["agent:a3"]), known)).toBeNull();
+    // A loose bot the window has nowhere is shown loose already.
+    expect(
+      adoptMovedBots(local, file(["agent:a1", "agent:a2"], [], ["agent:a3", "agent:new"]), known),
+    ).toBeNull();
+  });
+
+  it("leaves a folder the window lacks to adoptNewGroups", () => {
+    const raw = [...file(["agent:a1", "agent:a2"], [], ["agent:a3"]), { id: "g9", name: "g9", items: ["agent:a3"] }];
+    expect(adoptMovedBots(local, raw, known)).toBeNull();
+  });
+
+  it("keeps the rail order the window has", () => {
+    const ordered = { ...local, order: ["agent:a3", "g2", "g1"] };
+    const next = adoptMovedBots(ordered, file(["agent:a1", "agent:a2", "agent:a3"], [], []), known);
+    expect(next?.groups.map((g) => g.id)).toEqual(["g2", "g1"]);
+    expect(next?.ungrouped).toEqual([]);
   });
 });
 
