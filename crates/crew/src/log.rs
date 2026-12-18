@@ -86,7 +86,16 @@ fn emit(file: &mut Option<File>, line: &str, limit: u64) {
         return;
     }
     *file = None;
-    rotate();
+    // The window and the CLI append to this file too, and rotate it when they
+    // fill it. Then this handle is on the old log, now `crew.log.1`, and the
+    // file at the path is a new, small one: rotating again would delete the
+    // old log with the line just written to it. Open the new one instead.
+    let path_big = fs::metadata(paths::log_path())
+        .map(|meta| meta.len() >= limit)
+        .unwrap_or(false);
+    if path_big {
+        rotate();
+    }
     *file = open_log();
 }
 
@@ -142,6 +151,32 @@ mod tests {
             let now = fs::read_to_string(paths::log_path()).unwrap();
             assert!(now.contains("after"), "{now}");
             assert!(!now.contains(&"x".repeat(40)), "{now}");
+        });
+    }
+
+    /// The daemon's stamper holds the log open while the window appends to
+    /// it. When the window's line fills the log and rotates it, the daemon's
+    /// next line used to rotate once more and delete the old log with it.
+    #[test]
+    fn a_rotation_by_another_process_keeps_the_daemons_line() {
+        paths::testing::with_home("log-rotated-elsewhere", || {
+            let old = paths::log_path().with_extension("log.1");
+            let mut daemon = open_log();
+            emit(&mut daemon, &"x".repeat(30), 80);
+            let mut window = open_log();
+            emit(&mut window, &"y".repeat(30), 80);
+            assert!(old.exists(), "the window rotated the full log");
+
+            emit(&mut daemon, "daemon line", 80);
+            let kept = fs::read_to_string(&old).unwrap();
+            assert!(kept.contains("daemon line"), "{kept}");
+            assert!(kept.contains(&"x".repeat(30)), "{kept}");
+
+            emit(&mut daemon, "next daemon line", 80);
+            let now = fs::read_to_string(paths::log_path()).unwrap();
+            assert!(now.contains("next daemon line"), "{now}");
+            let kept = fs::read_to_string(&old).unwrap();
+            assert!(kept.contains("daemon line"), "the old log stays: {kept}");
         });
     }
 }
