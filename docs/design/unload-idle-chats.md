@@ -1,6 +1,6 @@
 # 쉬는 대화 메모리에서 내리기 설계
 
-> 상태: 제안(2026-12-14). 1단계 단일 경로는 구현됨(`transcript/store.rs`). 메모리에 없는 대화에 쓰면 파일을 먼저 읽는 것 말고는 동작이 같다. 2단계 내리기·다시 읽기 → 3단계 자동 정리 → 4단계 게으른 부팅 → (선택) 5단계 바이트 상한. 2단계 계획은 검토를 거쳐 아래에 반영했다. 2단계(`Slot::Parked`, `transcript::park`/`park_idle`, 다시 읽기, 줄 없이 읽기)도 구현됨. 3단계(데몬 티커가 60초마다 `park_idle`)도 구현됨(park-ticker). 쉬는 대화가 실제로 내려간다.
+> 상태: 제안(2026-12-14). 1단계 단일 경로는 구현됨(`transcript/store.rs`). 메모리에 없는 대화에 쓰면 파일을 먼저 읽는 것 말고는 동작이 같다. 2단계 내리기·다시 읽기 → 3단계 자동 정리 → 4단계 게으른 부팅 → (선택) 5단계 바이트 상한. 2단계 계획은 검토를 거쳐 아래에 반영했다. 2단계(`Slot::Parked`, `transcript::park`/`park_idle`, 다시 읽기, 줄 없이 읽기)도 구현됨. 3단계(데몬 티커가 60초마다 `park_idle`)도 구현됨(park-ticker). 쉬는 대화가 실제로 내려간다. 5b단계(채팅 파일을 한 줄씩 읽기, 읽는 파일은 제자리에서 쓰지 않음)도 구현됨(stream-read). 4단계의 훑기가 같은 줄 세기를 쓰도록 4단계보다 먼저 넣었다.
 > 아래 줄 번호는 `origin/main` f5bc3821 기준이라 낡았다. 새로 쓰는 곳은 `파일:함수` 이름으로 적는다. #578(`messages_page`의 `rev`/`unchanged`)과 #580(바뀐 줄부터 저장)은 main에 들어갔다.
 
 ## 목표
@@ -173,7 +173,7 @@ struct Stamp { len: u64, mtime: SystemTime, ino: u64 } // Whole 저장은 rename
 5. 파일이 없으면 `with_loaded`는 빈 대화를 넣고, `with_existing`은 `None`이다.
 6. DISK를 놓은 뒤 `f`를 부른다.
 
-`with_rows`는 다르다. `settle`까지만 DISK 아래서 하고, DISK를 놓은 **뒤에** 파싱해서 `f`를 부른다. DISK를 쥔 채 파싱하면 writer가 12 MB 파싱(~22ms) 내내 기다리고, `f`가 `read_stored`·`flush`를 부르면 교착한다.
+`with_rows`는 다르다. `settle`까지만 DISK 아래서 한다. `settle`이 연 파일을 고정(`Pin`)한 뒤 DISK를 놓고, **그다음에** 한 줄씩 읽어 파싱해서 `f`를 부른다. DISK를 쥔 채 파싱하면 writer가 12 MB 파싱(~22ms) 내내 기다리고, `f`가 `for_each_stored_line`·`flush`를 부르면 교착한다. 자세한 것은 "줄 단위로 읽기".
 
 ### DISK 가드와 재진입 assert
 
@@ -192,7 +192,7 @@ struct Stamp { len: u64, mtime: SystemTime, ino: u64 } // Whole 저장은 rename
 
 ### 파일 읽기는 DISK 없이 못 한다
 
-"`write_rows`가 tmp + rename이라 DISK 없이 읽어도 반쪽을 보지 않는다"는 이제 틀리다. 꼬리 저장(`write_tail`)은 파일을 **제자리에서** 자르고 쓴다. 그래서 채팅 파일을 읽는 길은 모두 DISK 아래서 `settle`을 거친다. `read_stored`(저장 카드, `ask_images`가 쓴다)는 `disk()` + `settle`이다. `settle`이 보장하는 것은 읽는 동안 저장이 없고, 끊긴 꼬리 저장이 끝났다는 것까지다. 아직 메모리에만 있는 줄과, 읽은 뒤 파일이 그대로라는 것은 보장하지 않는다.
+"`write_rows`가 tmp + rename이라 DISK 없이 읽어도 반쪽을 보지 않는다"는 이제 틀리다. 꼬리 저장(`write_tail`)은 파일을 **제자리에서** 자르고 쓴다. 그래서 채팅 파일을 읽는 길은 모두 DISK 아래서 `settle`을 거친다. `settle`은 끊긴 꼬리 저장을 끝내고 파일을 **열어서** 돌려준다. 다시 읽기(`read_held`)는 DISK를 쥔 채 끝까지 읽는다. 들여다보기(`with_rows`·`for_each_message`)와 `for_each_stored_line`(저장 카드, `ask_images`가 쓴다)은 그 경로를 고정하고 DISK를 놓은 뒤 열린 파일을 읽는다. 고정된 경로는 어떤 저장도 제자리에서 쓰지 않는다("줄 단위로 읽기"). 그래서 읽기가 보는 것은 저장 하나가 남긴 파일 그대로이고, 끊긴 꼬리 저장은 끝나 있다. 아직 메모리에만 있는 줄과, 읽는 사이 그 경로에 새 파일이 들어왔는지는 보장하지 않는다.
 
 ### 내리기: 2단계 `park(key, idle)`
 
@@ -233,7 +233,7 @@ struct Stamp { len: u64, mtime: SystemTime, ino: u64 } // Whole 저장은 rename
 
 ### 줄 없이 읽기
 
-- `Parked`를 읽는 `with_rows`·`for_each_message`·`keys_with_card` 조회는 chats를 놓고 DISK를 잡아 슬롯을 다시 확인한 뒤(그 사이 올라왔으면 메모리에서 답한다) `settle`하고, DISK를 놓은 뒤 줄 단위로 파싱한다. `settle`이 `recovered`를 알리면 읽기는 `Parked.stamp`를 `None`으로 만들어 다음 다시 읽기가 새 rev를 받게 한다.
+- `Parked`를 읽는 `with_rows`·`for_each_message`·`keys_with_card` 조회는 chats를 놓고 DISK를 잡아 슬롯을 다시 확인한 뒤(그 사이 올라왔으면 메모리에서 답한다) `settle`로 파일을 열어 고정하고, DISK를 놓은 뒤 한 줄씩 읽어 파싱한다. 읽다가 파일 끝까지 못 읽으면(I/O 오류) `with_rows`는 예전처럼 빈 줄을 보고 `Parked.stamp`를 지운다. `settle`이 `recovered`를 알리면 읽기는 `Parked.stamp`를 `None`으로 만들어 다음 다시 읽기가 새 rev를 받게 한다.
 - **메모리에 없는 키**(보관한 그룹의 봇, 첫 사용 전 리모트 키, 4단계의 게으른 부팅)에도 `.redo`가 진짜일 수 있다. 지난 데몬이 저장 중에 죽은 경우다. 읽기가 DISK 아래서 먼저 끝내야 나중의 로드와 어긋나지 않는다. 그래서 `read_rows`나 `fs::read`를 `settle` 없이 쓰는 곳은 `transcript`에 없어야 한다.
 - 짧은 길: `set_peer(None)`, `close_choice_by_bot`, `drop_pending_approval`은 `store::is_parked`를 먼저 보고 바로 돌아온다. 카드도 턴도 없다(`drop_pending_approval`은 사용자 중지와 그룹 보관이 부르니, 막지 않으면 내린 대화가 그때마다 올라온다). `end_turn_gen`, `seal_now`/`maybe_seal`, `pending_card_title`, `has_pending_question`, `is_pinned_ask`는 `with_resident`라 `Parked`를 보지 않고 바로 돌아온다.
 - `with_slot`은 `Parked`를 받을 수 있는 `with_summary`, `sealed_result`용이다. `end_turn_gen`은 `with_resident` 그대로다. 내린 대화에는 진행 중인 턴이 없어서 gen을 비교할 일이 없다.
@@ -247,10 +247,58 @@ struct Stamp { len: u64, mtime: SystemTime, ino: u64 } // Whole 저장은 rename
 
 ### 대량 읽기
 
-- `all_messages`(검색)와 `storage::report`는 `for_each_message(|key, &ChatMessage|)`로 바꿨다. 키 목록을 먼저 떠 두고 대화마다 잠금을 따로 잡는다. `Loaded`는 chats 아래서 줄을 넘기고, `Parked`는 DISK 아래서 `settle`한 바이트를 DISK를 놓은 뒤 한 줄씩 파싱해 넘긴다. 한 대화를 넘기는 동안 다른 대화의 쓰기는 기다리지 않는다. 검색은 콜백 안에서 `search::message_hit(query)`가 돌려준 판정(`search`와 같은 `matches_q`, 질의는 한 번만 소문자로)으로 걸러 적중만 복사한다(`search_corpus`가 모든 줄을 한 슬라이스로 모으면 힙이 잠깐 되살아난다).
-- 저장 카드(`storage.rs`)는 `unread`에 `Queued` 전달 상태의 카드를 센다. 내린 대화에도 그런 카드가 있을 수 있어서 `for_each_message`를 쓴다. 직렬화한 줄에 `uploads/`가 있는 줄만 모은다(`Names::find`가 찾는 접두와 같다).
-- `ask_images`의 `open_paths`는 `Loaded`의 줄만 메모리에서 본다(`for_each_loaded_message`). `Parked`는 `Pending` 카드가 없으니 파일을 읽지 않는다. 카드를 넣으려면 먼저 올라온다. 디스크 훑기는 파일 이름에서 키를 먼저 구해 맵에 있는(`Loaded`·`Parked`, `held_keys`) 키는 읽지 않는다. **디스크 훑기는 메모리에 없는 키(보관한 그룹)를 위해 남긴다.**
+- `all_messages`(검색)와 `storage::report`는 `for_each_message(|key, &ChatMessage|)`로 바꿨다. 키 목록을 먼저 떠 두고 대화마다 잠금을 따로 잡는다. `Loaded`는 chats 아래서 줄을 넘기고, `Parked`는 DISK 아래서 `settle`로 연 파일을 DISK를 놓은 뒤 한 줄씩 읽어 넘긴다. 파일 크기만 한 버퍼는 없다. 한 대화를 넘기는 동안 다른 대화의 쓰기는 기다리지 않는다. 검색은 콜백 안에서 `search::message_hit(query)`가 돌려준 판정(`search`와 같은 `matches_q`, 질의는 한 번만 소문자로)으로 걸러 적중만 복사한다(`search_corpus`가 모든 줄을 한 슬라이스로 모으면 힙이 잠깐 되살아난다).
+- 저장 카드(`storage.rs`)는 `unread`에 `Queued` 전달 상태의 카드를 센다. 내린 대화에도 그런 카드가 있을 수 있어서 `for_each_message`를 쓴다. 직렬화한 줄에 `uploads/`가 있는 줄만 모은다(`Names::find`가 찾는 접두와 같다). 홈 아래 레코드를 훑을 때 채팅 파일은 `for_each_stored_line`으로 한 줄씩 본다. 이름은 한 줄의 JSON 문자열 안에 있으니 줄마다 찾아도 결과가 같다.
+- `ask_images`의 `open_paths`는 `Loaded`의 줄만 메모리에서 본다(`for_each_loaded_message`). `Parked`는 `Pending` 카드가 없으니 파일을 읽지 않는다. 카드를 넣으려면 먼저 올라온다. 디스크 훑기는 파일 이름에서 키를 먼저 구해 맵에 있는(`Loaded`·`Parked`, `held_keys`) 키는 읽지 않는다. **디스크 훑기는 메모리에 없는 키(보관한 그룹)를 위해 남긴다.** 디스크 훑기도 `for_each_stored_line`으로 한 줄씩 읽고, `/asks/`가 있는 줄만 `row_of`로 파싱한다(전에는 파일 전체를 읽고 lossy UTF-8 사본을 하나 더 만들었다).
 - `List|Subscribe`는 `messages()`를 그대로 쓴다. 1단계 뒤에는 `with_rows`라 내린 파일을 올리지 않고 읽는다.
+
+## 줄 단위로 읽기 (5b, stream-read)
+
+`settle`은 파일을 `read_to_end`로 크기만 한 버퍼 하나에 읽었다. 12 MB 파일이면 Malloc Large 12 MB이고, 그 위에서 파싱한 줄 `Vec`까지 함께 살아 있었다. 다시 읽기, 검색, 저장 카드, `ask_images` 훑기 때마다 그랬다. xzone은 풀린 큰 블록을 `Malloc Large (empty)`로 쥐고 있는다. 3단계 측정에서 검색 한 번 뒤 늘어난 12 MB도 이 버퍼로 봤다. 아래 측정을 보면 읽는 비용은 이 변경으로 사라졌다. 맞는 줄이 많은 검색은 그와 따로 메모리를 쓴다.
+
+### 줄 하나, 줄 나누기 하나
+
+- `row_of(line)`: 한 줄을 줄 하나로. `from_utf8` → `trim` → 빈 줄은 없음 → `serde_json::from_str`. 반쪽 줄, JSON이 아닌 줄, UTF-8이 아닌 줄은 건너뛴다. 전의 `rows_in` 본문 그대로다.
+- `RowStream<R: BufRead>`: 줄 버퍼 하나를 `read_until(b'\n')`로 다시 쓰며 `(줄 시작 바이트, ChatMessage)`를 낸다. 끝나면 `end`(파일 길이)와 `clean_end`(개행으로 끝나는지)를 안다. 1 MiB보다 긴 줄을 읽은 뒤에는 버퍼를 64 KiB로 줄인다. 파일은 64 KiB `BufReader`로 읽는다.
+- 메모리의 바이트(`parse_rows`, 끝내지 못한 저장의 `Pending` 바이트)도 같은 `RowStream`으로 읽는다. 그래서 줄 나누기와 줄 판단이 어디서나 하나다. 다시 읽기의 줄 수, 들여다보기의 줄 수, 4단계 훑기의 줄 수가 같다(`Parked.rows`와 다시 읽은 줄 수를 비교하는 rev 재사용이 이것에 기댄다).
+- 읽기 오류는 기억했다가 `finish`가 돌려준다. 다시 읽기는 오류로 끝난다. 끝까지 못 읽은 파일을 온전한 대화로 받으면 다음 꼬리 저장이 그 자리에서 파일을 잘라 버린다.
+
+### 읽는 쪽
+
+- `settle`은 `Body::File { file, redo_left }` 또는 `Body::Unsaved(bytes)`를 돌려준다. `Unsaved`는 끝내지 못한 저장(`Recovery::Pending`)뿐이다.
+- 다시 읽기(`read_held`)는 DISK를 쥔 채 끝까지 읽는다. 줄 `Vec`과 `starts`는 `Parked.rows`만큼 미리 잡는다.
+- 들여다보기(`look` → `Stored`)와 `for_each_stored_line`: DISK 아래서 `settle`하고, 경로를 `READING`에 올린 뒤(`Pin`, 경로별 참조 수) DISK를 놓고 열린 fd를 읽는다. `Pin`은 drop할 때 내려온다. 읽다가 오류가 나도, `f`가 panic해도 풀린다. `Stored`의 필드는 파일, 고정, DISK 순으로 놓인다.
+- `settle` 뒤에도 `.redo`가 남아 있으면(지우기 실패) 그 읽기는 고정하지 않고 DISK를 끝까지 쥔다. 다음 읽기의 `recover_tail`이 같은 저장을 제자리에서 다시 끝낼 것이기 때문이다. 드문 경우라 DISK를 쥐는 비용을 받아들인다.
+- `with_rows`는 다 읽은 뒤 DISK·고정을 놓고 `f`를 부른다. `for_each_message`는 줄마다 `f`를 부른다(`.redo`가 남은 경우만 DISK 아래).
+- `read_stored`는 `for_each_stored_line(path, FnMut(&[u8]))`이 됐다. 줄은 개행을 붙인 채 넘긴다.
+
+### 쓰는 쪽: 고정된 경로는 제자리에서 쓰지 않는다
+
+채팅 파일을 제자리에서 바꾸는 곳은 DISK 아래의 세 곳뿐이다. 고정된 경로에서는 모두 새 파일로 간다.
+
+- `flush_locked`: 꼬리 저장이 될 것을 전체 저장(`write_rows`, tmp + rename)으로 바꾼다. 읽는 fd는 옛 inode를 그대로 끝까지 본다. 레이아웃은 전체 저장의 것(`from = 0`)이라 `Disk`의 starts·end·`clean_end`·`masked`가 맞다. inode가 바뀌니 다음 꼬리 저장의 `.redo` 헤더도 새 inode를 적고, `park`의 `stamp`도 새 파일을 잰다.
+- `archive_and_clear`: 언제나 파일을 지우고 새로 만든다. 전처럼 `fs::write(src, "")`로 제자리에서 비우지 않는다.
+- `recover_tail`: 고정된 경로에는 꼬리 저장이 없으니 `.redo`도 생기지 않는다. 그래도 있으면 `debug_assert`하고, 제자리에 쓰지 않고 `Pending`(파일 앞부분 + redo 본문)으로 넘긴다. `.redo`는 전체 저장이 지울 때까지 남는다(#668 규칙).
+- `recover_tail`은 파일을 통째로 읽지 않는다. 길이와 inode는 metadata로 본다. inode가 없을 때만 `file[at..]`을 redo 본문 길이 + 1만큼 읽는다. 파일 앞부분은 `Pending`일 때만 읽는다.
+- 비용: 읽는 동안 온 저장은 꼬리 대신 전체 저장을 한 번 치른다. 내린 대화의 줄은 다시 읽은 뒤에야 바뀌므로 드물다.
+
+### 측정
+
+3단계(#671)와 같은 방법으로 쟀다. 실제 홈에서 `agents.json`·`groups.json`·`transcripts/`만 임시 홈에 복사했다(봇 62개, 파일 877개 172 MB, 191k 줄). 봇 `cmd`는 `/usr/bin/true`, `CREW_PARK_IDLE_SECS=1`, release 빌드, xzone 켜짐. main(f79de6e6)과 이 변경을 번갈아 두 번씩 돌렸다. 값은 footprint(MB)이고, 괄호 안은 `vmmap` MALLOC allocated(MB)다.
+
+| 시점 | main | 5b |
+| --- | --- | --- |
+| 부팅 직후 (정점) | 466, 467 (465.8, 정점 466) | 432, 433 (455.2, 정점 432) |
+| 한 바퀴 뒤 61개 내림 | 110, 126 (34.7) | 124, 87 (34.7) |
+| 그 상태에서 "작업" 검색 한 번 | 68, 147 (34.7) | 151, 119 (34.7) |
+| 큰 대화 7개 페이지를 연 뒤 | 164, 192 (158.4) | 172, 168 (146.9, 148.4) |
+| 다음 바퀴가 6개를 다시 내린 뒤 | 121, 230 (34.7) | 214, 168 (34.7) |
+
+- 부팅: footprint와 정점이 34 MB 낮다. 부팅은 아직 모든 대화를 읽고(4단계 전), 읽을 때마다 생기던 파일 크기 버퍼(가장 큰 것 12 MB)가 없어졌다. `Malloc Large` dirty는 178 → 162 MB, `Malloc Large (empty)`는 42 → 24 MB다.
+- 큰 대화 7개를 연 뒤 allocated가 10~11 MB 적다. 다시 읽을 때 줄 `Vec`과 `starts`를 `Parked.rows`만큼 미리 잡으니 두 배씩 늘리다 남는 자리가 없다.
+- 한 바퀴 뒤, 검색 뒤, 다시 내린 뒤의 footprint는 같은 바이너리끼리도 최대 110 MB 흔들린다. 재는 동안 시스템이 메모리에 쫓겨 페이지를 압축했다(`vmmap` SWAPPED 최대 130 MB). 이 세 줄의 allocated는 두 바이너리 모두 34.7 MB다. footprint 차이는 이 변경 때문이 아니다.
+- 검색의 읽는 비용은 맞는 줄이 없는 검색으로 따로 쟀다(모든 파일을 끝까지 읽는다). 한 바퀴 뒤와 비교해 main은 +3, +14 MB였다(`Malloc Large (empty)` +0, +14 MB). 5b는 0, +1 MB였다(`Malloc Large (empty)` 그대로).
+- "작업"은 191k 줄 중 10,251줄(JSON 22 MB)에 맞는다. `search_corpus`가 맞은 줄을 모두 복제해 둔 뒤에야 종류별 100개로 자른다. 그래서 두 검색을 합친 증가는 main +23, +27 MB, 5b +23, +31 MB로 같다. 이 몫은 5b가 줄이는 것이 아니다. 읽으면서 종류별로 가장 새 100개만 남기면 사라진다(따로 고칠 것).
 
 ## 바뀐 줄부터 저장 (#580, main에 있음)
 
@@ -292,7 +340,8 @@ struct Stamp { len: u64, mtime: SystemTime, ino: u64 } // Whole 저장은 rename
 | 내린 대화의 파일을 못 읽음 | 슬롯을 `Parked`로 둔다. `with_loaded`는 몇 번 다시 읽고, 그래도 안 되면 변경 하나를 버리고 로그를 남긴다. 페이지는 오류다("다시 읽기" 절) |
 | 요약이 낡음 | 요약을 두 언어로 들고 있다. 미룬 카드가 있는 대화는 내리지 않아 `until` 만료도 없다 |
 | 휴대폰·리모트 | 휴대폰은 같은 `get_messages_page`라 할 일이 없다. 리모트 봇은 `ensure_transcript`가 `ensure_loaded`로 줄었다. 진행 중인 job이 있는 리모트 키는 `daemon_may_park`이 막는다 |
-| 대량 읽기가 모두를 올림 | `for_each_message`가 `Parked`를 파일에서 흘려 읽는다. 보관함의 `get_messages`는 `messages()`로 파일을 읽을 뿐 대화를 올리지 않는다 |
+| 대량 읽기가 모두를 올림 | `for_each_message`가 `Parked`를 파일에서 한 줄씩 흘려 읽는다. 파일 크기만 한 버퍼도 없다. 보관함의 `get_messages`는 `messages()`로 파일을 읽을 뿐 대화를 올리지 않는다 |
+| 읽는 동안 저장이 파일을 바꿈 | 읽는 경로를 고정(`Pin`)하면 저장은 새 파일을 써서 바꿔 넣고, `archive_and_clear`는 새 파일을 만든다. 지우지 못한 `.redo`가 옆에 있으면 그 읽기는 DISK를 끝까지 쥔다 |
 | 할당자가 메모리를 안 돌려줌 | 3단계에서 쟀다(아래 "메모리 측정"). 작은 블록이 있던 페이지는 macOS가 스스로 reclaimable로 돌려서 footprint에서 빠진다. `malloc_zone_pressure_relief(NULL, 0)`는 벤치에서 0바이트를 돌려줬고 데몬 측정에서도 차이가 잡음 안이라 넣지 않았다. 남는 것은 큰 블록(Malloc Large) 캐시다. 큰 대화를 읽었다 다시 내리면 할당은 33 MB로 돌아가도 footprint는 그대로다(+~45 MB). 4·5단계에서 본다 |
 | 모두 올라 있다고 가정하는 테스트 | 자동 정리는 데몬 티커에서만 돈다. 테스트는 `park`/`park_idle`을 부를 때만 내린다. 키는 `unique()`, 홈은 `with_home` |
 
@@ -319,10 +368,22 @@ struct Stamp { len: u64, mtime: SystemTime, ino: u64 } // Whole 저장은 rename
 12. 내리기가 redo를 존중한다. (a) 저장된 대화 옆에 손으로 쓴 `.redo`: `Unsettled`이고 파일·redo 그대로. (b) `fail_saves` 뒤 끝에서 두 번째 줄을 `set_text`(꼬리 저장)하고 내리기: `Unsaved`, redo가 있고 키가 dirty이고 메모리 그대로. (c) 가드를 풀고 `flush()`: Whole 저장이 redo를 지우고 내리기가 되고, 다시 읽으면 (b) 전의 줄이다.
 13. 내린 대화 옆의 낡은 redo(`a_tail_save_cut_short_is_finished_by_the_next_read`의 끊긴·반쪽·끝난 경우): `with_loaded`가 복구된 줄을 주고 redo가 사라지며 rev는 **이어지지 않는다**. 깨진 redo는 버려지고 파일은 그대로이며 rev는 이어진다.
 14. 메모리에 없는 키(파일 + redo)를 `find_last`·`with_rows`·`for_each_message`·`read_stored`가 읽으면 각각 복구된 줄을 보고 redo가 사라지며 `slot_of == None`이다. `Parked` 키는 `Parked`인 채 다음 다시 읽기가 새 rev를 받는다.
-15. `read_stored_racing_park_sees_whole_files`: A는 push → `set_text`(꼬리) → `park(K, 0)`을 돈다. B는 `read_stored`를 돌며 모든 줄이 파싱되고 순서가 맞고 `.redo`가 남지 않는지 본다. C는 `with_rows`/`for_each_message`가 저장된 한 상태와 같은지 본다.
+15. `read_stored_racing_park_sees_whole_files`(5b): A는 push → 60줄 위의 줄을 `set_text`(뒤의 줄이 모두 밀리는 꼬리 저장) → `park(K, 0)`을 돈다. B는 `for_each_stored_line`을, C는 `with_rows`/`for_each_message`를 천천히 돌며(40줄마다 쉼) 모든 줄이 온전하고 파싱되고, 한 순간의 대화와 같은지 본다. 끝에 `.redo`가 없다. 고정을 끄면 대개 "줄이 아닌 줄"로 실패한다.
 16. 스트레스 `a_park_racing_writes_loses_nothing`: 키 8개, 쓰기 6개가 키마다 무작위로 `push_user`(고유 텍스트)와 가끔 `set_queued`/`set_text`를 2,000번, 정리 스레드는 `idle = 0`으로 쉬지 않고 `park_idle`, 읽기 스레드는 `messages_page`와 `summary`. 끝에 `flush` 후 키마다 파일 줄 = 메모리 줄 = 보낸 텍스트(빠짐·중복 없음, 순서 보존), 마지막 `set_text`가 남음. `drop_agent` 섞은 변형과, 무작위로 `fail_saves`를 거는 변형(성공한 내리기에는 redo가 없었고, 해제·`flush` 뒤 `transcripts_dir`에 `.redo`가 없다). 1~2초 안에 끝나게 맞추고 큰 판은 `#[ignore]`.
 17. `a_failed_save_then_crash_is_finished_on_reload`: `fail_saves`로 꼬리 저장이 실패해 잘린 파일과 redo가 남는다. 테스트 전용 `forget(key)`로 쓰지 않고 슬롯을 버린다(충돌). `with_loaded`가 `recover_tail`로 끝내고 줄이 실패한 스냅샷과 같다.
 18. 끝내지 못한 redo가 내린 대화에 줄을 하나도 남기지 않으면 고침은 줄을 못 찾고, 대화는 `Parked`이며 dirty에 오르지 않는다. 그래서 `flush_locked`의 "내린 대화에 저장할 것" assert가 서지 않는다(`an_unfinished_redo_with_no_rows_leaves_a_parked_chat_off_the_dirty_list`).
+
+**줄 단위로 읽기(5b) 테스트**
+
+- `a_streamed_read_lays_out_the_file_as_a_whole_read_does`: 반쪽 마지막 줄, 끝 개행 없음, 빈 줄, JSON 아닌 줄, UTF-8 아닌 줄, CRLF, 3 MB 줄. 전의 통째 읽기(`split_inclusive`)를 기준으로 바이트(`parse_rows`), 7바이트 버퍼, 다시 읽기, 들여다보기, 줄, 메모리에 없는 대화가 같은 줄·starts·end·`clean_end`를 낸다.
+- `a_line_longer_than_the_read_buffer_is_one_row`: 64 KiB보다 긴 줄과 3 MB 줄이 한 줄로 읽히고, 내린 대화가 같은 rev로 돌아온다. 긴 줄 다음 줄을 읽으면 버퍼가 1 MiB 아래로 준다.
+- `a_look_at_a_parked_chat_reads_no_file_whole`: 1 MB짜리 내린 대화와 메모리에 없는 대화를 `with_rows`·`for_each_message`·`for_each_stored_line`이 읽는 동안 통째 읽기 0번, 한 줄 버퍼는 파일의 1/16 아래.
+- `a_save_during_a_streamed_read_goes_to_a_new_file`: 읽기가 첫 줄에서 멈춘 사이 새 줄과 끝 근처 고침을 저장한다. 읽기는 저장 전의 줄을 그대로 보고, 파일은 새 inode에 `.redo`가 없고 옛 줄 + 고침 + 새 줄이다. 읽기가 끝나면 다시 꼬리 저장(같은 inode).
+- `archive_and_clear_leaves_a_streamed_read_its_rows`: 같은 방식으로 읽는 사이 비워도 읽기는 줄을 모두 받는다.
+- `a_redo_that_stays_after_settle_keeps_disk_held_for_the_read`(디버그 빌드): `.redo` 지우기를 실패시키는 시험 이음새로, 남은 `.redo` 옆 읽기는 DISK를 쥐고 고정하지 않는다. 이음새를 풀면 `.redo`가 지워지고 고정해서 읽는다.
+- `a_streamed_read_that_fails_or_panics_lets_go_of_its_file`: 읽기를 1만 바이트 뒤 실패시키거나 `f`가 panic해도 고정이 풀리고, 뒤의 저장은 같은 inode다. 끝까지 못 읽은 들여다보기 뒤 다시 읽기는 새 rev.
+- `read_stored_racing_park_sees_whole_files`(위 15번), 스트레스 `a_park_racing_writes_and_streamed_reads_loses_nothing`(`parks_race_writes`에 1 KB 줄과 한 줄씩 읽는 스레드: 모든 줄이 온전하고, 본 id가 마지막 id의 앞부분이며, 끝에 파일 = 메모리 = 보낸 텍스트, `.redo` 없음).
+- `the_report_finds_an_upload_named_in_a_parked_chat_line_by_line`(storage.rs), `an_archived_bots_waiting_card_images_are_found_line_by_line`(ask_images.rs).
 
 **데몬·메모리**
 
@@ -342,7 +403,8 @@ struct Stamp { len: u64, mtime: SystemTime, ino: u64 } // Whole 저장은 rename
 | 2c (끝, park-idle) | `park`(위 5단계 전부)·`Busy`·`waits_on_user_row`·`park_idle`. `park_idle`은 `may_park`를 DISK 밖에서 부름 | 없음(명시 호출만) |
 | 2d (끝, park-idle) | 읽기: `for_each_message`, `keys_with_card`와 두 단계 `resolve_choice`/`choice_by_id`, `with_summary`·짧은 길. 호출자: `ask_images`, 저장 카드, 검색 | 없음 |
 | 2e (끝, park-idle) | 테스트 1~14·16·17 + 스트레스(`drop_agent` 변형 포함), 이 문서 갱신. 15번(`read_stored` 경합)과 `fail_saves`를 무작위로 거는 스트레스 변형은 3단계로 미룬다 | 없음 |
-| 3 (끝, park-ticker) | 데몬 티커에서 60초마다 `park_idle(10분, daemon_may_park)`, 내림/올림 횟수 로그, `CREW_PARK_IDLE_SECS`, 메모리 측정을 PR 본문에. 2e에서 미룬 15번과 `fail_saves`를 무작위로 거는 스트레스 변형은 아직 없다 | 쉬는 대화가 내려감 |
+| 3 (끝, park-ticker) | 데몬 티커에서 60초마다 `park_idle(10분, daemon_may_park)`, 내림/올림 횟수 로그, `CREW_PARK_IDLE_SECS`, 메모리 측정을 PR 본문에. 2e에서 미룬 15번은 5b에 들어갔고, `fail_saves`를 무작위로 거는 스트레스 변형은 아직 없다 | 쉬는 대화가 내려감 |
+| 5b (끝, stream-read) | 줄 단위로 읽기: `row_of`·`RowStream`, `settle`이 연 파일을 돌려줌, 들여다보기는 경로를 고정하고 DISK 밖에서 읽음, 고정된 경로의 저장은 전체 저장, `archive_and_clear`는 새 파일, `recover_tail`은 파일을 통째로 읽지 않음, `read_stored` → `for_each_stored_line`. 4단계의 훑기가 같은 줄 세기를 쓰도록 먼저 넣었다 | 없음. 읽기마다 생기던 파일 크기 버퍼가 사라짐 |
 | 4 | 게으른 부팅: 봇마다 읽기 → `restore_waiting` → 쉬면 바로 `park`. 부팅 정점이 "전체"에서 "가장 큰 파일 하나"로 | 부팅 메모리 정점 감소 |
 | 5 (선택) | 3의 실측을 보고 올라 있는 대화의 추정 바이트(파일 × 2.5) 상한. 넘으면 `touched`가 가장 오래된 쉬는 대화부터 내림. 최근 10초 안에 읽힌 대화는 제외 | 최악의 경우에도 상한 |
 

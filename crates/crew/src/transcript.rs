@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
@@ -207,27 +208,114 @@ fn persist_path(key: &str) -> std::path::PathBuf {
     paths::transcript_path(key)
 }
 
-/// The rows in a chat file's bytes, one by one, each with where its line
-/// starts. A line that does not read as a row is skipped, and stays in the
-/// file until a save rewrites from above it.
-fn rows_in(bytes: &[u8]) -> impl Iterator<Item = (u64, ChatMessage)> + '_ {
-    let mut at = 0u64;
-    bytes.split_inclusive(|b| *b == b'\n').filter_map(move |line| {
-        let start = at;
-        at += line.len() as u64;
-        let text = std::str::from_utf8(line).ok()?.trim();
-        if text.is_empty() {
-            return None;
-        }
-        serde_json::from_str::<ChatMessage>(text).ok().map(|msg| (start, msg))
-    })
+/// How much of a chat file a read a line at a time takes in at once, beside
+/// the line it is on.
+const READ_BUF: usize = 64 * 1024;
+
+/// A line longer than this gives its room back once it is read: one pasted
+/// 3 MB log does not keep 3 MB for every line after it.
+const LONG_LINE: usize = 1024 * 1024;
+
+/// One line of a chat file as its row. A line that does not read as one
+/// (empty, cut short, not JSON, not UTF-8) is none: it is skipped, and stays
+/// in the file until a save rewrites from above it. Every read of a chat
+/// file, whole or a line at a time, goes through here, so each counts the
+/// same rows.
+pub(crate) fn row_of(line: &[u8]) -> Option<ChatMessage> {
+    let text = std::str::from_utf8(line).ok()?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    serde_json::from_str(text).ok()
 }
 
-/// A chat file's rows, from its bytes (`settle`), with the file's layout.
+/// A chat file's lines, read one at a time, each with where it starts, and
+/// the rows among them (`row_of`). Only the line being read is held, beside
+/// the reader's own buffer: a 12 MB chat is never one 12 MB block.
+struct RowStream<R> {
+    read: R,
+    line: Vec<u8>,
+    /// Where the next line starts. At the end of the stream, the file's length.
+    end: u64,
+    /// The last byte read: whether the file ends with a newline.
+    last: Option<u8>,
+    /// A read that failed. The stream ends there, and `finish` says so.
+    failed: Option<std::io::Error>,
+}
+
+impl<R: BufRead> RowStream<R> {
+    fn new(read: R) -> Self {
+        Self { read, line: Vec::new(), end: 0, last: None, failed: None }
+    }
+
+    /// The next line, with its newline when it has one, and where it
+    /// starts. None at the end, and once a read failed.
+    fn next_line(&mut self) -> Option<(u64, &[u8])> {
+        if self.failed.is_some() {
+            return None;
+        }
+        self.line.clear();
+        if self.line.capacity() > LONG_LINE {
+            self.line.shrink_to(READ_BUF);
+        }
+        match self.read.read_until(b'\n', &mut self.line) {
+            Ok(0) => None,
+            Ok(n) => {
+                #[cfg(test)]
+                tests::note_line_room(self.line.capacity());
+                let start = self.end;
+                self.end += n as u64;
+                self.last = self.line.last().copied();
+                Some((start, &self.line))
+            }
+            Err(err) => {
+                self.failed = Some(err);
+                None
+            }
+        }
+    }
+
+    /// The file ends with a newline, or is empty.
+    fn clean_end(&self) -> bool {
+        self.last.is_none_or(|b| b == b'\n')
+    }
+
+    /// Whether every line was read, and if not, why.
+    fn finish(&mut self) -> std::io::Result<()> {
+        self.failed.take().map_or(Ok(()), Err)
+    }
+}
+
+impl<R: BufRead> Iterator for RowStream<R> {
+    type Item = (u64, ChatMessage);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            let (start, line) = self.next_line()?;
+            if let Some(row) = row_of(line) {
+                return Some((start, row));
+            }
+        }
+    }
+}
+
+/// Every row of a stream, with the file's layout. Room for `hint` rows is
+/// taken at once: a parked chat knows how many it has.
+fn gather<R: BufRead>(lines: &mut RowStream<R>, hint: usize) -> std::io::Result<(Vec<ChatMessage>, Disk)> {
+    let mut rows = Vec::with_capacity(hint);
+    let mut starts = Vec::with_capacity(hint);
+    for (start, row) in lines.by_ref() {
+        starts.push(start);
+        rows.push(row);
+    }
+    lines.finish()?;
+    Ok((rows, Disk::of(starts, lines.end, lines.clean_end())))
+}
+
+/// A chat file's rows, from bytes already in memory, with the file's layout:
+/// the lines a read a line at a time finds.
 fn parse_rows(bytes: &[u8]) -> (Vec<ChatMessage>, Disk) {
-    let (starts, messages) = rows_in(bytes).unzip();
-    let clean_end = bytes.last().is_none_or(|b| *b == b'\n');
-    (messages, Disk::of(starts, bytes.len() as u64, clean_end))
+    gather(&mut RowStream::new(bytes), 0).expect("bytes in memory are read whole")
 }
 
 /// A chat file as a save or a read found it: how long, when last written,
@@ -253,16 +341,24 @@ fn stamp_of(path: &Path) -> Option<Stamp> {
     fs::metadata(path).ok().as_ref().and_then(Stamp::of)
 }
 
-/// A chat file's bytes, and the file they were read from.
+/// A chat file as `settle` leaves it to be read.
+enum Body {
+    /// The file, open, as the last save left it. `redo_left`: a `.redo` is
+    /// still beside it, its removal failed, and the next read would finish
+    /// that save again, in place.
+    File { file: fs::File, redo_left: bool },
+    /// A save cut short that could not be finished: the chat as it is to be,
+    /// which the file is not yet. The `.redo` stays until it is written whole.
+    Unsaved(Vec<u8>),
+}
+
+/// A chat file ready to be read, and which file it is.
 struct Settled {
-    bytes: Vec<u8>,
+    body: Body,
     stamp: Option<Stamp>,
     /// A save cut short was finished on the file first, or tried: the file
     /// is not the one the last save in this run left.
     recovered: bool,
-    /// The save cut short could not be finished: `bytes` is the chat as it
-    /// is to be, not the file.
-    unsaved: bool,
 }
 
 /// What finishing a cut-short tail save did.
@@ -275,29 +371,27 @@ enum Recovery {
     Pending(Vec<u8>),
 }
 
-/// A chat file's bytes as the writer leaves it between saves, read with
-/// `DISK` held: a tail save the last run did not finish is finished first
-/// (`recover_tail`), so the bytes are what the last save meant to leave.
+/// A chat file as the writer leaves it between saves, opened with `DISK`
+/// held: a tail save the last run did not finish is finished first
+/// (`recover_tail`), so the file is what the last save meant to leave.
 /// Every read of a chat file goes through here.
 ///
-/// It does not hold rows still only in memory, and the file may change once
-/// `DISK` is let go.
-fn settle(_held: &DiskGuard, path: &Path) -> std::io::Result<Settled> {
-    use std::io::Read;
-    let recovered = match recover_tail(path) {
+/// It does not hold rows still only in memory. Read once `DISK` is let go,
+/// the open file has to be pinned (`Stored`): a save may come meanwhile.
+fn settle(held: &DiskGuard, path: &Path) -> std::io::Result<Settled> {
+    let recovered = match recover_tail(held, path) {
         // The save could not be finished: the chat as it is to be is not the
         // file yet, and the `.redo` stays until it is written whole.
         Recovery::Pending(whole) => {
-            return Ok(Settled { bytes: whole, stamp: None, recovered: true, unsaved: true });
+            return Ok(Settled { body: Body::Unsaved(whole), stamp: None, recovered: true });
         }
         Recovery::Done => true,
         Recovery::Nothing => false,
     };
-    let mut file = fs::File::open(path)?;
+    let file = fs::File::open(path)?;
     let stamp = file.metadata().ok().as_ref().and_then(Stamp::of);
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    Ok(Settled { bytes, stamp, recovered, unsaved: false })
+    let redo_left = redo_path(path).exists();
+    Ok(Settled { body: Body::File { file, redo_left }, stamp, recovered })
 }
 
 /// A chat's file read as a load reads it.
@@ -313,19 +407,22 @@ struct ReadIn {
     unsaved: bool,
 }
 
-/// A chat's file read as a load reads it (`settle`), with where each row's
-/// line starts. No file: no rows, and no layout. A file that is there and
-/// could not be read is an error, and what becomes of its chat is the
+/// A chat's file read as a load reads it (`settle`), a line at a time and
+/// with `DISK` held throughout, with where each row's line starts. `hint`:
+/// how many rows it is thought to hold, room for them taken at once. No
+/// file: no rows, and no layout. A file that is there and could not be read,
+/// or not to its end, is an error, and what becomes of its chat is the
 /// caller's to say (`store::read_in`).
-fn read_held(held: &DiskGuard, path: &Path) -> std::io::Result<ReadIn> {
+fn read_held(held: &DiskGuard, path: &Path, hint: Option<usize>) -> std::io::Result<ReadIn> {
     match settle(held, path) {
-        Ok(settled) if settled.unsaved => {
-            let (rows, _) = parse_rows(&settled.bytes);
+        Ok(Settled { body: Body::Unsaved(bytes), .. }) => {
+            let (rows, _) = parse_rows(&bytes);
             Ok(ReadIn { rows, disk: Disk::default(), stamp: None, recovered: true, unsaved: true })
         }
-        Ok(settled) => {
-            let (rows, disk) = parse_rows(&settled.bytes);
-            Ok(ReadIn { rows, disk, stamp: settled.stamp, recovered: settled.recovered, unsaved: false })
+        Ok(Settled { body: Body::File { file, .. }, stamp, recovered }) => {
+            let mut lines = RowStream::new(BufReader::with_capacity(READ_BUF, file));
+            let (rows, disk) = gather(&mut lines, hint.unwrap_or(0))?;
+            Ok(ReadIn { rows, disk, stamp, recovered, unsaved: false })
         }
         // No file yet: the first save writes it whole.
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(ReadIn {
@@ -337,6 +434,124 @@ fn read_held(held: &DiskGuard, path: &Path) -> std::io::Result<ReadIn> {
         }),
         Err(err) => Err(err),
     }
+}
+
+/// The chat files a read has open (`Pin`), and how many reads each.
+fn reading() -> std::sync::MutexGuard<'static, HashMap<PathBuf, usize>> {
+    static READING: OnceLock<Mutex<HashMap<PathBuf, usize>>> = OnceLock::new();
+    READING.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A read's hold on the chat file it has open, read with `DISK` let go:
+/// while there is one, no save writes the file in place (`pinned`). Let go
+/// of when dropped, so a read that fails or panics lets go too.
+struct Pin(PathBuf);
+
+impl Pin {
+    /// Taken with `DISK` held, so every save after it sees it.
+    fn new(_held: &DiskGuard, path: &Path) -> Self {
+        *reading().entry(path.to_path_buf()).or_default() += 1;
+        Pin(path.to_path_buf())
+    }
+}
+
+impl Drop for Pin {
+    fn drop(&mut self) {
+        let mut reading = reading();
+        if let Some(reads) = reading.get_mut(&self.0) {
+            *reads -= 1;
+            if *reads == 0 {
+                reading.remove(&self.0);
+            }
+        }
+    }
+}
+
+/// A read has `path` open with `DISK` let go (`Pin`): a save writes a new
+/// file and puts it in its place (`write_rows`), and never writes this one
+/// in place, so the read sees the file as one save left it.
+fn pinned(_held: &DiskGuard, path: &Path) -> bool {
+    reading().contains_key(path)
+}
+
+/// A chat file opened by `settle`, to be read a line at a time once `DISK`
+/// is let go: pinned, so no save writes it in place until it is dropped. A
+/// read of a 12 MB chat holds a line and a 64 KB buffer, never the file.
+pub(super) struct Stored {
+    lines: RowStream<Box<dyn BufRead>>,
+    /// How many rows it is thought to hold (`Parked`): room for them is
+    /// taken at once.
+    hint: usize,
+    // Let go of in this order: the file, then the pin, then `DISK`.
+    _pin: Option<Pin>,
+    /// Kept while the read goes on when a `.redo` is still beside the file:
+    /// the next read would finish its save again, in place.
+    _held: Option<DiskGuard>,
+}
+
+impl Stored {
+    /// `settled`, at `path`, to be read with `held` let go of: pinned, or,
+    /// with a `.redo` left beside it, read with `held` kept.
+    fn of(settled: Settled, held: DiskGuard, path: &Path, hint: Option<usize>) -> Self {
+        let hint = hint.unwrap_or(0);
+        match settled.body {
+            Body::Unsaved(bytes) => {
+                Stored { lines: RowStream::new(Box::new(std::io::Cursor::new(bytes))), hint, _pin: None, _held: None }
+            }
+            Body::File { file, redo_left } => {
+                #[cfg(test)]
+                let file = tests::reads_as(path, file);
+                let lines = RowStream::new(Box::new(BufReader::with_capacity(READ_BUF, file)) as Box<dyn BufRead>);
+                if redo_left {
+                    eprintln!("[crew] {}: a .redo is still beside it; read with saves held off", path.display());
+                    Stored { lines, hint, _pin: None, _held: Some(held) }
+                } else {
+                    Stored { lines, hint, _pin: Some(Pin::new(&held, path)), _held: None }
+                }
+            }
+        }
+    }
+
+    /// The next line, with its newline when it has one.
+    fn next_line(&mut self) -> Option<&[u8]> {
+        self.lines.next_line().map(|(_, line)| line)
+    }
+
+    /// Whether every line was read, and if not, why.
+    pub(super) fn finish(&mut self) -> std::io::Result<()> {
+        self.lines.finish()
+    }
+
+    /// Every row, and the file let go of.
+    pub(super) fn rows(mut self) -> std::io::Result<Vec<ChatMessage>> {
+        let mut rows = Vec::with_capacity(self.hint);
+        rows.extend(self.lines.by_ref().map(|(_, row)| row));
+        self.lines.finish()?;
+        Ok(rows)
+    }
+}
+
+impl Iterator for Stored {
+    type Item = ChatMessage;
+
+    fn next(&mut self) -> Option<ChatMessage> {
+        self.lines.next().map(|(_, row)| row)
+    }
+}
+
+/// `f` over each line of a chat file, with its newline when it has one, as
+/// the writer leaves it between saves: opened with the writer held off
+/// (`settle`), then read a line at a time from the open file, which no save
+/// writes in place meanwhile (`Stored`). For a pass that looks for words in
+/// the lines and needs no rows.
+pub fn for_each_stored_line(path: &Path, mut f: impl FnMut(&[u8])) -> std::io::Result<()> {
+    let held = disk();
+    let settled = settle(&held, path)?;
+    let mut stored = Stored::of(settled, held, path, None);
+    while let Some(line) = stored.next_line() {
+        f(line);
+    }
+    stored.finish()
 }
 
 pub fn load_agent(agent: &str) {
@@ -2675,6 +2890,11 @@ pub fn archive_and_clear(agent: &str, archive_dir: &Path) -> anyhow::Result<()> 
         fs::create_dir_all(parent)?;
     }
     let _ = fs::remove_file(redo_path(&src));
+    // A new file, not this one emptied: a read may have it open (`Pin`).
+    match fs::remove_file(&src) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
+        _ => {}
+    }
     fs::write(src, "")?;
     Ok(())
 }
@@ -2829,10 +3049,12 @@ enum Save {
 /// is let go: new rows go on the end of the file, and a row changed above
 /// them is written again with everything after it. Writing the whole file on
 /// every change wrote hundreds of MB a minute while bots worked.
-fn flush_locked(_held: &DiskGuard, key: &str) {
+fn flush_locked(held: &DiskGuard, key: &str) {
     let Some(path) = dirty().0.lock().ok().and_then(|mut set| set.remove(key)) else {
         return;
     };
+    // A read has the file open: what would go in place goes to a new file.
+    let pinned = pinned(held, &path);
     let save = store::with_resident(key, |chat| {
         let low = chat.messages.take_low();
         if chat.disk.unread {
@@ -2845,6 +3067,8 @@ fn flush_locked(_held: &DiskGuard, key: &str) {
             Some(Save::Whole(chat.messages.list.clone()))
         } else if from == on_disk && chat.messages.len() == on_disk {
             None
+        } else if pinned {
+            Some(Save::Whole(chat.messages.list.clone()))
         } else {
             let at = chat.disk.starts.get(from).copied().unwrap_or(chat.disk.end);
             let newline = from == on_disk && !chat.disk.clean_end;
@@ -2997,14 +3221,17 @@ fn write_rows(path: &Path, rows: &[ChatMessage]) -> Option<Written> {
 /// Which file it is, so a `.redo` is never put over another one: a whole save
 /// puts a new file in its place. 0 when the system does not say.
 fn file_id(path: &Path) -> u64 {
+    fs::metadata(path).map(|meta| id_of(&meta)).unwrap_or(0)
+}
+
+fn id_of(meta: &fs::Metadata) -> u64 {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt;
-        fs::metadata(path).map(|m| m.ino()).unwrap_or(0)
+        std::os::unix::fs::MetadataExt::ino(meta)
     }
     #[cfg(not(unix))]
     {
-        let _ = path;
+        let _ = meta;
         0
     }
 }
@@ -3076,7 +3303,8 @@ fn write_tail(path: &Path, at: u64, newline: bool, rows: &[ChatMessage]) -> Opti
 /// another file than this one, is dropped, and the file is as the save found
 /// it. When the rows cannot be put in the file now, the `.redo` stays and the
 /// chat as it is to be (the file as far as the save, and the rows) is returned.
-fn recover_tail(path: &Path) -> Recovery {
+/// The file is read whole only for that: its length is enough otherwise.
+fn recover_tail(held: &DiskGuard, path: &Path) -> Recovery {
     let redo = redo_path(path);
     let Ok(log) = fs::read(&redo) else { return Recovery::Nothing };
     let parsed = (|| {
@@ -3087,36 +3315,62 @@ fn recover_tail(path: &Path) -> Recovery {
         let len = parts.next()?.parse::<usize>().ok()?;
         let id = parts.next()?.parse::<u64>().ok()?;
         let body = &log[nl + 1..];
-        let file = fs::read(path).ok()?;
+        let meta = fs::metadata(path).ok()?;
         let fits = body.len() == len
-            && file.len() as u64 >= at
-            && match (id, file_id(path)) {
+            && meta.len() >= at
+            && match (id, id_of(&meta)) {
                 // The file the save was for.
                 (id, now) if id != 0 && now != 0 => id == now,
                 // The system gives no identity: what follows the cut has to be
                 // what the save wrote, as far as it got.
-                _ => body.starts_with(&file[at as usize..]),
+                _ => file_from(path, at, body.len() + 1).is_ok_and(|after| body.starts_with(&after)),
             };
-        fits.then(|| (at, body, file))
+        fits.then_some((at, body))
     })();
     let mut done = Recovery::Nothing;
-    if let Some((at, body, file)) = parsed {
-        if put_tail(path, at, body).is_err() {
+    if let Some((at, body)) = parsed {
+        // No tail save is made on a file a read has open, so none is cut
+        // short under one. Should one be there all the same, it is not put
+        // in place under the read: the chat is handed on whole instead.
+        let pinned = pinned(held, path);
+        debug_assert!(!pinned, "a .redo beside {} while a read has it open", path.display());
+        if pinned || put_tail(path, at, body).is_err() {
             // Not now: keep the `.redo`, and hand the chat on.
-            let mut whole = file[..at as usize].to_vec();
+            let Ok(mut whole) = file_head(path, at) else { return Recovery::Nothing };
             whole.extend_from_slice(body);
             return Recovery::Pending(whole);
         }
         done = Recovery::Done;
     }
+    #[cfg(test)]
+    if tests::redo_stays(path) {
+        return done;
+    }
     let _ = fs::remove_file(&redo);
     done
 }
 
-/// A chat file as the writer leaves it between saves: read with the writer
-/// held off, so a file being written in place is never read half done.
-pub fn read_stored(path: &Path) -> std::io::Result<Vec<u8>> {
-    settle(&disk(), path).map(|settled| settled.bytes)
+/// The first `at` bytes of a file, for a save that has to be handed on whole.
+fn file_head(path: &Path, at: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    #[cfg(test)]
+    tests::note_whole_read();
+    let mut head = Vec::new();
+    fs::File::open(path)?.take(at).read_to_end(&mut head)?;
+    if head.len() as u64 != at {
+        return Err(std::io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(head)
+}
+
+/// Up to `most` bytes of a file from byte `at` on.
+fn file_from(path: &Path, at: u64, most: usize) -> std::io::Result<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = fs::File::open(path)?;
+    file.seek(SeekFrom::Start(at))?;
+    let mut tail = Vec::new();
+    file.take(most as u64).read_to_end(&mut tail)?;
+    Ok(tail)
 }
 
 /// Saves to the paths in here fail, for tests: a tail save after it cut the
@@ -3304,6 +3558,100 @@ fn consume_echo(pending: &mut String, incoming: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    thread_local! {
+        /// Chat files read whole into one buffer on this thread (`file_head`).
+        static WHOLE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// The most room one line of a read a line at a time took on this thread.
+        static LINE_ROOM: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    pub(super) fn note_whole_read() {
+        WHOLE_READS.with(|n| n.set(n.get() + 1));
+    }
+
+    pub(super) fn note_line_room(room: usize) {
+        LINE_ROOM.with(|most| most.set(most.get().max(room)));
+    }
+
+    /// How many chat files this thread read whole, and the most room a line
+    /// took, since the last call.
+    fn reads_since() -> (usize, usize) {
+        (WHOLE_READS.with(|n| n.replace(0)), LINE_ROOM.with(|most| most.replace(0)))
+    }
+
+    /// What a test makes go wrong for one path, until the guard is dropped:
+    /// `redo-stays`, a `.redo` `recover_tail` cannot remove; `read-fails`, a
+    /// read a line at a time that fails after this many bytes.
+    fn seams() -> &'static Mutex<HashMap<(&'static str, PathBuf), u64>> {
+        static SEAMS: OnceLock<Mutex<HashMap<(&'static str, PathBuf), u64>>> = OnceLock::new();
+        SEAMS.get_or_init(Default::default)
+    }
+
+    struct Seam(&'static str, PathBuf);
+
+    impl Drop for Seam {
+        fn drop(&mut self) {
+            seams().lock().unwrap().remove(&(self.0, self.1.clone()));
+        }
+    }
+
+    fn seam(kind: &'static str, path: &Path, value: u64) -> Seam {
+        seams().lock().unwrap().insert((kind, path.to_path_buf()), value);
+        Seam(kind, path.to_path_buf())
+    }
+
+    fn seam_of(kind: &'static str, path: &Path) -> Option<u64> {
+        seams().lock().unwrap().get(&(kind, path.to_path_buf())).copied()
+    }
+
+    pub(super) fn redo_stays(path: &Path) -> bool {
+        seam_of("redo-stays", path).is_some()
+    }
+
+    /// A read that fails after `left` more bytes.
+    struct BreaksAfter {
+        read: fs::File,
+        left: u64,
+    }
+
+    impl std::io::Read for BreaksAfter {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.left == 0 {
+                return Err(std::io::Error::other("a read made to fail"));
+            }
+            let room = buf.len().min(usize::try_from(self.left).unwrap_or(usize::MAX));
+            let n = self.read.read(&mut buf[..room])?;
+            self.left -= n as u64;
+            Ok(n)
+        }
+    }
+
+    /// `file` as a read a line at a time takes it in.
+    pub(super) fn reads_as(path: &Path, file: fs::File) -> Box<dyn std::io::Read> {
+        match seam_of("read-fails", path) {
+            Some(left) => Box::new(BreaksAfter { read: file, left }),
+            None => Box::new(file),
+        }
+    }
+
+    /// A read has `path` open (`Pin`).
+    fn pinned_now(path: &Path) -> bool {
+        reading().contains_key(path)
+    }
+
+    /// This thread holds `DISK`.
+    #[cfg(debug_assertions)]
+    fn disk_held_here() -> bool {
+        DISK_HELD.with(|held| held.get())
+    }
+
+    /// A chat file's bytes as a read of its lines finds them.
+    fn read_stored(path: &Path) -> std::io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        for_each_stored_line(path, |line| bytes.extend_from_slice(line))?;
+        Ok(bytes)
+    }
+
     fn rows(n: usize) -> Vec<ChatMessage> {
         (0..n)
             .map(|i| {
@@ -5208,6 +5556,512 @@ mod tests {
         });
     }
 
+    /// A chat file's rows as a read of its whole bytes found them, before a
+    /// read went a line at a time: where each starts, the row, the file's
+    /// length, and whether it ends with a newline. What a stream is held to.
+    fn whole_read(bytes: &[u8]) -> (Vec<u64>, Vec<serde_json::Value>, u64, bool) {
+        let mut at = 0u64;
+        let (starts, rows) = bytes
+            .split_inclusive(|b| *b == b'\n')
+            .filter_map(|line| {
+                let start = at;
+                at += line.len() as u64;
+                let text = std::str::from_utf8(line).ok()?.trim();
+                if text.is_empty() {
+                    return None;
+                }
+                let row = serde_json::from_str::<ChatMessage>(text).ok()?;
+                Some((start, serde_json::to_value(row).unwrap()))
+            })
+            .unzip();
+        (starts, rows, bytes.len() as u64, bytes.last().is_none_or(|b| *b == b'\n'))
+    }
+
+    fn laid_out(rows: &[ChatMessage], layout: &Disk) -> (Vec<u64>, Vec<serde_json::Value>, u64, bool) {
+        (layout.starts.clone(), as_json(rows), layout.end, layout.clean_end)
+    }
+
+    fn row_line(id: &str, text: &str) -> String {
+        serde_json::json!({ "id": id, "role": "user", "from": "user", "text": text, "ts": 1 }).to_string()
+    }
+
+    /// A chat of `n` rows of about 4 KB each, saved, with no turn on: its file
+    /// is longer than a read takes in at once (`READ_BUF`). Its row ids.
+    fn long_resting_chat(tag: &str, n: usize) -> (String, Vec<String>) {
+        let key = unique(tag);
+        let pad = "가".repeat(1300);
+        let ids = (0..n).map(|i| push_notice(&key, "user", &format!("줄 {i} {pad}"), None).id).collect();
+        flush();
+        (key, ids)
+    }
+
+    /// Read a line at a time, a chat file is laid out as a read of its whole
+    /// bytes laid it out: the same rows starting at the same bytes, the same
+    /// end, and the same word on its last newline. Lines that are not rows
+    /// (blank, cut short, not JSON, not UTF-8) are skipped alike, a line that
+    /// ends in CRLF is a row, and a 3 MB line is one row. Each way in counts
+    /// the same: bytes in memory, a read across many small buffers, a read-in,
+    /// a look, and the lines.
+    #[test]
+    fn a_streamed_read_lays_out_the_file_as_a_whole_read_does() {
+        crate::paths::testing::with_home("stream-layout", || {
+            let a = row_line("a", "첫 줄");
+            let b = row_line("b", "둘째 줄");
+            let long = row_line("long", &"긴 줄 ".repeat(400_000));
+            let cases: Vec<(&str, Vec<u8>)> = vec![
+                ("empty", Vec::new()),
+                ("only a newline", b"\n".to_vec()),
+                ("whole", format!("{a}\n{b}\n").into_bytes()),
+                ("half a last line", format!("{a}\n{b}\n{{\"id\":\"cut\",\"role\":\"user\",\"te").into_bytes()),
+                ("no last newline", format!("{a}\n{b}").into_bytes()),
+                ("blank lines", format!("\n\n{a}\n   \n\t\n{b}\n\n").into_bytes()),
+                ("not JSON", format!("{a}\nnot a row\n{{\"id\":7}}\n{b}\n").into_bytes()),
+                ("not UTF-8", [format!("{a}\n").as_bytes(), b"{\"id\":\"x\xff\"}\n", format!("{b}\n").as_bytes()].concat()),
+                ("CRLF", format!("{a}\r\n{b}\r\n").into_bytes()),
+                ("a 3 MB line", format!("{a}\n{long}\n{b}\n").into_bytes()),
+            ];
+            let dir = paths::home_dir().join("layouts");
+            fs::create_dir_all(&dir).unwrap();
+            fs::create_dir_all(paths::transcripts_dir()).unwrap();
+            for (name, bytes) in cases {
+                let want = whole_read(&bytes);
+                let path = dir.join(format!("{}.jsonl", name.replace(' ', "-")));
+                fs::write(&path, &bytes).unwrap();
+
+                let (rows, layout) = parse_rows(&bytes);
+                assert_eq!(laid_out(&rows, &layout), want, "{name}: bytes in memory");
+
+                // A buffer far smaller than a line: every line is read across refills.
+                let mut lines = RowStream::new(BufReader::with_capacity(7, fs::File::open(&path).unwrap()));
+                let (rows, layout) = gather(&mut lines, 0).unwrap();
+                assert_eq!(laid_out(&rows, &layout), want, "{name}: a small buffer");
+
+                let read = read_held(&disk(), &path, Some(2)).unwrap();
+                assert_eq!(laid_out(&read.rows, &read.disk), want, "{name}: a read-in");
+
+                let held = disk();
+                let settled = settle(&held, &path).unwrap();
+                let rows = Stored::of(settled, held, &path, None).rows().unwrap();
+                assert_eq!(as_json(&rows), want.1, "{name}: a look");
+
+                let mut seen = Vec::new();
+                for_each_stored_line(&path, |line| seen.extend_from_slice(line)).unwrap();
+                assert_eq!(seen, bytes, "{name}: the lines");
+
+                // A chat not in memory with that file.
+                let key = unique("layout");
+                fs::write(paths::transcript_path(&key), &bytes).unwrap();
+                assert_eq!(as_json(&messages(&key)), want.1, "{name}: a chat not in memory");
+                assert!(not_in_memory(&key));
+                drop_agent(&key);
+            }
+        });
+    }
+
+    /// A line longer than a read takes in at once is still one row, read
+    /// whole, and a parked chat with one comes back the same, under its rev.
+    /// A line of megabytes gives its room back once the next is read.
+    #[test]
+    fn a_line_longer_than_the_read_buffer_is_one_row() {
+        crate::paths::testing::with_home("stream-long-line", || {
+            let (key, _) = resting_chat("streamlong", 3);
+            let wide = "넓은 줄 ".repeat(READ_BUF);
+            let huge = "아주 긴 줄 ".repeat(LONG_LINE / 4);
+            push_notice(&key, "user", &wide, None);
+            push_notice(&key, "user", &huge, None);
+            push_notice(&key, "user", "끝", None);
+            flush();
+            let rows = as_json(&messages(&key));
+            let page = page_of(&key, None);
+            park_now(&key);
+
+            assert_eq!(as_json(&messages(&key)), rows, "a look");
+            let mut texts = Vec::new();
+            for_each_message(|k, m| {
+                if k == key {
+                    texts.push(m.text.clone());
+                }
+            });
+            assert_eq!(texts.len(), 6);
+            assert!(texts[3] == wide && texts[4] == huge, "a long row was not read whole");
+            assert_eq!(slot_of(&key), PARKED);
+            let back = page_of(&key, Some(&page.rev));
+            assert!(back.unchanged, "a read-in did not count the rows a look counted");
+            assert_eq!(as_json(&messages(&key)), rows);
+
+            let path = paths::transcript_path(&key);
+            let mut lines = RowStream::new(BufReader::with_capacity(READ_BUF, fs::File::open(&path).unwrap()));
+            let (mut after_huge, mut was_huge) = (None, false);
+            while let Some((_, line)) = lines.next_line() {
+                let len = line.len();
+                if was_huge {
+                    after_huge = Some(lines.line.capacity());
+                }
+                was_huge = len > LONG_LINE;
+            }
+            assert!(after_huge.is_some_and(|room| room <= LONG_LINE), "the long line kept its room: {after_huge:?}");
+            drop_agent(&key);
+        });
+    }
+
+    /// A look at a parked chat, and at a chat only on disk, reads its file a
+    /// line at a time: no file is read whole, and no line takes more room
+    /// than a row or two does, against files of a megabyte.
+    #[test]
+    fn a_look_at_a_parked_chat_reads_no_file_whole() {
+        crate::paths::testing::with_home("stream-no-whole", || {
+            let (key, _) = long_resting_chat("streamwhole", 250);
+            park_now(&key);
+            let path = paths::transcript_path(&key);
+            let size = fs::metadata(&path).unwrap().len() as usize;
+            let (away, _) = long_resting_chat("streamwholeaway", 250);
+            unload_agent(&away);
+            let away_path = paths::transcript_path(&away);
+            reads_since();
+
+            assert_eq!(messages(&key).len(), 250);
+            assert_eq!(messages(&away).len(), 250);
+            let mut rows = 0;
+            for_each_message(|k, _| rows += usize::from(k == key));
+            assert_eq!(rows, 250);
+            let mut lines = 0;
+            for_each_stored_line(&path, |_| lines += 1).unwrap();
+            for_each_stored_line(&away_path, |_| lines += 1).unwrap();
+            assert_eq!(lines, 500);
+
+            let (whole, room) = reads_since();
+            assert_eq!(whole, 0, "a file was read whole");
+            assert!(room > 0 && room < size / 16, "a line took {room} bytes of room, against a file of {size}");
+            assert_eq!(slot_of(&key), PARKED);
+            assert_eq!(store::reloads_of(&key), 0);
+            assert!(not_in_memory(&away));
+            drop_agent(&key);
+            drop_agent(&away);
+        });
+    }
+
+    /// Runs `look` on this thread, and `save` on another once the look has
+    /// read its first row of `key`, the look waiting until the save is done.
+    /// The rows the look saw of `key`, as JSON.
+    fn look_across(key: &str, save: impl FnOnce() + Send + 'static) -> Vec<serde_json::Value> {
+        use std::sync::{Arc, Barrier};
+        let (begun, saved) = (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)));
+        let saver = {
+            let (begun, saved) = (begun.clone(), saved.clone());
+            std::thread::spawn(move || {
+                begun.wait();
+                save();
+                saved.wait();
+            })
+        };
+        let mut seen = Vec::new();
+        for_each_message(|k, m| {
+            if k != key {
+                return;
+            }
+            if seen.is_empty() {
+                begun.wait();
+                saved.wait();
+            }
+            seen.push(serde_json::to_value(m).unwrap());
+        });
+        saver.join().unwrap();
+        seen
+    }
+
+    /// A save that comes while a look reads a parked chat's file, line by
+    /// line, goes to a new file: the look sees every row of the file it
+    /// opened and nothing of the save, though most of the file was still to
+    /// be read, and the new file holds the rows and the change, with no
+    /// `.redo` left. With the look done, saves go in place again.
+    #[test]
+    fn a_save_during_a_streamed_read_goes_to_a_new_file() {
+        crate::paths::testing::with_home("stream-save", || {
+            let (key, ids) = long_resting_chat("streamsave", 40);
+            let path = paths::transcript_path(&key);
+            let rows = as_json(&messages(&key));
+            park_now(&key);
+            let file = inode(&key);
+            let seen = {
+                let (key, ids) = (key.clone(), ids.clone());
+                look_across(&key.clone(), move || {
+                    push_notice(&key, "user", "읽는 동안 새 줄", None);
+                    set_text(&key, &ids[38], "읽는 동안 고친 줄");
+                    flush();
+                })
+            };
+            assert_eq!(seen, rows, "the look saw the save");
+            assert_ne!(inode(&key), file, "the file was written in place under the look");
+            assert!(!redo_path(&path).exists());
+            let on_disk = read_rows(&path).0;
+            assert_eq!(on_disk.len(), 41);
+            assert_eq!(as_json(&on_disk[..38]), rows[..38]);
+            assert_eq!(on_disk[38].text, "읽는 동안 고친 줄");
+            assert_eq!(on_disk[40].text, "읽는 동안 새 줄");
+            saved_matches(&key);
+
+            let file = inode(&key);
+            push_notice(&key, "user", "그 뒤", None);
+            set_text(&key, &ids[39], "그 뒤 고친 줄");
+            flush();
+            assert_eq!(inode(&key), file, "a save with no look on was written whole");
+            saved_matches(&key);
+            drop_agent(&key);
+        });
+    }
+
+    /// Emptying a chat while a look reads its file leaves the look every row
+    /// of the file it opened: the chat starts over on a new, empty file.
+    #[test]
+    fn archive_and_clear_leaves_a_streamed_read_its_rows() {
+        crate::paths::testing::with_home("stream-clear", || {
+            let (key, _) = long_resting_chat("streamclear", 40);
+            let path = paths::transcript_path(&key);
+            let bytes = fs::read(&path).unwrap();
+            let rows = as_json(&messages(&key));
+            park_now(&key);
+            let dir = paths::home_dir().join("archive-stream");
+            let seen = {
+                let (key, dir) = (key.clone(), dir.clone());
+                look_across(&key.clone(), move || archive_and_clear(&key, &dir).unwrap())
+            };
+            assert_eq!(seen, rows, "the look lost rows to the emptying");
+            assert_eq!(fs::read(dir.join("messages.jsonl")).unwrap(), bytes);
+            assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+            assert!(messages(&key).is_empty());
+            push_notice(&key, "user", "새로", None);
+            flush();
+            assert_eq!(file_lines(&key).len(), 1);
+            drop_agent(&key);
+        });
+    }
+
+    /// A `.redo` that cannot be removed once its save is finished would be
+    /// finished again, in place, by the next read: a look that finds one
+    /// beside the file reads it with `DISK` held to the end, so no save or
+    /// read comes under it. With none, a look lets `DISK` go and pins the
+    /// file instead.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_redo_that_stays_after_settle_keeps_disk_held_for_the_read() {
+        crate::paths::testing::with_home("stream-redo-stays", || {
+            let (key, ids) = resting_chat("redostays", 30);
+            let path = paths::transcript_path(&key);
+            let redo = redo_path(&path);
+            let (original, log, at, _) = cut_save(&key, 28, "되살린 줄");
+            park_now(&key);
+            fs::write(&path, &original[..at]).unwrap();
+            fs::write(&redo, &log).unwrap();
+            {
+                let _stays = seam("redo-stays", &path, 0);
+                let (mut held, mut texts) = (Vec::new(), Vec::new());
+                for_each_message(|k, m| {
+                    if k == key {
+                        held.push((disk_held_here(), pinned_now(&path)));
+                        texts.push(m.text.clone());
+                    }
+                });
+                assert_eq!(texts.len(), 30);
+                assert_eq!(texts[28], "되살린 줄");
+                assert!(held.iter().all(|h| *h == (true, false)), "a look beside a .redo let DISK go");
+                assert!(redo.exists());
+                let mut lines = Vec::new();
+                for_each_stored_line(&path, |_| lines.push((disk_held_here(), pinned_now(&path)))).unwrap();
+                assert_eq!(lines.len(), 30);
+                assert!(lines.iter().all(|h| *h == (true, false)));
+                assert!(!disk_held_here(), "DISK stayed held after the look");
+                assert_eq!(slot_of(&key), PARKED);
+            }
+            // It can go now: the next look removes it, and reads with DISK let go.
+            let mut held = Vec::new();
+            for_each_message(|k, _| {
+                if k == key {
+                    held.push((disk_held_here(), pinned_now(&path)));
+                }
+            });
+            assert_eq!(held.len(), 30);
+            assert!(held.iter().all(|h| *h == (false, true)));
+            assert!(!redo.exists());
+            assert!(!pinned_now(&path));
+            let back = messages(&key);
+            assert_eq!(back.iter().map(|m| m.id.clone()).collect::<Vec<_>>(), ids);
+            assert_eq!(back[28].text, "되살린 줄");
+            drop_agent(&key);
+        });
+    }
+
+    /// A look that cannot read its file to the end, or whose caller panics
+    /// part way, lets go of the file: saves go in place again. A look that
+    /// stopped short gives no rows, and the next read-in takes a new rev.
+    #[test]
+    fn a_streamed_read_that_fails_or_panics_lets_go_of_its_file() {
+        crate::paths::testing::with_home("stream-fails", || {
+            let (key, _) = long_resting_chat("streamfails", 40);
+            let path = paths::transcript_path(&key);
+            let page = page_of(&key, None);
+            park_now(&key);
+            {
+                let _fails = seam("read-fails", &path, 10_000);
+                assert!(messages(&key).is_empty(), "a look that stopped short gave rows");
+                assert!(!pinned_now(&path));
+                let mut seen = 0;
+                for_each_message(|k, _| seen += usize::from(k == key));
+                assert!(seen > 0 && seen < 40, "{seen} rows before the read failed");
+                assert!(!pinned_now(&path));
+                assert!(for_each_stored_line(&path, |_| {}).is_err());
+                assert!(!pinned_now(&path));
+            }
+            let gave_up = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                for_each_message(|k, _| assert_ne!(k, key, "a reader gave up"));
+            }));
+            assert!(gave_up.is_err());
+            assert!(!pinned_now(&path), "a panic kept the file pinned");
+            let gave_up = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = for_each_stored_line(&path, |_| panic!("a reader gave up"));
+            }));
+            assert!(gave_up.is_err());
+            assert!(!pinned_now(&path));
+            assert_eq!(slot_of(&key), PARKED);
+
+            assert!(!page_of(&key, Some(&page.rev)).unchanged, "a look that stopped short kept the rev");
+            let file = inode(&key);
+            push_notice(&key, "user", "그 뒤", None);
+            flush();
+            assert_eq!(inode(&key), file, "a save after the look was written whole");
+            saved_matches(&key);
+            drop_agent(&key);
+        });
+    }
+
+    fn race_pad() -> &'static str {
+        static PAD: OnceLock<String> = OnceLock::new();
+        PAD.get_or_init(|| "가".repeat(300))
+    }
+
+    fn race_said(i: usize) -> String {
+        format!("{i} {}", race_pad())
+    }
+
+    fn race_changed(i: usize) -> String {
+        format!("{i} 고침 {}", race_pad())
+    }
+
+    /// How many of the race's newest rows are not changed yet: each tail save
+    /// writes them again, a little longer, so every row after the change
+    /// moves.
+    const RACE_FRESH: usize = 60;
+
+    /// The race's chat as it was at one moment: at least `from` rows, each in
+    /// its place, all changed but the newest `RACE_FRESH` (one more while a
+    /// row is added and the change has not come).
+    fn one_moment(texts: &[String], from: usize) -> Result<(), String> {
+        let n = texts.len();
+        if n < from {
+            return Err(format!("{n} rows"));
+        }
+        let changed = texts.iter().enumerate().take_while(|(i, text)| **text == race_changed(*i)).count();
+        if let Some((i, text)) = texts.iter().enumerate().skip(changed).find(|(i, text)| **text != race_said(*i)) {
+            return Err(format!("row {i} of {n}: {}", text.chars().take(20).collect::<String>()));
+        }
+        if !(RACE_FRESH..=RACE_FRESH + 1).contains(&(n - changed)) {
+            return Err(format!("{} of {n} rows not changed", n - changed));
+        }
+        Ok(())
+    }
+
+    /// Looks a line at a time race saves and parks: one thread adds a row,
+    /// changes the one `RACE_FRESH` above it (a tail save that moves every
+    /// row after it) and parks the chat, over and over; one reads the file's
+    /// lines, one the chat's rows. Each read sees the chat as it was at one
+    /// moment: every line whole and a row, every row in its place. No `.redo`
+    /// is left.
+    #[test]
+    fn read_stored_racing_park_sees_whole_files() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Arc;
+        const FIRST: usize = 200;
+        crate::paths::testing::with_home("stream-race", || {
+            let key = unique("streamrace");
+            let mut ids: Vec<String> = (0..FIRST).map(|i| push_notice(&key, "a", &race_said(i), None).id).collect();
+            for (i, id) in ids.iter().enumerate().take(FIRST - RACE_FRESH) {
+                set_text(&key, id, &race_changed(i));
+            }
+            flush();
+            let path = paths::transcript_path(&key);
+            let stop = Arc::new(AtomicBool::new(false));
+            let writer = {
+                let (key, stop) = (key.clone(), stop.clone());
+                std::thread::spawn(move || {
+                    let mut parks = 0;
+                    while !stop.load(Ordering::Relaxed) {
+                        let i = ids.len();
+                        ids.push(push_notice(&key, "a", &race_said(i), None).id);
+                        set_text(&key, &ids[i - RACE_FRESH], &race_changed(i - RACE_FRESH));
+                        parks += usize::from(park(&key, Duration::ZERO).is_ok());
+                    }
+                    (ids.len() - FIRST, parks)
+                })
+            };
+            let line_reader = {
+                let (path, stop) = (path.clone(), stop.clone());
+                std::thread::spawn(move || {
+                    let mut reads = 0;
+                    while !stop.load(Ordering::Relaxed) {
+                        let mut texts = Vec::new();
+                        for_each_stored_line(&path, |line| {
+                            assert!(line.ends_with(b"\n"), "half a line");
+                            texts.push(row_of(line).expect("a line that is not a row").text);
+                            // A reader that takes its time, as a search does: saves
+                            // come while most of the file is still to be read.
+                            if texts.len() % 40 == 0 {
+                                std::thread::sleep(Duration::from_micros(300));
+                            }
+                        })
+                        .unwrap();
+                        one_moment(&texts, FIRST).unwrap_or_else(|e| panic!("the file's lines: {e}"));
+                        reads += 1;
+                    }
+                    reads
+                })
+            };
+            let row_reader = {
+                let (key, stop) = (key.clone(), stop.clone());
+                std::thread::spawn(move || {
+                    let mut reads = 0;
+                    while !stop.load(Ordering::Relaxed) {
+                        let texts: Vec<String> = messages(&key).into_iter().map(|m| m.text).collect();
+                        one_moment(&texts, FIRST).unwrap_or_else(|e| panic!("a look's rows: {e}"));
+                        let mut texts = Vec::new();
+                        for_each_message(|k, m| {
+                            if k == key {
+                                texts.push(m.text.clone());
+                                if texts.len() % 40 == 0 {
+                                    std::thread::sleep(Duration::from_micros(300));
+                                }
+                            }
+                        });
+                        one_moment(&texts, FIRST).unwrap_or_else(|e| panic!("a pass over every chat: {e}"));
+                        reads += 1;
+                    }
+                    reads
+                })
+            };
+            std::thread::sleep(Duration::from_millis(1000));
+            stop.store(true, Ordering::Relaxed);
+            let (written, parks) = writer.join().unwrap();
+            let (lines, rows) = (line_reader.join().unwrap(), row_reader.join().unwrap());
+            flush();
+            eprintln!("stream race: {written} rows, {parks} parks, {lines} reads of the lines, {rows} of the rows");
+            assert!(written > 10 && parks > 10 && lines > 10 && rows > 10);
+            assert!(!redo_path(&path).exists(), "a .redo was left");
+            saved_matches(&key);
+            let texts: Vec<String> = messages(&key).into_iter().map(|m| m.text).collect();
+            assert_eq!(texts.len(), FIRST + written);
+            one_moment(&texts, FIRST + written).unwrap();
+            drop_agent(&key);
+        });
+    }
+
     /// A tail save that failed leaves the file cut and the rows in a `.redo`.
     /// If the daemon then dies, the next read-in finishes the save: the chat
     /// is the one memory held.
@@ -5372,10 +6226,15 @@ mod tests {
     /// and then change one of their own or mark it queued and back; one
     /// thread parks every chat it can, over and over; one reads pages, the
     /// summary and every row. With `drops`, a chat is now and then removed
-    /// whole. At the end each chat, in memory and in its file, holds every
-    /// row each writer sent since the last removal, once, in the order it
-    /// sent them, with its last text.
-    fn parks_race_writes(tag: &str, drops: bool) {
+    /// whole. With `streams`, rows are about 1 KB, so a file is longer than a
+    /// read takes in at once, and one more thread reads each chat's file a
+    /// line at a time and its rows as a look does: every line whole and a
+    /// row, and the rows the first of the chat's, in order. At the end each
+    /// chat, in memory and in its file, holds every row each writer sent
+    /// since the last removal, once, in the order it sent them, with its last
+    /// text, and no `.redo` is left.
+    fn parks_race_writes(tag: &str, drops: bool, streams: bool) {
+        use std::hash::Hasher;
         use std::sync::atomic::AtomicBool;
         use std::sync::{Arc, RwLock};
         const KEYS: usize = 8;
@@ -5400,9 +6259,21 @@ mod tests {
             }
         };
 
+        let pad: Arc<str> = if streams { "가".repeat(300).into() } else { "".into() };
+        // The ids of rows in order, as one number: a prefix of a chat's ids
+        // has the hash its rows had after that many.
+        fn ids_hash<'a>(ids: impl IntoIterator<Item = &'a str>) -> u64 {
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            for id in ids {
+                hash.write(id.as_bytes());
+                hash.write_u8(0xff);
+            }
+            hash.finish()
+        }
+
         let writers: Vec<_> = (0..WRITERS)
             .map(|w| {
-                let (keys, sent, gates, stop) = (keys.clone(), sent.clone(), gates.clone(), stop.clone());
+                let (keys, sent, gates, stop, pad) = (keys.clone(), sent.clone(), gates.clone(), stop.clone(), pad.clone());
                 std::thread::spawn(move || {
                     let mut seed = 0x9e37_79b9_7f4a_7c15u64 ^ ((w as u64 + 1) * 0x2545_f491);
                     let mut next = move |n: usize| {
@@ -5419,7 +6290,7 @@ mod tests {
                         match next(10) {
                             0 | 1 if !mine.is_empty() => {
                                 let at = mine.len() - 1 - next(mine.len().min(3));
-                                let text = format!("w{w}-{n} 고침");
+                                let text = format!("w{w}-{n} 고침{pad}");
                                 set_text(&keys[k], &mine[at].0, &text);
                                 mine[at].1 = text;
                             }
@@ -5429,7 +6300,7 @@ mod tests {
                                 set_queued(&keys[k], &id, false);
                             }
                             _ => {
-                                let text = format!("w{w}-{n}");
+                                let text = format!("w{w}-{n}{pad}");
                                 let id = push_notice(&keys[k], &format!("w{w}"), &text, None).id;
                                 mine.push((id, text));
                             }
@@ -5478,6 +6349,35 @@ mod tests {
                 reads
             })
         };
+        // Each view a look a line at a time gave: which chat, how many rows,
+        // and the hash of their ids.
+        let streamer = streams.then(|| {
+            let (keys, stop) = (keys.clone(), stop.clone());
+            std::thread::spawn(move || {
+                let mut views: Vec<(usize, usize, u64)> = Vec::new();
+                while !stop.load(Ordering::Relaxed) {
+                    for (k, key) in keys.iter().enumerate() {
+                        let mut lines = Vec::new();
+                        let read = for_each_stored_line(&paths::transcript_path(key), |line| {
+                            assert!(line.ends_with(b"\n"), "{key}: half a line");
+                            lines.push(row_of(line).unwrap_or_else(|| panic!("{key}: a line that is not a row")));
+                            // Taking its time, as a search does, so saves come mid-read.
+                            if lines.len() % 40 == 0 {
+                                std::thread::sleep(Duration::from_micros(300));
+                            }
+                        });
+                        if read.is_ok() {
+                            in_order(&lines);
+                            views.push((k, lines.len(), ids_hash(lines.iter().map(|m| m.id.as_str()))));
+                        }
+                        let rows = messages(key);
+                        in_order(&rows);
+                        views.push((k, rows.len(), ids_hash(rows.iter().map(|m| m.id.as_str()))));
+                    }
+                }
+                views
+            })
+        });
         let dropper = drops.then(|| {
             let (keys, sent, gates, stop) = (keys.clone(), sent.clone(), gates.clone(), stop.clone());
             std::thread::spawn(move || {
@@ -5502,10 +6402,12 @@ mod tests {
         let parked = parker.join().unwrap();
         let reads = reader.join().unwrap();
         let dropped = dropper.map(|d| d.join().unwrap());
+        let views = streamer.map(|s| s.join().unwrap());
         flush();
 
         let reloads: usize = keys.iter().map(|k| store::reloads_of(k)).sum();
-        eprintln!("{tag}: {written} writes, {parked} parks, {reloads} reloads, {reads} reads, {dropped:?} removals");
+        let streamed = views.as_ref().map(Vec::len);
+        eprintln!("{tag}: {written} writes, {parked} parks, {reloads} reloads, {reads} reads, {dropped:?} removals, {streamed:?} streamed views");
         assert!(parked > 20, "only {parked} parks");
         assert!(reloads > 20, "only {reloads} reloads");
         assert!(dropped.is_none_or(|d| d > 5));
@@ -5527,18 +6429,37 @@ mod tests {
                 total += mine.len();
             }
             assert_eq!(held.len(), total, "{key}: rows nobody sent");
+            assert!(!redo_path(&paths::transcript_path(key)).exists(), "{key}: a .redo was left");
+            if let Some(views) = &views {
+                // Rows only come after the ones there: each view is the first rows.
+                let mut hash = std::collections::hash_map::DefaultHasher::new();
+                let mut prefix = vec![hash.finish()];
+                for m in &held {
+                    hash.write(m.id.as_bytes());
+                    hash.write_u8(0xff);
+                    prefix.push(hash.finish());
+                }
+                for (_, len, seen) in views.iter().filter(|(of, ..)| *of == k) {
+                    assert_eq!(prefix.get(*len), Some(seen), "{key}: a look saw rows that are not its first {len}");
+                }
+            }
             drop_agent(key);
         }
     }
 
     #[test]
     fn a_park_racing_writes_loses_nothing() {
-        crate::paths::testing::with_home("park-race", || parks_race_writes("parkrace", false));
+        crate::paths::testing::with_home("park-race", || parks_race_writes("parkrace", false, false));
     }
 
     #[test]
     fn a_park_racing_writes_and_removals_loses_nothing() {
-        crate::paths::testing::with_home("park-race-drop", || parks_race_writes("parkracedrop", true));
+        crate::paths::testing::with_home("park-race-drop", || parks_race_writes("parkracedrop", true, false));
+    }
+
+    #[test]
+    fn a_park_racing_writes_and_streamed_reads_loses_nothing() {
+        crate::paths::testing::with_home("park-race-stream", || parks_race_writes("parkracestream", false, true));
     }
 
     /// What parking saves: every chat file in `CREW_BENCH_TRANSCRIPTS` (a copy

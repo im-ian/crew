@@ -15,7 +15,9 @@
 //!
 //! A chat's file is only read through `settle`, with `DISK` held: a tail save
 //! the last run did not finish, kept in `<chat>.jsonl.redo`, is finished
-//! first, as a load finishes it.
+//! first, as a load finishes it. A look reads it a line at a time once `DISK`
+//! is let go, from the file `settle` opened, which no save writes in place
+//! until the look is done (`Stored`).
 //!
 //! The order is always `DISK`, then the chats lock, then the dirty list. Only
 //! a holder of `DISK` puts a slot in, takes one out or swaps it, so a slot
@@ -30,9 +32,9 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::{
-    disk, flush_locked, forget_dirty, is_dirty, mark_dirty, now_ms, parse_rows, persist,
-    persist_path, read_held, redo_path, rows_in, settle, stamp_of, summarize, waits_on_user_row,
-    write_rows, Disk, DiskGuard, Rows, Stamp, Summary,
+    disk, flush_locked, forget_dirty, is_dirty, mark_dirty, now_ms, persist, persist_path,
+    read_held, redo_path, settle, stamp_of, summarize, waits_on_user_row, write_rows, Disk,
+    DiskGuard, Rows, Stamp, Stored, Summary,
 };
 use crate::protocol::ChatMessage;
 
@@ -239,7 +241,7 @@ struct ReadBack {
 /// is the caller's to say: one in the map is left as it is, and one that is
 /// not is put in `unread`.
 fn read_in(held: &DiskGuard, path: &Path, parked: Option<Parked>) -> std::io::Result<ReadBack> {
-    let read = read_held(held, path)?;
+    let read = read_held(held, path, parked.as_ref().map(|parked| parked.rows))?;
     let unsaved = read.unsaved;
     let Some(parked) = parked else {
         return Ok(ReadBack { chat: AgentChat::of(Rows::new(read.rows), read.disk), unsaved, anew: false });
@@ -459,10 +461,10 @@ pub(super) fn keys() -> Vec<String> {
 }
 
 /// `key`'s rows for a look: `mem` over the chat in memory, under the lock,
-/// or else the file's bytes, taken with `DISK` held and let go of before
-/// they are parsed. A parked chat stays parked. `Err(None)`: no file, or
-/// (`absent` false) the key is no longer in the map.
-fn look<R>(key: &str, absent: bool, mem: impl FnOnce(&[ChatMessage]) -> R) -> Result<R, Option<Vec<u8>>> {
+/// or else its file, opened with `DISK` held and read a line at a time once
+/// it is let go (`Stored`). A parked chat stays parked. `Err(None)`: no
+/// file, or (`absent` false) the key is no longer in the map.
+fn look<R>(key: &str, absent: bool, mem: impl FnOnce(&[ChatMessage]) -> R) -> Result<R, Option<Stored>> {
     {
         let map = chats();
         if let Some(Slot::Loaded(chat)) = map.get(key) {
@@ -470,39 +472,54 @@ fn look<R>(key: &str, absent: bool, mem: impl FnOnce(&[ChatMessage]) -> R) -> Re
         }
     }
     let held = disk();
-    {
+    let hint = {
         let map = chats();
         match map.get(key) {
             Some(Slot::Loaded(chat)) => {
                 drop(held);
                 return Ok(mem(&chat.messages));
             }
+            Some(Slot::Parked(parked)) => Some(parked.rows),
             None if !absent => return Err(None),
-            _ => {}
+            None => None,
         }
-    }
-    // Taken with the writer held off, so a tail being written in place is
+    };
+    // Opened with the writer held off, so a tail being written in place is
     // never read half done, and one cut short is finished first.
-    let settled = settle(&held, &persist_path(key));
+    let path = persist_path(key);
+    let settled = settle(&held, &path);
     let recovered = settled.as_ref().is_ok_and(|s| s.recovered);
     // Not the file the park left, or maybe not: the next read-in takes a new rev.
     if (recovered || settled.is_err()) && forget_stamp(&mut chats(), key) && recovered {
         eprintln!("[crew] {key}: a save cut short was finished on its file while it was parked");
     }
-    drop(held);
-    Err(settled.ok().map(|s| s.bytes))
+    Err(settled.ok().map(|settled| Stored::of(settled, held, &path, hint)))
+}
+
+/// A look at `key`'s file stopped short: the rest could not be read. Like a
+/// file that could not be opened, the next read-in takes a new `rev`.
+fn read_failed(key: &str, err: &std::io::Error) {
+    eprintln!("[crew] {key}: its file could not be read to its end: {err}");
+    forget_stamp(&mut chats(), key);
 }
 
 /// For a read of the rows: in memory under the lock, else from the file,
-/// which is then not kept, and a parked chat stays parked. Empty when there
-/// is neither.
+/// read a line at a time and not kept, and a parked chat stays parked.
+/// Empty when there is neither, or the file could not be read to its end.
 pub(super) fn with_rows<R>(key: &str, f: impl FnOnce(&[ChatMessage]) -> R) -> R {
     let _inside = Inside::enter();
     let mut f = Some(f);
     match look(key, true, |rows| (f.take().expect("called once"))(rows)) {
         Ok(out) => out,
-        Err(bytes) => {
-            let rows = bytes.map(|bytes| parse_rows(&bytes).0).unwrap_or_default();
+        Err(stored) => {
+            let rows = match stored.map(Stored::rows) {
+                Some(Ok(rows)) => rows,
+                Some(Err(err)) => {
+                    read_failed(key, &err);
+                    Vec::new()
+                }
+                None => Vec::new(),
+            };
             (f.take().expect("called once"))(&rows)
         }
     }
@@ -510,15 +527,22 @@ pub(super) fn with_rows<R>(key: &str, f: impl FnOnce(&[ChatMessage]) -> R) -> R 
 
 /// `f` over every row of every chat in the map, one chat at a time: a
 /// loaded one's under the lock, which is let go between chats, a parked
-/// one's read from its file row by row, with no lock held, and left parked.
-/// A key not in the map (a bot put away with its group) is not gone over.
+/// one's read from its file a row at a time, with no lock held (`DISK`
+/// only while a `.redo` stays beside it, `Stored`), and left parked. A key
+/// not in the map (a bot put away with its group) is not gone over.
 pub(super) fn for_each_message(mut f: impl FnMut(&str, &ChatMessage)) {
     let _inside = Inside::enter();
     let keys: Vec<String> = chats().keys().cloned().collect();
     for key in keys {
         let seen = look(&key, false, |rows| rows.iter().for_each(|m| f(&key, m)));
-        if let Err(Some(bytes)) = seen {
-            rows_in(&bytes).for_each(|(_, m)| f(&key, &m));
+        if let Err(Some(mut stored)) = seen {
+            for m in stored.by_ref() {
+                f(&key, &m);
+            }
+            if let Err(err) = stored.finish() {
+                drop(stored);
+                read_failed(&key, &err);
+            }
         }
     }
 }
