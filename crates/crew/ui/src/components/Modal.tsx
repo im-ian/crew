@@ -1,3 +1,4 @@
+import { TitleParts } from "./TitleParts";
 import type { ReactNode } from "react";
 import { handleBackdropPointerDown, rememberSelectClose } from "../dialogLayer";
 import { useT } from "../LocaleContext";
@@ -29,7 +30,9 @@ export function Modal({ open, title, onClose, children, className, aside, closeB
     >
       <div className={"dialog" + (className ? " " + className : "")}>
         <div className="dialog-head">
-          <h3>{title}</h3>
+          <h3 className="dialog-title" title={title}>
+            <TitleParts text={title} />
+          </h3>
           {/* One group at the right, so a control beside the title sits against
               the close button, not between the title and it. */}
           <div className="dialog-head-end">
