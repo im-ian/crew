@@ -881,10 +881,10 @@ pub(super) fn make_card(me: &str, req: &Request, ko: bool) -> Option<MakeCard> {
             ),
             options: vec![
                 match &group {
-                    Some(g) => format!("Make it: the sub bot goes in the group '{g}'"),
-                    None => "Make it: the sub bot is made".into(),
+                    Some(g) => format!("Make it: The sub bot goes in the group '{g}'"),
+                    None => "Make it: The sub bot is made".into(),
                 },
-                "Don't make it: the bots you have carry on".into(),
+                "Don't make it: The bots you have carry on".into(),
             ],
         }
     })
