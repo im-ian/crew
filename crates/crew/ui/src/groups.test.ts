@@ -7,6 +7,7 @@ import {
   groupOrderChanges,
   moveGroup,
   moveItem,
+  adoptLeads,
   adoptMovedBots,
   adoptNewGroups,
   folderName,
@@ -636,5 +637,38 @@ describe("moving a group's lead out of it", () => {
   it("goes by who leads now, not a lead left behind", () => {
     const stale: Group[] = [{ ...groups[0], items: ["agent:dev"] }];
     expect(leadLeft(stale, "agent", "lead", null)).toBeNull();
+  });
+});
+
+describe("adoptLeads", () => {
+  const g = (id: string, items: string[], lead?: string): Group =>
+    ({ id, name: id, collapsed: false, items: items.map((b) => `agent:${b}`), ...(lead ? { lead } : {}) }) as Group;
+  const layout = (...groups: Group[]) => ({ groups, ungrouped: [] as string[] });
+
+  it("takes a lead handed on elsewhere since the window read the file", () => {
+    const base = [g("g1", ["a", "b"], "a")];
+    const next = adoptLeads(layout(g("g1", ["a", "b"], "a")), [g("g1", ["a", "b"], "b")], base);
+    expect(next?.groups[0].lead).toBe("b");
+  });
+
+  it("takes a lead cleared elsewhere", () => {
+    const base = [g("g1", ["a", "b"], "a")];
+    const next = adoptLeads(layout(g("g1", ["a", "b"], "a")), [g("g1", ["a", "b"])], base);
+    expect(next).not.toBeNull();
+    expect(next?.groups[0].lead).toBeUndefined();
+  });
+
+  it("keeps a lead the window changed itself, and does nothing when nothing changed", () => {
+    const base = [g("g1", ["a", "b", "c"], "a")];
+    expect(adoptLeads(layout(g("g1", ["a", "b", "c"], "c")), [g("g1", ["a", "b", "c"], "b")], base)).toBeNull();
+    expect(adoptLeads(layout(g("g1", ["a", "b"], "a")), [g("g1", ["a", "b"], "a")], base)).toBeNull();
+    expect(adoptLeads(layout(g("g1", ["a", "b"], "a")), [g("g1", ["a", "b"], "b")], null)).toBeNull();
+  });
+
+  it("waits for a new lead's bot to be in the window's group", () => {
+    const base = [g("g1", ["a"], "a")];
+    expect(adoptLeads(layout(g("g1", ["a"], "a")), [g("g1", ["a", "new"], "new")], base)).toBeNull();
+    const next = adoptLeads(layout(g("g1", ["a", "new"], "a")), [g("g1", ["a", "new"], "new")], base);
+    expect(next?.groups[0].lead).toBe("new");
   });
 });

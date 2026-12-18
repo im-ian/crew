@@ -160,7 +160,7 @@ export function LeadPicker({ bots, current, value, active, id, onChange }: Props
   );
 
   return (
-    <div className={"model-pick lead-pick" + (open ? " open" : "")} ref={rootRef}>
+    <div className={"lead-pick" + (open ? " open" : "")} ref={rootRef}>
       <button
         type="button"
         id={id}

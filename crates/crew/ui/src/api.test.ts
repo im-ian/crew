@@ -285,3 +285,30 @@ describe("archive commands", () => {
     ]);
   });
 });
+
+describe("api group lead calls", () => {
+  beforeEach(() => {
+    mocks.invoke.mockReset();
+    mocks.invoke.mockResolvedValue({ id: "g1", name: "앱 출시", collapsed: false, items: [] });
+  });
+
+  it("makes a group with its new lead, worktree choice and notes in one create_group", async () => {
+    const lead = { id: "lead-1", name: "앱 출시 대표", cli: "claude", model: "opus", effort: "high", cmd: null, shape: "circle", color: "#f2a65a" };
+    await api.createGroup({ name: "앱 출시", folder: "/w", newLead: lead, worktree: false, memory: "규칙" });
+    expect(mocks.invoke.mock.calls[0]).toEqual([
+      "create_group",
+      { name: "앱 출시", folder: "/w", bots: null, lead: null, newLead: lead, worktree: false, memory: "규칙" },
+    ]);
+  });
+
+  it("hands a lead on, makes a new one, or clears it with set_group_lead", async () => {
+    await api.setGroupLead("g1", "sun");
+    await api.setGroupLead("g1", null, { name: "새 대표", cli: "codex" });
+    await api.setGroupLead("g1", null);
+    expect(mocks.invoke.mock.calls).toEqual([
+      ["set_group_lead", { group: "g1", lead: "sun", newLead: null }],
+      ["set_group_lead", { group: "g1", lead: null, newLead: { name: "새 대표", cli: "codex" } }],
+      ["set_group_lead", { group: "g1", lead: null, newLead: null }],
+    ]);
+  });
+});

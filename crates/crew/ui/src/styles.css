@@ -10814,7 +10814,7 @@ html.kb-open {
    settings, in both boxes: the name in a column of one width, the control
    from the same start to the box's end, at one height. A switch keeps its
    place at the row's end; a text box for notes goes under its name. */
-.ng-form { --ng-name-w: 6.5em; --ng-control-h: 40px; }
+.ng-form { --ng-name-w: 5.5em; --ng-control-h: 40px; }
 .ng-form .ng-row > .set-head {
   display: grid;
   grid-template-columns: var(--ng-name-w) minmax(0, 1fr);
@@ -10831,6 +10831,8 @@ html.kb-open {
 /* The section's name with its ? beside it. */
 .set-group-title.ng-lead-title { display: flex; align-items: center; gap: var(--space-4); }
 .set-group-title.ng-lead-title h5 { margin: 0; font: inherit; color: inherit; }
+/* The ? takes no more height than the title's line, so both boxes start level. */
+.ng-lead-title .help-tip { margin: -4px 0; }
 .help-tip { position: relative; display: inline-flex; }
 .help-tip-hit {
   width: 22px;
@@ -10903,7 +10905,23 @@ html.kb-open {
 .lead-pick-hit-name { font-weight: calc(600 + var(--weight-shift, 0)); flex: 0 1 auto; }
 .lead-pick-hit-none { color: var(--muted); }
 .lead-pick-hit .model-pick-meta { font-size: var(--text-sm); }
-.lead-pick .model-pick-card.lead-pick-card { top: calc(100% + 6px); bottom: auto; padding: 6px; gap: 0; max-height: 380px; overflow-y: auto; }
+/* The list opens in place under the field and pushes the rest down, so it
+   covers nothing. */
+.lead-pick .model-pick-card.lead-pick-card {
+  position: static;
+  margin-top: var(--space-8);
+  padding: 6px;
+  gap: 0;
+  max-height: none;
+  overflow: visible;
+  background: color-mix(in srgb, var(--ink) 5%, var(--elevated));
+  box-shadow: none;
+}
+/* The face in the field is not the chevron: it does not turn or fade. */
+.lead-pick-hit .lead-pick-face svg { rotate: none; color: inherit; transition: none; }
+.lead-pick.open .lead-pick-hit { border-color: var(--field-focus); }
+.lead-pick.open .lead-pick-hit > svg:last-child { rotate: 180deg; }
+.lead-pick-hit .lead-pick-face .lead-star { color: var(--lead); }
 .lead-pick-list { display: flex; flex-direction: column; gap: 2px; }
 .lead-pick-row {
   display: flex;
