@@ -18,6 +18,9 @@ import {
   FIT,
   MIN_SCALE,
   turnedSize,
+  gesturePoint,
+  pinchView,
+  type PinchPair,
   wheelFactor,
   zoomAt,
   zoomKey,
@@ -488,6 +491,11 @@ export function MediaPreview({
       clientToImagePx(img.getBoundingClientRect(), size, ev.clientX, ev.clientY, quarters);
     const move = (ev: PointerEvent) => {
       if (ev.pointerId !== id) return;
+      // A second finger made this a pinch: the box the first one began is not drawn.
+      if (zoom.wasPinched()) {
+        setDraft(null);
+        return;
+      }
       const point = at(ev);
       if (point) setDraft(spanBox(start, point));
     };
@@ -496,6 +504,10 @@ export function MediaPreview({
       host.removeEventListener("pointermove", move);
       host.removeEventListener("pointerup", up);
       host.removeEventListener("pointercancel", up);
+      if (zoom.wasPinched()) {
+        setDraft(null);
+        return;
+      }
       const point = at(ev) ?? start;
       const box = regionBox(start, point);
       setDraft(null);
@@ -568,6 +580,8 @@ export function MediaPreview({
       if (ev.pointerId !== id) return;
       el.removeEventListener("pointerup", end);
       el.removeEventListener("pointercancel", end);
+      // Two fingers spread or slid: that was a pinch, not a page turn.
+      if (zoom.wasPinched()) return;
       const dx = ev.clientX - x;
       const dy = ev.clientY - y;
       if (Math.abs(dx) < SWIPE_FAR || Math.abs(dx) <= Math.abs(dy)) return;
@@ -601,7 +615,7 @@ export function MediaPreview({
           swiped.current = false;
           return;
         }
-        if (zoom.takeDrag() || zoom.space) return;
+        if (zoom.takeDrag() || zoom.space || zoom.wasPinched()) return;
         if (e.target === e.currentTarget) onClose();
       }}
     >
@@ -850,8 +864,9 @@ export function MediaPreview({
 }
 
 /**
- * Zoom for the picture in the preview: a trackpad pinch, ⌘-scroll, a double
- * click, or + − 0. The bar's fit button returns it to the window. A zoomed
+ * Zoom for the picture in the preview: a trackpad pinch, ⌘-scroll, a
+ * two-finger pinch on a touch screen, a double click, or + − 0. A pinch over
+ * the preview grows the picture only, never the page behind it. The bar's fit button returns it to the window. A zoomed
  * picture moves with a drag, a Space drag from anywhere, or a plain scroll.
  * A new picture starts fitted.
  */
@@ -869,6 +884,9 @@ function useImageZoom(
   viewRef.current = view;
   const drag = useRef<{ id: number; x: number; y: number; from: ZoomView; moved: boolean } | null>(null);
   const dragged = useRef(false);
+  // Two fingers came down on this touch: a pinch owns it until every finger
+  // lifts, so the finger left behind does not pan, page, draw or close.
+  const pinched = useRef(false);
   // Space held: a hand that moves the picture from anywhere in the window.
   const [space, setSpace] = useState(false);
   const spaceRef = useRef(false);
@@ -1021,20 +1039,84 @@ function useImageZoom(
       calm();
       setView((v) => clampView({ ...v, x: v.x - e.deltaX, y: v.y - e.deltaY }, s.picture, s.room));
     };
-    // WebKit reports a trackpad pinch as gesture events, not wheel steps.
+    // The last spot a mouse or trackpad pointer was over the picture, for a
+    // gesture event that carries none.
+    let cursor: { x: number; y: number } | null = null;
+    const onPointerMove = (e: PointerEvent) => {
+      if (e.pointerType !== "touch") cursor = { x: e.clientX, y: e.clientY };
+    };
+    const middle = () => {
+      const r = stage.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    };
+    // Fingers on the screen. A pinch here grows the picture, not the page:
+    // taking the two-finger touch is what stops a phone's own page zoom.
+    let fingers = 0;
+    let pinch: { from: ZoomView; start: PinchPair } | null = null;
+    const pairOf = (list: TouchList): PinchPair | null => {
+      const a = list[0];
+      const b = list[1];
+      if (!a || !b) return null;
+      return {
+        dist: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY),
+        mid: pointAt((a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2),
+      };
+    };
+    const beginPinch = (list: TouchList) => {
+      const start = pairOf(list);
+      pinch = start && start.dist > 0 ? { from: viewRef.current, start } : null;
+    };
+    const onTouchStart = (e: TouchEvent) => {
+      if (fingers === 0 && e.touches.length === 1) pinched.current = false;
+      fingers = e.touches.length;
+      if (e.touches.length < 2) return;
+      e.preventDefault();
+      pinched.current = true;
+      drag.current = null;
+      setLive(true);
+      beginPinch(e.touches);
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length < 2) return;
+      e.preventDefault();
+      if (!pinch) beginPinch(e.touches);
+      const now = pairOf(e.touches);
+      const s = sizes();
+      if (!pinch || !now || !s) return;
+      const { from, start } = pinch;
+      setView(pinchView(from, start, now, s.picture, s.room));
+    };
+    const onTouchEnd = (e: TouchEvent) => {
+      fingers = e.touches.length;
+      if (!pinch && !pinched.current) return;
+      // A third finger lifting leaves two: carry on from where the picture is.
+      if (e.touches.length >= 2) {
+        beginPinch(e.touches);
+        return;
+      }
+      pinch = null;
+      setLive(false);
+    };
+    // WebKit reports a trackpad pinch as gesture events, not wheel steps. A
+    // phone sends them too, alongside the touches above, which do the zooming.
     let pinchFrom = 1;
     const onGestureStart = (e: Event) => {
       e.preventDefault();
+      if (fingers > 0) return;
       pinchFrom = viewRef.current.scale;
       setLive(true);
     };
     const onGestureChange = (e: Event) => {
       e.preventDefault();
-      const g = e as Event & { scale: number; clientX: number; clientY: number };
-      zoomTo(pinchFrom * g.scale, pointAt(g.clientX, g.clientY));
+      if (fingers > 0) return;
+      const g = e as Event & { scale: number; clientX?: number; clientY?: number };
+      if (!Number.isFinite(g.scale) || g.scale <= 0) return;
+      const at = gesturePoint(g, cursor ?? middle());
+      zoomTo(pinchFrom * g.scale, pointAt(at.x, at.y));
     };
     const onGestureEnd = (e: Event) => {
       e.preventDefault();
+      if (fingers > 0) return;
       setLive(false);
     };
     // A smaller window shrinks the room a zoomed picture may move in.
@@ -1044,6 +1126,11 @@ function useImageZoom(
     };
     window.addEventListener("resize", onResize);
     stage.addEventListener("wheel", onWheel, { passive: false });
+    stage.addEventListener("pointermove", onPointerMove);
+    stage.addEventListener("touchstart", onTouchStart, { passive: false });
+    stage.addEventListener("touchmove", onTouchMove, { passive: false });
+    stage.addEventListener("touchend", onTouchEnd);
+    stage.addEventListener("touchcancel", onTouchEnd);
     stage.addEventListener("gesturestart", onGestureStart);
     stage.addEventListener("gesturechange", onGestureChange);
     stage.addEventListener("gestureend", onGestureEnd);
@@ -1051,6 +1138,11 @@ function useImageZoom(
       window.clearTimeout(settle);
       window.removeEventListener("resize", onResize);
       stage.removeEventListener("wheel", onWheel);
+      stage.removeEventListener("pointermove", onPointerMove);
+      stage.removeEventListener("touchstart", onTouchStart);
+      stage.removeEventListener("touchmove", onTouchMove);
+      stage.removeEventListener("touchend", onTouchEnd);
+      stage.removeEventListener("touchcancel", onTouchEnd);
       stage.removeEventListener("gesturestart", onGestureStart);
       stage.removeEventListener("gesturechange", onGestureChange);
       stage.removeEventListener("gestureend", onGestureEnd);
@@ -1074,7 +1166,7 @@ function useImageZoom(
       setLive(true);
       const onMove = (ev: PointerEvent) => {
         const d = drag.current;
-        if (!d || ev.pointerId !== d.id) return;
+        if (!d || ev.pointerId !== d.id || pinched.current) return;
         const dx = ev.clientX - d.x;
         const dy = ev.clientY - d.y;
         if (!d.moved && Math.hypot(dx, dy) < 3) return;
@@ -1119,8 +1211,11 @@ function useImageZoom(
     return was;
   }, []);
 
+  /** True while a touch that had two fingers on it is still down, or just ended. */
+  const wasPinched = useCallback(() => pinched.current, []);
+
   return useMemo(
-    () => ({ view, live, space, step, fit, onPointerDown, onDoubleClick, takeDrag }),
-    [view, live, space, step, fit, onPointerDown, onDoubleClick, takeDrag],
+    () => ({ view, live, space, step, fit, onPointerDown, onDoubleClick, takeDrag, wasPinched }),
+    [view, live, space, step, fit, onPointerDown, onDoubleClick, takeDrag, wasPinched],
   );
 }

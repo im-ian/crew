@@ -80,3 +80,43 @@ export function zoomKey(e: {
   if (e.key === "0") return "fit";
   return null;
 }
+
+/** Two fingers on the screen: how far apart, and the spot between them (from the window's centre). */
+export type PinchPair = { dist: number; mid: { x: number; y: number } };
+
+/**
+ * A two-finger pinch on a touch screen. The scale follows the fingers'
+ * spread, and the spot of the picture that was between them when they came
+ * down stays between them, so moving both fingers also moves the picture.
+ */
+export function pinchView(
+  from: ZoomView,
+  start: PinchPair,
+  now: PinchPair,
+  picture: Size,
+  room: Size,
+): ZoomView {
+  if (!(start.dist > 0) || !(now.dist > 0)) return clampView(from, picture, room);
+  const scale = clampScale(from.scale * (now.dist / start.dist));
+  // The picture's own point under the fingers at the start, unscaled.
+  const u = (start.mid.x - from.x) / from.scale;
+  const v = (start.mid.y - from.y) / from.scale;
+  return clampView({ scale, x: now.mid.x - u * scale, y: now.mid.y - v * scale }, picture, room);
+}
+
+/**
+ * Where a WebKit pinch happened. A trackpad's gesture event may carry no
+ * client point (iOS never does), and a NaN would wipe the picture's
+ * transform, so it falls back to the last known pointer spot.
+ */
+export function gesturePoint(
+  e: { clientX?: number; clientY?: number },
+  fallback: { x: number; y: number },
+): { x: number; y: number } {
+  const x = e.clientX;
+  const y = e.clientY;
+  if (typeof x === "number" && typeof y === "number" && Number.isFinite(x) && Number.isFinite(y)) {
+    return { x, y };
+  }
+  return fallback;
+}

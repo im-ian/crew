@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clampView, FIT, MAX_SCALE, turnedSize, wheelFactor, zoomAt, zoomKey } from "./imageZoom";
+import { clampView, FIT, gesturePoint, MAX_SCALE, pinchView, turnedSize, wheelFactor, zoomAt, zoomKey } from "./imageZoom";
 
 const picture = { width: 400, height: 300 };
 const room = { width: 1000, height: 800 };
@@ -57,5 +57,46 @@ describe("zoomKey", () => {
     expect(zoomKey({ key: "0" })).toBe("fit");
     expect(zoomKey({ key: "ArrowLeft" })).toBeNull();
     expect(zoomKey({ key: "=", altKey: true })).toBeNull();
+  });
+});
+
+describe("pinchView", () => {
+  // Zoomed in twice, it is wider and taller than the room, so it can move.
+  const picture = { width: 600, height: 500 };
+  const room = { width: 800, height: 600 };
+
+  it("follows the fingers' spread and keeps the picture's spot between them", () => {
+    const start = { dist: 100, mid: { x: 50, y: 20 } };
+    const v = pinchView(FIT, start, { dist: 200, mid: { x: 50, y: 20 } }, picture, room);
+    expect(v.scale).toBe(2);
+    // The spot at (50, 20) on the fitted picture is still at (50, 20).
+    expect((50 - v.x) / v.scale).toBeCloseTo(50);
+    expect((20 - v.y) / v.scale).toBeCloseTo(20);
+  });
+
+  it("moves the picture with both fingers", () => {
+    const from = { scale: 2, x: 0, y: 0 };
+    const start = { dist: 100, mid: { x: 0, y: 0 } };
+    const v = pinchView(from, start, { dist: 100, mid: { x: 30, y: -10 } }, picture, room);
+    expect(v).toEqual({ scale: 2, x: 30, y: -10 });
+  });
+
+  it("goes back to the fit when pinched in past it, and stops at the largest zoom", () => {
+    const start = { dist: 200, mid: { x: 10, y: 10 } };
+    expect(pinchView({ scale: 1.5, x: 5, y: 5 }, start, { dist: 50, mid: { x: 10, y: 10 } }, picture, room)).toEqual(FIT);
+    expect(pinchView(FIT, { dist: 10, mid: { x: 0, y: 0 } }, { dist: 1000, mid: { x: 0, y: 0 } }, picture, room).scale).toBe(MAX_SCALE);
+  });
+
+  it("leaves the view alone when the fingers sit on one spot", () => {
+    const from = { scale: 2, x: 10, y: 0 };
+    expect(pinchView(from, { dist: 0, mid: { x: 0, y: 0 } }, { dist: 40, mid: { x: 0, y: 0 } }, picture, room)).toEqual(from);
+  });
+});
+
+describe("gesturePoint", () => {
+  it("uses the event's spot, or the fallback when a gesture event has none", () => {
+    expect(gesturePoint({ clientX: 3, clientY: 4 }, { x: 0, y: 0 })).toEqual({ x: 3, y: 4 });
+    expect(gesturePoint({}, { x: 7, y: 8 })).toEqual({ x: 7, y: 8 });
+    expect(gesturePoint({ clientX: NaN, clientY: 4 }, { x: 7, y: 8 })).toEqual({ x: 7, y: 8 });
   });
 });
