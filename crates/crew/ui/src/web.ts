@@ -89,6 +89,32 @@ export function webFileSrc(path: string): string {
  * Commands that act on the Mac's window rather than on Crew: the phone has
  * no dock badge, no folder dialog, and opens a link itself.
  */
+/**
+ * Open an address in a new tab by clicking a real link. `window.open(url,
+ * "_blank", "noopener")` returns null and opens a blank page in an iOS home
+ * screen app; a clicked `<a target="_blank">` hands the address to the browser
+ * and leaves Crew where it is. Only web, mail, and same-origin file paths go.
+ */
+export function openInTab(url: string, doc: Document = document): boolean {
+  let ok = false;
+  try {
+    const u = new URL(url, doc.baseURI);
+    ok = ["http:", "https:", "mailto:"].includes(u.protocol);
+  } catch {
+    ok = false;
+  }
+  if (!ok) return false;
+  const a = doc.createElement("a");
+  a.href = url;
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  a.style.display = "none";
+  doc.body.appendChild(a);
+  a.click();
+  a.remove();
+  return true;
+}
+
 const LOCAL: Record<string, (args: Record<string, unknown>) => unknown> = {
   // The laptop's window mirrors these settings to the daemon from its own
   // storage. A phone starts with defaults of its own, and mirroring them
@@ -105,10 +131,10 @@ const LOCAL: Record<string, (args: Record<string, unknown>) => unknown> = {
   peek_pending_focus: () => null,
   take_pending_focus: () => null,
   open_url: ({ url }) => {
-    window.open(String(url), "_blank", "noopener");
+    openInTab(String(url));
   },
   open_path: ({ path }) => {
-    window.open(webFileSrc(String(path)), "_blank", "noopener");
+    openInTab(webFileSrc(String(path)));
   },
 };
 

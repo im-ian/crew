@@ -133,8 +133,22 @@ describe("webInvoke", () => {
   });
 
   it("answers the Mac window's own commands on the phone without a call", async () => {
-    const open = vi.fn();
-    vi.stubGlobal("window", { open });
+    const opened: string[] = [];
+    vi.stubGlobal("window", {});
+    vi.stubGlobal("document", {
+      baseURI: "http://phone.test/",
+      body: { appendChild: () => undefined },
+      createElement: () => {
+        const a = {
+          href: "",
+          target: "",
+          style: {},
+          click: () => void opened.push(`${a.href}|${a.target}`),
+          remove: () => undefined,
+        };
+        return a;
+      },
+    });
     const { fetch, calls } = fakeFetch(() => json(200, null));
     expect(await webInvoke("pick_folder", {}, fetch)).toBeNull();
     expect(await webInvoke("list_nerd_fonts", {}, fetch)).toEqual([]);
@@ -143,9 +157,9 @@ describe("webInvoke", () => {
     await webInvoke("set_locale", { locale: "en" }, fetch);
     await webInvoke("set_user_name", { name: "" }, fetch);
     await webInvoke("open_url", { url: "https://example.com" }, fetch);
-    expect(open).toHaveBeenCalledWith("https://example.com", "_blank", "noopener");
+    expect(opened).toEqual(["https://example.com|_blank"]);
     await webInvoke("open_path", { path: "/Users/me/a b.png" }, fetch);
-    expect(open).toHaveBeenLastCalledWith("/api/file?path=%2FUsers%2Fme%2Fa%20b.png", "_blank", "noopener");
+    expect(opened[1]).toBe("/api/file?path=%2FUsers%2Fme%2Fa%20b.png|_blank");
     expect(calls).toHaveLength(0);
   });
 
