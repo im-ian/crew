@@ -114,16 +114,12 @@ jobs:
       - name: App build
         run: cargo build --locked -p crew --bins
 
-      # The tests that need a Unix socket, a pty or a shell are gated with
-      # #[cfg(unix)] for now, so this only checks that the rest compile.
-      - name: Test build
-        run: cargo test --locked -p crew --no-run
-
-      # What runs on Windows so far: the daemon's pipe and who is on the
-      # other end of it. The rest of the tests are gated until the daemon runs
-      # here (docs/windows.md).
-      - name: Pipe and caller tests
-        run: cargo test --locked -p crew -- sys::ipc caller
+      # The tests that need a shell, a pty or mode bits are gated with
+      # #[cfg(unix)] (docs/windows.md); the rest run here.
+      - name: Test
+        env:
+          CREW_HOME: ${{ runner.temp }}\crew-home
+        run: cargo test --locked -p crew
 
       # The daemon itself, on a real Windows runner: it starts, answers over
       # its pipe, and stops.
