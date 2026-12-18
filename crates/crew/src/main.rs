@@ -36,6 +36,7 @@ mod nerd_font;
 mod nl_routine;
 mod notify;
 mod paths;
+mod perms;
 mod pins;
 mod archive_drops;
 mod feedback;
