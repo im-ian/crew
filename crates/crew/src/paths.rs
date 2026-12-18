@@ -407,7 +407,7 @@ pub fn is_socket_live() -> bool {
     if !sock.exists() {
         return false;
     }
-    std::os::unix::net::UnixStream::connect(&sock).is_ok()
+    crate::sys::ipc::connect(&sock).is_ok()
 }
 
 pub fn write_pid(pid: u32) -> anyhow::Result<()> {
