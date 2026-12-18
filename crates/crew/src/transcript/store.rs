@@ -469,12 +469,23 @@ pub(super) fn with_existing<R>(key: &str, f: impl FnOnce(&mut AgentChat) -> R) -
     try_existing(key, f).ok().flatten()
 }
 
-/// Load `key`'s chat if it is not in the map and has a file. One already
-/// there is kept as it is, a parked one too, and is not counted as touched:
-/// a remote's chat is asked for on every frame it sends, and would never
-/// park.
+/// Put `key`'s chat in the map if it is not there and has a file, as a boot
+/// does (`restore`): parked from one pass over the file when nothing in it
+/// waits, else read in. One already there is kept as it is, a parked one
+/// too, and is not counted as touched: a remote's chat is asked for on every
+/// frame it sends, and would never park.
+///
+/// Locks: `DISK`, then chats, as `reach`.
 pub(super) fn ensure_loaded(key: &str) {
-    reach(key, Need::Present, |_| ());
+    let _inside = Inside::enter();
+    if chats().contains_key(key) {
+        return;
+    }
+    let held = disk();
+    // Put in meanwhile: that one.
+    if !chats().contains_key(key) {
+        bring_in(&held, key, &persist_path(key), Need::Present);
+    }
 }
 
 /// The keys of every chat in the map, loaded or parked.

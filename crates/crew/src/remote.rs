@@ -3251,6 +3251,33 @@ mod tests {
         });
     }
 
+    /// A link that connects puts each member's chat in as a boot does: one
+    /// with nothing waiting in it is parked, never read in.
+    #[test]
+    fn a_member_chat_is_parked_when_its_link_connects() {
+        crate::paths::testing::with_home("member-park", || {
+            let at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let alias = format!("memberpark{at}");
+            let id = remote_id(&alias, "acc_member00001");
+            crate::transcript::push_user(&id, "user", "안녕");
+            crate::transcript::cancel_expect(&id);
+            let rows = crate::transcript::messages(&id).len();
+            crate::transcript::flush();
+            crate::transcript::forget_for_test(&id);
+
+            let _rx = test_link(&alias);
+            on_welcome(&alias, &json!({ "members": [{ "account": "acc_member00001", "name": "멤버" }] }));
+            assert!(crate::transcript::is_parked(&id), "the member's chat was read in");
+            assert_eq!(crate::transcript::reloads_of(&id), 0);
+            assert_eq!(crate::transcript::messages(&id).len(), rows);
+            drop_test_link(&alias);
+            crate::transcript::drop_agent(&id);
+        });
+    }
+
     /// A one-shot router on a local port: answers `hello`, then `signup`.
     async fn fake_router(signup_reply: Value) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

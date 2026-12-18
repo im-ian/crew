@@ -837,9 +837,10 @@ fn drop_key(key: &str, path: &Path) {
     store::drop_key(key, path);
 }
 
-/// Load `key`'s chat if it is not in memory, from its file. One in memory,
-/// or parked, is kept as it is, and a key with no file is not given an
-/// empty chat.
+/// Put `key`'s chat in the map if it is not there, from its file: parked
+/// when nothing in it waits, as a boot leaves it, else read in. One in
+/// memory, or parked, is kept as it is, and a key with no file is not given
+/// an empty chat.
 pub fn ensure_loaded(key: &str) {
     store::ensure_loaded(key);
 }
@@ -2384,8 +2385,9 @@ pub fn resolve_choice(
     let mut updated: Option<ChoiceCard> = None;
     let mut emit_rows: Vec<(String, ChatMessage)> = Vec::new();
     // The asker's own chat holds the card, and the readers (`choice_by_message`,
-    // `close_pending_choices`) find it on disk when it is not in memory: read
-    // it in, so the answer lands where they found the card.
+    // `close_pending_choices`) find it on disk when it is not in memory: put
+    // it in the map, parked with its card ids or read in, so `keys_with_card`
+    // finds it and the answer lands where they found the card.
     store::ensure_loaded(agent);
     // The chats that hold the card first, then each one changed on its own:
     // a parked one is read back in for it, which a walk under one lock could
@@ -7424,6 +7426,67 @@ mod tests {
             for key in [&asker, &other] {
                 drop_agent(key);
             }
+        });
+    }
+
+    /// A chat not in the map that is asked for (a remote member's, when its
+    /// link connects) is put in as a boot puts it in: parked from one pass
+    /// over its file when nothing waits in it, read in when a card waits.
+    #[test]
+    fn ensure_loaded_parks_a_resting_chat_it_puts_in() {
+        crate::paths::testing::with_home("ensure-restore", || {
+            let (rest, _) = resting_chat("ensurerest", 3);
+            let asks = unique("ensureasks");
+            push_user(&asks, "user", "물어봐 줘");
+            attach_choice(&asks, None, a_card("어느 쪽?"));
+            cancel_expect(&asks);
+            let rows = as_json(&messages(&rest));
+            flush();
+            for key in [&rest, &asks] {
+                store::forget(key);
+            }
+
+            reads_since();
+            ensure_loaded(&rest);
+            assert_eq!(reads_since().0, 0, "the file was read whole");
+            assert_eq!(slot_of(&rest), PARKED);
+            assert_eq!(store::reloads_of(&rest), 0);
+            assert_eq!(as_json(&messages(&rest)), rows);
+            ensure_loaded(&asks);
+            assert_eq!(slot_of(&asks), LOADED);
+            assert!(has_pending_choice(&asks));
+            for key in [&rest, &asks] {
+                drop_agent(key);
+            }
+        });
+    }
+
+    /// A card answered in a chat not in the map lands in it: the asker's
+    /// chat, parked for it with its card ids, is found by the card's id and
+    /// read in for the change.
+    #[test]
+    fn a_card_answered_in_a_chat_not_in_the_map_lands_in_it() {
+        crate::paths::testing::with_home("ensure-card", || {
+            let asker = unique("ensureasker");
+            push_user(&asker, "user", "물어봐 줘");
+            let card = attach_choice(&asker, None, a_card("어느 쪽?"));
+            let id = card.choice.as_ref().unwrap().id.clone();
+            resolve_choice(&asker, &id, &[vec!["A".into()]], &[], &[], false);
+            cancel_expect(&asker);
+            flush();
+            store::forget(&asker);
+
+            let closed = resolve_choice(&asker, &id, &[], &[], &[], true).expect("not answered");
+            assert_eq!(closed.state, ChoiceState::Closed);
+            assert_eq!(slot_of(&asker), LOADED);
+            flush();
+            let state = read_rows(&paths::transcript_path(&asker))
+                .0
+                .into_iter()
+                .find_map(|m| m.choice.filter(|c| c.id == id))
+                .map(|c| c.state);
+            assert_eq!(state, Some(ChoiceState::Closed));
+            drop_agent(&asker);
         });
     }
 
