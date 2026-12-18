@@ -336,6 +336,18 @@ pub fn merge_window_layout(incoming: &mut Vec<SidebarGroup>, base: &[SidebarGrou
             there.lead = g.lead.clone();
         }
     }
+    // A lead someone else changed since the window read the file stands,
+    // unless the window changed that group's lead too.
+    for g in on_disk.iter().filter(|g| g.id != UNGROUPED_ID) {
+        let Some(was) = base.iter().find(|b| b.id == g.id) else {
+            continue;
+        };
+        if let Some(there) = incoming.iter_mut().find(|x| x.id == g.id) {
+            if g.lead != was.lead && there.lead == was.lead {
+                there.lead = g.lead.clone();
+            }
+        }
+    }
     drop_stray_leads(incoming);
 }
 
@@ -890,6 +902,18 @@ mod tests {
         let mut incoming = vec![g("g1", &["a1"], None), loose(&["c1", "n"])];
         merge_window_layout(&mut incoming, &base, &on_disk);
         assert_eq!(place_of(&incoming, "n"), Place::In("g1".into()), "unchanged by the window: the file's place");
+    }
+
+    #[test]
+    fn a_lead_handed_on_elsewhere_is_not_undone_by_a_window_write() {
+        let base = vec![g("g1", &["l", "m"], Some("l")), g("g2", &["p", "q"], Some("p"))];
+        // `crew group lead` handed g1 to m and g2 to q since the window read the file.
+        let on_disk = vec![g("g1", &["l", "m"], Some("m")), g("g2", &["p", "q"], Some("q"))];
+        // The window left g1's lead as it was and chose none for g2 itself.
+        let mut incoming = vec![g("g1", &["l", "m"], Some("l")), g("g2", &["p", "q"], None)];
+        merge_window_layout(&mut incoming, &base, &on_disk);
+        assert_eq!(incoming[0].lead.as_deref(), Some("m"), "the daemon's hand-over stands");
+        assert_eq!(incoming[1].lead, None, "the window's own change wins");
     }
 
     #[test]

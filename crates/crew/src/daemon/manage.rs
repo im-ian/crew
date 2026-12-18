@@ -490,6 +490,11 @@ fn judge(me: &str, req: &Request, w: &World, ko: bool) -> Result<Option<Decision
             if perms::sub_of(&w.book, to).is_some() {
                 return Ok(Some(Decision::Deny(say::lead_not_to_sub(ko))));
             }
+            // Other PCs drive a router representative: being lead is a right
+            // only the user gives it.
+            if crate::remote::is_rep(to) {
+                return Ok(Some(Decision::Deny(say::lead_not_to_rep(to, ko))));
+            }
             Ok(Some(Decision::Go))
         }
         Request::TeamPropose { members, group } => {
@@ -509,13 +514,33 @@ fn judge(me: &str, req: &Request, w: &World, ko: bool) -> Result<Option<Decision
 /// The label of the card's last answer, which makes no one.
 const TEAM_NONE: [&str; 2] = ["아무도 만들지 않기", "None of them"];
 
-/// A name Crew can show as a card's answer and make an id from.
+/// A letter of a script a member's name may use. Scripts whose letters look
+/// like Latin ones (Cyrillic, Greek, full-width forms) are left out, so a
+/// name cannot pass for Crew's own "None of them" option.
+fn name_letter(c: char) -> bool {
+    c.is_ascii_alphanumeric()
+        || matches!(c, '\u{AC00}'..='\u{D7A3}' | '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}')
+        || matches!(c, '\u{3040}'..='\u{30FF}' | '\u{4E00}'..='\u{9FFF}')
+}
+
+/// A name Crew can show as a card's answer and make an id from, and that
+/// does not read as the card's "None of them" option, in any spacing,
+/// punctuation or case.
 fn member_name_ok(name: &str) -> bool {
     let n = name.chars().count();
+    let skeleton: String = name.chars().filter(|c| name_letter(*c)).flat_map(char::to_lowercase).collect();
+    let like_none = skeleton == "none"
+        || ["noneof", "nobody", "noone", "아무도"].iter().any(|x| skeleton.contains(x))
+        || TEAM_NONE.iter().any(|x| {
+            let none: String = x.chars().filter(|c| name_letter(*c)).flat_map(char::to_lowercase).collect();
+            skeleton.contains(&none)
+        });
     (1..=40).contains(&n)
         && name.trim() == name
-        && name.chars().all(|c| c.is_alphanumeric() || " -_.·'".contains(c))
-        && !TEAM_NONE.iter().any(|x| x.eq_ignore_ascii_case(name))
+        && !name.contains("  ")
+        && name.chars().all(|c| name_letter(c) || " -_.·'".contains(c))
+        && !skeleton.is_empty()
+        && !like_none
 }
 
 /// A model Crew knows for `cli`: one it lists, or the user's default for it.
@@ -1589,43 +1614,46 @@ pub(super) fn group_add(
     let Some(bot) = new_lead else {
         return Ok(made);
     };
+    // Not made after all: the group goes, the bots it took in go back where
+    // they were, and the groups they led are theirs again.
+    let undo = || {
+        let undone = crate::groups::update(|groups| {
+            groups.retain(|g| g.id != made.id);
+            for (id, place) in &was {
+                crate::groups::put_at(groups, id, place);
+            }
+            for (gid, lead) in &led {
+                if let Some(g) = groups.iter_mut().find(|g| g.id == *gid && g.lead.is_none() && crate::groups::holds(g, lead)) {
+                    g.lead = Some(lead.clone());
+                }
+            }
+            Ok(())
+        });
+        if let Err(err) = undone {
+            eprintln!("[crew] group {} not taken back: {err:#}", made.id);
+        }
+    };
     let id = match make_bot_in(bot, &made.id, ko) {
         Ok(id) => id,
         Err(why) => {
-            let undone = crate::groups::update(|groups| {
-                groups.retain(|g| g.id != made.id);
-                for (id, place) in &was {
-                    crate::groups::put_at(groups, id, place);
-                }
-                for (gid, lead) in &led {
-                    if let Some(g) = groups.iter_mut().find(|g| g.id == *gid && g.lead.is_none() && crate::groups::holds(g, lead)) {
-                        g.lead = Some(lead.clone());
-                    }
-                }
-                Ok(())
-            });
-            if let Err(err) = undone {
-                eprintln!("[crew] group {} not taken back: {err:#}", made.id);
-            }
+            undo();
             anyhow::bail!(why);
         }
     };
-    let led = crate::groups::update(|groups| {
+    let set = crate::groups::update(|groups| {
         let g = groups.iter_mut().find(|g| g.id == made.id).ok_or_else(|| anyhow::anyhow!(say::unknown_group(&made.id, ko)))?;
-        if crate::groups::holds(g, &id) {
-            g.lead = Some(id.clone());
+        if !crate::groups::holds(g, &id) {
+            anyhow::bail!(say::lead_not_member(&id, &made.id, ko));
         }
+        g.lead = Some(id.clone());
         Ok(g.clone())
     });
-    match led {
-        Ok(g) => Ok(g),
-        Err(err) => {
-            if let Err(gone) = remove_agent(&id) {
-                eprintln!("[crew] {id} not taken back: {gone:#}");
-            }
-            Err(err)
+    set.inspect_err(|_| {
+        if let Err(gone) = remove_agent(&id) {
+            eprintln!("[crew] {id} not taken back: {gone:#}");
         }
-    }
+        undo();
+    })
 }
 
 /// A bot the user makes to lead a group, as it will be made: its id (one
@@ -1636,7 +1664,11 @@ fn check_new_bot(bot: &NewBot, ko: bool) -> Result<String, String> {
         return Err(say::new_lead_needs_name(ko));
     }
     if bot.cmd.is_empty() {
-        return Err("pass --cli grok|claude|codex|agy|gemini|copilot|opencode for the new lead".into());
+        return Err(if ko {
+            "새 대표 봇이 쓸 AI를 고르세요(--cli grok|claude|codex|agy|gemini|copilot|opencode).".into()
+        } else {
+            "Pick the AI the new lead uses (--cli grok|claude|codex|agy|gemini|copilot|opencode).".into()
+        });
     }
     if let Some(color) = bot.avatar_color.as_deref().filter(|c| !c.trim().is_empty()) {
         crate::config::parse_hex_color(color).map_err(|e| e.to_string())?;
@@ -3248,7 +3280,11 @@ mod tests {
 
             // The lead hands it on: the old lead stays as a plain bot, and its
             // sub bots are the new lead's, with its rest.
+            let read_before = sub_line(&kid);
             let g = group_of_event(execute(&lead, set_lead("mine", Some(&plain)), false));
+            // A clean-up that read the old lead's line before the hand-over leaves it be.
+            assert!(!subs::retire(&kid, subs::Why::Idle, Some(read_before), None).unwrap());
+            assert!(known_agent(&kid));
             assert_eq!(g.lead.as_deref(), Some(plain.as_str()));
             assert_eq!(group_at(&lead).as_deref(), Some("g1"));
             for k in [&kid, &kid2] {
@@ -3296,8 +3332,8 @@ mod tests {
             assert!(perms::sub_of(&perms::load(), &fresh).is_none());
             assert_eq!(error_of(set_group_lead("g2", Some(far.clone()), Some(new_lead("y")))), say::lead_and_new_lead(true));
 
-            // A router representative: a lead may hand it the lead, and it
-            // stays where the user put it, removed by no bot.
+            // A router representative: no bot hands it the lead, the user
+            // may, and it stays where the user put it, removed by no bot.
             let rep = test_id("rep");
             fake_bot(&rep, "");
             crate::groups::update(|gs| {
@@ -3306,7 +3342,10 @@ mod tests {
             })
             .unwrap();
             let _router = crate::remote::test_rep("mg-lead-router", &rep);
-            let g = group_of_event(execute(&fresh, set_lead("g2", Some(&rep)), false));
+            assert_eq!(deny_of(gate(&fresh, set_lead("g2", Some(&rep)))), say::lead_not_to_rep(&rep, true));
+            assert_eq!(error_of(execute(&fresh, set_lead("g2", Some(&rep)), false)), say::lead_not_to_rep(&rep, true));
+            assert_eq!(lead_of("g2").as_deref(), Some(fresh.as_str()));
+            let g = group_of_event(set_group_lead("g2", Some(rep.clone()), None));
             assert_eq!(g.lead.as_deref(), Some(rep.as_str()));
             assert_eq!(group_at(&rep).as_deref(), Some("g2"));
             assert_eq!(deny_of(gate(&fresh, Request::RemoveAgent { id: rep.clone() })), say::rep_stays(&rep, true));
@@ -3374,6 +3413,14 @@ mod tests {
             for bad in ["a:b", "줄\n바꿈", "(추천)", "`x`", "아무도 만들지 않기", &"가".repeat(41)] {
                 assert!(check(vec![tm(bad, "일", "claude")]).contains("팀원 이름"), "{bad:?}");
             }
+            // Nothing that reads as "None of them": other spacing, punctuation,
+            // case, or letters that look Latin.
+            for bad in ["아무도  만들지 않기", "아무도 만들지 않기.", "아무도만들지않기", "NONE", "none-of-them", "N\u{043E}ne of them", "\u{FF2E}one", "Nobody", "...", "Ελένη"] {
+                assert!(check(vec![tm(bad, "일", "claude")]).contains("팀원 이름"), "{bad:?}");
+            }
+            for good in ["Mary O'Neil", "리뷰어 2", "コーダー", "記録者", "Simone"] {
+                assert!(member_name_ok(good), "{good:?}");
+            }
             assert_eq!(check(vec![tm("리뷰어", "일", "claude"), tm("리뷰어", "일", "codex")]), say::member_name_twice("리뷰어", true));
             assert_eq!(check(vec![tm(&plain, "일", "claude")]), say::member_name_taken(&plain, true));
             assert_eq!(check(vec![tm("리뷰어", "  ", "claude")]), say::member_role("리뷰어", true));
@@ -3413,19 +3460,30 @@ mod tests {
             assert_eq!(World::now().team_room("g1"), 2);
             let three = (0..3).map(|n| tm(&format!("새봇{n}"), "일", "claude")).collect();
             assert_eq!(check(three), say::team_no_room(2, true));
-            // Sub bots count toward the bound of twelve made by bots.
-            let subs: Vec<String> = (0..7).map(|n| test_id(&format!("s{n}"))).collect();
-            for s in &subs {
-                make_sub(s, &lead);
+            // Sub bots count toward the bound of twelve made by bots: with
+            // its own, the lead's (2), plain's (3) and a user bot's (2), 7.
+            let subs: Vec<String> = (0..6).map(|n| test_id(&format!("s{n}"))).collect();
+            let makers = [&lead, &plain, &plain, &plain, &users[0], &users[0]];
+            for (s, by) in subs.iter().zip(makers) {
+                make_sub(s, by);
                 put_in(s, "g1").unwrap();
             }
-            assert_eq!(World::now().team_room("g1"), 0, "4 members and 8 sub bots");
+            assert_eq!(World::now().team_room("g1"), 1, "4 members and 7 sub bots");
+            let two = (0..2).map(|n| tm(&format!("새봇{n}"), "일", "claude")).collect();
+            assert_eq!(check(two), say::team_no_room(1, true));
+            let fifth = test_id("m4");
+            fake_bot(&fifth, "");
+            put_in(&fifth, "g1").unwrap();
+            mark_member(&lead, &fifth).unwrap();
+            assert_eq!(World::now().team_room("g1"), 0, "5 members and 7 sub bots");
             assert_eq!(check(vec![tm("새봇", "일", "claude")]), say::team_no_room(0, true));
-            // And a sub bot is not made past it either.
+            // And a sub bot is not made past it either, though the lead has
+            // room for one of its own and the group for one more sub bot.
             last_made().lock().unwrap().clear();
-            assert!(room(&lead, Some("g1"), &World::now(), true).is_err());
+            assert_eq!(room(&lead, Some("g1"), &World::now(), true), Err(say::team_no_room(0, true)));
+            assert!(room(&lead2, Some("g2"), &World::now(), true).is_ok());
             assert_eq!(World::now().team_room("g2"), perms::MAX_TEAM_PER_GROUP, "another group has its own");
-            for id in [&lead, &plain, &kid, &lead2].into_iter().chain(&users).chain(&members).chain(&subs) {
+            for id in [&lead, &plain, &kid, &lead2, &fifth].into_iter().chain(&users).chain(&members).chain(&subs) {
                 remove_agent(id).unwrap();
             }
         });

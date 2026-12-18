@@ -971,7 +971,7 @@ fn run() -> anyhow::Result<()> {
                                 "cmd": a.cmd,
                                 "sub": crate::perms::sub_of(&book, &a.id),
                                 "group": groups::group_of(&groups, &a.id).map(|g| g.id.clone()),
-                                "lead": crate::perms::is_lead(&groups, &a.id),
+                                "lead": crate::perms::leads(&book, &groups, &a.id),
                             })
                         })
                         .collect();
@@ -2748,6 +2748,7 @@ fn add_group_with(
     let folder = folder.map(|f| f.trim().to_string()).filter(|f| !f.is_empty());
     let lead = lead.map(|l| l.trim().to_string()).filter(|l| !l.is_empty());
     if paths::is_socket_live() {
+        let asked = lead.clone().or_else(|| new_lead.as_ref().map(|_| String::new()));
         return match client::rpc(Request::GroupAdd {
             name: name.to_string(),
             bots: config::unique_ids(bots),
@@ -2760,6 +2761,18 @@ fn add_group_with(
                     Event::Group { group } => group.lead.clone(),
                     _ => None,
                 };
+                // A daemon older than this command makes the group and leaves
+                // the lead out: say so rather than print a plain "ok".
+                let missed = match (&asked, &lead) {
+                    (Some(want), Some(got)) => !want.is_empty() && want != got,
+                    (Some(_), None) => true,
+                    (None, _) => false,
+                };
+                if missed {
+                    anyhow::bail!(
+                        "the running Crew made the group but did not set its lead; it may be older than this command. Restart Crew, then set the lead with crew group lead."
+                    );
+                }
                 client::print_event(ev)?;
                 if let Some(lead) = lead {
                     println!("lead {lead}");

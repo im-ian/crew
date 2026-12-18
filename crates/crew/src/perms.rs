@@ -807,6 +807,17 @@ pub mod say {
         }
     }
 
+    pub fn lead_not_to_rep(id: &str, ko: bool) -> String {
+        if ko {
+            format!(
+                "{} 라우터 대표 봇이라 봇이 그룹의 대표를 넘길 수 없어요. 다른 PC가 일을 맡기는 봇에게 대표를 맡기는 건 사용자가 정해요.",
+                crate::ko_particle::topic(id)
+            )
+        } else {
+            format!("{id} represents this PC on a router, so no bot may hand it a group's lead: other PCs hand it work. The user decides that.")
+        }
+    }
+
     pub fn rep_stays_put(id: &str, ko: bool) -> String {
         if ko {
             format!(
@@ -944,9 +955,9 @@ pub mod say {
 
     pub fn member_name(name: &str, ko: bool) -> String {
         if ko {
-            format!("이 팀원 이름은 쓸 수 없어요: '{name}'. 이름은 40자까지이고 글자·숫자·빈칸·- _ . · ' 만 쓰세요.")
+            format!("이 팀원 이름은 쓸 수 없어요: '{name}'. 이름은 40자까지 영문·한글·일본어·한자·숫자와 빈칸 한 칸·- _ . · ' 만 쓰고, \"아무도 만들지 않기\"로 읽히면 안 돼요.")
         } else {
-            format!("The team member name '{name}' cannot be used. Keep it to 40 characters of letters, digits, spaces and - _ . · ' only.")
+            format!("The team member name '{name}' cannot be used. Keep it to 40 characters of Latin, Hangul, Japanese or Han letters, digits, single spaces and - _ . · ' only, and do not make it read as \"None of them\".")
         }
     }
 
@@ -994,7 +1005,7 @@ pub mod say {
         if ko {
             format!("팀원 '{name}'의 AI는 이 노력을 받지 않아요: {}. 노력을 빼거나 그 AI가 받는 값을 쓰세요.", effort.as_str())
         } else {
-            format!("The team member '{name}''s AI does not take the effort '{}'. Leave it out or use one that AI takes.", effort.as_str())
+            format!("The AI of team member '{name}' does not take the effort '{}'. Leave it out or use one that AI takes.", effort.as_str())
         }
     }
 
@@ -1010,7 +1021,7 @@ pub mod say {
         if ko {
             "카드를 띄운 뒤 대표나 그룹이 바뀌어서 팀원을 만들지 않았어요. 아직 필요하면 지금 대표 봇이 다시 제안하세요.".into()
         } else {
-            "The lead or its group changed after the card went up, so no team member was made. If they are still needed, the lead now can suggest them again.".into()
+            "The lead or its group changed after the card went up, so no team member was made. If they are still needed, the current lead can suggest them again.".into()
         }
     }
 }

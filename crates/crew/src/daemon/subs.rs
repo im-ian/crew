@@ -411,7 +411,15 @@ pub(super) fn retire(
         return Ok(true);
     }
     // The user kept it while this tick looked: it is a bot like any other now.
-    if perms::sub_of(&perms::load(), id).is_none() {
+    let book = perms::load();
+    let Some(now) = perms::sub_of(&book, id) else {
+        unmark_and_pump(closing);
+        return Ok(false);
+    };
+    // Its lead was handed on while this tick looked: the next tick judges it
+    // by its new maker's rest.
+    let same = |s: &Sub| (s.made_by.as_str(), s.idle_min, s.maker_gone) == (now.made_by.as_str(), now.idle_min, now.maker_gone);
+    if sub.as_ref().is_some_and(|read| !same(read)) {
         unmark_and_pump(closing);
         return Ok(false);
     }

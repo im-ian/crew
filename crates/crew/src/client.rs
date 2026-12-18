@@ -842,7 +842,8 @@ pub fn agents_json(
                 "cmd": a.cmd,
                 "sub": a.sub,
                 "group": crate::groups::group_of(groups, &a.id).map(|g| g.id.clone()),
-                "lead": crate::perms::is_lead(groups, &a.id),
+                // The lead that manages sub bots: a sub bot made lead makes none.
+                "lead": a.sub.is_none() && crate::perms::is_lead(groups, &a.id),
                 "task": a.task,
                 "waiting": a.waiting,
                 "working_min": a.working_min,
@@ -1609,7 +1610,10 @@ mod tests {
         assert_eq!(row["lead"], false);
         let mut led = groups.clone();
         led[0].lead = Some("kid".into());
-        assert_eq!(agents_json(std::slice::from_ref(&a), &led)[0]["lead"], true, "who leads its group");
+        assert_eq!(agents_json(std::slice::from_ref(&a), &led)[0]["lead"], false, "a sub bot made lead makes none");
+        let mut own = a.clone();
+        own.sub = None;
+        assert_eq!(agents_json(std::slice::from_ref(&own), &led)[0]["lead"], true, "who leads its group");
         assert_eq!(row["sub"]["made_by"], "lead");
         assert_eq!(row["sub"]["task"], "문서 조사");
         assert_eq!(row["sub"]["idle_min"], 30);
