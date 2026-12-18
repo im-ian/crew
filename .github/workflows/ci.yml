@@ -125,4 +125,4 @@ jobs:
       # other end of it. The rest of the tests are gated until the daemon runs
       # here (docs/windows.md).
       - name: Pipe and caller tests
-        run: cargo test --locked -p crew -- sys::ipc caller::
+        run: cargo test --locked -p crew -- sys::ipc caller
