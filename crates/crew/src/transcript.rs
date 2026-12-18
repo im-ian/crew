@@ -391,6 +391,8 @@ fn settle(held: &DiskGuard, path: &Path) -> std::io::Result<Settled> {
         // The save could not be finished: the chat as it is to be is not the
         // file yet, and the `.redo` stays until it is written whole.
         Recovery::Pending(whole) => {
+            #[cfg(test)]
+            tests::note_whole_read();
             return Ok(Settled { body: Body::Unsaved(whole), stamp: None, recovered: true });
         }
         Recovery::Failed(err) => return Err(err),
@@ -425,10 +427,14 @@ struct ReadIn {
 fn read_held(held: &DiskGuard, path: &Path, hint: Option<usize>) -> std::io::Result<ReadIn> {
     match settle(held, path) {
         Ok(Settled { body: Body::Unsaved(bytes), .. }) => {
+            #[cfg(test)]
+            tests::note_whole_read();
             let (rows, _) = parse_rows(&bytes);
             Ok(ReadIn { rows, disk: Disk::default(), stamp: None, recovered: true, unsaved: true })
         }
         Ok(Settled { body: Body::File { file, .. }, stamp, recovered }) => {
+            #[cfg(test)]
+            let file = tests::reads_as(path, file);
             let mut lines = RowStream::new(BufReader::with_capacity(READ_BUF, file));
             let (rows, disk) = gather(&mut lines, hint.unwrap_or(0))?;
             Ok(ReadIn { rows, disk, stamp, recovered, unsaved: false })
@@ -505,6 +511,8 @@ impl Stored {
         let hint = hint.unwrap_or(0);
         match settled.body {
             Body::Unsaved(bytes) => {
+                #[cfg(test)]
+                tests::note_whole_read();
                 Stored { lines: RowStream::new(Box::new(std::io::Cursor::new(bytes))), hint, _pin: None, _held: None }
             }
             Body::File { file, redo_left } => {
@@ -3317,6 +3325,8 @@ fn write_tail(path: &Path, at: u64, newline: bool, rows: &[ChatMessage]) -> Opti
 fn recover_tail(held: &DiskGuard, path: &Path) -> Recovery {
     let redo = redo_path(path);
     let Ok(log) = fs::read(&redo) else { return Recovery::Nothing };
+    #[cfg(test)]
+    tests::note_whole_read();
     let parsed = (|| {
         let nl = log.iter().position(|b| *b == b'\n')?;
         let head = std::str::from_utf8(&log[..nl]).ok()?;
@@ -3388,6 +3398,8 @@ fn file_head(path: &Path, at: u64) -> std::io::Result<Vec<u8>> {
 /// Up to `most` bytes of a file from byte `at` on.
 fn file_from(path: &Path, at: u64, most: usize) -> std::io::Result<Vec<u8>> {
     use std::io::{Read, Seek, SeekFrom};
+    #[cfg(test)]
+    tests::note_whole_read();
     let mut file = fs::File::open(path)?;
     file.seek(SeekFrom::Start(at))?;
     let mut tail = Vec::new();
@@ -3581,7 +3593,11 @@ fn consume_echo(pending: &mut String, incoming: &str) -> String {
 #[cfg(test)]
 mod tests {
     thread_local! {
-        /// Chat files read whole into one buffer on this thread (`file_head`).
+        /// Chat files, or more of one than a line, taken into one buffer on
+        /// this thread instead of read a line at a time: `file_head`,
+        /// `file_from`, a `.redo` read, a save handed on whole wherever it is
+        /// made or read (`Body::Unsaved`), and the file a read is handed
+        /// (`reads_as`) read to its end or more than `READ_BUF` at once.
         static WHOLE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// The most room one line of a read a line at a time took on this thread.
         static LINE_ROOM: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -3640,30 +3656,61 @@ mod tests {
         })
     }
 
-    /// A read that fails after `left` more bytes.
-    struct BreaksAfter {
+    /// A chat file as a read is handed it (`reads_as`). Read to its end, or
+    /// more of it at once than a read a line at a time asks for (`READ_BUF`),
+    /// it counts as read whole. Under a `read-fails` seam it fails after
+    /// `left` more bytes.
+    struct Handed {
         read: fs::File,
-        left: u64,
+        left: Option<u64>,
     }
 
-    impl std::io::Read for BreaksAfter {
+    impl std::io::Read for Handed {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            if self.left == 0 {
-                return Err(std::io::Error::other("a read made to fail"));
+            if buf.len() > READ_BUF {
+                note_whole_read();
             }
-            let room = buf.len().min(usize::try_from(self.left).unwrap_or(usize::MAX));
+            let room = match self.left {
+                Some(0) => return Err(std::io::Error::other("a read made to fail")),
+                Some(left) => buf.len().min(usize::try_from(left).unwrap_or(usize::MAX)),
+                None => buf.len(),
+            };
             let n = self.read.read(&mut buf[..room])?;
-            self.left -= n as u64;
+            if let Some(left) = &mut self.left {
+                *left -= n as u64;
+            }
             Ok(n)
         }
+
+        // `BufReader`, `Box` and `&mut` hand these on to here.
+        fn read_to_end(&mut self, buf: &mut Vec<u8>) -> std::io::Result<usize> {
+            note_whole_read();
+            let mut chunk = [0; 8 * 1024];
+            let mut read = 0;
+            loop {
+                match self.read(&mut chunk) {
+                    Ok(0) => return Ok(read),
+                    Ok(n) => {
+                        buf.extend_from_slice(&chunk[..n]);
+                        read += n;
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(err) => return Err(err),
+                }
+            }
+        }
+
+        fn read_to_string(&mut self, buf: &mut String) -> std::io::Result<usize> {
+            let mut bytes = Vec::new();
+            let read = self.read_to_end(&mut bytes)?;
+            buf.push_str(std::str::from_utf8(&bytes).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidData))?);
+            Ok(read)
+        }
     }
 
-    /// `file` as a read a line at a time takes it in.
+    /// `file` as a read takes it in.
     pub(super) fn reads_as(path: &Path, file: fs::File) -> Box<dyn std::io::Read> {
-        match seam_of("read-fails", path) {
-            Some(left) => Box::new(BreaksAfter { read: file, left }),
-            None => Box::new(file),
-        }
+        Box::new(Handed { read: file, left: seam_of("read-fails", path) })
     }
 
     /// A read has `path` open (`Pin`).
@@ -5808,8 +5855,9 @@ mod tests {
     }
 
     /// A look at a parked chat, and at a chat only on disk, reads its file a
-    /// line at a time: no file is read whole, and no line takes more room
-    /// than a row or two does, against files of a megabyte.
+    /// line at a time: no file is taken into one buffer anywhere on the way
+    /// (`WHOLE_READS`), and no line takes more room than a row or two does,
+    /// against files of a megabyte.
     #[test]
     fn a_look_at_a_parked_chat_reads_no_file_whole() {
         crate::paths::testing::with_home("stream-no-whole", || {
@@ -5838,6 +5886,12 @@ mod tests {
             assert_eq!(slot_of(&key), PARKED);
             assert_eq!(store::reloads_of(&key), 0);
             assert!(not_in_memory(&away));
+
+            // The count sees a file a read is handed read whole.
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut BufReader::new(reads_as(&path, fs::File::open(&path).unwrap())), &mut bytes).unwrap();
+            assert_eq!(bytes.len(), size);
+            assert_eq!(reads_since().0, 1, "a whole read was not counted");
             drop_agent(&key);
             drop_agent(&away);
         });

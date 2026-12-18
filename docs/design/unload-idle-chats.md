@@ -379,7 +379,7 @@ struct Stamp { len: u64, mtime: SystemTime, ino: u64 } // Whole 저장은 rename
 
 - `a_streamed_read_lays_out_the_file_as_a_whole_read_does`: 반쪽 마지막 줄, 끝 개행 없음, 빈 줄, JSON 아닌 줄, UTF-8 아닌 줄, CRLF, 3 MB 줄. 전의 통째 읽기(`split_inclusive`)를 기준으로 바이트(`parse_rows`), 7바이트 버퍼, 다시 읽기, 들여다보기, 줄, 메모리에 없는 대화가 같은 줄·starts·end·`clean_end`를 낸다.
 - `a_line_longer_than_the_read_buffer_is_one_row`: 64 KiB보다 긴 줄과 3 MB 줄이 한 줄로 읽히고, 내린 대화가 같은 rev로 돌아온다. 긴 줄 다음 줄을 읽으면 버퍼가 1 MiB 아래로 준다.
-- `a_look_at_a_parked_chat_reads_no_file_whole`: 1 MB짜리 내린 대화와 메모리에 없는 대화를 `with_rows`·`for_each_message`·`for_each_stored_line`이 읽는 동안 통째 읽기 0번, 한 줄 버퍼는 파일의 1/16 아래.
+- `a_look_at_a_parked_chat_reads_no_file_whole`: 1 MB짜리 내린 대화와 메모리에 없는 대화를 `with_rows`·`for_each_message`·`for_each_stored_line`이 읽는 동안 통째 읽기 0번, 한 줄 버퍼는 파일의 1/16 아래. 테스트 빌드는 바이트를 한 버퍼에 담는 길을 모두 센다. `file_head`·`file_from`·`.redo` 읽기, `Body::Unsaved`를 만드는 `settle`과 받는 `read_held`·`Stored::of`, 그리고 읽기가 받은 파일(`reads_as`, `Stored::of`와 `read_held` 둘 다)의 `read_to_end`·`read_to_string`과 `READ_BUF`보다 큰 한 번의 읽기다. `Stored::of`가 파일을 `read_to_end`로 읽고 메모리에서 흘리게 바꾸면 이 테스트가 실패한다.
 - `a_save_during_a_streamed_read_goes_to_a_new_file`: 읽기가 첫 줄에서 멈춘 사이 새 줄과 끝 근처 고침을 저장한다. 읽기는 저장 전의 줄을 그대로 보고, 파일은 새 inode에 `.redo`가 없고 옛 줄 + 고침 + 새 줄이다. 읽기가 끝나면 다시 꼬리 저장(같은 inode).
 - `archive_and_clear_leaves_a_streamed_read_its_rows`: 같은 방식으로 읽는 사이 비워도 읽기는 줄을 모두 받는다.
 - `a_redo_that_stays_after_settle_keeps_disk_held_for_the_read`(디버그 빌드): `.redo` 지우기를 실패시키는 시험 이음새로, 남은 `.redo` 옆 읽기는 DISK를 쥐고 고정하지 않는다. 이음새를 풀면 `.redo`가 지워지고 고정해서 읽는다.
