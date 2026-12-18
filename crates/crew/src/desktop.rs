@@ -2453,6 +2453,26 @@ mod tests {
         assert!(err.contains("none, minimal, low, medium, high, xhigh, max, ultra") && err.contains("careful"), "{err}");
     }
 
+    /// The window's new lead is read as `add_agent` reads a new bot.
+    #[test]
+    fn a_new_lead_from_the_window_is_read_as_a_new_bot() {
+        use super::*;
+        let input = |cli: &str| NewLeadInput { name: " 대표 ".into(), cli: cli.into(), ..NewLeadInput::default() };
+        let bot = new_bot_of(NewLeadInput { effort: Some("high".into()), color: Some(" ".into()), ..input("claude") }).unwrap();
+        assert_eq!((bot.name.as_str(), bot.cmd.clone(), bot.effort, bot.headless), ("대표", AgentCli::Claude.default_cmd(), Some(Effort::High), false));
+        assert_eq!(bot.avatar_color, None);
+        assert!(bot.id.is_empty());
+        let custom = new_bot_of(NewLeadInput { cmd: Some("my-ai --print".into()), ..input("custom") }).unwrap();
+        assert_eq!(custom.cmd, vec!["my-ai".to_string(), "--print".into()]);
+        assert!(new_bot_of(input("bash")).is_err());
+        assert!(new_bot_of(NewLeadInput { effort: Some("careful".into()), ..input("claude") }).is_err());
+        assert!(new_bot_of(NewLeadInput { shape: Some("blob".into()), ..input("claude") }).is_err());
+        assert!(new_bot_of(NewLeadInput { name: "  ".into(), ..input("claude") }).is_err());
+        // What the window sends, camel-cased.
+        let sent: NewLeadInput = serde_json::from_value(serde_json::json!({"name": "a", "cli": "codex", "quiet": true})).unwrap();
+        assert_eq!(sent.quiet, Some(true));
+    }
+
     #[test]
     fn a_relaunch_opens_the_bundle_the_binary_is_in() {
         use std::path::{Path, PathBuf};

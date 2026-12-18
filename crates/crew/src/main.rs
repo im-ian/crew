@@ -3705,6 +3705,74 @@ mod tests {
     }
 
     #[test]
+    fn group_lead_and_team_flags() {
+        match parse_ok(&[
+            "crew", "group", "add", "--name", "작업", "--folder", "~/w", "--new-lead", "--lead-name", "대표", "--cli", "codex",
+            "--effort", "low",
+        ])
+        .cmd
+        {
+            Some(Cmd::Group(GroupCmd::Add { name, folder, lead, new_lead, new, .. })) => {
+                assert_eq!((name.as_str(), folder.as_deref(), lead, new_lead), ("작업", Some("~/w"), None, true));
+                let bot = new.into_bot(true, "작업").unwrap().unwrap();
+                assert_eq!(bot.name, "대표");
+                assert_eq!(bot.cmd, AgentCli::Codex.default_cmd());
+                assert_eq!(bot.effort, Some(Effort::Low));
+                assert!(bot.id.is_empty());
+            }
+            _ => panic!("expected group add"),
+        }
+        match parse_ok(&["crew", "group", "add", "--name", "작업", "--lead", "review"]).cmd {
+            Some(Cmd::Group(GroupCmd::Add { lead, new_lead, new, .. })) => {
+                assert_eq!((lead.as_deref(), new_lead), (Some("review"), false));
+                assert!(new.into_bot(false, "작업").unwrap().is_none());
+            }
+            _ => panic!("expected group add"),
+        }
+        assert!(Cli::try_parse_from(["crew", "group", "add", "--name", "x", "--lead", "a", "--new-lead"]).is_err());
+        // The new lead's flags without it are a mistake, said so.
+        match parse_ok(&["crew", "group", "add", "--name", "x", "--cli", "claude"]).cmd {
+            Some(Cmd::Group(GroupCmd::Add { new_lead, new, .. })) => assert!(new.into_bot(new_lead, "x").is_err()),
+            _ => panic!("expected group add"),
+        }
+        match parse_ok(&["crew", "group", "add", "--name", "x", "--new-lead", "--cli", "claude"]).cmd {
+            Some(Cmd::Group(GroupCmd::Add { new_lead, new, .. })) => {
+                let name = new.into_bot(new_lead, "x").unwrap().unwrap().name;
+                assert!(name == "x 대표" || name == "x lead", "{name}");
+            }
+            _ => panic!("expected group add"),
+        }
+        match parse_ok(&["crew", "group", "lead", "g1", "none"]).cmd {
+            Some(Cmd::Group(GroupCmd::Lead { group, bot, new, .. })) => {
+                assert_eq!((group.as_str(), bot.as_deref(), new), ("g1", Some("none"), false));
+            }
+            _ => panic!("expected group lead"),
+        }
+        match parse_ok(&["crew", "group", "lead", "mine", "--new", "--lead-name", "새 대표", "--cli", "claude"]).cmd {
+            Some(Cmd::Group(GroupCmd::Lead { bot, new, new_args, .. })) => {
+                assert_eq!((bot, new), (None, true));
+                assert_eq!(new_args.into_bot(true, "g").unwrap().unwrap().name, "새 대표");
+            }
+            _ => panic!("expected group lead"),
+        }
+        assert!(Cli::try_parse_from(["crew", "group", "lead", "g1"]).is_err(), "a bot, none or --new");
+        assert!(Cli::try_parse_from(["crew", "group", "lead", "g1", "a", "--new"]).is_err());
+        match parse_ok(&["crew", "team", "propose", "--member", "리뷰어|PR을 리뷰해요|claude", "--member", "코더 | 기능 | codex | | high"]).cmd {
+            Some(Cmd::Team(TeamCmd::Propose { members, json })) => {
+                assert!(json.is_none());
+                let got: Vec<TeamMember> = members.iter().map(|m| parse_member(m).unwrap()).collect();
+                assert_eq!(got[0], TeamMember { name: "리뷰어".into(), role: "PR을 리뷰해요".into(), cli: "claude".into(), model: None, effort: None });
+                assert_eq!(got[1], TeamMember { name: "코더".into(), role: "기능".into(), cli: "codex".into(), model: None, effort: Some(Effort::High) });
+            }
+            _ => panic!("expected team propose"),
+        }
+        assert!(parse_member("이름|역할").is_err());
+        assert!(parse_member("a|b|c|d|e|f").is_err());
+        assert!(parse_member("a|b|claude|opus|careful").is_err());
+        assert_eq!(parse_member("a|b|claude|opus").unwrap().model.as_deref(), Some("opus"));
+    }
+
+    #[test]
     fn group_archive_and_restore_take_a_group_id() {
         match parse_ok(&["crew", "group", "archive", "g1", "--stop"]).cmd {
             Some(Cmd::Group(GroupCmd::Archive { id, stop })) => {
@@ -3844,6 +3912,15 @@ mod tests {
             assert_eq!(named[1].name, "작업 2");
             assert_eq!(named[1].items, vec!["agent:review".to_string()]);
             assert!(add_group_cmd("  ".into(), vec![]).is_err());
+            // With no daemon a lead that is here, and a folder, are written too;
+            // a new lead waits for the daemon.
+            add_group_with("리드".into(), vec![], Some(" ~/w ".into()), Some("review".into()), None).unwrap();
+            let led = groups::load().unwrap().into_iter().find(|g| g.name == "리드").unwrap();
+            assert_eq!((led.lead.as_deref(), led.path.as_deref()), (Some("review"), Some("~/w")));
+            assert_eq!(led.items, vec!["agent:review".to_string()]);
+            let bot = NewBot { name: "대표".into(), cmd: vec!["claude".into()], ..NewBot::default() };
+            assert!(add_group_with("새".into(), vec![], None, None, Some(bot)).is_err());
+            assert!(!groups::load().unwrap().iter().any(|g| g.name == "새"));
         });
     }
 

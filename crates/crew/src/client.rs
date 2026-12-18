@@ -1606,6 +1606,10 @@ mod tests {
         assert_eq!(row["status"], "idle");
         assert_eq!(row["effort"], "low");
         assert_eq!(row["group"], "g1");
+        assert_eq!(row["lead"], false);
+        let mut led = groups.clone();
+        led[0].lead = Some("kid".into());
+        assert_eq!(agents_json(std::slice::from_ref(&a), &led)[0]["lead"], true, "who leads its group");
         assert_eq!(row["sub"]["made_by"], "lead");
         assert_eq!(row["sub"]["task"], "문서 조사");
         assert_eq!(row["sub"]["idle_min"], 30);
