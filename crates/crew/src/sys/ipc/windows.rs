@@ -600,7 +600,10 @@ mod tests {
         });
         let (conn, ()) = listener.accept().await.unwrap();
         drop(conn);
-        assert_eq!(caller.join().unwrap(), 0);
+        // The runtime has to keep running while the caller waits: closing the
+        // pipe finishes when the cancelled read it had pending is handled.
+        let end = tokio::task::spawn_blocking(move || caller.join().unwrap()).await.unwrap();
+        assert_eq!(end, 0);
     }
 
     /// The pipe's DACL names this user and no one else.
