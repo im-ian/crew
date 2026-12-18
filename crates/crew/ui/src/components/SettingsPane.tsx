@@ -57,7 +57,7 @@ import { Globe, HardDrive, Info, KeyRound, Keyboard, MessageSquare, Monitor, Sli
 import { MobileSettings } from "./MobileSettings";
 import { WebPushSettings } from "./WebPushSettings";
 import { StorageSettings } from "./StorageSettings";
-import { Field, SwitchRow } from "./Field";
+import { SettingRow, SettingSwitch, SettingsGroup } from "./Field";
 import { Modal } from "./Modal";
 import { AiList } from "./AiList";
 import { RemoteSettings, type RemoteChange } from "./RemoteSettings";
@@ -316,264 +316,276 @@ export function SettingsPane({
         <div className="settings-body" role="tabpanel" key={section}>
           <h4>{current.label}</h4>
           {section === "general" ? (
-            <div className="form-stack">
-              <Field label={t("settings.language")}>
-                <Seg value={locale} options={LANGS} onChange={setLocale} />
-              </Field>
-              <p className="apply-note">{t("settings.language.note")}</p>
-              <SwitchRow
-                id="settings-notify"
-                label={t("settings.notifications")}
-                checked={notify}
-                title={notify ? t("common.on") : t("common.off")}
-                onChange={(e) => void changeNotify(e.target.checked)}
-              />
-              <p className="apply-note">
-                {notify
-                  ? t("settings.notifications.note.on")
-                  : t("settings.notifications.note.off")}
-              </p>
-              <SwitchRow
-                id="settings-lead-only"
-                label={t("settings.leadOnly")}
-                checked={leadOnly}
-                disabled={!notify}
-                title={leadOnly ? t("common.on") : t("common.off")}
-                onChange={(e) => void changeLeadOnlyNotify(e.target.checked)}
-              />
-              <p className="apply-note">
-                {leadOnly ? t("settings.leadOnly.note.on") : t("settings.leadOnly.note.off")}
-              </p>
-              {/* The Mac's window has its own notifications; a browser adds its own. */}
-              {web ? <WebPushSettings active={open && section === "general"} /> : null}
-              <Field label={t("settings.noticeKeep")}>
-                <Seg
-                  value={noticeKeep}
-                  options={[
-                    { value: "auto", label: t("settings.noticeKeep.auto") },
-                    { value: "keep", label: t("settings.noticeKeep.keep") },
-                  ]}
-                  onChange={changeNoticeKeep}
+            <div className="set-page">
+              <SettingsGroup>
+                <SettingRow label={t("settings.language")} note={t("settings.language.note")}>
+                  <Seg value={locale} options={LANGS} onChange={setLocale} />
+                </SettingRow>
+              </SettingsGroup>
+              <SettingsGroup title={t("settings.section.alerts")}>
+                <SettingSwitch
+                  id="settings-notify"
+                  label={t("settings.notifications")}
+                  checked={notify}
+                  title={notify ? t("common.on") : t("common.off")}
+                  onChange={(e) => void changeNotify(e.target.checked)}
+                  note={notify ? t("settings.notifications.note.on") : t("settings.notifications.note.off")}
                 />
-              </Field>
-              <p className="apply-note">
-                {noticeKeep === "keep"
-                  ? t("settings.noticeKeep.note.keep")
-                  : t("settings.noticeKeep.note.auto")}
-              </p>
-              <Field label={t("settings.botDefault")}>
-                <AiList
-                  list={aiList}
-                  active={open && section === "general"}
-                  onChange={changeAiList}
-                  keys={aiKeys}
-                  standings={aiStandings}
-                  onNewKey={() => setSection("secrets")}
+                <SettingSwitch
+                  id="settings-lead-only"
+                  label={t("settings.leadOnly")}
+                  checked={leadOnly}
+                  disabled={!notify}
+                  title={leadOnly ? t("common.on") : t("common.off")}
+                  onChange={(e) => void changeLeadOnlyNotify(e.target.checked)}
+                  note={leadOnly ? t("settings.leadOnly.note.on") : t("settings.leadOnly.note.off")}
                 />
-              </Field>
-              <p className="apply-note">
-                {t(touch ? "settings.botDefault.noteTouch" : "settings.botDefault.note")}
-              </p>
+                {/* The Mac's window has its own notifications; a browser adds its own. */}
+                {web ? <WebPushSettings active={open && section === "general"} /> : null}
+                <SettingRow
+                  label={t("settings.noticeKeep")}
+                  note={noticeKeep === "keep" ? t("settings.noticeKeep.note.keep") : t("settings.noticeKeep.note.auto")}
+                >
+                  <Seg
+                    value={noticeKeep}
+                    options={[
+                      { value: "auto", label: t("settings.noticeKeep.auto") },
+                      { value: "keep", label: t("settings.noticeKeep.keep") },
+                    ]}
+                    onChange={changeNoticeKeep}
+                  />
+                </SettingRow>
+              </SettingsGroup>
+              <SettingsGroup title={t("settings.section.newBot")}>
+                <SettingRow
+                  wide
+                  label={t("settings.botDefault")}
+                  note={t(touch ? "settings.botDefault.noteTouch" : "settings.botDefault.note")}
+                >
+                  <AiList
+                    list={aiList}
+                    active={open && section === "general"}
+                    onChange={changeAiList}
+                    keys={aiKeys}
+                    standings={aiStandings}
+                    onNewKey={() => setSection("secrets")}
+                  />
+                </SettingRow>
+              </SettingsGroup>
             </div>
           ) : section === "display" ? (
-            <div className="form-stack">
+            <div className="set-page">
               {web ? <p className="apply-note">{t("settings.display.fromLaptop")}</p> : null}
-              <Field label={t("settings.userName")} htmlFor="settings-user-name">
-                <input
-                  id="settings-user-name"
-                  className="textin"
-                  placeholder={t("settings.userName.placeholder")}
-                  autoComplete="off"
-                  spellCheck={false}
-                  maxLength={80}
-                  readOnly={web}
-                  value={shownName}
-                  onChange={(e) => setUserName(e.target.value)}
-                />
-              </Field>
-              <p className="apply-note">{t("settings.userName.note")}</p>
-              <Field label={t("settings.appearance")}>
-                <Seg value={theme} options={themes} onChange={onTheme} title={t("settings.appearance")} />
-              </Field>
-              <p className="apply-note">{themeNote}</p>
-              <Field label={t("settings.chatWidth")}>
-                <Seg
-                  value={chatWidth}
-                  options={[
-                    { value: "full", label: t("settings.chatWidth.full") },
-                    { value: "narrow", label: t("settings.chatWidth.narrow") },
-                  ]}
-                  onChange={onChatWidth}
-                />
-              </Field>
-              <p className="apply-note">
-                {chatWidth === "narrow"
-                  ? t("settings.chatWidth.note.narrow")
-                  : t("settings.chatWidth.note.full")}
-              </p>
-              <Field label={t("settings.font")} htmlFor="settings-font">
-                <input
-                  id="settings-font"
-                  className="textin"
-                  placeholder={t("settings.font.placeholder")}
-                  autoComplete="off"
-                  spellCheck={false}
-                  readOnly={web}
-                  value={shownFont}
-                  onChange={(e) => {
-                    setFont(e.target.value);
-                    applyFont(e.target.value);
-                    saveFont(e.target.value);
-                    mirrorDisplayPrefs();
-                  }}
-                />
-              </Field>
-              <p className={"apply-note" + (missing.length ? " is-error" : "")}>
-                {missing.length
-                  ? t("settings.font.missing", { names: missing.join(", ") })
-                  : t("settings.font.note")}
-              </p>
-              <Field label={t("settings.codeFont")} htmlFor="settings-code-font">
-                <input
-                  id="settings-code-font"
-                  className="textin"
-                  placeholder={t("settings.codeFont.placeholder")}
-                  autoComplete="off"
-                  spellCheck={false}
-                  readOnly={web}
-                  value={shownCodeFont}
-                  onChange={(e) => {
-                    setCodeFont(e.target.value);
-                    applyCodeFont(e.target.value);
-                    saveCodeFont(e.target.value);
-                    mirrorDisplayPrefs();
-                  }}
-                />
-              </Field>
-              <p className={"apply-note" + (missingCode.length ? " is-error" : "")}>
-                {missingCode.length
-                  ? t("settings.font.missing", { names: missingCode.join(", ") })
-                  : t("settings.codeFont.note")}
-              </p>
-              <Field label={t("settings.fontSize")} htmlFor="settings-font-size">
-                <TypeMetric
-                  id="settings-font-size"
+              <SettingsGroup title={t("settings.section.profile")}>
+                <SettingRow wide label={t("settings.userName")} htmlFor="settings-user-name" note={t("settings.userName.note")}>
+                  <input
+                    id="settings-user-name"
+                    className="textin"
+                    placeholder={t("settings.userName.placeholder")}
+                    autoComplete="off"
+                    spellCheck={false}
+                    maxLength={80}
+                    readOnly={web}
+                    value={shownName}
+                    onChange={(e) => setUserName(e.target.value)}
+                  />
+                </SettingRow>
+              </SettingsGroup>
+              <SettingsGroup title={t("settings.section.look")}>
+                <SettingRow label={t("settings.appearance")} note={themeNote}>
+                  <Seg value={theme} options={themes} onChange={onTheme} title={t("settings.appearance")} />
+                </SettingRow>
+                <SettingRow
+                  label={t("settings.chatWidth")}
+                  note={chatWidth === "narrow" ? t("settings.chatWidth.note.narrow") : t("settings.chatWidth.note.full")}
+                >
+                  <Seg
+                    value={chatWidth}
+                    options={[
+                      { value: "full", label: t("settings.chatWidth.full") },
+                      { value: "narrow", label: t("settings.chatWidth.narrow") },
+                    ]}
+                    onChange={onChatWidth}
+                  />
+                </SettingRow>
+              </SettingsGroup>
+              <SettingsGroup title={t("settings.section.fonts")}>
+                <SettingRow
+                  wide
+                  label={t("settings.font")}
+                  htmlFor="settings-font"
+                  noteError={missing.length > 0}
+                  note={missing.length ? t("settings.font.missing", { names: missing.join(", ") }) : t("settings.font.note")}
+                >
+                  <input
+                    id="settings-font"
+                    className="textin"
+                    placeholder={t("settings.font.placeholder")}
+                    autoComplete="off"
+                    spellCheck={false}
+                    readOnly={web}
+                    value={shownFont}
+                    onChange={(e) => {
+                      setFont(e.target.value);
+                      applyFont(e.target.value);
+                      saveFont(e.target.value);
+                      mirrorDisplayPrefs();
+                    }}
+                  />
+                </SettingRow>
+                <SettingRow
+                  wide
+                  label={t("settings.codeFont")}
+                  htmlFor="settings-code-font"
+                  noteError={missingCode.length > 0}
+                  note={
+                    missingCode.length
+                      ? t("settings.font.missing", { names: missingCode.join(", ") })
+                      : t("settings.codeFont.note")
+                  }
+                >
+                  <input
+                    id="settings-code-font"
+                    className="textin"
+                    placeholder={t("settings.codeFont.placeholder")}
+                    autoComplete="off"
+                    spellCheck={false}
+                    readOnly={web}
+                    value={shownCodeFont}
+                    onChange={(e) => {
+                      setCodeFont(e.target.value);
+                      applyCodeFont(e.target.value);
+                      saveCodeFont(e.target.value);
+                      mirrorDisplayPrefs();
+                    }}
+                  />
+                </SettingRow>
+              </SettingsGroup>
+              <SettingsGroup title={t("settings.section.text")}>
+                <SettingRow
+                  wide
                   label={t("settings.fontSize")}
-                  value={shownSize}
-                  spec={FONT_PX}
-                  unit="px"
-                  preview={t("settings.fontSize.preview")}
-                  previewStyle={{ fontSize: `${shownSize}px` }}
-                  disabled={web}
-                  onCommit={changeFontSize}
-                />
-              </Field>
-              <p className="apply-note">
-                {t(touch ? "settings.fontSize.noteTouch" : "settings.fontSize.note")}
-              </p>
-              <Field label={t("settings.tracking")} htmlFor="settings-tracking">
-                <TypeMetric
-                  id="settings-tracking"
-                  label={t("settings.tracking")}
-                  value={shownTrack}
-                  spec={TRACKING}
-                  unit="em"
-                  preview={t("settings.tracking.preview")}
-                  previewStyle={{ letterSpacing: `${shownTrack}em` }}
-                  disabled={web}
-                  onCommit={changeTracking}
-                />
-              </Field>
-              <p className="apply-note">{t("settings.tracking.note")}</p>
-              <Field label={t("settings.leading")} htmlFor="settings-leading">
-                <TypeMetric
-                  id="settings-leading"
-                  label={t("settings.leading")}
-                  value={shownLead}
-                  spec={LEADING}
-                  unit="×"
-                  preview={t("settings.leading.preview")}
-                  previewStyle={{ lineHeight: shownLead }}
-                  disabled={web}
-                  onCommit={changeLeading}
-                />
-              </Field>
-              <p className="apply-note">{t("settings.leading.note")}</p>
-              <Field label={t("settings.weight")} htmlFor="settings-weight">
-                <TypeMetric
-                  id="settings-weight"
-                  label={t("settings.weight")}
-                  value={shownWeight}
-                  spec={WEIGHT}
-                  unit=""
-                  preview={t("settings.weight.preview")}
-                  previewStyle={{ fontWeight: shownWeight }}
-                  disabled={web}
-                  onCommit={changeWeight}
-                />
-              </Field>
-              <p className="apply-note">{t("settings.weight.note")}</p>
+                  htmlFor="settings-font-size"
+                  note={t(touch ? "settings.fontSize.noteTouch" : "settings.fontSize.note")}
+                >
+                  <TypeMetric
+                    id="settings-font-size"
+                    label={t("settings.fontSize")}
+                    value={shownSize}
+                    spec={FONT_PX}
+                    unit="px"
+                    preview={t("settings.fontSize.preview")}
+                    previewStyle={{ fontSize: `${shownSize}px` }}
+                    disabled={web}
+                    onCommit={changeFontSize}
+                  />
+                </SettingRow>
+                <SettingRow wide label={t("settings.tracking")} htmlFor="settings-tracking" note={t("settings.tracking.note")}>
+                  <TypeMetric
+                    id="settings-tracking"
+                    label={t("settings.tracking")}
+                    value={shownTrack}
+                    spec={TRACKING}
+                    unit="em"
+                    preview={t("settings.tracking.preview")}
+                    previewStyle={{ letterSpacing: `${shownTrack}em` }}
+                    disabled={web}
+                    onCommit={changeTracking}
+                  />
+                </SettingRow>
+                <SettingRow wide label={t("settings.leading")} htmlFor="settings-leading" note={t("settings.leading.note")}>
+                  <TypeMetric
+                    id="settings-leading"
+                    label={t("settings.leading")}
+                    value={shownLead}
+                    spec={LEADING}
+                    unit="×"
+                    preview={t("settings.leading.preview")}
+                    previewStyle={{ lineHeight: shownLead }}
+                    disabled={web}
+                    onCommit={changeLeading}
+                  />
+                </SettingRow>
+                <SettingRow wide label={t("settings.weight")} htmlFor="settings-weight" note={t("settings.weight.note")}>
+                  <TypeMetric
+                    id="settings-weight"
+                    label={t("settings.weight")}
+                    value={shownWeight}
+                    spec={WEIGHT}
+                    unit=""
+                    preview={t("settings.weight.preview")}
+                    previewStyle={{ fontWeight: shownWeight }}
+                    disabled={web}
+                    onCommit={changeWeight}
+                  />
+                </SettingRow>
+              </SettingsGroup>
             </div>
           ) : section === "chat" ? (
-            <div className="form-stack">
-              <Field label={t("settings.delivery")}>
-                <Seg
-                  value={delivery}
-                  options={[
-                    { value: "interrupt", label: t("settings.delivery.interrupt") },
-                    { value: "queue", label: t("settings.delivery.queue") },
-                  ]}
-                  onChange={onDelivery}
-                />
-              </Field>
-              <p className="apply-note">
-                {delivery === "interrupt"
-                  ? t("settings.delivery.note.interrupt")
-                  : t(touch ? "settings.delivery.note.queueTouch" : "settings.delivery.note.queue")}
-              </p>
-              <div className={"answer-hold" + (answerHold.enabled ? " is-on" : "")}>
-                <SwitchRow
-                  label={t("settings.answerHold")}
-                  checked={answerHold.enabled}
-                  onChange={(e) => setAnswerHold({ ...answerHold, enabled: e.target.checked })}
-                />
-                <p className="apply-note">
-                  {answerHold.enabled
-                    ? t("settings.answerHold.note.on", { n: answerHold.secs })
-                    : t("settings.answerHold.note.off")}
-                </p>
-                <div className="answer-hold-fold" aria-hidden={!answerHold.enabled} inert={!answerHold.enabled}>
-                  <div>
-                    <Field label={t("settings.answerHold.wait")}>
-                      <Seg
-                        value={String(answerHold.secs)}
-                        options={ANSWER_HOLD_SECS.map((n) => ({
-                          value: String(n),
-                          label: t("settings.answerHold.secs", { n }),
-                        }))}
-                        onChange={(v) => setAnswerHold({ ...answerHold, secs: Number(v) })}
-                      />
-                    </Field>
+            <div className="set-page">
+              <SettingsGroup title={t("settings.section.sending")}>
+                <SettingRow
+                  label={t("settings.delivery")}
+                  note={
+                    delivery === "interrupt"
+                      ? t("settings.delivery.note.interrupt")
+                      : t(touch ? "settings.delivery.note.queueTouch" : "settings.delivery.note.queue")
+                  }
+                >
+                  <Seg
+                    value={delivery}
+                    options={[
+                      { value: "interrupt", label: t("settings.delivery.interrupt") },
+                      { value: "queue", label: t("settings.delivery.queue") },
+                    ]}
+                    onChange={onDelivery}
+                  />
+                </SettingRow>
+                <div className={"answer-hold" + (answerHold.enabled ? " is-on" : "")}>
+                  <SettingSwitch
+                    label={t("settings.answerHold")}
+                    checked={answerHold.enabled}
+                    title={answerHold.enabled ? t("common.on") : t("common.off")}
+                    onChange={(e) => setAnswerHold({ ...answerHold, enabled: e.target.checked })}
+                    note={
+                      answerHold.enabled
+                        ? t("settings.answerHold.note.on", { n: answerHold.secs })
+                        : t("settings.answerHold.note.off")
+                    }
+                  />
+                  <div className="answer-hold-fold" aria-hidden={!answerHold.enabled} inert={!answerHold.enabled}>
+                    <div>
+                      <SettingRow label={t("settings.answerHold.wait")}>
+                        <Seg
+                          value={String(answerHold.secs)}
+                          options={ANSWER_HOLD_SECS.map((n) => ({
+                            value: String(n),
+                            label: t("settings.answerHold.secs", { n }),
+                          }))}
+                          onChange={(v) => setAnswerHold({ ...answerHold, secs: Number(v) })}
+                        />
+                      </SettingRow>
+                    </div>
                   </div>
                 </div>
-              </div>
-              <Field label={t("settings.tools")}>
-                <Seg
-                  value={showTools ? "on" : "off"}
-                  options={[
-                    { value: "on", label: t("common.on") },
-                    { value: "off", label: t("common.off") },
-                  ]}
-                  onChange={(v) => onShowTools(v === "on")}
+              </SettingsGroup>
+              <SettingsGroup title={t("settings.section.chatView")}>
+                <SettingSwitch
+                  id="settings-tools"
+                  label={t("settings.tools")}
+                  checked={showTools}
+                  title={showTools ? t("common.on") : t("common.off")}
+                  onChange={(e) => onShowTools(e.target.checked)}
+                  note={t("settings.tools.note")}
                 />
-              </Field>
-              <p className="apply-note">{t("settings.tools.note")}</p>
-              <Field label={t("settings.skills")}>
-                <button type="button" className="ghost settings-action" onClick={onOpenSkills}>
-                  {t("settings.skillsOpen")}
-                </button>
-              </Field>
-              <p className="apply-note">{t("settings.skills.note")}</p>
+              </SettingsGroup>
+              <SettingsGroup>
+                <SettingRow label={t("settings.skills")} note={t("settings.skills.note")}>
+                  <button type="button" className="ghost settings-action" onClick={onOpenSkills}>
+                    {t("settings.skillsOpen")}
+                  </button>
+                </SettingRow>
+              </SettingsGroup>
             </div>
           ) : section === "storage" ? (
             <div className="form-stack">
@@ -598,52 +610,51 @@ export function SettingsPane({
               <p className="apply-note">{t("shortcut.note")}</p>
             </>
           ) : isWeb() ? (
-            <div className="form-stack">
-              <Field label={t("settings.update")}>
-                <p className="apply-note">{t("settings.update.web")}</p>
-              </Field>
+            <div className="set-page">
+              <SettingsGroup>
+                <SettingRow label={t("settings.update")} note={t("settings.update.web")}>
+                  {null}
+                </SettingRow>
+              </SettingsGroup>
             </div>
           ) : (
-            <div className="form-stack">
-              <Field label={t("settings.update")}>
-                <div className="update-actions">
-                  <button
-                    type="button"
-                    className="ghost settings-action"
-                    disabled={updater.busy}
-                    onClick={() => void updater.check(true)}
-                  >
-                    {updater.busy
-                      ? t("settings.update.checking")
-                      : t("settings.update.check")}
-                  </button>
-                  {updater.available ? (
+            <div className="set-page">
+              <SettingsGroup>
+                <SettingRow
+                  label={t("settings.update")}
+                  noteError={!!updater.error}
+                  note={
+                    updater.error
+                      ? updater.error
+                      : updater.available
+                        ? t("settings.update.available", { version: updater.available.version })
+                        : updater.currentVersion
+                          ? t("settings.update.current", { version: updater.currentVersion })
+                          : t("settings.update.note")
+                  }
+                >
+                  <div className="update-actions">
                     <button
                       type="button"
-                      className="primary settings-action"
+                      className="ghost settings-action"
                       disabled={updater.busy}
-                      onClick={onInstallUpdate}
+                      onClick={() => void updater.check(true)}
                     >
-                      {updater.busy
-                        ? t("update.installing")
-                        : t("settings.update.install")}
+                      {updater.busy ? t("settings.update.checking") : t("settings.update.check")}
                     </button>
-                  ) : null}
-                </div>
-              </Field>
-              <p className={"apply-note" + (updater.error ? " is-error" : "")}>
-                {updater.error
-                  ? updater.error
-                  : updater.available
-                    ? t("settings.update.available", {
-                        version: updater.available.version,
-                      })
-                    : updater.currentVersion
-                      ? t("settings.update.current", {
-                          version: updater.currentVersion,
-                        })
-                      : t("settings.update.note")}
-              </p>
+                    {updater.available ? (
+                      <button
+                        type="button"
+                        className="primary settings-action"
+                        disabled={updater.busy}
+                        onClick={onInstallUpdate}
+                      >
+                        {updater.busy ? t("update.installing") : t("settings.update.install")}
+                      </button>
+                    ) : null}
+                  </div>
+                </SettingRow>
+              </SettingsGroup>
             </div>
           )}
         </div>

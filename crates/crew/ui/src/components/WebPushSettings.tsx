@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { errMsg } from "../api";
 import { useT } from "../LocaleContext";
-import { SwitchRow } from "./Field";
+import { SettingSwitch } from "./Field";
 import {
   disablePush,
   enablePush,
@@ -60,7 +60,7 @@ export function WebPushSettings({ active }: { active: boolean }) {
 
   return (
     <div className="web-push">
-      <SwitchRow
+      <SettingSwitch
         id="settings-web-push"
         label={t("webPush.title")}
         checked={on}
@@ -70,35 +70,37 @@ export function WebPushSettings({ active }: { active: boolean }) {
         onChange={(e) =>
           void run(() => (e.target.checked ? enablePush(state?.preview ?? true) : disablePush()))
         }
+        note={why || t("webPush.hint")}
+        after={
+          <>
+            {on && state && !state.notifications ? <p className="set-note web-push-warn">{t("webPush.macOff")}</p> : null}
+            {on && state && !state.enabled ? <p className="set-note web-push-warn">{t("webPush.deviceOff")}</p> : null}
+            {note ? <p className="set-note">{note}</p> : null}
+            {error ? <p className="set-note is-error">{error}</p> : null}
+          </>
+        }
       />
-      <p className="apply-note">{why || t("webPush.hint")}</p>
-      {on && state && !state.notifications ? <p className="apply-note web-push-warn">{t("webPush.macOff")}</p> : null}
-      {on && state && !state.enabled ? <p className="apply-note web-push-warn">{t("webPush.deviceOff")}</p> : null}
       {on && state ? (
-        <>
-          <SwitchRow
-            id="settings-web-push-preview"
-            label={t("webPush.preview")}
-            checked={state.preview}
-            disabled={busy}
-            title={state.preview ? t("common.on") : t("common.off")}
-            onChange={(e) => void run(() => setPushPreview(e.target.checked))}
-          />
-          <p className="apply-note">{t("webPush.previewNote")}</p>
-          <div>
+        <SettingSwitch
+          id="settings-web-push-preview"
+          label={t("webPush.preview")}
+          checked={state.preview}
+          disabled={busy}
+          title={state.preview ? t("common.on") : t("common.off")}
+          onChange={(e) => void run(() => setPushPreview(e.target.checked))}
+          note={t("webPush.previewNote")}
+          after={
             <button
               type="button"
-              className="ghost"
+              className="ghost sm set-after"
               disabled={busy}
               onClick={() => void run(() => sendTestPush(), t("webPush.testSent"))}
             >
               {t("webPush.test")}
             </button>
-          </div>
-        </>
+          }
+        />
       ) : null}
-      {note ? <p className="apply-note">{note}</p> : null}
-      {error ? <p className="field-hint mobile-error">{error}</p> : null}
     </div>
   );
 }

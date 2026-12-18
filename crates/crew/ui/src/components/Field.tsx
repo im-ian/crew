@@ -37,3 +37,78 @@ export function SwitchRow({ label, id, ...input }: SwitchRowProps) {
     </div>
   );
 }
+
+/**
+ * A box of related settings, like iOS Settings: its title above, its rows
+ * inside with a thin line between them. A box of one row whose name says it
+ * all goes without a title.
+ */
+export function SettingsGroup({ title, children }: { title?: ReactNode; children: ReactNode }) {
+  return (
+    <section className="set-group">
+      {title ? <h5 className="set-group-title">{title}</h5> : null}
+      <div className="set-box">{children}</div>
+    </section>
+  );
+}
+
+type SettingRowProps = {
+  label: ReactNode;
+  /** The control the name labels, when it is one that takes focus. */
+  htmlFor?: string;
+  /** What the setting does, under the name across the row. */
+  note?: ReactNode;
+  noteError?: boolean;
+  /**
+   * A control too wide to sit beside the name (a text box, a list): it goes
+   * under the name, then the note.
+   */
+  wide?: boolean;
+  /** More under the note: a follow-up button, a small form. */
+  after?: ReactNode;
+  className?: string;
+  children: ReactNode;
+};
+
+/**
+ * One setting: its name on the left, its control at the row's end, its note
+ * under them. On a narrow phone the control drops under the name only when
+ * the two do not fit on one line.
+ */
+export function SettingRow({ label, htmlFor, note, noteError, wide, after, className, children }: SettingRowProps) {
+  const name = htmlFor ? (
+    <label className="set-name" htmlFor={htmlFor}>
+      {label}
+    </label>
+  ) : (
+    <span className="set-name">{label}</span>
+  );
+  return (
+    <div className={"set-row" + (wide ? " is-wide" : "") + (className ? " " + className : "")}>
+      <div className="set-head">
+        {name}
+        {wide ? null : <div className="set-ctl">{children}</div>}
+      </div>
+      {wide ? <div className="set-ctl">{children}</div> : null}
+      {note ? <p className={"set-note" + (noteError ? " is-error" : "")}>{note}</p> : null}
+      {after}
+    </div>
+  );
+}
+
+type SettingSwitchProps = Omit<InputHTMLAttributes<HTMLInputElement>, "type" | "role" | "className"> & {
+  label: ReactNode;
+  note?: ReactNode;
+  after?: ReactNode;
+};
+
+/** A setting that is on or off, as a row: the whole name toggles it. */
+export function SettingSwitch({ label, note, after, id, ...input }: SettingSwitchProps) {
+  const auto = useId();
+  const key = id ?? auto;
+  return (
+    <SettingRow label={label} htmlFor={key} note={note} after={after} className="is-switch">
+      <input {...input} id={key} type="checkbox" role="switch" className="switch" />
+    </SettingRow>
+  );
+}

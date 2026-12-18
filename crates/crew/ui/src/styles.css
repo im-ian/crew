@@ -8110,17 +8110,96 @@ button.mention-chip:active {
   font-weight: calc(650 + var(--weight-shift, 0));
   color: var(--ink);
 }
-/* Notes under a switch wrap to one or two lines. A short one must not pull
-   the controls below it up onto the cursor. */
-.settings-body .form-stack .apply-note {
-  min-height: 2.9em;
-}
 /* A wide page would stretch a two-way switch across the whole row. */
 .settings-body .seg,
 .settings-body .update-actions {
   max-width: 340px;
 }
-.settings-body .settings-notify { max-width: 340px; }
+/* Settings pages: related settings in a rounded box, its title above, a thin
+   line between its rows (as iOS Settings does). */
+.set-page { display: flex; flex-direction: column; gap: var(--space-22); }
+.set-page > .apply-note { margin: 0; }
+.set-group { min-width: 0; }
+.set-group-title {
+  margin: 0 0 var(--space-8);
+  padding: 0 var(--space-4);
+  font-size: var(--text-sm);
+  font-weight: calc(600 + var(--weight-shift, 0));
+  color: var(--muted);
+}
+.set-box {
+  padding: 0 var(--space-14);
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+}
+html[data-theme="light"] .set-box { background: var(--input-bg); }
+/* One row: the name on the left, the control at its end, the note under both.
+   A wide control (a text box, a list) goes under the name, then the note. */
+.set-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: 11px 0;
+  min-width: 0;
+}
+.set-box .set-row { border-top: 1px solid color-mix(in srgb, var(--line) 80%, transparent); }
+.set-box > .set-row:first-child,
+.set-box > :first-child > .set-row:first-child { border-top: 0; }
+/* The name takes the free room and the control keeps its own width, so the
+   control drops under the name only when the two do not fit on one line;
+   there it takes the full width. */
+.set-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--space-16);
+  row-gap: var(--space-8);
+  min-height: 30px;
+  min-width: 0;
+}
+.set-name {
+  flex: 999 1 auto;
+  min-width: 0;
+  font-size: var(--text-lg);
+  color: var(--ink);
+}
+label.set-name { cursor: pointer; }
+.set-row:has(input:disabled) > .set-head > label.set-name { cursor: default; }
+.set-ctl {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex: 1 0 auto;
+  min-width: 0;
+}
+.set-row.is-wide > .set-ctl { justify-content: stretch; margin-top: var(--space-4); }
+.set-row.is-wide > .set-ctl > * { flex: 1; min-width: 0; }
+.set-row.is-wide > .set-ctl > .mobile-pair { flex: none; }
+.set-ctl .switch { flex: none; }
+/* A row of choices: cells as wide as the longest label, the row only as wide
+   as its cells. Under the name it fills the line. */
+.settings-body .set-head .seg {
+  display: grid;
+  grid-template-columns: none;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  flex: 1 0 auto;
+  max-width: none;
+}
+.set-head .seg button { padding: 5px var(--space-14); white-space: nowrap; }
+.set-ctl > .select-trigger { width: auto; min-width: 120px; }
+.set-ctl .update-actions { justify-content: flex-end; }
+.set-row p.set-note {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--muted);
+  line-height: 1.45;
+}
+.set-row p.set-note.is-error { color: var(--blocked); }
+.set-row > .set-after,
+.set-row > button.mobile-password-change { align-self: flex-start; margin-top: var(--space-6); }
+.set-row > .mobile-others { margin-top: var(--space-4); }
 /* A number, its steps, and a sample of that one setting. */
 .type-metric {
   display: flex;
@@ -8168,14 +8247,12 @@ button.mention-chip:active {
   white-space: pre-line;
 }
 /* The answer wait: its length folds out under the switch while it is on. */
-.answer-hold { display: flex; flex-direction: column; gap: var(--space-14); }
 .answer-hold-fold {
-  display: grid; grid-template-rows: 0fr; opacity: 0; margin-top: calc(-1 * var(--space-14));
-  transition: grid-template-rows 0.26s ease, opacity 0.2s ease, margin-top 0.26s ease;
+  display: grid; grid-template-rows: 0fr; opacity: 0;
+  transition: grid-template-rows 0.26s ease, opacity 0.2s ease;
 }
-.answer-hold.is-on .answer-hold-fold { grid-template-rows: 1fr; opacity: 1; margin-top: 0; }
+.answer-hold.is-on .answer-hold-fold { grid-template-rows: 1fr; opacity: 1; }
 .answer-hold-fold > div { min-height: 0; overflow: hidden; }
-.answer-hold-fold > div > * { margin-bottom: var(--space-10); }
 @media (prefers-reduced-motion: reduce) { .answer-hold-fold { transition: none; } }
 .settings-body .shortcut-list { margin-top: 0; }
 .settings-body .shortcut-list + .apply-note { margin-top: var(--space-16); }
@@ -8305,13 +8382,25 @@ button.mention-chip:active {
   align-items: center;
   gap: var(--space-6);
 }
-/* A narrow window keeps the page readable and folds the categories to icons;
-   the name is on hover. */
+/* A narrow window puts the categories in a strip of tabs on top, icon and
+   name, that scrolls sideways, so the rows get the full width. */
 @media (max-width: 640px) {
-  .settings-split { grid-template-columns: 56px minmax(0, 1fr); }
-  .settings-nav { padding: var(--space-8); }
-  .settings-nav button { justify-content: center; padding: var(--space-8); }
-  .settings-nav button span { display: none; }
+  .settings-split { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .settings-nav {
+    flex-direction: row;
+    gap: var(--space-4);
+    padding: var(--space-8) var(--space-12);
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+  }
+  .settings-nav::-webkit-scrollbar { display: none; }
+  .settings-nav button { width: auto; flex: none; gap: var(--space-6); padding: 6px var(--space-12); }
+  .settings-nav button svg { width: 15px; height: 15px; }
+  .settings-nav button span { white-space: nowrap; }
+  .settings-body { padding: var(--space-16) var(--space-16) var(--space-24); }
 }
 .field-block {
   display: flex;
@@ -9922,9 +10011,6 @@ button.wait-chip:focus-visible {
 
 /* Settings › Mobile access: the connection password and its small form. */
 /* A switch like every other setting; Change sits under its words. */
-.mobile-password .settings-notify .field {
-  margin: 0;
-}
 .mobile-password-change {
   align-self: flex-start;
   margin-top: var(--space-8);

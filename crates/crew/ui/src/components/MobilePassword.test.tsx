@@ -93,6 +93,19 @@ describe("Settings › Mobile access › connection password", () => {
     calls.status = status();
   });
 
+  it("puts access, security and devices in boxes, with switches for access and https", async () => {
+    await mount(<MobileSettings active />);
+    const titles = [...host!.querySelectorAll(".set-group-title")].map((h) => h.textContent);
+    expect(titles).toEqual(["접속", "보안", "기기"]);
+    for (const id of ["#mobile-access-on", "#mobile-https-on", "#mobile-password-on"]) {
+      const sw = host!.querySelector<HTMLInputElement>(id)!;
+      expect(sw.getAttribute("role")).toBe("switch");
+      // At the end of its row's head line, beside the name.
+      expect(sw.parentElement?.matches(".set-head > .set-ctl")).toBe(true);
+    }
+    expect(host!.querySelector(".mobile-settings .seg")).toBeNull();
+  });
+
   it("is a switch; on with none set asks for one twice, and can disconnect every phone", async () => {
     await mount(<MobileSettings active />);
     expect(host!.textContent).toContain("연결 비밀번호");
