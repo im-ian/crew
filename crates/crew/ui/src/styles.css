@@ -7403,13 +7403,8 @@ button.mention-chip:active {
   max-height: var(--control-h);
   overflow: hidden;
 }
-/* The suggested next message: faint words after what is typed. An empty box
-   shows it where the placeholder goes (data-placeholder). */
-.composer-input.has-ghost::after {
-  content: attr(data-ghost);
-  color: var(--faint);
-  pointer-events: none;
-}
+/* The suggested next message shows in an empty box where the placeholder goes
+   (data-placeholder); the Tab hint sits beside the send button. */
 .suggest-key {
   position: absolute;
   right: calc(var(--control-h) + var(--space-12));
@@ -7426,36 +7421,6 @@ button.mention-chip:active {
   font-weight: 600;
   line-height: 1;
   pointer-events: none;
-}
-/* On a phone: one chip above the box. Taking it fills the box, nothing is sent. */
-.suggest-chip {
-  position: absolute;
-  left: 0;
-  bottom: calc(100% + var(--space-8));
-  max-width: 100%;
-  display: inline-flex;
-  align-items: center;
-  height: 32px;
-  padding: 0 var(--space-12);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-pill);
-  background: var(--field);
-  color: var(--ink);
-  font: inherit;
-  font-size: var(--text-md);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
-}
-.composer.has-suggest-chip {
-  padding-top: calc(var(--space-8) + 32px + var(--space-8));
-}
-.suggest-chip b {
-  font-weight: 700;
-}
-.suggest-chip .suggest-rest {
-  color: var(--muted);
 }
 .composer-box button[type="submit"] {
   width: var(--control-h);

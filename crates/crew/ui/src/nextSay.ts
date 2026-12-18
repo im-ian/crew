@@ -33,13 +33,3 @@ export function habitual(messages: ChatMessage[]): string | null {
   }
   return best ? best[0] : null;
 }
-
-/**
- * What to draw after `typed`: the rest of `text` when it starts with what is
- * typed (nothing typed counts), else null, so a line the user is writing
- * differently is not offered.
- */
-export function ghostRest(text: string, typed: string): string | null {
-  if (!text.startsWith(typed) || text.length === typed.length) return null;
-  return text.slice(typed.length);
-}

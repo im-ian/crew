@@ -578,7 +578,7 @@ export function SettingsPane({
                   checked={nextSuggest}
                   title={nextSuggest ? t("common.on") : t("common.off")}
                   onChange={(e) => setNextSuggest(e.target.checked)}
-                  note={t(touch ? "settings.suggest.noteTouch" : "settings.suggest.note")}
+                  note={t("settings.suggest.note")}
                 />
               </SettingsGroup>
               <SettingsGroup title={t("settings.section.chatView")}>
