@@ -194,7 +194,7 @@ fn parse(raw: &str) -> anyhow::Result<Book> {
 pub fn load() -> Book {
     match std::fs::read_to_string(path()) {
         Ok(raw) => parse(&raw).unwrap_or_else(|err| {
-            eprintln!("[crew] perms.json: {err:#}; every bot has its defaults");
+            eprintln!("[crew] perms.json: {err:#}; read as empty");
             Book::new()
         }),
         Err(_) => Book::new(),

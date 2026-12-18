@@ -495,7 +495,7 @@ fn note_made(me: &str) {
     }
 }
 
-/// Runs bot `me`'s request, checked again first: rights, counts and the
+/// Runs bot `me`'s request, checked again first: who leads, counts and the
 /// time since its last bot may have moved since it was asked. `approved`:
 /// the user allowed it on a card.
 pub(super) fn execute(me: &str, req: Request, approved: bool) -> Vec<Event> {
