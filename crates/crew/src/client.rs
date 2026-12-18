@@ -103,6 +103,8 @@ fn answer_timeout(req: &Request) -> Option<Duration> {
         | Request::GroupArchive { .. }
         | Request::GroupAdd { .. }
         | Request::GroupMember { .. }
+        | Request::GroupSetLead { .. }
+        | Request::TeamPropose { .. }
         | Request::GetSubCleanup { .. }
         | Request::SetSubCleanup { .. }
         | Request::KeepSub { .. }
@@ -334,6 +336,8 @@ fn answers(req: &Request, ev: &Event) -> bool {
         Request::GroupArchive { .. } => matches!(ev, Event::GroupArchive { .. }),
         Request::GroupAdd { .. } => matches!(ev, Event::Group { .. }),
         Request::GroupMember { .. } => matches!(ev, Event::Group { .. } | Event::Ok),
+        Request::GroupSetLead { .. } => matches!(ev, Event::Group { .. }),
+        Request::TeamPropose { .. } => matches!(ev, Event::Team { .. }),
         Request::GetSubCleanup { .. } | Request::SetSubCleanup { .. } | Request::KeepSub { .. } => {
             matches!(ev, Event::SubCleanup { .. })
         }
@@ -838,6 +842,7 @@ pub fn agents_json(
                 "cmd": a.cmd,
                 "sub": a.sub,
                 "group": crate::groups::group_of(groups, &a.id).map(|g| g.id.clone()),
+                "lead": crate::perms::is_lead(groups, &a.id),
                 "task": a.task,
                 "waiting": a.waiting,
                 "working_min": a.working_min,
@@ -905,6 +910,15 @@ pub fn print_event(ev: Event) -> anyhow::Result<()> {
         Event::Group { group } => {
             let bots: Vec<&str> = group.items.iter().filter_map(|i| i.strip_prefix("agent:")).collect();
             println!("ok {}\t{}\t{}", group.id, group.name, bots.join(","));
+        }
+        Event::Team { made, failed, note } => {
+            for m in &made {
+                println!("ok {}\t{}", m.id, m.name);
+            }
+            for f in &failed {
+                println!("failed {}\t{}", f.name, f.why);
+            }
+            println!("{note}");
         }
         Event::Messages { agent, messages } => {
             println!("# {agent} ({} messages)", messages.len());

@@ -60,6 +60,8 @@
     "allow-remove-group-memory",
     "allow-list-groups",
     "allow-set-groups",
+    "allow-create-group",
+    "allow-set-group-lead",
     "allow-archive-group",
     "allow-list-archived-groups",
     "allow-restore-group",

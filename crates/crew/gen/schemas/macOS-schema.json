@@ -255,6 +255,12 @@
           "markdownDescription": "Enables the clone_agent command without any pre-configured scope."
         },
         {
+          "description": "Enables the create_group command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-create-group",
+          "markdownDescription": "Enables the create_group command without any pre-configured scope."
+        },
+        {
           "description": "Enables the daemon_ping command without any pre-configured scope.",
           "type": "string",
           "const": "allow-daemon-ping",
@@ -873,6 +879,12 @@
           "markdownDescription": "Enables the set_file_lock command without any pre-configured scope."
         },
         {
+          "description": "Enables the set_group_lead command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-group-lead",
+          "markdownDescription": "Enables the set_group_lead command without any pre-configured scope."
+        },
+        {
           "description": "Enables the set_group_memory command without any pre-configured scope.",
           "type": "string",
           "const": "allow-set-group-memory",
@@ -1069,6 +1081,12 @@
           "type": "string",
           "const": "deny-clone-agent",
           "markdownDescription": "Denies the clone_agent command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the create_group command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-create-group",
+          "markdownDescription": "Denies the create_group command without any pre-configured scope."
         },
         {
           "description": "Denies the daemon_ping command without any pre-configured scope.",
@@ -1687,6 +1705,12 @@
           "type": "string",
           "const": "deny-set-file-lock",
           "markdownDescription": "Denies the set_file_lock command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_group_lead command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-group-lead",
+          "markdownDescription": "Denies the set_group_lead command without any pre-configured scope."
         },
         {
           "description": "Denies the set_group_memory command without any pre-configured scope.",
