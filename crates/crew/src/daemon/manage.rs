@@ -72,7 +72,7 @@ fn last_made() -> &'static Mutex<HashMap<String, u64>> {
 
 /// One request about bots at a time, from its last check to its end, so two
 /// cannot both pass a count that has room for one.
-fn run_lock() -> &'static Mutex<()> {
+pub(super) fn run_lock() -> &'static Mutex<()> {
     static LOCK: Mutex<()> = Mutex::new(());
     &LOCK
 }
@@ -469,13 +469,10 @@ fn error(message: impl Into<String>) -> Vec<Event> {
     vec![Event::Error { message: message.into() }]
 }
 
-/// Removing a bot that is working, has work waiting or a card open would
-/// drop that work without a word.
+/// Removing a bot that is working, has work waiting, a card open or
+/// anything else under way would drop that work without a word.
 fn idle_enough(id: &str, ko: bool) -> Result<(), String> {
-    let working = matches!(live_status(id), Ok(AgentStatus::Working | AgentStatus::Blocked));
-    let waiting = inbox().lock().is_ok_and(|map| map.get(id).is_some_and(|q| !q.is_empty()));
-    let asking = !crate::transcript::pending_choices(id).is_empty();
-    if working || waiting || asking {
+    if subs::busy(id) {
         return Err(say::busy(id, ko));
     }
     Ok(())
@@ -548,7 +545,14 @@ pub(super) fn execute(me: &str, req: Request, approved: bool) -> Vec<Event> {
             if let Err(why) = idle_enough(&id, ko()) {
                 return error(why);
             }
-            dispatch_here(Request::RemoveAgent { id })
+            let why = match perms::sub_of(&perms::load(), &id) {
+                Some(sub) if sub.made_by == me => subs::Why::Lead,
+                _ => subs::Why::Bot,
+            };
+            match remove_agent_as(&id, why) {
+                Ok(()) => vec![Event::Ok, snapshot_event()],
+                Err(err) => error(err.to_string()),
+            }
         }
         mut req @ Request::AddAgent { .. } => {
             let Request::AddAgent { id, sub, task, .. } = &mut req else { unreachable!() };
@@ -758,8 +762,7 @@ fn card_words(me: &str, req: &Request, ko: bool) -> (String, String, String) {
         (Request::CloneAgent { .. }, false) => {
             format!("A new bot with {who}'s AI and settings, without its routines. A sub bot uses the user's AI plan.")
         }
-        (Request::RemoveAgent { .. }, true) => "지우면 이 봇의 대화와 기억도 함께 지워져요.".into(),
-        (Request::RemoveAgent { .. }, false) => "Its chat and memory go with it.".into(),
+        (Request::RemoveAgent { id }, ko) => remove_words(id, ko),
         (Request::SetAgent { .. }, true) => "봇의 이름·설명·역할·얼굴·폴더·모델 같은 설정을 바꿔요.".into(),
         (Request::SetAgent { .. }, false) => "Its settings change: name, description, role, look, folder or model.".into(),
         (Request::Reset { .. }, true) => "지금 대화는 보관하고 새 대화로 시작해요.".into(),
@@ -777,6 +780,20 @@ fn card_words(me: &str, req: &Request, ko: bool) -> (String, String, String) {
     let what = summary(req, ko);
     let question = if ko { format!("{what}, 할까요?") } else { format!("Go ahead: {what}?") };
     (title, about, question)
+}
+
+/// What goes with a removed bot: a sub bot's chat is kept when its maker
+/// keeps them (`subs::keep_chat`), any other bot's goes.
+fn remove_words(id: &str, ko: bool) -> String {
+    let keeps = perms::sub_of(&perms::load(), id).is_some_and(|sub| {
+        perms::effective(&perms::load(), &crate::groups::load().unwrap_or_default(), &sub.made_by).archive_on_remove
+    });
+    match (keeps, ko) {
+        (true, true) => "대화는 보관하고 지워요. 기억은 함께 지워져요.".into(),
+        (true, false) => "Its chat is kept, and its memory goes with it.".into(),
+        (false, true) => "지우면 이 봇의 대화와 기억도 함께 지워져요.".into(),
+        (false, false) => "Its chat and memory go with it.".into(),
+    }
 }
 
 fn options(kind: Action, ko: bool) -> Vec<String> {

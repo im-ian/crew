@@ -977,6 +977,10 @@ pub struct AgentInfo {
     /// Another bot made it, for one job (`perms.json`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub: Option<crate::perms::Sub>,
+    /// A sub bot at rest: when Crew clears it away (ms since the epoch), as
+    /// things stand. None while it works, or for any other bot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clears_at: Option<u64>,
 }
 
 /// A bot resting because its CLI used up its plan.

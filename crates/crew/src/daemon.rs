@@ -26,6 +26,7 @@ use crate::pty_agent::{self, PtySession};
 use crate::targeting::{self, TurnOrigin};
 
 mod manage;
+mod subs;
 
 const DEFAULT_COLS: u16 = 100;
 const DEFAULT_ROWS: u16 = 32;
@@ -6497,6 +6498,9 @@ pub async fn run() -> anyhow::Result<()> {
     // Cards that asked to make or remove bots before the restart: nothing
     // waits on them, so they close before anything is answered.
     manage::close_leftover_cards(&cfg.agents.iter().map(|a| a.id.clone()).collect::<Vec<_>>());
+    // Every bot is held now, and no request is taken yet: `perms.json` loses
+    // the lines of bots that are gone.
+    subs::sweep_at_start();
     for agent_cfg in &cfg.agents {
         pump_inbox_inner(&agent_cfg.id);
     }
@@ -6898,6 +6902,7 @@ fn spawn_routine_ticker() {
         .spawn(|| loop {
             tick_routines();
             tick_held();
+            subs::tick();
             std::thread::sleep(Duration::from_secs(15));
             if EVENTS.get().is_none() {
                 return;
@@ -8198,6 +8203,7 @@ fn list_agents() -> Vec<AgentInfo> {
                 task: None,
                 compacting: false,
                 sub: None,
+                clears_at: None,
             }
         })
         .collect();
@@ -8234,6 +8240,9 @@ fn list_agents() -> Vec<AgentInfo> {
     let book = crate::perms::load_cached();
     for a in &mut list {
         a.sub = crate::perms::sub_of(&book, &a.id).cloned();
+        if a.sub.is_some() {
+            a.clears_at = subs::clears_at(&a.id);
+        }
     }
     list.extend(crate::remote::agent_infos());
     // Read only when the setting is on: the window asks for this list often.
@@ -9336,12 +9345,25 @@ fn insert_spawned_agent(mut cfg: AgentConfig) -> anyhow::Result<()> {
         .expect("configs mutex")
         .insert(id.clone(), cfg);
     save_state()?;
-    inject_roster_update(Some(&id));
+    inject_roster_update_to(Some(&id), subs::roster_audience(&id).as_ref());
     Ok(())
 }
 
 fn remove_agent(id: &str) -> anyhow::Result<()> {
+    remove_agent_as(id, subs::Why::User)
+}
+
+/// `why` is what a sub bot's kept chat says of its going.
+fn remove_agent_as(id: &str, why: subs::Why) -> anyhow::Result<()> {
     let _closing = Closing::mark(id);
+    if !agents().lock().expect("agents mutex").contains_key(id) {
+        anyhow::bail!("unknown agent {id}");
+    }
+    // Read while it is still a sub bot in its group.
+    let audience = subs::roster_audience(id);
+    // A sub bot's chat is kept first when its maker keeps them. One that
+    // cannot be kept stops the removal here, with nothing gone.
+    let kept = subs::keep_chat(id, why)?;
     let session = {
         let mut map = agents().lock().expect("agents mutex");
         map.remove(id)
@@ -9380,8 +9402,11 @@ fn remove_agent(id: &str) -> anyhow::Result<()> {
         map.values_mut().for_each(|list| list.retain(|w| w.bot != id));
         map.retain(|_, list| !list.is_empty());
     }
+    if let Some(kept) = &kept {
+        kept.say();
+    }
     save_state()?;
-    inject_roster_update(None);
+    inject_roster_update_to(None, audience.as_ref());
     Ok(())
 }
 
@@ -9614,12 +9639,18 @@ fn delete_archived_group(group_id: &str) -> anyhow::Result<serde_json::Value> {
 }
 
 fn inject_roster_update(skip: Option<&str>) {
+    inject_roster_update_to(skip, None);
+}
+
+/// `only`: just these bots hear it. A sub bot comes and goes often, and only
+/// its group and its maker work with it (`subs::roster_audience`).
+fn inject_roster_update_to(skip: Option<&str>, only: Option<&HashSet<String>>) {
     let roster = roster_vec();
     let ids: Vec<String> = match agents().lock() {
         Ok(map) => map
             .iter()
             .filter(|(id, session)| {
-                if skip == Some(id.as_str()) {
+                if skip == Some(id.as_str()) || only.is_some_and(|only| !only.contains(id.as_str())) {
                     return false;
                 }
                 session.pty().is_some() && session.is_live()

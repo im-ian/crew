@@ -163,6 +163,8 @@ export type AgentInfo = {
   task?: string | null;
   /** Another bot made it for one job; the sidebar shows it as a sub bot. */
   sub?: SubBot | null;
+  /** A sub bot at rest: when Crew clears it away (ms since the epoch). Unset while it works. */
+  clears_at?: number | null;
   last_ts?: number;
   /** Unknown command that chats. A terminal stub leaves this unset. */
   headless?: boolean;

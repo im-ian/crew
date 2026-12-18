@@ -853,6 +853,18 @@ pub fn last_ts(key: &str) -> u64 {
     with_summary(key, None, |s| s.last_ts).unwrap_or(0)
 }
 
+/// When anything last came into `key`'s chat, a teammate's line and the
+/// bot's own work too (which `last_ts` leaves out), by its newest rows.
+/// `None` for a chat parked (nothing came since it was) or not in memory:
+/// no file is read.
+pub fn newest_row_ts(key: &str) -> Option<u64> {
+    store::with_slot(key, |slot| match slot {
+        SlotRef::Loaded(chat) => Some(chat.messages.iter().rev().take(8).map(|m| m.ts).max().unwrap_or(0)),
+        SlotRef::Parked(_) => None,
+    })
+    .flatten()
+}
+
 /// What the channel list shows of one chat: its quote, when it last got news,
 /// and the card waiting on the user. Taken in one pass, and kept until the
 /// rows change, so the roster, which the window and phones ask for often,

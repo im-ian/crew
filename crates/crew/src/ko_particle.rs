@@ -30,6 +30,16 @@ pub fn subject(name: &str) -> String {
     format!("{name}{particle}")
 }
 
+/// "'API 조사'를", "설계팀을": the name with its object particle.
+pub fn object(name: &str) -> String {
+    let particle = match ending(name) {
+        Some(Ending::Vowel) => "를",
+        Some(_) => "을",
+        None => "을(를)",
+    };
+    format!("{name}{particle}")
+}
+
 /// How `word` ends when read; trailing emoji and punctuation are skipped. None
 /// when there is nothing this can read.
 fn ending(word: &str) -> Option<Ending> {
@@ -112,5 +122,8 @@ mod tests {
             }
         }
         assert_eq!(topic("시니어 개발자 "), "시니어 개발자는");
+        assert_eq!(object("'API 조사'"), "'API 조사'를");
+        assert_eq!(object("'테스트 보강'"), "'테스트 보강'을");
+        assert_eq!(object("'?'"), "'?'을(를)");
     }
 }
