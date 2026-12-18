@@ -18277,6 +18277,7 @@ exec sleep 1"#,
         });
     }
 
+    #[cfg_attr(windows, ignore = "windows port: a shell bot needs a pty, and this one is flaky")]
     #[test]
     fn a_cloned_shell_stays_quiet() {
         paths::testing::with_home("clone-shell", || {
