@@ -12033,12 +12033,25 @@ fi
         let dir = paths::home_dir();
         let bin = dir.join("claude");
         let script = format!(
-            "#!/bin/sh\n{FAKE_CLAUDE_PROMPT}printf '%s' \"$last\" > '{}'\n{body}\n",
+            "#!/bin/sh\n{}{FAKE_CLAUDE_PROMPT}printf '%s' \"$last\" > '{}'\n{body}\n",
+            spawn_lag(),
             dir.join("prompt").display()
         );
         fs::write(&bin, script).unwrap();
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
         bin.display().to_string()
+    }
+
+    /// What a stand-in CLI does first when `CREW_TEST_SPAWN_LAG` is set (seconds):
+    /// wait, as a process does that the system is slow to start. A busy macOS
+    /// machine or runner can take ten seconds and more to run a script it has
+    /// just been given, and the waits of these tests have to outlast that:
+    /// `CREW_TEST_SPAWN_LAG=12 cargo test daemon_tests` shows one that does not.
+    fn spawn_lag() -> String {
+        match std::env::var("CREW_TEST_SPAWN_LAG").ok().and_then(|s| s.parse::<f32>().ok()) {
+            Some(secs) if secs > 0.0 => format!("sleep {secs}\n"),
+            _ => String::new(),
+        }
     }
 
     /// A stand-in grok's command with a flag `grok agent` does not take, so it
@@ -12359,8 +12372,18 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
         .unwrap();
     }
 
+    /// How long a test waits for something that is bound to happen. A wait
+    /// ends as soon as its condition holds, so the limit costs a passing test
+    /// nothing, and only a failing one waits it out. It is long because every
+    /// turn starts a shell: with the machine busy (a whole `cargo test`, a CI
+    /// runner with a few cores) that took more than the ten seconds this
+    /// used to be, and sixteen tests at a time failed on it.
+    pub(super) fn patience(asked: Duration) -> Duration {
+        (asked * 6).max(Duration::from_secs(60))
+    }
+
     fn wait_idle(id: &str) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + patience(Duration::from_secs(10));
         while agent_busy(id).unwrap_or(false) {
             assert!(Instant::now() < deadline, "{id} never finished its turn");
             std::thread::sleep(Duration::from_millis(20));
@@ -12386,8 +12409,12 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
         fs::write(watch_end_path(), "").unwrap();
     }
 
+    /// Waits for `done`, up to `patience(within)`. `within` says how long it
+    /// takes on a quiet machine; the wait is for a condition that holds from
+    /// then on. A state that is only there for a while (a turn the fake CLI
+    /// holds) is held by the test through a gate file, not by a `sleep`.
     pub(super) fn eventually(within: Duration, what: &str, done: impl Fn() -> bool) {
-        let deadline = Instant::now() + within;
+        let deadline = Instant::now() + patience(within);
         while !done() {
             assert!(Instant::now() < deadline, "{what}");
             std::thread::sleep(Duration::from_millis(20));
@@ -17021,7 +17048,7 @@ EOF
 exec sleep 5"#,
             );
             send_agent(&bot, "go").unwrap();
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + patience(Duration::from_secs(5));
             while !crate::transcript::messages(&bot)
                 .iter()
                 .any(|m| m.text == "early")
@@ -18183,7 +18210,7 @@ exec sleep 1"#,
             insert_spawned_agent(cfg).unwrap();
             let new_id = clone_agent(&src, None, Default::default()).unwrap();
             let check = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                let deadline = std::time::Instant::now() + patience(std::time::Duration::from_secs(2));
                 while !headless_child_started(&new_id) {
                     if std::time::Instant::now() > deadline {
                         panic!("the copy's turn never started");
@@ -18903,9 +18930,14 @@ exec sleep 1"#,
     fn a_tell_goes_out_when_its_turn_ends() {
         paths::testing::with_home("tell-first", || {
             let [bot, builder] = ["teller", "builder"].map(test_id);
-            let body = "case \"$last\" in *slow*) exec sleep 5 ;; *first*) sleep 0.5 ;; esac";
-            fake_bot_running(&bot, body);
-            fake_bot_running(&builder, body);
+            // The slow turn lasts until the test stops it, not for a time a
+            // busy machine can outrun.
+            let body = format!(
+                "case \"$last\" in *slow*) {} ;; *first*) sleep 0.5 ;; esac",
+                watch_until_ended()
+            );
+            fake_bot_running(&bot, &body);
+            fake_bot_running(&builder, &body);
             send_agent(&bot, "first").unwrap();
             tell_agent(&bot, &builder, "구현해줘").unwrap();
             send_agent(&bot, "slow one, and how is it going?").unwrap();
@@ -18933,9 +18965,14 @@ exec sleep 1"#,
     fn the_tells_a_bot_ran_start_together() {
         paths::testing::with_home("tell-fan-out", || {
             let [bot, a, b, c] = ["lead", "fan-a", "fan-b", "fan-c"].map(test_id);
-            let body = "case \"$last\" in *slow*) exec sleep 5 ;; *first*) sleep 0.5 ;; esac";
+            // The slow turn lasts until the test stops it, not for a time a
+            // busy machine can outrun.
+            let body = format!(
+                "case \"$last\" in *slow*) {} ;; *first*) sleep 0.5 ;; esac",
+                watch_until_ended()
+            );
             for id in [&bot, &a, &b, &c] {
-                fake_bot_running(id, body);
+                fake_bot_running(id, &body);
             }
             for id in [&bot, &a, &b, &c] {
                 wait_idle(id);
@@ -19148,7 +19185,7 @@ esac"#,
                         }
                         _ => fs::write(&dev_go, "").unwrap(),
                     }
-                    let deadline = Instant::now() + Duration::from_secs(10);
+                    let deadline = Instant::now() + patience(Duration::from_secs(10));
                     while !done_said() {
                         assert!(Instant::now() < deadline, "{case}: done was never said");
                         tick();
@@ -19270,7 +19307,7 @@ while IFS= read -r line; do printf '%s\n' '{{"type":"system","subtype":"init","s
         let home = paths::home_dir();
         let (starts, stdin) = (home.join("starts"), home.join("stdin"));
         let body = format!(
-            r#"{{ printf '%s ' "$$" "$@" | tr '\n' ' '; echo; }} >> '{starts}'
+            r#"{lag}{{ printf '%s ' "$$" "$@" | tr '\n' ' '; echo; }} >> '{starts}'
 prev=; for a; do [ "$prev" = --resume ] && rid=$a; prev=$a; done
 if [ -n "$rid" ] && [ -e '{fails}' ]; then
   rm '{fails}'
@@ -19303,6 +19340,7 @@ handle() {{
 }}
 handle "$line"
 while IFS= read -r line; do handle "$line"; done"#,
+            lag = spawn_lag(),
             starts = starts.display(),
             stdin = stdin.display(),
             fails = home.join("resume-fails").display(),
@@ -20031,7 +20069,7 @@ done
             std::thread::sleep(Duration::from_millis(300));
             send_agent(&bot, "third").unwrap();
             let pid = started_pids(&starts)[0].clone();
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let deadline = Instant::now() + patience(Duration::from_secs(10));
             while assistant_texts(&bot).iter().filter(|t| t.starts_with("answer ")).count() < 2 {
                 assert!(
                     Instant::now() < deadline,
