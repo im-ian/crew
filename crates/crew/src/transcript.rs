@@ -13,7 +13,7 @@ use crate::protocol::{
 use crate::rows::{is_crew_marker_line, strip_crew_markers};
 
 mod store;
-use store::{AgentChat, SlotRef};
+use store::{AgentChat, RowsAt, SlotRef};
 
 const EMIT_INTERVAL: Duration = Duration::from_millis(60);
 const SEAL_IDLE: Duration = Duration::from_millis(650);
@@ -187,7 +187,7 @@ struct Disk {
     unread: bool,
     /// A line in the file is not its row as memory holds it: a save masked
     /// a live secret in it, or cleared a value typed into a secret field
-    /// (`stored_lines`). Read back, the file gives other rows. Only a whole
+    /// (`line_of`). Read back, the file gives other rows. Only a whole
     /// save that hides nothing, or a read, clears it.
     masked: bool,
 }
@@ -870,14 +870,13 @@ pub fn ensure_loaded(key: &str) {
 /// What still waits on the original stays with it: a queued line is not the
 /// copy's to send, and an open card or approval is not the copy's to answer.
 pub fn copy_chat(src: &str, dst: &str) {
-    let rows: Vec<ChatMessage> = store::with_rows(src, |rows| {
-        rows.iter()
-            .filter(|m| !m.queued)
-            .filter(|m| !m.choice.as_ref().is_some_and(|c| c.state == ChoiceState::Pending))
-            .filter(|m| !m.secret.as_ref().is_some_and(|c| c.state == crate::protocol::SecretCardState::Pending))
-            .filter(|m| m.approval != Some(ApprovalState::Pending))
-            .cloned()
-            .collect()
+    let rows = store::with_rows_at(src, |rows| {
+        rows.picked(|m| {
+            !m.queued
+                && !m.choice.as_ref().is_some_and(|c| c.state == ChoiceState::Pending)
+                && !m.secret.as_ref().is_some_and(|c| c.state == crate::protocol::SecretCardState::Pending)
+                && m.approval != Some(ApprovalState::Pending)
+        })
     });
     if rows.is_empty() {
         return;
@@ -1022,16 +1021,21 @@ pub fn find_last<T>(agent: &str, mut pick: impl FnMut(&ChatMessage) -> Option<T>
     store::with_rows(agent, |rows| rows.iter().rev().find_map(&mut pick))
 }
 
-/// A row `hit` picks is in the chat.
+/// A row `hit` picks is in the chat. Looked for newest first in memory; a
+/// parked chat's file is read a row at a time, and none is kept.
 pub fn any_row(agent: &str, hit: impl Fn(&ChatMessage) -> bool) -> bool {
-    find_last(agent, |m| hit(m).then_some(())).is_some()
+    store::with_rows_at(agent, |rows| match rows {
+        RowsAt::Mem(rows) => rows.iter().rev().any(&hit),
+        RowsAt::File(stored) => stored.any(|m| hit(&m)),
+    })
 }
 
 /// The lines of `agent`'s chat still marked waiting to go out, oldest
 /// first, each with whether the bot answered the user below it (a reply of
-/// its own, not one to another bot). For a boot, which sends them again: one
-/// pass, and only those rows copied. A parked chat has none (it would not
-/// have parked), and its file is not read.
+/// its own, not one to another bot). For a boot, which sends them again, and
+/// a bot put away, whose lines are let go of: one pass, and only those rows
+/// copied. A parked chat has none (it would not have parked), and its file
+/// is not read.
 pub fn queued_rows(agent: &str) -> Vec<(ChatMessage, bool)> {
     if store::is_parked(agent) {
         // Reads the whole file: in tests only, not in every debug build.
@@ -1053,13 +1057,75 @@ pub fn queued_rows(agent: &str) -> Vec<(ChatMessage, bool)> {
     })
 }
 
-/// The chat's last `n` rows.
+/// The chat's last `n` rows. A parked chat's file is read a row at a time,
+/// and only the last `n` are kept.
 pub fn last_rows(agent: &str, n: usize) -> Vec<ChatMessage> {
-    store::with_rows(agent, |rows| rows[rows.len().saturating_sub(n)..].to_vec())
+    store::with_rows_at(agent, |rows| match rows {
+        RowsAt::Mem(rows) => rows[rows.len().saturating_sub(n)..].to_vec(),
+        RowsAt::File(stored) => {
+            let mut last = std::collections::VecDeque::with_capacity(n.min(stored.hint));
+            for m in stored {
+                if last.len() == n {
+                    if n == 0 {
+                        continue;
+                    }
+                    last.pop_front();
+                }
+                last.push_back(m);
+            }
+            last.into()
+        }
+    })
 }
 
+/// Every row of the chat, copied out of memory, or for a parked chat taken
+/// as its file is read: one copy, not the read and a copy of it.
 pub fn messages(agent: &str) -> Vec<ChatMessage> {
-    store::with_rows(agent, <[ChatMessage]>::to_vec)
+    store::with_rows_at(agent, |rows| match rows {
+        RowsAt::Mem(rows) => rows.to_vec(),
+        RowsAt::File(stored) => {
+            let mut out = Vec::with_capacity(stored.hint);
+            out.extend(stored);
+            out
+        }
+    })
+}
+
+/// The earliest time among the rows with these ids, looked for where the
+/// rows are: nothing but the times is copied.
+pub fn earliest_ts(agent: &str, ids: &[String]) -> Option<u64> {
+    store::with_rows_at(agent, |rows| {
+        let mut earliest = None::<u64>;
+        rows.for_each(|m| {
+            if ids.iter().any(|id| id == &m.id) {
+                earliest = Some(earliest.map_or(m.ts, |at| at.min(m.ts)));
+            }
+        });
+        earliest
+    })
+}
+
+impl RowsAt<'_> {
+    /// `f` over each row, oldest first.
+    fn for_each(self, mut f: impl FnMut(&ChatMessage)) {
+        match self {
+            RowsAt::Mem(rows) => rows.iter().for_each(f),
+            RowsAt::File(stored) => stored.for_each(|m| f(&m)),
+        }
+    }
+
+    /// The rows `keep` picks, oldest first, as their own: copied out of
+    /// memory, or taken as the file is read.
+    fn picked(self, mut keep: impl FnMut(&ChatMessage) -> bool) -> Vec<ChatMessage> {
+        match self {
+            RowsAt::Mem(rows) => rows.iter().filter(|m| keep(m)).cloned().collect(),
+            RowsAt::File(stored) => {
+                let mut out = Vec::with_capacity(stored.hint);
+                out.extend(stored.filter(|m| keep(m)));
+                out
+            }
+        }
+    }
 }
 
 /// When this chat last got something for the user. An exchange another bot
@@ -1591,7 +1657,7 @@ const RECAP_BUDGET: usize = 12_000;
 /// to another CLI. Tool rows and subagent notes are left out, and the newest
 /// messages win when it runs long. None when there is nothing to read.
 pub fn recap(agent: &str) -> Option<String> {
-    recap_of(&messages(agent))
+    recap_rows(agent, |_| true, false)
 }
 
 /// The chat before the rows in `skip`, which this turn is already sending.
@@ -1599,63 +1665,93 @@ pub fn recap(agent: &str) -> Option<String> {
 /// it has no id here. A prompt-mode CLI has no session, so the turn sends this
 /// and then the new message.
 pub fn prior_recap_excluding(agent: &str, skip: &[String]) -> Option<String> {
-    excluding(&messages(agent), skip)
+    recap_rows(agent, |m| !skip.iter().any(|id| id == &m.id), skip.is_empty())
 }
 
 /// The chat from `since_ms` on, without the rows in `skip`: what another AI
 /// answered while the bot's own CLI was out of its limit.
 pub fn recap_since(agent: &str, since_ms: i64, skip: &[String]) -> Option<String> {
-    let kept: Vec<ChatMessage> = messages(agent)
-        .into_iter()
-        .filter(|m| (m.ts as i64) >= since_ms && !skip.iter().any(|id| id == &m.id))
-        .collect();
-    recap_of(&kept)
+    recap_rows(agent, |m| (m.ts as i64) >= since_ms && !skip.iter().any(|id| id == &m.id), false)
 }
 
-fn excluding(msgs: &[ChatMessage], skip: &[String]) -> Option<String> {
-    if skip.is_empty() {
-        return prior_of(msgs);
-    }
-    let kept: Vec<ChatMessage> = msgs
-        .iter()
-        .filter(|m| !skip.iter().any(|id| id == &m.id))
-        .cloned()
-        .collect();
-    recap_of(&kept)
-}
-
-fn prior_of(msgs: &[ChatMessage]) -> Option<String> {
-    let mut end = msgs.len();
-    if let Some(last) = msgs.iter().rposition(|m| !m.queued && !is_work(m)) {
-        if msgs[last].role != Role::Assistant {
-            end = last;
+/// The recap (`recap_of`) of the rows `keep` picks; with `prior`, without
+/// the newest row said when it is not the bot's (`recap_newest_first`).
+///
+/// Made where the rows are, and nothing else is copied: a chat in memory is
+/// read newest first under the lock, only as far back as the recap reaches;
+/// a parked chat's file a row at a time, keeping only the newest rows a
+/// recap can reach (`RecapTail`). It used to copy the whole chat, once or
+/// twice, on every prompt-mode turn.
+///
+/// The live secrets are copied first (`secrets::masks`): a save of them holds
+/// their lock while it reads the Keychain, and taking it under the chats lock
+/// would hold up every chat while a Keychain dialog is open.
+fn recap_rows(agent: &str, keep: impl Fn(&ChatMessage) -> bool, prior: bool) -> Option<String> {
+    let masks = crate::secrets::masks();
+    store::with_rows_at(agent, |rows| match rows {
+        RowsAt::Mem(rows) => recap_newest_first(rows.iter().rev().filter(|m| keep(m)), prior, &masks),
+        RowsAt::File(stored) => {
+            let mut tail = RecapTail::default();
+            stored.filter(|m| keep(m)).for_each(|m| tail.push(m, &masks));
+            recap_newest_first(tail.rows.iter().rev().map(|(m, _)| m), prior, &masks)
         }
-    }
-    recap_of(&msgs[..end])
+    })
 }
 
-fn recap_of(msgs: &[ChatMessage]) -> Option<String> {
+/// `recap_of` over rows given newest first. With `prior`, the newest row
+/// said (not queued, not work) is left out when it is not the bot's: the
+/// message this turn sends. The rows after it are queued or work, which a
+/// recap leaves out anyway.
+fn recap_newest_first<'a>(rows: impl Iterator<Item = &'a ChatMessage>, prior: bool, masks: &crate::secrets::Masks) -> Option<String> {
+    let mut newest = prior;
+    recap_of(rows.filter(move |m| {
+        if newest && !m.queued && !is_work(m) {
+            newest = false;
+            return m.role == Role::Assistant;
+        }
+        true
+    }), masks)
+}
+
+/// A row as a recap quotes it: who said it, and what, with a live secret
+/// masked the same way a saved transcript line is: the next CLI reads this
+/// file. None for a row a recap leaves out: queued, work, or nothing shown.
+fn recap_said<'m>(msg: &'m ChatMessage, masks: &crate::secrets::Masks) -> Option<(&'m str, String)> {
+    if msg.queued || is_work(msg) {
+        return None;
+    }
+    let shown = crate::rows::display_text(msg);
+    let masked = match masks.redact(&shown) {
+        std::borrow::Cow::Owned(text) => Some(text),
+        std::borrow::Cow::Borrowed(_) => None,
+    };
+    let text = masked.unwrap_or(shown);
+    if text.is_empty() {
+        return None;
+    }
+    let who = if msg.role == Role::Assistant {
+        "assistant"
+    } else {
+        &msg.from
+    };
+    Some((who, text))
+}
+
+/// How much of the budget `who: text` takes: its characters.
+fn recap_len(who: &str, text: &str) -> usize {
+    who.chars().count() + ": ".len() + text.chars().count()
+}
+
+/// The recap of rows given newest first: the newest that fit the budget, oldest first.
+fn recap_of<'a>(newest_first: impl Iterator<Item = &'a ChatMessage>, masks: &crate::secrets::Masks) -> Option<String> {
     let mut lines = Vec::new();
     let mut used = 0;
     let mut cut = false;
-    for msg in msgs.iter().rev() {
-        if msg.queued || is_work(msg) {
+    for msg in newest_first {
+        let Some((who, text)) = recap_said(msg, masks) else {
             continue;
-        }
-        // The next CLI reads this file. A live secret is masked first, the
-        // same way a saved transcript line is.
-        let shown = crate::rows::display_text(msg);
-        let text = crate::secrets::redact(&shown);
-        if text.is_empty() {
-            continue;
-        }
-        let who = if msg.role == Role::Assistant {
-            "assistant"
-        } else {
-            &msg.from
         };
-        let line = format!("{who}: {text}");
-        let len = line.chars().count();
+        let len = recap_len(who, &text);
         if used + len > RECAP_BUDGET {
             // The newest message alone is too long: its end is what comes next.
             if lines.is_empty() {
@@ -1666,7 +1762,7 @@ fn recap_of(msgs: &[ChatMessage]) -> Option<String> {
             break;
         }
         used += len;
-        lines.push(line);
+        lines.push(format!("{who}: {text}"));
     }
     if lines.is_empty() {
         return None;
@@ -1676,6 +1772,47 @@ fn recap_of(msgs: &[ChatMessage]) -> Option<String> {
     }
     lines.reverse();
     Some(lines.join("\n\n"))
+}
+
+/// The newest rows a recap can reach, kept from a pass over a chat oldest
+/// first, each with how much of the budget it takes (`recap_len`): the rows
+/// a recap may quote, the one past them that tells it earlier ones were left
+/// out, and the newest row said, which `prior` may leave out.
+///
+/// Rows a recap never quotes (queued, work) are not kept, and one with
+/// nothing shown only while it is the newest. The oldest goes once the rows
+/// after it, the newest aside, are over the budget: a recap with or without
+/// the newest stops before it. So it holds what the budget quotes and two
+/// rows more, never the chat.
+#[derive(Default)]
+struct RecapTail {
+    rows: std::collections::VecDeque<(ChatMessage, usize)>,
+    /// The lengths of the rows kept, together.
+    used: usize,
+}
+
+impl RecapTail {
+    fn push(&mut self, m: ChatMessage, masks: &crate::secrets::Masks) {
+        if m.queued || is_work(&m) {
+            return;
+        }
+        // Not quoted, and no longer the newest row said.
+        if self.rows.back().is_some_and(|(_, len)| *len == 0) {
+            self.rows.pop_back();
+        }
+        let len = recap_said(&m, masks).map_or(0, |(who, text)| recap_len(who, &text));
+        self.used += len;
+        self.rows.push_back((m, len));
+        while self.rows.len() > 2 {
+            let oldest = self.rows[0].1;
+            let newest = self.rows[self.rows.len() - 1].1;
+            if self.used - oldest - newest <= RECAP_BUDGET {
+                break;
+            }
+            self.used -= oldest;
+            self.rows.pop_front();
+        }
+    }
 }
 
 pub fn push_user(agent: &str, from: &str, text: &str) -> ChatMessage {
@@ -2515,12 +2652,16 @@ pub fn pending_choices(agent: &str) -> Vec<ChoiceCard> {
     if store::is_parked(agent) {
         return Vec::new();
     }
-    messages(agent)
-        .into_iter()
-        .filter_map(|m| m.choice)
-        .filter(|c| c.state == ChoiceState::Pending)
-        .map(|c| *c)
-        .collect()
+    // Only the cards are copied: a stop asks this, and used to copy the chat.
+    store::with_rows_at(agent, |rows| {
+        let mut open = Vec::new();
+        rows.for_each(|m| {
+            if let Some(card) = m.choice.as_deref().filter(|c| c.state == ChoiceState::Pending) {
+                open.push(card.clone());
+            }
+        });
+        open
+    })
 }
 
 /// The bot that asked takes its card back: it is closed, with the reason it
@@ -2561,18 +2702,16 @@ pub fn close_pending_choices(agent: &str) -> Vec<String> {
     if store::is_parked(agent) {
         return Vec::new();
     }
-    let ids: Vec<String> = messages(agent)
-        .into_iter()
-        .filter_map(|m| {
-            m.choice.and_then(|c| {
-                if c.state == ChoiceState::Pending {
-                    Some(c.id)
-                } else {
-                    None
-                }
-            })
-        })
-        .collect();
+    // Only the ids are copied.
+    let ids: Vec<String> = store::with_rows_at(agent, |rows| {
+        let mut ids = Vec::new();
+        rows.for_each(|m| {
+            if let Some(card) = m.choice.as_deref().filter(|c| c.state == ChoiceState::Pending) {
+                ids.push(card.id.clone());
+            }
+        });
+        ids
+    });
     for id in &ids {
         let _ = resolve_choice(agent, id, &[], &[], &[], true);
     }
@@ -3285,14 +3424,40 @@ fn redact_secrets(m: &mut ChatMessage) {
     }
 }
 
-/// `m` as a line of its file, and whether a live secret in it was masked.
-fn stored_line(m: &ChatMessage, masking: bool) -> serde_json::Result<(String, bool)> {
-    if !masking {
-        return serde_json::to_string(m).map(|line| (line, false));
+/// `m` as a line of its file, its newline last, in `line`, which is cleared
+/// first. Values of live secrets never reach the disk
+/// (docs/design/secrets.md), and a value typed into a secret field is
+/// cleared. Whether either made the line other than the row
+/// (`Disk::masked`); None when it does not serialize, and the row gets no
+/// line.
+fn line_of(m: &ChatMessage, masking: bool, line: &mut Vec<u8>) -> Option<bool> {
+    line.clear();
+    if line.capacity() > LONG_LINE {
+        line.shrink_to(READ_BUF);
     }
-    let mut v = serde_json::to_value(m)?;
-    let hid = crate::secrets::redact_json(&mut v);
-    serde_json::to_string(&v).map(|line| (line, hid))
+    // Only a card with an answer typed into a secret field is copied to
+    // clear it.
+    let cleared = holds_secret(m);
+    let copy;
+    let m = if cleared {
+        let mut stored = m.clone();
+        redact_secrets(&mut stored);
+        copy = stored;
+        &copy
+    } else {
+        m
+    };
+    let hid = if masking {
+        let mut v = serde_json::to_value(m).ok()?;
+        let hid = crate::secrets::redact_json(&mut v);
+        serde_json::to_writer(&mut *line, &v).ok()?;
+        hid
+    } else {
+        serde_json::to_writer(&mut *line, m).ok()?;
+        false
+    };
+    line.push(b'\n');
+    Some(cleared || hid)
 }
 
 /// Chats whose file is behind their rows, each with the file it goes to,
@@ -3498,32 +3663,24 @@ struct Written {
     masked: bool,
 }
 
-/// `rows` as the file's lines, from byte `base`, with where each one starts.
-/// Values of live secrets never reach the disk (docs/design/secrets.md).
+/// `rows` as the file's lines (`line_of`), from byte `base`, with where
+/// each one starts: what a tail save writes, twice (`write_tail`).
 fn stored_lines(rows: &[ChatMessage], base: u64) -> Lines {
-    let mut out = String::new();
+    let mut out = Vec::new();
     let mut starts = Vec::with_capacity(rows.len());
     let mut masked = false;
     let masking = crate::secrets::active();
+    let mut line = Vec::new();
     for m in rows {
-        // Only a card with an answer typed into a secret field is copied to
-        // clear it.
-        let cleared = holds_secret(m);
-        let line = if cleared {
-            let mut stored = m.clone();
-            redact_secrets(&mut stored);
-            stored_line(&stored, masking)
-        } else {
-            stored_line(m, masking)
-        };
-        if let Ok((line, hid)) = line {
-            masked |= cleared || hid;
+        if let Some(hid) = line_of(m, masking, &mut line) {
+            masked |= hid;
             starts.push(base + out.len() as u64);
-            out.push_str(&line);
-            out.push('\n');
+            out.extend_from_slice(&line);
         }
     }
-    Lines { text: out, starts, masked }
+    // JSON is UTF-8 throughout.
+    let text = String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    Lines { text, starts, masked }
 }
 
 fn holds_secret(m: &ChatMessage) -> bool {
@@ -3544,17 +3701,16 @@ fn write_rows(path: &Path, rows: &[ChatMessage]) -> Option<Written> {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let Lines { text: out, starts, masked } = stored_lines(rows, 0);
-    let end = out.len() as u64;
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
-    if fs::write(&tmp, out).is_err() {
+    let masking = crate::secrets::active();
+    let Ok(written) = fs::File::create(&tmp).and_then(|file| put_rows(file, rows, masking)) else {
         let _ = fs::remove_file(&tmp);
         return None;
-    }
-    // The rows a save left half done are in `out` already: a `.redo` still
-    // there when the file is replaced would be put over the new file. If it
+    };
+    // The rows a save left half done are in the new file already: a `.redo`
+    // still there when the file is replaced would be put over it. If it
     // cannot be removed, the file is left as it is.
     if let Err(err) = fs::remove_file(redo_path(path)) {
         if err.kind() != std::io::ErrorKind::NotFound {
@@ -3566,7 +3722,31 @@ fn write_rows(path: &Path, rows: &[ChatMessage]) -> Option<Written> {
         let _ = fs::remove_file(&tmp);
         return None;
     }
-    Some(Written { starts, end, masked })
+    Some(written)
+}
+
+/// How much of a whole save gathers before it goes to the file.
+const WRITE_BUF: usize = 64 * 1024;
+
+/// `rows` as a file's lines (`line_of`), the same bytes `stored_lines` makes,
+/// written to `file` a line at a time: a 12 MB chat is never one 12 MB
+/// string, only a line and the writer's buffer.
+fn put_rows(file: fs::File, rows: &[ChatMessage], masking: bool) -> std::io::Result<Written> {
+    use std::io::Write;
+    let mut out = std::io::BufWriter::with_capacity(WRITE_BUF, file);
+    let mut starts = Vec::with_capacity(rows.len());
+    let (mut end, mut masked) = (0u64, false);
+    let mut line = Vec::new();
+    for m in rows {
+        if let Some(hid) = line_of(m, masking, &mut line) {
+            masked |= hid;
+            starts.push(end);
+            out.write_all(&line)?;
+            end += line.len() as u64;
+        }
+    }
+    out.flush()?;
+    Ok(Written { starts, end, masked })
 }
 
 /// Where the rows a tail save is about to write are kept until they are in
@@ -7744,7 +7924,7 @@ mod tests {
     /// twenty rows stay first, as they were.
     fn parks_race_writes(tag: &str, drops: bool, streams: bool, restores: bool) {
         use std::hash::Hasher;
-        use std::sync::atomic::AtomicBool;
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
         use std::sync::{Arc, RwLock};
         const KEYS: usize = 8;
         const WRITERS: usize = 6;
@@ -7843,13 +8023,18 @@ mod tests {
                 })
             })
             .collect();
+        // How far the race got, read while it runs: parks, removals,
+        // restarts, restarts that came back parked.
+        let progress: Arc<[AtomicUsize; 4]> = Arc::new(Default::default());
         let parker = {
-            let (keys, stop) = (keys.clone(), stop.clone());
+            let (keys, stop, progress) = (keys.clone(), stop.clone(), progress.clone());
             std::thread::spawn(move || {
                 let mut parked = 0;
                 while !stop.load(Ordering::Relaxed) {
                     // Only this test's chats: others in the map are not ours to park.
-                    parked += park_idle(Duration::ZERO, |key| keys.iter().any(|k| k == key));
+                    let now = park_idle(Duration::ZERO, |key| keys.iter().any(|k| k == key));
+                    parked += now;
+                    progress[0].fetch_add(now, Ordering::Relaxed);
                     std::thread::yield_now();
                 }
                 parked
@@ -7912,7 +8097,7 @@ mod tests {
         // written, parked and read. A look may read it in meanwhile, and the
         // restore then leaves it as it is.
         let restorer = restores.then(|| {
-            let (keys, gates, stop) = (keys.clone(), gates.clone(), stop.clone());
+            let (keys, gates, stop, progress) = (keys.clone(), gates.clone(), stop.clone(), progress.clone());
             std::thread::spawn(move || {
                 let (mut restarts, mut parked) = (0, 0);
                 while !stop.load(Ordering::Relaxed) {
@@ -7921,14 +8106,18 @@ mod tests {
                     let _gate = gates[k].write().unwrap();
                     flush();
                     store::forget(&keys[k]);
-                    parked += usize::from(restore_agent(&keys[k]) == Restored::Parked);
+                    let back = usize::from(restore_agent(&keys[k]) == Restored::Parked);
+                    parked += back;
                     restarts += 1;
+                    progress[2].fetch_add(1, Ordering::Relaxed);
+                    progress[3].fetch_add(back, Ordering::Relaxed);
                 }
                 (restarts, parked)
             })
         });
         let dropper = drops.then(|| {
-            let (keys, sent, gates, stop) = (keys.clone(), sent.clone(), gates.clone(), stop.clone());
+            let (keys, sent, gates, stop, progress) =
+                (keys.clone(), sent.clone(), gates.clone(), stop.clone(), progress.clone());
             std::thread::spawn(move || {
                 let mut dropped = 0;
                 while !stop.load(Ordering::Relaxed) {
@@ -7940,12 +8129,28 @@ mod tests {
                         mine.lock().unwrap().clear();
                     }
                     dropped += 1;
+                    progress[1].fetch_add(1, Ordering::Relaxed);
                 }
                 dropped
             })
         });
 
+        // At least 1.2 s, and on until each racer has had its turns: a
+        // loaded machine gives the threads fewer, and the race is what is
+        // tested, not how fast it runs.
+        let started = Instant::now();
+        let enough = || {
+            let got = |i: usize| progress[i].load(Ordering::Relaxed);
+            let reloads: usize = keys.iter().map(|k| store::reloads_of(k)).sum();
+            got(0) > 20
+                && reloads > 20
+                && (!drops || got(1) > 5)
+                && (!restores || (got(2) > 20 && got(3) > 5))
+        };
         std::thread::sleep(Duration::from_millis(1200));
+        while !enough() && started.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         stop.store(true, Ordering::Relaxed);
         let written: usize = writers.into_iter().map(|w| w.join().unwrap()).sum();
         let parked = parker.join().unwrap();
@@ -8020,6 +8225,159 @@ mod tests {
     #[test]
     fn a_restore_racing_writes_loses_nothing() {
         crate::paths::testing::with_home("restore-race", || parks_race_writes("restorerace", false, false, true));
+    }
+
+    /// What the reads and the save that copied a whole chat cost on the
+    /// largest chat file in `CREW_BENCH_TRANSCRIPTS` (a copy of a real
+    /// `transcripts` folder, never the live one), or a made-up chat of
+    /// 30,000 rows: one step a run, named by `CREW_BENCH_STEP`, so each
+    /// starts from a fresh process.
+    ///
+    /// - `save`: a whole save of it, loaded (`flush` with every row changed).
+    /// - `recap`: a prompt-mode turn's recap of it, loaded, then `recap`.
+    /// - `recap-parked`: the same, parked.
+    /// - `stop`: a stop's look at its open cards and their closing, with one
+    ///   card open at its end.
+    ///
+    /// Prints how long the step took, the most malloc held in use above
+    /// where it started (sampled every 250 µs), the process's footprint at
+    /// its peak during the step above where it started, and the footprint
+    /// after it. Run with `CREW_BENCH_TRANSCRIPTS=<copy> CREW_BENCH_STEP=save
+    /// cargo test --release copies_bench -- --ignored --nocapture`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn copies_bench() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Arc;
+        extern "C" {
+            fn proc_reset_footprint_interval(pid: libc::c_int) -> libc::c_int;
+        }
+        /// The footprint now, and its peak since the last reset.
+        fn footprint() -> (f64, f64) {
+            let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
+            let pid = std::process::id() as libc::c_int;
+            let ok = unsafe {
+                libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, &mut info as *mut _ as *mut libc::rusage_info_t)
+            };
+            assert_eq!(ok, 0);
+            (info.ri_phys_footprint as f64 / 1e6, info.ri_interval_max_phys_footprint as f64 / 1e6)
+        }
+        fn in_use() -> u64 {
+            let mut stats: libc::malloc_statistics_t = unsafe { std::mem::zeroed() };
+            unsafe { libc::malloc_zone_statistics(std::ptr::null_mut(), &mut stats) };
+            stats.size_in_use as u64
+        }
+        /// `step` timed, with the most malloc held in use above the start
+        /// and the footprint's peak above the start, then the footprint after.
+        fn measure<R>(what: &str, step: impl FnOnce() -> R) -> R {
+            let stop = Arc::new(AtomicBool::new(false));
+            let start = in_use();
+            let most = Arc::new(AtomicU64::new(start));
+            let sampler = {
+                let (stop, most) = (stop.clone(), most.clone());
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        most.fetch_max(in_use(), Ordering::Relaxed);
+                        std::thread::sleep(Duration::from_micros(250));
+                    }
+                })
+            };
+            std::thread::sleep(Duration::from_millis(5));
+            let (before, _) = footprint();
+            unsafe { proc_reset_footprint_interval(std::process::id() as libc::c_int) };
+            let started = Instant::now();
+            let out = step();
+            let took = started.elapsed();
+            let (after, peak) = footprint();
+            most.fetch_max(in_use(), Ordering::Relaxed);
+            stop.store(true, Ordering::Relaxed);
+            sampler.join().unwrap();
+            let held = most.load(Ordering::Relaxed).saturating_sub(start) as f64 / 1e6;
+            eprintln!(
+                "copies bench: {what} in {:.1} ms, malloc in use peak +{held:.1} MB, \
+                 footprint peak +{:.1} MB, footprint {before:.0} -> {after:.0} MB",
+                took.as_secs_f64() * 1e3,
+                peak - before,
+            );
+            out
+        }
+        crate::paths::testing::with_home("copiesbench", || {
+            let key = "copiesbench-big".to_string();
+            let path = paths::transcript_path(&key);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            match std::env::var("CREW_BENCH_TRANSCRIPTS") {
+                Ok(dir) => {
+                    let biggest = fs::read_dir(dir)
+                        .unwrap()
+                        .flatten()
+                        .map(|e| e.path())
+                        .filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
+                        .max_by_key(|p| fs::metadata(p).map(|m| m.len()).unwrap_or(0))
+                        .expect("a chat file");
+                    fs::copy(&biggest, &path).unwrap();
+                }
+                Err(_) => {
+                    let made = big_chats("copiesbench-made", 1, 30_000).remove(0);
+                    flush();
+                    store::forget(&made);
+                    fs::rename(paths::transcript_path(&made), &path).unwrap();
+                }
+            }
+            let bytes = fs::metadata(&path).unwrap().len();
+            let step = std::env::var("CREW_BENCH_STEP").unwrap_or_else(|_| "save".into());
+            if step == "recap-parked" {
+                let restored = restore_agent(&key);
+                assert_eq!(restored, Restored::Parked, "something waits in the biggest chat");
+            } else {
+                load_agent(&key);
+            }
+            let rows = store::with_resident(&key, |chat| chat.messages.len());
+            eprintln!(
+                "copies bench: {step}, {:.1} MB file, {rows:?} rows in memory, footprint {:.0} MB, malloc in use {:.1} MB",
+                bytes as f64 / 1e6,
+                footprint().0,
+                in_use() as f64 / 1e6,
+            );
+            // Let the reading settle.
+            std::thread::sleep(Duration::from_millis(200));
+            match step.as_str() {
+                "save" => {
+                    store::with_resident(&key, |chat| chat.messages.touch(0));
+                    mark_dirty(&key, &path);
+                    measure("whole save", flush);
+                }
+                "recap" | "recap-parked" => {
+                    let last = find_last(&key, |m| Some(m.id.clone())).into_iter().collect::<Vec<_>>();
+                    let prior = measure("prompt-mode recap", || prior_recap_excluding(&key, &last));
+                    let whole = measure("recap", || recap(&key));
+                    eprintln!(
+                        "copies bench: recaps of {} and {} chars",
+                        prior.map_or(0, |r| r.chars().count()),
+                        whole.map_or(0, |r| r.chars().count())
+                    );
+                    if step == "recap-parked" {
+                        assert_eq!(store::slot_of(&key), Some(store::SlotKind::Parked));
+                    }
+                }
+                "stop" => {
+                    let row = attach_choice(&key, None, a_card("계속할까요?"));
+                    let card = row.choice.expect("a card");
+                    cancel_expect(&key);
+                    flush();
+                    std::thread::sleep(Duration::from_millis(200));
+                    let closed = measure("stop", || {
+                        let open: Vec<String> = pending_choices(&key).iter().map(|c| c.id.clone()).collect();
+                        let closed = close_pending_choices(&key);
+                        assert_eq!(open, closed);
+                        closed
+                    });
+                    assert!(closed.contains(&card.id));
+                }
+                other => panic!("no step {other}"),
+            }
+            drop_agent(&key);
+        });
     }
 
     /// What parking saves: every chat file in `CREW_BENCH_TRANSCRIPTS` (a copy
@@ -8217,6 +8575,12 @@ mod tests {
         });
     }
 
+    /// The recap of `rows` as `recap`, `prior_recap_excluding` and
+    /// `recap_since` make it of a chat in memory.
+    fn recap_in(rows: &[ChatMessage], keep: impl Fn(&ChatMessage) -> bool, prior: bool) -> Option<String> {
+        recap_newest_first(rows.iter().rev().filter(|m| keep(m)), prior, &crate::secrets::masks())
+    }
+
     #[test]
     fn recap_reads_the_chat_without_tool_rows_and_keeps_the_newest() {
         let row = |role, from: &str, text: &str, kind| ChatMessage {
@@ -8246,7 +8610,7 @@ mod tests {
             row(Role::Assistant, "bot", "looks fine", None),
         ];
         assert_eq!(
-            recap_of(&msgs).as_deref(),
+            recap_in(&msgs, |_| true, false).as_deref(),
             Some("user: review this\n\nassistant: looks fine")
         );
         let prior = vec![
@@ -8255,10 +8619,10 @@ mod tests {
             row(Role::User, "user", "second", None),
         ];
         assert_eq!(
-            prior_of(&prior).as_deref(),
+            recap_in(&prior, |_| true, true).as_deref(),
             Some("user: first\n\nassistant: answer")
         );
-        assert_eq!(prior_of(&prior[2..]), None);
+        assert_eq!(recap_in(&prior[2..], |_| true, true), None);
         let handoff = row(
             Role::System,
             "bob",
@@ -8276,24 +8640,24 @@ mod tests {
         ];
         let skip = vec![handoff.id, second.id, third.id];
         assert_eq!(
-            excluding(&joined, &skip).as_deref(),
+            recap_in(&joined, |m| !skip.contains(&m.id), false).as_deref(),
             Some("user: first\n\nassistant: answer")
         );
-        assert_eq!(recap_of(&msgs[1..2]), None);
+        assert_eq!(recap_in(&msgs[1..2], |_| true, false), None);
 
         let long = "x".repeat(RECAP_BUDGET);
         let msgs = vec![
             row(Role::System, "user", "first", None),
             row(Role::Assistant, "bot", &long, None),
         ];
-        let recap = recap_of(&msgs).unwrap();
+        let recap = recap_in(&msgs, |_| true, false).unwrap();
         assert!(recap.starts_with("(earlier messages left out)\n\nassistant: (start left out) x"));
         assert!(!recap.contains("first"));
 
         // One message over the budget keeps its end, where a report concludes.
         let report = format!("{}the conclusion", "y".repeat(RECAP_BUDGET));
         let msgs = vec![row(Role::Assistant, "bot", &report, None)];
-        let recap = recap_of(&msgs).unwrap();
+        let recap = recap_in(&msgs, |_| true, false).unwrap();
         assert!(recap.ends_with("the conclusion"), "{recap}");
         assert!(recap.contains("assistant: (start left out) y"));
     }
@@ -9694,5 +10058,609 @@ Severity must be one of: bug.";
             "로그인\n아이디: ada\n비밀번호: s3cret"
         );
         drop_agent(&agent);
+    }
+
+    /// What the reads and the save changed in idle-unload stage 5a-2 made
+    /// before it, from the whole chat copied out and the whole file built as
+    /// one string. Kept as they were, to hold the new ones to the same bytes.
+    mod before {
+        use super::super::*;
+
+        pub(super) fn recap(rows: &[ChatMessage]) -> Option<String> {
+            recap_of(rows)
+        }
+
+        pub(super) fn prior_recap_excluding(rows: &[ChatMessage], skip: &[String]) -> Option<String> {
+            excluding(rows, skip)
+        }
+
+        pub(super) fn recap_since(rows: &[ChatMessage], since_ms: i64, skip: &[String]) -> Option<String> {
+            let kept: Vec<ChatMessage> = rows
+                .to_vec()
+                .into_iter()
+                .filter(|m| (m.ts as i64) >= since_ms && !skip.iter().any(|id| id == &m.id))
+                .collect();
+            recap_of(&kept)
+        }
+
+        fn excluding(msgs: &[ChatMessage], skip: &[String]) -> Option<String> {
+            if skip.is_empty() {
+                return prior_of(msgs);
+            }
+            let kept: Vec<ChatMessage> = msgs
+                .iter()
+                .filter(|m| !skip.iter().any(|id| id == &m.id))
+                .cloned()
+                .collect();
+            recap_of(&kept)
+        }
+
+        fn prior_of(msgs: &[ChatMessage]) -> Option<String> {
+            let mut end = msgs.len();
+            if let Some(last) = msgs.iter().rposition(|m| !m.queued && !is_work(m)) {
+                if msgs[last].role != Role::Assistant {
+                    end = last;
+                }
+            }
+            recap_of(&msgs[..end])
+        }
+
+        fn recap_of(msgs: &[ChatMessage]) -> Option<String> {
+            let mut lines = Vec::new();
+            let mut used = 0;
+            let mut cut = false;
+            for msg in msgs.iter().rev() {
+                if msg.queued || is_work(msg) {
+                    continue;
+                }
+                let shown = crate::rows::display_text(msg);
+                let text = crate::secrets::redact(&shown);
+                if text.is_empty() {
+                    continue;
+                }
+                let who = if msg.role == Role::Assistant {
+                    "assistant"
+                } else {
+                    &msg.from
+                };
+                let line = format!("{who}: {text}");
+                let len = line.chars().count();
+                if used + len > RECAP_BUDGET {
+                    if lines.is_empty() {
+                        let tail: String = text.chars().skip(len - RECAP_BUDGET).collect();
+                        lines.push(format!("{who}: (start left out) {tail}"));
+                    }
+                    cut = true;
+                    break;
+                }
+                used += len;
+                lines.push(line);
+            }
+            if lines.is_empty() {
+                return None;
+            }
+            if cut {
+                lines.push("(earlier messages left out)".into());
+            }
+            lines.reverse();
+            Some(lines.join("\n\n"))
+        }
+
+        fn stored_line(m: &ChatMessage, masking: bool) -> serde_json::Result<(String, bool)> {
+            if !masking {
+                return serde_json::to_string(m).map(|line| (line, false));
+            }
+            let mut v = serde_json::to_value(m)?;
+            let hid = crate::secrets::redact_json(&mut v);
+            serde_json::to_string(&v).map(|line| (line, hid))
+        }
+
+        /// The file's text, where each line starts, and whether a line is
+        /// not its row.
+        pub(super) fn stored_lines(rows: &[ChatMessage], base: u64, masking: bool) -> (String, Vec<u64>, bool) {
+            let mut out = String::new();
+            let mut starts = Vec::with_capacity(rows.len());
+            let mut masked = false;
+            for m in rows {
+                let cleared = holds_secret(m);
+                let line = if cleared {
+                    let mut stored = m.clone();
+                    redact_secrets(&mut stored);
+                    stored_line(&stored, masking)
+                } else {
+                    stored_line(m, masking)
+                };
+                if let Ok((line, hid)) = line {
+                    masked |= cleared || hid;
+                    starts.push(base + out.len() as u64);
+                    out.push_str(&line);
+                    out.push('\n');
+                }
+            }
+            (out, starts, masked)
+        }
+    }
+
+    /// A live secret, for as long as the guard is held: rows that hold its
+    /// value are masked in a recap and on disk. Its value is in no other
+    /// test's rows.
+    struct LiveSecret(&'static str);
+
+    impl LiveSecret {
+        fn new(name: &'static str, value: &str) -> Self {
+            crate::secrets::with_store(|s, v| {
+                s.put(
+                    crate::secrets::NewSecret {
+                        name: name.into(),
+                        about: None,
+                        scope: crate::secrets::Scope::All,
+                        storage: crate::secrets::Storage::Saved,
+                        keychain: false,
+                        domains: Vec::new(),
+                        value: zeroize::Zeroizing::new(value.into()),
+                        shown: false,
+                        account: None,
+                        agent: None,
+                    },
+                    1,
+                    v,
+                )
+                .map(|_| ())
+            })
+            .unwrap();
+            assert!(crate::secrets::active());
+            LiveSecret(name)
+        }
+    }
+
+    impl Drop for LiveSecret {
+        fn drop(&mut self) {
+            let _ = crate::secrets::with_store(|s, v| s.forget(&crate::secrets::Scope::All, self.0, v));
+        }
+    }
+
+    const RECAP_SECRET: &str = "zq-recap-secret-0042";
+
+    /// A row of a made-up chat for a recap: of any kind `made_up_row` makes,
+    /// or a subagent's note, by the user, the bot or another bot, with words
+    /// of any length, from none to more than a recap holds, now and then with
+    /// a live secret in them. Only kinds nothing waits on when `resting`.
+    fn recap_row(i: usize, next: &mut impl FnMut(usize) -> usize, ts: u64, resting: bool) -> ChatMessage {
+        let pick = if resting { RESTING_PICKS[next(RESTING_PICKS.len())] } else { next(21) };
+        let mut m = made_up_row(i, pick, ts, 10_000);
+        if next(15) == 0 {
+            m.role = Role::System;
+            m.from = "sub:helper".into();
+        }
+        if next(10) == 0 {
+            m.role = Role::User;
+            m.from = format!("bot-{}", next(3));
+        }
+        let words = |n: usize| "말 하나, ".chars().cycle().take(n).collect::<String>();
+        m.text = match next(12) {
+            0 => String::new(),
+            1 => "  \n ".into(),
+            2 => words(RECAP_BUDGET - 3 + next(10)),
+            3 | 4 => words(500 + next(3_500)),
+            5 => format!("{} {RECAP_SECRET} {}", words(next(300)), words(next(300))),
+            6 => format!("{RECAP_SECRET}"),
+            _ => format!("{} {i}", words(1 + next(120))),
+        };
+        m
+    }
+
+    /// `rows` as the bytes of a chat file.
+    fn lines_of(rows: &[ChatMessage]) -> Vec<u8> {
+        rows.iter().flat_map(|m| (serde_json::to_string(m).unwrap() + "\n").into_bytes()).collect()
+    }
+
+    /// What `recap`, `prior_recap_excluding` and `recap_since` give for a
+    /// chat, over every way they are asked in a turn.
+    fn recaps_of(key: &str, asks: &[(Vec<String>, i64)]) -> Vec<[Option<String>; 3]> {
+        asks.iter()
+            .map(|(skip, since)| [recap(key), prior_recap_excluding(key, skip), recap_since(key, *since, skip)])
+            .collect()
+    }
+
+    /// The recaps of a chat are the same bytes, line for line, as they were
+    /// made from the whole chat copied out, wherever the chat is: in memory
+    /// (read newest first under the lock), parked, or not in the map (read
+    /// from the file a row at a time, keeping only what a recap reaches). Over
+    /// made-up chats of every kind of row, with words of every length around
+    /// the budget, live secrets that change a row's length, and each way a
+    /// turn asks: no rows to skip (the last line the user said is left out),
+    /// the rows this turn sends, and from a time on. A parked chat stays
+    /// parked and is not read in.
+    #[test]
+    fn a_recap_is_the_same_wherever_the_chat_is() {
+        crate::paths::testing::with_home("recap-same", || {
+            let _live = LiveSecret::new("RECAP_SAME_TEST", RECAP_SECRET);
+            let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+            let mut next = move |n: usize| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                (seed % n.max(1) as u64) as usize
+            };
+            let (mut parked, mut cut, mut prior_cut) = (0, 0, 0);
+            for c in 0..60 {
+                let key = unique(&format!("recapsame{c}"));
+                let n = next(90);
+                let mut ts = 5_000u64;
+                let rows: Vec<ChatMessage> = (0..n)
+                    .map(|i| {
+                        ts += next(3) as u64;
+                        recap_row(i, &mut next, ts, c % 2 == 0)
+                    })
+                    .collect();
+                let path = paths::transcript_path(&key);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(&path, lines_of(&rows)).unwrap();
+                let ids: Vec<String> = rows.iter().map(|m| m.id.clone()).collect();
+                let pick = |next: &mut dyn FnMut(usize) -> usize| ids.get(next(ids.len() + 1)).cloned().unwrap_or_else(|| "gone".into());
+                let mut asks = vec![(Vec::new(), 0), (ids.last().cloned().into_iter().collect(), 0)];
+                let skip: Vec<String> = (0..1 + next(3)).map(|_| pick(&mut next)).collect();
+                let since = rows.get(next(n + 1)).map_or(i64::MAX, |m| m.ts as i64);
+                asks.push((skip, since));
+                let want: Vec<[Option<String>; 3]> = asks
+                    .iter()
+                    .map(|(skip, since)| {
+                        [before::recap(&rows), before::prior_recap_excluding(&rows, skip), before::recap_since(&rows, *since, skip)]
+                    })
+                    .collect();
+                cut += usize::from(want[0][0].as_deref().is_some_and(|r| r.starts_with("(earlier messages left out)")));
+                prior_cut += usize::from(want[0][1].as_deref().is_some_and(|r| r.starts_with("(earlier messages left out)")));
+
+                // Not in the map: read from the file, and not put in.
+                store::forget(&key);
+                assert_eq!(recaps_of(&key, &asks), want, "chat {c}, from its file");
+                assert_eq!(slot_of(&key), None, "chat {c}: a recap put it in the map");
+                // Parked at a boot, when nothing in it waits.
+                if restore_agent(&key) == Restored::Parked {
+                    parked += 1;
+                    let (before_reads, _) = reads_since();
+                    assert_eq!(recaps_of(&key, &asks), want, "chat {c}, parked");
+                    assert_eq!(slot_of(&key), PARKED, "chat {c}");
+                    assert_eq!(store::reloads_of(&key), 0, "chat {c}: a recap read it in");
+                    assert_eq!(reads_since().0, 0, "chat {c}: a recap read the file whole ({before_reads} before)");
+                }
+                // In memory.
+                store::forget(&key);
+                load_agent(&key);
+                assert_eq!(slot_of(&key), LOADED);
+                assert_eq!(recaps_of(&key, &asks), want, "chat {c}, in memory");
+                drop_agent(&key);
+            }
+            assert!(parked > 10 && cut > 10 && prior_cut > 10, "{parked} parked, {cut} cut, {prior_cut} cut before the last line");
+        });
+    }
+
+    /// A recap takes the secrets' lock before the chats lock, never under
+    /// it: while a save of the secrets holds it (reading the Keychain, maybe
+    /// behind a dialog), the recap waits and every other chat still reads.
+    #[test]
+    fn a_recap_waiting_on_the_secrets_holds_up_no_other_chat() {
+        crate::paths::testing::with_home("recap-secrets-wait", || {
+            let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+            let (a, b) = (format!("recap-wait-a-{n}"), format!("recap-wait-b-{n}"));
+            for id in [&a, &b] {
+                load_agent(id);
+                push_user(id, "u", "hello");
+            }
+            let held = crate::secrets::hold_store();
+            let recapped = {
+                let a = a.clone();
+                std::thread::spawn(move || recap(&a))
+            };
+            // The recap is waiting on the secrets by now.
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let (tx, rx) = std::sync::mpsc::channel();
+            {
+                let b = b.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(messages(&b).len());
+                });
+            }
+            let read = rx.recv_timeout(std::time::Duration::from_secs(2));
+            drop(held);
+            let quoted = recapped.join().unwrap();
+            assert_eq!(read, Ok(1), "another chat waited on the secrets");
+            assert_eq!(quoted.as_deref(), Some("u: hello"));
+            drop_agent(&a);
+            drop_agent(&b);
+        });
+    }
+
+    /// The rows a pass over a file keeps for a recap (`RecapTail`) give the
+    /// recap all the rows give, over many more made-up chats than a file test
+    /// makes, many longer than the budget; and they are a few, never the chat.
+    #[test]
+    fn a_recap_of_a_file_keeps_only_the_rows_it_can_reach() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n.max(1) as u64) as usize
+        };
+        // Live for the whole test, whatever other tests add and take away,
+        // so the copy (`masks`) and the old recap mask the same.
+        let _live = LiveSecret::new("RECAP_TAIL_TEST", RECAP_SECRET);
+        let masks = crate::secrets::masks();
+        for c in 0..2_000 {
+            let n = next(if c % 10 == 0 { 600 } else { 60 });
+            let rows: Vec<ChatMessage> = (0..n).map(|i| recap_row(i, &mut next, 5_000 + i as u64, false)).collect();
+            for prior in [false, true] {
+                let mut tail = RecapTail::default();
+                rows.iter().cloned().for_each(|m| tail.push(m, &masks));
+                let got = recap_newest_first(tail.rows.iter().rev().map(|(m, _)| m), prior, &masks);
+                let want = if prior { before::prior_recap_excluding(&rows, &[]) } else { before::recap(&rows) };
+                assert_eq!(got, want, "chat {c}, prior {prior}");
+                // What the budget quotes (each row at least ": y", from
+                // nobody), and two more.
+                assert!(tail.rows.len() <= RECAP_BUDGET / 3 + 2, "chat {c}: {} rows kept", tail.rows.len());
+            }
+        }
+        // Ten thousand short rows: about as many as fit, not the chat.
+        let mut tail = RecapTail::default();
+        for i in 0..10_000 {
+            let mut m = made_up_row(i, 1, i as u64, 0);
+            m.text = format!("{i:0>95}");
+            tail.push(m, &masks);
+        }
+        assert!(tail.rows.len() < 130, "{} rows kept", tail.rows.len());
+    }
+
+    /// The reads that now keep only what they give back (the last rows, a
+    /// row looked for, the earliest time of some rows, every row, the cards
+    /// still open, a copy for a cloned bot) give what they gave from the
+    /// whole chat, wherever it is: in memory, parked, or only in its file.
+    /// A parked chat stays parked.
+    #[test]
+    fn the_reads_that_keep_little_give_what_the_whole_chat_gave() {
+        crate::paths::testing::with_home("keep-little", || {
+            let mut seed = 0x1234_5678_9abc_def1u64;
+            let mut next = move |n: usize| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                (seed % n.max(1) as u64) as usize
+            };
+            let mut parked = 0;
+            for c in 0..40 {
+                let key = unique(&format!("keeplittle{c}"));
+                let n = next(60);
+                let rows: Vec<ChatMessage> = (0..n)
+                    .map(|i| {
+                        let pick = if c % 2 == 0 { RESTING_PICKS[next(RESTING_PICKS.len())] } else { next(20) };
+                        made_up_row(i, pick, 5_000 + next(100) as u64, 10_000)
+                    })
+                    .collect();
+                let path = paths::transcript_path(&key);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(&path, lines_of(&rows)).unwrap();
+                let ids: Vec<String> = (0..3).map(|_| rows.get(next(n + 1)).map_or("gone".into(), |m| m.id.clone())).collect();
+                let open: Vec<ChoiceCard> = rows
+                    .iter()
+                    .filter_map(|m| m.choice.as_deref().filter(|c| c.state == ChoiceState::Pending).cloned())
+                    .collect();
+                let copied = |rows: &[ChatMessage]| {
+                    as_json(
+                        &rows
+                            .iter()
+                            .filter(|m| {
+                                !m.queued
+                                    && !m.choice.as_ref().is_some_and(|c| c.state == ChoiceState::Pending)
+                                    && !m.secret.as_ref().is_some_and(|c| c.state == crate::protocol::SecretCardState::Pending)
+                                    && m.approval != Some(ApprovalState::Pending)
+                            })
+                            .cloned()
+                            .collect::<Vec<_>>(),
+                    )
+                };
+                let check = |at: &str, pending: bool| {
+                    for k in [0, 1, 8, n, n + 5] {
+                        assert_eq!(as_json(&last_rows(&key, k)), as_json(&rows[n.saturating_sub(k)..]), "chat {c}, {at}: last {k}");
+                    }
+                    assert_eq!(as_json(&messages(&key)), as_json(&rows), "chat {c}, {at}: every row");
+                    for id in &ids {
+                        assert_eq!(any_row(&key, |m| &m.id == id), rows.iter().any(|m| &m.id == id), "chat {c}, {at}: {id}");
+                    }
+                    let earliest = rows.iter().filter(|m| ids.contains(&m.id)).map(|m| m.ts).min();
+                    assert_eq!(earliest_ts(&key, &ids), earliest, "chat {c}, {at}");
+                    if pending {
+                        let got = serde_json::to_value(pending_choices(&key)).unwrap();
+                        assert_eq!(got, serde_json::to_value(&open).unwrap(), "chat {c}, {at}: open cards");
+                    }
+                    // A clone's copy of it.
+                    let dst = unique(&format!("keeplittle{c}-copy"));
+                    copy_chat(&key, &dst);
+                    assert_eq!(as_json(&messages(&dst)), copied(&rows), "chat {c}, {at}: the copy");
+                    drop_agent(&dst);
+                };
+                store::forget(&key);
+                check("in its file", true);
+                assert_eq!(slot_of(&key), None, "chat {c}: a read put it in the map");
+                if restore_agent(&key) == Restored::Parked {
+                    parked += 1;
+                    reads_since();
+                    // A parked chat has no open card: not asked.
+                    check("parked", false);
+                    assert_eq!(slot_of(&key), PARKED, "chat {c}");
+                    assert_eq!(store::reloads_of(&key), 0, "chat {c}: a read read it in");
+                    assert_eq!(reads_since().0, 0, "chat {c}: a read read the file whole");
+                }
+                store::forget(&key);
+                load_agent(&key);
+                check("in memory", true);
+                drop_agent(&key);
+            }
+            assert!(parked > 10, "{parked} parked");
+        });
+    }
+
+    /// A read of a file that fails past the rows a read wanted gives no rows,
+    /// as a read that kept every row gave: a row looked for and found before
+    /// the failure is not found, and a recap is none.
+    #[test]
+    fn a_read_that_fails_gives_no_rows_even_past_what_it_wanted() {
+        crate::paths::testing::with_home("keep-little-fails", || {
+            let key = unique("keeplittlefails");
+            let rows: Vec<ChatMessage> = (0..50).map(|i| made_up_row(i, 1, 5_000 + i as u64, 0)).collect();
+            let path = paths::transcript_path(&key);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let bytes = lines_of(&rows);
+            fs::write(&path, &bytes).unwrap();
+            store::forget(&key);
+            let first = &rows[0].id;
+            assert!(any_row(&key, |m| &m.id == first));
+            let _fails = seam("read-fails", &path, (bytes.len() / 2) as u64);
+            assert!(!any_row(&key, |m| &m.id == first));
+            assert!(last_rows(&key, 3).is_empty());
+            assert!(messages(&key).is_empty());
+            assert_eq!(earliest_ts(&key, &[first.clone()]), None);
+            assert_eq!(recap(&key), None);
+            assert_eq!(slot_of(&key), None);
+        });
+    }
+
+    /// The cards still open in a parked chat: none, and the chat stays
+    /// parked and is not read. A stop asks this of the bot it stops.
+    #[test]
+    fn pending_choices_of_a_parked_chat_leaves_it_parked() {
+        crate::paths::testing::with_home("pending-parked", || {
+            let (key, _) = resting_chat("pendingparked", 30);
+            park_now(&key);
+            reads_since();
+            assert!(pending_choices(&key).is_empty());
+            assert!(close_pending_choices(&key).is_empty());
+            assert_eq!(slot_of(&key), PARKED);
+            assert_eq!(store::reloads_of(&key), 0);
+            assert_eq!(reads_since().0, 0);
+            drop_agent(&key);
+        });
+    }
+
+    /// A chat read in takes room for its rows and their places in the file
+    /// once, exactly: a parked one knows how many it has, and so does a boot
+    /// that reads in a chat something waits on. Every row of a parked chat,
+    /// copied out, is exactly as long as its rows too.
+    #[test]
+    fn a_read_in_takes_exactly_the_room_its_rows_need() {
+        crate::paths::testing::with_home("exact-room", || {
+            let room = |key: &str| {
+                store::with_resident(key, |chat| {
+                    (chat.messages.len(), chat.messages.list.capacity(), chat.disk.starts.capacity())
+                })
+                .unwrap()
+            };
+            let (key, _) = resting_chat("exactroom", 37);
+            park_now(&key);
+            assert_eq!(messages(&key).capacity(), 37);
+            page_of(&key, None);
+            assert_eq!(room(&key), (37, 37, 37), "read back in");
+            // A boot that reads in a chat with a line waiting to go out.
+            let waiting = unique("exactroomwaiting");
+            for i in 0..21 {
+                push_user(&waiting, "user", &format!("줄 {i}"));
+            }
+            let last = push_user(&waiting, "user", "보낼 줄");
+            set_queued(&waiting, &last.id, true);
+            cancel_expect(&waiting);
+            flush();
+            store::forget(&waiting);
+            assert_eq!(restore_agent(&waiting), Restored::Loaded);
+            assert_eq!(room(&waiting), (22, 22, 22), "read in at a boot");
+            drop_agent(&key);
+            drop_agent(&waiting);
+        });
+    }
+
+    /// Rows of every kind a save writes, for the save's golden tests: every
+    /// kind `made_up_row` makes, a card with a value typed into a secret
+    /// field (cleared on disk), words with a live secret (masked while it is
+    /// live), words that JSON escapes, and one line longer than a read takes
+    /// in at once.
+    fn rows_to_save() -> Vec<ChatMessage> {
+        let mut rows: Vec<ChatMessage> = (0..20).map(|pick| made_up_row(pick, pick, 5_000 + pick as u64, 10_000)).collect();
+        let mut card = a_card("암호는?");
+        card.state = ChoiceState::Answered;
+        card.questions[0].fields.push(crate::protocol::ChoiceField {
+            id: "pw".into(),
+            label: "암호".into(),
+            value: "hunter2".into(),
+            secret: true,
+            spec: Default::default(),
+        });
+        let mut typed = made_up_row(20, 10, 5_020, 10_000);
+        typed.choice = Some(Box::new(card));
+        rows.push(typed);
+        let mut live = made_up_row(21, 1, 5_021, 10_000);
+        live.text = format!("토큰은 {RECAP_SECRET} 이에요");
+        rows.push(live);
+        let mut escaped = made_up_row(22, 0, 5_022, 10_000);
+        escaped.text = "따옴표 \" 역슬래시 \\ 줄\n바꿈\t탭 \u{1} 😀".into();
+        rows.push(escaped);
+        let mut long = made_up_row(23, 1, 5_023, 10_000);
+        long.text = "긴 줄 ".repeat(LONG_LINE / 4);
+        rows.push(long);
+        rows.push(made_up_row(24, 0, 5_024, 10_000));
+        rows
+    }
+
+    /// A whole save writes the file a line at a time, and writes the bytes
+    /// it wrote when it built the file as one string: the same lines, the
+    /// same places, the same end, and `masked` the same, with masking on and
+    /// off, a typed secret cleared, and a live one masked. A tail save's
+    /// lines are the same too.
+    #[test]
+    fn a_whole_save_streams_the_same_bytes() {
+        crate::paths::testing::with_home("save-stream", || {
+            let rows = rows_to_save();
+            let path = paths::home_dir().join("golden.jsonl");
+            let check = |what: &str, masking: bool, want_masked: bool| {
+                let (text, starts, masked) = before::stored_lines(&rows, 0, masking);
+                assert_eq!(masked, want_masked, "{what}");
+                let written = put_rows(fs::File::create(&path).unwrap(), &rows, masking).unwrap();
+                assert!(fs::read(&path).unwrap() == text.as_bytes(), "{what}: the file");
+                assert_eq!(written.starts, starts, "{what}: where the lines start");
+                assert_eq!(written.end, text.len() as u64, "{what}: the end");
+                assert_eq!(written.masked, masked, "{what}: masked");
+                let tail = stored_lines(&rows[5..], 777);
+                let (tail_text, tail_starts, tail_masked) = before::stored_lines(&rows[5..], 777, crate::secrets::active());
+                assert!(tail.text == tail_text, "{what}: a tail save's lines");
+                assert_eq!((tail.starts, tail.masked), (tail_starts, tail_masked), "{what}: a tail save");
+            };
+            // The typed secret is cleared, masking on or off.
+            check("no masking", false, true);
+            check("masking, nothing live in the rows", true, true);
+            {
+                let _live = LiveSecret::new("SAVE_STREAM_TEST", RECAP_SECRET);
+                check("masking a live secret", true, true);
+                let (text, _, _) = before::stored_lines(&rows, 0, true);
+                assert!(!text.contains(RECAP_SECRET) && !text.contains("hunter2"));
+            }
+            // Without the typed secret, masking is all that leaves a line
+            // other than its row.
+            let plain: Vec<ChatMessage> = rows.iter().filter(|m| !holds_secret(m)).cloned().collect();
+            let (_, _, masked) = before::stored_lines(&plain, 0, false);
+            assert!(!masked);
+            assert!(!put_rows(fs::File::create(&path).unwrap(), &plain, false).unwrap().masked);
+
+            // A chat's whole save, end to end, is those bytes.
+            let key = unique("savestream");
+            for m in &rows {
+                push_user(&key, "user", &m.text);
+            }
+            cancel_expect(&key);
+            flush();
+            let held = messages(&key);
+            set_text(&key, &held[0].id, "고친 첫 줄");
+            flush();
+            let held = messages(&key);
+            let (text, _, _) = before::stored_lines(&held, 0, crate::secrets::active());
+            assert!(fs::read(paths::transcript_path(&key)).unwrap() == text.as_bytes(), "the chat's file");
+            drop_agent(&key);
+        });
     }
 }

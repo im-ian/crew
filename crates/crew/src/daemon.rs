@@ -9621,10 +9621,11 @@ fn archive_group(group_id: &str, stop: bool, slot: Option<usize>) -> anyhow::Res
 /// memory while its bot stays: this takes the bot, and its chat, away.
 fn park_agent(id: &str) {
     // Lines still waiting are cancelled, so a restore does not send them days late.
-    let waiting: Vec<String> = crate::transcript::messages(id)
+    // Only the queued rows are copied, not the chat. A parked chat has none.
+    let waiting: Vec<String> = crate::transcript::queued_rows(id)
         .into_iter()
-        .filter(|m| m.queued && m.role == Role::User)
-        .map(|m| m.id)
+        .filter(|(m, _)| m.role == Role::User)
+        .map(|(m, _)| m.id)
         .collect();
     for msg in waiting {
         let _ = cancel_queued(id, &msg);

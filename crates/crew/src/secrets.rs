@@ -948,18 +948,7 @@ impl Store {
 
     /// `text` with every live value masked, and how many were.
     pub fn redact_counted<'a>(&self, text: &'a str) -> (Cow<'a, str>, usize) {
-        let mut out: Cow<'a, str> = Cow::Borrowed(text);
-        let mut count = 0;
-        for e in &self.entries {
-            for m in &e.masks {
-                let n = out.matches(m.as_str()).count();
-                if n > 0 {
-                    count += n;
-                    out = Cow::Owned(out.replace(m.as_str(), MASK));
-                }
-            }
-        }
-        (out, count)
+        mask_with(self.entries.iter().flat_map(|e| &e.masks), text)
     }
 
     pub fn redact<'a>(&self, text: &'a str) -> Cow<'a, str> {
@@ -1346,6 +1335,46 @@ pub fn redact(text: &str) -> Cow<'_, str> {
         return Cow::Borrowed(text);
     }
     Cow::Owned(s.redact(text).into_owned())
+}
+
+/// `text` with each of `masks` masked, in turn, and how many were.
+fn mask_with<'a, 'm>(masks: impl Iterator<Item = &'m Zeroizing<String>>, text: &'a str) -> (Cow<'a, str>, usize) {
+    let mut out: Cow<'a, str> = Cow::Borrowed(text);
+    let mut count = 0;
+    for m in masks {
+        let n = out.matches(m.as_str()).count();
+        if n > 0 {
+            count += n;
+            out = Cow::Owned(out.replace(m.as_str(), MASK));
+        }
+    }
+    (out, count)
+}
+
+/// The live values to mask, copied out of the store (`masks`).
+pub struct Masks(Vec<Zeroizing<String>>);
+
+impl Masks {
+    /// `text` masked as `redact` masks it.
+    pub fn redact<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        mask_with(self.0.iter(), text).0
+    }
+}
+
+/// The live values to mask, for masking many texts with the store's lock
+/// taken once and not held. A save holds that lock while it reads the
+/// Keychain, which can wait on a dialog: a caller holding another lock
+/// (the chats lock, for a recap) copies these first instead of taking the
+/// store's lock under it.
+pub fn masks() -> Masks {
+    let s = store().lock().unwrap_or_else(|e| e.into_inner());
+    Masks(s.entries.iter().flat_map(|e| e.masks.iter().cloned()).collect())
+}
+
+/// The store's lock, held as a save of the secrets holds it.
+#[cfg(test)]
+pub fn hold_store() -> std::sync::MutexGuard<'static, Store> {
+    store().lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// `text` masked, and how many values were.

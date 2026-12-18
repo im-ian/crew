@@ -24,6 +24,11 @@
 //! seen with `DISK` held stays as it is until `DISK` is let go. `DISK` is let
 //! go before a caller's closure runs. That closure must not call back into
 //! the store: neither lock is reentrant, and debug builds check it.
+//!
+//! The secrets' lock is not taken under the chats lock: a save of the
+//! secrets holds it while it reads the Keychain, which can wait on a dialog.
+//! A closure that masks rows takes a copy of the live values first
+//! (`secrets::masks`).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -555,6 +560,45 @@ pub(super) fn with_rows<R>(key: &str, f: impl FnOnce(&[ChatMessage]) -> R) -> R 
                 None => Vec::new(),
             };
             (f.take().expect("called once"))(&rows)
+        }
+    }
+}
+
+/// A chat's rows as a read finds them (`with_rows_at`).
+pub(super) enum RowsAt<'a> {
+    /// In memory, under the chats lock.
+    Mem(&'a [ChatMessage]),
+    /// Its file's, read a row at a time, each one the read's own.
+    File(&'a mut Stored),
+}
+
+/// For a read that keeps little of the rows: `f` over the chat in memory,
+/// under the lock, or over its file's rows one at a time, none of them kept,
+/// and a parked chat stays parked. When there are neither, or the file could
+/// not be read to its end, `f` over no rows: what `with_rows` gives. So `f`
+/// may run a second time, and what it gave the first time is dropped: it
+/// keeps what it finds in what it returns.
+///
+/// `f` may stop reading the file early: the rest is read, a line at a time
+/// and not parsed, so a read that fails past that point still gives no rows.
+/// It may run with `DISK` held (`Stored`), and must not reach the store.
+pub(super) fn with_rows_at<R>(key: &str, mut f: impl FnMut(RowsAt<'_>) -> R) -> R {
+    let _inside = Inside::enter();
+    match look(key, true, |rows| f(RowsAt::Mem(rows))) {
+        Ok(out) => out,
+        Err(None) => f(RowsAt::Mem(&[])),
+        Err(Some(mut stored)) => {
+            let out = f(RowsAt::File(&mut stored));
+            while stored.next_line().is_some() {}
+            match stored.finish() {
+                Ok(()) => out,
+                Err(err) => {
+                    drop(out);
+                    drop(stored);
+                    read_failed(key, &err);
+                    f(RowsAt::Mem(&[]))
+                }
+            }
         }
     }
 }
