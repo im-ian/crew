@@ -408,7 +408,7 @@ struct Stamp { len: u64, mtime: SystemTime, ino: u64 } // Whole 저장은 rename
 ### 리캡
 
 - 규칙은 하나다. `recap_said`(누가, 무엇을, 살아 있는 시크릿을 가린 뒤)와 `recap_len`(문자 수)을 `recap_of`와 `RecapTail`이 함께 쓴다. `recap_of`는 최신부터 받는 반복자 위에서 전과 같은 일을 한다. `prior`(건너뛸 id가 없을 때)는 최신의 "말한 줄"(queued도 작업 줄도 아님)이 봇 것이 아니면 빼는 필터다. 전의 `prior_of`는 그 줄부터 끝까지 잘랐지만 그 뒤의 줄은 queued나 작업 줄이라 리캡이 어차피 건너뛴다.
-- 올라 있는 대화는 chats 잠금 아래서 거꾸로 돈다. 시크릿 가리기(`secrets::redact`)가 잠금 아래서 secrets 잠금을 잡는다(chats → secrets). secrets는 자기 잠금을 쥔 채 대화를 부르지 않는다(`secrets::end_turn`은 놓은 뒤 `scrub`을 부른다). 저장은 전부터 DISK → secrets 순이다.
+- 올라 있는 대화는 chats 잠금 아래서 거꾸로 돈다. 살아 있는 시크릿 값은 그 전에 한 번 복사해 둔다(`secrets::masks`). secrets 저장은 자기 잠금을 쥔 채 키체인을 읽고, 그때 키체인 대화상자가 뜰 수 있다. chats 잠금 아래서 secrets 잠금을 잡으면 그동안 모든 대화가 멈춘다(리뷰에서 다른 대화 읽기 697 ms를 쟀다). 그래서 chats 잠금 아래서는 secrets 잠금을 잡지 않는다. 저장은 전부터 DISK → secrets 순이다.
 - 내린 대화의 `RecapTail`: 줄마다 길이를 재고 앞에서부터 버린다. 맨 앞 줄은 그 뒤 줄들(최신 한 줄은 빼고)의 길이 합이 예산을 넘으면 버린다. 길이는 0 이상이라 거꾸로 도는 리캡은 그 줄까지 가지 않는다. 최신 줄을 뺀 합으로 재는 것은 `prior`가 그 줄을 빼도 같게 하려는 것이다. 리캡이 건너뛰는 줄(queued, 작업 줄)은 담지 않고, 보일 글이 없는 줄은 최신일 때만 둔다(`prior`가 볼 수 있으니). 그래서 예산만큼의 줄과 두 줄만 남는다.
 
 ### 전체 저장
