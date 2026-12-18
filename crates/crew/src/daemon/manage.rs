@@ -1902,7 +1902,10 @@ fn team_card(me: &str, req: &Request, ko: bool) -> Option<TeamCard> {
         let effort = m.effort.map(|e| format!(" · {}", e.as_str())).unwrap_or_default();
         format!("{cli} · {model}{effort}")
     };
-    let mut options: Vec<String> = members.iter().map(|m| format!("{}: {} · {}", m.name, m.role, ai(m))).collect();
+    // "…만들어요. Claude · sonnet": a role that ends its sentence needs no dot between.
+    let sep = |role: &str| if role.ends_with(['.', '!', '?', '。']) { " " } else { " · " };
+    let mut options: Vec<String> =
+        members.iter().map(|m| format!("{}: {}{}{}", m.name, m.role, sep(&m.role), ai(m))).collect();
     Some(if ko {
         options.push(format!("{}: 지금 있는 봇끼리 이어서 해요", TEAM_NONE[0]));
         TeamCard {
@@ -3621,7 +3624,10 @@ mod tests {
             assert!(q.hint.as_deref().unwrap().contains("사용량을 써요"), "{:?}", q.hint);
             let labels: Vec<&str> = q.options.iter().map(|o| o.label.as_str()).collect();
             assert_eq!(labels, ["리뷰어", "기록자", "코더", "아무도 만들지 않기"]);
-            assert!(q.options[2].description.as_deref().unwrap().contains("Codex"), "{:?}", q.options[2]);
+            assert_eq!(q.options[2].description.as_deref(), Some("기능을 만들어요 · Codex · 기본 모델 · low"));
+            // A role that ends its sentence runs straight into its AI.
+            let Some(TeamCard { options, .. }) = team_card(&lead, &propose(vec![tm("앱 개발자", "화면을 만들어요.", "claude")]), true) else { panic!("no card") };
+            assert_eq!(options[0], "앱 개발자: 화면을 만들어요. Claude · 기본 모델");
             assert!(q.options.iter().all(|o| !o.recommended));
             // One card for it, and one team card at a time.
             assert!(ask(&lead, req.clone(), None).unwrap_err().contains("이미"));
