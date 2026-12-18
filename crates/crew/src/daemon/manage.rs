@@ -1634,6 +1634,9 @@ pub(super) fn group_add_set(
         let g = groups.iter_mut().find(|g| g.id == made.id).expect("just made");
         g.path = folder.clone();
         g.lead = lead.clone();
+        if let Some(lead) = &lead {
+            crate::groups::lead_first(g, lead);
+        }
         if let Some(on) = setup.worktree {
             g.worktree = if on { crate::groups::WorktreeChoice::On } else { crate::groups::WorktreeChoice::Off };
         }
@@ -1690,6 +1693,7 @@ pub(super) fn group_add_set(
             anyhow::bail!(say::lead_not_member(&id, &made.id, ko));
         }
         g.lead = Some(id.clone());
+        crate::groups::lead_first(g, &id);
         Ok(g.clone())
     });
     let set = set.inspect_err(|_| {
@@ -3243,6 +3247,16 @@ mod tests {
             assert_eq!(group_add("x", &[], None, Some(plain.clone()), Some(new_lead("대표"))).unwrap_err().to_string(), say::lead_and_new_lead(true));
             assert!(group_add("x", &[], None, Some("nobody".into()), None).is_err());
             assert_eq!(count(), n);
+            // The lead sits first, whatever bots came along.
+            let (one, two) = (test_id("one"), test_id("two"));
+            fake_bot(&one, "");
+            fake_bot(&two, "");
+            let led = group_add("앞", &[one.clone()], None, Some(two.clone()), None).unwrap();
+            assert_eq!(led.items, [format!("agent:{two}"), format!("agent:{one}")]);
+            let made = group_add("새 앞", &[one.clone()], None, None, Some(new_lead("새 앞 대표"))).unwrap();
+            let first = made.lead.clone().unwrap();
+            assert_eq!(made.items, [format!("agent:{first}"), format!("agent:{one}")]);
+            remove_agent(&first).unwrap();
 
             // A new lead: in the group, in its folder, leading, nobody's sub bot.
             let dir = paths::home_dir().join("work-a").display().to_string();
