@@ -24,6 +24,11 @@
 //! seen with `DISK` held stays as it is until `DISK` is let go. `DISK` is let
 //! go before a caller's closure runs. That closure must not call back into
 //! the store: neither lock is reentrant, and debug builds check it.
+//!
+//! The secrets' lock is not taken under the chats lock: a save of the
+//! secrets holds it while it reads the Keychain, which can wait on a dialog.
+//! A closure that masks rows takes a copy of the live values first
+//! (`secrets::masks`).
 
 use std::collections::HashMap;
 use std::path::Path;

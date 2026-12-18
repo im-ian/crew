@@ -1682,13 +1682,18 @@ pub fn recap_since(agent: &str, since_ms: i64, skip: &[String]) -> Option<String
 /// a parked chat's file a row at a time, keeping only the newest rows a
 /// recap can reach (`RecapTail`). It used to copy the whole chat, once or
 /// twice, on every prompt-mode turn.
+///
+/// The live secrets are copied first (`secrets::masks`): a save of them holds
+/// their lock while it reads the Keychain, and taking it under the chats lock
+/// would hold up every chat while a Keychain dialog is open.
 fn recap_rows(agent: &str, keep: impl Fn(&ChatMessage) -> bool, prior: bool) -> Option<String> {
+    let masks = crate::secrets::masks();
     store::with_rows_at(agent, |rows| match rows {
-        RowsAt::Mem(rows) => recap_newest_first(rows.iter().rev().filter(|m| keep(m)), prior),
+        RowsAt::Mem(rows) => recap_newest_first(rows.iter().rev().filter(|m| keep(m)), prior, &masks),
         RowsAt::File(stored) => {
             let mut tail = RecapTail::default();
-            stored.filter(|m| keep(m)).for_each(|m| tail.push(m));
-            recap_newest_first(tail.rows.iter().rev().map(|(m, _)| m), prior)
+            stored.filter(|m| keep(m)).for_each(|m| tail.push(m, &masks));
+            recap_newest_first(tail.rows.iter().rev().map(|(m, _)| m), prior, &masks)
         }
     })
 }
@@ -1697,7 +1702,7 @@ fn recap_rows(agent: &str, keep: impl Fn(&ChatMessage) -> bool, prior: bool) -> 
 /// said (not queued, not work) is left out when it is not the bot's: the
 /// message this turn sends. The rows after it are queued or work, which a
 /// recap leaves out anyway.
-fn recap_newest_first<'a>(rows: impl Iterator<Item = &'a ChatMessage>, prior: bool) -> Option<String> {
+fn recap_newest_first<'a>(rows: impl Iterator<Item = &'a ChatMessage>, prior: bool, masks: &crate::secrets::Masks) -> Option<String> {
     let mut newest = prior;
     recap_of(rows.filter(move |m| {
         if newest && !m.queued && !is_work(m) {
@@ -1705,18 +1710,18 @@ fn recap_newest_first<'a>(rows: impl Iterator<Item = &'a ChatMessage>, prior: bo
             return m.role == Role::Assistant;
         }
         true
-    }))
+    }), masks)
 }
 
 /// A row as a recap quotes it: who said it, and what, with a live secret
 /// masked the same way a saved transcript line is: the next CLI reads this
 /// file. None for a row a recap leaves out: queued, work, or nothing shown.
-fn recap_said(msg: &ChatMessage) -> Option<(&str, String)> {
+fn recap_said<'m>(msg: &'m ChatMessage, masks: &crate::secrets::Masks) -> Option<(&'m str, String)> {
     if msg.queued || is_work(msg) {
         return None;
     }
     let shown = crate::rows::display_text(msg);
-    let masked = match crate::secrets::redact(&shown) {
+    let masked = match masks.redact(&shown) {
         std::borrow::Cow::Owned(text) => Some(text),
         std::borrow::Cow::Borrowed(_) => None,
     };
@@ -1738,12 +1743,12 @@ fn recap_len(who: &str, text: &str) -> usize {
 }
 
 /// The recap of rows given newest first: the newest that fit the budget, oldest first.
-fn recap_of<'a>(newest_first: impl Iterator<Item = &'a ChatMessage>) -> Option<String> {
+fn recap_of<'a>(newest_first: impl Iterator<Item = &'a ChatMessage>, masks: &crate::secrets::Masks) -> Option<String> {
     let mut lines = Vec::new();
     let mut used = 0;
     let mut cut = false;
     for msg in newest_first {
-        let Some((who, text)) = recap_said(msg) else {
+        let Some((who, text)) = recap_said(msg, masks) else {
             continue;
         };
         let len = recap_len(who, &text);
@@ -1787,7 +1792,7 @@ struct RecapTail {
 }
 
 impl RecapTail {
-    fn push(&mut self, m: ChatMessage) {
+    fn push(&mut self, m: ChatMessage, masks: &crate::secrets::Masks) {
         if m.queued || is_work(&m) {
             return;
         }
@@ -1795,7 +1800,7 @@ impl RecapTail {
         if self.rows.back().is_some_and(|(_, len)| *len == 0) {
             self.rows.pop_back();
         }
-        let len = recap_said(&m).map_or(0, |(who, text)| recap_len(who, &text));
+        let len = recap_said(&m, masks).map_or(0, |(who, text)| recap_len(who, &text));
         self.used += len;
         self.rows.push_back((m, len));
         while self.rows.len() > 2 {
@@ -8560,7 +8565,7 @@ mod tests {
     /// The recap of `rows` as `recap`, `prior_recap_excluding` and
     /// `recap_since` make it of a chat in memory.
     fn recap_in(rows: &[ChatMessage], keep: impl Fn(&ChatMessage) -> bool, prior: bool) -> Option<String> {
-        recap_newest_first(rows.iter().rev().filter(|m| keep(m)), prior)
+        recap_newest_first(rows.iter().rev().filter(|m| keep(m)), prior, &crate::secrets::masks())
     }
 
     #[test]
@@ -10231,7 +10236,7 @@ Severity must be one of: bug.";
         m
     }
 
-    /// The rows of `bytes` as a chat file.
+    /// `rows` as the bytes of a chat file.
     fn lines_of(rows: &[ChatMessage]) -> Vec<u8> {
         rows.iter().flat_map(|m| (serde_json::to_string(m).unwrap() + "\n").into_bytes()).collect()
     }
@@ -10317,6 +10322,42 @@ Severity must be one of: bug.";
         });
     }
 
+    /// A recap takes the secrets' lock before the chats lock, never under
+    /// it: while a save of the secrets holds it (reading the Keychain, maybe
+    /// behind a dialog), the recap waits and every other chat still reads.
+    #[test]
+    fn a_recap_waiting_on_the_secrets_holds_up_no_other_chat() {
+        crate::paths::testing::with_home("recap-secrets-wait", || {
+            let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+            let (a, b) = (format!("recap-wait-a-{n}"), format!("recap-wait-b-{n}"));
+            for id in [&a, &b] {
+                load_agent(id);
+                push_user(id, "u", "hello");
+            }
+            let held = crate::secrets::hold_store();
+            let recapped = {
+                let a = a.clone();
+                std::thread::spawn(move || recap(&a))
+            };
+            // The recap is waiting on the secrets by now.
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let (tx, rx) = std::sync::mpsc::channel();
+            {
+                let b = b.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(messages(&b).len());
+                });
+            }
+            let read = rx.recv_timeout(std::time::Duration::from_secs(2));
+            drop(held);
+            let quoted = recapped.join().unwrap();
+            assert_eq!(read, Ok(1), "another chat waited on the secrets");
+            assert_eq!(quoted.as_deref(), Some("u: hello"));
+            drop_agent(&a);
+            drop_agent(&b);
+        });
+    }
+
     /// The rows a pass over a file keeps for a recap (`RecapTail`) give the
     /// recap all the rows give, over many more made-up chats than a file test
     /// makes, many longer than the budget; and they are a few, never the chat.
@@ -10329,17 +10370,19 @@ Severity must be one of: bug.";
             seed ^= seed << 17;
             (seed % n.max(1) as u64) as usize
         };
+        let masks = crate::secrets::masks();
         for c in 0..2_000 {
             let n = next(if c % 10 == 0 { 600 } else { 60 });
             let rows: Vec<ChatMessage> = (0..n).map(|i| recap_row(i, &mut next, 5_000 + i as u64, false)).collect();
             for prior in [false, true] {
                 let mut tail = RecapTail::default();
-                rows.iter().cloned().for_each(|m| tail.push(m));
-                let got = recap_newest_first(tail.rows.iter().rev().map(|(m, _)| m), prior);
+                rows.iter().cloned().for_each(|m| tail.push(m, &masks));
+                let got = recap_newest_first(tail.rows.iter().rev().map(|(m, _)| m), prior, &masks);
                 let want = if prior { before::prior_recap_excluding(&rows, &[]) } else { before::recap(&rows) };
                 assert_eq!(got, want, "chat {c}, prior {prior}");
-                // What the budget quotes (each row at least "x: y"), and two more.
-                assert!(tail.rows.len() <= RECAP_BUDGET / 4 + 2, "chat {c}: {} rows kept", tail.rows.len());
+                // What the budget quotes (each row at least ": y", from
+                // nobody), and two more.
+                assert!(tail.rows.len() <= RECAP_BUDGET / 3 + 2, "chat {c}: {} rows kept", tail.rows.len());
             }
         }
         // Ten thousand short rows: about as many as fit, not the chat.
@@ -10347,7 +10390,7 @@ Severity must be one of: bug.";
         for i in 0..10_000 {
             let mut m = made_up_row(i, 1, i as u64, 0);
             m.text = format!("{i:0>95}");
-            tail.push(m);
+            tail.push(m, &masks);
         }
         assert!(tail.rows.len() < 130, "{} rows kept", tail.rows.len());
     }
