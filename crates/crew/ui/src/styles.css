@@ -8064,6 +8064,7 @@ button.mention-chip:active {
 }
 .dialog-titles { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .dialog-label { color: var(--muted); font-size: var(--text-sm); }
+.title-flow .title-part { display: inline; }
 /* The · that opens a part is left out when the part starts a line. */
 .title-part-start .title-dot { display: none; }
 .dialog-head {
