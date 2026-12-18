@@ -1031,9 +1031,8 @@ fn new_job_id() -> String {
 
 /// No `rand` here: a hash of time, pid and a counter is unique enough for ids.
 fn getrandom_fill(out: &mut [u8]) -> std::io::Result<()> {
-    use std::io::Read;
-    if let Ok(mut f) = fs::File::open("/dev/urandom") {
-        return f.read_exact(out);
+    if getrandom::fill(out).is_ok() {
+        return Ok(());
     }
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

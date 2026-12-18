@@ -1106,6 +1106,7 @@ mod tests {
     /// An update's restart found the old daemon still stopping: its socket
     /// was closed but it held the lock. The start waited for a socket nobody
     /// would open and failed after thirty seconds, with no window meanwhile.
+    #[cfg_attr(windows, ignore = "windows port: the lock stand-in and socket options are Unix-only")]
     #[test]
     fn a_start_goes_on_when_the_daemon_it_waits_for_exits() {
         crate::paths::testing::with_home("wait-exit", || {
@@ -1134,7 +1135,7 @@ mod tests {
 
     /// Stopping waits until the old daemon has let go of its lock, not only
     /// its socket, and one that will not stop is killed.
-    #[cfg(unix)]
+    #[cfg_attr(windows, ignore = "windows port: the lock stand-in and socket options are Unix-only")]
     #[test]
     fn a_stop_waits_for_the_daemon_to_let_go() {
         crate::paths::testing::with_home("stop-wait", || {
@@ -1463,6 +1464,7 @@ mod tests {
 
     /// macOS answers a socket option on a socket the daemon already closed
     /// with EINVAL. The retry has to see that as the drop it is.
+    #[cfg_attr(windows, ignore = "windows port: the lock stand-in and socket options are Unix-only")]
     #[test]
     fn a_socket_option_refused_after_a_close_is_a_lost_connection() {
         let err = closed_early(std::io::Error::from_raw_os_error(22));

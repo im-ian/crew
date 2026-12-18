@@ -102,6 +102,7 @@ fn set_at(home: &Path, path: &str, locked: bool) -> Result<Vec<String>, String> 
 mod tests {
     use super::*;
 
+    #[cfg_attr(windows, ignore = "windows port: paths: forward-slash join")]
     #[test]
     fn only_crews_own_files_lock_and_a_broken_list_is_an_error() {
         let home = std::env::temp_dir().join(format!("cw-locks-{}", std::process::id()));

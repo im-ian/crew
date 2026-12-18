@@ -4715,10 +4715,8 @@ pub fn new_cli_uuid() -> String {
 }
 
 fn fill_random(buf: &mut [u8]) {
-    if let Ok(mut f) = File::open("/dev/urandom") {
-        if f.read_exact(buf).is_ok() {
-            return;
-        }
+    if getrandom::fill(buf).is_ok() {
+        return;
     }
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

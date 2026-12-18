@@ -43,7 +43,16 @@ rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc   # 처음 한 
 
 ## 테스트
 
-유닉스 소켓·pty·셸 스크립트·`libc`에 기대는 테스트는 `#[cfg(unix)]`로 맥·리눅스에서만 돌아요. 윈도우에서는 테스트가 컴파일되는지만 CI가 봐요(`cargo test --no-run`).
+유닉스 소켓·pty·셸 스크립트·`libc`에 기대는 테스트는 `#[cfg(unix)]`로 맥·리눅스에서만 돌아요. CI의 `Windows` 잡은 나머지를 모두 실행해요(`cargo test`, 시작할 때 800개 넘게 통과).
+
+윈도우에서 실패해 `#[cfg_attr(windows, ignore = "windows port: …")]`로 건너뛰는 테스트가 37개 있어요. `grep -rn 'windows port:' crates/crew/src`로 찾아요. 이유는 크게 네 가지예요.
+
+- **경로 표기:** 윈도우의 `\\?\C:\…` 접두사와 역슬래시. 파일 보기(`files.rs`)가 이 경로를 "허용 폴더 밖"으로 막는 건 제품 쪽 문제라 고쳐야 해요.
+- **git·curl 대역:** 셸 스크립트로 만든 가짜 도구. 3단계에서 봇 실행과 함께 풀어요.
+- **git의 줄바꿈·`HOME`:** 워크트리 테스트가 `\r\n`과 `HOME`을 가정해요.
+- **파일 시각 바꾸기:** 테스트 도우미가 파일을 덧붙이기 전용으로 열어 접근이 거부돼요.
+
+하나를 고치면 그 테스트의 `ignore`를 지워요.
 데몬이 윈도우에서 돌게 되면, 이 표시를 하나씩 풀고 `sys`를 거치게 바꿔요.
 `./scripts/windows-check.sh x86_64-pc-windows-msvc --tests`로 맥에서도 같은 컴파일을 볼 수 있어요.
 

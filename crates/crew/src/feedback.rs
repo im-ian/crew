@@ -250,7 +250,10 @@ fn locked() -> Result<(std::sync::MutexGuard<'static, ()>, fs::File), String> {
     fs::create_dir_all(paths::home_dir()).map_err(fail)?;
     let file = fs::OpenOptions::new()
         .create(true)
-        .append(true)
+        // Not `append`: Windows takes a file lock only on a file opened for
+        // read or write, and nothing is written here.
+        .write(true)
+        .truncate(false)
         .open(paths::home_dir().join("feedback.lock"))
         .map_err(fail)?;
     file.lock().map_err(fail)?;

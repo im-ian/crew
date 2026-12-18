@@ -3313,6 +3313,7 @@ mod tests {
         assert!(asks(&["crew", "ask", "--recommended", "-q", "Q", "-o", "A", "-o", "B"]).is_err());
     }
 
+    #[cfg_attr(windows, ignore = "windows port: paths: slashes")]
     #[test]
     fn image_paths_are_made_whole_where_ask_runs() {
         let cwd = std::path::Path::new("/work/bot");

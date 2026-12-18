@@ -774,9 +774,7 @@ fn saw_billing(path: &Path, from: u64, pid: u32) -> bool {
 
 fn new_session_id() -> String {
     let mut bytes = [0u8; 16];
-    if let Ok(mut file) = fs::File::open("/dev/urandom") {
-        let _ = file.read_exact(&mut bytes);
-    }
+    let _ = getrandom::fill(&mut bytes);
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     format!(

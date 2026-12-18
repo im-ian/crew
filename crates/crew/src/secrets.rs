@@ -14,7 +14,6 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -1125,9 +1124,7 @@ fn store_key(vault: &dyn Vault, make: bool) -> anyhow::Result<Zeroizing<[u8; 32]
 }
 
 fn random(buf: &mut [u8]) -> anyhow::Result<()> {
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(buf))
-        .context("read /dev/urandom")
+    getrandom::fill(buf).map_err(|e| anyhow::anyhow!("no random bytes from the system: {e}"))
 }
 
 /// `nonce ‖ AES-256-GCM(plain)`.
