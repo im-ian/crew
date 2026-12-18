@@ -10370,6 +10370,9 @@ Severity must be one of: bug.";
             seed ^= seed << 17;
             (seed % n.max(1) as u64) as usize
         };
+        // Live for the whole test, whatever other tests add and take away,
+        // so the copy (`masks`) and the old recap mask the same.
+        let _live = LiveSecret::new("RECAP_TAIL_TEST", RECAP_SECRET);
         let masks = crate::secrets::masks();
         for c in 0..2_000 {
             let n = next(if c % 10 == 0 { 600 } else { 60 });
