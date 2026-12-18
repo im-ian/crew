@@ -414,19 +414,56 @@ fn tier_model(cli: crate::config::AgentCli, tier: Tier) -> Option<String> {
     }
 }
 
+/// Every AI Crew starts, in Crew's order.
+pub const ALL_CLIS: [crate::config::AgentCli; 7] = {
+    use crate::config::AgentCli::*;
+    [Grok, Claude, Codex, Agy, Gemini, Copilot, Opencode]
+};
+
+/// The AIs installed on this PC: the user's default-AI list first, then
+/// Crew's order. A template bot whose own AI is not here runs on the first.
+pub fn installed_clis() -> Vec<crate::config::AgentCli> {
+    use crate::config::AgentCli;
+    let mut order: Vec<AgentCli> = crate::fallback::load()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|c| AgentCli::from_key(&c.cli).ok())
+        .collect();
+    order.extend(ALL_CLIS);
+    let mut seen = Vec::new();
+    for cli in order {
+        if !seen.contains(&cli) && crate::paths::resolve_program(&cli.default_cmd()[0]).is_file() {
+            seen.push(cli);
+        }
+    }
+    seen
+}
+
 /// One bot of a template as a team member: its own model, or its tier's;
-/// an effort only when its AI takes that one.
-fn as_member(bot: &TemplateBot) -> crate::protocol::TeamMember {
+/// an effort only when its AI takes that one. Its AI not among `here` (the
+/// ones installed, in order; empty when none is known) gives way to the
+/// first of them on the same tier, as the window does for a template.
+fn as_member(bot: &TemplateBot, here: &[crate::config::AgentCli]) -> crate::protocol::TeamMember {
     use crate::config::{AgentCli, Effort};
-    let cli = AgentCli::from_key(&bot.cli).ok();
-    let model = Some(bot.model.trim().to_string())
-        .filter(|m| !m.is_empty())
-        .or_else(|| cli.and_then(|c| tier_model(c, bot.tier)));
-    let effort = Effort::parse(bot.effort.trim()).filter(|e| cli.is_some_and(|c| Effort::of(c).contains(e)));
+    let own = AgentCli::from_key(&bot.cli).ok();
+    let (cli, model) = match (own, here.first()) {
+        (Some(c), _) if here.is_empty() || here.contains(&c) => {
+            let model = Some(bot.model.trim().to_string())
+                .filter(|m| !m.is_empty())
+                .or_else(|| tier_model(c, bot.tier));
+            (Some(c), model)
+        }
+        (_, Some(&stand)) => (Some(stand), tier_model(stand, bot.tier)),
+        (_, None) => (None, None),
+    };
+    let effort =
+        Effort::parse(bot.effort.trim()).filter(|e| cli.is_some_and(|c| Effort::of(c).contains(e)));
     crate::protocol::TeamMember {
         name: bot.name.trim().to_string(),
         role: bot.role.split_whitespace().collect::<Vec<_>>().join(" "),
-        cli: bot.cli.trim().to_string(),
+        cli: cli
+            .map(|c| c.default_cmd()[0].clone())
+            .unwrap_or_else(|| bot.cli.trim().to_string()),
         model,
         effort,
     }
@@ -447,19 +484,25 @@ fn ro(word: &str) -> &'static str {
     }
 }
 
-/// `t` as team members to offer. See `TeamOffer`.
-pub fn team_offer(t: &Template, english: bool) -> TeamOffer {
+/// `t` as team members to offer, on the AIs in `here`. See `TeamOffer`.
+pub fn team_offer(t: &Template, english: bool, here: &[crate::config::AgentCli]) -> TeamOffer {
     let members: Vec<crate::protocol::TeamMember> = t
         .bots
         .iter()
         .enumerate()
         .filter(|(i, _)| Some(*i) != t.lead)
-        .map(|(_, b)| as_member(b))
+        .map(|(_, b)| as_member(b, here))
         .collect();
     let names: Vec<&str> = members.iter().map(|m| m.name.as_str()).collect();
     let n = names.len();
     let summary = match (english, names.split_last()) {
-        (_, None) => if english { "No members.".into() } else { "팀원이 없어요.".into() },
+        (_, None) => {
+            if english {
+                "No members.".into()
+            } else {
+                "팀원이 없어요.".into()
+            }
+        }
         (true, Some((last, []))) => format!("{last}: 1 member."),
         (true, Some((last, rest))) => format!("{} and {last}: {n} members.", rest.join(", ")),
         (false, Some((last, _))) => format!("{}{} {n}명이에요.", names.join(", "), ro(last)),
@@ -469,14 +512,30 @@ pub fn team_offer(t: &Template, english: bool) -> TeamOffer {
         name: t.name.clone(),
         description: t.description.clone(),
         summary,
-        fits: (1..=crate::perms::MAX_TEAM_OFFER).contains(&n),
+        fits: (1..=crate::perms::MAX_TEAM_OFFER).contains(&n) && well_formed(&members),
         members,
     }
 }
 
-/// Every template as team members, Crew's first.
+/// Members a card can show as they are: each with a name and a role, on an
+/// AI Crew knows, no name twice. A user's template may have none of that.
+fn well_formed(members: &[crate::protocol::TeamMember]) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    members.iter().all(|m| {
+        !m.name.is_empty()
+            && !m.role.is_empty()
+            && crate::config::AgentCli::from_key(&m.cli).is_ok()
+            && seen.insert(m.name.to_lowercase())
+    })
+}
+
+/// Every template as team members on this PC's AIs, Crew's first.
 pub fn team_offers(english: bool) -> Vec<TeamOffer> {
-    list(english).iter().map(|t| team_offer(t, english)).collect()
+    let here = installed_clis();
+    list(english)
+        .iter()
+        .map(|t| team_offer(t, english, &here))
+        .collect()
 }
 
 pub fn builtins(english: bool) -> Vec<Template> {
@@ -635,9 +694,18 @@ mod tests {
         use crate::config::Effort;
         use crate::protocol::TeamMember;
         paths::testing::with_home("templates-offer", || {
-            let ko = team_offers(false);
+            let all = |english: bool| {
+                list(english)
+                    .iter()
+                    .map(|t| team_offer(t, english, &ALL_CLIS))
+                    .collect::<Vec<_>>()
+            };
+            let ko = all(false);
             let ids: Vec<&str> = ko.iter().map(|o| o.id.as_str()).collect();
-            assert_eq!(ids, ["crew-dev", "crew-product", "crew-research", "crew-ops"]);
+            assert_eq!(
+                ids,
+                ["crew-dev", "crew-product", "crew-research", "crew-ops"]
+            );
             let dev = &ko[0];
             assert_eq!(dev.name, "개발 팀");
             assert_eq!(dev.summary, "개발자, 주니어 개발자, 디버거로 3명이에요.");
@@ -669,12 +737,52 @@ mod tests {
                 ],
                 "the lead (설계자) is not offered"
             );
-            assert_eq!(ko[1].summary, "디자이너, 프론트엔드 개발자, QA로 3명이에요.");
-            assert_eq!(ko[2].members[1].model.as_deref(), Some("sonnet"), "normal tier");
+            assert_eq!(
+                ko[1].summary,
+                "디자이너, 프론트엔드 개발자, QA로 3명이에요."
+            );
+            assert_eq!(
+                ko[2].members[1].model.as_deref(),
+                Some("sonnet"),
+                "normal tier"
+            );
             // Eight bots: seven members are more than one card holds.
             assert_eq!(ko[3].members.len(), 7);
             assert!(!ko[3].fits);
-            assert_eq!(team_offers(true)[0].summary, "Developer, Junior developer and Debugger: 3 members.");
+            assert_eq!(
+                all(true)[0].summary,
+                "Developer, Junior developer and Debugger: 3 members."
+            );
+
+            // An AI not on this PC gives way to the first one that is, on
+            // the same tier: Claude's alias for it, its effort if it takes it.
+            use crate::config::AgentCli;
+            let only_claude = team_offer(&builtins(false)[0], false, &[AgentCli::Claude]);
+            assert_eq!(
+                only_claude.members[1],
+                TeamMember {
+                    name: "주니어 개발자".into(),
+                    role: "작고 분명한 일을 빠르게 처리해요.".into(),
+                    cli: "claude".into(),
+                    model: Some("sonnet".into()),
+                    effort: Some(Effort::Medium)
+                }
+            );
+            assert_eq!(
+                only_claude.members[0].model.as_deref(),
+                Some("opus"),
+                "its own AI keeps its own"
+            );
+            let only_gemini = team_offer(&builtins(false)[0], false, &[AgentCli::Gemini]);
+            assert!(only_gemini
+                .members
+                .iter()
+                .all(|m| m.cli == "gemini" && m.model.is_none() && m.effort.is_none()));
+            // Nothing known to be installed: each keeps its own.
+            assert_eq!(
+                team_offer(&builtins(false)[0], false, &[]).members,
+                ko[0].members
+            );
 
             // The user's own: its model stands, an effort its AI does not
             // take is dropped, a template with no lead offers every bot.
@@ -691,13 +799,43 @@ mod tests {
                 shape: None,
             });
             save(two).unwrap();
-            let all = team_offers(false);
-            let mine = all.last().unwrap();
-            assert_eq!(mine.summary, "리뷰어, 기록자로 2명이에요.");
-            assert_eq!(mine.members[0].model.as_deref(), Some("sonnet"));
-            assert_eq!(mine.members[1], TeamMember { name: "기록자".into(), role: "회의록을 써요".into(), cli: "gemini".into(), model: None, effort: None });
+            let offers = all(false);
+            let own = offers.last().unwrap();
+            assert_eq!(own.summary, "리뷰어, 기록자로 2명이에요.");
+            assert_eq!(own.members[0].model.as_deref(), Some("sonnet"));
+            assert_eq!(
+                own.members[1],
+                TeamMember {
+                    name: "기록자".into(),
+                    role: "회의록을 써요".into(),
+                    cli: "gemini".into(),
+                    model: None,
+                    effort: None
+                }
+            );
+            assert!(own.fits);
             // Only its lead: no one to offer.
-            assert!(!team_offer(&mine_only_lead(), false).fits);
+            assert!(!team_offer(&mine_only_lead(), false, &ALL_CLIS).fits);
+            // A member a card cannot show as it is: no role, an unknown AI
+            // with none installed to stand in, a name twice.
+            let mut bad = mine("나쁨");
+            bad.lead = None;
+            bad.bots[0].role = " ".into();
+            assert!(!team_offer(&bad, false, &ALL_CLIS).fits);
+            let mut odd = mine("이상");
+            odd.lead = None;
+            odd.bots[0].cli = "foo".into();
+            assert!(!team_offer(&odd, false, &[]).fits);
+            assert_eq!(
+                team_offer(&odd, false, &[AgentCli::Codex]).members[0].cli,
+                "codex",
+                "an unknown AI gives way too"
+            );
+            let mut twice = mine("둘둘");
+            twice.lead = None;
+            twice.bots.push(twice.bots[0].clone());
+            assert!(!team_offer(&twice, false, &ALL_CLIS).fits);
+            assert!(!team_offers(false).is_empty());
         });
         assert_eq!(ro("팀"), "으로");
         assert_eq!(ro("개발"), "로");

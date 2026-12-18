@@ -810,16 +810,28 @@ fn team_propose_cmd(members: Vec<String>, json: Option<String>, template: Option
 fn template_members(id: &str, english: bool) -> anyhow::Result<Vec<TeamMember>> {
     let key = id.trim();
     let offers = templates::team_offers(english);
-    let Some(offer) = offers.iter().find(|o| o.id == key).or_else(|| {
-        let named: Vec<&templates::TeamOffer> = offers.iter().filter(|o| o.name.trim() == key).collect();
-        (named.len() == 1).then(|| named[0])
-    }) else {
+    let named: Vec<&templates::TeamOffer> = offers.iter().filter(|o| o.name.trim() == key).collect();
+    if !offers.iter().any(|o| o.id == key) && named.len() > 1 {
+        anyhow::bail!(if english {
+            format!("Several templates are called {key:?}. Use the id `crew team templates` prints.")
+        } else {
+            format!("{key:?} 템플릿이 여럿이에요. `crew team templates`에 나온 id로 고르세요.")
+        });
+    }
+    let Some(offer) = offers.iter().find(|o| o.id == key).or(named.first().copied()) else {
         anyhow::bail!(if english {
             format!("No template is called {key:?}. `crew team templates` lists them.")
         } else {
             format!("{key:?} 템플릿이 없어요. `crew team templates`로 목록을 보세요.")
         });
     };
+    if !offer.fits && (1..=perms::MAX_TEAM_OFFER).contains(&offer.members.len()) {
+        anyhow::bail!(if english {
+            format!("The template {:?} has a member with no name, no role or an unknown AI, or a name twice. Suggest its members with --member instead.", offer.name)
+        } else {
+            format!("{:?} 템플릿에 이름·역할·AI가 빠졌거나 이름이 겹치는 팀원이 있어요. --member로 팀원을 적어 제안하세요.", offer.name)
+        });
+    }
     if !offer.fits {
         anyhow::bail!(if english {
             format!(
@@ -856,7 +868,7 @@ fn team_templates_cmd(json: bool) -> anyhow::Result<()> {
 fn templates_text(offers: &[templates::TeamOffer]) -> String {
     let mut out = String::new();
     for o in offers {
-        let fits = if o.fits { "" } else { "\t(too many for one card)" };
+        let fits = if o.fits { "" } else { "\t(not offerable as it is)" };
         out.push_str(&format!("{}\t{}\t{}{fits}\n", o.id, o.name, o.summary));
         for m in &o.members {
             let model = m.model.as_deref().unwrap_or("");
@@ -3911,12 +3923,24 @@ mod tests {
             assert!(big.contains("7명") && big.contains("--member"), "{big}");
             assert!(template_members("nope", false).unwrap_err().to_string().contains("crew team templates"));
 
+            // Two of the user's with one name: the id picks.
+            for _ in 0..2 {
+                templates::save(templates::Template { id: String::new(), name: "둘".into(), description: String::new(), bots: vec![], lead: None, memory: String::new(), worktree: true, builtin: false }).unwrap();
+            }
+            assert!(template_members("둘", false).unwrap_err().to_string().contains("여럿"));
+            let mut broken = templates::save(templates::Template { id: String::new(), name: "빈 역할".into(), description: String::new(), bots: vec![], lead: None, memory: String::new(), worktree: true, builtin: false }).unwrap();
+            broken.bots.push(templates::TemplateBot { name: "a".into(), role: String::new(), cli: "claude".into(), model: String::new(), tier: templates::Tier::Normal, effort: String::new(), shape: None });
+            templates::save(broken).unwrap();
+            assert!(template_members("빈 역할", false).unwrap_err().to_string().contains("--member"));
+
+            let offers: Vec<templates::TeamOffer> =
+                templates::list(false).iter().take(4).map(|t| templates::team_offer(t, false, &templates::ALL_CLIS)).collect();
             let text = templates_text(&offers);
             assert!(text.starts_with("crew-dev\t개발 팀\t개발자, 주니어 개발자, 디버거로 3명이에요.\n"), "{text}");
             assert!(text.contains("  개발자|맡은 기능을 구현하고 테스트까지 돌려요.|claude|opus|high\n"), "{text}");
             assert!(text.contains("  주니어 개발자|작고 분명한 일을 빠르게 처리해요.|grok||medium\n"), "{text}");
             assert!(text.contains("crew-ops\t복잡한 업무\t"), "{text}");
-            assert!(text.lines().any(|l| l.starts_with("crew-ops") && l.ends_with("(too many for one card)")), "{text}");
+            assert!(text.lines().any(|l| l.starts_with("crew-ops") && l.ends_with("(not offerable as it is)")), "{text}");
             let json: serde_json::Value = serde_json::to_value(&offers).unwrap();
             assert_eq!(json[0]["id"], "crew-dev");
             assert_eq!(json[0]["fits"], true);
