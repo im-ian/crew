@@ -8137,6 +8137,8 @@ button.mention-chip:active {
 .set-page { display: flex; flex-direction: column; gap: var(--space-22); }
 .set-page > .apply-note { margin: 0; }
 .set-group { min-width: 0; }
+/* A box without a title of its own, under the box before it. */
+.set-group > .set-box + .set-box { margin-top: var(--space-22); }
 .set-group-title {
   margin: 0 0 var(--space-8);
   padding: 0 var(--space-4);

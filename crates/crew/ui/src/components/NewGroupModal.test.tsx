@@ -229,8 +229,10 @@ describe("the New group dialog", () => {
 
   it("puts every field row of both boxes on one column rule", () => {
     open();
+    // Group, its memory alone in a box, and the lead.
     const boxes = [...document.querySelectorAll(".ng-cols .set-box")];
-    expect(boxes).toHaveLength(2);
+    expect(boxes).toHaveLength(3);
+    expect(boxes[1].querySelector("#new-group-memory")).not.toBeNull();
     for (const box of boxes) expect(box.classList.contains("ng-form")).toBe(true);
     const rows = [...document.querySelectorAll(".ng-form .ng-row")];
     // Group: name, folder. Lead: name, AI.

@@ -294,6 +294,18 @@ describe("the group settings' lead", () => {
     expect(onBusy).toHaveBeenLastCalledWith(false);
   });
 
+  it("names the group in its title and keeps the memory in a box of its own", () => {
+    open();
+    expect(document.querySelector(".modal.open h2, .modal.open h3")?.textContent).toBe(
+      translate("ko", "groupSettings.titleOf", { name: group.name }),
+    );
+    expect(document.querySelector(".gs-page > .apply-note")).toBeNull();
+    const boxes = [...document.querySelectorAll(".gs-page .set-box")];
+    expect(boxes).toHaveLength(3);
+    expect(boxes[2].querySelectorAll(".set-row")).toHaveLength(1);
+    expect(boxes[2].querySelector("#group-memory")).not.toBeNull();
+  });
+
   it("says what leaving no lead does to the sub bots", () => {
     open();
     openList();

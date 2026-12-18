@@ -147,10 +147,14 @@ export function GroupSettingsModal({
   }
 
   return (
-    <Modal open={open} title={t("groupSettings.title")} onClose={onClose} className="gs-dialog">
+    <Modal
+      open={open}
+      title={group ? t("groupSettings.titleOf", { name: group.name }) : t("groupSettings.title")}
+      onClose={onClose}
+      className="gs-dialog"
+    >
       <fieldset className="ng-fieldset" disabled={busy}>
         <div className="set-page gs-page">
-          <p className="apply-note">{group?.name}</p>
           <section className="set-group">
             <h5 className="set-group-title" id="group-lead-title">
               {t("groupSettings.lead")}
@@ -208,6 +212,11 @@ export function GroupSettingsModal({
                 title={worktree === "on" ? t("common.on") : t("common.off")}
                 onChange={(e) => setWorktree(e.target.checked ? "on" : "off")}
               />
+            </div>
+          </section>
+          {/* One row named as a title would be: the box goes without one. */}
+          <section className="set-group">
+            <div className="set-box ng-form">
               <SettingRow label={t("groupSettings.memoryLabel")} htmlFor="group-memory" note={t("groupSettings.memoryNote")} wide>
                 <textarea
                   id="group-memory"
