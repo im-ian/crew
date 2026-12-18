@@ -1564,12 +1564,15 @@ pub struct ChatMessage {
     pub kind: Option<MessageKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval: Option<ApprovalState>,
+    /// The three below are boxed: few rows carry one, and inline they made
+    /// every row of a loaded chat about 1 KB. serde reads and writes a box
+    /// as what it holds, so a row's line is the same on disk and on the wire.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub choice: Option<ChoiceCard>,
+    pub choice: Option<Box<ChoiceCard>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub secret: Option<SecretCard>,
+    pub secret: Option<Box<SecretCard>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub secret_event: Option<SecretEvent>,
+    pub secret_event: Option<Box<SecretEvent>>,
     /// Sent receipt of a user's @mention. The sentence was typed in this chat
     /// and forwarded to another bot, so a side chat must not speak it again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -2034,6 +2037,196 @@ mod tests {
     }
 
     use super::*;
+
+    /// A loaded chat holds every row, and few rows carry a card. The cards
+    /// sit behind a pointer, so a row without one pays 8 bytes for each, not
+    /// the card's size: 136 bytes a row here, where inline they made 1016.
+    #[test]
+    fn a_chat_message_stays_small() {
+        use std::mem::size_of;
+        eprintln!(
+            "ChatMessage {} B; ChoiceCard {} B, SecretCard {} B, SecretEvent {} B",
+            size_of::<ChatMessage>(),
+            size_of::<ChoiceCard>(),
+            size_of::<SecretCard>(),
+            size_of::<SecretEvent>(),
+        );
+        assert!(size_of::<ChatMessage>() <= 160, "{} B", size_of::<ChatMessage>());
+    }
+
+    /// Rows of every kind that carries a card, a secret or an approval, and
+    /// plain ones, each beside its line as it was written before the cards
+    /// were boxed. A row's line on disk and on the wire stays the same.
+    #[test]
+    fn a_boxed_card_row_is_the_same_line_on_disk_and_on_the_wire() {
+        let full_card: ChoiceCard = serde_json::from_value(serde_json::json!({
+            "id": "c1",
+            "questions": [{
+                "question": "어느 쪽?",
+                "header": "방향",
+                "hint": "하나만",
+                "options": [
+                    {"id": "A", "label": "왼쪽", "description": "짧은 길", "recommended": true,
+                     "image": {"path": "/h/uploads/asks/1/a.png", "w": 640, "h": 480},
+                     "fields": [{"key": "비용", "value": "낮음"}]},
+                    {"id": "B", "label": "오른쪽",
+                     "image": {"url": "https://x.example/b.png", "error": "HTTP 404"}}
+                ],
+                "fields": [
+                    {"id": "i1", "label": "인원", "value": "3", "kind": "number", "min": "1", "max": "10", "step": 1.0, "unit": "명"},
+                    {"id": "i2", "label": "비밀번호", "secret": true}
+                ],
+                "multi": true,
+                "selected": ["A"],
+                "other": "둘 다",
+                "images": [{"path": "/h/uploads/asks/1/q.png"}],
+                "answer_images": [{"path": "/h/uploads/asks/1/r.pdf", "file": true, "name": "r.pdf", "size": 1234}],
+                "optional": true,
+                "when": [{"q": 0, "any": ["A"]}]
+            }],
+            "state": "answered",
+            "closed_by_bot": {"reason": "다른 길로"},
+            "title": "길 고르기",
+            "about": "배경",
+            "delivery": "held",
+            "held_until": 1700000005000u64,
+            "hold_ms": 5000,
+            "answer_row": "r9",
+            "snoozed_until": 1700000600000u64,
+            "resurfaced": true,
+            "handed_to": "bot-b",
+            "handed_note": "네가 골라 줘",
+            "answered_by": "bot-b",
+            "declined": {"by": "bot-c", "reason": "모름"},
+            "crew_only": true,
+            "closed_by_user": true,
+            "close_row": "r10",
+            "account": {
+                "site": "github.com", "tool": "git", "command": "git push origin main",
+                "accounts": [{"user": "ada", "about": "personal", "pass_name": "GITHUB_PW", "used_at": 5}],
+                "offer_new": true, "until": 9
+            }
+        }))
+        .unwrap();
+        let bare_card: ChoiceCard = serde_json::from_value(serde_json::json!({"id": "c0", "questions": []})).unwrap();
+        let full_secret: SecretCard = serde_json::from_value(serde_json::json!({
+            "id": "s1",
+            "fields": [{"name": "GITHUB_PW", "about": "GitHub 비밀번호", "domains": ["github.com"]}],
+            "user": "GITHUB_USER",
+            "login": true,
+            "scope": "group",
+            "group": "g1",
+            "storage": "saved",
+            "keychain": true,
+            "state": "saved",
+            "short": ["PIN"],
+            "close_row": "r11"
+        }))
+        .unwrap();
+        let bare_secret: SecretCard =
+            serde_json::from_value(serde_json::json!({"id": "s0", "fields": [], "scope": "bot"})).unwrap();
+        let full_event: SecretEvent = serde_json::from_value(serde_json::json!({
+            "kind": "used",
+            "names": ["GITHUB_PW"],
+            "site": "github.com",
+            "user": "ada",
+            "scope": "bot/b1",
+            "keychain": true,
+            "at": 1700000000123u64,
+            "detail": "git github.com",
+            "masked": 2,
+            "reason": "needs_2fa",
+            "reason_text": "코드가 필요해요",
+            "uses": [{"at": 1700000000100u64, "how": "git", "target": "git push github.com",
+                      "command": "git push https://{{GITHUB_PW}}@github.com", "state": "ok", "note": "HTTP 200", "masked": 1}]
+        }))
+        .unwrap();
+        let bare_event: SecretEvent =
+            serde_json::from_value(serde_json::json!({"kind": "deleted", "at": 1700000000000u64})).unwrap();
+
+        let row = |id: &str, role: Role, text: &str| ChatMessage {
+            id: id.into(),
+            role,
+            from: if role == Role::User { "user".into() } else { "bot-a".into() },
+            text: text.into(),
+            ts: 1_700_000_000_000,
+            queued: false,
+            peer: None,
+            kind: None,
+            approval: None,
+            choice: None,
+            secret: None,
+            secret_event: None,
+            mention: false,
+            answer: false,
+        };
+        let rows = vec![
+            row("r1", Role::User, "안녕"),
+            ChatMessage { peer: Some("bot-b".into()), kind: Some(MessageKind::Tool), ..row("r2", Role::Assistant, "{\"command\":\"ls\"}") },
+            ChatMessage { queued: true, mention: true, answer: true, kind: Some(MessageKind::Sent), ..row("r3", Role::User, "@b 봐 줘") },
+            ChatMessage { approval: Some(ApprovalState::Pending), ..row("r4", Role::System, "rm -rf build?") },
+            ChatMessage { approval: Some(ApprovalState::Allowed), ..row("r5", Role::System, "git push?") },
+            ChatMessage { approval: Some(ApprovalState::Denied), ..row("r6", Role::System, "curl?") },
+            ChatMessage { choice: Some(Box::new(full_card)), ..row("r7", Role::Assistant, "") },
+            ChatMessage { choice: Some(Box::new(bare_card.clone())), ..row("r8", Role::Assistant, "어느 쪽?") },
+            ChatMessage { secret: Some(Box::new(full_secret)), ..row("r9", Role::System, "") },
+            ChatMessage { secret: Some(Box::new(bare_secret.clone())), ..row("r10", Role::System, "") },
+            ChatMessage { secret_event: Some(Box::new(full_event)), ..row("r11", Role::System, "") },
+            ChatMessage { secret_event: Some(Box::new(bare_event.clone())), ..row("r12", Role::System, "") },
+            ChatMessage {
+                approval: Some(ApprovalState::Pending),
+                choice: Some(Box::new(bare_card)),
+                secret: Some(Box::new(bare_secret)),
+                secret_event: Some(Box::new(bare_event)),
+                ..row("r13", Role::System, "모두")
+            },
+        ];
+        let golden = [
+            r#"{"id":"r1","role":"user","from":"user","text":"안녕","ts":1700000000000}"#,
+            r#"{"id":"r2","role":"assistant","from":"bot-a","text":"{\"command\":\"ls\"}","ts":1700000000000,"peer":"bot-b","kind":"tool"}"#,
+            r#"{"id":"r3","role":"user","from":"user","text":"@b 봐 줘","ts":1700000000000,"queued":true,"kind":"sent","mention":true,"answer":true}"#,
+            r#"{"id":"r4","role":"system","from":"bot-a","text":"rm -rf build?","ts":1700000000000,"approval":"pending"}"#,
+            r#"{"id":"r5","role":"system","from":"bot-a","text":"git push?","ts":1700000000000,"approval":"allowed"}"#,
+            r#"{"id":"r6","role":"system","from":"bot-a","text":"curl?","ts":1700000000000,"approval":"denied"}"#,
+            r#"{"id":"r7","role":"assistant","from":"bot-a","text":"","ts":1700000000000,"choice":{"id":"c1","questions":[{"question":"어느 쪽?","header":"방향","hint":"하나만","options":[{"id":"A","label":"왼쪽","description":"짧은 길","image":{"path":"/h/uploads/asks/1/a.png","w":640,"h":480},"recommended":true,"fields":[{"key":"비용","value":"낮음"}]},{"id":"B","label":"오른쪽","image":{"url":"https://x.example/b.png","error":"HTTP 404"}}],"fields":[{"id":"i1","label":"인원","value":"3","kind":"number","min":"1","max":"10","step":1.0,"unit":"명"},{"id":"i2","label":"비밀번호","secret":true}],"multi":true,"selected":["A"],"other":"둘 다","images":[{"path":"/h/uploads/asks/1/q.png"}],"answer_images":[{"path":"/h/uploads/asks/1/r.pdf","file":true,"name":"r.pdf","size":1234}],"optional":true,"when":[{"q":0,"any":["A"]}]}],"state":"answered","closed_by_bot":{"reason":"다른 길로"},"title":"길 고르기","about":"배경","delivery":"held","held_until":1700000005000,"hold_ms":5000,"answer_row":"r9","snoozed_until":1700000600000,"resurfaced":true,"handed_to":"bot-b","handed_note":"네가 골라 줘","answered_by":"bot-b","declined":{"by":"bot-c","reason":"모름"},"crew_only":true,"closed_by_user":true,"close_row":"r10","account":{"site":"github.com","tool":"git","command":"git push origin main","accounts":[{"user":"ada","about":"personal","pass_name":"GITHUB_PW","used_at":5}],"offer_new":true,"until":9}}}"#,
+            r#"{"id":"r8","role":"assistant","from":"bot-a","text":"어느 쪽?","ts":1700000000000,"choice":{"id":"c0","questions":[],"state":"pending"}}"#,
+            r#"{"id":"r9","role":"system","from":"bot-a","text":"","ts":1700000000000,"secret":{"id":"s1","fields":[{"name":"GITHUB_PW","about":"GitHub 비밀번호","domains":["github.com"]}],"user":"GITHUB_USER","login":true,"scope":"group","group":"g1","storage":"saved","keychain":true,"state":"saved","short":["PIN"],"close_row":"r11"}}"#,
+            r#"{"id":"r10","role":"system","from":"bot-a","text":"","ts":1700000000000,"secret":{"id":"s0","fields":[],"scope":"bot","storage":"","keychain":false,"state":"pending"}}"#,
+            r#"{"id":"r11","role":"system","from":"bot-a","text":"","ts":1700000000000,"secret_event":{"kind":"used","names":["GITHUB_PW"],"site":"github.com","user":"ada","scope":"bot/b1","keychain":true,"at":1700000000123,"detail":"git github.com","masked":2,"reason":"needs_2fa","reason_text":"코드가 필요해요","uses":[{"at":1700000000100,"how":"git","target":"git push github.com","command":"git push https://{{GITHUB_PW}}@github.com","state":"ok","note":"HTTP 200","masked":1}]}}"#,
+            r#"{"id":"r12","role":"system","from":"bot-a","text":"","ts":1700000000000,"secret_event":{"kind":"deleted","names":[],"keychain":false,"at":1700000000000}}"#,
+            r#"{"id":"r13","role":"system","from":"bot-a","text":"모두","ts":1700000000000,"approval":"pending","choice":{"id":"c0","questions":[],"state":"pending"},"secret":{"id":"s0","fields":[],"scope":"bot","storage":"","keychain":false,"state":"pending"},"secret_event":{"kind":"deleted","names":[],"keychain":false,"at":1700000000000}}"#,
+        ];
+        assert_eq!(rows.len(), golden.len());
+        for (row, line) in rows.iter().zip(golden) {
+            // A line of its file: as written, and as read back and written again.
+            assert_eq!(serde_json::to_string(row).unwrap(), line);
+            let back: ChatMessage = serde_json::from_str(line).unwrap();
+            assert_eq!(serde_json::to_string(&back).unwrap(), line);
+            // A save that masks secrets goes through a JSON value.
+            assert_eq!(serde_json::to_value(row).unwrap(), serde_json::from_str::<serde_json::Value>(line).unwrap());
+        }
+        // On the wire: a page of them, and one alone.
+        let page = Event::MessagesPage {
+            agent: "a".into(),
+            messages: rows.clone(),
+            start: 0,
+            total: rows.len(),
+            rev: "v".into(),
+            unchanged: false,
+        };
+        assert_eq!(
+            serde_json::to_string(&page).unwrap(),
+            format!(
+                r#"{{"type":"messages_page","agent":"a","messages":[{}],"start":0,"total":13,"rev":"v","unchanged":false}}"#,
+                golden.join(",")
+            )
+        );
+        let one = Event::Message { agent: "a".into(), message: rows[6].clone() };
+        assert_eq!(
+            serde_json::to_string(&one).unwrap(),
+            format!(r#"{{"type":"message","agent":"a","message":{}}}"#, golden[6])
+        );
+    }
 
     #[test]
     fn status_labels_follow_the_language() {
