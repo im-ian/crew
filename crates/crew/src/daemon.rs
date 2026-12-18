@@ -9236,9 +9236,7 @@ fn clone_agent_by(
         None => None,
     };
     // A bot's copy is its sub bot, in its group.
-    let group = by_bot
-        .and_then(|me| crate::groups::folder_of(me))
-        .map(|g| g.id);
+    let group = by_bot.and_then(crate::groups::folder_of).map(|g| g.id);
     let made = (|| {
         if parts.avatar {
             cfg.avatar = crate::avatar::copy_for(src.avatar.as_deref(), &cfg.id);
