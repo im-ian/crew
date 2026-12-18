@@ -19,3 +19,4 @@
 
 - UI: `crates/crew/ui`에서 `npm test`
 - Rust: 저장소 루트에서 `cargo test`
+- push 전 빠른 검사: 클론한 뒤 한 번 `git config core.hooksPath .githooks`. push할 때 바뀐 쪽만 `cargo check --all-targets`·`tsc --noEmit`을 돌리고, 깨지면 push를 막아요(작업 트리 기준, 1~2분). 전체 테스트는 CI가 해요. 급할 때만 `git push --no-verify`로 건너뛰어요.
