@@ -58,4 +58,4 @@ rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc   # 처음 한 
 
 ## 데스크톱이 없는 머신에서 `crew stop`
 
-Windows는 `explorer.exe` 아래에서 시작된 프로세스만 "사용자의 터미널"로 알아봐요. 러너처럼 데스크톱이 없는 머신에서는 `CREW_TRUSTED_SHELL`에 셸 실행 파일의 전체 경로를 넣고 데몬을 시작하면 그 셸도 같은 대접을 받아요(`scripts/windows-smoke.ps1`이 이렇게 해요). 데몬이 시작할 때 자기 환경에서만 읽으므로 봇이 바꿀 수 없어요.
+Windows는 `explorer.exe` 아래에서 시작된 프로세스만 "사용자의 터미널"로 알아봐요. 러너처럼 데스크톱이 없는 머신에서는 `CREW_TRUSTED_SHELL`에 셸 실행 파일의 전체 경로를 넣고 데몬을 시작하면 그 셸도 같은 대접을 받아요(`scripts/windows-smoke.ps1`이 이렇게 해요). 데몬은 `GITHUB_ACTIONS=true`인 CI 러너에서만 이 값을 읽어요. 사용자 기기에서는 환경 변수로 신뢰를 넓힐 수 없어요.

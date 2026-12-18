@@ -9,6 +9,8 @@
 //! as it was.
 
 pub mod fs;
+#[cfg(windows)]
+pub mod feed;
 pub mod ipc;
 #[cfg(windows)]
 pub mod job;

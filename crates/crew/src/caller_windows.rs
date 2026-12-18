@@ -178,7 +178,7 @@ fn parents() -> HashMap<u32, u32> {
 /// started the one below it: it exists, and did not begin after it. Windows keeps the
 /// parent's pid after the parent is gone, and the pid can be given to another
 /// program, so a link that does not hold ends the chain.
-fn chain(pid: u32) -> Vec<(u32, u64)> {
+pub(crate) fn chain(pid: u32) -> Vec<(u32, u64)> {
     let parents = parents();
     let mut out = Vec::new();
     let Some(mut start) = start_time(pid) else { return out };
@@ -209,15 +209,26 @@ fn is_shell(pid: u32) -> bool {
     }
     // A machine with no desktop (a CI runner) has no `explorer.exe`: the
     // program that started the daemon says which shell is the user's. The
-    // daemon reads this from its own environment, which a bot cannot change.
+    // daemon reads this from its own environment, and only on a CI runner
+    // (`GITHUB_ACTIONS`): a user's machine has `explorer.exe`, and nothing a
+    // bot can set in the environment turns this on there.
     trusted_shell().as_deref().is_some_and(same)
 }
 
 /// `CREW_TRUSTED_SHELL`: the full path of a program to treat like
-/// `explorer.exe`, read once when the daemon starts.
+/// `explorer.exe`, read once when the daemon starts, and only on a GitHub
+/// Actions runner. Whoever can set the daemon's environment (any process of
+/// this user can write the user's environment for the next login) can make a
+/// program count as the user's terminal with it, so a real machine does not
+/// honour it at all.
 fn trusted_shell() -> &'static Option<PathBuf> {
     static SHELL: OnceLock<Option<PathBuf>> = OnceLock::new();
-    SHELL.get_or_init(|| std::env::var_os("CREW_TRUSTED_SHELL").map(PathBuf::from).filter(|p| p.is_absolute()))
+    SHELL.get_or_init(|| {
+        let on_a_runner = std::env::var_os("GITHUB_ACTIONS").is_some_and(|v| v == "true");
+        on_a_runner
+            .then(|| std::env::var_os("CREW_TRUSTED_SHELL").map(PathBuf::from).filter(|p| p.is_absolute()))
+            .flatten()
+    })
 }
 
 /// The system's own Windows folder, not what the environment of this process

@@ -72,7 +72,7 @@ const GENERIC_WRITE: u32 = 0x4000_0000;
 /// once) before giving up. A Unix socket queues them; a pipe does not.
 const BUSY_FOR: Duration = Duration::from_secs(5);
 
-fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
+pub(crate) fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain(std::iter::once(0)).collect()
 }
 
@@ -149,14 +149,14 @@ fn my_user() -> io::Result<Vec<u64>> {
 /// process would otherwise own it as Administrators, and callers check the
 /// owner), all access for this user, and no one else. `D:P` stops it
 /// inheriting anything from a parent.
-struct Descriptor(*mut c_void);
+pub(crate) struct Descriptor(*mut c_void);
 
 // SAFETY: it is plain memory that `LocalFree` releases, and never changes.
 unsafe impl Send for Descriptor {}
 unsafe impl Sync for Descriptor {}
 
 impl Descriptor {
-    fn for_me() -> io::Result<Descriptor> {
+    pub(crate) fn for_me() -> io::Result<Descriptor> {
         let user = my_user()?;
         let mut text: *mut u16 = std::ptr::null_mut();
         // SAFETY: the SID is inside `user`, and `text` is a `LocalAlloc`ed string.
@@ -189,7 +189,7 @@ impl Descriptor {
         Ok(Descriptor(sd))
     }
 
-    fn attributes(&self) -> SECURITY_ATTRIBUTES {
+    pub(crate) fn attributes(&self) -> SECURITY_ATTRIBUTES {
         SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: self.0,
@@ -300,7 +300,7 @@ fn check_owner(handle: &OwnedHandle) -> io::Result<()> {
 
 /// One overlapped call with a time limit: `start` begins it, and this waits
 /// for it, cancelling it when the time runs out.
-fn run(handle: &OwnedHandle, limit_ms: u64, start: impl FnOnce(*mut OVERLAPPED) -> i32) -> io::Result<usize> {
+pub(crate) fn run(handle: &OwnedHandle, limit_ms: u64, start: impl FnOnce(*mut OVERLAPPED) -> i32) -> io::Result<usize> {
     let raw = handle.as_raw_handle() as HANDLE;
     // SAFETY: a manual-reset, unsignalled event, closed below.
     let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
