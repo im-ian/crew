@@ -83,6 +83,10 @@ pub fn spawn(
         .with_context(|| format!("spawn {} ({})", cfg.id, argv.join(" ")))?;
     if let Some(pid) = child.process_id() {
         crate::caller::note_bot(pid, &cfg.id);
+        // A terminal bot's stop must reach what its CLI started too.
+        if !crate::sys::proc::adopt_group(pid) {
+            eprintln!("[crew] {}: the CLI could not be put in a job of its own; a stop ends it alone", cfg.id);
+        }
     }
     drop(pair.slave);
 

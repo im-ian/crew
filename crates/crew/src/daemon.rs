@@ -167,6 +167,12 @@ impl LiveAgent {
         match self {
             Self::Pty(s) => {
                 if let Ok(mut inner) = s.inner.lock() {
+                    // On Windows the job holds what the CLI started; on Unix
+                    // the pty's session already ends with the CLI.
+                    #[cfg(windows)]
+                    if let Some(pid) = inner.child.process_id() {
+                        crate::sys::proc::stop_group(pid, true);
+                    }
                     let _ = inner.child.kill();
                     let _ = inner.child.wait();
                 }
@@ -17834,6 +17840,37 @@ exec sleep 5"#,
             assert!(!outlived.exists(), "part of the CLI outlived the stop");
             wait_idle(&bot);
             remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// A terminal bot's stop ended only its CLI: what the CLI had started kept
+    /// running. Windows keeps them in a job (see `adopt_group`).
+    #[cfg(windows)]
+    #[test]
+    fn a_stop_ends_what_a_terminal_bots_cli_started() {
+        paths::testing::with_home("stop-pty-group", || {
+            paths::write_notifications_enabled(false);
+            let bot = test_id("ptygroup");
+            let home = paths::home_dir();
+            let (armed, outlived) = (home.join("armed"), home.join("outlived"));
+            let body = format!(
+                "( sleep 3; touch '{}' ) &\ntouch '{}'\nexec sleep 8\n",
+                outlived.display(),
+                armed.display()
+            );
+            let bin = write_fake_cli(&home, "ptybot", &body);
+            let mut cfg = AgentConfig::new(
+                bot.clone(),
+                bot.clone(),
+                vec![bin.display().to_string()],
+                Some(home.display().to_string()),
+            );
+            cfg.headless = false;
+            insert_spawned_agent(cfg).unwrap();
+            eventually(Duration::from_secs(10), "the CLI never started", || armed.exists());
+            remove_agent(&bot).unwrap();
+            std::thread::sleep(Duration::from_millis(4500));
+            assert!(!outlived.exists(), "part of the terminal bot's CLI outlived the stop");
         });
     }
 
