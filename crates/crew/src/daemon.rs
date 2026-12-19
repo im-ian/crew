@@ -19105,26 +19105,40 @@ exec sleep 5"#,
             // past it before the test looked: the turn had ended, and the
             // tell gone, as it should.
             let held = format!("case \"$last\" in *Continue*) {}; exit 0 ;; esac\n", watch_until_ended());
+            // The reply's end waits for the test too (`reply-ends`). The tell
+            // and the block are set while the turn runs, as a bot's `crew tell`
+            // and a card are: set after the reply was in, the end of the turn
+            // could still be under way, and that let the tell go before the
+            // test approved (a slow Windows runner did).
+            let reply_ends = paths::home_dir().join("reply-ends");
             fake_bot_running(
                 &bot,
                 &(held
-                    + r#"cat <<'EOF'
-{"type":"assistant","message":{"content":[{"type":"text","text":"지울까요?"}]}}
-{"type":"result","subtype":"success"}
+                    + &format!(
+                        r#"cat <<'EOF'
+{{"type":"assistant","message":{{"content":[{{"type":"text","text":"지울까요?"}}]}}}}
 EOF
-exec sleep 1"#),
+i=0; while [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done
+echo '{{"type":"result","subtype":"success"}}'
+exec sleep 1"#,
+                        reply_ends.display()
+                    )),
             );
             claude_bot(&builder);
             headless_status(&builder, AgentStatus::Working);
             send_agent(&bot, "정리해줘").unwrap();
             eventually(Duration::from_secs(5), "the reply never came", || {
-                told(&bot, "지울까요?")
+                turn_heard(&bot)
             });
-            // The reply is in and the CLI is on its way out: blocked on a card.
-            let ask = crate::transcript::messages(&bot).pop().unwrap();
-            crate::transcript::set_approval(&bot, &ask.id, crate::protocol::ApprovalState::Pending);
             set_live_status(&bot, AgentStatus::Blocked);
             defer_tell(&bot, &builder, &bot, "구현해줘", None);
+            fs::write(&reply_ends, "").unwrap();
+            // The turn is over, blocked on a card, and the CLI is on its way out.
+            wait_idle(&bot);
+            let ask = crate::transcript::messages(&bot).pop().unwrap();
+            assert_eq!(ask.text, "지울까요?");
+            crate::transcript::set_approval(&bot, &ask.id, crate::protocol::ApprovalState::Pending);
+            assert!(inbox_is_empty(&builder), "the tell went before the approval");
 
             approve_agent(&bot, true, false).unwrap();
             eventually(Duration::from_secs(5), "Continue never started", || {
