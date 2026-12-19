@@ -912,6 +912,11 @@ pub(crate) mod testing {
         let old = std::env::var("CREW_HOME").ok();
         std::env::set_var("CREW_HOME", &dir);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+        if result.is_err() {
+            // A test that failed did not get to its clean-up. Its bots live on
+            // in this process, and the tests after it would share it with them.
+            crate::daemon::clean_after_failed_test();
+        }
         match old {
             Some(v) => std::env::set_var("CREW_HOME", v),
             None => std::env::remove_var("CREW_HOME"),

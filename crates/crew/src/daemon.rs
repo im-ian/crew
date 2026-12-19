@@ -9499,6 +9499,19 @@ fn insert_spawned_agent(mut cfg: AgentConfig) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// What a failed test did not get to: its bots go, and with them the turns
+/// they would have gone on to start in the middle of the next test. "Claude
+/// needs its login" is process-wide, so it goes too.
+#[cfg(test)]
+pub(crate) fn clean_after_failed_test() {
+    let ids: Vec<String> = configs().lock().map(|map| map.keys().cloned().collect()).unwrap_or_default();
+    for id in ids {
+        let _ = interrupt_turn(&id);
+        let _ = remove_agent(&id);
+    }
+    crate::login::forget("claude");
+}
+
 fn remove_agent(id: &str) -> anyhow::Result<()> {
     let closing = Closing::mark(id).ok_or_else(|| already_closing(id))?;
     let removed = remove_marked(&closing, subs::Why::User, None);
@@ -12100,16 +12113,55 @@ fi
     #[cfg(unix)]
     fn fake_claude(body: &str) -> String {
         use std::os::unix::fs::PermissionsExt;
+        // "Claude needs its login" is kept for the whole process, not per
+        // home. A test that failed while it was set left it set, and every
+        // test after it that started a Claude turn found the turn held back
+        // for the login: sixteen failures in a row, from one.
+        crate::login::forget("claude");
         paths::write_notifications_enabled(false);
         let dir = paths::home_dir();
         let bin = dir.join("claude");
         let script = format!(
-            "#!/bin/sh\n{FAKE_CLAUDE_PROMPT}printf '%s' \"$last\" > '{}'\n{body}\n",
+            "#!/bin/sh\n{}{FAKE_CLAUDE_PROMPT}printf '%s' \"$last\" > '{}'\n{body}\n",
+            spawn_lag(),
             dir.join("prompt").display()
         );
         fs::write(&bin, script).unwrap();
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
         bin.display().to_string()
+    }
+
+    /// Clears "Claude needs its login" now and when it is dropped, a panic
+    /// included, for the tests that set it on purpose.
+    struct LoginReset;
+
+    impl LoginReset {
+        fn new() -> Self {
+            crate::login::forget("claude");
+            LoginReset
+        }
+    }
+
+    impl Drop for LoginReset {
+        fn drop(&mut self) {
+            crate::login::forget("claude");
+        }
+    }
+
+    /// What a stand-in CLI does first when `CREW_TEST_SPAWN_LAG` is set (seconds):
+    /// wait, as a process does that the system is slow to start. A busy macOS
+    /// machine or runner can take ten seconds and more to run a script it has
+    /// just been given, and the waits of these tests have to outlast that:
+    /// `CREW_TEST_SPAWN_LAG=12 cargo test daemon_tests` shows one that does not.
+    fn spawn_lag() -> String {
+        match spawn_lag_secs() {
+            secs if secs > 0.0 => format!("sleep {secs}\n"),
+            _ => String::new(),
+        }
+    }
+
+    fn spawn_lag_secs() -> f32 {
+        std::env::var("CREW_TEST_SPAWN_LAG").ok().and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0)
     }
 
     /// A stand-in grok's command with a flag `grok agent` does not take, so it
@@ -12430,8 +12482,18 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
         .unwrap();
     }
 
+    /// How long a test waits for something that is bound to happen. A wait
+    /// ends as soon as its condition holds, so the limit costs a passing test
+    /// nothing, and only a failing one waits it out. It is long because every
+    /// turn starts a shell: with the machine busy (a whole `cargo test`, a CI
+    /// runner with a few cores) that took more than the ten seconds this
+    /// used to be, and sixteen tests at a time failed on it.
+    pub(super) fn patience(asked: Duration) -> Duration {
+        (asked * 6).max(Duration::from_secs(60))
+    }
+
     fn wait_idle(id: &str) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + patience(Duration::from_secs(10));
         while agent_busy(id).unwrap_or(false) {
             assert!(Instant::now() < deadline, "{id} never finished its turn");
             std::thread::sleep(Duration::from_millis(20));
@@ -12457,8 +12519,12 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
         fs::write(watch_end_path(), "").unwrap();
     }
 
+    /// Waits for `done`, up to `patience(within)`. `within` says how long it
+    /// takes on a quiet machine; the wait is for a condition that holds from
+    /// then on. A state that is only there for a while (a turn the fake CLI
+    /// holds) is held by the test through a gate file, not by a `sleep`.
     pub(super) fn eventually(within: Duration, what: &str, done: impl Fn() -> bool) {
-        let deadline = Instant::now() + within;
+        let deadline = Instant::now() + patience(within);
         while !done() {
             assert!(Instant::now() < deadline, "{what}");
             std::thread::sleep(Duration::from_millis(20));
@@ -12952,7 +13018,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
 
     /// The watch armed for a turn that has ended must not stop the next one.
     /// It looked at "a turn running and nothing heard", which the next turn,
-    /// two seconds old, was, and killed it.
+    /// a few seconds old, was, and killed it.
     #[cfg(unix)]
     #[test]
     fn an_old_turns_watch_does_not_stop_the_next_turn() {
@@ -12963,23 +13029,28 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
                 &bot,
                 &format!(
                     "printf '%s|' \"$last\" >> '{}'\n\
-                     case \"$last\" in *slow*) sleep 1.4 ;; esac\n\
+                     case \"$last\" in *slow*) sleep 3.5 ;; esac\n\
                      printf '%s\\n' '{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"ok\"}}]}}}}'",
                     log.display()
                 ),
             );
             wait_idle(&bot);
-            set_output_wait(&bot, Duration::from_secs(2));
+            // The watches here are timers of the product, so they are in real
+            // seconds; a stand-in that starts late (`CREW_TEST_SPAWN_LAG`)
+            // makes them as much longer, and the order they ring in stays.
+            set_output_wait(&bot, Duration::from_secs_f32(6.0 + spawn_lag_secs()));
             let before = assistant_texts(&bot).len();
-            // The first turn answers at once; its watch rings in two seconds.
+            // The first turn answers at once; its watch rings in six.
             send_agent(&bot, "one").unwrap();
             eventually(Duration::from_secs(5), "no answer to the first turn", || {
                 assistant_texts(&bot).len() == before + 1
             });
             wait_idle(&bot);
-            // The second starts a second later and says nothing for 1.4: its
-            // first line lands after the first turn's watch rang, before its own.
-            std::thread::sleep(Duration::from_millis(1000));
+            // The second starts three seconds later and says nothing for 3.5: its
+            // first line lands after the first turn's watch rang, before its
+            // own, each by half a second or more, and a start that is slow
+            // moves both the first turn's ring and its own by as much.
+            std::thread::sleep(Duration::from_millis(3000));
             send_agent(&bot, "slow two").unwrap();
             eventually(Duration::from_secs(8), "the second turn never answered", || {
                 assistant_texts(&bot).len() == before + 2
@@ -13610,6 +13681,8 @@ esac; done ;; esac"#
             assert!(before.len() >= 2, "{before:?}");
 
             tell_with("user", &bot, "다시 해 줘", false).unwrap();
+            // Idle until its turn starts: wait for the answer, not for idle.
+            eventually(Duration::from_secs(10), "the tell never ran", || assistant_texts(&bot).len() >= 2);
             wait_idle(&bot);
             crate::transcript::flush();
             let after = chat_lines(&bot);
@@ -13913,6 +13986,8 @@ esac; done ;; esac"#
             let before = chat_lines(&bot);
             assert!(before.len() >= 2, "{before:?}");
             tell_with("user", &bot, "다시 해 줘", false).unwrap();
+            // Idle until its turn starts: wait for the answer, not for idle.
+            eventually(Duration::from_secs(10), "the tell never ran", || assistant_texts(&bot).len() >= 2);
             wait_idle(&bot);
             crate::transcript::flush();
             let after = chat_lines(&bot);
@@ -14226,6 +14301,8 @@ esac; done ;; esac"#
             assert!(before.len() >= 2, "{before:?}");
 
             tell_with("user", &bot, "다시 해 줘", false).unwrap();
+            // Idle until its turn starts: wait for the answer, not for idle.
+            eventually(Duration::from_secs(10), "the tell never ran", || assistant_texts(&bot).len() >= 2);
             wait_idle(&bot);
             crate::transcript::flush();
             let after = chat_lines(&bot);
@@ -14678,6 +14755,51 @@ EOF"#,
         });
     }
 
+    /// A test that failed does not reach its own clean-up: `with_home` removes
+    /// its bots, or they would go on into the next test.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_tests_bots_do_not_outlive_it() {
+        let left = std::panic::catch_unwind(|| {
+            paths::testing::with_home("failed-test", || {
+                let bot = test_id("left");
+                fake_bot(&bot, "");
+                assert!(known_agent(&bot));
+                std::thread::sleep(Duration::from_millis(10));
+                panic!("a failing test");
+            })
+        });
+        assert!(left.is_err());
+        paths::testing::with_home("after-failed-test", || {
+            assert!(configs().lock().unwrap().keys().all(|id| !id.starts_with("left-")), "a bot outlived its test");
+        });
+    }
+
+    /// "Claude needs its login" is process-wide. One test that failed with it
+    /// set, in the CI run of 2026-12-16, held back every Claude turn of the
+    /// tests after it, and sixteen of them failed on a turn that never
+    /// started. A stand-in Claude now clears it, so none inherits it.
+    #[cfg(unix)]
+    #[test]
+    fn a_login_left_set_by_an_earlier_test_does_not_hold_back_the_next() {
+        paths::testing::with_home("login-left", || {
+            let _login = LoginReset::new();
+            crate::login::note_needed("an-earlier-test", "claude", "Claude");
+            assert!(crate::login::needed("claude"), "the earlier test left it set");
+            let bot = test_id("inherits");
+            fake_bot(&bot, r#"{"type":"assistant","message":{"content":[{"type":"text","text":"안녕"}]}}"#);
+            assert!(!crate::login::needed("claude"), "a stand-in Claude left it set");
+            wait_idle(&bot);
+            send_agent(&bot, "하나").unwrap();
+            eventually(Duration::from_secs(5), "the turn never ran", || {
+                crate::transcript::messages(&bot).iter().any(|m| m.role == Role::Assistant && m.text == "안녕")
+            });
+            wait_idle(&bot);
+            remove_agent(&bot).unwrap();
+            crate::transcript::drop_agent("an-earlier-test");
+        });
+    }
+
     /// The CLI's sign-in ran out. The chat gets Crew's login line, not the
     /// CLI's error as an answer; the message waits, and so does the next one.
     /// Once the login worked the line folds and what waited goes.
@@ -14685,7 +14807,7 @@ EOF"#,
     #[test]
     fn a_signed_out_cli_waits_for_its_login_then_sends_again() {
         paths::testing::with_home("login-wait", || {
-            crate::login::forget("claude");
+            let _login = LoginReset::new();
             let bot = test_id("signed-out");
             let flag = paths::home_dir().join("signed-in");
             fake_bot_running(
@@ -14712,6 +14834,16 @@ fi"#,
                     .any(|m| m.kind == Some(crate::protocol::MessageKind::Login))
             });
             wait_idle(&bot);
+            // The line is put back by the thread that read the CLI's answer,
+            // and the process had already exited by then: the bot can look idle
+            // for a moment with the message not yet waiting again. The row says
+            // "waiting" before the line is in the queue, and a login finished
+            // in between finds nothing to start: it is the queue, and the line
+            // not parked any more, that counts.
+            let first = crate::transcript::messages(&bot).iter().find(|m| m.text == "하나").map(|m| m.id.clone()).unwrap();
+            eventually(Duration::from_secs(5), "the message does not wait", || {
+                inbox_has(&bot, &first) && !inbox_front_parked(&bot) && !agent_busy(&bot).unwrap_or(true) && !is_starting(&bot)
+            });
             let rows = crate::transcript::messages(&bot);
             let line = rows.iter().find(|m| m.kind == Some(crate::protocol::MessageKind::Login)).unwrap().clone();
             assert_eq!(line.text, "Claude 로그인이 필요해요.");
@@ -14725,8 +14857,17 @@ fi"#,
 
             // Another message waits too: no turn starts while it is signed out.
             send_agent(&bot, "둘").unwrap();
-            std::thread::sleep(Duration::from_millis(300));
-            assert!(!agent_busy(&bot).unwrap());
+            // The bot is idle, so the line starts a turn on the spot, which
+            // runs the CLI once to be told again that it is signed out, or
+            // goes into the queue. It is the end of that with both lines in
+            // the queue and not parked (a line is put back parked and let go a
+            // moment later), not the row saying "waiting", that counts:
+            // finishing the login before it left the lines put back with
+            // nothing to start them.
+            let second = crate::transcript::messages(&bot).iter().find(|m| m.text == "둘").map(|m| m.id.clone()).unwrap();
+            eventually(Duration::from_secs(5), "the second message does not wait", || {
+                inbox_has(&bot, &first) && inbox_has(&bot, &second) && !inbox_front_parked(&bot) && !agent_busy(&bot).unwrap_or(true) && !is_starting(&bot)
+            });
             let lines = crate::transcript::messages(&bot)
                 .iter()
                 .filter(|m| m.kind == Some(crate::protocol::MessageKind::Login))
@@ -16268,7 +16409,7 @@ fi"#,
         });
         // A CLI that needs its login.
         paths::testing::with_home("keep-login", || {
-            crate::login::forget("claude");
+            let _login = LoginReset::new();
             let bot = test_id("signed-out");
             fake_bot_running(
                 &bot,
@@ -17092,7 +17233,7 @@ EOF
 exec sleep 5"#,
             );
             send_agent(&bot, "go").unwrap();
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + patience(Duration::from_secs(5));
             while !crate::transcript::messages(&bot)
                 .iter()
                 .any(|m| m.text == "early")
@@ -18255,7 +18396,7 @@ exec sleep 1"#,
             insert_spawned_agent(cfg).unwrap();
             let new_id = clone_agent(&src, None, Default::default()).unwrap();
             let check = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                let deadline = std::time::Instant::now() + patience(std::time::Duration::from_secs(2));
                 while !headless_child_started(&new_id) {
                     if std::time::Instant::now() > deadline {
                         panic!("the copy's turn never started");
@@ -19076,9 +19217,14 @@ exec sleep 1"#,
     fn a_tell_goes_out_when_its_turn_ends() {
         paths::testing::with_home("tell-first", || {
             let [bot, builder] = ["teller", "builder"].map(test_id);
-            let body = "case \"$last\" in *slow*) exec sleep 5 ;; *first*) sleep 0.5 ;; esac";
-            fake_bot_running(&bot, body);
-            fake_bot_running(&builder, body);
+            // The slow turn lasts until the test stops it, not for a time a
+            // busy machine can outrun.
+            let body = format!(
+                "case \"$last\" in *slow*) {} ;; *first*) sleep 0.5 ;; esac",
+                watch_until_ended()
+            );
+            fake_bot_running(&bot, &body);
+            fake_bot_running(&builder, &body);
             send_agent(&bot, "first").unwrap();
             tell_agent(&bot, &builder, "구현해줘").unwrap();
             send_agent(&bot, "slow one, and how is it going?").unwrap();
@@ -19106,9 +19252,14 @@ exec sleep 1"#,
     fn the_tells_a_bot_ran_start_together() {
         paths::testing::with_home("tell-fan-out", || {
             let [bot, a, b, c] = ["lead", "fan-a", "fan-b", "fan-c"].map(test_id);
-            let body = "case \"$last\" in *slow*) exec sleep 5 ;; *first*) sleep 0.5 ;; esac";
+            // The slow turn lasts until the test stops it, not for a time a
+            // busy machine can outrun.
+            let body = format!(
+                "case \"$last\" in *slow*) {} ;; *first*) sleep 0.5 ;; esac",
+                watch_until_ended()
+            );
             for id in [&bot, &a, &b, &c] {
-                fake_bot_running(id, body);
+                fake_bot_running(id, &body);
             }
             for id in [&bot, &a, &b, &c] {
                 wait_idle(id);
@@ -19321,7 +19472,7 @@ esac"#,
                         }
                         _ => fs::write(&dev_go, "").unwrap(),
                     }
-                    let deadline = Instant::now() + Duration::from_secs(10);
+                    let deadline = Instant::now() + patience(Duration::from_secs(10));
                     while !done_said() {
                         assert!(Instant::now() < deadline, "{case}: done was never said");
                         tick();
@@ -19443,7 +19594,7 @@ while IFS= read -r line; do printf '%s\n' '{{"type":"system","subtype":"init","s
         let home = paths::home_dir();
         let (starts, stdin) = (home.join("starts"), home.join("stdin"));
         let body = format!(
-            r#"{{ printf '%s ' "$$" "$@" | tr '\n' ' '; echo; }} >> '{starts}'
+            r#"{lag}{{ printf '%s ' "$$" "$@" | tr '\n' ' '; echo; }} >> '{starts}'
 prev=; for a; do [ "$prev" = --resume ] && rid=$a; prev=$a; done
 if [ -n "$rid" ] && [ -e '{fails}' ]; then
   rm '{fails}'
@@ -19476,6 +19627,7 @@ handle() {{
 }}
 handle "$line"
 while IFS= read -r line; do handle "$line"; done"#,
+            lag = spawn_lag(),
             starts = starts.display(),
             stdin = stdin.display(),
             fails = home.join("resume-fails").display(),
@@ -20204,7 +20356,7 @@ done
             std::thread::sleep(Duration::from_millis(300));
             send_agent(&bot, "third").unwrap();
             let pid = started_pids(&starts)[0].clone();
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let deadline = Instant::now() + patience(Duration::from_secs(10));
             while assistant_texts(&bot).iter().filter(|t| t.starts_with("answer ")).count() < 2 {
                 assert!(
                     Instant::now() < deadline,
@@ -21325,7 +21477,7 @@ printf '%s\n' '{"type":"system","subtype":"background_tasks_changed","tasks":[]}
                 r#"case "$last" in
 *CI-watch*)
 printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s1"}}' '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"CI 끝나면 머지할게요"}}]}}}}' '{{"type":"system","subtype":"background_tasks_changed","tasks":[{{"task_id":"t1","description":"Watch PR 7"}}]}}' '{{"type":"result","subtype":"success","result":"CI 끝나면 머지할게요"}}'
-sleep 2
+{until}
 printf '%s\n' '{{"type":"system","subtype":"background_tasks_changed","tasks":[]}}' '{{"type":"system","subtype":"init","session_id":"s1"}}' '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"머지했어요"}}]}}}}' '{{"type":"result","subtype":"success","result":"머지했어요"}}'
 ;;
 *)
@@ -21333,7 +21485,8 @@ printf '%s\n---\n' "$last" >> '{log}'
 printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"확인했어요"}}]}}}}' '{{"type":"result","subtype":"success","result":"확인했어요"}}'
 ;;
 esac"#,
-                log = log.display()
+                log = log.display(),
+                until = watch_until_ended()
             );
             fake_bot_running(&lead, &body);
             fake_bot_running(&worker, &body);
@@ -21363,6 +21516,8 @@ esac"#,
                 "the watch did not keep the wait",
                 || watch_of(&worker) == ["Watch PR 7"] && waiting(&lead) == [worker.clone()],
             );
+            // The watch ends when the test says, not after a time it could miss.
+            end_watch();
             eventually(
                 Duration::from_secs(8),
                 "the later reply never came back",

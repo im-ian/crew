@@ -1095,8 +1095,11 @@ mod tests {
             pid = paths::home_dir().join("crew.pid").display().to_string(),
         );
         let child = Command::new("python3").arg("-c").arg(script).spawn().expect("python3");
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !paths::daemon_lock_held() {
+        // The lock is taken first and the pid written just after: a stop that
+        // read the pid in between found none, did not signal it, and the
+        // stand-in held on for its thirty seconds. Ready is both.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !(paths::daemon_lock_held() && paths::read_pid() == Some(child.id())) {
             assert!(Instant::now() < deadline, "the stand-in never took the lock");
             thread::sleep(Duration::from_millis(20));
         }
@@ -1148,7 +1151,8 @@ mod tests {
             let t = Instant::now();
             stop_daemon_within(Duration::from_secs(1)).unwrap();
             assert!(!paths::daemon_lock_held(), "a daemon that ignored SIGTERM is killed");
-            assert!(t.elapsed() < Duration::from_secs(6), "{:?}", t.elapsed());
+            // Killed, not waited out: its thirty seconds are not served.
+            assert!(t.elapsed() < Duration::from_secs(25), "{:?}", t.elapsed());
             let _ = stubborn.wait();
         });
     }
