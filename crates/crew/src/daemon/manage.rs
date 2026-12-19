@@ -3751,8 +3751,6 @@ mod tests {
 
     /// The paths the user takes, over the daemon's socket: the window's (and
     /// the phone's) `set_group_lead` command and `crew group lead`'s request.
-    // Unix only: talks over a Unix socket; the Windows daemon speaks over a named pipe (see the named-pipe tests).
-    #[cfg(unix)]
     #[test]
     fn a_sub_bot_is_made_lead_over_the_socket() {
         paths::testing::with_home("mgsock", || {
@@ -3763,7 +3761,7 @@ mod tests {
             crate::groups::save(&[group("g1", &[&lead, &kid, &kid2], Some(&lead))]).unwrap();
             let rt = tokio::runtime::Runtime::new().unwrap();
             let _guard = rt.enter();
-            let listener = tokio::net::UnixListener::bind(paths::socket_path()).unwrap();
+            let listener = crate::sys::ipc::Listener::bind(paths::socket_path()).unwrap();
             paths::write_daemon_version(env!("CARGO_PKG_VERSION")).unwrap();
             let (stop, _) = tokio::sync::watch::channel(false);
             rt.spawn(async move {

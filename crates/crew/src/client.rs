@@ -1215,6 +1215,7 @@ mod tests {
     use std::io::{BufRead, BufReader, Write};
 
     use super::*;
+    use crate::sys::ipc::testing::{pair, TestConn, TestListener};
     use crate::config::Routine;
 
     #[test]
@@ -1250,15 +1251,13 @@ mod tests {
     /// Run on a worker with a deadline, because the regression this guards is
     /// "blocks forever": asserting inline would hang the suite instead of
     /// failing it.
-    #[cfg(unix)]
     #[test]
     fn a_socket_that_never_answers_gives_up() {
         paths::testing::with_home("rpc", || {
             paths::ensure_home().expect("home");
-            let listener =
-                std::os::unix::net::UnixListener::bind(paths::socket_path()).expect("bind");
+            let listener = TestListener::bind(&paths::socket_path()).expect("bind");
             // Accept and say nothing, holding the connection open.
-            let quiet = thread::spawn(move || listener.accept().map(|(s, _)| s));
+            let quiet = thread::spawn(move || listener.accept());
 
             let (tx, rx) = std::sync::mpsc::channel();
             thread::spawn(move || {
@@ -1280,25 +1279,21 @@ mod tests {
     /// `connect` puts a fifteen-second read deadline on the socket. An unbounded
     /// read must clear it, or the call fails while the person is still looking
     /// at the card.
-    #[cfg(unix)]
     #[test]
     fn an_ask_waits_past_the_socket_deadline() {
         paths::testing::with_home("ask-wait", || {
             paths::ensure_home().expect("home");
-            let listener =
-                std::os::unix::net::UnixListener::bind(paths::socket_path()).expect("bind");
+            let listener = TestListener::bind(&paths::socket_path()).expect("bind");
             let slow = thread::spawn(move || {
-                let (mut stream, _) = listener.accept().expect("accept");
-                let mut line = String::new();
-                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
-                reader.read_line(&mut line).expect("read");
+                let mut stream = listener.accept().expect("accept");
+                stream.read_line().expect("read");
                 thread::sleep(ANSWER_TIMEOUT + Duration::from_millis(300));
                 let answered = Event::Answered {
                     text: "고름".into(),
                 }
                 .to_line()
                 .expect("line");
-                writeln!(stream, "{answered}").expect("write");
+                stream.write_line(&answered).expect("write");
             });
             let ev = rpc_within(
                 Request::Ask {
@@ -1333,7 +1328,6 @@ mod tests {
     /// the wait back first, as "still open", but only for a card the daemon
     /// said it opened. An answer the daemon was writing as it left still
     /// counts, and a daemon that hangs up is a failure.
-    #[cfg(unix)]
     #[test]
     fn an_ask_gives_the_wait_back_before_a_cli_would_cut_it() {
         assert!(ASK_WAIT < Duration::from_secs(10 * 60), "{ASK_WAIT:?}");
@@ -1357,27 +1351,23 @@ mod tests {
         };
         let line = |ev: Event| ev.to_line().expect("line");
         // A daemon that takes the question, then does `then` with the socket.
-        let serve = |listener: &std::os::unix::net::UnixListener,
-                     then: &dyn Fn(&mut std::os::unix::net::UnixStream)| {
-            let (mut stream, _) = listener.accept().expect("accept");
-            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
-            reader.read_line(&mut String::new()).expect("read");
+        let serve = |listener: &TestListener, then: &dyn Fn(&mut TestConn)| {
+            let mut stream = listener.accept().expect("accept");
+            stream.read_line().expect("read");
             then(&mut stream);
         };
         paths::testing::with_home("ask-wait-back", || {
             paths::ensure_home().expect("home");
-            let listener = std::sync::Arc::new(
-                std::os::unix::net::UnixListener::bind(paths::socket_path()).expect("bind"),
-            );
+            let listener = std::sync::Arc::new(TestListener::bind(&paths::socket_path()).expect("bind"));
             let wait = Duration::from_millis(200);
 
             // The card opened and nobody answered: still open.
             let l = listener.clone();
             let daemon = thread::spawn(move || {
                 serve(&l, &|s| {
-                    writeln!(s, "{}", line(Event::Ok)).unwrap();
+                    s.write_line(&line(Event::Ok)).unwrap();
                     // Holds on until `crew ask` says it is leaving.
-                    let _ = BufReader::new(s.try_clone().unwrap()).read_line(&mut String::new());
+                    let _ = s.read_line();
                 })
             });
             let got = ask_within(ask(), wait).expect("not a failure");
@@ -1388,12 +1378,12 @@ mod tests {
             let l = listener.clone();
             let daemon = thread::spawn(move || {
                 serve(&l, &|s| {
-                    writeln!(s, "{}", line(Event::Ok)).unwrap();
-                    let _ = BufReader::new(s.try_clone().unwrap()).read_line(&mut String::new());
+                    s.write_line(&line(Event::Ok)).unwrap();
+                    let _ = s.read_line();
                     let answered = Event::Answered {
                         text: "고름".into(),
                     };
-                    writeln!(s, "{}", line(answered)).unwrap();
+                    s.write_line(&line(answered)).unwrap();
                 })
             });
             let got = ask_within(ask(), wait).expect("answered");
@@ -1435,20 +1425,16 @@ mod tests {
     /// `crew show` put the file in the chat and the daemon said `Ok`, but the
     /// CLI skipped that `Ok` and failed fifteen seconds later; the bot tried
     /// again and the file showed twice.
-    #[cfg(unix)]
     #[test]
     fn crew_show_takes_the_daemons_ok() {
         paths::testing::with_home("show-ok", || {
             paths::ensure_home().expect("home");
-            let listener =
-                std::os::unix::net::UnixListener::bind(paths::socket_path()).expect("bind");
+            let listener = TestListener::bind(&paths::socket_path()).expect("bind");
             let daemon = thread::spawn(move || {
-                let (mut stream, _) = listener.accept().expect("accept");
-                let mut line = String::new();
-                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
-                reader.read_line(&mut line).expect("read");
+                let mut stream = listener.accept().expect("accept");
+                let line = stream.read_line().expect("read");
                 assert!(line.contains("show_file"), "{line}");
-                writeln!(stream, "{}", Event::Ok.to_line().expect("ok")).expect("write");
+                stream.write_line(&Event::Ok.to_line().expect("ok")).expect("write");
                 // Kept open, as the daemon keeps it, until the test is done.
                 stream
             });
@@ -1492,17 +1478,13 @@ mod tests {
         assert!(!answers(&Request::Subscribe, &Event::Ok));
     }
 
-    #[cfg(unix)]
-    fn answer_pong(listener: std::os::unix::net::UnixListener) {
-        let (mut stream, _) = listener.accept().expect("accept");
-        let mut line = String::new();
-        let mut reader = BufReader::new(stream.try_clone().expect("clone"));
-        reader.read_line(&mut line).expect("read");
+    fn answer_pong(listener: TestListener) {
+        let mut stream = listener.accept().expect("accept");
+        stream.read_line().expect("read");
         let pong = Event::Pong.to_line().expect("pong");
-        writeln!(stream, "{pong}").expect("write");
+        stream.write_line(&pong).expect("write");
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_dead_daemon_is_brought_back_for_the_same_ping() {
         paths::testing::with_home("reconn", || {
@@ -1510,8 +1492,7 @@ mod tests {
             let mut started = false;
             let ev = rpc_recovering(Request::Ping, true, || {
                 started = true;
-                let listener =
-                    std::os::unix::net::UnixListener::bind(paths::socket_path()).expect("bind");
+                let listener = TestListener::bind(&paths::socket_path()).expect("bind");
                 thread::spawn(move || answer_pong(listener));
                 Ok(())
             })
@@ -1537,57 +1518,61 @@ mod tests {
     /// the option then. The answer is already in the buffer, so it is the
     /// answer, not a lost connection: a `crew tell` reported as failed is
     /// sent again by the bot.
-    #[cfg(unix)]
     #[test]
     fn an_answer_the_daemon_closed_behind_is_still_read() {
-        let (client, mut daemon) = UnixStream::pair().expect("pair");
-        let pong = Event::Pong.to_line().expect("pong");
-        writeln!(daemon, "{pong}").expect("write");
-        drop(daemon);
-        let deadline = Some(Instant::now() + Duration::from_secs(5));
-        let ev = read_answer(client, &Request::Ping, deadline).expect("the answer");
-        assert!(matches!(ev, Event::Pong), "{ev:?}");
-
-        let (client, daemon) = UnixStream::pair().expect("pair");
-        drop(daemon);
-        let err = read_answer(client, &Request::Ping, deadline).expect_err("nothing came");
-        assert!(connection_lost(&err), "{err:#}");
+        paths::testing::with_home("closed-behind", || {
+            paths::ensure_home().expect("home");
+            let (client, mut daemon) = pair();
+            let pong = Event::Pong.to_line().expect("pong");
+            daemon.write_line(&pong).expect("write");
+            drop(daemon);
+            let deadline = Some(Instant::now() + Duration::from_secs(5));
+            let ev = read_answer(client, &Request::Ping, deadline).expect("the answer");
+            assert!(matches!(ev, Event::Pong), "{ev:?}");
+        });
+        paths::testing::with_home("closed-silent", || {
+            paths::ensure_home().expect("home");
+            let (client, daemon) = pair();
+            drop(daemon);
+            let deadline = Some(Instant::now() + Duration::from_secs(5));
+            let err = read_answer(client, &Request::Ping, deadline).expect_err("nothing came");
+            assert!(connection_lost(&err), "{err:#}");
+        });
     }
 
     /// A bot's request the daemon took to the user on a card: "pending" is
     /// not the answer, and the wait grows from the usual seconds to the
     /// card's, so a slow yes still reaches the command.
-    #[cfg(unix)]
     #[test]
     fn a_request_on_a_card_waits_past_its_usual_time() {
-        let (client, mut daemon) = UnixStream::pair().expect("pair");
         let req = Request::RemoveAgent { id: "kid".into() };
-        let pending = Event::Pending { id: "c1".into(), note: "asked".into() }.to_line().unwrap();
-        writeln!(daemon, "{pending}").unwrap();
-        let writer = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(400));
-            writeln!(daemon, "{}", Event::Ok.to_line().unwrap()).unwrap();
-            daemon
+        paths::testing::with_home("on-a-card", || {
+            paths::ensure_home().expect("home");
+            let (client, mut daemon) = pair();
+            let pending = Event::Pending { id: "c1".into(), note: "asked".into() }.to_line().unwrap();
+            daemon.write_line(&pending).unwrap();
+            let writer = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(400));
+                daemon.write_line(&Event::Ok.to_line().unwrap()).unwrap();
+                daemon
+            });
+            let ev = read_answer(client, &req, Some(Instant::now() + Duration::from_millis(150))).expect("the answer");
+            assert!(matches!(ev, Event::Ok), "{ev:?}");
+            drop(writer.join());
         });
-        let ev = read_answer(client, &req, Some(Instant::now() + Duration::from_millis(150))).expect("the answer");
-        assert!(matches!(ev, Event::Ok), "{ev:?}");
-        drop(writer.join());
         // A plain "pending" is no answer to a request that never had one.
         assert!(!answers(&req, &Event::Pending { id: "c1".into(), note: String::new() }));
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_daemon_that_drops_one_socket_is_not_replaced() {
         paths::testing::with_home("reconn-drop", || {
             paths::ensure_home().expect("home");
-            let listener =
-                std::os::unix::net::UnixListener::bind(paths::socket_path()).expect("bind");
+            let listener = TestListener::bind(&paths::socket_path()).expect("bind");
             thread::spawn(move || {
                 // The failed call, then the liveness probe, then the retry.
                 for _ in 0..2 {
-                    let (stream, _) = listener.accept().expect("accept");
-                    drop(stream);
+                    drop(listener.accept().expect("accept"));
                 }
                 answer_pong(listener);
             });
@@ -1602,14 +1587,12 @@ mod tests {
         });
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_quiet_daemon_is_left_alone() {
         paths::testing::with_home("reconn-quiet", || {
             paths::ensure_home().expect("home");
-            let listener =
-                std::os::unix::net::UnixListener::bind(paths::socket_path()).expect("bind");
-            let quiet = thread::spawn(move || listener.accept().map(|(s, _)| s));
+            let listener = TestListener::bind(&paths::socket_path()).expect("bind");
+            let quiet = thread::spawn(move || listener.accept());
             let mut started = false;
             let err = rpc_recovering(Request::Ping, true, || {
                 started = true;
