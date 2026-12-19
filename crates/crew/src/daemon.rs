@@ -10198,7 +10198,7 @@ fn persist_config(cfg: &AgentConfig) -> anyhow::Result<()> {
 fn check_effort(cmd: &[String], effort: Effort) -> anyhow::Result<()> {
     if let Some(cli) = AgentCli::from_cmd(cmd) {
         if !Effort::of(cli).contains(&effort) {
-            anyhow::bail!("{} does not take --effort {}", cli.as_str(), effort.as_str());
+            anyhow::bail!("{} does not take --effort {}", format!("{cli:?}").to_lowercase(), effort.as_str());
         }
     }
     Ok(())
