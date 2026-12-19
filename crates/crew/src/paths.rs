@@ -420,22 +420,30 @@ pub fn resolve_program(name: &str) -> PathBuf {
     let path = std::env::var("PATH").unwrap_or_default();
     let mut dirs: Vec<PathBuf> = extra;
     dirs.extend(std::env::split_paths(&path));
+    find_program(name, &dirs).unwrap_or_else(|| PathBuf::from(name))
+}
+
+/// The first runnable file called `name` in `dirs`.
+fn find_program(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
     for dir in dirs {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            return candidate;
-        }
         // Windows runs `claude.exe` for `claude`, and an npm CLI is a `.cmd`.
+        // These come before the bare name: npm also writes an extensionless
+        // `sh` shim (`%APPDATA%\npm\codex`) that Windows cannot run
+        // (os error 193).
         if cfg!(windows) && Path::new(name).extension().is_none() {
             for ext in WINDOWS_EXECUTABLES {
                 let candidate = dir.join(format!("{name}{ext}"));
                 if candidate.is_file() {
-                    return candidate;
+                    return Some(candidate);
                 }
             }
         }
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
     }
-    PathBuf::from(name)
+    None
 }
 
 /// The program and leading arguments that run `argv0` for a bot.
@@ -1164,6 +1172,22 @@ mod tests {
         assert!(npm_shim_target("\"%dp0%\\run.py\" %*", Path::new("/n")).is_none());
     }
     use super::*;
+
+    /// npm writes an extensionless `sh` shim next to `codex.cmd`; Windows
+    /// cannot run it (os error 193), so the `.cmd` is the program.
+    #[cfg(windows)]
+    #[test]
+    fn a_bare_name_finds_its_windows_extension_before_an_npm_sh_shim() {
+        let dir = std::env::temp_dir().join(format!("crew-resolve-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("codex"), "#!/bin/sh\n").unwrap();
+        std::fs::write(dir.join("codex.cmd"), "@echo off\r\n").unwrap();
+        std::fs::write(dir.join("only"), "#!/bin/sh\n").unwrap();
+        let dirs = [dir.clone()];
+        assert_eq!(find_program("codex", &dirs), Some(dir.join("codex.cmd")));
+        assert_eq!(find_program("only", &dirs), Some(dir.join("only")), "nothing better is the bare file");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_program_is_the_same_name_with_or_without_windows_extension() {

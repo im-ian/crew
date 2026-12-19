@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::config::{AgentConfig, TurnSession};
-use crate::paths;
+use crate::paths::{self, Canonical};
 use crate::protocol::{AgentStatus, Watch};
 
 mod live;
@@ -207,7 +207,7 @@ pub fn save_session(agent_id: &str, session_id: &str, cwd: &Path) -> anyhow::Res
 /// folder it points at are one folder: grok resolves both before it looks.
 fn session_moved(agent_id: &str, cwd: &Path) -> bool {
     let real = |p: &Path| {
-        fs::canonicalize(p)
+        p.canon()
             .unwrap_or_else(|_| p.to_path_buf())
             .to_string_lossy()
             .into_owned()
@@ -2344,7 +2344,7 @@ fn spawn_and_stream(
 
     let mut child = cmd
         .spawn()
-        .with_context(|| format!("spawn {} ({})", session.id, argv.join(" ")))?;
+        .with_context(|| format!("spawn {} ({})", session.id, argv.first().map_or("", |a| a.as_str())))?;
     crate::caller::note_bot(child.id(), &session.id);
     // After the bot's own job, so this one nests in it.
     if !crate::sys::proc::adopt_group(child.id()) {
@@ -2382,7 +2382,7 @@ fn spawn_and_stream(
     let mut state = ParseState { on_key: key.is_some(), ..ParseState::default() };
     // Grok names a child session folder with `current_dir()`, which resolves
     // symlinks. A spawn that omits `cwd` lives next to the parent session.
-    state.grok_cwd = std::fs::canonicalize(cwd)
+    state.grok_cwd = cwd.canon()
         .unwrap_or_else(|_| cwd.to_path_buf())
         .display()
         .to_string();

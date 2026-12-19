@@ -80,7 +80,7 @@ pub fn spawn(
     let child = pair
         .slave
         .spawn_command(builder)
-        .with_context(|| format!("spawn {} ({})", cfg.id, argv.join(" ")))?;
+        .with_context(|| format!("spawn {} ({})", cfg.id, argv.first().map_or("", |a| a.as_str())))?;
     if let Some(pid) = child.process_id() {
         crate::caller::note_bot(pid, &cfg.id);
         // A terminal bot's stop must reach what its CLI started too.
