@@ -88,7 +88,7 @@ pub fn card_from_asks(asks: &[AskQuestion]) -> anyhow::Result<ChoiceCard> {
     })
 }
 
-fn question_from_cli(ask: &AskQuestion) -> anyhow::Result<ChoiceQuestion> {
+pub(crate) fn question_from_cli(ask: &AskQuestion) -> anyhow::Result<ChoiceQuestion> {
     let question = ask.question.trim();
     if question.is_empty() {
         bail!("ask needs a question");
