@@ -68,7 +68,7 @@ if (add.status !== 0) process.exit(1);
   let port = 'closed';
   try { port = (await (await fetch('http://127.0.0.1:9222/json/version')).text()).slice(0, 200); } catch (e) { port = 'closed: ' + e.message; }
   log('diagnosis: app exited =', exited, '| debug port:', port, '| output:', out.slice(0, 1500) || '(none)');
-  const ps = spawnSync('pwsh', ['-NoProfile', '-Command', "Get-Process | Where-Object { $_.Name -match 'crew|msedge|webview' } | Select-Object Name,Id,SI,MainWindowTitle,Responding | Format-Table -AutoSize | Out-String -Width 200; Get-ChildItem $env:CREW_HOME | Select-Object -ExpandProperty Name; Get-ChildItem \"$env:LOCALAPPDATA\\com.imian.crew\" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name"], { env, encoding: 'utf8' });
+  const ps = spawnSync('pwsh', ['-NoProfile', '-Command', "Get-Process | Where-Object { $_.Name -match 'crew|msedge|webview' } | Select-Object Name,Id,SI,MainWindowTitle,Responding | Format-Table -AutoSize | Out-String -Width 200; Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | Select-Object -First 2 -ExpandProperty CommandLine | ForEach-Object { $_.Substring(0, [Math]::Min(900, $_.Length)) }; Get-ChildItem -Recurse -Filter DevToolsActivePort \"$env:LOCALAPPDATA\\com.imian.crew\" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName; Get-ChildItem \"$env:LOCALAPPDATA\\com.imian.crew\" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name"], { env, encoding: 'utf8' });
   log('diagnosis processes:\n' + ps.stdout + ps.stderr);
   spawnSync('taskkill', ['/F', '/PID', String(app.pid), '/T'], { stdio: 'ignore' });
   await new Promise((r) => setTimeout(r, 2000));
