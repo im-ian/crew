@@ -17844,7 +17844,8 @@ exec sleep 5"#,
     }
 
     /// A terminal bot's stop ended only its CLI: what the CLI had started kept
-    /// running. Windows keeps them in a job (see `adopt_group`).
+    /// running. Windows keeps them in a job (see `adopt_group`). `cmd.exe`
+    /// stands in for the CLI, with `ping` as what it started.
     #[cfg(windows)]
     #[test]
     fn a_stop_ends_what_a_terminal_bots_cli_started() {
@@ -17852,35 +17853,25 @@ exec sleep 5"#,
             paths::write_notifications_enabled(false);
             let bot = test_id("ptygroup");
             let home = paths::home_dir();
-            let (armed, outlived) = (home.join("armed"), home.join("outlived"));
-            let body = format!(
-                "( sleep 3; touch '{}' ) &\ntouch '{}'\nexec sleep 8\n",
-                outlived.display(),
-                armed.display()
-            );
-            let bin = write_fake_cli(&home, "ptybot", &body);
-            let mut cfg = AgentConfig::new(
+            let cfg = AgentConfig::new(
                 bot.clone(),
                 bot.clone(),
-                vec![bin.display().to_string()],
+                vec!["cmd.exe".into(), "/c".into(), "ping -n 60 127.0.0.1 > nul".into()],
                 Some(home.display().to_string()),
             );
-            cfg.headless = false;
-            insert_spawned_agent(cfg).unwrap();
-            let started = Instant::now();
-            while !armed.exists() && started.elapsed() < Duration::from_secs(20) {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            if !armed.exists() {
-                let screen = match agents().lock().unwrap().get(&bot) {
-                    Some(LiveAgent::Pty(s)) => s.inner.lock().unwrap().parser.screen().contents(),
-                    _ => "no pty session".into(),
-                };
-                panic!("the CLI never started; its terminal showed: {screen}");
-            }
-            remove_agent(&bot).unwrap();
-            std::thread::sleep(Duration::from_millis(4500));
-            assert!(!outlived.exists(), "part of the terminal bot's CLI outlived the stop");
+            let session = pty_agent::spawn(&cfg, 80, 24, true, &[]).unwrap();
+            let pid = session.inner.lock().unwrap().child.process_id().unwrap();
+            assert!(crate::sys::proc::group_of(pid).is_some(), "the CLI is in no job");
+            let ping_running = || {
+                let out = std::process::Command::new("tasklist")
+                    .args(["/FI", "IMAGENAME eq PING.EXE", "/NH"])
+                    .output()
+                    .unwrap();
+                String::from_utf8_lossy(&out.stdout).to_uppercase().contains("PING.EXE")
+            };
+            eventually(Duration::from_secs(10), "the CLI never started its child", ping_running);
+            LiveAgent::Pty(session).kill();
+            eventually(Duration::from_secs(10), "what the CLI started outlived the stop", || !ping_running());
         });
     }
 
