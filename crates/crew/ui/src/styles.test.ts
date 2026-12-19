@@ -231,6 +231,17 @@ describe("styles.css", () => {
     expect(phone).not.toMatch(/\.choice-card[^{]*\{[^}]*560px/);
     expect(phone).not.toMatch(/\.choice-stack[^{]*\{[^}]*560px/);
   });
+  it("lets a bot's balloons fill a column of 820px and under, and keeps 72% wider than that", () => {
+    // On a phone a message without a card stopped at 72% of the row, so it
+    // was narrower than the one above it that carried a card.
+    expect(source).toMatch(/^\.channel-msg \{[^}]*max-width:\s*min\(72%,\s*calc\(100% - 42px\)\)/m);
+    const at = source.indexOf("@container (max-width: 820px)");
+    const narrow = source.slice(at, source.indexOf("\n}\n", at));
+    expect(narrow).toMatch(/\.thread \.channel-msg \{\s*max-width:\s*calc\(100% - 42px\);\s*\}/);
+    // The user's own balloons keep their cap.
+    expect(narrow).not.toMatch(/\.row\.me/);
+    expect(source).toMatch(/\.row\.me \.bubble \{\s*max-width:\s*72%/);
+  });
   it("grows a stacked question with the window, up to 720px, and to 80% of a phone", () => {
     // The step scrolls, and its title and close stay put while it does.
     expect(source).toMatch(/\.choice-steps > \.choice-q\s*\{[^}]*max-height:\s*clamp\(360px,\s*60vh,\s*720px\)/);
