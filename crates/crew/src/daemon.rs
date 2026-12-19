@@ -5023,9 +5023,59 @@ fn advance_serial(start: &str) {
 /// What waited on a turn that is over: the tells the bot ran. Each is work it
 /// handed out, so they all start now and none waits on another.
 fn release(jobs: VecDeque<SerialJob>) {
+    // Off the board and not yet a turn or a line in the inbox: on its way.
+    // Counted until each one is through, sent or not.
+    let _on_its_way: Vec<Arriving> = jobs.iter().map(|job| Arriving::new(&job.to)).collect();
+    #[cfg(test)]
+    daemon_tests::slow_release(&jobs);
     for job in jobs {
         run_chain(VecDeque::from([job]));
     }
+}
+
+/// Tells taken off the serial board that have not reached their bot yet, by
+/// the bot they go to. Between a teammate's turn ending and the tell back
+/// starting the asker's turn, the asker is idle, waits on nobody and has an
+/// empty inbox: this is what says its answer is still coming.
+fn arriving() -> &'static Mutex<HashMap<String, usize>> {
+    static ARRIVING: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+    ARRIVING.get_or_init(Default::default)
+}
+
+/// One tell on its way to a bot. Dropped when the delivery is over, however
+/// it went (started, queued, refused, the bot removed, a panic), so the count
+/// never stays up.
+struct Arriving(String);
+
+impl Arriving {
+    fn new(to: &str) -> Self {
+        let mut map = arriving().lock().unwrap_or_else(|e| e.into_inner());
+        *map.entry(to.to_string()).or_default() += 1;
+        Arriving(to.to_string())
+    }
+}
+
+impl Drop for Arriving {
+    fn drop(&mut self) {
+        let mut map = arriving().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = map.get_mut(&self.0) {
+            *n -= 1;
+            if *n == 0 {
+                map.remove(&self.0);
+            }
+        }
+    }
+}
+
+/// A `crew tell` to `id` that has not reached it yet: waiting on the turn of
+/// the bot that ran it, or taken off the board and on its way.
+fn tell_on_its_way(id: &str) -> bool {
+    if arriving().lock().is_ok_and(|map| map.contains_key(id)) {
+        return true;
+    }
+    serial_board()
+        .lock()
+        .is_ok_and(|board| board.queues.values().flatten().any(|job| job.to == id))
 }
 
 /// Deliver the head. The rest rides with that delivery and goes on when its
@@ -5228,8 +5278,11 @@ fn finish_waits(id: &str, waiting_on: &[String]) -> bool {
     let failed = failed_waits_of(id);
     let waits = waiting_on.iter().any(|bot| !failed.contains(bot))
         || tell_deferred(id)
-        // Held, and the answer is queued for this bot's next turn.
-        || held && !inbox_is_empty(id);
+        // Held, and the answer is queued for this bot's next turn, is on its
+        // way there, or is starting it. Said by state, not by how soon the
+        // ticker looks: a slow start (a big chat read in, a slow disk) is
+        // still on its way.
+        || held && (!inbox_is_empty(id) || tell_on_its_way(id) || is_starting(id));
     waits && !turn_failed(id) && !crate::transcript::has_pending_choice(id)
 }
 
@@ -10881,6 +10934,24 @@ fn wake_asker_inner(id: &str) {
 #[cfg(test)]
 mod daemon_tests {
     use super::*;
+
+    /// Bots whose tells are slow to arrive: `release` waits this long first,
+    /// as a slow start would (a big chat read in, a slow disk). Keyed by the
+    /// bot, so tests running meanwhile are not slowed.
+    fn slow_releases() -> &'static Mutex<HashMap<String, Duration>> {
+        static SLOW: OnceLock<Mutex<HashMap<String, Duration>>> = OnceLock::new();
+        SLOW.get_or_init(Default::default)
+    }
+
+    pub(super) fn slow_release(jobs: &VecDeque<SerialJob>) {
+        let wait = {
+            let slow = slow_releases().lock().unwrap_or_else(|e| e.into_inner());
+            jobs.iter().filter_map(|job| slow.get(&job.to).copied()).max()
+        };
+        if let Some(wait) = wait {
+            std::thread::sleep(wait);
+        }
+    }
 
     #[test]
     fn a_tell_summary_is_one_line_and_a_result_clears_it() {
@@ -20015,6 +20086,11 @@ esac"#,
                     match case {
                         "gone" => remove_agent(&dev).unwrap(),
                         "tell-back" => {
+                            // The tell back takes its time to start the
+                            // lead's turn: longer than the ticker's two looks,
+                            // and over before the last look below ends. The
+                            // gap a slow Windows runner left.
+                            slow_releases().lock().unwrap().insert(lead.clone(), Duration::from_millis(600));
                             tell_agent(&dev, &lead, "다 됐어요").unwrap();
                             fs::write(&dev_go, "").unwrap();
                         }
@@ -20032,6 +20108,7 @@ esac"#,
                 (0..12).for_each(|_| tick());
                 assert!(!done_said(), "{case}: done was said twice");
                 assert!(!held_finishes().lock().unwrap().contains(&lead), "{case}");
+                slow_releases().lock().unwrap().remove(&lead);
 
                 fs::write(&dev_go, "").unwrap();
                 fs::write(&dev_again, "").unwrap();
@@ -20041,6 +20118,55 @@ esac"#,
                 }
             });
         }
+    }
+
+    /// An answer on its way holds the asker's finish, and lets go whatever
+    /// happens to it: sent, refused, its bot removed or being removed, or a
+    /// panic on the way. A count left up would hold the finish for good.
+    #[test]
+    fn an_answer_on_its_way_holds_the_finish_and_always_lets_go() {
+        paths::testing::with_home("arriving", || {
+            let [lead, dev] = ["arrlead", "arrdev"].map(test_id);
+            let on_its_way = |id: &str| arriving().lock().unwrap().get(id).copied().unwrap_or(0);
+            held_finishes().lock().unwrap().insert(lead.clone());
+            assert!(!finish_waits(&lead, &[]), "nothing is coming");
+
+            // Waiting on the teammate's turn, then taken off the board.
+            defer_tell(&dev, &lead, &dev, "다 됐어요", None);
+            assert!(finish_waits(&lead, &[]), "a tell waiting on its sender's turn");
+            let jobs = take_followers(&dev);
+            assert_eq!(jobs.len(), 1);
+            {
+                let _on = Arriving::new(&lead);
+                assert!(finish_waits(&lead, &[]), "a tell on its way");
+            }
+            assert_eq!(on_its_way(&lead), 0);
+
+            // The bot it goes to was removed: refused, and the count goes down.
+            fake_bot(&lead, "네");
+            remove_agent(&lead).unwrap();
+            release(jobs);
+            assert_eq!(on_its_way(&lead), 0, "a removed bot");
+
+            // A bot being removed refuses it too.
+            closing().lock().unwrap().insert(lead.clone());
+            defer_tell(&dev, &lead, &dev, "또 됐어요", None);
+            release(take_followers(&dev));
+            closing().lock().unwrap().remove(&lead);
+            assert_eq!(on_its_way(&lead), 0, "a bot being removed");
+
+            // A panic on the way.
+            let lead2 = lead.clone();
+            let panicked = std::panic::catch_unwind(move || {
+                let _on = Arriving::new(&lead2);
+                panic!("on the way");
+            });
+            assert!(panicked.is_err());
+            assert_eq!(on_its_way(&lead), 0, "a panic");
+
+            held_finishes().lock().unwrap().remove(&lead);
+            assert!(!finish_waits(&lead, &[]));
+        });
     }
 
     #[test]
