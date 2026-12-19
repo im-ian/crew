@@ -501,11 +501,7 @@ impl AgentCli {
 
     pub fn from_cmd(cmd: &[String]) -> Option<Self> {
         let bin = cmd.first()?;
-        let name = std::path::Path::new(bin)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(bin);
-        Self::from_key(name).ok()
+        Self::from_key(&crate::paths::program_stem(bin)).ok()
     }
 }
 
@@ -1013,12 +1009,7 @@ impl AgentConfig {
     }
 
     pub fn binary_name(&self) -> String {
-        let raw = self.cmd.first().map(|s| s.as_str()).unwrap_or("");
-        std::path::Path::new(raw)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(raw)
-            .to_ascii_lowercase()
+        crate::paths::program_stem(self.cmd.first().map(|s| s.as_str()).unwrap_or(""))
     }
 
     /// argv to spawn. `fresh_session` strips resume/continue flags so reset
@@ -1237,12 +1228,7 @@ pub fn headless_cmd(flag: bool, cmd: &[String]) -> bool {
         return false;
     }
     let raw = cmd.first().map(String::as_str).unwrap_or("");
-    let program = std::path::Path::new(raw)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or(raw)
-        .to_ascii_lowercase();
-    uses_pty_program(&program)
+    uses_pty_program(&crate::paths::program_stem(raw))
 }
 
 /// CLI conversation to continue. `resume` false means a brand-new session id.
