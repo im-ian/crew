@@ -266,8 +266,13 @@ fn hex(bytes: &[u8]) -> String {
 
 fn others_can_change(path: &Path) -> anyhow::Error {
     anyhow::anyhow!(
-        "{} can be changed by another user of this computer, so Crew does not sign in with it",
-        path.display()
+        "{} can be changed by another user of this computer, so Crew does not sign in with it. {}",
+        path.display(),
+        if cfg!(windows) {
+            "Fix: open its Properties > Security and remove write access from Users and Authenticated Users, or install the tool under your own user folder."
+        } else {
+            "Fix: run chmod go-w on it, or install the tool under your own home folder."
+        }
     )
 }
 

@@ -26,13 +26,14 @@ use std::ffi::c_void;
 use std::io;
 use std::path::Path;
 
-use windows_sys::Win32::Foundation::{LocalFree, ERROR_SUCCESS};
+use windows_sys::Win32::Foundation::{LocalFree, ERROR_INVALID_DATA, ERROR_SUCCESS};
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW,
+    SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    GetAce, GetAclInformation, AclSizeInformation, ACE_HEADER, ACL, ACL_SIZE_INFORMATION,
-    DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, TOKEN_USER,
+    AclSizeInformation, GetAce, GetAclInformation, GetSecurityDescriptorDacl, ACE_HEADER, ACL, ACL_SIZE_INFORMATION,
+    DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, TOKEN_USER,
 };
 
 use super::ipc::windows::{my_user, wide};
@@ -92,6 +93,19 @@ fn sid_text(sid: *mut c_void) -> Option<String> {
 /// Whether `path` (a folder when `is_dir`) can be changed by someone other
 /// than this user and the system. `Err` when its list cannot be read.
 pub fn changeable_by_others(path: &Path, is_dir: bool) -> io::Result<bool> {
+    others_hold(path, is_dir, if is_dir { DIR_CHANGES } else { FILE_CHANGES }, false)
+}
+
+/// Whether anyone other than this user and the system holds any right on
+/// `path`, a read included. `Err` when its list cannot be read.
+pub fn open_to_others(path: &Path, is_dir: bool) -> io::Result<bool> {
+    others_hold(path, is_dir, u32::MAX, true)
+}
+
+/// Whether the list of `path` gives a trustee other than this user and the
+/// system any of `changes` (and not only through an entry for children when
+/// `inherit_only_counts` is off). A foreign owner or no list at all always do.
+fn others_hold(path: &Path, is_dir: bool, changes: u32, inherit_only_counts: bool) -> io::Result<bool> {
     let me = my_user()?;
     // SAFETY: `me` came from `token_user`, so it starts with a `TOKEN_USER`
     // whose SID points into the same buffer.
@@ -140,7 +154,7 @@ pub fn changeable_by_others(path: &Path, is_dir: bool) -> io::Result<bool> {
         if ok == 0 {
             return Err(io::Error::last_os_error());
         }
-        let changes = if is_dir { DIR_CHANGES } else { FILE_CHANGES };
+        let _ = is_dir;
         for i in 0..info.AceCount {
             let mut ace: *mut c_void = std::ptr::null_mut();
             // SAFETY: `i` is below the count, and `ace` points into `dacl`.
@@ -154,7 +168,7 @@ pub fn changeable_by_others(path: &Path, is_dir: bool) -> io::Result<bool> {
                 ACCESS_ALLOWED_OBJECT_ACE_TYPE | ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE => return Ok(true),
                 _ => continue,
             }
-            if header.AceFlags & INHERIT_ONLY_ACE != 0 {
+            if header.AceFlags & INHERIT_ONLY_ACE != 0 && !inherit_only_counts {
                 continue;
             }
             // SAFETY: after the header comes the mask, then the SID, in both
@@ -175,39 +189,44 @@ pub fn changeable_by_others(path: &Path, is_dir: bool) -> io::Result<bool> {
     answer
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::fs;
-    use windows_sys::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, SetNamedSecurityInfoW, SDDL_REVISION_1,
-    };
-    use windows_sys::Win32::Security::{
-        GetSecurityDescriptorDacl, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-    };
-
-    fn my_sid() -> String {
-        let me = my_user().unwrap();
-        sid_text(unsafe { (*(me.as_ptr().cast::<TOKEN_USER>())).User.Sid }).unwrap()
+/// `path` (a folder when `is_dir`) given to this user and the system alone:
+/// a list of its own that no parent's can add to (`PROTECTED`), so what a
+/// folder inherited (`Users`, `Authenticated Users`) is cut off. A folder's
+/// entries are for what is inside too, and the system pushes them down to
+/// what is there. Nothing is done when `path` is already closed, so the usual
+/// profile folder, which only this user, `SYSTEM` and `Administrators`
+/// reach, is not rewritten.
+pub fn make_private(path: &Path, is_dir: bool) -> io::Result<()> {
+    if !open_to_others(path, is_dir)? {
+        return Ok(());
     }
+    let me = my_user()?;
+    // SAFETY: as in `others_hold`.
+    let me = sid_text(unsafe { (*(me.as_ptr().cast::<TOKEN_USER>())).User.Sid }).ok_or_else(io::Error::last_os_error)?;
+    let flags = if is_dir { "OICI" } else { "" };
+    let sddl = wide(format!("D:P(A;{flags};FA;;;{me})(A;{flags};FA;;;SY)"));
+    set_list(path, &sddl)
+}
 
-    /// Give `path` exactly the list `sddl` says (no inheriting).
-    fn set_list(path: &Path, sddl: &str) {
-        let text = wide(sddl);
-        let mut sd: *mut c_void = std::ptr::null_mut();
-        // SAFETY: `text` is NUL-ended; `sd` is `LocalAlloc`ed and freed below.
-        assert_ne!(
-            unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(text.as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()) },
-            0
-        );
-        let mut present = 0;
-        let mut defaulted = 0;
-        let mut dacl: *mut ACL = std::ptr::null_mut();
-        // SAFETY: `sd` was just made; `dacl` points into it.
-        assert_ne!(unsafe { GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) }, 0);
+/// Give `path` exactly the list `sddl` says, with no inheriting.
+fn set_list(path: &Path, sddl: &[u16]) -> io::Result<()> {
+    let mut sd: *mut c_void = std::ptr::null_mut();
+    // SAFETY: `sddl` is NUL-ended; `sd` is `LocalAlloc`ed and freed below.
+    if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut present = 0;
+    let mut defaulted = 0;
+    let mut dacl: *mut ACL = std::ptr::null_mut();
+    // SAFETY: `sd` was just made; `dacl` points into it.
+    let got = unsafe { GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) };
+    let rc = if got == 0 || present == 0 || dacl.is_null() {
+        // Never fall through to a NULL list, which gives everyone everything.
+        ERROR_INVALID_DATA
+    } else {
         let name = wide(path);
         // SAFETY: `name` is NUL-ended, and `dacl` stays valid until `LocalFree`.
-        let rc = unsafe {
+        unsafe {
             SetNamedSecurityInfoW(
                 name.as_ptr() as *mut u16,
                 SE_FILE_OBJECT,
@@ -217,9 +236,28 @@ mod tests {
                 dacl,
                 std::ptr::null_mut(),
             )
-        };
-        unsafe { LocalFree(sd) };
-        assert_eq!(rc, ERROR_SUCCESS, "set the list on {}", path.display());
+        }
+    };
+    // SAFETY: allocated above, freed once.
+    unsafe { LocalFree(sd) };
+    if rc != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(rc as i32));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn my_sid() -> String {
+        let me = my_user().unwrap();
+        sid_text(unsafe { (*(me.as_ptr().cast::<TOKEN_USER>())).User.Sid }).unwrap()
+    }
+
+    fn set_list(path: &Path, sddl: &str) {
+        super::set_list(path, &wide(sddl)).unwrap();
     }
 
     fn scratch(name: &str) -> std::path::PathBuf {
@@ -298,6 +336,40 @@ mod tests {
         assert_eq!(rc, ERROR_SUCCESS);
         assert!(changeable_by_others(&file, false).unwrap());
         assert!(changeable_by_others(&dir.join("not-there"), false).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn making_a_folder_private_closes_it_and_what_is_inside() {
+        let dir = scratch("private");
+        let me = my_sid();
+        let inner = dir.join("key.bin");
+        fs::write(&inner, "x").unwrap();
+        // Open to every signed-in user, and inherited by the file.
+        set_list(&dir, &format!("D:P(A;OICI;FA;;;{me})(A;OICI;FR;;;AU)"));
+        assert!(open_to_others(&dir, true).unwrap());
+        make_private(&dir, true).unwrap();
+        assert!(!open_to_others(&dir, true).unwrap());
+        assert!(!open_to_others(&inner, false).unwrap(), "what was inside follows");
+        // The owner still reads it.
+        assert_eq!(fs::read(&inner).unwrap(), b"x");
+        // Closed already: nothing to do, and no error.
+        make_private(&dir, true).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn making_a_file_private_cuts_off_what_it_inherited() {
+        let dir = scratch("privfile");
+        let me = my_sid();
+        let file = dir.join("tls.key");
+        fs::write(&file, "x").unwrap();
+        set_list(&file, &format!("D:P(A;;FA;;;{me})(A;;FR;;;BU)"));
+        assert!(open_to_others(&file, false).unwrap());
+        make_private(&file, false).unwrap();
+        assert!(!open_to_others(&file, false).unwrap());
+        assert_eq!(fs::read(&file).unwrap(), b"x");
+        assert!(make_private(&dir.join("not-there"), false).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 }
