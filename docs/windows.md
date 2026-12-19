@@ -52,7 +52,7 @@ rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc   # 처음 한 
 - **git·curl 대역:** 셸 스크립트로 만든 가짜 도구. 3단계에서 봇 실행과 함께 풀어요.
 - **git의 줄바꿈·`HOME`:** 워크트리 테스트가 `\r\n`과 `HOME`을 가정해요.
 - **파일 시각 바꾸기:** 테스트 도우미가 파일을 덧붙이기 전용으로 열어 접근이 거부돼요.
-- **stop이 자식까지 끝냄:** 봇 CLI는 띄운 직후 이름 붙은 Job Object(`Local\crew-cli-<pid>`)에 들어가고, stop은 그 Job을 끝내요(`sys::proc::adopt_group`·`stop_group`). kill-on-close는 일부러 안 켰어요: 데몬이 죽어도 봇이 이어지는 맥과 같고, 다음 데몬이 이름으로 Job을 찾아 `reap_orphaned_clis`로 끝내요.
+- **stop이 자식까지 끝냄:** 봇 CLI는 띄운 직후 Job Object에 들어가고(`sys::proc::adopt_group`), stop은 그 Job을 끝내요(`stop_group`). Job은 kill-on-close라 데몬이 끝나면 같이 끝나요. 이름 붙인 Job은 핸들이 닫히면 이름도 사라져서, 죽은 데몬이 남긴 봇을 다음 데몬이 찾을 길이 없기 때문이에요. 맥은 다음 데몬이 `reap_orphaned_clis`로 끝내니 끝나는 때만 달라요.
 
 하나를 고치면 그 테스트의 `ignore`를 지워요.
 
