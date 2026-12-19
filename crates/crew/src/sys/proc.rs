@@ -236,6 +236,12 @@ pub fn stop_group(group: u32, force: bool) {
     if let Some(job) = open_group_job(group) {
         // SAFETY: opened just above, closed once.
         unsafe {
+            {
+                use windows_sys::Win32::System::JobObjects::{JobObjectBasicAccountingInformation, QueryInformationJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION};
+                let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = std::mem::zeroed();
+                let ok = QueryInformationJobObject(job, JobObjectBasicAccountingInformation, &mut info as *mut _ as *mut _, std::mem::size_of_val(&info) as u32, std::ptr::null_mut());
+                eprintln!("[crew-debug] job {group}: ok={ok} active={} total={}", info.ActiveProcesses, info.TotalProcesses);
+            }
             TerminateJobObject(job, 1);
             CloseHandle(job);
         }
