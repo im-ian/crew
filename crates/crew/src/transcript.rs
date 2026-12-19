@@ -1999,6 +1999,7 @@ pub fn push_tool(agent: &str, call_id: Option<&str>, name: &str, detail: &str) -
                 secret_event: None,
                 mention: false,
                 answer: false,
+                sub: None,
             };
         }
         // Unrecognised payload: still show a tool row so the turn isn't silent.
@@ -2019,6 +2020,164 @@ pub fn push_subagent(agent: &str, key: &str, from: &str, text: &str) -> ChatMess
         MessageKind::Received
     };
     push_in_turn(agent, Some(key), from, text, kind)
+}
+
+/// A subagent starting, or ending the way `state` says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SubChange {
+    Start { id: String, kind: String, what: String },
+    End { id: String, state: crate::protocol::SubState, report: Option<String> },
+}
+
+/// What of a report the record keeps: it is shown in a list, and the whole
+/// report is in the note row.
+const SUB_REPORT_KEPT: usize = 4000;
+/// What of it the header's list gets, which is polled.
+const SUB_REPORT_LISTED: usize = 1200;
+
+fn live_subs() -> &'static Mutex<HashMap<String, Vec<crate::protocol::SubAgent>>> {
+    static SUBS: OnceLock<Mutex<HashMap<String, Vec<crate::protocol::SubAgent>>>> = OnceLock::new();
+    SUBS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn clip_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let cut: String = text.chars().take(max).collect();
+    format!("{}…", cut.trim_end())
+}
+
+/// The subagents of `agent`'s CLI that run now and the ones that ended since
+/// its last turn began, for its header.
+pub fn subagents_of(agent: &str) -> Vec<crate::protocol::SubAgent> {
+    live_subs()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(agent).cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|mut sub| {
+            sub.report = sub.report.map(|r| clip_chars(&r, SUB_REPORT_LISTED));
+            sub
+        })
+        .collect()
+}
+
+/// Record how a subagent stands: on the row that handed it its work, so the
+/// thread keeps it, and in the header's list. A call the row of which is not
+/// there (the chat was cleared) is kept in the list alone.
+pub fn track_subagent(agent: &str, change: &SubChange) {
+    use crate::protocol::{SubAgent, SubState};
+    let now = now_ms();
+    let (id, sub) = match change {
+        SubChange::Start { id, kind, what } => (
+            id.as_str(),
+            SubAgent {
+                id: id.clone(),
+                kind: kind.clone(),
+                what: what.trim().to_string(),
+                state: SubState::Running,
+                since: now,
+                until: None,
+                report: None,
+            },
+        ),
+        SubChange::End { id, state, report } => {
+            let known = live_subs()
+                .lock()
+                .ok()
+                .and_then(|map| map.get(agent).and_then(|l| l.iter().find(|s| s.id == *id).cloned()));
+            let mut sub = known.unwrap_or_else(|| {
+                // Its row in the chat is the record when the list lost it,
+                // after a restart.
+                find_last(agent, |m| m.sub.as_ref().filter(|s| s.id == *id).map(|s| (**s).clone()))
+                    .unwrap_or(SubAgent {
+                        id: id.clone(),
+                        kind: String::new(),
+                        what: String::new(),
+                        state: SubState::Running,
+                        since: now,
+                        until: None,
+                        report: None,
+                    })
+            });
+            sub.state = *state;
+            sub.until = Some(now);
+            sub.report = report
+                .as_ref()
+                .map(|r| r.trim())
+                .filter(|r| !r.is_empty())
+                .map(|r| clip_chars(r, SUB_REPORT_KEPT));
+            (id.as_str(), sub)
+        }
+    };
+    if let Ok(mut map) = live_subs().lock() {
+        let list = map.entry(agent.to_string()).or_default();
+        match list.iter_mut().find(|s| s.id == id) {
+            Some(slot) => *slot = sub.clone(),
+            None => list.push(sub.clone()),
+        }
+    }
+    let mut changed = None;
+    store::with_loaded(agent, |chat| {
+        let started_here = chat.tool_ids.get(id).cloned();
+        if let Some(row) = chat.messages.iter_mut().rev().find(|m| {
+            m.sub.as_ref().is_some_and(|s| s.id == id)
+                || (m.kind == Some(MessageKind::Sent) && started_here.as_deref() == Some(m.id.as_str()))
+        }) {
+            row.sub = Some(Box::new(sub.clone()));
+            changed = Some(row.clone());
+        }
+        if changed.is_some() {
+            persist(agent, chat);
+        }
+    });
+    if let Some(row) = changed {
+        emit(agent, row);
+    }
+    crate::daemon::emit_agent_frame(agent);
+}
+
+/// The CLI is gone, and what it still ran with it: those subagents ended
+/// without a word, and the list is emptied.
+pub fn end_subagents(agent: &str) {
+    let running: Vec<String> = live_subs()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(agent).cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|s| !s.state.ended())
+        .map(|s| s.id)
+        .collect();
+    for id in running {
+        track_subagent(
+            agent,
+            &SubChange::End { id, state: crate::protocol::SubState::Stopped, report: None },
+        );
+    }
+    let had = live_subs()
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(agent))
+        .is_some_and(|l| !l.is_empty());
+    if had {
+        crate::daemon::emit_agent_frame(agent);
+    }
+}
+
+/// A new turn starts: what ended in the last one leaves the list, and what
+/// still runs stays.
+fn forget_ended_subagents(agent: &str) {
+    if let Ok(mut map) = live_subs().lock() {
+        if let Some(list) = map.get_mut(agent) {
+            list.retain(|s| !s.state.ended());
+            if list.is_empty() {
+                map.remove(agent);
+            }
+        }
+    }
 }
 
 /// How the turn went, not what was said: a tool call, a subagent note, a
@@ -2098,6 +2257,7 @@ fn push_in_turn(
         secret_event: None,
         mention: false,
         answer: false,
+        sub: None,
     };
     let kept = store::with_loaded(agent, |chat| {
         let call_id = call_id.filter(|id| !id.is_empty());
@@ -2301,6 +2461,7 @@ fn pin_ask_tool(agent: &str, call_id: Option<&str>) {
             secret_event: None,
             mention: false,
             answer: false,
+            sub: None,
         };
         chat.messages.push(m.clone());
         chat.pending_idx = Some(chat.messages.len() - 1);
@@ -2397,6 +2558,7 @@ pub fn attach_choice(agent: &str, call_id: Option<&str>, mut card: ChoiceCard) -
                 secret_event: None,
                 mention: false,
                 answer: false,
+                sub: None,
             };
             chat.messages.push(m.clone());
             if let Some(id) = call_id {
@@ -2469,6 +2631,7 @@ pub fn attach_secret(agent: &str, mut card: crate::protocol::SecretCard) -> Chat
                 secret_event: None,
                 mention: false,
                 answer: false,
+                sub: None,
             };
             chat.messages.push(m.clone());
             m
@@ -2842,6 +3005,7 @@ fn new_row(
         secret_event: None,
         mention: false,
         answer: false,
+        sub: None,
     }
 }
 
@@ -2964,6 +3128,7 @@ pub fn cancel_expect(agent: &str) {
 }
 
 pub fn begin_turn(agent: &str) -> u64 {
+    forget_ended_subagents(agent);
     store::with_loaded(agent, |chat| {
         chat.turn_gen = chat.turn_gen.wrapping_add(1);
         chat.tool_ids.clear();
@@ -3134,6 +3299,7 @@ pub fn set_pending_assistant(agent: &str, text: &str) {
                 secret_event: None,
                 mention: false,
                 answer: false,
+                sub: None,
             };
             chat.messages.push(m);
             chat.pending_idx = Some(chat.messages.len() - 1);
@@ -3208,6 +3374,7 @@ pub fn on_pty_bytes(agent: &str, bytes: &[u8]) {
                 secret_event: None,
                 mention: false,
                 answer: false,
+                sub: None,
             };
             chat.messages.push(m);
             chat.pending_idx = Some(chat.messages.len() - 1);
@@ -8592,6 +8759,7 @@ mod tests {
             secret_event: None,
             mention: false,
             answer: false,
+            sub: None,
         };
         let msgs = vec![
             row(
@@ -8765,6 +8933,69 @@ mod tests {
                 .count(),
             3
         );
+        drop_agent(&agent);
+    }
+
+    fn sub_agent_id(tag: &str) -> String {
+        format!(
+            "{tag}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        )
+    }
+
+    /// The row that hands a subagent its work keeps how it stood, and the
+    /// header's list follows it until the next turn begins.
+    #[test]
+    fn a_subagents_row_keeps_how_it_ended() {
+        use crate::protocol::SubState;
+        let agent = sub_agent_id("subrec");
+        drop_agent(&agent);
+        begin_turn(&agent);
+        push_subagent(&agent, "t1", "to:sub:t1:Explore", "find it");
+        track_subagent(&agent, &SubChange::Start { id: "t1".into(), kind: "Explore".into(), what: "Find it".into() });
+        push_subagent(&agent, "t2", "to:sub:t2:general-purpose", "do it");
+        track_subagent(&agent, &SubChange::Start { id: "t2".into(), kind: "general-purpose".into(), what: String::new() });
+        let live = subagents_of(&agent);
+        assert_eq!(live.len(), 2);
+        assert!(live.iter().all(|s| s.state == SubState::Running));
+        track_subagent(&agent, &SubChange::End { id: "t1".into(), state: SubState::Done, report: Some("It is here.".into()) });
+        let rows = messages(&agent);
+        let first = rows[0].sub.as_ref().expect("the record is on its row");
+        assert_eq!((first.kind.as_str(), first.what.as_str(), first.state), ("Explore", "Find it", SubState::Done));
+        assert_eq!(first.report.as_deref(), Some("It is here."));
+        assert!(first.until.is_some_and(|u| u >= first.since));
+        assert_eq!(rows[1].sub.as_ref().map(|s| s.state), Some(SubState::Running));
+        // The CLI went away with one still running: it is stopped, not running.
+        end_subagents(&agent);
+        assert!(subagents_of(&agent).is_empty());
+        let rows = messages(&agent);
+        assert_eq!(rows[1].sub.as_ref().map(|s| s.state), Some(SubState::Stopped));
+        assert_eq!(rows[0].sub.as_ref().map(|s| s.state), Some(SubState::Done));
+        drop_agent(&agent);
+    }
+
+    /// A failed one is on the list too, and the next turn drops what ended.
+    #[test]
+    fn a_new_turn_drops_the_subagents_that_ended() {
+        use crate::protocol::SubState;
+        let agent = sub_agent_id("subturn");
+        drop_agent(&agent);
+        begin_turn(&agent);
+        for id in ["a", "b"] {
+            push_subagent(&agent, id, &format!("to:sub:{id}:Explore"), "go");
+            track_subagent(&agent, &SubChange::Start { id: id.into(), kind: "Explore".into(), what: String::new() });
+        }
+        track_subagent(&agent, &SubChange::End { id: "a".into(), state: SubState::Failed, report: None });
+        let list = subagents_of(&agent);
+        assert_eq!(list.iter().find(|s| s.id == "a").map(|s| s.state), Some(SubState::Failed));
+        begin_turn(&agent);
+        let list = subagents_of(&agent);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, "b", "what still runs stays");
+        end_subagents(&agent);
         drop_agent(&agent);
     }
 
@@ -9515,6 +9746,7 @@ Severity must be one of: bug.";
             secret_event: None,
             mention: false,
             answer: false,
+            sub: None,
         };
         let line = serde_json::to_string(&msg).unwrap();
         assert!(!line.contains("queued"), "{line}");

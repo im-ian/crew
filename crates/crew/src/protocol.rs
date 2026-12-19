@@ -1006,6 +1006,11 @@ pub struct AgentInfo {
     /// as a CI watch. A message waits for it instead of stopping it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub watch: Vec<Watch>,
+    /// The subagents of this bot's CLI: the ones running and the ones that
+    /// ended since the bot last started on its own, so the header can list
+    /// them while any is still running.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subagents: Vec<SubAgent>,
     /// The folder the bot's CLI runs in: its own worktree when worktrees are
     /// on, so not `cwd` then. A path the bot writes is read from here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1659,6 +1664,52 @@ pub struct ChatMessage {
     /// the answer, so the thread does not show this line too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub answer: bool,
+    /// On the row that hands a subagent its work: which one, what it was asked
+    /// for, how it went and how long it took. The thread draws its line of
+    /// subagents from these rows, so the record stays after the work ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub: Option<Box<SubAgent>>,
+}
+
+/// How a subagent the bot started stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubState {
+    #[default]
+    Running,
+    Done,
+    Failed,
+    /// Stopped before it finished, or lost when its CLI went away.
+    Stopped,
+}
+
+impl SubState {
+    pub fn ended(self) -> bool {
+        self != SubState::Running
+    }
+}
+
+/// One subagent a bot's CLI started on its own: Claude's `Agent` tool, grok's
+/// `spawn_subagent`. It is no roster bot and has no chat.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubAgent {
+    /// The call that started it.
+    pub id: String,
+    /// Its type, such as `Explore` or `general-purpose`.
+    pub kind: String,
+    /// What it was asked to do, in the call's own short description. Empty when
+    /// the call gave none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub what: String,
+    pub state: SubState,
+    /// When it started, in ms since the epoch.
+    pub since: u64,
+    /// When it ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<u64>,
+    /// What it handed back, when it handed back words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2297,6 +2348,7 @@ mod tests {
             secret_event: None,
             mention: false,
             answer: false,
+            sub: None,
         };
         let rows = vec![
             row("r1", Role::User, "안녕"),
@@ -2762,6 +2814,7 @@ mod tests {
             secret_event: None,
             mention: false,
             answer: false,
+            sub: None,
         };
         let line = serde_json::to_string(&msg).unwrap();
         assert!(line.contains("\"role\":\"user\""));

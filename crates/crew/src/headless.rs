@@ -2456,12 +2456,7 @@ fn spawn_and_stream(
                     Ok(v) => {
                         note_claude_background(&v, &mut state);
                         for note in claude_subagent_notes(&v, &mut state) {
-                            crate::transcript::push_subagent(
-                                &session.id,
-                                &note.key,
-                                &note.from,
-                                &note.text,
-                            );
+                            push_subagent_note(&session.id, &note);
                         }
                         show_watch(session, generation, watch_list(&state));
                         release_sealed_if_idle(session, generation, &state);
@@ -2549,6 +2544,7 @@ fn spawn_and_stream(
         .unwrap_or_default();
     // The CLI is gone, and what it ran with it.
     show_watch(session, generation, Vec::new());
+    crate::transcript::end_subagents(&session.id);
 
     if cli == CliKind::Grok {
         settle_grok_reply(session, &mut state);
@@ -2640,12 +2636,7 @@ fn stream_line(
                     crate::usage::note_claude_event(&v);
                 }
                 for note in claude_subagent_notes(&v, state) {
-                    crate::transcript::push_subagent(
-                        &session.id,
-                        &note.key,
-                        &note.from,
-                        &note.text,
-                    );
+                    push_subagent_note(&session.id, &note);
                 }
             }
             turn_end = is_turn_end(cli, &v);
@@ -2987,7 +2978,7 @@ fn note_sealed_grok_child(session: &HeadlessSession, state: &mut ParseState, lin
     // reply stays working until the process exits.
     note_grok_background(&v, state);
     for note in grok_subagent_notes(&v, state) {
-        crate::transcript::push_subagent(&session.id, &note.key, &note.from, &note.text);
+        push_subagent_note(&session.id, &note);
     }
     note_subagent_call(&v, state);
     state.parent_release = None;
@@ -3019,7 +3010,7 @@ fn apply_grok_stdout(session: &HeadlessSession, state: &mut ParseState, line: &s
             );
         }
         for note in grok_subagent_notes(&v, state) {
-            crate::transcript::push_subagent(&session.id, &note.key, &note.from, &note.text);
+            push_subagent_note(&session.id, &note);
         }
         remember_grok_tool_owner(&v, state);
     }
@@ -3635,6 +3626,33 @@ fn spawn_label(event: &Value) -> String {
     }
 }
 
+/// A grok subagent's type, when the call names one.
+fn spawn_kind(event: &Value) -> String {
+    let named = raw_input(event).and_then(|v| {
+        ["subagent_type", "agent_type", "type"]
+            .iter()
+            .find_map(|k| v.get(*k).and_then(Value::as_str))
+    });
+    named
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("general-purpose")
+        .to_string()
+}
+
+/// What the spawn asks for, in its own short description.
+fn spawn_what(event: &Value) -> String {
+    raw_input(event)
+        .and_then(|v| v.get("description"))
+        .and_then(Value::as_str)
+        .and_then(|d| d.lines().next())
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(160)
+        .collect()
+}
+
 fn spawn_prompt(event: &Value) -> Option<String> {
     let prompt = raw_input(event)?.get("prompt")?.as_str()?.trim();
     if prompt.is_empty() {
@@ -3740,6 +3758,7 @@ fn push_child_text(state: &mut ParseState, call_id: &str, text: &str) -> Option<
         key: format!("{call_id}/report"),
         from: child.peer.clone(),
         text: child.report.clone(),
+        track: None,
     })
 }
 
@@ -3791,6 +3810,7 @@ fn push_child_token(state: &mut ParseState, call_id: &str, token: &str) -> Optio
         key: format!("{call_id}/report"),
         from: child.peer.clone(),
         text: child.report.clone(),
+        track: None,
     })
 }
 
@@ -3905,6 +3925,7 @@ fn backfill_child(state: &mut ParseState, call_id: &str, sid: &str) -> Option<Su
         key: format!("{call_id}/report"),
         from: child.peer.clone(),
         text: child.report.clone(),
+        track: None,
     })
 }
 
@@ -4002,6 +4023,7 @@ fn finish_grok_child(state: &mut ParseState, event: &Value, notes: &mut Vec<Suba
                 notes.push(note);
             }
             settle_child_call(state, &unbound[0]);
+            notes.push(grok_end_note(state, &unbound[0]));
         }
         return;
     };
@@ -4028,6 +4050,26 @@ fn finish_grok_child(state: &mut ParseState, event: &Value, notes: &mut Vec<Suba
         notes.push(note);
     }
     settle_child_call(state, &call);
+    notes.push(grok_end_note(state, &call));
+}
+
+/// A grok subagent finished: how it went, for its row and the header's list.
+fn grok_end_note(state: &ParseState, call: &str) -> SubagentNote {
+    let report = state
+        .grok_children
+        .get(call)
+        .map(|child| child.report.clone())
+        .filter(|r| !r.trim().is_empty());
+    SubagentNote {
+        key: format!("{call}/end"),
+        from: String::new(),
+        text: String::new(),
+        track: Some(crate::transcript::SubChange::End {
+            id: call.to_string(),
+            state: crate::protocol::SubState::Done,
+            report,
+        }),
+    }
 }
 
 fn settle_child_call(state: &mut ParseState, call: &str) {
@@ -4256,13 +4298,17 @@ fn grok_subagent_notes(v: &Value, state: &mut ParseState) -> Vec<SubagentNote> {
                 let id = id.to_string();
                 let label = spawn_label(event);
                 let peer = format!("sub:{id}:{label}");
-                if let Some(prompt) = spawn_prompt(event) {
-                    notes.push(SubagentNote {
-                        key: id.clone(),
-                        from: format!("to:{peer}"),
-                        text: prompt,
-                    });
-                }
+                let start = crate::transcript::SubChange::Start {
+                    id: id.clone(),
+                    kind: spawn_kind(event),
+                    what: spawn_what(event),
+                };
+                notes.push(SubagentNote {
+                    key: id.clone(),
+                    from: format!("to:{peer}"),
+                    text: spawn_prompt(event).unwrap_or_default(),
+                    track: Some(start),
+                });
                 let spawned = spawn_cwd(event);
                 let cwd = if spawned.is_empty() {
                     state.grok_cwd.clone()
@@ -4351,11 +4397,24 @@ fn is_subagent_call(v: &Value, name: &str) -> bool {
 }
 
 #[derive(Debug, PartialEq)]
-struct SubagentNote {
+pub(crate) struct SubagentNote {
     /// Keeps one row per note: a later report for a call replaces the first.
-    key: String,
-    from: String,
-    text: String,
+    pub(crate) key: String,
+    pub(crate) from: String,
+    pub(crate) text: String,
+    /// How the subagent stands after this note, for its row and the header.
+    pub(crate) track: Option<crate::transcript::SubChange>,
+}
+
+/// Put a note in the chat and keep the subagent's record. A note with no words
+/// only changes the record.
+pub(crate) fn push_subagent_note(agent: &str, note: &SubagentNote) {
+    if !note.text.is_empty() || note.track.is_none() {
+        crate::transcript::push_subagent(agent, &note.key, &note.from, &note.text);
+    }
+    if let Some(change) = &note.track {
+        crate::transcript::track_subagent(agent, change);
+    }
 }
 
 /// A Claude subagent as a note exchange, like a teammate's: the prompt the bot
@@ -4384,10 +4443,24 @@ fn claude_subagent_notes(v: &Value, state: &mut ParseState) -> Vec<SubagentNote>
                     .filter(|s| !s.is_empty())
                     .unwrap_or("general-purpose");
                 let peer = format!("sub:{id}:{kind}");
+                let what = block
+                    .pointer("/input/description")
+                    .and_then(Value::as_str)
+                    .and_then(|d| d.lines().next())
+                    .unwrap_or("")
+                    .trim()
+                    .chars()
+                    .take(160)
+                    .collect();
                 out.push(SubagentNote {
                     key: id.to_string(),
                     from: format!("to:{peer}"),
                     text: prompt.to_string(),
+                    track: Some(crate::transcript::SubChange::Start {
+                        id: id.to_string(),
+                        kind: kind.to_string(),
+                        what,
+                    }),
                 });
                 state.claude_subagents.insert(id.to_string(), peer);
                 state.claude_waiting.insert(id.to_string());
@@ -4399,24 +4472,48 @@ fn claude_subagent_notes(v: &Value, state: &mut ParseState) -> Vec<SubagentNote>
             let Some(id) = v.get("tool_use_id").and_then(Value::as_str) else {
                 return out;
             };
-            let done = matches!(
-                v.get("status").and_then(Value::as_str).unwrap_or(""),
-                "completed" | "failed" | "cancelled" | "canceled" | "stopped" | "error"
-            );
-            if done {
+            let status = v.get("status").and_then(Value::as_str).unwrap_or("");
+            let ended = subagent_end(status);
+            if ended.is_some() {
                 state.claude_waiting.remove(id);
             }
-            if let (Some(peer), Some(text)) = (state.claude_subagents.get(id), subagent_report(v)) {
-                out.push(SubagentNote {
+            let report = subagent_report(v);
+            let track = ended.map(|state| crate::transcript::SubChange::End {
+                id: id.to_string(),
+                state,
+                report: report.clone(),
+            });
+            match (state.claude_subagents.get(id), report) {
+                (Some(peer), Some(text)) => out.push(SubagentNote {
                     key: format!("{id}/report"),
                     from: peer.clone(),
                     text,
-                });
+                    track,
+                }),
+                // Failed or stopped: no report, but how it went is kept.
+                (Some(_), None) if track.is_some() => out.push(SubagentNote {
+                    key: format!("{id}/report"),
+                    from: String::new(),
+                    text: String::new(),
+                    track,
+                }),
+                _ => {}
             }
         }
         _ => {}
     }
     out
+}
+
+/// How a task notification's status ends a subagent. None while it runs.
+fn subagent_end(status: &str) -> Option<crate::protocol::SubState> {
+    use crate::protocol::SubState;
+    match status {
+        "completed" => Some(SubState::Done),
+        "failed" | "error" => Some(SubState::Failed),
+        "cancelled" | "canceled" | "stopped" | "killed" => Some(SubState::Stopped),
+        _ => None,
+    }
 }
 
 /// What a finished subagent handed back. Failed or stopped, `summary` is not a
@@ -5155,7 +5252,7 @@ mod tests {
     fn a_grok_subagent_opens_a_side_chat() {
         fn take(st: &mut ParseState, line: &str) -> Vec<SubagentNote> {
             let v: Value = serde_json::from_str(line).unwrap();
-            grok_subagent_notes(&v, st)
+            plain(grok_subagent_notes(&v, st))
         }
         let mut st = ParseState::default();
         let earlier = r#"{"method":"session/update","params":{"sessionId":"parent-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"PR을 올렸습니다."}}}}"#;
@@ -5241,7 +5338,7 @@ mod tests {
 
         fn take(st: &mut ParseState, line: &str) -> Vec<SubagentNote> {
             let v: Value = serde_json::from_str(line).unwrap();
-            grok_subagent_notes(&v, st)
+            plain(grok_subagent_notes(&v, st))
         }
         let mut st = ParseState::default();
         st.grok_sessions_root = root.clone();
@@ -5277,7 +5374,7 @@ mod tests {
 
         fn take(st: &mut ParseState, line: &str) -> Vec<SubagentNote> {
             let v: Value = serde_json::from_str(line).unwrap();
-            grok_subagent_notes(&v, st)
+            plain(grok_subagent_notes(&v, st))
         }
         let mut st = ParseState::default();
         st.grok_sessions_root = root.clone();
@@ -6033,11 +6130,25 @@ mod tests {
         });
     }
 
+    /// The notes that carry words, without how their subagent stands: the
+    /// record is asserted on its own below.
+    fn plain(notes: Vec<SubagentNote>) -> Vec<SubagentNote> {
+        notes
+            .into_iter()
+            .filter(|n| !n.text.is_empty())
+            .map(|mut n| {
+                n.track = None;
+                n
+            })
+            .collect()
+    }
+
     fn note(key: &str, from: &str, text: &str) -> SubagentNote {
         SubagentNote {
             key: key.into(),
             from: from.into(),
             text: text.into(),
+            track: None,
         }
     }
 
@@ -6046,7 +6157,7 @@ mod tests {
         let mut st = ParseState::default();
         let mut notes = |line: &str| {
             let v: Value = serde_json::from_str(line).unwrap();
-            claude_subagent_notes(&v, &mut st)
+            plain(claude_subagent_notes(&v, &mut st))
         };
         let start: Value = serde_json::from_str(
             r#"{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","id":"toolu_1","name":"Agent","input":{}}},"parent_tool_use_id":null}"#,
@@ -6108,6 +6219,73 @@ mod tests {
     }
 
     #[test]
+    fn a_subagent_is_recorded_from_its_call_to_how_it_ended() {
+        use crate::protocol::SubState;
+        use crate::transcript::SubChange;
+        let mut st = ParseState::default();
+        let mut tracks = |line: &str| -> Vec<SubChange> {
+            let v: Value = serde_json::from_str(line).unwrap();
+            claude_subagent_notes(&v, &mut st)
+                .into_iter()
+                .filter_map(|n| n.track)
+                .collect()
+        };
+        assert_eq!(
+            tracks(
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Agent","input":{"description":"Find the parser\nsecond line","subagent_type":"Explore","prompt":"Where?"}}]}}"#
+            ),
+            [SubChange::Start { id: "t1".into(), kind: "Explore".into(), what: "Find the parser".into() }]
+        );
+        assert_eq!(
+            tracks(
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Task","input":{"prompt":"Say hi"}}]}}"#
+            ),
+            [SubChange::Start { id: "t2".into(), kind: "general-purpose".into(), what: String::new() }]
+        );
+        assert_eq!(
+            tracks(r#"{"type":"system","subtype":"task_notification","tool_use_id":"t1","status":"completed","summary":"It is here."}"#),
+            [SubChange::End { id: "t1".into(), state: SubState::Done, report: Some("It is here.".into()) }]
+        );
+        // Failed and stopped are kept, with no report to show.
+        assert_eq!(
+            tracks(r#"{"type":"system","subtype":"task_notification","tool_use_id":"t2","status":"failed","summary":"API error"}"#),
+            [SubChange::End { id: "t2".into(), state: SubState::Failed, report: None }]
+        );
+        let mut st = ParseState::default();
+        let mut stopped = |line: &str| -> Vec<SubChange> {
+            let v: Value = serde_json::from_str(line).unwrap();
+            claude_subagent_notes(&v, &mut st).into_iter().filter_map(|n| n.track).collect()
+        };
+        stopped(r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t3","name":"Agent","input":{"prompt":"x"}}]}}"#);
+        assert_eq!(
+            stopped(r#"{"type":"system","subtype":"task_notification","tool_use_id":"t3","status":"stopped"}"#),
+            [SubChange::End { id: "t3".into(), state: SubState::Stopped, report: None }]
+        );
+        // A background shell is no subagent.
+        assert!(stopped(r#"{"type":"system","subtype":"task_notification","tool_use_id":"sh","status":"failed"}"#).is_empty());
+    }
+
+    #[test]
+    fn a_grok_subagent_is_recorded_from_its_spawn_to_its_end() {
+        use crate::protocol::SubState;
+        use crate::transcript::SubChange;
+        let mut st = ParseState::default();
+        let take = |st: &mut ParseState, line: &str| -> Vec<SubChange> {
+            let v: Value = serde_json::from_str(line).unwrap();
+            grok_subagent_notes(&v, st).into_iter().filter_map(|n| n.track).collect()
+        };
+        assert_eq!(
+            take(&mut st, r#"{"method":"session/update","params":{"sessionId":"parent-1","update":{"sessionUpdate":"tool_call","toolCallId":"call-1","title":"spawn_subagent","rawInput":{"description":"Check the diff","prompt":"Review.","subagent_type":"reviewer"}}}}"#),
+            [SubChange::Start { id: "call-1".into(), kind: "reviewer".into(), what: "Check the diff".into() }]
+        );
+        let ended = take(&mut st, r#"{"method":"session/update","params":{"sessionId":"parent-1","update":{"sessionUpdate":"subagent_finished","child_session_id":"child-1","subagent_id":"child-1","status":"completed","output":"All good."}}}"#);
+        assert_eq!(
+            ended,
+            [SubChange::End { id: "call-1".into(), state: SubState::Done, report: Some("All good.".into()) }]
+        );
+    }
+
+    #[test]
     fn a_running_subagent_keeps_the_turn_busy() {
         let mut st = ParseState::default();
         assert!(!turn_still_busy(&st));
@@ -6158,7 +6336,7 @@ mod tests {
             r#"{"type":"system","subtype":"task_notification","tool_use_id":"toolu_3","status":"failed","summary":"API error"}"#,
         )
         .unwrap();
-        assert!(claude_subagent_notes(&failed, &mut st).is_empty());
+        assert!(plain(claude_subagent_notes(&failed, &mut st)).is_empty());
         assert!(!turn_still_busy(&st));
     }
 

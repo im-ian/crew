@@ -8302,6 +8302,7 @@ fn list_agents() -> Vec<AgentInfo> {
                 remote: None,
                 remote_online: false,
                 watch: s.watch(),
+                subagents: crate::transcript::subagents_of(s.id()),
                 work_dir: Some(s.cwd().display().to_string()),
                 waiting_on: Vec::new(),
                 waiting_failed: Vec::new(),
@@ -11835,6 +11836,7 @@ mod daemon_tests {
             secret_event: None,
             mention: false,
             answer: false,
+            sub: None,
         }
     }
 

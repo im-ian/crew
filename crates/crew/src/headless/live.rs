@@ -2200,7 +2200,7 @@ fn route(session: &Arc<HeadlessSession>, serial: u64, proto: Proto, line: String
     }
     if let Some(generation) = release_at {
         for note in claude_notes.drain(..) {
-            crate::transcript::push_subagent(&session.id, &note.key, &note.from, &note.text);
+            crate::headless::push_subagent_note(&session.id, &note);
         }
         let state = session.inner.lock().ok().and_then(|mut inner| {
             inner
@@ -2404,6 +2404,8 @@ fn exited(session: &HeadlessSession, serial: u64, stderr: Option<JoinHandle<Stri
             None
         }
     });
+    // What it started as a subagent went with it.
+    crate::transcript::end_subagents(&session.id);
     let Some(mut live) = live else {
         return;
     };
@@ -2713,6 +2715,7 @@ fn take_and_kill(session: &HeadlessSession, serial: Option<u64>) {
     // Outside the lock: the CLI gets a moment to close.
     if let Some(mut live) = live {
         kill_all(&mut live.child);
+        crate::transcript::end_subagents(&session.id);
     }
 }
 
