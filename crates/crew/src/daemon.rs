@@ -167,6 +167,12 @@ impl LiveAgent {
         match self {
             Self::Pty(s) => {
                 if let Ok(mut inner) = s.inner.lock() {
+                    // On Windows the job holds what the CLI started; on Unix
+                    // the pty's session already ends with the CLI.
+                    #[cfg(windows)]
+                    if let Some(pid) = inner.child.process_id() {
+                        crate::sys::proc::stop_group(pid, true);
+                    }
                     let _ = inner.child.kill();
                     let _ = inner.child.wait();
                 }
@@ -17834,6 +17840,34 @@ exec sleep 5"#,
             assert!(!outlived.exists(), "part of the CLI outlived the stop");
             wait_idle(&bot);
             remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// A terminal bot's stop ended only its CLI: what the CLI had started kept
+    /// running. Windows keeps them in a job (see `adopt_group`). `cmd.exe`
+    /// stands in for the CLI.
+    #[cfg(windows)]
+    #[test]
+    fn a_stop_ends_what_a_terminal_bots_cli_started() {
+        paths::testing::with_home("stop-pty-group", || {
+            paths::write_notifications_enabled(false);
+            let bot = test_id("ptygroup");
+            let home = paths::home_dir();
+            let cfg = AgentConfig::new(
+                bot.clone(),
+                bot.clone(),
+                vec!["cmd.exe".into(), "/c".into(), "ping -n 60 127.0.0.1 > nul".into()],
+                Some(home.display().to_string()),
+            );
+            let session = pty_agent::spawn(&cfg, 80, 24, true, &[]).unwrap();
+            let pid = session.inner.lock().unwrap().child.process_id().unwrap();
+            assert!(crate::sys::proc::group_of(pid).is_some(), "the CLI is in no job");
+            // What the job ends is covered by `a_stop_ends_the_whole_cli`.
+            LiveAgent::Pty(session.clone()).kill();
+            assert!(
+                session.inner.lock().unwrap().child.try_wait().unwrap().is_some(),
+                "the CLI outlived the stop"
+            );
         });
     }
 
