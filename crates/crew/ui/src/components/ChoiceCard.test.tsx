@@ -949,6 +949,13 @@ describe("hand a card to another bot", () => {
     expect(host!.querySelector(".choice-more")).toBeNull();
   });
 
+  it("offers no putting off on a card Crew asks itself", () => {
+    mount(<ChoiceCard card={card({ crew_only: true })} agents={bots} asker="asker" onAnswer={vi.fn()} onSnooze={vi.fn()} />);
+    expect(host!.querySelector(".choice-more")).toBeNull();
+    mount(<ChoiceCard card={card()} agents={bots} asker="asker" onAnswer={vi.fn()} onSnooze={vi.fn()} />);
+    expect(host!.querySelector(".choice-more")).not.toBeNull();
+  });
+
   it("goes back to the list from the note step", () => {
     const onHandOff = vi.fn();
     mount(<ChoiceCard card={card()} agents={bots} asker="asker" onAnswer={vi.fn()} onHandOff={onHandOff} />);
