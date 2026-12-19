@@ -438,6 +438,64 @@ pub fn resolve_program(name: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// The program and leading arguments that run `argv0` for a bot.
+///
+/// On Windows an npm CLI is a `.cmd` shim, and Rust refuses to run a `.cmd`
+/// with an argument cmd.exe cannot carry safely (a newline, which a system
+/// prompt has). The shim only starts node on a script, so start that instead.
+/// A shim that cannot be read stays as it is.
+pub fn cli_launch(argv0: &str) -> (PathBuf, Vec<String>) {
+    let program = resolve_program(argv0);
+    if cfg!(windows) {
+        let is_shim = program
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+        if is_shim {
+            if let Ok(text) = std::fs::read_to_string(&program) {
+                let dir = program.parent().unwrap_or(Path::new("."));
+                if let Some(target) = npm_shim_target(&text, dir) {
+                    return target;
+                }
+            }
+        }
+    }
+    (program, Vec::new())
+}
+
+/// What an npm `.cmd` shim runs, read from its last line: `"%_prog%"
+/// "%dp0%\node_modules\pkg\bin\cli.js" %*` starts a script with node (the
+/// `node.exe` next to the shim, else `node` on PATH), and a shim whose line
+/// holds only an `.exe` starts that. `dir` is the shim's folder (`%dp0%`).
+fn npm_shim_target(text: &str, dir: &Path) -> Option<(PathBuf, Vec<String>)> {
+    let line = text.lines().rev().find(|l| l.contains("%*"))?;
+    let quoted: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
+    let target = quoted
+        .iter()
+        .rev()
+        .find_map(|q| q.strip_prefix("%dp0%").or_else(|| q.strip_prefix("%~dp0")))?;
+    let target = target.trim_start_matches(['\\', '/']).replace('\\', "/");
+    let path = dir.join(&target);
+    let ext = Path::new(&target)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "js" | "mjs" | "cjs" => {
+            let local_node = dir.join("node.exe");
+            let node = if local_node.is_file() {
+                local_node
+            } else {
+                resolve_program("node")
+            };
+            Some((node, vec![path.to_string_lossy().into_owned()]))
+        }
+        "exe" => Some((path, Vec::new())),
+        _ => None,
+    }
+}
+
 pub fn extra_bin_dirs() -> Vec<PathBuf> {
     if cfg!(windows) {
         // Where the AI CLIs put themselves: npm's folder, a user install, cargo.
@@ -1023,6 +1081,69 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
+
+    const CODEX_SHIM: &str = "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\n\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n";
+
+    #[test]
+    fn an_npm_shim_is_read_as_node_on_its_script() {
+        let dir = Path::new("/npm");
+        let (prog, args) = npm_shim_target(CODEX_SHIM, dir).unwrap();
+        assert_eq!(prog, PathBuf::from("node"));
+        assert_eq!(args, vec!["/npm/node_modules/@openai/codex/bin/codex.js".to_string()]);
+    }
+
+    #[test]
+    fn an_npm_shim_with_node_next_to_it_uses_that_node() {
+        let dir = std::env::temp_dir().join(format!("crew-shim-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("node.exe"), b"").unwrap();
+        let (prog, _) = npm_shim_target(CODEX_SHIM, &dir).unwrap();
+        assert_eq!(prog, dir.join("node.exe"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_shim_that_starts_an_exe_runs_the_exe() {
+        let text = "@echo off\r\n\"%~dp0\\bin\\tool.exe\" %*\r\n";
+        let (prog, args) = npm_shim_target(text, Path::new("/n")).unwrap();
+        assert_eq!(prog, PathBuf::from("/n/bin/tool.exe"));
+        assert!(args.is_empty());
+    }
+
+    /// Rust will not run a `.cmd` with a newline in an argument; the shim's
+    /// script, started directly, takes it. Needs node, which the runners have.
+    #[cfg(windows)]
+    #[test]
+    fn a_shim_runs_with_a_multi_line_argument() {
+        let dir = std::env::temp_dir().join(format!("crew-shim-run-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("node_modules").join("fake")).unwrap();
+        std::fs::write(
+            dir.join("node_modules").join("fake").join("cli.js"),
+            "process.stdout.write(process.argv[2]);",
+        )
+        .unwrap();
+        let shim = dir.join("fakecli.cmd");
+        std::fs::write(
+            &shim,
+            "@ECHO off\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\node_modules\\fake\\cli.js\" %*\r\n",
+        )
+        .unwrap();
+        let (program, lead) = cli_launch(shim.to_str().unwrap());
+        let out = std::process::Command::new(&program)
+            .args(&lead)
+            .arg("line one\nline \"two\"")
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "line one\nline \"two\"");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_shim_that_is_not_npms_is_left_alone() {
+        assert!(npm_shim_target("@echo off\r\nfoo.exe %*\r\n", Path::new("/n")).is_none());
+        assert!(npm_shim_target("@echo off\r\necho hi\r\n", Path::new("/n")).is_none());
+        assert!(npm_shim_target("\"%dp0%\\run.py\" %*", Path::new("/n")).is_none());
+    }
     use super::*;
 
     #[test]
