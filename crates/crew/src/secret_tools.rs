@@ -362,13 +362,6 @@ fn run(mut cmd: Command, input: Option<&[u8]>, fd3: Option<&[u8]>, limit: Durati
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            #[cfg(test)]
-            {
-                std::thread::sleep(Duration::from_millis(500));
-                let o = if out_reader.is_finished() { out_reader.join().unwrap_or_default() } else { b"(open)".to_vec() };
-                let e = if err_reader.is_finished() { err_reader.join().unwrap_or_default() } else { b"(open)".to_vec() };
-                eprintln!("[debug] out={:?} err={:?}", String::from_utf8_lossy(&o), String::from_utf8_lossy(&e));
-            }
             bail!("stopped after {} s", limit.as_secs());
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -1065,7 +1058,9 @@ mod tests {
                 cmd,
                 Some(format!("protocol=https\nhost={host}\n").as_bytes()),
                 Some(b"username=u\npassword=secret-pw\n"),
-                Duration::from_secs(5),
+                // PowerShell's first start, with a thousand tests running, takes
+                // seconds on a Windows runner.
+                Duration::from_secs(60),
             )
             .unwrap();
             String::from_utf8(ran.stdout).unwrap()
@@ -1133,13 +1128,13 @@ mod tests {
         git(&["config", "http.http://127.0.0.1/.proxy", "http://127.0.0.1:9"]);
         let plan = GitPlan::from_args(&args(&["ls-remote", &format!("http://127.0.0.1:{port}/repo.git")])).unwrap();
         // A repository that sets its own helper or proxy: git is not run.
-        let err = run_git(&plan, &dir, &["127.0.0.1".to_string()], "daeho", "git-pass-value", Duration::from_secs(20))
+        let err = run_git(&plan, &dir, &["127.0.0.1".to_string()], "daeho", "git-pass-value", Duration::from_secs(60))
             .unwrap_err()
             .to_string();
         assert!(err.contains("credential.helper") && err.contains(".proxy"), "{err}");
         git(&["config", "--unset", "credential.helper"]);
         git(&["config", "--unset", "http.http://127.0.0.1/.proxy"]);
-        let ran = run_git(&plan, &dir, &["127.0.0.1".to_string()], "daeho", "git-pass-value", Duration::from_secs(20)).unwrap();
+        let ran = run_git(&plan, &dir, &["127.0.0.1".to_string()], "daeho", "git-pass-value", Duration::from_secs(60)).unwrap();
         let auth = server.join().unwrap();
         use base64::Engine;
         let expected = format!("Basic {}", base64::engine::general_purpose::STANDARD.encode("daeho:git-pass-value"));
@@ -1169,37 +1164,5 @@ mod tests {
         let req = server.join().unwrap();
         assert!(req.contains("X-Token: p@ss"), "{req}");
         assert!(req.starts_with("GET /me "));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn zz_debug_windows_pieces() {
-        let ps = system_dir().join("WindowsPowerShell").join("v1.0").join("powershell.exe");
-        let report = |label: &str, cmd: Command, input: Option<&[u8]>, fd3: Option<&[u8]>| {
-            let t = Instant::now();
-            let r = run(cmd, input, fd3, Duration::from_secs(25));
-            eprintln!("[zz] {label}: {:?} in {:?}", r.map(|r| (r.code, String::from_utf8_lossy(&r.stdout).to_string(), String::from_utf8_lossy(&r.stderr).chars().take(300).collect::<String>())), t.elapsed());
-        };
-        let mut c = Command::new(sh_program());
-        c.args(["-c", "echo hi"]);
-        clean_env(&mut c);
-        report("sh echo", c, None, None);
-        let mut c = Command::new(&ps);
-        c.args(["-NoProfile", "-NonInteractive", "-Command", "[Console]::Out.Write(7)"]);
-        clean_env(&mut c);
-        report("ps plain", c, None, None);
-        let script = "$c = [IO.Pipes.NamedPipeClientStream]::new('.', $env:CREW_FEED_3.Substring(9), [IO.Pipes.PipeDirection]::In); $c.Connect(10000); $o = [Console]::OpenStandardOutput(); $c.CopyTo($o); $o.Flush()";
-        let mut c = Command::new(&ps);
-        c.args(["-NoProfile", "-NonInteractive", "-Command", script]);
-        clean_env(&mut c);
-        report("ps pipe direct", c, None, Some(b"cred"));
-        let mut c = Command::new(sh_program());
-        c.args(["-c", &format!("{}", read_credential())]);
-        clean_env(&mut c);
-        report("sh ps pipe", c, None, Some(b"cred"));
-        let mut c = Command::new(sh_program());
-        c.args(["-c", "echo $CREW_FEED_3"]);
-        clean_env(&mut c);
-        report("sh env", c, None, Some(b"cred"));
     }
 }
