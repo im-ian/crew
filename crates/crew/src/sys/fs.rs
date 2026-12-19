@@ -145,7 +145,7 @@ pub fn is_executable(_meta: &Metadata) -> bool {
 /// Someone other than this user (and the system) can change `meta`'s file or
 /// folder. A link is the user's to point, and goes by its target.
 #[cfg(unix)]
-pub fn changeable_by_others(meta: &Metadata) -> bool {
+pub fn changeable_by_others(_path: &Path, meta: &Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
     let me = unsafe { libc::getuid() };
     if meta.uid() != me && meta.uid() != 0 {
@@ -162,9 +162,13 @@ pub fn changeable_by_others(meta: &Metadata) -> bool {
     shared && !sticky_root
 }
 
-/// Windows keeps this in access lists, which are not read yet: nothing is
-/// said to be changeable by others.
+/// Windows keeps this in access lists (`acl`). A link is the user's to point,
+/// as on Unix. When the list cannot be read, the answer is yes: this guards
+/// what Crew runs with a password, so a doubt refuses.
 #[cfg(windows)]
-pub fn changeable_by_others(_meta: &Metadata) -> bool {
-    false
+pub fn changeable_by_others(path: &Path, meta: &Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return false;
+    }
+    super::acl::changeable_by_others(path, meta.is_dir()).unwrap_or(true)
 }
