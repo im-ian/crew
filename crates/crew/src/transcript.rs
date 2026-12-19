@@ -3793,11 +3793,21 @@ fn persist(agent: &str, _chat: &AgentChat) {
 /// down, and for tests that read a file.
 pub fn flush() {
     // A write the writer thread has begun took its chat off the dirty list
-    // already: wait for it to end, or this returns before that file is out.
-    drop(disk());
-    let keys: Vec<String> = match dirty().0.lock() {
-        Ok(set) => set.keys().cloned().collect(),
-        Err(_) => return,
+    // already, and holds `DISK` from then until the file is out. So the list
+    // is read with `DISK` held: a chat not on it then has nothing left to
+    // write. Waiting for `DISK` and reading the list after letting it go
+    // missed a write begun in between, and this returned with that file
+    // still behind (the daemon then exited on it). Held only for the copy of
+    // the keys: each save below takes it again, and reads and parks of other
+    // chats go on between them.
+    let keys: Vec<String> = {
+        let _held = disk();
+        #[cfg(test)]
+        tests::before_flush_list();
+        match dirty().0.lock() {
+            Ok(set) => set.keys().cloned().collect(),
+            Err(_) => return,
+        }
     };
     for key in keys {
         let held = disk();
@@ -3846,6 +3856,8 @@ fn flush_locked(held: &DiskGuard, key: &str) -> bool {
     let Some(path) = dirty().0.lock().ok().and_then(|mut set| set.remove(key)) else {
         return true;
     };
+    #[cfg(test)]
+    tests::pause_after_take();
     // A read has the file open: what would go in place goes to a new file.
     let pinned = pinned(held, &path);
     // A chat whose file could not be read when it came in: the file is
@@ -4571,6 +4583,75 @@ mod tests {
             buf.push_str(std::str::from_utf8(&bytes).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidData))?);
             Ok(read)
         }
+    }
+
+    thread_local! {
+        /// Run once by `flush` on this thread, with `DISK` held, just before
+        /// it reads the dirty list.
+        static BEFORE_FLUSH_LIST: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+        /// How long a save on this thread waits between taking its chat off
+        /// the dirty list and writing it: a writer caught mid-save.
+        static PAUSE_AFTER_TAKE: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+    }
+
+    pub(super) fn before_flush_list() {
+        if let Some(hook) = BEFORE_FLUSH_LIST.with(|hook| hook.borrow_mut().take()) {
+            hook();
+        }
+    }
+
+    pub(super) fn pause_after_take() {
+        let pause = PAUSE_AFTER_TAKE.with(|pause| pause.get());
+        if !pause.is_zero() {
+            std::thread::sleep(pause);
+        }
+    }
+
+    /// A save the writer thread has begun when `flush` is called: it took the
+    /// chat off the dirty list, and is still writing. `flush` used to read the
+    /// list then, find nothing, and return with the file behind its rows. The
+    /// daemon on its way down then exited on a save cut short. Now `flush`
+    /// reads the list only while no save is under way, so it either saves the
+    /// chat itself or waits for the one under way to end.
+    #[test]
+    fn a_flush_waits_for_a_save_the_writer_has_begun() {
+        crate::paths::testing::with_home("flush-writer", || {
+            let (key, _) = resting_chat("flushwriter", 3);
+            let path = paths::transcript_path(&key);
+            push_user(&key, "user", "막 쓰는 줄");
+            assert!(is_dirty(&key));
+            let writer = std::sync::Arc::new(Mutex::new(None::<std::thread::JoinHandle<()>>));
+            let handle = writer.clone();
+            let (mine, watch) = (key.clone(), key.clone());
+            BEFORE_FLUSH_LIST.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    // The writer thread begins a save of the chat: it takes
+                    // it off the list and is slow to write it.
+                    let saving = std::thread::spawn(move || {
+                        PAUSE_AFTER_TAKE.with(|pause| pause.set(Duration::from_millis(600)));
+                        let held = disk();
+                        flush_locked(&held, &mine);
+                    });
+                    *handle.lock().unwrap() = Some(saving);
+                    // Until it has taken the chat, or a moment: with DISK
+                    // held here it cannot begin.
+                    let until = Instant::now() + Duration::from_millis(300);
+                    while is_dirty(&watch) && Instant::now() < until {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }));
+            });
+            flush();
+            let (on_disk, _) = read_rows(&path);
+            assert_eq!(
+                on_disk.last().map(|m| m.text.as_str()),
+                Some("막 쓰는 줄"),
+                "flush returned with the file behind"
+            );
+            writer.lock().unwrap().take().expect("the writer began").join().unwrap();
+            saved_matches(&key);
+            drop_agent(&key);
+        });
     }
 
     /// `file` as a read takes it in.
