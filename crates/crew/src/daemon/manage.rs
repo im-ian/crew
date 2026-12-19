@@ -2575,9 +2575,6 @@ mod tests {
 
     /// What a bot makes runs as Crew starts that AI, no more than its maker,
     /// and is a copy only of itself.
-    // Unix only: the folder a new bot gets, `/tmp/crew-demo/<id>`, is not an absolute path on
-    // Windows, so `perms::under` refuses it. The demo folder needs a Windows place first.
-    #[cfg(unix)]
     #[test]
     fn a_bot_makes_bots_within_its_own_bounds() {
         paths::testing::with_home("mg-bounds", || {
