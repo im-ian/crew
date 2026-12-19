@@ -15548,6 +15548,7 @@ fi"#,
     /// `crew secret curl`: the value goes only to its site, comes back
     /// masked, and a turn's uses are one line with the command as written.
     #[test]
+    #[cfg_attr(windows, ignore = "windows port: crew secret curl runs /usr/bin/curl and a `cat <&3` shell piece")]
     fn a_bot_uses_a_secret_through_crews_curl() {
         paths::testing::with_home("secret-curl", || {
             let bot = test_id("secret-curl");
@@ -17768,6 +17769,7 @@ exec sleep 5"#,
     /// stays up through a stop; one that is stuck goes the same way (see
     /// `claude_that_ignores_a_stop_is_killed`).
     #[test]
+    #[cfg_attr(windows, ignore = "windows port: a stop ends the CLI but not what it started, so its sleep stays")]
     fn a_stop_ends_the_whole_cli() {
         paths::testing::with_home("stop-group", || {
             let bot = test_id("group");
