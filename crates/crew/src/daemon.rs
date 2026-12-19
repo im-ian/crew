@@ -1031,6 +1031,18 @@ fn close_stopped_cards(id: &str) {
     enqueue_fyi(id, "crew", &note, None);
 }
 
+/// The ids of the cards `id` has open: the ones in its chat that wait, and
+/// the ones Crew asked for it that wait on its request.
+fn open_card_ids(id: &str) -> Vec<String> {
+    let mut ids: Vec<String> = crate::transcript::pending_choices(id).into_iter().map(|c| c.id).collect();
+    for card in manage::open_cards(id) {
+        if !ids.contains(&card) {
+            ids.push(card);
+        }
+    }
+    ids
+}
+
 /// The user sends a message while `crew ask` waits on a card: the command is
 /// let go so the message gets read, the card stays open, and its answer comes
 /// to the bot as a message of its own. Names the cards let go.
@@ -3501,6 +3513,12 @@ fn snooze_choice(agent: &str, message_id: &str, until: Option<u64>, when: &str) 
     };
     if card.state != crate::protocol::ChoiceState::Pending {
         anyhow::bail!("that card is no longer waiting");
+    }
+    // A card Crew asked for itself (a bot to make, a team to propose) runs
+    // only while what asked it waits: letting that go would leave a yes later
+    // with nothing to run, so there is no putting it off.
+    if card.crew_only && until.is_some_and(|t| t > now_ms_u64()) {
+        anyhow::bail!("this card cannot be put off: answer it or close it");
     }
     let Some(until) = until.filter(|t| *t > now_ms_u64()) else {
         // Back now: it is waiting again.
@@ -9963,6 +9981,8 @@ fn remove_marked(
     // The chat goes with the bot: a question routed through it must not be
     // left waiting on a card that is gone.
     release_routed(&crate::transcript::pending_choices(id), "removed");
+    // The cards go with the chat: what waits on them is let go.
+    fail_asks(&open_card_ids(id), "interrupted");
     // After the kill: an in-flight headless turn persists through `push_tool`
     // and may run `crew memory append`, either of which would write its file
     // back moments after we unlink it.
@@ -10603,6 +10623,7 @@ fn reset_agent(id: &str, drop_routines: bool) -> anyhow::Result<String> {
     // The chat is archived below: a question routed through it must not be
     // left waiting on a card that is gone.
     release_routed(&crate::transcript::pending_choices(id), "reset");
+    let open_cards = open_card_ids(id);
     let (cols, rows, pane, status) = match &old {
         LiveAgent::Pty(session) => {
             let inner = session.inner.lock().expect("pty inner");
@@ -10633,6 +10654,9 @@ fn reset_agent(id: &str, drop_routines: bool) -> anyhow::Result<String> {
     let dir = paths::new_archive_dir(id, &stamp)?;
     fs::write(dir.join("pane.txt"), pane)?;
     crate::transcript::archive_and_clear(id, &dir)?;
+    // The cards went with the chat: what waited on them is let go, or a
+    // request still counted as waiting would turn the next one away.
+    fail_asks(&open_cards, "interrupted");
     let meta = serde_json::json!({
         "agent": id,
         "archived_at": stamp,

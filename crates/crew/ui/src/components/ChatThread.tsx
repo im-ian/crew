@@ -3485,7 +3485,9 @@ function QuestionCard({
   const snoozeAnchor = useRef<HTMLButtonElement>(null);
   const [snoozedWhen, setSnoozedWhen] = useState("");
   const snoozed = isSnoozed(card);
-  const snoozeMenu = snoozeOpen && onSnooze ? (
+  // A card Crew asked itself runs only while what asked it waits: no putting it off.
+  const canSnooze = !!onSnooze && !card.crew_only;
+  const snoozeMenu = snoozeOpen && canSnooze ? (
     <SnoozeMenu
       anchor={snoozeAnchor}
       onClose={() => setSnoozeOpen(false)}
@@ -3580,7 +3582,7 @@ function QuestionCard({
               <span>{t("thread.choiceHandOff")}</span>
             </button>
           ) : null}
-          {onSnooze ? (
+          {canSnooze ? (
             <button
               type="button"
               role="menuitem"
@@ -3792,7 +3794,7 @@ function QuestionCard({
                   <AlarmClock size={14} />
                 </span>
               ) : null}
-              {open && onAnswer && !editing && !handed && (canHand || onSnooze) ? moreButton : null}
+              {open && onAnswer && !editing && !handed && (canHand || canSnooze) ? moreButton : null}
               {open && onAnswer && !handed ? closeButton : null}
             </div>
           ) : null}

@@ -1159,6 +1159,12 @@ pub(super) fn ask(
     Ok((card_id, rx))
 }
 
+/// The cards `bot` has put up that still wait on the user's answer.
+pub(super) fn open_cards(bot: &str) -> Vec<String> {
+    let map = asked().lock().unwrap_or_else(|e| e.into_inner());
+    map.iter().filter(|(_, a)| a.agent == bot).map(|(id, _)| id.clone()).collect()
+}
+
 /// The card's answer came: run the request if the user allowed it, and say
 /// how it went to whoever still listens.
 fn answered(card_id: &str, ev: Result<Event, oneshot::error::RecvError>, rt: Option<tokio::runtime::Handle>) {
@@ -3870,6 +3876,55 @@ mod tests {
             for id in [&lead, &plain, &kid, &lead2, &fifth].into_iter().chain(&users).chain(&members).chain(&subs) {
                 remove_agent(id).unwrap();
             }
+        });
+    }
+
+    /// A card Crew asked for a bot's request is not put off: a later yes would
+    /// have nothing waiting to run.
+    #[cfg(unix)]
+    #[test]
+    fn a_card_for_a_request_cannot_be_put_off() {
+        paths::testing::with_home("mg-no-snooze", || {
+            let lead = test_id("lead");
+            fake_bot(&lead, "");
+            crate::groups::save(&[group("g1", &[&lead], Some(&lead))]).unwrap();
+            let id = test_id("made");
+            let (_card, mut rx) = ask(&lead, add_req(&id), None).unwrap();
+            let row = open_card(&lead).expect("no card").id;
+            let later = unix_ms() as u64 + 3_600_000;
+            assert!(snooze_choice(&lead, &row, Some(later), "later").is_err());
+            let card = crate::transcript::choice_by_message(&lead, &row).unwrap().choice.unwrap();
+            assert_eq!(card.snoozed_until, None);
+            assert!(rx.try_recv().is_err(), "what waits on the card still waits");
+            assert!(!asked().lock().unwrap().is_empty());
+            close_stopped_cards(&lead);
+            remove_agent(&lead).unwrap();
+        });
+    }
+
+    /// A chat reset or a bot removed lets its open cards go: the request that
+    /// waited is not left counting against a bot's few cards, or as one
+    /// already asked.
+    #[cfg(unix)]
+    #[test]
+    fn a_reset_or_a_removal_clears_the_cards_a_bot_had_open() {
+        paths::testing::with_home("mg-reset-cards", || {
+            let lead = test_id("lead");
+            fake_bot(&lead, "");
+            crate::groups::save(&[group("g1", &[&lead], Some(&lead))]).unwrap();
+            let ids: Vec<String> = (0..MAX_OPEN_CARDS).map(|n| test_id(&format!("r{n}"))).collect();
+            for id in &ids {
+                ask(&lead, add_req(id), None).unwrap();
+            }
+            assert_eq!(open_cards(&lead).len(), MAX_OPEN_CARDS);
+            reset_agent(&lead, false).unwrap();
+            eventually(Duration::from_secs(10), "the cards stayed", || open_cards(&lead).is_empty());
+            // The same request is asked again, and a full set of cards again.
+            for id in &ids {
+                ask(&lead, add_req(id), None).unwrap();
+            }
+            remove_agent(&lead).unwrap();
+            eventually(Duration::from_secs(10), "the cards stayed", || open_cards(&lead).is_empty());
         });
     }
 
