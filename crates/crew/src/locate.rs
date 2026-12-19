@@ -209,7 +209,8 @@ pub fn search(rel: &str, bases: &[PathBuf]) -> Located {
             continue;
         }
         seen_files.push(real);
-        located.found.push(hit.display().to_string());
+        // One separator all through: `rel` may have written `/` on Windows.
+        located.found.push(hit.components().collect::<PathBuf>().display().to_string());
     }
     located
 }
