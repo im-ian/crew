@@ -2708,12 +2708,8 @@ fn inject_memory(program: &str, args: &mut Vec<String>, memory: &str) {
 /// be written.
 pub fn prompt_off_command_line(agent: &str, argv: &[String]) -> Vec<String> {
     const FLAG: &str = "--append-system-prompt";
-    let is_claude = argv.first().is_some_and(|program| {
-        Path::new(program)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.eq_ignore_ascii_case("claude"))
-    });
+    // `claude.exe` and the npm `claude.cmd` are Claude too.
+    let is_claude = argv.first().is_some_and(|program| paths::program_stem(program) == "claude");
     if !is_claude {
         return argv.to_vec();
     }
@@ -3779,6 +3775,11 @@ mod tests {
             let moved = prompt_off_command_line("t", &joined);
             assert_eq!(moved[1], "--append-system-prompt-file");
             assert_eq!(moved[3], "-p");
+            // Windows spells it `claude.exe` or the npm `claude.cmd`.
+            for program in ["claude.exe", "/npm/Claude.CMD"] {
+                let win = vec![program.to_string(), format!("--append-system-prompt={text}")];
+                assert_eq!(prompt_off_command_line("t", &win)[1], "--append-system-prompt-file", "{program}");
+            }
             // A CLI with no such flag keeps its argv.
             let grok = cfg(&["grok"], None, None).argv_with_memory(false, &[], "x", None);
             assert_eq!(prompt_off_command_line("t", &grok), grok);

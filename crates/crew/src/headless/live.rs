@@ -37,6 +37,7 @@ use super::{
     TurnOutcome,
 };
 use crate::config::AcpCli;
+use crate::paths::Canonical;
 use crate::protocol::{AgentStatus, Watch};
 
 pub(super) struct LiveCli {
@@ -415,7 +416,7 @@ fn claim(
     }
     let mut child = cmd
         .spawn()
-        .with_context(|| format!("spawn {} ({})", session.id, argv.join(" ")))?;
+        .with_context(|| format!("spawn {} ({})", session.id, argv.first().map_or("", |a| a.as_str())))?;
     // The CLI kept up between turns is the bot's too: without this, what it
     // runs is Escaped and may only read (no crew tell, ask or memory).
     crate::caller::note_bot(child.id(), &session.id);
@@ -610,7 +611,7 @@ fn open_session(
     };
     // Where grok keeps the session, by the folder's real path, as a one-shot
     // turn's `current_dir()` named it.
-    let cwd = std::fs::canonicalize(cwd)
+    let cwd = cwd.canon()
         .unwrap_or_else(|_| cwd.to_path_buf())
         .display()
         .to_string();
@@ -712,7 +713,7 @@ fn open_codex(
         &claimed.stdin,
         &serde_json::json!({ "jsonrpc": "2.0", "method": "initialized" }).to_string(),
     );
-    let cwd = std::fs::canonicalize(cwd)
+    let cwd = cwd.canon()
         .unwrap_or_else(|_| cwd.to_path_buf())
         .display()
         .to_string();
@@ -1080,7 +1081,7 @@ fn start_state(session: &HeadlessSession, ctx: &TurnCtx) -> ParseState {
     state.session_id = live.acp_session.clone();
     state.child_tokens = true;
     // A spawn that names no folder keeps its session in grok's.
-    state.grok_cwd = std::fs::canonicalize(&live.started.cwd)
+    state.grok_cwd = live.started.cwd.canon()
         .unwrap_or_else(|_| live.started.cwd.clone())
         .display()
         .to_string();
