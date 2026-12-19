@@ -1173,8 +1173,40 @@ fn waits_for_login(id: &str) -> bool {
 pub(crate) fn wait_for_login(id: &str, flight: headless::InFlight) {
     eprintln!("[crew] {id}: the CLI needs a login, the message waits");
     requeue_unanswered(id, flight);
+    #[cfg(test)]
+    run_parked_hook(id);
     unpark_prefix(id);
     finish_halted_turn(id, false);
+}
+
+/// The turn's end after `wait_for_login`. The login can finish while the
+/// prompt was being put back: it was parked then, so `resume_after_login`
+/// found it so and started nothing, and nothing else would until the user
+/// wrote again. Called once the prompt is let go: if the CLI is signed in
+/// by now, it starts.
+pub(crate) fn resume_if_signed_in(id: &str) {
+    if !waits_for_login(id) {
+        pump_inbox_inner(id);
+    }
+}
+
+#[cfg(test)]
+type ParkedHook = Box<dyn FnOnce() + Send>;
+
+/// What a test runs between `wait_for_login` parking the prompt and letting
+/// it go: where a login that finishes at that moment lands.
+#[cfg(test)]
+fn parked_hooks() -> &'static Mutex<HashMap<String, ParkedHook>> {
+    static HOOKS: OnceLock<Mutex<HashMap<String, ParkedHook>>> = OnceLock::new();
+    HOOKS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[cfg(test)]
+fn run_parked_hook(id: &str) {
+    let hook = parked_hooks().lock().ok().and_then(|mut map| map.remove(id));
+    if let Some(hook) = hook {
+        hook();
+    }
 }
 
 /// `program` is signed in again: its bots start what waited.
@@ -15084,6 +15116,58 @@ fi"#,
             assert!(!crate::login::needed("claude"));
             let sent = fs::read_to_string(paths::home_dir().join("prompt")).unwrap();
             assert!(sent.contains("하나") && sent.contains("둘"), "{sent}");
+            crate::login::forget("claude");
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// The login finishes at the moment the turn that found the CLI signed
+    /// out is putting its prompt back: the prompt is parked then, so the
+    /// login's restart finds nothing it may start. It still goes, without the
+    /// user writing again.
+    #[cfg(unix)]
+    #[test]
+    fn a_login_that_finishes_while_the_prompt_is_put_back_still_sends_it() {
+        paths::testing::with_home("login-in-window", || {
+            let _login = LoginReset::new();
+            let bot = test_id("login-window");
+            let flag = paths::home_dir().join("signed-in");
+            fake_bot_running(
+                &bot,
+                &format!(
+                    r#"if [ -e '{}' ]; then
+cat <<'EOF'
+{{"type":"assistant","message":{{"content":[{{"type":"text","text":"done"}}]}}}}
+{{"type":"result","subtype":"success","is_error":false,"result":"done"}}
+EOF
+else
+cat <<'EOF'
+{{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate: this login reached its time limit and cannot be renewed. Run claude auth login to sign in again."}}
+EOF
+fi"#,
+                    flag.display()
+                ),
+            );
+            crate::fallback::save(&[]).unwrap();
+            let (flag2, bot2) = (flag.clone(), bot.clone());
+            parked_hooks().lock().unwrap().insert(
+                bot.clone(),
+                Box::new(move || {
+                    // Signed in again, with the prompt parked: the restart finds the front parked.
+                    fs::write(&flag2, "").unwrap();
+                    assert!(inbox_front_parked(&bot2), "the prompt was not parked in the window");
+                    crate::login::finish_for_test("claude");
+                }),
+            );
+            send_agent(&bot, "하나").unwrap();
+            eventually(Duration::from_secs(30), "the message was left waiting after the login", || {
+                crate::transcript::messages(&bot)
+                    .iter()
+                    .any(|m| m.role == Role::Assistant && m.text == "done")
+            });
+            wait_idle(&bot);
+            assert!(!crate::login::needed("claude"));
+            assert!(!inbox_has(&bot, &crate::transcript::messages(&bot).iter().find(|m| m.text == "하나").unwrap().id));
             crate::login::forget("claude");
             remove_agent(&bot).unwrap();
         });

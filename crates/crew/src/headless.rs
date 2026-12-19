@@ -1774,6 +1774,7 @@ fn give_back_for_login(session: &Arc<HeadlessSession>, generation: u64) -> bool 
     if pulled.live.is_some() {
         live::close(session);
     }
+    crate::daemon::resume_if_signed_in(&session.id);
     true
 }
 
