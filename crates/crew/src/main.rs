@@ -2096,6 +2096,48 @@ fn absolute_images(images: Vec<AskImage>, cwd: &std::path::Path) -> Vec<AskImage
 /// `crew ask --help` after the flags: each `--type`, its options, and what
 /// the bot reads back.
 const ASK_KINDS_HELP: &str = "\
+Writing the card (read this before your first one):
+  The card must make sense on its own. Say in your reply what is being
+  decided and why; if you were asked to do something and are asking instead,
+  what stopped you (what you found, what blocks you, a cost or risk bigger
+  than expected), and why any option the user did not ask for (leaving it as
+  it is, not doing it) is there.
+  --title \"어떤 기능 · 무엇을 정하는지\" names it (--about: background all its
+  questions share). Give every question a --hint of one or two lines: the
+  situation now, what the pick changes. Write each option as
+  \"label: what it leads to\" in one line, or compare options on the same
+  points with --field \"기준=값\" rows right after each --option.
+  Never point at another question (\"B·C일 때\"). A follow-up that only matters
+  after question N got a pick takes --if \"N=label\".
+  A card with options already takes the user's own words: do not add an
+  option like \"기타: 아래에 적어 주세요\" or an --input for a free answer.
+  --optional marks what may stay empty. An --input beside options may
+  already stay empty; --required makes it a must.
+  Several decisions go on one card, not a list in your reply: repeat
+  --question; each --option, --input, --hint and --multi belongs to the
+  --question before it.
+  A question about a screen, a design, a mockup, a screenshot or how
+  something looks needs --image <path or https URL>, never a bare path in the
+  text. After an --option it goes on that option (one each); after a
+  --question on the question (up to 6). png, jpg, gif, webp, heic or svg, up
+  to 10 MB. For an HTML mockup, capture a PNG headlessly first, opening no
+  window: one scene per question, one picture per option when they are
+  compared. A decision in words only (a name, a behavior, a number) gets no
+  picture.
+  Mark your recommendation with --recommended right after that --option and
+  give the reason in --hint; never \"(추천)\" in its label.
+  A yes/no question (머지할까요?) is a pick too: --option 네 --option 아니요.
+
+After you ask: it waits up to the time your rules name. If it ends without an
+answer, or your CLI stops it, the card is still open and the answer comes
+later as a message: do not ask again, and do not tell the user the card
+closed. The user may send a message while it is open: the card stays open,
+and its answer comes later on its own. If something else settles the
+question first, such as another bot's answer, take the card back with
+`crew ask close --reason \"...\"` (`crew ask close <id>`, or `--last` when
+several are open) so the user is left no unanswered card. Until they answer,
+do not carry out any option yourself, and do not take no answer as a pick.
+
 Input kinds: --type <kind> right after an --input, then its options.
   text       plain text (the default); \"라벨: 값\" prefills it
              answer: 라벨: 값
@@ -3728,6 +3770,44 @@ mod tests {
             assert!(help.contains(flag), "{flag}");
         }
         assert!(help.contains("attached: /path"));
+    }
+
+    /// The rules a bot reads every turn keep the card's core and point here for
+    /// the rest, so everything they used to say has to be in `crew ask --help`.
+    #[test]
+    fn ask_help_holds_the_card_writing_the_rules_leave_out() {
+        let help = Cli::command()
+            .find_subcommand_mut("ask")
+            .expect("ask")
+            .render_long_help()
+            .to_string();
+        // Line breaks in the help are not part of what it says.
+        let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        for phrase in [
+            "The card must make sense on its own",
+            "what is being decided and why",
+            "--title \"어떤 기능 · 무엇을 정하는지\"",
+            "Give every question a --hint of one or two lines",
+            "\"label: what it leads to\"",
+            "--field \"기준=값\"",
+            "--if \"N=label\"",
+            "--optional marks what may stay empty",
+            "--required makes it a must",
+            "Several decisions go on one card",
+            "--image <path or https URL>",
+            "to 10 MB",
+            "capture a PNG headlessly first, opening no window",
+            "one picture per option when they are compared",
+            "A decision in words only (a name, a behavior, a number) gets no picture",
+            "--recommended right after that --option",
+            "A yes/no question (머지할까요?) is a pick too",
+            "do not ask again",
+            "The user may send a message while it is open",
+            "crew ask close --reason",
+            "do not carry out any option yourself",
+        ] {
+            assert!(flat(&help).contains(&flat(phrase)), "{phrase} is not in the help:\n{help}");
+        }
     }
 
     #[test]
