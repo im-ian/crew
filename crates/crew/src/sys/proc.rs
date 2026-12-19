@@ -92,14 +92,22 @@ pub fn keep_new_files_private() {
 #[cfg(windows)]
 pub fn keep_new_files_private() {}
 
-/// The stop signal a service gets from the system (SIGTERM on Unix). Ctrl-C
-/// is separate.
+/// The stop signal a service gets from the system: SIGTERM on Unix, the end
+/// of the user's session on Windows (`session`). Ctrl-C is separate.
 pub struct TerminateSignal {
     #[cfg(unix)]
     signal: Option<tokio::signal::unix::Signal>,
+    #[cfg(windows)]
+    ending: &'static tokio::sync::Notify,
 }
 
 impl TerminateSignal {
+    /// What the signal is, for the log.
+    #[cfg(unix)]
+    pub const NAME: &'static str = "SIGTERM";
+    #[cfg(windows)]
+    pub const NAME: &'static str = "the Windows session is ending";
+
     #[cfg(unix)]
     pub fn new() -> Self {
         Self { signal: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok() }
@@ -107,7 +115,17 @@ impl TerminateSignal {
 
     #[cfg(windows)]
     pub fn new() -> Self {
-        Self {}
+        Self { ending: super::session::listen() }
+    }
+
+    /// The daemon has wound down after the signal. On Windows the session
+    /// waits for this before it ends the process.
+    #[cfg(unix)]
+    pub fn done(&self) {}
+
+    #[cfg(windows)]
+    pub fn done(&self) {
+        super::session::finished();
     }
 
     /// Ready when the signal comes. Never ready when it could not be listened for.
@@ -121,11 +139,11 @@ impl TerminateSignal {
         }
     }
 
-    /// A Windows service is stopped by the service manager, which is not
-    /// listened for yet.
+    /// Ready when the user's session ends: signing out, restarting, shutting
+    /// down.
     #[cfg(windows)]
     pub async fn recv(&mut self) {
-        std::future::pending::<()>().await
+        self.ending.notified().await
     }
 }
 

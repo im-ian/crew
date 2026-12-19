@@ -19,6 +19,8 @@ pub mod job;
 pub mod lock;
 pub mod log;
 pub mod proc;
+#[cfg(windows)]
+pub mod session;
 pub mod time;
 
 use std::path::PathBuf;
