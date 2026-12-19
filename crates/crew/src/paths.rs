@@ -641,10 +641,21 @@ pub fn daemon_lock_held() -> bool {
     crate::sys::lock::held_by_other(&file)
 }
 
-/// A daemon has the lock, or the pid file names a live process, so a start
-/// should wait for the socket instead of spawning another one.
+/// A daemon has the lock, so a start should wait for the socket instead of
+/// spawning another one. The lock is taken before the pid is written and let
+/// go only when the process ends, so it is the whole answer. The pid file is
+/// not: one a daemon left behind (a crash, a power cut, Windows ending it at
+/// a log-off) can name another program after a restart, and a start then
+/// waited thirty seconds on it and failed.
 pub fn daemon_coming_up() -> bool {
-    daemon_lock_held() || read_pid().is_some_and(pid_alive)
+    daemon_lock_held()
+}
+
+/// The pid of the daemon running now: the pid file, while a daemon holds the
+/// lock. One left behind by a daemon that is gone names no daemon, and may
+/// name another program.
+pub fn daemon_pid() -> Option<u32> {
+    read_pid().filter(|pid| *pid != 0 && daemon_lock_held())
 }
 
 /// What a wait on a starting daemon found.
@@ -1474,6 +1485,20 @@ mod tests {
             assert!(!pid_alive(pid));
             write_pid(pid).unwrap();
             assert!(!daemon_coming_up());
+        });
+    }
+
+    /// A pid file left by a daemon that is gone can name a program that runs
+    /// now (its pid used again after a restart). With nobody holding the lock
+    /// it names no daemon: a start does not wait on it, and `crew stop` does
+    /// not end it.
+    #[test]
+    fn a_left_pid_naming_another_program_is_no_daemon() {
+        testing::with_home("pid-reused", || {
+            write_pid(std::process::id()).unwrap();
+            assert!(pid_alive(std::process::id()));
+            assert!(!daemon_coming_up(), "a live program under a left pid file");
+            assert_eq!(daemon_pid(), None);
         });
     }
 
