@@ -1089,7 +1089,7 @@ mod tests {
         let dir = Path::new("/npm");
         let (prog, args) = npm_shim_target(CODEX_SHIM, dir).unwrap();
         assert_eq!(program_stem(prog.to_str().unwrap()), "node");
-        assert_eq!(args, vec!["/npm/node_modules/@openai/codex/bin/codex.js".to_string()]);
+        assert_eq!(args, vec![dir.join("node_modules/@openai/codex/bin/codex.js").to_string_lossy().into_owned()]);
     }
 
     #[test]
@@ -1106,7 +1106,7 @@ mod tests {
     fn a_shim_that_starts_an_exe_runs_the_exe() {
         let text = "@echo off\r\n\"%~dp0\\bin\\tool.exe\" %*\r\n";
         let (prog, args) = npm_shim_target(text, Path::new("/n")).unwrap();
-        assert_eq!(prog, PathBuf::from("/n/bin/tool.exe"));
+        assert_eq!(prog, Path::new("/n").join("bin/tool.exe"));
         assert!(args.is_empty());
     }
 
