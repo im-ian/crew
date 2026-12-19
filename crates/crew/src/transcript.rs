@@ -2323,7 +2323,9 @@ fn same_pending_question(
     open: &crate::protocol::ChoiceCard,
     next: &crate::protocol::ChoiceCard,
 ) -> bool {
-    if open.state != ChoiceState::Pending {
+    // A copy of a bot's question is that bot's: two bots asking the same
+    // words are two cards, or the second one's answer goes to the first.
+    if open.state != ChoiceState::Pending || open.for_bot != next.for_bot {
         return false;
     }
     let have: Vec<&str> = open

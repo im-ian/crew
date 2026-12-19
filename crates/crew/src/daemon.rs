@@ -1016,11 +1016,9 @@ fn finish_halted_turn(id: &str, by_user: bool) {
 fn close_stopped_cards(id: &str) {
     let open = crate::transcript::pending_choices(id);
     let what: Vec<String> = open.iter().map(card_name).collect();
+    release_routed(&open, "interrupted");
     let closed = crate::transcript::close_pending_choices(id);
     fail_asks(&closed, "interrupted");
-    for card in &open {
-        close_copy(card, "interrupted");
-    }
     if what.is_empty() {
         return;
     }
@@ -1419,7 +1417,11 @@ fn late_answer(agent: &str, choice_id: &str, ev: Event) {
         }
         _ => return,
     };
-    if let Err(err) = send_answer(agent, &shown, &text) {
+    let sent = match card() {
+        Some(card) => send_card_answer(agent, &card, &shown, &text),
+        None => send_answer(agent, &shown, &text),
+    };
+    if let Err(err) = sent {
         eprintln!("[crew] late answer {agent}: {err:#}");
     } else if closed {
         if let Some((id, mut card)) = row().and_then(|m| Some((m.id, *m.choice?))) {
@@ -3390,7 +3392,7 @@ fn send_on(agent: &str, message_id: &str, mut card: crate::protocol::ChoiceCard)
     }
     if !text.trim().is_empty() {
         // The picker is for the human. Continue only the bot that asked.
-        match send_answer(agent, &answer_for_asker(&card, true), &text) {
+        match send_card_answer(agent, &card, &answer_for_asker(&card, true), &text) {
             Ok(()) => {
                 card.delivery = Some(crate::protocol::AnswerDelivery::Queued);
                 card.answer_row = last_answer_row(agent);
@@ -3455,6 +3457,10 @@ fn answer_for_asker(card: &crate::protocol::ChoiceCard, mask: bool) -> String {
         crate::choice::format_answer(card)
     };
     match card.answered_by.as_deref() {
+        Some(by) if !text.trim().is_empty() && card.routed.is_some() => format!(
+            "{text}\n(answered by {} — Crew sent them this question, as it was asked while doing their work)",
+            bot_name(by)
+        ),
         Some(by) if !text.trim().is_empty() => format!(
             "{text}\n(answered by {} — the user handed this question to them)",
             bot_name(by)
@@ -3816,7 +3822,7 @@ fn ask_user_for(from: &str, card_id: &str) -> anyhow::Result<String> {
     copy.declined = None;
     copy.for_bot = Some(crate::protocol::ForBot { bot: agent.clone(), card: card.id.clone() });
     let msg = crate::transcript::attach_choice(from, None, copy);
-    let Some(shown) = msg.choice.as_deref().filter(|c| c.for_bot.is_some()) else {
+    let Some(shown) = msg.choice.as_deref().filter(|c| c.for_bot.as_ref().is_some_and(|f| f.card == card.id)) else {
         anyhow::bail!("you already have a question like this open in your chat");
     };
     card.routed = Some(crate::protocol::Routed { copy: Some(shown.id.clone()), ..routed });
@@ -3862,6 +3868,37 @@ fn forward_to_asker(boss: &str, message_id: &str, mut copy: crate::protocol::Cho
 fn send_on_asker(asker: &str, row: &str, card: crate::protocol::ChoiceCard) {
     crate::transcript::set_choice(asker, row, card.clone());
     send_on(asker, row, card);
+}
+
+/// `cards` are the open cards of a chat that is stopping, being cleared, or
+/// going. A routed question's two ends hang on each other, so what stays must
+/// not be left pointing at what goes: the user's copy of a bot's question
+/// (in the boss's chat) gives the question back to the bot that asked, which
+/// the user answers in its chat; a routed question whose bot goes closes its
+/// copy.
+fn release_routed(cards: &[crate::protocol::ChoiceCard], reason: &str) {
+    for card in cards {
+        close_copy(card, reason);
+        if let Some(of) = &card.for_bot {
+            give_back_to_asker(&card.id, of);
+        }
+    }
+}
+
+/// `copy` (the user's card in a boss's chat) is gone: the question it stood
+/// for is the user's again, in the chat of the bot that asked.
+fn give_back_to_asker(copy: &str, of: &crate::protocol::ForBot) {
+    let Some((asker, row, mut source)) = crate::transcript::choice_by_id(&of.card) else {
+        return;
+    };
+    let is_copy = source.routed.as_ref().is_some_and(|r| r.copy.as_deref() == Some(copy));
+    if source.state != crate::protocol::ChoiceState::Pending || !is_copy {
+        return;
+    }
+    source.routed = None;
+    source.handed_to = None;
+    source.handed_note = None;
+    crate::transcript::set_choice(&asker, &row, source);
 }
 
 /// A routed card of a bot that took it back or whose turn stopped: the
@@ -8816,6 +8853,27 @@ fn send_answer(id: &str, shown: &str, text: &str) -> anyhow::Result<()> {
     send_user_line(id, shown, text, false, true, None)
 }
 
+/// `send_answer` for a card's answer. The turn it starts is the one the card
+/// was asked in: a question Crew sent to its boss carries on for that boss,
+/// so what the bot does with the answer comes back to it, as the work it
+/// asked for always did.
+fn send_card_answer(id: &str, card: &crate::protocol::ChoiceCard, shown: &str, text: &str) -> anyhow::Result<()> {
+    send_user_line_as(id, shown, text, false, true, None, answer_origin(card))
+}
+
+/// Who a card's answer goes on for: the boss a routed question was sent to,
+/// or the user.
+fn answer_origin(card: &crate::protocol::ChoiceCard) -> TurnOrigin {
+    match &card.routed {
+        Some(routed) => TurnOrigin {
+            from: routed.to.clone(),
+            reply_agent: Some(routed.to.clone()),
+            ..TurnOrigin::default()
+        },
+        None => TurnOrigin::user(),
+    }
+}
+
 /// `steer` stops a turn under way and starts this message in its place, ahead
 /// of what was waiting. Without it, the message waits its turn.
 fn send_from_user(id: &str, shown: &str, text: &str, steer: bool) -> anyhow::Result<()> {
@@ -8832,6 +8890,19 @@ fn send_user_line(
     steer: bool,
     answer: bool,
     row_id: Option<&str>,
+) -> anyhow::Result<()> {
+    send_user_line_as(id, shown, text, steer, answer, row_id, TurnOrigin::user())
+}
+
+/// `send_user_line` for a turn another origin asked for (`answer_origin`).
+fn send_user_line_as(
+    id: &str,
+    shown: &str,
+    text: &str,
+    steer: bool,
+    answer: bool,
+    row_id: Option<&str>,
+    origin: TurnOrigin,
 ) -> anyhow::Result<()> {
     let push = || {
         // A line already in the chat (words left on a card) goes as it is.
@@ -8881,7 +8952,7 @@ fn send_user_line(
             true,
             Some(msg.id.clone()),
             headless_joins,
-            TurnOrigin::user(),
+            origin.clone(),
             &mut then,
         )
     };
@@ -8895,7 +8966,7 @@ fn send_user_line(
                 newline: true,
                 msg_id: Some(msg.id),
                 joins: action != UserSendAction::Redirect && headless_joins,
-                origin: TurnOrigin::user(),
+                origin,
                 then: VecDeque::new(),
                 parked: false,
             },
@@ -9889,6 +9960,9 @@ fn remove_marked(
     forget_prompt(id);
     clear_agent_context(id, false);
     session.kill();
+    // The chat goes with the bot: a question routed through it must not be
+    // left waiting on a card that is gone.
+    release_routed(&crate::transcript::pending_choices(id), "removed");
     // After the kill: an in-flight headless turn persists through `push_tool`
     // and may run `crew memory append`, either of which would write its file
     // back moments after we unlink it.
@@ -10526,6 +10600,9 @@ fn reset_agent(id: &str, drop_routines: bool) -> anyhow::Result<String> {
             .cloned()
             .with_context(|| format!("unknown agent {id}"))?
     };
+    // The chat is archived below: a question routed through it must not be
+    // left waiting on a card that is gone.
+    release_routed(&crate::transcript::pending_choices(id), "reset");
     let (cols, rows, pane, status) = match &old {
         LiveAgent::Pty(session) => {
             let inner = session.inner.lock().expect("pty inner");
@@ -17546,6 +17623,137 @@ fi"#,
             assert!(card.declined.is_some());
             assert!(crate::transcript::has_pending_choice(&member));
             for b in [&lead, &member, &other] {
+                remove_agent(b).unwrap();
+            }
+        });
+    }
+
+    /// The user's copy of a teammate's question goes with the lead's stop, a
+    /// reset or the lead's removal, and the question is then the user's, in
+    /// the teammate's chat, with its `crew ask` still waiting for them.
+    #[cfg(unix)]
+    #[test]
+    fn a_question_whose_copy_is_gone_goes_back_to_the_teammate_chat() {
+        paths::testing::with_home("route-orphan", || {
+            let (lead, member, other) = lead_and_member("route-orphan");
+            let back = |name: &str, end: &dyn Fn()| {
+                let (card_id, row, mut rx) = routed_ask(&member, &lead);
+                ask_user_for(&lead, &card_id).unwrap();
+                assert!(!crate::transcript::has_pending_choice(&member), "{name}: it is on the copy");
+                end();
+                let card = crate::transcript::choice_by_message(&member, &row).unwrap().choice.unwrap();
+                assert_eq!(card.state, crate::protocol::ChoiceState::Pending, "{name}");
+                assert_eq!((card.routed.clone(), card.handed_to.clone()), (None, None), "{name}");
+                assert!(crate::transcript::has_pending_choice(&member), "{name}: the user answers here now");
+                assert!(rx.try_recv().is_err(), "{name}: the ask still waits");
+                // The user answers it where it is: the bot hears it.
+                let option = card.questions[0].options[1].id.clone();
+                answer_choice(&member, &row, vec![vec![option]], vec![], vec![], false, vec![], vec![]).unwrap();
+                match rx.try_recv() {
+                    Ok(Event::Answered { text }) => assert!(text.contains("오른쪽"), "{name}: {text}"),
+                    other => panic!("{name}: the ask got {other:?}"),
+                }
+            };
+            back("the lead is stopped", &|| close_stopped_cards(&lead));
+            back("the lead is reset", &|| {
+                reset_agent(&lead, false).unwrap();
+            });
+            // The lead is gone for good, so a member's question is the user's.
+            let (card_id, row, rx) = routed_ask(&member, &lead);
+            ask_user_for(&lead, &card_id).unwrap();
+            remove_agent(&lead).unwrap();
+            let card = crate::transcript::choice_by_message(&member, &row).unwrap().choice.unwrap();
+            assert_eq!(card.state, crate::protocol::ChoiceState::Pending);
+            assert_eq!(card.routed, None);
+            drop(rx);
+            for b in [&member, &other] {
+                remove_agent(b).unwrap();
+            }
+        });
+    }
+
+    /// A teammate that is reset takes its routed question's copy with it.
+    #[cfg(unix)]
+    #[test]
+    fn resetting_the_asker_closes_the_copy_of_its_question() {
+        paths::testing::with_home("route-reset-asker", || {
+            let (lead, member, other) = lead_and_member("route-reset-asker");
+            let (card_id, _row, _rx) = routed_ask(&member, &lead);
+            ask_user_for(&lead, &card_id).unwrap();
+            assert!(crate::transcript::has_pending_choice(&lead));
+            reset_agent(&member, false).unwrap();
+            assert!(!crate::transcript::has_pending_choice(&lead), "the copy is closed");
+            for b in [&lead, &member, &other] {
+                remove_agent(b).unwrap();
+            }
+        });
+    }
+
+    /// Two teammates asking the same words are two cards in the lead's chat,
+    /// and each answer goes to the one that asked.
+    #[cfg(unix)]
+    #[test]
+    fn two_teammates_asking_the_same_question_get_a_copy_each() {
+        paths::testing::with_home("route-same-words", || {
+            let (lead, member, other) = lead_and_member("route-same-words");
+            let (first_id, _, mut first_rx) = routed_ask(&member, &lead);
+            let (second_id, _, mut second_rx) = routed_ask(&other, &lead);
+            ask_user_for(&lead, &first_id).unwrap();
+            ask_user_for(&lead, &second_id).unwrap();
+            let copies: Vec<(String, crate::protocol::ChoiceCard)> = crate::transcript::messages(&lead)
+                .into_iter()
+                .filter_map(|m| {
+                    let id = m.id.clone();
+                    m.choice.filter(|c| c.for_bot.is_some()).map(|c| (id, *c))
+                })
+                .collect();
+            assert_eq!(copies.len(), 2, "one each");
+            let of = |bot: &str| copies.iter().find(|(_, c)| c.for_bot.as_ref().is_some_and(|f| f.bot == bot)).unwrap();
+            let (row, copy) = of(&other);
+            let option = copy.questions[0].options[0].id.clone();
+            answer_choice(&lead, row, vec![vec![option]], vec![], vec![], false, vec![], vec![]).unwrap();
+            assert!(matches!(second_rx.try_recv(), Ok(Event::Answered { .. })));
+            assert!(first_rx.try_recv().is_err(), "the other one still waits");
+            assert!(of(&member).1.state == crate::protocol::ChoiceState::Pending);
+            for b in [&lead, &member, &other] {
+                remove_agent(b).unwrap();
+            }
+        });
+    }
+
+    /// An answer that comes after `crew ask` stopped waiting is read in the
+    /// lead's turn, so the teammate's result goes back to the lead, and it
+    /// reads as Crew's routing, not as the user handing the card on.
+    #[cfg(unix)]
+    #[test]
+    fn a_late_answer_to_a_routed_question_carries_on_for_the_lead() {
+        paths::testing::with_home("route-late", || {
+            let lead = test_id("route-late-lead");
+            let member = test_id("route-late-member");
+            fake_bot(&lead, "");
+            fake_bot_running(&member, "sleep 30");
+            crate::groups::save(&[group_of_bots("g-late", "팀", &[&lead, &member])]).unwrap();
+            let (card_id, row, rx) = routed_ask(&member, &lead);
+            // `crew ask` gave up waiting.
+            drop(rx);
+            let _ = take_ask(&card_id);
+            let option = |card: &crate::protocol::ChoiceCard| card.questions[0].options[0].id.clone();
+            let card = crate::transcript::choice_by_message(&member, &row).unwrap().choice.unwrap();
+            answer_as(&lead, &card_id, &[option(&card)], &[], None).unwrap();
+            let origin = get_origin(&member).expect("the answer started a turn");
+            assert_eq!((origin.from.as_str(), origin.reply_agent.as_deref()), (lead.as_str(), Some(lead.as_str())));
+            let text = crate::transcript::messages(&member)
+                .into_iter()
+                .map(|m| m.text)
+                .find(|t| t.contains("answered by"))
+                .or_else(|| {
+                    let card = crate::transcript::choice_by_message(&member, &row)?.choice?;
+                    Some(answer_for_asker(&card, false))
+                })
+                .unwrap();
+            assert!(!text.contains("the user handed"), "{text}");
+            assert!(text.contains("Crew sent them"), "{text}");
+            for b in [&lead, &member] {
                 remove_agent(b).unwrap();
             }
         });
