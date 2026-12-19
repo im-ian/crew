@@ -21787,7 +21787,7 @@ begin() {
   printf '{"jsonrpc":"2.0","id":%s,"result":{"turn":{"id":"%s","status":"inProgress"}}}\n' "$id" "$tid"
   printf '{"jsonrpc":"2.0","method":"turn/started","params":{"threadId":"%s","turn":{"id":"%s","status":"inProgress"}}}\n' "$sid" "$tid"
 }
-while IFS= read -r line; do
+while IFS= read -r line || [ -n "$line" ]; do
   printf '%s\n' "$line" >> '{STDIN}'
   case "$line" in
   *'"method":"initialize"'*)
