@@ -86,17 +86,36 @@ fn emit(file: &mut Option<File>, line: &str, limit: u64) {
         return;
     }
     *file = None;
-    // The window and the CLI append to this file too, and rotate it when they
-    // fill it. Then this handle is on the old log, now `crew.log.1`, and the
-    // file at the path is a new, small one: rotating again would delete the
-    // old log with the line just written to it. Open the new one instead.
-    let path_big = fs::metadata(paths::log_path())
-        .map(|meta| meta.len() >= limit)
-        .unwrap_or(false);
+    rotate_if_big(limit);
+    *file = open_log();
+}
+
+/// Rotate the log if the file at its path is full. The window and the CLI
+/// append to this file too, and rotate it when they fill it. Then a handle
+/// that filled it is on the old log, now `crew.log.1`, and the file at the
+/// path is a new, small one: rotating again would delete the old log with
+/// the line just written to it. The look and the rotation are made under a
+/// lock on `crew.log.lock`, so two that fill it at once rotate it once: the
+/// second finds the new, small file.
+fn rotate_if_big(limit: u64) {
+    let path = paths::log_path();
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path.with_extension("log.lock"))
+        .ok();
+    // No lock to be had: rotate all the same, as before there was one.
+    let locked = lock.as_ref().filter(|file| crate::sys::lock::lock_waiting(file));
+    let path_big = fs::metadata(&path).map(|meta| meta.len() >= limit).unwrap_or(false);
+    #[cfg(test)]
+    tests::before_rotate();
     if path_big {
         rotate();
     }
-    *file = open_log();
+    if let Some(file) = locked {
+        crate::sys::lock::unlock(file);
+    }
 }
 
 fn rotate() {
@@ -127,6 +146,49 @@ fn stamp() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    type Hook = Box<dyn Fn() + Send>;
+
+    /// Run between the look at the log's size and its rotation, once.
+    static BEFORE_ROTATE: Mutex<Option<Hook>> = Mutex::new(None);
+
+    pub(super) fn before_rotate() {
+        let hook = BEFORE_ROTATE.lock().unwrap_or_else(|err| err.into_inner()).take();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    /// The window and the daemon fill the log at the same moment: both
+    /// looked, found it full, and rotated, and the second rotation deleted
+    /// the old log. Now the second waits for the first, finds the new, small
+    /// file, and leaves the old log as it is.
+    #[test]
+    fn two_that_fill_the_log_at_once_rotate_it_once() {
+        paths::testing::with_home("log-rotate-race", || {
+            let old = paths::log_path().with_extension("log.1");
+            let mut daemon = open_log();
+            emit(&mut daemon, &"x".repeat(30), 1 << 20);
+            let other = std::sync::Arc::new(Mutex::new(None::<thread::JoinHandle<()>>));
+            let held = other.clone();
+            *BEFORE_ROTATE.lock().unwrap() = Some(Box::new(move || {
+                // The window fills it while the daemon is between its look
+                // and its rotation.
+                let window = thread::spawn(|| {
+                    let mut window = open_log();
+                    emit(&mut window, &"y".repeat(30), 80);
+                });
+                thread::sleep(std::time::Duration::from_millis(300));
+                *held.lock().unwrap() = Some(window);
+            }));
+            emit(&mut daemon, "daemon line", 80);
+            let window = other.lock().unwrap().take().expect("the window wrote");
+            window.join().unwrap();
+            let kept = fs::read_to_string(&old).unwrap_or_default();
+            assert!(kept.contains(&"x".repeat(30)), "the old log was deleted: {kept:?}");
+            assert!(kept.contains("daemon line"), "{kept}");
+        });
+    }
 
     #[test]
     fn a_log_line_carries_the_time_and_rotates() {
