@@ -39,23 +39,29 @@ pub fn append(line: &str) {
     emit(&mut file, line, MAX_LOG);
 }
 
+/// Each line written to stdout or stderr, stamped, until the pipe closes.
+/// A line that is not UTF-8 (a tool's output, cut in the middle of a
+/// character) is written with U+FFFD for what does not read: taken as an
+/// error, it ended the loop, and nothing after it reached the log while the
+/// pipe filled and blocked whoever wrote to it.
 fn stamp_loop(source: Box<dyn std::io::Read + Send>) {
     let mut reader = BufReader::new(source);
-    let mut buf = String::new();
+    let mut buf = Vec::new();
     let mut out = open_log();
     loop {
         buf.clear();
-        match reader.read_line(&mut buf) {
+        match reader.read_until(b'\n', &mut buf) {
             Ok(0) => break,
             Ok(_) => {
-                if buf.ends_with('\n') {
+                if buf.ends_with(b"\n") {
                     buf.pop();
-                    if buf.ends_with('\r') {
+                    if buf.ends_with(b"\r") {
                         buf.pop();
                     }
                 }
-                emit(&mut out, &buf, MAX_LOG);
+                emit(&mut out, &String::from_utf8_lossy(&buf), MAX_LOG);
             }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => break,
         }
     }
@@ -157,6 +163,22 @@ mod tests {
         if let Some(hook) = hook {
             hook();
         }
+    }
+
+    /// A line that is not UTF-8 is written with what does read, and the
+    /// lines after it still reach the log.
+    #[test]
+    fn a_line_that_is_not_utf8_does_not_stop_the_log() {
+        paths::testing::with_home("log-not-utf8", || {
+            let input: &[u8] = b"before\nbad \xff\xfe line\r\nafter\n";
+            stamp_loop(Box::new(std::io::Cursor::new(input.to_vec())));
+            let text = fs::read_to_string(paths::log_path()).unwrap();
+            let lines: Vec<&str> = text.lines().collect();
+            assert_eq!(lines.len(), 3, "{text}");
+            assert!(lines[0].ends_with(" before"), "{text}");
+            assert!(lines[1].ends_with(" bad \u{fffd}\u{fffd} line"), "{text}");
+            assert!(lines[2].ends_with(" after"), "{text}");
+        });
     }
 
     /// The window and the daemon fill the log at the same moment: both
