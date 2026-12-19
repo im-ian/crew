@@ -696,11 +696,18 @@ pub fn find_routine_index(routines: &[Routine], key: &str) -> Option<usize> {
         })
 }
 
-/// Where a bot with no folder of its own runs.
-const DEMO_ROOT: &str = "/tmp/crew-demo";
+/// Where a bot with no folder of its own runs: `/tmp/crew-demo`, and on
+/// Windows, where `/tmp` is no absolute path, `crew-demo` in the temp folder.
+pub fn demo_root() -> PathBuf {
+    if cfg!(windows) {
+        std::env::temp_dir().join("crew-demo")
+    } else {
+        PathBuf::from("/tmp/crew-demo")
+    }
+}
 
 pub fn default_add_cwd(id: &str) -> String {
-    format!("{DEMO_ROOT}/{id}")
+    demo_root().join(id).to_string_lossy().into_owned()
 }
 
 /// Display name for a cloned bot. `--name` wins; otherwise append " 복사본".
@@ -906,7 +913,7 @@ impl Config {
     pub fn default_cwd(agent: &AgentConfig) -> PathBuf {
         match &agent.cwd {
             Some(cwd) if !cwd.is_empty() => paths::expand_tilde(cwd),
-            _ => PathBuf::from(DEMO_ROOT),
+            _ => demo_root(),
         }
     }
 }
@@ -1001,8 +1008,9 @@ impl AgentConfig {
     fn clone_folder(&self, isolates: impl Fn(&Path) -> bool) -> Option<String> {
         let dir = Config::default_cwd(self);
         // macOS keeps /tmp at /private/tmp, so a resolved path reads that way.
-        let under = |root: &str| dir.starts_with(root);
-        if under(DEMO_ROOT) || under(&format!("/private{DEMO_ROOT}")) || !isolates(&dir) {
+        let root = demo_root();
+        let under = |root: &Path| dir.starts_with(root);
+        if under(&root) || under(&Path::new("/private").join(root.strip_prefix("/").unwrap_or(&root))) || !isolates(&dir) {
             return None;
         }
         self.cwd.clone()
@@ -4063,15 +4071,19 @@ mod tests {
 
     #[test]
     fn default_add_cwd_is_dedicated() {
-        assert_eq!(default_add_cwd("demo-claude"), "/tmp/crew-demo/demo-claude");
+        assert_eq!(
+            PathBuf::from(default_add_cwd("demo-claude")),
+            demo_root().join("demo-claude")
+        );
+        assert!(Path::new(&default_add_cwd("demo-claude")).is_absolute(), "perms::under needs an absolute folder");
     }
 
     #[test]
     fn default_cwd_prefers_agent_path() {
         let mut a = AgentConfig::new("x".into(), "X".into(), vec!["cat".into()], None);
-        assert_eq!(Config::default_cwd(&a), PathBuf::from("/tmp/crew-demo"));
+        assert_eq!(Config::default_cwd(&a), demo_root());
         a.cwd = Some("".into());
-        assert_eq!(Config::default_cwd(&a), PathBuf::from("/tmp/crew-demo"));
+        assert_eq!(Config::default_cwd(&a), demo_root());
         a.cwd = Some("/tmp/crew-work/x".into());
         assert_eq!(Config::default_cwd(&a), PathBuf::from("/tmp/crew-work/x"));
     }
@@ -4211,14 +4223,18 @@ mod tests {
         assert_eq!(shared.cwd.as_deref(), Some("/Users/me/work-hub"));
         let apart = src.duplicate(None, ["grok"], |_| false);
         assert!(apart.cwd.as_deref().unwrap().ends_with(&apart.id));
-        for cwd in [
-            "/tmp/crew-demo/grok",
-            "/tmp/crew-demo",
-            "/tmp/crew-demo/other/",
-            "/private/tmp/crew-demo/grok",
-            "",
-        ] {
-            src.cwd = Some(cwd.into());
+        let root = demo_root().to_string_lossy().into_owned();
+        let mut demo = vec![
+            format!("{root}{}grok", std::path::MAIN_SEPARATOR),
+            root.clone(),
+            format!("{root}{}other{}", std::path::MAIN_SEPARATOR, std::path::MAIN_SEPARATOR),
+            String::new(),
+        ];
+        if cfg!(unix) {
+            demo.push(format!("/private{root}/grok"));
+        }
+        for cwd in demo {
+            src.cwd = Some(cwd.clone());
             let dup = src.duplicate(None, ["grok"], |_| true);
             assert!(dup.cwd.as_deref().unwrap().ends_with(&dup.id), "{cwd}");
         }
