@@ -49,29 +49,34 @@ process.stdin.on('end', () => process.exit(0));
 );
 writeFileSync(join(bin, 'claude.cmd'), '@ECHO off\r\nSET "dp0=%~dp0"\r\n"node" "%dp0%\\claude.js" %*\r\n');
 
-const env = { ...process.env, CREW_HOME: home, PATH: `${bin};${process.env.PATH}`, GITHUB_ACTIONS: 'true' };
+const env = { ...process.env, CREW_HOME: home, Path: `${bin};${process.env.Path ?? process.env.PATH}`, GITHUB_ACTIONS: 'true' };
 
 const add = spawnSync(crew, ['agent', 'add', '--cli', 'claude', '--name', 'E2E'], { env, encoding: 'utf8' });
 log('agent add:', add.status, add.stdout.trim(), add.stderr.trim());
 if (add.status !== 0) process.exit(1);
 
-// Diagnosis only: the app on its own, with WebView2's debug port open, so a failed session below
-// can be told apart (the app did not start / the port did not open / the driver could not find it).
+// Diagnosis only: the app on its own with WebView2's debug port asked for in different ways, to see
+// which one the app honours (the driver below relies on the same thing).
 {
-  const app = spawn(crew, [], { env: { ...env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=9222' }, stdio: ['ignore', 'pipe', 'pipe'] });
-  let out = '';
-  app.stdout.on('data', (d) => (out += d));
-  app.stderr.on('data', (d) => (out += d));
-  let exited = null;
-  app.on('exit', (c) => (exited = c));
-  await new Promise((r) => setTimeout(r, 15000));
-  let port = 'closed';
-  try { port = (await (await fetch('http://127.0.0.1:9222/json/version')).text()).slice(0, 200); } catch (e) { port = 'closed: ' + e.message; }
-  log('diagnosis: app exited =', exited, '| debug port:', port, '| output:', out.slice(0, 1500) || '(none)');
-  const ps = spawnSync('pwsh', ['-NoProfile', '-Command', "Get-Process | Where-Object { $_.Name -match 'crew|msedge|webview' } | Select-Object Name,Id,SI,MainWindowTitle,Responding | Format-Table -AutoSize | Out-String -Width 200; Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | Select-Object -First 2 -ExpandProperty CommandLine | ForEach-Object { $_.Substring(0, [Math]::Min(900, $_.Length)) }; Get-ChildItem -Recurse -Filter DevToolsActivePort \"$env:LOCALAPPDATA\\com.imian.crew\" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName; Get-ChildItem \"$env:LOCALAPPDATA\\com.imian.crew\" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name"], { env, encoding: 'utf8' });
-  log('diagnosis processes:\n' + ps.stdout + ps.stderr);
-  spawnSync('taskkill', ['/F', '/PID', String(app.pid), '/T'], { stdio: 'ignore' });
-  await new Promise((r) => setTimeout(r, 2000));
+  const reg = (args) => spawnSync('pwsh', ['-NoProfile', '-Command', args], { encoding: 'utf8' });
+  const variants = [
+    { name: 'env var', extra: {}, setup: '' },
+    { name: 'env var + own user data folder', extra: { WEBVIEW2_USER_DATA_FOLDER: join(home, 'wv2') }, setup: '' },
+    { name: 'HKLM policy', extra: {}, setup: "New-Item -Force 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments' | Out-Null; New-ItemProperty -Force -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments' -Name 'crew.exe' -Value '--remote-debugging-port=9222' | Out-Null" },
+  ];
+  for (const v of variants) {
+    if (v.setup) log('setup', v.name, reg(v.setup).stderr);
+    const app = spawn(crew, [], { env: { ...env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=9222', ...v.extra }, stdio: 'ignore' });
+    await new Promise((r) => setTimeout(r, 15000));
+    let port = 'closed';
+    try { port = (await (await fetch('http://127.0.0.1:9222/json/version')).text()).slice(0, 120); } catch (e) { port = 'closed'; }
+    const ps = reg("Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | Select-Object -First 1 -ExpandProperty CommandLine | ForEach-Object { ($_ -split ' --') | Where-Object { $_ -match 'remote-debugging|disable-features' } }");
+    log(`diagnosis [${v.name}] app pid ${app.pid} | debug port: ${port} | webview args: ${ps.stdout.trim().replace(/\s+/g, ' ')}`);
+    spawnSync('taskkill', ['/F', '/IM', 'msedgewebview2.exe', '/T'], { stdio: 'ignore' });
+    spawnSync('taskkill', ['/F', '/PID', String(app.pid), '/T'], { stdio: 'ignore' });
+    await new Promise((r) => setTimeout(r, 3000));
+  }
+  reg("Remove-Item -Force -Recurse 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge\\WebView2' -ErrorAction SilentlyContinue");
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
