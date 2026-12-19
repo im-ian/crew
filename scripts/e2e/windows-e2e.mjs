@@ -55,6 +55,23 @@ const add = spawnSync(crew, ['agent', 'add', '--cli', 'claude', '--name', 'E2E']
 log('agent add:', add.status, add.stdout.trim(), add.stderr.trim());
 if (add.status !== 0) process.exit(1);
 
+// Diagnosis only: the app on its own, with WebView2's debug port open, so a failed session below
+// can be told apart (the app did not start / the port did not open / the driver could not find it).
+{
+  const app = spawn(crew, [], { env: { ...env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=9222' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let out = '';
+  app.stdout.on('data', (d) => (out += d));
+  app.stderr.on('data', (d) => (out += d));
+  let exited = null;
+  app.on('exit', (c) => (exited = c));
+  await new Promise((r) => setTimeout(r, 15000));
+  let port = 'closed';
+  try { port = (await (await fetch('http://127.0.0.1:9222/json/version')).text()).slice(0, 200); } catch (e) { port = 'closed: ' + e.message; }
+  log('diagnosis: app exited =', exited, '| debug port:', port, '| output:', out.slice(0, 1500) || '(none)');
+  spawnSync('taskkill', ['/F', '/PID', String(app.pid), '/T'], { stdio: 'ignore' });
+  await new Promise((r) => setTimeout(r, 2000));
+}
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const driver = spawn(driverArg, ['--native-driver', resolve(edgeArg)], { env, stdio: 'inherit' });
 const BASE = 'http://127.0.0.1:4444';
