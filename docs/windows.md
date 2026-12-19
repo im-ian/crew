@@ -26,6 +26,8 @@ Crew를 Windows 11(x64·ARM64)에서 돌리려고 단계별로 만들고 있어�
 - 읽지 못하는 항목 종류나 목록은 바꿀 수 있다고 봐요. 의심스러우면 거절해요.
 - 링크는 맥처럼 사용자가 가리킨 것이라 보고 따로 보지 않아요.
 
+같은 모듈의 `make_private`는 맥의 `chmod 0700/0600`에 해당해요(`sys::fs::make_dir_private`·`make_file_private`·`close_dir_to_others`). 이 사용자와 SYSTEM에게만 전체 권한을 주는 **보호된**(부모 항목을 안 받는) DACL을 걸고, 폴더는 안의 것에도 내려가요. 이미 이 사용자·SYSTEM·Administrators·TrustedInstaller 말고는 읽을 수 없으면 아무것도 바꾸지 않아서, 보통의 프로필 아래 `CREW_HOME`은 손대지 않아요. 프로필 밖(예: `D:\crew`, 드라이브 루트가 `Users`에 주는 권한을 물려받는 곳)은 이 DACL로 닫혀요. `owner_only`(새 파일)는 `OpenOptions`에 DACL을 실을 수 없어서 폴더 것을 물려받아요. 비밀을 두는 폴더는 먼저 닫는 순서예요. 남은 한계: 파일을 만든 뒤 닫는 `make_file_private` 사이의 짧은 틈(TLS 키는 이미 닫힌 폴더 안), Administrators는 닫지 않아요(소유권을 가져올 수 있으므로).
+
 비밀값을 번호 붙은 파일로 주는 일은 `sys::feed`가 해요(위 `secret_tools` 문단).
 
 ## 데몬 락과 `crew.sock` 세대

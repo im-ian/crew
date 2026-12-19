@@ -16,9 +16,13 @@ pub fn close_dir_to_others(dir: &Path) {
     }
 }
 
-/// A folder under the user's profile is the user's by its access list.
+/// A folder under the user's profile is the user's by its access list and is
+/// left alone. One outside it (`CREW_HOME` on another drive, whose list the
+/// drive's root gives to `Users`) is given to this user and the system.
 #[cfg(windows)]
-pub fn close_dir_to_others(_dir: &Path) {}
+pub fn close_dir_to_others(dir: &Path) {
+    let _ = super::acl::make_private(dir, true);
+}
 
 /// A folder only its owner can enter, whatever it was before.
 #[cfg(unix)]
@@ -28,8 +32,8 @@ pub fn make_dir_private(dir: &Path) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-pub fn make_dir_private(_dir: &Path) -> io::Result<()> {
-    Ok(())
+pub fn make_dir_private(dir: &Path) -> io::Result<()> {
+    super::acl::make_private(dir, true)
 }
 
 /// A file only its owner can read or write, whatever it was before.
@@ -40,8 +44,8 @@ pub fn make_file_private(path: &Path) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-pub fn make_file_private(_path: &Path) -> io::Result<()> {
-    Ok(())
+pub fn make_file_private(path: &Path) -> io::Result<()> {
+    super::acl::make_private(path, false)
 }
 
 /// A file made by `opts` is only its owner's.
@@ -51,6 +55,9 @@ pub fn owner_only(opts: &mut OpenOptions) -> &mut OpenOptions {
     opts.mode(0o600)
 }
 
+/// `OpenOptions` cannot carry an access list, so a new file takes its folder's:
+/// every folder that holds a secret is closed by `close_dir_to_others` or
+/// `make_dir_private` first, and a file made inside it inherits that.
 #[cfg(windows)]
 pub fn owner_only(opts: &mut OpenOptions) -> &mut OpenOptions {
     opts
