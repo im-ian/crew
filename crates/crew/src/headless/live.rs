@@ -419,6 +419,10 @@ fn claim(
     // The CLI kept up between turns is the bot's too: without this, what it
     // runs is Escaped and may only read (no crew tell, ask or memory).
     crate::caller::note_bot(child.id(), &session.id);
+    // So a stop on Windows reaches what the CLI started too (as for a turn).
+    if !crate::sys::proc::adopt_group(child.id()) {
+        eprintln!("[crew] {}: the CLI could not be put in a job of its own; a stop ends it alone", session.id);
+    }
     let stdin = child.stdin.take().context("take stdin")?;
     let stdout = child.stdout.take().context("take stdout")?;
     let stderr = child.stderr.take();
