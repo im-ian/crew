@@ -2571,6 +2571,33 @@ mod tests {
         assert_eq!(sec["assetProtocol"]["scope"]["requireLiteralLeadingDot"], true);
     }
 
+    /// Windows reads the same scope rules as the Mac: a leading dot is matched
+    /// literally (`.ssh`, `.aws` …), the Crew home's private folders are denied,
+    /// and the credentials `AppData` holds are denied too.
+    #[test]
+    fn the_windows_asset_scope_is_as_shut_as_the_macs() {
+        let mac: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let win: serde_json::Value = serde_json::from_str(include_str!("../tauri.windows.conf.json")).unwrap();
+        let scope = &win["app"]["security"]["assetProtocol"]["scope"];
+        assert_eq!(scope["requireLiteralLeadingDot"], true);
+        let deny = |v: &serde_json::Value| -> Vec<String> {
+            v["app"]["security"]["assetProtocol"]["scope"]["deny"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|d| d.as_str().unwrap().to_string())
+                .collect()
+        };
+        let (mac_deny, win_deny) = (deny(&mac), deny(&win));
+        // Every private folder of the Crew home the Mac denies, Windows denies.
+        for d in mac_deny.iter().filter_map(|d| d.split_once("/crew/").map(|(_, rest)| rest)) {
+            assert!(win_deny.iter().any(|w| w.ends_with(&format!("/crew/{d}"))), "{d}");
+        }
+        for want in ["$HOME/_netrc", "$APPDATA/gcloud/**", "$APPDATA/GitHub CLI/**", "$APPDATA/Microsoft/Credentials/**"] {
+            assert!(win_deny.iter().any(|d| d == want), "{want}");
+        }
+    }
+
     /// A window and a phone read the alert switches from the daemon's files, and
     /// the two setters write them: one value, whoever changed it last.
     #[test]

@@ -51,6 +51,17 @@ pub const SENSITIVE_ANYWHERE: &[&str] = &[
     ".pgpass",
     ".vault-token",
     "Library/Keychains",
+    // Windows keeps these under `AppData`, which the whole profile root
+    // reaches: `gcloud`'s credentials.db, the GitHub CLI's hosts.yml, and the
+    // system's stored logins, keys and vault. `_netrc` is `.netrc` there.
+    "AppData/Roaming/gcloud",
+    "AppData/Roaming/GitHub CLI",
+    "AppData/Roaming/Microsoft/Credentials",
+    "AppData/Roaming/Microsoft/Protect",
+    "AppData/Roaming/Microsoft/Vault",
+    "AppData/Local/Microsoft/Credentials",
+    "AppData/Local/Microsoft/Vault",
+    "_netrc",
 ];
 
 /// Hidden folders that are refused when they sit directly in the user's home:
@@ -385,6 +396,14 @@ mod tests {
         no("/Users/me/.netrc");
         no("/Users/me/Library/Keychains/login.keychain-db");
         no("/tmp/z/.config/gh/hosts.png");
+        // What Windows keeps under AppData, and its `.netrc`.
+        no("/Users/me/AppData/Roaming/gcloud/credentials.db");
+        no("/Users/me/AppData/Roaming/GitHub CLI/hosts.yml");
+        no("/Users/me/AppData/Roaming/Microsoft/Credentials/ab12");
+        no("/Users/me/AppData/Roaming/Microsoft/Protect/S-1-5/key");
+        no("/Users/me/AppData/Local/Microsoft/Vault/x");
+        no("/Users/me/_netrc");
+        yes("/Users/me/AppData/Roaming/Code/a.png");
         no("/tmp/z/.config/gcloud/a.png");
         // Under the home only: all of ~/.config, and the keyring.
         no("/Users/me/.config/anything/a.png");

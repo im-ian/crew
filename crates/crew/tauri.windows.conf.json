@@ -19,6 +19,14 @@
             "$TEMP/**"
           ],
           "deny": [
+            "$HOME/_netrc",
+            "$APPDATA/gcloud/**",
+            "$APPDATA/GitHub CLI/**",
+            "$APPDATA/Microsoft/Credentials/**",
+            "$APPDATA/Microsoft/Protect/**",
+            "$APPDATA/Microsoft/Vault/**",
+            "$LOCALDATA/Microsoft/Credentials/**",
+            "$LOCALDATA/Microsoft/Vault/**",
             "$LOCALDATA/crew/*",
             "$LOCALDATA/crew/tls/**",
             "$LOCALDATA/crew/secret-sessions/**",
@@ -40,7 +48,7 @@
             "$LOCALDATA/crew/cargo-target/**",
             "$LOCALDATA/crew/bot-target/**"
           ],
-          "requireLiteralLeadingDot": false
+          "requireLiteralLeadingDot": true
         }
       }
     }

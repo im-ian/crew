@@ -1234,14 +1234,18 @@ fn device_name(user_agent: &str) -> String {
 /// The places a file may be shown from: the Crew home, the user's home and
 /// the temp folders.
 pub(crate) fn file_roots() -> Vec<PathBuf> {
-    let mut roots = vec![
-        crate::paths::home_dir(),
-        PathBuf::from("/tmp"),
-        PathBuf::from("/private/tmp"),
-        PathBuf::from("/private/var/folders"),
-        // How the temp folder is written before the system's link is followed.
-        PathBuf::from("/var/folders"),
-    ];
+    let mut roots = vec![crate::paths::home_dir()];
+    // Not on Windows: `C:\tmp` is a folder any user there can make, so it is
+    // no place to show files from.
+    if cfg!(not(windows)) {
+        roots.extend([
+            PathBuf::from("/tmp"),
+            PathBuf::from("/private/tmp"),
+            PathBuf::from("/private/var/folders"),
+            // How the temp folder is written before the system's link is followed.
+            PathBuf::from("/var/folders"),
+        ]);
+    }
     if let Ok(home) = std::env::var("HOME") {
         roots.push(PathBuf::from(home));
     }
