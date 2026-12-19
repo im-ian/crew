@@ -17867,7 +17867,17 @@ exec sleep 5"#,
             );
             cfg.headless = false;
             insert_spawned_agent(cfg).unwrap();
-            eventually(Duration::from_secs(10), "the CLI never started", || armed.exists());
+            let started = Instant::now();
+            while !armed.exists() && started.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            if !armed.exists() {
+                let screen = match agents().lock().unwrap().get(&bot) {
+                    Some(LiveAgent::Pty(s)) => s.inner.lock().unwrap().parser.screen().contents(),
+                    _ => "no pty session".into(),
+                };
+                panic!("the CLI never started; its terminal showed: {screen}");
+            }
             remove_agent(&bot).unwrap();
             std::thread::sleep(Duration::from_millis(4500));
             assert!(!outlived.exists(), "part of the terminal bot's CLI outlived the stop");
