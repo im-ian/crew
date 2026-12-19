@@ -24,6 +24,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use crate::paths::Canonical;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -1244,6 +1245,13 @@ pub(crate) fn file_roots() -> Vec<PathBuf> {
     if let Ok(home) = std::env::var("HOME") {
         roots.push(PathBuf::from(home));
     }
+    if cfg!(windows) {
+        // Windows has no `HOME` or `/tmp`: the user's folder and the temp
+        // folder are where files are, and the temp folder is inside the
+        // first only by default.
+        roots.extend(crate::sys::user_home());
+        roots.push(std::env::temp_dir());
+    }
     roots
 }
 
@@ -1268,7 +1276,7 @@ pub(crate) const SHOWN_IN_CREW_HOME: &[&str] = &["uploads", "worktrees", "remote
 pub(crate) fn crew_own(path: &Path) -> bool {
     let home = crate::paths::home_dir();
     let mut homes = vec![home.clone()];
-    if let Ok(real) = home.canonicalize() {
+    if let Ok(real) = home.canon() {
         homes.push(real);
     }
     homes.iter().any(|h| match path.strip_prefix(h) {
@@ -1297,13 +1305,13 @@ pub(crate) fn is_sensitive(path: &Path) -> bool {
 /// folder of keys or credentials. Links are followed first, so one cannot
 /// lead out.
 pub(crate) fn file_allowed(path: &Path) -> Option<PathBuf> {
-    let real = path.canonicalize().ok()?;
+    let real = path.canon().ok()?;
     if !real.is_file() || is_sensitive(&real) || crew_own(&real) {
         return None;
     }
     let roots: Vec<PathBuf> = file_roots()
         .iter()
-        .filter_map(|r| r.canonicalize().ok())
+        .filter_map(|r| r.canon().ok())
         .collect();
     let rest = shown_under(&real, &roots)?;
     (!is_hidden(rest)).then_some(real)
@@ -1343,17 +1351,17 @@ pub(crate) fn file_state(path: &Path) -> FileState {
         }
     }
     let mut roots = file_roots();
-    roots.extend(roots.clone().iter().filter_map(|r| r.canonicalize().ok()));
+    roots.extend(roots.clone().iter().filter_map(|r| r.canon().ok()));
     match shown_under(&written, &roots) {
         Some(rest) if !is_hidden(rest) && !is_sensitive(&written) && !crew_own(&written) => {}
         _ => return FileState::Blocked,
     }
-    let Ok(real) = path.canonicalize() else {
+    let Ok(real) = path.canon() else {
         return FileState::Missing;
     };
     let canon: Vec<PathBuf> = file_roots()
         .iter()
-        .filter_map(|r| r.canonicalize().ok())
+        .filter_map(|r| r.canon().ok())
         .collect();
     match shown_under(&real, &canon) {
         Some(rest) if !is_hidden(rest) && !is_sensitive(&real) && !crew_own(&real) => {}
@@ -1454,8 +1462,8 @@ fn asset(path: &str) -> Option<Vec<u8>> {
     if let Ok(dir) = std::env::var("CREW_WEB_DIST") {
         let dir = PathBuf::from(dir);
         let file = dir.join(path.trim_start_matches('/'));
-        let real = file.canonicalize().ok()?;
-        if real.starts_with(dir.canonicalize().ok()?) && real.is_file() {
+        let real = file.canon().ok()?;
+        if real.starts_with(dir.canon().ok()?) && real.is_file() {
             return fs::read(real).ok();
         }
         return None;
@@ -2117,7 +2125,7 @@ pub fn save_bytes(name: &str, bytes: &[u8]) -> anyhow::Result<String> {
 /// For a file under `uploads/asks` that is not a picture or a PDF, its name
 /// as `Content-Disposition` wants it (percent-encoded); None for the rest.
 fn attached_download(real: &Path) -> Option<String> {
-    let asks = crate::ask_images::asks_dir().canonicalize().ok()?;
+    let asks = crate::ask_images::asks_dir().canon().ok()?;
     if !real.starts_with(&asks) {
         return None;
     }
@@ -2661,7 +2669,6 @@ mod tests {
 
     /// A phone's whole first visit, over a real socket: the app, pairing,
     /// a command, a file, an upload.
-    #[cfg_attr(windows, ignore = "windows port: paths")]
     #[test]
     fn a_phone_pairs_and_runs_the_app() {
         paths::testing::with_home("web-e2e", || {

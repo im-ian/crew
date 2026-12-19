@@ -4,6 +4,7 @@
 //! from the folders the chat and the bot's recent tool calls point at.
 
 use std::collections::{HashMap, VecDeque};
+use crate::paths::Canonical;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
@@ -177,11 +178,11 @@ pub fn search(rel: &str, bases: &[PathBuf]) -> Located {
     if rel.trim().is_empty() || rel_path.is_absolute() {
         return located;
     }
-    let home = user_home().and_then(|h| h.canonicalize().ok());
+    let home = user_home().and_then(|h| h.canon().ok());
     let mut seen_dirs: Vec<PathBuf> = Vec::new();
     let mut seen_files: Vec<PathBuf> = Vec::new();
     for base in bases {
-        let Ok(dir) = base.canonicalize() else {
+        let Ok(dir) = base.canon() else {
             continue;
         };
         if !dir.is_dir() || seen_dirs.contains(&dir) {
@@ -198,7 +199,7 @@ pub fn search(rel: &str, bases: &[PathBuf]) -> Located {
             crate::files::find_under(&dir, rel_path)
         };
         let Some(hit) = hit else { continue };
-        let Ok(real) = hit.canonicalize() else { continue };
+        let Ok(real) = hit.canon() else { continue };
         if seen_files.contains(&real) {
             continue;
         }
@@ -270,7 +271,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        d.canonicalize().unwrap()
+        d.canon().unwrap()
     }
 
     fn touch(p: &Path) {
@@ -278,7 +279,6 @@ mod tests {
         std::fs::write(p, "x").unwrap();
     }
 
-    #[cfg_attr(windows, ignore = "windows port: paths: verbatim prefix and slashes")]
     #[test]
     fn a_tool_call_names_the_folders_it_worked_in() {
         let d = dir("tool");
@@ -290,7 +290,6 @@ mod tests {
         assert!(tool_dirs("not json").is_empty());
     }
 
-    #[cfg_attr(windows, ignore = "windows port: paths: verbatim prefix and slashes")]
     #[test]
     fn recent_folders_are_newest_first_and_capped() {
         for i in 0..12 {
@@ -303,7 +302,6 @@ mod tests {
         assert_eq!(dirs[1], PathBuf::from("/w/11"));
     }
 
-    #[cfg_attr(windows, ignore = "windows port: paths: verbatim prefix and slashes")]
     #[test]
     fn a_message_names_folders_by_absolute_and_relative_paths() {
         let d = dir("msg");
@@ -317,7 +315,6 @@ mod tests {
         assert_eq!(dirs, vec![d.join("wt/.claude/artifacts/pr196"), d.join("plain")]);
     }
 
-    #[cfg_attr(windows, ignore = "windows port: paths: verbatim prefix and slashes")]
     #[test]
     fn a_file_outside_the_bots_folder_is_found_from_another_folder() {
         let work = dir("work");
@@ -333,7 +330,6 @@ mod tests {
         assert_eq!(found.found, vec![deep.join("pkg/ui/images/b.png").display().to_string()]);
     }
 
-    #[cfg_attr(windows, ignore = "windows port: paths: verbatim prefix and slashes")]
     #[test]
     fn a_file_in_several_places_is_every_one_of_them_once() {
         let a = dir("many-a");

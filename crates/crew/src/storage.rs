@@ -465,7 +465,6 @@ mod tests {
         }
     }
 
-    #[cfg_attr(windows, ignore = "windows port: paths and file names")]
     #[test]
     fn a_clean_up_takes_only_what_no_chat_shows_and_is_a_day_old() {
         let home = home("unused");
@@ -520,7 +519,6 @@ mod tests {
         let _ = fs::remove_dir_all(&home);
     }
 
-    #[cfg_attr(windows, ignore = "windows port: paths and file names")]
     #[test]
     fn used_files_go_only_when_asked_and_an_open_question_keeps_its_own() {
         let home = home("used");
@@ -547,7 +545,6 @@ mod tests {
 
     /// A card in a parked chat whose answer waits in the bot's queue holds
     /// its file: the chat is read from its file for it, and stays parked.
-    #[cfg_attr(windows, ignore = "windows port: paths and file names")]
     #[test]
     fn a_parked_chats_queued_answer_holds_its_file() {
         crate::paths::testing::with_home("storage-parked", || {
@@ -615,7 +612,6 @@ mod tests {
         });
     }
 
-    #[cfg_attr(windows, ignore = "windows port: paths and file names")]
     #[test]
     fn what_a_bot_has_not_read_yet_is_never_taken() {
         let home = home("unread");
