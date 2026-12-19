@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { firstUnreadId, mergeRead } from "./readCursors";
+import { CATCH_UP_MS, catchUpFrom, firstUnreadId, mergeRead } from "./readCursors";
 
 
 describe("firstUnreadId", () => {
@@ -33,5 +33,29 @@ describe("mergeRead", () => {
     expect(mergeRead(map, null)).toBe(map);
     expect(mergeRead(map, "nope")).toBe(map);
     expect(mergeRead(map, { "agent:a": "late", "agent:b": -1, "agent:c": Infinity })).toBe(map);
+  });
+});
+
+describe("catchUpFrom", () => {
+  const read = 1_000_000;
+  const away = read + CATCH_UP_MS;
+  const bot = { id: "b", ts: read + 5, mine: false };
+  it("starts at the last place read after a long absence with news", () => {
+    expect(catchUpFrom([bot], read, away)).toBe(read);
+  });
+  it("waits for the full half hour", () => {
+    expect(catchUpFrom([bot], read, away - 1)).toBeNull();
+  });
+  it("needs a line from the bot since", () => {
+    expect(catchUpFrom([{ id: "m", ts: read - 5, mine: false }], read, away)).toBeNull();
+    expect(catchUpFrom([], read, away)).toBeNull();
+  });
+  it("is off for a chat never read", () => {
+    expect(catchUpFrom([bot], 0, away)).toBeNull();
+  });
+  it("goes once the reader writes after that place", () => {
+    const mine = { id: "u", ts: read + 9, mine: true };
+    expect(catchUpFrom([bot, mine], read, away)).toBeNull();
+    expect(catchUpFrom([{ id: "u0", ts: read - 1, mine: true }, bot], read, away)).toBe(read);
   });
 });

@@ -91,3 +91,23 @@ export function firstUnreadId(
   if (readAt <= 0) return null;
   return rows.find((r) => !r.mine && r.ts > readAt)?.id ?? null;
 }
+
+/** Away this long before the chat opened, and the way back offers a summary. */
+export const CATCH_UP_MS = 30 * 60 * 1000;
+
+/**
+ * Where a summary of what was missed starts: the place the reader had got to
+ * when the chat opened. Only when they were away for `CATCH_UP_MS` or more,
+ * the bot wrote since, and they have not written to the bot since (a summary
+ * asked for, or any other line, settles it). `null` means no button.
+ */
+export function catchUpFrom(
+  rows: readonly { id: string; ts: number; mine: boolean }[],
+  readAt: number,
+  openedAt: number,
+): number | null {
+  if (readAt <= 0 || openedAt - readAt < CATCH_UP_MS) return null;
+  if (!firstUnreadId(rows, readAt)) return null;
+  if (rows.some((r) => r.mine && r.ts > readAt)) return null;
+  return readAt;
+}

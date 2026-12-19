@@ -87,7 +87,7 @@ import { AnswerLine } from "./AnswerLine";
 import { SecretEventLine } from "./SecretEventLine";
 import { MentionChip, MentionRunsView } from "./MentionChip";
 import { focusField, MentionField } from "./MentionField";
-import { clockLabels, messageClockParts } from "../clock";
+import { clockLabel, clockLabels, messageClockParts } from "../clock";
 import { threadFaceId } from "../threadFace";
 import {
   acceptHeight,
@@ -102,7 +102,7 @@ import {
   scrollForIndex,
   VIRTUAL_THRESHOLD,
 } from "../virtualThread";
-import { firstUnreadId } from "../readCursors";
+import { catchUpFrom, firstUnreadId } from "../readCursors";
 import { cardKey } from "../choiceKeys";
 import { foldLine, plainAnswer } from "../foldSummary";
 import { followsFrom, mayGrow, pathOf, recommendedPicks, shownQuestions } from "../choicePath";
@@ -122,7 +122,7 @@ import {
   type JumpFrame,
   type JumpMode,
 } from "../questionJump";
-import { AlarmClock, Check, CheckCheck, ChevronDown, Clock, ChevronLeft, ChevronRight, ChevronUp, CircleHelp, CircleX, Bot, FileText, Forward, Plus, Reply, Search, X } from "../icons";
+import { AlarmClock, Check, CheckCheck, ChevronDown, Clock, ChevronLeft, ChevronRight, ChevronUp, CircleHelp, CircleX, Bot, FileText, Forward, ListCollapse, Plus, Reply, Search, X } from "../icons";
 import { parseFileRef, sameFile, useFileOpen, workDir } from "../fileRef";
 import { splitFilePath } from "./FileView";
 import { Avatar } from "./Avatar";
@@ -270,6 +270,8 @@ type Props = {
   onEditQueued?: (messageId: string, text: string, reply: ReplyTarget | null) => void;
   /** Send this waiting line without typing another one in front of it. */
   onSendQueued?: (messageId: string) => void;
+  /** Send a line of the reader's own to this chat's bot, as the composer would. */
+  onAsk?: (text: string) => void | Promise<unknown>;
   /** Waiting line the empty composer is pointing at. */
   queuePick?: string | null;
   /** The card answer waiting in the line that an Enter in the empty composer sends now. */
@@ -321,6 +323,7 @@ function ChatThreadView({
   onCancelQueued,
   onEditQueued,
   onSendQueued,
+  onAsk,
   queuePick,
   enterSends = null,
   onAnswerChoice,
@@ -341,6 +344,7 @@ function ChatThreadView({
   split = false,
 }: Props) {
   const { locale } = useLocale();
+  const t = useT();
   const ref = useRef<HTMLDivElement>(null);
   // Opening on the first unread line holds the thread there. Reaching the
   // bottom, or any scroll that ends there, lets it follow new lines again.
@@ -447,6 +451,26 @@ function ChatThreadView({
   }
   const resumeId = resume?.key === chatKey ? resume.id : null;
   const resumeHold = resume?.key === chatKey && resume.hold && !!resumeId;
+  // Taken from where the reader was when the chat opened, so reading to the
+  // bottom does not take the button away. Writing to the bot does.
+  const catchUp = useMemo(
+    () =>
+      selectedKind === "agent" &&
+      onAsk &&
+      resumeId &&
+      openedRead?.key === chatKey
+        ? catchUpFrom(dividerCandidates(rows), openedRead.ts, openedAt.current.at)
+        : null,
+    [selectedKind, onAsk, resumeId, openedRead, chatKey, rows],
+  );
+  const [summed, setSummed] = useState<string | null>(null);
+  function askSummary() {
+    if (catchUp === null || !onAsk) return;
+    setSummed(chatKey);
+    void onAsk(
+      t("thread.summarizeAsk", { time: clockLabel(catchUp, locale) }),
+    );
+  }
   // Once per chat, when its own lines are in.
   useLayoutEffect(() => {
     if (!ready || !selected) return;
@@ -1150,6 +1174,8 @@ function ChatThreadView({
         askDir={askDir}
         onBottom={jumpBottom}
         onQuestion={jumpToQuestion}
+        summary={catchUp !== null && summed !== chatKey}
+        onSummary={askSummary}
       />
     </div>
     </AnswerEnterContext.Provider>
@@ -1273,17 +1299,22 @@ function JumpDock({
   askDir,
   onBottom,
   onQuestion,
+  summary,
+  onSummary,
 }: {
   chatKey: string;
   away: boolean;
   askDir: AskJump | null;
   onBottom: () => void;
   onQuestion: () => void;
+  summary: boolean;
+  onSummary: () => void;
 }) {
   const asking = askDir != null;
   const barRef = useRef<HTMLDivElement>(null);
   const downRef = useRef<HTMLButtonElement>(null);
   const askRef = useRef<HTMLButtonElement>(null);
+  const sumRef = useRef<HTMLButtonElement>(null);
   const settledRef = useRef<JumpMode>("none");
   const liveRef = useRef(false);
   const seenChat = useRef(chatKey);
@@ -1310,6 +1341,7 @@ function JumpDock({
     const ask = askRef.current?.offsetWidth ?? 0;
     if (down) bar.style.setProperty("--down-w", `${down}px`);
     if (ask) bar.style.setProperty("--ask-w", `${ask}px`);
+    seatSummary(bar, down, ask, sumRef.current?.offsetWidth ?? 0, frame);
   });
 
   useLayoutEffect(() => {
@@ -1414,12 +1446,13 @@ function JumpDock({
     };
   }, [away, asking, chatKey]);
 
-  if (!present) return null;
+  if (!present && !summary) return null;
   const pair = frame.down === "pair" || frame.ask === "pair";
   return (
     <div
       ref={barRef}
       className={"jump-bar" + (pair ? " is-pair" : "") + (live ? " live" : "")}
+      data-summary={summary ? "on" : "off"}
     >
       <JumpBottom ref={downRef} on={frame.downOn} onClick={onBottom} />
       <JumpQuestion
@@ -1428,6 +1461,7 @@ function JumpDock({
         on={frame.askOn}
         onClick={onQuestion}
       />
+      <JumpSummary ref={sumRef} on={summary} onClick={onSummary} />
     </div>
   );
 }
@@ -1452,6 +1486,56 @@ const JumpQuestion = forwardRef<
       <CircleHelp size={15} />
       <span>{label}</span>
       {dir === "up" ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+    </button>
+  );
+});
+
+/**
+ * Where the summary seat is, and how far the other two make room for it.
+ * They stay where they were seated; the whole row is centred as one.
+ */
+function seatSummary(
+  bar: HTMLElement,
+  down: number,
+  ask: number,
+  sum: number,
+  frame: JumpFrame,
+) {
+  const gap = 8;
+  const rest =
+    (frame.downOn ? down : 0) +
+    (frame.askOn ? ask : 0) +
+    (frame.downOn && frame.askOn ? gap : 0);
+  const on = bar.dataset.summary === "on" && sum > 0;
+  const shift = on && rest > 0 ? (sum + gap) / 2 : 0;
+  const total = on ? (rest > 0 ? rest + gap : 0) + sum : 0;
+  bar.style.setProperty("--sum-w", `${sum}px`);
+  bar.style.setProperty("--sum-shift", `${shift}px`);
+  bar.style.setProperty(
+    "--sum-left",
+    `calc(50% - ${total / 2}px + ${rest > 0 ? rest + gap : 0}px)`,
+  );
+}
+
+const JumpSummary = forwardRef<
+  HTMLButtonElement,
+  { onClick: () => void; on: boolean }
+>(function JumpSummary({ onClick, on }, ref) {
+  const t = useT();
+  const label = t("thread.summarize");
+  return (
+    <button
+      ref={ref}
+      type="button"
+      className={on ? "jump-summary is-on" : "jump-summary"}
+      title={label}
+      aria-label={label}
+      aria-hidden={on ? undefined : true}
+      tabIndex={on ? undefined : -1}
+      onClick={onClick}
+    >
+      <ListCollapse size={15} />
+      <span>{label}</span>
     </button>
   );
 });
