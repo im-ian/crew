@@ -12640,19 +12640,22 @@ fi
             // The arguments go to the script in files, not on `sh`'s command
             // line: the msys `sh` cuts a plain-ASCII argument at about 8,190
             // bytes, and a bot's prompt is longer than that.
+            // The `sh` notes its pid with the folder, which no other process
+            // has (see `pid_alive`).
             let js = format!(
                 "const {{ spawn }} = require('child_process');\n\
                  const fs = require('fs'), os = require('os'), path = require('path');\n\
                  const args = process.argv.slice(2);\n\
                  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-args-'));\n\
                  args.forEach((a, i) => fs.writeFileSync(path.join(dir, String(i)), a));\n\
-                 const env = {{ ...process.env, PATH: {usr} + ';' + process.env.PATH, CREW_ARGDIR: dir, CREW_ARGC: String(args.length), CREW_SCRIPT: {script} }};\n\
-                 const load = 'i=0; set --; while [ $i -lt $CREW_ARGC ]; do set -- \"$@\" \"$(cat \"$CREW_ARGDIR/$i\")\"; i=$((i+1)); done; . \"$CREW_SCRIPT\"';\n\
+                 const env = {{ ...process.env, PATH: {usr} + ';' + process.env.PATH, CREW_ARGDIR: dir, CREW_ARGC: String(args.length), CREW_SCRIPT: {script}, CREW_PIDS: {pids} }};\n\
+                 const load = 'printf \"%s %s\\\\n\" \"$$\" \"$CREW_ARGDIR\" >> \"$CREW_PIDS\"; i=0; set --; while [ $i -lt $CREW_ARGC ]; do set -- \"$@\" \"$(cat \"$CREW_ARGDIR/$i\")\"; i=$((i+1)); done; . \"$CREW_SCRIPT\"';\n\
                  const c = spawn({sh}, ['-c', load], {{ stdio: 'inherit', env }});\n\
                  c.on('exit', (code) => {{ fs.rmSync(dir, {{ recursive: true, force: true }}); process.exit(code === null ? 1 : code); }});\n",
                 usr = serde_json::to_string(&usr.display().to_string()).unwrap(),
                 sh = serde_json::to_string(&usr.join("sh.exe").display().to_string()).unwrap(),
                 script = serde_json::to_string(&bin.display().to_string()).unwrap(),
+                pids = serde_json::to_string(&stand_in_pids().display().to_string()).unwrap(),
             );
             fs::write(dir.join(format!("{name}.js")), js).unwrap();
             let launcher = dir.join(format!("{name}.cmd"));
@@ -20601,12 +20604,32 @@ while IFS= read -r line; do handle "$line"; done"#,
 
     /// The pid is the stand-in `sh`'s `$$`, which on Windows is an msys pid,
     /// not a Windows one, so ask the same `sh` whether it is still there.
+    ///
+    /// msys numbers its processes in a range of about 2,048 that a whole
+    /// `cargo test` goes round in seconds, so a pid a stand-in had is soon
+    /// another process's: "the old one stayed" when it had gone. A stand-in
+    /// is still there when the process with its pid has the argument folder
+    /// it noted (`write_fake_cli`), which no other process has and an `exec`
+    /// keeps. A pid no stand-in noted is asked as it is.
     #[cfg(windows)]
     fn pid_alive(pid: &str) -> bool {
+        let check = format!(
+            "want=$(sed -n 's/^{pid} //p' '{pids}' 2>/dev/null | head -n 1)\n\
+             kill -0 {pid} 2>/dev/null || exit 1\n\
+             [ -z \"$want\" ] && exit 0\n\
+             tr '\\0' '\\n' < /proc/{pid}/environ | grep -Fqx \"CREW_ARGDIR=$want\"\n",
+            pids = stand_in_pids().display()
+        );
         std::process::Command::new(git_for_windows().join("usr").join("bin").join("sh.exe"))
-            .args(["-c", &format!("kill -0 {pid}")])
+            .args(["-c", &check])
             .output()
             .is_ok_and(|o| o.status.success())
+    }
+
+    /// Where a Windows stand-in notes its msys pid (see `pid_alive`).
+    #[cfg(windows)]
+    fn stand_in_pids() -> PathBuf {
+        paths::home_dir().join("stand-in-pids")
     }
 
     /// The turn running now has had a stdout line.
