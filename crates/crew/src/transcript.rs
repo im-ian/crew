@@ -6793,7 +6793,6 @@ mod tests {
     /// A look that cannot read its file to the end, or whose caller panics
     /// part way, lets go of the file: saves go in place again. A look that
     /// stopped short gives no rows, and the next read-in takes a new rev.
-    #[cfg(unix)]
     #[test]
     fn a_streamed_read_that_fails_or_panics_lets_go_of_its_file() {
         crate::paths::testing::with_home("stream-fails", || {
@@ -7073,7 +7072,6 @@ mod tests {
     /// chat (a group put away). Removing one removes its file, and a later
     /// row does not bring the old ones back. Emptying one keeps a copy of the
     /// file it had. Loading one keeps its turn count.
-    #[cfg(unix)]
     #[test]
     fn a_parked_chat_goes_and_comes_back_whole() {
         crate::paths::testing::with_home("park-life", || {
@@ -7680,7 +7678,6 @@ mod tests {
     /// never saved, the `.redo` and the cut file kept for the next try. One
     /// whose `.redo` cannot be removed is read in, never parked with it
     /// beside its file.
-    #[cfg(unix)]
     #[test]
     fn a_restore_that_cannot_finish_a_save_loads_it_and_writes_it_whole() {
         crate::paths::testing::with_home("restore-redo-fails", || {

@@ -14236,6 +14236,7 @@ esac; done ;; esac"#
 
     /// A group put away with a parked bot keeps its chat as the file has it,
     /// and brings it back whole.
+    // Unix only: reads the inode (`MetadataExt::ino`), which Windows has no counterpart of in std.
     #[cfg(unix)]
     #[test]
     fn an_archived_group_with_a_parked_bot_keeps_its_chat() {
@@ -16333,6 +16334,7 @@ fi"#,
     /// A bot's shell may give up on `crew secret` while its card waits. The
     /// answer then goes to the bot as a message, once; an answer a command's
     /// output brought is not said again.
+    // Unix only: reads the inode (`MetadataExt::ino`), which Windows has no counterpart of in std.
     #[cfg(unix)]
     #[test]
     fn a_card_answer_whose_command_is_gone_goes_to_the_bot_once() {
@@ -17389,7 +17391,6 @@ fi"#,
 
     /// A group with `lead` first and `members` after, and the lead's tell
     /// the `member`'s turn is working on.
-    #[cfg(unix)]
     fn lead_and_member(home: &str) -> (String, String, String) {
         let lead = test_id(&format!("{home}-lead"));
         let member = test_id(&format!("{home}-member"));
@@ -17401,7 +17402,6 @@ fi"#,
         (lead, member, other)
     }
 
-    #[cfg(unix)]
     fn routed_ask(member: &str, lead: &str) -> (String, String, oneshot::Receiver<Event>) {
         let ask = AskQuestion {
             question: "어느 쪽으로 갈까요?".into(),
@@ -17423,7 +17423,6 @@ fi"#,
     /// A teammate asking while it does the lead's work does not put a card
     /// before the user: the lead hears the question with the ways to answer
     /// it, and the teammate's `crew ask` waits as it always does.
-    #[cfg(unix)]
     #[test]
     fn a_question_asked_for_the_lead_goes_to_the_lead() {
         paths::testing::with_home("route-lead", || {
@@ -17473,7 +17472,6 @@ fi"#,
     /// Only the lead's own work is asked of the lead: what the user told the
     /// teammate, a routine, a bot in no group with a lead, and the lead
     /// itself go to the user, as they always did.
-    #[cfg(unix)]
     #[test]
     fn a_question_the_user_led_to_stays_a_card_for_the_user() {
         paths::testing::with_home("route-user", || {
@@ -17502,7 +17500,6 @@ fi"#,
     /// The lead passes the question on: the same card shows in its chat as
     /// the user's, and the user's answer goes to the teammate, with the lead
     /// only hearing a note.
-    #[cfg(unix)]
     #[test]
     fn the_lead_passes_a_question_to_the_user() {
         paths::testing::with_home("route-ask-user", || {
@@ -17564,7 +17561,6 @@ fi"#,
 
     /// The user closing their copy cancels what the teammate asked, and the
     /// teammate closing its card (or being stopped) takes the copy away.
-    #[cfg(unix)]
     #[test]
     fn closing_either_end_of_a_passed_question_closes_the_other() {
         paths::testing::with_home("route-close", || {
@@ -17609,7 +17605,6 @@ fi"#,
 
     /// A routed question the lead sends back is the user's, in the
     /// teammate's chat, as a handed card the lead declined always was.
-    #[cfg(unix)]
     #[test]
     fn a_routed_question_the_lead_declines_is_a_card_for_the_user() {
         paths::testing::with_home("route-decline", || {
@@ -19612,6 +19607,7 @@ exec sleep 1"#,
     /// to read asked what to make). A lead made later in the group settings
     /// gets the usual first turn, and a bot made lead gets none; either sits
     /// first in its group.
+    // Unix only: chmods its stand-in CLI with `PermissionsExt`; Windows decides what runs by the file name.
     #[cfg(unix)]
     #[test]
     fn only_a_lead_made_with_its_group_onboards() {
@@ -19750,6 +19746,7 @@ exec sleep 1"#,
 
     /// Allow once answers this card only. Always allow remembers the bot.
     /// A later "삭제할까요?" is still a normal reply: no card, no Continue.
+    // Unix only: keeps a live child in its own process group (`CommandExt::process_group`), which Windows has no counterpart of.
     #[cfg(unix)]
     #[test]
     fn always_allow_skips_the_next_question() {
