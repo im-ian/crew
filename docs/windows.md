@@ -64,3 +64,13 @@ rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc   # 처음 한 
 ## 데스크톱이 없는 머신에서 `crew stop`
 
 Windows는 `explorer.exe` 아래에서 시작된 프로세스만 "사용자의 터미널"로 알아봐요. 러너처럼 데스크톱이 없는 머신에서는 `CREW_TRUSTED_SHELL`에 셸 실행 파일의 전체 경로를 넣고 데몬을 시작하면 그 셸도 같은 대접을 받아요(`scripts/windows-smoke.ps1`이 이렇게 해요). 데몬은 `GITHUB_ACTIONS=true`인 CI 러너에서만 이 값을 읽어요. 사용자 기기에서는 환경 변수로 신뢰를 넓힐 수 없어요.
+
+## 앱을 띄우는 E2E 스모크
+
+`E2E (Windows)` 워크플로(`.github/workflows/e2e-windows.yml`)가 윈도우 x64 러너에서 릴리즈 빌드 앱을 실제로 띄워요. 릴리즈 빌드로 15분쯤 걸려서 PR마다 돌리지 않고, `main`에 푸시될 때와 수동 실행(`workflow_dispatch`)에서만 돌아요. 결과 스크린샷은 `e2e-windows` 아티팩트로 남아요. 로컬에서는 `node scripts/e2e/windows-e2e.mjs target\release\crew.exe`(관리자 권한 PowerShell)로 같은 걸 돌려요.
+
+`scripts/e2e/windows-e2e.mjs`가 확인하는 것: "Crew" 창이 뜸 → 화면이 로드됨 → 데몬이 붙어 봇 목록이 나옴 → 가짜 `claude`(npm 모양의 `claude.cmd`→node) 봇에 메시지를 보냄 → 답이 화면에 나옴. `CREW_HOME`은 임시 폴더로 격리해요.
+
+**tauri-driver를 쓰지 않아요.** tauri-driver가 쓰는 msedgedriver는 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 환경변수로 앱의 WebView2에 디버그 포트를 열게 하는데, 이 앱은 WebView2 인자를 코드에서 정해 두어 그 환경변수가 먹지 않아요(러너에서 확인: 세션이 `DevToolsActivePort`를 못 찾음). 같은 인자를 주는 레지스트리 정책(`HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments`, 값 이름 `crew.exe`)은 먹어서, 그걸로 연 포트에 Chrome DevTools Protocol로 직접 붙어요. 정책은 끝나면 지워요(러너는 관리자 권한).
+
+앱을 릴리즈로 빌드하는 이유: 디버그 빌드는 Vite 개발 서버 주소(`127.0.0.1:1420`)를 열어요.

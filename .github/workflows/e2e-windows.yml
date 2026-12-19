@@ -1,0 +1,51 @@
+name: E2E (Windows)
+
+# 앱을 윈도우 러너에서 실제로 띄워 창·데몬·봇 답까지 보는 스모크.
+# tauri-driver 대신 WebView2 디버그 포트에 직접 붙는다(이유는 스크립트 머리말).
+# 릴리즈 빌드(UI 포함)로 오래 걸려서 PR마다 돌리지 않고,
+# main에 푸시될 때와 수동 실행에서만 돈다.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    name: E2E (x64)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: crates/crew/ui/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
+        with:
+          toolchain: stable
+
+      # A debug build opens the Vite dev server's page; the release build carries the UI.
+      - name: App build (release)
+        run: cargo build --locked --release -p crew --bin crew
+
+      - name: E2E smoke
+        shell: pwsh
+        timeout-minutes: 15
+        env:
+          E2E_OUT: ${{ runner.temp }}\e2e-out
+        run: node scripts/e2e/windows-e2e.mjs target\release\crew.exe
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: e2e-windows
+          path: ${{ runner.temp }}\e2e-out
+          if-no-files-found: ignore
