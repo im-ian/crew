@@ -535,7 +535,7 @@ pub fn fill(card: &mut ChoiceCard, asks: &[AskQuestion]) -> anyhow::Result<()> {
 }
 
 /// What every path to a card's picture holds (`asks_dir`).
-const ASKS: &[u8] = b"/asks/";
+const ASKS: &[&[u8]] = &[b"/asks/", b"\\asks\\", b"\\\\asks\\\\"];
 
 /// The pictures of every card still waiting, in chats in memory and on disk.
 pub(crate) fn open_paths() -> std::collections::HashSet<PathBuf> {
@@ -573,7 +573,7 @@ pub(crate) fn open_paths() -> std::collections::HashSet<PathBuf> {
             }
             // A line at a time: only a line that names a card's picture is read as a row.
             let _ = crate::transcript::for_each_stored_line(&path, |line| {
-                if !line.windows(ASKS.len()).any(|w| w == ASKS) {
+                if !ASKS.iter().any(|asks| line.windows(asks.len()).any(|w| w == *asks)) {
                     return;
                 }
                 if let Some(card) = crate::transcript::row_of(line).and_then(|m| m.choice) {

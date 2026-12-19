@@ -128,10 +128,12 @@ pub fn message_dirs(text: &str, base: Option<&Path>) -> Vec<PathBuf> {
     for word in text.split(|c: char| c.is_whitespace() || matches!(c, '`' | '(' | ')' | '[' | ']' | '<' | '>' | '"' | '\'' | ',')) {
         let word = word.trim_end_matches(['.', ':', ';', '!', '?']);
         let word = strip_line(word);
-        if !word.contains('/') || word.contains("://") {
+        // A path on Windows has `\` between its parts.
+        let has_separator = word.contains('/') || (cfg!(windows) && word.contains('\\'));
+        if !has_separator || word.contains("://") {
             continue;
         }
-        let path = if word.starts_with('/') || word.starts_with('~') {
+        let path = if word.starts_with('/') || word.starts_with('~') || Path::new(word).is_absolute() {
             crate::paths::expand_tilde(word)
         } else if let Some(base) = base {
             base.join(word.trim_start_matches("./"))
@@ -213,7 +215,11 @@ pub fn search(rel: &str, bases: &[PathBuf]) -> Located {
 }
 
 fn user_home() -> Option<PathBuf> {
-    std::env::var("HOME").ok().filter(|h| !h.is_empty()).map(PathBuf::from)
+    std::env::var("HOME")
+        .ok()
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| cfg!(windows).then(crate::sys::user_home).flatten())
 }
 
 fn tilde(p: &Path) -> String {
@@ -222,7 +228,7 @@ fn tilde(p: &Path) -> String {
         Some(home) => {
             let home = home.display().to_string();
             match shown.strip_prefix(&home) {
-                Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("~{rest}"),
+                Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => format!("~{rest}"),
                 _ => shown,
             }
         }
@@ -274,6 +280,16 @@ mod tests {
         d.canon().unwrap()
     }
 
+    /// An absolute path that is one on Windows too, where a bare `/srv` is not.
+    fn abs(p: &str) -> String {
+        if cfg!(windows) { format!("C:{p}") } else { p.to_string() }
+    }
+
+    /// `p` with the system's separator, as a search writes a path it found.
+    fn plain(p: PathBuf) -> String {
+        p.components().collect::<PathBuf>().display().to_string()
+    }
+
     fn touch(p: &Path) {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, "x").unwrap();
@@ -285,21 +301,21 @@ mod tests {
         touch(&d.join("art/diff.png"));
         let detail = serde_json::json!({ "target_file": d.join("art/diff.png") }).to_string();
         assert_eq!(tool_dirs(&detail), vec![d.join("art")]);
-        let detail = serde_json::json!({ "command": format!("cd \"{}\" && ls; cd rel", d.display()), "cwd": "/srv/app" }).to_string();
-        assert_eq!(tool_dirs(&detail), vec![PathBuf::from("/srv/app"), d.clone()]);
+        let detail = serde_json::json!({ "command": format!("cd \"{}\" && ls; cd rel", d.display()), "cwd": abs("/srv/app") }).to_string();
+        assert_eq!(tool_dirs(&detail), vec![PathBuf::from(abs("/srv/app")), d.clone()]);
         assert!(tool_dirs("not json").is_empty());
     }
 
     #[test]
     fn recent_folders_are_newest_first_and_capped() {
         for i in 0..12 {
-            note_tool("locate-cap", &serde_json::json!({ "cwd": format!("/w/{i}") }).to_string());
+            note_tool("locate-cap", &serde_json::json!({ "cwd": abs(&format!("/w/{i}")) }).to_string());
         }
-        note_tool("locate-cap", &serde_json::json!({ "cwd": "/w/3" }).to_string());
+        note_tool("locate-cap", &serde_json::json!({ "cwd": abs("/w/3") }).to_string());
         let dirs = recent_dirs("locate-cap");
         assert_eq!(dirs.len(), RECENT_DIRS);
-        assert_eq!(dirs[0], PathBuf::from("/w/3"));
-        assert_eq!(dirs[1], PathBuf::from("/w/11"));
+        assert_eq!(dirs[0], PathBuf::from(abs("/w/3")));
+        assert_eq!(dirs[1], PathBuf::from(abs("/w/11")));
     }
 
     #[test]
@@ -321,13 +337,13 @@ mod tests {
         let other = dir("other");
         touch(&other.join("images/a.png"));
         let found = search("images/a.png", &[work.clone(), other.clone()]);
-        assert_eq!(found.found, vec![other.join("images/a.png").display().to_string()]);
+        assert_eq!(found.found, vec![plain(other.join("images/a.png"))]);
         assert_eq!(found.looked.len(), 2);
         // Further down the folder too, by whole parts of the path.
         let deep = dir("deep");
         touch(&deep.join("pkg/ui/images/b.png"));
         let found = search("images/b.png", &[deep.clone()]);
-        assert_eq!(found.found, vec![deep.join("pkg/ui/images/b.png").display().to_string()]);
+        assert_eq!(found.found, vec![plain(deep.join("pkg/ui/images/b.png"))]);
     }
 
     #[test]

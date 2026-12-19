@@ -536,7 +536,7 @@ mod tests {
         let base = root.display().to_string();
         let guessed = root.join("watch-preview.html").display().to_string();
         let file = read_text_near(&guessed, Some(&base), Some("watch-preview.html")).unwrap();
-        assert!(file.path.ends_with("crates/crew/ui/watch-preview.html"), "{}", file.path);
+        assert!(Path::new(&file.path).ends_with("crates/crew/ui/watch-preview.html"), "{}", file.path);
         assert_eq!(file.text, "<html>");
         let file = read_text_near(&guessed, Some(&base), Some("ui/watch-preview.html")).unwrap();
         assert_eq!(file.text, "<html>");

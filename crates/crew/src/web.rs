@@ -2815,7 +2815,7 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .to_string();
-            assert!(path.contains("/uploads/"), "{path}");
+            assert!(path.replace('\\', "/").contains("/uploads/"), "{path}");
             let q = path.replace('%', "%25").replace(' ', "%20");
             let (code, head, body) = get(
                 addr,

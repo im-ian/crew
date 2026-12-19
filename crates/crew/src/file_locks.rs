@@ -36,8 +36,9 @@ fn name_of(home: &Path, path: &str) -> Option<String> {
     let under = |file: &Path, dir: &Path| {
         let rest = file.strip_prefix(dir).ok()?;
         let plain = rest.components().all(|c| matches!(c, Component::Normal(_)));
+        // Named with `/` on every system, as `storage` reads them.
         (plain && !rest.as_os_str().is_empty())
-            .then(|| rest.to_str().map(str::to_string))
+            .then(|| rest.to_str().map(|name| name.replace('\\', "/")))
             .flatten()
     };
     // As written first, so a file already gone can still be unlocked.
@@ -53,7 +54,7 @@ pub fn holds(home: &Path, entry: &Path) -> Result<bool, String> {
         return Ok(false);
     };
     match entry.strip_prefix(&uploads).ok().and_then(Path::to_str) {
-        Some(name) => Ok(names(home)?.contains(name)),
+        Some(name) => Ok(names(home)?.contains(&name.replace('\\', "/"))),
         None => Ok(false),
     }
 }
@@ -62,7 +63,12 @@ fn full(home: &Path, names: &BTreeSet<String>) -> Vec<String> {
     let uploads = home.join("uploads");
     names
         .iter()
-        .map(|name| uploads.join(name).to_string_lossy().into_owned())
+        .map(|name| {
+            name.split('/')
+                .fold(uploads.clone(), |path, part| path.join(part))
+                .to_string_lossy()
+                .into_owned()
+        })
         .collect()
 }
 
@@ -107,7 +113,7 @@ mod tests {
         let home = std::env::temp_dir().join(format!("cw-locks-{}", std::process::id()));
         let _ = fs::remove_dir_all(&home);
         fs::create_dir_all(home.join("uploads/asks")).unwrap();
-        let kept = home.join("uploads/asks/1.png");
+        let kept = home.join("uploads").join("asks").join("1.png");
         let outside = home.join("notes.md");
         fs::write(&kept, "x").unwrap();
         fs::write(&outside, "x").unwrap();

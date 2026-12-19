@@ -498,7 +498,8 @@ mod tests {
             assert_eq!(shown_path(&home().join("proj/.claude")), Err(Refusal::Missing), "a folder");
             assert_eq!(shown_path(Path::new("proj/.claude/a.png")), Err(Refusal::Missing), "not absolute");
             assert_eq!(shown_path(Path::new("/etc/.x/hosts")), Err(Refusal::Missing));
-            assert_eq!(shown_path(Path::new("/etc/hosts")), Err(Refusal::Hidden), "outside the roots");
+            let outside = if cfg!(windows) { r"C:\Windows\win.ini" } else { "/etc/hosts" };
+            assert_eq!(shown_path(Path::new(outside)), Err(Refusal::Hidden), "outside the roots");
             assert!(copies(&dir()).is_empty(), "nothing was copied");
         });
     }
