@@ -8,6 +8,8 @@
 //! The Unix bodies are the code that used to sit at the call sites, moved
 //! as it was.
 
+#[cfg(windows)]
+pub mod acl;
 pub mod fs;
 #[cfg(windows)]
 pub mod feed;

@@ -102,7 +102,7 @@ fn read_pipe_name(path: &Path) -> io::Result<String> {
 // ---------------------------------------------------------------- identity
 
 /// The user's token, as bytes laid out as `TOKEN_USER`.
-fn token_user(token: HANDLE) -> Option<Vec<u64>> {
+pub(crate) fn token_user(token: HANDLE) -> Option<Vec<u64>> {
     let mut needed = 0u32;
     // SAFETY: the first call only asks for the size.
     unsafe { GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut needed) };
@@ -140,7 +140,7 @@ fn same_sid(a: &[u64], b: &[u64]) -> bool {
     }
 }
 
-fn my_user() -> io::Result<Vec<u64>> {
+pub(crate) fn my_user() -> io::Result<Vec<u64>> {
     // SAFETY: the pseudo handle of the current process needs no closing.
     process_user(unsafe { GetCurrentProcess() }).ok_or_else(io::Error::last_os_error)
 }

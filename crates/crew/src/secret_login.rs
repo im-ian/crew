@@ -218,7 +218,7 @@ pub fn find_playwright() -> anyhow::Result<Playwright> {
 }
 
 /// The node, Playwright and browser a sign-in would run, each with its
-/// hash. Refused when another user of this Mac could change any of them.
+/// hash. Refused when another user of this computer could change any of them.
 pub fn toolchain(pw: &Playwright) -> anyhow::Result<Vec<Tool>> {
     let browser_dir = pw.browser.parent().context("the browser has no folder")?;
     check_ancestors(&pw.node)?;
@@ -266,7 +266,7 @@ fn hex(bytes: &[u8]) -> String {
 
 fn others_can_change(path: &Path) -> anyhow::Error {
     anyhow::anyhow!(
-        "{} can be changed by another user of this Mac, so Crew does not sign in with it",
+        "{} can be changed by another user of this computer, so Crew does not sign in with it",
         path.display()
     )
 }
@@ -274,7 +274,7 @@ fn others_can_change(path: &Path) -> anyhow::Error {
 /// One file or folder: the user's or the system's, and written by no one
 /// else. A link is the user's to point, and goes by its target.
 fn check_entry(path: &Path, meta: &std::fs::Metadata) -> anyhow::Result<()> {
-    if crate::sys::fs::changeable_by_others(meta) {
+    if crate::sys::fs::changeable_by_others(path, meta) {
         return Err(others_can_change(path));
     }
     Ok(())
