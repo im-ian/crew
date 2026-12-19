@@ -939,6 +939,7 @@ export function App() {
             composerRef.current?.edit(id, text, reply)
           }
           onSendQueued={(id) => void crew.sendQueued(id)}
+          onAsk={(text) => crew.onSend(text)}
           queuePick={queuePick}
           enterSends={rows && !liveRows ? null : waitingAnswer(crew.messages)}
           onAnswerChoice={(agentId, messageId, answers, values, others, closed, attachments, note) =>
