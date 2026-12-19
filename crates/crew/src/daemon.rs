@@ -3735,6 +3735,32 @@ fn boss_of(agent: &str) -> Option<String> {
     Some(lead.to_string())
 }
 
+/// How a tell to `to` reads in its chat when it is not the words the bot is
+/// sent: `(to, text)` to the line. Set just before the tell, taken as its row
+/// is made.
+fn shown_as() -> &'static Mutex<HashMap<(String, String), String>> {
+    static SHOWN: OnceLock<Mutex<HashMap<(String, String), String>>> = OnceLock::new();
+    SHOWN.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn take_shown_as(to: &str, text: &str) -> Option<String> {
+    shown_as().lock().ok()?.remove(&(to.to_string(), text.to_string()))
+}
+
+/// The chat line for a teammate's question sent to its boss: who sent it and
+/// what it is about, in one line.
+fn routed_line(asker: &str, card: &crate::protocol::ChoiceCard) -> String {
+    let about: String = card_name(card).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
+    let about = about.trim();
+    let name = asker.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = if paths::locale() == "ko" {
+        format!("{} 질문을 보냈어요", crate::ko_particle::subject(&name))
+    } else {
+        format!("{name} sent a question")
+    };
+    if about.is_empty() { line } else { format!("{line} · {about}") }
+}
+
 /// A question routed to `boss` goes to it as a handed card. If it cannot be
 /// told, the card is the user's again, in the asker's chat.
 fn send_to_boss(agent: &str, card_id: &str, boss: &str) {
@@ -3742,7 +3768,14 @@ fn send_to_boss(agent: &str, card_id: &str, boss: &str) {
         return;
     };
     let text = handoff_text(&card, &bot_name(agent), "", Some(agent));
-    if let Err(err) = tell_with("user", boss, &text, false) {
+    if let Ok(mut map) = shown_as().lock() {
+        map.insert((boss.to_string(), text.clone()), routed_line(&bot_name(agent), &card));
+    }
+    let told = tell_with("user", boss, &text, false);
+    if let Ok(mut map) = shown_as().lock() {
+        map.remove(&(boss.to_string(), text.clone()));
+    }
+    if let Err(err) = told {
         eprintln!("[crew] route {agent}'s question to {boss}: {err:#}");
         card.handed_to = None;
         card.routed = None;
@@ -9167,7 +9200,10 @@ fn tell_agent_origin(
     {
         origin.reply_agent = Some(from.clone());
     }
-    let msg = crate::transcript::push_system(to, &from, text, asked_by(&origin, to));
+    let msg = match take_shown_as(to, text) {
+        Some(line) => crate::transcript::push_tell_line(to, &line),
+        None => crate::transcript::push_system(to, &from, text, asked_by(&origin, to)),
+    };
     // `to` hears this instead of the reply waiting for it from `from`, once
     // the delivery starts (`settle_handoff`).
     if from != "user" && from != to {
@@ -17260,11 +17296,17 @@ fi"#,
             assert_eq!(card().handed_to.as_deref(), Some(lead.as_str()));
             assert_eq!(card().routed.map(|r| r.to), Some(lead.clone()));
             assert!(!crate::transcript::has_pending_choice(&member), "the user is not asked in the teammate's chat");
-            let told = crate::transcript::messages(&lead)
-                .into_iter()
-                .map(|m| m.text)
-                .find(|t| t.contains("[crew handoff question"))
-                .expect("the lead heard the question");
+            // The chat shows one line; the bot reads the whole question.
+            wait_idle(&lead);
+            let rows = crate::transcript::messages(&lead);
+            let line = rows
+                .iter()
+                .find(|m| m.from == "crew" && m.text.contains("질문을 보냈어요"))
+                .expect("the lead's chat says a question came");
+            assert!(line.text.contains("· 어느 쪽으로 갈까요?"), "{}", line.text);
+            assert!(!rows.iter().any(|m| m.text.contains("[crew handoff question")), "the raw question is in the chat");
+            let told = fs::read_to_string(paths::home_dir().join("prompt")).unwrap();
+            assert!(told.contains("[crew handoff question"), "{told}");
             assert!(told.contains(&format!("from:{member}")), "{told}");
             assert!(told.contains("while doing the work you gave it"), "{told}");
             assert!(told.contains("B. 오른쪽"), "{told}");
