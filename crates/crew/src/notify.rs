@@ -124,6 +124,8 @@ pub fn maybe_status_notify(
         "done"
     };
     write_focus(kind, id, &body, event, name);
+    #[cfg(test)]
+    said_log().lock().unwrap_or_else(|e| e.into_inner()).push((agent_id.to_string(), event.to_string()));
     // Phones hear the same notices, past the same checks.
     crate::webpush::fan_out(crate::webpush::Notice {
         agent: agent_id.to_string(),
@@ -255,6 +257,25 @@ fn applescript_str(s: &str) -> String {
     }
     out.push('"');
     out
+}
+
+/// Every notice said, by bot, in order. The focus file keeps only the last,
+/// so a second "done" right after the first hid it from a test.
+#[cfg(test)]
+fn said_log() -> &'static std::sync::Mutex<Vec<(String, String)>> {
+    static SAID: std::sync::OnceLock<std::sync::Mutex<Vec<(String, String)>>> = std::sync::OnceLock::new();
+    SAID.get_or_init(Default::default)
+}
+
+/// How many times `event` was said for `agent`.
+#[cfg(test)]
+pub(crate) fn times_said(agent: &str, event: &str) -> usize {
+    said_log()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|(a, e)| a == agent && e == event)
+        .count()
 }
 
 #[cfg(test)]

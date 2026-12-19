@@ -5406,6 +5406,12 @@ fn held_finishes() -> &'static Mutex<HashSet<String>> {
 /// nothing now. A turn that ends with work still running is held; the
 /// finish is said once, when the bot is idle with nothing running, whether
 /// a result turn came first or the work just stopped.
+///
+/// Only a turn that ends says a held finish. The idle frame of the work
+/// ending is not one: the CLI's result turn comes right after it, and its
+/// end said "done" a second time, a moment after this frame had. Work that
+/// stops with no turn after it is said from the ticker
+/// (`release_held_finishes`), which gives the result turn two ticks to start.
 fn finish_step(
     held: &mut HashSet<String>,
     agent: &str,
@@ -5420,8 +5426,12 @@ fn finish_step(
         }
         return (prev != Working && prev != Idle).then_some((prev, next));
     }
-    if next == Idle && held.remove(agent) {
+    if next == Idle && held.contains(agent) {
+        if prev != Working {
+            return None;
+        }
         // The work is over: the finish that was held, once.
+        held.remove(agent);
         return Some((Working, Idle));
     }
     if next == AgentStatus::Exited {
@@ -20269,11 +20279,22 @@ while IFS= read -r line; do :; done"#,
                 );
                 wait_idle(&bot);
                 let _ = crate::notify::take_focus();
+                // The daemon's status ticker, which says a held finish whose
+                // work stopped with no turn after it.
+                let ready = std::cell::RefCell::new(HashSet::new());
+                let tick = || release_held_finishes(&mut ready.borrow_mut());
+                let ticking = |how_long: Duration| {
+                    let until = Instant::now() + how_long;
+                    while Instant::now() < until {
+                        tick();
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                };
                 send_agent(&bot, "배포해줘").unwrap();
                 eventually(Duration::from_secs(10), "the watch was not shown", || {
                     watch_of(&bot) == ["Watch deploy run"] && !agent_busy(&bot).unwrap()
                 });
-                std::thread::sleep(Duration::from_millis(900));
+                ticking(Duration::from_millis(900));
                 assert!(
                     crate::notify::take_focus().is_none(),
                     "done was said while the deploy still ran"
@@ -20283,11 +20304,15 @@ while IFS= read -r line; do :; done"#,
                     eventually(Duration::from_secs(10), "no result turn", || told(&bot, "배포 끝났어요"));
                 }
                 eventually(Duration::from_secs(10), "done was never said", || {
+                    tick();
                     crate::notify::peek_focus().is_some_and(|f| f.id == bot && f.event == "done")
                 });
                 let _ = crate::notify::take_focus();
-                std::thread::sleep(Duration::from_millis(900));
+                ticking(Duration::from_millis(900));
                 assert!(crate::notify::take_focus().is_none(), "done was said twice");
+                // Counted, not read from the focus file: a second "done" right
+                // after the first took its place there and hid it.
+                assert_eq!(crate::notify::times_said(&bot, "done"), 1, "done was said twice");
                 assert!(!held_finishes().lock().unwrap().contains(&bot));
                 remove_agent(&bot).unwrap();
             });
@@ -20482,14 +20507,19 @@ esac"#,
         assert!(held.contains("a"));
         // Frames while it runs say nothing.
         assert_eq!(finish_step(&mut held, "a", Idle, Idle, true), None);
+        // The work ends: its idle frame says nothing, the result turn is coming.
+        assert_eq!(finish_step(&mut held, "a", Idle, Idle, false), None);
+        assert!(held.contains("a"));
         // The result turn starts and ends: done, once.
         assert_eq!(finish_step(&mut held, "a", Idle, Working, false), Some((Idle, Working)));
         assert_eq!(finish_step(&mut held, "a", Working, Idle, false), Some((Working, Idle)));
         assert!(held.is_empty());
-        // Work that just stops, with no turn: done from an idle frame.
+        // Work that just stops, with no turn: its idle frames say nothing and
+        // leave it held, for the ticker to say.
         assert_eq!(finish_step(&mut held, "b", Working, Idle, true), None);
-        assert_eq!(finish_step(&mut held, "b", Idle, Idle, false), Some((Working, Idle)));
-        assert_eq!(finish_step(&mut held, "b", Idle, Idle, false), Some((Idle, Idle)));
+        assert_eq!(finish_step(&mut held, "b", Idle, Idle, false), None);
+        assert_eq!(finish_step(&mut held, "b", Idle, Idle, false), None);
+        assert!(held.contains("b"));
         // Asking the user still says so while work runs.
         assert_eq!(finish_step(&mut held, "c", Working, Blocked, true), Some((Working, Blocked)));
         // A result turn that leaves work again stays held.
