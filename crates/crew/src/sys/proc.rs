@@ -151,11 +151,114 @@ pub fn group_of(pid: u32) -> Option<u32> {
     (pgid > 0).then_some(pgid as u32)
 }
 
-/// A Windows process does not name a group that can be asked later. Stopping
-/// what a bot started goes by a Job Object, which is not made yet.
+/// A Windows process does not name a group, so the job `adopt_group` made for
+/// it is the group, held by this daemon by the pid it was made for. A job
+/// ends with the daemon that made it (see `adopt_group`), so one an earlier
+/// daemon made is never found here: there is nothing of it left to reap.
 #[cfg(windows)]
-pub fn group_of(_pid: u32) -> Option<u32> {
-    None
+pub fn group_of(pid: u32) -> Option<u32> {
+    group_jobs().lock().unwrap_or_else(|e| e.into_inner()).contains_key(&pid).then_some(pid)
+}
+
+/// Make the job `pid` and what it starts will be in, so a stop can reach all of
+/// it. Called right after the spawn, so what `pid` started before it ran
+/// stays out. `false` when the process could not be put in a job (it is gone
+/// already, or a job it is in forbids a second one); a stop then ends the CLI
+/// alone.
+///
+/// On Windows the job is closed with the daemon: its handle is the only way
+/// back to it (a name lasts only as long as a handle does), so a bot a dead
+/// daemon left could not be found by the next one. macOS leaves it until the
+/// next daemon reaps it; here it goes with the daemon that started it.
+#[cfg(unix)]
+pub fn adopt_group(_pid: u32) -> bool {
+    true
+}
+
+#[cfg(windows)]
+struct GroupJob(windows_sys::Win32::Foundation::HANDLE);
+
+// SAFETY: a job handle is a kernel handle, usable from any thread.
+#[cfg(windows)]
+unsafe impl Send for GroupJob {}
+
+#[cfg(windows)]
+impl Drop for GroupJob {
+    fn drop(&mut self) {
+        // SAFETY: made in `adopt_group`, closed once, here.
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
+    }
+}
+
+#[cfg(windows)]
+fn group_jobs() -> &'static std::sync::Mutex<std::collections::HashMap<u32, GroupJob>> {
+    static JOBS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<u32, GroupJob>>> =
+        std::sync::OnceLock::new();
+    JOBS.get_or_init(Default::default)
+}
+
+#[cfg(windows)]
+fn processes_in(job: windows_sys::Win32::Foundation::HANDLE) -> Option<u32> {
+    use windows_sys::Win32::System::JobObjects::{
+        JobObjectBasicAccountingInformation, QueryInformationJobObject,
+        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+    };
+    // SAFETY: the out value is the struct the class names, sized as it is.
+    unsafe {
+        let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = std::mem::zeroed();
+        let ok = QueryInformationJobObject(
+            job,
+            JobObjectBasicAccountingInformation,
+            &mut info as *mut _ as *mut _,
+            std::mem::size_of_val(&info) as u32,
+            std::ptr::null_mut(),
+        );
+        (ok != 0).then_some(info.ActiveProcesses)
+    }
+}
+
+#[cfg(windows)]
+pub fn adopt_group(pid: u32) -> bool {
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+    };
+    // SAFETY: the process handle is closed before returning; the job handle
+    // is owned by `GroupJob` from the moment it is made.
+    unsafe {
+        let process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
+        if process.is_null() {
+            return false;
+        }
+        let raw = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if raw.is_null() {
+            windows_sys::Win32::Foundation::CloseHandle(process);
+            return false;
+        }
+        let job = GroupJob(raw);
+        let mut limit: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let limited = SetInformationJobObject(
+            raw,
+            JobObjectExtendedLimitInformation,
+            &limit as *const _ as *const _,
+            std::mem::size_of_val(&limit) as u32,
+        ) != 0;
+        let ok = limited && AssignProcessToJobObject(raw, process) != 0;
+        windows_sys::Win32::Foundation::CloseHandle(process);
+        if ok {
+            let mut jobs = group_jobs().lock().unwrap_or_else(|e| e.into_inner());
+            // A job whose processes are all gone has nothing to stop; closing
+            // it now ends nothing.
+            jobs.retain(|_, held| processes_in(held.0) != Some(0));
+            jobs.insert(pid, job);
+        }
+        ok
+    }
 }
 
 /// Signal every process in `group`: a plain stop, or the one that cannot be
@@ -168,8 +271,18 @@ pub fn stop_group(group: u32, force: bool) {
     }
 }
 
+/// Windows has no plain stop for a group: only the end that cannot be caught.
 #[cfg(windows)]
-pub fn stop_group(_group: u32, _force: bool) {}
+pub fn stop_group(group: u32, force: bool) {
+    use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+    if !force {
+        return;
+    }
+    if let Some(job) = group_jobs().lock().unwrap_or_else(|e| e.into_inner()).get(&group) {
+        // SAFETY: the handle is open as long as it is in the map.
+        unsafe { TerminateJobObject(job.0, 1) };
+    }
+}
 
 /// Whether child `pid` exited, without reaping it.
 #[cfg(unix)]
@@ -187,8 +300,8 @@ pub fn has_exited(pid: u32) -> bool {
     rc != 0 || unsafe { info.si_pid() } != 0
 }
 
-/// Nothing is asked of a Windows group yet (`stop_group`), so there is
-/// nothing to wait for: the caller goes on to kill the child itself.
+/// A Windows group is not asked to stop (`stop_group`), so there is nothing
+/// to wait for: the caller goes on to end the job and the child.
 #[cfg(windows)]
 pub fn has_exited(_pid: u32) -> bool {
     true

@@ -2346,6 +2346,10 @@ fn spawn_and_stream(
         .spawn()
         .with_context(|| format!("spawn {} ({})", session.id, argv.join(" ")))?;
     crate::caller::note_bot(child.id(), &session.id);
+    // After the bot's own job, so this one nests in it.
+    if !crate::sys::proc::adopt_group(child.id()) {
+        eprintln!("[crew] {}: the CLI could not be put in a job of its own; a stop ends it alone", session.id);
+    }
     let _compacting = CompactingGuard(session.id.clone());
     let stdout = child.stdout.take().context("take stdout")?;
     let stderr = child.stderr.take();

@@ -17811,7 +17811,6 @@ exec sleep 5"#,
     /// stays up through a stop; one that is stuck goes the same way (see
     /// `claude_that_ignores_a_stop_is_killed`).
     #[test]
-    #[cfg_attr(windows, ignore = "windows port: a stop ends the CLI but not what it started, so its sleep stays")]
     fn a_stop_ends_the_whole_cli() {
         paths::testing::with_home("stop-group", || {
             let bot = test_id("group");
@@ -17820,7 +17819,7 @@ exec sleep 5"#,
             fake_one_shot_bot(
                 &bot,
                 &format!(
-                    "( sleep 1; touch '{}' ) &\ntouch '{}'\nexec sleep 5",
+                    "( sleep 3; touch '{}' ) &\ntouch '{}'\nexec sleep 8",
                     outlived.display(),
                     armed.display()
                 ),
@@ -17830,7 +17829,9 @@ exec sleep 5"#,
                 armed.exists()
             });
             interrupt_turn(&bot).unwrap();
-            std::thread::sleep(Duration::from_millis(1500));
+            // Longer than the background's sleep, which Windows (slower to stop
+            // a process) gets time to be ended before it ends by itself.
+            std::thread::sleep(Duration::from_millis(4500));
             assert!(!outlived.exists(), "part of the CLI outlived the stop");
             wait_idle(&bot);
             remove_agent(&bot).unwrap();
