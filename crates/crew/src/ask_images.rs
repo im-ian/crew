@@ -535,7 +535,7 @@ pub fn fill(card: &mut ChoiceCard, asks: &[AskQuestion]) -> anyhow::Result<()> {
 }
 
 /// What every path to a card's picture holds (`asks_dir`).
-const ASKS: &[u8] = b"/asks/";
+const ASKS: &[&[u8]] = &[b"/asks/", b"\\asks\\", b"\\\\asks\\\\"];
 
 /// The pictures of every card still waiting, in chats in memory and on disk.
 pub(crate) fn open_paths() -> std::collections::HashSet<PathBuf> {
@@ -573,7 +573,7 @@ pub(crate) fn open_paths() -> std::collections::HashSet<PathBuf> {
             }
             // A line at a time: only a line that names a card's picture is read as a row.
             let _ = crate::transcript::for_each_stored_line(&path, |line| {
-                if !line.windows(ASKS.len()).any(|w| w == ASKS) {
+                if !ASKS.iter().any(|asks| line.windows(asks.len()).any(|w| w == *asks)) {
                     return;
                 }
                 if let Some(card) = crate::transcript::row_of(line).and_then(|m| m.choice) {
@@ -615,7 +615,6 @@ mod tests {
     /// for the pictures of its cards still waiting: one past a line longer
     /// than a read takes in at once is found, and an answered card's, a line
     /// that is not a row and one cut short are not.
-    #[cfg_attr(windows, ignore = "windows port: paths: the picture list is not read back on Windows")]
     #[test]
     fn an_archived_bots_waiting_card_images_are_found_line_by_line() {
         crate::paths::testing::with_home("asks-lines", || {
@@ -705,7 +704,6 @@ mod tests {
         assert!(fetch("http://127.0.0.1/x.png", Path::new("/dev/null")).is_err());
     }
 
-    #[cfg_attr(windows, ignore = "windows port: paths: the picture list is not read back on Windows")]
     #[test]
     fn copies_a_picture_and_refuses_what_is_not_one() {
         let base = std::env::temp_dir().join(format!("crew-askimg-{}", std::process::id()));

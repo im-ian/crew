@@ -22,6 +22,43 @@ pub fn ensure_home() -> anyhow::Result<PathBuf> {
     Ok(dir)
 }
 
+/// `canonicalize` that, on Windows, hands back the path as a user writes it
+/// (`C:\Users\me`), not the verbatim form (`\\?\C:\Users\me`). A verbatim
+/// path never starts with a root written the usual way, so a check of where a
+/// file is would turn every real file away. On other systems it is plain
+/// `canonicalize`.
+pub trait Canonical {
+    fn canon(&self) -> std::io::Result<PathBuf>;
+}
+
+impl Canonical for Path {
+    fn canon(&self) -> std::io::Result<PathBuf> {
+        self.canonicalize().map(strip_verbatim)
+    }
+}
+
+impl Canonical for PathBuf {
+    fn canon(&self) -> std::io::Result<PathBuf> {
+        self.as_path().canon()
+    }
+}
+
+/// `\\?\C:\x` as `C:\x` and `\\?\UNC\srv\share` as `\\srv\share`; any other
+/// path as it is.
+pub fn strip_verbatim(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        let b = rest.as_bytes();
+        if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+            return PathBuf::from(rest);
+        }
+    }
+    path
+}
+
 pub fn socket_path() -> PathBuf {
     home_dir().join("crew.sock")
 }
@@ -932,6 +969,15 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_verbatim_path_is_written_the_usual_way() {
+        assert_eq!(strip_verbatim(PathBuf::from(r"\\?\C:\Users\me")), PathBuf::from(r"C:\Users\me"));
+        assert_eq!(strip_verbatim(PathBuf::from(r"\\?\UNC\srv\share\a")), PathBuf::from(r"\\srv\share\a"));
+        // A device path is not a drive: it stays.
+        assert_eq!(strip_verbatim(PathBuf::from(r"\\?\pipe\x")), PathBuf::from(r"\\?\pipe\x"));
+        assert_eq!(strip_verbatim(PathBuf::from("/usr/bin")), PathBuf::from("/usr/bin"));
+    }
 
     /// The Crew home is its owner's alone, even when it was made open.
     #[cfg(unix)]

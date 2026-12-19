@@ -15,6 +15,7 @@
 
 use std::fs;
 use std::io::{Read, Write};
+use crate::paths::Canonical;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -213,10 +214,18 @@ pub(crate) fn user_homes() -> Vec<PathBuf> {
     let mut homes = Vec::new();
     if let Ok(home) = std::env::var("HOME") {
         let home = PathBuf::from(home);
-        if let Ok(real) = home.canonicalize() {
+        if let Ok(real) = home.canon() {
             homes.push(real);
         }
         homes.push(home);
+    }
+    if cfg!(windows) {
+        if let Some(home) = crate::sys::user_home() {
+            if let Ok(real) = home.canon() {
+                homes.push(real);
+            }
+            homes.push(home);
+        }
     }
     homes
 }
@@ -253,10 +262,10 @@ fn shown_path_in(path: &Path, cache: &Path, homes: &[PathBuf]) -> Result<PathBuf
     if is_sensitive(&written, homes) {
         return Err(Refusal::Sensitive);
     }
-    let real = path.canonicalize().map_err(|_| Refusal::Missing)?;
+    let real = path.canon().map_err(|_| Refusal::Missing)?;
     let roots: Vec<PathBuf> = crate::web::file_roots()
         .iter()
-        .filter_map(|r| r.canonicalize().ok())
+        .filter_map(|r| r.canon().ok())
         .collect();
     let rest = crate::web::shown_under(&real, &roots).ok_or(Refusal::Hidden)?;
     // A link that leads into one is refused the same, and so is Crew's own
@@ -343,7 +352,7 @@ mod tests {
     fn home() -> PathBuf {
         let work = crate::paths::home_dir().join("worktrees");
         fs::create_dir_all(&work).unwrap();
-        work.canonicalize().unwrap()
+        work.canon().unwrap()
     }
 
     fn put(path: &Path, bytes: &[u8]) {
@@ -475,7 +484,6 @@ mod tests {
         });
     }
 
-    #[cfg_attr(windows, ignore = "windows port: paths")]
     #[test]
     fn refuses_what_is_not_a_picture_too_large_missing_or_outside() {
         crate::paths::testing::with_home("hm-refuse", || {
@@ -490,7 +498,8 @@ mod tests {
             assert_eq!(shown_path(&home().join("proj/.claude")), Err(Refusal::Missing), "a folder");
             assert_eq!(shown_path(Path::new("proj/.claude/a.png")), Err(Refusal::Missing), "not absolute");
             assert_eq!(shown_path(Path::new("/etc/.x/hosts")), Err(Refusal::Missing));
-            assert_eq!(shown_path(Path::new("/etc/hosts")), Err(Refusal::Hidden), "outside the roots");
+            let outside = if cfg!(windows) { r"C:\Windows\win.ini" } else { "/etc/hosts" };
+            assert_eq!(shown_path(Path::new(outside)), Err(Refusal::Hidden), "outside the roots");
             assert!(copies(&dir()).is_empty(), "nothing was copied");
         });
     }

@@ -80,7 +80,9 @@ fn files_under(uploads: &Path) -> Vec<File> {
     found
         .into_iter()
         .filter_map(|(path, bytes, modified)| {
-            let name = path.strip_prefix(uploads).ok()?.to_str()?.to_string();
+            // Named with `/` on every system: a card's file is told by its
+            // folder (`asks/…`), and a record is searched for it.
+            let name = path.strip_prefix(uploads).ok()?.to_str()?.replace('\\', "/");
             let card = card_of(&name);
             let added = added(&path, modified);
             Some(File {
@@ -95,7 +97,24 @@ fn files_under(uploads: &Path) -> Vec<File> {
 }
 
 /// What every path a record names a card's file by goes through.
-const UPLOADS: &[u8] = b"uploads/";
+const UPLOADS: &[u8] = b"uploads";
+
+/// Calls `then` with what follows `uploads` and its separator wherever `text`
+/// has them. The separator is a `/`, or on Windows a `\`, which a JSON string
+/// holds as two.
+fn after_uploads(text: &[u8], mut then: impl FnMut(&[u8])) {
+    for (at, window) in text.windows(UPLOADS.len()).enumerate() {
+        if window != UPLOADS {
+            continue;
+        }
+        let rest = &text[at + UPLOADS.len()..];
+        for sep in [&b"/"[..], &b"\\"[..], &b"\\\\"[..]] {
+            if let Some(after) = rest.strip_prefix(sep) {
+                then(after);
+            }
+        }
+    }
+}
 
 /// The ways each file's name may be written in a record: as it is, escaped as
 /// inside a JSON string, and as a markdown destination.
@@ -116,6 +135,16 @@ impl Names {
             for form in [file.name.as_str(), inner, marked.as_str()] {
                 forms.insert(form.as_bytes().to_vec(), i);
             }
+            if cfg!(windows) {
+                // A path written on Windows has `\` between the parts.
+                let back = file.name.replace('/', "\\");
+                let quoted = serde_json::to_string(&back).unwrap_or_default();
+                let inner = quoted.get(1..quoted.len().saturating_sub(1)).unwrap_or_default();
+                let marked = back.replace('<', "%3C").replace('>', "%3E");
+                for form in [back.as_str(), inner, marked.as_str()] {
+                    forms.insert(form.as_bytes().to_vec(), i);
+                }
+            }
         }
         let mut lengths: Vec<usize> = forms.keys().map(Vec::len).collect();
         lengths.sort_unstable();
@@ -125,11 +154,7 @@ impl Names {
 
     /// Marks every file `text` names by its path under `uploads`.
     fn find(&self, text: &[u8], found: &mut HashSet<usize>) {
-        for (at, window) in text.windows(UPLOADS.len()).enumerate() {
-            if window != UPLOADS {
-                continue;
-            }
-            let rest = &text[at + UPLOADS.len()..];
+        after_uploads(text, |rest| {
             for &length in &self.lengths {
                 let Some(name) = rest.get(..length) else {
                     break;
@@ -138,7 +163,7 @@ impl Names {
                     found.insert(file);
                 }
             }
-        }
+        });
     }
 }
 
@@ -198,8 +223,11 @@ pub fn report(
     // kept: a copy of every row would bring every parked chat back at once.
     let mut messages: Vec<ChatMessage> = Vec::new();
     crate::transcript::for_each_message(|_, message| {
-        let names_upload = serde_json::to_vec(message)
-            .is_ok_and(|text| text.windows(UPLOADS.len()).any(|w| w == UPLOADS));
+        let names_upload = serde_json::to_vec(message).is_ok_and(|text| {
+            let mut named = false;
+            after_uploads(&text, |_| named = true);
+            named
+        });
         if names_upload {
             messages.push(message.clone());
         }
@@ -465,7 +493,6 @@ mod tests {
         }
     }
 
-    #[cfg_attr(windows, ignore = "windows port: paths and file names")]
     #[test]
     fn a_clean_up_takes_only_what_no_chat_shows_and_is_a_day_old() {
         let home = home("unused");
@@ -473,7 +500,9 @@ mod tests {
         let lost = put(&home, &format!("{STAMP}-2-image_png"), 20, 40);
         let new = put(&home, &format!("{STAMP}-3-image_png"), 30, 0);
         let queued = put(&home, &format!("{STAMP}-a_txt"), 40, 40);
-        let card = put(&home, "uploads/asks/c1/my \"q\".png", 50, 40);
+        // A quote is not a file name on Windows.
+        let card_name = if cfg!(windows) { "uploads/asks/c1/my q.png" } else { "uploads/asks/c1/my \"q\".png" };
+        let card = put(&home, card_name, 50, 40);
         let loose = put(&home, "uploads/asks/c2/1.png", 60, 2);
         fs::create_dir_all(home.join("transcripts")).unwrap();
         let line = serde_json::json!({ "text": format!("![a]({}) see", shown.display()) });
@@ -520,7 +549,6 @@ mod tests {
         let _ = fs::remove_dir_all(&home);
     }
 
-    #[cfg_attr(windows, ignore = "windows port: paths and file names")]
     #[test]
     fn used_files_go_only_when_asked_and_an_open_question_keeps_its_own() {
         let home = home("used");
@@ -547,7 +575,6 @@ mod tests {
 
     /// A card in a parked chat whose answer waits in the bot's queue holds
     /// its file: the chat is read from its file for it, and stays parked.
-    #[cfg_attr(windows, ignore = "windows port: paths and file names")]
     #[test]
     fn a_parked_chats_queued_answer_holds_its_file() {
         crate::paths::testing::with_home("storage-parked", || {
@@ -615,7 +642,6 @@ mod tests {
         });
     }
 
-    #[cfg_attr(windows, ignore = "windows port: paths and file names")]
     #[test]
     fn what_a_bot_has_not_read_yet_is_never_taken() {
         let home = home("unread");

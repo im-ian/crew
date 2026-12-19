@@ -3406,20 +3406,20 @@ mod tests {
         assert!(asks(&["crew", "ask", "--recommended", "-q", "Q", "-o", "A", "-o", "B"]).is_err());
     }
 
-    #[cfg_attr(windows, ignore = "windows port: paths: slashes")]
     #[test]
     fn image_paths_are_made_whole_where_ask_runs() {
         let cwd = std::path::Path::new("/work/bot");
+        let absolute_c = if cfg!(windows) { "C:/tmp/c.png" } else { "/tmp/c.png" };
         let got = absolute_images(
             vec![
                 AskImage { option: None, src: "shots/a.png".into() },
                 AskImage { option: Some(1), src: " https://x.example/b.png ".into() },
-                AskImage { option: None, src: "/tmp/c.png".into() },
+                AskImage { option: None, src: absolute_c.into() },
             ],
             cwd,
         );
         let srcs: Vec<&str> = got.iter().map(|i| i.src.as_str()).collect();
-        assert_eq!(srcs, ["/work/bot/shots/a.png", "https://x.example/b.png", "/tmp/c.png"]);
+        assert_eq!(srcs, [cwd.join("shots/a.png").to_str().unwrap(), "https://x.example/b.png", absolute_c]);
         assert_eq!(got[1].option, Some(1));
     }
 

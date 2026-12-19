@@ -3,6 +3,7 @@
 
 use std::fs::File;
 use std::io::Read;
+use crate::paths::Canonical;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -82,7 +83,7 @@ fn file_only(path: &Path) -> Result<PathBuf, String> {
     if path.is_dir() {
         return Err(format!("folder: {}", path.display()));
     }
-    path.canonicalize()
+    path.canon()
         .map_err(|err| format!("not found: {}: {err}", path.display()))
 }
 
@@ -225,7 +226,7 @@ pub(crate) fn actionable(path: &str) -> Result<PathBuf, String> {
     let (Some(dir), Some(name)) = (written.parent(), written.file_name()) else {
         return Err(refused());
     };
-    let entry = dir.canonicalize().map_err(|e| e.to_string())?.join(name);
+    let entry = dir.canon().map_err(|e| e.to_string())?.join(name);
     if !shown(&entry) {
         return Err(refused());
     }
@@ -424,10 +425,9 @@ mod tests {
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&d).unwrap();
-        d.canonicalize().unwrap()
+        d.canon().unwrap()
     }
 
-    #[cfg_attr(windows, ignore = "windows port: paths: a verbatim path is refused as outside the roots (a product bug to fix)")]
     #[test]
     fn a_stamp_changes_when_the_file_is_written_and_goes_when_it_is_removed() {
         let d = dir();
@@ -445,7 +445,6 @@ mod tests {
         assert!(!stamp_near(&path, None, None).exists);
     }
 
-    #[cfg_attr(windows, ignore = "windows port: paths: a verbatim path is refused as outside the roots (a product bug to fix)")]
     #[test]
     fn a_stamp_finds_the_file_under_base_like_a_read_does() {
         let d = dir();
@@ -483,7 +482,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    #[cfg_attr(windows, ignore = "windows port: paths: a verbatim path is refused as outside the roots (a product bug to fix)")]
     #[test]
     fn reads_text_and_turns_away_a_folder_or_binary() {
         let d = dir();
@@ -528,7 +526,6 @@ mod tests {
 
     /// A path a bot wrote from a folder below its worktree's root is found
     /// from the root; one that is nowhere stays not found.
-    #[cfg_attr(windows, ignore = "windows port: paths: a verbatim path is refused as outside the roots (a product bug to fix)")]
     #[test]
     fn a_relative_path_is_looked_for_under_the_work_dir() {
         let root = dir();
@@ -539,7 +536,7 @@ mod tests {
         let base = root.display().to_string();
         let guessed = root.join("watch-preview.html").display().to_string();
         let file = read_text_near(&guessed, Some(&base), Some("watch-preview.html")).unwrap();
-        assert!(file.path.ends_with("crates/crew/ui/watch-preview.html"), "{}", file.path);
+        assert!(Path::new(&file.path).ends_with("crates/crew/ui/watch-preview.html"), "{}", file.path);
         assert_eq!(file.text, "<html>");
         let file = read_text_near(&guessed, Some(&base), Some("ui/watch-preview.html")).unwrap();
         assert_eq!(file.text, "<html>");
