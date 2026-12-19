@@ -225,6 +225,12 @@
           "markdownDescription": "Enables the archive_group command without any pre-configured scope."
         },
         {
+          "description": "Enables the ask_image_cache command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-ask-image-cache",
+          "markdownDescription": "Enables the ask_image_cache command without any pre-configured scope."
+        },
+        {
           "description": "Enables the cancel_held command without any pre-configured scope.",
           "type": "string",
           "const": "allow-cancel-held",
@@ -409,6 +415,12 @@
           "type": "string",
           "const": "allow-get-notify-prefs",
           "markdownDescription": "Enables the get_notify_prefs command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_perms command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-perms",
+          "markdownDescription": "Enables the get_perms command without any pre-configured scope."
         },
         {
           "description": "Enables the get_pins command without any pre-configured scope.",
@@ -927,6 +939,12 @@
           "markdownDescription": "Enables the set_notifications command without any pre-configured scope."
         },
         {
+          "description": "Enables the set_perms command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-perms",
+          "markdownDescription": "Enables the set_perms command without any pre-configured scope."
+        },
+        {
           "description": "Enables the set_pin command without any pre-configured scope.",
           "type": "string",
           "const": "allow-set-pin",
@@ -1063,6 +1081,12 @@
           "type": "string",
           "const": "deny-archive-group",
           "markdownDescription": "Denies the archive_group command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the ask_image_cache command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-ask-image-cache",
+          "markdownDescription": "Denies the ask_image_cache command without any pre-configured scope."
         },
         {
           "description": "Denies the cancel_held command without any pre-configured scope.",
@@ -1249,6 +1273,12 @@
           "type": "string",
           "const": "deny-get-notify-prefs",
           "markdownDescription": "Denies the get_notify_prefs command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_perms command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-perms",
+          "markdownDescription": "Denies the get_perms command without any pre-configured scope."
         },
         {
           "description": "Denies the get_pins command without any pre-configured scope.",
@@ -1765,6 +1795,12 @@
           "type": "string",
           "const": "deny-set-notifications",
           "markdownDescription": "Denies the set_notifications command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_perms command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-perms",
+          "markdownDescription": "Denies the set_perms command without any pre-configured scope."
         },
         {
           "description": "Denies the set_pin command without any pre-configured scope.",

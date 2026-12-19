@@ -7335,6 +7335,7 @@ fn tick_routines() {
     }
 }
 
+#[cfg(test)]
 fn fire_routine(agent: &str, name: &str, prompt: &str) -> anyhow::Result<()> {
     fire_routine_with(agent, name, prompt, false).map(|_| ())
 }
@@ -9596,6 +9597,9 @@ fn add_agent_with(
         cwd,
     );
     cfg.model = model.filter(|m| !m.is_empty());
+    if let Some(effort) = effort {
+        check_effort(&cfg.cmd, effort)?;
+    }
     cfg.effort = effort;
     cfg.headless = headless;
     // A new bot on the default AI starts on its key, when that AI runs on one.
@@ -10190,6 +10194,16 @@ fn persist_config(cfg: &AgentConfig) -> anyhow::Result<()> {
     save_state()
 }
 
+/// An effort the CLI would refuse to start with is not stored.
+fn check_effort(cmd: &[String], effort: Effort) -> anyhow::Result<()> {
+    if let Some(cli) = AgentCli::from_cmd(cmd) {
+        if !Effort::of(cli).contains(&effort) {
+            anyhow::bail!("{} does not take --effort {}", cli.as_str(), effort.as_str());
+        }
+    }
+    Ok(())
+}
+
 fn set_agent(
     id: &str,
     model: Option<String>,
@@ -10224,6 +10238,7 @@ fn set_agent(
     if unset_effort {
         cfg.effort = None;
     } else if let Some(effort) = effort {
+        check_effort(&cfg.cmd, effort)?;
         cfg.effort = Some(effort);
     }
     if unset_title {
@@ -10500,8 +10515,10 @@ fn run_routine(target: &str, key: &str) -> anyhow::Result<()> {
     let name = r.name.clone();
     let prompt = r.prompt.clone();
     let rid = r.id.clone();
-    match fire_routine(target, &name, &prompt) {
-        Ok(()) => {
+    match fire_routine_with(target, &name, &prompt, false) {
+        // Held back by its own last run: nothing was sent, so not "ok".
+        Ok(true) => anyhow::bail!("routine {name} was skipped: its last run is still waiting to start"),
+        Ok(false) => {
             let _ = crate::routine_log::record(target, &rid, true, "ok");
         }
         Err(err) => {

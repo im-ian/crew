@@ -1424,6 +1424,8 @@ struct OnboardWords {
     q_project: &'static str,
     h_project: &'static str,
     o_project: &'static str,
+    o_project_no: &'static str,
+    o_later: &'static str,
     q_work: &'static str,
     h_work: &'static str,
     q_start: &'static str,
@@ -1449,6 +1451,8 @@ const ONBOARD_KO: OnboardWords = OnboardWords {
     q_project: "이 프로젝트가 맞나요?",
     h_project: "위 요약을 보고 골라 주세요. 고칠 점이 있으면 '직접 입력'에 적어 주세요.",
     o_project: "맞아요: 요약대로 팀원을 제안해요.",
+    o_project_no: "아니에요: 다른 점을 직접 적을게요.",
+    o_later: "지금은 안 꾸리기: 팀원 없이 먼저 시작해요.",
     q_work: "이 그룹에서 어떤 일을 하나요?",
     h_work: "이번에 할 일을 모두 골라 주세요. 목록에 없으면 '직접 입력'에 적어 주세요. 이 일에 맞춰 팀원을 나눠요.",
     q_start: "어떻게 시작할까요?",
@@ -1474,6 +1478,8 @@ const ONBOARD_EN: OnboardWords = OnboardWords {
     q_project: "Is this the right project?",
     h_project: "Check the summary above. If something is off, write it under 'Other'.",
     o_project: "Yes: Suggest team members from this summary.",
+    o_project_no: "No: I will write what differs.",
+    o_later: "Not now: Start without team members.",
     q_work: "What work does this group do?",
     h_work: "Pick all the work for now. If it is not listed, write it under 'Other'. The team is split by this work.",
     q_start: "How should we start?",
@@ -1520,13 +1526,15 @@ Language: write every message and every word on a card in {lang}, the language o
             s.push_str(&format!(
                 "Step 2. Read the group's work folder `{path}` as above. If you cannot read it, or it has no README and no source (only hidden files or empty folders), take the empty-folder steps below instead, and write none of this step's message. Otherwise write one message: \"{looked}\" and under it a short list of {labels}: what the project is called, one line on what it does, its stack, its main folders with what each holds, and the git remote with the last commit and when. Leave out a line you could not find rather than guess.\n\n\
 Step 3. Ask one card with three questions, in this shape:\n\
-crew ask --title \"{title}\" \\\n  -q \"{q1}\" --hint \"{h1}\" -o \"{o1}\" \\\n  -q \"{q2}\" --hint \"{h2}\" --multi -o \"<work>: <one line>\" … \\\n  -q \"{q3}\" --hint \"{h3}\" -o \"<template name>: <summary>\" … -o \"{own}\" --recommended\n\
-For the second question, give 3 to 5 pieces of work that fit this project from what you read (a feature in progress, a release, bug fixing, tests, docs and the like); the card adds its own field for anything else. For the third, {templates_line}. The last option is the one above, marked --recommended. If the user corrects the summary, go by the correction.\n\n",
+crew ask --title \"{title}\" \\\n  -q \"{q1}\" --hint \"{h1}\" -o \"{o1}\" -o \"{o1no}\" \\\n  -q \"{q2}\" --hint \"{h2}\" --multi -o \"<work>: <one line>\" … \\\n  -q \"{q3}\" --hint \"{h3}\" -o \"<template name>: <summary>\" … -o \"{own}\" --recommended -o \"{later}\"\n\
+For the second question, give 3 to 5 pieces of work that fit this project from what you read (a feature in progress, a release, bug fixing, tests, docs and the like); the card adds its own field for anything else. For the third, {templates_line}. The last two options are the ones above, the first of them marked --recommended. If the user corrects the summary, go by the correction.\n\n",
                 labels = w.labels,
                 title = w.title,
                 q1 = w.q_project,
                 h1 = w.h_project,
                 o1 = w.o_project,
+                o1no = w.o_project_no,
+                later = w.o_later,
                 q2 = w.q_work,
                 h2 = w.h_work,
                 q3 = w.q_start,
@@ -1552,7 +1560,7 @@ For the second question, give 3 to 5 pieces of work that fit this project from w
         }
     }
     s.push_str(&format!(
-        "Step 4. Go by the answers. If the user picked a template, run `crew team propose --template <id>` with its `id`. If they picked building their own, or wrote their own answer, design the team: 1 to {offer} members, fewer is better (the group holds at most {max} members you suggest), each one there for a reason in this project (for example the app, the server, QA, docs, split by the folders and the work they chose); none for work nobody asked for, and none that does your part: you lead and hand out the work. Give each a short name that no bot here has (`crew agent list` shows them), a one-line role in the user's language, an AI by its `--cli` name (the one you run on, or one the bots here use) and, when the work needs a stronger or a lighter one than that AI's default, a model (for claude: opus, sonnet or haiku). First write one short paragraph: why this team, and what you left out and why. Then run `crew team propose --member \"name|role|cli|model\"`, one `--member` per member. Crew shows the user a card of its own to pick from, and the user's answer on it is the approval: do not make anyone with `crew agent add`, and do not ask about it again on a card of yours. If `crew team propose` is refused before any card, read why, fix that once (another name for a name that is taken, fewer members, a template's members with `--member` and new names) and run it again; do not try another way.\n\n\
+        "Step 4. Go by the answers. If they picked starting without team members, make none and carry on as in step 5. If the user picked a template, run `crew team propose --template <id>` with its `id`. If they picked building their own, or wrote their own answer, design the team: 1 to {offer} members, fewer is better (the group holds at most {max} members you suggest), each one there for a reason in this project (for example the app, the server, QA, docs, split by the folders and the work they chose); none for work nobody asked for, and none that does your part: you lead and hand out the work. Give each a short name that no bot here has (`crew agent list` shows them), a one-line role in the user's language, an AI by its `--cli` name (the one you run on, or one the bots here use) and, when the work needs a stronger or a lighter one than that AI's default, a model (for claude: opus, sonnet or haiku). First write one short paragraph: why this team, and what you left out and why. Then run `crew team propose --member \"name|role|cli|model\"`, one `--member` per member. Crew shows the user a card of its own to pick from, and the user's answer on it is the approval: do not make anyone with `crew agent add`, and do not ask about it again on a card of yours. If `crew team propose` is refused before any card, read why, fix that once (another name for a name that is taken, fewer members, a template's members with `--member` and new names) and run it again; do not try another way.\n\n\
 Step 5. When Crew tells you the result, write one message: the members it made, one line each as `@<id>` and what it does, then hand the first piece of work to one of them with `crew tell <id> \"<goal, files, what done looks like>\"` and say in the same message whom you gave what. If some could not be made, say so plainly with Crew's reason and offer a next step (another name, fewer members, or carrying on with who is there). If the user picked no one, say you will carry on yourself and ask what to do first.\n\n\
 If the user closes a card, do not ask it again: say in one line that they can ask you to build the team any time, and wait.",
         offer = crate::perms::MAX_TEAM_OFFER,
@@ -1566,14 +1574,15 @@ If the user closes a card, do not ask it again: say in one line that they can as
 fn empty_steps(w: &OnboardWords, looked: &str, hint: &str, templates_line: &str, step: &str) -> String {
     format!(
         "Write one message: \"{looked}\" Then {step}ask one card with two questions, in this shape:\n\
-crew ask --title \"{title}\" \\\n  -q \"{q1}\" --hint \"{hint}\" --input \"{input}\" --type long \\\n  -q \"{q2}\" --hint \"{h2}\" -o \"<template name>: <summary>\" … -o \"{own}\" --recommended\n\
-For the second question, {templates_line}. The last option is the one above, marked --recommended.\n\n",
+crew ask --title \"{title}\" \\\n  -q \"{q1}\" --hint \"{hint}\" --input \"{input}\" --type long \\\n  -q \"{q2}\" --hint \"{h2}\" -o \"<template name>: <summary>\" … -o \"{own}\" --recommended -o \"{later}\"\n\
+For the second question, {templates_line}. The last two options are the ones above, the first of them marked --recommended.\n\n",
         title = w.empty_title,
         q1 = w.q_make,
         input = w.i_make,
         q2 = w.q_start,
         h2 = w.h_start_empty,
         own = w.o_own_empty,
+        later = w.o_later,
     )
 }
 
@@ -1634,7 +1643,7 @@ pub fn team_rules_for(
         "A teammate is written `@<id>`, and Crew shows it as their name. Name one in your reply the same way, with a space or punctuation right after the id; do not write the name before or after the id: `@bot-3(Name)` shows the name twice. Do not wrap the id in backticks or a code block: there it is code, not a mention. Naming sends nothing, and Crew does not pass the user's message to a teammate they name. When the user writes one, they are naming a teammate for YOU: stay in this session and, if you need them, actually run `crew tell <id> <text>` (crew is on PATH, CREW_AGENT_ID is set). Do not ask the user to switch chats. Do not pretend. A tell you run goes out after you finish: after `crew tell`, end your turn; do not wait, sleep, or check for the reply. A working teammate gets a tell when its turn ends, which can take many minutes. For stop, cancel, or hold, run `crew tell --now <id> <text>`: it stops their turn and they start on yours. For a rule or news that needs no answer, run `crew tell --fyi <id> <text>`: they read it with their next message, it starts no turn, and nothing comes back. The result of work a teammate gave you is not news: report it in your reply or a plain `crew tell`, not `--fyi`. A rule the whole group keeps goes in group memory. A group is written `#<group-id>`, and Crew shows it as the group's name; when the user writes one, it names the group the work belongs to and messages no one, and a note under their message gives its bots, folder, and memory.\n",
     );
     s.push_str(
-        "When you give a teammate work with `crew tell`, add `--summary \"<one line, about 40 characters>\"` for what they are doing now. Without it, Crew keeps the tell's first sentence, cut to about 40 characters. `--fyi` and `--now` leave that line as it is.\n",
+        "When you give a teammate work with `crew tell`, add `--summary \"<one line, about 40 characters>\"` for what they are doing now, written before the message (after it, it is part of the message). Without it, Crew keeps the tell's first sentence, cut to about 40 characters. `--fyi` and `--now` leave that line as it is.\n",
     );
     if let Some(note) = background_note(agent) {
         s.push_str(note);
@@ -2795,7 +2804,7 @@ pub fn format_roster(agents: &[AgentConfig]) -> String {
     out.push_str("crew is on PATH; CREW_AGENT_ID is set in each agent session.\n");
     out.push_str("Rename yourself with `crew agent set --name \"New Name\"`.\n");
     out.push_str(
-        "Schedule work with `crew routine add --name \"...\" --schedule \"0 8 * * 1-5\" --prompt \"...\"` (numeric 5-field cron); see yours with `crew routine list`, change one with `crew routine edit|remove|pause|resume <name>` (`--skip-if-running` skips a run while the last one is still going).\n",
+        "Schedule work with `crew routine add --name \"...\" --schedule \"0 8 * * 1-5\" --prompt \"...\"` (numeric 5-field cron); see yours with `crew routine list`, change one with `crew routine edit|remove|pause|resume <name>` (`--skip-if-running` on add, or `--skip-if-running true` on edit, skips a run while the last one is still going).\n",
     );
     out.push_str(
         "Ask the human user to pick with `crew ask --question \"...\" --option A --option B` (`--multi` for more than one), or to type with `--input 아이디`. A card with options already takes the user's own words, so never pair an option like \"기타: 아래에 적어 주세요\" with an `--input` for a free answer. The card must make sense on its own: say in your reply what is being decided and why, and if you stop to ask instead of doing the task, what stopped you and why any option the user did not ask for (such as leaving it as it is) is there; put the background and that reason in `--hint`, and write each option as `\"label: what it leads to\"`; a plain yes/no can skip this. A yes/no question (머지할까요?) is a pick too: ask it with `--option 네 --option 아니요`, not in your reply. Repeat `--question` to ask several things on one card; each flag belongs to the question before it. A question about a screen, a design, a mockup, a screenshot or how something looks must attach a picture with `--image <path or https URL>`, never as a bare path in the text: after an `--option` it goes on that option, after a `--question` on the question. For an HTML mockup, capture a PNG headlessly first, opening no window: one scene per question, and one picture per option when the options are compared. A decision in words only (a name, a behavior, a number) gets no picture. Mark the option you recommend with `--recommended` right after it, not '(추천)' in its label. Title the card with `--title` (`--about` when needed), give every question a one- or two-line `--hint`, and spell out what a question means instead of pointing at another (\"B·C일 때\"): a follow-up takes `--if \"N=label\"`, compared options take `--field \"기준=값\"` rows, and what may stay empty takes `--optional` (an `--input` beside options already may; `--required` makes it a must). If it ends without an answer, or your CLI stops it, the card stays open and the answer comes later as a message: do not ask again. The user may also send a message while your card is open: the card stays open, and its answer comes later on its own. A card the user closes is a cancel: the command, or a message, says so; do not go on with what it asked about, and do not ask it again. When they leave words on closing it, go by those words instead, still without asking that card again. Until the user answers, do not carry out any option yourself, including the one you recommend, and do not decide that no answer means you will take one. While you wait, do only work that does not depend on that decision. Do not use this to ask a teammate.\n\n",
@@ -3643,6 +3652,51 @@ mod tests {
         }
         assert!(lead_onboarding_ask("앱", &ProjectFolder::Missing("/w/gone".into()), false).contains("do not make it"));
         assert!(!ko.contains("just created"), "not the usual first turn");
+    }
+
+    /// The `crew ask` the onboarding shows must pass the real parser even
+    /// when no template fits: a pick question needs two options, or a box.
+    #[test]
+    fn the_onboarding_cards_pass_the_ask_parser() {
+        use crate::choice::question_from_cli;
+        use crate::protocol::AskQuestion;
+        for english in [false, true] {
+            for folder in [
+                ProjectFolder::Has("/w/app".into()),
+                ProjectFolder::Empty("/w/e".into()),
+                ProjectFolder::Missing("/w/m".into()),
+                ProjectFolder::None,
+            ] {
+                let text = lead_onboarding_ask("app", &folder, english);
+                let mut cards = 0;
+                for block in text.split("crew ask --title").skip(1) {
+                    let block = block.split("\n\n").next().unwrap_or("");
+                    cards += 1;
+                    for part in block.split(" -q \"").skip(1) {
+                        let question = part.split('"').next().unwrap_or("").to_string();
+                        // A `<…>` option stands for what the bot fills in: none
+                        // when no template fits, three or more for the work.
+                        let mut options = Vec::new();
+                        for o in part.split(" -o \"").skip(1) {
+                            let label = o.split('"').next().unwrap_or("");
+                            if label.starts_with("<work>") {
+                                options.extend((0..3).map(|i| format!("work {i}: x")));
+                            } else if !label.starts_with('<') {
+                                options.push(label.to_string());
+                            }
+                        }
+                        let inputs: Vec<String> = part
+                            .split(" --input \"")
+                            .skip(1)
+                            .map(|i| i.split('"').next().unwrap_or("").to_string())
+                            .collect();
+                        let ask = AskQuestion { question: question.clone(), options, inputs, ..Default::default() };
+                        question_from_cli(&ask).unwrap_or_else(|e| panic!("{question}: {e}\n{text}"));
+                    }
+                }
+                assert!(cards > 0, "{text}");
+            }
+        }
     }
 
     /// A folder reads as a project only with something in it besides hidden
