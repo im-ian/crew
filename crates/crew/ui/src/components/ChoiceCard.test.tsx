@@ -194,6 +194,19 @@ describe("a question card's file attach", () => {
     expect(spy).toHaveBeenCalledTimes(1);
   });
 
+  it("sends a one-question card with a text box by 보내기, on the right like any card", () => {
+    mount(
+      <ChoiceCard
+        card={pending([{ question: "메모", options: [], fields: [{ id: "note", label: "메모" }] }])}
+        agents={[]}
+        asker={null}
+        onAnswer={() => {}}
+      />,
+    );
+    expect(host!.querySelector(".choice-submit")!.textContent).toContain("보내기");
+    expect(host!.querySelector(".choice-foot.is-form")).toBeNull();
+  });
+
   it("opens the picker from the + on a typed field, not from the field", () => {
     const spy = watchFileInput();
     mount(
@@ -343,10 +356,12 @@ describe("question card keys", () => {
     expect(document.activeElement).toBe(host!.querySelector(".choice-card"));
   });
 
-  it("picks a short label, its own badge, by number", () => {
+  it("shows a multi pick's labels whole, with a check box in the badge's place", () => {
     mount(<ChoiceCard card={own(pending([{ question: "배포?", multi: true, options: [{ id: "y", label: "네" }, { id: "n", label: "아니요" }] }]))} agents={[]} asker={null} onAnswer={vi.fn()} />);
     press("Digit2", "2");
-    expect([...host!.querySelectorAll(".choice-option.is-on .choice-badge")].map((el) => el.textContent)).toEqual(["아니요"]);
+    expect(host!.querySelectorAll(".choice-badge").length).toBe(0);
+    expect([...host!.querySelectorAll(".choice-option.is-on")].map((el) => el.querySelector(".choice-label")?.textContent)).toEqual(["아니요"]);
+    expect(host!.querySelectorAll(".choice-option.is-on .choice-box svg").length).toBe(1);
   });
 
   it("goes to the typed answer with a slash", () => {

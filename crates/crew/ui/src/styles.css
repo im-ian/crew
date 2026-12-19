@@ -4312,6 +4312,22 @@ button.choice-option.is-on:hover:not(:disabled) {
   font-weight: calc(650 + var(--weight-shift, 0));
   line-height: 1;
 }
+.choice-box {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 1.5px var(--line-strong, var(--muted));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  color: var(--on-ink);
+}
+.choice-option.is-on .choice-box {
+  background: var(--working);
+  box-shadow: none;
+}
 .choice-other {
   align-items: center;
   cursor: text;
