@@ -598,7 +598,7 @@ pub enum Request {
         #[serde(default)]
         note: String,
     },
-    /// A bot answers a card the user handed it (`crew answer`): `picks` are
+    /// A bot answers a card it was handed (`crew answer`): `picks` are
     /// option letters or labels, `N=X` for question N; `values` are
     /// `label=text`; `decline` sends it back to the user with why.
     AnswerAs {
@@ -610,6 +610,10 @@ pub enum Request {
         values: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decline: Option<String>,
+        /// Put the question on a card in the answerer's chat for the user
+        /// (`--ask-user`), whose answer goes to the bot that asked.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ask_user: bool,
     },
     /// Run the login of `agent`'s CLI in a pty. One already running stays.
     LoginStart {
@@ -1568,6 +1572,33 @@ pub struct ChoiceCard {
     /// questions' (the account, then whether to keep it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<AccountAsk>,
+    /// Crew sent this question to the bot the asker works for, not to the
+    /// user, because it asked while doing that bot's work. The asker's chat
+    /// shows a line, not the card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routed: Option<Routed>,
+    /// A card in the chat of the bot the asker works for: the user's copy of
+    /// that asker's question. Their answer goes to the asker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub for_bot: Option<ForBot>,
+}
+
+/// Where Crew sent a question that a bot asked in the middle of its work for another.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Routed {
+    /// The bot it went to (the group's lead, or a sub bot's maker).
+    pub to: String,
+    /// The user's copy of the card in that bot's chat, once it passed the
+    /// question on to the user (`crew answer --ask-user`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<String>,
+}
+
+/// The bot that asked, and its own card, for the user's copy of a question.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForBot {
+    pub bot: String,
+    pub card: String,
 }
 
 /// What an account card shows. Ids and notes only: never a password.

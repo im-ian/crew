@@ -763,6 +763,8 @@ mod tests {
                 closed_by_user: false,
                 close_row: None,
                 account: None,
+                routed: None,
+                for_bot: None,
                 questions: vec![crate::protocol::ChoiceQuestion {
                     question: "Q".into(),
                     header: None,

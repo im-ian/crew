@@ -650,6 +650,10 @@ export type ChoiceCard = {
   crew_only?: boolean;
   /** Crew's own "which account" card: drawn as an account picker. Never holds a password. */
   account?: AccountAsk | null;
+  /** Asked while doing another bot's work: Crew sent it there, so the chat shows a line and not the card. */
+  routed?: { to: string; copy?: string };
+  /** The user's copy of another bot's question, in the chat of the bot it works for. The answer goes to `bot`. */
+  for_bot?: { bot: string; card: string };
 };
 
 /**

@@ -6856,11 +6856,11 @@ mod tests {
             crate::groups::save(&[group(Some("bot-lead"))]).unwrap();
             let member_note = shared_note_for_turn("hi", &member, &roster).unwrap();
             assert!(member_note.contains(
-                "The lead of this group is `@bot-lead` (Designer). On work the lead assigned with `crew tell`, report the result to the lead once;"
+                "The lead of this group is `@bot-lead` (Designer). On work the lead assigned with `crew tell`, report the result to the lead once."
             ), "{member_note}");
-            assert!(member_note.contains("do not run `crew ask`"));
+            assert!(!member_note.contains("do not run `crew ask`"));
             assert!(member_note.contains(
-                "send the question, the background, and the options to the lead with `crew tell`, then end your turn."
+                "A question for the user goes in `crew ask` as usual: Crew sends it to the lead, who answers or asks the user"
             ));
             assert!(member_note.contains(
                 "When the user tells you the work directly, answer the user as usual and use `crew ask`;"
@@ -6869,7 +6869,7 @@ mod tests {
 
             let lead_note = shared_note_for_turn("hi", &lead, &roster).unwrap();
             assert!(lead_note.contains(
-                "You are the lead of this group: you give teammates work and take their reports. When a teammate sends you a question with `crew tell`, ask the user with `crew ask`, then `crew tell` the answer back."
+                "You are the lead of this group: you give teammates work and take their reports. A teammate's question reaches you as `[crew handoff question … · card <id>]`"
             ), "{lead_note}");
             assert!(!lead_note.contains("The lead of this group is"));
 

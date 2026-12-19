@@ -285,6 +285,11 @@ enum Cmd {
         /// You can't answer it: send it back to the user, saying why
         #[arg(long, value_name = "REASON", conflicts_with_all = ["picks", "values"])]
         decline: Option<String>,
+        /// The user should decide: the question goes on a card in your chat,
+        /// and their answer goes straight to the bot that asked. Only for a
+        /// question Crew sent you from a bot working for you
+        #[arg(long = "ask-user", conflicts_with_all = ["picks", "values", "decline"])]
+        ask_user: bool,
         /// Your id. Defaults to $CREW_AGENT_ID
         #[arg(long)]
         from: Option<String>,
@@ -1016,8 +1021,9 @@ fn run() -> anyhow::Result<()> {
             picks,
             values,
             decline,
+            ask_user,
             from,
-        }) => run_answer(card, picks, values, decline, from),
+        }) => run_answer(card, picks, values, decline, ask_user, from),
         Some(Cmd::Snapshot { agent }) => {
             client::ensure_daemon()?;
             client::print_event(client::rpc(Request::Snapshot { agent })?)
@@ -1960,9 +1966,13 @@ Examples:
   crew answer c-7f3a --pick A --pick \"2=쿠키 도메인\"
   crew answer c-7f3a --pick A,C --value \"이유=로그에 401이 찍혀요\"
   crew answer c-7f3a --decline \"로그 권한이 없어요\"
+  crew answer c-7f3a --ask-user
 
-Only a card the user handed you can be answered; the bot that asked gets your
-answer, marked as yours. You cannot hand it on to another bot.";
+Only a card handed to you can be answered: one the user handed you, or one Crew
+sent you from a bot working for you. The bot that asked gets your answer,
+marked as yours. --ask-user puts the question on a card in your chat; the user's
+answer goes straight to the bot that asked, and you hear it as a note. You
+cannot hand a card on to another bot.";
 
 /// `crew answer <card>`: a bot answers a card the user handed it.
 fn run_answer(
@@ -1970,6 +1980,7 @@ fn run_answer(
     picks: Vec<String>,
     values: Vec<String>,
     decline: Option<String>,
+    ask_user: bool,
     from: Option<String>,
 ) -> anyhow::Result<()> {
     connect_for_tell()?;
@@ -1983,6 +1994,7 @@ fn run_answer(
         picks,
         values,
         decline,
+        ask_user,
     })? {
         Event::Answered { text } => {
             println!("{text}");

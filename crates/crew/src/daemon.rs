@@ -1008,9 +1008,13 @@ fn finish_halted_turn(id: &str, by_user: bool) {
 /// The user's stop closes the bot's question cards. It hears so with its next
 /// prompt: a message now would start the bot they just stopped.
 fn close_stopped_cards(id: &str) {
-    let what: Vec<String> = crate::transcript::pending_choices(id).iter().map(card_name).collect();
+    let open = crate::transcript::pending_choices(id);
+    let what: Vec<String> = open.iter().map(card_name).collect();
     let closed = crate::transcript::close_pending_choices(id);
     fail_asks(&closed, "interrupted");
+    for card in &open {
+        close_copy(card, "interrupted");
+    }
     if what.is_empty() {
         return;
     }
@@ -2486,7 +2490,7 @@ fn fill_trust_card(
         hint: Some(hint),
         ..Default::default()
     };
-    let (card_id, rx) = start_card(agent, &[ask], Some(title.to_string()), Some(about), true, None)?;
+    let (card_id, rx) = start_card(agent, &[ask], Some(title.to_string()), Some(about), true, None, None)?;
     let trust = Arc::new(FillTrust {
         agent: agent.to_string(),
         tools: tools.to_vec(),
@@ -2701,7 +2705,7 @@ fn account_card(
         offer_new,
         until: Some(until_ms),
     };
-    let (card_id, rx) = start_card(agent, &ask, Some(title), Some(about), true, Some(view))?;
+    let (card_id, rx) = start_card(agent, &ask, Some(title), Some(about), true, Some(view), None)?;
     let open = Arc::new(AccountAsk {
         agent: agent.to_string(),
         host: host.to_string(),
@@ -3022,6 +3026,7 @@ fn ask_close(
             message: format!("The question card was closed: {reason}"),
         });
     }
+    close_copy(&card, reason);
     if let Some(handed) = card.handed_to.as_deref() {
         let _ = tell_fyi(
             "user",
@@ -3050,7 +3055,19 @@ fn start_titled_ask(
     title: Option<String>,
     about: Option<String>,
 ) -> anyhow::Result<(String, oneshot::Receiver<Event>)> {
-    start_card(agent, asks, title, about, false, None)
+    start_card(agent, asks, title, about, false, None, None)
+}
+
+/// `start_titled_ask` for a bot that asks while doing another's work: the
+/// card is routed to `boss` from the start (`route_to_boss`).
+fn start_routed_ask(
+    agent: &str,
+    asks: &[AskQuestion],
+    title: Option<String>,
+    about: Option<String>,
+    boss: &str,
+) -> anyhow::Result<(String, oneshot::Receiver<Event>)> {
+    start_card(agent, asks, title, about, false, None, Some(boss))
 }
 
 /// `crew_only`: a card Crew asks of the user itself, which no bot is handed
@@ -3062,6 +3079,7 @@ fn start_card(
     about: Option<String>,
     crew_only: bool,
     account: Option<crate::protocol::AccountAsk>,
+    routed_to: Option<&str>,
 ) -> anyhow::Result<(String, oneshot::Receiver<Event>)> {
     if !known_agent(agent) {
         anyhow::bail!("unknown agent {agent}");
@@ -3072,6 +3090,10 @@ fn start_card(
     card.about = text(about);
     card.crew_only = crew_only;
     card.account = account;
+    if let Some(boss) = routed_to {
+        card.handed_to = Some(boss.to_string());
+        card.routed = Some(crate::protocol::Routed { to: boss.to_string(), copy: None });
+    }
     if crate::transcript::has_pending_question(agent, &card.questions[0].question) {
         anyhow::bail!("this question is already waiting for an answer");
     }
@@ -3179,6 +3201,14 @@ fn answer_choice_by(
     let note = if updated.closed_by_user { note.trim() } else { "" };
     updated.close_row = (!note.is_empty()).then(|| crate::transcript::push_user(agent, "user", note).id);
     crate::transcript::set_choice(agent, message_id, updated.clone());
+    // The user's copy of another bot's question: closing it is closing that
+    // bot's card, which cancels what it asked.
+    if let (true, Some(of)) = (closed, updated.for_bot.as_ref()) {
+        if let Some((asker, row, _)) = crate::transcript::choice_by_id(&of.card) {
+            let _ = answer_choice_by(&asker, &row, Vec::new(), Vec::new(), Vec::new(), true, Vec::new(), Vec::new(), None, note);
+        }
+        return Ok(());
+    }
     // The user answered a card they had handed on: the bot it went to is
     // let off.
     if let Some(handed) = handed.filter(|h| by != Some(h.as_str())) {
@@ -3296,6 +3326,10 @@ fn release_answer(agent: &str, message_id: &str) {
 /// An answer goes on: to the bot's `crew ask` if it still waits, or else into
 /// the bot's line as a message, as a late answer does.
 fn send_on(agent: &str, message_id: &str, mut card: crate::protocol::ChoiceCard) {
+    if let Some(of) = card.for_bot.clone() {
+        forward_to_asker(agent, message_id, card, &of);
+        return;
+    }
     card.held_until = None;
     card.hold_ms = None;
     card.answer_row = None;
@@ -3439,7 +3473,11 @@ fn snooze_choice(agent: &str, message_id: &str, until: Option<u64>, when: &str) 
         .clone()
         .or_else(|| card.questions.first().map(|q| q.question.clone()))
         .unwrap_or_default();
-    let card_id = card.id.clone();
+    // On the user's copy of another bot's question, it is that bot that waits.
+    let (asker, card_id) = match card.for_bot.as_ref() {
+        Some(of) => (of.bot.clone(), of.card.clone()),
+        None => (agent.to_string(), card.id.clone()),
+    };
     crate::transcript::set_choice(agent, message_id, card);
     arm_snooze(agent, message_id, until);
     let when = if when.trim().is_empty() { "later" } else { when.trim() };
@@ -3449,7 +3487,7 @@ fn snooze_choice(agent: &str, message_id: &str, until: Option<u64>, when: &str) 
     if let Some(tx) = take_ask(&card_id) {
         let _ = tx.send(Event::Error { message: why });
     } else if first_time {
-        let _ = tell_fyi("user", agent, &why);
+        let _ = tell_fyi("user", &asker, &why);
     }
     Ok(())
 }
@@ -3512,7 +3550,8 @@ fn hand_off_choice(agent: &str, message_id: &str, to: &str, note: &str) -> anyho
     }
     let to = to.trim();
     let was = card.handed_to.clone();
-    let asker = bot_name(agent);
+    // The user's copy of another bot's question is that bot's question.
+    let asker = bot_name(card.for_bot.as_ref().map_or(agent, |of| of.bot.as_str()));
     let mut next = card.clone();
     if to.is_empty() {
         let Some(was) = was else {
@@ -3542,7 +3581,7 @@ fn hand_off_choice(agent: &str, message_id: &str, to: &str, note: &str) -> anyho
     next.resurfaced = false;
     // Set before the tell, so a bot that answers at once finds it handed.
     crate::transcript::set_choice(agent, message_id, next.clone());
-    if let Err(err) = tell_with("user", to, &handoff_text(&next, &asker, note), false) {
+    if let Err(err) = tell_with("user", to, &handoff_text(&next, &asker, note, None), false) {
         crate::transcript::set_choice(agent, message_id, card);
         return Err(err);
     }
@@ -3559,13 +3598,21 @@ fn hand_off_choice(agent: &str, message_id: &str, to: &str, note: &str) -> anyho
 /// What the bot a card is handed to reads: who handed it and whose it is,
 /// the user's note, the questions with their options as `A. label`, and how
 /// to answer.
-fn handoff_text(card: &crate::protocol::ChoiceCard, asker: &str, note: &str) -> String {
+///
+/// `routed`: Crew sent it on its own, from the bot that asked, because that
+/// bot was doing this one's work; the user did not hand it over.
+fn handoff_text(card: &crate::protocol::ChoiceCard, asker: &str, note: &str, routed: Option<&str>) -> String {
     let user = crate::paths::user_name();
     let id = &card.id;
-    let mut s = format!(
-        "[crew handoff question from:{} · card {id}]\nThe user handed you {asker}'s question. Your answer goes straight to {asker}.\n",
-        user.as_deref().unwrap_or("user")
-    );
+    let mut s = match routed {
+        Some(bot) => format!(
+            "[crew handoff question from:{bot} · card {id}]\n{asker} asked this while doing the work you gave it. Your answer goes straight to {asker}.\n"
+        ),
+        None => format!(
+            "[crew handoff question from:{} · card {id}]\nThe user handed you {asker}'s question. Your answer goes straight to {asker}.\n",
+            user.as_deref().unwrap_or("user")
+        ),
+    };
     if !note.is_empty() {
         s.push_str(&format!("{}: {note}\n", user.as_deref().unwrap_or("The user")));
     }
@@ -3623,11 +3670,140 @@ fn handoff_text(card: &crate::protocol::ChoiceCard, asker: &str, note: &str) -> 
         how.push("--value \"label=text\" fills an input".to_string());
     }
     let example = if has_options { "--pick <letter>" } else { "--value \"label=text\"" };
-    s.push_str(&format!(
-        "\nAnswer: crew answer {id} {example}\n({})\nIf you can't: crew answer {id} --decline \"reason\"",
-        how.join("; ")
-    ));
+    s.push_str(&format!("\nAnswer: crew answer {id} {example}\n({})\n", how.join("; ")));
+    if routed.is_some() {
+        s.push_str(&format!(
+            "If the user should decide: crew answer {id} --ask-user (the card goes to your chat; their answer goes to {asker}, and you only hear it as a note)\n"
+        ));
+    }
+    s.push_str(&format!("If you can't: crew answer {id} --decline \"reason\""));
     s
+}
+
+/// The bot `agent` works for, when this ask is made while doing its work:
+/// the lead of its group, or the bot that made it as a sub bot, and the
+/// turn is one that bot started with a tell. A question the user's own
+/// message led to, or an ask in a group with no lead, goes to the user.
+fn boss_for_ask(agent: &str) -> Option<String> {
+    let boss = boss_of(agent)?;
+    if get_origin(agent)?.from != boss || !known_agent(&boss) || crate::remote::split_id(&boss).is_some() {
+        return None;
+    }
+    Some(boss)
+}
+
+fn boss_of(agent: &str) -> Option<String> {
+    let book = crate::perms::load_cached();
+    if let Some(sub) = crate::perms::sub_of(&book, agent) {
+        return (!sub.maker_gone).then(|| sub.made_by.clone());
+    }
+    let groups = crate::groups::load().unwrap_or_default();
+    let group = crate::groups::group_of(&groups, agent)?;
+    let lead = group.lead.as_deref().filter(|lead| *lead != agent && crate::groups::holds(group, lead))?;
+    Some(lead.to_string())
+}
+
+/// A question routed to `boss` goes to it as a handed card. If it cannot be
+/// told, the card is the user's again, in the asker's chat.
+fn send_to_boss(agent: &str, card_id: &str, boss: &str) {
+    let Some((key, row, mut card)) = crate::transcript::choice_by_id(card_id) else {
+        return;
+    };
+    let text = handoff_text(&card, &bot_name(agent), "", Some(agent));
+    if let Err(err) = tell_with("user", boss, &text, false) {
+        eprintln!("[crew] route {agent}'s question to {boss}: {err:#}");
+        card.handed_to = None;
+        card.routed = None;
+        crate::transcript::set_choice(&key, &row, card);
+    }
+}
+
+/// `crew answer --ask-user`: the user decides a question Crew routed to
+/// `from`. It goes on a card in `from`'s chat, and what the user answers
+/// there goes to the bot that asked (`forward_to_asker`).
+fn ask_user_for(from: &str, card_id: &str) -> anyhow::Result<String> {
+    let from = from.trim();
+    let card_id = card_id.trim();
+    let Some((agent, row, mut card)) = crate::transcript::choice_by_id(card_id) else {
+        anyhow::bail!("no question card {card_id}");
+    };
+    if card.state != crate::protocol::ChoiceState::Pending || card.handed_to.as_deref() != Some(from) {
+        anyhow::bail!("that card was not handed to you");
+    }
+    let Some(routed) = card.routed.clone() else {
+        anyhow::bail!("only a question Crew sent you from a bot working for you can go to the user; the user handed you this one, so answer it or send it back with --decline \"reason\"");
+    };
+    if routed.copy.is_some() {
+        anyhow::bail!("this question is already on a card in your chat");
+    }
+    let asker = bot_name(&agent);
+    let mut copy = card.clone();
+    copy.id = String::new();
+    copy.handed_to = None;
+    copy.handed_note = None;
+    copy.routed = None;
+    copy.declined = None;
+    copy.for_bot = Some(crate::protocol::ForBot { bot: agent.clone(), card: card.id.clone() });
+    let msg = crate::transcript::attach_choice(from, None, copy);
+    let Some(shown) = msg.choice.as_deref().filter(|c| c.for_bot.is_some()) else {
+        anyhow::bail!("you already have a question like this open in your chat");
+    };
+    card.routed = Some(crate::protocol::Routed { copy: Some(shown.id.clone()), ..routed });
+    crate::transcript::set_choice(&agent, &row, card);
+    Ok(format!("Put {asker}'s question on a card in your chat for the user. Their answer goes to {asker}; you hear it as a note."))
+}
+
+/// The user answered their copy of `of.bot`'s question (the hold is over):
+/// the answer is that bot's, as if given on its own card. The bot whose chat
+/// the copy is in hears it as a note, and that starts no turn.
+fn forward_to_asker(boss: &str, message_id: &str, mut copy: crate::protocol::ChoiceCard, of: &crate::protocol::ForBot) {
+    copy.held_until = None;
+    copy.hold_ms = None;
+    copy.answer_row = None;
+    let Some((asker, row, source)) = crate::transcript::choice_by_id(&of.card) else {
+        copy.delivery = None;
+        crate::transcript::set_choice(boss, message_id, copy);
+        eprintln!("[crew] answer for {}'s card {}: it is gone", of.bot, of.card);
+        return;
+    };
+    let mut sent = copy.clone();
+    sent.id = source.id.clone();
+    sent.for_bot = None;
+    sent.routed = source.routed.clone();
+    sent.handed_to = None;
+    send_on_asker(&asker, &row, sent);
+    copy.delivery = Some(crate::protocol::AnswerDelivery::Read);
+    let said = crate::choice::format_answer_masked(&copy);
+    crate::transcript::set_choice(boss, message_id, copy);
+    let _ = tell_fyi(
+        "user",
+        boss,
+        &format!(
+            "The user answered {}'s question card {} in your chat; it went to {}, so there is nothing for you to do.\n{said}",
+            bot_name(&asker),
+            of.card,
+            bot_name(&asker)
+        ),
+    );
+}
+
+/// The card the asker holds, answered: it goes on as an answer on that card.
+fn send_on_asker(asker: &str, row: &str, card: crate::protocol::ChoiceCard) {
+    crate::transcript::set_choice(asker, row, card.clone());
+    send_on(asker, row, card);
+}
+
+/// A routed card of a bot that took it back or whose turn stopped: the
+/// user's copy in the other chat is closed too.
+fn close_copy(card: &crate::protocol::ChoiceCard, reason: &str) {
+    let Some(copy) = card.routed.as_ref().and_then(|r| r.copy.as_deref()) else {
+        return;
+    };
+    if let Some((boss, _, shown)) = crate::transcript::choice_by_id(copy) {
+        if shown.state == crate::protocol::ChoiceState::Pending {
+            crate::transcript::close_choice_by_bot(&boss, copy, reason);
+        }
+    }
 }
 
 /// An option's letter, as the card's badge shows it.
@@ -3769,10 +3945,14 @@ fn answer_as(
     if card.crew_only {
         anyhow::bail!("only the user answers this card");
     }
+    if card.routed.as_ref().is_some_and(|r| r.copy.is_some()) {
+        anyhow::bail!("you put this question on a card in your chat; the user answers it");
+    }
     let asker = bot_name(&agent);
     if let Some(reason) = decline {
         card.handed_to = None;
         card.handed_note = None;
+        card.routed = None;
         card.declined = Some(crate::protocol::HandDeclined {
             by: from.to_string(),
             reason: reason.trim().to_string(),
@@ -7253,7 +7433,7 @@ fn authorize(caller: &crate::caller::Caller, req: Request) -> Result<Request, St
         // A bot writes only its own lessons.
         Request::FeedbackLesson { mark, keep, text, same, .. } => Request::FeedbackLesson { agent: me, mark, keep, text, same },
         // Only a card the user handed to this bot: `answer_as` checks it.
-        Request::AnswerAs { card_id, picks, values, decline, .. } => Request::AnswerAs { from: me, card_id, picks, values, decline },
+        Request::AnswerAs { card_id, picks, values, decline, ask_user, .. } => Request::AnswerAs { from: me, card_id, picks, values, decline, ask_user },
         Request::ShowFile { path, .. } => Request::ShowFile { agent: me, path },
         // A bot starts only its own CLI again.
         Request::Reconnect { .. } => Request::Reconnect { agent: me },
@@ -7483,7 +7663,15 @@ async fn handle_client(
                         when: Vec::new(),
                     };
                     let asks: Vec<AskQuestion> = std::iter::once(first).chain(more).collect();
-                    match start_titled_ask(&agent, &asks, title, about) {
+                    let boss = boss_for_ask(&agent);
+                    let started = match boss.as_deref() {
+                        Some(boss) => start_routed_ask(&agent, &asks, title, about, boss),
+                        None => start_titled_ask(&agent, &asks, title, about),
+                    };
+                    if let (Some(boss), Ok((id, _))) = (boss.as_deref(), &started) {
+                        send_to_boss(&agent, id, boss);
+                    }
+                    match started {
                         Err(err) => {
                             write_event(
                                 &mut write,
@@ -7860,7 +8048,12 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             picks,
             values,
             decline,
-        } => match answer_as(&from, &card_id, &picks, &values, decline.as_deref()) {
+            ask_user,
+        } => match if ask_user {
+            ask_user_for(&from, &card_id)
+        } else {
+            answer_as(&from, &card_id, &picks, &values, decline.as_deref())
+        } {
             Ok(text) => vec![Event::Answered { text }],
             Err(err) => vec![Event::Error {
                 message: err.to_string(),
@@ -10694,7 +10887,7 @@ mod daemon_tests {
         assert_eq!(agent, "bot-a", "a bot restarts only its own CLI");
         let Ok(Request::AnswerAs { from, .. }) = authorize(
             &bot,
-            Request::AnswerAs { from: "bot-b".into(), card_id: "c1".into(), picks: vec!["A".into()], values: vec![], decline: None },
+            Request::AnswerAs { from: "bot-b".into(), card_id: "c1".into(), picks: vec!["A".into()], values: vec![], decline: None, ask_user: false },
         ) else {
             panic!("a handed card is still answered")
         };
@@ -16934,6 +17127,241 @@ fi"#,
             }
             remove_agent(&bot).unwrap();
             remove_agent(&helper).unwrap();
+        });
+    }
+
+    /// A group with `lead` first and `members` after, and the lead's tell
+    /// the `member`'s turn is working on.
+    #[cfg(unix)]
+    fn lead_and_member(home: &str) -> (String, String, String) {
+        let lead = test_id(&format!("{home}-lead"));
+        let member = test_id(&format!("{home}-member"));
+        let other = test_id(&format!("{home}-other"));
+        for b in [&lead, &member, &other] {
+            fake_bot(b, "");
+        }
+        crate::groups::save(&[group_of_bots("g-routed", "팀", &[&lead, &member, &other])]).unwrap();
+        (lead, member, other)
+    }
+
+    #[cfg(unix)]
+    fn routed_ask(member: &str, lead: &str) -> (String, String, oneshot::Receiver<Event>) {
+        let ask = AskQuestion {
+            question: "어느 쪽으로 갈까요?".into(),
+            options: vec!["왼쪽".into(), "오른쪽".into()],
+            ..AskQuestion::default()
+        };
+        set_origin(member, TurnOrigin { from: lead.to_string(), ..TurnOrigin::default() });
+        let boss = boss_for_ask(member).expect("the lead's work is asked of the lead");
+        let (card_id, rx) = start_routed_ask(member, &[ask], None, None, &boss).unwrap();
+        send_to_boss(member, &card_id, &boss);
+        let row = crate::transcript::messages(member)
+            .into_iter()
+            .find(|m| m.choice.as_ref().is_some_and(|c| c.id == card_id))
+            .unwrap()
+            .id;
+        (card_id, row, rx)
+    }
+
+    /// A teammate asking while it does the lead's work does not put a card
+    /// before the user: the lead hears the question with the ways to answer
+    /// it, and the teammate's `crew ask` waits as it always does.
+    #[cfg(unix)]
+    #[test]
+    fn a_question_asked_for_the_lead_goes_to_the_lead() {
+        paths::testing::with_home("route-lead", || {
+            let (lead, member, other) = lead_and_member("route-lead");
+            let (card_id, row, mut rx) = routed_ask(&member, &lead);
+            let card = || crate::transcript::choice_by_message(&member, &row).unwrap().choice.unwrap();
+            assert_eq!(card().handed_to.as_deref(), Some(lead.as_str()));
+            assert_eq!(card().routed.map(|r| r.to), Some(lead.clone()));
+            assert!(!crate::transcript::has_pending_choice(&member), "the user is not asked in the teammate's chat");
+            let told = crate::transcript::messages(&lead)
+                .into_iter()
+                .map(|m| m.text)
+                .find(|t| t.contains("[crew handoff question"))
+                .expect("the lead heard the question");
+            assert!(told.contains(&format!("from:{member}")), "{told}");
+            assert!(told.contains("while doing the work you gave it"), "{told}");
+            assert!(told.contains("B. 오른쪽"), "{told}");
+            assert!(told.contains(&format!("crew answer {card_id} --pick")), "{told}");
+            assert!(told.contains(&format!("crew answer {card_id} --ask-user")), "{told}");
+            assert!(told.contains("--decline"), "{told}");
+            assert!(rx.try_recv().is_err(), "the asker heard something");
+
+            // A bot that is not the lead has no say.
+            assert!(answer_as(&other, &card_id, &["A".into()], &[], None).is_err());
+            // The lead answers: it reaches the teammate's `crew ask`, marked as the lead's.
+            answer_as(&lead, &card_id, &["b".into()], &[], None).unwrap();
+            match rx.try_recv() {
+                Ok(Event::Answered { text }) => {
+                    assert!(text.contains("오른쪽"), "{text}");
+                    assert!(text.contains("(answered by"), "{text}");
+                }
+                other => panic!("the ask got {other:?}"),
+            }
+            assert_eq!(card().state, crate::protocol::ChoiceState::Answered);
+            for b in [&lead, &member, &other] {
+                remove_agent(b).unwrap();
+            }
+        });
+    }
+
+    /// Only the lead's own work is asked of the lead: what the user told the
+    /// teammate, a routine, a bot in no group with a lead, and the lead
+    /// itself go to the user, as they always did.
+    #[cfg(unix)]
+    #[test]
+    fn a_question_the_user_led_to_stays_a_card_for_the_user() {
+        paths::testing::with_home("route-user", || {
+            let (lead, member, other) = lead_and_member("route-user");
+            set_origin(&member, TurnOrigin::user());
+            assert_eq!(boss_for_ask(&member), None, "the user's own message");
+            set_origin(&member, TurnOrigin::routine("아침"));
+            assert_eq!(boss_for_ask(&member), None, "a routine");
+            set_origin(&member, TurnOrigin { from: other.clone(), ..TurnOrigin::default() });
+            assert_eq!(boss_for_ask(&member), None, "work another teammate gave");
+            set_origin(&lead, TurnOrigin { from: member.clone(), ..TurnOrigin::default() });
+            assert_eq!(boss_for_ask(&lead), None, "the lead asks the user");
+            set_origin(&member, TurnOrigin { from: lead.clone(), ..TurnOrigin::default() });
+            assert_eq!(boss_for_ask(&member), Some(lead.clone()));
+            // No lead, no boss.
+            let mut group = group_of_bots("g-routed", "팀", &[&lead, &member, &other]);
+            group.lead = None;
+            crate::groups::save(&[group]).unwrap();
+            assert_eq!(boss_for_ask(&member), None, "a group with no lead");
+            for b in [&lead, &member, &other] {
+                remove_agent(b).unwrap();
+            }
+        });
+    }
+
+    /// The lead passes the question on: the same card shows in its chat as
+    /// the user's, and the user's answer goes to the teammate, with the lead
+    /// only hearing a note.
+    #[cfg(unix)]
+    #[test]
+    fn the_lead_passes_a_question_to_the_user() {
+        paths::testing::with_home("route-ask-user", || {
+            let (lead, member, other) = lead_and_member("route-ask-user");
+            let (card_id, row, mut rx) = routed_ask(&member, &lead);
+            let source = || crate::transcript::choice_by_message(&member, &row).unwrap().choice.unwrap();
+
+            // Not one that nobody gave it, and not a user's hand-off.
+            assert!(ask_user_for(&other, &card_id).is_err());
+            assert!(!crate::transcript::has_pending_choice(&lead));
+            ask_user_for(&lead, &card_id).unwrap();
+            assert!(ask_user_for(&lead, &card_id).is_err(), "twice");
+            assert!(answer_as(&lead, &card_id, &["A".into()], &[], None).is_err(), "answered what the user now decides");
+            assert!(answer_as(&lead, &card_id, &[], &[], Some("모름")).is_err());
+            assert!(!crate::transcript::has_pending_choice(&member), "the teammate's chat has no card for the user");
+            assert!(crate::transcript::has_pending_choice(&lead), "the lead's chat has");
+            let (copy_row, copy) = crate::transcript::messages(&lead)
+                .into_iter()
+                .find_map(|m| {
+                    let id = m.id.clone();
+                    m.choice.filter(|c| c.for_bot.is_some()).map(|c| (id, *c))
+                })
+                .expect("the user's card in the lead's chat");
+            let of = copy.for_bot.clone().unwrap();
+            assert_eq!((of.bot.as_str(), of.card.as_str()), (member.as_str(), card_id.as_str()));
+            assert_eq!(copy.handed_to, None);
+            assert_eq!(copy.routed, None);
+            assert_eq!(source().routed.and_then(|r| r.copy), Some(copy.id.clone()));
+            assert!(rx.try_recv().is_err());
+
+            answer_choice(&lead, &copy_row, vec![vec![copy.questions[0].options[0].id.clone()]], vec![], vec![], false, vec![], vec![]).unwrap();
+            match rx.try_recv() {
+                Ok(Event::Answered { text }) => {
+                    assert!(text.contains("왼쪽"), "{text}");
+                    assert!(!text.contains("answered by"), "it is the user's answer: {text}");
+                }
+                other => panic!("the ask got {other:?}"),
+            }
+            assert_eq!(source().state, crate::protocol::ChoiceState::Answered);
+            assert_eq!(source().handed_to, None);
+            let shown = crate::transcript::choice_by_message(&lead, &copy_row).unwrap().choice.unwrap();
+            assert_eq!(shown.state, crate::protocol::ChoiceState::Answered);
+            assert_eq!(shown.delivery, Some(crate::protocol::AnswerDelivery::Read));
+            let note = crate::transcript::messages(&lead)
+                .into_iter()
+                .map(|m| m.text)
+                .find(|t| t.contains("in your chat; it went to"))
+                .expect("the lead hears the answer as a note");
+            assert!(note.contains("왼쪽"), "{note}");
+            assert!(
+                !crate::transcript::messages(&lead).iter().any(|m| m.text.contains("themselves")),
+                "the lead is let off once, not twice"
+            );
+            for b in [&lead, &member, &other] {
+                remove_agent(b).unwrap();
+            }
+        });
+    }
+
+    /// The user closing their copy cancels what the teammate asked, and the
+    /// teammate closing its card (or being stopped) takes the copy away.
+    #[cfg(unix)]
+    #[test]
+    fn closing_either_end_of_a_passed_question_closes_the_other() {
+        paths::testing::with_home("route-close", || {
+            let (lead, member, other) = lead_and_member("route-close");
+            // The user closes the copy.
+            let (card_id, row, mut rx) = routed_ask(&member, &lead);
+            ask_user_for(&lead, &card_id).unwrap();
+            let copy_row = |lead: &str| {
+                crate::transcript::messages(lead)
+                    .into_iter()
+                    .find(|m| m.choice.as_ref().is_some_and(|c| c.for_bot.is_some() && c.state == crate::protocol::ChoiceState::Pending))
+                    .map(|m| m.id)
+            };
+            let copy = copy_row(&lead).expect("a copy waits");
+            answer_choice(&lead, &copy, vec![], vec![], vec![], true, vec![], vec![]).unwrap();
+            assert!(matches!(rx.try_recv(), Ok(Event::Error { .. })), "the asker's wait was not ended");
+            let source = crate::transcript::choice_by_message(&member, &row).unwrap().choice.unwrap();
+            assert_eq!(source.state, crate::protocol::ChoiceState::Closed);
+            assert!(source.closed_by_user);
+
+            // The teammate takes its card back.
+            let (card_id, _row, _rx) = routed_ask(&member, &lead);
+            ask_user_for(&lead, &card_id).unwrap();
+            let copy = copy_row(&lead).expect("a copy waits");
+            ask_close(&member, Some(&card_id), false, "다른 방법을 찾았어요").unwrap();
+            let shown = crate::transcript::choice_by_message(&lead, &copy).unwrap().choice.unwrap();
+            assert_eq!(shown.state, crate::protocol::ChoiceState::Closed);
+            assert!(!crate::transcript::has_pending_choice(&lead));
+
+            // The teammate's turn is stopped.
+            let (card_id, _row, _rx) = routed_ask(&member, &lead);
+            ask_user_for(&lead, &card_id).unwrap();
+            let copy = copy_row(&lead).expect("a copy waits");
+            close_stopped_cards(&member);
+            let shown = crate::transcript::choice_by_message(&lead, &copy).unwrap().choice.unwrap();
+            assert_eq!(shown.state, crate::protocol::ChoiceState::Closed);
+            for b in [&lead, &member, &other] {
+                remove_agent(b).unwrap();
+            }
+        });
+    }
+
+    /// A routed question the lead sends back is the user's, in the
+    /// teammate's chat, as a handed card the lead declined always was.
+    #[cfg(unix)]
+    #[test]
+    fn a_routed_question_the_lead_declines_is_a_card_for_the_user() {
+        paths::testing::with_home("route-decline", || {
+            let (lead, member, other) = lead_and_member("route-decline");
+            let (card_id, row, _rx) = routed_ask(&member, &lead);
+            assert!(ask_user_for(&lead, "nope").is_err());
+            answer_as(&lead, &card_id, &[], &[], Some("모르겠어요")).unwrap();
+            let card = crate::transcript::choice_by_message(&member, &row).unwrap().choice.unwrap();
+            assert_eq!(card.routed, None, "it is shown as a card now");
+            assert_eq!(card.handed_to, None);
+            assert!(card.declined.is_some());
+            assert!(crate::transcript::has_pending_choice(&member));
+            for b in [&lead, &member, &other] {
+                remove_agent(b).unwrap();
+            }
         });
     }
 

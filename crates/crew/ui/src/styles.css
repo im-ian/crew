@@ -2583,6 +2583,43 @@ button.sub-row:focus-visible {
   outline-offset: 2px;
 }
 .sub-run-ring { flex: none; color: var(--working); }
+/* A question that went to the bot the asker works for: one quiet line. */
+.route-line {
+  display: flex;
+  align-items: center;
+  align-self: center;
+  gap: var(--space-6);
+  width: min(440px, 92%);
+  min-width: 0;
+  padding: var(--space-8) 0;
+  color: var(--muted);
+  font-size: var(--text-md);
+  line-height: 1.2;
+}
+.route-line > svg { flex: none; }
+.route-said { flex: none; }
+.route-about {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--faint, var(--muted));
+}
+.route-about::before { content: "· "; }
+/* The user's copy of a teammate's question, in the lead's chat. */
+.route-copy { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
+.route-tag {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: var(--space-6);
+  padding: var(--space-2) var(--space-8);
+  border-radius: var(--radius-pill);
+  background: var(--chip);
+  color: var(--muted);
+  font-size: var(--text-sm, var(--text-md));
+  line-height: 1.2;
+}
 .sub-run .sub-list {
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
