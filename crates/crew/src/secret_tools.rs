@@ -362,6 +362,13 @@ fn run(mut cmd: Command, input: Option<&[u8]>, fd3: Option<&[u8]>, limit: Durati
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
+            #[cfg(test)]
+            {
+                std::thread::sleep(Duration::from_millis(500));
+                let o = if out_reader.is_finished() { out_reader.join().unwrap_or_default() } else { b"(open)".to_vec() };
+                let e = if err_reader.is_finished() { err_reader.join().unwrap_or_default() } else { b"(open)".to_vec() };
+                eprintln!("[debug] out={:?} err={:?}", String::from_utf8_lossy(&o), String::from_utf8_lossy(&e));
+            }
             bail!("stopped after {} s", limit.as_secs());
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -389,7 +396,7 @@ fn curl_program() -> std::path::PathBuf {
 /// Windows 10 and 11 ship `curl.exe` in System32.
 #[cfg(windows)]
 fn curl_program() -> std::path::PathBuf {
-    system_root().join("System32").join("curl.exe")
+    system_dir().join("curl.exe")
 }
 
 #[cfg(unix)]
@@ -397,8 +404,9 @@ fn git_program() -> std::path::PathBuf {
     "/usr/bin/git".into()
 }
 
-/// Git for Windows, from the places its installer uses (for everyone, or for
-/// this user), and never through `PATH`.
+/// Git for Windows, where its installer puts it for every user. Not the
+/// per-user place (`%LOCALAPPDATA%\Programs\Git`), which a bot can write to,
+/// and not through `PATH`.
 #[cfg(windows)]
 fn git_program() -> std::path::PathBuf {
     git_root().join("cmd").join("git.exe")
@@ -406,15 +414,9 @@ fn git_program() -> std::path::PathBuf {
 
 #[cfg(windows)]
 fn git_root() -> std::path::PathBuf {
-    let mut homes = Vec::new();
-    for var in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
-        if let Some(dir) = std::env::var_os(var) {
-            homes.push(std::path::PathBuf::from(dir).join("Git"));
-        }
-    }
-    if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
-        homes.push(std::path::PathBuf::from(dir).join("Programs").join("Git"));
-    }
+    use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86};
+    let homes: Vec<_> =
+        [&FOLDERID_ProgramFiles, &FOLDERID_ProgramFilesX86].into_iter().filter_map(known_folder).map(|d| d.join("Git")).collect();
     homes
         .iter()
         .find(|root| root.join("cmd").join("git.exe").is_file())
@@ -423,9 +425,43 @@ fn git_root() -> std::path::PathBuf {
         .unwrap_or_else(|| r"C:\Program Files\Git".into())
 }
 
+/// A folder the system names, not what this process's environment says: any
+/// process of this user can change the user's environment for the next login
+/// (`caller_windows` does the same for the Windows folder).
 #[cfg(windows)]
-fn system_root() -> std::path::PathBuf {
-    std::env::var_os("SystemRoot").map(Into::into).unwrap_or_else(|| r"C:\Windows".into())
+fn known_folder(id: &windows_sys::core::GUID) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
+    let mut raw: *mut u16 = std::ptr::null_mut();
+    // SAFETY: on success `raw` is a nul-ended string the call allocated, read
+    // once and freed.
+    unsafe {
+        if SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut raw) != 0 || raw.is_null() {
+            return None;
+        }
+        let mut len = 0;
+        while *raw.add(len) != 0 {
+            len += 1;
+        }
+        let path = std::ffi::OsString::from_wide(std::slice::from_raw_parts(raw, len));
+        CoTaskMemFree(raw as _);
+        Some(path.into())
+    }
+}
+
+/// `C:\Windows\System32`, from the system.
+#[cfg(windows)]
+fn system_dir() -> std::path::PathBuf {
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut buf = vec![0u16; 260];
+    // SAFETY: the length is the room in `buf`; the call returns what it wrote.
+    let n = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if n > 0 && n < buf.len() {
+        std::path::PathBuf::from(String::from_utf16_lossy(&buf[..n]))
+    } else {
+        r"C:\Windows\System32".into()
+    }
 }
 
 /// The shell git runs a `!` helper through, for a test that runs one itself.
@@ -452,21 +488,22 @@ fn clean_env(cmd: &mut Command) {
 
 /// The same, with what Windows programs fail without (`SystemRoot` for the
 /// network and PowerShell, a temp folder) and a `PATH` of only Git's own
-/// folders and System32, which the helper's shell and PowerShell are in.
+/// folders and System32, which the helper's shell is in. PowerShell is called
+/// by its full path (`READ_CREDENTIAL`), so nothing in `PATH` can stand in
+/// for it.
 #[cfg(windows)]
 fn clean_env(cmd: &mut Command) {
     cmd.env_clear();
     let root = git_root();
-    let path = std::env::join_paths([
-        root.join("cmd"),
-        root.join("usr").join("bin"),
-        system_root().join("System32"),
-        system_root().join("System32").join("WindowsPowerShell").join("v1.0"),
-    ]);
+    let path = std::env::join_paths([root.join("cmd"), root.join("usr").join("bin"), system_dir()]);
     if let Ok(path) = path {
         cmd.env("PATH", path);
     }
-    for var in ["SystemRoot", "windir", "SystemDrive", "TEMP", "TMP", "USERPROFILE", "ProgramData", "COMSPEC"] {
+    // `SystemRoot` from the system, the rest as the daemon has them.
+    if let Some(root) = system_dir().parent() {
+        cmd.env("SystemRoot", root).env("windir", root);
+    }
+    for var in ["SystemDrive", "TEMP", "TMP", "USERPROFILE", "ProgramData", "COMSPEC"] {
         if let Some(value) = std::env::var_os(var) {
             cmd.env(var, value);
         }
@@ -739,21 +776,31 @@ fn git_identity() -> Vec<String> {
 
 /// How the helper reads file 3, as shell: it is an open file on Unix.
 #[cfg(unix)]
-const READ_CREDENTIAL: &str = "cat <&3";
+fn read_credential() -> String {
+    "cat <&3".into()
+}
 
 /// On Windows file 3 is a pipe found by the name in `CREW_FEED_3` (see
-/// `sys::feed`; `\\.\pipe\` is the nine characters cut off). PowerShell is a
-/// child of the shell, which is a child of git, so the pipe's check that the
-/// reader comes from git passes. Single-quoted for the shell, so `$` is
-/// PowerShell's.
+/// `sys::feed`; `\\.\pipe\` is the nine characters cut off). PowerShell, by
+/// its full path, is a child of the shell, which is a child of git, so the
+/// pipe's check that the reader comes from git passes. The script is
+/// single-quoted for the shell, so `$` is PowerShell's, and it calls .NET
+/// only: no cmdlet a module in the user's folder could stand in for.
 #[cfg(windows)]
-const READ_CREDENTIAL: &str = "powershell -NoProfile -NonInteractive -Command '$c = New-Object IO.Pipes.NamedPipeClientStream(\".\", $env:CREW_FEED_3.Substring(9), [IO.Pipes.PipeDirection]::In); $c.Connect(10000); $o = [Console]::OpenStandardOutput(); $c.CopyTo($o); $o.Flush()'";
+fn read_credential() -> String {
+    let powershell = system_dir().join("WindowsPowerShell").join("v1.0").join("powershell.exe");
+    format!(
+        "'{}' -NoProfile -NonInteractive -Command '$c = [IO.Pipes.NamedPipeClientStream]::new(\".\", $env:CREW_FEED_3.Substring(9), [IO.Pipes.PipeDirection]::In); $c.Connect(10000); $o = [Console]::OpenStandardOutput(); $c.CopyTo($o); $o.Flush()'",
+        powershell.to_string_lossy().replace('\\', "/")
+    )
+}
 
 /// The credential helper git runs: it answers `get` only for one of
 /// `domains` (git sends the host with its port, which is dropped), from
 /// file 3, and nothing else. Domains are checked names
 /// (`[a-z0-9.-]`), so they are safe in a shell pattern.
 pub fn git_helper(domains: &[String]) -> String {
+    let read = read_credential();
     let pattern = domains
         .iter()
         .flat_map(|d| [d.clone(), format!("*.{d}")])
@@ -761,7 +808,7 @@ pub fn git_helper(domains: &[String]) -> String {
         .join("|");
     format!(
         "!f() {{ h=; while IFS= read -r l; do case \"$l\" in host=*) h=${{l#host=}};; esac; done; \
-         h=${{h%%:*}}; [ \"$1\" = get ] || exit 0; case \"$h\" in {pattern}) {READ_CREDENTIAL};; esac; }}; f"
+         h=${{h%%:*}}; [ \"$1\" = get ] || exit 0; case \"$h\" in {pattern}) {read};; esac; }}; f"
     )
 }
 
