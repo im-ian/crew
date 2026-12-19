@@ -17,7 +17,7 @@ Crew를 Windows 11(x64·ARM64)에서 돌리려고 단계별로 만들고 있어�
 
 `caller.rs`는 맥 전용이라 그대로 두고, 윈도우에서는 `caller_windows.rs`가 대신 들어가요(모두 "읽기만"으로 취급).
 
-윈도우 본문 중에 아직 안 만든 것은 doc 주석에 "아직"이라고 적혀 있어요: 프로세스 트리 종료(Job Object), 비밀값을 번호 붙은 파일로 주기, 접근 목록(ACL) 확인.
+윈도우 본문 중에 아직 안 만든 것은 doc 주석에 "아직"이라고 적혀 있어요: 비밀값을 번호 붙은 파일로 주기, 접근 목록(ACL) 확인.
 
 ## 데몬 락과 `crew.sock` 세대
 
@@ -52,7 +52,7 @@ rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc   # 처음 한 
 - **git·curl 대역:** 셸 스크립트로 만든 가짜 도구. 3단계에서 봇 실행과 함께 풀어요.
 - **git의 줄바꿈·`HOME`:** 워크트리 테스트가 `\r\n`과 `HOME`을 가정해요.
 - **파일 시각 바꾸기:** 테스트 도우미가 파일을 덧붙이기 전용으로 열어 접근이 거부돼요.
-- **stop이 자식을 못 끝냄:** `a_stop_ends_the_whole_cli`. 윈도우에서 stop은 CLI 프로세스만 끝내고, CLI가 띄운 자식(`sleep`)은 남아요. 제품 쪽 일이라 봇 프로세스를 Job Object로 묶어서 풀어요.
+- **stop이 자식까지 끝냄:** 봇 CLI는 띄운 직후 이름 붙은 Job Object(`Local\crew-cli-<pid>`)에 들어가고, stop은 그 Job을 끝내요(`sys::proc::adopt_group`·`stop_group`). kill-on-close는 일부러 안 켰어요: 데몬이 죽어도 봇이 이어지는 맥과 같고, 다음 데몬이 이름으로 Job을 찾아 `reap_orphaned_clis`로 끝내요.
 
 하나를 고치면 그 테스트의 `ignore`를 지워요.
 

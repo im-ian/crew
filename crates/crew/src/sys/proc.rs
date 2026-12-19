@@ -151,11 +151,66 @@ pub fn group_of(pid: u32) -> Option<u32> {
     (pgid > 0).then_some(pgid as u32)
 }
 
-/// A Windows process does not name a group that can be asked later. Stopping
-/// what a bot started goes by a Job Object, which is not made yet.
+/// A Windows process does not name a group, so the job `adopt_group` made for
+/// it is the group. It is found by its name, which is the pid it was made for:
+/// a daemon that started after the one that made it finds it the same way,
+/// as long as something in it still runs.
 #[cfg(windows)]
-pub fn group_of(_pid: u32) -> Option<u32> {
-    None
+pub fn group_of(pid: u32) -> Option<u32> {
+    let job = open_group_job(pid)?;
+    // SAFETY: opened just above, closed once.
+    unsafe { windows_sys::Win32::Foundation::CloseHandle(job) };
+    Some(pid)
+}
+
+/// Make the job `pid` and what it starts will be in, so a stop can reach all of
+/// it. A Windows job has no kill-on-close: bots outlive a daemon that dies, as
+/// they do on macOS, and the next daemon ends them (`reap_orphaned_clis`).
+/// Called right after the spawn, so what `pid` started before it ran stays out.
+/// `false` when the process could not be put in a job (it is gone already, or a
+/// job it is in forbids a second one); a stop then ends the CLI alone.
+#[cfg(unix)]
+pub fn adopt_group(_pid: u32) -> bool {
+    true
+}
+
+#[cfg(windows)]
+pub fn adopt_group(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+    };
+    let name = group_job_name(pid);
+    // SAFETY: each handle opened here is closed before returning. The job
+    // lives on in its processes, and by its name, with no handle held.
+    unsafe {
+        let process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
+        if process.is_null() {
+            return false;
+        }
+        let job = CreateJobObjectW(std::ptr::null(), name.as_ptr());
+        let ok = !job.is_null() && AssignProcessToJobObject(job, process) != 0;
+        if !job.is_null() {
+            CloseHandle(job);
+        }
+        CloseHandle(process);
+        ok
+    }
+}
+
+#[cfg(windows)]
+fn group_job_name(pid: u32) -> Vec<u16> {
+    format!("Local\\crew-cli-{pid}\0").encode_utf16().collect()
+}
+
+#[cfg(windows)]
+fn open_group_job(pid: u32) -> Option<windows_sys::Win32::Foundation::HANDLE> {
+    use windows_sys::Win32::System::JobObjects::{OpenJobObjectW, JOB_OBJECT_TERMINATE};
+    let name = group_job_name(pid);
+    // SAFETY: `name` ends in a nul; the handle is the caller's to close.
+    let job = unsafe { OpenJobObjectW(JOB_OBJECT_TERMINATE, 0, name.as_ptr()) };
+    (!job.is_null()).then_some(job)
 }
 
 /// Signal every process in `group`: a plain stop, or the one that cannot be
@@ -168,8 +223,22 @@ pub fn stop_group(group: u32, force: bool) {
     }
 }
 
+/// Windows has no plain stop for a group: only the end that cannot be caught.
 #[cfg(windows)]
-pub fn stop_group(_group: u32, _force: bool) {}
+pub fn stop_group(group: u32, force: bool) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+    if !force {
+        return;
+    }
+    if let Some(job) = open_group_job(group) {
+        // SAFETY: opened just above, closed once.
+        unsafe {
+            TerminateJobObject(job, 1);
+            CloseHandle(job);
+        }
+    }
+}
 
 /// Whether child `pid` exited, without reaping it.
 #[cfg(unix)]
@@ -187,8 +256,8 @@ pub fn has_exited(pid: u32) -> bool {
     rc != 0 || unsafe { info.si_pid() } != 0
 }
 
-/// Nothing is asked of a Windows group yet (`stop_group`), so there is
-/// nothing to wait for: the caller goes on to kill the child itself.
+/// A Windows group is not asked to stop (`stop_group`), so there is nothing
+/// to wait for: the caller goes on to end the job and the child.
 #[cfg(windows)]
 pub fn has_exited(_pid: u32) -> bool {
     true
