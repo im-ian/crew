@@ -7598,13 +7598,14 @@ fn authorize(caller: &crate::caller::Caller, req: Request) -> Result<Request, St
     let me = match caller {
         Caller::App => unreachable!(),
         Caller::Terminal => return Ok(req),
+        Caller::Escaped if matches!(req, Request::Shutdown) => return Err(stop_refused(caller)),
         Caller::Escaped => {
             return Err("this process is not under a bot Crew runs, so it may only read; run crew from the bot's own shell".into())
         }
         Caller::Bot(id) => id.clone(),
     };
     Ok(match req {
-        Request::Shutdown => return Err("a bot does not stop Crew; ask the user".into()),
+        Request::Shutdown => return Err(stop_refused(caller)),
         Request::Send { .. } => return Err("a bot does not write as the user; use crew tell".into()),
         Request::SecretRequest { names, abouts, user, domains, scope, new, .. } => {
             Request::SecretRequest { agent: me, names, abouts, user, domains, scope, new }
@@ -7633,6 +7634,20 @@ fn authorize(caller: &crate::caller::Caller, req: Request) -> Result<Request, St
         Request::EditRoutine { key, name, schedule, prompt, skip_if_running, .. } => Request::EditRoutine { agent: me, key, name, schedule, prompt, skip_if_running },
         other => other,
     })
+}
+
+/// Why `crew stop` was refused, for the person who reads it in a terminal:
+/// a bot that ran it, or a process Crew started that is under no bot (a
+/// server a bot left running, a shell it opened). In the user's language.
+fn stop_refused(caller: &crate::caller::Caller) -> String {
+    use crate::caller::Caller;
+    let ko = paths::locale() == "ko";
+    match (caller, ko) {
+        (Caller::Bot(_), true) => "봇은 Crew를 멈출 수 없어요. 멈춰야 하면 사용자에게 부탁해 주세요.".into(),
+        (Caller::Bot(_), false) => "A bot cannot stop Crew. If it has to stop, ask the user.".into(),
+        (_, true) => "Crew가 띄운 프로세스 안에서는 Crew를 멈출 수 없어요. 직접 연 터미널에서 crew stop을 실행해 주세요.".into(),
+        (_, false) => "Crew cannot be stopped from a process Crew started. Run crew stop in a terminal you opened yourself.".into(),
+    }
 }
 
 async fn handle_client(
@@ -11179,6 +11194,14 @@ mod daemon_tests {
         // Away from its bot: nothing but reading.
         assert!(authorize(&Caller::Escaped, Request::Tell { from: "bot-a".into(), to: "bot-b".into(), text: "x".into(), now: false, fyi: false, summary: None }).is_err());
         assert!(authorize(&Caller::Escaped, Request::Shutdown).is_err());
+        // Read in a terminal by whoever ran crew stop: it says who may stop
+        // Crew, and how, not a rule for a bot.
+        for (who, caller) in [("a bot", bot.clone()), ("a process Crew started", Caller::Escaped)] {
+            let Err(why) = authorize(&caller, Request::Shutdown) else { panic!("{who} stopped Crew") };
+            assert_eq!(why, stop_refused(&caller), "{who}");
+            assert!(why.contains("Crew"), "{who}: {why}");
+            assert!(!why.contains("may only read"), "{who}: {why}");
+        }
     }
 
     /// A daemon winding down refuses connections at once. Accepted into the

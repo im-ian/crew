@@ -1188,14 +1188,14 @@ mod tests {
                     if BufReader::new(&conn).read_line(&mut line).unwrap_or(0) == 0 {
                         continue;
                     }
-                    let no = Event::Error { message: "a bot does not stop Crew; ask the user".into() };
+                    let no = Event::Error { message: "봇은 Crew를 멈출 수 없어요. 멈춰야 하면 사용자에게 부탁해 주세요.".into() };
                     writeln!(&conn, "{}", no.to_line().unwrap()).unwrap();
                     return line;
                 }
                 String::new()
             });
             let err = stop_daemon_within(Duration::from_secs(1)).unwrap_err();
-            assert!(err.to_string().contains("a bot does not stop Crew"), "{err:#}");
+            assert!(err.to_string().contains("봇은 Crew를 멈출 수 없어요"), "{err:#}");
             answering.join().unwrap();
             assert!(holder.try_wait().unwrap().is_none(), "the refused stop ended the daemon");
             assert!(paths::daemon_lock_held());
