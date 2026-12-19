@@ -237,6 +237,7 @@ mod tests {
             secret_event: None,
             mention: false,
             answer: false,
+            sub: None,
         }
     }
 

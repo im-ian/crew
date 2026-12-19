@@ -94,11 +94,13 @@ describe("the chat header's status", () => {
     expect([...el.querySelectorAll(".ai-logo.is-text")].map((l) => l.textContent)).toEqual(["Gemini", "OpenCode"]);
   });
 
-  it("keeps the words of a state that says more than one", () => {
-    const el = header(bot({ status: "idle", watch: [{ what: "PR 12 CI", since: Date.now() }] }))!;
-    expect(el.classList.contains("is-watching")).toBe(true);
-    expect(el.classList.contains("is-dot")).toBe(false);
-    expect(el.querySelector(".head-status-text")?.textContent).toContain("PR 12 CI");
+  it("says a watch with the subagent badge, not with the words 감시 중", () => {
+    const el = header(bot({ status: "idle", watch: [{ what: "PR 12 CI", since: Date.now() }] }));
+    expect(el).toBeNull();
+    const badge = host!.querySelector<HTMLElement>(".head-sub")!;
+    expect(badge.classList.contains("is-running")).toBe(true);
+    expect(badge.textContent).toBe("백그라운드 1");
+    expect(host!.textContent).not.toContain("감시 중");
   });
 });
 

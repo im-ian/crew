@@ -2543,6 +2543,7 @@ pub fn agent_infos() -> Vec<AgentInfo> {
                 remote: Some(link.cfg.alias.clone()),
                 remote_online: online,
                 watch: Vec::new(),
+                subagents: Vec::new(),
                 work_dir: None,
                 waiting_on: Vec::new(),
                 waiting_failed: Vec::new(),

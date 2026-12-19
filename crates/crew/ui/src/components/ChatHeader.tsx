@@ -10,6 +10,7 @@ import { AiLogo } from "../aiLogo";
 import { coveredLine, coveredOf } from "../rest";
 import { statusView, waitingFailed, waitingList } from "../statusView";
 import { WaitStatus } from "./WaitingOn";
+import { SubBadge } from "./SubBadge";
 import { StatusMark } from "./StatusMark";
 import type { StatusTone } from "../statusView";
 
@@ -169,10 +170,15 @@ export function ChatHeader({
             {line}
           </span>
         ) : null}
-        {status && status.tone !== "waiting" && !inChip ? (
+        {status && status.tone !== "waiting" && status.tone !== "watching" && !inChip ? (
           // Another AI answering is its logos alone, a one-word state its dot
           // alone; the sentence stays for the pointer and for screen readers.
           <StatusMark status={status} covered={covered} dots={DOT_ONLY} />
+        ) : null}
+        {currentAgent && !remote ? (
+          // The subagents and the background tasks of its CLI. The badge says
+          // what the words "감시 중 · N분째" did, and its list says more.
+          <SubBadge agent={currentAgent} />
         ) : null}
         {currentAgent ? (
           // Mounted whatever the status, so the chip of the bot that answered
