@@ -7267,7 +7267,16 @@ fn reap_build_caches() {
         .ok()
         .map(|config| config.agents.into_iter().map(|agent| agent.id).collect());
     let mut removed_all = crate::worktree::sweep_build_caches(&busy);
-    removed_all.extend(crate::worktree_reclaim::sweep(&busy, known.as_ref()));
+    // Asked again right before a worktree is deleted: a bot made since `known`
+    // was read is here, and a failed read says it is.
+    let exists = |dir: &str| {
+        let live = agents()
+            .lock()
+            .map_or(true, |map| map.keys().any(|id| paths::safe_agent_id(id) == dir));
+        live || crate::config::Config::load()
+            .map_or(true, |config| config.agents.iter().any(|a| paths::safe_agent_id(&a.id) == dir))
+    };
+    removed_all.extend(crate::worktree_reclaim::sweep(&busy, known.as_ref(), &exists));
     for removed in removed_all {
         eprintln!(
             "[crew] removed build cache {} ({})",

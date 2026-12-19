@@ -1454,6 +1454,26 @@ pub(super) fn sub_leads(id: &str) {
     }
 }
 
+/// The clean-up found sub bot `id` made by `old`, which leads nothing now
+/// (it left its group, or the lead was changed by a layout save or while
+/// Crew was off, not by `set_group_lead`): what `old` made goes to the lead
+/// of `id`'s group, or has no maker, as `set_group_lead` does. Done only if
+/// it is still so once nothing else runs.
+pub(super) fn maker_no_longer_leads(old: &str, id: &str) {
+    let _one = run_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let groups = crate::groups::load().unwrap_or_default();
+    let book = perms::load();
+    let still = perms::sub_of(&book, id).is_some_and(|sub| sub.made_by == old && !sub.maker_gone);
+    if !still || perms::is_lead(&groups, old) {
+        return;
+    }
+    let heir = crate::groups::group_of(&groups, id)
+        .and_then(|g| g.lead.clone())
+        .filter(|lead| lead != id && lead != old && known_agent(lead));
+    hand_over_subs(old, heir.as_deref());
+    let _ = events().send(snapshot_event());
+}
+
 /// Bot `id` goes in `group`, out of any other.
 /// Gives back where it was.
 pub(super) fn put_in(id: &str, group: &str) -> anyhow::Result<crate::groups::Place> {
@@ -3426,6 +3446,45 @@ mod tests {
             for id in [&old, &plain, &kid, &lead_id, &minted] {
                 remove_agent(id).unwrap();
             }
+        });
+    }
+
+    /// A lead that stops leading some other way than `set_group_lead` (it
+    /// left its group, or a layout save changed the lead) hands its sub bots
+    /// on all the same: to the group's lead, or to none.
+    #[cfg(unix)]
+    #[test]
+    fn sub_bots_follow_a_lead_that_stopped_leading_another_way() {
+        paths::testing::with_home("mg-lead-left", || {
+            let (lead, plain, kid, other) = (test_id("lead"), test_id("plain"), test_id("kid"), test_id("other"));
+            for id in [&lead, &plain, &other] {
+                fake_bot(id, "");
+            }
+            make_sub(&kid, &lead);
+            crate::groups::save(&[group("g1", &[&lead, &plain, &kid], Some(&lead))]).unwrap();
+            // Still leading: nothing moves.
+            maker_no_longer_leads(&lead, &kid);
+            assert_eq!(sub_line(&kid).made_by, lead);
+            // A layout save makes `plain` the lead; `lead` stays in the group.
+            crate::groups::update(|gs| {
+                gs[0].lead = Some(plain.clone());
+                Ok(())
+            })
+            .unwrap();
+            maker_no_longer_leads(&lead, &kid);
+            assert_eq!(sub_line(&kid).made_by, plain);
+            assert!(!sub_line(&kid).maker_gone);
+            // The lead leaves the group with no one in its place: no maker.
+            let kid2 = test_id("kid2");
+            make_sub(&kid2, &plain);
+            crate::groups::update(|gs| {
+                gs[0].lead = None;
+                Ok(())
+            })
+            .unwrap();
+            maker_no_longer_leads(&plain, &kid2);
+            assert!(sub_line(&kid2).maker_gone);
+            assert!(sub_line(&kid).maker_gone, "all it made go the same way");
         });
     }
 

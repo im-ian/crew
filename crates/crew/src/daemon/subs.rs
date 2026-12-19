@@ -67,6 +67,10 @@ pub(super) struct State {
     /// It leads a group or speaks for this PC on a router: Crew leaves it.
     pub kept: bool,
     pub maker_here: bool,
+    /// Its maker is in a turn, with a line waiting, or on a card: a line to
+    /// it is read when that ends, which may be after two minutes. Nothing is
+    /// said to it, and nothing goes, until it has a moment to read.
+    pub maker_busy: bool,
     /// When anything last happened in it (ms).
     pub active_at: u64,
     pub warned: Option<Warned>,
@@ -99,8 +103,9 @@ pub(super) fn due_at(sub: &Sub, active_at: u64) -> (u64, Why) {
 
 /// What to do with a sub bot now. It goes only once its maker was told,
 /// two minutes before, about this very time: when it was busy again since,
-/// the time moved and the maker is told again. A bot whose maker is gone
-/// goes once it is done, with no one to tell.
+/// the time moved and the maker is told again. A maker that is busy is told
+/// and let go on when it is not, or it would read the warning after the bot
+/// went. A bot whose maker is gone goes once it is done, with no one to tell.
 pub(super) fn due(sub: &Sub, st: &State, now: u64) -> Due {
     if st.kept || st.busy {
         return Due::Keep;
@@ -110,9 +115,10 @@ pub(super) fn due(sub: &Sub, st: &State, now: u64) -> Due {
     }
     let (at, why) = due_at(sub, st.active_at);
     match st.warned.filter(|w| w.due_at == at) {
+        None if st.maker_busy => Due::Keep,
         None if now.saturating_add(WARN_BEFORE_MS) >= at => Due::Warn { why, due_at: at },
         None => Due::Keep,
-        Some(w) if now >= at && now >= w.at.saturating_add(WARN_BEFORE_MS) => Due::Remove(why),
+        Some(w) if now >= at && now >= w.at.saturating_add(WARN_BEFORE_MS) && !st.maker_busy => Due::Remove(why),
         Some(_) => Due::Keep,
     }
 }
@@ -265,6 +271,12 @@ pub(super) fn tick_at(now: u64) {
         }
         let kept = crate::remote::is_rep(&id);
         let maker_here = known_agent(&sub.made_by);
+        // Its maker leads nothing now, so no one may change or remove it:
+        // it goes to the lead of its group, or is left with no maker.
+        if maker_here && !sub.maker_gone && !perms::is_lead(&groups, &sub.made_by) {
+            manage::maker_no_longer_leads(&sub.made_by, &id);
+            continue;
+        }
         let mut track = tracks()
             .lock()
             .ok()
@@ -287,6 +299,7 @@ pub(super) fn tick_at(now: u64) {
             busy: closing || working(&id),
             kept,
             maker_here,
+            maker_busy: false,
             active_at: track.active_at,
             warned: track.warned,
         };
@@ -294,6 +307,7 @@ pub(super) fn tick_at(now: u64) {
         // The long look only when something would be done.
         if due_now != Due::Keep {
             st.busy = closing || busy(&id);
+            st.maker_busy = maker_here && working(&sub.made_by);
             due_now = due(&sub, &st, now);
         }
         if st.busy {
@@ -673,6 +687,26 @@ mod tests {
                 why: Why::Idle,
                 due_at: T + 10 * MIN
             }
+        );
+    }
+
+    #[test]
+    fn a_maker_in_a_turn_is_not_warned_and_nothing_goes_before_it_could_read() {
+        let sub = sub_made(T);
+        let busy = State { maker_busy: true, ..here(0) };
+        // Its line would wait out the turn: not told, so not clocked.
+        assert_eq!(due(&sub, &busy, T + 29 * MIN), Due::Keep);
+        assert_eq!(due(&sub, &busy, T + 5 * 60 * MIN), Due::Keep);
+        // Told while it was free, then busy again past the time: it stays
+        // until the maker has a moment.
+        let told = State { maker_busy: true, warned: warned(T + 30 * MIN, T + 28 * MIN), ..here(0) };
+        assert_eq!(due(&sub, &told, T + 40 * MIN), Due::Keep);
+        let free = State { maker_busy: false, ..told };
+        assert_eq!(due(&sub, &free, T + 40 * MIN), Due::Remove(Why::Idle));
+        // Free: told as before.
+        assert_eq!(
+            due(&sub, &State { maker_busy: false, ..here(0) }, T + 28 * MIN),
+            Due::Warn { why: Why::Idle, due_at: T + 30 * MIN }
         );
     }
 
