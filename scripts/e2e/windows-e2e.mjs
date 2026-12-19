@@ -26,13 +26,14 @@ const bin = mkdtempSync(join(tmpdir(), 'crew-e2e-bin-'));
 const log = (...a) => console.log('[e2e]', ...a);
 
 // A stand-in claude, shaped as npm shapes one (claude.cmd -> node claude.js). It answers each
-// stream-json user line with "E2E-ECHO: <text>", the way the live Claude does.
+// stream-json user line with "E2E-ECHO: ping-<n>" (the ping in the message; Crew puts notes before it).
 writeFileSync(
   join(bin, 'claude.js'),
   `const args = process.argv.slice(2);
 const live = args.includes('--input-format');
 const say = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
-const answer = (text) => {
+const answer = (full) => {
+  const text = (String(full).match(/ping-\\d+/) || ['(no ping)'])[0];
   say({ type: 'system', subtype: 'init', session_id: 'e2e' });
   say({ type: 'assistant', message: { content: [{ type: 'text', text: 'E2E-ECHO: ' + text }] } });
   say({ type: 'result', subtype: 'success', is_error: false, result: 'E2E-ECHO: ' + text });
