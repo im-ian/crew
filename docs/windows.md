@@ -13,6 +13,7 @@ Crew를 Windows 11(x64·ARM64)에서 돌리려고 단계별로 만들고 있어�
 | `sys::lock` | 파일 잠금(데몬 락, 그룹 파일, cargo 락) |
 | `sys::time` | 이 기기 시간대의 벽시계 시간 |
 | `sys::log` | stdout·stderr를 파이프로 돌리기 |
+| `sys::session` | (윈도우 전용) 로그오프·재부팅·종료를 듣는 보이지 않는 창. `sys::proc`의 종료 신호가 이걸 기다려요 |
 | `sys::ipc` | 데몬과 `crew`·창이 이야기하는 연결. 윈도우는 named pipe(`\\.\pipe\crew-<무작위>`, 같은 사용자만 열 수 있는 DACL, 원격 거부, 열 때 파이프 소유자 확인). `crew.sock` 자리에는 파이프 이름이 든 파일을 둬서 "있나·내가 만든 건가" 검사가 그대로 돌아요 |
 
 `caller.rs`는 맥 전용이라 그대로 두고, 윈도우에서는 `caller_windows.rs`가 대신 들어가요(모두 "읽기만"으로 취급).
@@ -32,6 +33,12 @@ Crew를 Windows 11(x64·ARM64)에서 돌리려고 단계별로 만들고 있어�
 - 데몬은 시작할 때 `sys::lock`으로 데몬 락 파일을 잡아요. 윈도우는 `LockFileEx`라 프로세스가 죽으면 OS가 풀어 줘요. 한 사용자에 데몬이 하나만 떠요.
 - `crew.sock`은 윈도우에서 파이프 이름이 든 일반 파일이에요. 맥은 이 파일의 inode가 "어느 데몬이 만든 소켓인가"를 가르고, 윈도우는 `sys::fs::file_id`(볼륨 일련번호+파일 인덱스)가 같은 일을 해요. 데몬이 다시 뜨면 파일이 새로 만들어져 번호가 바뀌어요.
 - `crew stop`은 데몬에 종료를 요청하고, 안 끝나면 `sys::proc::terminate`로 끝내요. 스모크(`scripts/windows-smoke.ps1`)가 시작→요청→`crew stop`→표식 제거까지 매번 확인해요.
+
+## 로그오프·재부팅·종료
+
+- user32를 불러온 프로세스(Tauri로 만든 `crew.exe`)는 콘솔의 CTRL_LOGOFF·CTRL_SHUTDOWN 이벤트를 받지 못해요. 대신 최상위 창으로 `WM_QUERYENDSESSION`·`WM_ENDSESSION`을 받아요.
+- 그래서 데몬은 `sys::session`에서 보이지 않는 창을 하나 둬요. 메시지 전용 창(`HWND_MESSAGE`)은 브로드캐스트를 받지 못해서 쓰지 않아요. 한 번도 보이지 않고 `WS_EX_TOOLWINDOW`라 작업 표시줄과 Alt+Tab에 나오지 않아요.
+- `WM_ENDSESSION`이 오면 맥의 SIGTERM과 같은 길로 끝나요. 대화를 먼저 저장(`transcript::flush`)하고, 그다음 봇을 멈추고 `crew.pid`를 지워요. 창은 그동안(최대 20초) 응답을 붙잡아 두고, 데몬이 다 끝나면(`TerminateSignal::done`) 놓아요.
 
 ## 맥에서 윈도우 컴파일 확인
 

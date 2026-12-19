@@ -7013,7 +7013,10 @@ pub async fn run() -> anyhow::Result<()> {
                 break;
             }
             _ = terminate.recv() => {
-                eprintln!("[crew] SIGTERM, shutting down");
+                eprintln!("[crew] {}, shutting down", crate::sys::proc::TerminateSignal::NAME);
+                // Saved first. At the end of a Windows session the system
+                // waits only seconds, and stopping the bots can take that.
+                crate::transcript::flush();
                 break;
             }
             _ = shutdown_rx.changed() => {
@@ -7050,6 +7053,7 @@ pub async fn run() -> anyhow::Result<()> {
     shutdown_agents();
     paths::remove_pid();
     let _ = events().send(Event::Shutdown);
+    terminate.done();
     Ok(())
 }
 
