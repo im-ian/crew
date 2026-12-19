@@ -146,3 +146,33 @@ export function pinchOpens(startDist: number, nowDist: number): boolean {
   if (!(startDist > 0) || !Number.isFinite(nowDist)) return false;
   return nowDist - startDist >= PINCH_OPEN_PX;
 }
+
+/** Past this overshoot a finger's pull is damped: the picture follows it this much. */
+export const RUBBER = 0.35;
+
+/**
+ * A zoomed picture dragged by a finger. Inside the limits it follows the
+ * finger one to one; past an edge it follows at a fraction, so the picture
+ * can be pulled off its bounds a little and is let back when the finger lifts
+ * (`clampView` is the spot it returns to).
+ */
+export function rubberView(view: ZoomView, picture: Size, room: Size): ZoomView {
+  const scale = clampScale(view.scale);
+  if (scale === MIN_SCALE) return FIT;
+  const maxX = Math.max(0, (picture.width * scale - room.width) / 2);
+  const maxY = Math.max(0, (picture.height * scale - room.height) / 2);
+  const soft = (v: number, max: number) =>
+    v > max ? max + (v - max) * RUBBER : v < -max ? -max + (v + max) * RUBBER : v;
+  return { scale, x: soft(view.x, maxX), y: soft(view.y, maxY) };
+}
+
+/** Swiping a fitted picture down this far (px) closes the preview. */
+export const PULL_CLOSE_PX = 110;
+/** A finger that moved this far (px) is a drag, not a tap. */
+export const TAP_SLOP_PX = 10;
+
+/** How a one-finger drag on a fitted picture reads once it has moved a little. */
+export function pullKind(dx: number, dy: number): "pull" | "side" | null {
+  if (Math.hypot(dx, dy) <= TAP_SLOP_PX) return null;
+  return dy > 0 && Math.abs(dy) > Math.abs(dx) ? "pull" : "side";
+}

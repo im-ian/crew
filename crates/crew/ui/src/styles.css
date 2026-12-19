@@ -5717,11 +5717,50 @@ a + .lock-mark { margin-left: var(--space-4); }
   grid-template-rows: auto minmax(0, 1fr) auto auto;
   justify-items: center;
   padding: 16px 28px calc(var(--preview-composer, 0px) + 16px);
-  background: rgba(0, 0, 0, 0.78);
+  background: rgba(0, 0, 0, calc(0.78 * (1 - var(--pull-fade, 0) * 0.6)));
   overflow: hidden;
   touch-action: none;
   /* A draft that gets longer takes room from the picture, and gives it back, in one smooth step. */
   transition: padding-bottom 0.2s var(--ease-out);
+}
+/* A pull down on a fitted picture drags it with the finger and thins the scrim. */
+.img-preview-cell {
+  transform: translateY(var(--pull, 0px));
+  transition: transform 0.2s var(--ease-out);
+}
+.img-preview.is-pulling .img-preview-cell { transition: none; }
+/* One tap on the picture hides the tools and the name; another brings them back. */
+.img-preview-bar,
+.img-preview-caption {
+  transition: opacity 0.2s var(--ease-out);
+}
+.img-preview.is-bare .img-preview-bar,
+.img-preview.is-bare .img-preview-caption {
+  opacity: 0;
+  pointer-events: none;
+}
+/* The tools a phone's bar has no room for wait behind a button. */
+.img-preview-bar .bar-more { display: none; }
+.img-preview-more {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  min-width: 200px;
+  display: grid;
+  padding: 4px;
+  border-radius: 16px;
+  background: rgba(30, 30, 32, 0.96);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+}
+.img-preview-bar .img-preview-more button {
+  width: 100%;
+  justify-content: start;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px;
+  border-radius: 12px;
+  font-size: var(--text-md);
 }
 /* The window's chat bar rides over the scrim, and the bar behind it clears
    so the pill floats on the dimmed window. */
@@ -10799,6 +10838,18 @@ html.kb-open {
     min-width: 44px;
     height: 44px;
   }
+  /* A near-opaque scrim so the chat behind never reads through; the bar fits
+     the screen's width, and what does not fit goes behind the ⋯ button. */
+  .img-preview { background: rgba(0, 0, 0, calc(0.97 * (1 - var(--pull-fade, 0) * 0.5))); }
+  .img-preview-bar { max-width: 100%; box-sizing: border-box; }
+  /* The name sits under the tools, not over the chat bar lifted at the bottom. */
+  .img-preview { grid-template-rows: auto auto minmax(0, 1fr) auto; }
+  .img-preview-caption { grid-row: 2; margin-top: 8px; }
+  .img-preview-cell,
+  .img-preview-ask { grid-row: 3; }
+  .img-preview-bar .bar-wide { display: none; }
+  .img-preview-bar .bar-more { display: grid; }
+  .img-preview-gap { margin-inline: 2px; }
   .img-preview-edge,
   .img-preview-ask button {
     width: 44px;
