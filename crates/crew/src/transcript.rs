@@ -4064,18 +4064,28 @@ fn write_tail(path: &Path, at: u64, newline: bool, rows: &[ChatMessage]) -> Opti
 /// only for that: its length is enough otherwise.
 fn recover_tail(held: &DiskGuard, path: &Path) -> Recovery {
     let redo = redo_path(path);
-    let Ok(log) = fs::read(&redo) else { return Recovery::Nothing };
+    // Only a `.redo` that is not there is none. One that is there and could
+    // not be read, or a file that could not be looked at to see whether the
+    // `.redo` is for it, fails the read and the `.redo` stays: taken for
+    // none, the next save would put its own over the one copy of the rows
+    // after the cut.
+    let read = fs::read(&redo);
+    #[cfg(test)]
+    let read = tests::look_fails(path, LOOK_REDO).map_or(read, Err);
+    let log = match redo_from(read) {
+        Ok(Some(log)) => log,
+        Ok(None) => return Recovery::Nothing,
+        Err(err) => return Recovery::Failed(err),
+    };
     #[cfg(test)]
     tests::note_whole_read();
-    let parsed = (|| {
-        let nl = log.iter().position(|b| *b == b'\n')?;
-        let head = std::str::from_utf8(&log[..nl]).ok()?;
-        let mut parts = head.split(' ');
-        let at = parts.next()?.parse::<u64>().ok()?;
-        let len = parts.next()?.parse::<usize>().ok()?;
-        let id = parts.next()?.parse::<u64>().ok()?;
-        let body = &log[nl + 1..];
-        let meta = fs::metadata(path).ok()?;
+    let parsed = (|| -> std::io::Result<Option<(u64, &[u8])>> {
+        let Some((at, len, id, body)) = redo_head(&log) else { return Ok(None) };
+        let meta = fs::metadata(path);
+        #[cfg(test)]
+        let meta = tests::look_fails(path, LOOK_FILE).map_or(meta, Err);
+        // No file for it: a `.redo` left from a chat that is gone.
+        let Some(meta) = redo_from(meta)? else { return Ok(None) };
         let fits = body.len() == len
             && meta.len() >= at
             && match (id, id_of(&meta)) {
@@ -4083,10 +4093,15 @@ fn recover_tail(held: &DiskGuard, path: &Path) -> Recovery {
                 (id, now) if id != 0 && now != 0 => id == now,
                 // The system gives no identity: what follows the cut has to be
                 // what the save wrote, as far as it got.
-                _ => file_from(path, at, body.len() + 1).is_ok_and(|after| body.starts_with(&after)),
+                _ => body.starts_with(&file_from(path, at, body.len() + 1)?),
             };
-        fits.then_some((at, body))
+        Ok(fits.then_some((at, body)))
     })();
+    let parsed = match parsed {
+        Ok(parsed) => parsed,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Recovery::Failed(std::io::Error::other(err)),
+        Err(err) => return Recovery::Failed(err),
+    };
     let mut done = Recovery::Nothing;
     if let Some((at, body)) = parsed {
         // No tail save is made on a file a read has open, so none is cut
@@ -4116,6 +4131,35 @@ fn recover_tail(held: &DiskGuard, path: &Path) -> Recovery {
     }
     let _ = fs::remove_file(&redo);
     done
+}
+
+/// What a `look-fails` seam makes fail in `recover_tail`: the read of the
+/// `.redo`, or the look at the file it is for.
+#[cfg(test)]
+const LOOK_REDO: u64 = 0;
+#[cfg(test)]
+const LOOK_FILE: u64 = 1;
+
+/// What `recover_tail` read or looked at: `None` when it is not there.
+fn redo_from<T>(read: std::io::Result<T>) -> std::io::Result<Option<T>> {
+    match read {
+        Ok(found) => Ok(Some(found)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+/// A `.redo`'s first line, and the rows after it: where the cut is, how
+/// long the rows are, and the identity of the file the save was for. `None`
+/// when it is not one a save wrote.
+fn redo_head(log: &[u8]) -> Option<(u64, usize, u64, &[u8])> {
+    let nl = log.iter().position(|b| *b == b'\n')?;
+    let head = std::str::from_utf8(&log[..nl]).ok()?;
+    let mut parts = head.split(' ');
+    let at = parts.next()?.parse::<u64>().ok()?;
+    let len = parts.next()?.parse::<usize>().ok()?;
+    let id = parts.next()?.parse::<u64>().ok()?;
+    Some((at, len, id, &log[nl + 1..]))
 }
 
 /// The first `at` bytes of a file, for a save that has to be handed on whole.
@@ -4360,7 +4404,8 @@ mod tests {
     /// What a test makes go wrong for one path, until the guard is dropped:
     /// `redo-stays`, a `.redo` `recover_tail` cannot remove; `read-fails`, a
     /// read a line at a time that fails after this many bytes; `head-fails`,
-    /// a `file_head` that fails (`head_fails`).
+    /// a `file_head` that fails (`head_fails`); `look-fails`, a `.redo` that
+    /// cannot be read or a file that cannot be looked at (`look_fails`).
     fn seams() -> &'static Mutex<HashMap<(&'static str, PathBuf), u64>> {
         static SEAMS: OnceLock<Mutex<HashMap<(&'static str, PathBuf), u64>>> = OnceLock::new();
         SEAMS.get_or_init(Default::default)
@@ -4394,6 +4439,12 @@ mod tests {
             1 => std::io::ErrorKind::NotFound.into(),
             _ => std::io::Error::other("a read made to fail"),
         })
+    }
+
+    /// The error `recover_tail` fails with, under a `look-fails` seam whose
+    /// value is `which`: `LOOK_REDO` or `LOOK_FILE`.
+    pub(super) fn look_fails(path: &Path, which: u64) -> Option<std::io::Error> {
+        (seam_of("look-fails", path) == Some(which)).then(|| std::io::Error::other("a look made to fail"))
     }
 
     /// A chat file as a read is handed it (`reads_as`). Read to its end, or
@@ -7798,6 +7849,39 @@ mod tests {
             finished("its .redo stays");
             assert_eq!(park(&key, Duration::ZERO), Err(Busy::Unsettled));
             drop_agent(&key);
+        });
+    }
+
+    /// A `.redo` that is there and cannot be read, or one beside a file that
+    /// cannot be looked at, is not taken for none: the read fails, the
+    /// `.redo` and the cut file stay as they are, and the next read that can
+    /// finishes the save.
+    #[test]
+    fn a_redo_that_cannot_be_read_is_kept() {
+        crate::paths::testing::with_home("redo-look-fails", || {
+            for (name, which) in [("the .redo", LOOK_REDO), ("the file", LOOK_FILE)] {
+                let (key, ids) = resting_chat("redolookfails", 10);
+                let path = paths::transcript_path(&key);
+                let redo = redo_path(&path);
+                let (original, log, at, _) = cut_save(&key, 8, "되살린 줄");
+                store::forget(&key);
+                fs::write(&path, &original[..at]).unwrap();
+                fs::write(&redo, &log).unwrap();
+                {
+                    let _fails = seam("look-fails", &path, which);
+                    assert_eq!(restore_agent(&key), Restored::Unread, "{name}");
+                    flush();
+                }
+                assert_eq!(fs::read(&redo).ok().as_ref(), Some(&log), "{name}: the .redo was dropped");
+                assert_eq!(fs::read(&path).unwrap(), &original[..at], "{name}: the file was written");
+                store::forget(&key);
+                assert_eq!(restore_agent(&key), Restored::Parked, "{name}");
+                let back = messages(&key);
+                assert_eq!(back.iter().map(|m| m.id.clone()).collect::<Vec<_>>(), ids, "{name}");
+                assert_eq!(back[8].text, "되살린 줄", "{name}");
+                assert!(!redo.exists(), "{name}: the .redo stayed");
+                drop_agent(&key);
+            }
         });
     }
 
