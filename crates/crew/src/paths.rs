@@ -1043,6 +1043,12 @@ pub fn cli_prompt_path(agent_id: &str) -> PathBuf {
     home_dir().join("cli-prompts").join(format!("{}.md", safe_agent_id(agent_id)))
 }
 
+/// The turn's own prompt for a CLI that reads it from a file
+/// (`config::prompt_off_argv`).
+pub fn cli_turn_prompt_path(agent_id: &str) -> PathBuf {
+    home_dir().join("cli-prompts").join(format!("{}.turn.md", safe_agent_id(agent_id)))
+}
+
 /// `cli_memory_path` for the feedback lessons.
 pub fn cli_lessons_path(agent_id: &str) -> PathBuf {
     home_dir().join("cli-lessons").join(safe_agent_id(agent_id))

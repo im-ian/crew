@@ -2336,8 +2336,10 @@ fn spawn_and_stream(
     if argv.is_empty() {
         anyhow::bail!("empty command");
     }
-    let mut cmd = cli_command(session, argv, cwd);
-    cmd.stdin(Stdio::null());
+    // On Windows a long or multi-line prompt cannot ride on the command line.
+    let (turn_argv, input) = crate::config::prompt_off_argv(&session.id, argv, cfg!(windows));
+    let mut cmd = cli_command(session, &turn_argv, cwd);
+    cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
     if let Some((var, value)) = key {
         cmd.env(var, value.as_str());
     }
@@ -2345,6 +2347,13 @@ fn spawn_and_stream(
     let mut child = cmd
         .spawn()
         .with_context(|| format!("spawn {} ({})", session.id, argv.first().map_or("", |a| a.as_str())))?;
+    // From a thread: a prompt past the pipe's size would block until the CLI reads it.
+    if let (Some(text), Some(mut pipe)) = (input, child.stdin.take()) {
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let _ = pipe.write_all(text.as_bytes());
+        });
+    }
     crate::caller::note_bot(child.id(), &session.id);
     // After the bot's own job, so this one nests in it.
     if !crate::sys::proc::adopt_group(child.id()) {
