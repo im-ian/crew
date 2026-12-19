@@ -621,11 +621,19 @@ pub fn try_daemon_lock() -> anyhow::Result<Option<DaemonLock>> {
         .create(true)
         .open(lock_path())
         .with_context(|| format!("open {}", lock_path().display()))?;
-    match crate::sys::lock::try_lock(&file) {
-        Ok(true) => Ok(Some(DaemonLock { _file: file })),
-        Ok(false) => Ok(None),
-        Err(err) => Err(err).context("lock crew.lock"),
+    // On Windows `daemon_lock_held` asks by taking the lock for an instant,
+    // so a refusal can be a probe and not a daemon: look again before
+    // calling it a running one. A daemon holds it for good.
+    let tries = if cfg!(windows) { 6 } else { 1 };
+    for attempt in 1..=tries {
+        match crate::sys::lock::try_lock(&file) {
+            Ok(true) => return Ok(Some(DaemonLock { _file: file })),
+            Ok(false) if attempt < tries => std::thread::sleep(Duration::from_millis(25)),
+            Ok(false) => return Ok(None),
+            Err(err) => return Err(err).context("lock crew.lock"),
+        }
     }
+    Ok(None)
 }
 
 /// Whether some other process holds `crew.lock`. Does not take the lock.

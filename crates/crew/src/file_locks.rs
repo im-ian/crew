@@ -8,7 +8,7 @@ use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
-use crate::paths;
+use crate::paths::{self, Canonical};
 
 /// One writer at a time in this process; the file is whole or not at all for
 /// the other (`write_atomic`).
@@ -43,14 +43,14 @@ fn name_of(home: &Path, path: &str) -> Option<String> {
     };
     // As written first, so a file already gone can still be unlocked.
     under(&written, &uploads).or_else(|| {
-        under(&written.canonicalize().ok()?, &uploads.canonicalize().ok()?)
+        under(&written.canon().ok()?, &uploads.canon().ok()?)
     })
 }
 
 /// Whether `entry`, a file named from its real folder, is locked. A link is
 /// the link: one that points at a locked file is not.
 pub fn holds(home: &Path, entry: &Path) -> Result<bool, String> {
-    let Ok(uploads) = home.join("uploads").canonicalize() else {
+    let Ok(uploads) = home.join("uploads").canon() else {
         return Ok(false);
     };
     match entry.strip_prefix(&uploads).ok().and_then(Path::to_str) {
