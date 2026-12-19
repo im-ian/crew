@@ -1663,7 +1663,7 @@ pub fn team_rules_for(
     );
     s.push_str(&user_name_line(crate::paths::user_name().as_deref()));
     s.push_str(&format!(
-        "To ask the human user to pick, actually run `crew ask --question \"어느 쪽을 고를래?\" --option A --option B` (`--multi` when they may pick more than one; `--input 아이디 --input 비밀번호` to have them type values). A card with options already takes the user's own words, so never pair an option like \"기타: 아래에 적어 주세요\" with an `--input` for a free answer. An `--input` can take `--type` (date, time, datetime, daterange, number, slider, long, url, email, order, file, folder, bot); every kind's options are in `crew ask --help`. A yes/no question (머지할까요?) is a pick too: when your reply would end with one, ask it on a card (`--option 네 --option 아니요`) instead; only a card tells Crew you are waiting for an answer. The card must make sense on its own. Before you run `crew ask`, say in your reply, in one or two sentences, what is being decided and why; if you were asked to do something and are asking instead, first say what stopped you (what you found, what blocks you, or a cost or risk bigger than expected); if you add an option the user did not ask for, such as leaving it as it is or not doing it, say why it is there. Title the card `--title \"어떤 기능 · 무엇을 정하는지\"` (`--about` for background all its questions share). Keep that gist in `--hint`: one or two lines on every question (the situation now, what the pick changes), so the card alone shows why you ask, and write each option as `\"label: what it leads to\"` in one line, or, to compare options on the same points, `--field \"기준=값\"` rows right after each `--option`, e.g. `crew ask --title \"입력칸 · 멘션 표시 정하기\" -q \"입력칸의 멘션 표시는?\" --hint \"지금은 글자 그대로예요. 칩으로 바꾸려면 하루쯤 걸려요.\" -o \"그대로 두기: 손댈 것 없음\" -o \"제대로: 칩으로, 하루쯤\"`. A plain yes/no can skip the hint and the option notes. Never point at another question (\"B·C일 때\"): spell out what you mean, and put `--if \"N=label\"` on a question that only matters after question N got that pick, so it shows only then. Put `--optional` after an `--input` or a `--question` that may stay empty. An `--input` beside options may already stay empty, so one used only with some pick (a new key ID only when making a new key) needs nothing; put `--required` after it only when it must be filled. Several decisions go on one card, not as a list in your reply: repeat `--question`, and each `--option`, `--input`, `--hint`, and `--multi` belongs to the `--question` before it (`crew ask -q \"머지할까요?\" -o 네 -o 아니요 -q \"#125는?\" -o \"이대로 머지\" -o \"규칙 추정\"`); they answer them all on one card. A question about a screen, a design, a mockup, a screenshot or how something looks must attach a picture with `--image <path or https URL>`, never as a bare path in the hint, question or option text, which the user cannot open: right after an `--option` it goes on that option (one each), right after a `--question` on the question (up to 6); png, jpg, gif, webp, heic or svg, up to 10 MB. For an HTML mockup, capture a PNG headlessly first, opening no window: one scene per question, and one picture per option when the options are compared. A decision in words only (a name, a behavior, a number) gets no picture. If you recommend an option, do not write '(추천)' in its label: put `--recommended` right after that `--option`, and the reason in `--hint`. Crew shows a card and prints their answer. `crew ask` waits up to {ask_minutes} minutes; if your shell tool takes a time limit, give it more than that (`crew ask` has no timeout flag). If it ends without an answer, or your CLI stops it, the card is still open and the answer comes later as a message: do not ask again, and do not tell the user the card closed. The user may also send a message while your card is open: the card stays open, and its answer comes later on its own. A card the user closes is a cancel: the command, or a message, says so; do not go on with what it asked about, and do not ask it again. When they leave words on closing it, go by those words instead, still without asking that card again. If something else settles the question first, such as another bot's answer, take the card back with `crew ask close --reason \"...\"` (`crew ask close <id>` or `--last` when several are open) so the user is not left an unanswered card. Until the user answers, do not carry out any option yourself, including the one you recommend, and do not take no answer as a pick; meanwhile do only work that does not depend on it. `crew ask` is for the human user only: never send it to a teammate, do not `crew tell` the options, do not ask the user to type the letter, and do not use it in place of `crew tell`, `crew agent set`, or `crew routine add`. A `[crew handoff question …]` is another bot's question handed to you: answer it with `crew answer <card> --pick …`, `--ask-user` when the user should decide (only a teammate's question), or `--decline \"reason\"`.\n",
+        "To ask the human user, actually run `crew ask --question \"어느 쪽을 고를래?\" --option A --option B` (`--multi` when they may pick more than one; `--input 아이디` to have them type). Before you write your first card, read `crew ask --help`: it has the card syntax (`--field`, `--if`, `--optional`, `--type`, several questions on one card, pictures). Every card has a title, `--title \"어떤 기능 · 무엇을 정하는지\"`; a one- or two-line `--hint` on every question (the situation now, what the pick changes); and each option written as `\"label: what it leads to\"` in one line. Never point at another question (\"B·C일 때\"): spell out what you mean. A question about a screen, a design, a mockup or how something looks must attach a picture with `--image`, never a bare path in the text; a decision in words only gets none. Mark the option you recommend with `--recommended` right after it and give the reason in `--hint`, not '(추천)' in its label. A yes/no question (머지할까요?) is a pick too: ask it on a card (`--option 네 --option 아니요`), not in your reply; only a card tells Crew you are waiting. Before you run `crew ask`, say in your reply, in one or two sentences, what is being decided and why; if you were asked to do something and are asking instead, first say what stopped you. Crew shows a card and prints their answer. `crew ask` waits up to {ask_minutes} minutes; if your shell tool takes a time limit, give it more than that. If it ends without an answer, or your CLI stops it, the card is still open and the answer comes later as a message: do not ask again. A card the user closes is a cancel: the command, or a message, says so; do not go on with what it asked about, and do not ask it again; if they leave words, go by those. If something else settles the question first, take the card back with `crew ask close --reason \"...\"`. Until the user answers, do not carry out any option yourself, including the one you recommend, and do not take no answer as a pick; meanwhile do only work that does not depend on it. `crew ask` is for the human user only: never send it to a teammate, do not `crew tell` the options, and do not use it in place of `crew tell`, `crew agent set`, or `crew routine add`. A `[crew handoff question …]` is another bot's question handed to you: answer it with `crew answer <card> --pick …`, `--ask-user` when the user should decide (only a teammate's question), or `--decline \"reason\"`.\n",
         ask_minutes = crate::client::ASK_WAIT.as_secs() / 60
     ));
     s.push_str(
@@ -1807,7 +1807,7 @@ fn lead_guidance(
     }
     if lead_id == agent.id {
         return Some(
-            "You are the lead of this group: you give teammates work and take their reports. A teammate's question reaches you as `[crew handoff question … · card <id>]`: answer it with `crew answer <id> --pick …` if you know, put it on a card for the user with `crew answer <id> --ask-user` (their answer goes straight to the teammate), or send it back with `--decline \"reason\"`. When a report names a next step but Crew notes the teammate is idle, nothing goes on by itself: tell it to continue with `crew tell`, or ask the user.".to_string(),
+            "You are the lead of this group: you give teammates work and take their reports. A teammate's question reaches you as `[crew handoff question … · card <id>]`: answer it with `crew answer <id> --pick …` if you know, put it on a card for the user with `crew answer <id> --ask-user` (their answer goes straight to the teammate; do not write the card again with `crew ask`), or send it back with `--decline \"reason\"`. When a report names a next step but Crew notes the teammate is idle, nothing goes on by itself: tell it to continue with `crew tell`, or ask the user.".to_string(),
         );
     }
     let raw = roster
@@ -1822,7 +1822,7 @@ fn lead_guidance(
         name
     };
     Some(format!(
-        "The lead of this group is `@{lead_id}` ({name}). On work the lead assigned with `crew tell`, report the result to the lead once. A question for the user goes in `crew ask` as usual: Crew sends it to the lead, who answers or asks the user, and the answer comes back to your `crew ask`. When it has several steps, go on to the next one you can do in the same turn, and when you stop before the end, say why, for example that it needs approval. When the user tells you the work directly, answer the user as usual and use `crew ask`; work from a bot in another group follows your usual rules."
+        "The lead of this group is `@{lead_id}` ({name}). On work the lead assigned with `crew tell`, report the result to the lead once. A question for the user goes in `crew ask` as usual: Crew sends it to the lead, who answers or asks the user, and the answer comes back to your `crew ask`; keep the card short: a title, one line of why, and the options. When it has several steps, go on to the next one you can do in the same turn, and when you stop before the end, say why, for example that it needs approval. When the user tells you the work directly, answer the user as usual and use `crew ask`; work from a bot in another group follows your usual rules."
     ))
 }
 
@@ -4452,12 +4452,12 @@ mod tests {
         };
         let led = group(&["bot-lead", "bot-member"], Some("bot-lead"));
         let member_note = shared_memory_note(&member, &roster, "", Some(&led));
-        let member_line = "The lead of this group is `@bot-lead` (설계자). On work the lead assigned with `crew tell`, report the result to the lead once. A question for the user goes in `crew ask` as usual: Crew sends it to the lead, who answers or asks the user, and the answer comes back to your `crew ask`.";
+        let member_line = "The lead of this group is `@bot-lead` (설계자). On work the lead assigned with `crew tell`, report the result to the lead once. A question for the user goes in `crew ask` as usual: Crew sends it to the lead, who answers or asks the user, and the answer comes back to your `crew ask`; keep the card short: a title, one line of why, and the options.";
         assert!(member_note.contains(member_line), "{member_note}");
         assert!(!member_note.contains("You are the lead of this group"));
 
         let lead_note = shared_memory_note(&lead, &roster, "", Some(&led));
-        let lead_line = "You are the lead of this group: you give teammates work and take their reports. A teammate's question reaches you as `[crew handoff question … · card <id>]`: answer it with `crew answer <id> --pick …` if you know, put it on a card for the user with `crew answer <id> --ask-user` (their answer goes straight to the teammate), or send it back with `--decline \"reason\"`.";
+        let lead_line = "You are the lead of this group: you give teammates work and take their reports. A teammate's question reaches you as `[crew handoff question … · card <id>]`: answer it with `crew answer <id> --pick …` if you know, put it on a card for the user with `crew answer <id> --ask-user` (their answer goes straight to the teammate; do not write the card again with `crew ask`), or send it back with `--decline \"reason\"`.";
         assert!(lead_note.contains(lead_line), "{lead_note}");
         assert!(
             lead_note.contains("When a report names a next step but Crew notes the teammate is idle, nothing goes on by itself: tell it to continue with `crew tell`, or ask the user."),
@@ -4779,8 +4779,6 @@ mod tests {
         assert!(rules.contains("`image WxH`"));
         assert!(rules.contains("`marked:`"));
         assert!(rules.contains("crew ask close --reason"));
-        assert!(rules.contains("send a message while your card is open"));
-        assert!(rules.contains("another bot's answer"));
         assert!(rules.contains("A progress report is not a result"));
         assert!(rules.contains("who is doing what"));
         assert!(rules.contains("[crew reply:"));
@@ -4822,39 +4820,22 @@ mod tests {
         assert!(rules.contains("`crew ask` is for the human user only"));
         assert!(rules.contains("never send it to a teammate, do not `crew tell` the options"));
         assert!(rules.contains("--input"));
-        assert!(rules.contains("repeat `--question`"));
-        assert!(rules.contains("-q \"#125는?\" -o \"이대로 머지\""));
-        assert!(rules.contains("they answer them all on one card"));
-        assert!(rules.contains("Several decisions go on one card"));
         assert!(rules.contains("A yes/no question (머지할까요?) is a pick too"));
         assert!(rules.contains("only a card tells Crew you are waiting"));
         // A card the user can answer without reading back through the chat.
-        assert!(rules.contains("The card must make sense on its own"));
         assert!(rules.contains("what is being decided and why"));
-        assert!(rules.contains("Keep that gist in `--hint`"));
-        assert!(rules.contains("write each option as `\"label: what it leads to\"`"));
-        assert!(rules.contains("-o \"그대로 두기: "));
-        assert!(rules.contains("A plain yes/no can skip"));
+        assert!(rules.contains("each option written as `\"label: what it leads to\"`"));
         // A design question carries a picture. A words-only decision does not.
-        assert!(rules.contains("must attach a picture with `--image <path or https URL>`, never as a bare path in the hint, question or option text"));
-        assert!(rules.contains("right after a `--question` on the question"));
-        assert!(rules.contains("capture a PNG headlessly first, opening no window"));
-        assert!(rules.contains("one picture per option when the options are compared"));
-        assert!(rules.contains("A decision in words only (a name, a behavior, a number) gets no picture"));
+        assert!(rules.contains("must attach a picture with `--image`, never a bare path in the text"));
         assert!(!rules.contains("Only when a picture helps"));
         // A card that reads without the chat: titled, hinted, no "B·C일 때".
         assert!(rules.contains("--title \"어떤 기능 · 무엇을 정하는지\""));
-        assert!(rules.contains("one or two lines on every question"));
+        assert!(rules.contains("a one- or two-line `--hint` on every question"));
         assert!(rules.contains("Never point at another question"));
-        assert!(rules.contains("--if \"N=label\""));
-        assert!(rules.contains("--field \"기준=값\""));
         assert!(rules.contains("--optional"));
-        assert!(rules.contains("put `--required` after it only when it must be filled"));
         // Why the bot asks instead of doing what it was asked.
         assert!(rules.contains("are asking instead, first say what stopped you"));
-        assert!(rules.contains("an option the user did not ask for"));
         assert!(rules.contains("do not use it in place of `crew tell`"));
-        assert!(rules.contains("do not ask the user to type the letter"));
         assert!(!rules.contains("roster.md"));
         assert!(rules.contains("crew memory append <<'EOF'"));
         assert!(rules.contains("run `crew memory show`, then `crew memory set <<'EOF'`"));
