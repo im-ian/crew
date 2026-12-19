@@ -2851,7 +2851,7 @@ function QuestionCard({
   // A follow-up (`when`) is asked only after an earlier pick that leads to
   // it, as the daemon reads the card: only the questions on that path are
   // stepped through, counted, summed up and sent.
-  const livePicks = pending ? picks : questions.map((q) => q.selected || []);
+  const livePicks = pending || editing ? picks : questions.map((q) => q.selected || []);
   const shown = shownQuestions(questions, livePicks);
   const path = pathOf(shown);
   const pathKey = path.join(",");
@@ -3207,7 +3207,11 @@ function QuestionCard({
   // sends the answer, in a stack it turns to the next question. A wrong tap
   // is mended by the held answer's 수정 or by changing a sent answer.
   const instant = !stacked && !editing && questions.length === 1 && !hasFields && !questions[0]?.multi;
+  // Something is picked or attached yet nothing went (a failed send, 수정,
+  // a restored draft, a file alone): the send button is back.
+  const stuck = instant && (picks.some((r) => r.length) || files.some((r) => r.length));
   const [advance, setAdvance] = useState(false);
+  const turnRest = useRef(0);
   useEffect(() => {
     if (!advance) return;
     setAdvance(false);
@@ -3216,12 +3220,16 @@ function QuestionCard({
   }, [advance, picks]);
   function choose(qi: number, id: string, multi: boolean, byKey = false) {
     if (!open || !onAnswer) return;
+    // Just turned to the next question: a double tap must not answer it too.
+    if (!byKey && stacked && Date.now() < turnRest.current) return;
     toggle(qi, id, multi);
     if (multi || (questions[qi]?.fields || []).length) return;
+    // A letter typed by mistake only selects; Enter sends it.
     if (instant && !handed) {
-      keyedSend.current = byKey;
+      if (byKey) return;
       void send(picks.map((row, i) => (i === qi ? [id] : row)), values, questions.map(() => ""), false);
     } else if (stacked && !onSummary && !handed) {
+      turnRest.current = Date.now() + SWIPE_REST_MS;
       setAdvance(true);
     }
   }
@@ -3697,7 +3705,7 @@ function QuestionCard({
       q.header.trim() !== q.question.trim()
         ? q.question.trim()
         : "");
-    const selected = pending ? picks[qi] || [] : q.selected || [];
+    const selected = pending || editing ? picks[qi] || [] : q.selected || [];
     const fields = q.fields || [];
     const fieldValues = values[qi] || fields.map((f) => f.value || "");
     // Answered, an optional box left blank has nothing to show. A required
@@ -3714,9 +3722,9 @@ function QuestionCard({
       (open ||
         (card.state === "answered" && (showAllOptions || q.multi || questions.length > 1)));
     const picked = (q.options || []).filter((o) => selected.includes(o.id));
-    const other = pending ? others[qi] || "" : q.other || "";
+    const other = pending || editing ? others[qi] || "" : q.other || "";
     // Kept in its row while an option is the pick: shown, not chosen.
-    const otherOn = !!other.trim() && !(pending && othersOff[qi]);
+    const otherOn = !!other.trim() && !((pending || editing) && othersOff[qi]);
     // Below the options: an answer the bot did not list.
     const badge = otherBadge(q.options || []);
     // Per question, not per option: "A" beside "백오프" as a badge reads as
@@ -3737,7 +3745,8 @@ function QuestionCard({
     // Closing ends the whole card, so it sits once: on the first
     // question, or on the one in front of the stack. A stack keeps it up
     // here even with text boxes, since its foot holds Back and Next.
-    const first = stacked || qi === 0;
+    // One ⋯ and one ✕ only: the stack's menu anchors to a single button.
+    const first = stacked ? qi === (onSummary ? path[path.length - 1] : frontQ) : qi === 0;
     const follows = followsFrom(questions, livePicks, qi);
     const qNeeds = needs(qi);
     const needPick = qNeeds.includes("pick");
@@ -4440,7 +4449,7 @@ function QuestionCard({
       {status}
       {byLine}
       {keysHint}
-      {open && onAnswer && !handed && !instant ? (
+      {open && onAnswer && !handed && (!instant || stuck) ? (
         <div className={"choice-foot" + (hasFields && questions.length > 1 ? " is-form" : "")}>
           <button
             type="button"

@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { translate } from "../i18n";
 import type { ChoiceCard as ChoiceCardData } from "../types";
 import { AnswerEnterContext } from "../answerEnter";
@@ -550,8 +550,13 @@ describe("a question card's follow-ups", () => {
   });
   const front = () => host!.querySelector(".choice-q:not(.is-away)")!;
   const dots = () => [...host!.querySelectorAll(".choice-dot")].map((d) => d.className.replace("choice-dot", "").trim());
+  // A tap right after a turn is ignored for a moment (a double tap), so the
+  // test's clock moves on between taps.
+  beforeEach(() => vi.useFakeTimers({ toFake: ["Date"] }));
+  afterEach(() => vi.useRealTimers());
   const pick = (label: string) =>
     act(() => {
+      vi.advanceTimersByTime(1000);
       [...front().querySelectorAll<HTMLElement>(".choice-option")].find((el) => el.textContent?.includes(label))!.click();
     });
 
@@ -802,7 +807,7 @@ describe("a question card's compare table", () => {
     expect(host!.querySelector(".choice-other-input")).not.toBeNull();
   });
 
-  it("picks a column from its head or any cell, by letter too, and sends it at once", () => {
+  it("picks a column from its head or any cell, and sends it at once", () => {
     const acts: [string, () => void, string[]][] = [
       ["head", () => click(".choice-cmp thead th:nth-child(3) .choice-cmp-head"), ["b"]],
       [
@@ -812,14 +817,6 @@ describe("a question card's compare table", () => {
             host!.querySelector<HTMLElement>(".choice-cmp tbody tr:nth-child(2) td:nth-child(4)")!.click();
           }),
         ["c"],
-      ],
-      [
-        "key",
-        () =>
-          act(() => {
-            host!.querySelector(".choice-card")!.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyA", key: "a", bubbles: true, cancelable: true }));
-          }),
-        ["a"],
       ],
     ];
     for (const [name, run, want] of acts) {
@@ -832,6 +829,21 @@ describe("a question card's compare table", () => {
       host?.remove();
     }
   });
+
+  it("only selects on a letter key, and sends on Enter", () => {
+    const onAnswer = vi.fn();
+    mount(<ChoiceCard card={table("cmp-2-key")} agents={[]} asker={null} onAnswer={onAnswer} />);
+    const key = (code: string, k: string) =>
+      act(() => {
+        host!.querySelector(".choice-card")!.dispatchEvent(new KeyboardEvent("keydown", { code, key: k, bubbles: true, cancelable: true }));
+      });
+    key("KeyA", "a");
+    expect(onAnswer).not.toHaveBeenCalled();
+    click(".choice-submit");
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+    expect(onAnswer.mock.calls[0][0]).toEqual([["a"]]);
+  });
+
 
   it("toggles columns on a multi question, and keeps the list for an answered card", () => {
     mount(<ChoiceCard card={table("cmp-3", true)} agents={[]} asker={null} onAnswer={vi.fn()} />);
