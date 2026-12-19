@@ -47,12 +47,13 @@ rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc   # 처음 한 
 
 **가짜 CLI(`fake_claude`·`fake_one_shot_bot`)는 윈도우에서도 돌아요.** `write_fake_cli`가 같은 `sh` 스크립트를 쓰고, 윈도우에서는 npm이 CLI를 만드는 모양으로 감싸요. `claude.cmd`가 node로 `claude.js`를 띄우고, 그 스크립트가 Git for Windows의 `sh.exe`로 본문을 돌려요. 이름이 `claude.cmd`라 제품 코드의 판정(`paths::program_stem`)은 그대로 쓰고, 줄바꿈이 든 시스템 프롬프트는 `paths::cli_launch`가 npm 셸을 풀어 node 스크립트를 바로 띄우는 길로 가요(진짜 npm CLI와 같은 길이에요). 인자는 `sh`의 명령줄이 아니라 파일로 넘겨요. msys의 `sh`가 순수 ASCII 인자를 8,190바이트쯤에서 잘라서, 그보다 긴 봇 프롬프트가 깨졌어요. 이 장치가 필요한 러너에는 Git for Windows와 node가 있어요.
 
-윈도우에서 실패해 `#[cfg_attr(windows, ignore = "windows port: …")]`로 건너뛰는 테스트가 21개 남아 있어요. `grep -rn 'windows port:' crates/crew/src`로 찾아요. 이유는 크게 네 가지예요.
+윈도우에서 실패해 `#[cfg_attr(windows, ignore = "windows port: …")]`로 건너뛰는 테스트가 남아 있어요. `grep -rn 'windows port:' crates/crew/src`로 찾아요. 이유는 크게 세 가지예요.
 
-- **git·curl 대역:** 셸 스크립트로 만든 가짜 도구. 3단계에서 봇 실행과 함께 풀어요.
 - **git의 줄바꿈·`HOME`:** 워크트리 테스트가 `\r\n`과 `HOME`을 가정해요.
 - **파일 시각 바꾸기:** 테스트 도우미가 파일을 덧붙이기 전용으로 열어 접근이 거부돼요.
 - **stop이 자식까지 끝냄:** 봇 CLI는 띄운 직후 Job Object에 들어가고(`sys::proc::adopt_group`), stop은 그 Job을 끝내요(`stop_group`). Job은 kill-on-close라 데몬이 끝나면 같이 끝나요. 이름 붙인 Job은 핸들이 닫히면 이름도 사라져서, 죽은 데몬이 남긴 봇을 다음 데몬이 찾을 길이 없기 때문이에요. 맥은 다음 데몬이 `reap_orphaned_clis`로 끝내니 끝나는 때만 달라요.
+
+**비밀값을 쓰는 git·curl(`secret_tools`):** 윈도우에서는 System32의 `curl.exe`와 Git for Windows의 `git.exe`를 정해진 자리에서 찾고(`PATH`로 찾지 않아요), 환경은 비우고 Git·System32 폴더만 `PATH`에 둬요. 맥의 `cat <&3`(3번 파일) 자리는 `CREW_FEED_3`이 가리키는 이름 붙은 파이프를 PowerShell `NamedPipeClientStream`으로 읽어요(`sys::feed`: 이 사용자만, 연결 한 번, git의 자식인 프로세스만). git의 https는 시스템 설정의 CA 파일을 안 읽으니 `http.sslBackend=schannel`로 윈도우 인증서 저장소를 써요.
 
 하나를 고치면 그 테스트의 `ignore`를 지워요.
 
