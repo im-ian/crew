@@ -17819,7 +17819,7 @@ exec sleep 5"#,
             fake_one_shot_bot(
                 &bot,
                 &format!(
-                    "( sleep 1; touch '{}' ) &\ntouch '{}'\nexec sleep 5",
+                    "( sleep 3; touch '{}' ) &\ntouch '{}'\nexec sleep 8",
                     outlived.display(),
                     armed.display()
                 ),
@@ -17829,7 +17829,9 @@ exec sleep 5"#,
                 armed.exists()
             });
             interrupt_turn(&bot).unwrap();
-            std::thread::sleep(Duration::from_millis(1500));
+            // Longer than the background's sleep, which Windows (slower to stop
+            // a process) gets time to be ended before it ends by itself.
+            std::thread::sleep(Duration::from_millis(4500));
             assert!(!outlived.exists(), "part of the CLI outlived the stop");
             wait_idle(&bot);
             remove_agent(&bot).unwrap();
