@@ -183,7 +183,8 @@ struct Disk {
     clean_end: bool,
     /// The file is there but could not be read (no permission, too many
     /// open files): the chat in memory is not the conversation, and saving
-    /// it would put its few rows over the file. It is never saved.
+    /// it would put its few rows over the file. It is not saved until the
+    /// file reads: each save tries it again (`take_in_reread`).
     unread: bool,
     /// A line in the file is not its row as memory holds it: a save masked
     /// a live secret in it, or cleared a value typed into a secret field
@@ -3745,6 +3746,24 @@ enum Save {
     Tail { from: usize, at: u64, newline: bool, rows: Vec<ChatMessage> },
 }
 
+/// `chat`, put in empty because its file could not be read, and that file
+/// as it reads now: the file's rows first, then the rows this run added,
+/// which the save that follows writes after them.
+fn take_in_reread(path: &Path, chat: &mut AgentChat, read: ReadIn) {
+    let had = read.rows.len();
+    eprintln!(
+        "[crew] {} reads now; its {had} rows go before the {} this run added",
+        path.display(),
+        chat.messages.len()
+    );
+    let ReadIn { mut rows, disk, .. } = read;
+    rows.append(&mut chat.messages.list);
+    chat.messages.list = rows;
+    chat.messages.touch(had);
+    chat.pending_idx = chat.pending_idx.map(|idx| idx + had);
+    chat.disk = disk;
+}
+
 /// `flush` for one chat, with `DISK` held. Only the rows changed since the
 /// last save are copied, under the chats lock, and they are written after it
 /// is let go: new rows go on the end of the file, and a row changed above
@@ -3757,11 +3776,29 @@ fn flush_locked(held: &DiskGuard, key: &str) -> bool {
     };
     // A read has the file open: what would go in place goes to a new file.
     let pinned = pinned(held, &path);
+    // A chat whose file could not be read when it came in: the file is
+    // tried again on each save, so one failed read (too many files open, a
+    // file locked a moment) does not leave the chat unsaved all run.
+    let mut reread = store::with_resident(key, |chat| chat.disk.unread)
+        .unwrap_or(false)
+        .then(|| read_held(held, &path, None));
+    // Still unreadable, with rows this run added: they wait for the next
+    // try, as a save that failed does.
+    let mut stuck = false;
     let save = store::with_resident(key, |chat| {
-        let low = chat.messages.take_low();
+        let mut low = chat.messages.take_low();
         if chat.disk.unread {
-            // Its file is the conversation; these rows are not.
-            return None;
+            match reread.take() {
+                Some(Ok(read)) => {
+                    take_in_reread(&path, chat, read);
+                    low = chat.messages.take_low();
+                }
+                // Its file is the conversation; these rows are not.
+                _ => {
+                    stuck = !chat.messages.is_empty();
+                    return None;
+                }
+            }
         }
         let on_disk = chat.disk.starts.len();
         let from = low.min(on_disk);
@@ -3781,6 +3818,10 @@ fn flush_locked(held: &DiskGuard, key: &str) -> bool {
     // with nothing left to save, and a read puts a chat on the list only
     // once it is in (`store::put_in`): a parked one is never on it.
     debug_assert!(save.is_some() || !store::is_parked(key), "{key} was parked with a save to make");
+    if stuck {
+        mark_dirty(key, &path);
+        return false;
+    }
     let Some(save) = save.flatten() else { return true };
     let (from, written) = match save {
         Save::Whole(rows) => (0, write_rows(&path, &rows)),
@@ -4025,18 +4066,28 @@ fn write_tail(path: &Path, at: u64, newline: bool, rows: &[ChatMessage]) -> Opti
 /// only for that: its length is enough otherwise.
 fn recover_tail(held: &DiskGuard, path: &Path) -> Recovery {
     let redo = redo_path(path);
-    let Ok(log) = fs::read(&redo) else { return Recovery::Nothing };
+    // Only a `.redo` that is not there is none. One that is there and could
+    // not be read, or a file that could not be looked at to see whether the
+    // `.redo` is for it, fails the read and the `.redo` stays: taken for
+    // none, the next save would put its own over the one copy of the rows
+    // after the cut.
+    let read = fs::read(&redo);
+    #[cfg(test)]
+    let read = tests::look_fails(path, LOOK_REDO).map_or(read, Err);
+    let log = match redo_from(read) {
+        Ok(Some(log)) => log,
+        Ok(None) => return Recovery::Nothing,
+        Err(err) => return Recovery::Failed(err),
+    };
     #[cfg(test)]
     tests::note_whole_read();
-    let parsed = (|| {
-        let nl = log.iter().position(|b| *b == b'\n')?;
-        let head = std::str::from_utf8(&log[..nl]).ok()?;
-        let mut parts = head.split(' ');
-        let at = parts.next()?.parse::<u64>().ok()?;
-        let len = parts.next()?.parse::<usize>().ok()?;
-        let id = parts.next()?.parse::<u64>().ok()?;
-        let body = &log[nl + 1..];
-        let meta = fs::metadata(path).ok()?;
+    let parsed = (|| -> std::io::Result<Option<(u64, &[u8])>> {
+        let Some((at, len, id, body)) = redo_head(&log) else { return Ok(None) };
+        let meta = fs::metadata(path);
+        #[cfg(test)]
+        let meta = tests::look_fails(path, LOOK_FILE).map_or(meta, Err);
+        // No file for it: a `.redo` left from a chat that is gone.
+        let Some(meta) = redo_from(meta)? else { return Ok(None) };
         let fits = body.len() == len
             && meta.len() >= at
             && match (id, id_of(&meta)) {
@@ -4044,10 +4095,15 @@ fn recover_tail(held: &DiskGuard, path: &Path) -> Recovery {
                 (id, now) if id != 0 && now != 0 => id == now,
                 // The system gives no identity: what follows the cut has to be
                 // what the save wrote, as far as it got.
-                _ => file_from(path, at, body.len() + 1).is_ok_and(|after| body.starts_with(&after)),
+                _ => body.starts_with(&file_from(path, at, body.len() + 1)?),
             };
-        fits.then_some((at, body))
+        Ok(fits.then_some((at, body)))
     })();
+    let parsed = match parsed {
+        Ok(parsed) => parsed,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Recovery::Failed(std::io::Error::other(err)),
+        Err(err) => return Recovery::Failed(err),
+    };
     let mut done = Recovery::Nothing;
     if let Some((at, body)) = parsed {
         // No tail save is made on a file a read has open, so none is cut
@@ -4077,6 +4133,35 @@ fn recover_tail(held: &DiskGuard, path: &Path) -> Recovery {
     }
     let _ = fs::remove_file(&redo);
     done
+}
+
+/// What a `look-fails` seam makes fail in `recover_tail`: the read of the
+/// `.redo`, or the look at the file it is for.
+#[cfg(test)]
+const LOOK_REDO: u64 = 0;
+#[cfg(test)]
+const LOOK_FILE: u64 = 1;
+
+/// What `recover_tail` read or looked at: `None` when it is not there.
+fn redo_from<T>(read: std::io::Result<T>) -> std::io::Result<Option<T>> {
+    match read {
+        Ok(found) => Ok(Some(found)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+/// A `.redo`'s first line, and the rows after it: where the cut is, how
+/// long the rows are, and the identity of the file the save was for. `None`
+/// when it is not one a save wrote.
+fn redo_head(log: &[u8]) -> Option<(u64, usize, u64, &[u8])> {
+    let nl = log.iter().position(|b| *b == b'\n')?;
+    let head = std::str::from_utf8(&log[..nl]).ok()?;
+    let mut parts = head.split(' ');
+    let at = parts.next()?.parse::<u64>().ok()?;
+    let len = parts.next()?.parse::<usize>().ok()?;
+    let id = parts.next()?.parse::<u64>().ok()?;
+    Some((at, len, id, &log[nl + 1..]))
 }
 
 /// The first `at` bytes of a file, for a save that has to be handed on whole.
@@ -4321,7 +4406,8 @@ mod tests {
     /// What a test makes go wrong for one path, until the guard is dropped:
     /// `redo-stays`, a `.redo` `recover_tail` cannot remove; `read-fails`, a
     /// read a line at a time that fails after this many bytes; `head-fails`,
-    /// a `file_head` that fails (`head_fails`).
+    /// a `file_head` that fails (`head_fails`); `look-fails`, a `.redo` that
+    /// cannot be read or a file that cannot be looked at (`look_fails`).
     fn seams() -> &'static Mutex<HashMap<(&'static str, PathBuf), u64>> {
         static SEAMS: OnceLock<Mutex<HashMap<(&'static str, PathBuf), u64>>> = OnceLock::new();
         SEAMS.get_or_init(Default::default)
@@ -4355,6 +4441,12 @@ mod tests {
             1 => std::io::ErrorKind::NotFound.into(),
             _ => std::io::Error::other("a read made to fail"),
         })
+    }
+
+    /// The error `recover_tail` fails with, under a `look-fails` seam whose
+    /// value is `which`: `LOOK_REDO` or `LOOK_FILE`.
+    pub(super) fn look_fails(path: &Path, which: u64) -> Option<std::io::Error> {
+        (seam_of("look-fails", path) == Some(which)).then(|| std::io::Error::other("a look made to fail"))
     }
 
     /// A chat file as a read is handed it (`reads_as`). Read to its end, or
@@ -6087,10 +6179,11 @@ mod tests {
     /// A cut save that can be neither finished (its file cannot be written)
     /// nor handed on (the file's start cannot be read either) fails the
     /// read, as a file that cannot be opened does, and the `.redo` keeps its
-    /// rows: a chat not in memory comes up empty and is never saved, a parked
+    /// rows: a chat not in memory comes up empty and is not saved, a parked
     /// one stays parked, and a look gives no rows. The cut file is never
     /// taken for the whole chat, so no save puts its own `.redo` over that
-    /// one. Once the file can be written, the next read finishes the save.
+    /// one. Once the file can be written, the next read finishes the save,
+    /// and the next save of the chat that came up empty puts its rows after.
     /// A file not found is no exception: it is not taken for a new chat.
     #[test]
     fn a_cut_save_that_can_be_neither_finished_nor_read_keeps_its_redo() {
@@ -6125,13 +6218,21 @@ mod tests {
                 {
                     let _fail = both_fail();
                     load_agent(&key);
+                    assert!(messages(&key).is_empty(), "{name}: the cut file was read as the chat");
+                    push_notice(&key, "user", "그 뒤 새 줄", None);
+                    flush();
                 }
-                assert!(messages(&key).is_empty(), "{name}: the cut file was read as the chat");
-                push_notice(&key, "user", "그 뒤 새 줄", None);
-                flush();
                 kept("not in memory");
+                // It reads now: the save finishes the cut one, and this run's
+                // row goes after it.
                 load_agent(&key);
-                finished("not in memory");
+                let back = messages(&key);
+                assert_eq!(back.len(), ids.len() + 1, "{name}: this run's row was lost");
+                assert_eq!(back.last().unwrap().text, "그 뒤 새 줄", "{name}");
+                assert_eq!(back[..ids.len()].iter().map(|m| m.id.clone()).collect::<Vec<_>>(), ids, "{name}");
+                assert_eq!(back[8].text, "되살린 줄", "{name}");
+                assert!(!redo.exists(), "{name}: the .redo stayed");
+                saved_matches(&key);
 
                 // Parked: it stays parked, a change is dropped, a look gives
                 // nothing, and a page is an error.
@@ -7724,10 +7825,10 @@ mod tests {
                 {
                     let _fail = (fail_saves(&path), seam("head-fails", &path, kind));
                     assert_eq!(restore_agent(&key), Restored::Unread, "{name}");
+                    assert!(messages(&key).is_empty(), "{name}: the cut file was read as the chat");
+                    push_notice(&key, "user", "그 뒤 새 줄", None);
+                    flush();
                 }
-                assert!(messages(&key).is_empty(), "{name}: the cut file was read as the chat");
-                push_notice(&key, "user", "그 뒤 새 줄", None);
-                flush();
                 assert_eq!(fs::read(&redo).ok().as_ref(), Some(&log), "{name}: the .redo was written over");
                 assert_eq!(fs::read(&path).unwrap(), &original[..at], "{name}: the file was written");
                 store::forget(&key);
@@ -7750,18 +7851,57 @@ mod tests {
         });
     }
 
+    /// A `.redo` that is there and cannot be read, or one beside a file that
+    /// cannot be looked at, is not taken for none: the read fails, the
+    /// `.redo` and the cut file stay as they are, and the next read that can
+    /// finishes the save.
+    #[test]
+    fn a_redo_that_cannot_be_read_is_kept() {
+        crate::paths::testing::with_home("redo-look-fails", || {
+            for (name, which) in [("the .redo", LOOK_REDO), ("the file", LOOK_FILE)] {
+                let (key, ids) = resting_chat("redolookfails", 10);
+                let path = paths::transcript_path(&key);
+                let redo = redo_path(&path);
+                let (original, log, at, _) = cut_save(&key, 8, "되살린 줄");
+                store::forget(&key);
+                fs::write(&path, &original[..at]).unwrap();
+                fs::write(&redo, &log).unwrap();
+                {
+                    let _fails = seam("look-fails", &path, which);
+                    assert_eq!(restore_agent(&key), Restored::Unread, "{name}");
+                    flush();
+                }
+                assert_eq!(fs::read(&redo).ok().as_ref(), Some(&log), "{name}: the .redo was dropped");
+                assert_eq!(fs::read(&path).unwrap(), &original[..at], "{name}: the file was written");
+                store::forget(&key);
+                assert_eq!(restore_agent(&key), Restored::Parked, "{name}");
+                let back = messages(&key);
+                assert_eq!(back.iter().map(|m| m.id.clone()).collect::<Vec<_>>(), ids, "{name}");
+                assert_eq!(back[8].text, "되살린 줄", "{name}");
+                assert!(!redo.exists(), "{name}: the .redo stayed");
+                drop_agent(&key);
+            }
+        });
+    }
+
     /// A chat whose file cannot be read at restore (no permission, or a read
-    /// that fails part way) is read in empty and never saved over its file;
-    /// once the file reads, the next restore parks it whole.
+    /// that fails part way) is read in empty and never saved over its file.
+    /// Each save tries the file again: once it reads, the rows this run
+    /// added go after its own, and none is lost.
     #[cfg(unix)]
     #[test]
     fn a_restore_of_a_file_it_cannot_read_never_saves_over_it() {
         use std::os::unix::fs::PermissionsExt;
         crate::paths::testing::with_home("restore-unread", || {
-            let (key, ids) = resting_chat("restoreunread", 3);
+            let (key, mut ids) = resting_chat("restoreunread", 3);
             let path = paths::transcript_path(&key);
             let before = fs::read(&path).unwrap();
             let mode = |m| fs::set_permissions(&path, fs::Permissions::from_mode(m)).unwrap();
+            let ids_of = |key: &str| messages(key).iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+            let push = |ids: &mut Vec<String>, text: &str| {
+                push_user(&key, "user", text);
+                ids.push(messages(&key).last().expect("pushed").id.clone());
+            };
             store::forget(&key);
             mode(0o000);
             if fs::read(&path).is_ok() {
@@ -7772,24 +7912,35 @@ mod tests {
             }
             assert_eq!(restore_agent(&key), Restored::Unread);
             assert_eq!(slot_of(&key), LOADED);
-            push_user(&key, "user", "못 들어간 줄");
+            push(&mut ids, "못 들어간 줄");
             flush();
             mode(0o644);
-            assert_eq!(fs::read(&path).unwrap(), before, "the file changed");
+            assert_eq!(fs::read(&path).unwrap(), before, "the file changed while it could not be read");
+            // It reads now: the next save puts this run's rows after its own.
+            push(&mut ids, "들어간 줄");
+            flush();
+            assert!(fs::read(&path).unwrap().starts_with(&before), "the file's rows were written over");
+            assert_eq!(ids_of(&key), ids);
+            store::forget(&key);
+            assert_eq!(restore_agent(&key), Restored::Parked);
+            assert_eq!(ids_of(&key), ids, "this run's rows were lost");
 
-            // A read that fails part way through.
+            // A read that fails part way through, at restore and at the save
+            // after it.
+            let before = fs::read(&path).unwrap();
             store::forget(&key);
             {
                 let _fails = seam("read-fails", &path, 10);
                 assert_eq!(restore_agent(&key), Restored::Unread);
+                push(&mut ids, "또 못 들어간 줄");
+                flush();
+                assert_eq!(fs::read(&path).unwrap(), before, "the file changed while it could not be read");
             }
-            push_user(&key, "user", "못 들어간 줄");
+            push(&mut ids, "또 들어간 줄");
             flush();
-            assert_eq!(fs::read(&path).unwrap(), before, "the file changed");
-
             store::forget(&key);
             assert_eq!(restore_agent(&key), Restored::Parked);
-            assert_eq!(messages(&key).iter().map(|m| m.id.clone()).collect::<Vec<_>>(), ids);
+            assert_eq!(ids_of(&key), ids, "this run's rows were lost");
             drop_agent(&key);
         });
     }

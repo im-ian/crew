@@ -292,11 +292,12 @@ impl ReadBack {
 }
 
 /// The chat for a file that is there and could not be read, when the map
-/// holds no other copy of it: empty, and never saved this run
-/// (`Disk::unread`). Its few rows saved over the file would lose the
-/// conversation; losing this run's rows is the lesser harm.
+/// holds no other copy of it: empty, and not saved while the file cannot be
+/// read (`Disk::unread`). Its few rows saved over the file would lose the
+/// conversation. Each save tries the file again, and once it reads, this
+/// run's rows go after the file's.
 fn unread(path: &Path, err: &std::io::Error) -> ReadBack {
-    eprintln!("[crew] could not read {}: {err}; its chat is not saved this run", path.display());
+    eprintln!("[crew] could not read {}: {err}; its chat is not saved until it reads", path.display());
     let disk = Disk { unread: true, ..Disk::default() };
     ReadBack { chat: AgentChat::of(Rows::default(), disk), unsaved: false, anew: false }
 }
@@ -744,8 +745,8 @@ pub enum Restored {
     /// No file, or no rows in it: an empty chat, written whole by its first
     /// save.
     Empty,
-    /// A file that could not be read: an empty chat that is never saved this
-    /// run (`unread`).
+    /// A file that could not be read: an empty chat that is not saved until
+    /// the file reads (`unread`).
     Unread,
 }
 

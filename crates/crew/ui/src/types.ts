@@ -399,6 +399,8 @@ export type StorageReport = {
   cards: StorageCard[];
   removed_files: number;
   removed_bytes: number;
+  /** Chats and records that could not be read: a clean-up then removes nothing. */
+  unread_records?: number;
 };
 
 export type ChoiceField = {

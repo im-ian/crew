@@ -47,7 +47,11 @@ export function StorageSettings({ active }: { active: boolean }) {
       if (turn !== latest.current) return;
       setReport(next);
       if (purge) {
-        setNote(t("settings.files.done", { files: next.removed_files, size: byteSize(next.removed_bytes) }));
+        setNote(
+          next.unread_records
+            ? t("settings.files.unread", { count: next.unread_records })
+            : t("settings.files.done", { files: next.removed_files, size: byteSize(next.removed_bytes) }),
+        );
       }
     } catch (err) {
       if (turn === latest.current) setError(errMsg(err));
