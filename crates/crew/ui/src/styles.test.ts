@@ -231,15 +231,23 @@ describe("styles.css", () => {
     expect(phone).not.toMatch(/\.choice-card[^{]*\{[^}]*560px/);
     expect(phone).not.toMatch(/\.choice-stack[^{]*\{[^}]*560px/);
   });
-  it("lets a bot's balloons fill a column of 820px and under, and keeps 72% wider than that", () => {
+  it("lets a bot's balloons fill a touch screen's column of 820px and under, and keeps 72% elsewhere", () => {
     // On a phone a message without a card stopped at 72% of the row, so it
     // was narrower than the one above it that carried a card.
     expect(source).toMatch(/^\.channel-msg \{[^}]*max-width:\s*min\(72%,\s*calc\(100% - 42px\)\)/m);
-    const at = source.indexOf("@container (max-width: 820px)");
-    const narrow = source.slice(at, source.indexOf("\n}\n", at));
-    expect(narrow).toMatch(/\.thread \.channel-msg \{\s*max-width:\s*calc\(100% - 42px\);\s*\}/);
+    const at = source.indexOf("@media (hover: none) {\n  @container (max-width: 820px) {");
+    expect(at).toBeGreaterThan(-1);
+    const touch = source.slice(at, source.indexOf("\n}\n", at));
+    expect(touch).toMatch(/\.thread \.channel-msg \{\s*max-width:\s*calc\(100% - 42px\);\s*\}/);
+    // A narrow desktop column (a side panel, a split) keeps the cap: its
+    // balloons fill nothing, so the hover chip beside them keeps its room.
+    const narrow = source.slice(
+      source.indexOf("@container (max-width: 820px)"),
+      source.indexOf("\n}\n", source.indexOf("@container (max-width: 820px)")),
+    );
+    expect(narrow).not.toMatch(/\.thread \.channel-msg \{/);
     // The user's own balloons keep their cap.
-    expect(narrow).not.toMatch(/\.row\.me/);
+    expect(touch).not.toMatch(/\.row\.me/);
     expect(source).toMatch(/\.row\.me \.bubble \{\s*max-width:\s*72%/);
   });
   it("grows a stacked question with the window, up to 720px, and to 80% of a phone", () => {
