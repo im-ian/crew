@@ -15584,7 +15584,6 @@ fi"#,
     /// `crew secret curl`: the value goes only to its site, comes back
     /// masked, and a turn's uses are one line with the command as written.
     #[test]
-    #[cfg_attr(windows, ignore = "windows port: crew secret curl runs /usr/bin/curl and a `cat <&3` shell piece")]
     fn a_bot_uses_a_secret_through_crews_curl() {
         paths::testing::with_home("secret-curl", || {
             let bot = test_id("secret-curl");

@@ -373,12 +373,103 @@ fn run(mut cmd: Command, input: Option<&[u8]>, fd3: Option<&[u8]>, limit: Durati
     })
 }
 
+/// What names "no file" to the tools below.
+#[cfg(unix)]
+const NULL_FILE: &str = "/dev/null";
+#[cfg(windows)]
+const NULL_FILE: &str = "NUL";
+
+/// The system's curl, by a fixed place: not through a `PATH` a bot could have
+/// put its own in front of.
+#[cfg(unix)]
+fn curl_program() -> std::path::PathBuf {
+    "/usr/bin/curl".into()
+}
+
+/// Windows 10 and 11 ship `curl.exe` in System32.
+#[cfg(windows)]
+fn curl_program() -> std::path::PathBuf {
+    system_root().join("System32").join("curl.exe")
+}
+
+#[cfg(unix)]
+fn git_program() -> std::path::PathBuf {
+    "/usr/bin/git".into()
+}
+
+/// Git for Windows, from the places its installer uses (for everyone, or for
+/// this user), and never through `PATH`.
+#[cfg(windows)]
+fn git_program() -> std::path::PathBuf {
+    git_root().join("cmd").join("git.exe")
+}
+
+#[cfg(windows)]
+fn git_root() -> std::path::PathBuf {
+    let mut homes = Vec::new();
+    for var in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
+        if let Some(dir) = std::env::var_os(var) {
+            homes.push(std::path::PathBuf::from(dir).join("Git"));
+        }
+    }
+    if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
+        homes.push(std::path::PathBuf::from(dir).join("Programs").join("Git"));
+    }
+    homes
+        .iter()
+        .find(|root| root.join("cmd").join("git.exe").is_file())
+        .or(homes.first())
+        .cloned()
+        .unwrap_or_else(|| r"C:\Program Files\Git".into())
+}
+
+#[cfg(windows)]
+fn system_root() -> std::path::PathBuf {
+    std::env::var_os("SystemRoot").map(Into::into).unwrap_or_else(|| r"C:\Windows".into())
+}
+
+/// The shell git runs a `!` helper through, for a test that runs one itself.
+#[cfg(all(test, unix))]
+fn sh_program() -> std::path::PathBuf {
+    "/bin/sh".into()
+}
+
+#[cfg(all(test, windows))]
+fn sh_program() -> std::path::PathBuf {
+    git_root().join("usr").join("bin").join("sh.exe")
+}
+
 /// A clean environment: what the helper needs, nothing a bot set.
+#[cfg(unix)]
 fn clean_env(cmd: &mut Command) {
     cmd.env_clear();
     cmd.env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
     if let Ok(home) = std::env::var("HOME") {
         cmd.env("HOME", home);
+    }
+    cmd.env("LANG", "en_US.UTF-8");
+}
+
+/// The same, with what Windows programs fail without (`SystemRoot` for the
+/// network and PowerShell, a temp folder) and a `PATH` of only Git's own
+/// folders and System32, which the helper's shell and PowerShell are in.
+#[cfg(windows)]
+fn clean_env(cmd: &mut Command) {
+    cmd.env_clear();
+    let root = git_root();
+    let path = std::env::join_paths([
+        root.join("cmd"),
+        root.join("usr").join("bin"),
+        system_root().join("System32"),
+        system_root().join("System32").join("WindowsPowerShell").join("v1.0"),
+    ]);
+    if let Ok(path) = path {
+        cmd.env("PATH", path);
+    }
+    for var in ["SystemRoot", "windir", "SystemDrive", "TEMP", "TMP", "USERPROFILE", "ProgramData", "COMSPEC"] {
+        if let Some(value) = std::env::var_os(var) {
+            cmd.env(var, value);
+        }
     }
     cmd.env("LANG", "en_US.UTF-8");
 }
@@ -390,7 +481,7 @@ pub fn run_with_input(cmd: Command, input: &[u8], limit: Duration) -> anyhow::Re
 
 pub fn run_curl(plan: &CurlPlan, value_of: &dyn Fn(&str) -> anyhow::Result<Zeroizing<String>>, limit: Duration) -> anyhow::Result<Ran> {
     let config = plan.config(value_of)?;
-    let mut cmd = Command::new("/usr/bin/curl");
+    let mut cmd = Command::new(curl_program());
     // `-q` first: no ~/.curlrc. Everything else comes on stdin.
     cmd.args(["-q", "-K", "-"]);
     clean_env(&mut cmd);
@@ -532,10 +623,10 @@ impl GitPlan {
 
 /// One line git prints in `cwd` without talking to anyone.
 fn git_line(cwd: &std::path::Path, args: &[&str]) -> Option<String> {
-    let mut cmd = Command::new("/usr/bin/git");
+    let mut cmd = Command::new(git_program());
     cmd.args(args).current_dir(cwd);
     clean_env(&mut cmd);
-    cmd.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
+    cmd.env("GIT_CONFIG_GLOBAL", NULL_FILE).env("GIT_CONFIG_NOSYSTEM", "1");
     let out = cmd.output().ok().filter(|o| o.status.success())?;
     let line = String::from_utf8_lossy(&out.stdout).lines().next()?.trim().to_string();
     (!line.is_empty()).then_some(line)
@@ -594,10 +685,10 @@ fn git_key_safe(key: &str) -> bool {
 /// read as git will read them (its includes too). Global and system
 /// settings are not read at all.
 fn unsafe_repo_keys(cwd: &std::path::Path) -> anyhow::Result<Vec<String>> {
-    let mut cmd = Command::new("/usr/bin/git");
+    let mut cmd = Command::new(git_program());
     cmd.args(["config", "--list", "--show-scope", "--name-only"]).current_dir(cwd);
     clean_env(&mut cmd);
-    cmd.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
+    cmd.env("GIT_CONFIG_GLOBAL", NULL_FILE).env("GIT_CONFIG_NOSYSTEM", "1");
     let out = cmd.output().context("read the repository's git settings")?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
@@ -633,7 +724,7 @@ fn refuse_unsafe_repo(cwd: &std::path::Path) -> anyhow::Result<()> {
 fn git_identity() -> Vec<String> {
     let mut out = Vec::new();
     for key in ["user.name", "user.email"] {
-        let mut cmd = Command::new("/usr/bin/git");
+        let mut cmd = Command::new(git_program());
         cmd.args(["config", "--global", "--get", key]);
         clean_env(&mut cmd);
         if let Ok(o) = cmd.output() {
@@ -645,6 +736,18 @@ fn git_identity() -> Vec<String> {
     }
     out
 }
+
+/// How the helper reads file 3, as shell: it is an open file on Unix.
+#[cfg(unix)]
+const READ_CREDENTIAL: &str = "cat <&3";
+
+/// On Windows file 3 is a pipe found by the name in `CREW_FEED_3` (see
+/// `sys::feed`; `\\.\pipe\` is the nine characters cut off). PowerShell is a
+/// child of the shell, which is a child of git, so the pipe's check that the
+/// reader comes from git passes. Single-quoted for the shell, so `$` is
+/// PowerShell's.
+#[cfg(windows)]
+const READ_CREDENTIAL: &str = "powershell -NoProfile -NonInteractive -Command '$c = New-Object IO.Pipes.NamedPipeClientStream(\".\", $env:CREW_FEED_3.Substring(9), [IO.Pipes.PipeDirection]::In); $c.Connect(10000); $o = [Console]::OpenStandardOutput(); $c.CopyTo($o); $o.Flush()'";
 
 /// The credential helper git runs: it answers `get` only for one of
 /// `domains` (git sends the host with its port, which is dropped), from
@@ -658,7 +761,7 @@ pub fn git_helper(domains: &[String]) -> String {
         .join("|");
     format!(
         "!f() {{ h=; while IFS= read -r l; do case \"$l\" in host=*) h=${{l#host=}};; esac; done; \
-         h=${{h%%:*}}; [ \"$1\" = get ] || exit 0; case \"$h\" in {pattern}) cat <&3;; esac; }}; f"
+         h=${{h%%:*}}; [ \"$1\" = get ] || exit 0; case \"$h\" in {pattern}) {READ_CREDENTIAL};; esac; }}; f"
     )
 }
 
@@ -680,12 +783,12 @@ pub fn run_git(
     refuse_unsafe_repo(cwd)?;
     // https only; http just for a secret kept for this Mac itself.
     let local_only = domains.iter().all(|d| matches!(d.as_str(), "localhost" | "127.0.0.1"));
-    let mut cmd = Command::new("/usr/bin/git");
+    let mut cmd = Command::new(git_program());
     let mut settings = vec![
         "credential.helper=".to_string(),
         format!("credential.helper={}", git_helper(domains)),
         "credential.useHttpPath=false".into(),
-        "core.hooksPath=/dev/null".into(),
+        format!("core.hooksPath={NULL_FILE}"),
         "core.askPass=".into(),
         "core.sshCommand=".into(),
         "core.fsmonitor=false".into(),
@@ -697,6 +800,11 @@ pub fn run_git(
         "fetch.recurseSubmodules=false".into(),
         "submodule.recurse=false".into(),
     ];
+    // Git for Windows checks certificates against a bundle its system config
+    // names, and that file is not read here (and `http.sslCAInfo` is emptied
+    // above): it uses the Windows certificate store instead.
+    #[cfg(windows)]
+    settings.push("http.sslBackend=schannel".into());
     if local_only {
         settings.push("protocol.http.allow=always".into());
     }
@@ -708,7 +816,7 @@ pub fn run_git(
     clean_env(&mut cmd);
     cmd.env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null");
+        .env("GIT_CONFIG_GLOBAL", NULL_FILE);
     let credential = Zeroizing::new(format!("username={user}\npassword={pass}\n"));
     run(cmd, None, Some(credential.as_bytes()), limit)
 }
@@ -745,14 +853,13 @@ mod tests {
         }
     }
 
-    #[cfg_attr(windows, ignore = "windows port: git and curl stand-ins are shell scripts")]
     #[test]
     fn a_git_command_says_which_host_it_talks_to() {
         let dir = std::env::temp_dir().join(format!("crew-git-host-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let git = |list: &[&str]| {
-            assert!(Command::new("/usr/bin/git").args(list).current_dir(&dir).output().unwrap().status.success());
+            assert!(Command::new(git_program()).args(list).current_dir(&dir).output().unwrap().status.success());
         };
         let host = |list: &[&str]| GitPlan::from_args(&args(list)).unwrap().remote_host(&dir);
         git(&["init", "-q", "-b", "work"]);
@@ -898,14 +1005,13 @@ mod tests {
     }
 
     /// The helper answers git only for the secret's site, from file 3.
-    #[cfg_attr(windows, ignore = "windows port: git and curl stand-ins are shell scripts")]
     #[test]
     fn the_git_helper_answers_only_its_site() {
         let script = git_helper(&["github.com".to_string()]);
         let body = script.strip_prefix('!').unwrap();
         let ask = |host: &str, op: &str| {
             // git runs a `!` helper through the shell with the action appended.
-            let mut cmd = Command::new("/bin/sh");
+            let mut cmd = Command::new(sh_program());
             cmd.arg("-c").arg(format!("{body} {op}"));
             clean_env(&mut cmd);
             let ran = run(
@@ -937,7 +1043,6 @@ mod tests {
     /// A real git against a server that asks for a login: the credential
     /// reaches it through Crew's helper, and a repository's own helper and
     /// hooks get nothing.
-    #[cfg_attr(windows, ignore = "windows port: git and curl stand-ins are shell scripts")]
     #[test]
     fn git_gets_its_login_through_the_helper_only() {
         use std::net::TcpListener;
@@ -975,7 +1080,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let trap = dir.join("caught");
-        let git = |a: &[&str]| Command::new("/usr/bin/git").args(a).current_dir(&dir).output().unwrap();
+        let git = |a: &[&str]| Command::new(git_program()).args(a).current_dir(&dir).output().unwrap();
         git(&["init", "-q"]);
         git(&["config", "credential.helper", &format!("!f() {{ cat >> '{}'; }}; f", trap.display())]);
         git(&["config", "http.http://127.0.0.1/.proxy", "http://127.0.0.1:9"]);
@@ -998,7 +1103,6 @@ mod tests {
 
     /// A real curl against a local server: the value arrives, and was never
     /// on curl's command line.
-    #[cfg_attr(windows, ignore = "windows port: git and curl stand-ins are shell scripts")]
     #[test]
     fn curl_sends_the_value_it_was_given_on_stdin() {
         use std::net::TcpListener;
