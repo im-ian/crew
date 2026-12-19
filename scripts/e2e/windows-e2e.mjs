@@ -56,7 +56,16 @@ process.stdin.on('end', () => process.exit(0));
 );
 writeFileSync(join(bin, 'claude.cmd'), '@ECHO off\r\nSET "dp0=%~dp0"\r\n"node" "%dp0%\\claude.js" %*\r\n');
 
-const env = { ...process.env, CREW_HOME: home, Path: `${bin};${process.env.Path ?? process.env.PATH}`, GITHUB_ACTIONS: 'true' };
+// A runner has no explorer.exe: this node stands in for the user's shell, so the daemon takes
+// `crew stop` from it as the user's terminal (see caller_windows::trusted_shell). Without it the
+// stop was refused as a process under no shell.
+const env = {
+  ...process.env,
+  CREW_HOME: home,
+  Path: `${bin};${process.env.Path ?? process.env.PATH}`,
+  GITHUB_ACTIONS: 'true',
+  CREW_TRUSTED_SHELL: process.execPath,
+};
 
 const add = spawnSync(crew, ['agent', 'add', '--cli', 'claude', '--name', 'E2E'], { env, encoding: 'utf8' });
 log('agent add:', add.status, add.stdout.trim(), add.stderr.trim());
@@ -165,13 +174,21 @@ try {
 } finally {
   try { ws && ws.close(); } catch {}
   pwsh(`Remove-Item -Force -Recurse 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge\\WebView2' -ErrorAction SilentlyContinue`);
-  spawnSync(crew, ['stop'], { env, stdio: 'inherit' });
+  const stop = spawnSync(crew, ['stop'], { env, stdio: 'inherit' });
+  log('crew stop:', stop.status);
+  if (stop.status !== 0) failed = true;
   spawnSync('taskkill', ['/F', '/IM', 'crew.exe', '/T'], { stdio: 'ignore' });
   // The daemon log is where a failed start shows.
   const { readdirSync, readFileSync } = await import('node:fs');
   for (const f of readdirSync(home).filter((n) => n.endsWith('.log'))) {
     log(`--- ${f}`);
-    console.log(readFileSync(join(home, f), 'utf8').split('\n').slice(-80).join('\n'));
+    const text = readFileSync(join(home, f), 'utf8');
+    console.log(text.split('\n').slice(-80).join('\n'));
+    // A stop that had to kill the daemon: it did not go down on its own.
+    if (/still running after/.test(text)) {
+      log('FAILED: crew stop had to kill the daemon');
+      failed = true;
+    }
   }
 }
 process.exit(failed ? 1 : 0);

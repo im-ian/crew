@@ -794,9 +794,22 @@ pub fn stop_daemon() -> anyhow::Result<()> {
 
 fn stop_daemon_within(wait: Duration) -> anyhow::Result<()> {
     // Read before anything is cleaned up: it is how an old daemon that will
-    // not go is found again.
-    let pid = paths::read_pid();
-    let asked = paths::is_socket_live() && rpc(Request::Shutdown).is_ok();
+    // not go is found again. Only while a daemon holds the lock: a pid file
+    // left behind can name another program after a restart, and this ended it.
+    let pid = paths::daemon_pid();
+    let asked = if paths::is_socket_live() {
+        match rpc(Request::Shutdown) {
+            // The daemon said no (a bot, or a process under none of the
+            // user's shells). An error is an answer to any request, so this
+            // used to count as asked: the stop waited and then killed the
+            // daemon it had just been refused.
+            Ok(Event::Error { message }) => bail!("{message}"),
+            Ok(_) => true,
+            Err(_) => false,
+        }
+    } else {
+        false
+    };
     if !asked {
         if let Some(pid) = pid {
             crate::sys::proc::terminate(pid, false);
@@ -1154,6 +1167,48 @@ mod tests {
             // Killed, not waited out: its thirty seconds are not served.
             assert!(t.elapsed() < Duration::from_secs(25), "{:?}", t.elapsed());
             let _ = stubborn.wait();
+        });
+    }
+
+    /// A stop the daemon refuses is said, and the daemon is left running: it
+    /// used to count as asked, and the stop then killed the daemon it had
+    /// been refused by. A pid file left behind with no daemon holding the
+    /// lock names another program now, and the stop leaves that alone too.
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_stop_and_a_left_pid_end_nothing() {
+        crate::paths::testing::with_home("stop-refused", || {
+            let mut holder = lock_holder(30.0, false);
+            let listener = std::os::unix::net::UnixListener::bind(paths::socket_path()).unwrap();
+            let answering = thread::spawn(move || {
+                // `is_socket_live` connects and goes first; the request comes next.
+                for conn in listener.incoming() {
+                    let Ok(conn) = conn else { continue };
+                    let mut line = String::new();
+                    if BufReader::new(&conn).read_line(&mut line).unwrap_or(0) == 0 {
+                        continue;
+                    }
+                    let no = Event::Error { message: "a bot does not stop Crew; ask the user".into() };
+                    writeln!(&conn, "{}", no.to_line().unwrap()).unwrap();
+                    return line;
+                }
+                String::new()
+            });
+            let err = stop_daemon_within(Duration::from_secs(1)).unwrap_err();
+            assert!(err.to_string().contains("a bot does not stop Crew"), "{err:#}");
+            answering.join().unwrap();
+            assert!(holder.try_wait().unwrap().is_none(), "the refused stop ended the daemon");
+            assert!(paths::daemon_lock_held());
+            let _ = holder.kill();
+            let _ = holder.wait();
+            let _ = std::fs::remove_file(paths::socket_path());
+
+            let mut other = Command::new("sleep").arg("30").spawn().expect("sleep");
+            paths::write_pid(other.id()).unwrap();
+            stop_daemon_within(Duration::from_secs(1)).unwrap();
+            assert!(other.try_wait().unwrap().is_none(), "the stop ended a program a left pid file named");
+            let _ = other.kill();
+            let _ = other.wait();
         });
     }
 
