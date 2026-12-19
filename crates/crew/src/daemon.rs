@@ -1144,7 +1144,7 @@ fn login_cli(agent: &str) -> anyhow::Result<(String, String)> {
     let cmd0 = cfg
         .cmd
         .iter()
-        .find(|arg| std::path::Path::new(arg).file_name().is_some_and(|f| f.to_string_lossy() == program))
+        .find(|arg| crate::paths::program_stem(arg) == program)
         .cloned()
         .unwrap_or_else(|| program.clone());
     Ok((program, cmd0))

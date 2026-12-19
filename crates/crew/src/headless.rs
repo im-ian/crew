@@ -3033,11 +3033,7 @@ enum CliKind {
 
 impl CliKind {
     fn from_program(raw: &str) -> Self {
-        let name = std::path::Path::new(raw)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(raw)
-            .to_ascii_lowercase();
+        let name = crate::paths::program_stem(raw);
         match name.as_str() {
             "grok" => Self::Grok,
             "claude" => Self::Claude,

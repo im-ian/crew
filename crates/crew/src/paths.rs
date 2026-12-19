@@ -361,17 +361,55 @@ pub fn log_path() -> PathBuf {
     home_dir().join("crew.log")
 }
 
+/// The user's home for `~`: `HOME`, else on Windows the profile folder
+/// (Windows sets no `HOME`), else `/tmp`.
+fn tilde_home() -> PathBuf {
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home);
+    }
+    if cfg!(windows) {
+        if let Some(home) = crate::sys::user_home() {
+            return home;
+        }
+    }
+    PathBuf::from("/tmp")
+}
+
 pub fn expand_tilde(path: &str) -> PathBuf {
-    if let Some(rest) = path.strip_prefix("~/") {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-        return PathBuf::from(home).join(rest);
+    // `~\x` is how a Windows user writes it.
+    let rest = path
+        .strip_prefix("~/")
+        .or_else(|| cfg!(windows).then(|| path.strip_prefix("~\\")).flatten());
+    if let Some(rest) = rest {
+        return tilde_home().join(rest);
     }
     if path == "~" {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-        return PathBuf::from(home);
+        return tilde_home();
     }
     PathBuf::from(path)
 }
+
+/// What a program is called without where it is: the file name in lower case,
+/// and on every system without the extension Windows gives an executable
+/// (`claude.exe`, `codex.cmd`), so the same CLI is the same name everywhere.
+pub fn program_stem(raw: &str) -> String {
+    let name = Path::new(raw)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(raw)
+        .to_ascii_lowercase();
+    for ext in WINDOWS_EXECUTABLES {
+        if let Some(stem) = name.strip_suffix(ext) {
+            if !stem.is_empty() {
+                return stem.to_string();
+            }
+        }
+    }
+    name
+}
+
+/// The extensions Windows runs as a program, in the order a bare name is tried.
+const WINDOWS_EXECUTABLES: [&str; 4] = [".exe", ".cmd", ".bat", ".com"];
 
 pub fn resolve_program(name: &str) -> PathBuf {
     let expanded = expand_tilde(name);
@@ -387,11 +425,28 @@ pub fn resolve_program(name: &str) -> PathBuf {
         if candidate.is_file() {
             return candidate;
         }
+        // Windows runs `claude.exe` for `claude`, and an npm CLI is a `.cmd`.
+        if cfg!(windows) && Path::new(name).extension().is_none() {
+            for ext in WINDOWS_EXECUTABLES {
+                let candidate = dir.join(format!("{name}{ext}"));
+                if candidate.is_file() {
+                    return candidate;
+                }
+            }
+        }
     }
     PathBuf::from(name)
 }
 
 pub fn extra_bin_dirs() -> Vec<PathBuf> {
+    if cfg!(windows) {
+        // Where the AI CLIs put themselves: npm's folder, a user install, cargo.
+        let home = tilde_home();
+        let mut dirs = vec![home.join(".local").join("bin"), home.join(".cargo").join("bin")];
+        dirs.extend(std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("npm")));
+        dirs.extend(std::env::var_os("LOCALAPPDATA").map(|a| PathBuf::from(a).join("Programs")));
+        return dirs;
+    }
     let home = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".into()));
     vec![
         home.join(".grok/bin"),
@@ -969,6 +1024,27 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_is_the_same_name_with_or_without_windows_extension() {
+        for raw in ["claude", "claude.exe", "Claude.CMD", "/usr/local/bin/claude"] {
+            assert_eq!(program_stem(raw), "claude", "{raw}");
+        }
+        if cfg!(windows) {
+            assert_eq!(program_stem(r"C:\Users\me\AppData\Roaming\npm\Claude.CMD"), "claude");
+        }
+        assert_eq!(program_stem("codex.cmd"), "codex");
+        assert_eq!(program_stem(".exe"), ".exe", "a bare extension is the name");
+        assert_eq!(program_stem("agy"), "agy");
+    }
+
+    #[test]
+    fn a_tilde_is_the_home() {
+        let home = tilde_home();
+        assert_eq!(expand_tilde("~"), home);
+        assert_eq!(expand_tilde("~/a/b"), home.join("a/b"));
+        assert_eq!(expand_tilde("x/~/y"), PathBuf::from("x/~/y"));
+    }
 
     #[test]
     fn a_verbatim_path_is_written_the_usual_way() {
