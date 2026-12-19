@@ -21793,7 +21793,7 @@ begin() {
   printf '{"jsonrpc":"2.0","id":%s,"result":{"turn":{"id":"%s","status":"inProgress"}}}\n' "$id" "$tid"
   printf '{"jsonrpc":"2.0","method":"turn/started","params":{"threadId":"%s","turn":{"id":"%s","status":"inProgress"}}}\n' "$sid" "$tid"
 }
-while IFS= read -r line; do
+while IFS= read -r line || [ -n "$line" ]; do
   printf '%s\n' "$line" >> '{STDIN}'
   case "$line" in
   *'"method":"initialize"'*)
@@ -22134,10 +22134,12 @@ done
                 .map(|line| line.split_whitespace().nth(1).unwrap_or(""))
                 .collect();
             assert_eq!(commands, ["exec", "exec"]);
-            assert!(log.contains("first-prompt"));
-            assert!(log.contains("second-prompt"));
-            assert!(!log.contains(" app-server"));
             let lines = fs::read_to_string(&stdin).unwrap_or_default();
+            // Windows sends the prompt to `codex exec -` on stdin, not as an argument.
+            let heard = if cfg!(windows) { &lines } else { &log };
+            assert!(heard.contains("first-prompt"), "{heard}");
+            assert!(heard.contains("second-prompt"), "{heard}");
+            assert!(!log.contains(" app-server"));
             assert!(
                 !lines.contains("thread/start") && !lines.contains("\"decision\""),
                 "an approval was answered off exec: {lines}"

@@ -2748,6 +2748,52 @@ pub fn prompt_off_command_line(agent: &str, argv: &[String]) -> Vec<String> {
     out
 }
 
+/// How a one-shot turn's prompt reaches the CLI on Windows, where a command
+/// line holds 32,767 characters (8,191 through a `.cmd`, which npm's codex is)
+/// and a `.cmd` takes no newline in an argument: a long paste or a multi-line
+/// message made the start fail (os error 206). `turn_cmd_in` puts the prompt
+/// last, so it is taken from there: Claude and codex read it from stdin
+/// (`-p` with no prompt, and codex's `-`), grok from `--prompt-file`.
+/// Returns the argv and the text to write to stdin. Unchanged elsewhere, for
+/// the other CLIs (not checked on Windows), and when the file cannot be
+/// written; `windows` is a parameter so a test can run it anywhere.
+pub fn prompt_off_argv(
+    agent: &str,
+    argv: &[String],
+    windows: bool,
+) -> (Vec<String>, Option<String>) {
+    let unchanged = || (argv.to_vec(), None);
+    if !windows || argv.len() < 2 {
+        return unchanged();
+    }
+    let prompt = &argv[argv.len() - 1];
+    let head = &argv[..argv.len() - 1];
+    match paths::program_stem(&argv[0]).as_str() {
+        "claude" => (head.to_vec(), Some(prompt.clone())),
+        "codex" => {
+            let mut out = head.to_vec();
+            out.push("-".into());
+            (out, Some(prompt.clone()))
+        }
+        "grok" if head.last().map(String::as_str) == Some("-p") => {
+            let path = paths::cli_turn_prompt_path(agent);
+            let written = path
+                .parent()
+                .map_or(Ok(()), fs::create_dir_all)
+                .and_then(|()| paths::write_atomic(&path, prompt.as_bytes()));
+            if let Err(err) = written {
+                eprintln!("[crew] {agent}: prompt file {}: {err}", path.display());
+                return unchanged();
+            }
+            let mut out = head[..head.len() - 1].to_vec();
+            out.push("--prompt-file".into());
+            out.push(path.to_string_lossy().into_owned());
+            (out, None)
+        }
+        _ => unchanged(),
+    }
+}
+
 /// `-c key=value`. Repeating the same key appends to its value so team_rules
 /// stay in front of memory, matching grok `--rules`.
 fn append_codex_config(args: &mut Vec<String>, key: &str, extra: &str) {
@@ -3791,6 +3837,67 @@ mod tests {
             // A CLI with no such flag keeps its argv.
             let grok = cfg(&["grok"], None, None).argv_with_memory(false, &[], "x", None);
             assert_eq!(prompt_off_command_line("t", &grok), grok);
+        });
+    }
+
+    /// A long or multi-line message cannot ride on a Windows command line
+    /// (32,767 characters, 8,191 through a `.cmd`, no newline in a `.cmd`
+    /// argument), so each CLI that takes it elsewhere gets it there.
+    #[test]
+    fn a_long_prompt_leaves_the_windows_command_line() {
+        crate::paths::testing::with_home("long-prompt", || {
+            let long = format!("line one\n{}", "x".repeat(40_000));
+            let turn = |cmd: &[&str], session: Option<&TurnSession>| {
+                cfg(cmd, None, None).turn_cmd("{PROMPT}", session, &[], "")
+            };
+            let swap = |mut argv: Vec<String>| {
+                *argv.last_mut().unwrap() = long.clone();
+                argv
+            };
+
+            // Claude: no prompt argument; it reads stdin.
+            let mut argv = swap(turn(&["claude"], None));
+            argv[0] = "claude.exe".into();
+            let (out, input) = prompt_off_argv("t", &argv, true);
+            assert_eq!(input.as_deref(), Some(long.as_str()));
+            assert_eq!(out, argv[..argv.len() - 1]);
+            assert!(!out.iter().any(|a| a.contains("xxxx")), "{out:?}");
+
+            // Codex, new and resumed: `-` for stdin, in the prompt's place.
+            let resume = TurnSession {
+                id: "abc".into(),
+                resume: true,
+            };
+            for session in [None, Some(&resume)] {
+                let mut argv = swap(turn(&["codex"], session));
+                argv[0] = "/npm/codex.CMD".into();
+                let (out, input) = prompt_off_argv("t", &argv, true);
+                assert_eq!(input.as_deref(), Some(long.as_str()));
+                assert_eq!(out.last().map(String::as_str), Some("-"), "{out:?}");
+                assert_eq!(out.len(), argv.len());
+            }
+
+            // Grok: `-p <text>` becomes `--prompt-file <path>`, no stdin.
+            let argv = swap(turn(&["grok"], None));
+            let (out, input) = prompt_off_argv("t", &argv, true);
+            assert!(input.is_none());
+            assert!(
+                !out.iter().any(|a| a == "-p" || a.contains("xxxx")),
+                "{out:?}"
+            );
+            let at = out
+                .iter()
+                .position(|a| a == "--prompt-file")
+                .expect("file flag");
+            let path = std::path::PathBuf::from(&out[at + 1]);
+            assert_eq!(path, crate::paths::cli_turn_prompt_path("t"));
+            assert_eq!(fs::read_to_string(&path).unwrap(), long);
+            assert_eq!(at + 2, out.len());
+
+            // Not on Windows, and not for a CLI that was not checked there.
+            assert_eq!(prompt_off_argv("t", &argv, false), (argv.clone(), None));
+            let gemini = swap(turn(&["gemini"], None));
+            assert_eq!(prompt_off_argv("t", &gemini, true), (gemini.clone(), None));
         });
     }
 
