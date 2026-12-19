@@ -3759,6 +3759,12 @@ fn write_loop() {
                 continue;
             }
             let held = disk();
+            // Looked at with DISK held, so `hold_saves`, which waits for
+            // DISK, knows no save of the chat is under way once it returns.
+            #[cfg(test)]
+            if held_elsewhere(&key) {
+                continue;
+            }
             if flush_locked(&held, &key) {
                 backoff.saved(&key);
             } else {
@@ -3811,6 +3817,10 @@ pub fn flush() {
     };
     for key in keys {
         let held = disk();
+        #[cfg(test)]
+        if held_elsewhere(&key) {
+            continue;
+        }
         flush_locked(&held, &key);
     }
 }
@@ -4305,6 +4315,44 @@ impl Drop for FailingSaves {
 fn fail_saves(path: &Path) -> FailingSaves {
     failing_saves().lock().unwrap().insert(path.to_path_buf());
     FailingSaves(path.to_path_buf())
+}
+
+/// Chats only one test thread saves, for tests that look at a chat not
+/// saved yet. The writer thread saves a moment after a change, and so does
+/// another test's `flush`, and a busy runner let one of them come between
+/// the change and the look: the chat was saved, or a save was under way
+/// (the chat off the dirty list while it tried), and the test saw it saved.
+/// The holding thread's own `flush` and park still save it.
+#[cfg(test)]
+fn save_holds() -> &'static Mutex<HashMap<String, std::thread::ThreadId>> {
+    static HELD: OnceLock<Mutex<HashMap<String, std::thread::ThreadId>>> = OnceLock::new();
+    HELD.get_or_init(Default::default)
+}
+
+/// Another thread holds `key`'s saves: this one leaves it alone.
+#[cfg(test)]
+fn held_elsewhere(key: &str) -> bool {
+    save_holds().lock().unwrap().get(key).is_some_and(|by| *by != std::thread::current().id())
+}
+
+/// Only this thread saves `key` until this is dropped.
+#[cfg(test)]
+struct SavesHeld(String);
+
+#[cfg(test)]
+impl Drop for SavesHeld {
+    fn drop(&mut self) {
+        save_holds().lock().unwrap().remove(&self.0);
+    }
+}
+
+/// Hold other threads' saves off `key`, waiting out one already under way:
+/// they look with DISK held, so once DISK is had here none is.
+#[cfg(test)]
+fn hold_saves(key: &str) -> SavesHeld {
+    save_holds().lock().unwrap().insert(key.to_string(), std::thread::current().id());
+    drop(disk());
+    SavesHeld(key.to_string())
 }
 
 fn emit(agent: &str, message: ChatMessage) {
@@ -6532,6 +6580,9 @@ mod tests {
             fs::write(&path, &bytes).unwrap();
 
             {
+                // The writer, or another test's flush, would try the failing
+                // save too, and while it tried, the chat was off the dirty list.
+                let _saves = hold_saves(&key);
                 let _failing = fail_saves(&path);
                 set_text(&key, &ids[8], "끝에서 둘째 줄을 고침");
                 let held = as_json(&messages(&key));
@@ -7957,6 +8008,7 @@ mod tests {
 
             // Not finished: read in from the `.redo`, and written whole.
             cut();
+            let saves = hold_saves(&key);
             {
                 let _fail = fail_saves(&path);
                 assert_eq!(restore_agent(&key), Restored::Unsettled);
@@ -7965,6 +8017,7 @@ mod tests {
             assert!(is_dirty(&key), "a chat its file is behind is not saved");
             assert!(redo.exists());
             finished("not finished");
+            drop(saves);
             let file = inode(&key);
             flush();
             assert!(!redo.exists(), "the whole save left the .redo");
@@ -8122,6 +8175,8 @@ mod tests {
     fn a_restore_leaves_a_chat_in_the_map_as_it_is() {
         crate::paths::testing::with_home("restore-loaded", || {
             let (key, _) = resting_chat("restoreloaded", 3);
+            // Unsaved until the test says: the restore is what must not save it.
+            let saves = hold_saves(&key);
             push_user(&key, "user", "아직 저장 안 된 줄");
             cancel_expect(&key);
             let gen = begin_turn(&key);
@@ -8137,6 +8192,7 @@ mod tests {
                 "the turn started over"
             );
             end_turn(&key);
+            drop(saves);
 
             park_now(&key);
             assert_eq!(restore_agent(&key), Restored::Parked);
