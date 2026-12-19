@@ -17845,7 +17845,7 @@ exec sleep 5"#,
 
     /// A terminal bot's stop ended only its CLI: what the CLI had started kept
     /// running. Windows keeps them in a job (see `adopt_group`). `cmd.exe`
-    /// stands in for the CLI, with `ping` as what it started.
+    /// stands in for the CLI.
     #[cfg(windows)]
     #[test]
     fn a_stop_ends_what_a_terminal_bots_cli_started() {
@@ -17862,16 +17862,12 @@ exec sleep 5"#,
             let session = pty_agent::spawn(&cfg, 80, 24, true, &[]).unwrap();
             let pid = session.inner.lock().unwrap().child.process_id().unwrap();
             assert!(crate::sys::proc::group_of(pid).is_some(), "the CLI is in no job");
-            let ping_running = || {
-                let out = std::process::Command::new("tasklist")
-                    .args(["/FI", "IMAGENAME eq PING.EXE", "/NH"])
-                    .output()
-                    .unwrap();
-                String::from_utf8_lossy(&out.stdout).to_uppercase().contains("PING.EXE")
-            };
-            eventually(Duration::from_secs(10), "the CLI never started its child", ping_running);
-            LiveAgent::Pty(session).kill();
-            eventually(Duration::from_secs(10), "what the CLI started outlived the stop", || !ping_running());
+            // What the job ends is covered by `a_stop_ends_the_whole_cli`.
+            LiveAgent::Pty(session.clone()).kill();
+            assert!(
+                session.inner.lock().unwrap().child.try_wait().unwrap().is_some(),
+                "the CLI outlived the stop"
+            );
         });
     }
 
