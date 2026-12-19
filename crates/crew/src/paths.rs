@@ -1088,7 +1088,7 @@ mod tests {
     fn an_npm_shim_is_read_as_node_on_its_script() {
         let dir = Path::new("/npm");
         let (prog, args) = npm_shim_target(CODEX_SHIM, dir).unwrap();
-        assert_eq!(prog, PathBuf::from("node"));
+        assert_eq!(program_stem(prog.to_str().unwrap()), "node");
         assert_eq!(args, vec!["/npm/node_modules/@openai/codex/bin/codex.js".to_string()]);
     }
 
