@@ -105,8 +105,9 @@ import {
 import { catchUpFrom, firstUnreadId } from "../readCursors";
 import { cardKey } from "../choiceKeys";
 import { foldLine, plainAnswer } from "../foldSummary";
-import { followsFrom, mayGrow, pathOf, recommendedPicks, shownQuestions } from "../choicePath";
+import { followsFrom, mayGrow, pathOf, shownQuestions } from "../choicePath";
 import { isSnoozed, snoozeWords } from "../snooze";
+import { PickerLayer } from "./PickerLayer";
 import { SnoozeMenu } from "./SnoozeMenu";
 import { MentionMenu } from "./MentionMenu";
 import { mentionCandidates } from "./mentionEditor";
@@ -122,7 +123,7 @@ import {
   type JumpFrame,
   type JumpMode,
 } from "../questionJump";
-import { AlarmClock, Check, CheckCheck, ChevronDown, Clock, ChevronLeft, ChevronRight, ChevronUp, CircleHelp, CircleX, Bot, FileText, Forward, ListCollapse, Plus, Reply, Search, X } from "../icons";
+import { AlarmClock, ArrowUp, Check, ChevronDown, Ellipsis, Clock, ChevronLeft, ChevronRight, ChevronUp, CircleHelp, CircleX, Bot, FileText, Forward, ListCollapse, Plus, Reply, Search, X } from "../icons";
 import { parseFileRef, sameFile, useFileOpen, workDir } from "../fileRef";
 import { splitFilePath } from "./FileView";
 import { Avatar } from "./Avatar";
@@ -2526,6 +2527,36 @@ function RecommendedPill({ alone = false }: { alone?: boolean }) {
   );
 }
 
+/**
+ * A question's hint. On a phone it shows two lines and 더 보기 opens the rest
+ * (the clamp is the stylesheet's; a short hint shows no button).
+ */
+function ClampedHint({ text }: { text: string }) {
+  const t = useT();
+  const box = useRef<HTMLDivElement>(null);
+  const [more, setMore] = useState(false);
+  const [long, setLong] = useState(false);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el || more) return;
+    // The first paragraph cut by the clamp, or more paragraphs behind it.
+    const first = el.querySelector<HTMLElement>(".choice-hint.md > :first-child");
+    setLong(!!first && (first.scrollHeight > first.clientHeight + 1 || !!first.nextElementSibling));
+  }, [text, more]);
+  return (
+    <div className={"choice-hint-wrap" + (more ? " is-open" : "")}>
+      <div ref={box} className="choice-hint-clamp">
+        <MdBody className="choice-hint md" text={text} agents={NO_AGENTS} />
+      </div>
+      {long || more ? (
+        <button type="button" className="choice-hint-more" aria-expanded={more} onClick={() => setMore((v) => !v)}>
+          {t(more ? "thread.choiceHintLess" : "thread.choiceHintMore")}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 /** A sent answer the daemon holds: a ring that empties, and 수정 (it takes the answer back). */
 function AnswerHold({
   until,
@@ -2943,7 +2974,7 @@ function QuestionCard({
     e.preventDefault();
     if ("pick" in got) {
       const o = options[got.pick];
-      if (o) toggle(frontQ, o.id, !!q?.multi);
+      if (o) choose(frontQ, o.id, !!q?.multi, true);
     } else if ("other" in got) {
       const typed = ".choice-other-input[contenteditable='true'], .choice-free [contenteditable='true'], .choice-free textarea";
       const box = [...(cardRef.current?.querySelectorAll<HTMLElement>(typed) || [])].find(
@@ -3143,7 +3174,7 @@ function QuestionCard({
           if (!id || !q) return;
           // Picking from the big view only ever turns an option on.
           if (q.multi && (picks[viewer.qi] || []).includes(id)) return;
-          toggle(viewer.qi, id, !!q.multi);
+          choose(viewer.qi, id, !!q.multi);
         },
       }}
     />
@@ -3164,6 +3195,29 @@ function QuestionCard({
     // typed, which stays in its row (not sent) for when the user goes back
     // to it. Picking only selects; the answer goes out on the submit button.
     if (!multi) setOthersOff((prev) => questions.map((_, i) => (i === qi ? true : !!prev[i])));
+  }
+
+  // A single pick with nothing else to fill goes at once: alone on a card it
+  // sends the answer, in a stack it turns to the next question. A wrong tap
+  // is mended by the held answer's 수정 or by changing a sent answer.
+  const instant = !stacked && !editing && questions.length === 1 && !hasFields && !questions[0]?.multi;
+  const [advance, setAdvance] = useState(false);
+  useEffect(() => {
+    if (!advance) return;
+    setAdvance(false);
+    move(1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [advance, picks]);
+  function choose(qi: number, id: string, multi: boolean, byKey = false) {
+    if (!open || !onAnswer) return;
+    toggle(qi, id, multi);
+    if (multi || (questions[qi]?.fields || []).length) return;
+    if (instant && !handed) {
+      keyedSend.current = byKey;
+      void send(picks.map((row, i) => (i === qi ? [id] : row)), values, questions.map(() => ""), false);
+    } else if (stacked && !onSummary && !handed) {
+      setAdvance(true);
+    }
   }
 
   // "Select all" on a multi question: every option, or none once all are on.
@@ -3240,37 +3294,6 @@ function QuestionCard({
       return;
     }
     void send(picks, values, chosenOthers, false);
-  }
-
-  // Fills in what the bot recommends and sends it. With something required
-  // still empty, it goes to the first of that instead.
-  const recommends = !card.crew_only && questions.some((q) => (q.options || []).some((o) => o.recommended));
-  function answerRecommended() {
-    if (!open || !onAnswer) return;
-    const next = recommendedPicks(questions, picks);
-    const on = shownQuestions(questions, next);
-    // A recommendation takes the place of a typed answer on a single pick.
-    const off = questions.map((q, i) => (!q.multi && on[i] && (q.options || []).some((o) => o.recommended) ? true : !!othersOff[i]));
-    const typed = others.map((v, i) => (off[i] ? "" : v));
-    setCascade(null);
-    setPicks(next);
-    setOthersOff(off);
-    const first = pathOf(on).find(
-      (qi) =>
-        missingOf(questions[qi], next[qi], filledNow[qi], typed[qi], (files[qi] || []).length).length > 0 ||
-        !(questions[qi].fields || []).every((f, fi) => fieldReady(f, (values[qi] || [])[fi] || "")),
-    );
-    if (first === undefined) {
-      void send(next, values, typed, false);
-      return;
-    }
-    setTried(true);
-    // Not `go`: the question may be one these picks have only now brought on.
-    if (stacked && first !== step) {
-      setTurn(first > step ? "next" : "prev");
-      setStep(first);
-    }
-    setAttempt((n) => n + 1);
   }
 
   async function send(
@@ -3459,18 +3482,20 @@ function QuestionCard({
       }}
     />
   ) : null;
-  const snoozeButton = (
+  // ⋯: the two things beside answering, in one menu.
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreButton = (
     <button
       type="button"
       ref={snoozeAnchor}
-      className="choice-later"
-      title={t("snooze.later")}
-      aria-label={t("snooze.later")}
-      aria-haspopup="dialog"
-      aria-expanded={snoozeOpen}
-      onClick={() => setSnoozeOpen((v) => !v)}
+      className="choice-later choice-more"
+      title={t("thread.choiceMore")}
+      aria-label={t("thread.choiceMore")}
+      aria-haspopup="menu"
+      aria-expanded={moreOpen}
+      onClick={() => setMoreOpen((v) => !v)}
     >
-      <Clock size={16} />
+      <Ellipsis size={16} />
     </button>
   );
 
@@ -3517,22 +3542,47 @@ function QuestionCard({
       setHandStep("off");
     }
   }
-  const handButton = (
-    <button
-      type="button"
-      className="choice-later choice-hand-btn"
-      title={t("hand.button")}
-      aria-label={t("hand.button")}
-      aria-expanded={handStep !== "off"}
-      onClick={() => {
-        setHandQuery("");
-        setHandActive(0);
-        setHandStep((v) => (v === "off" ? "pick" : "off"));
-      }}
-    >
-      <Forward size={16} />
-    </button>
-  );
+  function startHand() {
+    setHandQuery("");
+    setHandActive(0);
+    setHandStep("pick");
+  }
+  const canHand = !!onHandOff && !card.crew_only;
+  const moreMenu =
+    moreOpen && open && onAnswer && !handed ? (
+      <PickerLayer anchor={snoozeAnchor} title={t("thread.choiceMore")} onClose={() => setMoreOpen(false)}>
+        <div className="snooze-rows" role="menu">
+          {canHand ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="snooze-row"
+              onClick={() => {
+                setMoreOpen(false);
+                startHand();
+              }}
+            >
+              <Forward size={15} />
+              <span>{t("thread.choiceHandOff")}</span>
+            </button>
+          ) : null}
+          {onSnooze ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="snooze-row"
+              onClick={() => {
+                setMoreOpen(false);
+                setSnoozeOpen(true);
+              }}
+            >
+              <Clock size={15} />
+              <span>{t("thread.choiceAskLater")}</span>
+            </button>
+          ) : null}
+        </div>
+      </PickerLayer>
+    ) : null;
   const [toBefore, toAfter] = t("hand.to", { name: "\u0000" }).split("\u0000");
   const handPanel =
     handStep === "off" || !onHandOff ? null : handStep === "note" && handTo ? (
@@ -3607,18 +3657,6 @@ function QuestionCard({
         )}
       </div>
     );
-
-  const recommendButton = (
-    <button
-      type="button"
-      className="choice-later choice-rec-btn"
-      title={t("thread.choiceAnswerRecommended")}
-      aria-label={t("thread.choiceAnswerRecommended")}
-      onClick={answerRecommended}
-    >
-      <CheckCheck size={16} />
-    </button>
-  );
 
   // An answer being changed is already sent: there is nothing to close.
   const closeButton = editing ? null : (
@@ -3738,10 +3776,8 @@ function QuestionCard({
                   <AlarmClock size={14} />
                 </span>
               ) : null}
-              {open && onAnswer && recommends && !editing && !handed ? recommendButton : null}
-              {open && onAnswer && onHandOff && !editing && !handed && !card.crew_only ? handButton : null}
-              {open && onAnswer && onSnooze && !editing && !handed ? snoozeButton : null}
-              {open && onAnswer && !handed && (stacked || !hasFields) ? closeButton : null}
+              {open && onAnswer && !editing && !handed && (canHand || onSnooze) ? moreButton : null}
+              {open && onAnswer && !handed ? closeButton : null}
             </div>
           ) : null}
         </div>
@@ -3756,7 +3792,7 @@ function QuestionCard({
           </p>
         ) : null}
         {hint && card.state !== "closed" ? (
-          <MdBody className="choice-hint md" text={hint} agents={NO_AGENTS} />
+          <ClampedHint text={hint} />
         ) : null}
         {(q.images || []).length && card.state !== "closed" ? (
           <ChoiceImages images={q.images || []} pending={pending} onOpen={(i) => openShots(qi, i)} />
@@ -3781,7 +3817,7 @@ function QuestionCard({
               multi={!!q.multi}
               disabled={!onAnswer}
               label={header}
-              onToggle={(id) => toggle(qi, id, !!q.multi)}
+              onToggle={(id) => choose(qi, id, !!q.multi)}
             />
           </div>
         ) : showList ? (
@@ -3794,7 +3830,7 @@ function QuestionCard({
                 cell={cmp.cell}
                 selected={selected}
                 disabled={!open || !onAnswer}
-                onToggle={(id) => toggle(qi, id, !!q.multi)}
+                onToggle={(id) => choose(qi, id, !!q.multi)}
               />
             </div>
           ) : null}
@@ -3812,7 +3848,7 @@ function QuestionCard({
                   className={"choice-option" + (thumbs ? " has-thumb" : "") + (on ? " is-on" : "")}
                   style={cascade === qi ? ({ "--pop-i": oi } as CSSProperties) : undefined}
                   disabled={!open || !onAnswer}
-                  onClick={() => toggle(qi, o.id, !!q.multi)}
+                  onClick={() => choose(qi, o.id, !!q.multi)}
                 >
                   {thumbs ? (
                     <ChoiceThumb
@@ -3845,7 +3881,7 @@ function QuestionCard({
                 </button>
               );
             })}
-            {(open && free < 0) || other.trim() ? (
+            {!open && other.trim() ? (
               // A div, not a label. The line is a contenteditable, so a label
               // would take the + button as its control and open the file
               // picker on any click in the row.
@@ -3881,6 +3917,41 @@ function QuestionCard({
               </div>
             ) : null}
           </div>
+          {open && free < 0 ? (
+            // A div, not a label: the line is a contenteditable (see above).
+            <div
+              className={"choice-direct" + (otherOn ? " is-on" : "")}
+              onClick={(e) => {
+                focusField(e.currentTarget, e.target);
+                if (other.trim() && !otherOn) chooseOther(qi);
+              }}
+            >
+              <MentionField
+                className="choice-other-input"
+                value={other}
+                placeholder={t("thread.choiceOther")}
+                disabled={!onAnswer}
+                agents={agents}
+                skip={asker}
+                onChange={(next) => setOther(qi, next)}
+                onEnter={enter}
+              />
+              {fileOk ? attachButton(qi) : null}
+              <button
+                type="button"
+                className="choice-direct-send"
+                title={t(stacked ? "thread.choiceNext" : "thread.choiceSubmit")}
+                aria-label={t(stacked ? "thread.choiceNext" : "thread.choiceSubmit")}
+                disabled={!onAnswer || !other.trim()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  enter();
+                }}
+              >
+                <ArrowUp size={14} />
+              </button>
+            </div>
+          ) : null}
           </>
         ) : picked.length || otherOn ? (
           <div className="choice-picked">
@@ -4084,7 +4155,7 @@ function QuestionCard({
 
   // How much is still to be filled, beside the send button that waits on it.
   const leftNote = left ? (
-    <span className={"choice-left" + (tried ? " is-bad" : "")}>{t("thread.choiceLeft", { n: left })}</span>
+    <small className={"choice-left" + (tried ? " is-bad" : "")}>{t("thread.choiceLeft", { n: left })}</small>
   ) : null;
 
   if (snoozed && onSnooze) {
@@ -4257,7 +4328,6 @@ function QuestionCard({
               </div>
               {onSummary ? (
                 <>
-                  {leftNote}
                   <button
                     type="button"
                     className="choice-submit"
@@ -4265,6 +4335,7 @@ function QuestionCard({
                     onClick={submit}
                   >
                     {t(editing ? "thread.choiceResend" : "thread.choiceSubmit")}
+                    {leftNote}
                   </button>
                 </>
               ) : (
@@ -4284,6 +4355,7 @@ function QuestionCard({
       </div>
       {closeDialog}
       {emptyDialog}
+      {moreMenu}
       {snoozeMenu}
       </>
     );
@@ -4351,9 +4423,8 @@ function QuestionCard({
       {status}
       {byLine}
       {keysHint}
-      {open && onAnswer && !handed ? (
+      {open && onAnswer && !handed && !instant ? (
         <div className={"choice-foot" + (hasFields ? " is-form" : "")}>
-          {hasFields ? null : leftNote}
           <button
             type="button"
             className="choice-submit"
@@ -4361,17 +4432,8 @@ function QuestionCard({
             onClick={submit}
           >
             {t(editing ? "thread.choiceResend" : hasFields ? "thread.choiceContinue" : "thread.choiceSubmit")}
+            {leftNote}
           </button>
-          {hasFields && !editing ? (
-            <button
-              type="button"
-              className="choice-dismiss"
-              onClick={() => setAskClose(true)}
-            >
-              {t("thread.choiceDismiss")}
-            </button>
-          ) : null}
-          {hasFields ? leftNote : null}
         </div>
       ) : null}
       </div>
@@ -4380,6 +4442,7 @@ function QuestionCard({
     </div>
     {closeDialog}
     {emptyDialog}
+    {moreMenu}
     {snoozeMenu}
     </>
   );
