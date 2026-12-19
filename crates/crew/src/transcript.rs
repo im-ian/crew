@@ -2122,7 +2122,9 @@ pub fn track_subagent(agent: &str, change: &SubChange) {
     let mut changed = None;
     store::with_loaded(agent, |chat| {
         let started_here = chat.tool_ids.get(id).cloned();
-        if let Some(row) = chat.messages.iter_mut().rev().find(|m| {
+        // Only that row is saved again: `iter_mut` would count every row as
+        // changed and write the whole file on each subagent event.
+        if let Some(row) = chat.messages.rfind_mut(|m| {
             m.sub.as_ref().is_some_and(|s| s.id == id)
                 || (m.kind == Some(MessageKind::Sent) && started_here.as_deref() == Some(m.id.as_str()))
         }) {
@@ -9004,6 +9006,28 @@ mod tests {
         assert_eq!(rows[1].sub.as_ref().map(|s| s.state), Some(SubState::Stopped));
         assert_eq!(rows[0].sub.as_ref().map(|s| s.state), Some(SubState::Done));
         drop_agent(&agent);
+    }
+
+    /// A subagent's start and end change only its row: the save writes from
+    /// there, and the file is not written whole on each event.
+    #[test]
+    fn a_subagent_event_saves_only_its_row() {
+        use crate::protocol::SubState;
+        crate::paths::testing::with_home("sub-tail", || {
+            let (agent, _) = resting_chat("subtail", 20);
+            begin_turn(&agent);
+            push_subagent(&agent, "t1", "to:sub:t1:Explore", "find it");
+            flush();
+            let file = inode(&agent);
+            track_subagent(&agent, &SubChange::Start { id: "t1".into(), kind: "Explore".into(), what: "Find it".into() });
+            flush();
+            track_subagent(&agent, &SubChange::End { id: "t1".into(), state: SubState::Done, report: Some("It is here.".into()) });
+            flush();
+            assert_eq!(inode(&agent), file, "a subagent event wrote the file whole");
+            saved_matches(&agent);
+            end_subagents(&agent);
+            drop_agent(&agent);
+        });
     }
 
     /// A failed one is on the list too, and the next turn drops what ended.
