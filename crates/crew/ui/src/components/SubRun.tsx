@@ -1,0 +1,47 @@
+import { useState } from "react";
+import { useT } from "../LocaleContext";
+import { Bot, LoaderCircle } from "../icons";
+import { runningIds, subEntries } from "../subView";
+import type { AgentInfo, ChatMessage } from "../types";
+import { SubList, useNowTick } from "./SubList";
+
+/**
+ * The thread's one line for the subagents a bot started: "3에게 나눠
+ * 맡겼어요" with the bot mark. It opens to the list and the reports, and
+ * stays after the work ended, since the header's badge goes then.
+ */
+export function SubRun({
+  items,
+  agent,
+  highlightId,
+}: {
+  items: readonly ChatMessage[];
+  agent: AgentInfo | null;
+  highlightId?: string | null;
+}) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const subs = subEntries(items, runningIds(agent));
+  const running = subs.some((s) => s.state === "running");
+  const now = useNowTick(running && open);
+  const hit = items.some((m) => m.id === highlightId);
+  const shown = open || hit;
+  if (!subs.length) return null;
+  return (
+    <div className={"sub-run" + (hit ? " flash" : "")} data-msg-id={items[0].id}>
+      <button
+        type="button"
+        className="sub-run-head"
+        aria-expanded={shown}
+        aria-label={t("sub.handedToTitle", { n: subs.length })}
+        title={t("sub.openList")}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <Bot size={14} strokeWidth={2} aria-hidden />
+        <span>{t("sub.handedTo", { n: subs.length })}</span>
+        {running ? <LoaderCircle className="sub-run-ring spin" size={13} strokeWidth={2.4} aria-hidden /> : null}
+      </button>
+      {shown ? <SubList subs={subs} now={now} /> : null}
+    </div>
+  );
+}

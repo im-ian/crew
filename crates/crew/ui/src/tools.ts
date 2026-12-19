@@ -1,4 +1,5 @@
 import { noteRef } from "./peek";
+import { isSubNote } from "./subView";
 import type { AgentInfo, ChatMessage } from "./types";
 
 const SHOW_KEY = "crew.tools";
@@ -24,6 +25,8 @@ export type ThreadRow =
   | { kind: "msg"; msg: ChatMessage }
   | { kind: "tools"; msgs: ChatMessage[] }
   | { kind: "notes"; peerId: string; msgs: ChatMessage[] }
+  /** What the bot's CLI handed to its own subagents, one line. */
+  | { kind: "subs"; msgs: ChatMessage[] }
   /** Files a bot showed one after another, as one card. */
   | { kind: "files"; msgs: ChatMessage[] };
 
@@ -62,6 +65,13 @@ export function threadRows(
       const run = rows[j];
       if (run?.kind === "files") run.msgs.push(msg);
       else rows.push({ kind: "files", msgs: [msg] });
+      continue;
+    }
+    // The bot's own subagents are no one it talks with: they have a line of
+    // their own, and the teammates it talked with another.
+    if (isSubNote(msg)) {
+      if (last?.kind === "subs") last.msgs.push(msg);
+      else rows.push({ kind: "subs", msgs: [msg] });
       continue;
     }
     const peer = runPeer(msg, agents);
@@ -148,7 +158,7 @@ export function dividerCandidates(
 ): { id: string; ts: number; mine: boolean }[] {
   const out: { id: string; ts: number; mine: boolean }[] = [];
   for (const row of rows) {
-    if (row.kind === "notes") {
+    if (row.kind === "notes" || row.kind === "subs") {
       for (const m of row.msgs) out.push({ id: m.id, ts: m.ts || 0, mine: false });
       continue;
     }

@@ -216,6 +216,8 @@ export type AgentInfo = {
   remote_online?: boolean;
   /** It answered, and its CLI is up only for this background work, such as a CI watch. */
   watch?: Watch[];
+  /** Its CLI's subagents: those running, and those that ended since its last turn began. */
+  subagents?: SubAgent[];
   /** The folder its CLI runs in: its own worktree when worktrees are on. Paths it writes are read from here. */
   work_dir?: string | null;
   /**
@@ -709,6 +711,27 @@ export type ChatMessage = {
   mention?: boolean;
   /** A question card's answer, sent on as the user's line. While it waits it sits in the queue. Once it has gone, the thread keeps a short line, since the card shows the answer. */
   answer?: boolean;
+  /** On the row that hands a subagent its work: how that subagent stood and went. */
+  sub?: SubAgent | null;
+};
+
+export type SubState = "running" | "done" | "failed" | "stopped";
+
+/** One subagent the bot's CLI started (Claude's Agent tool, grok's spawn_subagent). Not a roster bot. */
+export type SubAgent = {
+  /** The call that started it. */
+  id: string;
+  /** Its type, such as `Explore`. */
+  kind: string;
+  /** What it was asked to do, in the call's short description. May be empty. */
+  what?: string;
+  state: SubState;
+  /** Started, in ms since the epoch. */
+  since: number;
+  /** Ended, in ms since the epoch. */
+  until?: number | null;
+  /** What it handed back. */
+  report?: string | null;
 };
 
 export type PendingAvatar = {

@@ -263,6 +263,34 @@ if (shot === "archive") {
   );
 }
 
+// `?shot=subs`: 구현 started three subagents (one done, one working, one
+// failed) and left a CI watch in the background. The header's badge opens
+// the list (`&open=1`); the thread keeps one line for them.
+if (shot === "subs") {
+  const impl = agents.find((a) => a.id === "impl");
+  const sub = (id: string, kind: string, what: string, state: "running" | "done" | "failed", since: number, until: number | null, report: string | null) =>
+    ({ id, kind, what, state, since, until, report });
+  const list = [
+    sub("t1", "Explore", "Sidebar.tsx에서 접기 상태를 저장하는 곳을 찾아요", "done", now - 4 * MIN - 12_000, now - 4 * MIN, "접기 상태는 `rail.ts`의 `saveRail`이 localStorage에 저장해요. 읽는 곳은 `Sidebar.tsx` 41줄이에요."),
+    sub("t2", "general-purpose", "접힌 레일 폭과 → 키 펼치기 테스트를 써요", "running", now - 2 * MIN, null, null),
+    sub("t3", "code-reviewer", "포커스 이동이 접근성 규칙에 맞는지 봐요", "failed", now - 3 * MIN - 41_000, now - 3 * MIN, null),
+  ];
+  if (impl) {
+    impl.status = "working";
+    impl.subagents = list;
+    impl.watch = [{ what: "gh pr checks 712 --watch", since: now - 2 * MIN }];
+  }
+  thread.impl = [
+    { id: "s1", role: "user", from: "user", ts: at(6), text: "접기 기능을 마무리하고 CI까지 지켜봐 줘." },
+    { id: "s2", role: "assistant", from: "impl", ts: at(5), text: "세 군데로 나눠서 볼게요." },
+    ...list.flatMap((l): ChatMessage[] => [
+      { id: `${l.id}-a`, role: "system", from: `to:sub:${l.id}:${l.kind}`, kind: "sent", ts: l.since, text: l.what ?? "", sub: l },
+      ...(l.report ? [{ id: `${l.id}-b`, role: "system", from: `sub:${l.id}:${l.kind}`, kind: "received", ts: l.until ?? l.since, text: l.report } as ChatMessage] : []),
+    ]),
+    { id: "s9", role: "assistant", from: "impl", ts: at(1), text: "하나는 끝났고, 둘은 아직 돌아요. 실패한 리뷰는 다시 돌릴게요." },
+  ];
+}
+
 // `?shot=task`: a working bot's current tell, on the rail, in the lead's
 // member list, and under @. The open chat leads the group, so the people
 // button is there.
@@ -464,6 +492,11 @@ when(
   () => document.querySelector<HTMLElement>(".composer, textarea"),
   () => {
     if (shot === "window") when(() => document.querySelector<HTMLElement>(".note-run-head"), (el) => el.click());
+    if (shot === "subs") {
+      // `&open=1`: the header's list. `&open=2`: the thread's line, opened.
+      if (params.get("open") === "1") when(() => document.querySelector<HTMLElement>(".head-sub"), (el) => el.click());
+      if (params.get("open") === "2") when(() => document.querySelector<HTMLElement>(".sub-run-head"), (el) => el.click());
+    }
     if (shot === "type" && params.get("page") === "settings") {
       key(",");
       when(() => document.querySelector<HTMLElement>('[data-section="display"]'), (el) => el.click());

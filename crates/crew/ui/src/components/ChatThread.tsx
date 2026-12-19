@@ -149,6 +149,7 @@ import { api } from "../api";
 import { isWeb, openInTab } from "../web";
 import { useStepHeight } from "../choiceHeight";
 import { WhoButton, WhoLabel } from "./WhoButton";
+import { SubRun } from "./SubRun";
 import { STICK_PX, rebuiltTop, stickMove, type StickMove } from "../stick";
 
 /** How near the top of the loaded rows a scroll asks for older ones. */
@@ -371,7 +372,7 @@ function ChatThreadView({
   const all = useMemo(() => threadRows(visible, faces), [visible, faces]);
   // A bot that has only talked with other bots has no conversation here: the
   // thread stays empty, and its side chat opens beside it (`sideOnlyPeer`).
-  const direct = all.some((row) => row.kind === "msg" || row.kind === "files");
+  const direct = all.some((row) => row.kind === "msg" || row.kind === "files" || row.kind === "subs");
   const rows = direct ? all : NO_ROWS;
   // Work another bot asked for runs in the exchange with it; its run in the
   // thread says so, with the newest line, on the last run with that bot.
@@ -827,6 +828,8 @@ function ChatThreadView({
       node = <ToolGroup items={row.msgs} highlightId={highlightId} />;
     } else if (row.kind === "files") {
       node = <FileGroup msgs={row.msgs} flashId={highlightId} />;
+    } else if (row.kind === "subs") {
+      node = <SubRun items={row.msgs} agent={currentAgent ?? null} highlightId={highlightId} />;
     } else if (row.kind === "notes") {
       node = (
         <NoteGroup
@@ -4675,7 +4678,7 @@ export function sideOnlyPeer(
   selfId: string | null = null,
 ): string | null {
   const rows = threadRows(visibleMessages(messages, false, selfId), agents);
-  if (rows.some((row) => row.kind === "msg" || row.kind === "files")) return null;
+  if (rows.some((row) => row.kind === "msg" || row.kind === "files" || row.kind === "subs")) return null;
   let peer: string | null = null;
   for (const row of rows) {
     if (row.kind !== "notes") continue;
