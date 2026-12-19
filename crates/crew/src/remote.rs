@@ -21,7 +21,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use crate::config::{AgentConfig, AvatarShape};
-use crate::paths;
+use crate::paths::{self, Canonical};
 use crate::protocol::{AgentInfo, AgentStatus, AskQuestion, Event, Request};
 use crate::targeting::TurnOrigin;
 
@@ -1062,14 +1062,15 @@ fn attachments(text: &str) -> Vec<Value> {
                 '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '<' | '>' | ','
             )
         });
-        if !token.starts_with('/') || !seen.insert(token.to_string()) {
+        // An absolute path: `/…` on a Mac, `C:\…` on Windows.
+        if !Path::new(token).is_absolute() || !seen.insert(token.to_string()) {
             continue;
         }
         let path = Path::new(token);
-        let Ok(real) = path.canonicalize() else {
+        let Ok(real) = path.canon() else {
             continue;
         };
-        let Ok(base) = uploads.canonicalize() else {
+        let Ok(base) = uploads.canon() else {
             continue;
         };
         if !real.starts_with(&base) {
@@ -2862,6 +2863,22 @@ pub async fn handle(req: &Request) -> Option<Vec<Event>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file a bot names by its full path is attached when it is one of
+    /// Crew's uploads: `/…` on a Mac, `C:\…` on Windows.
+    #[test]
+    fn an_upload_named_by_its_full_path_is_attached() {
+        crate::paths::testing::with_home("attach-abs", || {
+            let uploads = paths::home_dir().join("uploads");
+            fs::create_dir_all(&uploads).unwrap();
+            let kept = uploads.join("shot.png");
+            fs::write(&kept, b"x").unwrap();
+            let outside = paths::home_dir().join("notes.txt");
+            fs::write(&outside, b"x").unwrap();
+            assert_eq!(attachments(&format!("see {}", kept.display())).len(), 1);
+            assert!(attachments(&format!("see {}", outside.display())).is_empty());
+        });
+    }
 
     #[test]
     fn a_remote_link_logs_only_when_the_failure_changes() {
