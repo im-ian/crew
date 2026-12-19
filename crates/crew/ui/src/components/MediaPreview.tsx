@@ -11,6 +11,7 @@ import {
 import { createPortal } from "react-dom";
 import { api } from "../api";
 import { canWriteClipboardImage, writeClipboardImage, type ClipboardPicture } from "../clipboard";
+import { holdBack } from "../backClose";
 import { imageStep } from "../imageAlbum";
 import {
   clampView,
@@ -21,12 +22,17 @@ import {
   gesturePoint,
   isDoubleTap,
   pinchView,
+  PULL_CLOSE_PX,
+  pullKind,
+  rubberView,
+  TAP_SLOP_PX,
   type PinchPair,
   type Tap,
   wheelFactor,
   zoomAt,
   zoomKey,
   ZOOM_STEP,
+  DOUBLE_TAP_MS,
   type ZoomView,
 } from "../imageZoom";
 import { fileName, type MediaKind } from "../markdown";
@@ -54,6 +60,7 @@ import {
   ChevronRight,
   Copy,
   Download,
+  Ellipsis,
   ExternalLink,
   RotateCcw,
   RotateCw,
@@ -344,7 +351,17 @@ export function MediaPreview({
   const close = useRef(onClose);
   close.current = onClose;
   useEffect(() => onPreviewClose(() => close.current()), []);
-  const zoom = useImageZoom(shot?.kind === "image" ? shot.src : null, stageRef, imgRef, turnedRef, glanceRef);
+  // One tap on the picture hides or shows the tools and the name; a pull down on a fitted one closes.
+  const [bare, setBare] = useState(false);
+  const [more, setMore] = useState(false);
+  const gestureRef = useRef<{ tap: () => void; dismiss: () => void }>({ tap: () => {}, dismiss: () => {} });
+  gestureRef.current = { tap: () => setBare((b) => !b), dismiss: () => close.current() };
+  const zoom = useImageZoom(shot?.kind === "image" ? shot.src : null, stageRef, imgRef, turnedRef, glanceRef, gestureRef);
+  // The phone's Back button closes the picture instead of leaving the chat.
+  useEffect(() => (isWeb() ? holdBack(() => close.current()) : undefined), []);
+  useEffect(() => {
+    setMore(false);
+  }, [shot?.src]);
   useEffect(() => {
     closeRef.current?.focus();
   }, []);
@@ -604,6 +621,7 @@ export function MediaPreview({
         (zoom.space ? " is-space" : "") +
         (zoom.view.scale > MIN_SCALE ? " is-zoomed" : "") +
         (drawing ? " is-selecting" : "") +
+        (bare ? " is-bare" : "") +
         (reply ? "" : " no-reply")
       }
       role="dialog"
@@ -626,6 +644,7 @@ export function MediaPreview({
           <>
             <button
               type="button"
+              className="bar-wide"
               aria-label={t("image.rotateLeft")}
               title={t("image.rotateLeft")}
               onClick={() => rotate(-1)}
@@ -634,6 +653,7 @@ export function MediaPreview({
             </button>
             <button
               type="button"
+              className="bar-wide"
               aria-label={t("image.rotateRight")}
               title={t("image.rotateRight")}
               onClick={() => rotate(1)}
@@ -642,6 +662,7 @@ export function MediaPreview({
             </button>
             <button
               type="button"
+              className="bar-wide"
               aria-label={t("image.zoomFit")}
               title={t("image.zoomFit") + " (0)"}
               disabled={fitted}
@@ -680,7 +701,7 @@ export function MediaPreview({
         {shot.path && isCrewUpload(shot.path) ? (
           <button
             type="button"
-            className={locked ? "is-on" : undefined}
+            className={"bar-wide" + (locked ? " is-on" : "")}
             aria-pressed={locked}
             aria-label={t(locked ? "fileMenu.unlock" : "fileMenu.lock")}
             title={t(locked ? "fileMenu.unlock" : "fileMenu.lock")}
@@ -701,12 +722,58 @@ export function MediaPreview({
         {canOpenOut(shot) ? (
           <button
             type="button"
+            className="bar-wide"
             aria-label={t("image.openOut")}
             title={t("image.openOut")}
             onClick={() => openOut(shot)}
           >
             <ExternalLink size={16} />
           </button>
+        ) : null}
+        {shot.kind === "image" ? (
+          // A phone's bar is too narrow for every tool: the rest wait behind this.
+          <button
+            type="button"
+            className={"bar-more" + (more ? " is-on" : "")}
+            aria-haspopup="menu"
+            aria-expanded={more}
+            aria-label={t("image.more")}
+            title={t("image.more")}
+            onClick={() => setMore((on) => !on)}
+          >
+            <Ellipsis size={16} />
+          </button>
+        ) : null}
+        {more && shot.kind === "image" ? (
+          <div className="img-preview-more" role="menu">
+            <button type="button" role="menuitem" onClick={() => { rotate(-1); setMore(false); }}>
+              <RotateCcw size={16} />
+              {t("image.rotateLeft")}
+            </button>
+            <button type="button" role="menuitem" onClick={() => { rotate(1); setMore(false); }}>
+              <RotateCw size={16} />
+              {t("image.rotateRight")}
+            </button>
+            {shot.path && isCrewUpload(shot.path) ? (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMore(false);
+                  void setFileLock(shot.path!, !locked).catch(() => {});
+                }}
+              >
+                {locked ? <Lock size={16} /> : <LockOpen size={16} />}
+                {t(locked ? "fileMenu.unlock" : "fileMenu.lock")}
+              </button>
+            ) : null}
+            {canOpenOut(shot) ? (
+              <button type="button" role="menuitem" onClick={() => { openOut(shot); setMore(false); }}>
+                <ExternalLink size={16} />
+                {t("image.openOut")}
+              </button>
+            ) : null}
+          </div>
         ) : null}
         <CloseButton
           ref={closeRef}
@@ -878,6 +945,7 @@ function useImageZoom(
   imgRef: RefObject<HTMLImageElement | null>,
   turnedRef: RefObject<boolean>,
   glanceRef: RefObject<((e: WheelEvent) => boolean) | null>,
+  gestureRef: RefObject<{ tap: () => void; dismiss: () => void }>,
 ) {
   const [view, setView] = useState<ZoomView>(FIT);
   // A pinch or a drag follows the hand; a press of a button eases.
@@ -1071,10 +1139,31 @@ function useImageZoom(
     // A tap with one finger that did not travel, for the double tap: iOS sends no dblclick.
     let down: { x: number; y: number; moved: boolean } | null = null;
     let lastTap: Tap | null = null;
+    let tapTimer = 0;
+    // One finger on a zoomed picture carries it; on a fitted one, a pull down closes it.
+    let hand: { x: number; y: number; from: ZoomView; kind: "pan" | "pull" | "side" | null } | null = null;
+    // The tools and buttons keep their own presses.
+    const OWN = "button, a, input, textarea, .img-preview-ask, .img-preview-more, .img-preview-edge";
+    const setPull = (px: number) => {
+      stage.style.setProperty("--pull", `${px}px`);
+      stage.style.setProperty("--pull-fade", String(Math.min(1, px / (PULL_CLOSE_PX * 2))));
+    };
+    const endPull = () => {
+      stage.classList.remove("is-pulling");
+      stage.style.removeProperty("--pull");
+      stage.style.removeProperty("--pull-fade");
+    };
+    const beginHand = (t0: Touch, target: EventTarget | null) => {
+      const own = target instanceof Element && target.closest(OWN);
+      hand = own ? null : { x: t0.clientX, y: t0.clientY, from: viewRef.current, kind: null };
+      if (hand && viewRef.current.scale > MIN_SCALE) hand.kind = "pan";
+    };
     const onTouchStart = (e: TouchEvent) => {
       if (fingers === 0 && e.touches.length === 1) pinched.current = false;
       fingers = e.touches.length;
       down = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY, moved: false } : null;
+      if (e.touches.length === 1) beginHand(e.touches[0], e.target);
+      else hand = null;
       if (e.touches.length < 2) return;
       e.preventDefault();
       pinched.current = true;
@@ -1085,7 +1174,29 @@ function useImageZoom(
     const onTouchMove = (e: TouchEvent) => {
       if (down && e.touches.length === 1) {
         const t0 = e.touches[0];
-        if (Math.hypot(t0.clientX - down.x, t0.clientY - down.y) > 10) down.moved = true;
+        if (Math.hypot(t0.clientX - down.x, t0.clientY - down.y) > TAP_SLOP_PX) down.moved = true;
+      }
+      if (e.touches.length === 1 && hand) {
+        const t0 = e.touches[0];
+        const dx = t0.clientX - hand.x;
+        const dy = t0.clientY - hand.y;
+        if (hand.kind === "pan") {
+          const s = sizes();
+          if (s) {
+            e.preventDefault();
+            setLive(true);
+            setView(rubberView({ ...hand.from, x: hand.from.x + dx, y: hand.from.y + dy }, s.picture, s.room));
+          }
+          return;
+        }
+        // A fitted picture: down is a pull to close, a sideways stroke is paging (the stage's pointer code).
+        if (hand.kind === null && !stage.classList.contains("is-selecting")) hand.kind = pullKind(dx, dy);
+        if (hand.kind === "pull") {
+          e.preventDefault();
+          stage.classList.add("is-pulling");
+          setPull(Math.max(0, dy));
+        }
+        return;
       }
       if (e.touches.length < 2) return;
       e.preventDefault();
@@ -1100,6 +1211,25 @@ function useImageZoom(
       fingers = e.touches.length;
       const tapped = down;
       down = null;
+      const was = hand;
+      hand = null;
+      if (was?.kind === "pull") {
+        const pulled = (e.changedTouches[0]?.clientY ?? was.y) - was.y;
+        endPull();
+        if (e.type === "touchend" && pulled >= PULL_CLOSE_PX) gestureRef.current?.dismiss();
+        return;
+      }
+      if (was?.kind === "pan") {
+        // Let go past an edge and the picture eases back inside it.
+        const s = sizes();
+        setLive(false);
+        if (s) setView((v) => clampView(v, s.picture, s.room));
+      }
+      // A finger left after a pinch carries on as a hand from where the picture is.
+      if (e.touches.length === 1 && pinched.current && e.touches[0]) {
+        const rest = e.touches[0];
+        hand = { x: rest.clientX, y: rest.clientY, from: viewRef.current, kind: viewRef.current.scale > MIN_SCALE ? "pan" : "side" };
+      }
       const lifted = e.changedTouches[0];
       if (
         tapped &&
@@ -1114,6 +1244,7 @@ function useImageZoom(
         const tap = { t: e.timeStamp, x: lifted.clientX, y: lifted.clientY };
         if (isDoubleTap(lastTap, tap)) {
           lastTap = null;
+          window.clearTimeout(tapTimer);
           // The second tap is this gesture: no click or dblclick of its own after it.
           if (e.cancelable) e.preventDefault();
           setLive(false);
@@ -1122,6 +1253,9 @@ function useImageZoom(
           return;
         }
         lastTap = tap;
+        // Not a double tap once the window for a second one has passed: a single tap.
+        window.clearTimeout(tapTimer);
+        tapTimer = window.setTimeout(() => gestureRef.current?.tap(), DOUBLE_TAP_MS);
       } else if (e.touches.length > 0 || pinched.current) {
         lastTap = null;
       }
@@ -1173,6 +1307,8 @@ function useImageZoom(
     stage.addEventListener("gestureend", onGestureEnd);
     return () => {
       window.clearTimeout(settle);
+      window.clearTimeout(tapTimer);
+      endPull();
       window.removeEventListener("resize", onResize);
       stage.removeEventListener("wheel", onWheel);
       stage.removeEventListener("pointermove", onPointerMove);
@@ -1184,7 +1320,7 @@ function useImageZoom(
       stage.removeEventListener("gesturechange", onGestureChange);
       stage.removeEventListener("gestureend", onGestureEnd);
     };
-  }, [stageRef, src, sizes, zoomBy, zoomTo, pointAt, glanceRef]);
+  }, [stageRef, src, sizes, zoomBy, zoomTo, pointAt, glanceRef, gestureRef]);
 
   /**
    * A drag on the zoomed picture, or anywhere with Space held, moves it.
@@ -1194,6 +1330,8 @@ function useImageZoom(
     (e: ReactPointerEvent<HTMLElement>) => {
       dragged.current = false;
       if (e.button !== 0 || viewRef.current.scale <= MIN_SCALE) return;
+      // A finger's drag is the touch handlers' (with the give past an edge).
+      if (e.pointerType === "touch") return;
       const target = e.target as HTMLElement;
       if (target.closest("button")) return;
       if (!spaceRef.current && target !== imgRef.current) return;

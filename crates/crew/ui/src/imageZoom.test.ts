@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isDoubleTap, pinchOpens, clampView, FIT, gesturePoint, MAX_SCALE, pinchView, turnedSize, wheelFactor, zoomAt, zoomKey } from "./imageZoom";
+import { isDoubleTap, pinchOpens, clampView, FIT, gesturePoint, MAX_SCALE, pinchView, pullKind, rubberView, turnedSize, wheelFactor, zoomAt, zoomKey } from "./imageZoom";
 
 const picture = { width: 400, height: 300 };
 const room = { width: 1000, height: 800 };
@@ -120,5 +120,31 @@ describe("pinchOpens", () => {
     expect(pinchOpens(100, 60)).toBe(false);
     expect(pinchOpens(0, 120)).toBe(false);
     expect(pinchOpens(100, NaN)).toBe(false);
+  });
+});
+
+describe("rubberView", () => {
+  const picture = { width: 400, height: 300 };
+  const room = { width: 400, height: 600 };
+  it("follows the finger inside the limits", () => {
+    expect(rubberView({ scale: 2, x: 100, y: 0 }, picture, room)).toEqual({ scale: 2, x: 100, y: 0 });
+  });
+  it("damps a pull past the edge and clamp lets it back", () => {
+    const pulled = rubberView({ scale: 2, x: 300, y: 0 }, picture, room);
+    expect(pulled.x).toBeGreaterThan(200);
+    expect(pulled.x).toBeLessThan(300);
+    expect(clampView(pulled, picture, room).x).toBe(200);
+  });
+  it("leaves a fitted picture where it is", () => {
+    expect(rubberView({ scale: 1, x: 50, y: 50 }, picture, room)).toEqual(FIT);
+  });
+});
+
+describe("pullKind", () => {
+  it("is nothing until the finger has moved", () => expect(pullKind(3, 4)).toBeNull());
+  it("reads a downward drag as a pull and a sideways one as a swipe", () => {
+    expect(pullKind(2, 40)).toBe("pull");
+    expect(pullKind(40, 5)).toBe("side");
+    expect(pullKind(0, -40)).toBe("side");
   });
 });
