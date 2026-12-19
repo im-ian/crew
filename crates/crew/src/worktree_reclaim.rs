@@ -165,10 +165,16 @@ impl Running {
 }
 
 /// `busy` is the bots in a turn or waiting on background work; `known` is
-/// every bot there is, or `None` when that list could not be read.
-pub fn sweep(busy: &HashSet<String>, known: Option<&HashSet<String>>) -> Vec<RemovedCache> {
+/// every bot there is, or `None` when that list could not be read. `exists`
+/// says whether a bot (its folder name) is one there is now: `known` was read
+/// before this sweep, and a bot made since must not lose its worktree.
+pub fn sweep(
+    busy: &HashSet<String>,
+    known: Option<&HashSet<String>>,
+    exists: &dyn Fn(&str) -> bool,
+) -> Vec<RemovedCache> {
     let mut running = None;
-    sweep_at(busy, known, SystemTime::now(), &mut |dir| match running
+    sweep_at(busy, known, exists, SystemTime::now(), &mut |dir| match running
         .get_or_insert_with(Running::now)
     {
         Some(running) => running.inside(dir),
@@ -179,6 +185,7 @@ pub fn sweep(busy: &HashSet<String>, known: Option<&HashSet<String>>) -> Vec<Rem
 fn sweep_at(
     busy: &HashSet<String>,
     known: Option<&HashSet<String>>,
+    exists: &dyn Fn(&str) -> bool,
     now: SystemTime,
     in_use: &mut dyn FnMut(&Path) -> bool,
 ) -> Vec<RemovedCache> {
@@ -208,7 +215,7 @@ fn sweep_at(
                 continue;
             }
             let deleted = known.as_ref().is_some_and(|known| !known.contains(&bot));
-            reclaim(&root, &key, &bot, deleted, now, in_use, &mut removed);
+            reclaim(&root, &key, &bot, deleted, exists, now, in_use, &mut removed);
         }
     }
     removed
@@ -219,6 +226,7 @@ fn reclaim(
     key: &str,
     bot: &str,
     deleted: bool,
+    exists: &dyn Fn(&str) -> bool,
     now: SystemTime,
     in_use: &mut dyn FnMut(&Path) -> bool,
     removed: &mut Vec<RemovedCache>,
@@ -241,6 +249,9 @@ fn reclaim(
     {
         // A turn takes this lock to open its worktree, and marks it used.
         let _guard = worktree::prepare_lock();
+        // Read again now that no turn opens its worktree: the list the sweep
+        // began with is old, and a bot made since is not deleted.
+        let deleted = deleted && !exists(bot);
         let idle = idle();
         if !deleted && idle < IDLE_FOLDERS {
             return;
@@ -542,6 +553,7 @@ mod tests {
         sweep_at(
             &ids(busy),
             Some(&ids(known)),
+            &|_| false,
             SystemTime::now() + Duration::from_secs(secs),
             &mut |_| false,
         )
@@ -577,6 +589,7 @@ mod tests {
             let removed = sweep_at(
                 &ids(&[]),
                 None,
+                &|_| false,
                 SystemTime::now() + Duration::from_secs(8 * DAY),
                 &mut |path| path == modules || path == dir,
             );
@@ -653,6 +666,26 @@ mod tests {
             mark_used(&live);
             after(60, &[], &["live"]);
             assert!(live.join("node_modules").exists());
+        });
+    }
+
+    #[cfg_attr(windows, ignore = "windows port: mtime helper opens append-only")]
+    #[test]
+    fn a_bot_made_after_the_list_was_read_keeps_its_worktree() {
+        paths::testing::with_home("reclaim-new-bot", || {
+            let repo = repo();
+            let fresh = tree(&repo, "fresh");
+            let gone = tree(&repo, "gone");
+            // The list the sweep began with has neither; one has been made since.
+            sweep_at(
+                &ids(&[]),
+                Some(&ids(&["other"])),
+                &|bot| bot == "fresh",
+                SystemTime::now(),
+                &mut |_| false,
+            );
+            assert!(fresh.join(".git").exists(), "its worktree was taken");
+            assert!(!gone.exists());
         });
     }
 

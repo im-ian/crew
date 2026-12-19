@@ -7285,7 +7285,16 @@ fn reap_build_caches() {
         .ok()
         .map(|config| config.agents.into_iter().map(|agent| agent.id).collect());
     let mut removed_all = crate::worktree::sweep_build_caches(&busy);
-    removed_all.extend(crate::worktree_reclaim::sweep(&busy, known.as_ref()));
+    // Asked again right before a worktree is deleted: a bot made since `known`
+    // was read is here, and a failed read says it is.
+    let exists = |dir: &str| {
+        let live = agents()
+            .lock()
+            .map_or(true, |map| map.keys().any(|id| paths::safe_agent_id(id) == dir));
+        live || crate::config::Config::load()
+            .map_or(true, |config| config.agents.iter().any(|a| paths::safe_agent_id(&a.id) == dir))
+    };
+    removed_all.extend(crate::worktree_reclaim::sweep(&busy, known.as_ref(), &exists));
     for removed in removed_all {
         eprintln!(
             "[crew] removed build cache {} ({})",
@@ -13003,7 +13012,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
         (asked * 6).max(Duration::from_secs(60))
     }
 
-    fn wait_idle(id: &str) {
+    pub(super) fn wait_idle(id: &str) {
         let deadline = Instant::now() + patience(Duration::from_secs(10));
         while agent_busy(id).unwrap_or(false) {
             assert!(Instant::now() < deadline, "{id} never finished its turn");

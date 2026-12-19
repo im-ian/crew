@@ -229,6 +229,26 @@ fn read() -> All {
         .unwrap_or_default()
 }
 
+/// The file as a change to it starts from. One that cannot be read is an
+/// error, not an empty file: the change would write it over, and every
+/// other bot's marks and lessons would go.
+fn read_for_write() -> Result<All, String> {
+    let raw = match fs::read_to_string(path()) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(All::new()),
+        Err(e) => return Err(format!("read feedback: {e}")),
+    };
+    if raw.trim().is_empty() {
+        return Ok(All::new());
+    }
+    serde_json::from_str(&raw).map_err(|e| {
+        format!(
+            "feedback.json cannot be read ({e}), so nothing was changed. Fix or remove {}.",
+            path().display()
+        )
+    })
+}
+
 fn write(all: &All) -> Result<(), String> {
     if all.is_empty() {
         return match fs::remove_file(path()) {
@@ -269,7 +289,7 @@ pub(crate) fn update<T>(
         return Err("feedback needs a bot".into());
     }
     let _g = locked()?;
-    let mut all = read();
+    let mut all = read_for_write()?;
     let mine = all.entry(agent.to_string()).or_default();
     let out = f(mine)?;
     if mine.is_empty() {
@@ -621,7 +641,7 @@ pub fn copy(src: &str, dst: &str, with_chat: bool) -> Result<(), String> {
 /// Forget a bot's feedback, as when the bot is removed.
 pub fn clear(agent: &str) -> Result<(), String> {
     let _g = locked()?;
-    let mut all = read();
+    let mut all = read_for_write()?;
     if all.remove(agent).is_some() {
         write(&all)?;
     }
@@ -655,6 +675,21 @@ mod tests {
             assert!(rate("dev", "m1", None, "", "").unwrap().marks.is_empty());
             assert!(rate("dev", "m1", None, "", "").unwrap().marks.is_empty());
             assert_eq!(get("qa").marks.len(), 1);
+        });
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_written_over() {
+        with_home("feedback-broken", || {
+            rate("dev", "m1", Some(true), "", "").unwrap();
+            fs::write(path(), "{ not json").unwrap();
+            assert!(rate("qa", "m1", Some(true), "", "").is_err());
+            assert!(clear("dev").is_err());
+            assert_eq!(fs::read_to_string(path()).unwrap(), "{ not json", "the file was left as it was");
+            assert!(get("dev").marks.is_empty(), "a read still answers");
+            // Fixed (removed), it works again.
+            fs::remove_file(path()).unwrap();
+            assert!(rate("qa", "m1", Some(true), "", "").is_ok());
         });
     }
 

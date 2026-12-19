@@ -1178,10 +1178,8 @@ fn run() -> anyhow::Result<()> {
                 });
                 Some(cwd.or(group_folder).unwrap_or_else(|| config::default_add_cwd(&id)))
             };
-            if !live && (group.is_some() || sub) && session_agent_id().is_some() {
-                anyhow::bail!(
-                    "Crew is not running, so a bot cannot make bots now. Wait for Crew to start again, then run this again."
-                );
+            if !live {
+                bot_needs_crew(session_agent_id().is_some(), "make bots")?;
             }
             if let Some(ref cwd) = cwd {
                 paths::create_cwd(&paths::expand_tilde(cwd))?;
@@ -1315,6 +1313,9 @@ fn run() -> anyhow::Result<()> {
                     ev => client::print_event(ev),
                 }
             } else {
+                // A bot's own profile is its own to change; another's is the
+                // daemon's to check.
+                bot_needs_crew(session_agent_id().is_some_and(|me| me != id), "change another bot")?;
                 let mut cfg = Config::load()?;
                 let agent = cfg
                     .agents
@@ -1353,6 +1354,7 @@ fn run() -> anyhow::Result<()> {
                     ev => client::print_event(ev),
                 }
             } else {
+                bot_needs_crew(session_agent_id().is_some(), "remove bots")?;
                 let mut cfg = Config::load()?;
                 let before = cfg.agents.len();
                 cfg.agents.retain(|a| a.id != id);
@@ -1361,6 +1363,8 @@ fn run() -> anyhow::Result<()> {
                 }
                 crate::avatar::clear(&id);
                 crate::memory::remove(&id);
+                // The sub bots it made lose their maker, as when Crew removes it.
+                crate::perms::forget(&id);
                 cfg.save()?;
                 write_roster(&cfg.agents)?;
                 Ok(())
@@ -1377,6 +1381,7 @@ fn run() -> anyhow::Result<()> {
                     ev => client::print_event(ev),
                 }
             } else {
+                bot_needs_crew(session_agent_id().is_some(), "copy bots")?;
                 let mut cfg = Config::load()?;
                 let src = cfg
                     .agents
@@ -1585,6 +1590,16 @@ fn sub_cli(cli: Option<AgentCli>, cmd: &[String], sub: bool, own: impl FnOnce() 
         return cli;
     }
     own()
+}
+
+/// A bot's request to make, change or remove a bot is the daemon's to check
+/// (it is the lead's, by `groups.json`), so with no daemon it waits. `as_bot`:
+/// a bot runs it.
+fn bot_needs_crew(as_bot: bool, what: &str) -> anyhow::Result<()> {
+    if as_bot {
+        anyhow::bail!("Crew is not running, so a bot cannot {what} now. Wait for Crew to start again, then run this again.");
+    }
+    Ok(())
 }
 
 fn session_agent_id() -> Option<String> {
@@ -3130,6 +3145,15 @@ fn mutate_offline_routine(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_bot_cannot_make_change_or_remove_bots_with_no_daemon() {
+        for what in ["make bots", "change another bot", "remove bots", "copy bots"] {
+            let err = bot_needs_crew(true, what).unwrap_err().to_string();
+            assert!(err.contains("Crew is not running") && err.contains(what), "{err}");
+            assert!(bot_needs_crew(false, what).is_ok(), "the user's own command goes on");
+        }
+    }
+
     /// A sub bot with no AI named takes its maker's; anything named wins,
     /// and a bot that is not a sub bot still has to name one.
     #[test]
