@@ -1139,7 +1139,7 @@ pub(super) fn ask(
     for n in 1..=9 {
         let question = if n == 1 { question.clone() } else { format!("{question} ({n})") };
         let ask = AskQuestion { question, options: options.clone(), hint: hint.clone(), multi: team, ..Default::default() };
-        match start_card(me, &[ask], Some(title.clone()), Some(about.clone()), true, None) {
+        match start_card(me, &[ask], Some(title.clone()), Some(about.clone()), true, None, None) {
             Ok(got) => {
                 opened = Some(got);
                 break;

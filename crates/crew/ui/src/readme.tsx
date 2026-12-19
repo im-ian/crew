@@ -291,6 +291,40 @@ if (shot === "subs") {
   ];
 }
 
+// `?shot=routed`: 구현 asked a question while doing the lead's work, so Crew
+// sent it to the lead. `&open=1` is 구현's chat, which keeps one line;
+// `&open=2` is the lead's chat after it passed the question to the user.
+if (shot === "routed") {
+  const lead = agents.find((a) => a.id === "design");
+  const crew = groups.find((g) => g.id === "g-crew");
+  if (lead) lead.name = "설계자";
+  if (crew) crew.lead = "design";
+  const question = {
+    title: "배포 순서 · 서버와 앱 중 무엇부터 올릴지 정하기",
+    questions: [{
+      question: "서버와 앱 중 무엇부터 배포할까요?",
+      hint: "서버를 먼저 올리면 앱 심사 중에도 새 API가 열려요. 앱을 먼저 올리면 심사 기간에 옛 서버가 새 앱을 받아야 해요.",
+      options: [
+        { id: "a", label: "서버 먼저", description: "앱 심사 중에도 새 API가 열려 있어요" },
+        { id: "b", label: "앱 먼저", description: "옛 서버가 새 앱의 요청을 받아야 해요" },
+      ],
+    }],
+  };
+  if (params.get("open") === "2") {
+    thread.design = [
+      { id: "d1", role: "system", from: "user", kind: "received", ts: at(6), text: "[crew handoff question from:impl · card q1]\n구현 asked this while doing the work you gave it. Your answer goes straight to 구현." },
+      { id: "d2", role: "assistant", from: "design", ts: at(5), text: "순서는 제가 정할 일이 아니라서 대호님이 정하게 카드로 올렸어요." },
+      { id: "d3", role: "assistant", from: "design", ts: at(4), text: "", choice: { id: "q1c", state: "pending", for_bot: { bot: "impl", card: "q1" }, ...question } },
+    ];
+  } else {
+    thread.impl = [
+      { id: "i1", role: "system", from: "design", kind: "received", ts: at(8), text: "[crew from:design]\n배포 스크립트를 고쳐서 올려 줘." },
+      { id: "i2", role: "assistant", from: "impl", ts: at(7), text: "스크립트는 고쳤어요. 서버와 앱 중 어느 쪽을 먼저 올릴지 정해야 해서 설계자에게 물었어요." },
+      { id: "i3", role: "assistant", from: "impl", ts: at(6), text: "", choice: { id: "q1", state: "pending", handed_to: "design", routed: { to: "design", copy: params.get("open") === "3" ? "q1c" : undefined }, ...question } },
+    ];
+  }
+}
+
 // `?shot=task`: a working bot's current tell, on the rail, in the lead's
 // member list, and under @. The open chat leads the group, so the people
 // button is there.
@@ -325,7 +359,7 @@ if (shot === "type") {
 
 // The App opens the first bot in the list.
 const first =
-  shot === "routines" ? "brief" : shot === "remote-handon" ? "rep" : remoteShot ? "acme/acc_k3j9x0" : "impl";
+  shot === "routed" && params.get("open") === "2" ? "design" : shot === "routines" ? "brief" : shot === "remote-handon" ? "rep" : remoteShot ? "acme/acc_k3j9x0" : "impl";
 agents.sort((a, b) => (a.id === first ? -1 : b.id === first ? 1 : 0));
 
 localStorage.clear();
@@ -374,7 +408,7 @@ localStorage.setItem("crew.read", JSON.stringify(readMarks));
 localStorage.setItem("crew.locale", "ko");
 // The App opens the chat it had open last, so a shot that is not about
 // 구현 says which.
-if (remoteShot || shot === "routines") localStorage.setItem("crew.last-chat", first);
+if (remoteShot || shot === "routines" || shot === "routed") localStorage.setItem("crew.last-chat", first);
 
 mockWindows("main");
 mockIPC(

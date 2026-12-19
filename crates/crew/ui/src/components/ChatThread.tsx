@@ -149,6 +149,7 @@ import { api } from "../api";
 import { isWeb, openInTab } from "../web";
 import { useStepHeight } from "../choiceHeight";
 import { WhoButton, WhoLabel } from "./WhoButton";
+import { RouteTag, RoutedLine } from "./RoutedLine";
 import { SubRun } from "./SubRun";
 import { STICK_PX, rebuiltTop, stickMove, type StickMove } from "../stick";
 
@@ -2654,6 +2655,17 @@ const foldedCards = new Map<string, boolean>();
  */
 export function ChoiceCard(props: Parameters<typeof QuestionCard>[0]) {
   const { card } = props;
+  // Asked for another bot's work and sent to it: a line here, not a card.
+  if (card.routed) return <RoutedLine card={card} agents={props.agents} />;
+  // The user's copy of a teammate's question: whose it is, and the answer goes to it.
+  if (card.for_bot) {
+    return (
+      <div className="route-copy">
+        <RouteTag card={card} agents={props.agents} />
+        <QuestionCard {...props} asker={card.for_bot.bot} />
+      </div>
+    );
+  }
   if (card.account && card.questions?.[0]) {
     return (
       <AccountCard

@@ -1473,3 +1473,59 @@ describe("a text box beside the options", () => {
     }
   });
 });
+
+describe("a question asked for another bot's work", () => {
+  const bots = [
+    { id: "lead", name: "설계자" },
+    { id: "dev", name: "개발자" },
+  ] as unknown as Parameters<typeof ChoiceCard>[0]["agents"];
+  const card = (over: Partial<ChoiceCardData> = {}): ChoiceCardData => ({
+    id: "route-1",
+    state: "pending",
+    title: "배포 순서 정하기",
+    questions: [{ question: "어느 쪽부터 할까요?", options: [{ id: "a", label: "서버" }, { id: "b", label: "앱" }] }],
+    handed_to: "lead",
+    routed: { to: "lead" },
+    ...over,
+  });
+  const line = () => host!.querySelector(".route-line")?.textContent || "";
+
+  it("shows one line where it went, not a card to answer", () => {
+    mount(<ChoiceCard card={card()} agents={bots} asker="dev" onAnswer={vi.fn()} />);
+    expect(line()).toContain("설계자에게 물었어요");
+    expect(line()).toContain("배포 순서 정하기");
+    expect(host!.querySelector(".choice-card")).toBeNull();
+    expect(host!.querySelector(".choice-option")).toBeNull();
+  });
+
+  it("says when the lead put it to the user, and how it ended", () => {
+    mount(<ChoiceCard card={card({ routed: { to: "lead", copy: "copy-1" } })} agents={bots} asker="dev" />);
+    expect(line()).toContain("설계자의 채팅에서 사용자에게 물어요");
+    act(() => root?.render(<ChoiceCard card={card({ state: "answered", answered_by: "lead" })} agents={bots} asker="dev" />));
+    expect(line()).toContain("설계자가 답했어요");
+    act(() => root?.render(<ChoiceCard card={card({ state: "answered" })} agents={bots} asker="dev" />));
+    expect(line()).toContain("사용자가 답했어요");
+    act(() => root?.render(<ChoiceCard card={card({ state: "closed", closed_by_bot: { reason: "다른 길" } })} agents={bots} asker="dev" />));
+    expect(line()).toContain("질문을 거뒀어요");
+  });
+
+  it("is a card again once the lead sent it back", () => {
+    mount(<ChoiceCard card={card({ routed: undefined, handed_to: undefined, declined: { by: "lead", reason: "모르겠어요" } })} agents={bots} asker="dev" onAnswer={vi.fn()} />);
+    expect(host!.querySelector(".route-line")).toBeNull();
+    expect(host!.querySelector(".choice-card")).not.toBeNull();
+  });
+
+  it("tags the user's copy in the lead's chat with whose question it is", () => {
+    mount(
+      <ChoiceCard
+        card={card({ id: "copy-1", routed: undefined, handed_to: undefined, for_bot: { bot: "dev", card: "route-1" } })}
+        agents={bots}
+        asker="lead"
+        onAnswer={vi.fn()}
+      />,
+    );
+    expect(host!.querySelector(".route-tag")?.textContent).toContain("개발자의 질문");
+    expect(host!.querySelector(".choice-card")).not.toBeNull();
+    expect(host!.querySelector(".choice-option")).not.toBeNull();
+  });
+});

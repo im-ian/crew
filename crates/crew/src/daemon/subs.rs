@@ -975,7 +975,7 @@ mod tests {
                 options: vec!["A".into(), "B".into()],
                 ..Default::default()
             };
-            let (card, _rx) = start_card(&kid, &[ask], None, None, false, None).unwrap();
+            let (card, _rx) = start_card(&kid, &[ask], None, None, false, None, None).unwrap();
             for at in [t0 + 40 * MIN, t0 + LIFETIME_MS + MIN] {
                 tick_at(at);
                 assert!(known_agent(&kid), "an open card keeps it");
@@ -1057,7 +1057,7 @@ mod tests {
                 options: vec!["Yes".into(), "No".into()],
                 ..Default::default()
             };
-            let (card, _rx) = start_card(&kid, &[ask], None, None, false, None).unwrap();
+            let (card, _rx) = start_card(&kid, &[ask], None, None, false, None, None).unwrap();
             remove_agent(&lead).unwrap();
             assert!(
                 perms::sub_of(&perms::load(), &kid).unwrap().maker_gone,
