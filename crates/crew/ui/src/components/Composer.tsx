@@ -157,6 +157,9 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   const [empty, setEmpty] = useState(true);
   // The suggestion Esc put away: it stays away until a different one comes.
   const [dismissed, setDismissed] = useState<string | null>(null);
+  // The suggestion just sent: not offered again until the bot has answered.
+  const [spent, setSpent] = useState<string | null>(null);
+  const sendingRef = useRef(false);
   const [slash, setSlash] = useState<Mention | null>(null);
   const [slashIdx, setSlashIdx] = useState(0);
   // Whose list it is goes with it: another chat's is never offered here.
@@ -741,9 +744,14 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     if (mentionIdx >= menuCount) setMentionIdx(0);
   }, [mentionIdx, menuCount]);
 
+  // The bot working again is the answer the sent suggestion was waiting for.
+  useEffect(() => {
+    if (busy || watching) setSpent(null);
+  }, [busy, watching]);
+
   // Offered on an empty box only: the first typed letter takes it away.
   const offered =
-    suggest && empty && dismissed !== suggest && !editing && !reply && attaches.length === 0 && !busy && !watching && !drawing
+    suggest && empty && dismissed !== suggest && spent !== suggest && !previewNote && !editing && !reply && attaches.length === 0 && !busy && !watching && !drawing
       ? suggest
       : null;
 
@@ -752,92 +760,107 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   const photos = attaches.filter((a) => a.preview && (a.image || a.media === "video"));
   const files = attaches.filter((a) => !a.preview || (!a.image && a.media !== "video"));
 
+  const submit = async () => {
+    const el = inputRef.current;
+    if (!el) return;
+    const steer = sendSteers(pendingSteer.current, delivery, canSteer, watching, replyFlowing?.());
+    pendingSteer.current = false;
+    const text = mentionIds(serializeEditor(el).trim(), agents, groups);
+    const files = attaches.map(attachMarkdown).filter(Boolean);
+    let raw = [text, files.join("\n")].filter(Boolean).join("\n\n");
+    // An empty box with a suggestion sends the suggestion.
+    if (!raw.trim()) {
+      if (!offered) return;
+      raw = offered;
+    }
+    // A note typed under an open picture is about that picture. The
+    // picture is not attached: the quote tells the bot which one.
+    const looking = openPreview();
+    if (editing) {
+      raw = withReply(raw, reply, looking, true);
+      const { id, was } = editing;
+      const result = await onEdit?.(id, raw);
+      // Dropped, or another edit opened, while this one saved.
+      if (editingRef.current !== editing) return;
+      if (result === "saved") {
+        for (const a of attachRef.current) revokePreview(a);
+        putBack(was);
+      } else if (result === "gone") {
+        // It went out first. The edit stays to send as a new message, with
+        // what was typed before it after it.
+        if (was.html) el.insertAdjacentHTML("beforeend", `<div>${was.html}</div>`);
+        setAttaches([...attachRef.current, ...was.attaches]);
+        setReply(replyRef.current ?? was.reply);
+        setEditing(null);
+        refreshEmpty();
+        fit();
+      }
+      return;
+    }
+    // Boxes drawn on the open picture go with the note: their pixels, and
+    // a copy that has them drawn on. Saving that copy is part of sending.
+    // A failure leaves the note in the bar and the picture open.
+    let note = "";
+    if (!reply && looking && !raw.startsWith("/")) {
+      const mark = previewMark();
+      if (mark && mark.regions.length) {
+        try {
+          note = regionNote(mark.width, mark.height, mark.regions, await mark.save());
+        } catch (err) {
+          const why = err instanceof Error ? err.message : "save";
+          void api.noteUiError(`picture region: ${why}`).catch(() => {});
+          return;
+        }
+      }
+    }
+    raw = withReply(raw, reply, looking, false, note);
+    const key = chatKey;
+    const snapshot: Draft = {
+      html: el.innerHTML,
+      attaches: attachRef.current,
+      reply: replyRef.current,
+    };
+    el.innerHTML = "";
+    drafts.current.delete(key);
+    setSpent(suggest);
+    setMention(null);
+    setAttaches([]);
+    setUploadErrors([]);
+    setReply(null);
+    setEmpty(true);
+    fit();
+    let accepted = false;
+    try {
+      accepted = await onSend(raw, steer);
+    } catch {
+      accepted = false;
+    }
+    // Cleared before the daemon answered. Failure puts that draft back,
+    // and the picture stays open. A taken send closes that picture.
+    if (composerAfterSend(accepted, snapshot.html) === null) {
+      if (previewClosesOnSend(accepted, looking)) closePreview();
+      for (const a of snapshot.attaches) revokePreview(a);
+      return;
+    }
+    setSpent(null);
+    restoreDraft(key, snapshot);
+  };
+
   return (
     <form
       className="composer"
       onSubmit={async (e) => {
         e.preventDefault();
-        const el = inputRef.current;
-        if (!el) return;
-        const steer = sendSteers(pendingSteer.current, delivery, canSteer, watching, replyFlowing?.());
-        pendingSteer.current = false;
-        const text = mentionIds(serializeEditor(el).trim(), agents, groups);
-        const files = attaches.map(attachMarkdown).filter(Boolean);
-        let raw = [text, files.join("\n")].filter(Boolean).join("\n\n");
-        // An empty box with a suggestion sends the suggestion.
-        if (!raw.trim()) {
-          if (!offered) return;
-          raw = offered;
-        }
-        // A note typed under an open picture is about that picture. The
-        // picture is not attached: the quote tells the bot which one.
-        const looking = openPreview();
-        if (editing) {
-          raw = withReply(raw, reply, looking, true);
-          const { id, was } = editing;
-          const result = await onEdit?.(id, raw);
-          // Dropped, or another edit opened, while this one saved.
-          if (editingRef.current !== editing) return;
-          if (result === "saved") {
-            for (const a of attachRef.current) revokePreview(a);
-            putBack(was);
-          } else if (result === "gone") {
-            // It went out first. The edit stays to send as a new message, with
-            // what was typed before it after it.
-            if (was.html) el.insertAdjacentHTML("beforeend", `<div>${was.html}</div>`);
-            setAttaches([...attachRef.current, ...was.attaches]);
-            setReply(replyRef.current ?? was.reply);
-            setEditing(null);
-            refreshEmpty();
-            fit();
-          }
-          return;
-        }
-        // Boxes drawn on the open picture go with the note: their pixels, and
-        // a copy that has them drawn on. Saving that copy is part of sending.
-        // A failure leaves the note in the bar and the picture open.
-        let note = "";
-        if (!reply && looking && !raw.startsWith("/")) {
-          const mark = previewMark();
-          if (mark && mark.regions.length) {
-            try {
-              note = regionNote(mark.width, mark.height, mark.regions, await mark.save());
-            } catch (err) {
-              const why = err instanceof Error ? err.message : "save";
-              void api.noteUiError(`picture region: ${why}`).catch(() => {});
-              return;
-            }
-          }
-        }
-        raw = withReply(raw, reply, looking, false, note);
-        const key = chatKey;
-        const snapshot: Draft = {
-          html: el.innerHTML,
-          attaches: attachRef.current,
-          reply: replyRef.current,
-        };
-        el.innerHTML = "";
-        drafts.current.delete(key);
-        setMention(null);
-        setAttaches([]);
-        setUploadErrors([]);
-        setReply(null);
-        setEmpty(true);
-        fit();
-        let accepted = false;
+        // Enter held down or a second tap on send: one send at a time, so the
+        // same words (a suggestion offered again on the emptied box, a note
+        // being saved) never go out twice.
+        if (sendingRef.current) return;
+        sendingRef.current = true;
         try {
-          accepted = await onSend(raw, steer);
-        } catch {
-          accepted = false;
+          await submit();
+        } finally {
+          sendingRef.current = false;
         }
-        // Cleared before the daemon answered. Failure puts that draft back,
-        // and the picture stays open. A taken send closes that picture.
-        if (composerAfterSend(accepted, snapshot.html) === null) {
-          if (previewClosesOnSend(accepted, looking)) closePreview();
-          for (const a of snapshot.attaches) revokePreview(a);
-          return;
-        }
-        restoreDraft(key, snapshot);
       }}
     >
       <div

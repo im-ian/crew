@@ -3135,6 +3135,9 @@ pub fn cancel_expect(agent: &str) {
 
 pub fn begin_turn(agent: &str) -> u64 {
     forget_ended_subagents(agent);
+    // The last reply's suggestion belongs to that reply: a turn that ends
+    // with no words must not bring it back.
+    crate::suggest::forget(agent);
     store::with_loaded(agent, |chat| {
         chat.turn_gen = chat.turn_gen.wrapping_add(1);
         chat.tool_ids.clear();
@@ -3269,10 +3272,12 @@ pub fn set_pending_assistant(agent: &str, text: &str) {
         let cleaned = normalize_text(&strip_ansi(text));
         let cleaned = strip_prefix_echo(&chat.echo_skip, &cleaned);
         let had_marker = cleaned.lines().any(is_crew_marker_line);
-        let cleaned = strip_crew_markers(&cleaned);
+        let with_markers = cleaned;
+        let cleaned = strip_crew_markers(&with_markers);
         if cleaned.is_empty() || (had_marker && is_inbound_echo(chat, &cleaned)) {
             return None;
         }
+        crate::suggest::see(agent, &with_markers, true);
         chat.last_byte = Instant::now();
         if let Some(idx) = chat.pending_idx {
             chat.messages[idx].text = cleaned;
@@ -3341,6 +3346,9 @@ pub fn on_pty_bytes(agent: &str, bytes: &[u8]) {
         if cleaned.is_empty() || (had_marker && is_inbound_echo(chat, &cleaned)) {
             return None;
         }
+        // The markers go off the row as it is written, so the suggestion is
+        // taken here and not when the reply is sealed.
+        crate::suggest::see(agent, &raw, false);
         if let Some(idx) = chat.pending_idx {
             chat.messages[idx].text.push_str(&cleaned);
             let combined = strip_crew_markers(&chat.messages[idx].text);
@@ -9108,6 +9116,29 @@ mod tests {
         assert_eq!(sealed.last().unwrap().id, id);
         assert_eq!(sealed.last().unwrap().text, "hello");
         drop_agent(&agent);
+    }
+
+    /// The bot's `[crew next: …]` line is taken off the row as it is written,
+    /// and the suggestion is still there when the reply is sealed.
+    #[test]
+    fn a_bots_next_line_reaches_the_suggestion_through_the_seal() {
+        crate::paths::testing::with_home("next-through-seal", || {
+            let agent = "nextseal";
+            drop_agent(agent);
+            push_user(agent, "user", "hi");
+            begin_turn(agent);
+            on_pty_bytes(agent, "끝냈어요.\n[crew next: 머지해줘]".as_bytes());
+            assert_eq!(messages(agent).last().unwrap().text, "끝냈어요.");
+            seal_now(agent);
+            assert_eq!(messages(agent).last().unwrap().text, "끝냈어요.");
+            assert_eq!(crate::suggest::of(agent).as_deref(), Some("머지해줘"));
+            // The next turn ends with no words: the old one is not offered.
+            begin_turn(agent);
+            assert_eq!(crate::suggest::of(agent), None);
+            seal_now(agent);
+            assert_eq!(crate::suggest::of(agent), None);
+            drop_agent(agent);
+        });
     }
 
     #[test]

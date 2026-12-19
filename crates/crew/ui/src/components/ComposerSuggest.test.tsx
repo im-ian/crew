@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { translate } from "../i18n";
 import type { AgentInfo } from "../types";
+import { setPreviewSubject } from "../previewNote";
 import { Composer } from "./Composer";
 
 vi.mock("../LocaleContext", () => {
@@ -166,5 +167,30 @@ describe("sending the suggestion", () => {
     device(true);
     composer();
     expect(document.querySelector(".suggest-key")).toBeNull();
+  });
+
+  it("goes out once on a held Enter, and is not offered again until the bot works", async () => {
+    device(false);
+    const { box, onSend } = composer();
+    await act(async () => {
+      for (let i = 0; i < 3; i++) {
+        box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      }
+    });
+    expect(onSend).toHaveBeenCalledTimes(1);
+    // The box is empty and the same words are still the bot's: not offered.
+    expect(sendButton().disabled).toBe(true);
+    await act(async () => {
+      box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(onSend).toHaveBeenCalledTimes(1);
+  });
+
+  it("is not offered while a picture is open, so the empty box does not send it as a reply", () => {
+    device(false);
+    act(() => setPreviewSubject({ name: "1.png", ref: "1.png" }));
+    composer();
+    expect(sendButton().disabled).toBe(true);
+    act(() => setPreviewSubject(null));
   });
 });

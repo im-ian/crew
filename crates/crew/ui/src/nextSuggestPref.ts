@@ -4,22 +4,25 @@ import { api } from "./api";
 // On until the daemon says otherwise. One value for the window: the composer
 // and settings read it here, so a change shows in both at once.
 let on = true;
-let loaded = false;
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
 
+// Read again each time a window opens on it or comes back to the front, so a
+// change made on the other device shows (as `useAnswerHold` does).
+let reading = false;
 function load() {
-  if (loaded) return;
-  loaded = true;
+  if (reading) return;
+  reading = true;
   void api.getNextSuggest().then(
     (got) => {
+      reading = false;
       if (typeof got === "boolean" && got !== on) {
         on = got;
         emit();
       }
     },
     () => {
-      loaded = false;
+      reading = false;
     },
   );
 }
@@ -33,7 +36,11 @@ export function useNextSuggest(): [boolean, (next: boolean) => void] {
     },
     () => on,
   );
-  useEffect(load, []);
+  useEffect(() => {
+    load();
+    window.addEventListener("focus", load);
+    return () => window.removeEventListener("focus", load);
+  }, []);
   const set = (next: boolean) => {
     const before = on;
     on = next;
