@@ -4185,7 +4185,8 @@ mod tests {
         // folder a deleted bot left behind. Pinned by value, not re-derived
         // from `default_add_cwd`, which would hold for any id at all.
         let cwd = dup.cwd.as_deref().expect("clone has a folder");
-        assert!(cwd.starts_with("/tmp/crew-demo/grok-"), "{cwd}");
+        let prefix = format!("{}{}grok-", demo_root().display(), std::path::MAIN_SEPARATOR);
+        assert!(cwd.starts_with(&prefix), "{cwd}");
         assert!(cwd.ends_with(&dup.id), "{cwd}");
         assert_ne!(Some(cwd), src.cwd.as_deref());
         assert_eq!(dup.title.as_deref(), Some("Lead"));
