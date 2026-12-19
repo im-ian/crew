@@ -168,12 +168,19 @@ impl Names {
 }
 
 /// Every record file under the Crew home.
-fn records(home: &Path) -> Vec<PathBuf> {
+fn records(home: &Path, unread: &mut Vec<PathBuf>) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![home.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            // Gone meanwhile: nothing in it names a file any more.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            // Its records are not read, so what they name is not known.
+            Err(_) => {
+                unread.push(dir);
+                continue;
+            }
         };
         for entry in entries.flatten() {
             let Ok(kind) = entry.file_type() else {
@@ -276,7 +283,10 @@ fn report_at(
         }
     }
     let chats = crate::paths::transcripts_dir();
-    for path in records(home) {
+    // Records that could not be read. What they name is not known, so a
+    // clean-up takes nothing: a file only they used looked unused, and went.
+    let mut unread_records = Vec::new();
+    for path in records(home, &mut unread_records) {
         let waits = path == home.join(HELD_SENDS) || path.starts_with(home.join(WAITS));
         let mut find = |text: &[u8]| {
             names.find(text, &mut used);
@@ -288,9 +298,17 @@ fn report_at(
             // A chat's file is changed in place, and may be tens of MB: read
             // a line at a time, as the writer leaves it. A name sits inside
             // one line's JSON string, so it is found in its line.
-            let _ = crate::transcript::for_each_stored_line(&path, &mut find);
-        } else if let Ok(text) = fs::read(&path) {
-            find(&text);
+            if let Err(err) = crate::transcript::for_each_stored_line(&path, &mut find) {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    unread_records.push(path);
+                }
+            }
+        } else {
+            match fs::read(&path) {
+                Ok(text) => find(&text),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => unread_records.push(path),
+            }
         }
     }
 
@@ -314,8 +332,14 @@ fn report_at(
             .collect(),
         ..Default::default()
     };
+    report.unread_records = unread_records.len() as u64;
     let mut gone = HashSet::new();
-    if let Some(purge) = purge {
+    if purge.is_some() && !unread_records.is_empty() {
+        for path in &unread_records {
+            eprintln!("[crew] storage: could not read {}; nothing removed", path.display());
+        }
+    }
+    if let Some(purge) = purge.filter(|_| unread_records.is_empty()) {
         for (i, file) in files.iter().enumerate() {
             let wanted = purge.card.is_none_or(|card| card == CARDS[file.card]);
             if !wanted || !takeable(i, file) || (!purge.used && used.contains(&i)) {
@@ -491,6 +515,40 @@ mod tests {
         ] {
             assert_eq!(card_of(name), card, "{name}");
         }
+    }
+
+    /// A chat that could not be read named files nobody knew of: they looked
+    /// unused, and a clean-up took them. Now it takes nothing, and says why.
+    #[cfg(unix)]
+    #[test]
+    fn a_chat_that_cannot_be_read_keeps_every_file() {
+        use std::os::unix::fs::PermissionsExt;
+        crate::paths::testing::with_home("storage-unread", || {
+            let home = crate::paths::home_dir();
+            let only = put(&home, &format!("{STAMP}-image_png"), 10, 40);
+            let chats = crate::paths::transcripts_dir();
+            fs::create_dir_all(&chats).unwrap();
+            let chat = chats.join("bot.jsonl");
+            let line = serde_json::json!({ "text": format!("![a]({}) see", only.display()) });
+            fs::write(&chat, format!("{line}\n")).unwrap();
+            fs::set_permissions(&chat, fs::Permissions::from_mode(0o000)).unwrap();
+            if fs::File::open(&chat).is_ok() {
+                // Run as root: nothing is unreadable.
+                return;
+            }
+            let all = Purge { card: None, used: false };
+            let after = run(&home, Some(all), None);
+            assert_eq!(after.unread_records, 1);
+            assert_eq!(after.removed_files, 0);
+            assert!(only.exists(), "a file the unread chat shows was taken");
+
+            // Read again: the chat shows it, so it stays as used.
+            fs::set_permissions(&chat, fs::Permissions::from_mode(0o600)).unwrap();
+            let all = Purge { card: None, used: false };
+            let after = run(&home, Some(all), None);
+            assert_eq!(after.unread_records, 0);
+            assert!(only.exists());
+        });
     }
 
     #[test]

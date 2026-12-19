@@ -1265,6 +1265,10 @@ pub struct StorageReport {
     /// What a clean-up just removed.
     pub removed_files: u64,
     pub removed_bytes: u64,
+    /// Chats and records that could not be read. A clean-up removes nothing
+    /// while there are any: a file only they name would look unused.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unread_records: u64,
 }
 
 /// A picture as `crew ask` was given it: a path or an http(s) URL, on the
