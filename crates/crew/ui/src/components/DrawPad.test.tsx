@@ -123,9 +123,9 @@ function boxKey(k: string, more: KeyboardEventInit = {}) {
   });
 }
 
-function pointer(type: string, x: number, y: number) {
+function pointer(type: string, x: number, y: number, id = 1) {
   const ev = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 });
-  Object.assign(ev, { pointerId: 1, pointerType: "mouse" });
+  Object.assign(ev, { pointerId: id, pointerType: id === 1 ? "mouse" : "touch" });
   act(() => {
     canvas().dispatchEvent(ev);
   });
@@ -232,6 +232,29 @@ describe("DrawPad", () => {
     // A key with ⌘ is not a tool.
     key("p", mod);
     expect(tool("arrow").getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("switches tools by the key's place on a Korean layout, where the letter is Hangul", () => {
+    mount(<DrawPad onCancel={vi.fn()} onAttach={vi.fn()} />);
+    key("ㄱ", { code: "KeyR" });
+    expect(tool("rect").getAttribute("aria-pressed")).toBe("true");
+    key("ㅁ", { code: "KeyA" });
+    expect(tool("arrow").getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("keeps the stroke being drawn when a second finger lands and lifts", () => {
+    mount(<DrawPad onCancel={vi.fn()} onAttach={vi.fn()} />);
+    pointer("pointerdown", 10, 10);
+    pointer("pointermove", 50, 40);
+    pointer("pointerdown", 200, 200, 2);
+    pointer("pointermove", 210, 210, 2);
+    pointer("pointerup", 210, 210, 2);
+    pointer("pointermove", 90, 70);
+    pointer("pointerup", 90, 70);
+    expect(attachButton().disabled).toBe(false);
+    act(() => button("실행 취소").click());
+    // One stroke, not two: a single step takes the page back to empty.
+    expect(attachButton().disabled).toBe(true);
   });
 
   it("undoes and redoes a stroke with the buttons and the keys", () => {

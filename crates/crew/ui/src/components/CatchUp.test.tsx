@@ -75,6 +75,18 @@ describe("요약하기 button", () => {
     expect(host.querySelector(".jump-summary.is-on")).toBeNull();
   });
 
+  it("comes back when the send was not taken, and a second tap sends once", async () => {
+    let finish: (v: boolean) => void = () => {};
+    const onAsk = vi.fn(() => new Promise<boolean>((r) => (finish = r)));
+    const { host } = mount([msg("old", "assistant", READ - 10), msg("new", "assistant", READ + 10)], onAsk);
+    const btn = host.querySelector<HTMLButtonElement>(".jump-summary.is-on")!;
+    act(() => btn.click());
+    expect(host.querySelector(".jump-summary.is-on")).toBeNull();
+    await act(async () => finish(false));
+    expect(host.querySelector(".jump-summary.is-on")).not.toBeNull();
+    expect(onAsk).toHaveBeenCalledTimes(1);
+  });
+
   it("goes when the reader writes to the bot", () => {
     const onAsk = vi.fn();
     const base = [msg("old", "assistant", READ - 10), msg("new", "assistant", READ + 10)];

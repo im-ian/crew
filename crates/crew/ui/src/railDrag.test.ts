@@ -111,3 +111,17 @@ it("pushes the open rail back with a drag left on it", () => {
   expect(open).toBe(false);
   expect(app().classList.contains("rail-open")).toBe(false);
 });
+
+it("puts the rail back when a second finger lands in the middle of the drag", () => {
+  touch("touchstart", msg(), 10);
+  touch("touchmove", msg(), 60);
+  touch("touchmove", msg(), 120);
+  expect(app().classList.contains("rail-dragging")).toBe(true);
+  const e = new Event("touchstart", { bubbles: true, cancelable: true });
+  const p = { clientX: 200, clientY: 300, target: msg() };
+  Object.defineProperties(e, { touches: { value: [p, p] }, changedTouches: { value: [p] }, timeStamp: { value: now + 16 } });
+  msg().dispatchEvent(e);
+  expect(app().classList.contains("rail-dragging")).toBe(false);
+  expect(rail().style.transform).toBe("");
+  expect(open).toBe(false);
+});

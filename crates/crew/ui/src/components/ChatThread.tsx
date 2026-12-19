@@ -466,12 +466,18 @@ function ChatThreadView({
     [selectedKind, onAsk, resumeId, openedRead, chatKey, rows],
   );
   const [summed, setSummed] = useState<string | null>(null);
-  function askSummary() {
-    if (catchUp === null || !onAsk) return;
+  async function askSummary() {
+    if (catchUp === null || !onAsk || summed === chatKey) return;
+    // Gone at the tap, so a second tap sends nothing; back if the send was
+    // refused (a failed send, or a confirm the reader declined).
     setSummed(chatKey);
-    void onAsk(
-      t("thread.summarizeAsk", { time: clockLabel(catchUp, locale) }),
-    );
+    let taken: unknown;
+    try {
+      taken = await onAsk(t("thread.summarizeAsk", { time: clockLabel(catchUp, locale) }));
+    } catch {
+      taken = false;
+    }
+    if (taken === false) setSummed((now) => (now === chatKey ? null : now));
   }
   // Once per chat, when its own lines are in.
   useLayoutEffect(() => {

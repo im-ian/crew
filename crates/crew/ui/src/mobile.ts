@@ -419,6 +419,9 @@ export function installRailDrag({ app, isOpen, setOpen, covered }: RailDrag, doc
     root?.classList.remove("rail-dragging");
   };
   const onStart = (e: TouchEvent) => {
+    // A second finger lands mid-drag: the drag is over, and the rail goes back
+    // to where it was instead of staying half out under the inline styles.
+    if (d?.axis === "x") release(null);
     d = null;
     const t = e.touches[0];
     if (!t || e.touches.length !== 1 || covered?.()) return;
