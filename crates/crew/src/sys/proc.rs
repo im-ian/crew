@@ -206,7 +206,9 @@ fn group_job_name(pid: u32) -> Vec<u16> {
 
 #[cfg(windows)]
 fn open_group_job(pid: u32) -> Option<windows_sys::Win32::Foundation::HANDLE> {
-    use windows_sys::Win32::System::JobObjects::{OpenJobObjectW, JOB_OBJECT_TERMINATE};
+    use windows_sys::Win32::System::JobObjects::OpenJobObjectW;
+    // JOB_OBJECT_TERMINATE: windows-sys has no name for the job access rights.
+    const JOB_OBJECT_TERMINATE: u32 = 0x0008;
     let name = group_job_name(pid);
     // SAFETY: `name` ends in a nul; the handle is the caller's to close.
     let job = unsafe { OpenJobObjectW(JOB_OBJECT_TERMINATE, 0, name.as_ptr()) };
