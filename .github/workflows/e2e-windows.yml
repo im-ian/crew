@@ -1,7 +1,8 @@
 name: E2E (Windows)
 
-# 앱을 윈도우 러너에서 실제로 띄워 창·데몬·봇 답까지 보는 스모크(tauri-driver).
-# 릴리즈 빌드(UI 포함)와 드라이버 설치로 오래 걸려서 PR마다 돌리지 않고,
+# 앱을 윈도우 러너에서 실제로 띄워 창·데몬·봇 답까지 보는 스모크.
+# tauri-driver 대신 WebView2 디버그 포트에 직접 붙는다(이유는 스크립트 머리말).
+# 릴리즈 빌드(UI 포함)로 오래 걸려서 PR마다 돌리지 않고,
 # main에 푸시될 때와 수동 실행에서만 돈다.
 on:
   push:
@@ -37,28 +38,12 @@ jobs:
       - name: App build (release)
         run: cargo build --locked --release -p crew --bin crew
 
-      - name: tauri-driver
-        run: cargo install tauri-driver --locked
-
-      # msedgedriver has to match the WebView2 runtime the app uses.
-      - name: msedgedriver
-        shell: pwsh
-        run: |
-          $key = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
-          $ver = (Get-ItemProperty $key).pv
-          Write-Host "WebView2 runtime $ver"
-          $dir = Join-Path $env:RUNNER_TEMP 'edgedriver'
-          New-Item -ItemType Directory -Path $dir | Out-Null
-          Invoke-WebRequest "https://msedgedriver.microsoft.com/$ver/edgedriver_win64.zip" -OutFile "$dir\d.zip"
-          Expand-Archive "$dir\d.zip" -DestinationPath $dir
-          "EDGE_DRIVER=$dir\msedgedriver.exe" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-
       - name: E2E smoke
         shell: pwsh
         timeout-minutes: 15
         env:
           E2E_OUT: ${{ runner.temp }}\e2e-out
-        run: node scripts/e2e/windows-e2e.mjs target\release\crew.exe "$env:USERPROFILE\.cargo\bin\tauri-driver.exe" $env:EDGE_DRIVER
+        run: node scripts/e2e/windows-e2e.mjs target\release\crew.exe
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
