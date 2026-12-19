@@ -19097,14 +19097,19 @@ exec sleep 5"#,
         paths::testing::with_home("allow-tail", || {
             let [bot, builder] = ["allow-bot", "allow-builder"].map(test_id);
             let prompt = paths::home_dir().join("prompt");
+            // The "Continue." turn is held open until the test has looked at
+            // the inbox (`end_watch`). Held by `sleep 1`, a busy runner was
+            // past it before the test looked: the turn had ended, and the
+            // tell gone, as it should.
+            let held = format!("case \"$last\" in *Continue*) {}; exit 0 ;; esac\n", watch_until_ended());
             fake_bot_running(
                 &bot,
-                r#"case "$last" in *Continue*) exec sleep 1 ;; esac
-cat <<'EOF'
+                &(held
+                    + r#"cat <<'EOF'
 {"type":"assistant","message":{"content":[{"type":"text","text":"지울까요?"}]}}
 {"type":"result","subtype":"success"}
 EOF
-exec sleep 1"#,
+exec sleep 1"#),
             );
             claude_bot(&builder);
             headless_status(&builder, AgentStatus::Working);
@@ -19128,6 +19133,7 @@ exec sleep 1"#,
                 inbox_is_empty(&builder),
                 "the tell went before the approved turn"
             );
+            end_watch();
             eventually(Duration::from_secs(5), "the tell never went", || {
                 !inbox_is_empty(&builder)
             });
