@@ -8140,9 +8140,21 @@ mod tests {
             hash.finish()
         }
 
+        // How far the race got, read while it runs: parks, removals,
+        // restarts, restarts that came back parked.
+        let progress: Arc<[AtomicUsize; 4]> = Arc::new(Default::default());
+        // Writes are paced by parks, not by the clock: a writer that is more
+        // than this many writes a park ahead waits for the next park. A slow
+        // disk (a Windows runner saved a pinned chat whole, 70,000 writes to
+        // 17 parks in 30 s) then still sees parks race the writes, and the
+        // files stay the size the race needs. A fast one never waits (about
+        // 25 writes a park).
+        const WRITES_PER_PARK: usize = 100;
+        let written = Arc::new(AtomicUsize::new(0));
         let writers: Vec<_> = (0..WRITERS)
             .map(|w| {
                 let (keys, sent, gates, stop, pad) = (keys.clone(), sent.clone(), gates.clone(), stop.clone(), pad.clone());
+                let (progress, written) = (progress.clone(), written.clone());
                 std::thread::spawn(move || {
                     let mut seed = 0x9e37_79b9_7f4a_7c15u64 ^ ((w as u64 + 1) * 0x2545_f491);
                     let mut next = move |n: usize| {
@@ -8176,17 +8188,20 @@ mod tests {
                         }
                         drop((mine, gate));
                         n += 1;
+                        written.fetch_add(1, Ordering::Relaxed);
                         // A bot at work makes a few changes a second, not
                         // thousands: a pause now and then lets a park in.
                         std::thread::sleep(Duration::from_micros(200 + next(2_000) as u64));
+                        while !stop.load(Ordering::Relaxed)
+                            && written.load(Ordering::Relaxed) > (progress[0].load(Ordering::Relaxed) + 1) * WRITES_PER_PARK
+                        {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
                     }
                     n
                 })
             })
             .collect();
-        // How far the race got, read while it runs: parks, removals,
-        // restarts, restarts that came back parked.
-        let progress: Arc<[AtomicUsize; 4]> = Arc::new(Default::default());
         let parker = {
             let (keys, stop, progress) = (keys.clone(), stop.clone(), progress.clone());
             std::thread::spawn(move || {
@@ -8298,7 +8313,8 @@ mod tests {
 
         // At least 1.2 s, and on until each racer has had its turns: a
         // loaded machine gives the threads fewer, and the race is what is
-        // tested, not how fast it runs.
+        // tested, not how fast it runs. The writers wait for the parks, so
+        // the turns come; the two minutes only end a race that hangs.
         let started = Instant::now();
         let enough = || {
             let got = |i: usize| progress[i].load(Ordering::Relaxed);
@@ -8309,7 +8325,7 @@ mod tests {
                 && (!restores || (got(2) > 20 && got(3) > 5))
         };
         std::thread::sleep(Duration::from_millis(1200));
-        while !enough() && started.elapsed() < Duration::from_secs(30) {
+        while !enough() && started.elapsed() < Duration::from_secs(120) {
             std::thread::sleep(Duration::from_millis(50));
         }
         stop.store(true, Ordering::Relaxed);
