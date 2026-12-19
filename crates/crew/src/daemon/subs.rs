@@ -624,7 +624,7 @@ pub(super) fn roster_audience(id: &str) -> Option<HashSet<String>> {
 mod tests {
     #[cfg(unix)]
     use super::super::daemon_tests::fake_bot;
-    use super::super::daemon_tests::test_id;
+    use super::super::daemon_tests::{test_id, wait_idle};
     use super::*;
     use crate::groups::{SidebarGroup, WorktreeChoice};
     use crate::perms::Cleanup;
@@ -955,7 +955,9 @@ mod tests {
             assert_eq!(told, 1, "told once");
             assert!(known_agent(&kid));
 
-            // Its time and the two minutes are up: gone, its chat kept.
+            // Its time and the two minutes are up: gone, its chat kept, once
+            // the maker has read the warning (its turn is over).
+            wait_idle(&lead);
             tick_at(t0 + 30 * MIN);
             assert!(!known_agent(&kid));
             assert!(perms::sub_of(&perms::load(), &kid).is_none());
@@ -999,6 +1001,7 @@ mod tests {
             for id in [&lead, &kid, &kid2] {
                 fake_bot(id, "");
             }
+            crate::groups::save(&[group("g1", &[&lead, &kid, &kid2], Some(&lead))]).unwrap();
             make_sub(&lead, &kid, 0);
             let t0 = now_ms_u64();
 
@@ -1043,6 +1046,7 @@ mod tests {
             clear_inbox(&kid);
             forget_track(&kid);
             tick_at(t0 + 40 * MIN);
+            wait_idle(&lead);
             tick_at(t0 + 42 * MIN);
             assert!(!known_agent(&kid), "done: cleared away");
 
@@ -1050,6 +1054,7 @@ mod tests {
             // the old warning does not let it go.
             make_sub(&lead, &kid2, 29 * MIN);
             let now = now_ms_u64();
+            wait_idle(&lead);
             tick_at(now);
             assert!(tracks().lock().unwrap()[&kid2].warned.is_some(), "warned");
             crate::transcript::push_crew_note(&kid2, "a new job");
@@ -1170,6 +1175,7 @@ mod tests {
             for id in [&lead, &kid, &kid2] {
                 fake_bot(id, "");
             }
+            crate::groups::save(&[group("g1", &[&lead, &kid, &kid2], Some(&lead))]).unwrap();
             crate::transcript::push_crew_note(&kid2, "keep me");
             make_sub(&lead, &kid2, 0);
             let t0 = now_ms_u64();
@@ -1182,6 +1188,7 @@ mod tests {
             std::fs::create_dir_all(blocker.parent().unwrap()).unwrap();
             std::fs::write(&blocker, "in the way").unwrap();
             tick_at(t0 + 28 * MIN);
+            wait_idle(&lead);
             tick_at(t0 + 30 * MIN);
             assert!(known_agent(&kid2), "not removed");
             assert!(said(&kid2, "keep me"), "its chat is all there");
@@ -1213,6 +1220,7 @@ mod tests {
                     ko
                 )
             ));
+            wait_idle(&lead);
             tick_at(t1 + 30 * MIN);
             assert!(!known_agent(&kid));
             assert!(kept_dirs(&kid).is_empty(), "no copy kept");
