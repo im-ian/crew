@@ -11184,27 +11184,24 @@ mod daemon_tests {
     /// A daemon winding down refuses connections at once. Accepted into the
     /// backlog and never read, the window's ping waited out its timeout and
     /// showed the banner instead of waiting for the next daemon.
-    #[cfg(unix)]
     #[test]
     fn a_closing_daemon_refuses_connections_and_unlinks_its_socket() {
-        use std::os::unix::fs::MetadataExt;
         let dir = std::env::temp_dir().join(format!("crew-close-{}-{}", std::process::id(), line!()));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("crew.sock");
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let listener = UnixListener::bind(&path).unwrap();
-        let meta = fs::metadata(&path).unwrap();
+        let id = crate::sys::fs::file_id(&path).unwrap();
         // Before: a connect goes through even though nobody accepts it.
-        assert!(std::os::unix::net::UnixStream::connect(&path).is_ok());
-        close_listener(listener, &path, (meta.dev(), meta.ino()));
+        assert!(crate::sys::ipc::connect(&path).is_ok());
+        close_listener(listener, &path, id);
         assert!(!path.exists());
-        assert!(std::os::unix::net::UnixStream::connect(&path).is_err());
+        assert!(crate::sys::ipc::connect(&path).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 
     /// Someone else's socket at the path (issue #25) is left where it is.
-    #[cfg(unix)]
     #[test]
     fn a_closing_daemon_leaves_another_daemons_socket() {
         let dir = std::env::temp_dir().join(format!("crew-close-{}-{}", std::process::id(), line!()));
@@ -11214,10 +11211,10 @@ mod daemon_tests {
         let _guard = rt.enter();
         let ours = UnixListener::bind(&path).unwrap();
         fs::remove_file(&path).unwrap();
-        let theirs = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let theirs = UnixListener::bind(&path).unwrap();
         close_listener(ours, &path, (0, 0));
         assert!(path.exists());
-        assert!(std::os::unix::net::UnixStream::connect(&path).is_ok());
+        assert!(crate::sys::ipc::connect(&path).is_ok());
         drop(theirs);
         let _ = fs::remove_dir_all(&dir);
     }
