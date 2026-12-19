@@ -5160,25 +5160,13 @@ button.choice-option:active:not(:disabled) .choice-badge {
 .choice-submit:hover:not(:disabled) {
   filter: brightness(1.08);
 }
-.choice-foot.is-form .choice-submit,
-.choice-dismiss {
+.choice-foot.is-form .choice-submit {
   border-radius: 999px;
   padding: var(--space-6) var(--space-12);
 }
 .choice-foot.is-form .choice-submit {
   background: var(--ink);
   color: var(--bg);
-}
-.choice-dismiss {
-  border: 0;
-  background: var(--chip);
-  color: var(--ink);
-  font: inherit;
-  font-size: var(--text-md);
-  cursor: pointer;
-}
-.choice-dismiss:hover {
-  background: var(--chip-hover);
 }
 .note-run {
   display: flex;
@@ -13015,3 +13003,96 @@ html[data-theme="light"] .input-link-sep { background: var(--line); }
 }
 .input-link-field[aria-invalid="true"] { border-color: var(--blocked); }
 .input-link-bad { margin: 0; color: var(--blocked); font-size: var(--text-xs); }
+
+
+/* The question card's newer parts: the count inside 보내기, the one-line
+   direct answer under the options, and a hint cut to two lines on a phone. */
+.choice-submit .choice-left {
+  margin-left: var(--space-6);
+  color: inherit;
+  opacity: 0.7;
+  font-size: var(--text-sm);
+}
+.choice-submit .choice-left.is-bad {
+  color: inherit;
+  opacity: 1;
+  font-weight: calc(650 + var(--weight-shift, 0));
+}
+.choice-direct {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  margin: var(--space-8) var(--space-12) var(--space-10);
+  padding: var(--space-6) var(--space-6) var(--space-6) var(--space-12);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink) var(--option-mix, 6%), var(--elevated));
+  box-shadow: inset 0 0 0 1px transparent;
+  cursor: text;
+}
+.choice-direct:focus-within {
+  box-shadow: inset 0 0 0 1px var(--working);
+}
+.choice-direct.is-on {
+  background: color-mix(in srgb, var(--working) 16%, var(--elevated));
+  box-shadow: inset 0 0 0 1px var(--working);
+}
+.choice-direct .choice-other-input {
+  font-size: var(--text-md);
+  max-height: 120px;
+}
+.choice-direct .choice-attach {
+  position: static;
+  flex: none;
+}
+.choice-direct-send {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--working);
+  color: var(--on-ink);
+  cursor: pointer;
+}
+.choice-direct-send:disabled {
+  background: var(--btn-disabled);
+  color: var(--btn-disabled-ink);
+  cursor: default;
+}
+.choice-hint-more {
+  margin: 0 var(--space-12) var(--space-8);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-decoration: underline;
+  cursor: pointer;
+}
+@media (max-width: 640px), (hover: none) and (max-height: 500px) {
+  /* Two lines of the hint's first paragraph; a second paragraph waits for 더 보기. */
+  .choice-hint-wrap:not(.is-open) .choice-hint.md > :nth-child(n + 2) {
+    display: none;
+  }
+  .choice-hint-wrap:not(.is-open) .choice-hint.md > :first-child {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+  }
+  .choice-card .choice-option {
+    min-height: 44px;
+    align-items: center;
+  }
+}
+@media (min-width: 641px) and (hover: hover) {
+  .choice-hint-more {
+    display: none;
+  }
+}
