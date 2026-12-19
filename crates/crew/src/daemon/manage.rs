@@ -3683,6 +3683,8 @@ mod tests {
 
     /// The paths the user takes, over the daemon's socket: the window's (and
     /// the phone's) `set_group_lead` command and `crew group lead`'s request.
+    // Unix only: talks over a Unix socket; the Windows daemon speaks over a named pipe (see the named-pipe tests).
+    #[cfg(unix)]
     #[test]
     fn a_sub_bot_is_made_lead_over_the_socket() {
         paths::testing::with_home("mgsock", || {

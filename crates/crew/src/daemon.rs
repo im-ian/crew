@@ -14159,6 +14159,8 @@ esac; done ;; esac"#
 
     /// A group put away with a parked bot keeps its chat as the file has it,
     /// and brings it back whole.
+    // Unix only: reads the inode (`MetadataExt::ino`), which Windows has no counterpart of in std.
+    #[cfg(unix)]
     #[test]
     fn an_archived_group_with_a_parked_bot_keeps_its_chat() {
         paths::testing::with_home("park-archive", || {
@@ -16255,6 +16257,8 @@ fi"#,
     /// A bot's shell may give up on `crew secret` while its card waits. The
     /// answer then goes to the bot as a message, once; an answer a command's
     /// output brought is not said again.
+    // Unix only: reads the inode (`MetadataExt::ino`), which Windows has no counterpart of in std.
+    #[cfg(unix)]
     #[test]
     fn a_card_answer_whose_command_is_gone_goes_to_the_bot_once() {
         paths::testing::with_home("card-left", || {
@@ -19395,6 +19399,8 @@ exec sleep 1"#,
     /// to read asked what to make). A lead made later in the group settings
     /// gets the usual first turn, and a bot made lead gets none; either sits
     /// first in its group.
+    // Unix only: chmods its stand-in CLI with `PermissionsExt`; Windows decides what runs by the file name.
+    #[cfg(unix)]
     #[test]
     fn only_a_lead_made_with_its_group_onboards() {
         use crate::protocol::NewBot;
@@ -19532,6 +19538,8 @@ exec sleep 1"#,
 
     /// Allow once answers this card only. Always allow remembers the bot.
     /// A later "삭제할까요?" is still a normal reply: no card, no Continue.
+    // Unix only: keeps a live child in its own process group (`CommandExt::process_group`), which Windows has no counterpart of.
+    #[cfg(unix)]
     #[test]
     fn always_allow_skips_the_next_question() {
         paths::testing::with_home("always-allow", || {
