@@ -2123,7 +2123,9 @@ pub fn track_subagent(agent: &str, change: &SubChange) {
     let mut changed = None;
     store::with_loaded(agent, |chat| {
         let started_here = chat.tool_ids.get(id).cloned();
-        if let Some(row) = chat.messages.iter_mut().rev().find(|m| {
+        // Only that row is saved again: `iter_mut` would count every row as
+        // changed and write the whole file on each subagent event.
+        if let Some(row) = chat.messages.rfind_mut(|m| {
             m.sub.as_ref().is_some_and(|s| s.id == id)
                 || (m.kind == Some(MessageKind::Sent) && started_here.as_deref() == Some(m.id.as_str()))
         }) {
@@ -3689,6 +3691,86 @@ fn disk() -> DiskGuard {
     DiskGuard { _lock: lock }
 }
 
+/// The longest a chat whose saves keep failing waits for its next try.
+const SAVE_BACKOFF_MOST: Duration = Duration::from_secs(30);
+
+/// Chats whose last save failed, and when each is tried again: twice as
+/// long after each failure, from `WRITE_DELAY` up to `SAVE_BACKOFF_MOST`.
+/// Tried every `WRITE_DELAY` instead, a file that cannot be written (a full
+/// disk, no permission) was written over and over, five times a second, for
+/// as long as it lasted. Other chats are saved as before meanwhile.
+#[derive(Default)]
+struct Backoff(HashMap<String, (u32, Instant)>);
+
+impl Backoff {
+    /// `key` may be tried at `now`.
+    fn due(&self, key: &str, now: Instant) -> bool {
+        self.0.get(key).is_none_or(|(_, at)| *at <= now)
+    }
+
+    /// When the first of `keys` may be tried.
+    fn next<'k>(&self, keys: impl IntoIterator<Item = &'k String>, now: Instant) -> Option<Instant> {
+        keys.into_iter().map(|key| self.0.get(key).map_or(now, |(_, at)| *at)).min()
+    }
+
+    fn saved(&mut self, key: &str) {
+        self.0.remove(key);
+    }
+
+    fn failed(&mut self, key: &str, now: Instant) {
+        let failures = self.0.get(key).map_or(0, |(n, _)| *n) + 1;
+        let wait = WRITE_DELAY.saturating_mul(1 << failures.min(10)).min(SAVE_BACKOFF_MOST);
+        self.0.insert(key.to_string(), (failures, now + wait));
+    }
+
+    /// Only chats still waiting for a save are kept: one dropped meanwhile
+    /// starts afresh.
+    fn keep(&mut self, dirty: &HashMap<String, PathBuf>) {
+        self.0.retain(|key, _| dirty.contains_key(key));
+    }
+}
+
+/// The writer thread: saves each chat whose file is behind a moment after
+/// it changed, and one whose save failed later each time (`Backoff`).
+/// `flush` saves them all at once, failing or not.
+fn write_loop() {
+    let mut backoff = Backoff::default();
+    loop {
+        {
+            let (set, ready) = dirty();
+            let mut set = set.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                let now = Instant::now();
+                match backoff.next(set.keys(), now) {
+                    Some(at) if at <= now => break,
+                    Some(at) => set = ready.wait_timeout(set, at - now).unwrap_or_else(|e| e.into_inner()).0,
+                    None => set = ready.wait(set).unwrap_or_else(|e| e.into_inner()),
+                }
+            }
+        }
+        std::thread::sleep(WRITE_DELAY);
+        let keys: Vec<String> = match dirty().0.lock() {
+            Ok(set) => set.keys().cloned().collect(),
+            Err(_) => continue,
+        };
+        let now = Instant::now();
+        for key in keys {
+            if !backoff.due(&key, now) {
+                continue;
+            }
+            let held = disk();
+            if flush_locked(&held, &key) {
+                backoff.saved(&key);
+            } else {
+                backoff.failed(&key, Instant::now());
+            }
+        }
+        if let Ok(set) = dirty().0.lock() {
+            backoff.keep(&set);
+        }
+    }
+}
+
 /// `agent`'s file is to catch up with its rows. The writer thread saves it a
 /// moment later, outside the chats lock. Writing the whole file here, under
 /// that lock, on every tool call held every other chat and the roster up
@@ -3698,17 +3780,7 @@ fn persist(agent: &str, _chat: &AgentChat) {
     WRITER.get_or_init(|| {
         let _ = std::thread::Builder::new()
             .name("crew-transcript-writer".into())
-            .spawn(|| loop {
-                {
-                    let (set, ready) = dirty();
-                    let mut set = set.lock().unwrap_or_else(|e| e.into_inner());
-                    while set.is_empty() {
-                        set = ready.wait(set).unwrap_or_else(|e| e.into_inner());
-                    }
-                }
-                std::thread::sleep(WRITE_DELAY);
-                flush();
-            });
+            .spawn(write_loop);
     });
     let (set, ready) = dirty();
     if let Ok(mut set) = set.lock() {
@@ -9155,6 +9227,59 @@ mod tests {
         assert_eq!(rows[1].sub.as_ref().map(|s| s.state), Some(SubState::Stopped));
         assert_eq!(rows[0].sub.as_ref().map(|s| s.state), Some(SubState::Done));
         drop_agent(&agent);
+    }
+
+    /// A chat whose save failed waits twice as long each time, up to a cap,
+    /// and the next save that works ends the wait. Others are not held up.
+    #[test]
+    fn a_failing_save_waits_longer_each_time() {
+        let mut backoff = Backoff::default();
+        let now = Instant::now();
+        let key = "bot".to_string();
+        let other = "other".to_string();
+        assert!(backoff.due(&key, now));
+        let mut waits = Vec::new();
+        for _ in 0..12 {
+            backoff.failed(&key, now);
+            let at = backoff.next([&key], now).unwrap();
+            assert!(!backoff.due(&key, now));
+            assert!(backoff.due(&key, at));
+            waits.push(at - now);
+        }
+        assert_eq!(waits[0], WRITE_DELAY * 2);
+        assert_eq!(waits[1], WRITE_DELAY * 4);
+        assert!(waits.windows(2).all(|w| w[1] >= w[0]), "{waits:?}");
+        assert_eq!(*waits.last().unwrap(), SAVE_BACKOFF_MOST);
+        // Another chat is due at once.
+        assert_eq!(backoff.next([&key, &other], now), Some(now));
+        backoff.saved(&key);
+        assert!(backoff.due(&key, now));
+        // One no longer waiting for a save is forgotten.
+        backoff.failed(&key, now);
+        backoff.keep(&HashMap::new());
+        assert!(backoff.due(&key, now));
+    }
+
+    /// A subagent's start and end change only its row: the save writes from
+    /// there, and the file is not written whole on each event.
+    #[test]
+    fn a_subagent_event_saves_only_its_row() {
+        use crate::protocol::SubState;
+        crate::paths::testing::with_home("sub-tail", || {
+            let (agent, _) = resting_chat("subtail", 20);
+            begin_turn(&agent);
+            push_subagent(&agent, "t1", "to:sub:t1:Explore", "find it");
+            flush();
+            let file = inode(&agent);
+            track_subagent(&agent, &SubChange::Start { id: "t1".into(), kind: "Explore".into(), what: "Find it".into() });
+            flush();
+            track_subagent(&agent, &SubChange::End { id: "t1".into(), state: SubState::Done, report: Some("It is here.".into()) });
+            flush();
+            assert_eq!(inode(&agent), file, "a subagent event wrote the file whole");
+            saved_matches(&agent);
+            end_subagents(&agent);
+            drop_agent(&agent);
+        });
     }
 
     /// A failed one is on the list too, and the next turn drops what ended.
