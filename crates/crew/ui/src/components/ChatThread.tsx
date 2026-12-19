@@ -2959,7 +2959,7 @@ function QuestionCard({
     }
     const q = questions[frontQ];
     const options = onSummary && stacked ? [] : q?.options || [];
-    const short = shortLabels(options);
+    const short = !q?.multi && shortLabels(options);
     const got = cardKey(e, {
       badges: options.map((o, i) => optionView(o, i, short).badge),
       otherBadge: options.length ? otherBadge(options) : null,
@@ -2994,7 +2994,7 @@ function QuestionCard({
   }
   const keyBadges = (() => {
     const options = stacked && onSummary ? [] : questions[frontQ]?.options || [];
-    const short = shortLabels(options);
+    const short = !questions[frontQ]?.multi && shortLabels(options);
     return options.map((o, i) => optionView(o, i, short).badge);
   })();
   const keysHint = open && onAnswer && !handed ? (
@@ -3003,7 +3003,7 @@ function QuestionCard({
         {keyBadges.length ? (
           <span>
             {/* Letter badges (A, B…) are keys too; a short label as its badge is not. */}
-            {keyBadges.every((b) => /^[A-Za-z]$/.test(b)) ? (
+            {!questions[frontQ]?.multi && keyBadges.every((b) => /^[A-Za-z]$/.test(b)) ? (
               <>
                 <kbd>{keyBadges[0]}</kbd>–<kbd>{keyBadges[keyBadges.length - 1]}</kbd> {t("thread.keysOr")}{" "}
               </>
@@ -3715,7 +3715,8 @@ function QuestionCard({
     const badge = otherBadge(q.options || []);
     // Per question, not per option: "A" beside "백오프" as a badge reads as
     // two kinds of answer.
-    const short = shortLabels(q.options || []);
+    // A multi pick has its own mark in the badge's place, so its labels stay whole.
+    const short = !q.multi && shortLabels(q.options || []);
     // One option with a picture gives every row the picture's slot.
     const thumbs = optionsHaveImages(q);
     // Options with rows to compare by stand side by side as a table while
@@ -3857,6 +3858,10 @@ function QuestionCard({
                       pending={pending}
                       onOpen={() => openShots(qi, { option: o.id })}
                     />
+                  ) : q.multi ? (
+                    <span className="choice-box" aria-hidden="true">
+                      {on ? <Check size={13} /> : null}
+                    </span>
                   ) : (
                     <span className="choice-badge">{view.badge}</span>
                   )}
@@ -3873,7 +3878,7 @@ function QuestionCard({
                       ) : null}
                     </span>
                   ) : null}
-                  {on ? (
+                  {on && !q.multi ? (
                     <span className="choice-check">
                       <Check size={14} />
                     </span>
@@ -3956,7 +3961,7 @@ function QuestionCard({
         ) : picked.length || otherOn ? (
           <div className="choice-picked">
             {picked.map((o) => {
-              const view = answeredOptionView(q.options || [], o);
+              const view = q.multi ? optionView(o, (q.options || []).findIndex((x) => x.id === o.id), false) : answeredOptionView(q.options || [], o);
               return (
                 <div className={"choice-option is-on" + (o.image ? " has-thumb" : "")} key={o.id}>
                   {o.image ? (
@@ -3966,6 +3971,10 @@ function QuestionCard({
                       pending={pending}
                       onOpen={() => openShots(qi, { option: o.id })}
                     />
+                  ) : q.multi ? (
+                    <span className="choice-box" aria-hidden="true">
+                      <Check size={13} />
+                    </span>
                   ) : (
                     <span className="choice-badge">{view.badge}</span>
                   )}
@@ -3977,9 +3986,11 @@ function QuestionCard({
                       </span>
                     </span>
                   ) : null}
-                  <span className="choice-check">
-                    <Check size={14} />
-                  </span>
+                  {q.multi ? null : (
+                    <span className="choice-check">
+                      <Check size={14} />
+                    </span>
+                  )}
                 </div>
               );
             })}
@@ -4424,14 +4435,14 @@ function QuestionCard({
       {byLine}
       {keysHint}
       {open && onAnswer && !handed && !instant ? (
-        <div className={"choice-foot" + (hasFields ? " is-form" : "")}>
+        <div className={"choice-foot" + (hasFields && questions.length > 1 ? " is-form" : "")}>
           <button
             type="button"
             className="choice-submit"
             disabled={!fieldsReady}
             onClick={submit}
           >
-            {t(editing ? "thread.choiceResend" : hasFields ? "thread.choiceContinue" : "thread.choiceSubmit")}
+            {t(editing ? "thread.choiceResend" : hasFields && questions.length > 1 ? "thread.choiceContinue" : "thread.choiceSubmit")}
             {leftNote}
           </button>
         </div>
