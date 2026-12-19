@@ -133,6 +133,9 @@ export function DrawPad({ onCancel, onAttach }: { onCancel: () => void; onAttach
   const ink = useRef<HTMLCanvasElement | null>(null);
   const pictures = useRef(new Map<string, HTMLImageElement>());
   const drag = useRef<Drag | null>(null);
+  // The finger or pen that began the stroke: another touching down meanwhile
+  // is not a new stroke, and its lifting does not end this one.
+  const dragPointer = useRef<number | null>(null);
   const [, redraw] = useState(0);
   const page = history.now;
 
@@ -255,7 +258,9 @@ export function DrawPad({ onCancel, onAttach }: { onCancel: () => void; onAttach
         return;
       }
       if (mod || e.altKey) return;
-      const hit = TOOLS.find((x) => x.key === e.key.toLowerCase());
+      // By the letter typed; a Korean layout types no Latin letter, so then by the key's place.
+      const place = /^Key([A-Z])$/.exec(e.code)?.[1]?.toLowerCase();
+      const hit = TOOLS.find((x) => x.key === e.key.toLowerCase()) ?? TOOLS.find((x) => x.key === place);
       if (hit) {
         e.preventDefault();
         setTool(hit.id);
@@ -328,6 +333,8 @@ export function DrawPad({ onCancel, onAttach }: { onCancel: () => void; onAttach
 
   function onDown(e: ReactPointerEvent<HTMLCanvasElement>) {
     if (e.button !== 0 && e.pointerType === "mouse") return;
+    if (drag.current && dragPointer.current !== e.pointerId) return;
+    dragPointer.current = e.pointerId;
     e.currentTarget.setPointerCapture?.(e.pointerId);
     const [x, y] = point(e);
     // A click away from the words being typed puts them down, and does no more.
@@ -383,7 +390,7 @@ export function DrawPad({ onCancel, onAttach }: { onCancel: () => void; onAttach
 
   function onMove(e: ReactPointerEvent<HTMLCanvasElement>) {
     const d = drag.current;
-    if (!d) return;
+    if (!d || e.pointerId !== dragPointer.current) return;
     const [x, y] = point(e);
     if (d.kind === "ink") {
       const it = d.item;
@@ -418,7 +425,8 @@ export function DrawPad({ onCancel, onAttach }: { onCancel: () => void; onAttach
     redraw((n) => n + 1);
   }
 
-  function onUp() {
+  function onUp(e: ReactPointerEvent<HTMLCanvasElement>) {
+    if (drag.current && e.pointerId !== dragPointer.current) return;
     const d = drag.current;
     drag.current = null;
     if (!d) return;
