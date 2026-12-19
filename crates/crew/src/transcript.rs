@@ -2955,6 +2955,12 @@ fn push_role(
     commit_row(agent, msg, expect)
 }
 
+/// A tell that the chat shows as Crew's one line, not as the words the bot
+/// reads: the row `shown`, which the delivery goes with.
+pub fn push_tell_line(agent: &str, shown: &str) -> ChatMessage {
+    push_role(agent, Role::System, "crew", shown, true, Some(MessageKind::Received), None)
+}
+
 /// Crew's own line of `kind`. It opens no turn.
 pub fn push_crew_line(agent: &str, text: &str, kind: MessageKind) -> ChatMessage {
     push_role(agent, Role::System, "crew", text, false, Some(kind), None)
