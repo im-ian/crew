@@ -89,3 +89,38 @@ describe("a sub bot's menu in the sidebar", () => {
     expect(action("봇 삭제")).toBeTruthy();
   });
 });
+
+describe("a group's menu", () => {
+  function groupMenu(phone: boolean) {
+    window.matchMedia = ((q: string) => ({
+      matches: phone && q.includes("max-width"),
+      media: q,
+      addEventListener() {},
+      removeEventListener() {},
+    })) as never;
+    const crew = {
+      ctx: { open: true, x: 0, y: 0, id: "g1", kind: "group" },
+      groups: [],
+      agents: [],
+      hideCtx: vi.fn(),
+      openNewBot: vi.fn(),
+    } as unknown as Crew;
+    const t = ((key: Parameters<typeof translate>[1], vars?: Parameters<typeof translate>[2]) =>
+      translate("ko", key, vars)) as Parameters<typeof menuItems>[3];
+    const items = menuItems(crew, vi.fn(), vi.fn(), t, { on: false, split: vi.fn(), off: vi.fn() });
+    return { crew, labels: items.map((i) => (i.type === "action" ? i.label : i.type)), items };
+  }
+
+  it("has the new bot first on a phone, whose head has no + of its own", () => {
+    const { crew, labels, items } = groupMenu(true);
+    expect(labels[0]).toBe("이 그룹에 새 봇");
+    const first = items[0];
+    if (first.type === "action") first.onClick();
+    expect(crew.openNewBot).toHaveBeenCalledWith("g1");
+    expect(crew.hideCtx).toHaveBeenCalled();
+  });
+
+  it("leaves it out on a computer, where the head shows the +", () => {
+    expect(groupMenu(false).labels).not.toContain("이 그룹에 새 봇");
+  });
+});

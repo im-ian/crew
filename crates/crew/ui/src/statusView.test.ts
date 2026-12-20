@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { translate } from "./i18n";
-import { alsoWaiting, askingAmong, briefStatus, collapsedGroupMark, restingOn, statusView, waitingFailed, waitingList, waitingUserPhrase } from "./statusView";
+import { alsoWaiting, askingAmong, briefStatus, collapsedGroupMark, groupCount, groupSummary, restingOn, statusView, waitingFailed, waitingList, waitingUserPhrase } from "./statusView";
 import type { AgentInfo, Group } from "./types";
 
 const ko = (
@@ -59,6 +59,28 @@ describe("collapsedGroupMark", () => {
       working: 1,
       attention: 0,
     });
+  });
+});
+
+describe("groupCount and groupSummary", () => {
+  const a = bot({ id: "a", status: "working" });
+  const b = bot({ id: "b", asking: true });
+  const c = bot({ id: "c", status: "blocked" });
+  const d = bot({ id: "d" });
+
+  it("counts the bots a group holds that exist, once each", () => {
+    expect(groupCount(group({ items: ["agent:a", "agent:a", "agent:b", "agent:gone"] }), [a, b])).toBe(2);
+  });
+
+  it("counts who works and who waits for an answer, the lead included, when the group is folded", () => {
+    const g = group({ lead: "a", items: ["agent:a", "agent:b", "agent:c", "agent:d"] });
+    expect(groupSummary(g, [a, b, c, d])).toEqual({ working: 1, attention: 2 });
+    expect(groupSummary({ ...g, collapsed: false }, [a, b, c, d])).toBeNull();
+  });
+
+  it("is nothing when no one works or waits, and leaves a teammate's question to its owner", () => {
+    const g = group({ items: ["agent:d", "agent:r"] });
+    expect(groupSummary(g, [d, bot({ id: "r", asking: true, remote: "pc" })])).toBeNull();
   });
 });
 

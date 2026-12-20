@@ -623,7 +623,7 @@ pub(super) fn roster_audience(id: &str) -> Option<HashSet<String>> {
 #[cfg(test)]
 mod tests {
     use super::super::daemon_tests::fake_bot;
-    use super::super::daemon_tests::{test_id, wait_idle};
+    use super::super::daemon_tests::{eventually, test_id, wait_idle};
     use super::*;
     use crate::groups::{SidebarGroup, WorktreeChoice};
     use crate::perms::Cleanup;
@@ -1044,16 +1044,23 @@ mod tests {
             forget_track(&kid);
             tick_at(t0 + 40 * MIN);
             wait_idle(&lead);
-            tick_at(t0 + 42 * MIN);
-            assert!(!known_agent(&kid), "done: cleared away");
+            // The warning wakes its maker on its own thread: a turn that has
+            // not begun yet, or has not let go, holds the removal back, so
+            // the tick comes again until the maker is free.
+            eventually(Duration::from_secs(10), "done: cleared away", || {
+                tick_at(t0 + 42 * MIN);
+                !known_agent(&kid)
+            });
 
             // Warned, then a line comes: the clock starts again from it, and
             // the old warning does not let it go.
             make_sub(&lead, &kid2, 29 * MIN);
             let now = now_ms_u64();
             wait_idle(&lead);
-            tick_at(now);
-            assert!(tracks().lock().unwrap()[&kid2].warned.is_some(), "warned");
+            eventually(Duration::from_secs(10), "warned", || {
+                tick_at(now);
+                tracks().lock().unwrap()[&kid2].warned.is_some()
+            });
             crate::transcript::push_crew_note(&kid2, "a new job");
             tick_at(now + WARN_BEFORE_MS);
             assert!(known_agent(&kid2));
