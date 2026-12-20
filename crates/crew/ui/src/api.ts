@@ -515,6 +515,9 @@ export const api = {
     }),
   runRoutine: (agent: string, key: string) =>
     invoke<void>("run_routine", { agent, key }),
+  getSharedMemory: () => invoke<string>("get_shared_memory"),
+  setSharedMemory: (text: string, base: string) =>
+    invoke<boolean>("set_shared_memory", { text, base }),
   getGroupMemory: (group: string) => invoke<string>("get_group_memory", { group }),
   setGroupMemory: (group: string, text: string, base: string) =>
     invoke<boolean>("set_group_memory", { group, text, base }),

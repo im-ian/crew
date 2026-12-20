@@ -3228,6 +3228,17 @@ button.msg-avatar {
 textarea.textin.memory {
   min-height: 120px;
 }
+.shared-memory-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  margin-top: var(--space-8);
+}
+.shared-memory-count {
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
 textarea.textin.memory[readonly] {
   color: var(--muted);
 }

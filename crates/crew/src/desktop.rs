@@ -584,6 +584,20 @@ pub(crate) fn set_groups(groups: Vec<SidebarGroup>, base: Option<Vec<SidebarGrou
     crate::groups::save(&groups).map_err(|e| e.to_string())
 }
 
+/// The notes every bot reads, the same file `crew share` edits. Not the
+/// teammate list: Crew builds that from the live roster.
+#[tauri::command]
+pub(crate) fn get_shared_memory() -> Result<String, String> {
+    Ok(crate::memory::read_shared())
+}
+
+/// `base` is the notes the settings loaded. False means a bot changed them
+/// since and nothing was written.
+#[tauri::command]
+pub(crate) fn set_shared_memory(text: String, base: String) -> Result<bool, String> {
+    crate::memory::write_shared_if_unchanged(&base, &text).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub(crate) fn get_group_memory(group: String) -> Result<String, String> {
     let group = group.trim();
@@ -2358,6 +2372,8 @@ pub fn run() -> anyhow::Result<()> {
             run_routine,
             edit_routine,
             list_routine_runs,
+            get_shared_memory,
+            set_shared_memory,
             get_group_memory,
             set_group_memory,
             remove_group_memory,

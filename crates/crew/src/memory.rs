@@ -20,6 +20,21 @@ pub fn write_shared(text: &str) -> anyhow::Result<()> {
     write_path(&paths::shared_memory_path(), text)
 }
 
+/// Writes the shared notes only if they still read `base`, so the settings
+/// can't drop a note a bot added while they were open. Blank notes remove the
+/// file, as the group notes do.
+pub fn write_shared_if_unchanged(base: &str, text: &str) -> anyhow::Result<bool> {
+    if read_shared() != base {
+        return Ok(false);
+    }
+    if text.trim().is_empty() {
+        let _ = fs::remove_file(paths::shared_memory_path());
+    } else {
+        write_shared(text)?;
+    }
+    Ok(true)
+}
+
 pub fn append_shared(text: &str) -> anyhow::Result<()> {
     append_path(&paths::shared_memory_path(), text)
 }
@@ -203,6 +218,26 @@ mod tests {
             assert_eq!(read_shared(), "team\nalso\n");
             remove("alpha");
             assert_eq!(read_shared(), "team\nalso\n");
+        });
+    }
+
+    #[test]
+    fn settings_save_shared_notes_only_over_what_they_loaded() {
+        with_home_dir(|| {
+            write_shared("one\n").unwrap();
+            let loaded = read_shared();
+            // A bot adds a line while the settings are open.
+            append_shared("two").unwrap();
+            assert!(!write_shared_if_unchanged(&loaded, "mine").unwrap());
+            assert_eq!(read_shared(), "one\ntwo\n");
+            let loaded = read_shared();
+            assert!(write_shared_if_unchanged(&loaded, "mine").unwrap());
+            assert_eq!(read_shared(), "mine");
+            // Blank notes remove the file, and a blank file reads the same.
+            assert!(write_shared_if_unchanged("mine", "  \n").unwrap());
+            assert!(!paths::shared_memory_path().exists());
+            assert!(write_shared_if_unchanged("", "fresh").unwrap());
+            assert_eq!(read_shared(), "fresh");
         });
     }
 
