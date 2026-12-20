@@ -114,6 +114,7 @@ import {
   installSwipeReply,
   installTapActions,
   installRailDrag,
+  isMobile,
   useMobile,
   useTouch,
   watchViewport,
@@ -1493,6 +1494,17 @@ export function menuItems(
   if (ctx.kind === "group") {
     const id = ctx.id;
     const items: MenuEntry[] = [];
+    // The head of a group on a phone has no button of its own for it.
+    if (isMobile()) {
+      items.push({
+        type: "action",
+        label: t("sidebar.groupNewBot"),
+        onClick: () => {
+          crew.hideCtx();
+          crew.openNewBot(id);
+        },
+      });
+    }
     items.push(
       {
         type: "action",

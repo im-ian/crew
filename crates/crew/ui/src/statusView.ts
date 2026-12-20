@@ -146,6 +146,47 @@ export function collapsedGroupMark(
   return { tone: attention > 0 ? "blocked" : "working", working, attention };
 }
 
+/** The bots of `group` that exist, once each: its rows, folded or not. */
+function groupBots<T extends Pick<AgentInfo, "id">>(group: Group, agents: readonly T[]): T[] {
+  const byId = new Map(agents.map((a) => [a.id, a]));
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const key of group.items) {
+    const parsed = parseItemKey(key);
+    if (!parsed || seen.has(parsed.id)) continue;
+    seen.add(parsed.id);
+    const agent = byId.get(parsed.id);
+    if (agent) out.push(agent);
+  }
+  return out;
+}
+
+/** How many bots the group's head says it holds. */
+export function groupCount(group: Group, agents: readonly Pick<AgentInfo, "id">[]): number {
+  return groupBots(group, agents).length;
+}
+
+/**
+ * What a folded group's head says about the bots inside it, lead included:
+ * how many work and how many wait for the user's answer (a question card or
+ * an approval). Nothing else is counted. Null when the group is open or no
+ * bot does either.
+ */
+export function groupSummary(
+  group: Group,
+  agents: readonly Pick<AgentInfo, "id" | "status" | "asking" | "remote">[],
+): { working: number; attention: number } | null {
+  if (!group.collapsed) return null;
+  let working = 0;
+  let attention = 0;
+  for (const agent of groupBots(group, agents)) {
+    // A teammate's bot asks its owner, not this user.
+    if (!agent.remote && (agent.status === "blocked" || agent.asking)) attention += 1;
+    else if (agent.status === "working") working += 1;
+  }
+  return working || attention ? { working, attention } : null;
+}
+
 function wordFor(agent: AgentInfo, t: TFn): StatusView | null {
   if (agent.remote && agent.asking) return { tone: "blocked", text: t("header.statusOwner") };
   if (agent.status === "working") return { tone: "working", text: t("header.statusWorking") };

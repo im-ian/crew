@@ -47,6 +47,8 @@
   --blocked: #ff453a;
   --exited: #636366;
   --lead: #ffd60a;
+  /* A bot waiting for the user's answer: the word and the folded group's count. */
+  --wait-ink: color-mix(in srgb, var(--lead) 75%, var(--ink));
   --on-ink: #fff;
   --link: #8bb8ff;
   --link-me: #c5d8f5;
@@ -193,6 +195,7 @@ html[data-theme="light"] {
   --blocked: #d70015;
   --exited: #8e8e93;
   --lead: #f0b400;
+  --wait-ink: color-mix(in srgb, var(--lead) 40%, var(--ink));
   --on-ink: #fff;
   --link: #0066cc;
   --link-me: #0b4aa2;
@@ -753,12 +756,14 @@ button.linkish {
    Re-pointing --rail/--hover/--active here lets the row, toggle and badge
    rules below follow the layer without a grouped copy of each. */
 .rail-section.grouped {
-  --rail: var(--group);
   --hover: var(--group-hover);
   --active: var(--group-active);
   padding: 0 var(--space-4) var(--space-4);
-  background: var(--rail);
-  border-radius: var(--radius-xl);
+}
+/* No box around a group: a head and a hairline above it tell where it starts. */
+.rail-section + .rail-section.grouped {
+  margin-top: var(--space-4);
+  border-top: 1px solid color-mix(in srgb, var(--ink) 9%, transparent);
 }
 .rail-head {
   display: flex;
@@ -819,7 +824,8 @@ button.linkish {
   overflow: hidden;
 }
 .group-name-text {
-  min-width: 0;
+  flex: 0 1 auto;
+  min-width: 2ch;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -845,6 +851,43 @@ button.linkish {
   .group-fold-dot.is-blocked { animation: none; }
 }
 .group-name:hover { color: var(--ink); }
+/* How many bots the group holds, beside its name. */
+.group-count {
+  flex: none;
+  color: var(--faint);
+  font-size: var(--text-xs);
+  font-weight: calc(500 + var(--weight-shift, 0));
+  font-variant-numeric: tabular-nums;
+}
+/* A folded group says what goes on inside it: who waits for an answer first,
+   then who works. Nothing else is counted. */
+/* The name keeps its room and the words give way, so a narrow rail cuts the
+   summary, not the group's name. */
+.group-summary {
+  flex: 0 100 auto;
+  min-width: 0;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+  margin-left: var(--space-4);
+  font-size: var(--text-xs);
+  font-weight: calc(600 + var(--weight-shift, 0));
+}
+.group-summary-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  white-space: nowrap;
+}
+.group-summary-item.is-asking { color: var(--wait-ink); }
+.group-summary-item.is-working { color: color-mix(in srgb, var(--working) 75%, var(--ink)); }
+.group-summary-item.is-working i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--working);
+}
 /* The focused group, where ⌘⇧N puts a new bot. Ink, not a fill, so it never
    reads as the open chat's row. */
 .group-head.focused .group-name,
@@ -867,6 +910,10 @@ button.linkish {
 }
 .group-head:hover .group-more,
 .group-more:focus-visible { opacity: 1; }
+/* A mouse finds them on hover, so at rest they take no room from the summary. */
+@media (hover: hover) {
+  .group-head:not(:hover) .group-more:not(:focus-visible) { width: 0; }
+}
 .group-more:hover { background: var(--hover); color: var(--muted); }
 .group-more:active { transform: scale(0.9); }
 .group-name-input {
@@ -969,8 +1016,12 @@ html.rail-dragging {
 }
 /* The unread dot sits on the right edge, over the text column. The inset
    keeps the clock and the preview a step clear of the 7px dot. */
-.rail-row.unread .rail-row-text { padding-right: 22px; }
 .rail-row.unread .agent-name { font-weight: calc(700 + var(--weight-shift, 0)); }
+/* The clock of a row not read yet is blue and bold, and the dot sits under it. */
+.rail-row.unread .rail-stamp {
+  color: color-mix(in srgb, var(--working) 75%, var(--ink));
+  font-weight: calc(700 + var(--weight-shift, 0));
+}
 .unread-dot {
   position: absolute;
   right: 10px;
@@ -980,6 +1031,12 @@ html.rail-dragging {
   margin-top: -3.5px;
   border-radius: 50%;
   background: var(--working);
+  pointer-events: none;
+}
+.unread-dot.is-inline {
+  position: static;
+  flex: none;
+  margin: 0 var(--space-2) 0 auto;
   pointer-events: none;
 }
 .rail-row.dragging,
@@ -1765,6 +1822,44 @@ button.avatar {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* The line under the name: words (sub bot, waiting for an answer, stopped),
+   the preview, and the unread dot at its end. */
+.rail-line2 {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-width: 0;
+  margin-top: var(--space-2);
+}
+.rail-line2 .agent-preview {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-top: 0;
+}
+.rail-line2 .rail-word {
+  flex: none;
+  align-self: center;
+  box-sizing: border-box;
+  height: 17px;
+  margin: 0;
+  padding: 0 var(--space-6);
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink) 9%, transparent);
+  color: color-mix(in srgb, var(--ink) 78%, var(--bg));
+  font-size: 11px;
+  font-weight: calc(600 + var(--weight-shift, 0));
+  line-height: 17px;
+  white-space: nowrap;
+}
+.rail-line2 .rail-word.is-asking {
+  background: color-mix(in srgb, var(--lead) 22%, transparent);
+  color: var(--wait-ink);
+}
+.rail-line2 .rail-word.is-stopped {
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
+  color: var(--ink);
 }
 .agent-preview.task-line {
   display: flex;

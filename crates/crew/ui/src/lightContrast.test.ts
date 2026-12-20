@@ -71,6 +71,39 @@ describe("light theme", () => {
     expect(low).toEqual([]);
   });
 
+  it("keeps the sidebar's status words and unread clock at AA on every row surface", () => {
+    const ink = color("--ink");
+    const bg = color("--bg");
+    const lead = color("--lead");
+    const working = color("--working");
+    // The light block spells the waiting word's colour as this mix.
+    expect(token("--wait-ink")).toBe("color-mix(in srgb, var(--lead) 40%, var(--ink))");
+    const waitInk = mix(lead, 0.4, ink);
+    const low: string[] = [];
+    for (const name of ["--rail", "--group", "--hover", "--active", "--group-hover", "--group-active"]) {
+      const row = color(name);
+      const checks: [string, Rgb, Rgb][] = [
+        ["sub word", mix(ink, 0.78, bg), mix(ink, 0.09, row)],
+        ["stopped word", ink, mix(ink, 0.12, row)],
+        ["waiting word", waitInk, mix(lead, 0.22, row)],
+        ["unread clock", mix(working, 0.75, ink), row],
+        ["folded group's count", mix(working, 0.75, ink), row],
+      ];
+      for (const [what, fg, back] of checks) {
+        const r = ratio(fg, back);
+        if (r < 4.5) low.push(`${what} on ${name}: ${r.toFixed(2)}`);
+      }
+    }
+    expect(low).toEqual([]);
+    // The CSS spells the same mixes.
+    for (const rule of [
+      "color-mix(in srgb, var(--ink) 78%, var(--bg))",
+      "color-mix(in srgb, var(--lead) 22%, transparent)",
+      "color-mix(in srgb, var(--working) 75%, var(--ink))",
+    ])
+      expect(source).toContain(rule);
+  });
+
   it("lays no grey on a much darker grey: the sidebar and its group layer stay pale", () => {
     // The old theme read as grey: a #efefef sidebar holding #e6e6e6 groups and #f0f0f0 balloons.
     for (const name of ["--rail", "--group", "--bubble-them", "--elevated", "--pre-bg"])

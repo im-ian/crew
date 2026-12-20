@@ -11,7 +11,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { useLocale, useT } from "../LocaleContext";
-import { useTouch } from "../mobile";
+import { useMobile, useTouch } from "../mobile";
 import {
   groupLead,
   groupOrderChanges,
@@ -47,7 +47,7 @@ import {
   type RemoteLayout,
   type RemoteSection,
 } from "../remote";
-import { collapsedGroupMark } from "../statusView";
+import { collapsedGroupMark, groupCount, groupSummary } from "../statusView";
 import { Avatar } from "./Avatar";
 import { ArchivedGroups } from "./ArchivedGroups";
 import { watchCount } from "../watchView";
@@ -1638,6 +1638,15 @@ function GroupHead({
   const markTitle = mark
     ? t("sidebar.groupFold", { working: mark.working, attention: mark.attention })
     : "";
+  // A folded group says what is going on inside it, in words. The folded rail
+  // has no room for words, so it keeps its dot.
+  const summary = searching || compact ? null : groupSummary(group, agents);
+  const summaryTitle = summary
+    ? t("sidebar.groupFold", { working: summary.working, attention: summary.attention })
+    : "";
+  const count = groupCount(group, agents);
+  // A finger gets one button; the new bot is the first thing in its menu.
+  const mobile = useMobile();
 
   return (
     <div
@@ -1691,7 +1700,12 @@ function GroupHead({
             }}
           >
             <span className="group-name-text">{group.name}</span>
-            {mark ? (
+            {count && !compact ? (
+              <span className="group-count" title={t("sidebar.groupBots", { n: count })}>
+                {count}
+              </span>
+            ) : null}
+            {compact && mark ? (
               <span
                 className={"group-fold-dot is-" + mark.tone}
                 title={markTitle}
@@ -1699,21 +1713,38 @@ function GroupHead({
                 role="img"
               />
             ) : null}
+            {summary ? (
+              <span className="group-summary" title={summaryTitle} aria-label={summaryTitle} role="img">
+                {summary.attention ? (
+                  <span className="group-summary-item is-asking">
+                    {t("sidebar.groupAsking", { n: summary.attention })}
+                  </span>
+                ) : null}
+                {summary.working ? (
+                  <span className="group-summary-item is-working">
+                    <i aria-hidden />
+                    {t("sidebar.groupWorking", { n: summary.working })}
+                  </span>
+                ) : null}
+              </span>
+            ) : null}
           </button>
-          <button
-            type="button"
-            className="group-more"
-            title={t("sidebar.groupNewBot")}
-            aria-label={t("sidebar.groupNewBot")}
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              onNewBot();
-            }}
-          >
-            <Plus size={14} />
-          </button>
+          {mobile ? null : (
+            <button
+              type="button"
+              className="group-more"
+              title={t("sidebar.groupNewBot")}
+              aria-label={t("sidebar.groupNewBot")}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onNewBot();
+              }}
+            >
+              <Plus size={14} />
+            </button>
+          )}
           <button
             type="button"
             className="group-more"
@@ -1976,6 +2007,50 @@ function ItemRowView({
   const repLabel = represents.length
     ? t("sidebar.represents", { alias: represents.join(", ") })
     : "";
+  // The words before the preview: a sub bot, a bot that waits for the user's
+  // answer, a bot that stopped. They sit in the same place with the same shape.
+  const waitsUser = !!a && !remote && !restLine && (a.asking || a.status === "blocked");
+  const stopped = !!a && !remote && !restLine && !waitsUser && (a.status === "exited" || !!a.failed);
+  const preview = restLine ? (
+    <div className="agent-preview rest-line is-asleep">{restLine}</div>
+  ) : onTask ? (
+    <div className="agent-preview task-line" title={coverNote ? `${taskText}\n${coverNote}` : taskText}>
+      <ListTodo size={12} />
+      <span>{taskText}</span>
+    </div>
+  ) : clears && a?.clears_at ? (
+    <ClearLine at={a.clears_at} />
+  ) : item.preview ? (
+    <div className="agent-preview" title={coverNote}>
+      {/* The preview is this bot's chat, so its group is the one left off. */}
+      <BotLabelProvider viewer={item.id}>
+        <MentionRunsView runs={previewRuns} />
+      </BotLabelProvider>
+    </div>
+  ) : null;
+  const dot = unread && !compact;
+  const line2 =
+    sub || waitsUser || stopped || preview || dot ? (
+      <div className="rail-line2">
+        {sub ? (
+          <span className="rail-word is-sub sub-chip" title={subTitle}>
+            {t("sidebar.subChip")}
+          </span>
+        ) : null}
+        {waitsUser ? (
+          <span className="rail-word is-asking" title={t("sidebar.wordAskingTitle")}>
+            {t("sidebar.wordAsking")}
+          </span>
+        ) : null}
+        {stopped ? (
+          <span className="rail-word is-stopped" title={t("sidebar.wordStoppedTitle")}>
+            {t("sidebar.wordStopped")}
+          </span>
+        ) : null}
+        {preview}
+        {dot ? <span className="unread-dot is-inline" aria-hidden /> : null}
+      </div>
+    ) : null;
   const inner = (
     <>
       {face}
@@ -2018,11 +2093,6 @@ function ItemRowView({
             {item.ordinal ? (
               <span className="name-ordinal">#{item.ordinal}</span>
             ) : null}
-            {sub ? (
-              <span className="sub-chip" title={subTitle}>
-                {t("sidebar.subChip")}
-              </span>
-            ) : null}
             {watches ? (
               <span className="watch-count" title={t("sidebar.watchCount", { count: watches })}>
                 <Layers size={11} strokeWidth={2.4} />
@@ -2043,25 +2113,10 @@ function ItemRowView({
             </time>
           ) : null}
         </div>
-        {restLine ? (
-          <div className="agent-preview rest-line is-asleep">{restLine}</div>
-        ) : onTask ? (
-          <div className="agent-preview task-line" title={coverNote ? `${taskText}\n${coverNote}` : taskText}>
-            <ListTodo size={12} />
-            <span>{taskText}</span>
-          </div>
-        ) : clears && a?.clears_at ? (
-          <ClearLine at={a.clears_at} />
-        ) : item.preview ? (
-          <div className="agent-preview" title={coverNote}>
-            {/* The preview is this bot's chat, so its group is the one left off. */}
-            <BotLabelProvider viewer={item.id}>
-              <MentionRunsView runs={previewRuns} />
-            </BotLabelProvider>
-          </div>
-        ) : null}
+        {line2}
       </div>
-      {unread ? <span className="unread-dot" aria-hidden /> : null}
+      {/* The folded rail has no text column to put the dot under. */}
+      {unread && compact ? <span className="unread-dot" aria-hidden /> : null}
     </>
   );
   const label =
@@ -2069,6 +2124,7 @@ function ItemRowView({
     (remote ? ` · ${online ? t("sidebar.online") : t("sidebar.offline")}` : "") +
     (lead ? ` · ${t("sidebar.groupLead")}` : "") +
     (sub ? ` · ${subTitle}` : "") +
+    (waitsUser ? ` · ${t("sidebar.wordAsking")}` : stopped ? ` · ${t("sidebar.wordStopped")}` : "") +
     (repLabel ? ` · ${repLabel}` : "") +
     (watches ? ` · ${t("sidebar.watchCount", { count: watches })}` : "") +
     (restLine ? ` · ${restLine}` : onTask ? ` · ${taskText}` : clearText ? ` · ${clearText}` : "") +
