@@ -453,7 +453,8 @@ fn read_settled(path: &Path, settled: Settled, hint: Option<usize>) -> std::io::
         Settled { body: Body::Unsaved(bytes), .. } => {
             #[cfg(test)]
             tests::note_whole_read();
-            let (rows, _) = parse_rows(&bytes);
+            let (mut rows, _) = parse_rows(&bytes);
+            retire_false_pickers(&mut rows);
             Ok(ReadIn { rows, disk: Disk::default(), stamp: None, recovered: true, unsaved: true })
         }
         Settled { body: Body::File { file, .. }, stamp, recovered } => {
@@ -462,7 +463,8 @@ fn read_settled(path: &Path, settled: Settled, hint: Option<usize>) -> std::io::
             #[cfg(not(test))]
             let _ = path;
             let mut lines = RowStream::new(BufReader::with_capacity(READ_BUF, file));
-            let (rows, disk) = gather(&mut lines, hint.unwrap_or(0))?;
+            let (mut rows, disk) = gather(&mut lines, hint.unwrap_or(0))?;
+            retire_false_pickers(&mut rows);
             Ok(ReadIn { rows, disk, stamp, recovered, unsaved: false })
         }
     }
@@ -932,11 +934,50 @@ pub fn page_start(
 }
 
 /// A card the user still has to answer, however old, put off or handed on:
-/// a question, a secret, an approval.
+/// a question, a secret, an approval. A reply's trailing list that was stored
+/// as a question is not one (`false_prose_picker`).
 fn card_waits_on_user(m: &ChatMessage) -> bool {
-    m.choice.as_ref().is_some_and(|c| c.state == ChoiceState::Pending)
+    (m.choice.as_ref().is_some_and(|c| c.state == ChoiceState::Pending) && !false_prose_picker(m))
         || m.secret.as_ref().is_some_and(|c| c.state == crate::protocol::SecretCardState::Pending)
         || m.approval == Some(ApprovalState::Pending)
+}
+
+/// A reply sealed with its own row id as the card id, whose line is not a
+/// question. `finish_pending` is what gives a parsed list that id. A `crew ask`
+/// or a CLI question tool uses another id, so those stay questions.
+fn false_prose_picker(m: &ChatMessage) -> bool {
+    let Some(card) = m.choice.as_deref() else {
+        return false;
+    };
+    if card.state != ChoiceState::Pending || card.id != m.id {
+        return false;
+    }
+    if card.handed_to.is_some() || card.routed.is_some() || card.for_bot.is_some() || card.crew_only {
+        return false;
+    }
+    let Some(q) = card.questions.first() else {
+        return false;
+    };
+    card.questions.len() == 1 && q.fields.is_empty() && !crate::choice::looks_like_ask(&q.question)
+}
+
+/// A stored false picker is not left open: the chip would stay on asking, and
+/// a click would answer a question nobody asked. The row is not marked changed,
+/// so a later save still appends. The file line stays until a whole rewrite,
+/// and the next read closes it again.
+fn retire_false_pickers(rows: &mut [ChatMessage]) {
+    for m in rows {
+        if !false_prose_picker(m) {
+            continue;
+        }
+        let Some(card) = m.choice.as_mut() else {
+            continue;
+        };
+        card.state = ChoiceState::Closed;
+        card.closed_by_bot = Some(crate::protocol::BotClosed {
+            reason: "답글에 적힌 목록이라 질문이 아니에요".into(),
+        });
+    }
 }
 
 /// A row something still waits on: a card the user has to answer
@@ -1261,6 +1302,11 @@ impl SummaryFold {
     fn row(&mut self, m: &ChatMessage) {
         if is_news(m) {
             self.last_ts = self.last_ts.max(m.ts);
+        }
+        // A list stored as a question is not waiting, including in a parked
+        // chat that has not been read in and closed yet.
+        if false_prose_picker(m) {
+            return;
         }
         let Some(c) = m.choice.as_ref() else { return };
         if c.state == ChoiceState::Pending && c.handed_to.is_none() {
@@ -10417,6 +10463,55 @@ Severity must be one of: bug.";
         assert_eq!(msgs[0].role, Role::System);
         assert_eq!(msgs[0].text, "안녕?");
         drop_agent(&agent);
+    }
+
+    /// "I gave the lead three options:" plus a numbered list is the reply, not
+    /// a question card. One already stored that way does not keep the bot
+    /// asking, and opening the chat closes it.
+    #[test]
+    fn a_report_of_options_does_not_keep_the_bot_asking() {
+        crate::paths::testing::with_home("false-picker", || {
+            let agent = "false-picker-bot";
+            drop_agent(agent);
+            begin_turn(agent);
+            on_assistant_delta(
+                agent,
+                "Done.\n\nI gave the lead three options:\n1. I fix the test myself.\n2. Wait for the Windows port.\n3. Re-run CI once more.\n",
+            );
+            seal_agent(agent);
+            assert!(!has_pending_choice(agent), "a new reply");
+            let text = messages(agent).last().unwrap().text.clone();
+            assert!(text.contains("three options:"), "{text}");
+            assert!(text.contains("1. I fix the test myself."), "{text}");
+            drop_agent(agent);
+
+            let path = crate::paths::transcript_path(agent);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let line = r#"{"id":"m1","role":"assistant","from":"false-picker-bot","text":"Done.","ts":1,"choice":{"id":"m1","questions":[{"question":"I gave the lead three options:","options":[{"id":"1","label":"1","description":"fix it"},{"id":"2","label":"2","description":"wait"},{"id":"3","label":"3","description":"rerun"}]}],"state":"pending"}}"#;
+            std::fs::write(&path, format!("{line}\n")).unwrap();
+            assert_eq!(restore_agent(agent), Restored::Parked);
+            assert!(!summary(agent, false).asking, "parked");
+            // Opening the chat reads it in and closes the card. A look at the
+            // parked file does not, and does not rewrite the line.
+            load_agent(agent);
+            let row = messages(agent).pop().unwrap();
+            let card = row.choice.expect("the list stays on the row");
+            assert_eq!(card.state, ChoiceState::Closed);
+            assert_eq!(
+                card.closed_by_bot.as_ref().map(|c| c.reason.as_str()),
+                Some("답글에 적힌 목록이라 질문이 아니에요")
+            );
+            assert!(!has_pending_choice(agent));
+
+            let real = "real-picker-bot";
+            let real_path = crate::paths::transcript_path(real);
+            let asked = r#"{"id":"m2","role":"assistant","from":"real-picker-bot","text":"","ts":2,"choice":{"id":"m2","questions":[{"question":"Which one?","options":[{"id":"1","label":"1","description":"red"},{"id":"2","label":"2","description":"blue"}]}],"state":"pending"}}"#;
+            std::fs::write(&real_path, format!("{asked}\n")).unwrap();
+            assert_eq!(restore_agent(real), Restored::Loaded);
+            assert!(summary(real, false).asking, "a real question still asks");
+            drop_agent(agent);
+            drop_agent(real);
+        });
     }
 
     #[test]
