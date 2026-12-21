@@ -1700,6 +1700,9 @@ pub fn team_rules_for(
             "If the note from the last reconnect says a tool is still missing and not to run `crew reconnect` again, and that same tool is still missing, tell the user which tool is missing and do not run it again. ",
         );
         s.push_str(
+            "If the missing tool is an MCP server on a private address (10.x, 172.16-31.x, 192.168.x) and `crew reconnect` did not bring it back, or its error is ECONNREFUSED or EHOSTUNREACH, do not reconnect again: run `crew doctor` and tell the user what it says. ",
+        );
+        s.push_str(
             "If this process is running a subagent or a watch, say that reconnecting would stop them, and do not run `crew reconnect`.\n",
         );
     }
@@ -4932,6 +4935,7 @@ mod tests {
         assert!(rules.contains("설치했는데 확인해줘"), "{rules}");
         assert!(rules.contains("I just added it, does it work"), "{rules}");
         assert!(rules.contains("still missing"), "{rules}");
+        assert!(rules.contains("run `crew doctor` and tell the user what it says"), "{rules}");
         assert!(rules.contains("running a subagent or a watch"), "{rules}");
         assert!(rules.contains("hidden folder"), "{rules}");
         assert!(rules.contains("is shown from a copy Crew makes"), "{rules}");

@@ -44,6 +44,7 @@ crew tell review --from grok 방금 패치 리뷰해줘
 crew tell --now review 잠깐 멈춰. 브랜치가 바뀌었어
 crew tell --fyi review 배포는 금요일에 하지 않는다
 crew reconnect          # 봇 세션 안: 턴이 끝나면 자기 CLI를 같은 세션으로 다시 띄워 MCP를 새로 연결
+crew doctor             # 봇 세션 안: 이 CLI가 같은 공유기 안의 서버에 닿을 수 있는지 알려 줘요
 crew tell review <<'EOF'
 인자가 없으면 메시지를 stdin에서 읽어요
 EOF
@@ -194,6 +195,10 @@ Crew는 서브 봇을 스스로 정리해요. 15초마다 보고, 일하는 중�
 - Crew가 모르는 명령을 터미널에서 돌리는 봇은 이어 띄울 세션이 없어서 이유를 출력하고 거절해요.
 - 한 봇에 10분에 3번까지예요. 그 뒤로는 거절하고, 어떤 도구가 없는지 사용자에게 말하라고 안내해요.
 - 실행할 때마다 `crew.log`에 한 줄 남아요.
+
+## `crew doctor`
+
+봇이 자기 CLI가 같은 공유기 안의 서버(사설 주소 10.x, 172.16~31.x, 192.168.x)에 닿을 수 있는지 물어요. 그런 주소의 MCP 서버가 거절되는데 `crew reconnect`로도 안 돌아올 때, 또는 오류가 `ECONNREFUSED`·`EHOSTUNREACH`일 때 `reconnect`를 되풀이하지 않고 이것을 실행해 말해 준 그대로 사용자에게 전해요. 네트워크 연결은 시도하지 않고, macOS가 이 프로세스의 책임 프로세스를 누구로 보는지만 읽어요([동작 원리](how-it-works.md)). 데몬이 앱보다 오래 살아서 그 앱이 종료되면 봇 CLI는 자기 자신만 책임지게 되고, node·claude 같은 Apple이 아닌 프로그램은 로컬 네트워크에 못 붙어요(인터넷은 돼요). 그러면 `probably blocked`라고 하고 고치는 방법(데몬을 새로 띄우기)을 알려 줘요. 설정의 로컬 네트워크 스위치로는 풀리지 않아요. 지금 버전의 데몬은 스스로 책임지게 떠서 이 일이 생기지 않아요.
 
 ## `crew feedback lesson`
 

@@ -12,6 +12,7 @@ mod config;
 mod cron;
 mod daemon;
 mod desktop;
+mod doctor;
 mod escape_layer;
 mod fallback;
 mod held;
@@ -130,6 +131,10 @@ enum Cmd {
         #[arg(long)]
         agent: Option<String>,
     },
+    /// Say what this CLI can reach on the network. Run it when an MCP server on
+    /// a private address (10.x, 172.16-31.x, 192.168.x) is refused and
+    /// `crew reconnect` did not help, and tell the user what it says.
+    Doctor,
     /// Start your own CLI again on the same session once this turn ends, so
     /// its tools (MCP) connect anew. Run it once when an MCP tool you should
     /// have is missing, then end your turn. What the CLI runs in the
@@ -1011,6 +1016,7 @@ fn run() -> anyhow::Result<()> {
             message,
         }) => run_tell(to, from, now, fyi, summary, message),
         Some(Cmd::Show { path, agent }) => run_show(path, agent),
+        Some(Cmd::Doctor) => doctor::run(),
         Some(Cmd::Reconnect { agent }) => run_reconnect(agent),
         Some(Cmd::Secret(cmd)) => run_secret(cmd),
         Some(Cmd::Ask { .. }) => {
