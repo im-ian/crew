@@ -796,6 +796,7 @@ pub(crate) fn forget_for_test(key: &str) {
 
 pub fn drop_agent(agent: &str) {
     drop_key(agent, &paths::transcript_path(agent));
+    crate::archive_index::forget(agent);
 }
 
 /// The chat leaves memory and stays on disk, as when a bot is put away with its
@@ -1089,6 +1090,28 @@ pub fn messages(agent: &str) -> Vec<ChatMessage> {
             out.extend(stored);
             out
         }
+    })
+}
+
+/// What `pick` takes from each row of the chat, oldest first. A reply still
+/// being written is left out: its text is not what it will be. A parked chat's
+/// file is read a row at a time, and none is kept.
+pub fn scan_final_rows<T>(agent: &str, mut pick: impl FnMut(&ChatMessage) -> Option<T>) -> Vec<T> {
+    let loaded = store::with_resident(agent, |chat| {
+        let writing = chat.pending_idx;
+        let rows = chat.messages.iter().enumerate();
+        rows.filter(|(at, _)| Some(*at) != writing).filter_map(|(_, m)| pick(m)).collect::<Vec<T>>()
+    });
+    if let Some(found) = loaded {
+        return found;
+    }
+    store::with_rows_at(agent, |rows| {
+        let mut out = Vec::new();
+        match rows {
+            RowsAt::Mem(rows) => out.extend(rows.iter().filter_map(&mut pick)),
+            RowsAt::File(stored) => out.extend(stored.filter_map(|m| pick(&m))),
+        }
+        out
     })
 }
 
@@ -3574,6 +3597,8 @@ pub fn archive_and_clear(agent: &str, archive_dir: &Path) -> anyhow::Result<()> 
         _ => {}
     }
     fs::write(src, "")?;
+    // What the old chat brought up is not this chat's.
+    crate::archive_index::forget(agent);
     Ok(())
 }
 
@@ -3863,6 +3888,19 @@ fn take_in_reread(path: &Path, chat: &mut AgentChat, read: ReadIn) {
 /// every change wrote hundreds of MB a minute while bots worked.
 /// `false` when the save was tried and failed.
 fn flush_locked(held: &DiskGuard, key: &str) -> bool {
+    let mut noted = Vec::new();
+    let saved = flush_rows(held, key, &mut noted);
+    // What the rows just saved bring up joins the bot's archive. A reply
+    // still being written is not among them: it comes with its seal.
+    if !noted.is_empty() {
+        crate::archive_index::note(key, &noted);
+    }
+    saved
+}
+
+/// `flush_locked`, giving in `noted` the rows it saved that may bring up a
+/// link or a file.
+fn flush_rows(held: &DiskGuard, key: &str, noted: &mut Vec<ChatMessage>) -> bool {
     let Some(path) = dirty().0.lock().ok().and_then(|mut set| set.remove(key)) else {
         return true;
     };
@@ -3894,6 +3932,14 @@ fn flush_locked(held: &DiskGuard, key: &str) -> bool {
                 }
             }
         }
+        *noted = chat
+            .messages
+            .iter()
+            .enumerate()
+            .skip(low)
+            .filter(|(at, m)| Some(*at) != chat.pending_idx && crate::archive_index::worth_reading(m))
+            .map(|(_, m)| m.clone())
+            .collect();
         let on_disk = chat.disk.starts.len();
         let from = low.min(on_disk);
         if !chat.disk.known || rewrites_whole(from, on_disk) || chat.messages.len() < on_disk {

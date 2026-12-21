@@ -249,6 +249,21 @@ pub enum Request {
         #[serde(default)]
         rev: Option<String>,
     },
+    /// A page of a bot's 보관함, the links and files its chat brought up, read
+    /// from the daemon's index. `team` adds what the bots of the group it
+    /// leads brought up. `tab` is `links`, `files` or `images`; `after` is the
+    /// `next` of the page before.
+    ArchiveItems {
+        agent: String,
+        #[serde(default)]
+        team: bool,
+        tab: String,
+        #[serde(default)]
+        query: String,
+        #[serde(default)]
+        after: Option<crate::archive_index::Cursor>,
+        limit: usize,
+    },
     AddAgent {
         id: String,
         name: String,
@@ -869,6 +884,10 @@ pub enum Event {
         rev: String,
         #[serde(default)]
         unchanged: bool,
+    },
+    /// What `Request::ArchiveItems` asked for.
+    ArchiveItems {
+        page: crate::archive_index::Page,
     },
     Message {
         agent: String,

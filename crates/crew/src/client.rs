@@ -71,6 +71,7 @@ fn answer_timeout(req: &Request) -> Option<Duration> {
         | Request::LoginScreen { .. }
         | Request::Messages { .. }
         | Request::MessagesPage { .. }
+        | Request::ArchiveItems { .. }
         | Request::AddAgent { .. }
         | Request::CloneAgent { .. }
         | Request::RemoveAgent { .. }
@@ -299,6 +300,7 @@ fn answers(req: &Request, ev: &Event) -> bool {
             matches!(ev, Event::Ok)
         }
         Request::MessagesPage { .. } => matches!(ev, Event::MessagesPage { .. }),
+        Request::ArchiveItems { .. } => matches!(ev, Event::ArchiveItems { .. }),
         Request::CloneAgent { .. } => {
             matches!(ev, Event::Cloned { .. } | Event::Ok | Event::Agents { .. })
         }

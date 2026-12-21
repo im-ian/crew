@@ -40,6 +40,7 @@ mod paths;
 mod perms;
 mod pins;
 mod archive_drops;
+mod archive_index;
 mod feedback;
 mod protocol;
 mod read_marks;

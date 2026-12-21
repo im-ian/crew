@@ -692,6 +692,25 @@ pub(crate) fn get_messages(agent: String) -> Result<Vec<ChatMessage>, String> {
     }
 }
 
+/// A page of a bot's 보관함 (links and files its chat brought up), from the
+/// daemon's index.
+#[tauri::command(async)]
+pub(crate) fn archive_items(
+    agent: String,
+    team: bool,
+    tab: String,
+    query: String,
+    after: Option<crate::archive_index::Cursor>,
+    limit: usize,
+) -> Result<crate::archive_index::Page, String> {
+    match client::rpc(Request::ArchiveItems { agent, team, tab, query, after, limit }) {
+        Ok(Event::ArchiveItems { page }) => Ok(page),
+        Ok(Event::Error { message }) => Err(message),
+        Ok(_) => Err("unexpected daemon response".into()),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
 /// Why the daemon could not be started, if it could not. A window with no
 /// daemon can only say `cannot connect to <socket>`, which describes the hole
 /// rather than what made it. Poisoning must not lose it — that would leave
@@ -2435,6 +2454,7 @@ pub fn run() -> anyhow::Result<()> {
             set_pin,
             clear_pins,
             get_archive_drops,
+            archive_items,
             drop_archive_items,
             feedback_get,
             feedback_rate,
