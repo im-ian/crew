@@ -17,6 +17,7 @@ import {
 } from "../answerKinds";
 import { ChevronDown } from "../icons";
 import { useLocale, useT } from "../LocaleContext";
+import { isWindows } from "../hostOs";
 import { isWeb } from "../web";
 import type { AgentInfo, ChoiceField, Group } from "../types";
 import { BotField, FileField, FolderField, OrderField } from "./AnswerPicks";
@@ -135,7 +136,9 @@ function WhenField({
     const { day, time } = splitDatetime(value);
     if (day) {
       shown = `${readDay(day, locale)} ${readTime(time, locale)}`;
-      sub = t(isWeb() ? "picker.localTime.web" : "picker.localTime");
+      sub = t(
+        isWeb() ? "picker.localTime.web" : isWindows() ? "picker.localTime.win" : "picker.localTime",
+      );
     }
   }
   const range = kind === "daterange" ? splitRange(value) : { a: "", b: "" };

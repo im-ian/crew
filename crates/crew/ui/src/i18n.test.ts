@@ -141,6 +141,8 @@ describe("the phone calls the computer a PC", () => {
     expect(KO["settings.theme.note.system.win"]).toBe("Windows 외관 설정을 따릅니다.");
     expect(EN["settings.theme.note.system.win"]).toBe("Follow your Windows appearance setting.");
     expect(KO["settings.pushSkipWatching.note.on.win"]).toContain("PC의 Crew 창");
+    expect(KO["picker.localTime.win"]).toBe("이 PC 시간");
+    expect(EN["picker.localTime.win"]).toBe("This PC's time");
     for (const key of [
       "settings.font.note.win",
       "settings.font.missing.win",
@@ -148,6 +150,7 @@ describe("the phone calls the computer a PC", () => {
       "settings.theme.note.system.win",
       "settings.pushSkipWatching.note.on.win",
       "settings.pushSkipWatching.note.off.win",
+      "picker.localTime.win",
     ] as const) {
       expect(KO[key], key).not.toMatch(/Mac|맥/);
       expect(EN[key], key).not.toMatch(/\bMac\b/);

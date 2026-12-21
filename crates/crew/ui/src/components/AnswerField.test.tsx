@@ -50,6 +50,40 @@ function type(input: HTMLInputElement | null, value: string) {
   });
 }
 
+describe("datetime clock label", () => {
+  const field: ChoiceField = { id: "w", label: "언제로 할까요?", kind: "datetime" };
+  const agent = navigator.userAgent;
+  afterEach(() => {
+    Object.defineProperty(navigator, "userAgent", { value: agent, configurable: true });
+    delete window.__CREW_WEB__;
+  });
+  it("says this PC's time on the Windows app", () => {
+    Object.defineProperty(navigator, "userAgent", {
+      value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+      configurable: true,
+    });
+    mount(<Harness field={field} start="2026-12-21T15:00:00+09:00" />);
+    expect(q(".answer-say")?.textContent).toBe("이 PC 시간");
+  });
+  it("says this Mac's time on the Mac app", () => {
+    Object.defineProperty(navigator, "userAgent", {
+      value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+      configurable: true,
+    });
+    mount(<Harness field={field} start="2026-12-21T15:00:00+09:00" />);
+    expect(q(".answer-say")?.textContent).toBe("이 Mac 시간");
+  });
+  it("says this phone's time on the phone even when the agent string mentions Windows", () => {
+    window.__CREW_WEB__ = true;
+    Object.defineProperty(navigator, "userAgent", {
+      value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+      configurable: true,
+    });
+    mount(<Harness field={field} start="2026-12-21T15:00:00+09:00" />);
+    expect(q(".answer-say")?.textContent).toBe("이 휴대폰 시간");
+  });
+});
+
 describe("date", () => {
   const field: ChoiceField = { id: "d", label: "출발일", kind: "date", min: "2026-12-01", max: "2026-12-31" };
   it("opens Crew's calendar, not the browser's, and picks a day", () => {
