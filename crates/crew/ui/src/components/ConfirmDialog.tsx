@@ -25,7 +25,7 @@ type Props = {
    * (`archive_on_remove`), or null while that is not known.
    */
   removingSub?: { kept: boolean | null } | null;
-  /** The skill, login or secret the question is about. */
+  /** The skill, template, rule, login or secret the question is about. */
   item?: string;
   /**
    * Asked from inside another window: drawn above it, Cancel holds the focus,
@@ -137,6 +137,13 @@ export function ConfirmDialog({
   } else if (kind === "delete-skill") {
     title = t("confirm.deleteSkill.title");
     body = t("confirm.deleteSkill.body", { name: item });
+    ok = t("common.delete");
+    okClass = "danger";
+    showToggle = false;
+  } else if (kind === "delete-template" || kind === "delete-lesson") {
+    const template = kind === "delete-template";
+    title = t(template ? "confirm.deleteTemplate.title" : "confirm.deleteLesson.title");
+    body = t(template ? "confirm.deleteTemplate.body" : "confirm.deleteLesson.body", { name: item });
     ok = t("common.delete");
     okClass = "danger";
     showToggle = false;

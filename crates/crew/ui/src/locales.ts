@@ -841,6 +841,10 @@ export const KO = {
 
   "confirm.deleteSkill.title": "스킬을 삭제할까요?",
   "confirm.deleteSkill.body": "/{name} 스킬이 삭제되고 되돌릴 수 없어요.",
+  "confirm.deleteTemplate.title": "템플릿을 삭제할까요?",
+  "confirm.deleteTemplate.body": "{name} 템플릿이 삭제되고 되돌릴 수 없어요.",
+  "confirm.deleteLesson.title": "규칙을 삭제할까요?",
+  "confirm.deleteLesson.body": "‘{name}’ 규칙이 삭제되고 되돌릴 수 없어요.",
   "confirm.discardEdits.title": "변경 내용을 버릴까요?",
   "confirm.discardEdits.body": "저장하지 않은 변경이 사라져요.",
   "confirm.discardEdits.ok": "버리기",
@@ -2263,6 +2267,10 @@ export const EN: { [K in MessageKey]: string } = {
 
   "confirm.deleteSkill.title": "Delete this skill?",
   "confirm.deleteSkill.body": "The /{name} skill will be deleted. This can’t be undone.",
+  "confirm.deleteTemplate.title": "Delete this template?",
+  "confirm.deleteTemplate.body": "The {name} template will be deleted. This can’t be undone.",
+  "confirm.deleteLesson.title": "Delete this rule?",
+  "confirm.deleteLesson.body": "The rule “{name}” will be deleted. This can’t be undone.",
   "confirm.discardEdits.title": "Discard your changes?",
   "confirm.discardEdits.body": "Your unsaved changes will be lost.",
   "confirm.discardEdits.ok": "Discard",

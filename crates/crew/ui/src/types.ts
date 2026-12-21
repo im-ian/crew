@@ -16,6 +16,8 @@ export type ConfirmKind =
   | "leave-remote"
   | "move-lead"
   | "delete-skill"
+  | "delete-template"
+  | "delete-lesson"
   | "discard-edits"
   | "overwrite-skill"
   | "delete-account"

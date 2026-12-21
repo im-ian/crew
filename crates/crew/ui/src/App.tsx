@@ -605,6 +605,9 @@ export function App() {
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.isComposing) return;
+      // A confirm drawn over a window answers Escape itself. Closing the pane
+      // or settings under it would throw that question away.
+      if (document.querySelector(".confirm-over")) return;
       // The skills window handles its own Escape, and no shortcut should act
       // on the app hidden behind it.
       if (skillsOpen || templatesOpen) return;
