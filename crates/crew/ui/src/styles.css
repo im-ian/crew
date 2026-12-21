@@ -5405,16 +5405,17 @@ button.choice-option:active:not(:disabled) .choice-badge {
 .row.them .bubble.incoming.asked:disabled { cursor: default; }
 .asked-end { white-space: nowrap; }
 .asked-end .wait-dots::after { margin-left: 0.3em; }
-/* One sentence, "설계자, 개발자와 대화했어요": names and words run in a row and
-   wrap to the next line, so every chip stays on screen. A chip never parts
-   from the comma or particle after it. */
+/* One sentence, "[설계자] [개발자]와 대화했어요": a soft chip per bot, apart by
+   space instead of commas, and the words around them. It wraps to the next
+   line, so every chip stays on screen, and a chip never parts from the
+   particle after it. */
 .note-run-list {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
   align-items: center;
   column-gap: var(--space-6);
-  row-gap: var(--space-2);
+  row-gap: var(--space-6);
   max-width: 100%;
   min-width: 0;
   color: var(--muted);
@@ -5432,25 +5433,36 @@ button.choice-option:active:not(:disabled) .choice-badge {
   flex: none;
 }
 .note-run-word.is-before {
-  margin-right: var(--space-2);
+  margin-right: var(--space-4);
 }
-/* The comma and the particle sit against the name, inside the chip's padding. */
+/* The particle stands just outside the chip, never under its edge. */
 .note-run-head + .note-run-word {
-  margin-left: calc(-1 * var(--space-2));
+  margin-left: 3px;
 }
 .note-run-head {
+  position: relative;
   display: inline-flex;
   align-items: center;
   min-width: 0;
   max-width: 100%;
+  height: 26px;
+  box-sizing: border-box;
   border: 0;
   border-radius: var(--radius-pill);
-  background: none;
-  padding: var(--space-2) var(--space-4);
+  background: color-mix(in srgb, var(--chip) 70%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--line) 70%, transparent);
+  padding: 0 9px 0 5px;
   color: var(--muted);
   font: inherit;
   cursor: pointer;
+  transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease), transform var(--dur) var(--ease);
 }
+/* "외 2명": the same chip without a face. */
+.note-run-head.is-more {
+  padding: 0 10px;
+  font-weight: calc(600 + var(--weight-shift, 0));
+}
+.note-run-head:active { transform: scale(0.96); }
 .note-run-head:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--ink) 40%, transparent);
   outline-offset: 2px;
@@ -5464,13 +5476,25 @@ button.choice-option:active:not(:disabled) .choice-badge {
 }
 .note-run-head:hover {
   color: var(--ink);
-  background: var(--chip);
+  background: var(--chip-hover);
+}
+/* Its side chat is open: a line round the chip, one step past hover. */
+.note-run-head.is-peeking {
+  color: var(--ink);
+  background: var(--chip-hover);
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--ink) 30%, transparent);
 }
 /* One step past hover: in light, --chip on the thread is barely a tint. */
-.note-run-head.is-peeking,
 .xfer-label.is-peeking {
   color: var(--ink);
   background: var(--chip-hover);
+}
+/* A phone or a finger: a taller chip, and 3px more above and below to press. */
+@media (max-width: 640px), (pointer: coarse) {
+  .note-run-list { row-gap: var(--space-8); }
+  .note-run-head { height: 32px; padding: 0 11px 0 7px; }
+  .note-run-head.is-more { padding: 0 12px; }
+  .note-run-head::after { content: ""; position: absolute; inset: -3px 0; }
 }
 /* The bot's own work, so it hangs in the bot's column under its balloons —
    past the 32px avatar and its gap — not centred like notes from others. */
@@ -11611,10 +11635,6 @@ html.is-web.is-standalone[data-theme="light"]::after {
   }
   .ai-row-btn::after {
     inset: -5px;
-  }
-  /* The note between bots: its full-width head was 22px tall. */
-  .note-run-head {
-    min-height: 32px;
   }
 }
 
