@@ -1921,7 +1921,7 @@ fn path_kind(path: &std::path::Path) -> &'static str {
 pub(crate) fn file_states(paths: Vec<String>) -> Vec<crate::web::FileState> {
     paths
         .iter()
-        .map(|p| crate::web::file_state(&crate::paths::expand_tilde(p.trim())))
+        .map(|p| crate::web::file_state_remembered(&crate::paths::expand_tilde(p.trim())))
         .collect()
 }
 

@@ -20,7 +20,7 @@ const MAX_LINKS: usize = 200;
 /// Links asked of GitHub in one query.
 const BATCH: usize = 40;
 /// An open one may change any minute; a merged or closed one rarely does.
-const OPEN_TTL: Duration = Duration::from_secs(3 * 60);
+const OPEN_TTL: Duration = Duration::from_secs(5 * 60);
 const DONE_TTL: Duration = Duration::from_secs(10 * 60);
 /// A link with no state is not asked again at once: offline or rate limited
 /// would otherwise start `gh` on every look.
@@ -536,7 +536,12 @@ mod tests {
         let n = gh.calls.borrow().len();
         assert!(n > 1, "the miss was not asked again");
         // An open one is asked again after its own time, a merged one later.
-        resolve(&input, &gh, &cache, t0 + Duration::from_secs(4 * 60));
+        // (The miss is asked again each minute, so count what a look at the open
+        // one alone asks.)
+        let open = urls(&["https://github.com/o/r/pull/1"]);
+        resolve(&open, &gh, &cache, t0 + Duration::from_secs(4 * 60));
+        assert_eq!(gh.calls.borrow().len(), n, "an open one is kept five minutes");
+        resolve(&input, &gh, &cache, t0 + Duration::from_secs(6 * 60));
         let after_open = gh.calls.borrow().len();
         assert!(after_open > n);
         resolve(&input, &gh, &cache, t0 + Duration::from_secs(11 * 60));
