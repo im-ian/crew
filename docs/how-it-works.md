@@ -45,6 +45,8 @@ Gemini / Copilot / OpenCode도 턴 단위로 실행하지만 세션 id는 두지
 
 책임 프로세스는 macOS의 비공개 함수(`responsibility_get_pid_responsible_for_pid`)로 봐요. 없으면 crew.log에 남기고 프로세스 트리로만 판단해요. 휴대폰 요청은 데몬 안에서 오므로 앱과 같아요.
 
+데몬은 스스로 책임 프로세스가 되도록 띄워요(macOS의 비공개 함수 `responsibility_spawnattrs_setdisclaim`, `sys::proc::spawn_disclaimed`). 책임 프로세스는 로컬 네트워크와 폴더 접근을 누구 것으로 볼지도 정해요. 앱이 띄운 그대로 두면 데몬과 봇 CLI의 책임 프로세스가 그 앱인데, 데몬은 앱이 종료돼도 살아 있어서 앱을 닫았다 열면 책임 프로세스가 사라지고, node·claude 같은 Apple이 아닌 CLI가 같은 공유기 안의 서버(사내 MCP 등)에 `EHOSTUNREACH`로 못 붙어요(인터넷은 돼요). 스스로 책임지는 데몬은 Crew.app의 같은 프로그램이라 `com.imian.crew`의 권한을 그대로 쓰고, 봇 CLI는 데몬을 책임 프로세스로 물려받아요. 함수가 없거나 시작이 거절되면 예전처럼 띄우고 crew.log에 남겨요.
+
 ## 핸드오프
 
 세션마다 `CREW_AGENT_ID`와 확장된 `PATH`가 들어가요. 시스템 프롬프트는 대략 이렇게 알려 줘요.
