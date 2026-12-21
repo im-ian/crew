@@ -18,6 +18,7 @@ import { ARRIVE_MS, OPEN_SLACK_MS, playArrive, useArriving } from "../arrive";
 import { useLocale, useT } from "../LocaleContext";
 import { fileAttrs } from "../fileMenu";
 import { koAnd, koObject, koSubject } from "../koParticle";
+import { useMobile } from "../mobile";
 import { useBotLabel, useLabelGroups } from "../BotLabelContext";
 import type { MessageKey, TFn } from "../i18n";
 import { pictureQuote, type ReplyHead, type ReplyTarget } from "../reply";
@@ -2223,6 +2224,8 @@ function NoteGroup({
   const labelOf = useBotLabel();
   const { locale } = useLocale();
   const [open, setOpen] = useState(false);
+  const [unfolded, setUnfolded] = useState(false);
+  const mobile = useMobile();
   const hit = items.some((m) => m.id === highlightId);
   const groups = notePeers(items, agents);
   const queued = items.some((m) => m.queued);
@@ -2232,11 +2235,23 @@ function NoteGroup({
   const show = (foldsHere && open) || hit;
   if (groups.length === 0) return null;
 
-  // The row reads as one sentence with a chip per bot in it: "설계자, 개발자와
-  // 대화했어요", "Talked with 설계자 and 개발자". Each chip opens that bot's side
+  // The row reads as one sentence with a chip per bot in it: "[설계자] [개발자]와
+  // 대화했어요", "Talked with [설계자] and [개발자]". The chips stand apart by
+  // space, so no comma sits between them. Each chip opens that bot's side
   // chat; going to the bot itself is the sidebar's job. How many messages a
-  // chip holds is in its tooltip.
+  // chip holds is in its tooltip. Four bots or more fold to the first two (one
+  // on a phone) and "외 N명", which unfolds the rest; a chip whose side chat
+  // is open never hides.
   const [lead, tail] = t("thread.talkedWith").split("{names}").map((s) => s.trimEnd());
+  const keep = mobile ? 1 : 2;
+  const folded =
+    groups.length >= 4 &&
+    !unfolded &&
+    !groups.slice(keep).some((g) => g.msgs[0].id === peekFocus);
+  const shown = folded ? groups.slice(0, keep) : groups;
+  const hidden = groups.length - shown.length;
+  const moreLabel = t("thread.talkedOthersCount", { n: hidden });
+  const moreTail = (locale === "ko" ? koAnd(moreLabel) : "") + tail;
   function chip({ peerId, msgs }: NotePeer, index: number) {
     const agent = agents.find((a) => a.id === peerId) ?? null;
     const side =
@@ -2246,13 +2261,10 @@ function NoteGroup({
     const peeking = peekFocus === msgs[0].id;
     const who = displayWho(peerId, agent, t, labelOf);
     const count = t("thread.noteRun", { n: msgs.length });
-    const last = index === groups.length - 1;
-    // Korean puts a comma after every name but the last; English says "and"
-    // before the last one instead.
+    const last = !folded && index === shown.length - 1;
+    // English says "and" before the last name; Korean ends on its particle.
     const before = index === 0 ? lead : last && locale === "en" ? t("thread.talkedAnd") : "";
-    const after = last
-      ? (locale === "ko" ? koAnd(who) : "") + tail
-      : locale === "en" && index === groups.length - 2 ? "" : ",";
+    const after = last ? (locale === "ko" ? koAnd(who) : "") + tail : "";
     return (
       <span key={peerId} className="note-run-item">
         {before ? <span className="note-run-word is-before">{before}</span> : null}
@@ -2274,6 +2286,21 @@ function NoteGroup({
       </span>
     );
   }
+  const more = folded ? (
+    <span key="more" className="note-run-item">
+      <span className="note-run-word is-before">{t("thread.talkedOthers")}</span>
+      <button
+        type="button"
+        className="note-run-head is-more"
+        aria-label={t("thread.talkedOthersShow", { n: hidden })}
+        title={t("thread.talkedOthersShow", { n: hidden })}
+        onClick={() => setUnfolded(true)}
+      >
+        {moreLabel}
+      </button>
+      {moreTail ? <span className="note-run-word">{moreTail}</span> : null}
+    </span>
+  ) : null;
 
   const liveGroup = livePeer
     ? groups.find((g) => g.peerId === livePeer)
@@ -2326,7 +2353,10 @@ function NoteGroup({
   return (
     <>
     <div className={"note-run" + (queued ? " queued" : "")}>
-      <div className="note-run-list">{groups.map(chip)}</div>
+      <div className="note-run-list">
+        {shown.map(chip)}
+        {more}
+      </div>
       {!show && queued ? <QueueWait /> : null}
       {show
         ? items.map((m) =>
