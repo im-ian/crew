@@ -3298,14 +3298,14 @@ button.sys-routine:focus-visible {
 .channel-msg {
   position: relative;
   min-width: 0;
-  max-width: min(72%, calc(100% - 42px));
+  max-width: min(72%, calc(100% - var(--face-col, 42px)));
   display: flex;
   flex-direction: column;
   align-items: flex-start;
 }
 .channel-msg:has(.approval-card) {
   width: min(560px, 100%);
-  max-width: min(560px, calc(100% - 42px));
+  max-width: min(560px, calc(100% - var(--face-col, 42px)));
 }
 /* A pending question keeps one width, whichever option is picked and
    whichever step is in front. The row is a definite size, so this is too:
@@ -3313,8 +3313,8 @@ button.sys-routine:focus-visible {
    answered card is one short line, so it may stay as wide as its words.
    A column of 820px or less fills that column instead (below). */
 .channel-msg:has(.choice-card.is-pending):not(:has(.secret-card, .acct)) {
-  width: min(640px, calc(100% - 42px));
-  max-width: min(640px, calc(100% - 42px));
+  width: min(640px, calc(100% - var(--face-col, 42px)));
+  max-width: min(640px, calc(100% - var(--face-col, 42px)));
   min-width: 0;
 }
 .channel-who {
@@ -3530,7 +3530,7 @@ button.sys-note:focus-visible {
 }
 .bubble-stack .msg-actions {
   /* Avatar and gap, then the balloon. The pad is still inside the pane. */
-  max-width: calc(100cqw - 42px - 100% - 8px + var(--content-pad));
+  max-width: calc(100cqw - var(--face-col, 42px) - 100% - 8px + var(--content-pad));
 }
 .xfer .msg-actions {
   /* The note is centered, so each side gets half of what the balloon does not use. */
@@ -3578,7 +3578,7 @@ button.sys-note:focus-visible {
   left: 100%;
 }
 .bubble-row.has-actions::after {
-  max-width: calc(100cqw - 42px - 100% + var(--content-pad));
+  max-width: calc(100cqw - var(--face-col, 42px) - 100% + var(--content-pad));
 }
 /* Centered, so the room on the right is half of what the box does not use. */
 .xfer-chip::after,
@@ -3679,7 +3679,7 @@ button.sys-note:focus-visible {
   top: calc(100% + 14px);
   left: 0;
   z-index: 6;
-  width: min(300px, 100cqw - 42px);
+  width: min(300px, 100cqw - var(--face-col, 42px));
   padding: var(--space-12);
   border-radius: var(--radius-lg);
   background: var(--menu);
@@ -4146,7 +4146,7 @@ button.sys-note:focus-visible {
 @media (hover: none) {
   @container (max-width: 820px) {
     .thread .channel-msg {
-      max-width: calc(100% - 42px);
+      max-width: calc(100% - var(--face-col, 42px));
     }
   }
 }
@@ -7266,17 +7266,17 @@ html[data-theme="light"] .file-src span {
    7.5rem clear for them. Reserving that in a narrow row wrapped the balloon
    one letter a line, so a short row gives the text the width instead. */
 .peek-thread .channel-msg {
-  max-width: calc(100cqw - 42px);
+  max-width: calc(100cqw - var(--face-col, 42px));
 }
 @container (min-width: 24rem) {
   .peek-thread .channel-msg {
-    max-width: min(72%, calc(100cqw - 42px - 7.5rem));
+    max-width: min(72%, calc(100cqw - var(--face-col, 42px) - 7.5rem));
   }
 }
 .peek-thread .bubble-stack .msg-actions {
   left: calc(100% + 8px);
   right: auto;
-  max-width: calc(100cqw - 42px - 100% - 8px + var(--content-pad));
+  max-width: calc(100cqw - var(--face-col, 42px) - 100% - 8px + var(--content-pad));
 }
 /* This room's bot speaks from the right. The other bot stays on the left.
    The copy chip sits on the open side, so a right-hand balloon keeps it on its left. */
@@ -7312,6 +7312,69 @@ html[data-theme="light"] .file-src span {
 .peek-thread .row.own .bubble-row.has-actions::after {
   right: 100%;
   left: auto;
+}
+
+/* A phone or a narrow window has no room for a face beside every balloon:
+   a bot's balloons and cards start at the left edge and take the width the
+   face had. A face stays only where the bot is working now (the wait dots,
+   the wait balloon for another bot's request), smaller. Where several bots
+   talk, a small face goes before the name line instead (WhoLine), and a
+   run of lines from one bot shows that line once. */
+@media (max-width: 640px), (hover: none) and (max-height: 500px) {
+  .thread {
+    --face-col: 0px;
+  }
+  .thread .row.them {
+    gap: var(--space-8);
+  }
+  .thread .row.them:not(.face-now):not(.asked-row) > .msg-avatar {
+    display: none;
+  }
+  .thread .row.them > .msg-avatar {
+    width: 24px;
+    height: 24px;
+  }
+  /* A mouse finds the time and copy chip beside the balloon, so a balloon
+     keeps that room. A card takes the row. */
+  :where(.thread) .channel-msg,
+  .peek-thread .channel-msg {
+    max-width: calc(100% - 7.5rem);
+  }
+  .thread .row.them.asked-row .channel-msg {
+    max-width: calc(100% - 32px - var(--face-col));
+  }
+  .thread .row.them.cont .channel-who {
+    display: none;
+  }
+  .channel-who:has(> .who-face) {
+    display: flex;
+    align-items: center;
+    gap: var(--space-6);
+  }
+  .peek-thread .row.own .channel-who:has(> .who-face) {
+    justify-content: flex-end;
+  }
+  .who-face {
+    width: 18px;
+    height: 18px;
+    font-size: 9px;
+  }
+  .who-line {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+/* A finger has no chip beside the balloon (a tapped balloon shows it under
+   itself), so on a phone a bot's balloon and card leave only a little room
+   on the right, and the side chat's do too. */
+@media (max-width: 640px) and (hover: none), (hover: none) and (max-height: 500px) {
+  .thread {
+    --face-col: var(--space-20);
+  }
+  .peek-thread .channel-msg {
+    max-width: calc(100cqw - var(--face-col));
+  }
 }
 .peek-foot {
   display: flex;

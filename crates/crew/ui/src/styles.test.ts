@@ -233,7 +233,7 @@ describe("styles.css", () => {
     expect(source).toMatch(/\.thread\s*\{[^}]*container-type:\s*inline-size/);
     expect(source).toMatch(/\.choice-card\s*\{[^}]*max-width:\s*min\(100%,\s*640px\)/);
     expect(source).toMatch(
-      /\.channel-msg:has\(\.choice-card\.is-pending\):not\(:has\(\.secret-card, \.acct\)\)\s*\{[^}]*width:\s*min\(640px,\s*calc\(100% - 42px\)\)/,
+      /\.channel-msg:has\(\.choice-card\.is-pending\):not\(:has\(\.secret-card, \.acct\)\)\s*\{[^}]*width:\s*min\(640px,\s*calc\(100% - var\(--face-col, 42px\)\)\)/,
     );
     expect(source).toMatch(/\.choice-stack\s*\{[^}]*width:\s*100%/);
     expect(source).not.toMatch(/\.choice-card\s*\{[^}]*560px/);
@@ -255,11 +255,11 @@ describe("styles.css", () => {
   it("lets a bot's balloons fill a touch screen's column of 820px and under, and keeps 72% elsewhere", () => {
     // On a phone a message without a card stopped at 72% of the row, so it
     // was narrower than the one above it that carried a card.
-    expect(source).toMatch(/^\.channel-msg \{[^}]*max-width:\s*min\(72%,\s*calc\(100% - 42px\)\)/m);
+    expect(source).toMatch(/^\.channel-msg \{[^}]*max-width:\s*min\(72%,\s*calc\(100% - var\(--face-col, 42px\)\)\)/m);
     const at = source.indexOf("@media (hover: none) {\n  @container (max-width: 820px) {");
     expect(at).toBeGreaterThan(-1);
     const touch = source.slice(at, source.indexOf("\n}\n", at));
-    expect(touch).toMatch(/\.thread \.channel-msg \{\s*max-width:\s*calc\(100% - 42px\);\s*\}/);
+    expect(touch).toMatch(/\.thread \.channel-msg \{\s*max-width:\s*calc\(100% - var\(--face-col, 42px\)\);\s*\}/);
     // A narrow desktop column (a side panel, a split) keeps the cap: its
     // balloons fill nothing, so the hover chip beside them keeps its room.
     const narrow = source.slice(
@@ -270,6 +270,16 @@ describe("styles.css", () => {
     // The user's own balloons keep their cap.
     expect(touch).not.toMatch(/\.row\.me/);
     expect(source).toMatch(/\.row\.me \.bubble \{\s*max-width:\s*72%/);
+  });
+  it("drops the face column on a phone, keeping a face only where the bot works", () => {
+    const at = source.indexOf("@media (max-width: 640px), (hover: none) and (max-height: 500px) {\n  .thread {\n    --face-col: 0px;");
+    expect(at).toBeGreaterThan(-1);
+    const phone = source.slice(at, source.indexOf("\n}\n", at));
+    expect(phone).toMatch(/\.thread \.row\.them:not\(\.face-now\):not\(\.asked-row\) > \.msg-avatar \{\s*display: none;/);
+    expect(phone).toMatch(/\.thread \.row\.them\.cont \.channel-who \{\s*display: none;/);
+    expect(phone).toMatch(/\.who-face \{\s*width: 18px;\s*height: 18px;/);
+    // A finger has no chip beside the balloon, so only a little room stays.
+    expect(source).toMatch(/@media \(max-width: 640px\) and \(hover: none\), \(hover: none\) and \(max-height: 500px\) \{\s*\.thread \{\s*--face-col: var\(--space-20\);/);
   });
   it("grows a stacked question with the window, up to 720px, and to 80% of a phone", () => {
     // The step scrolls, and its title and close stay put while it does.

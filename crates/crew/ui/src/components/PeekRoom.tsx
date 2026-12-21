@@ -10,7 +10,9 @@ import { CloseButton } from "./CloseButton";
 import { displayWho, peekMessages, subagentFace } from "../peek";
 import type { AgentInfo, ChatMessage } from "../types";
 import { Avatar } from "./Avatar";
-import { JumpBottom, MsgActions, useResized, useStick } from "./ChatThread";
+import { JumpBottom, MsgActions, WhoLine, useResized, useStick } from "./ChatThread";
+import { useMobile } from "../mobile";
+import { sameSpeakerIds } from "../threadFace";
 import { MdBody } from "./MdBody";
 import { workDir } from "../fileRef";
 import { peekAlbum, peekKey, PictureAlbumProvider } from "../pictureAlbum";
@@ -50,6 +52,7 @@ export function PeekRoom({
     () => peekMessages(messages, peerId, self.id, agentIds),
     [messages, peerId, self.id, agentIds],
   );
+  const cont = useMemo(() => sameSpeakerIds(rows), [rows]);
   const peer =
     agents.find((a) => a.id === peerId) ?? subagentFace(peerId, t);
   const selfName = self.name || self.id;
@@ -156,6 +159,7 @@ export function PeekRoom({
                 who={who}
                 agents={agents}
                 own={m.from === self.id}
+                cont={cont.has(m.id)}
                 flash={flash.has(m.id)}
               />
             );
@@ -180,6 +184,7 @@ function PeekBubble({
   who,
   agents,
   own = false,
+  cont = false,
   flash = false,
 }: {
   message: ChatMessage;
@@ -188,8 +193,11 @@ function PeekBubble({
   agents: AgentInfo[];
   /** This room's bot. Its lines sit on the right: it is the one speaking. */
   own?: boolean;
+  /** Follows a line from the same speaker: a phone shows the name line once. */
+  cont?: boolean;
   flash?: boolean;
 }) {
+  const phone = useMobile();
   const color = agent
     ? botTint(
         resolveFace(agent.id, agent.avatar_shape, agent.avatar_color).color,
@@ -212,7 +220,10 @@ function PeekBubble({
   return (
     <div
       className={
-        "row them incoming" + (own ? " own" : "") + (flash ? " flash" : "")
+        "row them incoming" +
+        (own ? " own" : "") +
+        (cont ? " cont" : "") +
+        (flash ? " flash" : "")
       }
       data-msg-id={m.id}
     >
@@ -222,7 +233,7 @@ function PeekBubble({
           className="channel-who"
           style={color ? { color } : undefined}
         >
-          {who}
+          <WhoLine agent={phone ? agent : null} who={who} />
         </div>
         <div className="bubble-stack">
           {parts.map((part, i) => {

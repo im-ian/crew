@@ -25,3 +25,21 @@ export function threadFaceId(
   }
   return null;
 }
+
+/**
+ * Lines that follow another line from the same bot. On a phone a bot's
+ * name line shows once for its run of lines, not on every one of them.
+ * A null is a row that is not a line (a tool run, a side-chat note): it
+ * ends the run.
+ */
+export function sameSpeakerIds(
+  lines: readonly ({ id: string; from: string } | null)[],
+): Set<string> {
+  const ids = new Set<string>();
+  let prev: string | null = null;
+  for (const m of lines) {
+    if (m && m.from === prev) ids.add(m.id);
+    prev = m ? m.from : null;
+  }
+  return ids;
+}
