@@ -179,6 +179,23 @@ describe("styles.css", () => {
     expect(phone).toMatch(/\.composer-input\.is-resting\s*\{[^}]*max-height:\s*36px/);
   });
 
+  it("grows the phone plus menu for a finger and leaves the desktop menu", () => {
+    const desktop = source.slice(0, source.indexOf("---------- Phone ----------"));
+    const phone = source.slice(source.indexOf("---------- Phone ----------"));
+    expect(phone).toMatch(/\.plus-menu button\s*\{[^}]*min-height:\s*36px/);
+    expect(phone).toMatch(/\.plus-menu button\s*\{[^}]*font-size:\s*15px/);
+    expect(phone).toMatch(/\.plus-menu-icon svg\s*\{[^}]*width:\s*17px;\s*height:\s*17px/);
+    expect(phone).not.toMatch(/\.plus-menu\s*\{[^}]*min-width:/);
+    expect(desktop).toMatch(/\.plus-menu\s*\{[^}]*min-width:\s*168px/);
+    expect(desktop).toMatch(/\.plus-menu\s*\{[^}]*padding:\s*var\(--space-4\)/);
+    expect(phone).toMatch(/\.attach-btn\s*\{[^}]*width:\s*36px;\s*height:\s*36px/);
+    expect(phone).not.toMatch(/\.attach-btn\s*\{[^}]*width:\s*44px/);
+    expect(desktop).toMatch(/\.plus-menu button\s*\{[^}]*font-size:\s*var\(--text-lg\)/);
+    expect(desktop).toMatch(/\.plus-menu-icon\s*\{[^}]*width:\s*16px;\s*height:\s*16px/);
+    expect(desktop).toMatch(/\.plus-menu-sep\s*\{[^}]*height:\s*1px/);
+    expect(desktop).toMatch(/\.attach-btn\s*\{[^}]*width:\s*32px;\s*height:\s*32px/);
+  });
+
   it("keeps headings and buttons heavier than the body by the same step", () => {
     expect(source).toMatch(/--btn-weight:\s*600;/);
     expect(source).toMatch(/font-weight:\s*calc\(var\(--btn-weight\) \+ var\(--weight-shift, 0\)\)/);

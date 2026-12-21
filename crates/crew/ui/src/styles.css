@@ -5659,6 +5659,11 @@ button.choice-option:active:not(:disabled) .choice-badge {
   color: var(--muted);
 }
 .plus-menu-icon.is-teach { color: var(--blocked); }
+.plus-menu-sep {
+  height: 1px;
+  background: var(--line);
+  margin: var(--space-4) var(--space-6);
+}
 .plus-menu-empty {
   color: var(--muted);
   font-size: var(--text-md);
@@ -10921,6 +10926,18 @@ html.kb-open {
   .attach-btn {
     width: 36px;
     height: 36px;
+  }
+  /* The menu that opens from + (attach, draw, add a skill). The row
+     matches the 36px + button, the type and icon step up a little, and
+     the width and padding stay the desktop menu's. */
+  .plus-menu button {
+    min-height: 36px;
+    font-size: 15px;
+  }
+  .plus-menu-icon,
+  .plus-menu-icon svg {
+    width: 17px;
+    height: 17px;
   }
   /* Below 16px iOS zooms the page into a field it focuses. */
   .composer-input,
