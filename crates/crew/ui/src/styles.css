@@ -12364,7 +12364,7 @@ textarea.answer-long {
 .select-search-box {
   position: relative;
   flex-shrink: 0;
-  margin-top: var(--space-8);
+  margin-top: var(--field-label-gap);
 }
 .select-sheet.is-choice .select-search {
   width: 100%;
