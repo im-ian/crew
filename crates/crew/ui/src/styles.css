@@ -3307,10 +3307,15 @@ button.sys-routine:focus-visible {
   width: min(560px, 100%);
   max-width: min(560px, calc(100% - 42px));
 }
-/* A card with short options should not shrink to the width of its letters.
-   An answered or closed card is one short line, so it may. */
-.channel-msg:has(.choice-card.is-pending) {
-  min-width: min(400px, calc(100% - 42px));
+/* A pending question keeps one width, whichever option is picked and
+   whichever step is in front. The row is a definite size, so this is too:
+   640px, or the column beside the avatar when that is narrower. An
+   answered card is one short line, so it may stay as wide as its words.
+   A column of 820px or less fills that column instead (below). */
+.channel-msg:has(.choice-card.is-pending):not(:has(.secret-card, .acct)) {
+  width: min(640px, calc(100% - 42px));
+  max-width: min(640px, calc(100% - 42px));
+  min-width: 0;
 }
 .channel-who {
   margin: 0 0 var(--space-4) var(--space-2);
@@ -4084,12 +4089,11 @@ button.sys-note:focus-visible {
 }
 .choice-card {
   margin-top: var(--space-8);
-  /* max-content tells the message how wide the options want to be; the
-     clamp below then fills the message up to 640px. A bare percentage width
-     counts as nothing there, so long options stayed at the minimum.
-     A message column of 820px or less drops the clamp (below). */
+  /* An answered card sizes to its line. A pending one is pinned to the
+     message width above, so a later step or a condition that shows another
+     question cannot stretch or shrink it. A column of 820px or less fills
+     that column (below). */
   width: max-content;
-  min-width: min(100%, 640px);
   max-width: min(100%, 640px);
   border: 1px solid var(--line);
   border-radius: var(--radius-xl);
@@ -4104,11 +4108,11 @@ button.sys-note:focus-visible {
 .choice-stack {
   position: relative;
   margin-top: var(--space-8);
-  /* The same clamp as the card, so the edges behind it stay its width when
-     a long answer on the summary step asks the message to grow. */
-  width: max-content;
-  min-width: min(100%, 640px);
-  max-width: min(100%, 640px);
+  /* The same width as the message, so the edges behind the front card stay
+     put when a step's words change. */
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
   padding-bottom: calc(var(--behind, 0) * 6px);
 }
 /* The column is already a container (.thread; a peeked row is a nearer one),
@@ -4117,11 +4121,14 @@ button.sys-note:focus-visible {
    beside the avatar. A comparison card drawn as .choice-card follows too.
    Wider than that, the 640px clamp above stays and bubbles keep their width. */
 @container (max-width: 820px) {
+  .thread .channel-msg:has(.choice-card.is-pending):not(:has(.secret-card, .acct)),
   .thread .channel-msg:has(.choice-card) {
     flex: 1 1 auto;
+    width: auto;
     max-width: none;
     min-width: 0;
   }
+  .choice-card.is-pending:not(.secret-card, .acct),
   .choice-card,
   .choice-stack {
     width: 100%;
@@ -4149,6 +4156,14 @@ button.sys-note:focus-visible {
   position: relative;
   z-index: 3;
   margin-top: 0;
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+}
+.choice-card.is-pending:not(.secret-card, .acct) {
+  width: 100%;
+  min-width: 0;
+  max-width: none;
 }
 .choice-layer {
   position: absolute;

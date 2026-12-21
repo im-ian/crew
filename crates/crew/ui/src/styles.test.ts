@@ -232,9 +232,13 @@ describe("styles.css", () => {
     // measures that column and not the window.
     expect(source).toMatch(/\.thread\s*\{[^}]*container-type:\s*inline-size/);
     expect(source).toMatch(/\.choice-card\s*\{[^}]*max-width:\s*min\(100%,\s*640px\)/);
-    expect(source).toMatch(/\.choice-stack\s*\{[^}]*max-width:\s*min\(100%,\s*640px\)/);
+    expect(source).toMatch(
+      /\.channel-msg:has\(\.choice-card\.is-pending\):not\(:has\(\.secret-card, \.acct\)\)\s*\{[^}]*width:\s*min\(640px,\s*calc\(100% - 42px\)\)/,
+    );
+    expect(source).toMatch(/\.choice-stack\s*\{[^}]*width:\s*100%/);
     expect(source).not.toMatch(/\.choice-card\s*\{[^}]*560px/);
     expect(source).not.toMatch(/\.choice-stack\s*\{[^}]*560px/);
+    expect(source).not.toMatch(/\.choice-stack\s*\{[^}]*max-content/);
     const at = source.indexOf("@container (max-width: 820px)");
     expect(at).toBeGreaterThan(0);
     const narrow = source.slice(at, at + 800);
