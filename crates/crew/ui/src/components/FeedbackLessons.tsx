@@ -15,6 +15,7 @@ import {
 } from "../feedbackLessons";
 import { useLocale } from "../LocaleContext";
 import { Pencil, Pin, Plus, RotateCcw, Trash2 } from "../icons";
+import { ConfirmDialog } from "./ConfirmDialog";
 
 function LessonEdit({
   start,
@@ -90,6 +91,7 @@ function LessonEdit({
 export function FeedbackLessons({ agent, fb, open }: { agent: string; fb: BotFeedback; open: boolean }) {
   const { t, locale } = useLocale();
   const [editing, setEditing] = useState<string | null>(null);
+  const [removing, setRemoving] = useState<FeedbackLesson | null>(null);
   const [reads, setReads] = useState("");
   const lines = activeLessons(fb);
   const dropped = droppedLessons(fb);
@@ -109,6 +111,10 @@ export function FeedbackLessons({ agent, fb, open }: { agent: string; fb: BotFee
       live = false;
     };
   }, [open, agent, fb]);
+
+  useEffect(() => {
+    if (!open) setRemoving(null);
+  }, [open]);
 
   const [failed, setFailed] = useState(false);
   // The daemon refuses a change past its rules (80 characters, 3 pins, 8 lines
@@ -181,7 +187,7 @@ export function FeedbackLessons({ agent, fb, open }: { agent: string; fb: BotFee
             className="archive-act"
             title={t("feedback.lesson.remove")}
             aria-label={t("feedback.lesson.remove")}
-            onClick={() => run(() => api.feedbackLessonRemove(agent, l.id))}
+            onClick={() => setRemoving(l)}
           >
             <Trash2 size={14} />
           </button>
@@ -283,6 +289,18 @@ export function FeedbackLessons({ agent, fb, open }: { agent: string; fb: BotFee
           <pre className="lessons-reads-box">{reads}</pre>
         </div>
       ) : null}
+      <ConfirmDialog
+        over
+        open={open && !!removing}
+        kind="delete-lesson"
+        item={removing?.text ?? ""}
+        onCancel={() => setRemoving(null)}
+        onConfirm={() => {
+          const id = removing?.id;
+          setRemoving(null);
+          if (id) run(() => api.feedbackLessonRemove(agent, id));
+        }}
+      />
     </section>
   );
 }

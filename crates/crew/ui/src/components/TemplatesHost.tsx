@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { useT } from "../LocaleContext";
 import { copyTemplate, emptyTemplate, type Template } from "../templates";
 import { popoverIsOpen } from "../usePopover";
 import type { AgentInfo, Group } from "../types";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { TemplateEditModal } from "./TemplateEditModal";
 import { TemplatesModal } from "./TemplatesModal";
 
@@ -28,6 +29,9 @@ export function TemplatesHost({ open, onClose, groups, agents, currentGroupId, o
   const t = useT();
   const [list, setList] = useState<Template[]>([]);
   const [editing, setEditing] = useState<Editing | null>(null);
+  const [removing, setRemoving] = useState<Template | null>(null);
+  const removingRef = useRef(removing);
+  removingRef.current = removing;
 
   async function reload() {
     try {
@@ -40,6 +44,7 @@ export function TemplatesHost({ open, onClose, groups, agents, currentGroupId, o
   useEffect(() => {
     if (!open) {
       setEditing(null);
+      setRemoving(null);
       return;
     }
     void reload();
@@ -51,6 +56,8 @@ export function TemplatesHost({ open, onClose, groups, agents, currentGroupId, o
     if (!open) return;
     function onKey(e: KeyboardEvent) {
       if (e.key !== "Escape" || e.isComposing || popoverIsOpen()) return;
+      // The delete confirm is drawn over this window and answers Escape itself.
+      if (removingRef.current) return;
       e.preventDefault();
       e.stopPropagation();
       if (editing) setEditing(null);
@@ -103,7 +110,7 @@ export function TemplatesHost({ open, onClose, groups, agents, currentGroupId, o
           setEditing({ initial: copyTemplate(x, t("templates.copyName", { name: x.name })), fillFrom: null })
         }
         onEdit={(x) => setEditing({ initial: x, fillFrom: null })}
-        onRemove={(x) => void remove(x)}
+        onRemove={(x) => setRemoving(x)}
         onFromGroup={() => setEditing({ initial: emptyTemplate(), fillFrom: fromGroup })}
       />
       <TemplateEditModal
@@ -115,6 +122,18 @@ export function TemplatesHost({ open, onClose, groups, agents, currentGroupId, o
         loadMemory={loadMemory}
         onClose={() => setEditing(null)}
         onSave={save}
+      />
+      <ConfirmDialog
+        over
+        open={open && !!removing}
+        kind="delete-template"
+        item={removing?.name ?? ""}
+        onCancel={() => setRemoving(null)}
+        onConfirm={() => {
+          const x = removing;
+          setRemoving(null);
+          if (x) void remove(x);
+        }}
       />
     </>
   );

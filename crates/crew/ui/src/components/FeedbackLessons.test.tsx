@@ -115,10 +115,24 @@ describe("the lessons the bot reads", () => {
     expect(document.querySelector(".lessons-reads-box")?.textContent).toContain("# Feedback lessons");
   });
 
-  it("pins, removes and brings back a line", async () => {
+  it("pins, asks before removing, and brings back a line", async () => {
     await mount();
     await click(rows()[1].querySelector('[aria-label="고정"]'));
     await click(rows()[1].querySelector('[aria-label="지우기"]'));
+    const asked = () => document.querySelector(".confirm-over .dialog");
+    expect(asked()?.textContent).toContain("규칙을 삭제할까요?");
+    expect(asked()?.textContent).toContain("결론 먼저, 3줄 안에");
+    expect(calls.map((c) => c[0])).toEqual(["pin"]);
+    await click(asked()?.querySelector("button.ghost"));
+    expect(asked()).toBeNull();
+    await click(rows()[1].querySelector('[aria-label="지우기"]'));
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    expect(asked()).toBeNull();
+    expect(calls.map((c) => c[0])).toEqual(["pin"]);
+    await click(rows()[1].querySelector('[aria-label="지우기"]'));
+    await click(asked()?.querySelector("button.danger"));
     await click(document.querySelector('.lessons-dropped [aria-label="다시 올리기"]'));
     expect(calls).toEqual([
       ["pin", "impl", "a", true],
