@@ -546,6 +546,15 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let agent: String = arg(&args, "agent")?;
             ok(crate::desktop::get_archive_drops(agent))
         }
+        "archive_items" => {
+            let agent: String = arg(&args, "agent")?;
+            let team: bool = arg(&args, "team")?;
+            let tab: String = arg(&args, "tab")?;
+            let query: String = arg(&args, "query")?;
+            let after: Option<crate::archive_index::Cursor> = arg(&args, "after")?;
+            let limit: usize = arg(&args, "limit")?;
+            ok(crate::desktop::archive_items(agent, team, tab, query, after, limit)?)
+        }
         "drop_archive_items" => {
             let agent: String = arg(&args, "agent")?;
             let keys: Vec<String> = arg(&args, "keys")?;
@@ -792,6 +801,7 @@ pub const NAMES: &[&str] = &[
     "set_pin",
     "clear_pins",
     "get_archive_drops",
+    "archive_items",
     "drop_archive_items",
     "feedback_get",
     "feedback_rate",

@@ -7027,6 +7027,7 @@ pub async fn run() -> anyhow::Result<()> {
                 // Saved first. At the end of a Windows session the system
                 // waits only seconds, and stopping the bots can take that.
                 crate::transcript::flush();
+                crate::archive_index::flush();
                 break;
             }
             _ = shutdown_rx.changed() => {
@@ -7512,6 +7513,7 @@ fn shutdown_agents() {
     });
     // Chats are saved a moment after they change; the last moment is now.
     crate::transcript::flush();
+    crate::archive_index::flush();
 }
 
 /// Every bot's CLI is told to stop at once, and they share one grace period.
@@ -7559,6 +7561,7 @@ fn authorize(caller: &crate::caller::Caller, req: Request) -> Result<Request, St
             | Request::Snapshot { .. }
             | Request::Messages { .. }
             | Request::MessagesPage { .. }
+            | Request::ArchiveItems { .. }
             | Request::Search { .. }
             | Request::RemoteList
             | Request::TeamMemory { .. }
@@ -8452,6 +8455,12 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             Err(err) => vec![Event::Error {
                 message: err.to_string(),
             }],
+        },
+        Request::ArchiveItems { agent, team, tab, query, after, limit } => match known_chat(&agent) {
+            Ok(()) => vec![Event::ArchiveItems {
+                page: crate::archive_index::items(&crate::archive_index::Ask { agent, team, tab, query, after, limit }),
+            }],
+            Err(err) => vec![Event::Error { message: err.to_string() }],
         },
         req @ Request::AddAgent { .. } => manage::add_agent(req),
         Request::Mobile { action, arg } => {

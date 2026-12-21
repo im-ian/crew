@@ -30,6 +30,8 @@ argon2 = { version = "0.5", default-features = false, features = ["alloc", "pass
 p256 = { version = "0.13", features = ["ecdh", "ecdsa"] }
 hkdf = "0.12"
 aes-gcm = "0.10"
+# Addresses the way a browser writes them, for the archive index.
+url = "2"
 tauri = { version = "2", features = ["protocol-asset", "macos-private-api"] }
 tauri-plugin-clipboard-manager = "~2.3.2"
 tauri-plugin-process = "2"

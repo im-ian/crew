@@ -107,6 +107,7 @@ fn main() {
             "set_pin",
             "clear_pins",
             "get_archive_drops",
+            "archive_items",
             "drop_archive_items",
             "feedback_get",
             "feedback_rate",

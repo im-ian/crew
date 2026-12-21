@@ -109,6 +109,7 @@
     "allow-set-pin",
     "allow-clear-pins",
     "allow-get-archive-drops",
+    "allow-archive-items",
     "allow-drop-archive-items",
     "allow-feedback-get",
     "allow-feedback-rate",
