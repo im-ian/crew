@@ -128,6 +128,15 @@
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --dur-fast: 0.12s;
   --dur: 0.16s;
+  /* Windows, low to high. A new one uses a token: a raw number lands under
+     the sheet, which is what dimmed a confirm behind the bot panel.
+     On a phone the sheet and the window swap (the media query below) so a
+     dialog clears the full-screen sheet. The confirm never swaps: it is
+     portaled to the body, above both, and above the picture and the file
+     menu. Its own scrim is the only dimming on top of them. */
+  --z-window: 25;
+  --z-sheet: 30;
+  --z-confirm: 100;
 }
 * { box-sizing: border-box; }
 .sr-only {
@@ -7904,7 +7913,7 @@ button.mention-chip:active {
   background: rgba(0, 0, 0, 0.28);
   display: none;
   justify-content: flex-end;
-  z-index: 30;
+  z-index: var(--z-sheet);
   min-height: 0;
 }
 .overlay.open { display: flex; }
@@ -9296,7 +9305,7 @@ textarea.textin.skill-body {
   display: none;
   align-items: center;
   justify-content: center;
-  z-index: 25;
+  z-index: var(--z-window);
 }
 .modal.open {
   display: flex;
@@ -10739,6 +10748,10 @@ html.kb-open {
     --titlebar: 0px;
     --content-pad: 14px;
     --phone-h: var(--vvh, 100dvh);
+    /* The sheet fills the screen, so a dialog has to clear it. The confirm
+       stays at --z-confirm, above both. */
+    --z-sheet: 45;
+    --z-window: 50;
   }
   html,
   body,
@@ -10991,7 +11004,6 @@ html.kb-open {
     position: fixed;
     top: 0;
     height: var(--phone-h);
-    z-index: 45;
   }
   .sheet,
   .agent-sheet {
@@ -11071,7 +11083,6 @@ html.kb-open {
 
   /* Dialogs rise from the bottom, as wide as the screen. */
   .modal {
-    z-index: 50;
     top: 0;
     bottom: auto;
     height: var(--phone-h);
@@ -12060,10 +12071,20 @@ textarea.textin.lesson-text-in { width: 100%; resize: none; line-height: 1.45; }
 .vault-empty p { margin: 0; color: var(--muted); font-size: var(--text-md); max-width: 340px; }
 .vault-empty-acts { display: flex; gap: var(--space-8); margin-top: var(--space-8); flex-wrap: wrap; justify-content: center; }
 
-/* The item dialog: a label–value table; 편집 swaps the same rows for fields. */
+/* The item dialog: a label–value table; 편집 swaps the same rows for fields.
+   Above the phone sheet (50), under a confirm. */
 .modal.vm-modal { z-index: 60; }
-/* A yes-or-no asked from inside a window sits over it, the vault's included. */
-.confirm-over > .modal { z-index: 70; }
+/* The confirm's scrim and the question. Portaled to the body, so a sheet
+   cannot paint between them. While it is open every other scrim steps aside:
+   one dimming, directly under the question. */
+.confirm-over { display: contents; }
+.confirm-over > .modal { z-index: var(--z-confirm); }
+body:has(.confirm-over) :is(.overlay.open, .rail-scrim, .modal.open) {
+  background: transparent;
+}
+body:has(.confirm-over) .confirm-over > .modal.open {
+  background: rgba(8, 9, 12, 0.62);
+}
 .vm-dialog { width: min(440px, calc(100% - 40px)); display: grid; gap: var(--space-14, 14px); }
 .vm-head { display: flex; align-items: center; gap: var(--space-10); }
 .vm-title { flex: 1; min-width: 0; display: grid; gap: 3px; }

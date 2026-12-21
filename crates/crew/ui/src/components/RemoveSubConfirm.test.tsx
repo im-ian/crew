@@ -46,6 +46,7 @@ describe("the window's confirm for removing a bot", () => {
     const { title, body } = removing({ kept: true });
     expect(title).toBe("서브 봇을 지울까요?");
     expect(body).toBe("이 서브 봇을 지워요. 대화는 보관하고, 기억은 함께 지워져요.");
+    expect(document.querySelector(".confirm-over")?.parentElement).toBe(document.body);
     expect(document.body.textContent).not.toContain("대화가 삭제됩니다");
   });
 
