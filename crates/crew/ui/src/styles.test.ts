@@ -182,10 +182,12 @@ describe("styles.css", () => {
   it("grows the phone plus menu for a finger and leaves the desktop menu", () => {
     const desktop = source.slice(0, source.indexOf("---------- Phone ----------"));
     const phone = source.slice(source.indexOf("---------- Phone ----------"));
-    expect(phone).toMatch(/\.plus-menu button\s*\{[^}]*min-height:\s*40px/);
+    expect(phone).toMatch(/\.plus-menu button\s*\{[^}]*min-height:\s*36px/);
     expect(phone).toMatch(/\.plus-menu button\s*\{[^}]*font-size:\s*15px/);
-    expect(phone).toMatch(/\.plus-menu-icon svg\s*\{[^}]*width:\s*18px;\s*height:\s*18px/);
-    expect(phone).toMatch(/\.plus-menu\s*\{[^}]*min-width:\s*192px/);
+    expect(phone).toMatch(/\.plus-menu-icon svg\s*\{[^}]*width:\s*17px;\s*height:\s*17px/);
+    expect(phone).not.toMatch(/\.plus-menu\s*\{[^}]*min-width:/);
+    expect(desktop).toMatch(/\.plus-menu\s*\{[^}]*min-width:\s*168px/);
+    expect(desktop).toMatch(/\.plus-menu\s*\{[^}]*padding:\s*var\(--space-4\)/);
     expect(phone).toMatch(/\.attach-btn\s*\{[^}]*width:\s*36px;\s*height:\s*36px/);
     expect(phone).not.toMatch(/\.attach-btn\s*\{[^}]*width:\s*44px/);
     expect(desktop).toMatch(/\.plus-menu button\s*\{[^}]*font-size:\s*var\(--text-lg\)/);
