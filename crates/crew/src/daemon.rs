@@ -11030,7 +11030,7 @@ fn run_pending_reconnect(id: &str, ending: bool) -> bool {
     };
     let msg = crate::transcript::push_system(id, "crew", line, None);
     let note = crate::protocol::system_envelope(
-        "Your CLI started again on the same session, so its tools (MCP) are connected anew. Go on with what you were doing. Anything it ran in the background stopped with it. If a tool you need is still missing, tell the user which one instead of running crew reconnect again.",
+        "Your CLI started again on the same session, so its tools (MCP) are connected anew. Go on with what you were doing. Anything it ran in the background stopped with it. If a tool you need is still missing, tell the user which one instead of running crew reconnect again. If its server is on a private network address, run crew doctor first and tell the user what it says.",
     );
     emit_agent_frame(id);
     if let Err(err) = submit_delivery(id, &note, true, Some(msg.id), TurnOrigin::user()) {
