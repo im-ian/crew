@@ -1176,14 +1176,16 @@ fn parse_option_line(line: &str) -> Option<ChoiceOption> {
     })
 }
 
-fn looks_like_ask(question: &str) -> bool {
+pub(crate) fn looks_like_ask(question: &str) -> bool {
     let q = question.trim();
     if q.is_empty() {
         return false;
     }
     let lower = q.to_ascii_lowercase();
+    // "option" is not an ask by itself. "I gave the lead three options:" is a
+    // report, and a card made from it stays open after the reply is done.
     [
-        "which", "pick", "choose", "select", "option", "고르", "어느", "어떤", "선택", "골라",
+        "which", "pick", "choose", "select", "고르", "어느", "어떤", "선택", "골라",
     ]
     .iter()
     .any(|h| lower.contains(h) || q.contains(h))
@@ -1483,6 +1485,18 @@ mod tests {
     fn numbered_steps_without_a_question_are_not_a_picker() {
         let (rest, card) = split_from_text("Do this:\n1. clone\n2. build\n3. test\n");
         assert!(card.is_none(), "{rest}");
+    }
+
+    /// A status report that lists options for someone else is not a question
+    /// to the user. Reading it as one left the bot asking after the reply ended.
+    #[test]
+    fn a_report_that_mentions_options_is_not_a_picker() {
+        let text = "Done.\n\nI gave the lead three options:\n1. I fix the test myself.\n2. Wait for the Windows port.\n3. Re-run CI once more.\n";
+        let (rest, card) = split_from_text(text);
+        assert!(card.is_none(), "{rest}");
+        assert!(rest.contains("I gave the lead three options:"));
+        let (_, card) = split_from_text("Which option?\n1. red\n2. blue\n");
+        assert!(card.is_some());
     }
 
     #[test]
