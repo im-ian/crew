@@ -896,16 +896,17 @@ pub fn copy_chat(src: &str, dst: &str) {
     });
 }
 
-/// Most rows a page reaches back for unread lines. Past it the chat opens on
-/// the last of them rather than sending thousands of rows.
-pub const UNREAD_REACH: usize = 3000;
+/// How far above the tail an unread line still opens with the chat. Older
+/// than this, the chat opens on the tail and the rest comes by scrolling up.
+pub const UNREAD_REACH: usize = 200;
 /// Rows kept above a row asked for by id, so it does not open at the top edge.
 const NEED_MARGIN: usize = 20;
 
 /// Where a page of `rows` starts: from `start` when the window already has
 /// one (an earlier start it loaded older rows into), else the last `tail`;
-/// moved up to hold the row `need`, the rows newer than `since_ts`, and any
-/// card that still waits on the user.
+/// moved up to hold the row `need` and the rows newer than `since_ts`.
+/// A card that still waits, above this start, is named on the page
+/// (`waiting_before`) and is not pulled into it.
 pub fn page_start(
     rows: &[ChatMessage],
     start: Option<usize>,
@@ -927,10 +928,14 @@ pub fn page_start(
             from = from.min(i.saturating_sub(1).max(total.saturating_sub(UNREAD_REACH)));
         }
     }
-    if let Some(i) = rows.iter().position(card_waits_on_user) {
-        from = from.min(i);
-    }
     from
+}
+
+/// Cards still waiting on the user whose row is above `from`. The page names
+/// them so the window can keep the card without loading every row up to it.
+fn waiting_before(rows: &[ChatMessage], from: usize) -> Vec<ChatMessage> {
+    let end = from.min(rows.len());
+    rows[..end].iter().filter(|m| card_waits_on_user(m)).cloned().collect()
 }
 
 /// A card the user still has to answer, however old, put off or handed on:
@@ -981,9 +986,9 @@ fn retire_false_pickers(rows: &mut [ChatMessage]) {
 }
 
 /// A row something still waits on: a card the user has to answer
-/// (`card_waits_on_user`, which a page reaches back for), an answer held
-/// back from the bot, or a line not sent yet. A chat with one stays loaded:
-/// the lookups that find these go over chats in memory.
+/// (`card_waits_on_user`, which a page names when it sits above the start),
+/// an answer held back from the bot, or a line not sent yet. A chat with one
+/// stays loaded: the lookups that find these go over chats in memory.
 fn waits_on_user_row(m: &ChatMessage) -> bool {
     card_waits_on_user(m)
         || m.queued
@@ -1002,6 +1007,8 @@ pub struct Page {
     pub rev: String,
     /// The rows are the ones `known` named: nothing was copied.
     pub unchanged: bool,
+    /// Cards still waiting above `start`. Empty when `unchanged`.
+    pub waiting: Vec<ChatMessage>,
 }
 
 /// What a `rev` is called outside the daemon. The count starts again with
@@ -1050,6 +1057,7 @@ pub fn messages_page(
             total: rows.len(),
             rev,
             unchanged: false,
+            waiting: waiting_before(rows, from),
         }
     });
     match page {
@@ -4842,7 +4850,7 @@ mod tests {
     }
 
     #[test]
-    fn a_page_reaches_back_for_a_waiting_secret_card() {
+    fn a_waiting_card_above_the_tail_is_named_not_loaded() {
         let mut all = rows(1000);
         all[10].secret = Some(Box::new(crate::protocol::SecretCard {
             id: "s".into(),
@@ -4857,7 +4865,10 @@ mod tests {
             short: Vec::new(),
             close_row: None,
         }));
-        assert_eq!(page_start(&all, None, 200, None, None), 10);
+        assert_eq!(page_start(&all, None, 200, None, None), 800);
+        let waiting = waiting_before(&all, 800);
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].id, "m10");
     }
 
     #[test]
@@ -4866,16 +4877,19 @@ mod tests {
         // A row asked for by id, with some rows above it.
         assert_eq!(page_start(&all, None, 200, Some("m100"), None), 80);
         assert_eq!(page_start(&all, None, 200, Some("gone"), None), 800);
-        // The rows after the reader last looked, and the one before them.
-        assert_eq!(page_start(&all, None, 200, None, Some(1000 + 500)), 500);
+        // Unread lines older than the last page: the chat opens on the tail.
+        assert_eq!(page_start(&all, None, 200, None, Some(1000 + 500)), 800);
         assert_eq!(page_start(&all, None, 200, None, Some(0)), 800);
-        // Unread rows past the reach: the last `UNREAD_REACH` of them.
-        let long = rows(UNREAD_REACH + 2000);
-        assert_eq!(page_start(&long, None, 200, None, Some(1)), 2000);
-        // A card still waiting on the user, however old.
+        // A boundary already inside the last page stays in it.
+        assert_eq!(page_start(&all, None, 200, None, Some(1000 + 850)), 800);
+        let long = rows(5000);
+        assert_eq!(page_start(&long, None, 200, None, Some(1)), 4800);
+        // A card still waiting is named above the tail, not pulled into the page.
         all[30].choice = Some(serde_json::from_value(serde_json::json!({"id": "c", "questions": [], "state": "pending"})).unwrap());
-        assert_eq!(page_start(&all, None, 200, None, None), 30);
+        assert_eq!(page_start(&all, None, 200, None, None), 800);
+        assert!(waiting_before(&all, 800).iter().any(|m| m.id == "m30"));
         all[30].choice = Some(serde_json::from_value(serde_json::json!({"id": "c", "questions": [], "state": "answered"})).unwrap());
+        assert!(waiting_before(&all, 800).is_empty());
         assert_eq!(page_start(&all, None, 200, None, None), 800);
     }
 

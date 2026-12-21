@@ -100,10 +100,11 @@ import {
   ROW_ESTIMATE,
   ROW_GAP,
   rowOffsets,
+  scrollAfterPrepend,
   scrollForIndex,
   VIRTUAL_THRESHOLD,
 } from "../virtualThread";
-import { catchUpFrom, firstUnreadId } from "../readCursors";
+import { catchUpFrom, unreadDividerId } from "../readCursors";
 import { cardKey } from "../choiceKeys";
 import { foldLine, plainAnswer } from "../foldSummary";
 import { followsFrom, mayGrow, pathOf, shownQuestions } from "../choicePath";
@@ -308,6 +309,8 @@ type Props = {
   /** Rows of this chat older than the ones loaded; `onLoadOlder` brings some in. */
   olderRows?: number;
   onLoadOlder?: () => void;
+  /** A waiting card above the loaded rows. The jump loads it. */
+  outsideAskId?: string | null;
   /** The chat is split in two. Turning it on or off rebuilds the box around the thread. */
   split?: boolean;
 };
@@ -344,6 +347,7 @@ function ChatThreadView({
   lookAtCaret = false,
   olderRows = 0,
   onLoadOlder,
+  outsideAskId = null,
   split = false,
 }: Props) {
   const { locale } = useLocale();
@@ -468,17 +472,25 @@ function ChatThreadView({
   }
   const resumeId = resume?.key === chatKey ? resume.id : null;
   const resumeHold = resume?.key === chatKey && resume.hold && !!resumeId;
+  const openedTs = openedRead?.key === chatKey ? openedRead.ts : 0;
+  // Every loaded line is newer than the cursor, and older rows remain: the
+  // line they last read is above this page.
+  const boundaryAbove =
+    olderRows > 0 &&
+    openedTs > 0 &&
+    rows.length > 0 &&
+    dividerCandidates(rows).every((r) => r.ts > openedTs);
   // Taken from where the reader was when the chat opened, so reading to the
   // bottom does not take the button away. Writing to the bot does.
   const catchUp = useMemo(
     () =>
       selectedKind === "agent" &&
       onAsk &&
-      resumeId &&
-      openedRead?.key === chatKey
-        ? catchUpFrom(dividerCandidates(rows), openedRead.ts, openedAt.current.at)
+      openedRead?.key === chatKey &&
+      (resumeId || boundaryAbove)
+        ? catchUpFrom(dividerCandidates(rows), openedRead.ts, openedAt.current.at, boundaryAbove)
         : null,
-    [selectedKind, onAsk, resumeId, openedRead, chatKey, rows],
+    [selectedKind, onAsk, resumeId, openedRead, chatKey, rows, boundaryAbove],
   );
   const [summed, setSummed] = useState<string | null>(null);
   async function askSummary() {
@@ -497,13 +509,21 @@ function ChatThreadView({
   // Once per chat, when its own lines are in.
   useLayoutEffect(() => {
     if (!ready || !selected) return;
-    if (resume?.key === chatKey) return;
     if (openedRead?.key !== chatKey) return;
-    settledRef.current = false;
-    movedRef.current = false;
-    const id = firstUnreadId(dividerCandidates(rows), openedRead.ts);
-    setResume({ key: chatKey, id, hold: !!id });
-  }, [ready, chatKey, openedRead, rows.length]);
+    const seen = resume?.key === chatKey;
+    // Only the first pass of a chat puts the scroll back in the reader's hands.
+    if (!seen) {
+      settledRef.current = false;
+      movedRef.current = false;
+    } else if (resume?.id) {
+      return;
+    }
+    const id = unreadDividerId(dividerCandidates(rows), openedRead.ts, olderRows);
+    // Still above the page: wait for the rows, and do not mark a later line.
+    if (seen && !id) return;
+    // A scroll the reader already made is not pulled back when the line arrives.
+    setResume({ key: chatKey, id, hold: !!id && !movedRef.current });
+  }, [ready, chatKey, openedRead, rows.length, olderRows]);
   const writtenAt = new Map(rows.map((row) => [rowKey(row), rowTs(row)]));
   const arrive = useArriving(
     [
@@ -588,7 +608,7 @@ function ChatThreadView({
   rangeRef.current = { start: win.start, end: win.end };
   viewportRef.current = viewport;
   followRef.current = followBottom;
-  const pendingAskId = pendingQuestionId(rows);
+  const pendingAskId = pendingQuestionId(rows) ?? outsideAskId;
   const wanted: number[] = [];
   if (virtual) {
     if (focusIndex >= 0) wanted.push(focusIndex);
@@ -770,11 +790,14 @@ function ChatThreadView({
     } else if (el && before && prevKeys.current && !highlightId) {
       // Older rows came in above: the row at the top of the screen stays
       // where it was. A jump places its row itself.
-      const keys = prevKeys.current;
-      const anchor = anchorIndex(before, el.scrollTop, keys.length);
-      const at = flow.findIndex((row) => rowKey(row) === keys[anchor]);
-      if (at > anchor) {
-        const next = (offsets[at] ?? 0) + (el.scrollTop - (before[anchor] ?? 0));
+      const next = scrollAfterPrepend(
+        before,
+        prevKeys.current,
+        offsets,
+        flow.map(rowKey),
+        el.scrollTop,
+      );
+      if (next !== null) {
         el.scrollTop = next;
         setScrollTop(next);
       }
@@ -1033,7 +1056,7 @@ function ChatThreadView({
 
   function syncAsk() {
     const root = ref.current;
-    const id = pendingQuestionId(rows);
+    const id = pendingAskId;
     let next: AskJump | null = null;
     if (root && id && root.clientHeight >= 8) {
       const card = pendingCard(root, id);
@@ -1057,7 +1080,11 @@ function ChatThreadView({
             rowTop: top,
             rowBottom: bottom,
           });
+        } else if (outsideAskId === id) {
+          next = "up";
         }
+      } else if (outsideAskId === id) {
+        next = "up";
       }
     }
     setAskDir((cur) => (cur === next ? cur : next));
@@ -1079,13 +1106,15 @@ function ChatThreadView({
     unpinnedRef.current = true;
     setUnpinned(true);
     onStick(false);
-    if (virtual) {
-      const index = indexOfRow(flow, id);
-      if (index >= 0) {
-        const top = Math.max(0, (offsets[index] ?? 0) - ASK_INSET);
-        root.scrollTop = top;
-        setScrollTop(top);
-      }
+    const index = virtual ? indexOfRow(flow, id) : -1;
+    if (index < 0 && !rows.some((row) => rowHas(row, id))) {
+      onJump?.(id);
+      return;
+    }
+    if (virtual && index >= 0) {
+      const top = Math.max(0, (offsets[index] ?? 0) - ASK_INSET);
+      root.scrollTop = top;
+      setScrollTop(top);
     }
     setAskJump(id);
   }

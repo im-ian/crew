@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   jumpFrames,
   jumpMode,
+  pendingChoiceId,
   pendingQuestionId,
   questionJumpDir,
 } from "./questionJump";
@@ -19,6 +20,28 @@ function row(id: string, state: ChoiceState | null): ThreadRow {
   };
   return { kind: "msg", msg };
 }
+
+describe("pendingChoiceId", () => {
+  const msg = (id: string, extra: Partial<NonNullable<ChatMessage["choice"]>> = {}): ChatMessage => ({
+    id,
+    role: "assistant",
+    from: "bot",
+    text: "",
+    ts: 1,
+    choice: { id: "c-" + id, questions: [], state: "pending", ...extra },
+  });
+  it("names the latest waiting card, not one handed on or snoozed", () => {
+    expect(
+      pendingChoiceId([
+        msg("old"),
+        msg("gone", { state: "answered" }),
+        msg("hand", { handed_to: "other" }),
+        msg("now"),
+      ]),
+    ).toBe("now");
+    expect(pendingChoiceId([msg("sleep", { snoozed_until: Date.now() + 60_000 })])).toBeNull();
+  });
+});
 
 describe("pendingQuestionId", () => {
   it("uses the latest question that is still waiting", () => {

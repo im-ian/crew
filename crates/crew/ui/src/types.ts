@@ -700,6 +700,8 @@ export type MessagesPage = {
   rev?: string;
   /** The rows are the ones the `rev` asked with named: none came. */
   unchanged?: boolean;
+  /** Cards still waiting above `start`. Absent when there are none. */
+  waiting?: ChatMessage[];
 };
 
 export type ChatMessage = {

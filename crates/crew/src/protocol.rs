@@ -230,9 +230,10 @@ pub enum Request {
         agent: String,
     },
     /// The end of a chat, not all of it: rows from `start` (or the last
-    /// `tail`), widened to hold `need`, the rows after `since_ts`, and any
-    /// card still waiting on the user. `end` stops short of the rows the
-    /// window already holds, for a page of older ones.
+    /// `tail`), widened to hold `need` and the rows after `since_ts`.
+    /// A card still waiting above that start is named beside the rows.
+    /// `end` stops short of the rows the window already holds, for a page
+    /// of older ones.
     MessagesPage {
         agent: String,
         #[serde(default)]
@@ -874,7 +875,8 @@ pub enum Event {
     },
     /// `messages` are the chat's rows from index `start` of `total`. `rev`
     /// names the rows as they are now; `unchanged` says they are the ones
-    /// the asker's `rev` named, and then no rows come.
+    /// the asker's `rev` named, and then no rows come. `waiting` names cards
+    /// above `start` that still wait on the user.
     MessagesPage {
         agent: String,
         messages: Vec<ChatMessage>,
@@ -884,6 +886,8 @@ pub enum Event {
         rev: String,
         #[serde(default)]
         unchanged: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        waiting: Vec<ChatMessage>,
     },
     /// What `Request::ArchiveItems` asked for.
     ArchiveItems {
@@ -2457,6 +2461,7 @@ mod tests {
             total: rows.len(),
             rev: "v".into(),
             unchanged: false,
+            waiting: vec![],
         };
         assert_eq!(
             serde_json::to_string(&page).unwrap(),

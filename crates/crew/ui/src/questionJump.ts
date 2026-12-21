@@ -1,5 +1,6 @@
 import { isSnoozed } from "./snooze";
 import type { ThreadRow } from "./tools";
+import type { ChatMessage } from "./types";
 
 export type AskJump = "up" | "down";
 
@@ -86,6 +87,15 @@ export function questionFocusTarget(card: ParentNode): HTMLElement | null {
   for (const el of card.querySelectorAll<HTMLElement>(QUESTION_FOCUS)) {
     // A stacked card holds the questions behind the front one inert.
     if (!el.closest("[inert]")) return el;
+  }
+  return null;
+}
+
+/** The latest waiting card in raw rows, not one put off or handed on. */
+export function pendingChoiceId(messages: readonly ChatMessage[]): string | null {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const card = messages[i].choice;
+    if (card?.state === "pending" && !isSnoozed(card) && !card.handed_to) return messages[i].id;
   }
   return null;
 }

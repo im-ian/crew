@@ -1,25 +1,70 @@
 import { describe, expect, it } from "vitest";
-import { mergeAbove, mergeTail, pollStart } from "./messagePage";
+import { heldWaiting, KEEP_ROWS, mergeAbove, mergeTail, patchSettled, pollStart, trimTail } from "./messagePage";
 import type { ChatMessage } from "./types";
+import { ROW_ESTIMATE, ROW_GAP, rowOffsets } from "./virtualThread";
 
 const row = (i: number, extra: Partial<ChatMessage> = {}): ChatMessage =>
   ({ id: `m${i}`, role: "assistant", from: "a", text: `${i}`, ts: 1000 + i, ...extra }) as ChatMessage;
 const rows = (from: number, to: number) => Array.from({ length: to - from }, (_, k) => row(from + k));
 const ids = (list: ChatMessage[]) => list.map((m) => m.id);
 
+const pending = (i: number) => row(i, { choice: { id: "c", questions: [], state: "pending" } });
+
 describe("pollStart", () => {
   it("asks for the last rows, never above the window", () => {
-    expect(pollStart({ start: 800, total: 1000 }, rows(800, 1000), 200)).toBe(800);
-    expect(pollStart({ start: 400, total: 1000 }, rows(400, 1000), 200)).toBe(800);
-    expect(pollStart({ start: 0, total: 50 }, rows(0, 50), 200)).toBe(0);
+    expect(pollStart({ start: 800, total: 1000 }, 200)).toBe(800);
+    expect(pollStart({ start: 400, total: 1000 }, 200)).toBe(800);
+    expect(pollStart({ start: 0, total: 50 }, 200)).toBe(0);
   });
 
-  it("reaches back to a loaded card that still waits, so its answer shows", () => {
+  it("does not reach back to a card that still waits", () => {
+    expect(pollStart({ start: 400, total: 1000 }, 200)).toBe(800);
+  });
+});
+
+describe("patchSettled", () => {
+  it("refreshes a waiting card above the tail and names one that settled", () => {
     const loaded = rows(400, 1000);
-    loaded[10] = row(410, { choice: { id: "c", questions: [], state: "pending" } });
-    expect(pollStart({ start: 400, total: 1000 }, loaded, 200)).toBe(410);
-    loaded[10] = row(410, { choice: { id: "c", questions: [], state: "answered" } });
-    expect(pollStart({ start: 400, total: 1000 }, loaded, 200)).toBe(800);
+    loaded[10] = pending(410);
+    const fresh = pending(410);
+    fresh.text = "still";
+    const patched = patchSettled(loaded, 400, 800, [fresh]);
+    expect(patched.rows[10].text).toBe("still");
+    expect(patched.missing).toEqual([]);
+    loaded[10] = pending(410);
+    const gone = patchSettled(loaded, 400, 800, []);
+    expect(gone.missing).toEqual([{ id: "m410", at: 410 }]);
+    expect(gone.rows[400].id).toBe("m800");
+  });
+});
+
+describe("trimTail", () => {
+  it("keeps the last page once the loaded rows pass the hold", () => {
+    const loaded = rows(0, KEEP_ROWS + 1);
+    loaded[3] = pending(3);
+    const trimmed = trimTail({ start: 100, total: 900, rev: "r" }, loaded, KEEP_ROWS, 200);
+    expect(trimmed.rows).toHaveLength(200);
+    expect(trimmed.win).toEqual({ start: 301, total: 900, rev: "r" });
+    expect(ids(trimmed.held)).toEqual(["m3"]);
+    const held = heldWaiting(trimmed.rows, [pending(3), pending(250)], trimmed.held);
+    expect(ids(held)).toEqual(["m3"]);
+  });
+
+  it("leaves a page that still fits", () => {
+    const loaded = rows(0, 200);
+    const trimmed = trimTail({ start: 0, total: 200 }, loaded, KEEP_ROWS, 200);
+    expect(trimmed.rows).toHaveLength(200);
+    expect(trimmed.win.start).toBe(0);
+    expect(trimmed.held).toEqual([]);
+  });
+});
+
+describe("loaded height", () => {
+  const height = (n: number) => rowOffsets(n, () => ROW_ESTIMATE, ROW_GAP)[n];
+  it("opens on the last page instead of three thousand rows", () => {
+    expect(height(3000)).toBe(329986);
+    expect(height(200)).toBe(21986);
+    expect(height(5000)).toBe(549986);
   });
 });
 

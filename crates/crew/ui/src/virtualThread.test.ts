@@ -7,9 +7,19 @@ import {
   flowWindow,
   mountedIndexes,
   rowOffsets,
+  scrollAfterPrepend,
   scrollForIndex,
   VIRTUAL_THRESHOLD,
 } from "./virtualThread";
+
+describe("scrollAfterPrepend", () => {
+  it("keeps the row under the top of the screen when older rows arrive", () => {
+    const before = rowOffsets(3, () => 100, 0);
+    const after = rowOffsets(5, () => 100, 0);
+    expect(scrollAfterPrepend(before, ["a", "b", "c"], after, ["x", "y", "a", "b", "c"], 150)).toBe(350);
+    expect(scrollAfterPrepend(before, ["a", "b", "c"], before, ["a", "b", "c"], 150)).toBeNull();
+  });
+});
 
 describe("rowOffsets", () => {
   it("puts the gap after every row except the last", () => {

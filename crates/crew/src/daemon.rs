@@ -8451,6 +8451,7 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
                 total: page.total,
                 rev: page.rev,
                 unchanged: page.unchanged,
+                waiting: page.waiting,
             }],
             Err(err) => vec![Event::Error {
                 message: err.to_string(),
