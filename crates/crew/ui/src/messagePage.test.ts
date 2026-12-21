@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { heldWaiting, KEEP_ROWS, mergeAbove, mergeTail, patchSettled, pollStart, trimTail } from "./messagePage";
+import { heldWaiting, KEEP_ROWS, mergeAbove, mergeTail, patchSettled, pollStart, trimBounds, trimTail } from "./messagePage";
 import type { ChatMessage } from "./types";
 import { ROW_ESTIMATE, ROW_GAP, rowOffsets } from "./virtualThread";
 
@@ -56,6 +56,25 @@ describe("trimTail", () => {
     expect(trimmed.rows).toHaveLength(200);
     expect(trimmed.win.start).toBe(0);
     expect(trimmed.held).toEqual([]);
+  });
+});
+
+describe("trimBounds", () => {
+  it("trims a chat that fills the screen with one page back to one page", () => {
+    expect(trimBounds(200, KEEP_ROWS, 0)).toEqual({ floor: 200, keep: KEEP_ROWS });
+  });
+
+  it("does not trim away the rows a chat of hidden lines needed to fill the screen", () => {
+    // 600 rows, one in 25 a line that shows: the thread pulled them all in
+    // at the bottom. Trimming them to 200 made it short again, and it pulled
+    // them back in on every poll.
+    const bounds = trimBounds(200, KEEP_ROWS, 618);
+    expect(bounds).toEqual({ floor: 618, keep: 818 });
+    const loaded = rows(0, 619);
+    expect(trimTail({ start: 0, total: 619 }, loaded, bounds.keep, bounds.floor).rows).toHaveLength(619);
+    // Far past it, the rows above the floor go, and the floor stays.
+    const long = rows(0, 819);
+    expect(trimTail({ start: 0, total: 819 }, long, bounds.keep, bounds.floor).rows).toHaveLength(618);
   });
 });
 

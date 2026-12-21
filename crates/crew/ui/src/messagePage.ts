@@ -76,6 +76,19 @@ export function trimTail(
   };
 }
 
+/**
+ * How far a stay at the bottom trims a chat. `filled` is how many rows it
+ * took to fill the screen the last time the thread pulled older rows in
+ * while at the bottom: a chat of mostly hidden lines (tool calls, notes
+ * folded into one line) needs more than a page. Trimming below that left
+ * the thread short, so it pulled the rows back in, and the next poll
+ * trimmed them again, about once a second.
+ */
+export function trimBounds(pageRows: number, keepRows: number, filled: number): { keep: number; floor: number } {
+  const floor = Math.max(pageRows, filled);
+  return { floor, keep: Math.max(keepRows, floor + pageRows) };
+}
+
 /** Waiting cards above the loaded rows: the page's, plus any just trimmed off. */
 export function heldWaiting(
   rows: readonly ChatMessage[],
