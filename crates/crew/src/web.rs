@@ -1335,6 +1335,32 @@ pub(crate) enum FileState {
     Blocked,
 }
 
+/// `file_state` remembered by the path and when the file was last written. The
+/// archive asks of the same files on every open, and one look at the time is
+/// much less work than the whole judgment. A file that is written again,
+/// appears or goes is judged again.
+pub(crate) fn file_state_remembered(path: &Path) -> FileState {
+    /// Kept at most; past it the memory starts over.
+    const KEPT: usize = 20_000;
+    type Memory = HashMap<PathBuf, (Option<SystemTime>, FileState)>;
+    static MEMORY: OnceLock<Mutex<Memory>> = OnceLock::new();
+    let memory = MEMORY.get_or_init(|| Mutex::new(HashMap::new()));
+    // None: nothing is there, or it cannot be looked at.
+    let written = fs::metadata(path).and_then(|m| m.modified()).ok();
+    if let Some((then, state)) = memory.lock().unwrap_or_else(|e| e.into_inner()).get(path) {
+        if *then == written {
+            return *state;
+        }
+    }
+    let state = file_state(path);
+    let mut memory = memory.lock().unwrap_or_else(|e| e.into_inner());
+    if memory.len() >= KEPT {
+        memory.clear();
+    }
+    memory.insert(path.to_path_buf(), (written, state));
+    state
+}
+
 /// `path` as `/api/file` would take it, said three ways. A path that is
 /// blocked by where it is written never touches the disk; only a link that
 /// leads out of the allowed places is found by looking.
@@ -2211,6 +2237,21 @@ mod tests {
 
     /// The phone E2E's daemon is reached from this Mac alone. Mobile access
     /// as the user turns it on also listens on the Tailscale IPv4 address.
+    #[test]
+    fn a_remembered_file_state_is_judged_again_when_the_file_changes() {
+        let dir = std::env::temp_dir().join(format!("cw-remembered-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.txt");
+        assert_eq!(file_state_remembered(&file), FileState::Missing);
+        std::fs::write(&file, "a").unwrap();
+        assert_eq!(file_state_remembered(&file), FileState::Exists);
+        assert_eq!(file_state_remembered(&file), FileState::Exists);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(file_state_remembered(&file), FileState::Missing);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn loopback_only_listens_on_127_0_0_1_alone() {
         let ts: Vec<IpAddr> = vec!["100.111.145.71".parse().unwrap(), "fd7a::1".parse().unwrap()];

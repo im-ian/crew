@@ -858,11 +858,11 @@ pub fn items(ask: &Ask) -> Page {
         drop(map);
         let gone = |item: &Item| {
             let path = paths::expand_tilde(item.path.as_deref().unwrap_or_default().trim());
-            // A file that is there is not gone, and one look says so. Only the
-            // rest are asked of `file_state`, which says the same of them as the
-            // rows do (a place no file is shown from is not "gone").
+            // A file that is there is not gone, and one look says so. The rest
+            // are judged as the rows are (a place no file is shown from is not
+            // "gone"), and the judgment is remembered for the next open.
             !std::fs::metadata(&path).is_ok_and(|m| m.is_file())
-                && crate::web::file_state(&path) == crate::web::FileState::Missing
+                && crate::web::file_state_remembered(&path) == crate::web::FileState::Missing
         };
         return Page { items: files.into_iter().filter(|item| gone(item)).collect(), counts, ..Page::default() };
     }
@@ -1296,7 +1296,10 @@ mod tests {
             println!("after, every open: {:?}, {} KB to the window", t.elapsed(), sent.len() / 1024);
             let t = std::time::Instant::now();
             let gone = items(&ask(agent, "gone"));
-            println!("after, every open, the gone files: {:?}, {} of them", t.elapsed(), gone.items.len());
+            println!("after, first look for the gone files: {:?}, {} of them", t.elapsed(), gone.items.len());
+            let t = std::time::Instant::now();
+            let gone = items(&ask(agent, "gone"));
+            println!("after, later looks for the gone files: {:?}, {} of them", t.elapsed(), gone.items.len());
             forget(agent);
             let _ = std::fs::remove_dir_all(&out);
         });
