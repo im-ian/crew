@@ -63,6 +63,7 @@ import {
   mergeTail,
   patchSettled,
   pollStart,
+  trimBounds,
   trimTail,
   type PageWindow,
 } from "./messagePage";
@@ -211,6 +212,8 @@ export function useCrew() {
   highlightRef.current = highlightId;
   /** Waiting cards that sit above the loaded rows, per chat. */
   const waitingRows = useRef(new Map<string, ChatMessage[]>());
+  /** Rows a chat took to fill the screen at the bottom, per chat. A trim keeps at least these. */
+  const filledRows = useRef(new Map<string, number>());
   const [outsideAskId, setOutsideAskId] = useState<string | null>(null);
   // Bumps when a person opens a chat, so the composer takes the caret.
   // The chat already on screen counts: the click had moved focus away.
@@ -1229,6 +1232,7 @@ export function useCrew() {
       cache.delete(oldest);
       windows.current.delete(oldest);
       waitingRows.current.delete(oldest);
+      filledRows.current.delete(oldest);
     }
   };
   const noteWaiting = (id: string, held: ChatMessage[]) => {
@@ -1296,13 +1300,14 @@ export function useCrew() {
     let winNow = merged.win;
     let dropped: ChatMessage[] = [];
     // At the bottom, and not holding a jumped-to row: keep the last page or two.
+    const bounds = trimBounds(PAGE_ROWS, KEEP_ROWS, filledRows.current.get(id) ?? 0);
     if (
       stickRef.current &&
       !highlightRef.current &&
       !loadingOlder.current &&
-      rowsNow.length > KEEP_ROWS
+      rowsNow.length > bounds.keep
     ) {
-      const trimmed = trimTail(winNow, rowsNow, KEEP_ROWS, PAGE_ROWS);
+      const trimmed = trimTail(winNow, rowsNow, bounds.keep, bounds.floor);
       rowsNow = trimmed.rows;
       winNow = trimmed.win;
       dropped = trimmed.held;
@@ -1337,6 +1342,11 @@ export function useCrew() {
         (m) => !merged.rows.some((row) => row.id === m.id),
       );
       noteWaiting(id, held);
+      // Pulled in at the bottom: the thread was too short to scroll, so a
+      // trim must not take these rows away again.
+      if (!need && stickRef.current) {
+        filledRows.current.set(id, Math.max(filledRows.current.get(id) ?? 0, merged.rows.length));
+      }
       keep(id, merged.rows, merged.win);
       show(id);
     } catch {
