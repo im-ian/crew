@@ -3234,12 +3234,31 @@ button.msg-avatar {
 textarea.textin.memory {
   min-height: 120px;
 }
+/* The page title names this box, so the row's own name is only for the field. */
+.set-row.is-untitled > .set-head {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+.set-row.is-untitled.is-wide > .set-ctl { margin-top: 0; }
 .shared-memory-bar {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: var(--space-8);
-  margin-top: var(--space-8);
+  gap: var(--space-12);
+}
+.shared-memory-bar > .settings-action { flex: none; }
+.shared-memory-status {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
 }
 .shared-memory-count {
   color: var(--muted);
@@ -8621,6 +8640,13 @@ label.set-name { cursor: pointer; }
   line-height: 1.45;
 }
 .set-row p.set-note.is-error { color: var(--blocked); }
+/* The chat copy icon stays hidden until the row is hovered. Here it follows
+   the sentence, and it is the only way back to the text this save did not keep. */
+.set-row p.set-note:has(> .copy-btn) > .copy-btn {
+  opacity: 1;
+  margin-left: var(--space-6);
+  vertical-align: -4px;
+}
 .set-row > .set-after,
 .set-row > button.mobile-password-change { align-self: flex-start; margin-top: var(--space-4); }
 .set-row > .mobile-others { margin-top: calc(var(--field-label-gap) - var(--field-hint-gap)); }

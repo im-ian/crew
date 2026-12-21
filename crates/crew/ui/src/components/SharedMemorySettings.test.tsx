@@ -72,13 +72,33 @@ describe("SharedMemorySettings", () => {
     expect(save().disabled).toBe(true);
   });
 
-  it("loads the newest notes and says so when a bot edited first", async () => {
+  it("loads the newest notes and keeps what was typed when a bot edited first", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     getSharedMemory.mockResolvedValueOnce("old").mockResolvedValue("bot added");
     setSharedMemory.mockResolvedValue(false);
     await mount();
     await type("mine");
     await act(async () => save().click());
     expect(box().value).toBe("bot added");
-    expect(host!.querySelector('[role="alert"]')?.textContent).toContain("다른 봇이 먼저");
+    expect(host!.querySelector('[role="alert"]')?.textContent).toContain("복사해 둘 수 있어요");
+    expect(host!.querySelector(".set-box .shared-memory-bar")).not.toBeNull();
+    expect(host!.querySelector(".set-row.is-untitled")).not.toBeNull();
+    await act(async () => host!.querySelector<HTMLButtonElement>(".copy-btn")!.click());
+    expect(writeText).toHaveBeenCalledWith("mine");
+  });
+
+  it("keeps the typed notes when a bot cleared them first", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    getSharedMemory.mockResolvedValueOnce("old").mockResolvedValue("");
+    setSharedMemory.mockResolvedValue(false);
+    await mount();
+    await type("mine");
+    await act(async () => save().click());
+    expect(box().value).toBe("");
+    expect(host!.querySelector('[role="alert"]')?.textContent).toContain("복사해 둘 수 있어요");
+    await act(async () => host!.querySelector<HTMLButtonElement>(".copy-btn")!.click());
+    expect(writeText).toHaveBeenCalledWith("mine");
   });
 });

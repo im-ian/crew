@@ -900,7 +900,7 @@ export function useCrew() {
   async function saveGroupSettings(
     id: string,
     fields: { path: string; memory: string; base: string; worktree: "on" | "off" },
-  ): Promise<boolean> {
+  ): Promise<true | false | { conflict: string }> {
     const before = groupsRef.current.groups.find((g) => g.id === id);
     if (!before) return false;
     try {
@@ -908,8 +908,8 @@ export function useCrew() {
       // a folder change still goes through.
       const same = fields.memory === fields.base;
       if (!same && !(await api.setGroupMemory(id, fields.memory, fields.base))) {
-        showToast(t("groupSettings.changed"), "warn");
-        return false;
+        // The dialog shows the latest and keeps what this save tried to write.
+        return { conflict: await api.getGroupMemory(id) };
       }
     } catch (err) {
       showError(err);

@@ -4,6 +4,7 @@ import { groupLead, parseItemKey, type GroupWorktree } from "../groups";
 import { type LeadDraft, blankLead, leadName, leadReady, newLeadInput } from "../leadBot";
 import { useT } from "../LocaleContext";
 import type { AgentInfo, Group } from "../types";
+import { CopyButton } from "./CopyButton";
 import { SettingRow, SettingSwitch } from "./Field";
 import { FolderPick } from "./FolderPick";
 import { LeadBotForm } from "./LeadBotForm";
@@ -21,7 +22,7 @@ type Props = {
   onSave: (
     id: string,
     fields: { path: string; memory: string; base: string; worktree: GroupWorktree },
-  ) => Promise<boolean>;
+  ) => Promise<true | false | { conflict: string }>;
   /**
    * Hands the lead on through the daemon: a bot of the group, a new bot, or
    * none. Resolves to the lead it has now; throws why it did not change.
@@ -72,6 +73,8 @@ export function GroupSettingsModal({
   const [draft, setDraft] = useState<LeadDraft>(blankLead);
   const [leadError, setLeadError] = useState<{ field: "name" | "cmd"; message: string } | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
+  // Notes this save tried to write, after a bot saved first. The field shows the latest.
+  const [kept, setKept] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const edited = useRef(false);
   const leadRef = useRef<HTMLInputElement>(null);
@@ -97,6 +100,7 @@ export function GroupSettingsModal({
     setDraft(blankLead());
     setLeadError(null);
     setFailure(null);
+    setKept(null);
     setBusy(false);
     edited.current = false;
     base.current = "";
@@ -140,7 +144,15 @@ export function GroupSettingsModal({
           return;
         }
       }
-      if (await onSave(group.id, { path, memory, base: base.current, worktree })) onClose();
+      const saved = await onSave(group.id, { path, memory, base: base.current, worktree });
+      if (saved === true) onClose();
+      else if (saved && typeof saved === "object") {
+        // A load still in flight must not put the old notes back over these.
+        edited.current = true;
+        base.current = saved.conflict;
+        setMemory(saved.conflict);
+        setKept(memory);
+      }
     } finally {
       setBusy(false);
     }
@@ -217,7 +229,20 @@ export function GroupSettingsModal({
           {/* One row named as a title would be: the box goes without one. */}
           <section className="set-group">
             <div className="set-box ng-form">
-              <SettingRow label={t("groupSettings.memoryLabel")} htmlFor="group-memory" note={t("groupSettings.memoryNote")} wide>
+              <SettingRow
+                label={t("groupSettings.memoryLabel")}
+                htmlFor="group-memory"
+                note={t("groupSettings.memoryNote")}
+                wide
+                after={
+                  kept != null ? (
+                    <p className="set-note is-error" role="alert">
+                      <span>{t("groupSettings.changed")}</span>
+                      <CopyButton text={kept} />
+                    </p>
+                  ) : null
+                }
+              >
                 <textarea
                   id="group-memory"
                   className="textin memory"
