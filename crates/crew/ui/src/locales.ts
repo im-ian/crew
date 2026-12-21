@@ -841,7 +841,7 @@ export const KO = {
 
   "confirm.deleteSkill.title": "스킬을 삭제할까요?",
   "confirm.deleteSkill.body": "/{name} 스킬이 삭제되고 되돌릴 수 없어요.",
-  "confirm.discardEdits.title": "변경을 버릴까요?",
+  "confirm.discardEdits.title": "변경 내용을 버릴까요?",
   "confirm.discardEdits.body": "저장하지 않은 변경이 사라져요.",
   "confirm.discardEdits.ok": "버리기",
   "confirm.discardEdits.keep": "계속 편집",
