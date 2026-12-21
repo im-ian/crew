@@ -254,13 +254,13 @@ impl<'a> StartWait<'a> {
         Self { since: Instant::now(), can_move, asked: std::cell::Cell::new(false) }
     }
 
-    /// How long it waited, once it is over.
+    /// The limit it reached, once it is over.
     fn over(&self) -> Option<Duration> {
         let waited = self.since.elapsed();
         if waited >= START_WAIT_ALONE {
-            return Some(waited);
+            return Some(START_WAIT_ALONE);
         }
-        (waited >= START_WAIT && !self.asked.replace(true) && (self.can_move)()).then_some(waited)
+        (waited >= START_WAIT && !self.asked.replace(true) && (self.can_move)()).then_some(START_WAIT)
     }
 }
 
