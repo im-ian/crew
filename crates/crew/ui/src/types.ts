@@ -14,7 +14,12 @@ export type ConfirmKind =
   | "archive-group"
   | "delete-archived"
   | "leave-remote"
-  | "move-lead";
+  | "move-lead"
+  | "delete-skill"
+  | "discard-edits"
+  | "overwrite-skill"
+  | "delete-account"
+  | "delete-secret";
 
 /** A bot of an archived group, as the daemon kept it. */
 export type ArchivedBot = {

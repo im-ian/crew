@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type KeyboardEvent } from "r
 import { createPortal } from "react-dom";
 import { api, errMsg } from "../api";
 import { listStamp } from "../clock";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { handleBackdropPointerDown } from "../dialogLayer";
 import {
   ArrowUpRight,
@@ -390,8 +391,7 @@ function SecretDetail({
   function onKey(e: KeyboardEvent) {
     if (e.key !== "Escape") return;
     e.stopPropagation();
-    if (asking) setAsking(false);
-    else if (mode === "edit" && !fresh) cancel();
+    if (mode === "edit" && !fresh) cancel();
     else onClose();
   }
 
@@ -517,24 +517,12 @@ function SecretDetail({
         <div className="vm-foot">
           <span className="vm-left">
             {!fresh && !edit ? (
-              asking ? (
-                <span className="vm-confirm">
-                  {t("vault.removeAsk")}
-                  <button type="button" className="vm-remove" disabled={busy} onClick={() => void remove()}>
-                    {t("vault.remove")}
-                  </button>
-                  <button type="button" className="vm-remove-no" onClick={() => setAsking(false)}>
-                    {t("common.cancel")}
-                  </button>
-                </span>
-              ) : (
-                <button type="button" className="vm-remove" onClick={() => setAsking(true)}>
-                  {t("vault.remove")}
-                </button>
-              )
+              <button type="button" className="vm-remove" disabled={busy} onClick={() => setAsking(true)}>
+                {t("common.delete")}
+              </button>
             ) : null}
           </span>
-          {asking ? null : edit ? (
+          {edit ? (
             <span className="vm-right">
               <button type="button" className="ghost sm" onClick={cancel}>
                 {t("common.cancel")}
@@ -555,6 +543,17 @@ function SecretDetail({
           )}
         </div>
       </div>
+      <ConfirmDialog
+        over
+        open={asking}
+        kind={detail.kind === "account" ? "delete-account" : "delete-secret"}
+        item={title}
+        onCancel={() => setAsking(false)}
+        onConfirm={() => {
+          setAsking(false);
+          void remove();
+        }}
+      />
     </div>
   );
 }
