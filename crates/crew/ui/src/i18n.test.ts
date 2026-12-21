@@ -87,6 +87,77 @@ describe("a particle slot", () => {
   });
 });
 
+describe("the phone calls the computer a PC", () => {
+  const phone = [
+    "settings.display.fromLaptop",
+    "settings.font.note.web",
+    "settings.codeFont.note.web",
+    "settings.pushSkipWatching.note.on.web",
+    "settings.pushSkipWatching.note.off.web",
+    "webPush.hint",
+    "webPush.insecure",
+    "webPush.macOff",
+    "webPush.deviceOff",
+    "group.folderPhWeb",
+    "composer.uploadOffline",
+    "pair.expired",
+    "pair.note",
+    "pair.wrong",
+    "pair.unreachable",
+    "pair.passwordNote",
+    "conn.laptopDown",
+  ] as const satisfies readonly (keyof typeof KO)[];
+
+  it("says PC, and not laptop, Mac, or 맥", () => {
+    for (const key of phone) {
+      expect(KO[key], `ko ${key}`).not.toMatch(/노트북|Mac|맥/);
+      expect(EN[key], `en ${key}`).not.toMatch(/laptop|Mac/);
+      expect(KO[key], `ko ${key}`).toMatch(/PC/);
+      expect(EN[key], `en ${key}`).toMatch(/PC/);
+    }
+  });
+
+  it("leaves the desktop app's own Mac wording", () => {
+    expect(KO["settings.font.note"]).toContain("이 Mac");
+    expect(KO["settings.font.missing"]).toContain("이 Mac");
+    expect(KO["settings.codeFont.note"]).toContain("이 Mac");
+    expect(KO["settings.theme.note.system"]).toBe("맥 외관 설정을 따릅니다.");
+    expect(KO["settings.pushSkipWatching.note.on"]).toContain("Mac의 Crew 창");
+    expect(EN["settings.theme.note.system"]).toContain("Mac");
+    expect(KO["picker.localTime"]).toBe("이 Mac 시간");
+  });
+
+  it("says the phone follows its own appearance and clock", () => {
+    expect(KO["settings.theme.note.system.web"]).toBe("이 휴대폰의 외관 설정을 따라요.");
+    expect(EN["settings.theme.note.system.web"]).toBe("Follows this phone's appearance setting.");
+    expect(KO["picker.localTime.web"]).toBe("이 휴대폰 시간");
+    expect(EN["picker.localTime.web"]).toBe("This phone's time");
+  });
+
+  it("names Windows on the Windows app and keeps Mac on the Mac app", () => {
+    expect(KO["settings.font.note.win"]).toContain("이 PC");
+    expect(KO["settings.font.missing.win"]).toContain("이 PC");
+    expect(KO["settings.codeFont.note.win"]).toContain("이 PC");
+    expect(KO["settings.theme.note.system.win"]).toBe("Windows 외관 설정을 따릅니다.");
+    expect(EN["settings.theme.note.system.win"]).toBe("Follow your Windows appearance setting.");
+    expect(KO["settings.pushSkipWatching.note.on.win"]).toContain("PC의 Crew 창");
+    expect(KO["picker.localTime.win"]).toBe("이 PC 시간");
+    expect(EN["picker.localTime.win"]).toBe("This PC's time");
+    for (const key of [
+      "settings.font.note.win",
+      "settings.font.missing.win",
+      "settings.codeFont.note.win",
+      "settings.theme.note.system.win",
+      "settings.pushSkipWatching.note.on.win",
+      "settings.pushSkipWatching.note.off.win",
+      "picker.localTime.win",
+    ] as const) {
+      expect(KO[key], key).not.toMatch(/Mac|맥/);
+      expect(EN[key], key).not.toMatch(/\bMac\b/);
+    }
+  });
+});
+
 describe("dropShortcut", () => {
   it("drops a shortcut at the end of a label, for touch", () => {
     expect(dropShortcut("검색 ⌘F")).toBe("검색");
