@@ -12320,6 +12320,223 @@ textarea.answer-long {
   color: var(--faint);
   text-align: center;
 }
+
+/* A question card's options in the sheet (SelectSheet `choice`): a line on
+   what may be picked, the search held at the top while the rows scroll,
+   each row a letter, a name, its whole description and a box (several) or
+   a circle (one) at the end, thin lines between rows. */
+.dialog.select-sheet.is-choice {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.select-sheet.is-choice > .dialog-head { flex-shrink: 0; }
+.select-lede {
+  flex-shrink: 0;
+  margin: var(--space-6) 0 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
+/* The label above a field keeps the gap a form's label keeps (.field-block). */
+.select-search-box {
+  position: relative;
+  flex-shrink: 0;
+  margin-top: var(--space-8);
+}
+.select-sheet.is-choice .select-search {
+  width: 100%;
+  box-sizing: border-box;
+  margin-bottom: 0;
+  padding-right: 40px;
+}
+.select-search-clear {
+  position: absolute;
+  top: 50%;
+  right: var(--space-10);
+  width: 22px;
+  height: 22px;
+  margin-top: -11px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--muted);
+  color: var(--elevated);
+  cursor: pointer;
+}
+.select-search-clear::after {
+  content: "";
+  position: absolute;
+  inset: -10px;
+}
+.select-matches {
+  flex-shrink: 0;
+  margin: var(--space-12) 0 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+.select-sheet.is-choice .select-list {
+  gap: 0;
+  margin-top: var(--space-12);
+}
+.select-sheet.is-choice .select-row {
+  /* The list scrolls; a row keeps its height rather than squeeze. */
+  flex-shrink: 0;
+  align-items: flex-start;
+  gap: var(--space-12);
+  padding: var(--space-12);
+  border-radius: 0;
+  font-size: var(--text-md);
+  font-weight: inherit;
+  box-shadow: inset 0 -1px 0 var(--line);
+}
+.select-sheet.is-choice .select-row:last-child { box-shadow: none; }
+@media (hover: hover) {
+  .select-sheet.is-choice .select-row:hover:not(.on) { background: var(--active); }
+}
+.select-sheet.is-choice .select-row.on {
+  background: color-mix(in srgb, var(--working) 11%, transparent);
+}
+.select-sheet.is-choice .select-row:focus-visible {
+  outline: 2px solid var(--working);
+  outline-offset: -2px;
+}
+.select-badge { margin-top: 1px; }
+.select-row.on .select-badge {
+  background: var(--working);
+  color: var(--on-ink);
+}
+.select-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.select-name {
+  color: var(--ink);
+  font-weight: calc(600 + var(--weight-shift, 0));
+  line-height: 1.45;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+/* Shown in full: no clamp, no 더 보기. */
+.select-desc {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.select-hit {
+  background: color-mix(in srgb, var(--rec) 32%, transparent);
+  color: inherit;
+  border-radius: 3px;
+}
+.select-box,
+.select-radio {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: inset 0 0 0 1.5px var(--line-strong, var(--muted));
+  color: var(--on-ink);
+}
+.select-box { border-radius: 6px; }
+.select-radio { border-radius: 50%; }
+.select-row.on .select-box {
+  background: var(--working);
+  box-shadow: none;
+}
+.select-row.on .select-radio {
+  box-shadow: inset 0 0 0 6px var(--working);
+}
+.select-empty.is-choice {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-6);
+  padding: var(--space-24) var(--space-12);
+  color: var(--muted);
+}
+.select-empty-title {
+  margin: 0;
+  color: var(--ink);
+  font-weight: calc(600 + var(--weight-shift, 0));
+}
+.select-empty-hint {
+  margin: 0;
+  font-size: var(--text-sm);
+  word-break: keep-all;
+}
+.select-empty.is-choice > .ghost { margin-top: var(--space-6); }
+.select-sheet.is-choice > .select-foot {
+  flex-shrink: 0;
+  margin-top: 0;
+  padding-top: var(--space-12);
+  border-top: 1px solid var(--line);
+}
+.select-foot > .ghost:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* The picks of a long question, as chips on the card: the card's letter,
+   the name, and × to take it off. */
+.answer-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-6);
+}
+.answer-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  max-width: 100%;
+  min-height: 30px;
+  box-sizing: border-box;
+  padding: 0 var(--space-4) 0 var(--space-4);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--working) 12%, transparent);
+  color: var(--ink);
+  font-size: var(--text-md);
+}
+.answer-chip > .choice-badge {
+  min-width: 22px;
+  border-radius: var(--radius-pill);
+  background: var(--working);
+  color: var(--on-ink);
+}
+.answer-chip-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.answer-chip:not(:has(.answer-chip-x)) { padding-right: var(--space-10); }
+.answer-chip-x {
+  position: relative;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.answer-chip-x:hover { background: var(--active); color: var(--ink); }
+.answer-chip-x::after {
+  content: "";
+  position: absolute;
+  inset: -5px;
+}
 /* The AI picker's card, as the body of its sheet: the sheet is its frame. */
 .model-pick-card.in-sheet {
   position: static;

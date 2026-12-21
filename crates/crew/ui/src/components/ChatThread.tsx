@@ -3203,6 +3203,15 @@ function QuestionCard({
     if (!multi) setOthersOff((prev) => questions.map((_, i) => (i === qi ? true : !!prev[i])));
   }
 
+  // Takes one pick off (a chip's ×), a single pick too, which a tap on
+  // another option only replaces. A function update, so several in a row
+  // (the sheet's 모두 지우기) each see the one before.
+  function unpick(qi: number, id: string) {
+    if (!open || !onAnswer) return;
+    setCascade(null);
+    setPicks((prev) => prev.map((row, i) => (i === qi ? row.filter((x) => x !== id) : row)));
+  }
+
   // A single pick with nothing else to fill goes at once: alone on a card it
   // sends the answer, in a stack it turns to the next question. A wrong tap
   // is mended by the held answer's 수정 or by changing a sent answer.
@@ -3835,7 +3844,9 @@ function QuestionCard({
               multi={!!q.multi}
               disabled={!onAnswer}
               label={header}
+              typeable={free >= 0}
               onToggle={(id) => choose(qi, id, !!q.multi)}
+              onRemove={(id) => unpick(qi, id)}
             />
           </div>
         ) : showList ? (

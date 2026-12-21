@@ -1,7 +1,8 @@
 import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { api } from "../api";
 import { freePreview, uploadAnswerFiles, type AnswerFile } from "../answerFiles";
-import { ChevronDown, ChevronUp, GripVertical, Paperclip } from "../icons";
+import { ChevronDown, ChevronUp, GripVertical, Paperclip, X } from "../icons";
+import { optionView, shortLabels } from "../choiceView";
 import { useT } from "../LocaleContext";
 import type { AgentInfo, ChoiceField, ChoiceOption, Group } from "../types";
 import { FileChip } from "./ChoiceMedia";
@@ -478,9 +479,9 @@ export function BotField({
 export const SEARCH_OVER = 6;
 
 /**
- * A question's options when there are many: a field that names the picks
- * and opens the app's SelectSheet with its search (several may be checked
- * when the question takes several).
+ * A question's options when there are many: the picks as chips (× takes one
+ * off), and a field that counts them and opens the app's SelectSheet with
+ * its search (several may be checked when the question takes several).
  */
 export function OptionPick({
   options,
@@ -488,20 +489,52 @@ export function OptionPick({
   multi,
   disabled,
   label,
+  typeable,
   onToggle,
+  onRemove,
 }: {
   options: ChoiceOption[];
   selected: string[];
   multi?: boolean;
   disabled?: boolean;
   label: string;
+  /** The card has its own field to type an answer in. */
+  typeable?: boolean;
   onToggle: (id: string) => void;
+  /** Takes one pick off: a chip's ×, and (each in turn) the sheet's 모두 지우기. */
+  onRemove: (id: string) => void;
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
-  const chosen = options.filter((o) => selected.includes(o.id));
+  const short = shortLabels(options);
+  const views = options.map((o, i) => ({ o, view: optionView(o, i, short) }));
+  const chosen = views.filter(({ o }) => selected.includes(o.id));
   return (
     <div className="answer-combo">
+      {chosen.length ? (
+        <div className="answer-chips">
+          {chosen.map(({ o, view }) => {
+            const name = view.title || view.badge;
+            return (
+              <span className="answer-chip" key={o.id}>
+                <span className="choice-badge">{view.badge}</span>
+                {view.title ? <span className="answer-chip-name">{view.title}</span> : null}
+                {disabled ? null : (
+                  <button
+                    type="button"
+                    className="answer-chip-x"
+                    aria-label={t("picker.unpick", { name })}
+                    title={t("picker.unpick", { name })}
+                    onClick={() => onRemove(o.id)}
+                  >
+                    <X size={12} />
+                  </button>
+                )}
+              </span>
+            );
+          })}
+        </div>
+      ) : null}
       <button
         type="button"
         className="select-trigger answer-trigger"
@@ -511,22 +544,33 @@ export function OptionPick({
         onClick={() => setOpen(true)}
       >
         <span className={"answer-trigger-value" + (chosen.length ? "" : " is-empty")}>
-          {chosen.length ? chosen.map((o) => o.label).join(", ") : t("picker.optionsPh", { count: options.length })}
+          {chosen.length
+            ? t("picker.pickedOf", { total: options.length, count: chosen.length })
+            : t("picker.optionsPh", { count: options.length })}
         </span>
         <ChevronDown size={14} />
       </button>
       <SelectSheet
         open={open}
         title={label}
-        searchable
+        choice
         multi={multi}
+        typeable={typeable}
         picked={selected}
         value={selected[0] ?? ""}
-        options={options.map((o) => ({ value: o.id, label: o.label, hint: o.description ?? undefined }))}
+        options={views.map(({ o, view }) => ({
+          value: o.id,
+          label: view.title,
+          badge: view.badge,
+          desc: view.sub ?? undefined,
+          recommended: o.recommended,
+        }))}
         onChange={onToggle}
+        onClear={() => selected.forEach(onRemove)}
         onClose={() => setOpen(false)}
       />
-      <p className="answer-say">{multi ? t("picker.manyOptions") : t("picker.oneOption")}</p>
+      {/* Several: the card's own line above already says so. */}
+      {multi ? null : <p className="answer-say">{t("picker.oneOption")}</p>}
     </div>
   );
 }

@@ -144,14 +144,94 @@ describe("many options", () => {
   const options: ChoiceOption[] = ["강남구", "강동구", "강북구", "서초구", "서대문구", "송파구", "마포구"].map((l, i) => ({ id: String(i), label: l }));
   it("opens the app's select sheet with a search, several checked, and stays open", () => {
     const picked: string[] = [];
-    mount(<OptionPick options={options} selected={["3"]} multi label="지역" onToggle={(id: string) => picked.push(id)} />);
-    expect(q(".answer-trigger-value")?.textContent).toBe("서초구");
+    mount(<OptionPick options={options} selected={["3"]} multi label="지역" onToggle={(id: string) => picked.push(id)} onRemove={() => {}} />);
+    expect(q(".answer-trigger-value")?.textContent).toBe("선택지 7개 중 1개 골랐어요");
     act(() => q<HTMLButtonElement>(".select-trigger")?.click());
     expect(q(".select-sheet")).not.toBeNull();
     type(q<HTMLInputElement>(".select-search"), "서");
-    expect(all(".select-row-label").map((x) => x.textContent)).toEqual(["서초구", "서대문구"]);
+    expect(all(".select-name").map((x) => x.textContent)).toEqual(["서초구", "서대문구"]);
     act(() => all<HTMLButtonElement>(".select-row")[1].click());
     expect(picked).toEqual(["4"]);
     expect(q(".select-sheet")).not.toBeNull();
+  });
+
+  function Picks({ multi = true, start = [] as string[], typeable = false }) {
+    const [sel, setSel] = useState<string[]>(start);
+    return (
+      <OptionPick
+        options={[...options.slice(0, 6), { id: "6", label: "마포구", description: "한강 북쪽", recommended: true }]}
+        selected={sel}
+        multi={multi}
+        typeable={typeable}
+        label="지역"
+        onToggle={(id) => setSel((s) => (!multi ? [id] : s.includes(id) ? s.filter((x) => x !== id) : [...s, id]))}
+        onRemove={(id) => setSel((s) => s.filter((x) => x !== id))}
+      />
+    );
+  }
+
+  it("shows the picks on the card as chips with the card's letters, and × takes one off", () => {
+    mount(<Picks start={["0", "6"]} />);
+    expect(all(".answer-chip").map((c) => c.querySelector(".choice-badge")?.textContent)).toEqual(["A", "G"]);
+    expect(all(".answer-chip-name").map((c) => c.textContent)).toEqual(["강남구", "마포구"]);
+    // The card says several may be picked once, above; the combo does not repeat it.
+    expect(q(".answer-say")).toBeNull();
+    act(() => q<HTMLButtonElement>(".answer-chip-x[aria-label='마포구 빼기']")?.click());
+    expect(all(".answer-chip-name").map((c) => c.textContent)).toEqual(["강남구"]);
+    expect(q(".answer-trigger-value")?.textContent).toBe("선택지 7개 중 1개 골랐어요");
+    act(() => q<HTMLButtonElement>(".answer-chip-x")?.click());
+    expect(q(".answer-chips")).toBeNull();
+    expect(q(".answer-trigger-value")?.textContent).toBe("7개 중에서 고르기");
+  });
+
+  it("gives the sheet the card's letters, the recommendation and the full description", () => {
+    mount(<Picks start={["6"]} />);
+    act(() => q<HTMLButtonElement>(".select-trigger")?.click());
+    expect(q(".select-lede")?.textContent).toBe("여러 개 고를 수 있어요 · 선택지 7개");
+    const rows = all(".select-row");
+    expect(rows.map((r) => r.querySelector(".select-badge")?.textContent)).toEqual(["A", "B", "C", "D", "E", "F", "G"]);
+    expect(rows[6].querySelector(".choice-rec")?.textContent).toBe("추천");
+    expect(rows[6].querySelector(".select-desc")?.textContent).toBe("한강 북쪽");
+    expect(rows[6].classList.contains("on")).toBe(true);
+    expect(rows.every((r) => r.querySelector(".select-box"))).toBe(true);
+  });
+
+  it("counts the picks on the done button and clears them all", () => {
+    mount(<Picks start={["0", "2"]} />);
+    act(() => q<HTMLButtonElement>(".select-trigger")?.click());
+    const foot = () => all<HTMLButtonElement>(".select-foot button");
+    expect(foot().map((b) => b.textContent)).toEqual(["모두 지우기", "2개 골랐어요 · 완료"]);
+    expect(foot()[0].disabled).toBe(false);
+    act(() => foot()[0].click());
+    expect(foot().map((b) => b.textContent)).toEqual(["모두 지우기", "고르지 않고 닫기"]);
+    expect(foot()[0].disabled).toBe(true);
+    expect(q(".answer-chips")).toBeNull();
+    act(() => foot()[1].click());
+    expect(q(".select-sheet")).toBeNull();
+  });
+
+  it("picks one with a circle and shuts the sheet", () => {
+    mount(<Picks multi={false} />);
+    expect(q(".answer-say")?.textContent).toBe("하나 골라요");
+    act(() => q<HTMLButtonElement>(".select-trigger")?.click());
+    expect(q(".select-lede")?.textContent).toBe("하나만 골라요 · 선택지 7개");
+    expect(q(".select-foot")).toBeNull();
+    expect(all(".select-row").every((r) => r.querySelector(".select-radio"))).toBe(true);
+    act(() => all<HTMLButtonElement>(".select-row")[3].click());
+    expect(q(".select-sheet")).toBeNull();
+    expect(all(".answer-chip-name").map((c) => c.textContent)).toEqual(["서초구"]);
+    // A single pick comes off by its × as well.
+    act(() => q<HTMLButtonElement>(".answer-chip-x")?.click());
+    expect(q(".answer-chips")).toBeNull();
+  });
+
+  it("names the card's own field when nothing matches, only when it has one", () => {
+    mount(<Picks typeable />);
+    act(() => q<HTMLButtonElement>(".select-trigger")?.click());
+    type(q<HTMLInputElement>(".select-search"), "결제");
+    expect(q(".select-empty-title")?.textContent).toBe("‘결제’와 맞는 선택지가 없어요.");
+    expect(q(".select-empty-hint")?.textContent).toContain("직접 입력");
+    act(() => root?.render(<Picks />));
+    expect(q(".select-empty-hint")?.textContent).toBe("다른 낱말로 찾아 보세요.");
   });
 });
