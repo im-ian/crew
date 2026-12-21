@@ -177,6 +177,12 @@ describe("styles.css", () => {
     // Answering a card folds the field to that same one line, desktop and phone.
     expect(desktop).toMatch(/\.composer-input\.is-resting\s*\{[^}]*max-height:\s*var\(--control-h\)/);
     expect(phone).toMatch(/\.composer-input\.is-resting\s*\{[^}]*max-height:\s*36px/);
+    // The + is a 44px circle with a 22px icon. Its wrap stays the 36px line,
+    // so the glyphs and the send button keep the same center.
+    expect(phone).toMatch(/\.composer-row \.plus-wrap\s*\{[^}]*height:\s*36px/);
+    expect(phone).toMatch(/\.composer-row \.attach-btn\s*\{[^}]*width:\s*44px;\s*height:\s*44px/);
+    expect(phone).toMatch(/\.composer-row \.attach-btn svg\s*\{[^}]*width:\s*22px;\s*height:\s*22px/);
+    expect(desktop).toMatch(/\.attach-btn\s*\{[^}]*width:\s*32px;\s*height:\s*32px/);
   });
 
   it("keeps headings and buttons heavier than the body by the same step", () => {
