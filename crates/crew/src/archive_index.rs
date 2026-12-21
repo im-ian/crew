@@ -744,7 +744,8 @@ pub struct Ask {
     pub agent: String,
     /// A lead's sheet holds what its group's bots brought up too.
     pub team: bool,
-    /// `links`, `files` or `images`.
+    /// `links`, `files` or `images`; or `gone`, every file that is no longer
+    /// on disk, all at once, for the button that takes them off the sheet.
     pub tab: String,
     pub query: String,
     pub after: Option<Cursor>,
@@ -846,11 +847,25 @@ pub fn items(ask: &Ask) -> Page {
             "images" => item.section == Section::Files && item.kind == Kind::Image,
             _ => item.section == Section::Files,
         };
-        if on_tab && matches(item, &ask.query) {
+        if on_tab && (ask.tab == "gone" || matches(item, &ask.query)) {
             shown.push(item);
         }
     }
     shown.sort_by(|a, b| b.ts.cmp(&a.ts).then_with(|| a.key.cmp(&b.key)));
+    if ask.tab == "gone" {
+        // Looked at off the index lock: a disk may be slow.
+        let files: Vec<Item> = shown.into_iter().cloned().collect();
+        drop(map);
+        let gone = |item: &Item| {
+            let path = paths::expand_tilde(item.path.as_deref().unwrap_or_default().trim());
+            // A file that is there is not gone, and one look says so. Only the
+            // rest are asked of `file_state`, which says the same of them as the
+            // rows do (a place no file is shown from is not "gone").
+            !std::fs::metadata(&path).is_ok_and(|m| m.is_file())
+                && crate::web::file_state(&path) == crate::web::FileState::Missing
+        };
+        return Page { items: files.into_iter().filter(|item| gone(item)).collect(), counts, ..Page::default() };
+    }
 
     let pinnable = ask.tab != "images";
     let pinned: Vec<Item> = if pinnable && ask.after.is_none() {
@@ -1137,6 +1152,31 @@ mod tests {
         });
     }
 
+    // Unix paths: the archive keeps no other kind.
+    #[cfg(unix)]
+    #[test]
+    fn the_gone_files_come_all_at_once_whatever_the_search() {
+        with_home("archive-index-gone", || {
+            forget("bot-gone");
+            // Outside the Crew home, whose own files are never looked at.
+            let dir = std::env::temp_dir().join(format!("archive-gone-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let here = dir.join("here.png");
+            std::fs::write(&here, "x").unwrap();
+            let text = format!("![a](<{}>) ![b](<{}>) and https://x.dev/a", here.display(), dir.join("gone.png").display());
+            note("bot-gone", &[at("1", Role::Assistant, &text, 1, None)]);
+            bot_in(&mut lock(), "bot-gone").built = true;
+            let mut a = ask("bot-gone", "gone");
+            a.query = "nothing".into();
+            a.limit = 1;
+            let found = items(&a);
+            assert_eq!(found.items.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), vec!["gone.png"]);
+            assert!(found.next.is_none());
+            forget("bot-gone");
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
     #[test]
     fn a_pinned_picture_stays_in_the_picture_grid() {
         with_home("archive-index-images", || {
@@ -1212,12 +1252,24 @@ mod tests {
         with_home("archive-index-bench", || {
             let agent = "bot-bench";
             forget(agent);
+            // The named and shown files are there, the attached ones are gone.
+            let out = std::env::temp_dir().join(format!("archive-bench-{}", std::process::id()));
+            std::fs::create_dir_all(&out).unwrap();
+            for i in 0..10_000u64 {
+                if i % 5 == 1 {
+                    std::fs::write(out.join(format!("{i}.log")), "x").unwrap();
+                }
+                if i % 5 == 3 {
+                    std::fs::write(out.join(format!("notes-{i}.md")), "x").unwrap();
+                }
+            }
+            let dir = out.display();
             let rows: Vec<ChatMessage> = (0..10_000u64)
                 .map(|i| match i % 5 {
-                    0 => at(&format!("u{i}"), Role::User, &format!("{i}번째 부탁이에요. 이 화면을 고쳐 줘요.\n\n![shot](</Users/me/Library/Application Support/crew/uploads/{i}.png>)"), 1000 + i, None),
-                    1 => at(&format!("a{i}"), Role::Assistant, &format!("고쳤어요. PR: https://github.com/im-ian/crew/pull/{i} 문서는 https://docs.example.com/guide/{i} 에 있어요.\n\n```sh\ncargo test --release\ncurl https://api.example.com/x?token=abc\n```\n`crates/crew/src/a{i}.rs:12` 와 `/tmp/out/{i}.log` 도 봤어요. 긴 설명이 이어져요. 긴 설명이 이어져요. 긴 설명이 이어져요."), 1000 + i, None),
+                    0 => at(&format!("u{i}"), Role::User, &format!("{i}번째 부탁이에요. 이 화면을 고쳐 줘요.\n\n![shot]({dir}/shot-{i}.png)"), 1000 + i, None),
+                    1 => at(&format!("a{i}"), Role::Assistant, &format!("고쳤어요. PR: https://github.com/im-ian/crew/pull/{i} 문서는 https://docs.example.com/guide/{i} 에 있어요.\n\n```sh\ncargo test --release\ncurl https://api.example.com/x?token=abc\n```\n`crates/crew/src/a{i}.rs:12` 와 `{dir}/{i}.log` 도 봤어요. 긴 설명이 이어져요. 긴 설명이 이어져요. 긴 설명이 이어져요."), 1000 + i, None),
                     2 => at(&format!("t{i}"), Role::System, "Bash  cargo check --all-targets", 1000 + i, Some(MessageKind::Tool)),
-                    3 => at(&format!("f{i}"), Role::System, &format!("/Users/me/work/notes-{i}.md:3"), 1000 + i, Some(MessageKind::File)),
+                    3 => at(&format!("f{i}"), Role::System, &format!("{dir}/notes-{i}.md:3"), 1000 + i, Some(MessageKind::File)),
                     _ => at(&format!("x{i}"), Role::Assistant, "네, 알겠어요. 바로 해 볼게요.", 1000 + i, None),
                 })
                 .collect();
@@ -1242,7 +1294,11 @@ mod tests {
             let page = items(&ask(agent, "links"));
             let sent = serde_json::to_vec(&page).unwrap();
             println!("after, every open: {:?}, {} KB to the window", t.elapsed(), sent.len() / 1024);
+            let t = std::time::Instant::now();
+            let gone = items(&ask(agent, "gone"));
+            println!("after, every open, the gone files: {:?}, {} of them", t.elapsed(), gone.items.len());
             forget(agent);
+            let _ = std::fs::remove_dir_all(&out);
         });
     }
 }

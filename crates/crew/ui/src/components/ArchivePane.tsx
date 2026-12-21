@@ -1,18 +1,17 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, type FileState, type GithubState } from "../api";
 import {
-  collectArchive,
   dayOf,
   fileIsMissing,
   shownKind,
-  matches,
-  mergeArchives,
   newestFirst,
   previewKind,
   type ArchiveDay,
   type ArchiveItem,
   type ArchiveKind,
+  type ArchiveTab,
 } from "../archive";
+import { useArchivePages } from "../archivePages";
 import { useFileOpen, opensInPanel } from "../fileRef";
 import {
   ArrowUpRight,
@@ -41,8 +40,6 @@ import { MediaPreview, type Shot } from "./MediaPreview";
 import { Modal } from "./Modal";
 import { LockMark } from "./LockMark";
 
-type Sub = "links" | "files" | "images";
-
 const ICON: Record<ArchiveKind, (p: { size?: number }) => ReactNode> = {
   pr: GitPullRequest,
   issue: CircleDot,
@@ -58,10 +55,10 @@ const ICON: Record<ArchiveKind, (p: { size?: number }) => ReactNode> = {
 const DAYS: ArchiveDay[] = ["today", "week", "older"];
 
 /**
- * The bot info sheet's 보관함: links and files its chat brought up, read
- * from the transcript. A lead's also gathers its group's. What the daemon
- * adds (pins, GitHub state, whether a file is still there) is optional: a
- * command that is missing or fails leaves that part out.
+ * The bot info sheet's 보관함: links and files its chat brought up, from the
+ * daemon's index, a page at a time. A lead's also gathers its group's. Pins,
+ * GitHub state and whether a file is still there are optional: a command that
+ * is missing or fails leaves that part out.
  */
 export function ArchivePane({
   open,
@@ -81,8 +78,9 @@ export function ArchivePane({
 }) {
   const { t, locale } = useLocale();
   const openFile = useFileOpen();
-  const [sub, setSub] = useState<Sub>("links");
+  const [sub, setSub] = useState<ArchiveTab>("links");
   const [query, setQuery] = useState("");
+  const [askedQuery, setAskedQuery] = useState("");
   const [pins, setPins] = useState<Set<string>>(new Set());
   const locks = useFileLocks();
   const [states, setStates] = useState<Record<string, GithubState>>({});
@@ -97,37 +95,40 @@ export function ArchivePane({
   const [preview, setPreview] = useState<{ shots: Shot[]; start: number; gen: number } | null>(null);
   const previewGen = useRef(0);
   const dropping = useRef(false);
-  const [own, setOwn] = useState<readonly ChatMessage[]>([]);
-  const [team, setTeam] = useState<Record<string, readonly ChatMessage[]>>({});
   const id = agent?.id ?? null;
 
-  // A lead's archive holds what its group's bots brought up too.
+  // A lead's archive holds what its group's bots brought up too; whose each is shows.
   const mates = useMemo(() => {
     const group = id ? groups.find((g) => g.lead === id) : undefined;
     return group ? groupBots(group, agents).filter((a) => a.id !== id) : [];
   }, [groups, agents, id]);
 
+  // A search waits for the typing to stop.
+  useEffect(() => {
+    const timer = setTimeout(() => setAskedQuery(query), 150);
+    return () => clearTimeout(timer);
+  }, [query]);
+
+  const last = messages?.[messages.length - 1];
+  const stamp = messages ? `${messages.length}:${last?.id ?? ""}:${last?.text.length ?? 0}` : "";
+  const { sheet, counts, gone, more, reload } = useArchivePages({ open, id, tab: sub, query: askedQuery, stamp });
+
   useEffect(() => {
     if (!open || !id) return;
-    let gone = false;
-    api.archivePins(id).then((list) => !gone && setPins(new Set(list)), () => {});
-    api.archiveDrops(id).then((list) => !gone && setDrops(new Set(list)), () => {});
-    // The open chat's own lines are passed in; another chat's are read once.
-    if (!messages) api.getMessages(id).then((m) => !gone && setOwn(m), () => {});
-    for (const mate of mates) {
-      api.getMessages(mate.id).then((m) => !gone && setTeam((prev) => ({ ...prev, [mate.id]: m })), () => {});
-    }
+    let left = false;
+    api.archivePins(id).then((list) => !left && setPins(new Set(list)), () => {});
     return () => {
-      gone = true;
+      left = true;
     };
-  }, [open, id, mates, messages === null]);
+  }, [open, id]);
 
   const items = useMemo(() => {
-    if (!id) return [];
-    const lists = [collectArchive(messages ?? own, id)];
-    for (const mate of mates) lists.push(collectArchive(team[mate.id] ?? [], mate.id));
-    return newestFirst(mergeArchives(lists)).filter((item) => !drops.has(item.key));
-  }, [id, messages, own, mates, team, drops]);
+    const byKey = new Map<string, ArchiveItem>();
+    for (const item of [...(sheet?.pinned ?? []), ...(sheet?.items ?? [])]) {
+      if (!drops.has(item.key)) byKey.set(item.key, item);
+    }
+    return newestFirst([...byKey.values()]);
+  }, [sheet, drops]);
 
   // GitHub state and whether files are there, asked once per new address.
   const asked = useMemo(() => new Set<string>(), [id]);
@@ -140,10 +141,18 @@ export function ArchivePane({
     if (paths.length) api.fileStates(paths).then((e) => setFileStates((p) => ({ ...p, ...e })), () => {});
   }, [open, items, asked]);
 
-  const links = items.filter((i) => i.section === "links");
-  const files = items.filter((i) => i.section === "files");
-  const images = files.filter((i) => i.kind === "image");
-  const shown = (sub === "links" ? links : sub === "files" ? files : images).filter((i) => matches(i, query));
+  // Further down the list, the next page is asked for.
+  const end = useRef<HTMLDivElement>(null);
+  const next = sheet?.next ? `${sheet.next.ts}:${sheet.next.key}` : "";
+  useEffect(() => {
+    const el = end.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const watch = new IntersectionObserver((seen) => seen.some((e) => e.isIntersecting) && more(), { rootMargin: "240px" });
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [next, sub, askedQuery]);
+
+  const shown = items;
   const pinned = sub === "images" ? [] : shown.filter((i) => pins.has(i.key));
   const rest = sub === "images" ? shown : shown.filter((i) => !pins.has(i.key));
   const now = Date.now();
@@ -151,16 +160,21 @@ export function ArchivePane({
 
   // Every tab shares this count. A link has no path, so #572's missing file
   // never includes it. Search does not change the count.
-  const goneItems = items.filter((item) => item.path && fileIsMissing(fileStates[item.path]));
+  const goneByKey = new Map(
+    [...gone, ...items.filter((item) => item.path && fileIsMissing(fileStates[item.path]))]
+      .filter((item) => !drops.has(item.key))
+      .map((item) => [item.key, item]),
+  );
+  const goneKeys = [...goneByKey.keys()];
 
   async function confirmDrop() {
     if (!id || dropping.current) return;
     dropping.current = true;
-    const keys = goneItems.map((item) => item.key);
     try {
-      const list = await api.dropArchive(id, keys);
+      const list = await api.dropArchive(id, goneKeys);
       setDrops(new Set(list));
       setAskDrop(false);
+      reload();
     } catch {
       // The rows stay. The dialog stays so they can try again or cancel.
     } finally {
@@ -177,7 +191,13 @@ export function ArchivePane({
       else next.delete(item.key);
       return next;
     });
-    api.setArchivePin(id, item.key, on).then((list) => setPins(new Set(list)), () => {});
+    api.setArchivePin(id, item.key, on).then(
+      (list) => {
+        setPins(new Set(list));
+        reload();
+      },
+      () => {},
+    );
   }
 
   function openItem(item: ArchiveItem) {
@@ -305,10 +325,10 @@ export function ArchivePane({
     );
   }
 
-  const tabs: { id: Sub; label: string; n: number }[] = [
-    { id: "links", label: t("archive.links"), n: links.length },
-    { id: "files", label: t("archive.files"), n: files.length },
-    { id: "images", label: t("archive.images"), n: images.length },
+  const tabs: { id: ArchiveTab; label: string }[] = [
+    { id: "links", label: t("archive.links") },
+    { id: "files", label: t("archive.files") },
+    { id: "images", label: t("archive.images") },
   ];
 
   return (
@@ -323,7 +343,7 @@ export function ArchivePane({
             className={sub === tab.id ? "on" : ""}
             onClick={() => setSub(tab.id)}
           >
-            {tab.label} <span>{tab.n}</span>
+            {tab.label} <span>{counts?.[tab.id] ?? 0}</span>
           </button>
         ))}
       </div>
@@ -340,20 +360,20 @@ export function ArchivePane({
             spellCheck={false}
           />
         </label>
-        {goneItems.length > 0 ? (
+        {goneKeys.length > 0 ? (
           <button
             type="button"
             className="icon-btn archive-drop"
-            title={t("archive.dropGone", { n: String(goneItems.length) })}
-            aria-label={t("archive.dropGone", { n: String(goneItems.length) })}
+            title={t("archive.dropGone", { n: String(goneKeys.length) })}
+            aria-label={t("archive.dropGone", { n: String(goneKeys.length) })}
             onClick={() => setAskDrop(true)}
           >
             <FileX size={16} />
           </button>
         ) : null}
       </div>
-      {!shown.length ? (
-        <p className="apply-note">{query ? t("archive.noMatch") : t(`archive.empty.${sub}`)}</p>
+      {!sheet ? null : !shown.length ? (
+        <p className="apply-note">{askedQuery ? t("archive.noMatch") : t(`archive.empty.${sub}`)}</p>
       ) : sub === "images" ? (
         <div className="archive-grid">
           {rest.map((item) => {
@@ -410,11 +430,12 @@ export function ArchivePane({
           })}
         </>
       )}
+      {sheet?.next ? <div ref={end} className="archive-more" aria-hidden="true" /> : null}
       {preview ? (
         <MediaPreview key={preview.gen} shots={preview.shots} start={preview.start} onClose={() => setPreview(null)} />
       ) : null}
       {askDrop ? (
-        <Modal open title={t("archive.dropGone.title", { n: String(goneItems.length) })} onClose={() => setAskDrop(false)} closeButton={false}>
+        <Modal open title={t("archive.dropGone.title", { n: String(goneKeys.length) })} onClose={() => setAskDrop(false)} closeButton={false}>
           <p>{t("archive.dropGone.body")}</p>
           <div className="actions spread">
             <button type="button" className="ghost" onClick={() => setAskDrop(false)}>

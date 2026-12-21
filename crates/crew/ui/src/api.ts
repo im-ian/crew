@@ -17,6 +17,7 @@ export type NewLeadInput = {
   /** No first turn. */
   quiet?: boolean | null;
 };
+import type { ArchiveAsk, ArchivePage } from "./archive";
 import type { CloneParts } from "./cloneParts";
 import type { AnswerAttach } from "./answerFiles";
 import type { MobilePair, MobileStatus } from "./mobileAccess";
@@ -343,8 +344,9 @@ export const api = {
   archivePins: (agent: string) => invoke<string[]>("get_pins", { agent }),
   setArchivePin: (agent: string, key: string, pinned: boolean) =>
     invoke<string[]>("set_pin", { agent, key, pinned }),
-  /** Rows taken off the archive because the file was gone. The chat is unchanged. */
-  archiveDrops: (agent: string) => invoke<string[]>("get_archive_drops", { agent }),
+  /** A page of the bot's 보관함 from the daemon's index. */
+  archiveItems: (ask: ArchiveAsk) => invoke<ArchivePage>("archive_items", { ...ask }),
+  /** Takes rows off the archive because the file was gone. The chat is unchanged. */
   dropArchive: (agent: string, keys: string[]) =>
     invoke<string[]>("drop_archive_items", { agent, keys }),
   /** What the user thought of a bot's replies: their marks and the lessons drawn from them. */

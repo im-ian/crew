@@ -245,12 +245,13 @@ describe("archive commands", () => {
     ]);
   });
 
-  it("reads and drops gone archive rows by the daemon's names", async () => {
-    mocks.invoke.mockResolvedValueOnce(["/a"]).mockResolvedValueOnce(["/a", "/b"]);
-    await expect(api.archiveDrops("bot-a")).resolves.toEqual(["/a"]);
+  it("pages the archive and drops gone rows by the daemon's names", async () => {
+    mocks.invoke.mockResolvedValueOnce({ items: [] }).mockResolvedValueOnce(["/a", "/b"]);
+    const ask = { agent: "bot-a", team: true, tab: "files" as const, query: "", after: null, limit: 60 };
+    await api.archiveItems(ask);
     await expect(api.dropArchive("bot-a", ["/b"])).resolves.toEqual(["/a", "/b"]);
     expect(mocks.invoke.mock.calls.slice(-2)).toEqual([
-      ["get_archive_drops", { agent: "bot-a" }],
+      ["archive_items", ask],
       ["drop_archive_items", { agent: "bot-a", keys: ["/b"] }],
     ]);
   });
