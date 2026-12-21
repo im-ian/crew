@@ -1033,8 +1033,11 @@ mod tests {
         assert!(found("[rel](docs/a.md)").is_empty());
         assert!(found("[anchor](#top)").is_empty());
         assert!(found("[open](/tmp/a.md").is_empty());
+        // As the window did: the home is put in front of `~`, and on Windows
+        // that gives a `C:\` path, which is not one the archive keeps.
         let home = paths::expand_tilde("~/n.md").to_string_lossy().into_owned();
-        assert_eq!(found("[n](~/n.md)"), vec![(home, Some(From::Named))]);
+        let want = if cfg!(windows) { vec![] } else { vec![(home, Some(From::Named))] };
+        assert_eq!(found("[n](~/n.md)"), want);
         // Inline code names a file only as one word, and keeps `~/`.
         assert_eq!(found("`~/n.md` and `two words/a.md`"), vec![("~/n.md".into(), Some(From::Named))]);
     }
