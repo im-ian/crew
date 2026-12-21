@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { waitingIds } from "./queuePick";
 import type { ChatMessage } from "./types";
 import {
   applyStop,
@@ -39,6 +40,16 @@ describe("before the daemon accepts", () => {
     expect(withUnaccepted([row], [held])).toEqual([row]);
     const queued = { ...row, queued: true };
     expect(withUnaccepted([queued], [held])).toEqual([queued]);
+  });
+
+  it("draws a send to a bot in a turn with the waiting lines, still sending, and keeps it out of their pick", () => {
+    const row = withUnaccepted([], [{ ...held, wait: true }])[0];
+    expect(row.queued).toBe(true);
+    expect(userLineAppearance(row)).toBe("sending");
+    expect(queueActions(row)).toEqual({ edit: false, cancel: false });
+    expect(waitingIds([row])).toEqual([]);
+    expect(waitingIds([{ ...row, optimistic: false }])).toEqual([held.id]);
+    expect(withUnaccepted([], [held])[0].queued).toBeUndefined();
   });
 
   it("does not take another line with the same text for the send", () => {

@@ -2,9 +2,19 @@ import type { ChatMessage } from "./types";
 
 /**
  * A send this window drew before the daemon answered. `id` goes with the send,
- * and the daemon's row keeps it, so that row takes this line's place.
+ * and the daemon's row keeps it, so that row takes this line's place. `wait`:
+ * the bot was in a turn, so the daemon will queue the line; it is drawn where
+ * a waiting line goes, under the reply, and the queued row lands on it there.
  */
-export type HeldSend = { id: string; agent: string; text: string; at: number };
+export type HeldSend = { id: string; agent: string; text: string; at: number; wait?: boolean };
+
+/**
+ * Whether the daemon will queue a send: the bot is in a turn (the daemon's
+ * own test) and the send does not stop that turn to go first.
+ */
+export function sendWaits(status: string | undefined, steer: boolean): boolean {
+  return !steer && status === "working";
+}
 
 /** How a user line may look. `sending` is drawn now, before the daemon answers. */
 export type UserLineAppearance = "waiting" | "sent" | "sending" | "other";
@@ -49,6 +59,10 @@ export function optimisticLine(held: HeldSend): ChatMessage {
     text: held.text,
     ts: held.at,
     optimistic: true,
+    // Pinned with the waiting lines from the first frame. Drawn in the
+    // history first, it jumped under the reply when the queued row came, and
+    // in a long chat it was unmounted and mounted again there (a blink).
+    ...(held.wait ? { queued: true } : {}),
   };
 }
 

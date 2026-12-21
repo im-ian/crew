@@ -21,6 +21,7 @@ import {
   sendKept,
   sendRowId,
   withUnaccepted,
+  sendWaits,
   type HeldSend,
 } from "./sendGate";
 import { randomFace } from "./avatar";
@@ -1369,6 +1370,7 @@ export function useCrew() {
       agent: sel,
       text: raw,
       at: now,
+      wait: sendWaits(agentsRef.current.find((a) => a.id === sel)?.status, steer),
     };
     heldSends.current = [...heldSends.current, held];
     if (selectedRef.current.id === sel) {
