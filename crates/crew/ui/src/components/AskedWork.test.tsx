@@ -30,14 +30,14 @@ const hi: ChatMessage = { id: "u1", role: "user", from: "user", ts: 0, text: "�
 const tell: ChatMessage = { id: "t1", role: "system", from: "rev", kind: "received", ts: 1, text: "[crew from:rev]\n리뷰 항목을 고쳐 주세요." };
 const working: ChatMessage = { id: "w1", role: "assistant", from: "a", peer: "rev", ts: 2, text: "항목 1을 고쳤어요.\n\nSidebar.tsx를 읽고 있어요." };
 
-function draw(status: string, onPeek?: (peer: string) => void) {
+function draw(status: string, onPeek?: (peer: string) => void, messages = [hi, tell, working]) {
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
   const me = agent("a", "구현", status);
   act(() =>
     root.render(
       <ChatThread
-        messages={[hi, tell, working]}
+        messages={messages}
         agents={[me, agent("rev", "리뷰어", "idle")]}
         selected="a"
         selectedKind="agent"
@@ -68,6 +68,23 @@ describe("work another bot asked for", () => {
     expect(balloon()?.textContent).not.toContain("Sidebar.tsx");
     act(() => balloon()?.click());
     expect(peek).toHaveBeenCalledWith("rev", ["t1", "w1"]);
+  });
+
+  it("shows the bot once: on the wait balloon, not again on its answer above", () => {
+    const answer: ChatMessage = { id: "r1", role: "assistant", from: "a", ts: 0.5, text: "접기 기능을 올렸어요." };
+    // A hidden face leaves an empty `.msg-avatar` that keeps the column; a
+    // drawn one is the Avatar.
+    const faces = () => [...host.querySelectorAll(".msg-avatar.avatar")];
+    draw("working", undefined, [hi, answer, tell, working]);
+    expect(faces()).toHaveLength(1);
+    expect(faces()[0].closest(".asked-row")).not.toBeNull();
+    act(() => root.unmount());
+    document.body.innerHTML = "";
+    // Done: the balloon goes and the face is back on the latest answer.
+    draw("idle", undefined, [hi, answer, tell, working]);
+    expect(balloon()).toBeNull();
+    expect(faces()).toHaveLength(1);
+    expect(faces()[0].closest(".msg-slot")?.textContent).toContain("접기 기능을 올렸어요.");
   });
 
   it("goes once the bot is done", () => {
