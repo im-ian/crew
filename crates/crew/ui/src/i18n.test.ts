@@ -92,7 +92,6 @@ describe("the phone calls the computer a PC", () => {
     "settings.display.fromLaptop",
     "settings.font.note.web",
     "settings.codeFont.note.web",
-    "settings.theme.note.system.web",
     "settings.pushSkipWatching.note.on.web",
     "settings.pushSkipWatching.note.off.web",
     "webPush.hint",
@@ -125,6 +124,34 @@ describe("the phone calls the computer a PC", () => {
     expect(KO["settings.theme.note.system"]).toBe("맥 외관 설정을 따릅니다.");
     expect(KO["settings.pushSkipWatching.note.on"]).toContain("Mac의 Crew 창");
     expect(EN["settings.theme.note.system"]).toContain("Mac");
+    expect(KO["picker.localTime"]).toBe("이 Mac 시간");
+  });
+
+  it("says the phone follows its own appearance and clock", () => {
+    expect(KO["settings.theme.note.system.web"]).toBe("이 휴대폰의 외관 설정을 따라요.");
+    expect(EN["settings.theme.note.system.web"]).toBe("Follows this phone's appearance setting.");
+    expect(KO["picker.localTime.web"]).toBe("이 휴대폰 시간");
+    expect(EN["picker.localTime.web"]).toBe("This phone's time");
+  });
+
+  it("names Windows on the Windows app and keeps Mac on the Mac app", () => {
+    expect(KO["settings.font.note.win"]).toContain("이 PC");
+    expect(KO["settings.font.missing.win"]).toContain("이 PC");
+    expect(KO["settings.codeFont.note.win"]).toContain("이 PC");
+    expect(KO["settings.theme.note.system.win"]).toBe("Windows 외관 설정을 따릅니다.");
+    expect(EN["settings.theme.note.system.win"]).toBe("Follow your Windows appearance setting.");
+    expect(KO["settings.pushSkipWatching.note.on.win"]).toContain("PC의 Crew 창");
+    for (const key of [
+      "settings.font.note.win",
+      "settings.font.missing.win",
+      "settings.codeFont.note.win",
+      "settings.theme.note.system.win",
+      "settings.pushSkipWatching.note.on.win",
+      "settings.pushSkipWatching.note.off.win",
+    ] as const) {
+      expect(KO[key], key).not.toMatch(/Mac|맥/);
+      expect(EN[key], key).not.toMatch(/\bMac\b/);
+    }
   });
 });
 

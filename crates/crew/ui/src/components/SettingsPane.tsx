@@ -68,6 +68,7 @@ import { RemoteSettings, type RemoteChange } from "./RemoteSettings";
 import { SecretSettings } from "./SecretSettings";
 import { Seg } from "./Seg";
 import { ShortcutList } from "./ShortcutHelp";
+import { isWindows } from "../hostOs";
 import { isWeb } from "../web";
 import { useTouch } from "../mobile";
 import { mirrorDisplayPrefs, useLaptopPrefs } from "../displayPrefs";
@@ -172,6 +173,7 @@ export function SettingsPane({
   }
   // A phone shows chat as the laptop does, and changes it there.
   const web = isWeb();
+  const win = !web && isWindows();
   const laptop = useLaptopPrefs();
   const shownName = web ? (laptop?.userName ?? "") : userName;
   const shownFont = web ? (laptop?.font ?? "") : font;
@@ -262,7 +264,13 @@ export function SettingsPane({
   ];
   const themeNote =
     theme === "system"
-      ? t(web ? "settings.theme.note.system.web" : "settings.theme.note.system")
+      ? t(
+          web
+            ? "settings.theme.note.system.web"
+            : win
+              ? "settings.theme.note.system.win"
+              : "settings.theme.note.system",
+        )
       : theme === "light"
         ? t("settings.theme.note.light")
         : theme === "glass"
@@ -369,8 +377,20 @@ export function SettingsPane({
                   onChange={(e) => void changePushSkipWatching(e.target.checked)}
                   note={
                     pushSkipWatching
-                      ? t(web ? "settings.pushSkipWatching.note.on.web" : "settings.pushSkipWatching.note.on")
-                      : t(web ? "settings.pushSkipWatching.note.off.web" : "settings.pushSkipWatching.note.off")
+                      ? t(
+                          web
+                            ? "settings.pushSkipWatching.note.on.web"
+                            : win
+                              ? "settings.pushSkipWatching.note.on.win"
+                              : "settings.pushSkipWatching.note.on",
+                        )
+                      : t(
+                          web
+                            ? "settings.pushSkipWatching.note.off.web"
+                            : win
+                              ? "settings.pushSkipWatching.note.off.win"
+                              : "settings.pushSkipWatching.note.off",
+                        )
                   }
                 />
                 <SettingRow
@@ -448,8 +468,10 @@ export function SettingsPane({
                   noteError={missing.length > 0}
                   note={
                     missing.length
-                      ? t("settings.font.missing", { names: missing.join(", ") })
-                      : t(web ? "settings.font.note.web" : "settings.font.note")
+                      ? t(win ? "settings.font.missing.win" : "settings.font.missing", {
+                          names: missing.join(", "),
+                        })
+                      : t(web ? "settings.font.note.web" : win ? "settings.font.note.win" : "settings.font.note")
                   }
                 >
                   <input
@@ -475,8 +497,16 @@ export function SettingsPane({
                   noteError={missingCode.length > 0}
                   note={
                     missingCode.length
-                      ? t("settings.font.missing", { names: missingCode.join(", ") })
-                      : t(web ? "settings.codeFont.note.web" : "settings.codeFont.note")
+                      ? t(win ? "settings.font.missing.win" : "settings.font.missing", {
+                          names: missingCode.join(", "),
+                        })
+                      : t(
+                          web
+                            ? "settings.codeFont.note.web"
+                            : win
+                              ? "settings.codeFont.note.win"
+                              : "settings.codeFont.note",
+                        )
                   }
                 >
                   <input

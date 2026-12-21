@@ -82,7 +82,7 @@ export function nights(a: string, b: string): number {
   return Math.round((dayOf(b).getTime() - dayOf(a).getTime()) / 864e5);
 }
 
-/** This Mac's offset at that moment: `+09:00`. */
+/** The offset of the clock this page is running on, at that moment: `+09:00`. */
 export function offsetAt(day: string, hhmm: string): string {
   const [h, m] = hhmm.split(":").map(Number);
   const at = dayOf(day);

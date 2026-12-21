@@ -80,7 +80,7 @@ it("calls the computer a PC on the phone's display page", async () => {
   const text = document.body.textContent ?? "";
   expect(text).toContain("PC 설정을 따라요");
   expect(text).toContain("PC의 Crew에서");
-  expect(text).toContain("PC 외관 설정을 따릅니다.");
+  expect(text).toContain("이 휴대폰의 외관 설정을 따라요.");
   expect(text).toContain("이 PC에 있는 글꼴");
   expect(text).not.toContain("노트북");
   expect(text).not.toContain("이 Mac");
