@@ -68,6 +68,11 @@ export function fileRun(messages: readonly ChatMessage[], id: string): ChatMessa
   return messages.slice(start, end + 1).filter((m) => m.kind === "file");
 }
 
+/** `C:\…`, `C:/…`, or `\\server\share\…`. A Mac path never looks like this. */
+export function isWindowsPath(path: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(path) || /^\\\\[^\\/]+[\\/][^\\/]+/.test(path);
+}
+
 /** `path` or `path:12`, the way a file row and `crew show` write it. */
 export function parseFileRef(text: string): FileTarget {
   const raw = text.trim();
@@ -96,6 +101,12 @@ export function codePathRef(code: string): FileTarget | null {
   const raw = code.trim();
   if (!raw || /\s/.test(raw) || raw.includes("://") || raw.startsWith("@")) return null;
   const { path, line } = parseFileRef(raw);
+  if (isWindowsPath(path)) {
+    const name = path.split(/[\\/]/).pop() ?? "";
+    const ext = name.match(/\.([A-Za-z0-9]{1,10})$/)?.[1];
+    if (!ext && name !== "Dockerfile" && name !== "Makefile") return null;
+    return line === undefined ? { path } : { path, line };
+  }
   const name = path.split("/").pop() ?? "";
   const ext = name.match(/\.([A-Za-z0-9]{1,10})$/)?.[1]?.toLowerCase();
   if (!ext && name !== "Dockerfile" && name !== "Makefile") return null;
@@ -114,13 +125,13 @@ export function workDir(agent: AgentInfo | null | undefined): string | undefined
 export function fileTarget(ref: FileTarget, baseDir?: string): FileTarget | null {
   const path = resolveFilePath(ref.path, baseDir);
   if (!path) return null;
-  const relative = !ref.path.startsWith("/") && !ref.path.startsWith("~");
+  const relative = !ref.path.startsWith("/") && !ref.path.startsWith("~") && !isWindowsPath(ref.path);
   return relative && baseDir ? { ...ref, path, base: baseDir, rel: ref.path.replace(/^\.\//, "") } : { ...ref, path };
 }
 
 /** `path` against the bot's folder, or null when it is relative and there is none. */
 export function resolveFilePath(path: string, baseDir?: string): string | null {
-  if (path.startsWith("/") || path.startsWith("~")) return path;
+  if (path.startsWith("/") || path.startsWith("~") || isWindowsPath(path)) return path;
   if (!baseDir) return null;
   return baseDir.replace(/\/$/, "") + "/" + path.replace(/^\.\//, "");
 }
@@ -165,8 +176,11 @@ const OWN_APP_EXT = new Set(
  * does; a folder, or a file with its own app, goes to that app as before.
  */
 export function opensInPanel(path: string): boolean {
-  const name = path.replace(/\/+$/, "").split("/").pop() ?? "";
-  if (path.endsWith("/")) return false;
+  const windows = isWindowsPath(path);
+  if (path.endsWith("/") || (windows && path.endsWith("\\"))) return false;
+  const name = windows
+    ? path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? ""
+    : path.replace(/\/+$/, "").split("/").pop() ?? "";
   if (name === "Dockerfile" || name === "Makefile") return true;
   const ext = name.match(/\.([A-Za-z0-9]{1,10})$/)?.[1]?.toLowerCase();
   return !!ext && !OWN_APP_EXT.has(ext);

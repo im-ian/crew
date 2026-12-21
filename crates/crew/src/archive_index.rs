@@ -312,8 +312,40 @@ fn file_ref_path(text: &str) -> &str {
     }
 }
 
+/// `C:\…` or `C:/…`. `C:name` is that drive's current folder, not a path.
+fn is_drive_path(path: &str) -> bool {
+    let b = path.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\')
+}
+
+/// `\\server\share\…`. `\\?\` and `\\.\` name a device, not a share.
+fn is_unc_path(path: &str) -> bool {
+    let b = path.as_bytes();
+    if b.len() < 5 || b[0] != b'\\' || b[1] != b'\\' || b[2] == b'?' || b[2] == b'.' {
+        return false;
+    }
+    let rest = &path[2..];
+    let Some(sep) = rest.find(['\\', '/']) else {
+        return false;
+    };
+    sep > 0 && !rest[sep + 1..].is_empty() && !rest[sep + 1..].starts_with(['\\', '/'])
+}
+
+fn is_windows_path(path: &str) -> bool {
+    is_drive_path(path) || is_unc_path(path)
+}
+
+/// Where the file's name starts. A Windows path splits on `\` too. A Mac path
+/// does not, so a `\` that is part of a name stays in the name.
+fn file_cut(path: &str) -> Option<usize> {
+    if is_windows_path(path) { path.rfind(['/', '\\']) } else { path.rfind('/') }
+}
+
 fn ext_of(path: &str) -> String {
-    let name = path.rsplit('/').next().unwrap_or_default();
+    let name = match file_cut(path) {
+        Some(cut) => &path[cut + 1..],
+        None => path,
+    };
     match name.rfind('.') {
         Some(dot) if dot > 0 => name[dot + 1..].to_lowercase(),
         _ => String::new(),
@@ -327,7 +359,8 @@ pub fn file_item(path: &str, from: From) -> Option<Item> {
         None => path,
     };
     let clean = without_line.trim_end_matches('/');
-    if !clean.starts_with('/') && !clean.starts_with("~/") {
+    let windows = is_windows_path(clean);
+    if !clean.starts_with('/') && !clean.starts_with("~/") && !windows {
         return None;
     }
     let ext = ext_of(clean);
@@ -344,8 +377,15 @@ pub fn file_item(path: &str, from: From) -> Option<Item> {
     } else {
         Kind::File
     };
-    let cut = clean.rfind('/')?;
-    let place = if cut == 0 { "/".to_string() } else { clean[..cut].to_string() };
+    let cut = file_cut(clean)?;
+    // `C:\a.png` lives in `C:\`. `C:` alone is the drive's current folder.
+    let place = if windows && is_drive_path(clean) && cut == 2 {
+        clean[..=cut].to_string()
+    } else if cut == 0 {
+        "/".to_string()
+    } else {
+        clean[..cut].to_string()
+    };
     Some(Item {
         key: clean.to_string(),
         section: Section::Files,
@@ -375,7 +415,7 @@ fn local_path(src: &str) -> Option<String> {
             && s.as_bytes()[0].is_ascii_alphabetic()
             && s[..i].chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
     });
-    let drive = s.len() >= 3 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':' && matches!(s.as_bytes()[2], b'/' | b'\\');
+    let drive = is_drive_path(s);
     let file_scheme = s.len() >= 5 && s[..5].eq_ignore_ascii_case("file:");
     if scheme && !file_scheme && !drive {
         return None;
@@ -392,7 +432,7 @@ fn local_path(src: &str) -> Option<String> {
             path
         });
     }
-    if path.starts_with('/') || drive {
+    if path.starts_with('/') || drive || is_unc_path(&path) {
         return Some(path);
     }
     None
@@ -519,7 +559,11 @@ pub fn found_in(m: &ChatMessage) -> Vec<Item> {
 
 /// A row worth reading for what it brings up, before the work of reading it.
 pub fn worth_reading(m: &ChatMessage) -> bool {
-    !m.queued && (m.kind == Some(MessageKind::File) || m.text.contains('/') || m.text.contains('~'))
+    !m.queued
+        && (m.kind == Some(MessageKind::File)
+            || m.text.contains('/')
+            || m.text.contains('~')
+            || m.text.contains('\\'))
 }
 
 // ---- the index -----------------------------------------------------------
@@ -555,6 +599,9 @@ impl Bot {
     }
 }
 
+/// 2 keeps a Windows drive or UNC path. 1 left those out, so it is read again.
+const INDEX_VERSION: u32 = 2;
+
 #[derive(Serialize, Deserialize)]
 struct Stored {
     v: u32,
@@ -589,7 +636,7 @@ fn read_file(agent: &str) -> Bot {
     let stored: Option<Stored> =
         std::fs::read_to_string(path_of(agent)).ok().and_then(|raw| serde_json::from_str(&raw).ok());
     let mut bot = Bot::default();
-    if let Some(stored) = stored.filter(|s| s.v == 1) {
+    if let Some(stored) = stored.filter(|s| s.v == INDEX_VERSION) {
         bot.built = stored.built;
         for item in stored.items {
             bot.add(item);
@@ -603,7 +650,7 @@ fn write_file(agent: &str, bot: &Bot) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let raw = serde_json::to_vec(&Stored { v: 1, built: bot.built, items: bot.items.clone() })?;
+    let raw = serde_json::to_vec(&Stored { v: INDEX_VERSION, built: bot.built, items: bot.items.clone() })?;
     paths::write_atomic(&path, &raw)
 }
 
@@ -1036,6 +1083,79 @@ mod tests {
     }
 
     #[test]
+    fn keeps_windows_drive_and_unc_paths() {
+        with_home("archive-win-paths", || {
+            let f = |p: &str| file_item(p, From::Named);
+            let drive = f(r"C:\work\a.png").unwrap();
+            assert_eq!(
+                (drive.key.as_str(), drive.title.as_str(), drive.place.as_str(), drive.kind),
+                (r"C:\work\a.png", "a.png", r"C:\work", Kind::Image)
+            );
+            assert_eq!(f(r"C:\a.png").unwrap().place, r"C:\");
+            assert_eq!(f("D:/a.png").unwrap().place, "D:/");
+            let slash = f("C:/work/a.RS:12").unwrap();
+            assert_eq!(
+                (slash.key.as_str(), slash.title.as_str(), slash.place.as_str(), slash.kind),
+                ("C:/work/a.RS", "a.RS", "C:/work", Kind::Code)
+            );
+            let unc = f(r"\\server\share\docs\n.md").unwrap();
+            assert_eq!(
+                (unc.key.as_str(), unc.title.as_str(), unc.place.as_str(), unc.kind),
+                (r"\\server\share\docs\n.md", "n.md", r"\\server\share\docs", Kind::Text)
+            );
+            assert_eq!(f(r"\\서버\공유\메모.md").unwrap().title, "메모.md");
+            // Not a file to keep: the drive's current folder, a device, a share with no file.
+            assert!(f(r"C:work\a.png").is_none());
+            assert!(f(r"\\?\C:\work\a.png").is_none());
+            assert!(f(r"\\server").is_none());
+            assert!(f(r"\\server\share").is_none());
+            // A Mac path is judged as before.
+            assert_eq!(f("/tmp/a.png:12:3").unwrap().key, "/tmp/a.png");
+            assert_eq!(f("~/x/y.rs:10").unwrap().place, "~/x");
+            assert_eq!(f("/y.rs").unwrap().place, "/");
+            assert!(f("src/app.ts").is_none());
+            assert!(f("/usr/bin").is_none());
+
+            let found = |text: &str| {
+                let row = at("1", Role::Assistant, text, 1, None);
+                found_in(&row).into_iter().map(|i| i.key).collect::<Vec<_>>()
+            };
+            assert_eq!(found(r"see [the doc](C:\work\a.md)"), vec![r"C:\work\a.md"]);
+            assert_eq!(found("see [the doc](C:/work/a.md)"), vec!["C:/work/a.md"]);
+            assert_eq!(found(r"see [the doc](\\server\share\a.md)"), vec![r"\\server\share\a.md"]);
+            assert_eq!(found(r"`C:\work\b.rs:10`"), vec![r"C:\work\b.rs"]);
+            assert_eq!(found(r"`\\server\share\b.rs`"), vec![r"\\server\share\b.rs"]);
+            assert_eq!(found("`/tmp/a.png` and `src/app.ts`"), vec!["/tmp/a.png"]);
+            let only = at("2", Role::Assistant, r"`D:\shots\a.png`", 2, None);
+            assert!(worth_reading(&only));
+            assert_eq!(collect(&[only], "bot-win").len(), 1);
+            let shown = at("3", Role::System, r"C:\work\notes.md:40", 3, Some(MessageKind::File));
+            assert_eq!(found_in(&shown)[0].key, r"C:\work\notes.md");
+        });
+    }
+
+    #[test]
+    fn a_windows_path_in_an_old_index_is_read_again() {
+        with_home("archive-win-old", || {
+            let agent = "bot-win-old";
+            forget(agent);
+            crate::transcript::push_file(agent, r"C:\work\shown.md:3");
+            crate::transcript::flush();
+            forget(agent);
+            crate::transcript::forget_for_test(agent);
+            crate::transcript::restore_agent(agent);
+            std::fs::create_dir_all(path_of(agent).parent().unwrap()).unwrap();
+            std::fs::write(path_of(agent), r#"{"v":1,"built":true,"items":[]}"#).unwrap();
+            forget_memory(agent);
+            assert!(keys_of(agent).is_empty(), "an index from before Windows paths is not kept");
+            ensure_built(agent);
+            assert_eq!(keys_of(agent), vec![r"C:\work\shown.md"]);
+            forget(agent);
+            crate::transcript::drop_agent(agent);
+        });
+    }
+
+    #[test]
     fn reads_targets_of_links_and_pictures() {
         let found = |text: &str| {
             let row = at("1", Role::Assistant, text, 1, None);
@@ -1048,11 +1168,9 @@ mod tests {
         assert!(found("[rel](docs/a.md)").is_empty());
         assert!(found("[anchor](#top)").is_empty());
         assert!(found("[open](/tmp/a.md").is_empty());
-        // As the window did: the home is put in front of `~`, and on Windows
-        // that gives a `C:\` path, which is not one the archive keeps.
+        // `~` is this user's home. On Windows that is a `C:\` path, and it is kept.
         let home = paths::expand_tilde("~/n.md").to_string_lossy().into_owned();
-        let want = if cfg!(windows) { vec![] } else { vec![(home, Some(From::Named))] };
-        assert_eq!(found("[n](~/n.md)"), want);
+        assert_eq!(found("[n](~/n.md)"), vec![(home, Some(From::Named))]);
         // Inline code names a file only as one word, and keeps `~/`.
         assert_eq!(found("`~/n.md` and `two words/a.md`"), vec![("~/n.md".into(), Some(From::Named))]);
     }

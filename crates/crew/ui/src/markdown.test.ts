@@ -304,6 +304,26 @@ describe("resolveLocalPath", () => {
     }
     expect(isLocalHref("/tmp/a.png")).toBe(true);
     expect(isLocalHref("C:\\work\\a.png")).toBe(true);
+    expect(resolveLocalPath("C:\\work\\a.png")).toBe("C:\\work\\a.png");
+    expect(resolveLocalPath("C:/work/a.png")).toBe("C:/work/a.png");
+    expect(resolveLocalPath("\\\\server\\share\\a.png")).toBe("\\\\server\\share\\a.png");
+    expect(isLocalHref("\\\\server\\share\\a.png")).toBe(true);
+    expect(isLocalHref("\\\\서버\\공유\\메모.md")).toBe(true);
+    expect(resolveLocalPath("C:rel\\a.png")).toBeNull();
+  });
+
+  it("keeps a Windows share as it was written, and a Mac path as before", () => {
+    // A picture that is the whole line is drawn as the picture. The path is the share.
+    expect(renderMarkdown(String.raw`[a](\\server\share\a.png)`)).toContain(String.raw`src="\\server\share\a.png"`);
+    expect(renderMarkdown(String.raw`[a](\\server\share\a.md)`)).toContain(String.raw`href="\\server\share\a.md"`);
+    expect(renderMarkdown(String.raw`[a](<\\server\share\my file.md>)`)).toContain(
+      String.raw`href="\\server\share\my file.md"`,
+    );
+    expect(renderMarkdown(String.raw`![a](\\server\share\a.png)`)).toContain(String.raw`src="\\server\share\a.png"`);
+    expect(renderMarkdown(String.raw`[doc](C:\work\a.md)`)).toContain(String.raw`href="C:\work\a.md"`);
+    expect(renderMarkdown("[doc](C:/work/a.md)")).toContain('href="C:/work/a.md"');
+    expect(renderMarkdown("[a](/tmp/a.md)")).toContain('href="/tmp/a.md"');
+    expect(renderMarkdown("[a](https://example.com/a)")).toContain('href="https://example.com/a"');
   });
 });
 
@@ -395,6 +415,8 @@ describe("missingReason", () => {
   it("names the file at the end of the path", () => {
     expect(fileName("/Users/me/Documents/GitHub/images/04-handle.png")).toBe("04-handle.png");
     expect(fileName("/tmp/dir/")).toBe("dir");
+    expect(fileName("C:\\work\\a.png")).toBe("a.png");
+    expect(fileName("\\\\server\\share\\a.png")).toBe("a.png");
   });
 });
 
