@@ -8316,10 +8316,18 @@ mod tests {
         crate::paths::testing::with_home("restore-racing", || {
             const LINES: usize = 300;
             let (key, _) = resting_chat("restoreracing", 3);
+            // The writer stops at a few lines until one more restore is done, so
+            // restores land between its lines however the threads are scheduled.
+            // A failed restore drops the sender, which lets the writer go on.
+            let (restored, restore_done) = std::sync::mpsc::channel();
             let writer = {
                 let key = key.clone();
                 std::thread::spawn(move || {
                     for i in 0..LINES {
+                        if i % 100 == 50 {
+                            while restore_done.try_recv().is_ok() {}
+                            let _ = restore_done.recv();
+                        }
                         push_notice(&key, "user", &format!("쓰는 줄 {i}"), None);
                     }
                 })
@@ -8328,9 +8336,10 @@ mod tests {
             while !writer.is_finished() {
                 assert_eq!(restore_agent(&key), Restored::Loaded);
                 restores += 1;
+                let _ = restored.send(());
             }
             writer.join().unwrap();
-            assert!(restores > 0);
+            assert!(restores >= LINES / 100, "only {restores} restores while it was written");
             assert_eq!(messages(&key).len(), 3 + LINES, "a line written during a restore was lost");
             flush();
             assert_eq!(file_lines(&key).len(), 3 + LINES);
