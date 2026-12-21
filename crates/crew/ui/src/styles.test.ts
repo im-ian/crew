@@ -12,6 +12,24 @@ const source = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
  * the phone got the desktop layout. Comments and strings are skipped.
  */
 describe("styles.css", () => {
+  it("keeps a confirm above a sheet and a window, with one scrim", () => {
+    const root = source.slice(source.indexOf(":root {"), source.indexOf("}", source.indexOf(":root {")));
+    expect(root).toMatch(/--z-window:\s*25/);
+    expect(root).toMatch(/--z-sheet:\s*30/);
+    expect(root).toMatch(/--z-confirm:\s*100/);
+    expect(source).toMatch(/\.overlay\s*\{[^}]*z-index:\s*var\(--z-sheet\)/);
+    expect(source).toMatch(/\.modal\s*\{[^}]*z-index:\s*var\(--z-window\)/);
+    expect(source).toMatch(/\.confirm-over > \.modal\s*\{[^}]*z-index:\s*var\(--z-confirm\)/);
+    expect(source).toMatch(/body:has\(\.confirm-over\) :is\(\.overlay\.open, \.rail-scrim, \.modal\.open\)/);
+    const phone = source.slice(
+      source.indexOf("@media (max-width: 640px), (hover: none) and (max-height: 500px) {\n  :root {"),
+    );
+    const phoneRoot = phone.slice(0, phone.indexOf("}"));
+    expect(phoneRoot).toMatch(/--z-sheet:\s*45/);
+    expect(phoneRoot).toMatch(/--z-window:\s*50/);
+    expect(phoneRoot).not.toMatch(/--z-confirm:\s*\d/);
+  });
+
   it("gives the rail, the secrets and the archive one search field", () => {
     for (const file of ["Sidebar", "SecretSettings", "ArchivePane"]) {
       const tsx = readFileSync(new URL(`./components/${file}.tsx`, import.meta.url), "utf8");

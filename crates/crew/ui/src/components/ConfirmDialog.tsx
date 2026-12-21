@@ -28,8 +28,9 @@ type Props = {
   /** The skill, template, rule, login or secret the question is about. */
   item?: string;
   /**
-   * Asked from inside another window: drawn above it, Cancel holds the focus,
-   * and Escape answers Cancel before the window underneath sees it.
+   * Callers still pass this when the question is asked from inside a window.
+   * Every confirm is portaled above that window now, so the flag no longer
+   * changes where it is drawn.
    */
   over?: boolean;
 };
@@ -46,7 +47,6 @@ export function ConfirmDialog({
   movingLead = null,
   removingSub = null,
   item = "",
-  over = false,
 }: Props) {
   const { locale, t } = useLocale();
   const [drop, setDrop] = useState(false);
@@ -59,7 +59,7 @@ export function ConfirmDialog({
   const cancel = useRef(onCancel);
   cancel.current = onCancel;
   useEffect(() => {
-    if (!open || !over) return;
+    if (!open) return;
     cancelRef.current?.focus();
     const key = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.isComposing) return;
@@ -69,7 +69,7 @@ export function ConfirmDialog({
     };
     window.addEventListener("keydown", key, true);
     return () => window.removeEventListener("keydown", key, true);
-  }, [open, over]);
+  }, [open]);
 
   let title = t("confirm.reset.title");
   let body = t("confirm.reset.body");
@@ -204,6 +204,8 @@ export function ConfirmDialog({
       </div>
     </Modal>
   );
-  // Out of the window that asked, whose transform and stacking would hold it.
-  return over ? (open ? createPortal(<div className="confirm-over">{dialog}</div>, document.body) : null) : dialog;
+  // On the body, above every sheet and window. A sheet's transform (the phone
+  // root) and its stacking would otherwise hold the question under the scrim.
+  if (!open || typeof document === "undefined") return null;
+  return createPortal(<div className="confirm-over">{dialog}</div>, document.body);
 }
