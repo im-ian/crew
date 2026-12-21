@@ -134,7 +134,7 @@ describe("asking before something is lost", () => {
     await open("kept");
     await write("#skill-about", "새 설명");
     await open("old");
-    expect(asked()?.textContent).toContain("변경을 버릴까요?");
+    expect(asked()?.textContent).toContain("변경 내용을 버릴까요?");
     await act(async () => no().click());
     expect(document.querySelector<HTMLInputElement>("#skill-about")!.value).toBe("새 설명");
     await open("old");
