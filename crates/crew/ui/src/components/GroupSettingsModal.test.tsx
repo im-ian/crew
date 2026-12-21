@@ -88,7 +88,10 @@ const choose = (text: string) => {
 };
 
 type SetLead = (g: string, lead: string | null, made: NewLeadInput | null) => Promise<string | null>;
-type Save = (id: string, fields: { path: string; memory: string; base: string; worktree: "on" | "off" }) => Promise<boolean>;
+type Save = (
+  id: string,
+  fields: { path: string; memory: string; base: string; worktree: "on" | "off" },
+) => Promise<true | false | { conflict: string }>;
 
 function open(over: { g?: Group; onSetLead?: Mock<SetLead>; onSave?: Mock<Save> } = {}) {
   const onSetLead = over.onSetLead ?? vi.fn<SetLead>(async (_g, lead, made) => (made ? "new-lead" : lead));
@@ -304,6 +307,39 @@ describe("the group settings' lead", () => {
     expect(boxes).toHaveLength(3);
     expect(boxes[2].querySelectorAll(".set-row")).toHaveLength(1);
     expect(boxes[2].querySelector("#group-memory")).not.toBeNull();
+  });
+
+  it("shows the latest group notes and keeps what was typed when a bot saved first", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const onSave = vi.fn<Save>(async () => ({ conflict: "봇이 고친 내용" }));
+    const onClose = vi.fn();
+    mount(
+      <GroupSettingsModal
+        open
+        group={group}
+        agents={agents}
+        onClose={onClose}
+        onPickFolder={async () => null}
+        onLoad={async () => ""}
+        onSave={onSave}
+        onSetLead={async () => "lead"}
+      />,
+    );
+    await tick();
+    const box = document.querySelector<HTMLTextAreaElement>("#group-memory")!;
+    await act(async () => {
+      const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+      set.call(box, "내가 쓴 글");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => button("저장").click());
+    await tick();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(box.value).toBe("봇이 고친 내용");
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("복사해 둘 수 있어요");
+    await act(async () => document.querySelector<HTMLButtonElement>(".copy-btn")!.click());
+    expect(writeText).toHaveBeenCalledWith("내가 쓴 글");
   });
 
   it("says what leaving no lead does to the sub bots", () => {
