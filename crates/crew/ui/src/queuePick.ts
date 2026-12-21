@@ -3,11 +3,15 @@ import { displayWho, sentTarget } from "./peek";
 import { PICTURE_FROM, splitReply, type ReplyTarget } from "./reply";
 import type { AgentInfo } from "./types";
 
-/** User lines still waiting, oldest first. ArrowUp walks them toward the older ones. */
+/**
+ * User lines still waiting, oldest first. ArrowUp walks them toward the older
+ * ones. A send the daemon has not taken yet is drawn among them but has nothing
+ * to edit until its row comes.
+ */
 export function waitingIds(
-  messages: { id: string; role: string; queued?: boolean }[],
+  messages: { id: string; role: string; queued?: boolean; optimistic?: boolean }[],
 ): string[] {
-  return messages.filter((m) => m.queued && m.role === "user").map((m) => m.id);
+  return messages.filter((m) => m.queued && !m.optimistic && m.role === "user").map((m) => m.id);
 }
 
 type Line = { id: string; role: string; queued?: boolean; answer?: boolean };

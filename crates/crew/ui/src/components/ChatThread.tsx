@@ -606,8 +606,17 @@ function ChatThreadView({
     return fresh;
   };
   onHeightRef.current = (id: string, height: number) => {
+    const first = !heightsRef.current.has(id);
     if (!acceptHeight(heightsRef.current.get(id), height)) return;
     heightsRef.current.set(id, height);
+    // A new row's first height, taken in its layout effect, is used in the
+    // same commit. Left to the next frame, the row was painted once at the
+    // estimate and the chat below it jumped when the real height came: each
+    // line that arrived in a long chat shook the thread for a frame.
+    if (first) {
+      setHeightRev((n) => n + 1);
+      return;
+    }
     if (heightRaf.current) return;
     heightRaf.current = requestAnimationFrame(() => {
       heightRaf.current = 0;
