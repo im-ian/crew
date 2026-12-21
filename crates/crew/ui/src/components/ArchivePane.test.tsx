@@ -3,29 +3,54 @@
  */
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { translate } from "../i18n";
-import type { AgentInfo, ChatMessage } from "../types";
+import type { ArchiveAsk, ArchiveItem, ArchiveKind, ArchivePage } from "../archive";
+import type { AgentInfo } from "../types";
 import { ArchivePane } from "./ArchivePane";
 
-const { openPath, missing, dropArchive } = vi.hoisted(() => ({
-  openPath: vi.fn(async (_path: string) => undefined),
-  missing: new Set<string>(),
-  dropArchive: vi.fn(async (_agent: string, keys: string[]) => keys),
-}));
+const { openPath, missing, index, dropped, asks, dropArchive } = vi.hoisted(() => {
+  const dropped = new Set<string>();
+  return {
+    openPath: vi.fn(async (_path: string) => undefined),
+    missing: new Set<string>(),
+    /** The daemon's index, as `archive_items` pages it. */
+    index: [] as ArchiveItem[],
+    dropped,
+    asks: [] as ArchiveAsk[],
+    dropArchive: vi.fn(async (_agent: string, keys: string[]) => {
+      keys.forEach((k) => dropped.add(k));
+      return [...dropped];
+    }),
+  };
+});
 
 vi.mock("../api", () => ({
   api: {
     archivePins: async () => [],
     setArchivePin: async () => [],
-    archiveDrops: async () => [],
     dropArchive: (agent: string, keys: string[]) => dropArchive(agent, keys),
     githubStates: async () => ({}),
     fileStates: async (paths: string[]) =>
       Object.fromEntries(paths.map((p) => [p, missing.has(p) ? "missing" : "exists"])),
     openPath: (path: string) => openPath(path),
     openUrl: async () => undefined,
-    getMessages: async () => [],
+    archiveItems: async (ask: ArchiveAsk): Promise<ArchivePage> => {
+      asks.push(ask);
+      const all = index.filter((i) => !dropped.has(i.key));
+      const files = all.filter((i) => i.section === "files");
+      const counts = { links: all.length - files.length, files: files.length, images: files.filter((i) => i.kind === "image").length };
+      const tab =
+        ask.tab === "gone"
+          ? files.filter((i) => missing.has(i.key))
+          : all.filter((i) => (ask.tab === "links" ? i.section === "links" : ask.tab === "files" ? i.section === "files" : i.kind === "image"));
+      const found = tab.filter((i) => i.title.includes(ask.query)).sort((a, b) => b.ts - a.ts);
+      const from = ask.after ? found.findIndex((i) => i.key === ask.after!.key) + 1 : 0;
+      const items = ask.tab === "gone" ? found : found.slice(from, from + ask.limit);
+      const last = items[items.length - 1];
+      const next = ask.tab !== "gone" && from + ask.limit < found.length ? { ts: last.ts, key: last.key } : null;
+      return { items, pinned: [], counts, next };
+    },
   },
 }));
 
@@ -77,35 +102,36 @@ const button = (label: string) =>
 
 const now = Date.now();
 const agent = { id: "bot-a", name: "봇" } as AgentInfo;
-const messages: ChatMessage[] = [
-  {
-    id: "m1",
-    role: "user",
-    from: "user",
-    text: "![한 장](/tmp/a.png)\n![두 장](/tmp/b.png)",
-    ts: now,
-  },
-  {
-    id: "m2",
-    role: "user",
-    from: "user",
-    text: "[clip](/tmp/clip.mp4)",
-    ts: now,
-  },
-  {
-    id: "m3",
-    role: "assistant",
-    from: "bot-a",
-    text: "메모는 `/tmp/notes.md`",
-    ts: now,
-  },
-];
+const file = (path: string, kind: ArchiveKind, ts = now): ArchiveItem => ({
+  key: path,
+  section: "files",
+  kind,
+  title: path.split("/").pop()!,
+  where: "/tmp",
+  path,
+  from: "named",
+  ts,
+  msgId: "m1",
+  agent: "bot-a",
+});
+
+beforeEach(() => {
+  index.length = 0;
+  index.push(file("/tmp/a.png", "image"), file("/tmp/b.png", "image"), file("/tmp/clip.mp4", "file"), file("/tmp/notes.md", "text"));
+  dropped.clear();
+  asks.length = 0;
+});
 
 function pane() {
-  return (
-    <ArchivePane open agent={agent} agents={[agent]} groups={[]} messages={messages} onJump={() => {}} />
-  );
+  return <ArchivePane open agent={agent} agents={[agent]} groups={[]} messages={null} onJump={() => {}} />;
 }
+
+/** A tab asks the daemon for its rows: let them come in. */
+const show = async (tab: Element | undefined) => {
+  if (!tab) throw new Error("no tab");
+  click(tab);
+  await act(async () => {});
+};
 
 const row = (name: string) =>
   [...document.querySelectorAll(".archive-item")].find((el) => el.textContent?.includes(name));
@@ -113,9 +139,7 @@ const row = (name: string) =>
 describe("the archive opens pictures in Crew's preview", () => {
   it("opens the image grid on a double click, and steps across the pictures", async () => {
     await mount(pane());
-    const tab = button("이미지 2");
-    if (!tab) throw new Error("no image tab");
-    click(tab);
+    await show(button("이미지 2"));
     const shots = [...document.querySelectorAll(".archive-shot")];
     if (shots.length !== 2) throw new Error("no shots");
     doubleClick(shots[0]);
@@ -140,9 +164,7 @@ describe("the archive opens pictures in Crew's preview", () => {
 
   it("opens a clip from the file list the same way, and still hands a document to its app", async () => {
     await mount(pane());
-    const tab = button("파일 4");
-    if (!tab) throw new Error("no file tab");
-    click(tab);
+    await show(button("파일 4"));
     const clip = row("clip.mp4");
     if (!clip) throw new Error("no clip");
     doubleClick(clip);
@@ -158,7 +180,7 @@ describe("the archive opens pictures in Crew's preview", () => {
 
   it("gives the time a column of its own beside the buttons, off the text's lines", async () => {
     await mount(pane());
-    click(button("파일 4")!);
+    await show(button("파일 4"));
     const notes = row("notes.md")!;
     expect(notes.querySelector(":scope > .archive-when + .archive-actions")).not.toBeNull();
   });
@@ -169,13 +191,7 @@ describe("a file that is gone from the archive", () => {
     missing.add("/tmp/a.png");
     missing.add("/tmp/notes.md");
     await mount(pane());
-    const tab = (name: string) => {
-      const found = button(name);
-      if (!found) throw new Error(`no ${name} tab`);
-      click(found);
-    };
-
-    tab("이미지 2");
+    await show(button("이미지 2"));
     const [gone, kept] = ["a.png", "b.png"].map((name) =>
       [...document.querySelectorAll(".archive-shot")].find((el) => el.textContent?.includes(name))!,
     );
@@ -186,7 +202,7 @@ describe("a file that is gone from the archive", () => {
     expect(kept.querySelector(".archive-shot-gone")).toBeNull();
     expect(kept.getAttribute("aria-label")).toBe("b.png");
 
-    tab("파일 4");
+    await show(button("파일 4"));
     const notes = row("notes.md")!;
     expect(notes.textContent).not.toContain("없어졌어요");
     expect(notes.querySelector(".archive-icon")?.getAttribute("aria-label")).toBe("없어졌어요");
@@ -206,9 +222,9 @@ describe("a file that is gone from the archive", () => {
     expect(drop()?.closest(".archive-tools")?.querySelector(".archive-search")).not.toBeNull();
     expect(document.querySelector(".dialog")).toBeNull();
 
-    click(button("이미지 2")!);
+    await show(button("이미지 2"));
     expect(drop()?.getAttribute("title")).toBe(label);
-    click(button("파일 4")!);
+    await show(button("파일 4"));
     expect(drop()?.getAttribute("title")).toBe(label);
     expect(row("notes.md")).not.toBeUndefined();
 
@@ -237,7 +253,7 @@ describe("a file that is gone from the archive", () => {
     expect(row("notes.md")).toBeUndefined();
     expect(row("clip.mp4")).not.toBeUndefined();
     expect(drop()).toBeNull();
-    click(button("이미지 1")!);
+    await show(button("이미지 1"));
     const shots = [...document.querySelectorAll(".archive-shot")];
     expect(shots.map((el) => el.textContent)).toEqual(["b.png"]);
   });
@@ -245,5 +261,51 @@ describe("a file that is gone from the archive", () => {
   it("hides the clear when every file is still there", async () => {
     await mount(pane());
     expect(document.querySelector(".archive-drop")).toBeNull();
+  });
+});
+
+// Drawing a hundred rows and more takes a while on a busy machine.
+describe("the archive comes a page at a time", { timeout: 30_000 }, () => {
+  let see: () => void = () => {};
+  beforeEach(() => {
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(back: (seen: { isIntersecting: boolean }[]) => void) {
+          see = () => back([{ isIntersecting: true }]);
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    index.length = 0;
+    for (let i = 0; i < 130; i++) index.push(file(`/tmp/f${i}.md`, "text", now - i));
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const rows = () => document.querySelectorAll(".archive-item").length;
+
+  it("counts every entry, draws the first page, and asks for more at the end of the list", async () => {
+    await mount(pane());
+    await show(button("파일 130"));
+    expect(rows()).toBe(60);
+    await act(async () => see());
+    expect(rows()).toBe(120);
+    await act(async () => see());
+    expect(rows()).toBe(130);
+    expect(document.querySelector(".archive-more")).toBeNull();
+  });
+
+  it("asks the daemon to search all of it, not only the rows drawn", async () => {
+    await mount(pane());
+    await show(button("파일 130"));
+    const search = document.querySelector("input[type='search']") as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "f129");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+      await new Promise((done) => setTimeout(done, 200));
+    });
+    expect(rows()).toBe(1);
+    expect(asks.some((a) => a.query === "f129" && a.tab === "files")).toBe(true);
   });
 });

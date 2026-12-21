@@ -11719,6 +11719,8 @@ html.is-web.is-standalone[data-theme="light"]::after {
 .archive-search { --search-h: var(--control-h); }
 .archive-label { margin-top: var(--space-4); }
 .archive-list { display: flex; flex-direction: column; gap: var(--space-6); }
+/* Coming into view asks for the next page. */
+.archive-more { height: 1px; }
 .archive-item {
   display: flex; align-items: flex-start; gap: var(--space-10);
   padding: var(--space-10) var(--space-10) var(--space-10) var(--space-12);
