@@ -177,11 +177,20 @@ describe("styles.css", () => {
     // Answering a card folds the field to that same one line, desktop and phone.
     expect(desktop).toMatch(/\.composer-input\.is-resting\s*\{[^}]*max-height:\s*var\(--control-h\)/);
     expect(phone).toMatch(/\.composer-input\.is-resting\s*\{[^}]*max-height:\s*36px/);
-    // The + is a 44px circle with a 22px icon. Its wrap stays the 36px line,
-    // so the glyphs and the send button keep the same center.
-    expect(phone).toMatch(/\.composer-row \.plus-wrap\s*\{[^}]*height:\s*36px/);
-    expect(phone).toMatch(/\.composer-row \.attach-btn\s*\{[^}]*width:\s*44px;\s*height:\s*44px/);
-    expect(phone).toMatch(/\.composer-row \.attach-btn svg\s*\{[^}]*width:\s*22px;\s*height:\s*22px/);
+  });
+
+  it("grows the phone plus menu for a finger and leaves the desktop menu", () => {
+    const desktop = source.slice(0, source.indexOf("---------- Phone ----------"));
+    const phone = source.slice(source.indexOf("---------- Phone ----------"));
+    expect(phone).toMatch(/\.plus-menu button\s*\{[^}]*min-height:\s*48px/);
+    expect(phone).toMatch(/\.plus-menu button\s*\{[^}]*font-size:\s*16px/);
+    expect(phone).toMatch(/\.plus-menu-icon svg\s*\{[^}]*width:\s*22px;\s*height:\s*22px/);
+    expect(phone).toMatch(/\.plus-menu\s*\{[^}]*min-width:\s*220px/);
+    expect(phone).toMatch(/\.attach-btn\s*\{[^}]*width:\s*36px;\s*height:\s*36px/);
+    expect(phone).not.toMatch(/\.attach-btn\s*\{[^}]*width:\s*44px/);
+    expect(desktop).toMatch(/\.plus-menu button\s*\{[^}]*font-size:\s*var\(--text-lg\)/);
+    expect(desktop).toMatch(/\.plus-menu-icon\s*\{[^}]*width:\s*16px;\s*height:\s*16px/);
+    expect(desktop).toMatch(/\.plus-menu-sep\s*\{[^}]*height:\s*1px/);
     expect(desktop).toMatch(/\.attach-btn\s*\{[^}]*width:\s*32px;\s*height:\s*32px/);
   });
 

@@ -5640,6 +5640,11 @@ button.choice-option:active:not(:disabled) .choice-badge {
   color: var(--muted);
 }
 .plus-menu-icon.is-teach { color: var(--blocked); }
+.plus-menu-sep {
+  height: 1px;
+  background: var(--line);
+  margin: var(--space-4) var(--space-6);
+}
 .plus-menu-empty {
   color: var(--muted);
   font-size: var(--text-md);
@@ -10864,8 +10869,7 @@ html.kb-open {
   }
 
   /* Phone buttons are drawn at 36px; a clear edge around each takes the
-     press out to about 42-44px, the size a finger needs. The composer's +
-     is the circle itself at 44px, so it does not need that edge. */
+     press out to about 42-44px, the size a finger needs. */
   .head-action,
   .composer-box button[type="submit"],
   .composer-box .stop-btn,
@@ -10874,7 +10878,8 @@ html.kb-open {
   }
   .head-action::after,
   .composer-box button[type="submit"]::after,
-  .composer-box .stop-btn::after {
+  .composer-box .stop-btn::after,
+  .composer-row .attach-btn::after {
     content: "";
     position: absolute;
     inset: -4px;
@@ -10891,30 +10896,29 @@ html.kb-open {
     min-height: 48px;
   }
   .composer-box button[type="submit"],
-  .composer-box .stop-btn {
+  .composer-box .stop-btn,
+  .attach-btn {
     width: 36px;
     height: 36px;
   }
-  /* The + opens attach, draw, and teach. The circle and its icon grow for
-     a finger, while the wrap stays the 36px line the text and the send
-     button already share, so their centers still meet. The press is the
-     circle. */
-  .composer-row .plus-wrap {
-    height: 36px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
+  /* The menu that opens from + (attach, draw, add a skill). Rows, type,
+     and icons grow for a finger. The + button itself stays 36px. */
+  .plus-menu {
+    min-width: 220px;
+    max-height: 360px;
+    padding: var(--space-8);
   }
-  .composer-row .attach-btn {
-    width: 44px;
-    height: 44px;
+  .plus-menu button {
+    min-height: 48px;
+    padding: 0 var(--space-14);
+    gap: var(--space-12);
+    font-size: 16px;
+    border-radius: 16px;
   }
-  .composer-row .attach-btn svg {
+  .plus-menu-icon,
+  .plus-menu-icon svg {
     width: 22px;
     height: 22px;
-  }
-  .composer-row .plus-menu {
-    bottom: calc(100% + 12px);
   }
   /* Below 16px iOS zooms the page into a field it focuses. */
   .composer-input,

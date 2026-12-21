@@ -1077,6 +1077,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
                     </span>
                     {t("composer.draw")}
                   </button>
+                  <div className="plus-menu-sep" role="separator" />
                   <button
                     type="button"
                     role="menuitem"
