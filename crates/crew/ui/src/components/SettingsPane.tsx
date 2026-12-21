@@ -54,10 +54,11 @@ import type { ThemePref } from "../theme";
 import type { UpdaterApi } from "../updater";
 import { api } from "../api";
 import type { AgentInfo, AiStanding, Group, RemoteInfo } from "../types";
-import { Globe, HardDrive, Info, KeyRound, Keyboard, MessageSquare, Monitor, SlidersHorizontal, Smartphone } from "../icons";
+import { BookOpen, Globe, HardDrive, Info, KeyRound, Keyboard, MessageSquare, Monitor, SlidersHorizontal, Smartphone } from "../icons";
 import { MobileSettings } from "./MobileSettings";
 import { WebPushSettings } from "./WebPushSettings";
 import { StorageSettings } from "./StorageSettings";
+import { SharedMemorySettings } from "./SharedMemorySettings";
 import { SettingRow, SettingSwitch, SettingsGroup } from "./Field";
 import { Modal } from "./Modal";
 import { AiList } from "./AiList";
@@ -92,7 +93,7 @@ type Props = {
   onAddRemote: () => void;
 };
 
-type Section = "general" | "display" | "chat" | "storage" | "secrets" | "remote" | "mobile" | "shortcuts" | "about";
+type Section = "general" | "display" | "chat" | "storage" | "memory" | "secrets" | "remote" | "mobile" | "shortcuts" | "about";
 
 const LANGS: { value: Locale; label: string }[] = [
   { value: "ko", label: "한글" },
@@ -259,6 +260,7 @@ export function SettingsPane({
     { id: "display", label: t("settings.group.display"), icon: <Monitor /> },
     { id: "chat", label: t("settings.group.chat"), icon: <MessageSquare /> },
     { id: "storage", label: t("settings.group.storage"), icon: <HardDrive /> },
+    { id: "memory", label: t("settings.group.memory"), icon: <BookOpen /> },
     { id: "secrets", label: t("settings.group.secrets"), icon: <KeyRound /> },
     { id: "remote", label: t("settings.group.remote"), icon: <Globe /> },
     // The phone does not hand out access to itself.
@@ -603,6 +605,8 @@ export function SettingsPane({
             <div className="form-stack">
               <StorageSettings active={open && section === "storage"} />
             </div>
+          ) : section === "memory" ? (
+            <SharedMemorySettings active={open && section === "memory"} />
           ) : section === "secrets" ? (
             <SecretSettings agents={agents} groups={groups} />
           ) : section === "remote" ? (

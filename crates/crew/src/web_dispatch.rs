@@ -318,6 +318,12 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let key: String = arg(&args, "key")?;
             ok(crate::desktop::list_routine_runs(agent, key)?)
         }
+        "get_shared_memory" => ok(crate::desktop::get_shared_memory()?),
+        "set_shared_memory" => {
+            let text: String = arg(&args, "text")?;
+            let base: String = arg(&args, "base")?;
+            ok(crate::desktop::set_shared_memory(text, base)?)
+        }
         "get_group_memory" => {
             let group: String = arg(&args, "group")?;
             ok(crate::desktop::get_group_memory(group)?)
@@ -732,6 +738,8 @@ pub const NAMES: &[&str] = &[
     "run_routine",
     "edit_routine",
     "list_routine_runs",
+    "get_shared_memory",
+    "set_shared_memory",
     "get_group_memory",
     "set_group_memory",
     "remove_group_memory",

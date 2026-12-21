@@ -225,6 +225,12 @@
           "markdownDescription": "Enables the archive_group command without any pre-configured scope."
         },
         {
+          "description": "Enables the ask_image_cache command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-ask-image-cache",
+          "markdownDescription": "Enables the ask_image_cache command without any pre-configured scope."
+        },
+        {
           "description": "Enables the cancel_held command without any pre-configured scope.",
           "type": "string",
           "const": "allow-cancel-held",
@@ -411,6 +417,12 @@
           "markdownDescription": "Enables the get_notify_prefs command without any pre-configured scope."
         },
         {
+          "description": "Enables the get_perms command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-perms",
+          "markdownDescription": "Enables the get_perms command without any pre-configured scope."
+        },
+        {
           "description": "Enables the get_pins command without any pre-configured scope.",
           "type": "string",
           "const": "allow-get-pins",
@@ -421,6 +433,12 @@
           "type": "string",
           "const": "allow-get-read-marks",
           "markdownDescription": "Enables the get_read_marks command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_shared_memory command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-shared-memory",
+          "markdownDescription": "Enables the get_shared_memory command without any pre-configured scope."
         },
         {
           "description": "Enables the get_snapshot command without any pre-configured scope.",
@@ -927,6 +945,12 @@
           "markdownDescription": "Enables the set_notifications command without any pre-configured scope."
         },
         {
+          "description": "Enables the set_perms command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-perms",
+          "markdownDescription": "Enables the set_perms command without any pre-configured scope."
+        },
+        {
           "description": "Enables the set_pin command without any pre-configured scope.",
           "type": "string",
           "const": "allow-set-pin",
@@ -937,6 +961,12 @@
           "type": "string",
           "const": "allow-set-routine-enabled",
           "markdownDescription": "Enables the set_routine_enabled command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the set_shared_memory command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-shared-memory",
+          "markdownDescription": "Enables the set_shared_memory command without any pre-configured scope."
         },
         {
           "description": "Enables the set_sub_cleanup command without any pre-configured scope.",
@@ -1063,6 +1093,12 @@
           "type": "string",
           "const": "deny-archive-group",
           "markdownDescription": "Denies the archive_group command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the ask_image_cache command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-ask-image-cache",
+          "markdownDescription": "Denies the ask_image_cache command without any pre-configured scope."
         },
         {
           "description": "Denies the cancel_held command without any pre-configured scope.",
@@ -1251,6 +1287,12 @@
           "markdownDescription": "Denies the get_notify_prefs command without any pre-configured scope."
         },
         {
+          "description": "Denies the get_perms command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-perms",
+          "markdownDescription": "Denies the get_perms command without any pre-configured scope."
+        },
+        {
           "description": "Denies the get_pins command without any pre-configured scope.",
           "type": "string",
           "const": "deny-get-pins",
@@ -1261,6 +1303,12 @@
           "type": "string",
           "const": "deny-get-read-marks",
           "markdownDescription": "Denies the get_read_marks command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_shared_memory command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-shared-memory",
+          "markdownDescription": "Denies the get_shared_memory command without any pre-configured scope."
         },
         {
           "description": "Denies the get_snapshot command without any pre-configured scope.",
@@ -1767,6 +1815,12 @@
           "markdownDescription": "Denies the set_notifications command without any pre-configured scope."
         },
         {
+          "description": "Denies the set_perms command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-perms",
+          "markdownDescription": "Denies the set_perms command without any pre-configured scope."
+        },
+        {
           "description": "Denies the set_pin command without any pre-configured scope.",
           "type": "string",
           "const": "deny-set-pin",
@@ -1777,6 +1831,12 @@
           "type": "string",
           "const": "deny-set-routine-enabled",
           "markdownDescription": "Denies the set_routine_enabled command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_shared_memory command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-shared-memory",
+          "markdownDescription": "Denies the set_shared_memory command without any pre-configured scope."
         },
         {
           "description": "Denies the set_sub_cleanup command without any pre-configured scope.",

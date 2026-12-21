@@ -439,6 +439,7 @@ mockIPC(
         const list = models[String(a.cli)] ?? [];
         return { models: list, default: list[0] ?? null, installed: true };
       }
+      case "get_shared_memory": return "코드는 main에서 작업한다.\n머지는 CI가 통과한 뒤에 한다.";
       case "get_group_memory": return "";
       case "get_pins": return ["https://github.com/acme/app/pull/131"];
       case "get_archive_drops": return [];

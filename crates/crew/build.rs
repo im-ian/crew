@@ -53,6 +53,8 @@ fn main() {
             "run_routine",
             "edit_routine",
             "list_routine_runs",
+            "get_shared_memory",
+            "set_shared_memory",
             "get_group_memory",
             "set_group_memory",
             "remove_group_memory",
