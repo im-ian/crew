@@ -669,6 +669,74 @@ pub fn ensure_daemon() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// What `own_responsibility` hands over: the system function that makes a
+/// started process its own responsible process (see `sys::proc::Disclaim`).
+#[cfg(target_os = "macos")]
+type Disclaim = crate::sys::proc::Disclaim;
+#[cfg(not(target_os = "macos"))]
+type Disclaim = std::convert::Infallible;
+
+/// The function the daemon is started with so that it is responsible for
+/// itself and not the app that started it, or none where the system has no
+/// such function: the daemon is then started as it always was.
+fn own_responsibility() -> Option<Disclaim> {
+    #[cfg(target_os = "macos")]
+    {
+        crate::sys::proc::disclaim_symbol()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+/// The daemon just started, as `start_daemon` waits for it.
+enum Started {
+    Child(std::process::Child),
+    /// Started on its own responsibility, so there is no `Child` for it.
+    #[cfg(target_os = "macos")]
+    Pid(u32),
+}
+
+impl Started {
+    /// How it ended, once it has.
+    fn try_wait(&mut self) -> std::io::Result<Option<String>> {
+        match self {
+            Started::Child(child) => Ok(child.try_wait()?.map(|status| status.to_string())),
+            #[cfg(target_os = "macos")]
+            Started::Pid(pid) => {
+                use std::os::unix::process::ExitStatusExt;
+                let mut raw: libc::c_int = 0;
+                // SAFETY: `raw` is ours; the pid is a child of this process.
+                match unsafe { libc::waitpid(*pid as libc::pid_t, &mut raw, libc::WNOHANG) } {
+                    0 => Ok(None),
+                    -1 => Err(std::io::Error::last_os_error()),
+                    _ => Ok(Some(std::process::ExitStatus::from_raw(raw).to_string())),
+                }
+            }
+        }
+    }
+}
+
+/// Start the daemon `cmd` describes. With `disclaim` it is its own
+/// responsible process, so the local network and the folders of every bot's
+/// CLI are judged as Crew's for as long as the daemon runs, and not as those
+/// of the app that happened to start it, which may quit. If that start is
+/// refused it is started the usual way.
+fn launch_daemon(mut cmd: Command, log: &std::fs::File, disclaim: Option<Disclaim>) -> anyhow::Result<Started> {
+    #[cfg(target_os = "macos")]
+    if let Some(disclaim) = disclaim {
+        match crate::sys::proc::spawn_disclaimed(disclaim, &cmd, log) {
+            Ok(pid) => return Ok(Started::Pid(pid)),
+            Err(err) => crate::log::append(&format!(
+                "daemon: could not start it as its own responsible process ({err}); starting it the usual way"
+            )),
+        }
+    }
+    let _ = (log, disclaim);
+    Ok(Started::Child(cmd.spawn().context("spawn crew daemon")?))
+}
+
 fn start_daemon() -> anyhow::Result<()> {
     paths::ensure_home()?;
     // Someone already holds the lock or a live pid. Wait for their socket.
@@ -701,7 +769,7 @@ fn start_daemon() -> anyhow::Result<()> {
     cmd.arg("daemon")
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
-        .stderr(log);
+        .stderr(log.try_clone()?);
     space_efficient(&mut cmd);
     #[cfg(unix)]
     {
@@ -715,7 +783,7 @@ fn start_daemon() -> anyhow::Result<()> {
         // console that started it and gets no window of its own.
         cmd.creation_flags(0x0000_0200 | 0x0800_0000);
     }
-    let mut child = cmd.spawn().context("spawn crew daemon")?;
+    let mut child = launch_daemon(cmd, &log, own_responsibility())?;
 
     let deadline = Instant::now() + DAEMON_WAIT;
     loop {
@@ -1217,6 +1285,63 @@ mod tests {
     use std::io::{BufRead, BufReader, Write};
 
     use super::*;
+
+    #[cfg(unix)]
+    fn throwaway_log(tag: &str) -> (std::fs::File, std::path::PathBuf) {
+        let path = std::env::temp_dir().join(format!("crew-launch-{tag}-{}", std::process::id()));
+        (std::fs::File::create(&path).unwrap(), path)
+    }
+
+    /// Where the system has no such function, or does not offer it, the
+    /// daemon is started as it always was, by `Command`.
+    #[cfg(unix)]
+    #[test]
+    fn without_the_system_function_the_daemon_is_started_the_usual_way() {
+        let (log, path) = throwaway_log("usual");
+        let mut cmd = Command::new("/bin/sleep");
+        cmd.arg("30").stdin(Stdio::null());
+        let mut started = launch_daemon(cmd, &log, None).unwrap();
+        let Started::Child(child) = &mut started else { panic!("started through the system function") };
+        assert!(child.try_wait().unwrap().is_none());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn with_the_system_function_the_daemon_is_started_on_its_own_responsibility_and_waited_for() {
+        let (log, path) = throwaway_log("own");
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "exit 3"]);
+        let mut started = launch_daemon(cmd, &log, crate::sys::proc::disclaim_symbol()).unwrap();
+        assert!(matches!(started, Started::Pid(_)));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let ended = loop {
+            if let Some(how) = started.try_wait().unwrap() {
+                break how;
+            }
+            assert!(Instant::now() < deadline, "the process never ended");
+            thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(ended, "exit status: 3");
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// A start the system refuses is not the end of the daemon: it is started
+    /// the usual way, and the log says why.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_refused_start_on_its_own_responsibility_falls_back_to_the_usual_one() {
+        let (log, path) = throwaway_log("refused");
+        let mut cmd = Command::new("/bin/sleep");
+        cmd.arg("30").current_dir("/"); // a disclaimed start keeps the folder it is in
+        let mut started = launch_daemon(cmd, &log, crate::sys::proc::disclaim_symbol()).unwrap();
+        let Started::Child(child) = &mut started else { panic!("not started the usual way") };
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let _ = std::fs::remove_file(path);
+    }
     use crate::sys::ipc::testing::{pair, TestConn, TestListener};
     use crate::config::Routine;
 

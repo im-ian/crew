@@ -3,6 +3,117 @@
 
 use std::process::Command;
 
+/// Starting a process that macOS holds responsible for itself.
+///
+/// macOS judges what a process may reach (the local network, folders) by the
+/// process it holds *responsible* for it: a program started from an app has
+/// that app, and so does everything the program starts. The daemon outlives
+/// the app that started it, and when that app quits the responsible process
+/// of the daemon and of every bot's CLI is gone: they fall back to their own
+/// identity, and a CLI that is no Apple program can no longer reach the local
+/// network (`EHOSTUNREACH` at once on the same subnet, the internet still
+/// works). A daemon started as its own responsible process is attributed to
+/// Crew.app, whose program it is, for as long as it runs, and its children
+/// follow it.
+///
+/// The system function that does this is not public. It is looked up once;
+/// without it the daemon is started the way it always was.
+#[cfg(target_os = "macos")]
+pub type Disclaim = unsafe extern "C" fn(*mut libc::posix_spawnattr_t, libc::c_int) -> libc::c_int;
+
+/// `responsibility_spawnattrs_setdisclaim`, when this macOS has it.
+#[cfg(target_os = "macos")]
+pub fn disclaim_symbol() -> Option<Disclaim> {
+    static FUNC: std::sync::OnceLock<Option<Disclaim>> = std::sync::OnceLock::new();
+    *FUNC.get_or_init(|| {
+        let name = c"responsibility_spawnattrs_setdisclaim";
+        // SAFETY: a lookup by name; a found symbol has this signature.
+        let ptr = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
+        (!ptr.is_null()).then(|| unsafe { std::mem::transmute::<*mut libc::c_void, Disclaim>(ptr) })
+    })
+}
+
+/// Start `cmd`'s program (an absolute path) as its own responsible process,
+/// in a group of its own, with no input and its output and errors in `out`.
+/// `cmd`'s arguments and environment changes are kept; its other settings
+/// are not read. Gives the pid.
+#[cfg(target_os = "macos")]
+pub fn spawn_disclaimed(disclaim: Disclaim, cmd: &Command, out: &std::fs::File) -> std::io::Result<u32> {
+    use std::ffi::{CString, OsString};
+    use std::io::{Error, ErrorKind};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+
+    if cmd.get_current_dir().is_some() {
+        return Err(Error::new(ErrorKind::Unsupported, "a disclaimed start keeps the folder it is in"));
+    }
+    let c = |bytes: &[u8]| CString::new(bytes).map_err(|_| Error::new(ErrorKind::InvalidInput, "a NUL byte in a command"));
+    let program = c(cmd.get_program().as_bytes())?;
+    let mut argv = vec![program.clone()];
+    for arg in cmd.get_args() {
+        argv.push(c(arg.as_bytes())?);
+    }
+    let mut env: std::collections::BTreeMap<OsString, OsString> = std::env::vars_os().collect();
+    for (key, value) in cmd.get_envs() {
+        match value {
+            Some(value) => env.insert(key.to_owned(), value.to_owned()),
+            None => env.remove(key),
+        };
+    }
+    let mut envp = Vec::with_capacity(env.len());
+    for (key, value) in &env {
+        let mut line = key.as_bytes().to_vec();
+        line.push(b'=');
+        line.extend_from_slice(value.as_bytes());
+        envp.push(c(&line)?);
+    }
+    let argv_ptrs: Vec<*mut libc::c_char> = argv.iter().map(|a| a.as_ptr() as *mut _).chain([std::ptr::null_mut()]).collect();
+    let envp_ptrs: Vec<*mut libc::c_char> = envp.iter().map(|a| a.as_ptr() as *mut _).chain([std::ptr::null_mut()]).collect();
+
+    struct Attr(libc::posix_spawnattr_t);
+    impl Drop for Attr {
+        fn drop(&mut self) {
+            unsafe { libc::posix_spawnattr_destroy(&mut self.0) };
+        }
+    }
+    struct Actions(libc::posix_spawn_file_actions_t);
+    impl Drop for Actions {
+        fn drop(&mut self) {
+            unsafe { libc::posix_spawn_file_actions_destroy(&mut self.0) };
+        }
+    }
+    let check = |rc: libc::c_int| if rc == 0 { Ok(()) } else { Err(Error::from_raw_os_error(rc)) };
+
+    // SAFETY: the handles are initialised before use and destroyed on every
+    // way out; the strings outlive the call.
+    unsafe {
+        let mut attr = Attr(std::ptr::null_mut());
+        check(libc::posix_spawnattr_init(&mut attr.0))?;
+        // As `Command` starts a child: no signal blocked, every one at its
+        // default, and (`process_group(0)`) a group of its own.
+        let mut none: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut none);
+        let mut all: libc::sigset_t = std::mem::zeroed();
+        libc::sigfillset(&mut all);
+        check(libc::posix_spawnattr_setsigmask(&mut attr.0, &none))?;
+        check(libc::posix_spawnattr_setsigdefault(&mut attr.0, &all))?;
+        check(libc::posix_spawnattr_setpgroup(&mut attr.0, 0))?;
+        let flags = libc::POSIX_SPAWN_SETSIGMASK | libc::POSIX_SPAWN_SETSIGDEF | libc::POSIX_SPAWN_SETPGROUP;
+        check(libc::posix_spawnattr_setflags(&mut attr.0, flags as libc::c_short))?;
+        check(disclaim(&mut attr.0, 1))?;
+
+        let mut actions = Actions(std::ptr::null_mut());
+        check(libc::posix_spawn_file_actions_init(&mut actions.0))?;
+        check(libc::posix_spawn_file_actions_addopen(&mut actions.0, 0, c"/dev/null".as_ptr(), libc::O_RDONLY, 0))?;
+        check(libc::posix_spawn_file_actions_adddup2(&mut actions.0, out.as_raw_fd(), 1))?;
+        check(libc::posix_spawn_file_actions_adddup2(&mut actions.0, out.as_raw_fd(), 2))?;
+
+        let mut pid: libc::pid_t = 0;
+        check(libc::posix_spawn(&mut pid, program.as_ptr(), &actions.0, &attr.0, argv_ptrs.as_ptr(), envp_ptrs.as_ptr()))?;
+        Ok(pid as u32)
+    }
+}
+
 /// `pid` is a process this user can signal. A pid this user may not signal
 /// does not count.
 #[cfg(unix)]
@@ -400,4 +511,41 @@ pub fn feed_files(cmd: &mut Command, feed: Vec<(i32, zeroize::Zeroizing<Vec<u8>>
 #[cfg(windows)]
 pub fn feed_files(cmd: &mut Command, feed: Vec<(i32, zeroize::Zeroizing<Vec<u8>>)>) -> std::io::Result<Feeder> {
     super::feed::prepare(cmd, feed)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod disclaim_tests {
+    use super::*;
+
+    #[test]
+    fn a_disclaimed_start_passes_arguments_the_environment_and_the_log_and_leaves_its_group() {
+        let out = std::env::temp_dir().join(format!("crew-disclaim-env-{}", std::process::id()));
+        let file = std::fs::File::create(&out).unwrap();
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "echo \"$1|$CREW_DISCLAIM_SET|${CREW_DISCLAIM_GONE-unset}|$(ps -o pgid= -p $$ | tr -d ' ')|$$\"; echo oops >&2", "sh", "an arg"])
+            .env("CREW_DISCLAIM_SET", "yes")
+            .env_remove("CREW_DISCLAIM_GONE");
+        std::env::set_var("CREW_DISCLAIM_GONE", "inherited");
+        let pid = spawn_disclaimed(disclaim_symbol().expect("the function"), &cmd, &file).unwrap();
+        let mut status = 0;
+        // SAFETY: the pid is our child.
+        unsafe { libc::waitpid(pid as i32, &mut status, 0) };
+        std::env::remove_var("CREW_DISCLAIM_GONE");
+        let said = std::fs::read_to_string(&out).unwrap();
+        let _ = std::fs::remove_file(&out);
+        let mut lines = said.lines();
+        let line = lines.next().unwrap();
+        let parts: Vec<&str> = line.split('|').collect();
+        assert_eq!(&parts[..3], ["an arg", "yes", "unset"], "{said:?}");
+        assert_eq!(parts[3], parts[4], "it leads a group of its own: {said:?}");
+        assert_eq!(lines.next(), Some("oops"), "its errors go to the log too: {said:?}");
+    }
+
+    #[test]
+    fn a_program_that_is_not_there_is_an_error_the_caller_can_fall_back_from() {
+        let file = std::fs::File::create(std::env::temp_dir().join(format!("crew-disclaim-none-{}", std::process::id()))).unwrap();
+        let cmd = Command::new("/nonexistent/crew-daemon");
+        let err = spawn_disclaimed(disclaim_symbol().unwrap(), &cmd, &file).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound, "{err}");
+    }
 }

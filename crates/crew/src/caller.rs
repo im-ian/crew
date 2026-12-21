@@ -110,7 +110,7 @@ fn args(pid: i32) -> Option<Vec<String>> {
 /// The process macOS holds responsible for `pid`: the app that started it,
 /// through every fork. A private function of the system, looked up once; when
 /// it is not there the daemon says so and goes by the process tree alone.
-fn responsible(pid: i32) -> Option<i32> {
+pub(crate) fn responsible(pid: i32) -> Option<i32> {
     type Responsible = unsafe extern "C" fn(libc::pid_t) -> libc::pid_t;
     static FUNC: OnceLock<Option<Responsible>> = OnceLock::new();
     let func = FUNC.get_or_init(|| {
@@ -149,10 +149,14 @@ fn is_window_program(pid: i32) -> bool {
 
 /// Who `pid` is, as the daemon sees it.
 pub fn identify(pid: Option<i32>) -> Caller {
+    identify_from(std::process::id() as i32, pid)
+}
+
+/// `identify`, as the daemon `me` would.
+fn identify_from(me: i32, pid: Option<i32>) -> Caller {
     let Some(pid) = pid else {
         return Caller::Escaped;
     };
-    let me = std::process::id() as i32;
     // The daemon itself: the phone's requests, already checked by web.rs.
     if pid == me {
         return Caller::App;
@@ -224,6 +228,73 @@ mod tests {
         assert_eq!(identify(Some(std::process::id() as i32)), Caller::App, "the daemon itself");
         let _ = root.kill();
         let _ = root.wait();
+    }
+
+    /// A shell started as its own responsible process, with a `sleep` under it.
+    /// Gives both pids and a way to read what the shell said.
+    #[cfg(target_os = "macos")]
+    fn disclaimed_shell(tag: &str, script: &str) -> (u32, i32, std::path::PathBuf) {
+        let out = std::env::temp_dir().join(format!("crew-disclaim-{tag}-{}", std::process::id()));
+        let file = std::fs::File::create(&out).unwrap();
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args(["-c", script]);
+        let disclaim = crate::sys::proc::disclaim_symbol().expect("this macOS has the function");
+        let pid = crate::sys::proc::spawn_disclaimed(disclaim, &cmd, &file).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let child = loop {
+            let said = std::fs::read_to_string(&out).unwrap_or_default();
+            if let Some(n) = said.lines().next().and_then(|l| l.trim().parse::<i32>().ok()) {
+                break n;
+            }
+            assert!(std::time::Instant::now() < deadline, "the shell said nothing: {said:?}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        (pid, child, out)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn end(pid: i32) {
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+
+    /// The point of starting the daemon this way: it answers for itself, and
+    /// whatever it starts answers to it, for as long as it runs, whichever
+    /// app started it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_process_started_as_its_own_responsible_one_is_what_its_children_answer_to() {
+        let (daemon, child, out) = disclaimed_shell("kids", "sleep 30 & echo $!; wait");
+        assert_eq!(responsible(daemon as i32), Some(daemon as i32), "it answers for itself");
+        assert_eq!(responsible(child), Some(daemon as i32), "its child answers to it");
+        // Without a living responsible process a child answers for itself,
+        // which is what a daemon whose app has quit left every bot with.
+        end(daemon as i32);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while responsible(child) == Some(daemon as i32) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(responsible(child), Some(child), "the daemon's end leaves the child on its own");
+        end(child);
+        let _ = std::fs::remove_file(out);
+    }
+
+    /// `identify` tells a bot's runaway process from a user's terminal by
+    /// whose responsibility it is under: the daemon's, or another's.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn under_a_daemon_that_is_responsible_for_itself_a_stray_process_is_escaped_not_a_terminal() {
+        let (daemon, stray, out) = disclaimed_shell("stray", "sleep 30 & echo $!; wait");
+        let mut other = std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        // The daemon's own descendant that no bot owns.
+        assert_eq!(identify_from(daemon as i32, Some(stray)), Caller::Escaped);
+        // A process that is not under the daemon's responsibility, like a
+        // `crew` typed in a terminal, speaks for the user.
+        assert_eq!(identify_from(daemon as i32, Some(other.id() as i32)), Caller::Terminal);
+        let _ = other.kill();
+        let _ = other.wait();
+        end(daemon as i32);
+        end(stray);
+        let _ = std::fs::remove_file(out);
     }
 
     #[test]
