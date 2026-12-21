@@ -3,6 +3,7 @@ import {
   closeFileTab,
   codePathRef,
   fileTabs,
+  isWindowsPath,
   fileTarget,
   workDir,
   fileRun,
@@ -41,6 +42,17 @@ describe("codePathRef", () => {
       expect(codePathRef(code)).toBeNull();
     }
   });
+
+  it("takes a Windows drive or share, and leaves a Mac path as it was", () => {
+    expect(codePathRef("C:\\work\\a.ts")).toEqual({ path: "C:\\work\\a.ts" });
+    expect(codePathRef("C:/work/a.ts:12")).toEqual({ path: "C:/work/a.ts", line: 12 });
+    expect(codePathRef("\\\\server\\share\\a.ts")).toEqual({ path: "\\\\server\\share\\a.ts" });
+    expect(codePathRef("\\\\서버\\공유\\메모.md")).toEqual({ path: "\\\\서버\\공유\\메모.md" });
+    expect(codePathRef("C:rel\\a.ts")).toBeNull();
+    expect(codePathRef("src/a.ts")).toEqual({ path: "src/a.ts" });
+    expect(isWindowsPath("/tmp/a.ts")).toBe(false);
+    expect(isWindowsPath("~/x/a.ts")).toBe(false);
+  });
 });
 
 describe("resolveFilePath", () => {
@@ -49,6 +61,9 @@ describe("resolveFilePath", () => {
     expect(resolveFilePath("./a.ts", "/w")).toBe("/w/a.ts");
     expect(resolveFilePath("~/a.ts")).toBe("~/a.ts");
     expect(resolveFilePath("src/a.ts")).toBeNull();
+    expect(resolveFilePath("C:\\work\\a.ts", "/w")).toBe("C:\\work\\a.ts");
+    expect(resolveFilePath("C:/work/a.ts", "/w")).toBe("C:/work/a.ts");
+    expect(resolveFilePath("\\\\server\\share\\a.ts", "/w")).toBe("\\\\server\\share\\a.ts");
   });
 });
 
@@ -64,6 +79,9 @@ describe("opensInPanel", () => {
     expect(opensInPanel("/w/score.xlsx")).toBe(true);
     expect(opensInPanel("/w/score.XLSM")).toBe(true);
     expect(opensInPanel("/w/score.xls")).toBe(false);
+    expect(opensInPanel("C:\\work\\a.ts")).toBe(true);
+    expect(opensInPanel("C:\\work\\shot.png")).toBe(false);
+    expect(opensInPanel("\\\\server\\share\\a.ts")).toBe(true);
   });
 });
 
@@ -183,5 +201,7 @@ describe("a path the bot wrote", () => {
     });
     expect(fileTarget({ path: "/abs/a.ts" }, "/wt/bot-a")).toEqual({ path: "/abs/a.ts" });
     expect(fileTarget({ path: "a.ts" })).toBeNull();
+    expect(fileTarget({ path: "C:\\work\\a.ts", line: 4 }, "/wt/bot-a")).toEqual({ path: "C:\\work\\a.ts", line: 4 });
+    expect(fileTarget({ path: "\\\\server\\share\\a.ts" }, "/wt/bot-a")).toEqual({ path: "\\\\server\\share\\a.ts" });
   });
 });

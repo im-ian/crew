@@ -1,3 +1,4 @@
+import { isWindowsPath } from "./fileRef";
 import { expandHome } from "./homeDir";
 import { fileSrc } from "./transport";
 import katex from "katex";
@@ -14,7 +15,7 @@ md.validateLink = (url) => /^file:/i.test(url.trim()) || validateLink(url);
 // A path stays as written, so `resolveLocalPath` gets the file's real name.
 const normalizeLink = md.normalizeLink.bind(md);
 md.normalizeLink = (url) =>
-  /^[a-z][a-z0-9+.-]*:/i.test(url) && !/^file:/i.test(url) && !/^[A-Za-z]:[\\/]/.test(url)
+  /^[a-z][a-z0-9+.-]*:/i.test(url) && !/^file:/i.test(url) && !isWindowsPath(url)
     ? normalizeLink(url)
     : url;
 
@@ -208,7 +209,7 @@ function isFileDest(dest: string): boolean {
     dest.startsWith("/") ||
     /^~[^/\s]*[\\/]/.test(dest) ||
     (/^file:/i.test(dest) && /[\\/]/.test(dest)) ||
-    /^[A-Za-z]:[\\/]/.test(dest)
+    isWindowsPath(dest)
   );
 }
 
@@ -281,6 +282,87 @@ function spacedDest(state: StateInline, silent: boolean): boolean {
   return true;
 }
 md.inline.ruler.before("link", "spaced_dest", spacedDest);
+
+// `\\` in a link destination is an escape, so `\\server\share\a.png` would
+// arrive as `\server\share\a.png`. A share is kept as it was written.
+function uncDest(state: StateInline, silent: boolean): boolean {
+  const src = state.src;
+  const max = state.posMax;
+  if (!src.slice(state.pos, max).includes("\\\\")) return false;
+  let pos = state.pos;
+  const bang = src.charCodeAt(pos) === 0x21; /* ! */
+  if (bang) {
+    if (src.charCodeAt(pos + 1) !== 0x5b) return false;
+  } else if (src.charCodeAt(pos) !== 0x5b) return false;
+  const labelStart = pos + (bang ? 2 : 1);
+  const labelEnd = state.md.helpers.parseLinkLabel(state, pos + (bang ? 1 : 0), !bang);
+  if (labelEnd < 0) return false;
+  pos = labelEnd + 1;
+  if (pos >= max || src.charCodeAt(pos) !== 0x28) return false;
+  pos += 1;
+  while (pos < max && (src.charCodeAt(pos) === 32 || src.charCodeAt(pos) === 10)) pos += 1;
+  let dest: string;
+  if (pos < max && src.charCodeAt(pos) === 0x3c) {
+    const start = pos + 1;
+    let end = start;
+    while (end < max && src.charCodeAt(end) !== 0x3e && src.charCodeAt(end) !== 10) end += 1;
+    if (end >= max || src.charCodeAt(end) !== 0x3e) return false;
+    dest = src.slice(start, end);
+    pos = end + 1;
+  } else {
+    const start = pos;
+    let level = 0;
+    for (; pos < max; pos++) {
+      const code = src.charCodeAt(pos);
+      if (code === 10 || code === 32) break;
+      if (code === 0x28) level += 1;
+      else if (code === 0x29) {
+        if (level === 0) break;
+        level -= 1;
+      }
+    }
+    if (level !== 0 || pos === start) return false;
+    dest = src.slice(start, pos);
+  }
+  if (!dest.startsWith("\\\\") || !isWindowsPath(dest)) return false;
+  while (pos < max && (src.charCodeAt(pos) === 32 || src.charCodeAt(pos) === 10)) pos += 1;
+  if (pos < max && (src.charCodeAt(pos) === 0x22 || src.charCodeAt(pos) === 0x27)) {
+    const quote = src.charCodeAt(pos);
+    pos += 1;
+    while (pos < max && src.charCodeAt(pos) !== quote && src.charCodeAt(pos) !== 10) pos += 1;
+    if (pos >= max || src.charCodeAt(pos) !== quote) return false;
+    pos += 1;
+    while (pos < max && (src.charCodeAt(pos) === 32 || src.charCodeAt(pos) === 10)) pos += 1;
+  }
+  if (pos >= max || src.charCodeAt(pos) !== 0x29) return false;
+  const href = state.md.normalizeLink(dest);
+  if (!state.md.validateLink(href)) return false;
+  if (!silent) {
+    const content = src.slice(labelStart, labelEnd);
+    if (bang) {
+      const kids: Token[] = [];
+      state.md.inline.parse(content, state.md, state.env, kids);
+      const token = state.push("image", "img", 0);
+      token.attrs = [["src", href], ["alt", ""]];
+      token.children = kids;
+      token.content = content;
+    } else {
+      const oldMax = state.posMax;
+      state.pos = labelStart;
+      state.posMax = labelEnd;
+      const open = state.push("link_open", "a", 1);
+      open.attrs = [["href", href]];
+      state.linkLevel++;
+      state.md.inline.tokenize(state);
+      state.linkLevel--;
+      state.push("link_close", "a", -1);
+      state.posMax = oldMax;
+    }
+  }
+  state.pos = pos + 1;
+  return true;
+}
+md.inline.ruler.before("link", "unc_dest", uncDest);
 
 md.renderer.rules.footnote_ref = (tokens, i, _o, env) =>
   '<sup class="md-fnref">' + noteNum(env, tokens[i]) + "</sup>";
@@ -517,7 +599,7 @@ export function resolveLocalPath(src: string, baseDir?: string): string | null {
   if (!s || s.startsWith("#")) return null;
   // Any scheme but `file:` (http, data, blob, mailto, asset, tauri...) is not
   // a path. `C:\` is a drive, not a scheme.
-  if (/^[a-z][a-z0-9+.-]*:/i.test(s) && !/^file:/i.test(s) && !/^[A-Za-z]:[\\/]/.test(s)) {
+  if (/^[a-z][a-z0-9+.-]*:/i.test(s) && !/^file:/i.test(s) && !isWindowsPath(s)) {
     return null;
   }
   let path = s;
@@ -534,7 +616,7 @@ export function resolveLocalPath(src: string, baseDir?: string): string | null {
   if (path.startsWith("~")) {
     return expandHome(path);
   }
-  if (path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path)) {
+  if (path.startsWith("/") || isWindowsPath(path)) {
     return path;
   }
   if (baseDir) {
@@ -567,7 +649,8 @@ export function missingReason(path: string): "hidden" | "missing" {
 
 /** The last part of a path, for the note shown where a file did not load. */
 export function fileName(path: string): string {
-  return path.replace(/\/+$/, "").split("/").pop() || path;
+  if (!isWindowsPath(path)) return path.replace(/\/+$/, "").split("/").pop() || path;
+  return path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path;
 }
 
 export function isLocalHref(href: string, baseDir?: string): boolean {
