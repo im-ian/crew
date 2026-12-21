@@ -98,6 +98,12 @@
   --space-22: 22px;
   --space-24: 24px;
   --space-32: 32px;
+  /* Form rhythm, the one rule for every label, control and note (docs/design.md):
+     a label or a line of guidance sits 8 above its control, a note 6 under it,
+     and the next field starts 14 below. */
+  --field-label-gap: var(--space-8);
+  --field-hint-gap: var(--space-6);
+  --field-gap: var(--space-14);
   --space-40: 40px;
   /* UI text ladder. Avatar sizing and a few optical half-steps stay literal. */
   --text-xs: 11px;
@@ -4976,16 +4982,17 @@ button.choice-option:active:not(:disabled) .choice-badge {
 .choice-fields {
   display: flex;
   flex-direction: column;
-  gap: var(--space-10);
+  gap: var(--field-gap);
   padding: 0 var(--space-12) var(--space-12);
 }
 .choice-field {
   display: flex;
   flex-direction: column;
-  gap: var(--space-6);
+  gap: var(--field-hint-gap);
   min-width: 0;
 }
 .choice-field-label {
+  margin-bottom: calc(var(--field-label-gap) - var(--field-hint-gap));
   font-size: var(--text-sm);
   font-weight: calc(500 + var(--weight-shift, 0));
   color: var(--ink);
@@ -8026,7 +8033,7 @@ button.mention-chip:active {
   grid-template-columns: minmax(0, 1fr) 124px;
   grid-template-rows: auto var(--face-list-h);
   column-gap: calc(var(--space-10) * 2);
-  row-gap: var(--space-6);
+  row-gap: var(--field-label-gap);
   /* The shape list sets the row. The rule on its right edge is that tall. */
   --face-list-h: 188px;
 }
@@ -8419,7 +8426,9 @@ button.mention-chip:active {
 .dialog-help svg { display: block; }
 .dialog-help:hover { background: var(--field); color: var(--ink); }
 .dialog-help:active { transform: scale(0.94); }
-.sheet p, .dialog p {
+/* :where keeps this a default: a paragraph with a class of its own (a hint, a
+   note) keeps its own margin and size. */
+:where(.sheet, .dialog) p {
   margin: var(--space-8) 0 0;
   color: var(--muted);
   font-size: var(--text-lg);
@@ -8428,7 +8437,7 @@ button.mention-chip:active {
 .form-stack {
   display: flex;
   flex-direction: column;
-  gap: var(--space-14);
+  gap: var(--field-gap);
 }
 .dialog > .form-stack,
 .sheet > .form-stack {
@@ -8521,7 +8530,6 @@ button.mention-chip:active {
 /* Settings pages: related settings in a rounded box, its title above, a thin
    line between its rows (as iOS Settings does). */
 .set-page { display: flex; flex-direction: column; gap: var(--space-22); }
-.set-page > .apply-note { margin: 0; }
 .set-group { min-width: 0; }
 /* A box without a title of its own, under the box before it. */
 .set-group > .set-box + .set-box { margin-top: var(--space-22); }
@@ -8551,7 +8559,7 @@ html[data-theme="light"] .set-box { background: var(--input-bg); }
 .set-row {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--field-hint-gap);
   padding: 11px 0;
   min-width: 0;
 }
@@ -8566,7 +8574,7 @@ html[data-theme="light"] .set-box { background: var(--input-bg); }
   flex-wrap: wrap;
   align-items: center;
   column-gap: var(--space-16);
-  row-gap: var(--space-8);
+  row-gap: var(--field-label-gap);
   min-height: 30px;
   min-width: 0;
 }
@@ -8585,7 +8593,11 @@ label.set-name { cursor: pointer; }
   flex: 1 0 auto;
   min-width: 0;
 }
-.set-row.is-wide > .set-ctl { justify-content: stretch; margin-top: var(--space-4); }
+/* A wide row's head holds only the name, so it needs no room for a control
+   under it. The top 6 keeps the name level with the names of the other rows,
+   which sit centred in a 30px head. */
+.set-row.is-wide > .set-head { min-height: 0; padding-top: var(--space-6); }
+.set-row.is-wide > .set-ctl { justify-content: stretch; margin-top: calc(var(--field-label-gap) - var(--field-hint-gap)); }
 .set-row.is-wide > .set-ctl > * { flex: 1; min-width: 0; }
 .set-row.is-wide > .set-ctl > .mobile-pair { flex: none; }
 .set-ctl .switch { flex: none; }
@@ -8610,8 +8622,8 @@ label.set-name { cursor: pointer; }
 }
 .set-row p.set-note.is-error { color: var(--blocked); }
 .set-row > .set-after,
-.set-row > button.mobile-password-change { align-self: flex-start; margin-top: var(--space-6); }
-.set-row > .mobile-others { margin-top: var(--space-4); }
+.set-row > button.mobile-password-change { align-self: flex-start; margin-top: var(--space-4); }
+.set-row > .mobile-others { margin-top: calc(var(--field-label-gap) - var(--field-hint-gap)); }
 /* A number, its steps, and a sample of that one setting. */
 .type-metric {
   display: flex;
@@ -8785,7 +8797,6 @@ label.set-name { cursor: pointer; }
   align-items: flex-start;
   justify-content: space-between;
   gap: var(--space-12);
-  margin-top: var(--space-8);
 }
 /* Its notes are one line each; the switch rows' reserved height would gap them. */
 .settings-body .remote-card .form-stack .apply-note { min-height: 0; }
@@ -8818,7 +8829,7 @@ label.set-name { cursor: pointer; }
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: var(--space-6);
+  gap: var(--field-hint-gap);
   min-width: 0;
 }
 .settings-notify {
@@ -8835,6 +8846,8 @@ label.field {
   color: var(--muted);
   margin: 0;
 }
+/* The block's gap is the note's; the label takes the rest of its own gap. */
+.field-block > label.field { margin-bottom: calc(var(--field-label-gap) - var(--field-hint-gap)); }
 label.field:has(svg) {
   display: flex;
   align-items: center;
@@ -9788,7 +9801,7 @@ html[data-theme="light"] .island-ghost-2 {
 textarea.textin.close-card-note {
   box-sizing: border-box;
   width: 100%;
-  margin-top: var(--space-14);
+  margin-top: var(--field-label-gap);
   resize: none;
 }
 
@@ -10417,7 +10430,7 @@ button.wait-chip:focus-visible {
 .mobile-password-form {
   display: flex;
   flex-direction: column;
-  gap: var(--space-8);
+  gap: var(--field-label-gap);
   margin-top: var(--space-8);
 }
 .mobile-password-form .field-hint {
@@ -10466,7 +10479,7 @@ button.wait-chip:focus-visible {
   line-height: 1.5;
 }
 .pair-label {
-  margin-top: 8px;
+  margin: var(--space-8) 0 calc(var(--field-label-gap) - 12px);
   font-size: 13px;
   color: var(--muted);
 }
@@ -11382,7 +11395,7 @@ html.kb-open {
 /* A phone puts every control under its name, full width, one rule again;
    switches stay at the row's end. */
 @media (max-width: 640px), (hover: none) and (max-height: 500px) {
-  .ng-form .ng-row > .set-head { grid-template-columns: minmax(0, 1fr); row-gap: var(--space-8); }
+  .ng-form .ng-row > .set-head { grid-template-columns: minmax(0, 1fr); row-gap: var(--field-label-gap); }
   .ng-form { --ng-control-h: 44px; }
   .lead-form .lead-ai .model-pick-card { width: auto; left: 0; }
   /* A sheet as wide as the screen, as every dialog on a phone. */
@@ -11757,7 +11770,6 @@ html[data-theme="light"] .archive-badge.is-open { color: #1a7f37; }
 /* 피드백, the bot info sheet's fourth tab: the 👍 👎 left on its replies.
    Rows are the archive's cards; the time and buttons line up the same way. */
 .feedback-pane { display: flex; flex-direction: column; gap: var(--space-12); }
-.apply-note.feedback-note { margin: 0; }
 .feedback-tabs button { display: inline-flex; align-items: center; gap: 3px; }
 .feedback-tabs button svg { flex: none; }
 .feedback-list { display: flex; flex-direction: column; gap: var(--space-16, 16px); }
@@ -11810,7 +11822,6 @@ html[data-theme="light"] .archive-badge.is-open { color: #1a7f37; }
 .lessons-bar { flex: 1; min-width: 40px; height: 5px; border-radius: 99px; background: var(--track); overflow: hidden; display: flex; }
 .lessons-bar i { display: block; height: 100%; background: color-mix(in srgb, var(--ink) 55%, transparent); }
 .lessons-bar i.pin { background: color-mix(in srgb, var(--working) 80%, transparent); }
-.apply-note.lessons-note { margin: 0; }
 .lessons-list { display: flex; flex-direction: column; gap: 2px; padding: 4px; border-radius: var(--radius-lg); background: var(--elevated, var(--field)); }
 .lesson-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--space-8); align-items: start; padding: var(--space-8); border-radius: var(--radius-md); }
 .lesson-row:hover { background: color-mix(in srgb, var(--ink) 5%, transparent); }
@@ -11835,7 +11846,7 @@ html[data-theme="light"] .archive-badge.is-open { color: #1a7f37; }
 .lesson-row.is-pinned:not(:hover):not(:focus-within) .lesson-acts .archive-act:not(.lesson-pin) { opacity: 0; }
 .lesson-row.is-dropped .lesson-text { color: var(--muted); }
 @media (hover: none) { .lesson-acts { opacity: 1; } .lesson-row.is-pinned .lesson-acts .archive-act:not(.lesson-pin) { opacity: 1; } }
-.lesson-edit { display: flex; flex-direction: column; gap: var(--space-6); }
+.lesson-edit { display: flex; flex-direction: column; gap: var(--field-label-gap); }
 .seg.lesson-kind-seg { grid-template-columns: repeat(2, 1fr); width: 160px; }
 textarea.textin.lesson-text-in { width: 100%; resize: none; line-height: 1.45; }
 .lesson-edit-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-8); }
@@ -11863,8 +11874,8 @@ textarea.textin.lesson-text-in { width: 100%; resize: none; line-height: 1.45; }
   background: color-mix(in srgb, var(--working) 16%, transparent); color: var(--working);
 }
 .secret-for { padding: 0 var(--space-16) var(--space-10); color: var(--muted); font-size: var(--text-sm); }
-.secret-fields { display: grid; gap: var(--space-10); padding: 0 var(--space-16) var(--space-12); }
-.secret-field { display: grid; gap: var(--space-6); }
+.secret-fields { display: grid; gap: var(--field-gap); padding: 0 var(--space-16) var(--space-12); }
+.secret-field { display: grid; gap: var(--field-label-gap); }
 .secret-flabel { font-size: var(--text-sm); color: var(--muted); }
 .secret-label { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; min-width: 0; }
 .secret-label code {
@@ -11899,7 +11910,7 @@ textarea.textin.lesson-text-in { width: 100%; resize: none; line-height: 1.45; }
 .secret-more.is-on .secret-fold { grid-template-rows: 1fr; opacity: 1; }
 .secret-fold-in { min-height: 0; overflow: hidden; display: grid; gap: var(--space-12); }
 .secret-fold-in > :first-child { margin-top: var(--space-12); }
-.secret-opt { display: grid; gap: var(--space-6); }
+.secret-opt { display: grid; gap: var(--field-label-gap); }
 .secret-opt > span { font-size: var(--text-sm); color: var(--muted); }
 .secret-card .seg { width: 100%; box-sizing: border-box; }
 
@@ -12038,7 +12049,7 @@ textarea.textin.lesson-text-in { width: 100%; resize: none; line-height: 1.45; }
 .vm-out:hover { background: var(--hover); color: var(--ink); }
 .vm-dots { letter-spacing: 1px; }
 .vm-name { font: 600 13px var(--mono); }
-.vm-meta { margin: -6px 2px 0; color: var(--faint); font-size: var(--text-sm); }
+.vm-meta { margin: calc(var(--field-hint-gap) - var(--field-gap)) 2px 0; color: var(--faint); font-size: var(--text-sm); }
 .vm-updated { color: var(--idle); }
 .vm-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-8); min-height: 32px; }
 .vm-left { display: flex; align-items: center; }
@@ -12056,7 +12067,7 @@ textarea.textin.lesson-text-in { width: 100%; resize: none; line-height: 1.45; }
   .vault-search input { width: 100%; height: 36px; }
   .vault-new-btn { height: 36px; }
   .vault-row { min-height: 56px; padding: 12px 14px; }
-  .vm-dialog[data-mode="edit"] .vm-tr { grid-template-columns: 1fr; gap: var(--space-6); padding: 10px 14px; }
+  .vm-dialog[data-mode="edit"] .vm-tr { grid-template-columns: 1fr; gap: var(--field-label-gap); padding: 10px 14px; }
   .vm-right .sm { height: 38px; padding: 0 18px; }
 }
 @media (prefers-reduced-motion: reduce) { .secret-fold { transition: none; } }
@@ -12132,7 +12143,7 @@ details[open] > summary .secret-event-chev { transform: rotate(180deg); }
 .answer-trigger > svg { flex: none; color: var(--muted); }
 .answer-trigger-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .answer-trigger-value.is-empty { color: var(--faint); }
-.answer-say { margin: -2px 0 0; color: var(--muted); font-size: var(--text-sm); }
+.answer-say { margin: 0; color: var(--muted); font-size: var(--text-sm); }
 .answer-say.is-bad { color: var(--blocked); }
 .answer-line { width: 100%; box-sizing: border-box; }
 .textin.is-bad { border-color: var(--blocked); box-shadow: 0 0 0 3px color-mix(in srgb, var(--blocked) 18%, transparent); }
@@ -12177,7 +12188,7 @@ textarea.answer-long {
   width: 100%; min-height: 84px; max-height: 240px; box-sizing: border-box; resize: none; overflow-y: auto;
   font: inherit; font-size: var(--text-lg); line-height: 1.45;
 }
-.answer-count { margin-top: -2px; text-align: right; color: var(--faint); font-size: var(--text-xs); }
+.answer-count { margin-top: 0; text-align: right; color: var(--faint); font-size: var(--text-xs); }
 
 /* The picker: a popover under its field, or a sheet from the bottom on a phone. */
 .picker-layer { position: fixed; z-index: 70; background: var(--elevated); color: var(--ink); border: 1px solid var(--line); }
@@ -12353,7 +12364,7 @@ textarea.answer-long {
 .select-search-box {
   position: relative;
   flex-shrink: 0;
-  margin-top: var(--space-8);
+  margin-top: var(--field-label-gap);
 }
 .select-sheet.is-choice .select-search {
   width: 100%;
@@ -13423,7 +13434,7 @@ html[data-theme="light"] .input-link-sep { background: var(--line); }
 }
 .input-link-actions button:hover { background: var(--line); }
 .input-link-label { color: var(--muted); font-size: var(--text-xs); }
-.input-link-edit { display: grid; gap: var(--space-6); }
+.input-link-edit { display: grid; gap: var(--field-label-gap); }
 .input-link-field {
   height: 30px;
   box-sizing: border-box;
