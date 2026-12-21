@@ -125,6 +125,24 @@ pub fn write_lead_only_notify(on: bool) {
     let _ = fs::write(lead_only_notify_path(), if on { "on" } else { "off" });
 }
 
+pub fn push_skip_watching_path() -> PathBuf {
+    home_dir().join("push-skip-watching")
+}
+
+/// Web notifications to phones stay quiet while the Mac's Crew window is in
+/// front. On when unset, so an older install keeps today's behavior.
+pub fn push_skip_watching() -> bool {
+    match fs::read_to_string(push_skip_watching_path()) {
+        Ok(s) if s.trim() == "off" => false,
+        _ => true,
+    }
+}
+
+pub fn write_push_skip_watching(on: bool) {
+    let _ = fs::create_dir_all(home_dir());
+    let _ = fs::write(push_skip_watching_path(), if on { "on" } else { "off" });
+}
+
 pub fn suggest_path() -> PathBuf {
     home_dir().join("next-suggest")
 }
@@ -1441,6 +1459,21 @@ mod tests {
             assert_eq!(answer_hold().wait(), secs(10));
             fs::write(answer_hold_path(), "broken").unwrap();
             assert_eq!(answer_hold(), AnswerHold::default());
+        });
+    }
+
+    #[test]
+    fn push_skip_watching_defaults_on_and_only_off_disables_it() {
+        testing::with_home("push-skip-watching", || {
+            assert!(push_skip_watching());
+            write_push_skip_watching(false);
+            assert!(!push_skip_watching());
+            write_push_skip_watching(true);
+            assert!(push_skip_watching());
+            fs::write(push_skip_watching_path(), "off\n").unwrap();
+            assert!(!push_skip_watching());
+            fs::write(push_skip_watching_path(), "yes").unwrap();
+            assert!(push_skip_watching());
         });
     }
 

@@ -341,8 +341,8 @@ pub fn payload(n: &Notice, preview: bool) -> serde_json::Value {
 
 /// Whether a notice goes to phones at all: the Mac's switch is on, and the
 /// Mac's window is not the one in front (the user is looking at it).
-pub fn push_due(notifications_on: bool, window_active: bool) -> bool {
-    notifications_on && !window_active
+pub fn push_due(notifications_on: bool, window_active: bool, skip_watching: bool) -> bool {
+    notifications_on && !(window_active && skip_watching)
 }
 
 /// `text` cut to `PREVIEW_CHARS` characters on one line, code blocks dropped.
@@ -382,7 +382,11 @@ pub fn preview_text(text: &str) -> Option<String> {
 /// Mac's switch is off or its window is in front. In the background: a
 /// push service that is slow must not hold up the bot that raised it.
 pub fn fan_out(notice: Notice) {
-    if !push_due(crate::paths::notifications_enabled(), crate::paths::window_active()) {
+    if !push_due(
+        crate::paths::notifications_enabled(),
+        crate::paths::window_active(),
+        crate::paths::push_skip_watching(),
+    ) {
         return;
     }
     let targets = crate::web::push_targets();
@@ -561,9 +565,17 @@ mod tests {
 
     #[test]
     fn phones_hear_nothing_when_notifications_are_off_or_the_mac_window_is_in_front() {
-        assert!(push_due(true, false));
-        assert!(!push_due(false, false));
-        assert!(!push_due(true, true));
+        assert!(push_due(true, false, true));
+        assert!(!push_due(false, false, true));
+        assert!(!push_due(true, true, true));
+    }
+
+    #[test]
+    fn phones_hear_it_with_the_window_in_front_once_the_skip_is_off() {
+        assert!(push_due(true, true, false));
+        assert!(push_due(true, false, false));
+        // The Mac's own switch still decides first.
+        assert!(!push_due(false, true, false));
     }
 
     #[test]

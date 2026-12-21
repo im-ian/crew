@@ -1608,6 +1608,13 @@ pub(crate) fn set_lead_only_notify(enabled: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether phones are left quiet while the Mac's Crew window is in front.
+#[tauri::command]
+pub(crate) fn set_push_skip_watching(enabled: bool) -> Result<(), String> {
+    crate::paths::write_push_skip_watching(enabled);
+    Ok(())
+}
+
 /// What the daemon's alerts are set to. The daemon's files are the one value:
 /// a window and a paired phone both read it here and change it with the two
 /// commands above, so neither shows what the other overwrote.
@@ -1616,6 +1623,7 @@ pub(crate) fn set_lead_only_notify(enabled: bool) -> Result<(), String> {
 pub(crate) struct NotifyPrefs {
     pub enabled: bool,
     pub lead_only: bool,
+    pub push_skip_watching: bool,
 }
 
 #[tauri::command]
@@ -1623,6 +1631,7 @@ pub(crate) fn get_notify_prefs() -> NotifyPrefs {
     NotifyPrefs {
         enabled: crate::paths::notifications_enabled(),
         lead_only: crate::paths::lead_only_notify(),
+        push_skip_watching: crate::paths::push_skip_watching(),
     }
 }
 
@@ -2441,6 +2450,7 @@ pub fn run() -> anyhow::Result<()> {
             set_locale,
             set_notifications,
             set_lead_only_notify,
+            set_push_skip_watching,
             get_notify_prefs,
             set_answer_hold,
             get_answer_hold,
@@ -2631,7 +2641,11 @@ mod tests {
             // As the window reads it.
             set_lead_only_notify(true).unwrap();
             let json = serde_json::to_string(&get_notify_prefs()).unwrap();
-            assert_eq!(json, r#"{"enabled":true,"leadOnly":true}"#);
+            assert_eq!(json, r#"{"enabled":true,"leadOnly":true,"pushSkipWatching":true}"#);
+            set_push_skip_watching(false).unwrap();
+            assert!(!get_notify_prefs().push_skip_watching);
+            set_push_skip_watching(true).unwrap();
+            assert!(get_notify_prefs().push_skip_watching);
         });
     }
 

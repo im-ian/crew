@@ -164,10 +164,10 @@ describe("webInvoke", () => {
   });
 
   it("sends the alert switches to the daemon, which holds them, and reads them back", async () => {
-    const { fetch, calls } = fakeFetch(() => json(200, { enabled: false, leadOnly: true }));
+    const { fetch, calls } = fakeFetch(() => json(200, { enabled: false, leadOnly: true, pushSkipWatching: false }));
     await webInvoke("set_notifications", { enabled: false }, fetch);
     await webInvoke("set_lead_only_notify", { enabled: true }, fetch);
-    expect(await webInvoke("get_notify_prefs", {}, fetch)).toEqual({ enabled: false, leadOnly: true });
+    expect(await webInvoke("get_notify_prefs", {}, fetch)).toEqual({ enabled: false, leadOnly: true, pushSkipWatching: false });
     expect(calls.map((c) => c.url)).toEqual([
       "/api/invoke/set_notifications",
       "/api/invoke/set_lead_only_notify",

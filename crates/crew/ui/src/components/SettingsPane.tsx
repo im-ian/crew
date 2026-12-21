@@ -43,6 +43,7 @@ import {
 import { TypeMetric } from "./TypeMetric";
 import {
   changeLeadOnlyNotify,
+  changePushSkipWatching,
   changeNotify,
   getNotifyPrefs,
   refreshNotifyPrefs,
@@ -125,7 +126,7 @@ export function SettingsPane({
   const { locale, setLocale, userName, setUserName } = useLocale();
   const touch = useTouch();
   // The daemon's switches, read when this opens and written only when moved.
-  const { enabled: notify, leadOnly } = useSyncExternalStore(subscribeNotifyPrefs, getNotifyPrefs, getNotifyPrefs);
+  const { enabled: notify, leadOnly, pushSkipWatching } = useSyncExternalStore(subscribeNotifyPrefs, getNotifyPrefs, getNotifyPrefs);
   useEffect(() => {
     if (open) void refreshNotifyPrefs();
   }, [open]);
@@ -346,6 +347,15 @@ export function SettingsPane({
                 />
                 {/* The Mac's window has its own notifications; a browser adds its own. */}
                 {web ? <WebPushSettings active={open && section === "general"} /> : null}
+                <SettingSwitch
+                  id="settings-push-skip-watching"
+                  label={t("settings.pushSkipWatching")}
+                  checked={pushSkipWatching}
+                  disabled={!notify}
+                  title={pushSkipWatching ? t("common.on") : t("common.off")}
+                  onChange={(e) => void changePushSkipWatching(e.target.checked)}
+                  note={pushSkipWatching ? t("settings.pushSkipWatching.note.on") : t("settings.pushSkipWatching.note.off")}
+                />
                 <SettingRow
                   label={t("settings.noticeKeep")}
                   note={noticeKeep === "keep" ? t("settings.noticeKeep.note.keep") : t("settings.noticeKeep.note.auto")}

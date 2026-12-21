@@ -606,6 +606,10 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let enabled: bool = arg(&args, "enabled")?;
             ok(crate::desktop::set_lead_only_notify(enabled)?)
         }
+        "set_push_skip_watching" => {
+            let enabled: bool = arg(&args, "enabled")?;
+            ok(crate::desktop::set_push_skip_watching(enabled)?)
+        }
         "get_notify_prefs" => {
             ok(crate::desktop::get_notify_prefs())
         }
@@ -800,6 +804,7 @@ pub const NAMES: &[&str] = &[
     "mark_read",
     "set_notifications",
     "set_lead_only_notify",
+    "set_push_skip_watching",
     "get_notify_prefs",
     "set_answer_hold",
     "get_answer_hold",
