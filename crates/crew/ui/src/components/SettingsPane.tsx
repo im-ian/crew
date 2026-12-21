@@ -4,6 +4,7 @@ import type { AiChoice } from "../aiList";
 import { ANSWER_HOLD_SECS, useAnswerHold } from "../answerHoldPref";
 import { useNextSuggest } from "../nextSuggestPref";
 import { loadAiList, saveAiList } from "../aiListSync";
+import { pageVersion, readDaemonVersion, versionLines } from "../daemonVersion";
 import { useLocale, useT } from "../LocaleContext";
 import type { Locale } from "../i18n";
 import type { ChatWidth } from "../chatWidth";
@@ -240,6 +241,18 @@ export function SettingsPane({
   }
   // Stays on the last page while the app runs, like the window it came from.
   const [section, setSection] = useState<Section>("general");
+  const [daemonVersion, setDaemonVersion] = useState<string | null>(null);
+  useEffect(() => {
+    if (!open || !web || section !== "about") return;
+    let gone = false;
+    void readDaemonVersion().then((v) => {
+      if (!gone) setDaemonVersion(v);
+    });
+    return () => {
+      gone = true;
+    };
+  }, [open, web, section]);
+  const versions = versionLines(daemonVersion, pageVersion());
 
   const themes: { value: ThemePref; label: string }[] = [
     { value: "dark", label: t("settings.theme.dark") },
@@ -638,7 +651,26 @@ export function SettingsPane({
           ) : isWeb() ? (
             <div className="set-page">
               <SettingsGroup>
-                <SettingRow label={t("settings.update")} note={t("settings.update.web")}>
+                <SettingRow
+                  label={t("settings.update")}
+                  note={
+                    <>
+                      {versions.current ? (
+                        <>
+                          {t("settings.update.current", { version: versions.current })}
+                          <br />
+                        </>
+                      ) : null}
+                      {versions.stale ? (
+                        <>
+                          {t("settings.update.page", { version: versions.stale })}
+                          <br />
+                        </>
+                      ) : null}
+                      {t("settings.update.web")}
+                    </>
+                  }
+                >
                   {null}
                 </SettingRow>
               </SettingsGroup>

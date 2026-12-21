@@ -2031,6 +2031,10 @@ pub fn run_command(cmd: &str, args: Value) -> Option<Result<Value, String>> {
         // A phone is not the Mac's window: it neither has a dock nor stands
         // in front of the Mac.
         "set_dock_badge" | "set_escape_layer" | "set_window_active" => Some(Ok(Value::Null)),
+        // The Crew running on this Mac. The phone shows it, and one more line
+        // when the page it received is a different version. Not a window
+        // command, so it is not in the generated dispatch table.
+        "app_version" => Some(Ok(json!(env!("CARGO_PKG_VERSION")))),
         "set_locale" => {
             let locale = args["locale"].as_str().unwrap_or("ko");
             crate::paths::write_locale(locale);
@@ -2599,6 +2603,10 @@ mod tests {
                 Some(Ok(Value::Null))
             );
             assert!(run_command("no_such_command", json!({})).is_none());
+            assert_eq!(
+                run_command("app_version", json!({})).unwrap().unwrap(),
+                json!(env!("CARGO_PKG_VERSION"))
+            );
             let err = run_command("remove_template", json!({}))
                 .unwrap()
                 .unwrap_err();
