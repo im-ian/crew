@@ -183,6 +183,13 @@ pub fn candidates_for(bot: &AgentConfig) -> Vec<(Candidate, AgentConfig)> {
     out
 }
 
+/// Whether another AI on the list can take a turn of `bot` now.
+pub fn any_free(bot: &AgentConfig) -> bool {
+    candidates_for(bot)
+        .iter()
+        .any(|(c, fb)| limited(&slot_of(c, fb)).is_none())
+}
+
 /// The environment variable each CLI reads its API key from.
 fn key_var(program: &str) -> Option<&'static str> {
     match program {
@@ -814,6 +821,11 @@ fn eul(program: &str) -> &'static str {
     if ends_in_consonant(program) { "을" } else { "를" }
 }
 
+/// `이` or `가` after the name.
+fn i_ga(program: &str) -> &'static str {
+    if ends_in_consonant(program) { "이" } else { "가" }
+}
+
 /// `15:00` today, `11/14 09:00` on another day.
 fn clock(at: i64, now: i64) -> Option<String> {
     let t = crate::cron::local_at(at as libc::time_t).ok()?;
@@ -871,6 +883,41 @@ pub fn busy_note(locale: &str, from: &str, to: &str) -> String {
         format!("{a}'s server is busy, so {b} carries on.")
     } else {
         format!("{a} 서버가 붐벼서 {b}{} 사용해 이어 진행할게요.", eul(to))
+    }
+}
+
+/// The line above a reply that another AI wrote because the bot's own CLI did
+/// not start in time. Not a limit: nothing is set aside.
+pub fn not_started_note(locale: &str, from: &str, to: &str) -> String {
+    let (a, b) = (label(from), label(to));
+    if locale == "en" {
+        format!("{a} did not start, so {b} carries on.")
+    } else {
+        format!(
+            "{a}{} 시작되지 않아 {b}{} 사용해 이어 진행할게요.",
+            i_ga(from),
+            eul(to)
+        )
+    }
+}
+
+/// The line, in place of an answer, when the bot's own CLI did not start in
+/// `secs` and no other AI took the turn.
+pub fn start_failed_note(locale: &str, program: &str, secs: u64) -> String {
+    let a = label(program);
+    if locale == "en" {
+        format!(
+            "{a} did not start within {secs} seconds, so it did not get this message. \
+             It can take long to start while the computer is under heavy load. \
+             Please send the message again in a little while."
+        )
+    } else {
+        format!(
+            "{a}{} {secs}초 안에 시작되지 않아 메시지를 전달하지 못했어요. \
+             컴퓨터에 부하가 많으면 시작이 오래 걸릴 수 있어요. \
+             잠시 뒤에 메시지를 다시 보내 주세요.",
+            i_ga(program)
+        )
     }
 }
 
@@ -964,8 +1011,8 @@ pub fn clear_told(agent: &str) {
 /// answered for it.
 pub fn with_missed(missed: &str, prompt: &str) -> String {
     format!(
-        "[crew] Your CLI was out of its usage limit for a while, and another AI answered \
-         these messages for you. Your session has not seen them. Read them for context \
+        "[crew] Your CLI could not take these messages for a while, and another AI answered \
+         them for you. Your session has not seen them. Read them for context \
          only; do not answer them. Answer the message after them.\n<chat>\n{missed}\n</chat>\n\n{prompt}"
     )
 }
@@ -1096,6 +1143,25 @@ mod tests {
             assert!(!is_overload_error(text), "{text}");
             assert!(is_limit_error(text), "{text}");
         }
+    }
+
+    #[test]
+    fn the_not_started_note_names_both_ais_and_no_limit() {
+        assert_eq!(not_started_note("ko", "grok", "claude"), "Grok이 시작되지 않아 Claude를 사용해 이어 진행할게요.");
+        assert_eq!(not_started_note("ko", "agy", "grok"), "Antigravity가 시작되지 않아 Grok을 사용해 이어 진행할게요.");
+        assert_eq!(not_started_note("en", "grok", "claude"), "Grok did not start, so Claude carries on.");
+    }
+
+    #[test]
+    fn the_start_failed_note_says_why() {
+        assert_eq!(
+            start_failed_note("ko", "grok", 180),
+            "Grok이 180초 안에 시작되지 않아 메시지를 전달하지 못했어요. 컴퓨터에 부하가 많으면 시작이 오래 걸릴 수 있어요. 잠시 뒤에 메시지를 다시 보내 주세요."
+        );
+        assert_eq!(
+            start_failed_note("en", "codex", 180),
+            "Codex did not start within 180 seconds, so it did not get this message. It can take long to start while the computer is under heavy load. Please send the message again in a little while."
+        );
     }
 
     #[test]
