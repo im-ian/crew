@@ -176,6 +176,115 @@ describe("SelectSheet with several picks", () => {
   });
 });
 
+describe("SelectSheet for a question card", () => {
+  const OPTIONS = [
+    { value: "a", label: "공통 스켈레톤 variant", badge: "A", desc: "화면마다 같은 모양으로 로딩을 보여 줍니다.", recommended: true },
+    { value: "b", label: "0/[] 깜빡임 제거", badge: "B", desc: "빈 값이 잠깐 보였다가 바뀌는 깜빡임을 없앱니다." },
+    { value: "c", label: "홈 레이아웃 스켈레톤", badge: "C" },
+  ];
+  function type(text: string) {
+    const input = document.querySelector<HTMLInputElement>("input.select-search");
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, text);
+      input?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+  function sheet(extra: Partial<Parameters<typeof SelectSheet>[0]> = {}) {
+    mount(
+      <SelectSheet
+        open
+        choice
+        multi
+        title="어느 단계까지?"
+        value=""
+        picked={[]}
+        options={OPTIONS}
+        onChange={() => {}}
+        onClose={() => {}}
+        {...extra}
+      />,
+    );
+  }
+
+  it("always has the search, even for three rows, under one line on what may be picked", () => {
+    sheet();
+    expect(document.querySelector(".select-lede")?.textContent).toBe("여러 개 고를 수 있어요 · 선택지 3개");
+    expect(document.querySelector("input.select-search")).not.toBeNull();
+    // The search sits outside the list, so it stays on top while the rows scroll.
+    expect(document.querySelector(".select-list input")).toBeNull();
+  });
+
+  it("marks what matched in names and descriptions and counts the matches", () => {
+    sheet();
+    type("스켈");
+    expect([...document.querySelectorAll(".select-name")].map((x) => x.textContent)).toEqual([
+      "공통 스켈레톤 variant 추천",
+      "홈 레이아웃 스켈레톤",
+    ]);
+    expect([...document.querySelectorAll(".select-hit")].map((m) => m.textContent)).toEqual(["스켈", "스켈"]);
+    expect(document.querySelector(".select-matches")?.textContent).toBe("‘스켈’과 맞는 선택지 2개");
+    type("VARIANT");
+    expect(document.querySelector(".select-hit")?.textContent).toBe("variant");
+    type("깜빡임");
+    expect([...document.querySelectorAll(".select-desc .select-hit")].map((m) => m.textContent)).toEqual(["깜빡임"]);
+  });
+
+  it("says nothing matched, and 검색 지우기 brings the rows back", () => {
+    sheet();
+    type("결제");
+    expect(document.querySelectorAll(".select-row")).toHaveLength(0);
+    expect(document.querySelector(".select-matches")).toBeNull();
+    expect(document.querySelector(".select-empty-title")?.textContent).toBe("‘결제’와 맞는 선택지가 없어요.");
+    click([...document.querySelectorAll(".select-empty button")].find((b) => b.textContent === "검색 지우기") ?? null);
+    expect(document.querySelectorAll(".select-row")).toHaveLength(3);
+    expect(document.querySelector<HTMLInputElement>("input.select-search")?.value).toBe("");
+  });
+
+  it("clears the search with the field's own ×", () => {
+    sheet();
+    expect(document.querySelector(".select-search-clear")).toBeNull();
+    type("홈");
+    expect(document.querySelectorAll(".select-row")).toHaveLength(1);
+    click(document.querySelector(".select-search-clear"));
+    expect(document.querySelectorAll(".select-row")).toHaveLength(3);
+  });
+
+  it("walks from the search through the rows with ↓ and ↑", () => {
+    sheet();
+    const input = document.querySelector<HTMLInputElement>("input.select-search");
+    const rows = [...document.querySelectorAll<HTMLButtonElement>(".select-row")];
+    const press = (k: string) =>
+      act(() => {
+        (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+      });
+    input?.focus();
+    press("ArrowDown");
+    expect(document.activeElement).toBe(rows[0]);
+    press("ArrowDown");
+    press("ArrowDown");
+    expect(document.activeElement).toBe(rows[2]);
+    press("ArrowDown");
+    expect(document.activeElement).toBe(rows[2]);
+    press("ArrowUp");
+    press("ArrowUp");
+    press("ArrowUp");
+    expect(document.activeElement).toBe(input);
+  });
+
+  it("marks a pick with a blue badge row, a box for several and a circle for one", () => {
+    sheet({ picked: ["b"] });
+    const rows = [...document.querySelectorAll<HTMLElement>(".select-row")];
+    expect(rows.map((r) => r.classList.contains("on"))).toEqual([false, true, false]);
+    expect(rows[1].querySelector(".select-box svg")).not.toBeNull();
+    expect(rows[0].querySelector(".select-box svg")).toBeNull();
+    act(() => root?.render(
+      <SelectSheet open choice title="t" value="c" options={OPTIONS} onChange={() => {}} onClose={() => {}} />,
+    ));
+    expect(document.querySelectorAll(".select-radio")).toHaveLength(3);
+    expect(document.querySelector(".select-row.on .select-badge")?.textContent).toBe("C");
+  });
+});
+
 describe("Seg on a phone", () => {
   const four = ["a", "b", "c", "d"].map((v) => ({ value: v, label: v.toUpperCase() }));
 
