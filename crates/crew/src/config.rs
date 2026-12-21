@@ -1725,11 +1725,31 @@ const MEMORY_HEADING: &str = "# Your memory";
 
 /// What the user set in Settings › Display as their name, as a line of the
 /// instructions. Empty when unset, so the instructions stay as they were.
+/// The line only carries the form to use, and says to use it rarely, so a
+/// bot does not open with the bare name. A Korean name or a Korean locale
+/// is given 님 here; the line itself is never told to decide.
 pub fn user_name_line(name: Option<&str>) -> String {
-    match name {
-        Some(name) => format!("The human user goes by {name}. You may call them that.\n"),
-        None => String::new(),
+    let Some(name) = name else {
+        return String::new();
+    };
+    let form = address_form(name, &crate::paths::locale());
+    format!("Address the user rarely, as \"{form}\".\n")
+}
+
+/// `name`, or `name 님` when the name is Korean or the locale is.
+fn address_form(name: &str, locale: &str) -> String {
+    if locale == "ko" || name.chars().any(is_hangul) {
+        format!("{name} 님")
+    } else {
+        name.to_string()
     }
+}
+
+fn is_hangul(c: char) -> bool {
+    matches!(
+        c,
+        '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}' | '\u{AC00}'..='\u{D7A3}'
+    )
 }
 
 /// The other bots as `id — name`, in id order, or `(none)` when this bot is
@@ -4864,13 +4884,35 @@ mod tests {
             let note = shared_memory_note(&alpha, &roster, "", None);
             assert!(!rules.contains("goes by"));
             assert!(!note.contains("goes by"));
+            assert!(!rules.contains("Address the user rarely"));
 
             crate::paths::write_user_name("민수");
-            let line = "The human user goes by 민수. You may call them that.\n";
+            // Locale defaults to Korean, so the form already has 님. The line
+            // stays shorter than the old one no matter how long the name is.
+            let line = "Address the user rarely, as \"민수 님\".\n";
+            let old = "The human user goes by 민수. You may call them that.\n";
+            assert!(line.chars().count() < old.chars().count());
+            assert_eq!(line.chars().count(), old.chars().count() - 15);
             assert_eq!(team_rules(&alpha, &roster).matches(line).count(), 1);
             let named = shared_memory_note(&alpha, &roster, "", None);
             assert!(named.contains(&format!("Do not answer this note.\n{line}You are `alpha`")));
             assert_ne!(named, note, "a new name makes the note new, so it is sent again");
+
+            crate::paths::write_locale("en");
+            crate::paths::write_user_name("Sam");
+            let line = "Address the user rarely, as \"Sam\".\n";
+            let old = "The human user goes by Sam. You may call them that.\n";
+            assert_eq!(line.chars().count(), old.chars().count() - 17);
+            assert_eq!(team_rules(&alpha, &roster).matches(line).count(), 1);
+            // A Korean name keeps 님 even when the locale is English.
+            crate::paths::write_user_name("민수");
+            let line = "Address the user rarely, as \"민수 님\".\n";
+            assert_eq!(team_rules(&alpha, &roster).matches(line).count(), 1);
+            // A Latin name in a Korean locale is still addressed with 님.
+            crate::paths::write_locale("ko");
+            crate::paths::write_user_name("Sam");
+            let line = "Address the user rarely, as \"Sam 님\".\n";
+            assert_eq!(team_rules(&alpha, &roster).matches(line).count(), 1);
 
             crate::paths::write_user_name("");
             assert_eq!(team_rules(&alpha, &roster), rules);
