@@ -4891,6 +4891,9 @@ function visibleMessages(
     // close still waits in the bot's line it stays there too, to change or
     // take back.
     if (notes.rows.has(m.id) && !m.queued) return false;
+    // A card's answer waiting in the bot's line shows on the card ("waiting",
+    // with Edit), not as a bubble of the user's. Once sent it is AnswerLine.
+    if (m.answer && m.queued && m.role === "user") return false;
     if (m.kind === "tool") return showTools;
     // An older chat's "compacted" line. A compact now shows only while it runs.
     if (m.kind === "compact") return false;
