@@ -1091,11 +1091,17 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         listener.set_nonblocking(true).unwrap();
+        // The server stays up until git is done, not for a set time: the git
+        // commands that set the repository up took over 20 seconds on a
+        // busy Windows runner, and a server that had already stopped turned
+        // git's request away (#780). Git waits for each answer, so once it
+        // has returned every request it made was served.
+        let git_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = git_done.clone();
         let server = std::thread::spawn(move || {
             let mut auth = Vec::new();
-            let deadline = Instant::now() + Duration::from_secs(20);
             let mut served = 0;
-            while served < 2 && Instant::now() < deadline {
+            while served < 2 && !stop.load(std::sync::atomic::Ordering::SeqCst) {
                 let Ok((mut s, _)) = listener.accept() else {
                     std::thread::sleep(Duration::from_millis(20));
                     continue;
@@ -1134,7 +1140,9 @@ mod tests {
         assert!(err.contains("credential.helper") && err.contains(".proxy"), "{err}");
         git(&["config", "--unset", "credential.helper"]);
         git(&["config", "--unset", "http.http://127.0.0.1/.proxy"]);
-        let ran = run_git(&plan, &dir, &["127.0.0.1".to_string()], "daeho", "git-pass-value", Duration::from_secs(60)).unwrap();
+        let ran = run_git(&plan, &dir, &["127.0.0.1".to_string()], "daeho", "git-pass-value", Duration::from_secs(60));
+        git_done.store(true, std::sync::atomic::Ordering::SeqCst);
+        let ran = ran.unwrap();
         let auth = server.join().unwrap();
         use base64::Engine;
         let expected = format!("Basic {}", base64::engine::general_purpose::STANDARD.encode("daeho:git-pass-value"));
