@@ -21269,6 +21269,15 @@ done
             let (starts, stdin) = fake_acp(&bot, "grok", &["--always-approve"]);
             let home = paths::home_dir();
             let gemini = write_fake_cli(&home, "gemini", "echo 'answered by gemini'\n");
+            wait_idle(&bot);
+            send_agent(&bot, "first").unwrap();
+            eventually(Duration::from_secs(10), "no first answer", || {
+                assistant_texts(&bot).len() == 1
+            });
+            wait_idle(&bot);
+
+            // Only the slow turn has another AI to go to: on a loaded machine the
+            // stand-in itself can take longer than the first wait.
             crate::fallback::save(&[crate::fallback::Candidate {
                 cli: "gemini".into(),
                 model: String::new(),
@@ -21277,13 +21286,6 @@ done
                 key: String::new(),
             }])
             .unwrap();
-            wait_idle(&bot);
-            send_agent(&bot, "first").unwrap();
-            eventually(Duration::from_secs(10), "no first answer", || {
-                assistant_texts(&bot).len() == 1
-            });
-            wait_idle(&bot);
-
             // Another model starts another process, and that one is slow.
             fs::write(home.join("slow-start"), "").unwrap();
             configs().lock().unwrap().get_mut(&bot).unwrap().model = Some("other-model".into());
@@ -21303,6 +21305,7 @@ done
             });
 
             fs::remove_file(home.join("slow-start")).unwrap();
+            crate::fallback::save(&[]).unwrap();
             send_agent(&bot, "third").unwrap();
             eventually(Duration::from_secs(10), "grok did not come back", || {
                 assistant_texts(&bot).len() == 3
