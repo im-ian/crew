@@ -222,16 +222,52 @@ const STOP_WAIT: Duration = if cfg!(test) {
 /// The stderr kept for a turn that fails.
 const STDERR_KEEP: usize = 16 * 1024;
 
-/// How long an ACP process has to start and open its session. grok answers
-/// in under a second, and loads a long session in a few.
-const SETUP_WAIT: Duration = if cfg!(test) {
+/// How long a process has to start and open its session before the turn goes
+/// to another AI, when one is free to take it. grok answers in under a second,
+/// and loads a long session in a few.
+const START_WAIT: Duration = if cfg!(test) {
     Duration::from_secs(3)
 } else {
     Duration::from_secs(60)
 };
 
+/// How long it has in all when no other AI can take the turn. A loaded Mac has
+/// taken grok 80 s to start, and one killed and started again waits in the
+/// same line from its end, so the first one is left to go on.
+const START_WAIT_ALONE: Duration = if cfg!(test) {
+    Duration::from_secs(9)
+} else {
+    Duration::from_secs(180)
+};
+
+/// The wait for a process to start and open its session, shared by every
+/// request of the setup.
+struct StartWait<'a> {
+    since: Instant,
+    /// Whether another AI can take the turn. Asked once, at `START_WAIT`.
+    can_move: &'a dyn Fn() -> bool,
+    asked: std::cell::Cell<bool>,
+}
+
+impl<'a> StartWait<'a> {
+    fn new(can_move: &'a dyn Fn() -> bool) -> Self {
+        Self { since: Instant::now(), can_move, asked: std::cell::Cell::new(false) }
+    }
+
+    /// The limit it reached, once it is over.
+    fn over(&self) -> Option<Duration> {
+        let waited = self.since.elapsed();
+        if waited >= START_WAIT_ALONE {
+            return Some(START_WAIT_ALONE);
+        }
+        (waited >= START_WAIT && !self.asked.replace(true) && (self.can_move)()).then_some(START_WAIT)
+    }
+}
+
 /// One prompted turn on the live process. A process kept from an earlier
-/// turn that died before it read the prompt is started again, once.
+/// turn that died before it read the prompt is started again, once. One that
+/// does not start in time ends the turn as `not_started`, sooner when
+/// `can_move` says another AI can take it.
 pub(super) fn run_turn(
     session: &Arc<HeadlessSession>,
     launch: &Launch,
@@ -239,6 +275,7 @@ pub(super) fn run_turn(
     generation: u64,
     turn: &mut u64,
     key: Option<&(String, zeroize::Zeroizing<String>)>,
+    can_move: &dyn Fn() -> bool,
 ) -> anyhow::Result<TurnOutcome> {
     if launch.argv.is_empty() {
         anyhow::bail!("empty command");
@@ -251,15 +288,16 @@ pub(super) fn run_turn(
         let reused = claimed.reused;
         if !reused {
             let cwd = &launch.started.cwd;
+            let wait = StartWait::new(can_move);
             let opened = match launch.proto {
                 Proto::Acp(cli) => launch
                     .acp
                     .as_ref()
-                    .map(|setup| open_session(session, &claimed, cli, setup, cwd, &rx, generation)),
+                    .map(|setup| open_session(session, &claimed, cli, setup, cwd, &rx, generation, &wait)),
                 Proto::Codex => launch
                     .codex
                     .as_ref()
-                    .map(|setup| open_codex(session, &claimed, setup, cwd, &rx, generation)),
+                    .map(|setup| open_codex(session, &claimed, setup, cwd, &rx, generation, &wait)),
                 Proto::Claude => None,
             };
             if let Some(opened) = opened {
@@ -279,6 +317,30 @@ pub(super) fn run_turn(
                             got_text: false,
                             error: Some(why),
                             crew_line: false,
+                            not_started: false,
+                            compacted: false,
+                            compact_at: None,
+                            watched: Vec::new(),
+                            subagents: false,
+                        });
+                    }
+                    // Killed before the turn goes anywhere else: the prompt was
+                    // never written to it, so it cannot answer the turn later.
+                    Err(Setup::Slow { method, waited }) => {
+                        close_serial(session, claimed.serial);
+                        let secs = waited.as_secs();
+                        let cli = launch.proto.name();
+                        eprintln!("[crew] {}: {cli} did not answer {method} in {secs} s", session.id);
+                        return Ok(TurnOutcome {
+                            session_id: None,
+                            got_text: false,
+                            error: Some(crate::fallback::start_failed_note(
+                                &crate::paths::locale(),
+                                cli,
+                                secs,
+                            )),
+                            crew_line: true,
+                            not_started: true,
                             compacted: false,
                             compact_at: None,
                             watched: Vec::new(),
@@ -569,6 +631,8 @@ enum Setup {
     /// The turn was stopped while the process started.
     Stale,
     Failed(String),
+    /// It did not answer this request in time. Nothing says it is broken.
+    Slow { method: String, waited: Duration },
 }
 
 /// Start the ACP conversation and open the turn's session on it: load the
@@ -583,11 +647,11 @@ fn open_session(
     cwd: &Path,
     rx: &Receiver<LiveLine>,
     generation: u64,
+    wait: &StartWait,
 ) -> Result<(), Setup> {
     let name = Proto::Acp(cli).name();
-    let deadline = Instant::now() + SETUP_WAIT;
     let ask = |method: &str, params: Value| -> Result<Value, Setup> {
-        acp_request(session, claimed, rx, generation, deadline, method, params)
+        acp_request(session, claimed, rx, generation, wait, method, params)
     };
     let init = ask(
         "initialize",
@@ -694,10 +758,10 @@ fn open_codex(
     cwd: &Path,
     rx: &Receiver<LiveLine>,
     generation: u64,
+    wait: &StartWait,
 ) -> Result<(), Setup> {
-    let deadline = Instant::now() + SETUP_WAIT;
     let ask = |method: &str, params: Value| -> Result<Value, Setup> {
-        acp_request(session, claimed, rx, generation, deadline, method, params)
+        acp_request(session, claimed, rx, generation, wait, method, params)
     };
     let init = ask(
         "initialize",
@@ -775,7 +839,7 @@ fn acp_request(
     claimed: &Claimed,
     rx: &Receiver<LiveLine>,
     generation: u64,
-    deadline: Instant,
+    wait: &StartWait,
     method: &str,
     params: Value,
 ) -> Result<Value, Setup> {
@@ -794,15 +858,10 @@ fn acp_request(
         if is_stale(session, generation) {
             return Err(Setup::Stale);
         }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err(Setup::Failed(format!(
-                "{} did not answer {method} in {} s",
-                program_of(claimed, session),
-                SETUP_WAIT.as_secs()
-            )));
+        if let Some(waited) = wait.over() {
+            return Err(Setup::Slow { method: method.to_string(), waited });
         }
-        match rx.recv_timeout(left.min(Duration::from_millis(100))) {
+        match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(LiveLine::Line(line)) => {
                 let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
                     continue;
@@ -819,19 +878,6 @@ fn acp_request(
             Err(RecvTimeoutError::Disconnected) => return Err(Setup::Stale),
         }
     }
-}
-
-/// The CLI's name, for a setup that never answered.
-fn program_of(claimed: &Claimed, session: &HeadlessSession) -> &'static str {
-    session
-        .inner
-        .lock()
-        .ok()
-        .and_then(|inner| {
-            let live = inner.live.as_ref()?;
-            (live.serial == claimed.serial).then_some(live.proto.name())
-        })
-        .unwrap_or("The CLI")
 }
 
 /// What a JSON-RPC error answer says.
@@ -1197,6 +1243,7 @@ fn read_turn(
         got_text: state.got_text,
         error,
         crew_line: false,
+        not_started: false,
         compacted: state.compacted,
         compact_at: state.compact_at,
         watched: Vec::new(),

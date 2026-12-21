@@ -1193,6 +1193,7 @@ fn run_turn(
             got_text: false,
             error: Some(note),
             crew_line: true,
+            not_started: false,
             compacted: false,
             compact_at: None,
             watched: Vec::new(),
@@ -1350,7 +1351,8 @@ fn run_turn(
         .flatten();
     let live_cli = launch.is_some();
     let result = if let Some(launch) = launch.as_ref() {
-        live::run_turn(&session, launch, &prompt, generation, &mut turn, own_key.as_ref())
+        let can_move = || !own_only && crate::fallback::any_free(&cfg);
+        live::run_turn(&session, launch, &prompt, generation, &mut turn, own_key.as_ref(), &can_move)
     } else {
         // A bot that moved off a CLI kept up between turns leaves no process.
         live::close(&session);
@@ -1366,6 +1368,42 @@ fn run_turn(
 
     if is_stale(&session, generation) {
         crate::transcript::end_turn_gen(&session.id, Some(turn));
+        return;
+    }
+
+    // Its CLI did not start, so it never got the message: the turn runs on the
+    // next AI, or fails here. The bot's session is left as it was, and Crew's
+    // own line is not read for a limit or a login below.
+    if matches!(&result, Ok(o) if o.not_started) {
+        let fell = (!own_only)
+            .then(|| {
+                run_on_fallback(
+                    &session,
+                    &cfg,
+                    &roster,
+                    &original_prompt,
+                    generation,
+                    &skip_rows,
+                    &mut turn,
+                    &cwd,
+                    place.isolated.as_ref(),
+                    Why::NotStarted,
+                    false,
+                )
+            })
+            .flatten();
+        // A session made for this turn was never opened.
+        if created_id.is_some() {
+            if let Ok(mut inner) = session.inner.lock() {
+                inner.session_id = None;
+            }
+        }
+        if is_stale(&session, generation) {
+            crate::transcript::end_turn_gen(&session.id, Some(turn));
+            return;
+        }
+        let (failed, hold) = show_result(&session, fell.map_or(result, say_balance));
+        close_turn(&session, generation, turn, failed, hold);
         return;
     }
 
@@ -1923,6 +1961,7 @@ fn none_free(session_id: Option<String>) -> TurnOutcome {
         got_text: false,
         error: Some(crate::fallback::none_free_note(&crate::paths::locale()).to_string()),
         crew_line: true,
+        not_started: false,
         compacted: false,
         compact_at: None,
         watched: Vec::new(),
@@ -1930,8 +1969,8 @@ fn none_free(session_id: Option<String>) -> TurnOutcome {
     }
 }
 
-/// Why a turn runs on another AI: the bot's own CLI is out of its limit, or
-/// signed out.
+/// Why a turn runs on another AI: the bot's own CLI is out of its limit,
+/// signed out, or did not start.
 #[derive(Clone, Copy)]
 enum Why {
     Limit(crate::fallback::Limit),
@@ -1940,6 +1979,9 @@ enum Why {
     LoggedOut,
     /// The API key it ran on was refused.
     KeyRefused,
+    /// Its CLI did not start in time. Nothing is set aside: it may start fine
+    /// on the next turn.
+    NotStarted,
 }
 
 /// Runs the turn on the AIs after the bot's own, in the list's order, until
@@ -1986,6 +2028,7 @@ fn run_on_fallback(
             Why::LoggedOut => crate::fallback::logged_out_note(&locale, &from, &program),
             Why::Busy => crate::fallback::busy_note(&locale, &from, &program),
             Why::KeyRefused => crate::fallback::key_refused_note(&locale, &from, &program),
+            Why::NotStarted => crate::fallback::not_started_note(&locale, &from, &program),
         };
         let news = before.as_deref() != Some(&crate::fallback::moved(&own, &program));
         let row = news.then(|| crate::transcript::push_system(&session.id, "crew", &note, None));
@@ -2311,6 +2354,9 @@ struct TurnOutcome {
     error: Option<String>,
     /// The error is Crew's own line, shown as one rather than as the answer.
     crew_line: bool,
+    /// The CLI did not start in time. It was never given the prompt, so the
+    /// turn can run elsewhere without running twice.
+    not_started: bool,
     /// The CLI compacted the session during this turn.
     compacted: bool,
     /// When that compact finished, in ms, if the CLI said so.
@@ -2614,6 +2660,7 @@ fn spawn_and_stream(
         got_text: state.got_text,
         error,
         crew_line: false,
+        not_started: false,
         compacted: state.compacted,
         compact_at: state.compact_at,
         watched,

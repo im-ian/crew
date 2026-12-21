@@ -1179,9 +1179,7 @@ fn waits_for_login(id: &str) -> bool {
     if cfg.uses_pty() || cfg.key_name().is_some() || !crate::login::needed(&cfg.binary_name()) {
         return false;
     }
-    !crate::fallback::candidates_for(&cfg)
-        .iter()
-        .any(|(c, fb)| crate::fallback::limited(&crate::fallback::slot_of(c, fb)).is_none())
+    !crate::fallback::any_free(&cfg)
 }
 
 /// The turn failed for its CLI's sign-in. Its prompt goes back to the front,
@@ -21066,7 +21064,8 @@ while IFS= read -r line; do handle "$line"; done"#,
     /// starts a CI watch, answers, and once the watch ends a moment later says
     /// so in a reply of its own. With `stray` it says a word after the answer.
     /// With `spawn` a subagent answers for it. With
-    /// `load-fails` in the home, the next load finds no session.
+    /// `load-fails` in the home, the next load finds no session. While
+    /// `slow-start` is in the home it does not answer `initialize`.
     fn fake_acp(id: &str, cli: &str, args: &[&str]) -> (PathBuf, PathBuf) {
         paths::write_notifications_enabled(false);
         let home = paths::home_dir();
@@ -21081,7 +21080,9 @@ while IFS= read -r line; do
   printf '%s\n' "$line" >> '{STDIN}'
   id=$(printf '%s' "$line" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p')
   case "$line" in
-  *'"method":"initialize"'*) answer "$id" '{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}' ;;
+  *'"method":"initialize"'*)
+    i=0; while [ -e '{SLOW}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done
+    answer "$id" '{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}' ;;
   *'"method":"session/new"'*) sid="s-$$"; answer "$id" "{\"sessionId\":\"$sid\"}" ;;
   *'"method":"session/set_'*) answer "$id" '{}' ;;
   *'"method":"session/load"'*)
@@ -21149,6 +21150,7 @@ done
         .replace("{STARTS}", &starts.display().to_string())
         .replace("{STDIN}", &stdin.display().to_string())
         .replace("{FAILS}", &home.join("load-fails").display().to_string())
+        .replace("{SLOW}", &home.join("slow-start").display().to_string())
         .replace("{WATCH}", &watch_until_ended());
         let bin = write_fake_cli(&home, cli, &script);
         let mut cmd = vec![bin.display().to_string()];
@@ -21254,6 +21256,170 @@ done
             eventually(Duration::from_secs(5), "removal left grok up", || {
                 !pid_alive(&pid)
             });
+        });
+    }
+
+    /// grok does not start in time and another AI is free: the turn runs there
+    /// once, the slow process is gone, and grok is not set aside. Once grok
+    /// starts again it goes on in its own session and reads what it missed.
+    #[test]
+    fn a_grok_that_does_not_start_hands_the_turn_over() {
+        paths::testing::with_home("acp-slow", || {
+            let bot = test_id("acpslow");
+            let (starts, stdin) = fake_acp(&bot, "grok", &["--always-approve"]);
+            let home = paths::home_dir();
+            let gemini = write_fake_cli(&home, "gemini", "echo 'answered by gemini'\n");
+            wait_idle(&bot);
+            send_agent(&bot, "first").unwrap();
+            eventually(Duration::from_secs(10), "no first answer", || {
+                assistant_texts(&bot).len() == 1
+            });
+            wait_idle(&bot);
+
+            // Only the slow turn has another AI to go to: on a loaded machine the
+            // stand-in itself can take longer than the first wait.
+            crate::fallback::save(&[crate::fallback::Candidate {
+                cli: "gemini".into(),
+                model: String::new(),
+                effort: String::new(),
+                cmd: gemini.display().to_string(),
+                key: String::new(),
+            }])
+            .unwrap();
+            // Another model starts another process, and that one is slow.
+            fs::write(home.join("slow-start"), "").unwrap();
+            configs().lock().unwrap().get_mut(&bot).unwrap().model = Some("other-model".into());
+            send_agent(&bot, "second").unwrap();
+            eventually(Duration::from_secs(20), "the turn was not handed over", || {
+                told(&bot, "answered by gemini")
+            });
+            wait_idle(&bot);
+            let note = crate::fallback::not_started_note(&paths::locale(), "grok", "gemini");
+            assert_eq!(crew_lines(&bot), [note]);
+            assert!(crate::fallback::limited("grok").is_none(), "grok was set aside");
+            assert!(!list_agents().into_iter().find(|a| a.id == bot).unwrap().failed);
+            let pids = started_pids(&starts);
+            assert_eq!(pids.len(), 2, "{pids:?}");
+            eventually(Duration::from_secs(5), "the slow grok was left up", || {
+                !pid_alive(&pids[1])
+            });
+
+            fs::remove_file(home.join("slow-start")).unwrap();
+            crate::fallback::save(&[]).unwrap();
+            send_agent(&bot, "third").unwrap();
+            eventually(Duration::from_secs(10), "grok did not come back", || {
+                assistant_texts(&bot).len() == 3
+            });
+            wait_idle(&bot);
+            let prompts = acp_requests(&stdin, "session/prompt");
+            assert_eq!(prompts.len(), 2, "the handed-over turn also reached grok");
+            let back = prompt_text(&prompts[1]);
+            assert!(back.contains("second"), "{back}");
+            assert!(back.contains("answered by gemini"), "{back}");
+            assert!(back.ends_with("third"), "{back}");
+            let loads = acp_requests(&stdin, "session/load");
+            assert_eq!(
+                loads.last().unwrap().pointer("/params/sessionId").unwrap(),
+                &format!("s-{}", pids[0])
+            );
+            assert!(crate::fallback::since(&bot).is_none(), "the missed turn was kept");
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// With no other AI to take the turn, the slow process is left to start
+    /// and answers the turn itself.
+    #[test]
+    fn a_slow_grok_is_waited_for_when_no_other_ai_is_free() {
+        paths::testing::with_home("acp-slowalone", || {
+            let bot = test_id("acpslowalone");
+            let (starts, _) = fake_acp(&bot, "grok", &["--always-approve"]);
+            let slow = paths::home_dir().join("slow-start");
+            fs::write(&slow, "").unwrap();
+            wait_idle(&bot);
+            send_agent(&bot, "go").unwrap();
+            // Past the first wait, well before the end of the second.
+            std::thread::sleep(Duration::from_millis(4500));
+            assert!(agent_busy(&bot).unwrap(), "the turn was given up early");
+            fs::remove_file(&slow).unwrap();
+            eventually(Duration::from_secs(10), "no answer", || {
+                assistant_texts(&bot).len() == 1
+            });
+            wait_idle(&bot);
+            let pid = started_pids(&starts)[0].clone();
+            assert_eq!(assistant_texts(&bot), [format!("answer 1 from {pid}")]);
+            assert_eq!(started_pids(&starts), [pid], "grok was started again");
+            assert!(crew_lines(&bot).is_empty());
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// It never starts: the turn fails on a line that says so, and the next
+    /// one starts a new process on a new session.
+    #[test]
+    fn a_grok_that_never_starts_fails_with_the_reason() {
+        paths::testing::with_home("acp-never", || {
+            let bot = test_id("acpnever");
+            let (starts, stdin) = fake_acp(&bot, "grok", &["--always-approve"]);
+            let slow = paths::home_dir().join("slow-start");
+            fs::write(&slow, "").unwrap();
+            wait_idle(&bot);
+            send_agent(&bot, "go").unwrap();
+            eventually(Duration::from_secs(25), "the wait never ended", || {
+                !crew_lines(&bot).is_empty()
+            });
+            wait_idle(&bot);
+            assert_eq!(
+                crew_lines(&bot),
+                [crate::fallback::start_failed_note(&paths::locale(), "grok", 9)]
+            );
+            assert!(assistant_texts(&bot).is_empty());
+            assert!(list_agents().into_iter().find(|a| a.id == bot).unwrap().failed);
+            let pid = started_pids(&starts)[0].clone();
+            eventually(Duration::from_secs(5), "the slow grok was left up", || {
+                !pid_alive(&pid)
+            });
+            fs::remove_file(&slow).unwrap();
+            send_agent(&bot, "again").unwrap();
+            eventually(Duration::from_secs(10), "no answer", || {
+                assistant_texts(&bot).len() == 1
+            });
+            assert!(acp_requests(&stdin, "session/load").is_empty());
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// A stop while the CLI is still starting ends the turn at once, and the
+    /// process with it.
+    #[test]
+    fn a_stop_ends_the_wait_for_a_slow_grok() {
+        paths::testing::with_home("acp-slowstop", || {
+            let bot = test_id("acpslowstop");
+            let (starts, stdin) = fake_acp(&bot, "grok", &["--always-approve"]);
+            let slow = paths::home_dir().join("slow-start");
+            fs::write(&slow, "").unwrap();
+            wait_idle(&bot);
+            send_agent(&bot, "go").unwrap();
+            // In the second wait, which only a bot with no other AI gets to.
+            std::thread::sleep(Duration::from_millis(4500));
+            assert!(agent_busy(&bot).unwrap());
+            let pid = started_pids(&starts)[0].clone();
+            let asked = Instant::now();
+            stop_turn(&bot).unwrap();
+            assert!(!agent_busy(&bot).unwrap(), "the stop did not end the turn");
+            // Gone well before the wait would have ended by itself.
+            eventually(Duration::from_secs(3), "the stop left the process up", || {
+                !pid_alive(&pid)
+            });
+            assert!(asked.elapsed() < Duration::from_secs(4), "{:?}", asked.elapsed());
+            assert!(acp_requests(&stdin, "session/prompt").is_empty());
+            assert!(assistant_texts(&bot).is_empty());
+            assert!(
+                !crew_lines(&bot).iter().any(|l| l.contains("grok") || l.contains("Grok")),
+                "{:?}",
+                crew_lines(&bot)
+            );
+            remove_agent(&bot).unwrap();
         });
     }
 
