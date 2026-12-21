@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useLocale } from "../LocaleContext";
 import { koTopic } from "../koParticle";
 import type { ConfirmKind } from "../types";
@@ -24,6 +25,13 @@ type Props = {
    * (`archive_on_remove`), or null while that is not known.
    */
   removingSub?: { kept: boolean | null } | null;
+  /** The skill, login or secret the question is about. */
+  item?: string;
+  /**
+   * Asked from inside another window: drawn above it, Cancel holds the focus,
+   * and Escape answers Cancel before the window underneath sees it.
+   */
+  over?: boolean;
 };
 
 export function ConfirmDialog({
@@ -37,6 +45,8 @@ export function ConfirmDialog({
   deleting = null,
   movingLead = null,
   removingSub = null,
+  item = "",
+  over = false,
 }: Props) {
   const { locale, t } = useLocale();
   const [drop, setDrop] = useState(false);
@@ -45,11 +55,28 @@ export function ConfirmDialog({
     if (open) setDrop(false);
   }, [open]);
 
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const cancel = useRef(onCancel);
+  cancel.current = onCancel;
+  useEffect(() => {
+    if (!open || !over) return;
+    cancelRef.current?.focus();
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.isComposing) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      cancel.current();
+    };
+    window.addEventListener("keydown", key, true);
+    return () => window.removeEventListener("keydown", key, true);
+  }, [open, over]);
+
   let title = t("confirm.reset.title");
   let body = t("confirm.reset.body");
   let ok = t("confirm.reset.ok");
   let okClass = "primary";
   let showToggle = true;
+  let back = t("common.cancel");
   /** A short second line under the body. */
   let note = "";
 
@@ -107,6 +134,32 @@ export function ConfirmDialog({
     note = t("confirm.moveLead.note", { group });
     ok = t("confirm.moveLead.ok");
     showToggle = false;
+  } else if (kind === "delete-skill") {
+    title = t("confirm.deleteSkill.title");
+    body = t("confirm.deleteSkill.body", { name: item });
+    ok = t("common.delete");
+    okClass = "danger";
+    showToggle = false;
+  } else if (kind === "discard-edits") {
+    title = t("confirm.discardEdits.title");
+    body = t("confirm.discardEdits.body");
+    ok = t("confirm.discardEdits.ok");
+    back = t("confirm.discardEdits.keep");
+    okClass = "danger";
+    showToggle = false;
+  } else if (kind === "overwrite-skill") {
+    title = t("confirm.overwriteSkill.title");
+    body = t("confirm.overwriteSkill.body", { name: item });
+    ok = t("confirm.overwriteSkill.ok");
+    okClass = "danger";
+    showToggle = false;
+  } else if (kind === "delete-account" || kind === "delete-secret") {
+    const account = kind === "delete-account";
+    title = t(account ? "confirm.deleteAccount.title" : "confirm.deleteSecret.title");
+    body = t(account ? "confirm.deleteAccount.body" : "confirm.deleteSecret.body", { name: item });
+    ok = t("common.delete");
+    okClass = "danger";
+    showToggle = false;
   } else if (kind === "remove-group") {
     title = t("confirm.removeGroup.title");
     body = t("confirm.removeGroup.body");
@@ -115,7 +168,7 @@ export function ConfirmDialog({
     showToggle = false;
   }
 
-  return (
+  const dialog = (
     <Modal open={open} title={title} onClose={onCancel} closeButton={false}>
       <p>{body}</p>
       {note ? <p className="confirm-note">{note}</p> : null}
@@ -135,8 +188,8 @@ export function ConfirmDialog({
         </label>
       ) : null}
       <div className="actions spread">
-        <button type="button" className="ghost" onClick={onCancel}>
-          {t("common.cancel")}
+        <button ref={cancelRef} type="button" className="ghost" onClick={onCancel}>
+          {back}
         </button>
         <button type="button" className={okClass} onClick={() => onConfirm(drop)}>
           {ok}
@@ -144,4 +197,6 @@ export function ConfirmDialog({
       </div>
     </Modal>
   );
+  // Out of the window that asked, whose transform and stacking would hold it.
+  return over ? (open ? createPortal(<div className="confirm-over">{dialog}</div>, document.body) : null) : dialog;
 }

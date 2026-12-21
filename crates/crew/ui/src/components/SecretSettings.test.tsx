@@ -218,13 +218,20 @@ describe("SecretSettings", () => {
     expect(calls.secretForget).not.toHaveBeenCalled();
   });
 
-  it("asks once before removing", async () => {
+  it("asks in a dialog before deleting, and Escape or Cancel leaves it", async () => {
     await mount(<SecretSettings agents={agents} groups={[]} />);
     act(() => document.querySelectorAll<HTMLButtonElement>(".vault-row")[1]?.click());
-    act(() => button("제거")?.click());
+    const asked = () => document.querySelector(".confirm-over .dialog");
+    act(() => button("삭제")?.click());
+    expect(asked()?.textContent).toContain("비밀 값을 삭제할까요?");
+    expect(asked()?.textContent).toContain("API_KEY");
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    expect(asked()).toBeNull();
+    act(() => button("삭제")?.click());
     expect(calls.secretForget).not.toHaveBeenCalled();
-    expect(document.querySelector(".vm-confirm")?.textContent).toContain("정말 제거할까요?");
-    await act(async () => document.querySelector<HTMLButtonElement>(".vm-confirm .vm-remove")?.click());
+    await act(async () => asked()?.querySelector<HTMLButtonElement>("button.danger")?.click());
     expect(calls.secretForget).toHaveBeenCalledWith("API_KEY", "all");
   });
 });

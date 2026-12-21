@@ -4,6 +4,7 @@ import { api } from "../api";
 import { Plus } from "../icons";
 import type { AgentInfo, Group, Skill, SkillOnly } from "../types";
 import { BotField, readBots, writeBots } from "./AnswerPicks";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { Field, SwitchRow } from "./Field";
 import { Modal } from "./Modal";
 
@@ -25,14 +26,15 @@ export function SkillsPane({ open, onClose, agents, groups }: Props) {
   // null: every bot.
   const [only, setOnly] = useState<SkillOnly | null>(null);
   const [busy, setBusy] = useState(false);
-  const [armed, setArmed] = useState(false);
   const [error, setError] = useState("");
-  // What the user tried to leave to while edits were unsaved; the same
-  // press again goes through and drops them.
-  const [leaving, setLeaving] = useState<string | null>(null);
-  // Another skill already has the typed name; the next save overwrites that
-  // one, and only that one.
-  const [clash, setClash] = useState<string | null>(null);
+  // What waits for a yes: deleting the open skill, leaving unsaved edits for
+  // where `go` leads, or writing over another skill that has the typed name.
+  const [ask, setAsk] = useState<
+    | { kind: "delete-skill"; name: string }
+    | { kind: "discard-edits"; go: () => void }
+    | { kind: "overwrite-skill"; name: string }
+    | null
+  >(null);
   const nameRef = useRef<HTMLInputElement>(null);
   const saved = skills.find((s) => s.name === editing);
   const dirty =
@@ -72,23 +74,16 @@ export function SkillsPane({ open, onClose, agents, groups }: Props) {
     setBody(skill?.body ?? "");
     setAbout(skill?.about ?? "");
     setOnly(skill?.only ?? null);
-    setArmed(false);
     setError("");
-    setLeaving(null);
-    setClash(null);
+    setAsk(null);
   }
 
-  function leave(to: string, go: () => void) {
-    if (unsaved && leaving !== to) {
-      // One question at a time: the next press either leaves or saves.
-      setClash(null);
-      setLeaving(to);
-      return;
-    }
-    go();
+  function leave(go: () => void) {
+    if (unsaved) setAsk({ kind: "discard-edits", go });
+    else go();
   }
 
-  const close = () => leave("close", onClose);
+  const close = () => leave(onClose);
 
   // The window holds the keyboard while open (App stays out), so Escape
   // runs the same unsaved check as a click outside.
@@ -104,25 +99,23 @@ export function SkillsPane({ open, onClose, agents, groups }: Props) {
   });
 
   function startNew() {
-    leave("new", () => {
+    leave(() => {
       load(null);
       nameRef.current?.focus();
     });
   }
 
-  async function save() {
+  async function save(overwrite: string | null = null) {
     const n = name.trim();
     if (!n || !body.trim()) return;
     setBusy(true);
     setError("");
     try {
-      const res = await api.saveSkill(n, body, about, picked, editing, clash);
+      const res = await api.saveSkill(n, body, about, picked, editing, overwrite);
       if (res.kind === "exists") {
-        setLeaving(null);
-        setClash(res.name);
+        setAsk({ kind: "overwrite-skill", name: res.name });
         return;
       }
-      setClash(null);
       setSkills(await api.listSkills());
       setEditing(res.skill.name);
       setName(res.skill.name);
@@ -137,10 +130,6 @@ export function SkillsPane({ open, onClose, agents, groups }: Props) {
 
   async function remove() {
     if (!editing) return;
-    if (!armed) {
-      setArmed(true);
-      return;
-    }
     setBusy(true);
     try {
       await api.removeSkill(editing);
@@ -153,143 +142,150 @@ export function SkillsPane({ open, onClose, agents, groups }: Props) {
     }
   }
 
+  function confirm() {
+    setAsk(null);
+    if (ask?.kind === "delete-skill") void remove();
+    else if (ask?.kind === "discard-edits") ask.go();
+    else if (ask) void save(ask.name);
+  }
+
   return (
-    <Modal
-      open={open}
-      title={t("skills.title")}
-      onClose={close}
-      className="skills-dialog"
-    >
-      <div className="skill-split">
-        <div className="skill-side">
-          <div className="field-head">
-            <div className="pane-label">{t("skills.list")}</div>
-            <button type="button" className="field-action skill-new" onClick={startNew}>
-              <Plus size={13} />
-              {t("skills.new")}
-            </button>
+    <>
+      <Modal
+        open={open}
+        title={t("skills.title")}
+        onClose={close}
+        className="skills-dialog"
+      >
+        <div className="skill-split">
+          <div className="skill-side">
+            <div className="field-head">
+              <div className="pane-label">{t("skills.list")}</div>
+              <button type="button" className="field-action skill-new" onClick={startNew}>
+                <Plus size={13} />
+                {t("skills.new")}
+              </button>
+            </div>
+            <div className="skill-list">
+              {!skills.length ? (
+                <div className="skill-empty">{t("skills.empty")}</div>
+              ) : (
+                skills.map((s) => (
+                  <button
+                    key={s.name}
+                    type="button"
+                    className={"skill-row" + (editing === s.name ? " is-open" : "")}
+                    onClick={() => leave(() => load(s))}
+                  >
+                    <span className="skill-name">/{s.name}</span>
+                    <span className="skill-peek">{firstLine(s.body)}</span>
+                  </button>
+                ))
+              )}
+            </div>
           </div>
-          <div className="skill-list">
-            {!skills.length ? (
-              <div className="skill-empty">{t("skills.empty")}</div>
-            ) : (
-              skills.map((s) => (
-                <button
-                  key={s.name}
-                  type="button"
-                  className={"skill-row" + (editing === s.name ? " is-open" : "")}
-                  onClick={() => leave(s.name, () => load(s))}
-                >
-                  <span className="skill-name">/{s.name}</span>
-                  <span className="skill-peek">{firstLine(s.body)}</span>
-                </button>
-              ))
-            )}
-          </div>
-        </div>
-        <div className="skill-detail">
-          <div className="pane-label">{editing ? t("common.edit") : t("skills.new")}</div>
-          <Field label={t("field.name")} htmlFor="skill-name">
-            <div className="skill-slug">
+          <div className="skill-detail">
+            <div className="pane-label">{editing ? t("common.edit") : t("skills.new")}</div>
+            <Field label={t("field.name")} htmlFor="skill-name">
+              <div className="skill-slug">
+                <input
+                  id="skill-name"
+                  ref={nameRef}
+                  className="textin"
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder={t("skills.namePh")}
+                  value={name}
+                  onChange={(e) => {
+                    setName(e.target.value);
+                  }}
+                />
+              </div>
+            </Field>
+            <Field label={t("skills.about")} htmlFor="skill-about">
               <input
-                id="skill-name"
-                ref={nameRef}
+                id="skill-about"
                 className="textin"
                 autoComplete="off"
-                spellCheck={false}
-                placeholder={t("skills.namePh")}
-                value={name}
+                placeholder={t("skills.aboutPh")}
+                value={about}
                 onChange={(e) => {
-                  setName(e.target.value);
-                  setLeaving(null);
-                  setClash(null);
+                  setAbout(e.target.value);
                 }}
               />
-            </div>
-          </Field>
-          <Field label={t("skills.about")} htmlFor="skill-about">
-            <input
-              id="skill-about"
-              className="textin"
-              autoComplete="off"
-              placeholder={t("skills.aboutPh")}
-              value={about}
-              onChange={(e) => {
-                setAbout(e.target.value);
-                setLeaving(null);
-              }}
-            />
-          </Field>
-          <Field label={t("skills.body")} htmlFor="skill-body">
-            <textarea
-              id="skill-body"
-              className="textin skill-body"
-              placeholder={t("skills.bodyPh")}
-              value={body}
-              onChange={(e) => {
-                setBody(e.target.value);
-                setLeaving(null);
-              }}
-            />
-          </Field>
-          <SwitchRow
-            label={t("skills.everyBot")}
-            checked={!only}
-            onChange={(e) => {
-              setOnly(e.target.checked ? null : { bots: [], groups: [] });
-              setLeaving(null);
-            }}
-          />
-          {only ? (
-            <Field label={t("skills.only")} hint={t("skills.onlyHint")}>
-              <BotField
-                field={{ id: "skill-only", label: t("skills.only"), many: true, groups: true }}
-                value={picks}
-                agents={agents}
-                groups={groups}
-                onChange={(next) => {
-                  const list = readBots(next);
-                  setOnly({
-                    bots: list.filter((x) => !x.group).map((x) => x.id),
-                    groups: list.filter((x) => x.group).map((x) => x.id),
-                  });
-                  setLeaving(null);
-                }}
-              />
-              {picked && !picked.bots.length && !picked.groups.length ? (
-                <p className="apply-note is-error">{t("skills.nowhere")}</p>
-              ) : null}
             </Field>
-          ) : null}
-          {error ? <p className="apply-note is-error">{error}</p> : null}
-          {leaving ? <p className="apply-note is-error">{t("skills.unsaved")}</p> : null}
-          {clash ? (
-            <p className="apply-note is-error">{t("skills.exists", { name: clash })}</p>
-          ) : null}
-          <p className="apply-note">{t("skills.note")}</p>
-          <div className={"actions" + (editing ? " spread" : "")}>
-            {editing ? (
+            <Field label={t("skills.body")} htmlFor="skill-body">
+              <textarea
+                id="skill-body"
+                className="textin skill-body"
+                placeholder={t("skills.bodyPh")}
+                value={body}
+                onChange={(e) => {
+                  setBody(e.target.value);
+                }}
+              />
+            </Field>
+            <SwitchRow
+              label={t("skills.everyBot")}
+              checked={!only}
+              onChange={(e) => {
+                setOnly(e.target.checked ? null : { bots: [], groups: [] });
+              }}
+            />
+            {only ? (
+              <Field label={t("skills.only")} hint={t("skills.onlyHint")}>
+                <BotField
+                  field={{ id: "skill-only", label: t("skills.only"), many: true, groups: true }}
+                  value={picks}
+                  agents={agents}
+                  groups={groups}
+                  onChange={(next) => {
+                    const list = readBots(next);
+                    setOnly({
+                      bots: list.filter((x) => !x.group).map((x) => x.id),
+                      groups: list.filter((x) => x.group).map((x) => x.id),
+                    });
+                  }}
+                />
+                {picked && !picked.bots.length && !picked.groups.length ? (
+                  <p className="apply-note is-error">{t("skills.nowhere")}</p>
+                ) : null}
+              </Field>
+            ) : null}
+            {error ? <p className="apply-note is-error">{error}</p> : null}
+            <p className="apply-note">{t("skills.note")}</p>
+            <div className={"actions" + (editing ? " spread" : "")}>
+              {editing ? (
+                <button
+                  type="button"
+                  className="danger"
+                  disabled={busy}
+                  onClick={() => setAsk({ kind: "delete-skill", name: editing })}
+                >
+                  {t("common.delete")}
+                </button>
+              ) : null}
               <button
                 type="button"
-                className="danger"
-                disabled={busy}
-                onClick={() => void remove()}
+                className="primary"
+                disabled={busy || !dirty || !name.trim() || !body.trim()}
+                onClick={() => void save()}
               >
-                {armed ? t("skills.deleteAgain") : t("common.delete")}
+                {t("common.save")}
               </button>
-            ) : null}
-            <button
-              type="button"
-              className="primary"
-              disabled={busy || !dirty || !name.trim() || !body.trim()}
-              onClick={() => void save()}
-            >
-              {clash ? t("skills.overwrite") : t("common.save")}
-            </button>
+            </div>
           </div>
         </div>
-      </div>
-    </Modal>
+      </Modal>
+      <ConfirmDialog
+        over
+        open={open && !!ask}
+        kind={ask?.kind ?? "discard-edits"}
+        item={ask && "name" in ask ? ask.name : ""}
+        onCancel={() => setAsk(null)}
+        onConfirm={confirm}
+      />
+    </>
   );
 }
 

@@ -27,6 +27,7 @@ vi.mock("../api", async (load) => {
     api: {
       ...real.api,
       listSkills: vi.fn(async () => skills),
+      removeSkill: vi.fn(async () => undefined),
       saveSkill: vi.fn(async (name: string, body: string) => ({ kind: "saved" as const, skill: { name, body } })),
     },
   };
@@ -106,5 +107,49 @@ describe("where a skill can be used", () => {
     expect(warned()).toBe(false);
     await act(async () => save().click());
     expect(api.saveSkill).toHaveBeenCalledWith("lost", "lost", "", null, "lost", null);
+  });
+});
+
+describe("asking before something is lost", () => {
+  const asked = () => document.querySelector(".confirm-over .dialog");
+  const yes = () => asked()!.querySelector<HTMLButtonElement>("button.danger")!;
+  const no = () => asked()!.querySelector<HTMLButtonElement>("button.ghost")!;
+
+  it("deletes a skill only after the dialog's yes", async () => {
+    await pane();
+    await open("old");
+    const remove = () => document.querySelector<HTMLButtonElement>(".skill-detail button.danger")!;
+    await act(async () => remove().click());
+    expect(asked()?.textContent).toContain("스킬을 삭제할까요?");
+    await act(async () => no().click());
+    expect(asked()).toBeNull();
+    expect(api.removeSkill).not.toHaveBeenCalled();
+    await act(async () => remove().click());
+    await act(async () => yes().click());
+    expect(api.removeSkill).toHaveBeenCalledWith("old");
+  });
+
+  it("keeps the edit or drops it, as answered", async () => {
+    await pane();
+    await open("kept");
+    await write("#skill-about", "새 설명");
+    await open("old");
+    expect(asked()?.textContent).toContain("변경을 버릴까요?");
+    await act(async () => no().click());
+    expect(document.querySelector<HTMLInputElement>("#skill-about")!.value).toBe("새 설명");
+    await open("old");
+    await act(async () => yes().click());
+    expect(document.querySelector<HTMLInputElement>("#skill-name")!.value).toBe("old");
+  });
+
+  it("writes over another skill only after the dialog's yes", async () => {
+    await pane();
+    await open("kept");
+    await write("#skill-name", "old");
+    vi.mocked(api.saveSkill).mockResolvedValueOnce({ kind: "exists", name: "old" });
+    await act(async () => save().click());
+    expect(asked()?.textContent).toContain("/old 스킬이 이미 있어요");
+    await act(async () => yes().click());
+    expect(api.saveSkill).toHaveBeenLastCalledWith("old", "kept", "팀용", expect.anything(), "kept", "old");
   });
 });

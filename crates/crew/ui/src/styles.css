@@ -12006,6 +12006,8 @@ textarea.textin.lesson-text-in { width: 100%; resize: none; line-height: 1.45; }
 
 /* The item dialog: a label–value table; 편집 swaps the same rows for fields. */
 .modal.vm-modal { z-index: 60; }
+/* A yes-or-no asked from inside a window sits over it, the vault's included. */
+.confirm-over > .modal { z-index: 70; }
 .vm-dialog { width: min(440px, calc(100% - 40px)); display: grid; gap: var(--space-14, 14px); }
 .vm-head { display: flex; align-items: center; gap: var(--space-10); }
 .vm-title { flex: 1; min-width: 0; display: grid; gap: 3px; }
@@ -12042,12 +12044,10 @@ textarea.textin.lesson-text-in { width: 100%; resize: none; line-height: 1.45; }
 .vm-left { display: flex; align-items: center; }
 .vm-right { display: flex; gap: var(--space-8); margin-left: auto; }
 .vm-right .sm { border-radius: var(--radius-pill); padding: 0 16px; }
-.vm-remove, .vm-remove-no {
+.vm-remove {
   border: 0; background: transparent; font: inherit; font-size: var(--text-md); cursor: pointer; padding: 4px 2px;
 }
 .vm-remove { color: var(--blocked); font-weight: calc(600 + var(--weight-shift, 0)); }
-.vm-remove-no { color: var(--muted); }
-.vm-confirm { display: inline-flex; align-items: center; gap: var(--space-8); font-size: var(--text-md); }
 
 @media (max-width: 640px) {
   .vault-top { display: grid; }
