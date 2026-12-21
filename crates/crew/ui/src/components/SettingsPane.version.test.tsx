@@ -83,8 +83,9 @@ it("shows the Mac's version and no update control", async () => {
   await openAbout();
   const text = note();
   expect(text).toContain("현재 버전 0.22.0");
-  expect(text).not.toContain("받은 화면의 버전은");
-  expect(text).toContain("휴대폰에서는 업데이트하지 않아요.");
+  expect(text).not.toContain("화면이에요");
+  expect(text).toContain("휴대폰은 PC에 설치된 Crew 버전을 따라가요.");
+  expect(text).toContain("PC에서 업데이트하면 휴대폰도 새 버전으로 바뀌어요.");
   expect(document.querySelector(".settings-action")).toBeNull();
   expect(document.body.textContent).not.toContain("업데이트 확인");
 });
@@ -95,6 +96,7 @@ it("adds one line when the page the phone received is older", async () => {
   await openAbout();
   const text = note();
   expect(text).toContain("현재 버전 0.22.0");
-  expect(text).toContain("이 휴대폰이 받은 화면의 버전은 0.21.0입니다.");
+  expect(text).toContain("이 휴대폰은 아직 0.21.0 화면이에요.");
+  expect(text).toContain("새로 고침하면 PC 버전에 맞춰져요.");
   expect(document.querySelector(".settings-action")).toBeNull();
 });

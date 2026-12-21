@@ -1226,8 +1226,8 @@ export const KO = {
   "skills.bodyPh": "봇에게 그대로 전달할 문구",
   "skills.note": "입력창에 /이름 을 치면 이 내용이 들어갑니다.",
 
-  "settings.update.web": "휴대폰에서는 업데이트하지 않아요. 노트북의 Crew를 업데이트한 뒤 이 화면을 다시 열면 새 버전이 떠요.",
-  "settings.update.page": "이 휴대폰이 받은 화면의 버전은 {version}입니다.",
+  "settings.update.web": "휴대폰은 PC에 설치된 Crew 버전을 따라가요. PC에서 업데이트하면 휴대폰도 새 버전으로 바뀌어요.",
+  "settings.update.page": "이 휴대폰은 아직 {version} 화면이에요. 새로 고침하면 PC 버전에 맞춰져요.",
   "composer.uploadTooLarge": "{name}: 100MB가 넘어서 올리지 못했어요.",
   "composer.uploadOffline": "{name}: 노트북에 연결하지 못해 올리지 못했어요. 연결된 뒤 다시 골라 주세요.",
   "composer.uploadUnpaired": "{name}: 이 휴대폰의 연결이 풀려서 올리지 못했어요. 다시 연결해 주세요.",
@@ -2656,8 +2656,8 @@ export const EN: { [K in MessageKey]: string } = {
   "skills.bodyPh": "Text handed to the bot as written",
   "skills.note": "Typing /name in the composer drops this text in.",
 
-  "settings.update.web": "The phone does not update. Update Crew on the laptop, then open this page again to get the new version.",
-  "settings.update.page": "The screen this phone received is {version}.",
+  "settings.update.web": "Your phone follows the Crew version installed on your PC. Update it there and the phone follows.",
+  "settings.update.page": "This phone is still on the {version} screen. Refresh it and it matches the PC version.",
   "composer.uploadTooLarge": "{name}: over 100 MB, so it was not uploaded.",
   "composer.uploadOffline": "{name}: could not reach the laptop, so it was not uploaded. Pick it again once connected.",
   "composer.uploadUnpaired": "{name}: this phone is no longer connected, so it was not uploaded. Connect it again.",
