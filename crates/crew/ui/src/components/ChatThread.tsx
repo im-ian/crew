@@ -89,7 +89,7 @@ import { SecretEventLine } from "./SecretEventLine";
 import { MentionChip, MentionRunsView } from "./MentionChip";
 import { focusField, MentionField } from "./MentionField";
 import { clockLabel, clockLabels, messageClockParts } from "../clock";
-import { threadFaceId } from "../threadFace";
+import { sameSpeakerIds, threadFaceId } from "../threadFace";
 import {
   acceptHeight,
   anchorIndex,
@@ -449,6 +449,16 @@ function ChatThreadView({
     selectedKind === "agent" && selected
       ? threadFaceId(visible, selected, faceSpot)
       : null;
+  // Another bot's lines in a row show its name once on a phone.
+  const cont = useMemo(
+    () =>
+      sameSpeakerIds(
+        rows.map((row) =>
+          row.kind === "msg" && row.msg.role === "assistant" ? row.msg : null,
+        ),
+      ),
+    [rows],
+  );
   // Only what is written after the chat opens plays the entrance. The thread
   // is not remounted per chat, so the moment is kept per chat key.
   const chatKey = `${selectedKind}:${selected ?? ""}`;
@@ -989,6 +999,7 @@ function ChatThreadView({
             onJump={onJump}
             flash={flash}
             faceId={faceId}
+            cont={cont.has(m.id)}
             lookAtCaret={lookAtCaret}
           />
         );
@@ -1898,6 +1909,29 @@ function useDotsLeave(caret: boolean): {
   };
 }
 
+/**
+ * A name line's words. On a phone the bot's face column is gone, so a small
+ * face goes before the name instead.
+ */
+export function WhoLine({ agent, who }: { agent: AgentInfo | null; who: string }) {
+  if (!agent) return <>{who}</>;
+  return (
+    <>
+      <Avatar
+        as="span"
+        className="who-face"
+        id={agent.id}
+        name={agent.name || agent.id}
+        src={agent.avatar}
+        shape={agent.avatar_shape}
+        color={agent.avatar_color}
+        noTrack
+      />
+      <span className="who-line">{who}</span>
+    </>
+  );
+}
+
 function IncomingView({
   message: m,
   agent,
@@ -1907,6 +1941,7 @@ function IncomingView({
   openName = true,
   showFace = true,
   showName = true,
+  cont = false,
   lookAtCaret = false,
   onSelectAgent,
   onApprove,
@@ -1930,6 +1965,8 @@ function IncomingView({
   showFace?: boolean;
   /** The name beside a message. A 1:1 room leaves it off. */
   showName?: boolean;
+  /** Follows a line from the same bot: a phone shows its name line once, on the first. */
+  cont?: boolean;
   lookAtCaret?: boolean;
   onSelectAgent?: (id: string) => void;
   onApprove?: (allow: boolean, always?: boolean) => void;
@@ -1958,6 +1995,7 @@ function IncomingView({
       ? () => onSelectAgent(agent.id)
       : undefined;
   const t = useT();
+  const phone = useMobile();
   const queued = !!m.queued;
   const pendingAsk = m.approval === "pending";
   const { reply, body } = splitReply(m.text || "");
@@ -1990,7 +2028,10 @@ function IncomingView({
         "row them incoming" +
         (queued ? " queued" : "") +
         (flash ? " flash" : "") +
-        (showFace && !showName ? " face-end" : "")
+        (showFace && !showName ? " face-end" : "") +
+        (cont ? " cont" : "") +
+        // A phone keeps a face only where the bot is working now.
+        (showFace && dots.show ? " face-now" : "")
       }
       data-msg-id={m.id}
     >
@@ -2019,14 +2060,14 @@ function IncomingView({
             style={color ? { color } : undefined}
             onClick={open}
           >
-            {who}
+            <WhoLine agent={phone ? agent : null} who={who} />
           </button>
         ) : (
           <div
             className="channel-who"
             style={color ? { color } : undefined}
           >
-            {who}
+            <WhoLine agent={phone ? agent : null} who={who} />
           </div>
         )}
         {reply && !quoteInside ? (
@@ -4553,6 +4594,7 @@ function Bubble({
   onJump,
   flash = false,
   faceId = null,
+  cont = false,
   lookAtCaret = false,
 }: {
   message: ChatMessage;
@@ -4584,6 +4626,7 @@ function Bubble({
   onJump?: (id: string) => void;
   flash?: boolean;
   faceId?: string | null;
+  cont?: boolean;
   lookAtCaret?: boolean;
 }) {
   const t = useT();
@@ -4604,6 +4647,7 @@ function Bubble({
         openName={!self}
         showName={!self}
         showFace={!self || m.id === faceId}
+        cont={cont}
         lookAtCaret={self && m.id === faceId && lookAtCaret}
         onSelectAgent={onSelectAgent}
         onApprove={onApprove}
