@@ -631,7 +631,8 @@ pub(crate) fn remove_group_memory(group: String) -> Result<(), String> {
 }
 
 /// The end of a chat, not all of it: a long one sent whole on every switch
-/// and every poll held the window up. See `transcript::page_start`.
+/// and every poll held the window up. Cards still waiting above the page
+/// come along in `waiting`. See `transcript::page_start`.
 #[tauri::command(async)]
 pub(crate) fn get_messages_page(
     agent: String,
@@ -657,13 +658,15 @@ pub(crate) fn get_messages_page(
             total,
             rev,
             unchanged,
-            ..
+            waiting,
+            agent: _,
         }) => Ok(MessagesPage {
             messages,
             start,
             total,
             rev,
             unchanged,
+            waiting,
         }),
         Ok(Event::Error { message }) => Err(message),
         Ok(_) => Err("unexpected daemon response".into()),
@@ -680,6 +683,8 @@ pub(crate) struct MessagesPage {
     total: usize,
     rev: String,
     unchanged: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    waiting: Vec<ChatMessage>,
 }
 
 #[tauri::command(async)]

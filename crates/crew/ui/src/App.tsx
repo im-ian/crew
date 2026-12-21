@@ -956,6 +956,7 @@ export function App() {
           jumpSeq={jumpSeq}
           olderRows={liveRows || !rows ? crew.olderRows : 0}
           onLoadOlder={crew.loadOlder}
+          outsideAskId={crew.outsideAskId}
           onReply={(target) => composerRef.current?.replyTo(target)}
           onJump={crew.highlightMessage}
           peekFocus={peekOpen ? peek?.focus[0] ?? null : null}

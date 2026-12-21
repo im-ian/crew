@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CATCH_UP_MS, catchUpFrom, firstUnreadId, mergeRead } from "./readCursors";
+import { CATCH_UP_MS, catchUpFrom, firstUnreadId, mergeRead, unreadDividerId } from "./readCursors";
 
 
 describe("firstUnreadId", () => {
@@ -15,6 +15,18 @@ describe("firstUnreadId", () => {
   it("marks nothing for a chat never read or already caught up", () => {
     expect(firstUnreadId(rows, 0)).toBeNull();
     expect(firstUnreadId(rows, 40)).toBeNull();
+  });
+});
+
+describe("unreadDividerId", () => {
+  const tail = [
+    { id: "a", ts: 30, mine: false },
+    { id: "b", ts: 40, mine: false },
+  ];
+  it("does not mark the first loaded line when the boundary is still above", () => {
+    expect(unreadDividerId(tail, 10, 50)).toBeNull();
+    expect(unreadDividerId(tail, 10, 0)).toBe("a");
+    expect(unreadDividerId(tail, 35, 50)).toBe("b");
   });
 });
 
@@ -52,6 +64,11 @@ describe("catchUpFrom", () => {
   });
   it("is off for a chat never read", () => {
     expect(catchUpFrom([bot], 0, away)).toBeNull();
+  });
+  it("offers a summary when the missed lines are still above the loaded page", () => {
+    expect(catchUpFrom([], read, away, true)).toBe(read);
+    const mine = { id: "u", ts: read + 1, mine: true };
+    expect(catchUpFrom([mine], read, away, true)).toBeNull();
   });
   it("goes once the reader writes after that place", () => {
     const mine = { id: "u", ts: read + 9, mine: true };

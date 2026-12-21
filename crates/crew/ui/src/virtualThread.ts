@@ -105,6 +105,25 @@ export function anchorShift(
 }
 
 /**
+ * scrollTop after rows were put in front, so the row that was at the top of
+ * the screen stays there. Null when that row did not move down.
+ */
+export function scrollAfterPrepend(
+  beforeOffsets: readonly number[],
+  beforeKeys: readonly string[],
+  afterOffsets: readonly number[],
+  afterKeys: readonly string[],
+  scrollTop: number,
+): number | null {
+  if (beforeKeys.length === 0 || beforeOffsets.length !== beforeKeys.length + 1) return null;
+  const anchor = anchorIndex(beforeOffsets, scrollTop, beforeKeys.length);
+  const key = beforeKeys[anchor];
+  const at = afterKeys.indexOf(key);
+  if (at <= anchor) return null;
+  return (afterOffsets[at] ?? 0) + (scrollTop - (beforeOffsets[anchor] ?? 0));
+}
+
+/**
  * scrollTop that puts `index` near the middle of the viewport.
  * A search hit uses this so the window mounts the rows around it, not only
  * the hit itself, before the scroller moves.

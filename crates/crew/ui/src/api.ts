@@ -309,8 +309,8 @@ export const api = {
   getMessages: (agent: string) => invoke<ChatMessage[]>("get_messages", { agent }),
   /**
    * The end of a chat: from `start` (or the last `tail` rows), widened to hold
-   * `need`, the rows after `sinceTs`, and any card still waiting. `end`
-   * stops short of the rows already loaded.
+   * `need` and the rows after `sinceTs`. A card still waiting above that
+   * start is named in `waiting`. `end` stops short of the rows already loaded.
    */
   getMessagesPage: (
     agent: string,

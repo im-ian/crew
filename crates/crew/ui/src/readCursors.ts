@@ -92,6 +92,21 @@ export function firstUnreadId(
   return rows.find((r) => !r.mine && r.ts > readAt)?.id ?? null;
 }
 
+/**
+ * Where the "새 메시지" divider goes. When every loaded line is newer than
+ * the cursor and older rows are still unloaded, the boundary is above this
+ * page: marking the first loaded line would pretend the reader had seen it.
+ */
+export function unreadDividerId(
+  rows: readonly { id: string; ts: number; mine: boolean }[],
+  readAt: number,
+  older: number,
+): string | null {
+  if (readAt <= 0) return null;
+  if (older > 0 && rows.every((r) => r.ts > readAt)) return null;
+  return firstUnreadId(rows, readAt);
+}
+
 /** Away this long before the chat opened, and the way back offers a summary. */
 export const CATCH_UP_MS = 30 * 60 * 1000;
 
@@ -105,9 +120,11 @@ export function catchUpFrom(
   rows: readonly { id: string; ts: number; mine: boolean }[],
   readAt: number,
   openedAt: number,
+  /** The missed lines sit above the loaded page, so none of them is in `rows`. */
+  boundaryAbove = false,
 ): number | null {
   if (readAt <= 0 || openedAt - readAt < CATCH_UP_MS) return null;
-  if (!firstUnreadId(rows, readAt)) return null;
   if (rows.some((r) => r.mine && r.ts > readAt)) return null;
+  if (!boundaryAbove && !firstUnreadId(rows, readAt)) return null;
   return readAt;
 }

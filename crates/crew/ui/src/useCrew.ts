@@ -56,7 +56,17 @@ import { loadRead, markRead, mergeRead, saveRead, unreadKeys } from "./readCurso
 import { isOnline, localAgents, remoteLabel } from "./remote";
 import { useRemotes } from "./useRemotes";
 import { keepSame } from "./stableList";
-import { mergeAbove, mergeTail, pollStart, type PageWindow } from "./messagePage";
+import {
+  heldWaiting,
+  KEEP_ROWS,
+  mergeAbove,
+  mergeTail,
+  patchSettled,
+  pollStart,
+  trimTail,
+  type PageWindow,
+} from "./messagePage";
+import { pendingChoiceId } from "./questionJump";
 import { expectsAnswer, GROUPS_SYNC_MS, pollPace } from "./pollPace";
 import { usePageHidden } from "./usePageHidden";
 import {
@@ -120,9 +130,9 @@ type Ctx = {
 /** How often the unread dots catch up with what other devices read. */
 const READ_SYNC_MS = 5000;
 /**
- * Rows a chat loads when it opens: several screens of it. Older ones come
- * as the reader scrolls up. A long chat sent whole held up every switch and
- * every poll.
+ * Rows a chat loads when it opens, and the page it keeps while the reader
+ * stays at the bottom. Older ones come as they scroll up. A long chat sent
+ * whole held up every switch and every poll.
  */
 export const PAGE_ROWS = 200;
 /** Chats kept in memory, so going back to one shows it at once. */
@@ -157,6 +167,8 @@ export function useCrew() {
   const [listed, setListed] = useState(false);
   const [query, setQuery] = useState("");
   const [stick, setStick] = useState(true);
+  const stickRef = useRef(stick);
+  stickRef.current = stick;
   const [connected, setConnected] = useState<boolean | null>(null);
   const [connDetail, setConnDetail] = useState(() => t("conn.checking"));
   const [paneOpen, setPaneOpen] = useState(false);
@@ -195,6 +207,11 @@ export function useCrew() {
   const [pendingRenameId, setPendingRenameId] = useState<string | null>(null);
   const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
   const [highlightId, setHighlightId] = useState<string | null>(null);
+  const highlightRef = useRef(highlightId);
+  highlightRef.current = highlightId;
+  /** Waiting cards that sit above the loaded rows, per chat. */
+  const waitingRows = useRef(new Map<string, ChatMessage[]>());
+  const [outsideAskId, setOutsideAskId] = useState<string | null>(null);
   // Bumps when a person opens a chat, so the composer takes the caret.
   // The chat already on screen counts: the click had moved focus away.
   const [composerFocus, setComposerFocus] = useState(0);
@@ -1211,7 +1228,12 @@ export function useCrew() {
       if (oldest === undefined) break;
       cache.delete(oldest);
       windows.current.delete(oldest);
+      waitingRows.current.delete(oldest);
     }
+  };
+  const noteWaiting = (id: string, held: ChatMessage[]) => {
+    if (held.length === 0) waitingRows.current.delete(id);
+    else waitingRows.current.set(id, held);
   };
   const show = (id: string) => {
     if (selectedRef.current.id !== id) return;
@@ -1222,20 +1244,21 @@ export function useCrew() {
     setOlderRows(windows.current.get(id)?.start ?? 0);
     setMessages((prev) => keepSame(prev, shown));
     setMessagesFor(id);
+    setOutsideAskId(pendingChoiceId(waitingRows.current.get(id) ?? []));
   };
 
   const refreshMessages = useCallback(async () => {
     const { id } = selectedRef.current;
     if (!id) {
       setMessages([]);
+      setOutsideAskId(null);
       return;
     }
     const win = windows.current.get(id);
-    const rows = shownRows.current.get(id) ?? [];
     const page = await getPage(
       id,
       win
-        ? { start: pollStart(win, rows, PAGE_ROWS), tail: PAGE_ROWS, rev: win.rev }
+        ? { start: pollStart(win, PAGE_ROWS), tail: PAGE_ROWS, rev: win.rev }
         : {
             tail: PAGE_ROWS,
             // The first page holds what came after the reader last looked,
@@ -1245,13 +1268,47 @@ export function useCrew() {
     );
     if (!page) return;
     // Nothing changed since the rows held were taken: none came to merge.
+    // A card held above the page stays; this answer does not clear it.
     if (page.unchanged) {
       show(id);
       return;
     }
     // Merged with the rows held now: a page above may have come in meanwhile.
+    const stamp = windows.current.get(id)?.start;
     const merged = mergeTail(windows.current.get(id), shownRows.current.get(id) ?? [], page);
-    keep(id, merged.rows, merged.win);
+    const patched = patchSettled(merged.rows, merged.win.start, page.start, page.waiting ?? []);
+    let rowsNow = patched.rows;
+    for (const miss of patched.missing) {
+      const fresh = await api.getMessagesPage(id, {
+        start: miss.at,
+        end: miss.at + 1,
+        tail: 1,
+        need: miss.id,
+      }).catch(() => null);
+      // An older page landed while this row was read: leave it for the next poll.
+      if (windows.current.get(id)?.start !== stamp) return;
+      const hit = fresh?.messages.find((m) => m.id === miss.id);
+      if (!hit) continue;
+      const at = rowsNow.findIndex((m) => m.id === miss.id);
+      if (at >= 0) rowsNow = rowsNow.map((m, i) => (i === at ? hit : m));
+    }
+    if (windows.current.get(id)?.start !== stamp) return;
+    let winNow = merged.win;
+    let dropped: ChatMessage[] = [];
+    // At the bottom, and not holding a jumped-to row: keep the last page or two.
+    if (
+      stickRef.current &&
+      !highlightRef.current &&
+      !loadingOlder.current &&
+      rowsNow.length > KEEP_ROWS
+    ) {
+      const trimmed = trimTail(winNow, rowsNow, KEEP_ROWS, PAGE_ROWS);
+      rowsNow = trimmed.rows;
+      winNow = trimmed.win;
+      dropped = trimmed.held;
+    }
+    noteWaiting(id, heldWaiting(rowsNow, page.waiting ?? [], dropped));
+    keep(id, rowsNow, winNow);
     show(id);
   }, []);
 
@@ -1276,6 +1333,10 @@ export function useCrew() {
       const now = windows.current.get(id);
       if (!now || now.start !== win.start) return;
       const merged = mergeAbove(now, shownRows.current.get(id) ?? [], page);
+      const held = (waitingRows.current.get(id) ?? []).filter(
+        (m) => !merged.rows.some((row) => row.id === m.id),
+      );
+      noteWaiting(id, held);
       keep(id, merged.rows, merged.win);
       show(id);
     } catch {
@@ -2273,6 +2334,7 @@ export function useCrew() {
     messagesFor,
     olderRows,
     loadOlder,
+    outsideAskId,
     openedRead,
     query,
     setQuery,

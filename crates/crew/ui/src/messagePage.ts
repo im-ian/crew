@@ -17,14 +17,80 @@ export function waiting(m: ChatMessage): boolean {
 }
 
 /**
- * Where a poll asks from: the last `tail` rows, or the first loaded row that
- * still waits on the user if that is older, so its answer shows. Rows above
- * that are kept as loaded: a chat only adds at its end.
+ * Loaded rows kept while the reader stays at the bottom: one page, then up
+ * to this, then back to one page. Past it the rows above are dropped.
  */
-export function pollStart(win: PageWindow, rows: readonly ChatMessage[], tail: number): number {
-  const end = Math.max(win.start, win.total - tail);
-  const open = rows.findIndex(waiting);
-  return open >= 0 ? Math.min(end, win.start + open) : end;
+export const KEEP_ROWS = 400;
+
+/**
+ * Where a poll asks from: the last `tail` rows, and not above the window.
+ * A card that still waits above that is named on the page, not pulled in,
+ * so a long stay at the bottom can drop the rows above one page.
+ */
+export function pollStart(win: PageWindow, tail: number): number {
+  return Math.max(win.start, win.total - tail);
+}
+
+/**
+ * Cards above the new tail still sit in the loaded prefix. Take a fresh copy
+ * of one that still waits. One that was waiting and is not named any more has
+ * settled: `missing` is where to read that single row.
+ */
+export function patchSettled(
+  rows: readonly ChatMessage[],
+  winStart: number,
+  pageStart: number,
+  waitingNow: readonly ChatMessage[],
+): { rows: ChatMessage[]; missing: { id: string; at: number }[] } {
+  const fresh = new Map(waitingNow.map((m) => [m.id, m]));
+  const missing: { id: string; at: number }[] = [];
+  const next = rows.map((m, i) => {
+    const at = winStart + i;
+    if (at >= pageStart) return m;
+    const got = fresh.get(m.id);
+    if (got) return got;
+    if (waiting(m)) missing.push({ id: m.id, at });
+    return m;
+  });
+  return { rows: next, missing };
+}
+
+/**
+ * Drop the prefix once `rows` is past `keep`, leaving `floor` at the end.
+ * Waiting cards in the prefix are `held`: they stay, just not in the list.
+ */
+export function trimTail(
+  win: PageWindow,
+  rows: readonly ChatMessage[],
+  keep: number,
+  floor: number,
+): { rows: ChatMessage[]; win: PageWindow; held: ChatMessage[] } {
+  if (rows.length <= keep || floor >= rows.length) {
+    return { rows: rows.slice(), win, held: [] };
+  }
+  const drop = rows.length - floor;
+  return {
+    rows: rows.slice(drop),
+    win: { start: win.start + drop, total: win.total, rev: win.rev },
+    held: rows.slice(0, drop).filter(waiting),
+  };
+}
+
+/** Waiting cards above the loaded rows: the page's, plus any just trimmed off. */
+export function heldWaiting(
+  rows: readonly ChatMessage[],
+  named: readonly ChatMessage[],
+  trimmed: readonly ChatMessage[],
+): ChatMessage[] {
+  const inRows = new Set(rows.map((m) => m.id));
+  const out: ChatMessage[] = [];
+  const seen = new Set<string>();
+  for (const m of [...named, ...trimmed]) {
+    if (!waiting(m) || inRows.has(m.id) || seen.has(m.id)) continue;
+    seen.add(m.id);
+    out.push(m);
+  }
+  return out;
 }
 
 /**
