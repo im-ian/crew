@@ -10902,23 +10902,24 @@ html.kb-open {
     height: 36px;
   }
   /* The menu that opens from + (attach, draw, add a skill). Rows, type,
-     and icons grow for a finger. The + button itself stays 36px. */
+     and icons are a step larger than the desktop menu. The + button
+     itself stays 36px. */
   .plus-menu {
-    min-width: 220px;
-    max-height: 360px;
-    padding: var(--space-8);
+    min-width: 192px;
+    max-height: 300px;
+    padding: var(--space-6);
   }
   .plus-menu button {
-    min-height: 48px;
-    padding: 0 var(--space-14);
-    gap: var(--space-12);
-    font-size: 16px;
-    border-radius: 16px;
+    min-height: 40px;
+    padding: 0 var(--space-12);
+    gap: var(--space-10);
+    font-size: 15px;
+    border-radius: var(--radius-xl);
   }
   .plus-menu-icon,
   .plus-menu-icon svg {
-    width: 22px;
-    height: 22px;
+    width: 18px;
+    height: 18px;
   }
   /* Below 16px iOS zooms the page into a field it focuses. */
   .composer-input,
