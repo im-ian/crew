@@ -262,7 +262,7 @@ export function SettingsPane({
   ];
   const themeNote =
     theme === "system"
-      ? t("settings.theme.note.system")
+      ? t(web ? "settings.theme.note.system.web" : "settings.theme.note.system")
       : theme === "light"
         ? t("settings.theme.note.light")
         : theme === "glass"
@@ -367,7 +367,11 @@ export function SettingsPane({
                   disabled={!notify}
                   title={pushSkipWatching ? t("common.on") : t("common.off")}
                   onChange={(e) => void changePushSkipWatching(e.target.checked)}
-                  note={pushSkipWatching ? t("settings.pushSkipWatching.note.on") : t("settings.pushSkipWatching.note.off")}
+                  note={
+                    pushSkipWatching
+                      ? t(web ? "settings.pushSkipWatching.note.on.web" : "settings.pushSkipWatching.note.on")
+                      : t(web ? "settings.pushSkipWatching.note.off.web" : "settings.pushSkipWatching.note.off")
+                  }
                 />
                 <SettingRow
                   label={t("settings.noticeKeep")}
@@ -442,7 +446,11 @@ export function SettingsPane({
                   label={t("settings.font")}
                   htmlFor="settings-font"
                   noteError={missing.length > 0}
-                  note={missing.length ? t("settings.font.missing", { names: missing.join(", ") }) : t("settings.font.note")}
+                  note={
+                    missing.length
+                      ? t("settings.font.missing", { names: missing.join(", ") })
+                      : t(web ? "settings.font.note.web" : "settings.font.note")
+                  }
                 >
                   <input
                     id="settings-font"
@@ -468,7 +476,7 @@ export function SettingsPane({
                   note={
                     missingCode.length
                       ? t("settings.font.missing", { names: missingCode.join(", ") })
-                      : t("settings.codeFont.note")
+                      : t(web ? "settings.codeFont.note.web" : "settings.codeFont.note")
                   }
                 >
                   <input

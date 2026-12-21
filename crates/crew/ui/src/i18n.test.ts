@@ -87,6 +87,47 @@ describe("a particle slot", () => {
   });
 });
 
+describe("the phone calls the computer a PC", () => {
+  const phone = [
+    "settings.display.fromLaptop",
+    "settings.font.note.web",
+    "settings.codeFont.note.web",
+    "settings.theme.note.system.web",
+    "settings.pushSkipWatching.note.on.web",
+    "settings.pushSkipWatching.note.off.web",
+    "webPush.hint",
+    "webPush.insecure",
+    "webPush.macOff",
+    "webPush.deviceOff",
+    "group.folderPhWeb",
+    "composer.uploadOffline",
+    "pair.expired",
+    "pair.note",
+    "pair.wrong",
+    "pair.unreachable",
+    "pair.passwordNote",
+    "conn.laptopDown",
+  ] as const satisfies readonly (keyof typeof KO)[];
+
+  it("says PC, and not laptop, Mac, or 맥", () => {
+    for (const key of phone) {
+      expect(KO[key], `ko ${key}`).not.toMatch(/노트북|Mac|맥/);
+      expect(EN[key], `en ${key}`).not.toMatch(/laptop|Mac/);
+      expect(KO[key], `ko ${key}`).toMatch(/PC/);
+      expect(EN[key], `en ${key}`).toMatch(/PC/);
+    }
+  });
+
+  it("leaves the desktop app's own Mac wording", () => {
+    expect(KO["settings.font.note"]).toContain("이 Mac");
+    expect(KO["settings.font.missing"]).toContain("이 Mac");
+    expect(KO["settings.codeFont.note"]).toContain("이 Mac");
+    expect(KO["settings.theme.note.system"]).toBe("맥 외관 설정을 따릅니다.");
+    expect(KO["settings.pushSkipWatching.note.on"]).toContain("Mac의 Crew 창");
+    expect(EN["settings.theme.note.system"]).toContain("Mac");
+  });
+});
+
 describe("dropShortcut", () => {
   it("drops a shortcut at the end of a label, for touch", () => {
     expect(dropShortcut("검색 ⌘F")).toBe("검색");
