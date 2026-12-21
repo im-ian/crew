@@ -440,9 +440,13 @@ function ChatThreadView({
   const empty = !direct && placeholders.length === 0;
   const typingId = placeholders[0] ? "working-" + placeholders[0].id : null;
   const typingFrom = new Set(placeholders.map((agent) => agent.id));
+  // Work another bot asked for shows the bot on its wait balloon under that
+  // run, which draws its own face; that is the one place for it then, so
+  // the latest answer above does not show the bot a second time.
+  const faceSpot = typingId ?? (askedRun ? "asked-" + rowKey(askedRun) : null);
   const faceId =
     selectedKind === "agent" && selected
-      ? threadFaceId(visible, selected, typingId)
+      ? threadFaceId(visible, selected, faceSpot)
       : null;
   // Only what is written after the chat opens plays the entrance. The thread
   // is not remounted per chat, so the moment is kept per chat key.
