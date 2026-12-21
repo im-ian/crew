@@ -124,6 +124,7 @@
     "allow-set-locale",
     "allow-set-notifications",
     "allow-set-lead-only-notify",
+    "allow-set-push-skip-watching",
     "allow-get-notify-prefs",
     "allow-set-answer-hold",
     "allow-get-answer-hold",

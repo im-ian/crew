@@ -616,7 +616,10 @@ export const api = {
   setLeadOnlyNotify: (enabled: boolean) =>
     invoke<void>("set_lead_only_notify", { enabled }),
   /** The daemon's alert switches: the value both the window and a phone show. */
-  getNotifyPrefs: () => invoke<{ enabled: boolean; leadOnly: boolean }>("get_notify_prefs"),
+  setPushSkipWatching: (enabled: boolean) =>
+    invoke<void>("set_push_skip_watching", { enabled }),
+  getNotifyPrefs: () =>
+    invoke<{ enabled: boolean; leadOnly: boolean; pushSkipWatching?: boolean }>("get_notify_prefs"),
   setAnswerHold: (enabled: boolean, secs: number) =>
     invoke<void>("set_answer_hold", { enabled, secs }),
   /** How long the daemon holds an answer to a question card. */

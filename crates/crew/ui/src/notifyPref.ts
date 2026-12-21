@@ -50,6 +50,29 @@ export function saveLeadOnlyNotify(on: boolean) {
   }
 }
 
+const PUSH_SKIP_KEY = "crew.notify-push-skip-watching";
+
+/** Phones stay quiet while the Mac's window is in front. Missing or anything other than "off" stays on. */
+export function pushSkipWatchingOf(stored: string | null): boolean {
+  return stored !== "off";
+}
+
+export function loadPushSkipWatching(): boolean {
+  try {
+    return pushSkipWatchingOf(localStorage.getItem(PUSH_SKIP_KEY));
+  } catch {
+    return true;
+  }
+}
+
+export function savePushSkipWatching(on: boolean) {
+  try {
+    localStorage.setItem(PUSH_SKIP_KEY, on ? "on" : "off");
+  } catch {
+    /* private mode */
+  }
+}
+
 /**
  * What the daemon's alerts are set to. The daemon's files are the value: the
  * window and a paired phone both read it when they open and change it with the
@@ -57,12 +80,16 @@ export function saveLeadOnlyNotify(on: boolean) {
  * `localStorage` is only a copy of the last thing read, for the page's own
  * banner check, which cannot wait for a read.
  */
-export type NotifyPrefs = { enabled: boolean; leadOnly: boolean };
+export type NotifyPrefs = { enabled: boolean; leadOnly: boolean; pushSkipWatching: boolean };
 
-type Read = () => Promise<NotifyPrefs>;
+function stored(): NotifyPrefs {
+  return { enabled: loadNotify(), leadOnly: loadLeadOnlyNotify(), pushSkipWatching: loadPushSkipWatching() };
+}
+
+type Read = () => Promise<Omit<NotifyPrefs, "pushSkipWatching"> & { pushSkipWatching?: boolean }>;
 type Write = (on: boolean) => Promise<unknown>;
 
-let current: NotifyPrefs = { enabled: loadNotify(), leadOnly: loadLeadOnlyNotify() };
+let current: NotifyPrefs = stored();
 const listeners = new Set<() => void>();
 
 export function getNotifyPrefs(): NotifyPrefs {
@@ -75,10 +102,17 @@ export function subscribeNotifyPrefs(fn: () => void): () => void {
 }
 
 function adopt(next: NotifyPrefs) {
-  if (next.enabled === current.enabled && next.leadOnly === current.leadOnly) return;
+  if (
+    next.enabled === current.enabled &&
+    next.leadOnly === current.leadOnly &&
+    next.pushSkipWatching === current.pushSkipWatching
+  ) {
+    return;
+  }
   current = next;
   saveNotify(next.enabled);
   saveLeadOnlyNotify(next.leadOnly);
+  savePushSkipWatching(next.pushSkipWatching);
   for (const fn of listeners) fn();
 }
 
@@ -86,7 +120,8 @@ function adopt(next: NotifyPrefs) {
 export async function refreshNotifyPrefs(read: Read = () => api.getNotifyPrefs()): Promise<void> {
   try {
     const got = await read();
-    adopt({ enabled: !!got.enabled, leadOnly: !!got.leadOnly });
+    // A daemon from before this switch sends no value: that is on.
+    adopt({ enabled: !!got.enabled, leadOnly: !!got.leadOnly, pushSkipWatching: got.pushSkipWatching !== false });
   } catch {
     /* Not paired yet, or the laptop is away: read again when it is back. */
   }
@@ -120,6 +155,10 @@ export function changeLeadOnlyNotify(on: boolean, write: Write = (v) => api.setL
   return change("leadOnly", on, write);
 }
 
+export function changePushSkipWatching(on: boolean, write: Write = (v) => api.setPushSkipWatching(v)) {
+  return change("pushSkipWatching", on, write);
+}
+
 /** Read now, and again whenever the page comes back: the other device may have changed it. */
 export function followNotifyPrefs(doc: Document = document) {
   // A phone can read only once it is paired.
@@ -136,6 +175,6 @@ export function followNotifyPrefs(doc: Document = document) {
 
 /** For tests: the shown values from storage again, and no listeners. */
 export function resetNotifyPrefs() {
-  current = { enabled: loadNotify(), leadOnly: loadLeadOnlyNotify() };
+  current = stored();
   listeners.clear();
 }

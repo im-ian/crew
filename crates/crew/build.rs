@@ -122,6 +122,7 @@ fn main() {
             "set_locale",
             "set_notifications",
             "set_lead_only_notify",
+            "set_push_skip_watching",
             "get_notify_prefs",
             "set_answer_hold",
             "get_answer_hold",

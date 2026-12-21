@@ -225,12 +225,6 @@
           "markdownDescription": "Enables the archive_group command without any pre-configured scope."
         },
         {
-          "description": "Enables the ask_image_cache command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-ask-image-cache",
-          "markdownDescription": "Enables the ask_image_cache command without any pre-configured scope."
-        },
-        {
           "description": "Enables the cancel_held command without any pre-configured scope.",
           "type": "string",
           "const": "allow-cancel-held",
@@ -957,6 +951,12 @@
           "markdownDescription": "Enables the set_pin command without any pre-configured scope."
         },
         {
+          "description": "Enables the set_push_skip_watching command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-push-skip-watching",
+          "markdownDescription": "Enables the set_push_skip_watching command without any pre-configured scope."
+        },
+        {
           "description": "Enables the set_routine_enabled command without any pre-configured scope.",
           "type": "string",
           "const": "allow-set-routine-enabled",
@@ -1093,12 +1093,6 @@
           "type": "string",
           "const": "deny-archive-group",
           "markdownDescription": "Denies the archive_group command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the ask_image_cache command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-ask-image-cache",
-          "markdownDescription": "Denies the ask_image_cache command without any pre-configured scope."
         },
         {
           "description": "Denies the cancel_held command without any pre-configured scope.",
@@ -1825,6 +1819,12 @@
           "type": "string",
           "const": "deny-set-pin",
           "markdownDescription": "Denies the set_pin command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_push_skip_watching command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-push-skip-watching",
+          "markdownDescription": "Denies the set_push_skip_watching command without any pre-configured scope."
         },
         {
           "description": "Denies the set_routine_enabled command without any pre-configured scope.",

@@ -120,7 +120,8 @@ const LOCAL: Record<string, (args: Record<string, unknown>) => unknown> = {
   // storage. A phone starts with defaults of its own, and mirroring them
   // would overwrite the laptop's choice the moment the page opened. The alert
   // switches are not here: they live in the daemon, and the phone reads and
-  // changes them there (`set_notifications`, `set_lead_only_notify`).
+  // changes them there (`set_notifications`, `set_lead_only_notify`,
+  // `set_push_skip_watching`).
   set_locale: () => undefined,
   set_user_name: () => undefined,
   set_display_prefs: () => undefined,
