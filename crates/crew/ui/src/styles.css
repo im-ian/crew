@@ -4780,6 +4780,16 @@ button.choice-option.is-on:hover:not(:disabled) {
   right: var(--space-8);
   bottom: calc(var(--space-10) + 1px);
 }
+/* The + sits in this box, and so do the hint, the count and the error.
+   A block lays those on the control (no gap, or the textarea's baseline).
+   The column keeps the hint gap .choice-field already uses without this box. */
+.choice-typed.is-long {
+  display: flex;
+  flex-direction: column;
+  gap: var(--field-hint-gap);
+  min-width: 0;
+}
+.choice-typed.is-long > :not(.choice-attach) { min-width: 0; }
 /* The + on a long box sits inside it, above the character count. */
 .choice-typed.is-long > textarea {
   padding-right: calc(var(--space-12) + var(--attach-d) + var(--attach-gap));
@@ -12774,7 +12784,7 @@ textarea.answer-long {
 .answer-drop:hover:not(:disabled) { border-color: var(--working); color: var(--ink); }
 .answer-files { margin: 0; }
 /* Bots: the composer's mention chips in the box, its MentionMenu under it (the card clips a floating one). */
-.answer-pick, .answer-combo { display: grid; gap: 6px; }
+.answer-pick, .answer-combo { display: grid; gap: var(--field-hint-gap); }
 .answer-pickbox {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 40px; padding: 5px 8px; box-sizing: border-box;
   border: 1px solid var(--input-line); border-radius: var(--radius-md); background: var(--input-bg); cursor: text;
