@@ -13628,12 +13628,19 @@ html[data-theme="light"] .input-link-sep { background: var(--line); }
   opacity: 1;
   font-weight: calc(650 + var(--weight-shift, 0));
 }
+/* The list (and a compare table) keeps its own bottom padding. Added to this
+   row's top margin, the gap above the line was 20px and the gap under it
+   10px. One field gap on both sides, and that padding steps aside. */
+.choice-list:has(+ .choice-direct),
+.choice-compare:has(~ .choice-direct) {
+  padding-bottom: 0;
+}
 .choice-direct {
   position: relative;
   display: flex;
   align-items: center;
   gap: var(--space-6);
-  margin: var(--space-8) var(--space-12) var(--space-10);
+  margin: var(--field-gap) var(--space-12);
   padding: var(--space-6) var(--space-6) var(--space-6) var(--space-12);
   border-radius: 999px;
   background: color-mix(in srgb, var(--ink) var(--option-mix, 6%), var(--elevated));
