@@ -21,6 +21,27 @@ describe("scrollAfterPrepend", () => {
   });
 });
 
+describe("scrollAfterPrepend with rows taken from above", () => {
+  const before = rowOffsets(5, () => 100, 0);
+  const keys = ["a", "b", "c", "d", "e"];
+
+  it("keeps the row under the top of the screen", () => {
+    const after = rowOffsets(3, () => 100, 0);
+    expect(scrollAfterPrepend(before, keys, after, ["c", "d", "e"], 350)).toBe(150);
+  });
+
+  it("goes to the next row left when that one went too", () => {
+    const after = rowOffsets(3, () => 100, 0);
+    expect(scrollAfterPrepend(before, keys, after, ["c", "d", "e"], 150)).toBe(0);
+    // A card the daemon keeps stays above it.
+    expect(scrollAfterPrepend(before, keys, after, ["a", "d", "e"], 150)).toBe(100);
+  });
+
+  it("leaves a thread of other rows alone", () => {
+    expect(scrollAfterPrepend(before, keys, rowOffsets(2, () => 100, 0), ["x", "y"], 150)).toBeNull();
+  });
+});
+
 describe("rowOffsets", () => {
   it("puts the gap after every row except the last", () => {
     expect(rowOffsets(3, () => 10, 2)).toEqual([0, 12, 24, 34]);

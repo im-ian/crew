@@ -4,7 +4,7 @@
 import { act, useRef, type RefObject } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useStick } from "./components/ChatThread";
+import { useReseat, useStick } from "./components/ChatThread";
 import { afterOlder } from "./usePaneMessages";
 import type { ChatMessage } from "./types";
 
@@ -13,6 +13,8 @@ import type { ChatMessage } from "./types";
 // Ten lines in a 500px thread. At 800 wide each is 100 tall; at 400 they wrap
 // to 200.
 let width = 800;
+// Lines removed from the top.
+let gone = 0;
 const lineHeight = () => (width === 800 ? 100 : 200);
 const VIEW = 500;
 
@@ -39,11 +41,12 @@ const rect = (top: number, height: number) => ({ top, height, bottom: top + heig
 
 beforeEach(() => {
   width = 800;
+  gone = 0;
   follows = [];
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
     const id = this.getAttribute("data-msg-id");
     if (id === null) return rect(0, VIEW);
-    return rect(Number(id.slice(1)) * lineHeight() - (this.parentElement?.scrollTop ?? 0), lineHeight());
+    return rect((Number(id.slice(1)) - gone) * lineHeight() - (this.parentElement?.scrollTop ?? 0), lineHeight());
   });
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -110,12 +113,80 @@ describe("a reader part way up", () => {
   });
 });
 
+describe("lines removed from the top", () => {
+  /** The first `count` lines leave the thread. */
+  const remove = (count: number) => {
+    gone = count;
+    for (let i = 0; i < count; i++) thread.current!.querySelector(`[data-msg-id="m${i}"]`)!.remove();
+  };
+
+  it("leaves a reader part way up on their line", () => {
+    scroll(350);
+    remove(2);
+    act(() => stick.reseat());
+    expect(thread.current!.scrollTop).toBe(150);
+  });
+
+  it("shows the oldest line left when the reader's went too", () => {
+    scroll(350);
+    remove(5);
+    act(() => stick.reseat());
+    expect(thread.current!.scrollTop).toBe(0);
+  });
+
+  it("moves nothing for a reader at the end", () => {
+    scroll(500);
+    remove(2);
+    act(() => stick.reseat());
+    expect(thread.current!.scrollTop).toBe(500);
+  });
+
+  it("is noticed only where some of the same chat's lines stayed", () => {
+    const reseat = vi.fn();
+    const lines = (...ids: string[]) => ids.map((id) => ({ id }));
+    function Watch({ chat, rows }: { chat: string; rows: { id: string }[] }) {
+      useReseat(chat, rows, reseat);
+      return null;
+    }
+    const box = createRoot(document.createElement("div"));
+    const draw = (chat: string, rows: { id: string }[]) => act(() => box.render(<Watch chat={chat} rows={rows} />));
+    draw("a", lines("1", "2"));
+    draw("a", lines("1", "2", "3"));
+    expect(reseat).not.toHaveBeenCalled();
+    draw("a", lines("2", "3"));
+    expect(reseat).toHaveBeenCalledTimes(1);
+    // Another chat, under its own name or still under this one.
+    draw("b", lines("2"));
+    draw("b", lines("x", "y"));
+    expect(reseat).toHaveBeenCalledTimes(1);
+    act(() => box.unmount());
+  });
+});
+
 describe("afterOlder", () => {
   const rows = (...ids: string[]) => ids.map((id) => ({ id }) as ChatMessage);
   const ids = (list: ChatMessage[]) => list.map((m) => m.id);
 
   it("keeps the older rows held in front of the newest page", () => {
     expect(ids(afterOlder(rows("a", "b", "c"), rows("b", "c", "d")))).toEqual(["a", "b", "c", "d"]);
+  });
+
+  it("drops held rows the retention setting removed, but not what it keeps", () => {
+    const day = 1_800_000_000_000;
+    const at = (id: string, ts: number, extra: Partial<ChatMessage> = {}) => ({ id, ts, ...extra }) as ChatMessage;
+    const card = (delivery: "held" | "queued" | "read") => ({ choice: { state: "answered", delivery } }) as Partial<ChatMessage>;
+    const held = [
+      at("a", day + 1),
+      at("no-time", 0),
+      at("ask", day + 2, { approval: "pending" }),
+      at("unsent", day + 2, { queued: true }),
+      at("held", day + 3, card("held")),
+      at("queued", day + 3, card("queued")),
+      at("read", day + 3, card("read")),
+      at("b", day + 10),
+      at("c", day + 20),
+    ];
+    expect(ids(afterOlder(held, [at("c", day + 20), at("d", day + 30)], day + 5))).toEqual(["no-time", "ask", "unsent", "held", "queued", "b", "c", "d"]);
   });
 
   it("takes the page alone when it does not start inside what is held", () => {

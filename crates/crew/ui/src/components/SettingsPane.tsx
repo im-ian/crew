@@ -59,6 +59,7 @@ import type { AgentInfo, AiStanding, Group, RemoteInfo } from "../types";
 import { BookOpen, Globe, HardDrive, Info, KeyRound, Keyboard, MessageSquare, Monitor, SlidersHorizontal, Smartphone } from "../icons";
 import { MobileSettings } from "./MobileSettings";
 import { WebPushSettings } from "./WebPushSettings";
+import { RetentionSetting } from "./RetentionSetting";
 import { StorageSettings } from "./StorageSettings";
 import { SharedMemorySettings } from "./SharedMemorySettings";
 import { SettingRow, SettingSwitch, SettingsGroup } from "./Field";
@@ -663,7 +664,8 @@ export function SettingsPane({
               </SettingsGroup>
             </div>
           ) : section === "storage" ? (
-            <div className="form-stack">
+            <div className="set-page">
+              <RetentionSetting active={open && section === "storage"} />
               <StorageSettings active={open && section === "storage"} />
             </div>
           ) : section === "memory" ? (

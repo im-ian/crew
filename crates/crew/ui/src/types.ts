@@ -11,6 +11,7 @@ export type ConfirmKind =
   | "reset"
   | "remove"
   | "remove-group"
+  | "shorten-retention"
   | "archive-group"
   | "delete-archived"
   | "leave-remote"
@@ -702,6 +703,11 @@ export type MessagesPage = {
   unchanged?: boolean;
   /** Cards still waiting above `start`. Absent when there are none. */
   waiting?: ChatMessage[];
+  /**
+   * The chat retention setting removed rows older than this (ms). Absent
+   * when it never removed any.
+   */
+  cut?: number;
 };
 
 export type ChatMessage = {

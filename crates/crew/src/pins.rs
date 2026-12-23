@@ -46,6 +46,11 @@ fn write(pins: &Pins) -> Result<(), String> {
 }
 
 /// The bot's pins, oldest first.
+/// Every key pinned on any bot's sheet.
+pub fn all() -> std::collections::HashSet<String> {
+    read().into_values().flatten().collect()
+}
+
 pub fn get(agent: &str) -> Vec<String> {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     read().remove(agent).unwrap_or_default()

@@ -105,8 +105,9 @@ export function anchorShift(
 }
 
 /**
- * scrollTop after rows were put in front, so the row that was at the top of
- * the screen stays there. Null when that row did not move down.
+ * scrollTop after rows were put in front or taken from above, so the row that
+ * was at the top of the screen stays there. When that row went too, the next
+ * one still there takes its place. Null when the row did not move.
  */
 export function scrollAfterPrepend(
   beforeOffsets: readonly number[],
@@ -117,10 +118,14 @@ export function scrollAfterPrepend(
 ): number | null {
   if (beforeKeys.length === 0 || beforeOffsets.length !== beforeKeys.length + 1) return null;
   const anchor = anchorIndex(beforeOffsets, scrollTop, beforeKeys.length);
-  const key = beforeKeys[anchor];
-  const at = afterKeys.indexOf(key);
-  if (at <= anchor) return null;
-  return (afterOffsets[at] ?? 0) + (scrollTop - (beforeOffsets[anchor] ?? 0));
+  const at = afterKeys.indexOf(beforeKeys[anchor]);
+  if (at === anchor) return null;
+  if (at >= 0) return (afterOffsets[at] ?? 0) + (scrollTop - (beforeOffsets[anchor] ?? 0));
+  for (let i = anchor + 1; i < beforeKeys.length; i++) {
+    const next = afterKeys.indexOf(beforeKeys[i]);
+    if (next >= 0) return afterOffsets[next] ?? 0;
+  }
+  return null;
 }
 
 /**

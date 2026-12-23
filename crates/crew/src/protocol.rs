@@ -170,6 +170,20 @@ pub enum Request {
         #[serde(default)]
         older_than_days: Option<u32>,
     },
+    /// How long chats are kept (Settings › Storage).
+    ChatRetention,
+    /// How much keeping chats for `keep` would remove now.
+    ChatRetentionPreview {
+        keep: String,
+    },
+    /// Keep chats for `keep`: `1`, `7`, `14`, `30`, `90`, `365` or
+    /// `forever`. A shorter time than now needs the `cutoff` its preview gave:
+    /// what is older than that goes right after.
+    SetChatRetention {
+        keep: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cutoff: Option<u64>,
+    },
     List,
     Subscribe,
     /// Keep a line the user typed for a sleeping bot, and send it once the
@@ -785,6 +799,16 @@ pub enum Event {
     Storage {
         report: StorageReport,
     },
+    /// `keep` is None when the setting cannot be read, and nothing is removed.
+    ChatRetention {
+        keep: Option<String>,
+    },
+    ChatRetentionPreview {
+        rows: u64,
+        chats: u64,
+        /// The rows counted are those older than this (ms).
+        cutoff: u64,
+    },
     Located {
         located: crate::locate::Located,
     },
@@ -888,6 +912,10 @@ pub enum Event {
         unchanged: bool,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         waiting: Vec<ChatMessage>,
+        /// When chat retention last removed rows from this chat; 0 never. A
+        /// window holding rows from before takes them again: they moved.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        cut: u64,
     },
     /// What `Request::ArchiveItems` asked for.
     ArchiveItems {
@@ -2462,6 +2490,7 @@ mod tests {
             rev: "v".into(),
             unchanged: false,
             waiting: vec![],
+            cut: 0,
         };
         assert_eq!(
             serde_json::to_string(&page).unwrap(),

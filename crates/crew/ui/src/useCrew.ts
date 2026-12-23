@@ -57,6 +57,7 @@ import { isOnline, localAgents, remoteLabel } from "./remote";
 import { useRemotes } from "./useRemotes";
 import { keepSame } from "./stableList";
 import {
+  cutSince,
   heldWaiting,
   KEEP_ROWS,
   mergeAbove,
@@ -65,6 +66,7 @@ import {
   pollStart,
   trimBounds,
   trimTail,
+  windowOf,
   type PageWindow,
 } from "./messagePage";
 import { pendingChoiceId } from "./questionJump";
@@ -1271,6 +1273,11 @@ export function useCrew() {
           },
     );
     if (!page) return;
+    const before = windows.current.get(id);
+    if (before && cutSince(before, page)) {
+      await retake(id, before);
+      return;
+    }
     // Nothing changed since the rows held were taken: none came to merge.
     // A card held above the page stays; this answer does not clear it.
     if (page.unchanged) {
@@ -1318,6 +1325,38 @@ export function useCrew() {
   }, []);
 
   /**
+   * Old rows were removed from `id`'s chat: take the end of it again, as many
+   * rows as were held, in place of what is held.
+   */
+  async function retake(id: string, before: PageWindow) {
+    const tail = Math.max(PAGE_ROWS, shownRows.current.get(id)?.length ?? 0);
+    const page = await api.getMessagesPage(id, { tail });
+    // Taken again meanwhile by another poll.
+    if (windows.current.get(id) !== before) return;
+    filledRows.current.delete(id);
+    noteWaiting(id, heldWaiting(page.messages, page.waiting ?? [], []));
+    keep(id, page.messages, windowOf(page));
+    show(id);
+    // A jump to a line that was held until now.
+    if (highlightRef.current) void noteRemoved(id, highlightRef.current);
+  }
+
+  /**
+   * A jump to `need` found nothing. When the retention setting has removed
+   * rows of this chat and the row is in none of what is left, say so and go
+   * back to the newest line.
+   */
+  async function noteRemoved(id: string, need: string) {
+    if (shownRows.current.get(id)?.some((m) => m.id === need)) return;
+    const page = await api.getMessagesPage(id, { tail: 1, need }).catch(() => null);
+    if (!page?.cut || page.messages.some((m) => m.id === need)) return;
+    if (selectedRef.current.id !== id) return;
+    setHighlightId(null);
+    setStick(true);
+    showToast(t("retention.gone"), "warn");
+  }
+
+  /**
    * Rows above the loaded ones: the page before them, or down to the row
    * `need` (a search hit, a quote, the archive). Only that slice comes, not
    * the rows already held.
@@ -1328,6 +1367,7 @@ export function useCrew() {
     const win = windows.current.get(id);
     if (!win || win.start === 0) return;
     loadingOlder.current = true;
+    let again = false;
     try {
       const page = await api.getMessagesPage(id, {
         start: need ? win.start : Math.max(0, win.start - PAGE_ROWS),
@@ -1337,6 +1377,12 @@ export function useCrew() {
       });
       const now = windows.current.get(id);
       if (!now || now.start !== win.start) return;
+      if (cutSince(now, page)) {
+        await retake(id, now);
+        // A scroll asks again by itself; a jump is asked again here.
+        again = !!need;
+        return;
+      }
       const merged = mergeAbove(now, shownRows.current.get(id) ?? [], page);
       const held = (waitingRows.current.get(id) ?? []).filter(
         (m) => !merged.rows.some((row) => row.id === m.id),
@@ -1353,6 +1399,7 @@ export function useCrew() {
       // The next scroll or jump asks again.
     } finally {
       loadingOlder.current = false;
+      if (again) await fetchAbove(need);
     }
   }, []);
 
@@ -1378,7 +1425,8 @@ export function useCrew() {
   useEffect(() => {
     if (!highlightId || !selected || messagesFor !== selected) return;
     if (messages.some((m) => m.id === highlightId)) return;
-    void fetchAbove(highlightId);
+    const need = highlightId;
+    void fetchAbove(need).then(() => noteRemoved(selected, need));
   }, [highlightId, selected, messagesFor]);
 
   /** Asks about a line for a sleeping bot; resolves when the user picks. */

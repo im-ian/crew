@@ -524,6 +524,16 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let older_than_days: Option<u32> = arg(&args, "olderThanDays")?;
             ok(crate::desktop::storage_files(purge, card, used, older_than_days)?)
         }
+        "get_chat_retention" => ok(crate::desktop::get_chat_retention()?),
+        "preview_chat_retention" => {
+            let keep: String = arg(&args, "keep")?;
+            ok(crate::desktop::preview_chat_retention(keep)?)
+        }
+        "set_chat_retention" => {
+            let keep: String = arg(&args, "keep")?;
+            let cutoff: Option<u64> = arg(&args, "cutoff")?;
+            ok(crate::desktop::set_chat_retention(keep, cutoff)?)
+        }
         "link_states" => {
             let urls: Vec<String> = arg(&args, "urls")?;
             ok(crate::desktop::link_states(urls))
@@ -796,6 +806,9 @@ pub const NAMES: &[&str] = &[
     "file_states",
     "media_paths",
     "storage_files",
+    "get_chat_retention",
+    "preview_chat_retention",
+    "set_chat_retention",
     "link_states",
     "get_pins",
     "set_pin",

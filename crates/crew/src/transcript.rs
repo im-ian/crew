@@ -989,7 +989,7 @@ fn retire_false_pickers(rows: &mut [ChatMessage]) {
 /// (`card_waits_on_user`, which a page names when it sits above the start),
 /// an answer held back from the bot, or a line not sent yet. A chat with one
 /// stays loaded: the lookups that find these go over chats in memory.
-fn waits_on_user_row(m: &ChatMessage) -> bool {
+pub(crate) fn waits_on_user_row(m: &ChatMessage) -> bool {
     card_waits_on_user(m)
         || m.queued
         || m.choice.as_ref().is_some_and(|c| c.delivery == Some(crate::protocol::AnswerDelivery::Held))
@@ -1079,6 +1079,57 @@ pub fn any_row(agent: &str, hit: impl Fn(&ChatMessage) -> bool) -> bool {
         RowsAt::Mem(rows) => rows.iter().rev().any(&hit),
         RowsAt::File(stored) => stored.any(|m| hit(&m)),
     })
+}
+
+/// How many rows of `agent`'s chat `hit` picks. A parked chat stays parked.
+pub fn count_rows(agent: &str, hit: impl Fn(&ChatMessage) -> bool) -> usize {
+    store::with_rows_at(agent, |rows| match rows {
+        RowsAt::Mem(rows) => rows.iter().filter(|m| hit(m)).count(),
+        RowsAt::File(stored) => stored.filter(|m| hit(m)).count(),
+    })
+}
+
+/// The newest time on any row of `agent`'s chat, read from its file when it
+/// is not in memory (`last_ts` answers 0 for one that is not); 0 with no row.
+pub fn latest_ts(agent: &str) -> u64 {
+    store::with_rows_at(agent, |rows| match rows {
+        RowsAt::Mem(rows) => rows.iter().map(|m| m.ts).max(),
+        RowsAt::File(stored) => stored.map(|m| m.ts).max(),
+    })
+    .unwrap_or(0)
+}
+
+/// A chat with a turn on or about to start: no row is taken from under it.
+pub struct Answering;
+
+/// Take the rows `gone` picks out of `key`'s chat and save it, the whole file
+/// through a temporary one, so a crash leaves it as it was or as it is now.
+/// How many went.
+pub fn remove_rows(key: &str, gone: impl Fn(&ChatMessage) -> bool) -> Result<usize, Answering> {
+    let removed = store::with_existing(key, |chat| {
+        if chat.pending_idx.is_some() || chat.hold || chat.expecting || chat.peer.is_some() || !chat.echo_skip.is_empty() {
+            return Err(Answering);
+        }
+        // A file that could not be read is not this chat: leave it be.
+        let first = chat.messages.iter().position(&gone).filter(|_| !chat.disk.unread);
+        let Some(first) = first else {
+            return Ok(0);
+        };
+        let before = chat.messages.len();
+        chat.messages.change_from(first, |list| list.retain(|m| !gone(m)));
+        let rows = &chat.messages;
+        chat.tool_ids.retain(|_, id| rows.iter().any(|m| m.id == *id));
+        // Not a tail written in place: the next save writes it all.
+        chat.disk = Disk::default();
+        persist(key, chat);
+        Ok(before - chat.messages.len())
+    })
+    .unwrap_or(Ok(0))?;
+    if removed > 0 {
+        let held = disk();
+        flush_locked(&held, key);
+    }
+    Ok(removed)
 }
 
 /// The lines of `agent`'s chat still marked waiting to go out, oldest
@@ -4402,7 +4453,7 @@ fn save_fails(path: &Path) -> bool {
 
 /// Saves to `path` fail until this is dropped.
 #[cfg(test)]
-struct FailingSaves(PathBuf);
+pub(crate) struct FailingSaves(PathBuf);
 
 #[cfg(test)]
 impl Drop for FailingSaves {
@@ -4412,7 +4463,7 @@ impl Drop for FailingSaves {
 }
 
 #[cfg(test)]
-fn fail_saves(path: &Path) -> FailingSaves {
+pub(crate) fn fail_saves(path: &Path) -> FailingSaves {
     failing_saves().lock().unwrap().insert(path.to_path_buf());
     FailingSaves(path.to_path_buf())
 }

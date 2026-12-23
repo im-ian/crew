@@ -225,6 +225,12 @@
           "markdownDescription": "Enables the archive_group command without any pre-configured scope."
         },
         {
+          "description": "Enables the archive_items command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-archive-items",
+          "markdownDescription": "Enables the archive_items command without any pre-configured scope."
+        },
+        {
           "description": "Enables the cancel_held command without any pre-configured scope.",
           "type": "string",
           "const": "allow-cancel-held",
@@ -363,6 +369,12 @@
           "markdownDescription": "Enables the get_archive_drops command without any pre-configured scope."
         },
         {
+          "description": "Enables the get_chat_retention command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-chat-retention",
+          "markdownDescription": "Enables the get_chat_retention command without any pre-configured scope."
+        },
+        {
           "description": "Enables the get_display_prefs command without any pre-configured scope.",
           "type": "string",
           "const": "allow-get-display-prefs",
@@ -409,12 +421,6 @@
           "type": "string",
           "const": "allow-get-notify-prefs",
           "markdownDescription": "Enables the get_notify_prefs command without any pre-configured scope."
-        },
-        {
-          "description": "Enables the get_perms command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-get-perms",
-          "markdownDescription": "Enables the get_perms command without any pre-configured scope."
         },
         {
           "description": "Enables the get_pins command without any pre-configured scope.",
@@ -651,6 +657,12 @@
           "markdownDescription": "Enables the plan_usage command without any pre-configured scope."
         },
         {
+          "description": "Enables the preview_chat_retention command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-preview-chat-retention",
+          "markdownDescription": "Enables the preview_chat_retention command without any pre-configured scope."
+        },
+        {
           "description": "Enables the read_text_file command without any pre-configured scope.",
           "type": "string",
           "const": "allow-read-text-file",
@@ -867,6 +879,12 @@
           "markdownDescription": "Enables the set_avatar command without any pre-configured scope."
         },
         {
+          "description": "Enables the set_chat_retention command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-chat-retention",
+          "markdownDescription": "Enables the set_chat_retention command without any pre-configured scope."
+        },
+        {
           "description": "Enables the set_display_prefs command without any pre-configured scope.",
           "type": "string",
           "const": "allow-set-display-prefs",
@@ -937,12 +955,6 @@
           "type": "string",
           "const": "allow-set-notifications",
           "markdownDescription": "Enables the set_notifications command without any pre-configured scope."
-        },
-        {
-          "description": "Enables the set_perms command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-set-perms",
-          "markdownDescription": "Enables the set_perms command without any pre-configured scope."
         },
         {
           "description": "Enables the set_pin command without any pre-configured scope.",
@@ -1095,6 +1107,12 @@
           "markdownDescription": "Denies the archive_group command without any pre-configured scope."
         },
         {
+          "description": "Denies the archive_items command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-archive-items",
+          "markdownDescription": "Denies the archive_items command without any pre-configured scope."
+        },
+        {
           "description": "Denies the cancel_held command without any pre-configured scope.",
           "type": "string",
           "const": "deny-cancel-held",
@@ -1233,6 +1251,12 @@
           "markdownDescription": "Denies the get_archive_drops command without any pre-configured scope."
         },
         {
+          "description": "Denies the get_chat_retention command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-chat-retention",
+          "markdownDescription": "Denies the get_chat_retention command without any pre-configured scope."
+        },
+        {
           "description": "Denies the get_display_prefs command without any pre-configured scope.",
           "type": "string",
           "const": "deny-get-display-prefs",
@@ -1279,12 +1303,6 @@
           "type": "string",
           "const": "deny-get-notify-prefs",
           "markdownDescription": "Denies the get_notify_prefs command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the get_perms command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-get-perms",
-          "markdownDescription": "Denies the get_perms command without any pre-configured scope."
         },
         {
           "description": "Denies the get_pins command without any pre-configured scope.",
@@ -1521,6 +1539,12 @@
           "markdownDescription": "Denies the plan_usage command without any pre-configured scope."
         },
         {
+          "description": "Denies the preview_chat_retention command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-preview-chat-retention",
+          "markdownDescription": "Denies the preview_chat_retention command without any pre-configured scope."
+        },
+        {
           "description": "Denies the read_text_file command without any pre-configured scope.",
           "type": "string",
           "const": "deny-read-text-file",
@@ -1737,6 +1761,12 @@
           "markdownDescription": "Denies the set_avatar command without any pre-configured scope."
         },
         {
+          "description": "Denies the set_chat_retention command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-chat-retention",
+          "markdownDescription": "Denies the set_chat_retention command without any pre-configured scope."
+        },
+        {
           "description": "Denies the set_display_prefs command without any pre-configured scope.",
           "type": "string",
           "const": "deny-set-display-prefs",
@@ -1807,12 +1837,6 @@
           "type": "string",
           "const": "deny-set-notifications",
           "markdownDescription": "Denies the set_notifications command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the set_perms command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-set-perms",
-          "markdownDescription": "Denies the set_perms command without any pre-configured scope."
         },
         {
           "description": "Denies the set_pin command without any pre-configured scope.",

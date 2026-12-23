@@ -40,6 +40,7 @@ mod notify;
 mod paths;
 mod perms;
 mod pins;
+mod retention;
 mod archive_drops;
 mod archive_index;
 mod feedback;

@@ -2498,6 +2498,27 @@ fn shape_of(v: &Option<Value>) -> Option<AvatarShape> {
 }
 
 /// Every remote bot, for the sidebar. Its id is `<alias>/<account>`.
+/// The chats with teammates' bots on other PCs, in memory or only on disk,
+/// for chat retention. An account is a router's id (`acc_…`), which a file's
+/// name keeps as it is.
+pub fn chat_keys() -> Vec<String> {
+    let aliases: Vec<String> = state().lock().map(|st| st.links.keys().cloned().collect()).unwrap_or_default();
+    let mut keys: std::collections::HashSet<String> =
+        crate::transcript::held_keys().into_iter().filter(|key| key.contains('/')).collect();
+    for entry in std::fs::read_dir(crate::paths::transcripts_dir()).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let Some(stem) = name.to_str().and_then(|n| n.strip_prefix("remote~")).and_then(|n| n.strip_suffix(".jsonl")) else {
+            continue;
+        };
+        if let Some((alias, account)) = stem.split_once('~') {
+            if aliases.iter().any(|a| a == alias) {
+                keys.insert(remote_id(alias, account));
+            }
+        }
+    }
+    keys.into_iter().collect()
+}
+
 pub fn agent_infos() -> Vec<AgentInfo> {
     let Ok(st) = state().lock() else {
         return Vec::new();

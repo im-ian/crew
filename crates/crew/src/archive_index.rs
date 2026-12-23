@@ -759,6 +759,35 @@ pub fn ensure_built(agent: &str) {
     changed(&mut map, agent);
 }
 
+/// Rows went from `agent`'s chat (chat retention): the index is read again
+/// from those left. A `pinned` entry stays though its row went.
+pub fn rebuild(agent: &str, pinned: &HashSet<String>) {
+    // Never asked for, and nothing to keep: it is built when it is.
+    if !path_of(agent).exists() && !lock().contains_key(agent) {
+        return;
+    }
+    let kept: Vec<Item> = bot_in(&mut lock(), agent)
+        .items
+        .iter()
+        .filter(|item| pinned.contains(&item.key))
+        .cloned()
+        .collect();
+    forget(agent);
+    ensure_built(agent);
+    let mut map = lock();
+    let bot = bot_in(&mut map, agent);
+    let mut any = false;
+    for item in kept {
+        // Said again in a row that stays: that one, which can be shown.
+        if !bot.at.contains_key(&item.key) {
+            any |= bot.add(item);
+        }
+    }
+    if any {
+        changed(&mut map, agent);
+    }
+}
+
 /// The chat was reset or the bot removed: its index goes too.
 pub fn forget(agent: &str) {
     let mut map = lock();
