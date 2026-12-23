@@ -84,6 +84,22 @@ export function dropSide(
 }
 
 /**
+ * A waited-on bot's chip in its lead's header: the lead stays where it is, the
+ * first half when the chat was not split, and that bot takes the other half.
+ * The keys stay with the lead. A bot already in the other half only takes the
+ * keys there (`focus`), as a click on that half would.
+ */
+export function openBeside(cur: Split | null, lead: string, bot: string): { split: Split; focus: Slot | null } {
+  const at = cur ? cur.panes.indexOf(lead) : -1;
+  const from = cur && at >= 0 ? cur : null;
+  const stays: Slot = from ? (at as Slot) : 0;
+  const other: Slot = stays === 0 ? 1 : 0;
+  if (from && from.panes[other] === bot) return { split: from, focus: other };
+  const next = dropInto(from, bot, { dir: from ? from.dir : "row", slot: other }, lead);
+  return { split: { ...next, target: stays }, focus: null };
+}
+
+/**
  * A bot dropped on one half. The open chat keeps the other half, and a bot
  * dropped where it already is just takes the keys.
  */

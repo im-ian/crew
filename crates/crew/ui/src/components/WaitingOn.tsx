@@ -27,6 +27,8 @@ type Props = {
 type StatusProps = Props & {
   /** Opens a waited-on bot's chat: the header's chips are buttons. */
   onOpen?: (id: string) => void;
+  /** A press opens that chat beside this one (to the right, or in the other half) instead of in its place. */
+  beside?: "right" | "other";
 };
 
 function find(agents: readonly AgentInfo[], id: string): AgentInfo | undefined {
@@ -103,6 +105,7 @@ function ChipList({
   refFor,
   withName,
   onOpen,
+  beside,
   failed = [],
 }: {
   chips: readonly WaitChip[];
@@ -110,6 +113,7 @@ function ChipList({
   refFor: (id: string) => (el: HTMLElement | null) => void;
   withName: boolean;
   onOpen?: (id: string) => void;
+  beside?: "right" | "other";
   failed?: readonly string[];
 }) {
   const t = useT();
@@ -155,10 +159,10 @@ function ChipList({
               title={title}
               aria-label={
                 broke
-                  ? t("header.waitFailedOpen", { name })
+                  ? t(beside ? `header.waitFailed.${beside}` : "header.waitFailedOpen", { name })
                   : asking
                     ? userLine
-                    : t("header.waitingOnOpen", { name })
+                    : t(beside ? `header.waitingOn.${beside}` : "header.waitingOnOpen", { name })
               }
               tabIndex={chip.leaving ? -1 : undefined}
               onClick={() => onOpen(chip.id)}
@@ -225,7 +229,7 @@ function syncFade(el: HTMLElement | null) {
  * draws its line at once. Three dots between the count and the chips run
  * towards them. A chip opens its bot's chat (`onOpen`).
  */
-export function WaitStatus({ ids, agents, onOpen, failed }: StatusProps) {
+export function WaitStatus({ ids, agents, onOpen, beside, failed }: StatusProps) {
   const t = useT();
   const scroll = useRef<HTMLSpanElement>(null);
   const { chips, refFor } = useWaitChips(ids);
@@ -277,7 +281,7 @@ export function WaitStatus({ ids, agents, onOpen, failed }: StatusProps) {
       )}
       <Relay />
       <span className="wait-scroll" ref={scroll}>
-        <ChipList chips={chips} agents={agents} refFor={refFor} withName onOpen={onOpen} failed={failed} />
+        <ChipList chips={chips} agents={agents} refFor={refFor} withName onOpen={onOpen} beside={beside} failed={failed} />
       </span>
     </span>
   );

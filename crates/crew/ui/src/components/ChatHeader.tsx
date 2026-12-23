@@ -30,6 +30,8 @@ type Props = {
   onRenameAgent: (id: string, name: string) => void;
   /** Opens another bot's chat: a chip of a bot this one waits on. */
   onSelectAgent?: (id: string) => void;
+  /** A lead's header on a computer: its waited-on chips open beside its chat. */
+  beside?: "right" | "other";
   /** Set on a split half: closes it, and the other half takes the room. */
   onClose?: () => void;
   /** Set on a phone, where the rail is a drawer: opens it. */
@@ -45,6 +47,7 @@ export function ChatHeader({
   groupOpen = false,
   onRenameAgent,
   onSelectAgent,
+  beside,
   onClose,
   onOpenRail,
 }: Props) {
@@ -189,6 +192,7 @@ export function ChatHeader({
             failed={waitingFailed(currentAgent)}
             agents={agents}
             onOpen={onSelectAgent}
+            beside={beside}
           />
         ) : null}
       </div>

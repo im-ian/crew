@@ -98,6 +98,7 @@ import {
   alsoShown,
   closeSlot,
   dropInto,
+  openBeside,
   dropSide,
   openSlot,
   openSplit,
@@ -421,6 +422,40 @@ export function App() {
     setSplit(null);
     const c = crewRef.current;
     if (keep && keep !== c.selected) c.selectAgent(keep);
+  }
+
+  /**
+   * A waited-on bot's chip in a lead's header, on a computer: the lead keeps its
+   * half and the composer, and that bot opens beside it.
+   */
+  function openWaited(lead: string, bot: string) {
+    const { split: next, focus } = openBeside(viewRef.current, lead, bot);
+    if (focus !== null) {
+      focusSlot(focus);
+      return;
+    }
+    const at = next.panes.indexOf(bot);
+    setSplit(next);
+    // The half shows a chat it did not have: at its end.
+    setPaneStick((stick) => {
+      const fresh: [boolean, boolean] = [...stick];
+      fresh[at] = true;
+      return fresh;
+    });
+    const c = crewRef.current;
+    if (c.selected !== lead) c.selectAgent(lead);
+  }
+
+  /**
+   * What the waited-on chips of `head`'s header do: they open that bot's chat,
+   * and in a lead's header on a computer they open it beside the lead's.
+   */
+  function waitedChips(head: string | null): { onSelectAgent: (bot: string) => void; beside?: "right" | "other" } {
+    if (mobile || !head || !ledGroup(crew.groups, head)) {
+      return { onSelectAgent: (bot) => crew.selectAgent(bot) };
+    }
+    const right = !view || (view.dir === "row" && view.panes[1] !== head);
+    return { onSelectAgent: (bot) => openWaited(head, bot), beside: right ? "right" : "other" };
   }
 
   function chatSide(x: number, y: number): DropSide | null {
@@ -877,7 +912,7 @@ export function App() {
             }}
             {...groupButton(id)}
             onRenameAgent={(bot, name) => void crew.renameAgent(bot, name)}
-            onSelectAgent={(bot) => crew.selectAgent(bot)}
+            {...waitedChips(id)}
             onClose={onClose}
           />
           <ChatThread
@@ -916,7 +951,7 @@ export function App() {
           }}
           {...groupButton(crew.selectedKind === "agent" ? crew.selected : null)}
           onRenameAgent={(id, name) => void crew.renameAgent(id, name)}
-          onSelectAgent={(id) => crew.selectAgent(id)}
+          {...waitedChips(crew.selectedKind === "agent" ? crew.selected : null)}
           onClose={onClose}
           onOpenRail={mobile ? () => setRailOpen(true) : undefined}
         />
