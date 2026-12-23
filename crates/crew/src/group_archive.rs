@@ -171,6 +171,31 @@ mod tests {
     }
 
     #[test]
+    fn unknown_shape_keeps_the_archived_group() {
+        with_home("garchive-shape", || {
+            fs::write(
+                store_path(),
+                r##"[{
+                  "group": {"id":"g1","name":"보관","items":["agent:a"]},
+                  "bots": [{
+                    "id":"a","name":"에이","cmd":["grok"],
+                    "avatar_shape":"not-a-shape","avatar_color":"#abcdef","role":"남음"
+                  }],
+                  "archived_at": 5
+                }]"##,
+            )
+            .unwrap();
+            let list = load();
+            assert_eq!(list.len(), 1);
+            assert_eq!(list[0].group.name, "보관");
+            assert!(list[0].bots[0].avatar_shape.is_none());
+            assert_eq!(list[0].bots[0].avatar_color.as_deref(), Some("#abcdef"));
+            assert_eq!(list[0].bots[0].role.as_deref(), Some("남음"));
+            assert_eq!(try_load().unwrap().len(), 1);
+        });
+    }
+
+    #[test]
     fn the_store_keeps_groups_with_their_bots_and_routines_as_they_were() {
         with_home("garchive", || {
             assert!(load().is_empty());

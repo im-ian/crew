@@ -2973,6 +2973,19 @@ mod tests {
     }
 
     #[test]
+    fn unknown_shape_is_still_rejected_on_set_agent() {
+        let bad = r#"{"type":"set_agent","id":"grok","shape":"not-a-shape"}"#;
+        assert!(serde_json::from_str::<Request>(bad).is_err());
+        let good = r#"{"type":"set_agent","id":"grok","shape":"rounded-square"}"#;
+        match serde_json::from_str::<Request>(good).unwrap() {
+            Request::SetAgent { shape, .. } => {
+                assert_eq!(shape, Some(crate::config::AvatarShape::RoundedSquare));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
     fn clone_agent_request_roundtrip() {
         let req = Request::CloneAgent {
             id: "grok".into(),

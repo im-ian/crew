@@ -484,6 +484,23 @@ pub fn parse_hex_color(s: &str) -> anyhow::Result<String> {
     anyhow::bail!("color must be a hex value like #ff6a00");
 }
 
+/// An `avatar_shape` this version does not know is read as unset. A newer app
+/// can write a name this one has never seen, and that one field must not stop
+/// `agents.json` (or an archived group that keeps the same bot record) from
+/// loading. A request that sets a shape still goes through `AvatarShape` and
+/// rejects the name.
+fn lenient_avatar_shape<'de, D>(deserializer: D) -> Result<Option<AvatarShape>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(if value.is_null() {
+        None
+    } else {
+        serde_json::from_value(value).ok()
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 #[value(rename_all = "lowercase")]
 pub enum AgentCli {
@@ -887,7 +904,11 @@ pub struct AgentConfig {
     pub cwd: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_avatar_shape"
+    )]
     pub avatar_shape: Option<AvatarShape>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar_color: Option<String>,
@@ -3066,6 +3087,48 @@ mod tests {
             let err = Config::load().expect_err("a corrupt config is an error");
             assert!(err.to_string().contains("agents.json"), "{err:#}");
         });
+    }
+
+    /// A shape from a newer version is "not chosen". The other fields, and a
+    /// shape this version does know, stay. Saving then drops only the unknown
+    /// name. A record that is broken for some other reason still fails.
+    #[test]
+    fn unknown_shape_does_not_drop_the_roster() {
+        paths::testing::with_home("config-unknown-shape", || {
+            paths::ensure_home().expect("home");
+            let path = paths::agents_path();
+            fs::write(
+                &path,
+                r##"{
+                  "agents": [
+                    {"id":"known","name":"아는","cmd":["grok"],"avatar_shape":"rounded-square","avatar_color":"#ff6a00","role":"설계"},
+                    {"id":"future","name":"나중","cmd":["claude"],"avatar_shape":"not-a-shape","avatar_color":"#112233","description":"남음"},
+                    {"id":"num","name":"숫자","cmd":["grok"],"avatar_shape":7,"title":"그대로"}
+                  ]
+                }"##,
+            )
+            .expect("write");
+            let cfg = Config::load().expect("an unknown shape is not a broken file");
+            assert_eq!(cfg.agents.len(), 3);
+            assert_eq!(cfg.agents[0].avatar_shape, Some(AvatarShape::RoundedSquare));
+            assert_eq!(cfg.agents[0].avatar_color.as_deref(), Some("#ff6a00"));
+            assert_eq!(cfg.agents[0].role.as_deref(), Some("설계"));
+            assert_eq!(cfg.agents[1].name, "나중");
+            assert!(cfg.agents[1].avatar_shape.is_none());
+            assert_eq!(cfg.agents[1].avatar_color.as_deref(), Some("#112233"));
+            assert_eq!(cfg.agents[1].description.as_deref(), Some("남음"));
+            assert_eq!(cfg.agents[2].title.as_deref(), Some("그대로"));
+            assert!(cfg.agents[2].avatar_shape.is_none());
+            cfg.save().expect("save");
+            let saved = fs::read_to_string(&path).expect("reread");
+            assert!(saved.contains("\"rounded-square\""), "{saved}");
+            assert!(!saved.contains("not-a-shape"), "{saved}");
+            let again = Config::load().expect("reload");
+            assert_eq!(again.agents[0].avatar_shape, Some(AvatarShape::RoundedSquare));
+            assert!(again.agents[1].avatar_shape.is_none());
+        });
+        let broken = r#"{"agents":[{"id":"a","name":"A","avatar_shape":"not-a-shape"}]}"#;
+        assert!(serde_json::from_str::<Config>(broken).is_err());
     }
 
     #[test]
