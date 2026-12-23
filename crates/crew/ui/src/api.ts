@@ -390,10 +390,12 @@ export const api = {
    */
   /** How long chat lines are kept; null when the saved choice cannot be read. */
   getChatRetention: () => invoke<string | null>("get_chat_retention"),
-  /** What keeping them for `keep` would delete now. */
+  /** What keeping them for `keep` would delete now: the rows older than `cutoff`. */
   previewChatRetention: (keep: string) =>
-    invoke<{ rows: number; chats: number }>("preview_chat_retention", { keep }),
-  setChatRetention: (keep: string) => invoke<void>("set_chat_retention", { keep }),
+    invoke<{ rows: number; chats: number; cutoff: number }>("preview_chat_retention", { keep }),
+  /** A shorter time than now takes the `cutoff` its preview gave. */
+  setChatRetention: (keep: string, cutoff: number | null = null) =>
+    invoke<void>("set_chat_retention", { keep, cutoff }),
   storageFiles: (purge: boolean, card: StorageCardId | null, used: boolean, olderThanDays: number | null) =>
     invoke<StorageReport>("storage_files", { purge, card, used, olderThanDays }),
   /** The daemon's pid when it answers: a new one means it was replaced. */

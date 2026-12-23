@@ -531,7 +531,8 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
         }
         "set_chat_retention" => {
             let keep: String = arg(&args, "keep")?;
-            ok(crate::desktop::set_chat_retention(keep)?)
+            let cutoff: Option<u64> = arg(&args, "cutoff")?;
+            ok(crate::desktop::set_chat_retention(keep, cutoff)?)
         }
         "link_states" => {
             let urls: Vec<String> = arg(&args, "urls")?;

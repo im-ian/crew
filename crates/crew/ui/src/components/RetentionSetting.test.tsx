@@ -14,15 +14,17 @@ vi.mock("../LocaleContext", () => {
 
 let saved: string | null = "30";
 let rows = 1234;
-const set = vi.fn(async (keep: string) => {
+let refuse = false;
+const set = vi.fn(async (keep: string, _cutoff: number | null) => {
+  if (refuse) throw new Error("refused");
   saved = keep;
 });
-const preview = vi.fn(async (_keep: string) => ({ rows, chats: rows ? 3 : 0 }));
+const preview = vi.fn(async (_keep: string) => ({ rows, chats: rows ? 3 : 0, cutoff: 1234 }));
 vi.mock("../api", () => ({
   api: {
     getChatRetention: async () => saved,
     previewChatRetention: (keep: string) => preview(keep),
-    setChatRetention: (keep: string) => set(keep),
+    setChatRetention: (keep: string, cutoff: number | null = null) => set(keep, cutoff),
   },
   errMsg: (e: unknown) => String(e),
 }));
@@ -48,6 +50,7 @@ const asked = () => document.querySelector(".confirm-over p")?.textContent;
 beforeEach(() => {
   saved = "30";
   rows = 1234;
+  refuse = false;
   set.mockClear();
   preview.mockClear();
 });
@@ -76,7 +79,7 @@ describe("Settings › Storage › chat retention", () => {
     expect(chosen()).toBe("30일");
     await press("7일");
     await press("줄이고 지우기");
-    expect(set).toHaveBeenCalledWith("7");
+    expect(set).toHaveBeenCalledWith("7", 1234);
     expect(chosen()).toBe("7일");
   });
 
@@ -86,15 +89,25 @@ describe("Settings › Storage › chat retention", () => {
     await press("14일");
     expect(asked()).toBe("지금 지워지는 채팅은 없어요. 앞으로 14일이 지난 채팅은 자동으로 지워요.");
     await press("줄이기");
-    expect(set).toHaveBeenCalledWith("14");
+    expect(set).toHaveBeenCalledWith("14", 1234);
   });
 
   it("applies a longer time at once", async () => {
     await mount();
     await press("계속 보관");
     expect(preview).not.toHaveBeenCalled();
-    expect(set).toHaveBeenCalledWith("forever");
+    expect(set).toHaveBeenCalledWith("forever", null);
     expect(chosen()).toBe("계속 보관");
+  });
+
+  it("shows the daemon's choice again when it refuses one", async () => {
+    await mount();
+    // Changed on the phone since this pane read it.
+    saved = "1";
+    refuse = true;
+    await press("계속 보관");
+    expect(chosen()).toBe("1일");
+    expect(host!.querySelector('[role="alert"]')!.textContent).toBe("Error: refused");
   });
 
   it("says a saved choice it cannot read deletes nothing, and asks before any period", async () => {

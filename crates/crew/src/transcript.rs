@@ -1089,6 +1089,16 @@ pub fn count_rows(agent: &str, hit: impl Fn(&ChatMessage) -> bool) -> usize {
     })
 }
 
+/// The newest time on any row of `agent`'s chat, read from its file when it
+/// is not in memory (`last_ts` answers 0 for one that is not); 0 with no row.
+pub fn latest_ts(agent: &str) -> u64 {
+    store::with_rows_at(agent, |rows| match rows {
+        RowsAt::Mem(rows) => rows.iter().map(|m| m.ts).max(),
+        RowsAt::File(stored) => stored.map(|m| m.ts).max(),
+    })
+    .unwrap_or(0)
+}
+
 /// A chat with a turn on or about to start: no row is taken from under it.
 pub struct Answering;
 

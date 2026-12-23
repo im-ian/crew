@@ -67,6 +67,21 @@ fn days(n: u64) -> u64 {
     NOW - n * DAY
 }
 
+/// The user's pick as the window makes it: the preview's cutoff sent back.
+fn pick(keep: Keep, keys: &[String], now: u64) {
+    let cutoff = preview(keys, keep, now).cutoff;
+    set(keep, Some(cutoff), keys, now).unwrap();
+}
+
+/// The clock last taken as right at `at`.
+fn looked(at: u64) {
+    update_state(|state| *state = State { checked: at, ..State::default() }).unwrap();
+}
+
+fn saved_state() -> State {
+    state().as_ref().unwrap().1.clone()
+}
+
 #[test]
 fn a_row_goes_only_once_older_than_kept_and_with_nothing_waiting_on_it() {
     let cutoff = Keep::Days(30).cutoff(NOW).unwrap();
@@ -99,9 +114,9 @@ fn a_row_goes_only_once_older_than_kept_and_with_nothing_waiting_on_it() {
 fn a_missing_setting_keeps_thirty_days_and_one_that_cannot_be_read_keeps_all() {
     with_home("retain-setting", || {
         assert_eq!(setting(), Some(Keep::Days(30)));
-        set(Keep::Days(7)).unwrap();
+        pick(Keep::Days(7), &[], NOW);
         assert_eq!(setting(), Some(Keep::Days(7)));
-        set(Keep::Forever).unwrap();
+        set(Keep::Forever, None, &[], NOW).unwrap();
         assert_eq!(setting(), Some(Keep::Forever));
         for raw in ["", "banana", "0", "31", "-7", "30d"] {
             std::fs::write(setting_path(), raw).unwrap();
@@ -169,9 +184,9 @@ fn a_round_takes_old_rows_from_loaded_and_parked_chats() {
         assert_eq!(before.total, 4);
         let keys: Vec<String> = ["retain-parked", "retain-loaded", "retain-fresh"].map(String::from).into();
 
-        assert_eq!(preview(&keys, Keep::Days(30), NOW), (2, 2));
-        assert_eq!(preview(&keys, Keep::Days(1), NOW), (7, 3));
-        assert_eq!(preview(&keys, Keep::Forever, NOW), (0, 0));
+        assert_eq!(preview(&keys, Keep::Days(30), NOW), Preview { rows: 2, chats: 2, cutoff: days(30) });
+        assert_eq!(preview(&keys, Keep::Days(1), NOW), Preview { rows: 7, chats: 3, cutoff: days(1) });
+        assert_eq!(preview(&keys, Keep::Forever, NOW), Preview { rows: 0, chats: 0, cutoff: 0 });
 
         let done = round(&keys, |_| false, NOW);
         assert_eq!(done.removed, [("retain-parked".into(), 1), ("retain-loaded".into(), 1)]);
@@ -192,25 +207,25 @@ fn a_round_takes_old_rows_from_loaded_and_parked_chats() {
 #[test]
 fn a_busy_bot_waits_and_forever_removes_nothing() {
     with_home("retain-busy", || {
-        // `set` reads the real clock, so this one does too.
-        let now = now_ms();
-        write_chat("retain-busy", &[row("old", now - 45 * DAY), row("new", now - DAY)]);
+        write_chat("retain-busy", &[row("old", days(45)), row("new", days(1))]);
         let keys = vec!["retain-busy".to_string()];
-        let done = round(&keys, |_| true, now);
+        let done = round(&keys, |_| true, NOW);
         assert!(done.removed.is_empty());
         assert_eq!(done.busy, ["retain-busy"]);
         assert_eq!(file_ids("retain-busy"), ["old", "new"]);
 
-        set(Keep::Forever).unwrap();
-        assert!(round(&keys, |_| false, now_ms()).removed.is_empty());
+        set(Keep::Forever, None, &keys, NOW).unwrap();
+        assert!(round(&keys, |_| false, NOW).removed.is_empty());
         assert_eq!(file_ids("retain-busy"), ["old", "new"]);
 
-        set(Keep::Days(30)).unwrap();
+        pick(Keep::Days(30), &keys, NOW);
         // A turn open in it: left for later.
         crate::transcript::begin_turn("retain-busy");
-        let done = round(&keys, |_| false, now_ms());
+        let done = round(&keys, |_| false, NOW);
         assert_eq!(done.busy, ["retain-busy"]);
         assert!(done.removed.is_empty());
+        // What was confirmed waits for it too.
+        assert_eq!(saved_state().asked.unwrap().left.len(), 1);
     });
 }
 
@@ -286,5 +301,155 @@ fn a_big_chat_is_cut_quickly() {
         assert_eq!(gone, 50_000 - 14_400);
         assert_eq!(file_ids("retain-big").len(), 14_400);
         assert!(took < Duration::from_secs(20), "{took:?}");
+    });
+}
+
+#[test]
+fn a_clock_that_moves_again_while_held_starts_the_day_over() {
+    let mut state = State { checked: NOW, ..State::default() };
+    assert!(!believe(&mut state, NOW + 10 * DAY, || 0));
+    // Two days on by its own account, a moment later: not a day of waiting.
+    assert!(!believe(&mut state, NOW + 12 * DAY, || 0));
+    assert_eq!(state.held_since, Some(NOW + 12 * DAY));
+    // Back by more than a day is a move too.
+    assert!(!believe(&mut state, NOW + 10 * DAY, || 0));
+    assert_eq!(state.held_since, Some(NOW + 10 * DAY));
+    // A day, looked at along the way.
+    assert!(!believe(&mut state, NOW + 10 * DAY + 12 * HOUR, || 0));
+    assert!(believe(&mut state, NOW + 11 * DAY, || 0));
+}
+
+#[test]
+fn a_longer_time_picked_while_held_releases_nothing() {
+    with_home("retain-lengthen", || {
+        write_chat("retain-lengthen", &[row("old", days(100))]);
+        let keys = vec!["retain-lengthen".to_string()];
+        looked(NOW);
+        assert!(round(&keys, |_| false, NOW + 10 * DAY).held);
+        for keep in [Keep::Days(90), Keep::Forever] {
+            set(keep, None, &keys, NOW + 10 * DAY).unwrap();
+            let state = saved_state();
+            assert_eq!((state.checked, state.held_since), (NOW, Some(NOW + 10 * DAY)), "{keep:?}");
+            assert!(round(&keys, |_| false, NOW + 10 * DAY + HOUR).removed.is_empty(), "{keep:?}");
+        }
+        assert_eq!(file_ids("retain-lengthen"), ["old"]);
+    });
+}
+
+#[test]
+fn a_confirmation_removes_what_was_counted_whatever_the_clock_says_later() {
+    with_home("retain-confirm", || {
+        write_chat("retain-confirm", &[row("old", days(10)), row("new", days(6))]);
+        let keys = vec!["retain-confirm".to_string()];
+        looked(NOW);
+        let found = preview(&keys, Keep::Days(7), NOW);
+        assert_eq!(found.rows, 1);
+        // The clock moves a year on before the answer.
+        let later = NOW + 400 * DAY;
+        set(Keep::Days(7), Some(found.cutoff), &keys, later).unwrap();
+        let done = round(&keys, |_| false, later);
+        assert_eq!(done.removed, [("retain-confirm".into(), 1)]);
+        assert_eq!(file_ids("retain-confirm"), ["new"]);
+        assert_eq!(cut_of("retain-confirm"), found.cutoff);
+        // The clock is no more trusted for it.
+        assert!(done.held);
+        let state = saved_state();
+        assert_eq!((state.checked, state.asked), (NOW, None));
+    });
+}
+
+#[test]
+fn a_shorter_time_needs_the_cutoff_its_preview_gave() {
+    with_home("retain-refuse", || {
+        write_chat("retain-refuse", &[row("old", days(10))]);
+        let keys = vec!["retain-refuse".to_string()];
+        let limit = Keep::Days(7).cutoff(NOW).unwrap();
+        for cutoff in [None, Some(limit + 1), Some(NOW)] {
+            assert!(set(Keep::Days(7), cutoff, &keys, NOW).is_err(), "{cutoff:?}");
+        }
+        assert_eq!(setting(), Some(Keep::Days(30)));
+        assert_eq!(saved_state().asked, None);
+        set(Keep::Days(7), Some(limit), &keys, NOW).unwrap();
+        assert_eq!(setting(), Some(Keep::Days(7)));
+    });
+}
+
+#[test]
+fn a_busy_chat_goes_by_the_confirmed_cutoff_later_unless_a_longer_time_is_picked() {
+    for (tag, then) in [("later", None), ("longer", Some("30")), ("forever", Some("forever")), ("by-hand", Some("hand"))] {
+        with_home(&format!("retain-wait-{tag}"), || {
+            let free = format!("retain-free-{tag}");
+            let held = format!("retain-held-{tag}");
+            for key in [&free, &held] {
+                write_chat(key, &[row("old", days(10)), row("new", days(6))]);
+            }
+            let keys = vec![free.clone(), held.clone()];
+            // The clock is held from here on: only the confirmation removes.
+            looked(NOW - 100 * DAY);
+            pick(Keep::Days(7), &keys, NOW);
+            round(&keys, |key| key == held, NOW);
+            assert_eq!(file_ids(&free), ["new"]);
+            assert_eq!(file_ids(&held), ["old", "new"]);
+            match then {
+                Some("hand") => std::fs::write(setting_path(), "forever").unwrap(),
+                Some(name) => set(Keep::parse(name).unwrap(), None, &keys, NOW).unwrap(),
+                None => {}
+            }
+            round(&keys, |_| false, NOW + 2 * HOUR);
+            let kept: &[&str] = if then.is_some() { &["old", "new"] } else { &["new"] };
+            assert_eq!(file_ids(&held), kept, "{tag}");
+            assert_eq!(saved_state().asked, None, "{tag}");
+        });
+    }
+}
+
+#[test]
+fn nothing_goes_while_the_state_cannot_be_saved() {
+    with_home("retain-unsaved", || {
+        write_chat("retain-unsaved", &[row("old", days(45)), row("new", days(1))]);
+        let keys = vec!["retain-unsaved".to_string()];
+        std::fs::create_dir_all(state_path()).unwrap();
+        let done = round(&keys, |_| false, NOW);
+        assert!(done.removed.is_empty() && done.held);
+        assert!(set(Keep::Days(7), Some(days(7)), &keys, NOW).is_err());
+        assert_eq!(setting(), Some(Keep::Days(30)));
+        assert_eq!(file_ids("retain-unsaved"), ["old", "new"]);
+    });
+}
+
+/// The thread's looks, ten minutes apart at first and then by the hour, until
+/// `until`; true when any removed a row.
+fn look_until(looks: &mut Looks, keys: &[String], from: u64, until: u64) -> bool {
+    let mut at = from;
+    let mut removed = false;
+    while at <= until {
+        removed |= !looks.look(false, || keys.to_vec(), &|_: &str| false, at).removed.is_empty();
+        at += if at < from + HOUR { HOUR / 6 } else { HOUR };
+    }
+    removed
+}
+
+#[test]
+fn a_pc_back_after_days_off_cleans_up_a_day_later() {
+    with_home("retain-off", || {
+        write_chat("retain-off", &[row("old", days(45)), row("new", days(6))]);
+        let keys = vec!["retain-off".to_string()];
+        looked(NOW - 5 * DAY);
+        let mut looks = Looks::default();
+        assert!(!look_until(&mut looks, &keys, NOW, NOW + 23 * HOUR));
+        assert!(look_until(&mut looks, &keys, NOW + DAY, NOW + DAY));
+        assert_eq!(file_ids("retain-off"), ["new"]);
+    });
+}
+
+#[test]
+fn a_first_run_holds_for_the_whole_day_though_looks_come_between() {
+    with_home("retain-first", || {
+        write_chat("retain-first", &[row("old", days(200))]);
+        let keys = vec!["retain-first".to_string()];
+        let mut looks = Looks::default();
+        assert!(!look_until(&mut looks, &keys, NOW, NOW + 23 * HOUR));
+        assert_eq!(saved_state().checked, 0, "the clock was believed early");
+        assert!(look_until(&mut looks, &keys, NOW + DAY, NOW + DAY));
     });
 }

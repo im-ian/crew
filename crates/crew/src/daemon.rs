@@ -8049,15 +8049,15 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
         }],
         Request::ChatRetentionPreview { keep } => match crate::retention::Keep::parse(&keep) {
             Some(keep) => {
-                let (rows, chats) = crate::retention::preview(&retention_keys(), keep, crate::retention::now_ms());
-                vec![Event::ChatRetentionPreview { rows, chats }]
+                let found = crate::retention::preview(&retention_keys(), keep, crate::retention::now_ms());
+                vec![Event::ChatRetentionPreview { rows: found.rows, chats: found.chats, cutoff: found.cutoff }]
             }
             None => vec![Event::Error { message: format!("unknown chat retention: {keep}") }],
         },
-        Request::SetChatRetention { keep } => match crate::retention::Keep::parse(&keep) {
-            Some(keep) => match crate::retention::set(keep) {
+        Request::SetChatRetention { keep, cutoff } => match crate::retention::Keep::parse(&keep) {
+            Some(keep) => match crate::retention::set(keep, cutoff, &retention_keys(), crate::retention::now_ms()) {
                 Ok(()) => vec![Event::Ok],
-                Err(err) => vec![Event::Error { message: err.to_string() }],
+                Err(message) => vec![Event::Error { message }],
             },
             None => vec![Event::Error { message: format!("unknown chat retention: {keep}") }],
         },

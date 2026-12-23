@@ -177,9 +177,12 @@ pub enum Request {
         keep: String,
     },
     /// Keep chats for `keep`: `1`, `7`, `14`, `30`, `90`, `365` or
-    /// `forever`. What is older goes right after.
+    /// `forever`. A shorter time than now needs the `cutoff` its preview gave:
+    /// what is older than that goes right after.
     SetChatRetention {
         keep: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cutoff: Option<u64>,
     },
     List,
     Subscribe,
@@ -803,6 +806,8 @@ pub enum Event {
     ChatRetentionPreview {
         rows: u64,
         chats: u64,
+        /// The rows counted are those older than this (ms).
+        cutoff: u64,
     },
     Located {
         located: crate::locate::Located,

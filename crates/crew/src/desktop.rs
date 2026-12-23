@@ -1963,12 +1963,13 @@ pub(crate) fn get_chat_retention() -> Result<Option<String>, String> {
 pub(crate) struct ChatRetentionPreview {
     rows: u64,
     chats: u64,
+    cutoff: u64,
 }
 
 #[tauri::command(async)]
 pub(crate) fn preview_chat_retention(keep: String) -> Result<ChatRetentionPreview, String> {
     match client::rpc(Request::ChatRetentionPreview { keep }) {
-        Ok(Event::ChatRetentionPreview { rows, chats }) => Ok(ChatRetentionPreview { rows, chats }),
+        Ok(Event::ChatRetentionPreview { rows, chats, cutoff }) => Ok(ChatRetentionPreview { rows, chats, cutoff }),
         Ok(Event::Error { message }) => Err(message),
         Ok(_) => Err("unexpected daemon response".into()),
         Err(err) => Err(err.to_string()),
@@ -1976,8 +1977,8 @@ pub(crate) fn preview_chat_retention(keep: String) -> Result<ChatRetentionPrevie
 }
 
 #[tauri::command(async)]
-pub(crate) fn set_chat_retention(keep: String) -> Result<(), String> {
-    match client::rpc(Request::SetChatRetention { keep }) {
+pub(crate) fn set_chat_retention(keep: String, cutoff: Option<u64>) -> Result<(), String> {
+    match client::rpc(Request::SetChatRetention { keep, cutoff }) {
         Ok(Event::Ok) => Ok(()),
         Ok(Event::Error { message }) => Err(message),
         Ok(_) => Err("unexpected daemon response".into()),

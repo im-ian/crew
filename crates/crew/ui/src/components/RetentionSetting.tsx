@@ -37,7 +37,7 @@ export function RetentionSetting({ active }: { active: boolean }) {
   const t = useT();
   // undefined until read; null when the saved choice cannot be read.
   const [keep, setKeep] = useState<string | null | undefined>(undefined);
-  const [asking, setAsking] = useState<{ keep: string; rows: number; chats: number } | null>(null);
+  const [asking, setAsking] = useState<{ keep: string; rows: number; chats: number; cutoff: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   // A closed pane drops a count still on its way.
@@ -63,9 +63,15 @@ export function RetentionSetting({ active }: { active: boolean }) {
     }
   }
 
-  const apply = (next: string) =>
+  const apply = (next: string, cutoff: number | null = null) =>
     run(async () => {
-      await api.setChatRetention(next);
+      try {
+        await api.setChatRetention(next, cutoff);
+      } catch (err) {
+        // Refused: the choice here may be old (changed on the phone).
+        setKeep(await api.getChatRetention());
+        throw err;
+      }
       setKeep(next);
     });
 
@@ -116,9 +122,9 @@ export function RetentionSetting({ active }: { active: boolean }) {
         retention={asking ? { period, rows: asking.rows, chats: asking.chats } : null}
         onCancel={() => setAsking(null)}
         onConfirm={() => {
-          const next = asking?.keep;
+          const picked = asking;
           setAsking(null);
-          if (next) void apply(next);
+          if (picked) void apply(picked.keep, picked.cutoff);
         }}
       />
     </SettingsGroup>
