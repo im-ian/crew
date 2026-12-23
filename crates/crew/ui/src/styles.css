@@ -3241,6 +3241,21 @@ button.msg-avatar {
 .bubble.streaming.compacting * { color: var(--muted); }
 .bubble.streaming.compacting > * { margin: 0; }
 .bubble.streaming.compacting::after { margin-left: 0; }
+/* The folding line has no clock or copy chip of its own. Lines above it still
+   keep 72% so their chip has room; this line may use the gap they leave.
+   A touch screen already gives the column to the balloon. */
+@media (hover: hover) {
+  .thread .bubble-row:has(> .bubble.streaming.compacting) {
+    align-self: flex-start;
+    flex-shrink: 0;
+    width: max-content;
+    max-width: calc(100cqw - var(--face-col, 42px));
+  }
+  .thread .bubble.streaming.compacting {
+    width: max-content;
+    max-width: 100%;
+  }
+}
 @keyframes wait-dots {
   0%, 20% { content: "."; }
   40% { content: ".."; }
@@ -5561,6 +5576,13 @@ button.choice-option:active:not(:disabled) .choice-badge {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* No clock or copy chip sits beside this balloon, so the 72% kept for that
+   chip is empty room. Use the row up to the avatar. A window of 640px or
+   less replaces this below: there the avatar is 24px and --face-col is the
+   room on the right, not the avatar. */
+.thread .row.them.asked-row .channel-msg {
+  max-width: calc(100% - var(--face-col, 42px));
+}
 /* One sentence, "[설계자] [개발자]와 대화했어요": a soft chip per bot, apart by
    space instead of commas, and the words around them. It wraps to the next
    line, so every chip stays on screen, and a chip never parts from the
@@ -7505,6 +7527,8 @@ html[data-theme="light"] .file-src span {
   .peek-thread .channel-msg {
     max-width: calc(100% - 7.5rem);
   }
+  /* Replaces the desktop width above. The avatar here is 24px with an 8px
+     gap, and --face-col is the room kept on the right. */
   .thread .row.them.asked-row .channel-msg {
     max-width: calc(100% - 32px - var(--face-col));
   }
