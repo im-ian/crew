@@ -2952,8 +2952,7 @@ button.sub-row:focus-visible {
   --jump-gap: 8px;
 }
 .jump-bar .jump-bottom,
-.jump-bar .jump-question,
-.jump-bar .jump-summary {
+.jump-bar .jump-question {
   position: absolute;
   top: 0;
   bottom: auto;
@@ -2963,30 +2962,26 @@ button.sub-row:focus-visible {
   pointer-events: none;
 }
 .jump-bar.live .jump-bottom,
-.jump-bar.live .jump-question,
-.jump-bar.live .jump-summary {
+.jump-bar.live .jump-question {
   transition:
     opacity 220ms var(--ease-out),
     transform 220ms var(--ease-out);
 }
 /* A hidden button snaps to its seat. Only a visible one slides. */
 .jump-bar.live .jump-bottom.is-on,
-.jump-bar.live .jump-question.is-on,
-.jump-bar.live .jump-summary.is-on {
+.jump-bar.live .jump-question.is-on {
   transition:
     left 280ms var(--ease-out),
     opacity 220ms var(--ease-out),
     transform 220ms var(--ease-out);
 }
-.jump-bar { --sum-shift: 0px; --sum-left: 50%; }
-.jump-bar .jump-summary { left: var(--sum-left); }
-.jump-bar .jump-bottom { left: calc(50% - var(--down-w) / 2 - var(--sum-shift)); }
-.jump-bar .jump-question { left: calc(50% - var(--ask-w) / 2 - var(--sum-shift)); }
+.jump-bar .jump-bottom { left: calc(50% - var(--down-w) / 2); }
+.jump-bar .jump-question { left: calc(50% - var(--ask-w) / 2); }
 .jump-bar.is-pair .jump-bottom {
-  left: calc(50% - (var(--down-w) + var(--jump-gap) + var(--ask-w)) / 2 - var(--sum-shift));
+  left: calc(50% - (var(--down-w) + var(--jump-gap) + var(--ask-w)) / 2);
 }
 .jump-bar.is-pair .jump-question {
-  left: calc(50% - (var(--down-w) + var(--jump-gap) + var(--ask-w)) / 2 + var(--down-w) + var(--jump-gap) - var(--sum-shift));
+  left: calc(50% - (var(--down-w) + var(--jump-gap) + var(--ask-w)) / 2 + var(--down-w) + var(--jump-gap));
 }
 .jump-bar .is-on {
   opacity: 1;
@@ -2994,10 +2989,8 @@ button.sub-row:focus-visible {
   pointer-events: auto;
 }
 .jump-bar .jump-bottom:active,
-.jump-bar .jump-question:active,
-.jump-bar .jump-summary:active { transform: scale(0.94); }
-.jump-question,
-.jump-summary {
+.jump-bar .jump-question:active { transform: scale(0.94); }
+.jump-question {
   height: var(--control-h);
   padding: 0 12px 0 10px;
   border: 0;
@@ -3015,21 +3008,17 @@ button.sub-row:focus-visible {
   box-shadow: var(--shadow);
   white-space: nowrap;
 }
-.jump-question svg,
-.jump-summary svg { display: block; }
-.jump-question:hover,
-.jump-summary:hover { background: var(--btn-hover); }
+.jump-question svg { display: block; }
+.jump-question:hover { background: var(--btn-hover); }
 /* Light: white buttons with dark ink, like the island above the thread. */
 html[data-theme="light"] .jump-bottom,
-html[data-theme="light"] .jump-question,
-html[data-theme="light"] .jump-summary {
+html[data-theme="light"] .jump-question {
   background: var(--menu);
   color: var(--ink);
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.06), 0 4px 14px rgba(0, 0, 0, 0.1);
 }
 html[data-theme="light"] .jump-bottom:hover,
-html[data-theme="light"] .jump-question:hover,
-html[data-theme="light"] .jump-summary:hover {
+html[data-theme="light"] .jump-question:hover {
   background: var(--chip);
 }
 .empty-chat {
@@ -9940,16 +9929,12 @@ html[data-theme="light"] .island-ghost-2 {
   }
   .jump-bar .jump-bottom,
   .jump-bar .jump-question,
-  .jump-bar .jump-summary,
   .jump-bar.live .jump-bottom,
   .jump-bar.live .jump-question,
-  .jump-bar.live .jump-summary,
   .jump-bar.live .jump-bottom.is-on,
   .jump-bar.live .jump-question.is-on,
-  .jump-bar.live .jump-summary.is-on,
   .jump-bar .jump-bottom:active,
-  .jump-bar .jump-question:active,
-  .jump-bar .jump-summary:active {
+  .jump-bar .jump-question:active {
     transition: none;
     transform: none;
   }

@@ -107,24 +107,3 @@ export function unreadDividerId(
   return firstUnreadId(rows, readAt);
 }
 
-/** Away this long before the chat opened, and the way back offers a summary. */
-export const CATCH_UP_MS = 30 * 60 * 1000;
-
-/**
- * Where a summary of what was missed starts: the place the reader had got to
- * when the chat opened. Only when they were away for `CATCH_UP_MS` or more,
- * the bot wrote since, and they have not written to the bot since (a summary
- * asked for, or any other line, settles it). `null` means no button.
- */
-export function catchUpFrom(
-  rows: readonly { id: string; ts: number; mine: boolean }[],
-  readAt: number,
-  openedAt: number,
-  /** The missed lines sit above the loaded page, so none of them is in `rows`. */
-  boundaryAbove = false,
-): number | null {
-  if (readAt <= 0 || openedAt - readAt < CATCH_UP_MS) return null;
-  if (rows.some((r) => r.mine && r.ts > readAt)) return null;
-  if (!boundaryAbove && !firstUnreadId(rows, readAt)) return null;
-  return readAt;
-}
