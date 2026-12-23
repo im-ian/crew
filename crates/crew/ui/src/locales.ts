@@ -469,8 +469,8 @@ export const KO = {
   "sub.noReport": "돌려준 보고가 없어요.",
   "sub.showReport": "보고 보기",
   "sub.hideReport": "보고 접기",
-  "sub.handedTo": "{n}개에게 나눠 맡겼어요",
-  "sub.handedToTitle": "하위 에이전트 {n}개에게 나눠 맡겼어요",
+  "sub.handedTo": "작업을 {n}개로 나눠 맡겼어요",
+  "sub.handedToTitle": "하위 에이전트 {n}개에 작업을 나눠 맡겼어요",
   "sub.openList": "하위 에이전트 목록 열기",
   "header.statusBlocked": "답변 대기",
   "header.statusExited": "종료됨",
@@ -511,7 +511,7 @@ export const KO = {
   "header.remoteOffline": "접속 안 함 · 보낸 메시지는 접속하면 전달돼요",
 
   "composer.busy": "작업 중…",
-  "composer.watching": "백그라운드 작업 중… 끝나면 보냅니다",
+  "composer.watching": "작업이 끝나면 보냅니다",
   "composer.detach": "첨부 빼기",
   "composer.detachNamed": "{name} 첨부 빼기",
   "composer.attach": "파일 첨부",
@@ -1968,7 +1968,7 @@ export const EN: { [K in MessageKey]: string } = {
   "header.remoteOffline": "Offline · messages go through when they're back",
 
   "composer.busy": "Working…",
-  "composer.watching": "Working in background… sends when it ends",
+  "composer.watching": "Sends when the work ends",
   "composer.detach": "Remove attachment",
   "composer.detachNamed": "Remove {name}",
   "composer.attach": "Attach files",

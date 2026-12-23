@@ -6,8 +6,8 @@ import type { AgentInfo, ChatMessage } from "../types";
 import { SubList, useNowTick } from "./SubList";
 
 /**
- * The thread's one line for the subagents a bot started: "3개에게 나눠
- * 맡겼어요" with the bot mark. It opens to the list and the reports, and
+ * The thread's one line for the subagents a bot started: "작업을 3개로
+ * 나눠 맡겼어요" with the bot mark. It opens to the list and the reports, and
  * stays after the work ended, since the header's badge goes then.
  */
 export function SubRun({
