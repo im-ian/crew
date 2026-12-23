@@ -1126,6 +1126,78 @@ describe("a question card's compare table", () => {
     expect(host!.querySelector(".choice-cmp")).toBeNull();
     expect(host!.querySelector(".choice-picked .choice-label")?.textContent).toBe("새로 짜기 추천");
   });
+
+  it("keeps a short name whole on a multi question, with the list's square mark", () => {
+    mount(
+      <ChoiceCard
+        card={{
+          id: "cmp-short",
+          state: "pending",
+          questions: [
+            {
+              question: "어디로 알릴까요?",
+              multi: true,
+              options: [
+                { id: "a", label: "푸시", description: "앱을 켠 사람에게", recommended: true, fields: [field("비용", "없음")] },
+                { id: "b", label: "이메일", description: "가입한 모두에게", fields: [field("비용", "적음")] },
+              ],
+            },
+          ],
+        }}
+        agents={[]}
+        asker={null}
+        onAnswer={vi.fn()}
+      />,
+    );
+    expect([...host!.querySelectorAll(".choice-cmp-name")].map((el) => el.textContent)).toEqual(["푸시", "이메일"]);
+    expect(host!.querySelector(".choice-cmp .choice-badge")).toBeNull();
+    expect(host!.querySelector(".choice-desc")?.textContent).toBe("앱을 켠 사람에게");
+    expect(host!.querySelectorAll(".cmp-mark.is-box")).toHaveLength(2);
+    expect(host!.querySelector(".cmp-mark:not(.is-box)")).toBeNull();
+  });
+
+  it("rings one column with an empty circle, and drops the circle when it cannot be answered", () => {
+    mount(<ChoiceCard card={table("cmp-circle")} agents={[]} asker={null} onAnswer={vi.fn()} />);
+    expect(host!.querySelectorAll(".choice-badge").length).toBe(3);
+    expect(host!.querySelector(".choice-badge")?.textContent).toBe("A");
+    expect(host!.querySelectorAll(".cmp-mark:not(.is-box)")).toHaveLength(3);
+    expect(host!.querySelector(".cmp-mark.is-box")).toBeNull();
+    expect(host!.querySelector(".choice-cmp-wrap")?.classList.contains("is-off")).toBe(false);
+    act(() => root?.unmount());
+    host?.remove();
+    mount(<ChoiceCard card={table("cmp-off")} agents={[]} asker={null} />);
+    expect(host!.querySelector(".choice-cmp-wrap")?.classList.contains("is-off")).toBe(true);
+    expect(host!.querySelectorAll(".choice-cmp-head:disabled")).toHaveLength(3);
+  });
+
+  it("draws the keyboard ring around every cell of the focused column", () => {
+    mount(<ChoiceCard card={table("cmp-focus")} agents={[]} asker={null} onAnswer={vi.fn()} />);
+    const heads = [...host!.querySelectorAll<HTMLButtonElement>(".choice-cmp-head")];
+    const orig = HTMLElement.prototype.matches;
+    HTMLElement.prototype.matches = function (this: HTMLElement, sel: string) {
+      if (sel === ":focus-visible") return this === heads[1];
+      return orig.call(this, sel);
+    };
+    try {
+      act(() => {
+        heads[1].focus();
+        heads[1].dispatchEvent(new FocusEvent("focus", { bubbles: false }));
+      });
+    } finally {
+      HTMLElement.prototype.matches = orig;
+    }
+    const on = [...host!.querySelectorAll(".choice-cmp-col.is-focus, .choice-cmp-cell.is-focus")];
+    expect(on.map((el) => el.textContent)).toEqual([
+      expect.stringContaining("새로 짜기"),
+      "2주",
+      "—",
+      "없음",
+    ]);
+    act(() => {
+      heads[1].blur();
+    });
+    expect(host!.querySelector(".is-focus")).toBeNull();
+  });
 });
 
 describe("answer later", () => {
