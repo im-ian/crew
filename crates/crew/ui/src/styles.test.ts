@@ -345,4 +345,30 @@ describe("styles.css", () => {
     expect(source).toMatch(/\.head-status\.is-asleep::before\s*\{\s*display:\s*none/);
     expect(source).not.toMatch(/--sleep:\s*#/);
   });
+
+  it("keeps the field gaps (8 label, 6 hint, 14 next field) where parts of a card or a small form stack by hand", () => {
+    const rule = (head: string) => {
+      const at = source.indexOf(`\n${head}`);
+      expect(at, head).toBeGreaterThan(-1);
+      return source.slice(at, source.indexOf("}", at));
+    };
+    // What follows a question's part sets the space under it.
+    const next = (after: string) => {
+      const at = source.indexOf(`:has(+ :is(${after}))`);
+      expect(at, after).toBeGreaterThan(-1);
+      return source.slice(at, source.indexOf("}", at));
+    };
+    expect(next(".choice-fields, .choice-files")).toContain("padding-bottom: var(--field-gap)");
+    expect(next(".choice-need, .choice-file-note")).toContain("padding-bottom: var(--field-hint-gap)");
+    expect(rule(".choice-q > .choice-direct:has(")).toContain("margin-bottom: var(--field-hint-gap)");
+    expect(rule(".choice-hint.md {")).toContain("var(--space-12) var(--field-label-gap)");
+    expect(rule(".rate-count {")).toContain("margin-top: var(--field-hint-gap)");
+    expect(rule(".model-pick-note {")).toContain("var(--field-hint-gap)");
+    expect(rule(".pair-error {")).toContain("var(--field-hint-gap)");
+    expect(rule(".mobile-password-form {")).toContain("gap: var(--field-gap)");
+    expect(rule(".tpl-bot-edit {")).toContain("gap: var(--field-gap)");
+    // `.field-hint` comes later in the file and would take these back.
+    expect(rule(".remote-card .remote-card-error {")).toContain("margin: 0 0 var(--space-12)");
+    expect(source).toContain(".field-error, .field-hint.field-error { color: var(--blocked); }");
+  });
 });

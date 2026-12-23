@@ -3266,7 +3266,7 @@ textarea.textin.memory {
 .shared-memory-status {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--field-hint-gap);
   min-width: 0;
 }
 .shared-memory-count {
@@ -3701,7 +3701,7 @@ button.sys-note:focus-visible {
   font-weight: calc(600 + var(--weight-shift, 0));
 }
 .rate-sub {
-  margin: 0 0 var(--space-10);
+  margin: 0 0 var(--field-label-gap);
   color: var(--muted);
   font-size: var(--text-sm);
 }
@@ -3730,7 +3730,7 @@ button.sys-note:focus-visible {
 }
 .textin.rate-note { width: 100%; }
 .rate-count {
-  margin-top: 3px;
+  margin-top: var(--field-hint-gap);
   color: var(--faint);
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
@@ -4813,11 +4813,11 @@ button.choice-option.is-on:hover:not(:disabled) {
 .choice-files {
   display: grid;
   gap: var(--space-6);
-  padding: 0 var(--space-16) var(--space-12);
+  padding: 0 var(--space-12) var(--space-12);
 }
 .choice-q .choice-file-note {
   margin: 0;
-  padding: 0 var(--space-16) var(--space-12);
+  padding: 0 var(--space-12) var(--space-12);
   white-space: pre-line;
 }
 /* A file that is not a picture: the composer's chip, with its size. */
@@ -4976,7 +4976,7 @@ button.choice-option:active:not(:disabled) .choice-badge {
 }
 /* Between the title (14px) and an option's description (12px). */
 .choice-hint.md {
-  padding: 0 var(--space-12) var(--space-10);
+  padding: 0 var(--space-12) var(--field-label-gap);
   color: var(--muted);
   font-size: var(--text-md);
   line-height: 1.5;
@@ -5007,7 +5007,7 @@ button.choice-option:active:not(:disabled) .choice-badge {
   align-items: center;
   justify-content: space-between;
   gap: var(--space-8);
-  padding: 0 var(--space-12) var(--space-10);
+  padding: 0 var(--space-12) var(--field-label-gap);
   color: var(--muted);
   font-size: var(--text-sm);
   line-height: 1.4;
@@ -5370,8 +5370,18 @@ button.choice-option:active:not(:disabled) .choice-badge {
   line-height: 1.4;
 }
 .choice-q > .choice-need {
-  margin-top: calc(-1 * var(--space-6));
   padding: 0 var(--space-12) var(--space-12);
+}
+/* A question's parts each end in their own padding. What comes next sets it:
+   another field or the attached files a field gap away, an error a hint gap. */
+.choice-q > :is(.choice-list, .choice-picked, .choice-compare, .choice-combo, .choice-no-answer, .choice-need, .choice-fields):has(+ :is(.choice-fields, .choice-files)) {
+  padding-bottom: var(--field-gap);
+}
+.choice-q > :is(.choice-list, .choice-compare, .choice-combo, .choice-need, .choice-fields, .choice-files):has(+ :is(.choice-need, .choice-file-note)) {
+  padding-bottom: var(--field-hint-gap);
+}
+.choice-q > .choice-direct:has(+ :is(.choice-need, .choice-file-note)) {
+  margin-bottom: var(--field-hint-gap);
 }
 .is-shake {
   animation: choice-shake 0.32s ease;
@@ -8095,7 +8105,7 @@ button.mention-chip:active {
 .pane-block {
   display: flex;
   flex-direction: column;
-  gap: var(--space-10);
+  gap: var(--field-label-gap);
 }
 .pane-label {
   font-size: var(--text-md);
@@ -8333,7 +8343,7 @@ button.mention-chip:active {
   background: var(--btn-hover);
   border-radius: 8px;
 }
-.model-pick-card > .field-block { flex-shrink: 0; }
+.model-pick-card > .field-block { flex-shrink: 0; margin-top: calc(var(--field-gap) - var(--space-12)); }
 .model-pick-col + .model-pick-col {
   border-left: 1px solid var(--line);
   padding-left: var(--space-8);
@@ -8382,7 +8392,8 @@ button.mention-chip:active {
 }
 .model-pick-row.on .model-pick-hint { color: var(--muted); }
 .model-pick-note {
-  margin: 0;
+  /* The column's own 2px gap is part of it. */
+  margin: calc(var(--field-hint-gap) - var(--space-2)) 0 0;
   color: var(--faint);
   font-size: var(--text-sm);
   line-height: 1.4;
@@ -8888,7 +8899,7 @@ label.set-name { cursor: pointer; }
 .remote-cards-foot {
   margin-top: var(--space-16);
 }
-.remote-card-error {
+.remote-card .remote-card-error {
   margin: 0 0 var(--space-12) calc(var(--space-4) + 24px);
 }
 .remote-card-alias {
@@ -9163,7 +9174,7 @@ textarea.textin {
 .skill-detail {
   display: flex;
   flex-direction: column;
-  gap: var(--space-10);
+  gap: var(--field-label-gap);
   min-height: 0;
 }
 .skill-detail {
@@ -9265,7 +9276,7 @@ textarea.textin.skill-body {
   color: var(--blocked);
 }
 /* A field's own refusal, in its hint slot so the form does not shift. */
-.field-error { color: var(--blocked); }
+.field-error, .field-hint.field-error { color: var(--blocked); }
 /* Address and port side by side; a port is five digits at most. */
 .remote-address {
   display: grid;
@@ -10501,9 +10512,10 @@ button.wait-chip:focus-visible {
 .tpl-lead-btn svg { fill: none; }
 .tpl-lead-btn.is-lead { color: var(--lead); }
 .tpl-lead-btn.is-lead svg { fill: currentColor; stroke: none; }
-.tpl-bot-edit { display: flex; flex-direction: column; gap: 12px; padding: 4px 14px 14px 36px; background: var(--hover); }
+.tpl-bot-edit { display: flex; flex-direction: column; gap: var(--field-gap); padding: 4px 14px 14px 36px; background: var(--hover); }
 .tpl-bot-edit .info-hero { justify-content: flex-start; padding: 6px 0 0; }
-.tpl-add { display: inline-flex; align-items: center; gap: 5px; align-self: flex-start; margin-top: 2px; }
+.tpl-add { display: inline-flex; align-items: center; gap: 5px; align-self: flex-start; }
+.tpl-bots + .tpl-add { margin-top: 2px; }
 .tpl-bot.dragging { opacity: 0.6; }
 .tpl-grip { cursor: grab; }
 .tpl-grip:disabled { cursor: default; }
@@ -10582,11 +10594,11 @@ button.wait-chip:focus-visible {
 .mobile-password-form {
   display: flex;
   flex-direction: column;
-  gap: var(--field-label-gap);
+  gap: var(--field-gap);
   margin-top: var(--space-8);
 }
 .mobile-password-form .field-hint {
-  margin: 0;
+  margin: calc(var(--field-hint-gap) - var(--field-gap)) 0 0;
 }
 .mobile-password-drop {
   display: flex;
@@ -10647,7 +10659,7 @@ button.wait-chip:focus-visible {
   text-align: left;
 }
 .pair-error {
-  margin: 0;
+  margin: calc(var(--field-hint-gap) - 12px) 0 0;
   color: var(--blocked);
   line-height: 1.5;
 }
@@ -12019,7 +12031,7 @@ textarea.textin.lesson-text-in { width: 100%; resize: none; line-height: 1.45; }
 .lesson-edit-foot .rate-actions button { padding: 5px var(--space-12); font-size: var(--text-sm); }
 .lessons-dropped > summary { cursor: pointer; color: var(--muted); font-size: var(--text-sm); padding: 2px 0; }
 .lessons-dropped > .lessons-list { margin-top: var(--space-6); }
-.lessons-reads { display: flex; flex-direction: column; gap: var(--space-6); margin-top: var(--space-4); }
+.lessons-reads { display: flex; flex-direction: column; gap: var(--field-label-gap); margin-top: var(--space-4); }
 .lessons-reads-box {
   margin: 0; padding: var(--space-10) var(--space-12); border-radius: var(--radius-md); background: var(--field);
   color: var(--muted); font: 12px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
@@ -12037,7 +12049,7 @@ textarea.textin.lesson-text-in { width: 100%; resize: none; line-height: 1.45; }
   width: 26px; height: 26px; border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--working) 16%, transparent); color: var(--working);
 }
-.secret-for { padding: 0 var(--space-16) var(--space-10); color: var(--muted); font-size: var(--text-sm); }
+.secret-for { padding: 0 var(--space-16) var(--field-label-gap); color: var(--muted); font-size: var(--text-sm); }
 .secret-fields { display: grid; gap: var(--field-gap); padding: 0 var(--space-16) var(--space-12); }
 .secret-field { display: grid; gap: var(--field-label-gap); }
 .secret-flabel { font-size: var(--text-sm); color: var(--muted); }
@@ -12156,7 +12168,7 @@ textarea.textin.lesson-text-in { width: 100%; resize: none; line-height: 1.45; }
 /* Kept account picks under the list: rows that are not opened, only removed. */
 .vault-picks { display: grid; gap: var(--space-6); }
 .vault-picks h3 { margin: 0; font-size: var(--text-md); font-weight: calc(600 + var(--weight-shift, 0)); }
-.vault-picks p { margin: 0; color: var(--muted); font-size: var(--text-sm); }
+.vault-picks p { margin: 0 0 calc(var(--field-label-gap) - var(--space-6)); color: var(--muted); font-size: var(--text-sm); }
 .vault-pick, .vault-pick:hover { cursor: default; background: transparent; }
 .vault-row-main b { font-size: var(--text-lg); font-weight: calc(600 + var(--weight-shift, 0)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vault-row-main b.mono { font-family: var(--mono); font-size: 13px; }
@@ -12324,7 +12336,7 @@ details[open] > summary .secret-event-chev { transform: rotate(180deg); }
 .choice-answered-value { font-size: var(--text-lg); color: var(--ink); }
 .choice-no-answer,
 .choice-answered-value.is-none { color: var(--muted); }
-.choice-no-answer { margin: 0; padding: 2px 0 8px; }
+.choice-no-answer { margin: 0; padding: 2px var(--space-12) var(--space-12); }
 
 .answer-num {
   display: flex; align-items: stretch; max-width: 260px; overflow: hidden;
