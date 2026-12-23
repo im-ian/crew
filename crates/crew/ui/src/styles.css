@@ -2704,13 +2704,19 @@ button.sub-row:focus-visible {
   outline-offset: 2px;
 }
 .sub-run-ring { flex: none; color: var(--working); }
-/* A question that went to the bot the asker works for: one quiet line. */
+/* A question that went to the bot the asker works for: one quiet line. Its
+   row spans the chat, so the line shares the middle of .note-run. It is as
+   wide as its words, and only the title gives way. */
+.route-row {
+  display: flex;
+  justify-content: center;
+  min-width: 0;
+}
 .route-line {
   display: flex;
   align-items: center;
-  align-self: center;
   gap: var(--space-6);
-  width: min(440px, 92%);
+  max-width: 92%;
   min-width: 0;
   padding: var(--space-8) 0;
   color: var(--muted);
