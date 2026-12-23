@@ -225,14 +225,29 @@ struct PendingDelivery {
 struct PendingHandoff {
     from: String,
     text: String,
-    /// This reply's row in the peer's chat.
+    /// This reply's row in the peer's chat. None while a tell of the same turn
+    /// stands in for it: it gets a row if that tell does not go.
     row: Option<String>,
-    /// The row id of a tell from the same bot, waiting in the inbox to take
-    /// this reply's place. Nothing ahead of that tell carries the reply.
-    held: Option<String>,
+    /// The tell from the same bot that takes this reply's place. Nothing ahead
+    /// of that tell carries the reply.
+    held: Option<StandIn>,
+    /// The turn this reply still owes the bot that asked, once its tell does
+    /// not go. None for a reply that wakes no one.
+    wake: Option<TurnOrigin>,
+    /// Its sender had background work running: not the result yet.
+    progress: bool,
     /// A `crew tell --fyi`: a note to read, not a reply. A reply from the same
     /// bot does not replace it, and it wakes no one.
     fyi: bool,
+}
+
+/// Where the tell that stands in for a reply is.
+#[derive(Clone, Debug, PartialEq)]
+enum StandIn {
+    /// Behind the sender's turn, which ran it: it has no row yet.
+    Turn,
+    /// On its way to the peer, or in its inbox, as this row.
+    Row(String),
 }
 
 /// `id` is removed, or reset to a new session. Its notes and what waits on
@@ -246,31 +261,45 @@ fn clear_agent_context(id: &str, keep_tells: bool) {
     let own = end_serial(id);
     if keep_tells {
         release(own);
+    } else {
+        tells_dropped(&own);
     }
 }
 
 /// The notes `agent` has not read yet go in its waits file too, so a restart
-/// before its next prompt does not lose them. The file follows memory: called
-/// after every change to `agent`'s list, with that lock already let go.
+/// before its next prompt does not lose them, and so do the replies a tell
+/// stands in for. The file follows memory: called after every change to
+/// either, with that lock already let go.
 fn save_fyis(agent: &str) {
     update_waits(agent, |saved| {
         // Read under the file's lock, so two saves cannot land out of order.
-        saved.fyis = pending_handoffs()
-            .lock()
-            .ok()
-            .and_then(|map| {
-                map.get(agent).map(|q| {
-                    q.iter()
-                        .filter(|h| h.fyi)
-                        .map(|h| SavedFyi {
-                            from: h.from.clone(),
-                            text: h.text.clone(),
-                            row: h.row.clone(),
-                        })
-                        .collect()
+        let map = pending_handoffs().lock().ok();
+        let q = map.as_ref().and_then(|map| map.get(agent)).map_or(&[][..], |q| q);
+        saved.fyis = q
+            .iter()
+            .filter(|h| h.fyi)
+            .map(|h| SavedFyi {
+                from: h.from.clone(),
+                text: h.text.clone(),
+                row: h.row.clone(),
+            })
+            .collect();
+        saved.held = q
+            .iter()
+            .filter_map(|h| {
+                Some(SavedHeld {
+                    from: h.from.clone(),
+                    text: h.text.clone(),
+                    row: h.row.clone(),
+                    tell: match h.held.as_ref()? {
+                        StandIn::Turn => None,
+                        StandIn::Row(row) => Some(row.clone()),
+                    },
+                    wake: h.wake.clone(),
+                    progress: h.progress,
                 })
             })
-            .unwrap_or_default();
+            .collect();
     });
 }
 
@@ -285,15 +314,44 @@ fn enqueue_handoff(peer: &str, from: &str, text: &str, row: Option<&str>) {
     }
     if let Ok(mut map) = pending_handoffs().lock() {
         let q = map.entry(peer.to_string()).or_default();
-        q.retain(|h| h.from != from || h.fyi);
+        // One a tell stands in for goes, or comes back, with that tell.
+        q.retain(|h| h.from != from || h.fyi || h.held.is_some());
         q.push(PendingHandoff {
             from: from.to_string(),
             text,
             row: row.map(str::to_string),
             held: None,
+            wake: None,
+            progress: false,
             fyi: false,
         });
     }
+}
+
+/// `from`'s reply to `peer`, in a turn that also ran `crew tell` to it. That
+/// tell is the report `peer` hears and the one line in its chat, so the reply
+/// waits here with no row: gone once the tell is out (`settle_handoff`), and
+/// the answer after all if it does not go (`give_back`).
+fn hold_reply(peer: &str, from: &str, text: &str, progress: bool, wake: Option<TurnOrigin>) {
+    let text = crate::protocol::clip_middle(text.trim(), crate::protocol::HANDOFF_CLIP);
+    if text.is_empty() || peer == from {
+        return;
+    }
+    if let Ok(mut map) = pending_handoffs().lock() {
+        let q = map.entry(peer.to_string()).or_default();
+        // The same turn said more: the last of it is the reply.
+        q.retain(|h| h.from != from || h.held != Some(StandIn::Turn));
+        q.push(PendingHandoff {
+            from: from.to_string(),
+            text,
+            row: None,
+            held: Some(StandIn::Turn),
+            wake,
+            progress,
+            fyi: false,
+        });
+    }
+    save_fyis(peer);
 }
 
 /// A note for `peer` to read with its next prompt (`crew tell --fyi`).
@@ -305,6 +363,8 @@ fn enqueue_fyi(peer: &str, from: &str, text: &str, row: Option<&str>) {
             text,
             row: row.map(str::to_string),
             held: None,
+            wake: None,
+            progress: false,
             fyi: true,
         });
     }
@@ -376,51 +436,104 @@ fn take_handoffs(agent: &str) -> Vec<PendingHandoff> {
 /// A tell from `from` is on its way to `peer`, as row `tell`. The reply it
 /// takes the place of waits for it, so nothing ahead of it carries the reply.
 fn hold_handoff(peer: &str, from: &str, tell: &str) {
+    let mut held = false;
     if let Ok(mut map) = pending_handoffs().lock() {
-        let held = map
-            .get_mut(peer)
-            .and_then(|q| {
-                q.iter_mut()
-                    .find(|h| h.from == from && h.held.is_none() && !h.fyi)
-            });
-        if let Some(h) = held {
-            h.held = Some(tell.to_string());
+        for h in map.get_mut(peer).into_iter().flatten() {
+            if h.from == from && !h.fyi && matches!(h.held, None | Some(StandIn::Turn)) {
+                h.held = Some(StandIn::Row(tell.to_string()));
+                held = true;
+            }
         }
+    }
+    if held {
+        save_fyis(peer);
     }
 }
 
-/// The tell `tell` reached `peer`, or never will. Of the tell and the reply it
-/// holds, the one `peer` does not hear goes, row and all: the reply when the
-/// tell went out, or the tell's row when it did not, and the reply waits for
-/// the next prompt. Both in the chat showed one answer twice.
-fn settle_handoff(peer: &str, tell: &str, reached: bool) {
-    let gone = {
+/// `peer`'s replies that `which` picks, taken out. Oldest first.
+fn take_held(peer: &str, which: impl Fn(&PendingHandoff) -> bool) -> Vec<PendingHandoff> {
+    let taken: Vec<PendingHandoff> = {
         let Ok(mut map) = pending_handoffs().lock() else {
-            return;
+            return Vec::new();
         };
         let Some(q) = map.get_mut(peer) else {
-            return;
+            return Vec::new();
         };
-        let Some(at) = q.iter().position(|h| h.held.as_deref() == Some(tell)) else {
-            return;
-        };
-        if reached {
-            let h = q.remove(at);
-            if q.is_empty() {
-                map.remove(peer);
-            }
-            h.row
-        } else {
-            q[at].held = None;
-            Some(tell.to_string())
+        let (taken, kept) = std::mem::take(q).into_iter().partition(|h| which(h));
+        *q = kept;
+        if q.is_empty() {
+            map.remove(peer);
         }
+        taken
     };
-    if let Some(row) = gone {
-        crate::transcript::remove_row(peer, &row);
+    if !taken.is_empty() {
+        save_fyis(peer);
+    }
+    taken
+}
+
+/// The tell `tell` reached `peer`, or never will. Of the tell and the reply it
+/// stands in for, the one `peer` does not hear goes, row and all: the reply
+/// when the tell went out, or the tell's row when it did not, and the reply
+/// is the answer after all. Both in the chat showed one answer twice.
+fn settle_handoff(peer: &str, tell: &str, reached: bool) {
+    let mut held = take_held(peer, |h| matches!(&h.held, Some(StandIn::Row(row)) if row == tell));
+    let drop_row = |row: &str| {
+        crate::transcript::remove_row(peer, row);
         // The row is gone. Leaving its tell or parked id in the waits file
         // is how unpaired entries survive a restart.
-        forget_wait(peer, &row);
+        forget_wait(peer, row);
+    };
+    if reached {
+        held.iter().filter_map(|h| h.row.as_deref()).for_each(drop_row);
+    } else if let Some(reply) = held.pop() {
+        drop_row(tell);
+        give_back(peer, reply, false);
     }
+}
+
+/// The tells `jobs` hold will not go: the replies they stood in for are the
+/// answers after all.
+fn tells_dropped(jobs: &VecDeque<SerialJob>) {
+    for job in jobs {
+        let SerialKind::Tell { from, .. } = &job.kind;
+        tell_dropped(&job.to, from);
+    }
+}
+
+/// The tell `from`'s turn ran to `peer` will not go, and never got a row.
+fn tell_dropped(peer: &str, from: &str) {
+    let held = take_held(peer, |h| h.from == from && h.held == Some(StandIn::Turn));
+    if let Some(reply) = held.into_iter().last() {
+        give_back(peer, reply, true);
+    }
+}
+
+/// No tell goes to `peer` in place of `reply`: it shows in the chat, and wakes
+/// `peer` if its turn still owes that. One that wakes nobody, or cannot now,
+/// waits for `peer`'s next prompt. `turn_end`: its sender's turn is only now
+/// ending.
+fn give_back(peer: &str, mut reply: PendingHandoff, turn_end: bool) {
+    if !known_agent(peer) {
+        return;
+    }
+    if reply.row.is_none() {
+        let row = if reply.progress {
+            crate::transcript::push_progress(peer, &reply.from, &reply.text)
+        } else {
+            crate::transcript::push_handoff(peer, &reply.from, &reply.text)
+        };
+        reply.row = Some(row.id);
+    }
+    if let Some(wake) = reply.wake.take() {
+        if !reply.progress || progress_may_wake(peer, &reply.from) {
+            let text = reply_block(&reply.from, &reply.text, turn_end);
+            if submit_delivery(peer, &text, true, None, wake).is_ok() {
+                return;
+            }
+        }
+    }
+    enqueue_handoff(peer, &reply.from, &reply.text, reply.row.as_deref());
 }
 
 fn restore_handoffs(agent: &str, mut items: Vec<PendingHandoff>) {
@@ -623,8 +736,9 @@ fn inbox() -> &'static Mutex<HashMap<String, VecDeque<PendingDelivery>>> {
 }
 
 fn clear_inbox(id: &str) {
-    if let Ok(mut map) = inbox().lock() {
-        map.remove(id);
+    let gone = inbox().lock().ok().and_then(|mut map| map.remove(id));
+    for item in gone.into_iter().flatten() {
+        tells_dropped(&item.then);
     }
 }
 
@@ -4227,12 +4341,23 @@ fn start_delivery(
             }
         }
     }
-    if let Some(tell) = msg_id {
-        match &started {
-            Ok(()) => settle_handoff(id, tell, true),
-            // Back in the inbox, still the reply's stand-in.
-            Err(err) if is_busy_err(err) => {}
-            Err(_) => settle_handoff(id, tell, false),
+    match &started {
+        // Every tell in this prompt, not only the first: waiting ones from one
+        // teammate go together.
+        Ok(()) => {
+            let first = msg_id.filter(|row| !joined_ids.iter().any(|joined| joined == row));
+            for tell in first.into_iter().chain(joined_ids.iter().map(String::as_str)) {
+                settle_handoff(id, tell, true);
+            }
+        }
+        // Back in the inbox, or out of it and going back: still the reply's
+        // stand-in.
+        Err(err) if is_busy_err(err) => {}
+        Err(_) if !joined_ids.is_empty() => {}
+        Err(_) => {
+            if let Some(tell) = msg_id {
+                settle_handoff(id, tell, false);
+            }
         }
     }
     drop(start);
@@ -4933,6 +5058,8 @@ fn follow_turn(agent: &str, epoch: u64, mut jobs: VecDeque<SerialJob>) {
     };
     if agent.is_empty() || jobs.is_empty() || board.epoch.get(agent).copied().unwrap_or(0) != epoch
     {
+        drop(board);
+        tells_dropped(&jobs);
         return;
     }
     // This message stays contiguous, ahead of work already waiting here.
@@ -5016,7 +5143,7 @@ fn defer_tell_if_epoch(
 }
 
 /// `anchor` ran `crew tell` to `to` in the turn it is in: it waits on that
-/// turn until it ends.
+/// turn until it ends. Another bot's tell in a chain waiting there is not one.
 fn tells_after(anchor: &str, to: &str) -> bool {
     serial_board()
         .lock()
@@ -5025,7 +5152,12 @@ fn tells_after(anchor: &str, to: &str) -> bool {
             board
                 .queues
                 .get(anchor)
-                .map(|q| q.iter().any(|j| j.to == to))
+                .map(|q| {
+                    q.iter().any(|j| {
+                        let SerialKind::Tell { from, .. } = &j.kind;
+                        j.to == to && from == anchor
+                    })
+                })
         })
         .unwrap_or(false)
 }
@@ -5143,6 +5275,7 @@ fn run_chain(mut chain: VecDeque<SerialJob>) {
                 eprintln!("[crew] serial -> {}: {err:#}", job.to);
                 // The bot was told this one was sent. It does not go quietly.
                 undelivered(from, &job.to, &err);
+                tell_dropped(&job.to, from);
             }
         }
     }
@@ -6026,6 +6159,9 @@ struct AgentWaits {
     /// `crew tell --fyi` notes not read yet. They go on the next prompt.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     fyis: Vec<SavedFyi>,
+    /// Teammates' replies that a tell of theirs stands in for, and is not out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    held: Vec<SavedHeld>,
     /// Background work the bot's last turn left running after it answered.
     /// A restart ends it with the CLI, so the next daemon wakes the bot once
     /// to look at it (`restart_watch_wake`).
@@ -6054,6 +6190,22 @@ struct SavedFyi {
     /// The note's row in the bot's chat.
     #[serde(default)]
     row: Option<String>,
+}
+
+/// A reply waiting on the tell that stands in for it (`PendingHandoff::held`).
+#[derive(Clone, Serialize, Deserialize)]
+struct SavedHeld {
+    from: String,
+    text: String,
+    #[serde(default)]
+    row: Option<String>,
+    /// The tell's row. None while it waits on its sender's turn.
+    #[serde(default)]
+    tell: Option<String>,
+    #[serde(default)]
+    wake: Option<TurnOrigin>,
+    #[serde(default)]
+    progress: bool,
 }
 
 /// A turn the CLI was given and had not finished.
@@ -6156,6 +6308,7 @@ fn update_waits(id: &str, edit: impl FnOnce(&mut AgentWaits)) {
         && saved.tells.is_empty()
         && saved.turn.is_none()
         && saved.fyis.is_empty()
+        && saved.held.is_empty()
         && saved.watch.is_none()
         && saved.task.is_none();
     if empty {
@@ -6536,6 +6689,18 @@ fn release_boot_tells() {
     release(held);
 }
 
+/// Every bot is open: what waited through the restart starts.
+fn start_waiting(cfg: &Config) {
+    let lost = replies_without_a_tell();
+    for agent_cfg in &cfg.agents {
+        pump_inbox_inner(&agent_cfg.id);
+    }
+    release_boot_tells();
+    for (peer, from) in lost {
+        tell_dropped(&peer, &from);
+    }
+}
+
 fn drop_waits(id: &str) {
     if let Ok(mut cache) = task_cache().lock() {
         cache.remove(&task_cache_key(id));
@@ -6675,6 +6840,7 @@ fn restore_waiting(cfg: &Config) {
                 map.insert(id.to_string(), tells);
             }
         }
+        restore_held(id, &saved.held, &live);
         // A tell or a parked id whose row is no longer waiting would sit in
         // the file forever. The turn record is a different feature and stays.
         prune_unpaired_waits(id, &live);
@@ -6700,12 +6866,86 @@ fn restore_fyis(id: &str, saved: &[SavedFyi]) {
                 text: fyi.text.clone(),
                 row: fyi.row.clone(),
                 held: None,
+                wake: None,
+                progress: false,
                 fyi: true,
             })
             .collect();
         notes.append(q);
         *q = notes;
     }
+}
+
+/// Replies a tell stood in for as the last daemon went down. `live` has the
+/// tells that still wait in `id`'s chat. One whose row is there and waits no
+/// more was heard, so its reply is not needed.
+fn restore_held(id: &str, saved: &[SavedHeld], live: &HashSet<String>) {
+    if saved.is_empty() {
+        return;
+    }
+    let held: Vec<PendingHandoff> = saved
+        .iter()
+        .filter_map(|h| {
+            let held = match &h.tell {
+                Some(tell) if live.contains(tell) => StandIn::Row(tell.clone()),
+                Some(tell) if crate::transcript::any_row(id, |m| &m.id == tell) => {
+                    if let Some(row) = &h.row {
+                        crate::transcript::remove_row(id, row);
+                    }
+                    return None;
+                }
+                // `replies_without_a_tell` looks for it among the senders' own.
+                _ => StandIn::Turn,
+            };
+            Some(PendingHandoff {
+                from: h.from.clone(),
+                text: h.text.clone(),
+                row: h.row.clone(),
+                held: Some(held),
+                wake: h.wake.clone(),
+                progress: h.progress,
+                fyi: false,
+            })
+        })
+        .collect();
+    if let Ok(mut map) = pending_handoffs().lock() {
+        let q = map.entry(id.to_string()).or_default();
+        q.retain(|h| h.held.is_none());
+        q.extend(held);
+        if q.is_empty() {
+            map.remove(id);
+        }
+    }
+    save_fyis(id);
+}
+
+/// At boot, before any turn starts: `(peer, sender)` of each held reply whose
+/// tell the last daemon lost, having ended the sender's turn and not yet
+/// handed the tell on. A tell that is kept waits in `boot_tells`, or with the
+/// sender's cut-off turn.
+fn replies_without_a_tell() -> Vec<(String, String)> {
+    let mut kept: HashSet<(String, String)> = HashSet::new();
+    let mut keep = |jobs: &VecDeque<SerialJob>| {
+        for job in jobs {
+            let SerialKind::Tell { from, .. } = &job.kind;
+            kept.insert((job.to.clone(), from.clone()));
+        }
+    };
+    if let Ok(jobs) = boot_tells().lock() {
+        keep(&jobs);
+    }
+    if let Ok(map) = inbox().lock() {
+        map.values().flatten().for_each(|item| keep(&item.then));
+    }
+    let Ok(map) = pending_handoffs().lock() else {
+        return Vec::new();
+    };
+    map.iter()
+        .flat_map(|(peer, q)| q.iter().map(move |h| (peer, h)))
+        .filter(|(_, h)| h.held == Some(StandIn::Turn))
+        .map(|(peer, h)| (peer.clone(), h.from.clone()))
+        .filter(|pair| !kept.contains(pair))
+        .collect()
 }
 
 /// What `id` watches in the background changed. Kept on disk while it runs,
@@ -6928,10 +7168,7 @@ pub async fn run() -> anyhow::Result<()> {
     // Every bot is held now, and no request is taken yet: `perms.json` loses
     // the lines of bots that are gone.
     subs::sweep_at_start();
-    for agent_cfg in &cfg.agents {
-        pump_inbox_inner(&agent_cfg.id);
-    }
-    release_boot_tells();
+    start_waiting(&cfg);
     let _ = write_roster(&cfg.agents);
     // Kept secrets back from secrets.enc and the Keychain.
     crate::secrets::start();
@@ -10919,11 +11156,6 @@ fn on_assistant_sealed(agent: &str, msg: &ChatMessage) {
             // Background work still running makes this a progress report. The
             // result comes in the reply the work brings.
             let progress = working_in_background(agent);
-            let row = if progress {
-                crate::transcript::push_progress(&peer, agent, &text)
-            } else {
-                crate::transcript::push_handoff(&peer, agent, &text)
-            };
             // A progress report is not the result, and a tell still waiting
             // (in the inbox, on disk, or behind the sender's turn) is newer
             // work. Either one keeps the line. The turn record itself is
@@ -10932,9 +11164,18 @@ fn on_assistant_sealed(agent: &str, msg: &ChatMessage) {
                 clear_task(agent);
             }
             // This turn already ran `crew tell` to that bot. The tell is its
-            // report; the reply stays in the chat as a record, and goes into
-            // no prompt and wakes no one.
-            if !tells_after(agent, &peer) {
+            // report, so the reply waits to see it go.
+            if tells_after(agent, &peer) {
+                let wake = owed_wake(&origin, agent)
+                    .filter(|(asker, _)| *asker == peer)
+                    .map(|(_, wake)| wake);
+                hold_reply(&peer, agent, &text, progress, wake);
+            } else {
+                let row = if progress {
+                    crate::transcript::push_progress(&peer, agent, &text)
+                } else {
+                    crate::transcript::push_handoff(&peer, agent, &text)
+                };
                 enqueue_handoff(&peer, agent, &text, Some(&row.id));
             }
         }
@@ -11146,8 +11387,8 @@ fn wake_asker_inner(id: &str) {
     if turn_failed(id) {
         return;
     }
-    // It also ran `crew tell` back. That tell drops this reply on arrival, so
-    // it is the one turn the asker gets.
+    // It also ran `crew tell` back. That tell is the one turn the asker gets,
+    // or the reply it stands in for, when it does not go (`give_back`).
     if tells_after(id, &asker) {
         return;
     }
@@ -11181,6 +11422,7 @@ fn wake_asker_inner(id: &str) {
 
 #[cfg(test)]
 mod daemon_tests {
+    use crate::protocol::MessageKind;
     use super::*;
 
     /// Bots whose tells are slow to arrive: `release` waits this long first,
@@ -18965,46 +19207,426 @@ exec sleep 5"#,
         });
     }
 
-    /// A teammate that already ran `crew tell` to the bot its reply goes to
-    /// does not send that bot its reply too: it stays in the chat as a
-    /// record, and goes into no prompt.
+    /// `lead` asked `worker`, whose turn runs. Both are Claude bots with no CLI
+    /// started, and `lead` is on a turn, so what reaches it waits in its inbox.
+    fn asked_pair() -> (String, String) {
+        let lead = test_id("lead");
+        let worker = test_id("worker");
+        for id in [&lead, &worker] {
+            claude_bot(id);
+        }
+        asked_again(&lead, &worker);
+        (lead, worker)
+    }
+
+    /// `worker` is on a turn `lead` asked for.
+    fn asked_again(lead: &str, worker: &str) {
+        headless_status(lead, AgentStatus::Working);
+        headless_status(worker, AgentStatus::Working);
+        set_origin(
+            worker,
+            TurnOrigin {
+                from: lead.into(),
+                reply_agent: Some(lead.into()),
+                ..TurnOrigin::default()
+            },
+        );
+    }
+
+    /// `worker`'s last words in its turn.
+    fn says(worker: &str, text: &str) {
+        let row = crate::transcript::push_system(worker, "crew", "x", None);
+        on_assistant_sealed(
+            worker,
+            &ChatMessage {
+                role: Role::Assistant,
+                text: text.into(),
+                ..row
+            },
+        );
+    }
+
+    /// `worker`'s turn ends, the way its CLI's answer ends it.
+    fn answers(worker: &str) {
+        headless_status(worker, AgentStatus::Idle);
+        turn_answered(worker);
+    }
+
+    /// What `from` said to `chat`, as its rows show it.
+    fn rows_from(chat: &str, from: &str) -> Vec<(MessageKind, String)> {
+        crate::transcript::messages(chat)
+            .into_iter()
+            .filter(|m| m.from == from)
+            .map(|m| (m.kind.unwrap_or(MessageKind::Received), m.text))
+            .collect()
+    }
+
+    fn waiting_texts(id: &str) -> Vec<String> {
+        inbox()
+            .lock()
+            .unwrap()
+            .get(id)
+            .into_iter()
+            .flatten()
+            .map(|item| item.text.clone())
+            .collect()
+    }
+
+    fn waiting_row(id: &str) -> String {
+        inbox().lock().unwrap()[id].back().and_then(|item| item.msg_id.clone()).expect("a row waits")
+    }
+
+    /// `id`'s waiting lines start as one prompt would, without a CLI.
+    fn takes_waiting(id: &str) {
+        let run = next_run(id);
+        assert!(!run.is_empty(), "nothing waited");
+        for item in run {
+            if let Some(row) = &item.msg_id {
+                settle_handoff(id, row, true);
+            }
+            unmark(id, &item);
+        }
+    }
+
+    fn part(bots: &[&String]) {
+        for id in bots {
+            take_origin(id);
+            headless_status(id, AgentStatus::Idle);
+            let _ = end_serial(id);
+            pending_handoffs().lock().unwrap().remove(*id);
+        }
+        for id in bots {
+            clear_inbox(id);
+            remove_agent(id).unwrap();
+        }
+    }
+
+    /// A teammate told the bot that asked, and then ended its turn with much
+    /// the same words. The asker's chat used to keep the reply as a record
+    /// beside the tell, and one report read as two. The tell is the one line
+    /// now, from the first moment to the last; the whole reply is in the
+    /// teammate's own chat.
     #[test]
-    fn a_reply_after_a_tell_back_is_only_a_record() {
+    fn a_reply_after_a_tell_back_is_not_a_second_line() {
         paths::testing::with_home("tell-then-reply", || {
+            paths::write_notifications_enabled(false);
+            let (lead, worker) = asked_pair();
+            tell_agent(&worker, &lead, "PR #12 머지했어요").unwrap();
+            says(&worker, "머지 끝났어요");
+            assert!(rows_from(&lead, &worker).is_empty(), "the tell is still to come");
+            // A prompt that goes first does not carry the reply.
+            assert_eq!(flush_handoffs(&lead, "다른 일"), "다른 일");
+
+            answers(&worker);
+            let told = vec![(MessageKind::Received, "PR #12 머지했어요".to_string())];
+            assert_eq!(rows_from(&lead, &worker), told);
+            assert_eq!(waiting_texts(&lead).len(), 1, "one turn for one report");
+            assert_eq!(flush_handoffs(&lead, "다른 일"), "다른 일", "nor while the tell waits");
+
+            takes_waiting(&lead);
+            assert_eq!(rows_from(&lead, &worker), told);
+            assert!(take_handoffs(&lead).is_empty(), "the reply is in no later prompt");
+            assert!(load_waits(&lead).held.is_empty());
+
+            // Without a tell the reply is the answer, as before.
+            asked_again(&lead, &worker);
+            says(&worker, "다음 것도 끝났어요");
+            answers(&worker);
+            assert_eq!(rows_from(&lead, &worker)[1], (MessageKind::Handoff, "다음 것도 끝났어요".into()));
+            assert_eq!(waiting_texts(&lead).len(), 1);
+            part(&[&lead, &worker]);
+        });
+    }
+
+    /// The user takes the waiting tell back. The reply it stood in for is the
+    /// answer: it shows, and wakes the bot that asked, once.
+    #[test]
+    fn a_tell_back_taken_away_leaves_the_reply_as_the_answer() {
+        paths::testing::with_home("tell-cancelled", || {
+            paths::write_notifications_enabled(false);
+            let (lead, worker) = asked_pair();
+            tell_agent(&worker, &lead, "PR #12 머지했어요").unwrap();
+            says(&worker, "머지 끝났어요");
+            answers(&worker);
+
+            cancel_queued(&lead, &waiting_row(&lead)).unwrap();
+            assert_eq!(rows_from(&lead, &worker), [(MessageKind::Handoff, "머지 끝났어요".into())]);
+            let waiting = waiting_texts(&lead);
+            assert_eq!(waiting.len(), 1, "{waiting:?}");
+            assert!(waiting[0].starts_with(&format!("[crew handoff from:{worker}]\n머지 끝났어요")), "{waiting:?}");
+            assert!(take_handoffs(&lead).is_empty(), "not on another prompt too");
+            assert!(load_waits(&lead).held.is_empty());
+            part(&[&lead, &worker]);
+        });
+    }
+
+    /// The tell cannot go: the asker's inbox is full. The reply shows, and
+    /// goes with the asker's next prompt, since nothing can wake it now.
+    #[test]
+    fn a_tell_back_that_cannot_go_leaves_the_reply() {
+        paths::testing::with_home("tell-refused", || {
+            paths::write_notifications_enabled(false);
+            let (lead, worker) = asked_pair();
+            for i in 0..MAX_INBOX {
+                submit_delivery(&lead, &format!("{i}"), true, None, TurnOrigin::user()).unwrap();
+            }
+            tell_agent(&worker, &lead, "PR #12 머지했어요").unwrap();
+            says(&worker, "머지 끝났어요");
+            answers(&worker);
+
+            assert_eq!(rows_from(&lead, &worker), [(MessageKind::Handoff, "머지 끝났어요".into())]);
+            assert!(crate::transcript::messages(&worker).iter().any(|m| m.text.contains("전달하지 못했어요")));
+            let kept = take_handoffs(&lead);
+            assert_eq!(kept.iter().map(|h| h.text.as_str()).collect::<Vec<_>>(), ["머지 끝났어요"]);
+            part(&[&lead, &worker]);
+        });
+    }
+
+    /// Two turns of one teammate, each with a tell and a reply, while the
+    /// asker is busy. Both tells go in one prompt, and neither reply is left
+    /// behind, held by a tell nobody settles.
+    #[test]
+    fn tells_that_go_together_settle_each_reply() {
+        paths::testing::with_home("tell-joined", || {
+            paths::write_notifications_enabled(false);
             let lead = test_id("lead");
             let worker = test_id("worker");
-            for id in [&lead, &worker] {
-                claude_bot(id);
+            let calls = paths::home_dir().join("calls");
+            fake_one_shot_bot(
+                &lead,
+                &format!("for a; do last=$a; done\nprintf '%s\\n---\\n' \"$last\" >> '{}'\necho 네", calls.display()),
+            );
+            claude_bot(&worker);
+            for (tell, reply) in [("첫 보고예요", "첫 일 끝"), ("둘째 보고예요", "둘째 일 끝")] {
+                asked_again(&lead, &worker);
+                tell_agent(&worker, &lead, tell).unwrap();
+                says(&worker, reply);
+                answers(&worker);
             }
-            let origin = TurnOrigin {
-                from: lead.clone(),
-                reply_agent: Some(lead.clone()),
-                ..TurnOrigin::default()
-            };
-            set_origin(&worker, origin.clone());
-            let sealed = |text: &str| {
-                let row = crate::transcript::push_system(&worker, "crew", "x", None);
-                ChatMessage {
-                    role: Role::Assistant,
-                    text: text.into(),
-                    ..row
+            assert_eq!(load_waits(&lead).held.len(), 2);
+
+            headless_status(&lead, AgentStatus::Idle);
+            pump_inbox(&lead);
+            eventually(Duration::from_secs(5), "the tells never went", || {
+                fs::read_to_string(&calls).is_ok_and(|c| c.contains("둘째 보고예요"))
+            });
+            wait_idle(&lead);
+            let prompt = fs::read_to_string(&calls).unwrap();
+            assert_eq!(prompt.matches("\n---\n").count(), 1, "one turn: {prompt}");
+            assert!(!prompt.contains("일 끝"), "{prompt}");
+            let texts: Vec<_> = rows_from(&lead, &worker).into_iter().map(|(_, text)| text).collect();
+            assert_eq!(texts, ["첫 보고예요", "둘째 보고예요"]);
+            assert!(take_held(&lead, |_| true).is_empty());
+            part(&[&lead, &worker]);
+        });
+    }
+
+    /// A waiting tell whose turn could not start stays in the inbox, so it
+    /// still stands in for the reply. The reply used to be let go then, and
+    /// the bot got both.
+    #[test]
+    fn a_tell_that_waits_on_after_a_failed_start_keeps_the_reply_held() {
+        paths::testing::with_home("tell-start-fails", || {
+            paths::write_notifications_enabled(false);
+            let (lead, worker) = asked_pair();
+            tell_agent(&worker, &lead, "PR #12 머지했어요").unwrap();
+            says(&worker, "머지 끝났어요");
+            answers(&worker);
+            // A CLI that is not there.
+            match agents().lock().unwrap().get(&lead) {
+                Some(LiveAgent::Headless(s)) => s.inner.lock().unwrap().status = AgentStatus::Idle,
+                _ => panic!("runs headless"),
+            }
+            let start = claim_start(&lead).unwrap();
+            let run = next_run(&lead);
+            let gone = agents().lock().unwrap().remove(&lead).unwrap();
+            start_run(&lead, start, run);
+            agents().lock().unwrap().insert(lead.clone(), gone);
+
+            assert_eq!(waiting_texts(&lead).len(), 1, "the tell waits on");
+            assert_eq!(rows_from(&lead, &worker), [(MessageKind::Received, "PR #12 머지했어요".into())]);
+            assert!(take_handoffs(&lead).is_empty(), "the reply is still held");
+            part(&[&lead, &worker]);
+        });
+    }
+
+    /// `--fyi` starts no turn and answers nothing: the reply still does.
+    #[test]
+    fn a_note_does_not_stand_in_for_the_reply() {
+        paths::testing::with_home("fyi-then-reply", || {
+            paths::write_notifications_enabled(false);
+            let (lead, worker) = asked_pair();
+            tell_fyi(&worker, &lead, "규칙이 바뀌었어요").unwrap();
+            says(&worker, "머지 끝났어요");
+            answers(&worker);
+            assert_eq!(
+                rows_from(&lead, &worker),
+                [
+                    (MessageKind::Received, "규칙이 바뀌었어요".into()),
+                    (MessageKind::Handoff, "머지 끝났어요".into())
+                ]
+            );
+            assert_eq!(waiting_texts(&lead).len(), 1);
+            part(&[&lead, &worker]);
+        });
+    }
+
+    /// Tells to other bots in the same turn are no report to the asker, and
+    /// two to the asker are one: the later text takes the earlier one's place.
+    #[test]
+    fn only_a_tell_to_the_asker_stands_in_for_the_reply() {
+        paths::testing::with_home("tells-many", || {
+            paths::write_notifications_enabled(false);
+            let (lead, worker) = asked_pair();
+            let other = test_id("other");
+            claude_bot(&other);
+            headless_status(&other, AgentStatus::Working);
+            tell_agent(&worker, &other, "리뷰해 주세요").unwrap();
+            says(&worker, "리뷰를 맡겼어요");
+            answers(&worker);
+            assert_eq!(rows_from(&lead, &worker), [(MessageKind::Handoff, "리뷰를 맡겼어요".into())]);
+            assert_eq!(waiting_texts(&lead).len(), 1);
+            assert_eq!(rows_from(&other, &worker).len(), 1);
+
+            asked_again(&lead, &worker);
+            tell_agent(&worker, &lead, "절반 했어요").unwrap();
+            tell_agent(&worker, &other, "하나 더요").unwrap();
+            tell_agent(&worker, &lead, "다 했어요").unwrap();
+            says(&worker, "끝");
+            answers(&worker);
+            assert_eq!(rows_from(&lead, &worker)[1..], [(MessageKind::Received, "다 했어요".into())]);
+            assert_eq!(waiting_texts(&lead).len(), 2);
+            part(&[&lead, &worker, &other]);
+        });
+    }
+
+    /// The teammate left work running, so its reply is a progress report. A
+    /// tell stands in for that one the same way. Taken back, it comes as
+    /// progress, not as the result.
+    #[test]
+    fn a_tell_back_stands_in_for_a_progress_report() {
+        paths::testing::with_home("tell-progress", || {
+            paths::write_notifications_enabled(false);
+            let (lead, worker) = asked_pair();
+            for (cancel, rows) in [
+                (false, vec![(MessageKind::Received, "CI를 보고 있어요".to_string())]),
+                (
+                    true,
+                    vec![
+                        (MessageKind::Received, "CI를 보고 있어요".to_string()),
+                        (MessageKind::Progress, "기다리는 중".to_string()),
+                    ],
+                ),
+            ] {
+                asked_again(&lead, &worker);
+                tell_agent(&worker, &lead, "CI를 보고 있어요").unwrap();
+                hold_reply(&lead, &worker, "기다리는 중", true, Some(TurnOrigin::reply_to(&worker)));
+                answers(&worker);
+                if cancel {
+                    cancel_queued(&lead, &waiting_row(&lead)).unwrap();
+                } else {
+                    takes_waiting(&lead);
                 }
-            };
-            defer_tell(&worker, &lead, &worker, "PR #12 머지했어요", Some(origin.clone()));
-            on_assistant_sealed(&worker, &sealed("머지 끝났어요"));
-            assert!(crate::transcript::messages(&lead)
-                .iter()
-                .any(|m| m.text == "머지 끝났어요"), "the reply stays as a record");
-            assert!(take_handoff_from(&lead, &worker).is_none(), "and goes into no prompt");
+                assert_eq!(rows_from(&lead, &worker), rows);
+            }
+            assert_eq!(waiting_texts(&lead).len(), 1, "woken once");
+            part(&[&lead, &worker]);
+        });
+    }
 
-            clear_serial_after(&worker);
-            on_assistant_sealed(&worker, &sealed("다음 것도 끝났어요"));
-            assert!(take_handoff_from(&lead, &worker).is_some(), "without a tell it still goes");
+    /// The bot goes, and the tell its turn ran goes with it. What it had
+    /// answered is still the answer.
+    #[test]
+    fn a_removed_teammates_reply_is_not_left_held() {
+        paths::testing::with_home("tell-removed", || {
+            paths::write_notifications_enabled(false);
+            let (lead, worker) = asked_pair();
+            tell_agent(&worker, &lead, "PR #12 머지했어요").unwrap();
+            says(&worker, "머지 끝났어요");
+            clear_agent_context(&worker, false);
+            assert_eq!(rows_from(&lead, &worker), [(MessageKind::Handoff, "머지 끝났어요".into())]);
+            assert_eq!(waiting_texts(&lead).len(), 1);
+            assert!(take_held(&lead, |_| true).is_empty());
+            part(&[&lead, &worker]);
+        });
+    }
 
-            take_origin(&worker);
-            for id in [&lead, &worker] {
-                clear_inbox(id);
-                remove_agent(id).unwrap();
+    /// The daemon goes down with a tell and the reply it stands in for on
+    /// their way, at each step. The next one shows one line and gives one
+    /// turn, and a tell lost with the old daemon leaves the reply.
+    #[test]
+    fn a_restart_keeps_the_tell_and_its_reply_one_report() {
+        paths::testing::with_home("tell-restart", || {
+            paths::write_notifications_enabled(false);
+            #[derive(Debug, Clone, Copy, PartialEq)]
+            enum At {
+                /// The teammate's turn is not over on disk: its tell is there.
+                Turn,
+                /// The turn is over, and the tell never reached the asker.
+                Between,
+                /// The tell waits in the asker's inbox.
+                Inbox,
+                /// The asker heard the tell, and the reply was not yet let go.
+                Heard,
+            }
+            for at in [At::Turn, At::Between, At::Inbox, At::Heard] {
+                let (lead, worker) = asked_pair();
+                let job = SavedJob {
+                    to: lead.clone(),
+                    from: worker.clone(),
+                    text: "PR #12 머지했어요".into(),
+                    origin: get_origin(&worker),
+                    own: true,
+                };
+                tell_agent(&worker, &lead, &job.text).unwrap();
+                says(&worker, "머지 끝났어요");
+                match at {
+                    At::Turn => update_waits(&worker, |saved| {
+                        // Sent on too often, so only its tell goes on.
+                        let mut turn = saved_turn("머지해 주세요", TurnOrigin::user(), 0, MAX_TURN_RESUMES);
+                        turn.after = vec![job.clone()];
+                        saved.turn = Some(turn);
+                    }),
+                    At::Between => {}
+                    At::Inbox => answers(&worker),
+                    At::Heard => {
+                        answers(&worker);
+                        for item in next_run(&lead) {
+                            unmark(&lead, &item);
+                        }
+                    }
+                }
+                assert_eq!(load_waits(&lead).held.len(), 1, "{at:?}");
+
+                // Memory is gone, the files stay.
+                for id in [&lead, &worker] {
+                    pending_handoffs().lock().unwrap().remove(id);
+                    inbox().lock().unwrap().remove(id);
+                    serial_board().lock().unwrap().queues.remove(id);
+                    take_origin(id);
+                }
+                headless_status(&worker, AgentStatus::Idle);
+                let cfg = Config {
+                    agents: [&lead, &worker]
+                        .map(|id| configs().lock().unwrap().get(id).cloned().unwrap())
+                        .to_vec(),
+                };
+                stop_chats(&cfg);
+                restore_transcripts(&cfg);
+                start_waiting(&cfg);
+
+                let told = (MessageKind::Received, "PR #12 머지했어요".to_string());
+                let replied = (MessageKind::Handoff, "머지 끝났어요".to_string());
+                let want = if at == At::Between { replied } else { told };
+                assert_eq!(rows_from(&lead, &worker), [want], "{at:?}");
+                let recovered = recovered_tells().lock().unwrap().get(&lead).map_or(0, VecDeque::len);
+                let turns = waiting_texts(&lead).len() + recovered;
+                assert_eq!(turns, usize::from(at != At::Heard), "{at:?}");
+                assert!(take_handoffs(&lead).is_empty(), "in no other prompt: {at:?}");
+                let held = load_waits(&lead).held.len();
+                assert_eq!(held, usize::from(matches!(at, At::Turn | At::Inbox)), "{at:?}");
+                recovered_tells().lock().unwrap().remove(&lead);
+                part(&[&lead, &worker]);
             }
         });
     }
@@ -19187,7 +19809,7 @@ exec sleep 5"#,
             send_agent(&bot, "응, 진행해").unwrap();
             assert!(agent_busy(&bot).unwrap(), "the answer's turn is under way");
             assert!(
-                tells_after(&bot, &reviewer),
+                serial_board().lock().unwrap().queues[&bot].iter().any(|job| job.to == reviewer),
                 "the named teammate was dropped"
             );
             assert!(tells_after(&bot, &builder));
