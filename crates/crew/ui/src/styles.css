@@ -14249,7 +14249,18 @@ html[data-theme="light"] .input-link-sep { background: var(--line); }
   .login-error,
   .mobile-error,
   .mobile-code,
-  .set-note.is-error
+  .set-note.is-error,
+  .attach-error-lines,
+  .update-banner-error,
+  .apply-note.is-error,
+  .vault-error,
+  .secret-error,
+  .ng-error,
+  .pair-error,
+  .plan-usage-error,
+  .remote-card-error,
+  .secret-use-cmd,
+  .cmd-pill
 ),
 :is(
   input,
@@ -14274,10 +14285,64 @@ html[data-theme="light"] .input-link-sep { background: var(--line); }
   .login-error,
   .mobile-error,
   .mobile-code,
-  .set-note.is-error
+  .set-note.is-error,
+  .attach-error-lines,
+  .update-banner-error,
+  .apply-note.is-error,
+  .vault-error,
+  .secret-error,
+  .ng-error,
+  .pair-error,
+  .plan-usage-error,
+  .remote-card-error,
+  .secret-use-cmd,
+  .cmd-pill
 ) * {
   -webkit-user-select: text;
   user-select: text;
+}
+/* A close control inside an error or a command stays a button. */
+button:is(
+  .attach-error-lines,
+  .update-banner-error,
+  .apply-note.is-error,
+  .vault-error,
+  .secret-error,
+  .ng-error,
+  .pair-error,
+  .plan-usage-error,
+  .remote-card-error,
+  .secret-use-cmd,
+  .cmd-pill
+),
+:is(
+  .attach-error-lines,
+  .update-banner-error,
+  .apply-note.is-error,
+  .vault-error,
+  .secret-error,
+  .ng-error,
+  .pair-error,
+  .plan-usage-error,
+  .remote-card-error,
+  .secret-use-cmd,
+  .cmd-pill
+) button,
+:is(
+  .attach-error-lines,
+  .update-banner-error,
+  .apply-note.is-error,
+  .vault-error,
+  .secret-error,
+  .ng-error,
+  .pair-error,
+  .plan-usage-error,
+  .remote-card-error,
+  .secret-use-cmd,
+  .cmd-pill
+) button * {
+  -webkit-user-select: none;
+  user-select: none;
 }
 /* A chip in the field is one unit: deleting takes the name, not a letter. */
 :is([contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"]) .mention-chip,
