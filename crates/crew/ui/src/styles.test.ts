@@ -289,6 +289,21 @@ describe("styles.css", () => {
     expect(touch).not.toMatch(/\.row\.me/);
     expect(source).toMatch(/\.row\.me \.bubble \{\s*max-width:\s*72%/);
   });
+  it("lets a chip-less wait balloon use the row, and keeps the phone's own width", () => {
+    // A narrow desktop column is still a wide window, so the 640px rule never
+    // saw it and 72% wrapped the sentence with room to spare.
+    expect(source).toMatch(
+      /\.thread \.row\.them\.asked-row \.channel-msg \{\s*max-width:\s*calc\(100% - var\(--face-col, 42px\)\);\s*\}/,
+    );
+    const phone = source.slice(
+      source.indexOf("@media (max-width: 640px), (hover: none) and (max-height: 500px) {\n  .thread {\n    --face-col: 0px;"),
+    );
+    expect(phone).toMatch(
+      /\.thread \.row\.them\.asked-row \.channel-msg \{\s*max-width:\s*calc\(100% - 32px - var\(--face-col\)\);\s*\}/,
+    );
+    // The folding line may use the gap beside it. A touch screen does not need this.
+    expect(source).toMatch(/@media \(hover: hover\) \{\s*\.thread \.bubble-row:has\(> \.bubble\.streaming\.compacting\)/);
+  });
   it("drops the face column on a phone, keeping a face only where the bot works", () => {
     const at = source.indexOf("@media (max-width: 640px), (hover: none) and (max-height: 500px) {\n  .thread {\n    --face-col: 0px;");
     expect(at).toBeGreaterThan(-1);
