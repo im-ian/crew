@@ -58,6 +58,7 @@ import {
   type LeadKept,
 } from "./leadGroup";
 import { keepPanels, restorePanels, type PanelsKept } from "./panelsKept";
+import { THREAD_MIN } from "./peekWidth";
 import {
   dropPaneWidth,
   PaneWidthContext,
@@ -294,10 +295,23 @@ export function App() {
   const leadOpen = !!(paneGroup && crew.currentAgent);
   const leadPane = leadOpen ? crew.selected : null;
   const current = file ? file.list[file.at] ?? null : null;
+  // Panels a chip's split put away to make room, brought back when the split
+  // closes, unless a panel was opened or closed by hand in between.
+  const tucked = useRef<{
+    lead: string;
+    file: typeof file;
+    peek: typeof peek;
+    group: string | null;
+    touched: boolean;
+  } | null>(null);
+  const touchPanels = useCallback(() => {
+    if (tucked.current) tucked.current.touched = true;
+  }, []);
   // The file rows each chat had when it was first loaded. One that arrives
   // after is a bot running `crew show` now, and opens.
   const seenFiles = useRef(new Map<string, Set<string>>());
   const openFile = useCallback((target: FileTarget, group?: FileTarget[]) => {
+    touchPanels();
     setPeek(null);
     setFile(fileTabs(group?.length ? group : [target], target));
   }, []);
@@ -425,6 +439,43 @@ export function App() {
   }
 
   /**
+   * Halves under `THREAD_MIN` wide are hard to read: the panel beside the
+   * chat (the group, a file or a side chat, none of which holds anything
+   * unsaved) is put away first. A window still too narrow splits all the same.
+   */
+  function makeRoom(lead: string) {
+    const main = mainRef.current;
+    const room = main?.querySelector(".chat-split.is-split") ?? main?.querySelector(".thread-wrap");
+    const width = room?.getBoundingClientRect().width ?? 0;
+    // Half of it, less the line between. An unmeasured chat is left alone.
+    if (!width || (width - 1) / 2 >= THREAD_MIN) return;
+    const group = leadKept[lead] ?? null;
+    if (!file && !peek && !group) return;
+    tucked.current = { lead, file, peek, group, touched: false };
+    setFile(null);
+    setPeek(null);
+    if (group) setLeadKept((kept) => dropLeadKept(kept, lead));
+  }
+
+  useEffect(() => {
+    const back = tucked.current;
+    if (split || !back) return;
+    tucked.current = null;
+    if (back.touched) return;
+    const { lead, group } = back;
+    if (group) setLeadKept((kept) => ({ ...kept, [lead]: group }));
+    if (!back.file && !back.peek) return;
+    if (crew.selected === lead) {
+      setFile(back.file);
+      setPeek(back.peek);
+    } else {
+      // Another chat stayed: the panel comes back with the lead's.
+      panelsKept.current = keepPanels(panelsKept.current, lead, { file: back.file, peek: back.peek });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [split]);
+
+  /**
    * A waited-on bot's chip in a lead's header, on a computer: the lead keeps its
    * half and the composer, and that bot opens beside it.
    */
@@ -435,6 +486,7 @@ export function App() {
       return;
     }
     const at = next.panes.indexOf(bot);
+    makeRoom(lead);
     setSplit(next);
     // The half shows a chat it did not have: at its end.
     setPaneStick((stick) => {
@@ -589,6 +641,7 @@ export function App() {
   ]);
 
   function togglePeek(peer: string, focus: string[] = []) {
+    touchPanels();
     if (peek && peek.peer === peer && peek.focus[0] === focus[0]) forgetPaneWidth();
     setFile(null);
     setPeek((cur) =>
@@ -722,6 +775,7 @@ export function App() {
       if ((peek || file || leadPane) && e.key === "Escape") {
         if (typing) return;
         e.preventDefault();
+        touchPanels();
         // A file or side chat goes first; the group pane under it shows again.
         if (peek || file) {
           setPeek(null);
@@ -840,6 +894,7 @@ export function App() {
   }
 
   function toggleLeadPane(id: string) {
+    touchPanels();
     setPeek(null);
     setFile(null);
     setLeadKept((kept) => toggleLeadKept(kept, crew.groups, id, leadPane === id));
@@ -847,6 +902,7 @@ export function App() {
   }
 
   function closeLeadPane(id: string) {
+    touchPanels();
     setLeadKept((kept) => dropLeadKept(kept, id));
     setPaneWidths((w) => dropPaneWidth(w, id));
   }
@@ -1227,11 +1283,13 @@ export function App() {
             at={file.at}
             onPick={(at) => setFile((cur) => (cur ? { ...cur, at } : cur))}
             onCloseTab={(at) => {
+              touchPanels();
               const next = closeFileTab(file, at);
               setFile(next);
               if (!next) forgetPaneWidth();
             }}
             onClose={() => {
+              touchPanels();
               setFile(null);
               forgetPaneWidth();
             }}
@@ -1246,6 +1304,7 @@ export function App() {
             messages={crew.messages}
             agents={crew.agents}
             onClose={() => {
+              touchPanels();
               setPeek(null);
               forgetPaneWidth();
             }}

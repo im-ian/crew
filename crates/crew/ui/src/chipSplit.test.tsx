@@ -3,6 +3,7 @@
  */
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
@@ -79,7 +80,20 @@ afterEach(() => {
   host?.remove();
   root = undefined;
   document.body.innerHTML = "";
+  vi.restoreAllMocks();
 });
+
+/** How wide the chat is, the panel beside it taken off. */
+function chatWidth(px: number) {
+  const real = Element.prototype.getBoundingClientRect;
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    const chat = this.classList.contains("thread-wrap") || this.classList.contains("is-split");
+    return chat ? ({ x: 0, y: 0, top: 0, left: 0, right: px, bottom: 600, width: px, height: 600 } as DOMRect) : real.call(this);
+  });
+}
+const groupButton = () => panes()[0].querySelector<HTMLButtonElement>('button[title="그룹 봇 보기"]');
+const groupPane = () => document.querySelector(".lead-pane");
+const closeRight = () => press(panes()[1].querySelector('button[aria-label="이 칸 닫기"]'));
 
 const settle = async (ms = 50) => act(async () => new Promise((done) => setTimeout(done, ms)));
 async function open() {
@@ -180,5 +194,65 @@ describe("a waited-on chip in the lead's header", () => {
     expect(chip("review")?.getAttribute("aria-label")).toBe("리뷰어 기다리는 중. 누르면 그 봇 채팅으로 가요");
     await press(chip("review"));
     expect(names()).toEqual(["리뷰어"]);
+  });
+});
+
+describe("a chip's split where the halves would be too narrow", () => {
+  it("puts the group pane away, and brings it back when the split closes", async () => {
+    await open();
+    await press(groupButton());
+    expect(groupPane()).not.toBeNull();
+    // 500px of chat beside the pane is two halves under 280.
+    chatWidth(500);
+    await press(chip("review"));
+    expect(names()).toEqual(["구현", "리뷰어"]);
+    expect(groupPane()).toBeNull();
+    await closeRight();
+    expect(groupPane()).not.toBeNull();
+  });
+
+  it("leaves the pane where both halves have room", async () => {
+    await open();
+    await press(groupButton());
+    chatWidth(600);
+    await press(chip("review"));
+    expect(names()).toEqual(["구현", "리뷰어"]);
+    expect(groupPane()).not.toBeNull();
+  });
+
+  it("does not bring back a pane the user opened or closed in between", async () => {
+    await open();
+    await press(groupButton());
+    chatWidth(500);
+    await press(chip("review"));
+    await press(groupButton());
+    expect(groupPane()).not.toBeNull();
+    await press(groupButton());
+    await closeRight();
+    expect(groupPane()).toBeNull();
+  });
+
+  it("does the same when another bot takes the other half", async () => {
+    await open();
+    await press(chip("review"));
+    await press(groupButton());
+    chatWidth(500);
+    await press(chipIn(0, "design"));
+    expect(names()).toEqual(["구현", "디자이너"]);
+    expect(groupPane()).toBeNull();
+    await closeRight();
+    expect(groupPane()).not.toBeNull();
+  });
+
+  it("leaves a split made from the menu as it was", async () => {
+    await open();
+    await press(groupButton());
+    chatWidth(500);
+    await act(async () => {
+      await emit("split", "row");
+    });
+    await settle();
+    expect(panes()).toHaveLength(2);
+    expect(groupPane()).not.toBeNull();
   });
 });
