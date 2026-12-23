@@ -82,3 +82,14 @@ describe("the chat header's wait", () => {
     expect(css.match(/^\.head-status\.is-waiting\s*\{[^}]*\}/m)?.[0]).not.toMatch(/flex/);
   });
 });
+
+describe("a lead's chips on a computer", () => {
+  it("say they open beside this chat", () => {
+    mount(<WaitStatus ids={["dev"]} agents={agents} onOpen={() => {}} beside="right" failed={[]} />);
+    expect(document.querySelector("button.wait-chip")?.getAttribute("aria-label")).toBe("개발자 기다리는 중. 누르면 오른쪽에 열어요");
+    act(() => root?.unmount());
+    document.body.innerHTML = "";
+    mount(<WaitStatus ids={["dev"]} agents={agents} onOpen={() => {}} beside="other" failed={["dev"]} />);
+    expect(document.querySelector("button.wait-chip")?.getAttribute("aria-label")).toBe("개발자 답 없이 실패. 누르면 옆 칸에 열어요");
+  });
+});

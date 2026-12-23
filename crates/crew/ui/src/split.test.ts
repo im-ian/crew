@@ -3,6 +3,7 @@ import {
   alsoShown,
   closeSlot,
   dropInto,
+  openBeside,
   dropSide,
   openSlot,
   openSplit,
@@ -151,5 +152,31 @@ describe("alsoShown", () => {
   it("follows the open chat as placeOpen moves it into the target half", () => {
     const waiting: Split = { dir: "row", panes: ["a", null], target: 1 };
     expect(alsoShown(placeOpen(waiting, "c"), "c")).toEqual(["a"]);
+  });
+});
+
+describe("openBeside", () => {
+  it("splits left and right with the lead first and the keys on it", () => {
+    expect(openBeside(null, "lead", "a")).toEqual({ split: { dir: "row", panes: ["lead", "a"], target: 0 }, focus: null });
+  });
+
+  it("replaces the half that is not the lead's, keeping the lead's half and the direction", () => {
+    const cur = { dir: "col" as const, panes: ["a", "lead"] as [string, string], target: 0 as const };
+    expect(openBeside(cur, "lead", "b")).toEqual({ split: { dir: "col", panes: ["b", "lead"], target: 1 }, focus: null });
+  });
+
+  it("only points at a bot already in the other half", () => {
+    const cur = { dir: "row" as const, panes: ["lead", "a"] as [string, string], target: 0 as const };
+    expect(openBeside(cur, "lead", "a")).toEqual({ split: cur, focus: 1 });
+  });
+
+  it("fills an empty other half", () => {
+    const cur = { dir: "row" as const, panes: ["lead", null] as [string, null], target: 1 as const };
+    expect(openBeside(cur, "lead", "a").split.panes).toEqual(["lead", "a"]);
+  });
+
+  it("starts over where the lead is in neither half", () => {
+    const cur = { dir: "col" as const, panes: ["x", "y"] as [string, string], target: 1 as const };
+    expect(openBeside(cur, "lead", "a").split).toEqual({ dir: "row", panes: ["lead", "a"], target: 0 });
   });
 });

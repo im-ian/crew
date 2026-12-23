@@ -6,8 +6,8 @@
  */
 export const PEEK_MIN = 360;
 
-/** The thread keeps at least this much when the side chat is dragged wider. */
-const THREAD_MIN = 280;
+/** The thread keeps at least this much: beside a dragged panel, and in each half a chip splits it into. */
+export const THREAD_MIN = 280;
 
 /** Largest share of the chat column the side chat may take. */
 const PEEK_SHARE = 0.7;
