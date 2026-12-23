@@ -10,6 +10,7 @@ export const ESCAPE_LAYERS = [
   "[data-popover-open]",
   "html.rail-dragging",
   ".composer-box.has-reply",
+  ".select-toolbar",
 ] as const;
 
 export function escapeLayerSelector(): string {

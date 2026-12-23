@@ -22,6 +22,7 @@ export function ReplyQuote({
   title,
   onClick,
   alone = false,
+  raw = false,
 }: {
   agent: AgentInfo | null;
   who: string;
@@ -29,6 +30,8 @@ export function ReplyQuote({
   title: string;
   onClick?: () => void;
   alone?: boolean;
+  /** Dragged words, shown as selected. A whole message is the plain reading. */
+  raw?: boolean;
 }) {
   const t = useT();
   // The name is set in bold inside the sentence, in either word order.
@@ -59,7 +62,7 @@ export function ReplyQuote({
           {after}
         </span>
       </span>
-      <span className="reply-quote-text">{plainText(snippet)}</span>
+      <span className={"reply-quote-text" + (raw ? " is-raw" : "")}>{raw ? snippet : plainText(snippet)}</span>
     </button>
   );
 }

@@ -1,0 +1,303 @@
+/**
+ * @vitest-environment happy-dom
+ */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { act, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { translate } from "../i18n";
+import { MOBILE_QUERY } from "../mobile";
+import type { ComposerHandle } from "./Composer";
+import { SelectToolbar } from "./SelectToolbar";
+
+vi.mock("../LocaleContext", () => {
+  const t = (key: Parameters<typeof translate>[1], vars?: Parameters<typeof translate>[2]) =>
+    translate("ko", key, vars);
+  return { useLocale: () => ({ locale: "ko", t }), useT: () => t };
+});
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let root: Root | null = null;
+const calls: { reply?: unknown; extra?: string } = {};
+
+function composer(): ComposerHandle {
+  return {
+    focus() {},
+    attach() {},
+    attachPaths() {},
+    replyTo(target) {
+      calls.reply = target;
+    },
+    appendText(extra) {
+      calls.extra = extra;
+    },
+    edit() {},
+  };
+}
+
+function screen(phone: boolean) {
+  window.matchMedia = ((query: string) => ({
+    matches: phone && query === MOBILE_QUERY,
+    media: query,
+    addEventListener() {},
+    removeEventListener() {},
+  })) as unknown as typeof window.matchMedia;
+}
+
+async function render(phone = false) {
+  screen(phone);
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  const ref = { current: composer() };
+  await act(async () => {
+    root?.render(<SelectToolbar composerRef={ref} /> as ReactNode);
+  });
+  return ref;
+}
+
+function bubble(text: string, opts: { id?: string; me?: boolean; streaming?: boolean } = {}) {
+  const row = document.createElement("div");
+  row.className = "row " + (opts.me ? "me" : "them");
+  row.dataset.msgId = opts.id ?? "m1";
+  row.dataset.replyFrom = opts.me ? "user" : "bot";
+  row.dataset.replyWho = opts.me ? "나" : "구원";
+  const bubble = document.createElement("div");
+  bubble.className = "bubble" + (opts.streaming ? " streaming" : "");
+  bubble.textContent = text;
+  row.append(bubble);
+  return row;
+}
+
+function chat() {
+  document.body.innerHTML = "";
+  const split = document.createElement("div");
+  split.className = "chat-split";
+  split.dataset.open = "0";
+  const section = document.createElement("section");
+  section.dataset.slot = "0";
+  const thread = document.createElement("div");
+  thread.className = "thread";
+  const first = bubble("첫 문장입니다");
+  const time = document.createElement("time");
+  time.className = "msg-time";
+  time.textContent = "오후 3:25";
+  const second = bubble("내 말", { id: "m2", me: true });
+  thread.append(first, time, second);
+  section.append(thread);
+  const form = document.createElement("form");
+  form.className = "composer";
+  const box = document.createElement("div");
+  box.className = "composer-box";
+  const row = document.createElement("div");
+  row.className = "composer-row";
+  box.append(row);
+  form.append(box);
+  split.append(section, form);
+  document.body.append(split);
+  return { first: first.querySelector(".bubble") as HTMLElement, second: second.querySelector(".bubble") as HTMLElement };
+}
+
+async function selectAll(el: HTMLElement) {
+  const node = el.firstChild;
+  if (!(node instanceof Text)) throw new Error("no text");
+  const range = document.createRange();
+  range.setStart(node, 0);
+  range.setEnd(node, node.data.length);
+  const sel = document.getSelection();
+  await act(async () => {
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+  });
+}
+
+async function drag(el: HTMLElement) {
+  await act(async () => {
+    el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse" }));
+    document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "mouse" }));
+    await Promise.resolve();
+  });
+}
+
+const writeText = vi.fn(async () => undefined);
+
+beforeEach(() => {
+  calls.reply = undefined;
+  calls.extra = undefined;
+  writeText.mockClear();
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+});
+
+afterEach(async () => {
+  await act(async () => root?.unmount());
+  root = null;
+  document.body.innerHTML = "";
+});
+
+describe("SelectToolbar", () => {
+  it("waits until the pointer is up, then offers reply, explain, and copy", async () => {
+    const { first } = chat();
+    await render();
+    await selectAll(first);
+    await act(async () => {
+      first.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse" }));
+    });
+    expect(document.querySelector(".select-toolbar:not([hidden])")).toBeNull();
+    await drag(first);
+    const bar = document.querySelector(".select-toolbar");
+    expect(bar?.textContent).toContain("답장");
+    expect(bar?.textContent).toContain("설명 부탁하기");
+    expect(bar?.textContent).toContain("복사");
+    expect(bar?.querySelector(".select-btn svg")).toBeTruthy();
+  });
+
+  it("does not open for whitespace", async () => {
+    const { first } = chat();
+    first.textContent = "   ";
+    await render();
+    await selectAll(first);
+    await drag(first);
+    expect(document.querySelector(".select-toolbar")).toBeNull();
+  });
+
+  it("closes on Escape and leaves the selection, without another Escape handler running", async () => {
+    const { first } = chat();
+    await render();
+    await selectAll(first);
+    await drag(first);
+    const seen: string[] = [];
+    const later = () => seen.push("later");
+    window.addEventListener("keydown", later, true);
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    window.removeEventListener("keydown", later, true);
+    expect(document.querySelector(".select-toolbar")).toBeNull();
+    expect(document.getSelection()?.toString()).toBe("첫 문장입니다");
+    expect(seen).toEqual([]);
+  });
+
+  it("closes when the press is outside the chat selection", async () => {
+    const { first } = chat();
+    await render();
+    await selectAll(first);
+    await drag(first);
+    const outside = document.querySelector(".composer-row") as HTMLElement;
+    await act(async () => {
+      outside.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse" }));
+    });
+    expect(document.querySelector(".select-toolbar")).toBeNull();
+  });
+
+  it("copies the words without the clock, and explains without sending", async () => {
+    const { first, second } = chat();
+    await render();
+    await selectAll(first);
+    await drag(first);
+    await act(async () => {
+      (document.querySelectorAll(".select-btn")[2] as HTMLButtonElement).click();
+    });
+    expect(writeText).toHaveBeenCalledWith("첫 문장입니다");
+    const start = first.firstChild as Text;
+    const end = second.firstChild as Text;
+    const range = document.createRange();
+    range.setStart(start, 0);
+    range.setEnd(end, end.data.length);
+    const sel = document.getSelection();
+    await act(async () => {
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+    });
+    await drag(second);
+    expect(document.querySelector(".select-note")?.textContent).toBe("답장은 한 말풍선 안에서 고르면 할 수 있어요");
+    expect(document.querySelectorAll(".select-btn")).toHaveLength(1);
+    await selectAll(first);
+    await drag(first);
+    await act(async () => {
+      (document.querySelectorAll(".select-btn")[1] as HTMLButtonElement).click();
+    });
+    expect(calls.reply).toMatchObject({ id: "m1", from: "bot", partial: true, text: "첫 문장입니다" });
+    expect(calls.extra).toBe("이 부분을 쉽게 설명해 줘.");
+  });
+
+  it("hides explain on my message and reply while a bot is still writing", async () => {
+    const { first } = chat();
+    await render();
+    const mine = document.querySelector("[data-msg-id='m2'] .bubble") as HTMLElement;
+    await selectAll(mine);
+    await drag(mine);
+    const labels = [...document.querySelectorAll(".select-btn")].map((b) => b.textContent);
+    expect(labels.join(" ")).not.toContain("설명");
+    expect(labels.join(" ")).toContain("답장");
+    first.classList.add("streaming");
+    await selectAll(first);
+    await drag(first);
+    expect([...document.querySelectorAll(".select-btn")].map((b) => b.textContent).join(" ")).toBe("복사");
+  });
+
+  it("hides while the thread scrolls and comes back when the words are still in view", async () => {
+    const { first } = chat();
+    await render();
+    await selectAll(first);
+    await drag(first);
+    const rects = [{ left: 20, top: 40, right: 80, bottom: 60, width: 60, height: 20 }];
+    vi.spyOn(Range.prototype, "getClientRects").mockReturnValue(rects as unknown as DOMRectList);
+    const thread = document.querySelector(".thread") as HTMLElement;
+    vi.spyOn(thread, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, right: 400, bottom: 300, width: 400, height: 300 } as DOMRect);
+    await act(async () => {
+      thread.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    expect(document.querySelector(".select-toolbar")).toHaveProperty("hidden", true);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 160));
+    });
+    expect(document.querySelector(".select-toolbar")?.hasAttribute("hidden")).toBe(false);
+  });
+
+  it("moves with the arrow keys and does not stretch phone buttons", async () => {
+    const css = readFileSync(resolve(__dirname, "../styles.css"), "utf8");
+    const phone = css.slice(css.indexOf(".select-toolbar.is-phone .select-btn {"));
+    expect(phone).toContain("flex: 0 0 auto");
+    expect(phone).toContain("height: 40px");
+    expect(phone.slice(0, phone.indexOf(".select-btn::before"))).not.toContain("flex: 1");
+    const { first } = chat();
+    await render(true);
+    await selectAll(first);
+    await drag(first);
+    expect(document.querySelector(".select-toolbar")?.classList.contains("is-phone")).toBe(true);
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>(".select-btn")];
+    buttons[0].focus();
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
+    expect(document.activeElement).toBe(buttons[1]);
+  });
+
+  it("does not redraw the thread while the selection is still moving", async () => {
+    let paints = 0;
+    function Host({ composerRef }: { composerRef: { current: ComposerHandle | null } }) {
+      paints += 1;
+      return <SelectToolbar composerRef={composerRef} />;
+    }
+    const { first } = chat();
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const local = createRoot(host);
+    const ref = { current: composer() };
+    await act(async () => {
+      local.render(<Host composerRef={ref} />);
+    });
+    await selectAll(first);
+    const before = paints;
+    await act(async () => {
+      first.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse" }));
+      document.dispatchEvent(new Event("selectionchange"));
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    expect(document.querySelector(".select-toolbar:not([hidden])")).toBeNull();
+    expect(paints).toBe(before);
+    await act(async () => local.unmount());
+  });
+});

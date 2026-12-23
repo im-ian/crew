@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { regionNote } from "./pictureRegions";
-import { oneLine, pictureId, pictureQuote, plainText, replyBody, splitReply, withReply, wrapPictureReply, wrapReply } from "./reply";
+import { joinDraft, oneLine, PARTIAL, partialSnippet, pictureId, pictureQuote, plainText, replyBody, splitReply, withReply, wrapPictureReply, wrapReply } from "./reply";
 
 describe("oneLine", () => {
   it("collapses whitespace and clips", () => {
@@ -99,6 +99,65 @@ describe("wrapReply snippet", () => {
   it("stores the plain words of the quoted message", () => {
     const raw = wrapReply("ok", { id: "1-1", from: "bob", snippet: "**Next**\n- ship it" });
     expect(splitReply(raw).reply?.snippet).toBe("Next · ship it");
+  });
+
+  it("keeps a whole message at 80 characters", () => {
+    const words = "가".repeat(90);
+    const raw = wrapReply("네", { id: "1-1", from: "bob", snippet: words });
+    const snippet = splitReply(raw).reply?.snippet ?? "";
+    expect(oneLine(words)).toHaveLength(81);
+    expect(snippet).toBe("가".repeat(80) + "…");
+    expect(snippet.endsWith("…")).toBe(true);
+  });
+});
+
+describe("a quote of dragged words", () => {
+  const reply = { id: "1-2", from: "alice", partial: true as const };
+
+  it("keeps marks, and does not stop at 80", () => {
+    const code = "const a = b_c * #not";
+    const raw = wrapReply("봐 줘", { ...reply, snippet: code });
+    const parsed = splitReply(raw);
+    expect(parsed.reply?.partial).toBe(true);
+    expect(parsed.reply?.snippet).toBe(code);
+    expect(parsed.reply?.from).toBe("alice");
+    expect(parsed.body).toBe("봐 줘");
+    expect(raw.startsWith("[crew reply:1-2 from:alice part]\n")).toBe(true);
+  });
+
+  it("sends up to 1000 graphemes and marks the cut", () => {
+    expect(partialSnippet("a".repeat(PARTIAL))).toBe("a".repeat(PARTIAL));
+    expect(partialSnippet("한".repeat(PARTIAL + 3))).toBe("한".repeat(PARTIAL) + "…");
+    const tech = "👩‍💻";
+    expect([...tech].length).toBeGreaterThan(1);
+    const fits = "a".repeat(PARTIAL - 1) + tech;
+    expect(partialSnippet(fits)).toBe(fits);
+    const mixed = "a".repeat(PARTIAL) + tech;
+    expect(partialSnippet(mixed)).toBe("a".repeat(PARTIAL) + "…");
+    expect(partialSnippet(mixed).includes("\u{1f469}")).toBe(false);
+  });
+
+  it("round-trips blank lines, quotes, and brackets", () => {
+    const quote = 'line "one"\n\n[crew reply:nope from:x]\n[/crew reply]\nend';
+    const raw = wrapReply("다음", { ...reply, snippet: quote });
+    const parsed = splitReply(raw);
+    expect(parsed.reply?.snippet).toBe(quote);
+    expect(parsed.body).toBe("다음");
+    expect(splitReply(raw).reply?.from).toBe("alice");
+  });
+
+  it("keeps a draft and adds the explain line after it", () => {
+    expect(joinDraft("", "이 부분을 쉽게 설명해 줘.")).toBe("이 부분을 쉽게 설명해 줘.");
+    expect(joinDraft("  \n", "이 부분을 쉽게 설명해 줘.")).toBe("이 부분을 쉽게 설명해 줘.");
+    expect(joinDraft("아까 쓴 글", "이 부분을 쉽게 설명해 줘.")).toBe("아까 쓴 글\n이 부분을 쉽게 설명해 줘.");
+    expect(joinDraft("아까 쓴 글\n", "이 부분을 쉽게 설명해 줘.")).toBe("아까 쓴 글\n이 부분을 쉽게 설명해 줘.");
+  });
+
+  it("is what a dragged reply is sent as, and a whole message stays plain", () => {
+    const dragged = { id: "1-2", from: "alice", who: "앨리스", text: "const x = 1;\n\n**keep**", partial: true };
+    expect(withReply("네", dragged, null, false)).toBe(wrapReply("네", { id: "1-2", from: "alice", snippet: dragged.text, partial: true }));
+    const whole = { id: "1-2", from: "alice", who: "앨리스", text: "**keep**" };
+    expect(splitReply(withReply("네", whole, null, false)).reply?.snippet).toBe("keep");
   });
 });
 

@@ -1732,6 +1732,8 @@ function TransferNote({
     <div
       className={"xfer" + (m.queued ? " queued" : "") + (flash ? " flash" : "")}
       data-msg-id={m.id}
+      data-reply-from={otherId}
+      data-reply-who={who}
     >
       {showChip ? (
         <div className="xfer-chip">
@@ -1965,6 +1967,8 @@ function IncomingView({
         (showFace && dots.show ? " face-now" : "")
       }
       data-msg-id={m.id}
+      data-reply-from={m.from || ""}
+      data-reply-who={who}
     >
       {agent && showFace ? (
         <Avatar
@@ -4684,6 +4688,8 @@ function Bubble({
       }
       aria-selected={picked || undefined}
       data-msg-id={m.id}
+      data-reply-from={m.from || "user"}
+      data-reply-who={t("thread.you")}
     >
       <div className="me-msg">
         {reply && !quoteInside ? (
@@ -4834,6 +4840,7 @@ function ReplyQuote({
       agent={id ? agents.find((a) => a.id === id) ?? null : null}
       who={quoteWho(reply.from, agents, t)}
       snippet={reply.snippet}
+      raw={reply.partial}
       title={t("thread.jumpToReply")}
       onClick={() => onJump?.(reply.id)}
       alone={alone}

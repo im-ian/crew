@@ -27,6 +27,7 @@ import { fitInput, focusWentToCard, foldInput } from "../composerFit";
 import { GroupChip, MentionChip } from "./MentionChip";
 import { MentionMenu } from "./MentionMenu";
 import {
+  appendEditorText,
   caretTextContext,
   insertChip,
   isEditorEmpty,
@@ -48,6 +49,8 @@ export type ComposerHandle = {
   /** Attaches files already on the Mac, by their paths. */
   attachPaths: (paths: string[]) => void;
   replyTo: (target: ReplyTarget) => void;
+  /** Add words after the draft. Does not send, and does not drop what is there. */
+  appendText: (extra: string) => void;
   /** Change a message still waiting for the bot. */
   edit: (messageId: string, text: string, reply: ReplyTarget | null) => void;
 };
@@ -203,6 +206,14 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     },
     replyTo(target: ReplyTarget) {
       setReply(target);
+      queueMicrotask(focusEditor);
+    },
+    appendText(extra: string) {
+      const el = inputRef.current;
+      if (!el) return;
+      appendEditorText(el, extra);
+      refreshEmpty();
+      fit();
       queueMicrotask(focusEditor);
     },
     edit(id: string, text: string, target: ReplyTarget | null) {
@@ -934,6 +945,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
                 agent={replyAgent}
                 who={reply.who}
                 snippet={reply.text}
+                raw={reply.partial}
                 title={t("thread.jumpToReply")}
                 onClick={() => onJump?.(reply.id)}
               />
