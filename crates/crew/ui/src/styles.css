@@ -5515,6 +5515,32 @@ button.choice-option:active:not(:disabled) .choice-badge {
 .row.them .bubble.incoming.asked:disabled { cursor: default; }
 .asked-end { white-space: nowrap; }
 .asked-end .wait-dots::after { margin-left: 0.3em; }
+/* The name and the particle glued to it ("기획자의", "Planner's") stay one
+   unit. A long name ellipsizes inside the balloon instead of spilling out.
+   The pill is one step from this grey fill in the light theme, so the edge
+   is what shows it. */
+.asked-who {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-width: 0;
+  vertical-align: middle;
+}
+.bubble.incoming.asked .mention-chip {
+  top: 0;
+  /* The shared chip is 24px and a chat line is 22.5, which stretched this
+     balloon. 22 keeps the face and sits in the line. */
+  height: 22px;
+  min-width: 0;
+  flex: 0 1 auto;
+  max-width: min(100%, 18em);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 16%, transparent);
+}
+.asked-who > span:not(.mention-chip) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 /* One sentence, "[설계자] [개발자]와 대화했어요": a soft chip per bot, apart by
    space instead of commas, and the words around them. It wraps to the next
    line, so every chip stays on screen, and a chip never parts from the
