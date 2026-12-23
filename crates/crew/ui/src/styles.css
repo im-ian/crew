@@ -1,6 +1,16 @@
 /* The package draws the shapes and owns the animation of their moving parts. */
 @import "crew-avatar/crew-avatar.css";
 
+/* Chrome by default. A drag or Cmd+A must not paint across a header, a row,
+   a button, or a label. WebKit still selects the text inside a
+   `user-select: none` button, so every element opts out, not only the page.
+   The words a person copies opt back in below, and again at the end. */
+html,
+html * {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 :root {
   /* A recommendation on a question card: amber, never the blue of a pick. */
   --rec: #f2b33d;
@@ -2653,6 +2663,7 @@ button.sub-row:focus-visible {
   font-size: var(--text-md);
   line-height: 1.5;
   overflow-wrap: anywhere;
+  -webkit-user-select: text;
   user-select: text;
 }
 .sub-report-text > :first-child { margin-top: 0; }
@@ -3108,6 +3119,12 @@ button.msg-avatar {
   user-select: none;
 }
 .bubble :is(p, li, h1, h2, h3, h4, h5, h6, blockquote, pre, code, td, th) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+/* `html *` sets none on the marks inside the line. Inheritance does not
+   override that, so the line's children opt back in too. */
+.bubble :is(p, li, h1, h2, h3, h4, h5, h6, blockquote, pre, code, td, th) * {
   -webkit-user-select: text;
   user-select: text;
 }
@@ -5227,7 +5244,10 @@ button.choice-option:active:not(:disabled) .choice-badge {
   overflow-x: auto;
   overscroll-behavior-x: contain;
   scroll-snap-type: x mandatory;
-  scroll-padding-left: var(--cmp-key, 0px);
+  /* The name column, then an 8px gap on each side of it. Padding by the
+     name alone snapped 16px in, so the first card's left edge sat under
+     the cover beside the names. */
+  scroll-padding-left: calc(var(--cmp-key, 0px) + 2 * var(--space-8));
 }
 .choice-cmp {
   width: 100%;
@@ -5518,6 +5538,32 @@ button.choice-option:active:not(:disabled) .choice-badge {
 .row.them .bubble.incoming.asked:disabled { cursor: default; }
 .asked-end { white-space: nowrap; }
 .asked-end .wait-dots::after { margin-left: 0.3em; }
+/* The name and the particle glued to it ("기획자의", "Planner's") stay one
+   unit. A long name ellipsizes inside the balloon instead of spilling out.
+   The pill is one step from this grey fill in the light theme, so the edge
+   is what shows it. */
+.asked-who {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-width: 0;
+  vertical-align: middle;
+}
+.bubble.incoming.asked .mention-chip {
+  top: 0;
+  /* The shared chip is 24px and a chat line is 22.5, which stretched this
+     balloon. 22 keeps the face and sits in the line. */
+  height: 22px;
+  min-width: 0;
+  flex: 0 1 auto;
+  max-width: min(100%, 18em);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 16%, transparent);
+}
+.asked-who > span:not(.mention-chip) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 /* One sentence, "[설계자] [개발자]와 대화했어요": a soft chip per bot, apart by
    space instead of commas, and the words around them. It wraps to the next
    line, so every chip stays on screen, and a chip never parts from the
@@ -11560,6 +11606,7 @@ html.kb-open {
   color: var(--ink);
   background: none;
   padding: 0;
+  -webkit-user-select: all;
   user-select: all;
 }
 .mobile-kind {
@@ -11598,6 +11645,7 @@ html.kb-open {
   font-size: var(--text-sm);
   background: none;
   padding: 0;
+  -webkit-user-select: all;
   user-select: all;
 }
 .mobile-others li.is-local code { color: var(--muted); }
@@ -14152,6 +14200,81 @@ html[data-theme="light"] .input-link-sep { background: var(--line); }
   .choice-hint-more {
     display: none;
   }
+}
+
+/* What a person copies. `html *` already set none on these, and a child does
+   not inherit past that, so the element and its contents both opt back in.
+   A label, a button, a header, and a row stay out. */
+:is(
+  input,
+  textarea,
+  [contenteditable="true"],
+  [contenteditable=""],
+  [contenteditable="plaintext-only"],
+  .choice-title,
+  .choice-card-title,
+  .md:not(.bubble),
+  .reply-quote-text,
+  .file-src,
+  .file-view :is(.file-name, .file-dir),
+  .file-looked,
+  .file-trash-path,
+  .img-preview-name,
+  .tool-args,
+  .tool-row-summary,
+  .login-screen,
+  .conn-banner-detail,
+  .field-error,
+  .login-error,
+  .mobile-error,
+  .mobile-code,
+  .set-note.is-error
+),
+:is(
+  input,
+  textarea,
+  [contenteditable="true"],
+  [contenteditable=""],
+  [contenteditable="plaintext-only"],
+  .choice-title,
+  .choice-card-title,
+  .md:not(.bubble),
+  .reply-quote-text,
+  .file-src,
+  .file-view :is(.file-name, .file-dir),
+  .file-looked,
+  .file-trash-path,
+  .img-preview-name,
+  .tool-args,
+  .tool-row-summary,
+  .login-screen,
+  .conn-banner-detail,
+  .field-error,
+  .login-error,
+  .mobile-error,
+  .mobile-code,
+  .set-note.is-error
+) * {
+  -webkit-user-select: text;
+  user-select: text;
+}
+/* A chip in the field is one unit: deleting takes the name, not a letter. */
+:is([contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"]) .mention-chip,
+:is([contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"]) .mention-chip * {
+  -webkit-user-select: none;
+  user-select: none;
+}
+/* A play button drawn inside the words is still a button. */
+.md:not(.bubble) button,
+.md:not(.bubble) button * {
+  -webkit-user-select: none;
+  user-select: none;
+}
+/* The ellipsis is not part of the file name a selection copies. */
+.bubble .file-chip-ellipsis,
+.bubble .file-chip-ellipsis::before {
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 /* A drag in the chat. Out of the thread's flow, on the computer above the

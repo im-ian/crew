@@ -2327,14 +2327,10 @@ function NoteGroup({
     liveGroup && onPeek && !liveGroup.peerId.startsWith("#")
       ? () => onPeek(liveGroup.peerId, liveGroup.msgs.map((m) => m.id))
       : null;
-  const liveWho = liveGroup
-    ? displayWho(
-        liveGroup.peerId,
-        agents.find((a) => a.id === liveGroup.peerId) ?? null,
-        t,
-        labelOf,
-      )
-    : "";
+  const liveAgent = liveGroup
+    ? (agents.find((a) => a.id === liveGroup.peerId) ?? null)
+    : null;
+  const liveWho = liveGroup ? displayWho(liveGroup.peerId, liveAgent, t, labelOf) : "";
   // The list and the first chip stay mounted when a second bot joins, so focus
   // and an open note survive it. A room has no side chat, so its chip unfolds
   // the whole run here.
@@ -2363,7 +2359,7 @@ function NoteGroup({
             disabled={!liveSide}
             title={live || undefined}
           >
-            <WaitWords text={t("thread.askedWork", { who: liveWho })} />
+            <AskedWorkWords peerId={liveGroup.peerId} who={liveWho} agent={liveAgent} />
           </button>
         </div>
       </div>
@@ -2410,6 +2406,57 @@ function NoteGroup({
         : null}
     </div>
     {asking}
+    </>
+  );
+}
+
+/**
+ * "{who}의 요청으로 작업하고 있어요" / "Working on {who}'s request".
+ * The name is a mention chip when that bot is still on the roster, and the
+ * same words as today when it is not. The chip is not a button: the balloon
+ * already is, and a button cannot hold one. The particle stays on the name,
+ * and the wait dots stay on the last word.
+ */
+function AskedWorkWords({
+  peerId,
+  who,
+  agent,
+}: {
+  peerId: string;
+  who: string;
+  agent: AgentInfo | null;
+}) {
+  const t = useT();
+  const [before, after = ""] = t("thread.askedWork", { who: "\u0000" }).split("\u0000");
+  const space = after.search(/\s/);
+  const glue = space < 0 ? after : after.slice(0, space);
+  const rest = space < 0 ? "" : after.slice(space);
+  const name = (
+    <span className="asked-who">
+      <BotChipsLine
+        text={"\u0000" + peerId + "\u0000"}
+        bots={{ [peerId]: agent ?? undefined }}
+        names={{ [peerId]: who }}
+      />
+      {glue}
+    </span>
+  );
+  if (!rest.trim()) {
+    return (
+      <>
+        {before}
+        <span className="asked-end">
+          {name}
+          <span className="wait-dots" aria-hidden="true" />
+        </span>
+      </>
+    );
+  }
+  return (
+    <>
+      {before}
+      {name}
+      <WaitWords text={rest} />
     </>
   );
 }
