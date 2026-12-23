@@ -576,8 +576,6 @@ export const KO = {
 
   "thread.jumpBottom": "맨 아래로",
   "thread.jumpQuestion": "질문으로",
-  "thread.summarize": "요약하기",
-  "thread.summarizeAsk": "마지막으로 확인한 뒤({time})부터 지금까지의 내용을 짧게 요약해 줘.",
   "thread.newFromHere": "새 메시지",
   "thread.startChat": "메시지를 보내 대화를 시작하세요",
   "thread.pickChat": "대화를 선택하세요",
@@ -2029,8 +2027,6 @@ export const EN: { [K in MessageKey]: string } = {
 
   "thread.jumpBottom": "Jump to bottom",
   "thread.jumpQuestion": "Jump to question",
-  "thread.summarize": "Summarize",
-  "thread.summarizeAsk": "Please give me a short summary of everything since I last checked ({time}).",
   "thread.newFromHere": "New messages",
   "thread.startChat": "Send a message to start the chat",
   "thread.pickChat": "Select a chat",

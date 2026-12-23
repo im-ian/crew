@@ -1,5 +1,8 @@
+/**
+ * @vitest-environment happy-dom
+ */
 import { describe, expect, it } from "vitest";
-import { CATCH_UP_MS, catchUpFrom, firstUnreadId, mergeRead, unreadDividerId } from "./readCursors";
+import { firstUnreadId, loadRead, mergeRead, saveRead, unreadDividerId } from "./readCursors";
 
 
 describe("firstUnreadId", () => {
@@ -48,31 +51,15 @@ describe("mergeRead", () => {
   });
 });
 
-describe("catchUpFrom", () => {
-  const read = 1_000_000;
-  const away = read + CATCH_UP_MS;
-  const bot = { id: "b", ts: read + 5, mine: false };
-  it("starts at the last place read after a long absence with news", () => {
-    expect(catchUpFrom([bot], read, away)).toBe(read);
-  });
-  it("waits for the full half hour", () => {
-    expect(catchUpFrom([bot], read, away - 1)).toBeNull();
-  });
-  it("needs a line from the bot since", () => {
-    expect(catchUpFrom([{ id: "m", ts: read - 5, mine: false }], read, away)).toBeNull();
-    expect(catchUpFrom([], read, away)).toBeNull();
-  });
-  it("is off for a chat never read", () => {
-    expect(catchUpFrom([bot], 0, away)).toBeNull();
-  });
-  it("offers a summary when the missed lines are still above the loaded page", () => {
-    expect(catchUpFrom([], read, away, true)).toBe(read);
-    const mine = { id: "u", ts: read + 1, mine: true };
-    expect(catchUpFrom([mine], read, away, true)).toBeNull();
-  });
-  it("goes once the reader writes after that place", () => {
-    const mine = { id: "u", ts: read + 9, mine: true };
-    expect(catchUpFrom([bot, mine], read, away)).toBeNull();
-    expect(catchUpFrom([{ id: "u0", ts: read - 1, mine: true }, bot], read, away)).toBe(read);
+describe("loadRead", () => {
+  it("keeps a saved place and ignores a broken store", () => {
+    localStorage.setItem("crew.read", JSON.stringify({ "agent:a": 1200, bad: "x", neg: -1 }));
+    expect(loadRead()).toEqual({ "agent:a": 1200 });
+    saveRead({ "agent:a": 1200, "group:g": 40 });
+    expect(loadRead()).toEqual({ "agent:a": 1200, "group:g": 40 });
+    localStorage.setItem("crew.read", "{");
+    expect(loadRead()).toEqual({});
+    localStorage.setItem("crew.read", "null");
+    expect(loadRead()).toEqual({});
   });
 });
