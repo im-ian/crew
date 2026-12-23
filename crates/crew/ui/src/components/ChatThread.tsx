@@ -3962,6 +3962,11 @@ function QuestionCard({
               onToggle={(id) => choose(qi, id, !!q.multi)}
               onRemove={(id) => unpick(qi, id)}
               onPickMany={(ids) => pickMany(qi, ids)}
+              pictures={
+                (q.images || []).length
+                  ? { images: q.images || [], pending, onOpen: (i) => openShots(qi, i), viewing: viewer?.qi === qi }
+                  : undefined
+              }
             />
           </div>
         ) : showList ? (

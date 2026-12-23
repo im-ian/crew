@@ -1,12 +1,12 @@
 import { useEffect, useState, type MouseEvent, type KeyboardEvent } from "react";
 import { api } from "../api";
 import { fileExt } from "../answerFiles";
-import { byteSize, hasCopy, isTall, missingNote } from "../askImages";
+import { byteSize, hasCopy, isTall, isWide, missingNote } from "../askImages";
 import { useT } from "../LocaleContext";
 import { fileAttrs } from "../fileMenu";
 import { fileSrc } from "../transport";
 import type { ChoiceImage, ChoiceQuestion } from "../types";
-import { ExternalLink, ImageOff, Maximize2, X } from "../icons";
+import { ChevronLeft, ChevronRight, ExternalLink, ImageOff, Maximize2, X } from "../icons";
 import { MediaPreview, type Shot } from "./MediaPreview";
 
 /**
@@ -185,6 +185,121 @@ export function ChoiceImages({
     );
   });
   return images.length > 1 ? <div className="choice-gallery">{items}</div> : items[0];
+}
+
+/** The question's pictures, as its choice sheet has them beside the list. */
+export type SheetPicturesOf = {
+  images: ChoiceImage[];
+  pending: boolean;
+  /** Index among the question's pictures that have a copy, as `ChoiceImages`. */
+  onOpen: (index: number) => void;
+  /** The big view is up. The sheet steps aside, keeping what was picked. */
+  viewing?: boolean;
+};
+
+/**
+ * The pictures of a question in its choice sheet, which covers the card that
+ * shows them. `strip` is a short row above the search (a phone, or a window
+ * with no room beside), `side` one large picture with its neighbors under it,
+ * `wide` one picture across the top. A press opens the big view, as on the card.
+ */
+export function SheetPictures({
+  images,
+  pending,
+  onOpen,
+  layout,
+  compact = false,
+  hidden = false,
+}: SheetPicturesOf & {
+  layout: "strip" | "side" | "wide";
+  /** The phone's keyboard is up: the strip gives its room to the list. */
+  compact?: boolean;
+  hidden?: boolean;
+}) {
+  const t = useT();
+  const [at, setAt] = useState(0);
+  const opens = (i: number) => () => {
+    const copy = images.slice(0, i + 1).filter(hasCopy).length - 1;
+    if (hasCopy(images[i])) onOpen(copy);
+  };
+  const many = images.length > 1;
+
+  if (layout === "side") {
+    const shown = Math.min(at, images.length - 1);
+    return (
+      <div className="sheet-pictures is-side">
+        <div className="sheet-picture-stage">
+          <QuestionImage
+            key={shown}
+            img={images[shown]}
+            pending={pending}
+            count={many ? `${shown + 1}/${images.length}` : undefined}
+            onOpen={opens(shown)}
+          />
+          {many ? (
+            <>
+              <button
+                type="button"
+                className="sheet-picture-step is-prev"
+                aria-label={t("select.picturePrev")}
+                title={t("select.picturePrev")}
+                disabled={shown === 0}
+                onClick={() => setAt(shown - 1)}
+              >
+                <ChevronLeft size={16} />
+              </button>
+              <button
+                type="button"
+                className="sheet-picture-step is-next"
+                aria-label={t("select.pictureNext")}
+                title={t("select.pictureNext")}
+                disabled={shown === images.length - 1}
+                onClick={() => setAt(shown + 1)}
+              >
+                <ChevronRight size={16} />
+              </button>
+            </>
+          ) : null}
+        </div>
+        {many ? (
+          <div className="sheet-picture-thumbs">
+            {images.map((img, i) => (
+              <button
+                key={i}
+                type="button"
+                className={"sheet-picture-thumb" + (i === shown ? " on" : "")}
+                aria-label={t("select.pictureShow", { n: i + 1 })}
+                aria-pressed={i === shown}
+                onClick={() => setAt(i)}
+              >
+                {hasCopy(img) ? <img src={fileSrc(img.path)} alt="" loading="lazy" draggable={false} /> : <ImageOff size={16} />}
+              </button>
+            ))}
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  const broad = !many && isWide(images[0]);
+  return (
+    <div
+      className={
+        "sheet-pictures is-" + layout + (broad ? " is-broad" : "") + (compact ? " is-compact" : "")
+      }
+      hidden={hidden}
+    >
+      {images.map((img, i) => (
+        <QuestionImage key={i} img={img} pending={pending} onOpen={opens(i)} />
+      ))}
+      {!many && !broad && layout === "strip" ? (
+        <p className="sheet-pictures-note">
+          <span>{t("select.pictureOne")}</span>
+          <span>{t("select.pictureOpen")}</span>
+        </p>
+      ) : null}
+    </div>
+  );
 }
 
 /**
