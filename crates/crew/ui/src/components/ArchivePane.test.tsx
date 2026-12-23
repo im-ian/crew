@@ -9,7 +9,7 @@ import type { ArchiveAsk, ArchiveItem, ArchiveKind, ArchivePage } from "../archi
 import type { AgentInfo } from "../types";
 import { ArchivePane } from "./ArchivePane";
 
-const { openPath, missing, index, dropped, asks, dropArchive } = vi.hoisted(() => {
+const { openPath, missing, index, dropped, asks, answer, dropArchive } = vi.hoisted(() => {
   const dropped = new Set<string>();
   return {
     openPath: vi.fn(async (_path: string) => undefined),
@@ -18,6 +18,8 @@ const { openPath, missing, index, dropped, asks, dropArchive } = vi.hoisted(() =
     index: [] as ArchiveItem[],
     dropped,
     asks: [] as ArchiveAsk[],
+    /** What the daemon does with an ask before it answers: fail, or wait. */
+    answer: { before: async (_ask: ArchiveAsk): Promise<void> => {} },
     dropArchive: vi.fn(async (_agent: string, keys: string[]) => {
       keys.forEach((k) => dropped.add(k));
       return [...dropped];
@@ -37,6 +39,7 @@ vi.mock("../api", () => ({
     openUrl: async () => undefined,
     archiveItems: async (ask: ArchiveAsk): Promise<ArchivePage> => {
       asks.push(ask);
+      await answer.before(ask);
       const all = index.filter((i) => !dropped.has(i.key));
       const files = all.filter((i) => i.section === "files");
       const counts = { links: all.length - files.length, files: files.length, images: files.filter((i) => i.kind === "image").length };
@@ -120,6 +123,7 @@ beforeEach(() => {
   index.push(file("/tmp/a.png", "image"), file("/tmp/b.png", "image"), file("/tmp/clip.mp4", "file"), file("/tmp/notes.md", "text"));
   dropped.clear();
   asks.length = 0;
+  answer.before = async () => {};
 });
 
 function pane() {
@@ -296,6 +300,20 @@ describe("the archive comes a page at a time", { timeout: 30_000 }, () => {
     expect(document.querySelector(".archive-more")).toBeNull();
   });
 
+  it("says a page did not load under the rows it has, and asks for that page again", async () => {
+    await mount(pane());
+    await show(button("파일 130"));
+    answer.before = async () => Promise.reject("broken");
+    await act(async () => see());
+    expect(rows()).toBe(60);
+    expect(button("파일 130")).toBeTruthy();
+    expect(document.querySelector("[role='alert']")?.textContent).toContain("보관함을 불러오지 못했어요.");
+    answer.before = async () => {};
+    await show(button("다시 시도"));
+    expect(rows()).toBe(120);
+    expect(document.querySelector("[role='alert']")).toBeNull();
+  });
+
   it("asks the daemon to search all of it, not only the rows drawn", async () => {
     await mount(pane());
     await show(button("파일 130"));
@@ -307,5 +325,40 @@ describe("the archive comes a page at a time", { timeout: 30_000 }, () => {
     });
     expect(rows()).toBe(1);
     expect(asks.some((a) => a.query === "f129" && a.tab === "files")).toBe(true);
+  });
+});
+
+describe("an archive that is not in yet", () => {
+  const tabs = () => [...document.querySelectorAll("[role='tab']")].map((el) => el.textContent?.trim());
+
+  it("says it could not be loaded, not that it holds nothing, and loads on a retry", async () => {
+    answer.before = async () => Promise.reject("the daemon closed the connection");
+    await mount(pane());
+    expect(tabs()).toEqual(["링크", "파일", "이미지"]);
+    const said = document.querySelector("[role='alert']");
+    expect(said?.textContent).toContain("보관함을 불러오지 못했어요.");
+    expect(document.body.textContent).not.toContain("아직 없어요");
+    // Another tab asks again, and says the same.
+    await show(button("파일"));
+    expect(document.querySelectorAll("[role='alert']")).toHaveLength(1);
+
+    answer.before = async () => {};
+    await show(button("다시 시도"));
+    expect(tabs()).toEqual(["링크 0", "파일 4", "이미지 2"]);
+    expect(row("notes.md")).toBeTruthy();
+    expect(document.querySelector("[role='alert']")).toBeNull();
+  });
+
+  it("shows no count and says it is loading while the daemon still reads the chat", async () => {
+    let done = () => {};
+    const wait = new Promise<void>((resolve) => (done = resolve));
+    answer.before = () => wait;
+    await mount(pane());
+    expect(tabs()).toEqual(["링크", "파일", "이미지"]);
+    expect(document.querySelector(".archive [role='status']")?.textContent).toBe("불러오는 중…");
+    await act(async () => done());
+    expect(tabs()).toEqual(["링크 0", "파일 4", "이미지 2"]);
+    expect(document.querySelector(".archive [role='status']")).toBeNull();
+    expect(document.body.textContent).toContain("링크가 아직 없어요.");
   });
 });

@@ -111,7 +111,7 @@ export function ArchivePane({
 
   const last = messages?.[messages.length - 1];
   const stamp = messages ? `${messages.length}:${last?.id ?? ""}:${last?.text.length ?? 0}` : "";
-  const { sheet, counts, gone, more, reload } = useArchivePages({ open, id, tab: sub, query: askedQuery, stamp });
+  const { sheet, counts, gone, failed, retry, more, reload } = useArchivePages({ open, id, tab: sub, query: askedQuery, stamp });
 
   useEffect(() => {
     if (!open || !id) return;
@@ -331,6 +331,15 @@ export function ArchivePane({
     { id: "images", label: t("archive.images") },
   ];
 
+  const notLoaded = (
+    <div className="archive-failed" role="alert">
+      <p className="apply-note is-error">{t("archive.loadFailed")}</p>
+      <button type="button" className="ghost sm" onClick={retry}>
+        {t("archive.retry")}
+      </button>
+    </div>
+  );
+
   return (
     <div className="archive">
       <div className="pill-tabs archive-tabs" role="tablist">
@@ -343,7 +352,7 @@ export function ArchivePane({
             className={sub === tab.id ? "on" : ""}
             onClick={() => setSub(tab.id)}
           >
-            {tab.label} <span>{counts?.[tab.id] ?? 0}</span>
+            {tab.label} {counts ? <span>{counts[tab.id]}</span> : null}
           </button>
         ))}
       </div>
@@ -372,7 +381,14 @@ export function ArchivePane({
           </button>
         ) : null}
       </div>
-      {!sheet ? null : !shown.length ? (
+      {failed === "rows" ? notLoaded : null}
+      {!sheet ? (
+        failed ? null : (
+          <p className="apply-note archive-loading" role="status">
+            {t("archive.loading")}
+          </p>
+        )
+      ) : !shown.length ? (
         <p className="apply-note">{askedQuery ? t("archive.noMatch") : t(`archive.empty.${sub}`)}</p>
       ) : sub === "images" ? (
         <div className="archive-grid">
@@ -430,6 +446,7 @@ export function ArchivePane({
           })}
         </>
       )}
+      {failed === "more" ? notLoaded : null}
       {sheet?.next ? <div ref={end} className="archive-more" aria-hidden="true" /> : null}
       {preview ? (
         <MediaPreview key={preview.gen} shots={preview.shots} start={preview.start} onClose={() => setPreview(null)} />

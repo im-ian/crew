@@ -49,14 +49,17 @@ export function useArchivePages({
   const held = useRef<ArchiveSheet | null>(null);
   held.current = sheet;
   const loading = useRef(false);
+  // What did not come: the rows from the top, or the page after them.
+  const [failed, setFailed] = useState<{ id: string; tab: ArchiveTab; what: "rows" | "more" } | null>(null);
 
   function load(count: number) {
     if (!id) return;
     const n = ++asked.current;
     loading.current = false;
+    setFailed(null);
     firstRows({ agent: id, tab, query }, count).then(
       (page) => n === asked.current && setSheet({ ...page, id, tab }),
-      () => {},
+      () => n === asked.current && setFailed({ id, tab, what: "rows" }),
     );
   }
 
@@ -78,6 +81,7 @@ export function useArchivePages({
     const now = held.current;
     if (!id || !now?.next || loading.current || now.id !== id || now.tab !== tab) return;
     loading.current = true;
+    setFailed(null);
     const n = asked.current;
     api.archiveItems({ agent: id, team: true, tab, query, after: now.next, limit: ARCHIVE_PAGE }).then(
       (page) => {
@@ -86,7 +90,9 @@ export function useArchivePages({
         setSheet((had) => had && { ...had, items: [...had.items, ...page.items], counts: page.counts, next: page.next });
       },
       () => {
-        if (n === asked.current) loading.current = false;
+        if (n !== asked.current) return;
+        loading.current = false;
+        setFailed({ id, tab, what: "more" });
       },
     );
   }
@@ -112,12 +118,17 @@ export function useArchivePages({
     return () => clearTimeout(timer);
   }, [stamp]);
 
+  const missed = failed && failed.id === id && failed.tab === tab ? failed.what : null;
+
   return {
     /** This bot's rows of this tab; null until they are in. */
     sheet: sheet && sheet.id === id && sheet.tab === tab ? sheet : null,
-    /** This bot's counts, which every tab shares. */
+    /** This bot's counts, which every tab shares; null until they are known. */
     counts: sheet && sheet.id === id ? sheet.counts : null,
     gone: gone && gone.id === id ? gone.items : [],
+    /** What could not be loaded, until it is asked for again. */
+    failed: missed,
+    retry: missed === "more" ? more : reload,
     more,
     reload,
   };

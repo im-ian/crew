@@ -416,7 +416,8 @@ fn local_path(src: &str) -> Option<String> {
             && s[..i].chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
     });
     let drive = is_drive_path(s);
-    let file_scheme = s.len() >= 5 && s[..5].eq_ignore_ascii_case("file:");
+    // Byte 5 may be inside a character: `get` says no, a slice panics.
+    let file_scheme = s.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("file:"));
     if scheme && !file_scheme && !drive {
         return None;
     }
@@ -523,6 +524,8 @@ fn inline_codes(text: &str) -> Vec<&str> {
 /// What one message brings up. The same text always gives the same list.
 /// `ts` and `msg_id` are the message's; `agent` is left for the index.
 pub fn found_in(m: &ChatMessage) -> Vec<Item> {
+    #[cfg(test)]
+    assert!(!m.text.contains(BREAKS), "a row a test breaks the reading on");
     let mut out = Vec::new();
     if m.kind == Some(MessageKind::File) {
         out.extend(file_item(file_ref_path(&m.text), From::Shown));
@@ -556,6 +559,10 @@ pub fn found_in(m: &ChatMessage) -> Vec<Item> {
     }
     out
 }
+
+/// A row a test has the reading break on, as a bug in it would.
+#[cfg(test)]
+const BREAKS: &str = "crew-test-row-that-breaks";
 
 /// A row worth reading for what it brings up, before the work of reading it.
 pub fn worth_reading(m: &ChatMessage) -> bool {
@@ -600,7 +607,9 @@ impl Bot {
 }
 
 /// 2 keeps a Windows drive or UNC path. 1 left those out, so it is read again.
-const INDEX_VERSION: u32 = 2;
+/// 3 reads past a target that broke the reading of 2, which left out the rows
+/// saved with it.
+const INDEX_VERSION: u32 = 3;
 
 #[derive(Serialize, Deserialize)]
 struct Stored {
@@ -693,13 +702,28 @@ fn changed(map: &mut HashMap<String, Bot>, agent: &str) {
     registry().wake.notify_one();
 }
 
+/// What a row of `agent`'s chat brings up. A row that breaks the reading is
+/// left out alone: the sheets of its bot and group, and the thread that saves
+/// every chat, read through here.
+fn read_row(agent: &str, m: &ChatMessage) -> Vec<Item> {
+    if !worth_reading(m) {
+        return Vec::new();
+    }
+    let mut found = std::panic::catch_unwind(|| found_in(m)).unwrap_or_else(|_| {
+        eprintln!("crew: the archive of {agent} leaves out row {}: reading it broke", m.id);
+        Vec::new()
+    });
+    for item in &mut found {
+        item.agent = agent.to_string();
+    }
+    found
+}
+
 /// Rows of `agent`'s chat that were saved: what they bring up joins the index.
 pub fn note(agent: &str, rows: &[ChatMessage]) {
     let found: Vec<Item> = rows
         .iter()
-        .filter(|m| worth_reading(m))
-        .flat_map(found_in)
-        .map(|item| Item { agent: agent.to_string(), ..item })
+        .flat_map(|m| read_row(agent, m))
         .collect();
     if found.is_empty() {
         return;
@@ -723,13 +747,13 @@ pub fn ensure_built(agent: &str) {
         return;
     }
     let found = crate::transcript::scan_final_rows(agent, |m| {
-        let items = if worth_reading(m) { found_in(m) } else { Vec::new() };
+        let items = read_row(agent, m);
         (!items.is_empty()).then_some(items)
     });
     let mut map = lock();
     let bot = bot_in(&mut map, agent);
     for item in found.into_iter().flatten() {
-        bot.add(Item { agent: agent.to_string(), ..item });
+        bot.add(item);
     }
     bot.built = true;
     changed(&mut map, agent);
@@ -1358,6 +1382,126 @@ mod tests {
             assert!(keys_of(agent).is_empty());
             assert!(!bot_in(&mut lock(), agent).built);
             forget(agent);
+        });
+    }
+
+    /// Targets a slice at a byte count would cut inside a character.
+    const WIDE: [&str; 9] = [
+        "[글](경로/문서.md)",
+        "[글](가나.png)",
+        "[a](a가나다)",
+        "[a](abc가/나.md)",
+        "[그림](🙂🙂.png)",
+        "[a](ab🙂c/d.png)",
+        "![그림](<한글 이름.png>)",
+        "[a](file://로컬호스트/가.png)",
+        "[a](file:///tmp/%ED%95한)",
+    ];
+
+    #[test]
+    fn a_target_that_starts_in_hangul_or_an_emoji_is_read_past() {
+        for text in WIDE {
+            let rows = [at("m1", Role::Assistant, &format!("{text} 그리고 `/tmp/ok.png`"), 1, None)];
+            assert!(collect(&rows, "bot").iter().any(|i| i.key == "/tmp/ok.png"), "{text}");
+        }
+        assert_eq!(local_path("FILE:/tmp/가.png"), None);
+        assert_eq!(local_path("file:///tmp/%EA%B0%80.png").as_deref(), Some("/tmp/가.png"));
+        assert_eq!(local_path("/문서/가🙂.md").as_deref(), Some("/문서/가🙂.md"));
+    }
+
+    /// Every cut in this file, with a wide character on each side of each mark
+    /// it looks for.
+    #[test]
+    fn no_mix_of_marks_and_wide_characters_breaks_the_reading() {
+        let marks = [
+            "http", "://", "s://", "[", "](", "<", ">", ")", " \"", "\"", "`", "```", "~~~", "~", "/", "\\", "\\\\", ":", ":12", ".",
+            "%", "%E", "#", "file:", "file://", "localhost", "C:", " ", "\n", "가", "🙂", "é", "\u{feff}",
+        ];
+        let kinds = [(Role::Assistant, None), (Role::User, None), (Role::Assistant, Some(MessageKind::File))];
+        for a in marks {
+            for b in marks {
+                for c in marks {
+                    for text in [format!("{a}{b}{c}"), format!("[x]({a}{b}{c}.png)"), format!("`/{a}{b}{c}`")] {
+                        for (role, kind) in kinds {
+                            found_in(&at("m", role, &text, 1, kind));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The chat's save hands its rows to the index. It must not take the
+    /// save, or the thread that saves every chat, down with it.
+    #[test]
+    fn a_chat_with_such_a_target_is_saved_and_the_ones_after_it() {
+        with_home("archive-index-save", || {
+            let (one, two) = ("bot-wide-1", "bot-wide-2");
+            for (agent, text) in [(one, WIDE[0]), (two, BREAKS)] {
+                forget(agent);
+                crate::transcript::begin_turn(agent);
+                crate::transcript::on_assistant_delta(agent, &format!("{text} `/tmp/{agent}.md`"));
+                crate::transcript::seal_agent(agent);
+                // Left to the writer thread, not saved here.
+                let saved = || {
+                    std::fs::read_to_string(paths::transcript_path(agent)).is_ok_and(|raw| raw.contains(&format!("/tmp/{agent}.md")))
+                };
+                let end = std::time::Instant::now() + Duration::from_secs(10);
+                while !saved() && std::time::Instant::now() < end {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                assert!(saved(), "{agent} was not saved");
+            }
+            crate::transcript::push_file(one, "/tmp/after.md");
+            crate::transcript::flush();
+            assert_eq!(keys_of(one), vec!["/tmp/after.md", "/tmp/bot-wide-1.md"]);
+            for agent in [one, two] {
+                crate::transcript::drop_agent(agent);
+            }
+        });
+    }
+
+    /// A row that cannot be read leaves out what it brings up, and nothing
+    /// else: not its chat's other rows, nor the sheet of the group it is in.
+    #[test]
+    fn a_row_that_breaks_the_reading_is_left_out_alone() {
+        with_home("archive-index-breaks", || {
+            let agent = "bot-breaks";
+            forget(agent);
+            crate::transcript::push_file(agent, "/tmp/before.md");
+            crate::transcript::push_user(agent, "user", &format!("{BREAKS} ![a](/tmp/lost.png)"));
+            crate::transcript::push_file(agent, "/tmp/after.png");
+            crate::transcript::flush();
+            forget(agent);
+            let page = items(&ask(agent, "files"));
+            assert_eq!((page.counts.files, page.counts.images), (2, 1));
+            assert!(bot_in(&mut lock(), agent).built);
+            crate::transcript::drop_agent(agent);
+        });
+    }
+
+    /// An index 0.22.2 left behind: not finished, or finished without the rows
+    /// of a save that broke. Opening the sheet reads the chat again, whole.
+    #[test]
+    fn an_index_a_broken_reading_left_is_made_whole_when_the_sheet_opens() {
+        with_home("archive-index-heals", || {
+            let agent = "bot-heals";
+            for (v, built) in [(2, false), (2, true), (INDEX_VERSION, false)] {
+                forget(agent);
+                crate::transcript::push_file(agent, "/tmp/first.md");
+                crate::transcript::push_user(agent, "user", &format!("{} ![a](/tmp/second.png)", WIDE[0]));
+                crate::transcript::flush();
+                forget_memory(agent);
+                let left = Stored { v, built, items: Vec::new() };
+                std::fs::create_dir_all(path_of(agent).parent().unwrap()).unwrap();
+                std::fs::write(path_of(agent), serde_json::to_vec(&left).unwrap()).unwrap();
+                assert_eq!(items(&ask(agent, "files")).counts.files, 2, "left as v{v}, built {built}");
+                flush();
+                forget_memory(agent);
+                assert!(bot_in(&mut lock(), agent).built);
+                assert_eq!(keys_of(agent).len(), 2);
+                crate::transcript::drop_agent(agent);
+            }
         });
     }
 
