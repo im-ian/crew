@@ -84,6 +84,14 @@ export type ShotPick = {
   /** Whether the picture at this index belongs to something that can be picked. */
   can: (index: number) => boolean;
   onPick: (index: number) => void;
+  /**
+   * Several may be on at once. The button then toggles this picture and the
+   * view stays open, so the next one can be picked too. One pick leaves this
+   * out and still closes the view.
+   */
+  pressed?: (index: number) => boolean;
+  /** The button's words once this picture is on. */
+  onLabel?: string;
 };
 
 /** Trackpad travel for one picture, and the quiet before the next one counts. */
@@ -612,6 +620,9 @@ export function MediaPreview({
     el.addEventListener("pointercancel", end);
   };
   const canPage = shots.length > 1 && !pagingOff;
+  // Several picks: the words follow the picture on screen, and a second press takes it off.
+  const toggles = !!pick?.pressed;
+  const pickedShot = toggles && !!pick?.pressed?.(index);
   return createPortal(
     <div
       ref={stageRef}
@@ -904,13 +915,16 @@ export function MediaPreview({
           {pick && pick.can(index) ? (
             <button
               type="button"
-              className="img-preview-pick"
+              className={"img-preview-pick" + (pickedShot ? " is-on" : "")}
+              aria-pressed={toggles ? pickedShot : undefined}
               onClick={() => {
                 pick.onPick(index);
-                onClose();
+                // One pick is the answer, so the picture goes away. Several stay up.
+                if (!toggles) onClose();
               }}
             >
-              {pick.label}
+              {pickedShot ? <Check size={16} /> : null}
+              {pickedShot && pick.onLabel ? pick.onLabel : pick.label}
             </button>
           ) : null}
         </div>

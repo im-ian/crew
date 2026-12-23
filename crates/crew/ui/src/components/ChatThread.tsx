@@ -3227,14 +3227,20 @@ function QuestionCard({
       start={viewer.start}
       onClose={() => setViewer(null)}
       pick={{
-        label: t("thread.choicePickThis"),
+        label: questions[viewer.qi]?.multi ? t("thread.choiceSelect") : t("thread.choicePickThis"),
+        onLabel: t("thread.choiceSelected"),
+        // One pick still closes the view. Several toggle, and the words follow the picture.
+        pressed: questions[viewer.qi]?.multi
+          ? (i) => {
+              const id = viewer.ids[i];
+              return !!id && (picks[viewer.qi] || []).includes(id);
+            }
+          : undefined,
         can: (i) => open && !!onAnswer && viewer.ids[i] != null,
         onPick: (i) => {
           const id = viewer.ids[i];
           const q = questions[viewer.qi];
           if (!id || !q) return;
-          // Picking from the big view only ever turns an option on.
-          if (q.multi && (picks[viewer.qi] || []).includes(id)) return;
           choose(viewer.qi, id, !!q.multi);
         },
       }}

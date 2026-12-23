@@ -1,7 +1,7 @@
 /**
  * @vitest-environment happy-dom
  */
-import { act, type ReactNode } from "react";
+import { act, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { translate } from "../i18n";
@@ -131,6 +131,64 @@ describe("pictures on a question card", () => {
     act(() => (document.querySelector(".img-preview-pick") as HTMLElement).click());
     expect(onPick).toHaveBeenCalledWith(1);
     expect(onClose).toHaveBeenCalled();
+    expect(document.querySelector(".img-preview-pick")?.hasAttribute("aria-pressed")).toBe(false);
+  });
+
+  it("toggles a multi pick without closing, and the next picture has its own state", () => {
+    const onClose = vi.fn();
+    const ids = [null, "A", "B"];
+    const shots = [
+      { src: "/q.png", alt: "숙소", kind: "image" as const },
+      { src: "/a.png", alt: "A · 사월 호텔", caption: "강남", kind: "image" as const },
+      { src: "/b.png", alt: "B · 단색", caption: "바다", kind: "image" as const },
+    ];
+    function Harness() {
+      const [on, setOn] = useState<string[]>([]);
+      return (
+        <MediaPreview
+          shots={shots}
+          start={1}
+          onClose={onClose}
+          pick={{
+            label: "선택하기",
+            onLabel: "선택됨",
+            can: (i) => ids[i] != null,
+            pressed: (i) => {
+              const id = ids[i];
+              return !!id && on.includes(id);
+            },
+            onPick: (i) => {
+              const id = ids[i];
+              if (!id) return;
+              setOn((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+            },
+          }}
+        />
+      );
+    }
+    mount(<Harness />);
+    const pick = () => document.querySelector(".img-preview-pick") as HTMLButtonElement;
+    expect(pick().textContent).toBe("선택하기");
+    expect(pick().getAttribute("aria-pressed")).toBe("false");
+    expect(pick().classList.contains("is-on")).toBe(false);
+    act(() => pick().click());
+    expect(onClose).not.toHaveBeenCalled();
+    expect(pick().textContent).toBe("선택됨");
+    expect(pick().getAttribute("aria-pressed")).toBe("true");
+    expect(pick().classList.contains("is-on")).toBe(true);
+    expect(pick().querySelector("svg")).not.toBeNull();
+    act(() => pick().click());
+    expect(pick().textContent).toBe("선택하기");
+    expect(pick().getAttribute("aria-pressed")).toBe("false");
+    act(() => pick().click());
+    act(() => (document.querySelector(".img-preview-edge.is-next") as HTMLElement).click());
+    expect(document.querySelector(".img-preview-name")?.textContent).toBe("B · 단색");
+    expect(pick().textContent).toBe("선택하기");
+    expect(pick().getAttribute("aria-pressed")).toBe("false");
+    act(() => pick().click());
+    act(() => (document.querySelector(".img-preview-edge.is-prev") as HTMLElement).click());
+    expect(pick().textContent).toBe("선택됨");
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("keeps the photos an answer came with, small, and opens them big", () => {
