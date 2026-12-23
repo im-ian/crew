@@ -145,7 +145,7 @@ describe("many options", () => {
   it("opens the app's select sheet with a search, several checked, and stays open", () => {
     const picked: string[] = [];
     mount(<OptionPick options={options} selected={["3"]} multi label="지역" onToggle={(id: string) => picked.push(id)} onRemove={() => {}} />);
-    expect(q(".answer-trigger-value")?.textContent).toBe("선택지 7개 중 1개 골랐어요");
+    expect(q(".answer-trigger-value")?.textContent).toBe("선택지 7개 중 1개 선택");
     act(() => q<HTMLButtonElement>(".select-trigger")?.click());
     expect(q(".select-sheet")).not.toBeNull();
     type(q<HTMLInputElement>(".select-search"), "서");
@@ -178,7 +178,7 @@ describe("many options", () => {
     expect(q(".answer-say")).toBeNull();
     act(() => q<HTMLButtonElement>(".answer-chip-x[aria-label='마포구 빼기']")?.click());
     expect(all(".answer-chip-name").map((c) => c.textContent)).toEqual(["강남구"]);
-    expect(q(".answer-trigger-value")?.textContent).toBe("선택지 7개 중 1개 골랐어요");
+    expect(q(".answer-trigger-value")?.textContent).toBe("선택지 7개 중 1개 선택");
     act(() => q<HTMLButtonElement>(".answer-chip-x")?.click());
     expect(q(".answer-chips")).toBeNull();
     expect(q(".answer-trigger-value")?.textContent).toBe("7개 중에서 고르기");
@@ -187,7 +187,7 @@ describe("many options", () => {
   it("gives the sheet the card's letters, the recommendation and the full description", () => {
     mount(<Picks start={["6"]} />);
     act(() => q<HTMLButtonElement>(".select-trigger")?.click());
-    expect(q(".select-lede")?.textContent).toBe("여러 개 고를 수 있어요 · 선택지 7개");
+    expect(q(".select-lede")?.textContent).toBe("여러 개 선택 가능 · 선택지 7개");
     const rows = all(".select-row");
     expect(rows.map((r) => r.querySelector(".select-badge")?.textContent)).toEqual(["A", "B", "C", "D", "E", "F", "G"]);
     expect(rows[6].querySelector(".choice-rec")?.textContent).toBe("추천");
@@ -200,7 +200,7 @@ describe("many options", () => {
     mount(<Picks start={["0", "2"]} />);
     act(() => q<HTMLButtonElement>(".select-trigger")?.click());
     const foot = () => all<HTMLButtonElement>(".select-foot button");
-    expect(foot().map((b) => b.textContent)).toEqual(["모두 지우기", "2개 골랐어요 · 완료"]);
+    expect(foot().map((b) => b.textContent)).toEqual(["모두 지우기", "2개 선택 · 완료"]);
     expect(foot()[0].disabled).toBe(false);
     act(() => foot()[0].click());
     expect(foot().map((b) => b.textContent)).toEqual(["모두 지우기", "고르지 않고 닫기"]);
@@ -212,9 +212,9 @@ describe("many options", () => {
 
   it("picks one with a circle and shuts the sheet", () => {
     mount(<Picks multi={false} />);
-    expect(q(".answer-say")?.textContent).toBe("하나 골라요");
+    expect(q(".answer-say")?.textContent).toBe("하나만 선택");
     act(() => q<HTMLButtonElement>(".select-trigger")?.click());
-    expect(q(".select-lede")?.textContent).toBe("하나만 골라요 · 선택지 7개");
+    expect(q(".select-lede")?.textContent).toBe("하나만 선택 · 선택지 7개");
     expect(q(".select-foot")).toBeNull();
     expect(all(".select-row").every((r) => r.querySelector(".select-radio"))).toBe(true);
     act(() => all<HTMLButtonElement>(".select-row")[3].click());

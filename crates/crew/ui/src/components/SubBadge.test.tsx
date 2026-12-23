@@ -43,7 +43,7 @@ it("counts the subagents and the background tasks, with the bot mark and no 하�
   });
   await act(async () => root.render(<SubBadge agent={agent} />));
   const badge = host.querySelector<HTMLElement>(".head-sub")!;
-  expect(badge.textContent).toBe("3· 백그라운드 1");
+  expect(badge.textContent).toBe("3· 백그라운드 1개");
   expect(badge.querySelector("svg")).not.toBeNull();
   expect(badge.getAttribute("aria-label")).toBe("하위 에이전트 3개, 백그라운드 1개");
   expect(badge.classList.contains("is-running")).toBe(true);
@@ -62,7 +62,7 @@ it("opens the list: each subagent with its state and time, then the background t
   await act(async () => root.render(<SubBadge agent={agent} />));
   await act(async () => host.querySelector<HTMLButtonElement>(".head-sub")!.click());
   const pop = host.querySelector(".sub-pop")!;
-  expect([...pop.querySelectorAll(".sub-heading")].map((h) => h.textContent)).toEqual(["하위 에이전트 3", "백그라운드 1"]);
+  expect([...pop.querySelectorAll(".sub-heading")].map((h) => h.textContent)).toEqual(["하위 에이전트 3개", "백그라운드 1개"]);
   const rows = [...pop.querySelectorAll<HTMLElement>(".sub-item")].map((li) => li.textContent);
   expect(rows[0]).toBe("ExploreFind it12초");
   expect(rows[1]).toBe("general-purposeWrite tests2분째");
@@ -106,8 +106,8 @@ it("keeps one line in the thread for the subagents, apart from the teammates, an
     root.render(<ChatThread messages={messages} agents={teammates} selected="me" selectedKind="agent" currentAgent={agent} stick={false} onStick={() => {}} />),
   );
   const line = host.querySelector<HTMLButtonElement>(".sub-run-head")!;
-  expect(line.textContent).toBe("2에게 나눠 맡겼어요");
-  expect(line.getAttribute("aria-label")).toBe("하위 에이전트 2에게 나눠 맡겼어요");
+  expect(line.textContent).toBe("2개에게 나눠 맡겼어요");
+  expect(line.getAttribute("aria-label")).toBe("하위 에이전트 2개에게 나눠 맡겼어요");
   expect(line.querySelector("svg")).not.toBeNull();
   // The teammate stays on the line about who the bot talked with.
   expect(host.querySelector(".note-run-list")?.textContent).toContain("리뷰어");

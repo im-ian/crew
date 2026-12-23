@@ -177,7 +177,7 @@ export function ChatHeader({
         ) : null}
         {currentAgent && !remote ? (
           // The subagents and the background tasks of its CLI. The badge says
-          // what the words "감시 중 · N분째" did, and its list says more.
+          // what the words "백그라운드 작업 중 · N분째" did, and its list says more.
           <SubBadge agent={currentAgent} />
         ) : null}
         {currentAgent ? (

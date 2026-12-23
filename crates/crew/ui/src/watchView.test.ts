@@ -64,9 +64,9 @@ describe("watchHoldsSend", () => {
 describe("watchLabel", () => {
   it("says what it watches and for how many minutes", () => {
     const b = bot({ watch: [{ what: "Watch PR 12 CI", since: 0 }] });
-    expect(watchLabel(b, 30_000, ko)).toBe("감시 중 · Watch PR 12 CI");
+    expect(watchLabel(b, 30_000, ko)).toBe("백그라운드 작업 중 · Watch PR 12 CI");
     expect(watchLabel(b, 12 * 60_000 + 5_000, ko)).toBe(
-      "감시 중 · 12분째 · Watch PR 12 CI",
+      "백그라운드 작업 중 · 12분째 · Watch PR 12 CI",
     );
   });
 
@@ -78,6 +78,6 @@ describe("watchLabel", () => {
         { what: " ", since: 0 },
       ],
     });
-    expect(watchLabel(b, 3 * 60_000, ko)).toBe("감시 중 · 3분째 · deploy, CI");
+    expect(watchLabel(b, 3 * 60_000, ko)).toBe("백그라운드 작업 중 · 3분째 · deploy, CI");
   });
 });

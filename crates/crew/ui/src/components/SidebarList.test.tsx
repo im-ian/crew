@@ -81,7 +81,7 @@ describe("a bot's row", () => {
   it("says in words that it waits for the user's answer, before the preview", () => {
     for (const over of [{ asking: true }, { status: "blocked" as const }]) {
       const r = row(bot("a", "디버거", over), {}, "로그를 지워도 될까요?");
-      expect(words(r)).toEqual(["답 기다림"]);
+      expect(words(r)).toEqual(["답변 대기"]);
       const line = r.querySelector(".rail-line2")!;
       expect(line.children[0].classList.contains("is-asking")).toBe(true);
       expect(line.querySelector(".agent-preview")?.textContent).toBe("로그를 지워도 될까요?");
@@ -97,7 +97,7 @@ describe("a bot's row", () => {
     expect(words(row(bot("a", "리뷰어", { failed: true })))).toEqual(["멈춤"]);
     act(() => root?.unmount());
     host?.remove();
-    expect(words(row(bot("a", "리뷰어", { failed: true, asking: true })))).toEqual(["답 기다림"]);
+    expect(words(row(bot("a", "리뷰어", { failed: true, asking: true })))).toEqual(["답변 대기"]);
     act(() => root?.unmount());
     host?.remove();
     expect(words(row(bot("a", "리뷰어")))).toEqual([]);
@@ -117,7 +117,7 @@ describe("a bot's row", () => {
     act(() => root?.unmount());
     host?.remove();
     const both = row(bot("k", "문서 정리", { sub: { made_by: "lead" }, asking: true }));
-    expect(words(both)).toEqual(["서브", "답 기다림"]);
+    expect(words(both)).toEqual(["서브", "답변 대기"]);
   });
 });
 
@@ -177,7 +177,7 @@ describe("a group's head", () => {
   it("says what is going on inside a folded group: who waits for an answer first, then who works", () => {
     sidebar(crew, [group({ collapsed: true })]);
     const items = [...head().querySelectorAll(".group-summary-item")].map((x) => x.textContent);
-    expect(items).toEqual(["답 기다림 1", "1 작업 중"]);
+    expect(items).toEqual(["답변 대기 1", "작업 중 1"]);
     expect(head().querySelector(".group-fold-dot")).toBeNull();
     // Not the unread count, and nothing when nobody works or waits.
     expect(head().textContent).not.toContain("안 읽");

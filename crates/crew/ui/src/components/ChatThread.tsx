@@ -17,7 +17,7 @@ import { AnswerEnterContext, useAnswerEnter } from "../answerEnter";
 import { ARRIVE_MS, OPEN_SLACK_MS, playArrive, useArriving } from "../arrive";
 import { useLocale, useT } from "../LocaleContext";
 import { fileAttrs } from "../fileMenu";
-import { koAnd, koObject, koSubject } from "../koParticle";
+import { koAnd, koSubject } from "../koParticle";
 import { useMobile } from "../mobile";
 import { useBotLabel, useLabelGroups } from "../BotLabelContext";
 import type { MessageKey, TFn } from "../i18n";
@@ -3399,7 +3399,8 @@ function QuestionCard({
   const filledNow = withDefaults(values);
   const missing = (qi: number): Need[] =>
     open ? missingOf(questions[qi], picks[qi], filledNow[qi], chosenOthers[qi], (files[qi] || []).length) : [];
-  const left = path.reduce((n, qi) => n + missing(qi).length, 0);
+  // Counted in questions: one with two empty fields is one.
+  const left = path.filter((qi) => missing(qi).length > 0).length;
   // Required marks only when the card mixes them with optional ones.
   const mixed = marksRequired(questions);
   // A send with something required left empty asks first. Going on sends
@@ -3927,8 +3928,7 @@ function QuestionCard({
           <p className="choice-why">
             {t("thread.choiceFollows", {
               n: follows.n,
-              // Korean takes the label with its particle: ‘네’를, ‘새 창’을.
-              label: `‘${follows.label}’` + (locale === "ko" ? koObject(follows.label) : ""),
+              label: `‘${follows.label}’`,
             })}
           </p>
         ) : null}
@@ -4314,7 +4314,7 @@ function QuestionCard({
 
   // How much is still to be filled, beside the send button that waits on it.
   const leftNote = left ? (
-    <small className={"choice-left" + (tried ? " is-bad" : "")}>{t("thread.choiceLeft", { n: left })}</small>
+    <small className={"choice-left" + (tried ? " is-bad" : "")}>{t(left === 1 ? "thread.choiceLeftOne" : "thread.choiceLeft", { n: left })}</small>
   ) : null;
 
   if (snoozed && onSnooze) {

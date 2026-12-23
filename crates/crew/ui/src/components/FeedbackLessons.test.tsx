@@ -111,7 +111,7 @@ describe("the lessons the bot reads", () => {
     ]);
     expect(rows()[0].querySelector(".lesson-kind")?.textContent).toBe("유지");
     expect(document.querySelector(".lessons-meter")?.textContent).toContain("2 / 8줄");
-    expect(document.querySelector(".lessons-dropped summary")?.textContent).toBe("빠진 규칙 1");
+    expect(document.querySelector(".lessons-dropped summary")?.textContent).toBe("빠진 규칙 1개");
     expect(document.querySelector(".lessons-reads-box")?.textContent).toContain("# Feedback lessons");
   });
 

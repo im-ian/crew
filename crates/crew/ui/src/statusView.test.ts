@@ -92,19 +92,19 @@ describe("statusView", () => {
 
   it("names working, blocked and exited", () => {
     expect(statusView(bot({ status: "working" }), NOW, ko)).toEqual({ tone: "working", text: "작업 중" });
-    expect(statusView(bot({ status: "blocked" }), NOW, ko)).toEqual({ tone: "blocked", text: "확인 필요" });
+    expect(statusView(bot({ status: "blocked" }), NOW, ko)).toEqual({ tone: "blocked", text: "답변 대기" });
     expect(statusView(bot({ status: "exited" }), NOW, ko)).toEqual({ tone: "exited", text: "종료됨" });
   });
 
   it("names what a watch watches, and how long", () => {
     const watching = bot({ watch: [{ what: "CI", since: NOW - 3 * 60_000 }] });
-    expect(statusView(watching, NOW, ko)).toEqual({ tone: "watching", text: "감시 중 · 3분째 · CI" });
+    expect(statusView(watching, NOW, ko)).toEqual({ tone: "watching", text: "백그라운드 작업 중 · 3분째 · CI" });
   });
 
   it("reads a teammate's open question as waiting on its owner", () => {
     expect(statusView(bot({ remote: "team", asking: true }), NOW, ko)).toEqual({
       tone: "blocked",
-      text: "주인 답 기다리는 중",
+      text: "주인 답변 대기",
     });
   });
 });
@@ -116,7 +116,7 @@ describe("briefStatus", () => {
 
   it("keeps a watch to one word", () => {
     const watching = bot({ watch: [{ what: "CI", since: NOW }] });
-    expect(briefStatus(watching, ko)).toEqual({ tone: "watching", text: "감시 중" });
+    expect(briefStatus(watching, ko)).toEqual({ tone: "watching", text: "백그라운드 작업 중" });
   });
 
   it("matches the header for the rest", () => {

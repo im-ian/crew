@@ -571,7 +571,7 @@ describe("a question card's follow-ups", () => {
     pick("네");
     expect(dots()).toEqual(["is-done", "is-here is-new"]);
     expect(front().querySelector(".choice-title")?.textContent).toBe("어느 서버?");
-    expect(front().querySelector(".choice-why")?.textContent).toBe("1번에서 ‘네’를 골라서 이어진 질문이에요");
+    expect(front().querySelector(".choice-why")?.textContent).toBe("1번에서 ‘네’ 선택 시 이어지는 질문이에요");
   });
 
   it("has a dot a question, none for the review page, and fills them all there", () => {
@@ -653,7 +653,7 @@ describe("a question card's required answers", () => {
     const send = host!.querySelector<HTMLButtonElement>(".choice-submit")!;
     expect(send.disabled).toBe(false);
     expect(send.getAttribute("aria-disabled")).toBeNull();
-    expect(host!.querySelector(".choice-left")?.textContent).toBe("2칸 남았어요");
+    expect(host!.querySelector(".choice-left")?.textContent).toBe("1개의 질문이 남았어요");
     expect(host!.querySelector(".choice-need")).toBeNull();
     click(".choice-submit");
     expect(onAnswer).not.toHaveBeenCalled();
@@ -1444,8 +1444,27 @@ describe("the card's head and the single pick", () => {
         onAnswer={vi.fn()}
       />,
     );
-    expect(host!.querySelector(".choice-submit .choice-left")?.textContent).toBe("1칸 남았어요");
+    expect(host!.querySelector(".choice-submit .choice-left")?.textContent).toBe("1개의 질문이 남았어요");
     expect(host!.querySelectorAll(".choice-left")).toHaveLength(1);
+  });
+
+  it("counts the questions left, not the empty fields", () => {
+    const two = (id: string) => [
+      { id: id + "-a", label: "하나", value: "", optional: false },
+      { id: id + "-b", label: "둘", value: "", optional: false },
+    ];
+    mount(
+      <ChoiceCard
+        card={card([{ question: "무엇?", options: [], fields: two("x") }, { question: "언제?", options: [], fields: two("y") }])}
+        agents={[]}
+        asker={null}
+        onAnswer={vi.fn()}
+      />,
+    );
+    // The send button waits on the review page, after both questions.
+    click(".choice-step.is-next");
+    click(".choice-step.is-next");
+    expect(host!.querySelector(".choice-left")?.textContent).toBe("2개의 질문이 남았어요");
   });
 });
 
@@ -1542,7 +1561,7 @@ describe("a question asked for another bot's work", () => {
     act(() => root?.render(<ChoiceCard card={card({ state: "answered" })} agents={bots} asker="dev" />));
     expect(line()).toContain("사용자가 답했어요");
     act(() => root?.render(<ChoiceCard card={card({ state: "closed", closed_by_bot: { reason: "다른 길" } })} agents={bots} asker="dev" />));
-    expect(line()).toContain("질문을 거뒀어요");
+    expect(line()).toContain("질문을 취소했어요");
   });
 
   it("is a card again once the lead sent it back", () => {
