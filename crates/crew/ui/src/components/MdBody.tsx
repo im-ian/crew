@@ -40,6 +40,8 @@ import { MediaPreview, type Shot } from "./MediaPreview";
 import { fileSrc } from "../transport";
 import { useLocked } from "../fileLocks";
 import { isCrewUpload, useUploadGone } from "../uploadGone";
+import { chipLabel } from "../fileChip";
+import { FileChip } from "./FileChip";
 import { LockMark } from "./LockMark";
 import { refusalKey, retryCopy, useShownMedia, type MediaRefusal } from "../hiddenMedia";
 import { GroupChip, MentionChip } from "./MentionChip";
@@ -409,7 +411,7 @@ function nodeToReact(
     }
     if (isLocalHref(href, baseDir)) {
       return (
-        <LocalLink key={key} href={href} title={title} path={resolveLocalPath(href, baseDir)} baseDir={baseDir}>
+        <LocalLink key={key} href={href} path={resolveLocalPath(href, baseDir)} baseDir={baseDir}>
           {kids}
         </LocalLink>
       );
@@ -686,13 +688,11 @@ function MissingNote({
  */
 function LocalLink({
   href,
-  title,
   path,
   baseDir,
   children,
 }: {
   href: string;
-  title?: string;
   path: string | null;
   baseDir?: string;
   children: ReactNode;
@@ -704,25 +704,22 @@ function LocalLink({
   // A relative link keeps how it was written, for the search under the bot's folder.
   const target = path ? (fileTarget(parseFileRef(href.replace(/^file:\/\//, "")), baseDir) ?? parseFileRef(path)) : null;
   // The link's own words name the file better than the name it was saved under.
-  if (path && gone) return <MissingNote path={path} name={children} inline />;
+  const knownGone = !!(path && gone);
   return (
-    <>
-      <a
-        href={href}
-        title={title}
-        {...fileAttrs(target)}
-        onClick={(e) => {
-          e.preventDefault();
-          if (!path || !target) return;
-          if (openFile && opensInPanel(target.path)) openFile.open(target);
-          else void api.openPath(path).then(() => setMissing(false), () => setMissing(true));
-        }}
-      >
-        {children}
-      </a>
-      {locked ? <LockMark /> : null}
-      {missing && path ? <MissingNote path={path} inline /> : null}
-    </>
+    <FileChip
+      name={chipLabel(children, path)}
+      path={path}
+      gone={knownGone || missing}
+      locked={locked && !knownGone}
+      href={knownGone ? undefined : href}
+      target={target}
+      onClick={(e) => {
+        e.preventDefault();
+        if (!path || !target) return;
+        if (openFile && opensInPanel(target.path)) openFile.open(target);
+        else void api.openPath(path).then(() => setMissing(false), () => setMissing(true));
+      }}
+    />
   );
 }
 
