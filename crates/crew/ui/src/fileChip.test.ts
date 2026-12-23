@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chipLabel, fileChipKind, splitChipName } from "./fileChip";
+import { chipLabel, fileChipKind, fitStem, graphemes, splitChipName } from "./fileChip";
 
 describe("splitChipName", () => {
   it("keeps a short name whole and the extension apart", () => {
@@ -37,6 +37,33 @@ describe("fileChipKind", () => {
     expect(fileChipKind("shot", "/uploads/a-shot_png")).toBe("image");
     expect(fileChipKind("logs", "/var/log/")).toBe("folder");
     expect(fileChipKind("Makefile", "/tmp/Makefile")).toBe("code");
+  });
+});
+
+describe("fitStem", () => {
+  const width = (sample: string) => graphemes(sample).length * 10;
+
+  it("keeps every grapheme that fits and drops the one that does not", () => {
+    expect(fitStem("abcdef", 25, width)).toEqual({ text: "ab", width: 20 });
+    expect(fitStem("abcdef", 30, width)).toEqual({ text: "abc", width: 30 });
+    expect(fitStem("abcdef", 10, width)).toEqual({ text: "a", width: 10 });
+    expect(fitStem("abcdef", 9, width)).toEqual({ text: "", width: 0 });
+    expect(fitStem("abcdef", 0, width)).toEqual({ text: "", width: 0 });
+  });
+
+  it("keeps a space on the cut when that space fits", () => {
+    expect(fitStem("ab c", 30, width)).toEqual({ text: "ab ", width: 30 });
+    expect(fitStem("ab c", 25, width)).toEqual({ text: "ab", width: 20 });
+  });
+
+  it("does not split an emoji or a joined sequence", () => {
+    const tech = "👩‍💻";
+    expect([...tech].length).toBeGreaterThan(1);
+    expect(fitStem(`a${tech}b`, 15, width)).toEqual({ text: "a", width: 10 });
+    expect(fitStem(`a${tech}b`, 25, width).text).toBe(`a${tech}`);
+    const thumbs = "👍";
+    expect(fitStem(`a${thumbs}b`, 15, width).text).toBe("a");
+    expect(fitStem(`a${thumbs}b`, 25, width).text).toBe(`a${thumbs}`);
   });
 });
 

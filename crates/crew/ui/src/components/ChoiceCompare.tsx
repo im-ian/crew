@@ -5,10 +5,10 @@ import { optionView, shortLabels } from "../choiceView";
 import type { ChoiceOption } from "../types";
 
 /**
- * A question's options side by side: one column each, a row per thing they
- * are compared by. A press on a column's head or any of its cells picks it,
- * as a row of the list would. The row names stay at the left while the
- * columns scroll under them, one column at a time.
+ * A question's options side by side: one card each, a row per thing they
+ * are compared by. A press anywhere on a card picks it, as a row of the
+ * list would. The row names stay at the left while the cards scroll under
+ * them, one card at a time.
  */
 export function ChoiceCompare({
   options,
@@ -16,6 +16,7 @@ export function ChoiceCompare({
   cell,
   selected,
   disabled,
+  multi,
   onToggle,
 }: {
   options: ChoiceOption[];
@@ -23,12 +24,16 @@ export function ChoiceCompare({
   cell: (optionId: string, key: string) => string;
   selected: string[];
   disabled: boolean;
+  multi: boolean;
   onToggle: (id: string) => void;
 }) {
   const t = useT();
-  const short = shortLabels(options);
+  // A multi pick has its own mark in the badge's place, so a short name
+  // stays the title. The same rule as a row of the list.
+  const short = !multi && shortLabels(options);
   const [hot, setHot] = useState<string | null>(null);
-  // The swipe hint shows only when the columns do not all fit.
+  const [focus, setFocus] = useState<string | null>(null);
+  // The swipe hint shows only when the cards do not all fit.
   const wrap = useRef<HTMLDivElement>(null);
   const [over, setOver] = useState(false);
   const [keyWidth, setKeyWidth] = useState(0);
@@ -45,14 +50,17 @@ export function ChoiceCompare({
     watch.observe(el);
     return () => watch.disconnect();
   }, [options.length, keys.length]);
-  const colClass = (id: string) => (selected.includes(id) ? " is-on" : "") + (hot === id && !disabled ? " is-hot" : "");
+  const colClass = (id: string) =>
+    (selected.includes(id) ? " is-on" : "") +
+    (hot === id && !disabled ? " is-hot" : "") +
+    (focus === id ? " is-focus" : "");
   const pick = (id: string) => {
     if (!disabled) onToggle(id);
   };
   return (
     <>
       <div
-        className="choice-cmp-wrap"
+        className={"choice-cmp-wrap" + (disabled ? " is-off" : "")}
         ref={wrap}
         style={{ "--cmp-key": `${keyWidth}px` } as CSSProperties}
         onMouseLeave={() => setHot(null)}
@@ -72,14 +80,24 @@ export function ChoiceCompare({
                       aria-pressed={on}
                       disabled={disabled}
                       onClick={() => pick(o.id)}
+                      onFocus={(e) => {
+                        if (e.currentTarget.matches(":focus-visible")) setFocus(o.id);
+                      }}
+                      onBlur={() => setFocus((cur) => (cur === o.id ? null : cur))}
                     >
                       <span className="choice-cmp-top">
-                        <span className="choice-badge">{view.badge}</span>
-                        {on ? (
-                          <span className="choice-check">
-                            <Check size={14} />
+                        {multi ? (
+                          <span className="cmp-mark is-box" aria-hidden="true">
+                            {on ? <Check size={13} /> : null}
                           </span>
-                        ) : null}
+                        ) : (
+                          <>
+                            <span className="choice-badge">{view.badge}</span>
+                            <span className="cmp-mark" aria-hidden="true">
+                              {on ? <Check size={13} /> : null}
+                            </span>
+                          </>
+                        )}
                       </span>
                       {view.title ? <span className="choice-cmp-name">{view.title}</span> : null}
                       {view.sub ? <span className="choice-desc">{view.sub}</span> : null}

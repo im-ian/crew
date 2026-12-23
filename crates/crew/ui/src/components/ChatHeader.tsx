@@ -222,7 +222,7 @@ export function ChatHeader({
       {onClose ? (
         <button
           type="button"
-          className="head-action"
+          className="head-action split-close"
           title={t("split.close")}
           aria-label={t("split.close")}
           onClick={onClose}

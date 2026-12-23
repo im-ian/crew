@@ -7,6 +7,16 @@ import { HIDDEN_POLL_MS } from "./pollPace";
 import { usePageHidden } from "./usePageHidden";
 
 /**
+ * The newest page, after the older rows already held: a half that was read far
+ * up keeps those lines. A page that does not start inside what is held (a new
+ * or reset chat) stands alone.
+ */
+export function afterOlder(held: ChatMessage[], page: ChatMessage[]): ChatMessage[] {
+  const at = page.length ? held.findIndex((m) => m.id === page[0].id) : -1;
+  return at > 0 ? [...held.slice(0, at), ...page] : page;
+}
+
+/**
  * The rows of one split half. The open chat's rows come from `live`, which
  * also keeps them here; the other half polls its own bot, faster while it
  * works. Null until the first rows for `id` are in.
@@ -42,8 +52,7 @@ export function usePaneMessages(
       busy = false;
       if (cancelled || !page || page.unchanged) return;
       rev = page.rev;
-      const rows = page.messages;
-      setHeld((cur) => ({ id, rows: cur.id === id ? keepSame(cur.rows, rows) : rows }));
+      setHeld((cur) => ({ id, rows: cur.id === id ? keepSame(cur.rows, afterOlder(cur.rows, page.messages)) : page.messages }));
     };
     void tick();
     const timer = window.setInterval(() => void tick(), hidden ? HIDDEN_POLL_MS : hot ? 300 : 2000);

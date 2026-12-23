@@ -68,9 +68,11 @@ export function PeekRoom({
 
   // An image grows its row when it loads, after the scroll, and that moves
   // no scroll position to report it.
+  // Part way up, a change of width puts the reader's line back (useStick).
   const resized = useRef(() => {});
   resized.current = () => {
     if (atBottom.current) pin();
+    else sync();
   };
   useResized(threadRef, resized, [peerId]);
 

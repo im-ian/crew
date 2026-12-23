@@ -52,8 +52,34 @@ jobs:
         run: npm run build
         working-directory: crates/crew/ui
 
-  rust:
-    name: Rust
+  # A pull request that changes only the UI or the docs skips the macOS check:
+  # those runners are few, and a job that waits 15 minutes for one is
+  # cancelled. A push to main always runs it.
+  changes:
+    name: Changed files
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.changed.outputs.rust }}
+    steps:
+      # The pull request merged into its base, and both of its parents.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - id: changed
+        name: Is the Rust check needed
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/ci-rust-needed.mjs
+
+  rust-macos:
+    name: Rust (macOS)
+    needs: changes
+    # Only a clear "false" skips it, not a failed or missing answer.
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.rust != 'false') }}
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -81,6 +107,29 @@ jobs:
 
       - name: Test
         run: cargo test --locked -p crew
+
+  # The check main requires. GitHub counts a skipped job as passed, also one
+  # skipped because the job before it failed or the run was cancelled. So this
+  # one always runs, and says which it was.
+  rust:
+    name: Rust
+    needs: [changes, rust-macos]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: The macOS check passed, or was not needed
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          NEEDED: ${{ needs.changes.outputs.rust }}
+          MACOS: ${{ needs.rust-macos.result }}
+        run: |
+          echo "Changed files: $CHANGES, Rust needed: ${NEEDED:-not said}, macOS: $MACOS"
+          if [ "$MACOS" = success ]; then exit 0; fi
+          if [ "$MACOS" = skipped ] && [ "$CHANGES" = success ] && [ "$NEEDED" = false ]; then exit 0; fi
+          echo "::error::The macOS Rust check did not pass ($MACOS)."
+          exit 1
 
   # The Windows port is built in phases (see docs/windows.md). The daemon
   # starts and answers here, so a failure is a failed check like the others.
