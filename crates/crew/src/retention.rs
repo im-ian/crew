@@ -500,7 +500,8 @@ impl Looks {
         self.left = done.busy.iter().cloned().collect();
         if done.held {
             self.full = None;
-        } else if whole {
+        } else if whole && !chats.is_empty() {
+            // A roster not read yet is no full look: the next one is whole too.
             self.full = Some(Instant::now());
         }
         done

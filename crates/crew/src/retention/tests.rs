@@ -475,8 +475,11 @@ fn a_chat_off_the_roster_is_left_alone_and_its_confirmation_ends() {
 #[test]
 fn rows_wait_while_a_bot_is_leaving_the_roster() {
     with_home("retain-leaving", || {
-        write_chat("retain-leaving", &[row("old", days(45))]);
+        write_chat("retain-leaving", &[row("old", days(10))]);
         let keys = vec!["retain-leaving".to_string()];
+        // A confirmation takes the round as far as the removal, held clock or not.
+        looked(NOW - 100 * DAY);
+        pick(Keep::Days(7), &keys, NOW);
         let listed = std::sync::atomic::AtomicBool::new(true);
         let listed = &listed;
         std::thread::scope(|scope| {
@@ -486,13 +489,33 @@ fn rows_wait_while_a_bot_is_leaving_the_roster() {
                 let chat = |_: &str| if listed.load(std::sync::atomic::Ordering::SeqCst) { Chat::Free } else { Chat::Unlisted };
                 round(&keys, chat, NOW)
             });
-            std::thread::sleep(Duration::from_millis(200));
-            assert_eq!(file_ids("retain-leaving"), ["old"], "did not wait");
+            // Without the wait it is done in milliseconds.
+            let until = Instant::now() + Duration::from_secs(2);
+            while !round.is_finished() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(!round.is_finished(), "did not wait");
+            assert_eq!(file_ids("retain-leaving"), ["old"]);
             listed.store(false, std::sync::atomic::Ordering::SeqCst);
             drop(held);
             assert!(round.join().unwrap().removed.is_empty());
         });
         assert_eq!(file_ids("retain-leaving"), ["old"]);
+        assert!(asked_left().is_empty(), "it was not asked about after the wait");
+    });
+}
+
+#[test]
+fn a_look_with_no_bots_does_not_count_as_the_full_one() {
+    with_home("retain-nobots", || {
+        write_chat("retain-nobots", &[row("old", days(45))]);
+        let keys = vec!["retain-nobots".to_string()];
+        looked(NOW);
+        let mut looks = Looks::default();
+        // The daemon's bots are not on the roster yet.
+        assert!(looks.look(false, Vec::new, &|_: &str| Chat::Free, NOW).removed.is_empty());
+        let done = looks.look(false, || keys.clone(), &|_: &str| Chat::Free, NOW + HOUR / 6);
+        assert_eq!(done.removed, [("retain-nobots".into(), 1)]);
     });
 }
 
