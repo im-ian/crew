@@ -1,12 +1,14 @@
 /**
  * @vitest-environment happy-dom
  */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { translate } from "../i18n";
 import { MOBILE_QUERY } from "../mobile";
-import { COMPACT_STRIP, LIST_ROOM, pictureLayout, SIDE_QUERY, stripFits } from "../selectPictures";
+import { COMPACT_STRIP, FULL_STRIP, LIST_ROOM, pictureLayout, SIDE_QUERY, stripSize } from "../selectPictures";
 import type { ChoiceCard as ChoiceCardData, ChoiceImage } from "../types";
 import { ChoiceCard } from "./ChatThread";
 import { MediaPreview } from "./MediaPreview";
@@ -26,13 +28,23 @@ vi.mock("@tauri-apps/api/core", () => ({
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 /** Which of the queries the window answers yes to. */
+let answers: string[] = [];
+const listeners = new Set<() => void>();
 function screen(...yes: string[]) {
+  answers = yes;
   window.matchMedia = ((query: string) => ({
-    matches: yes.includes(query),
+    get matches() {
+      return answers.includes(query);
+    },
     media: query,
-    addEventListener() {},
-    removeEventListener() {},
+    addEventListener: (_: string, fn: () => void) => listeners.add(fn),
+    removeEventListener: (_: string, fn: () => void) => listeners.delete(fn),
   })) as unknown as typeof window.matchMedia;
+}
+/** The window changes size under an open sheet. */
+function resize(...yes: string[]) {
+  answers = yes;
+  act(() => listeners.forEach((fn) => fn()));
 }
 const phone = () => screen(MOBILE_QUERY);
 const narrow = () => screen();
@@ -56,6 +68,9 @@ afterEach(() => {
   host = undefined;
   document.body.innerHTML = "";
   document.documentElement.className = "";
+  listeners.clear();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 const click = (el: Element | null | undefined) => {
@@ -98,7 +113,6 @@ describe("a question's pictures in its choice sheet", () => {
     mount(sheet(null));
     expect($(".sheet-pictures")).toBeNull();
     expect($(".dialog")?.className).not.toMatch(/has-side|has-wide/);
-    expect($(".select-split")).toBeNull();
   });
 
   it("is a row above the search on a phone, and a press opens the right picture", () => {
@@ -122,9 +136,8 @@ describe("a question's pictures in its choice sheet", () => {
     const open = vi.fn();
     mount(sheet([pic(1), pic(2), pic(3)], open));
     expect($(".dialog")?.classList.contains("has-side")).toBe(true);
-    const split = $(".select-split")!;
-    expect(split.firstElementChild?.classList.contains("is-side")).toBe(true);
-    expect(split.querySelector(".select-col .select-list")).not.toBeNull();
+    expect($(".dialog > .sheet-pictures.is-side")).not.toBeNull();
+    expect($(".dialog > .select-list")).not.toBeNull();
     const shown = () => $(".sheet-picture-stage img")?.getAttribute("src");
     const count = () => $(".sheet-picture-stage .choice-count")?.textContent;
     expect([shown(), count()]).toEqual(["asset://localhost/h/asks/1/1.png", "1/3"]);
@@ -190,15 +203,16 @@ describe("a question's pictures in its choice sheet", () => {
     expect(pictureLayout([{ path: "/a.png" }], false, true)).toBe("side");
   });
 
-  it("puts the small row away when it would leave the list no room", () => {
-    // 390x664 with the keyboard up: 364px of sheet, about 270 of it fixed.
-    expect(stripFits(364, 270)).toBe(false);
-    // 390x844: 508px.
-    expect(stripFits(508, 270)).toBe(true);
-    expect(stripFits(270 + COMPACT_STRIP + LIST_ROOM, 270)).toBe(true);
-    expect(stripFits(270 + COMPACT_STRIP + LIST_ROOM - 1, 270)).toBe(false);
-    // A sheet with no height limit known is not judged.
-    expect(stripFits(0, 270)).toBe(true);
+  it("shrinks the row, then puts it away, as the list runs out of room", () => {
+    expect(stripSize(FULL_STRIP + LIST_ROOM, false)).toBe("full");
+    expect(stripSize(FULL_STRIP + LIST_ROOM - 1, false)).toBe("compact");
+    expect(stripSize(COMPACT_STRIP + LIST_ROOM - 1, false)).toBe("hidden");
+    // The keyboard gets the small one at most.
+    expect(stripSize(500, true)).toBe("compact");
+    expect(stripSize(94, true)).toBe("hidden");
+    // Where the height cannot be told, the strip is as the keyboard says.
+    expect(stripSize(null, false)).toBe("full");
+    expect(stripSize(null, true)).toBe("compact");
   });
 
   it("closes only the big view on Escape, leaving the sheet as it was", () => {
@@ -215,6 +229,91 @@ describe("a question's pictures in its choice sheet", () => {
     });
     expect(view).toHaveBeenCalledTimes(1);
     expect(shut).not.toHaveBeenCalled();
+  });
+});
+
+/** A sheet at most `max` tall whose head, lede, search and foot take what a phone's do. */
+function layoutOf(max: number) {
+  const heights: Record<string, number> = { "dialog-head": 56, "select-lede": 24, "select-search-box": 56, "select-foot": 70 };
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return Object.entries(heights).find(([name]) => this.classList.contains(name))?.[1] ?? 0;
+  });
+  vi.stubGlobal("getComputedStyle", (el: Element) => ({
+    maxHeight: el.classList.contains("dialog") ? `${max}px` : "",
+    paddingTop: el.classList.contains("dialog") ? "12px" : "0px",
+    paddingBottom: el.classList.contains("dialog") ? "16px" : "0px",
+    marginTop: "0px",
+    marginBottom: "0px",
+  }));
+}
+
+describe("the fixes from review", () => {
+  it("makes the row small on a short screen without any keyboard, and puts it away where even that leaves no list", () => {
+    phone();
+    // A phone on its side, 390px tall: 234 is fixed, 148 is left for the row and the list.
+    layoutOf(382);
+    mount(sheet([pic(1), pic(2)]));
+    expect($(".sheet-pictures")?.classList.contains("is-compact")).toBe(false);
+    expect($<HTMLElement>(".sheet-pictures")?.hidden).toBe(true);
+    act(() => root?.unmount());
+    document.body.innerHTML = "";
+    // 430px tall: the small row and a list of a row and a half.
+    layoutOf(420);
+    mount(sheet([pic(1), pic(2)]));
+    expect($(".sheet-pictures")?.classList.contains("is-compact")).toBe(true);
+    expect($<HTMLElement>(".sheet-pictures")?.hidden).toBe(false);
+    act(() => root?.unmount());
+    document.body.innerHTML = "";
+    // A tall phone keeps it whole.
+    layoutOf(836);
+    mount(sheet([pic(1), pic(2)]));
+    expect($(".sheet-pictures")?.classList.contains("is-compact")).toBe(false);
+    expect($<HTMLElement>(".sheet-pictures")?.hidden).toBe(false);
+  });
+
+  it("does not shut the sheet on an Escape typed while its big view is up", () => {
+    const shut = vi.fn();
+    mount(
+      <SelectSheet open choice multi title="질문" options={options} value="" picked={[]} onChange={() => {}} onClose={shut} pictures={{ images: [pic(1)], pending: true, onOpen: () => {}, viewing: true }} />,
+    );
+    const note = document.createElement("textarea");
+    document.body.appendChild(note);
+    act(() => {
+      note.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(shut).not.toHaveBeenCalled();
+  });
+
+  it("keeps the foot and the search where they are beside the pictures", () => {
+    mount(sheet([pic(1), pic(2)]));
+    // The foot's line and space are its rule on the sheet's own child.
+    expect($(".dialog > .select-foot")).not.toBeNull();
+    expect($(".dialog > .select-search-box")).not.toBeNull();
+  });
+
+  it("keeps the search field and the list when the window crosses the side layout's width", () => {
+    mount(sheet([pic(1), pic(2)]));
+    const search = $<HTMLInputElement>(".select-search")!;
+    const list = $<HTMLElement>(".select-list")!;
+    act(() => search.focus());
+    list.scrollTop = 120;
+    resize();
+    expect($(".dialog")?.classList.contains("has-side")).toBe(false);
+    expect($(".select-search")).toBe(search);
+    expect($(".select-list")).toBe(list);
+    expect(document.activeElement).toBe(search);
+    expect(list.scrollTop).toBe(120);
+    resize(SIDE_QUERY);
+    expect($(".dialog")?.classList.contains("has-side")).toBe(true);
+    expect($(".select-search")).toBe(search);
+  });
+
+  it("lays the search box and the pictures over 모두 선택's wider press area", () => {
+    const css = readFileSync(resolve(__dirname, "../styles.css"), "utf8");
+    const over = /\.select-sheet\.is-choice > :is\(\.sheet-pictures, \.select-search-box\) \{[^}]*position: relative;[^}]*z-index: 2;/;
+    expect(css).toMatch(over);
+    // Above the 1 the press area has.
+    expect(css).toMatch(/\.select-lede \.choice-all \{ position: relative; z-index: 1; \}/);
   });
 });
 

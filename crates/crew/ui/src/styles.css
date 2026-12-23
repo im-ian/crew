@@ -12547,6 +12547,12 @@ textarea.answer-long {
   flex-shrink: 0;
   margin-top: var(--field-label-gap);
 }
+/* 모두 선택's press area reaches down past its line (above): what is drawn
+   there, the search's ✕ and the pictures, takes its own presses. */
+.select-sheet.is-choice > :is(.sheet-pictures, .select-search-box) {
+  position: relative;
+  z-index: 2;
+}
 .select-sheet.is-choice .select-search {
   width: 100%;
   box-sizing: border-box;
@@ -12724,28 +12730,33 @@ textarea.answer-long {
 }
 .sheet-pictures.is-wide .choice-media img { max-height: 238px; }
 
+/* Beside the list by placing, not by wrapping: the sheet's parts stay its own
+   children in every layout, so nothing is made anew when the window's width
+   crosses over. */
 .dialog.select-sheet.is-choice.has-side {
+  display: grid;
+  grid-template-columns: minmax(0, 432px) minmax(0, 1fr);
+  grid-template-rows: auto auto auto auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    "head head"
+    "pictures lede"
+    "pictures search"
+    "pictures matches"
+    "pictures list"
+    "pictures foot";
+  column-gap: var(--space-24);
   width: min(920px, calc(100% - 40px));
   height: min(760px, 88vh);
 }
-.select-split {
-  display: flex;
-  flex: 1;
-  gap: var(--space-24);
-  min-height: 0;
-  margin-top: var(--space-10);
-}
-.select-col {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-}
-.select-col .select-lede { margin-top: 0; }
+.select-sheet.has-side > .dialog-head { grid-area: head; }
+.select-sheet.has-side > .sheet-pictures { grid-area: pictures; margin-top: var(--space-10); }
+.select-sheet.has-side > .select-lede { grid-area: lede; margin-top: var(--space-10); }
+.select-sheet.has-side > .select-search-box { grid-area: search; }
+.select-sheet.has-side > .select-matches { grid-area: matches; }
+.select-sheet.has-side > .select-list { grid-area: list; }
+.select-sheet.has-side > .actions { grid-area: foot; }
 .sheet-pictures.is-side {
   display: flex;
-  flex: 0 1 432px;
   flex-direction: column;
   gap: var(--space-10);
   min-width: 0;

@@ -51,19 +51,24 @@ export function useKeyboardUp(): boolean {
   );
 }
 
-/** The strip while the keyboard is up, with the gap above it. */
+/** The strip, and the small one, each with the gap above it. */
+export const FULL_STRIP = 122;
 export const COMPACT_STRIP = 66;
 /** The list is worth keeping if this much of it shows: about a row and a half. */
 export const LIST_ROOM = 96;
 
+export type StripSize = "full" | "compact" | "hidden";
+
 /**
- * Whether the small strip leaves the list room in a sheet at most `max` tall,
- * whose other parts take `fixed`. Without this a short phone with its keyboard
- * up showed no rows at all.
+ * How big the strip may be, given `room`, the height the list and the strip
+ * share (null where it cannot be told): whole, small, or put away so the list
+ * keeps a row and a half. The keyboard gets the small one at most. A phone on
+ * its side and a short phone with its keyboard up showed no rows at all.
  */
-export function stripFits(max: number, fixed: number): boolean {
-  if (!(max > 0)) return true;
-  return max - fixed - COMPACT_STRIP >= LIST_ROOM;
+export function stripSize(room: number | null, keyboard: boolean): StripSize {
+  if (room === null) return keyboard ? "compact" : "full";
+  if (!keyboard && room - FULL_STRIP >= LIST_ROOM) return "full";
+  return room - COMPACT_STRIP >= LIST_ROOM ? "compact" : "hidden";
 }
 
 const px = (value: string) => parseFloat(value) || 0;
@@ -81,30 +86,37 @@ function fixedHeight(sheet: HTMLElement, list: HTMLElement): number {
 }
 
 /**
- * False while the phone's keyboard leaves no room for the strip, so it is put
- * away; true again when the keyboard goes. Looked at again when the screen's
- * height changes and when `again` changes (the search adds or takes a line).
+ * The height the list and the strip share in the sheet, or null when the sheet
+ * has no height limit to go by. Looked at again when the screen or the sheet
+ * changes size and when `again` changes (the search adds or takes a line).
+ * It does not count the strip, so putting the strip away cannot change it.
  */
-export function useStripRoom(watching: boolean, list: RefObject<HTMLElement | null>, again: string): boolean {
-  const [fits, setFits] = useState(true);
+export function useStripRoom(watching: boolean, list: RefObject<HTMLElement | null>, again: string): number | null {
+  const [room, setRoom] = useState<number | null>(null);
   useLayoutEffect(() => {
     if (!watching) {
-      setFits(true);
+      setRoom(null);
       return;
     }
+    const sheet = list.current?.closest<HTMLElement>(".dialog");
+    if (!sheet) return;
     const look = () => {
       const el = list.current;
-      const sheet = el?.closest<HTMLElement>(".dialog");
-      if (!el || !sheet) return;
-      setFits(stripFits(px(getComputedStyle(sheet).maxHeight), fixedHeight(sheet, el)));
+      if (!el) return;
+      const max = px(getComputedStyle(sheet).maxHeight);
+      setRoom(max > 0 ? max - fixedHeight(sheet, el) : null);
     };
     look();
     window.visualViewport?.addEventListener("resize", look);
     window.addEventListener("resize", look);
+    // The sheet follows the visible screen a moment after the window says so.
+    const sized = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(look);
+    sized?.observe(sheet);
     return () => {
       window.visualViewport?.removeEventListener("resize", look);
       window.removeEventListener("resize", look);
+      sized?.disconnect();
     };
   }, [watching, list, again]);
-  return fits;
+  return room;
 }

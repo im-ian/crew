@@ -10,6 +10,8 @@ type Props = {
   onClose: () => void;
   /** Added to the sheet's `.dialog`. */
   className?: string;
+  /** Off while the sheet is out of sight behind something that takes Escape itself. */
+  escape?: boolean;
   children: ReactNode;
 };
 
@@ -20,9 +22,9 @@ type Props = {
  * one only, not the dialog behind it), and keeps the phone's safe areas.
  * Nothing is drawn while it is shut.
  */
-export function BottomSheet({ open, title, label, onClose, className, children }: Props) {
+export function BottomSheet({ open, title, label, onClose, className, escape = true, children }: Props) {
   useEffect(() => {
-    if (!open) return;
+    if (!open || !escape) return;
     // Capture, so Escape shuts this sheet before the dialog behind it.
     function onKey(e: KeyboardEvent) {
       if (e.key !== "Escape" || e.isComposing) return;
@@ -32,7 +34,7 @@ export function BottomSheet({ open, title, label, onClose, className, children }
     }
     document.addEventListener("keydown", onKey, true);
     return () => document.removeEventListener("keydown", onKey, true);
-  }, [open, onClose]);
+  }, [open, escape, onClose]);
 
   if (!open || typeof document === "undefined") return null;
   return createPortal(
