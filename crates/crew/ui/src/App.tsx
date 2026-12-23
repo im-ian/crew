@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { ChatHeader } from "./components/ChatHeader";
 import { ChatThread, sideOnlyPeer } from "./components/ChatThread";
@@ -381,9 +381,12 @@ export function App() {
     id ? crew.agents.find((a) => a.id === id) ?? null : null,
   ) as [AgentInfo | null, AgentInfo | null];
   const liveRows = openId && crew.messagesFor === openId ? crew.messages : null;
+  // Not split, the first half already holds the open chat's rows: a split that
+  // moves the chat off the composer shows them at once. An empty moment there
+  // read as the end of the thread, and took the reader to it.
   const rows0 = usePaneMessages(
-    view ? slotIds[0] : null,
-    active === 0 ? liveRows : null,
+    slotIds[0],
+    view && active !== 0 ? null : liveRows,
     paneHot(slotAgents[0]),
   );
   const rows1 = usePaneMessages(
@@ -391,15 +394,14 @@ export function App() {
     active === 1 ? liveRows : null,
     paneHot(slotAgents[1]),
   );
-  // Where each half was scrolled. The open half's is the crew's own.
+  // Where each half was scrolled. The open half's is the crew's own. Not
+  // split, the one chat is the first half, and a second one opens at its end.
   const [paneStick, setPaneStick] = useState<[boolean, boolean]>([true, true]);
   useEffect(() => {
-    if (active === null) return;
     setPaneStick((cur) => {
-      if (cur[active] === crew.stick) return cur;
-      const next: [boolean, boolean] = [...cur];
-      next[active] = crew.stick;
-      return next;
+      const next: [boolean, boolean] = active === null ? [crew.stick, true] : [...cur];
+      if (active !== null) next[active] = crew.stick;
+      return next[0] === cur[0] && next[1] === cur[1] ? cur : next;
     });
   }, [active, crew.stick]);
   const [dropHint, setDropHint] = useState<DropSide | null>(null);
@@ -435,7 +437,11 @@ export function App() {
     const { keep } = closeSlot(cur, slot);
     setSplit(null);
     const c = crewRef.current;
-    if (keep && keep !== c.selected) c.selectAgent(keep);
+    if (keep && keep !== c.selected) {
+      c.selectAgent(keep);
+      // The first half's thread stays on the page: its reader stays put.
+      if (slot === 1) c.setStick(paneStick[0]);
+    }
   }
 
   /**
@@ -928,10 +934,11 @@ export function App() {
       (target ? " is-target" : "") +
       (view && !id ? " is-empty" : "");
     // The open half already has the keys. A click there leaves an empty
-    // half waiting for its pick.
+    // half waiting for its pick. A press on its ✕ closes it from where it is:
+    // opening its chat first moved the other thread to its end.
     const onPointerDownCapture = view
-      ? () => {
-          if (slot !== active) focusSlot(slot);
+      ? (e: ReactPointerEvent) => {
+          if (slot !== active && !(e.target as Element).closest(".split-close")) focusSlot(slot);
         }
       : undefined;
     if (view && !id) {
