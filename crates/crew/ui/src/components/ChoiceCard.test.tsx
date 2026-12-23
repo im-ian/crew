@@ -6,6 +6,8 @@ import { resolve } from "node:path";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
+import { FILE_DROP } from "../answerFiles";
 import { translate } from "../i18n";
 import type { ChoiceCard as ChoiceCardData } from "../types";
 import { AnswerEnterContext } from "../answerEnter";
@@ -519,6 +521,83 @@ describe("question card keys", () => {
         page(".select-list")!.dispatchEvent(new WheelEvent("wheel", { deltaX: 400, bubbles: true, cancelable: true }));
       });
       expect(title()).toBe("어떤 모양을 넣을까요?");
+    });
+
+    describe("and a file", () => {
+      const file = () => new File(["x"], "보고서.txt", { type: "text/plain" });
+      const chips = () => host!.querySelectorAll(".choice-file-chip").length;
+      beforeEach(() => {
+        vi.mocked(invoke).mockImplementation(async (cmd) => (cmd === "save_upload" ? "/h/uploads/a.txt" : null));
+      });
+      afterEach(() => {
+        vi.mocked(invoke).mockImplementation(async () => null);
+      });
+      /** A paste or a drag's step at `at`, with the uploads it starts done. */
+      async function carry(at: Element, type: "paste" | "dragover" | "drop", files = [file()]) {
+        const e = new Event(type, { bubbles: true, cancelable: true });
+        const data = { files, types: files.length ? ["Files"] : ["text/plain"], getData: () => "모양", dropEffect: "copy" };
+        Object.defineProperty(e, type === "paste" ? "clipboardData" : "dataTransfer", { value: data });
+        await act(async () => {
+          at.dispatchEvent(e);
+          await new Promise((done) => setTimeout(done, 20));
+        });
+        return { taken: e.defaultPrevented, effect: data.dropEffect };
+      }
+      /** A file dropped from Finder on the Mac app, as the composer hands it over. */
+      const fromFinder = (at: Element) =>
+        act(() => {
+          at.dispatchEvent(new CustomEvent(FILE_DROP, { detail: ["/h/a.txt"], bubbles: true }));
+        });
+      const dayCard = () =>
+        own(pending([{ question: "언제?", options: [], fields: [{ id: "d", label: "날짜", kind: "date" as const, value: "" }] }]));
+
+      it("does not attach what is pasted in the sheet, and leaves its words to the search", async () => {
+        openSheet();
+        const search = page(".select-search")!;
+        expect((await carry(search, "paste")).taken).toBe(false);
+        expect((await carry(search, "paste", [])).taken).toBe(false);
+        expect(chips()).toBe(0);
+      });
+
+      it("does not attach what is dropped on the sheet, and does not let the browser open it", async () => {
+        openSheet();
+        for (const sel of [".select-search", ".select-row", ".modal"]) {
+          // Refused while it is dragged there, and caught should it land.
+          expect([sel, await carry(page(sel)!, "dragover")]).toEqual([sel, { taken: true, effect: "none" }]);
+          expect([sel, (await carry(page(sel)!, "drop")).taken]).toEqual([sel, true]);
+        }
+        // A drag of words is not a file's.
+        expect((await carry(page(".select-search")!, "dragover", [])).taken).toBe(false);
+        expect((await carry(page(".select-search")!, "drop", [])).taken).toBe(false);
+        expect(chips()).toBe(0);
+      });
+
+      it("does not attach to the card itself while its day picker is open", async () => {
+        mount(<ChoiceCard card={dayCard()} agents={[]} asker={null} onAnswer={vi.fn()} />);
+        click(".answer-trigger");
+        const q = host!.querySelector(".choice-q")!;
+        for (const at of [page(".picker-layer")!, q]) {
+          await carry(at, "paste");
+          expect(await carry(at, "dragover")).toEqual({ taken: true, effect: "none" });
+          expect((await carry(at, "drop")).taken).toBe(true);
+        }
+        fromFinder(q);
+        expect(chips()).toBe(0);
+      });
+
+      it("attaches as before with nothing open, and again once the sheet shuts", async () => {
+        openSheet();
+        act(() => page(".select-foot .primary")!.click());
+        const q = front();
+        expect((await carry(q, "paste")).taken).toBe(true);
+        expect(chips()).toBe(1);
+        expect(await carry(q, "dragover")).toEqual({ taken: true, effect: "copy" });
+        expect((await carry(q, "drop")).taken).toBe(true);
+        expect(chips()).toBe(2);
+        fromFinder(q);
+        expect(chips()).toBe(3);
+        expect((await carry(q, "paste", [])).taken).toBe(false);
+      });
     });
 
     it("keeps its key hints while the sheet's search has the focus", () => {

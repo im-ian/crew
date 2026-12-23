@@ -2971,6 +2971,9 @@ function QuestionCard({
   };
   /** A sheet or a picker opened from this card is up. */
   const layerOpen = () => !!cardRef.current?.querySelector("[aria-haspopup][aria-expanded='true']");
+  /** A paste or a drop in that sheet or picker, or on the card while it is up. */
+  const notForCard = (e: { currentTarget: Element; target: EventTarget }) =>
+    !e.currentTarget.contains(e.target as Node) || layerOpen();
   function stepInto(back: boolean) {
     const layers = document.querySelectorAll<HTMLElement>(CARD_LAYER);
     const top = layers[layers.length - 1];
@@ -3165,7 +3168,7 @@ function QuestionCard({
       const target = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-file-drop]");
       const qi = Number(target?.dataset.fileDrop);
       const paths = (e as CustomEvent<string[]>).detail;
-      if (Number.isInteger(qi) && Array.isArray(paths)) addFilePaths(qi, paths);
+      if (Number.isInteger(qi) && Array.isArray(paths) && !layerOpen()) addFilePaths(qi, paths);
     };
     el.addEventListener(FILE_DROP, onDrop);
     return () => el.removeEventListener(FILE_DROP, onDrop);
@@ -3826,24 +3829,28 @@ function QuestionCard({
           fileOk
             ? (e) => {
                 const pasted = carriedFiles(e.clipboardData);
-                if (!pasted.length) return;
+                if (!pasted.length || notForCard(e)) return;
                 e.preventDefault();
                 void addFiles(qi, pasted);
               }
             : undefined
         }
-        onDragOver={fileOk ? (e) => e.dataTransfer.types.includes("Files") && e.preventDefault() : undefined}
-        onDrop={
-          fileOk
-            ? (e) => {
-                const dropped = carriedFiles(e.dataTransfer);
-                if (!dropped.length) return;
-                e.preventDefault();
-                e.stopPropagation();
-                void addFiles(qi, dropped);
-              }
-            : undefined
-        }
+        onDragOver={(e) => {
+          if (!e.dataTransfer.types.includes("Files")) return;
+          if (notForCard(e)) {
+            // Refused, but still taken: the browser would open the file.
+            e.preventDefault();
+            e.dataTransfer.dropEffect = "none";
+          } else if (fileOk) e.preventDefault();
+        }}
+        onDrop={(e) => {
+          const dropped = carriedFiles(e.dataTransfer);
+          const refused = notForCard(e);
+          if (!dropped.length || (!refused && !fileOk)) return;
+          e.preventDefault();
+          e.stopPropagation();
+          if (!refused) void addFiles(qi, dropped);
+        }}
       >
         <div className="choice-head">
           <div className="choice-title">
