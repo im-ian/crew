@@ -30,6 +30,18 @@ const GROUP_LABEL: Record<ShapeGroupKey, MessageKey> = {
   pixel: "face.group.pixel",
 };
 
+/** Shapes that have a spoken name. The rest keep their id as the button title. */
+const SHAPE_NAME: Partial<Record<string, MessageKey>> = {
+  "money-bag": "face.shape.moneyBag",
+  "coin-stack": "face.shape.coinStack",
+  receipt: "face.shape.receipt",
+  wallet: "face.shape.wallet",
+  coin: "face.shape.coin",
+  "credit-card": "face.shape.creditCard",
+  banknote: "face.shape.banknote",
+  "gold-bar": "face.shape.goldBar",
+};
+
 type Props = {
   id?: string | null;
   shape?: string | null;
@@ -224,19 +236,24 @@ export function FacePicker({
               {t(GROUP_LABEL[group.key])}
             </div>
             <div className="shape-grid">
-              {group.shapes.map((s) => (
-                <button
-                  key={s}
-                  type="button"
-                  role="option"
-                  aria-selected={resolved.shape === s}
-                  className={"shape-pick" + (resolved.shape === s ? " on" : "")}
-                  title={s}
-                  onClick={() => onShape(s)}
-                >
-                  <BotFace shape={s} color={preview} />
-                </button>
-              ))}
+              {group.shapes.map((s) => {
+                const named = SHAPE_NAME[s];
+                const label = named ? t(named) : s;
+                return (
+                  <button
+                    key={s}
+                    type="button"
+                    role="option"
+                    aria-selected={resolved.shape === s}
+                    aria-label={label}
+                    className={"shape-pick" + (resolved.shape === s ? " on" : "")}
+                    title={label}
+                    onClick={() => onShape(s)}
+                  >
+                    <BotFace shape={s} color={preview} />
+                  </button>
+                );
+              })}
             </div>
           </div>
         ))}

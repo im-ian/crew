@@ -90,6 +90,14 @@ export const AVATAR_SHAPES = [
   "paper-plane",
   "leaf",
   "game-controller",
+  "money-bag",
+  "coin-stack",
+  "coin",
+  "gold-bar",
+  "wallet",
+  "credit-card",
+  "banknote",
+  "receipt",
 ] as const;
 
 // Faces a bot may already carry, but the picker no longer offers. They still
@@ -182,6 +190,14 @@ export const AVATAR_SHAPE_GROUPS: {
       "compass",
       "paper-plane",
       "game-controller",
+      "money-bag",
+      "coin-stack",
+      "coin",
+      "gold-bar",
+      "wallet",
+      "credit-card",
+      "banknote",
+      "receipt",
     ],
   },
   {

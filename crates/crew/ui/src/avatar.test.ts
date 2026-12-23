@@ -10,6 +10,7 @@ import {
   isAvatarShape,
   resolveFace,
 } from "./avatar";
+import { EN, KO, type MessageKey } from "./locales";
 
 describe("avatar shapes", () => {
   it("puts every shape the picker offers in exactly one group", () => {
@@ -63,6 +64,57 @@ describe("avatar shapes", () => {
     }
     expect(AVATAR_SHAPES as readonly string[]).not.toContain("cookie");
     expect(isAvatarShape("banana")).toBe(false);
+  });
+
+  it("keeps the money shapes together in things", () => {
+    const things = AVATAR_SHAPE_GROUPS.find((g) => g.key === "things")!.shapes;
+    const money = [
+      "money-bag",
+      "coin-stack",
+      "coin",
+      "gold-bar",
+      "wallet",
+      "credit-card",
+      "banknote",
+      "receipt",
+    ] as const;
+    const at = things.indexOf(money[0]);
+    expect(things.slice(at, at + money.length)).toEqual([...money]);
+    const names: Record<(typeof money)[number], MessageKey> = {
+      "money-bag": "face.shape.moneyBag",
+      "coin-stack": "face.shape.coinStack",
+      coin: "face.shape.coin",
+      "gold-bar": "face.shape.goldBar",
+      wallet: "face.shape.wallet",
+      "credit-card": "face.shape.creditCard",
+      banknote: "face.shape.banknote",
+      receipt: "face.shape.receipt",
+    };
+    const ko: Record<(typeof money)[number], string> = {
+      "money-bag": "돈주머니",
+      "coin-stack": "동전 더미",
+      coin: "동전",
+      "gold-bar": "금괴",
+      wallet: "지갑",
+      "credit-card": "신용카드",
+      banknote: "지폐",
+      receipt: "영수증",
+    };
+    const en: Record<(typeof money)[number], string> = {
+      "money-bag": "Money bag",
+      "coin-stack": "Coin stack",
+      coin: "Coin",
+      "gold-bar": "Gold bar",
+      wallet: "Wallet",
+      "credit-card": "Credit card",
+      banknote: "Banknote",
+      receipt: "Receipt",
+    };
+    for (const shape of money) {
+      expect(things.indexOf(shape), shape).toBe(at + money.indexOf(shape));
+      expect(KO[names[shape]], shape).toBe(ko[shape]);
+      expect(EN[names[shape]], shape).toBe(en[shape]);
+    }
   });
 
   it("keeps the face a bot gets from its name", () => {
