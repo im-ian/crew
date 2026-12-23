@@ -144,6 +144,40 @@ pub fn set(keep: Keep, cutoff: Option<u64>, keys: &[String], now: u64) -> Result
     Ok(())
 }
 
+/// What the daemon says of a chat, asked right before rows would go from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Chat {
+    Free,
+    /// Answering, or with background work: later.
+    Busy,
+    /// Not on the roster (its group archived, its bot removed): left alone.
+    Unlisted,
+}
+
+/// Held while rows go from a chat, and while a bot leaves the roster with its
+/// chat kept, so the two do not cross.
+pub fn hold() -> std::sync::MutexGuard<'static, ()> {
+    static HOLD_ROWS: Mutex<()> = Mutex::new(());
+    HOLD_ROWS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// `keys` are put away with their chats: what was confirmed for them is done
+/// with. Brought back, they go by the automatic rounds like any other.
+pub fn forget(keys: &[String]) {
+    let _ = update_state(|state| {
+        if let Some(asked) = state.asked.as_mut() {
+            asked.left.retain(|key| !keys.contains(key));
+        }
+        state.asked.take_if(|asked| asked.left.is_empty());
+    });
+}
+
+/// The chats a confirmation still waits on.
+#[cfg(test)]
+pub(crate) fn asked_left() -> Vec<String> {
+    state().as_ref().and_then(|(_, s)| s.asked.as_ref()).map(|a| a.left.iter().cloned().collect()).unwrap_or_default()
+}
+
 /// Whether `m` may go: older than `cutoff`, with a believable time, and
 /// nothing waiting on it: a card the user has to answer, a line not sent
 /// yet, an answer on its way to the bot.
@@ -166,6 +200,10 @@ struct State {
     /// The clock at the last look while it was held.
     #[serde(default)]
     held_seen: u64,
+    /// The newest row's time at the first look, until the clock is believed
+    /// once: rows written since may carry a wrong clock's time.
+    #[serde(default)]
+    newest: Option<u64>,
     /// When rows were last removed from each chat. A window that holds rows
     /// of a chat from before that takes them again.
     #[serde(default)]
@@ -221,10 +259,10 @@ pub fn cut_of(key: &str) -> u64 {
 }
 
 /// Whether the clock may be believed at `now`, which `state` then keeps.
-/// `newest` is the newest row's time, asked for before there was any look.
+/// `newest` is the newest row's time, asked for at the first look only.
 fn believe(state: &mut State, now: u64, newest: impl FnOnce() -> u64) -> bool {
     let (seen, limit) = match state.checked {
-        0 => (newest(), FIRST_JUMP),
+        0 => (*state.newest.get_or_insert_with(newest), FIRST_JUMP),
         checked => (checked, JUMP),
     };
     if seen > 0 && now > seen.saturating_add(limit) {
@@ -246,6 +284,7 @@ fn believe(state: &mut State, now: u64, newest: impl FnOnce() -> u64) -> bool {
         }
     }
     state.held_since = None;
+    state.newest = None;
     state.checked = now;
     true
 }
@@ -262,10 +301,10 @@ pub struct Round {
     pub held: bool,
 }
 
-/// Remove what is older than the setting from the chats `keys`, those `busy`
-/// says are answering left for later. What the user confirmed goes first,
-/// from its own chats.
-pub fn round(keys: &[String], busy: impl Fn(&str) -> bool, now: u64) -> Round {
+/// Remove what is older than the setting from the chats `keys`, those `chat`
+/// says are busy left for later. What the user confirmed goes first, from its
+/// own chats. With no chat to look at, the clock is not looked at either.
+pub fn round(keys: &[String], chat: impl Fn(&str) -> Chat, now: u64) -> Round {
     let mut out = Round { held: true, ..Round::default() };
     let Some(keep) = setting() else {
         eprintln!("[crew] chat retention: could not read the setting; nothing is removed");
@@ -273,12 +312,18 @@ pub fn round(keys: &[String], busy: impl Fn(&str) -> bool, now: u64) -> Round {
     };
     // Only the first look asks for the newest row. Read before the state is
     // locked: it may take the chats' files.
-    let first = state().as_ref().is_some_and(|(_, s)| s.checked == 0);
+    let first = state().as_ref().is_some_and(|(_, s)| s.checked == 0 && s.newest.is_none());
     let newest = if first { keys.iter().map(|key| crate::transcript::latest_ts(key)).max().unwrap_or(0) } else { 0 };
-    let Ok(believed) = update_state(|state| believe(state, now, || newest)) else {
+    // Saved even when nothing changes: no row goes while it cannot be.
+    let looked = update_state(|state| (!keys.is_empty()).then(|| believe(state, now, || newest)));
+    let Ok(believed) = looked else {
         return out;
     };
-    carry_out(&busy, &mut out);
+    carry_out(&chat, &mut out);
+    let Some(believed) = believed else {
+        out.held = false;
+        return out;
+    };
     let Some(cutoff) = keep.cutoff(now).filter(|_| believed) else {
         out.held = !believed;
         return out;
@@ -292,11 +337,7 @@ pub fn round(keys: &[String], busy: impl Fn(&str) -> bool, now: u64) -> Round {
         if !crate::transcript::any_row(key, |m| expired(m, cutoff)) {
             continue;
         }
-        if busy(key) {
-            out.busy.push(key.clone());
-            continue;
-        }
-        match remove(key, cutoff, &mut out) {
+        match remove(key, cutoff, &chat, &mut out) {
             Removal::Done => {}
             Removal::Busy => out.busy.push(key.clone()),
             Removal::Unsaved => break,
@@ -307,7 +348,7 @@ pub fn round(keys: &[String], busy: impl Fn(&str) -> bool, now: u64) -> Round {
 
 /// What the user confirmed, in the chats still left. A longer time picked since
 /// drops it.
-fn carry_out(busy: &impl Fn(&str) -> bool, out: &mut Round) {
+fn carry_out(chat: &impl Fn(&str) -> Chat, out: &mut Round) {
     let asked = || state().as_ref().and_then(|(_, s)| s.asked.clone());
     let Some(job) = asked() else {
         return;
@@ -329,10 +370,7 @@ fn carry_out(busy: &impl Fn(&str) -> bool, out: &mut Round) {
             return;
         }
         if crate::transcript::any_row(key, |m| expired(m, job.cutoff)) {
-            if busy(key) {
-                continue;
-            }
-            match remove(key, job.cutoff, out) {
+            match remove(key, job.cutoff, chat, out) {
                 Removal::Done => {}
                 Removal::Busy => continue,
                 Removal::Unsaved => return,
@@ -357,8 +395,15 @@ enum Removal {
     Unsaved,
 }
 
-/// The rows of `key` older than `cutoff`, and what hung on them.
-fn remove(key: &str, cutoff: u64, out: &mut Round) -> Removal {
+/// The rows of `key` older than `cutoff`, and what hung on them. A chat that
+/// is not on the roster counts as done.
+fn remove(key: &str, cutoff: u64, chat: &impl Fn(&str) -> Chat, out: &mut Round) -> Removal {
+    let _held = hold();
+    match chat(key) {
+        Chat::Free => {}
+        Chat::Busy => return Removal::Busy,
+        Chat::Unlisted => return Removal::Done,
+    }
     match crate::transcript::remove_rows(key, |m| expired(m, cutoff)) {
         Ok(0) => Removal::Done,
         Ok(rows) => {
@@ -446,12 +491,12 @@ struct Looks {
 
 impl Looks {
     /// One look: every chat when asked or due, else the busy ones. Until a
-    /// round goes through, every chat each time, so that the newest row is
-    /// looked for among them all.
-    fn look(&mut self, asked: bool, keys: impl Fn() -> Vec<String>, busy: &impl Fn(&str) -> bool, now: u64) -> Round {
+    /// round goes through, every chat each time, so that the clock is looked
+    /// at with the whole roster.
+    fn look(&mut self, asked: bool, keys: impl Fn() -> Vec<String>, chat: &impl Fn(&str) -> Chat, now: u64) -> Round {
         let whole = asked || self.full.is_none_or(|at| at.elapsed() >= FULL_EVERY);
         let chats = if whole { keys() } else { self.left.iter().cloned().collect() };
-        let done = round(&chats, busy, now);
+        let done = round(&chats, chat, now);
         self.left = done.busy.iter().cloned().collect();
         if done.held {
             self.full = None;
@@ -463,15 +508,15 @@ impl Looks {
 }
 
 /// The daemon's thread. `keys` names the chats to keep to the setting, and
-/// `busy` says which have a turn or background work on.
-pub fn spawn(keys: impl Fn() -> Vec<String> + Send + 'static, busy: impl Fn(&str) -> bool + Send + 'static) {
+/// `chat` says of one whether rows may go from it now.
+pub fn spawn(keys: impl Fn() -> Vec<String> + Send + 'static, chat: impl Fn(&str) -> Chat + Send + 'static) {
     let spawned = std::thread::Builder::new().name("crew-retention".into()).spawn(move || {
         let mut asked = wait(FIRST_AFTER);
         let mut looks = Looks::default();
         loop {
             // A panic in a round must not end the rounds.
             let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                looks.look(asked, &keys, &busy, now_ms());
+                looks.look(asked, &keys, &chat, now_ms());
             }));
             if done.is_err() {
                 eprintln!("[crew] chat retention: a round panicked; the next one tries again");

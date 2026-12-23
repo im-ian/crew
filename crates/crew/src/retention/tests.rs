@@ -127,7 +127,7 @@ fn a_missing_setting_keeps_thirty_days_and_one_that_cannot_be_read_keeps_all() {
         assert_eq!(setting(), None);
 
         write_chat("retain-unread", &[row("old", days(400))]);
-        let done = round(&["retain-unread".into()], |_| false, NOW);
+        let done = round(&["retain-unread".into()], |_| Chat::Free, NOW);
         assert!(done.removed.is_empty());
         assert_eq!(file_ids("retain-unread"), ["old"]);
     });
@@ -188,7 +188,7 @@ fn a_round_takes_old_rows_from_loaded_and_parked_chats() {
         assert_eq!(preview(&keys, Keep::Days(1), NOW), Preview { rows: 7, chats: 3, cutoff: days(1) });
         assert_eq!(preview(&keys, Keep::Forever, NOW), Preview { rows: 0, chats: 0, cutoff: 0 });
 
-        let done = round(&keys, |_| false, NOW);
+        let done = round(&keys, |_| Chat::Free, NOW);
         assert_eq!(done.removed, [("retain-parked".into(), 1), ("retain-loaded".into(), 1)]);
         for key in ["retain-parked", "retain-loaded"] {
             assert_eq!(file_ids(key), ["ask", "edge", "new"], "{key}");
@@ -209,19 +209,19 @@ fn a_busy_bot_waits_and_forever_removes_nothing() {
     with_home("retain-busy", || {
         write_chat("retain-busy", &[row("old", days(45)), row("new", days(1))]);
         let keys = vec!["retain-busy".to_string()];
-        let done = round(&keys, |_| true, NOW);
+        let done = round(&keys, |_| Chat::Busy, NOW);
         assert!(done.removed.is_empty());
         assert_eq!(done.busy, ["retain-busy"]);
         assert_eq!(file_ids("retain-busy"), ["old", "new"]);
 
         set(Keep::Forever, None, &keys, NOW).unwrap();
-        assert!(round(&keys, |_| false, NOW).removed.is_empty());
+        assert!(round(&keys, |_| Chat::Free, NOW).removed.is_empty());
         assert_eq!(file_ids("retain-busy"), ["old", "new"]);
 
         pick(Keep::Days(30), &keys, NOW);
         // A turn open in it: left for later.
         crate::transcript::begin_turn("retain-busy");
-        let done = round(&keys, |_| false, NOW);
+        let done = round(&keys, |_| Chat::Free, NOW);
         assert_eq!(done.busy, ["retain-busy"]);
         assert!(done.removed.is_empty());
         // What was confirmed waits for it too.
@@ -239,12 +239,12 @@ fn a_save_that_fails_leaves_the_file_whole_and_the_next_round_takes_the_rows() {
         let keys = vec!["retain-crash".to_string()];
         {
             let _fails = crate::transcript::fail_saves(&path);
-            round(&keys, |_| false, NOW);
+            round(&keys, |_| Chat::Free, NOW);
             assert_eq!(file_ids("retain-crash"), ["old", "new"]);
         }
         // Stopped here: what a restart reads is the file, whole.
         crate::transcript::forget_for_test("retain-crash");
-        let done = round(&keys, |_| false, NOW + HOUR);
+        let done = round(&keys, |_| Chat::Free, NOW + HOUR);
         assert_eq!(done.removed, [("retain-crash".into(), 1)]);
         assert_eq!(file_ids("retain-crash"), ["new"]);
     });
@@ -266,7 +266,7 @@ fn the_archive_drops_what_went_but_keeps_pins() {
         crate::archive_index::ensure_built("retain-arch");
         crate::pins::set("retain-arch", "https://github.com/im-ian/crew/pull/2", true).unwrap();
 
-        round(&["retain-arch".into()], |_| false, NOW);
+        round(&["retain-arch".into()], |_| Chat::Free, NOW);
 
         let page = crate::archive_index::items(&crate::archive_index::Ask {
             agent: "retain-arch".into(),
@@ -294,7 +294,7 @@ fn a_big_chat_is_cut_quickly() {
         crate::transcript::restore_agent("retain-big");
         let size = std::fs::metadata(paths::transcript_path("retain-big")).unwrap().len();
         let started = Instant::now();
-        let done = round(&["retain-big".into()], |_| false, NOW);
+        let done = round(&["retain-big".into()], |_| Chat::Free, NOW);
         let took = started.elapsed();
         let gone = done.removed[0].1;
         eprintln!("retention: {gone} of 50000 rows, {} MB, in {took:?}", size / 1_000_000);
@@ -325,12 +325,12 @@ fn a_longer_time_picked_while_held_releases_nothing() {
         write_chat("retain-lengthen", &[row("old", days(100))]);
         let keys = vec!["retain-lengthen".to_string()];
         looked(NOW);
-        assert!(round(&keys, |_| false, NOW + 10 * DAY).held);
+        assert!(round(&keys, |_| Chat::Free, NOW + 10 * DAY).held);
         for keep in [Keep::Days(90), Keep::Forever] {
             set(keep, None, &keys, NOW + 10 * DAY).unwrap();
             let state = saved_state();
             assert_eq!((state.checked, state.held_since), (NOW, Some(NOW + 10 * DAY)), "{keep:?}");
-            assert!(round(&keys, |_| false, NOW + 10 * DAY + HOUR).removed.is_empty(), "{keep:?}");
+            assert!(round(&keys, |_| Chat::Free, NOW + 10 * DAY + HOUR).removed.is_empty(), "{keep:?}");
         }
         assert_eq!(file_ids("retain-lengthen"), ["old"]);
     });
@@ -347,7 +347,7 @@ fn a_confirmation_removes_what_was_counted_whatever_the_clock_says_later() {
         // The clock moves a year on before the answer.
         let later = NOW + 400 * DAY;
         set(Keep::Days(7), Some(found.cutoff), &keys, later).unwrap();
-        let done = round(&keys, |_| false, later);
+        let done = round(&keys, |_| Chat::Free, later);
         assert_eq!(done.removed, [("retain-confirm".into(), 1)]);
         assert_eq!(file_ids("retain-confirm"), ["new"]);
         assert_eq!(cut_of("retain-confirm"), found.cutoff);
@@ -387,7 +387,7 @@ fn a_busy_chat_goes_by_the_confirmed_cutoff_later_unless_a_longer_time_is_picked
             // The clock is held from here on: only the confirmation removes.
             looked(NOW - 100 * DAY);
             pick(Keep::Days(7), &keys, NOW);
-            round(&keys, |key| key == held, NOW);
+            round(&keys, |key| if key == held { Chat::Busy } else { Chat::Free }, NOW);
             assert_eq!(file_ids(&free), ["new"]);
             assert_eq!(file_ids(&held), ["old", "new"]);
             match then {
@@ -395,7 +395,7 @@ fn a_busy_chat_goes_by_the_confirmed_cutoff_later_unless_a_longer_time_is_picked
                 Some(name) => set(Keep::parse(name).unwrap(), None, &keys, NOW).unwrap(),
                 None => {}
             }
-            round(&keys, |_| false, NOW + 2 * HOUR);
+            round(&keys, |_| Chat::Free, NOW + 2 * HOUR);
             let kept: &[&str] = if then.is_some() { &["old", "new"] } else { &["new"] };
             assert_eq!(file_ids(&held), kept, "{tag}");
             assert_eq!(saved_state().asked, None, "{tag}");
@@ -409,7 +409,7 @@ fn nothing_goes_while_the_state_cannot_be_saved() {
         write_chat("retain-unsaved", &[row("old", days(45)), row("new", days(1))]);
         let keys = vec!["retain-unsaved".to_string()];
         std::fs::create_dir_all(state_path()).unwrap();
-        let done = round(&keys, |_| false, NOW);
+        let done = round(&keys, |_| Chat::Free, NOW);
         assert!(done.removed.is_empty() && done.held);
         assert!(set(Keep::Days(7), Some(days(7)), &keys, NOW).is_err());
         assert_eq!(setting(), Some(Keep::Days(30)));
@@ -423,7 +423,7 @@ fn look_until(looks: &mut Looks, keys: &[String], from: u64, until: u64) -> bool
     let mut at = from;
     let mut removed = false;
     while at <= until {
-        removed |= !looks.look(false, || keys.to_vec(), &|_: &str| false, at).removed.is_empty();
+        removed |= !looks.look(false, || keys.to_vec(), &|_: &str| Chat::Free, at).removed.is_empty();
         at += if at < from + HOUR { HOUR / 6 } else { HOUR };
     }
     removed
@@ -451,5 +451,74 @@ fn a_first_run_holds_for_the_whole_day_though_looks_come_between() {
         assert!(!look_until(&mut looks, &keys, NOW, NOW + 23 * HOUR));
         assert_eq!(saved_state().checked, 0, "the clock was believed early");
         assert!(look_until(&mut looks, &keys, NOW + DAY, NOW + DAY));
+    });
+}
+
+#[test]
+fn a_chat_off_the_roster_is_left_alone_and_its_confirmation_ends() {
+    with_home("retain-unlisted", || {
+        write_chat("retain-unlisted", &[row("old", days(10))]);
+        let keys = vec!["retain-unlisted".to_string()];
+        // Only the confirmation could remove: the clock is held.
+        looked(NOW - 100 * DAY);
+        pick(Keep::Days(7), &keys, NOW);
+        assert!(round(&keys, |_| Chat::Busy, NOW).removed.is_empty());
+        // Put away while it was busy, or before the daemon ever got to it.
+        assert!(round(&[], |_| Chat::Unlisted, NOW + HOUR).removed.is_empty());
+        assert!(asked_left().is_empty());
+        // Brought back: nothing comes of the old confirmation.
+        assert!(round(&keys, |_| Chat::Free, NOW + 2 * HOUR).removed.is_empty());
+        assert_eq!(file_ids("retain-unlisted"), ["old"]);
+    });
+}
+
+#[test]
+fn rows_wait_while_a_bot_is_leaving_the_roster() {
+    with_home("retain-leaving", || {
+        write_chat("retain-leaving", &[row("old", days(45))]);
+        let keys = vec!["retain-leaving".to_string()];
+        let listed = std::sync::atomic::AtomicBool::new(true);
+        let listed = &listed;
+        std::thread::scope(|scope| {
+            // As an archive does: held, then off the roster.
+            let held = hold();
+            let round = scope.spawn(|| {
+                let chat = |_: &str| if listed.load(std::sync::atomic::Ordering::SeqCst) { Chat::Free } else { Chat::Unlisted };
+                round(&keys, chat, NOW)
+            });
+            std::thread::sleep(Duration::from_millis(200));
+            assert_eq!(file_ids("retain-leaving"), ["old"], "did not wait");
+            listed.store(false, std::sync::atomic::Ordering::SeqCst);
+            drop(held);
+            assert!(round.join().unwrap().removed.is_empty());
+        });
+        assert_eq!(file_ids("retain-leaving"), ["old"]);
+    });
+}
+
+#[test]
+fn a_message_that_comes_during_the_first_hold_does_not_end_it() {
+    let mut state = State::default();
+    assert!(!believe(&mut state, NOW, || days(200)));
+    // A line written under the same clock: the newest row is not asked again.
+    assert!(!believe(&mut state, NOW + HOUR, || NOW + HOUR));
+    assert!(!believe(&mut state, NOW + 23 * HOUR, || NOW + 23 * HOUR));
+    assert!(believe(&mut state, NOW + DAY, || NOW + DAY));
+    assert_eq!(state.newest, None);
+    // The clock put right in the meantime is believed at once.
+    let mut state = State::default();
+    assert!(!believe(&mut state, NOW, || days(200)));
+    assert!(believe(&mut state, days(199), || 0));
+}
+
+#[test]
+fn with_no_chats_the_clock_is_not_looked_at() {
+    with_home("retain-none", || {
+        assert!(round(&[], |_| Chat::Free, NOW).removed.is_empty());
+        assert_eq!(saved_state().checked, 0);
+        update_state(|state| *state = State { checked: NOW, held_since: Some(NOW + 10 * DAY), held_seen: NOW + 10 * DAY, ..State::default() }).unwrap();
+        round(&[], |_| Chat::Free, NOW + 11 * DAY);
+        let state = saved_state();
+        assert_eq!((state.checked, state.held_since, state.held_seen), (NOW, Some(NOW + 10 * DAY), NOW + 10 * DAY));
     });
 }

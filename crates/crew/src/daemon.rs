@@ -6963,7 +6963,7 @@ pub async fn run() -> anyhow::Result<()> {
     spawn_status_ticker();
     spawn_transcript_ticker();
     spawn_routine_ticker();
-    crate::retention::spawn(retention_keys, |key| !daemon_may_retain(key));
+    crate::retention::spawn(retention_keys, retention_chat);
     spawn_build_cache_ticker();
     // Mobile access, off unless the user turned it on. Its requests come back
     // through this socket, so it starts once the socket is there.
@@ -7227,6 +7227,18 @@ fn retention_keys() -> Vec<String> {
     let mut keys: Vec<String> = keys.into_iter().collect();
     keys.sort_unstable();
     keys
+}
+
+/// What chat retention may do with `key`'s chat right now.
+fn retention_chat(key: &str) -> crate::retention::Chat {
+    use crate::retention::Chat;
+    if !retention_keys().iter().any(|k| k == key) {
+        Chat::Unlisted
+    } else if daemon_may_retain(key) {
+        Chat::Free
+    } else {
+        Chat::Busy
+    }
 }
 
 /// Whether rows may go from `key`'s chat now: what parking asks, and no
@@ -10193,6 +10205,10 @@ fn archive_group(group_id: &str, stop: bool, slot: Option<usize>) -> anyhow::Res
         anyhow::bail!("{} bots are working: {}", working.len(), working.join(", "));
     }
     let stopped = working.len();
+    // No row goes from a chat on its way into the archive, and what was
+    // confirmed for these ends here.
+    let _rows = crate::retention::hold();
+    crate::retention::forget(&cfgs.iter().map(|c| c.id.clone()).collect::<Vec<_>>());
     // The record first: a crash after this leaves the bots restorable.
     let mut archived = crate::group_archive::load();
     archived.retain(|g| g.group.id != group.id);
@@ -14416,7 +14432,16 @@ esac; done ;; esac"#
             let said = crate::transcript::messages(&bot).len();
 
             assert!(retention_keys().contains(&bot));
+            // A shorter time confirmed, not yet carried out.
+            let keys = [bot.clone()];
+            let now = crate::retention::now_ms();
+            let keep = crate::retention::Keep::Days(7);
+            let cutoff = crate::retention::preview(&keys, keep, now).cutoff;
+            crate::retention::set(keep, Some(cutoff), &keys, now).unwrap();
+            assert_eq!(crate::retention::asked_left(), keys);
             archive_group("g1", false, None).unwrap();
+            assert!(crate::retention::asked_left().is_empty(), "it would come back with the group");
+            assert_eq!(retention_chat(&bot), crate::retention::Chat::Unlisted);
             assert_eq!(fs::read(&path).unwrap(), bytes, "archiving changed the chat");
             assert_eq!(ino(&path), file, "archiving wrote the parked chat again");
             assert!(!retention_keys().contains(&bot), "an archived group's chat is kept whole");
