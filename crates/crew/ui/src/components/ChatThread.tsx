@@ -3358,13 +3358,14 @@ function QuestionCard({
 
   // "Select all" on a multi question: every option, or none once all are on.
   // The badges that come on pop one after another, top down.
-  function pickAll(qi: number) {
+  function pickMany(qi: number, next: string[]) {
     if (!open || !onAnswer) return;
-    const options = questions[qi]?.options || [];
-    const row = picks[qi] || [];
-    const next = toggleAll(options, row);
     setPicks(picks.map((r, i) => (i === qi ? next : r)));
     setCascade(next.length ? qi : null);
+  }
+
+  function pickAll(qi: number) {
+    pickMany(qi, toggleAll(questions[qi]?.options || [], picks[qi] || []));
   }
 
   function setOther(qi: number, next: string) {
@@ -3960,6 +3961,7 @@ function QuestionCard({
               typeable={free >= 0}
               onToggle={(id) => choose(qi, id, !!q.multi)}
               onRemove={(id) => unpick(qi, id)}
+              onPickMany={(ids) => pickMany(qi, ids)}
             />
           </div>
         ) : showList ? (

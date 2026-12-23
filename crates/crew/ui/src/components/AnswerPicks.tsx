@@ -492,6 +492,7 @@ export function OptionPick({
   typeable,
   onToggle,
   onRemove,
+  onPickMany,
 }: {
   options: ChoiceOption[];
   selected: string[];
@@ -503,6 +504,8 @@ export function OptionPick({
   onToggle: (id: string) => void;
   /** Takes one pick off: a chip's ×, and (each in turn) the sheet's 모두 지우기. */
   onRemove: (id: string) => void;
+  /** Sets every pick at once: the sheet's 모두 선택 (several). */
+  onPickMany?: (ids: string[]) => void;
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -567,6 +570,7 @@ export function OptionPick({
         }))}
         onChange={onToggle}
         onClear={() => selected.forEach(onRemove)}
+        onPickMany={onPickMany}
         onClose={() => setOpen(false)}
       />
       {/* Several: the card's own line above already says so. */}

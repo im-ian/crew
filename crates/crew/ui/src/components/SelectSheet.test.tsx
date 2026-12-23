@@ -285,6 +285,71 @@ describe("SelectSheet for a question card", () => {
   });
 });
 
+describe("SelectSheet 모두 선택", () => {
+  const options = ["서울 강남", "서울 서초", "부산", "대구"].map((label, i) => ({ value: String(i), label }));
+  let picked: string[] = [];
+  function open(start: string[], extra: Partial<Parameters<typeof SelectSheet>[0]> = {}) {
+    picked = start;
+    const draw = () => (
+      <SelectSheet
+        open
+        choice
+        multi
+        title="지역"
+        value=""
+        picked={picked}
+        options={options}
+        onChange={() => {}}
+        onPickMany={(next) => {
+          picked = next;
+          act(() => root?.render(draw()));
+        }}
+        onClose={() => {}}
+        {...extra}
+      />
+    );
+    mount(draw());
+  }
+  const all = () => document.querySelector<HTMLButtonElement>(".select-lede .choice-all");
+  function search(text: string) {
+    const input = document.querySelector<HTMLInputElement>("input.select-search");
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, text);
+      input?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+
+  it("picks every option, then takes them all off", () => {
+    open(["2"]);
+    expect(all()?.textContent).toBe("모두 선택");
+    click(all());
+    expect(picked).toEqual(["0", "1", "2", "3"]);
+    expect(all()?.textContent).toBe("모두 해제");
+    click(all());
+    expect(picked).toEqual([]);
+  });
+
+  it("turns only the rows a search shows and keeps the other picks", () => {
+    open(["3"]);
+    search("서울");
+    expect(all()?.textContent).toBe("찾은 2개 모두 선택");
+    click(all());
+    expect(picked).toEqual(["0", "1", "3"]);
+    expect(all()?.textContent).toBe("찾은 2개 모두 해제");
+    click(all());
+    expect(picked).toEqual(["3"]);
+    search("부산");
+    expect(all()).toBeNull();
+    search("없음");
+    expect(all()).toBeNull();
+  });
+
+  it("is not offered for a single pick", () => {
+    open([], { multi: false });
+    expect(all()).toBeNull();
+  });
+});
+
 describe("Seg on a phone", () => {
   const four = ["a", "b", "c", "d"].map((v) => ({ value: v, label: v.toUpperCase() }));
 
