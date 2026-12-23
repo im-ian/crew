@@ -323,6 +323,11 @@ describe("styles.css", () => {
     expect(source).toMatch(
       /\.choice-cmp th\.choice-cmp-col,\s*\.choice-cmp td\.choice-cmp-cell\s*\{[^}]*border-style:\s*solid/,
     );
+    // Snap past the row name and both 8px gaps. Padding by the name alone
+    // stopped 16px in and covered the first card's left edge.
+    expect(source).toMatch(
+      /\.choice-cmp-wrap\s*\{[^}]*scroll-padding-left:\s*calc\(var\(--cmp-key,\s*0px\)\s*\+\s*2\s*\*\s*var\(--space-8\)\)/,
+    );
     expect(source).not.toMatch(/\.secret-card\s*\{[^}]*max-height/);
   });
 
