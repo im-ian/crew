@@ -40,6 +40,8 @@ python3 scripts/remote-e2e.py ... --only "위임|멘션" --keep   # 이름에 �
 
 디버그 빌드는 `ui/dist`가 있으면 프론트엔드를 다시 번들하지 않고 창을 Vite에 연결해요. 릴리스 빌드는 `npm run build`로 `ui/dist`를 만들어요.
 
+화면(`crates/crew/ui`)이나 문서만 고친 PR은 CI의 macOS Rust 검사를 건너뛰어요. 필수 검사 `Rust`는 항상 돌아서, 건너뛴 게 맞는지 확인하고 통과시켜요. main에서는 늘 전부 돌려요. Rust 코드가 새 화면 파일을 읽게 되면 `scripts/ci-rust-needed.mjs`의 `RUST_READS`에 넣어야 해요. 빠뜨리면 UI 잡의 스크립트 테스트가 실패해요.
+
 ```
 crates/crew/src/     Rust: CLI, 데몬, 헤드리스/PTY, Tauri 커맨드
 crates/crew/ui/src/  React 19 UI
