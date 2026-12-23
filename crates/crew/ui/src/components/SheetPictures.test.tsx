@@ -348,5 +348,97 @@ describe("a question card with many options and pictures", () => {
     expect($(".select-sheet")).not.toBeNull();
     expect($(".select-sheet")?.classList.contains("is-behind")).toBe(false);
     expect($$(".select-sheet .select-row.on")).toHaveLength(1);
+    expect($(".answer-trigger-value")?.textContent).toBe("선택지 9개 중 1개 선택");
+    expect($$(".answer-chip")).toHaveLength(1);
+  });
+
+  it("counts the same on the card and in the sheet after the picture closes", () => {
+    mount(<ChoiceCard card={{ ...card, id: "ask-count" }} agents={[]} asker={null} onAnswer={() => {}} />);
+    click($(".answer-trigger"));
+    click($$(".select-sheet .select-row")[1]);
+    click($$(".select-sheet .select-row")[4]);
+    expect($$(".select-sheet .select-row.on").map((el) => el.textContent)).toEqual(["B모양 1", "E모양 4"]);
+    click($(".sheet-picture-stage button.choice-media"));
+    // A question's own picture is not an option, so it offers no pick.
+    expect($(".img-preview-pick")).toBeNull();
+    expect($$(".select-sheet .select-row.on")).toHaveLength(2);
+    click($(".img-preview-close"));
+    expect($(".img-preview")).toBeNull();
+    expect($$(".select-sheet .select-row.on").map((el) => el.textContent)).toEqual(["B모양 1", "E모양 4"]);
+    expect($(".select-foot .primary")?.textContent).toBe("2개 선택 · 완료");
+    expect($(".answer-trigger-value")?.textContent).toBe("선택지 9개 중 2개 선택");
+    expect($$(".answer-chip")).toHaveLength(2);
+  });
+});
+
+describe("picking from an option's picture", () => {
+  const img = (n: number): ChoiceImage => ({ path: `/h/asks/1/${n}.png`, w: 800, h: 500 });
+
+  it("toggles several from the card and leaves the picture open", () => {
+    const card: ChoiceCardData = {
+      id: "ask-toggle",
+      state: "pending",
+      questions: [
+        {
+          question: "어느 쪽?",
+          multi: true,
+          images: [img(0)],
+          options: [
+            { id: "a", label: "왼쪽", description: "강남", image: img(1) },
+            { id: "b", label: "오른쪽", description: "바다", image: img(2) },
+          ],
+        },
+      ],
+    };
+    mount(<ChoiceCard card={card} agents={[]} asker={null} onAnswer={() => {}} />);
+    click($("button.choice-media"));
+    expect($(".img-preview-pick")).toBeNull();
+    click($(".img-preview-edge.is-next"));
+    const pick = () => $(".img-preview-pick")!;
+    expect(pick().textContent).toBe("선택하기");
+    expect(pick().getAttribute("aria-pressed")).toBe("false");
+    click(pick());
+    expect($(".img-preview")).not.toBeNull();
+    expect(pick().textContent).toBe("선택됨");
+    expect(pick().getAttribute("aria-pressed")).toBe("true");
+    expect(pick().classList.contains("is-on")).toBe(true);
+    click(pick());
+    expect(pick().textContent).toBe("선택하기");
+    click(pick());
+    click($(".img-preview-edge.is-next"));
+    expect(pick().textContent).toBe("선택하기");
+    expect(pick().getAttribute("aria-pressed")).toBe("false");
+    click(pick());
+    click($(".img-preview-edge.is-prev"));
+    expect(pick().textContent).toBe("선택됨");
+    click($(".img-preview-close"));
+    expect($(".img-preview")).toBeNull();
+    expect($$(".choice-option.is-on")).toHaveLength(2);
+  });
+
+  it("still closes one pick, with the same words", () => {
+    const onAnswer = vi.fn();
+    const card: ChoiceCardData = {
+      id: "ask-one",
+      state: "pending",
+      questions: [
+        {
+          question: "어느 쪽?",
+          options: [
+            { id: "a", label: "왼쪽", description: "강남", image: img(1) },
+            { id: "b", label: "오른쪽", image: img(2) },
+          ],
+        },
+      ],
+    };
+    mount(<ChoiceCard card={card} agents={[]} asker={null} onAnswer={onAnswer} />);
+    click($(".choice-thumb"));
+    const pick = $(".img-preview-pick")!;
+    expect(pick.textContent).toBe("이걸로 고르기");
+    expect(pick.hasAttribute("aria-pressed")).toBe(false);
+    click(pick);
+    expect($(".img-preview")).toBeNull();
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+    expect(onAnswer.mock.calls[0][0][0]).toEqual(["a"]);
   });
 });

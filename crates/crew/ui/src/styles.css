@@ -6261,6 +6261,10 @@ html:has(.img-preview.has-composer) :is(.mention-menu, .plus-menu) {
   font-size: var(--text-md);
 }
 .img-preview-pick {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   border: 0;
   border-radius: 999px;
   padding: 10px 22px;
@@ -6269,6 +6273,11 @@ html:has(.img-preview.has-composer) :is(.mention-menu, .plus-menu) {
   background: var(--working);
   color: #fff;
   cursor: pointer;
+}
+/* Several picks: this picture is already on, so the button reads as a state. */
+.img-preview-pick.is-on {
+  background: var(--on-ink);
+  color: var(--btn);
 }
 .img-preview img {
   max-width: min(1100px, 100cqw);
