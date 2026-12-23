@@ -12652,6 +12652,183 @@ textarea.answer-long {
   color: inherit;
   border-radius: 3px;
 }
+
+/* A picture opened big from a choice sheet: the sheet waits, out of sight. */
+.modal:has(> .dialog.is-behind) { visibility: hidden; }
+
+/* The question's pictures in its sheet, which covers the card that shows
+   them (SheetPictures): a short row above the search, one large picture
+   beside the list, or one wide picture across the top. They keep their place
+   while the list scrolls. */
+.sheet-pictures .choice-media {
+  width: auto;
+  margin: 0;
+  border: 1px solid var(--line);
+  max-height: none;
+}
+/* The whole picture here, not the top of a tall one as on the card. */
+.sheet-pictures .choice-media img,
+.sheet-pictures .choice-media.is-tall img {
+  height: 100%;
+  max-height: none;
+  object-fit: contain;
+}
+.sheet-pictures .choice-media.is-tall { height: auto; }
+.sheet-pictures .choice-media.is-tall::after,
+.sheet-pictures .choice-media .more { display: none; }
+.sheet-pictures .choice-media.is-broken {
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  text-align: center;
+  font-size: var(--text-xs);
+  line-height: 1.3;
+}
+.sheet-pictures .choice-media-link { margin: 0; }
+.sheet-pictures.is-strip {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: var(--space-8);
+  height: 112px;
+  margin-top: var(--space-10);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.sheet-pictures[hidden] { display: none; }
+.sheet-pictures.is-strip::-webkit-scrollbar { display: none; }
+.sheet-pictures.is-strip .choice-media {
+  flex: none;
+  width: 84px;
+  height: 112px;
+}
+.sheet-pictures.is-strip.is-broad .choice-media { width: 100%; }
+.sheet-pictures-note {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0 0 0 var(--space-4);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
+.sheet-pictures-note span:first-child {
+  color: var(--ink);
+  font-weight: calc(600 + var(--weight-shift, 0));
+}
+/* The phone's keyboard is up: the list gets the room. */
+.sheet-pictures.is-strip.is-compact { height: 56px; }
+.sheet-pictures.is-strip.is-compact .choice-media {
+  width: 42px;
+  height: 56px;
+  border-radius: 8px;
+}
+.sheet-pictures.is-strip.is-compact.is-broad .choice-media { width: 100%; }
+.sheet-pictures.is-strip.is-compact .sheet-pictures-note,
+.sheet-pictures.is-strip.is-compact .choice-media.is-broken > :not(svg) { display: none; }
+
+.dialog.select-sheet.is-choice.has-wide { width: min(680px, calc(100% - 40px)); }
+.sheet-pictures.is-wide {
+  flex-shrink: 0;
+  margin-top: var(--space-10);
+}
+.sheet-pictures.is-wide .choice-media {
+  width: 100%;
+  max-height: 240px;
+}
+.sheet-pictures.is-wide .choice-media img { max-height: 238px; }
+
+.dialog.select-sheet.is-choice.has-side {
+  width: min(920px, calc(100% - 40px));
+  height: min(760px, 88vh);
+}
+.select-split {
+  display: flex;
+  flex: 1;
+  gap: var(--space-24);
+  min-height: 0;
+  margin-top: var(--space-10);
+}
+.select-col {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.select-col .select-lede { margin-top: 0; }
+.sheet-pictures.is-side {
+  display: flex;
+  flex: 0 1 432px;
+  flex-direction: column;
+  gap: var(--space-10);
+  min-width: 0;
+  min-height: 0;
+}
+.sheet-picture-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+.sheet-picture-stage .choice-media {
+  width: 100%;
+  height: 100%;
+}
+.sheet-pictures.is-side .choice-media.is-tall { height: 100%; }
+.sheet-picture-step {
+  position: absolute;
+  z-index: 1;
+  top: 50%;
+  width: 32px;
+  height: 32px;
+  margin-top: -16px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  cursor: pointer;
+}
+.sheet-picture-step.is-prev { left: var(--space-8); }
+.sheet-picture-step.is-next { right: var(--space-8); }
+.sheet-picture-step:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.sheet-picture-thumbs {
+  display: flex;
+  flex-shrink: 0;
+  gap: var(--space-8);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.sheet-picture-thumbs::-webkit-scrollbar { display: none; }
+/* Centred, and still reaching the first one when they overflow. */
+.sheet-picture-thumb:first-child { margin-left: auto; }
+.sheet-picture-thumb:last-child { margin-right: auto; }
+.sheet-picture-thumb {
+  flex: none;
+  width: 48px;
+  height: 64px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ink) 8%, var(--elevated));
+  color: var(--muted);
+  cursor: pointer;
+}
+.sheet-picture-thumb.on { border: 2px solid var(--working); }
+.sheet-picture-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
 .select-box,
 .select-radio {
   flex: none;

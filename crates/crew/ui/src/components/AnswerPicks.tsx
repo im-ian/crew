@@ -5,7 +5,7 @@ import { ChevronDown, ChevronUp, GripVertical, Paperclip, X } from "../icons";
 import { optionView, shortLabels } from "../choiceView";
 import { useT } from "../LocaleContext";
 import type { AgentInfo, ChoiceField, ChoiceOption, Group } from "../types";
-import { FileChip } from "./ChoiceMedia";
+import { FileChip, type SheetPicturesOf } from "./ChoiceMedia";
 import { FolderPick } from "./FolderPick";
 import { MentionChip, GroupChip } from "./MentionChip";
 import { MentionMenu } from "./MentionMenu";
@@ -493,6 +493,7 @@ export function OptionPick({
   onToggle,
   onRemove,
   onPickMany,
+  pictures,
 }: {
   options: ChoiceOption[];
   selected: string[];
@@ -506,6 +507,8 @@ export function OptionPick({
   onRemove: (id: string) => void;
   /** Sets every pick at once: the sheet's 모두 선택 (several). */
   onPickMany?: (ids: string[]) => void;
+  /** The question's pictures, which the sheet covers: it shows them itself. */
+  pictures?: SheetPicturesOf;
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -571,6 +574,7 @@ export function OptionPick({
         onChange={onToggle}
         onClear={() => selected.forEach(onRemove)}
         onPickMany={onPickMany}
+        pictures={pictures}
         onClose={() => setOpen(false)}
       />
       {/* Several: the card's own line above already says so. */}

@@ -11,6 +11,11 @@ export function isTall(img: ChoiceImage): boolean {
   return !!img.w && !!img.h && img.h / img.w > TALL_RATIO;
 }
 
+/** A picture much wider than tall: alone, it goes across the top rather than beside. */
+export function isWide(img: ChoiceImage): boolean {
+  return !!img.w && !!img.h && img.w / img.h >= TALL_RATIO;
+}
+
 /** A picture the card can draw: the daemon kept a copy of it. */
 export function hasCopy(img: ChoiceImage | null | undefined): img is ChoiceImage & { path: string } {
   return !!img && !!img.path;
