@@ -174,29 +174,163 @@ fn parents() -> HashMap<u32, u32> {
     map
 }
 
-/// `pid` and the processes above it, each shown to be the parent that really
-/// started the one below it: it exists, and did not begin after it. Windows keeps the
-/// parent's pid after the parent is gone, and the pid can be given to another
-/// program, so a link that does not hold ends the chain.
-pub(crate) fn chain(pid: u32) -> Vec<(u32, u64)> {
+/// Why `walk` stopped. The chain it returns is the same one `chain` always
+/// returned: a link that does not hold is not added.
+enum Stop {
+    /// `start_time` of the caller itself failed, so nothing was followed.
+    StartUnreadable { pid: u32 },
+    /// The process is not in the snapshot, so its parent pid is unknown.
+    /// A snapshot that failed is empty and looks the same from the chain alone.
+    ParentMissing { after: u32, snapshot_empty: bool },
+    ParentStartUnreadable { after: u32, parent: u32 },
+    ParentZeroOrSelf { after: u32, parent: u32 },
+    ParentStartedLater { after: u32, parent: u32, child: u64, parent_start: u64 },
+    LongerThan64 { after: u32 },
+}
+
+impl Stop {
+    fn text(&self) -> String {
+        match self {
+            Stop::StartUnreadable { pid } => format!("start unreadable for {pid}"),
+            Stop::ParentMissing { after, snapshot_empty: true } => {
+                format!("parent not in the snapshot (after {after}, snapshot empty)")
+            }
+            Stop::ParentMissing { after, snapshot_empty: false } => {
+                format!("parent not in the snapshot (after {after})")
+            }
+            Stop::ParentStartUnreadable { after, parent } => {
+                format!("parent start unreadable (after {after}, parent {parent})")
+            }
+            Stop::ParentZeroOrSelf { after, parent } => {
+                format!("parent is 0 or itself (after {after}, parent {parent})")
+            }
+            Stop::ParentStartedLater { after, parent, child, parent_start } => {
+                let exe = exe_path(*parent).map(|p| p.display().to_string()).unwrap_or_else(|| "?".into());
+                format!(
+                    "parent started later (after {after}, parent {parent}:{exe}, child start {child}, parent start {parent_start})"
+                )
+            }
+            Stop::LongerThan64 { after } => format!("longer than 64 (after {after})"),
+        }
+    }
+}
+
+struct Walk {
+    chain: Vec<(u32, u64)>,
+    stop: Stop,
+}
+
+/// `pid` and the processes above it, and where that walk stopped.
+///
+/// Each process is shown to be the parent that really started the one below
+/// it: it exists, and did not begin after it. Windows keeps the parent's pid
+/// after the parent is gone, and the pid can be given to another program, so
+/// a link that does not hold ends the chain.
+fn walk(pid: u32) -> Walk {
     let parents = parents();
-    let mut out = Vec::new();
-    let Some(mut start) = start_time(pid) else { return out };
+    let snapshot_empty = parents.is_empty();
+    let Some(mut start) = start_time(pid) else {
+        return Walk { chain: Vec::new(), stop: Stop::StartUnreadable { pid } };
+    };
+    let mut chain = Vec::new();
     let mut at = pid;
     for _ in 0..64 {
-        out.push((at, start));
-        let Some(&up) = parents.get(&at) else { break };
-        let Some(up_start) = start_time(up) else { break };
+        chain.push((at, start));
+        let Some(&up) = parents.get(&at) else {
+            return Walk { chain, stop: Stop::ParentMissing { after: at, snapshot_empty } };
+        };
+        let Some(up_start) = start_time(up) else {
+            return Walk { chain, stop: Stop::ParentStartUnreadable { after: at, parent: up } };
+        };
         // A process started in the same clock tick as its parent has the
         // same time (the tick is a few milliseconds); only a later parent is
         // a pid used again.
-        if up == 0 || up == at || up_start > start {
-            break;
+        if up == 0 || up == at {
+            return Walk { chain, stop: Stop::ParentZeroOrSelf { after: at, parent: up } };
+        }
+        if up_start > start {
+            return Walk {
+                chain,
+                stop: Stop::ParentStartedLater { after: at, parent: up, child: start, parent_start: up_start },
+            };
         }
         at = up;
         start = up_start;
     }
-    out
+    let after = chain.last().map(|(pid, _)| *pid).unwrap_or(pid);
+    Walk { chain, stop: Stop::LongerThan64 { after } }
+}
+
+/// `pid` and the processes above it, each shown to be the parent that really
+/// started the one below it.
+pub(crate) fn chain(pid: u32) -> Vec<(u32, u64)> {
+    walk(pid).chain
+}
+
+/// Where a refused `crew stop` lost the way back to the user's shell, for the
+/// daemon log. It does not decide who may stop; `identify` already did.
+pub fn stop_chain_note(pid: Option<i32>) -> String {
+    let Some(pid) = pid.and_then(|p| u32::try_from(p).ok()).filter(|p| *p != 0) else {
+        return "no peer pid (the pipe named none, or the process began after the connection)".into();
+    };
+    let walk = walk(pid);
+    let shown: Vec<String> = walk
+        .chain
+        .iter()
+        .take(12)
+        .map(|(at, _)| {
+            let exe = exe_path(*at).map(|p| p.display().to_string()).unwrap_or_else(|| "?".into());
+            format!("{at}:{exe}")
+        })
+        .collect();
+    let extra = walk.chain.len().saturating_sub(12);
+    let chain = if shown.is_empty() {
+        "(empty)".to_string()
+    } else if extra > 0 {
+        format!("{}, +{extra}", shown.join(", "))
+    } else {
+        shown.join(", ")
+    };
+    let me = std::process::id();
+    let daemon_in_chain = walk.chain.iter().skip(1).any(|(at, _)| *at == me);
+    let shell = walk.chain.iter().skip(1).any(|(at, _)| is_shell(*at));
+    let job = crate::sys::job::bot_of(pid).unwrap_or_else(|| "none".into());
+    let noted = walk
+        .chain
+        .iter()
+        .find_map(|(at, start)| bot_of(*at, *start))
+        .unwrap_or_else(|| "none".into());
+    format!(
+        "chain: {chain}; stop: {}; daemon in chain: {}; shell: {}; trusted shell: {}; job: {job}; noted bot: {noted}",
+        walk.stop.text(),
+        yes_no(daemon_in_chain),
+        yes_no(shell),
+        trusted_shell_note(),
+    )
+}
+
+fn yes_no(yes: bool) -> &'static str {
+    if yes { "yes" } else { "no" }
+}
+
+/// What `is_shell` would treat as the user's shell on this machine, said so a
+/// later log can tell a missing path from a path that did not match.
+fn trusted_shell_note() -> String {
+    let on_a_runner = std::env::var_os("GITHUB_ACTIONS").is_some_and(|v| v == "true");
+    if !on_a_runner {
+        return "off (not a runner)".into();
+    }
+    match std::env::var_os("CREW_TRUSTED_SHELL") {
+        None => "unset".into(),
+        Some(value) => {
+            let path = PathBuf::from(&value);
+            if path.is_absolute() {
+                path.display().to_string()
+            } else {
+                format!("not absolute ({})", path.display())
+            }
+        }
+    }
 }
 
 /// The shell of the user's own session: Windows' `explorer.exe`, by its path
@@ -377,6 +511,8 @@ mod tests {
         assert_eq!(identify(None), Caller::Escaped);
         assert_eq!(identify(Some(0)), Caller::Escaped);
         assert_eq!(identify(Some(-5)), Caller::Escaped);
+        let note = stop_chain_note(None);
+        assert!(note.contains("no peer pid"), "{note}");
     }
 
     #[test]
@@ -406,6 +542,18 @@ mod tests {
         assert!(up.len() >= 2, "the chain goes up from the ping");
         assert_eq!(up[1].0, root.id());
         assert!(up.windows(2).all(|w| w[1].1 <= w[0].1), "no parent started after its child");
+        let note = stop_chain_note(Some(child as i32));
+        assert!(note.contains(&child.to_string()), "{note}");
+        assert!(note.contains(&root.id().to_string()), "{note}");
+        assert!(
+            note.contains("parent not in the snapshot")
+                || note.contains("parent start unreadable")
+                || note.contains("parent started later")
+                || note.contains("parent is 0 or itself")
+                || note.contains("longer than 64")
+                || note.contains("start unreadable"),
+            "{note}"
+        );
         end(root);
     }
 

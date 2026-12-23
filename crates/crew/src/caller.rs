@@ -152,6 +152,16 @@ pub fn identify(pid: Option<i32>) -> Caller {
     identify_from(std::process::id() as i32, pid)
 }
 
+/// Where a refused `crew stop` lost the caller, for the daemon log.
+/// macOS does not decide a terminal by a parent chain; the pid is what the
+/// next log can be looked up from. It does not decide who may stop.
+pub fn stop_chain_note(pid: Option<i32>) -> String {
+    match pid {
+        None => "no peer pid".into(),
+        Some(pid) => format!("peer {pid}"),
+    }
+}
+
 /// `identify`, as the daemon `me` would.
 fn identify_from(me: i32, pid: Option<i32>) -> Caller {
     let Some(pid) = pid else {
@@ -295,6 +305,12 @@ mod tests {
         end(daemon as i32);
         end(stray);
         let _ = std::fs::remove_file(out);
+    }
+
+    #[test]
+    fn a_stop_note_without_a_pid_says_so() {
+        assert!(stop_chain_note(None).contains("no peer pid"));
+        assert!(stop_chain_note(Some(7)).contains("peer 7"));
     }
 
     #[test]
