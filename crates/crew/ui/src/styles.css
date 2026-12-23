@@ -7914,8 +7914,8 @@ button.mention-chip:active {
   text-overflow: ellipsis;
 }
 /* A file link in a bubble. Same height and type as a mention chip, square,
-   with the kind of file in front and the extension faded. The stem is the
-   only part that ellipsizes, flush against the last 8 characters. */
+   with the kind of file in front and the extension faded. The stem keeps the
+   graphemes that fit; the ellipsis is the next mark, never over the tail. */
 .file-chip.mention-chip {
   max-width: 100%;
   overflow: visible;
@@ -7954,19 +7954,22 @@ button.mention-chip:active {
   min-width: 0;
   overflow: hidden;
 }
-/* The ellipsis sits on the inner line, not the flex item. On the flex item
-   itself the line stops short and a gap opens before the tail. */
+/* `pre` keeps a space that ends the stem, such as "2차 " before the date.
+   The box is only as wide as the graphemes that fit, so nothing is pulled
+   over the tail. */
 .file-chip-stem-text {
   display: block;
   overflow: hidden;
-  text-overflow: ellipsis;
-  /* `pre` keeps a space that ends the stem, such as "2차 " before the date. */
   white-space: pre;
 }
-/* The ellipsis glyph leaves about one em empty before the tail. Pull the
-   tail over that empty part only when the stem is actually cut. */
-.file-chip-stem.is-clip + .file-chip-tail {
-  margin-left: -0.85em;
+/* The mark is not text, so a selection of the name is the whole name. */
+.file-chip-ellipsis {
+  flex: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.file-chip-ellipsis::before {
+  content: "…";
 }
 .file-chip-tail,
 .file-chip-ext { flex: none; }
@@ -8001,7 +8004,8 @@ a.file-chip.mention-chip.is-down {
 }
 .file-chip.is-gone .file-chip-stem,
 .file-chip.is-gone .file-chip-tail,
-.file-chip.is-gone .file-chip-ext {
+.file-chip.is-gone .file-chip-ext,
+.file-chip.is-gone .file-chip-ellipsis {
   text-decoration: line-through;
 }
 .file-chip-why {

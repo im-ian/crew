@@ -38,6 +38,41 @@ export function splitChipName(name: string): { stem: string; tail: string; ext: 
   return { stem: base.slice(0, -TAIL), tail: base.slice(-TAIL), ext };
 }
 
+type GraphemeSegmenter = { segment(input: string): Iterable<{ segment: string }> };
+type GraphemeCtor = new (locales?: string, options?: { granularity: "grapheme" }) => GraphemeSegmenter;
+
+/** Graphemes, so a cut never lands inside an emoji. */
+export function graphemes(text: string): string[] {
+  const Seg = (Intl as unknown as { Segmenter?: GraphemeCtor }).Segmenter;
+  if (typeof Seg !== "function") return Array.from(text);
+  return [...new Seg(undefined, { granularity: "grapheme" }).segment(text)].map((part) => part.segment);
+}
+
+/**
+ * The longest prefix of `text` whose rendered width is within `budget`.
+ * `measure` is that width in px. A prefix ends on a grapheme.
+ */
+export function fitStem(
+  text: string,
+  budget: number,
+  measure: (sample: string) => number,
+): { text: string; width: number } {
+  if (budget <= 0 || !text) return { text: "", width: 0 };
+  const parts = graphemes(text);
+  let lo = 0;
+  let hi = parts.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (measure(parts.slice(0, mid).join("")) <= budget) lo = mid;
+    else hi = mid - 1;
+  }
+  if (lo === 0) return { text: "", width: 0 };
+  const prefix = parts.slice(0, lo).join("");
+  const width = measure(prefix);
+  if (width > budget) return { text: "", width: 0 };
+  return { text: prefix, width };
+}
+
 /**
  * The kind of icon. The link's own extension wins: a file Crew saved is named
  * `…-spec_pdf`, which is not the name the message wrote.
