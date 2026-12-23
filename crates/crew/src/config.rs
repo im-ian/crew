@@ -200,6 +200,14 @@ pub enum AvatarShape {
     PaperPlane,
     Leaf,
     GameController,
+    MoneyBag,
+    CoinStack,
+    Receipt,
+    Wallet,
+    Coin,
+    CreditCard,
+    Banknote,
+    GoldBar,
 }
 
 const AVATAR_SHAPES: &[AvatarShape] = &[
@@ -295,6 +303,14 @@ const AVATAR_SHAPES: &[AvatarShape] = &[
     AvatarShape::PaperPlane,
     AvatarShape::Leaf,
     AvatarShape::GameController,
+    AvatarShape::MoneyBag,
+    AvatarShape::CoinStack,
+    AvatarShape::Receipt,
+    AvatarShape::Wallet,
+    AvatarShape::Coin,
+    AvatarShape::CreditCard,
+    AvatarShape::Banknote,
+    AvatarShape::GoldBar,
 ];
 
 impl AvatarShape {
@@ -392,6 +408,14 @@ impl AvatarShape {
             AvatarShape::PaperPlane => "paper-plane",
             AvatarShape::Leaf => "leaf",
             AvatarShape::GameController => "game-controller",
+            AvatarShape::MoneyBag => "money-bag",
+            AvatarShape::CoinStack => "coin-stack",
+            AvatarShape::Receipt => "receipt",
+            AvatarShape::Wallet => "wallet",
+            AvatarShape::Coin => "coin",
+            AvatarShape::CreditCard => "credit-card",
+            AvatarShape::Banknote => "banknote",
+            AvatarShape::GoldBar => "gold-bar",
         }
     }
 
@@ -422,6 +446,10 @@ impl AvatarShape {
             "whisper_bubble" | "whisperbubble" => "whisper-bubble",
             "paper_plane" | "paperplane" => "paper-plane",
             "game_controller" | "gamecontroller" => "game-controller",
+            "money_bag" | "moneybag" => "money-bag",
+            "coin_stack" | "coinstack" => "coin-stack",
+            "credit_card" | "creditcard" => "credit-card",
+            "gold_bar" | "goldbar" => "gold-bar",
             other => other,
         };
         AVATAR_SHAPES
@@ -4409,6 +4437,22 @@ mod tests {
         assert_eq!(
             AvatarShape::from_key("ghostish").unwrap(),
             AvatarShape::Ghostish
+        );
+        assert_eq!(
+            AvatarShape::from_key("money_bag").unwrap(),
+            AvatarShape::MoneyBag
+        );
+        assert_eq!(
+            AvatarShape::from_key("coin_stack").unwrap(),
+            AvatarShape::CoinStack
+        );
+        assert_eq!(
+            AvatarShape::from_key("creditcard").unwrap(),
+            AvatarShape::CreditCard
+        );
+        assert_eq!(
+            AvatarShape::from_key("goldbar").unwrap(),
+            AvatarShape::GoldBar
         );
         assert!(AvatarShape::from_key("banana").is_err());
     }
