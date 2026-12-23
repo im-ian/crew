@@ -86,13 +86,39 @@ fn load_mine() -> Vec<Template> {
     let Ok(text) = fs::read_to_string(path()) else {
         return Vec::new();
     };
-    let mut mine: Vec<Template> = serde_json::from_str(&text).unwrap_or_default();
+    let mut mine: Vec<Template> = parse_mine(&text).unwrap_or_default();
     // A hand-edited file cannot pass one off as Crew's.
     for t in &mut mine {
         t.builtin = false;
     }
     mine.retain(|t| !is_builtin_id(&t.id));
     mine
+}
+
+/// A shape this version does not know is left unset, so one such name does
+/// not drop the rest of `templates.json`. Saving a template still deserializes
+/// `Template` as the window sent it, and that path rejects the name.
+fn parse_mine(text: &str) -> Result<Vec<Template>, serde_json::Error> {
+    let mut value: serde_json::Value = serde_json::from_str(text)?;
+    if let Some(list) = value.as_array_mut() {
+        for template in list {
+            let Some(bots) = template.get_mut("bots").and_then(|v| v.as_array_mut()) else {
+                continue;
+            };
+            for bot in bots {
+                let Some(obj) = bot.as_object_mut() else {
+                    continue;
+                };
+                let unknown = obj.get("shape").is_some_and(|shape| {
+                    !shape.is_null() && serde_json::from_value::<AvatarShape>(shape.clone()).is_err()
+                });
+                if unknown {
+                    obj.insert("shape".into(), serde_json::Value::Null);
+                }
+            }
+        }
+    }
+    serde_json::from_value(value)
 }
 
 fn write_mine(mine: &[Template]) -> anyhow::Result<()> {
@@ -590,6 +616,42 @@ mod tests {
             worktree: true,
             builtin: false,
         }
+    }
+
+    #[test]
+    fn unknown_shape_does_not_drop_the_template() {
+        paths::testing::with_home("tpl-unknown-shape", || {
+            paths::ensure_home().unwrap();
+            fs::write(
+                path(),
+                r#"[{
+                  "id":"tpl-keep","name":"유지","memory":"규칙",
+                  "bots":[
+                    {"name":"아는","cli":"claude","shape":"star","role":"리뷰"},
+                    {"name":"모르는","cli":"grok","shape":"not-a-shape","role":"남음"}
+                  ]
+                }]"#,
+            )
+            .unwrap();
+            let mine: Vec<_> = list(false).into_iter().filter(|t| !t.builtin).collect();
+            assert_eq!(mine.len(), 1);
+            assert_eq!(mine[0].id, "tpl-keep");
+            assert_eq!(mine[0].memory, "규칙");
+            assert_eq!(mine[0].bots[0].shape, Some(AvatarShape::Star));
+            assert_eq!(mine[0].bots[0].role, "리뷰");
+            assert!(mine[0].bots[1].shape.is_none());
+            assert_eq!(mine[0].bots[1].role, "남음");
+            assert_eq!(mine[0].bots[1].name, "모르는");
+            let sent = serde_json::json!({
+                "id": "x",
+                "name": "n",
+                "bots": [{"name": "a", "cli": "claude", "shape": "not-a-shape"}]
+            });
+            assert!(serde_json::from_value::<Template>(sent).is_err());
+            fs::write(path(), r#"[{"id":"ok","name":"유지","bots":[]},{"id":"bad","bots":[]}]"#)
+                .unwrap();
+            assert!(list(false).iter().all(|t| t.builtin));
+        });
     }
 
     #[test]
