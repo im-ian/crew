@@ -7669,7 +7669,8 @@ async fn handle_client(
     stream: UnixStream,
     shutdown: tokio::sync::watch::Sender<bool>,
 ) -> anyhow::Result<()> {
-    let caller = crate::caller::identify(crate::sys::ipc::peer_pid(&stream));
+    let peer = crate::sys::ipc::peer_pid(&stream);
+    let caller = crate::caller::identify(peer);
     let (read, mut write) = stream.into_split();
     let mut lines = BufReader::new(read).lines();
     let mut rx = events().subscribe();
@@ -7689,9 +7690,19 @@ async fn handle_client(
                         continue;
                     }
                 };
+                // Only a refused stop is logged. The decision is already made;
+                // the note says where the parent chain stopped, for the next
+                // time a terminal is told it is not one.
+                let stopping = matches!(req, Request::Shutdown);
                 let req = match authorize(&caller, req) {
                     Ok(req) => req,
                     Err(message) => {
+                        if stopping {
+                            eprintln!(
+                                "[crew] stop refused ({caller:?}): {}",
+                                crate::caller::stop_chain_note(peer)
+                            );
+                        }
                         write_event(&mut write, &Event::Error { message }).await?;
                         continue;
                     }
