@@ -447,7 +447,7 @@ function ChatThreadView({
   const faceSpot = typingId ?? (askedRun ? "asked-" + rowKey(askedRun) : null);
   const faceId =
     selectedKind === "agent" && selected
-      ? threadFaceId(visible, selected, faceSpot)
+      ? threadFaceId(visible.filter((m) => !isRouteOnly(m)), selected, faceSpot)
       : null;
   // Another bot's lines in a row show its name once on a phone.
   const cont = useMemo(
@@ -1995,7 +1995,12 @@ function IncomingView({
       }
     }
   }
-  return (
+  // Where a question went is a line of the chat, like "대화했어요", not a part
+  // of the balloon it came with: it stands outside the row, on the chat's axis.
+  const routed = m.choice?.routed ? m.choice : null;
+  const line = routed ? <RoutedLine card={routed} agents={agents} /> : null;
+  if (routed && !dots.show && isRouteOnly(m)) return <div className="route-row" data-msg-id={m.id}>{line}</div>;
+  const row = (
     <div
       className={
         "row them incoming" +
@@ -2151,7 +2156,7 @@ function IncomingView({
           </div>
         ) : null}
         {queued ? <QueueWait /> : null}
-        {m.choice ? (
+        {m.choice && !routed ? (
           <ChoiceCard
             key={m.choice.id}
             card={m.choice}
@@ -2184,6 +2189,17 @@ function IncomingView({
       </div>
     </div>
   );
+  return (
+    <>
+      {row}
+      {line ? <div className="route-row">{line}</div> : null}
+    </>
+  );
+}
+
+/** A message that holds only where its question went: no balloon, so no face. */
+function isRouteOnly(m: ChatMessage): boolean {
+  return !!m.choice?.routed && !stripCrewMarkers(m.text || "").trim() && !m.secret && !m.approval && !m.queued;
 }
 
 /** What a balloon draws of its bot: not the preview or time that change while it works. */
