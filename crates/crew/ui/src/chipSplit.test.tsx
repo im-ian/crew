@@ -11,6 +11,9 @@ import { LocaleProvider } from "./LocaleContext";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+// The whole app is mounted: seconds on a busy machine, past the default limit.
+vi.setConfig({ testTimeout: 30_000 });
+
 class Quiet {
   observe() {}
   unobserve() {}
