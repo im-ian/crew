@@ -12540,11 +12540,21 @@ textarea.answer-long {
 }
 .select-sheet.is-choice > .dialog-head { flex-shrink: 0; }
 .select-lede {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
   flex-shrink: 0;
   margin: var(--space-6) 0 0;
   color: var(--muted);
   font-size: var(--text-sm);
   line-height: 1.4;
+}
+/* A finger's 44px around the 모두 선택 words, mostly downward: up would take
+   the close button's press. z-index keeps it over the search box. */
+@media (max-width: 640px) {
+  .select-lede .choice-all { position: relative; z-index: 1; }
+  .select-lede .choice-all::after { content: ""; position: absolute; inset: -3px -4px -19px; }
 }
 /* The label above a field keeps the gap a form's label keeps (.field-block). */
 .select-search-box {

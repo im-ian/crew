@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { allPicked, toggleAll } from "../choiceView";
 import { Check, X } from "../icons";
 import { koAnd } from "../koParticle";
 import { useLocale, useT } from "../LocaleContext";
@@ -41,6 +42,11 @@ type Props<T extends string> = {
   choice?: boolean;
   /** Clears every pick (choice, several): the sheet's 모두 지우기. */
   onClear?: () => void;
+  /**
+   * The lede's 모두 선택 (choice, several): every pick as it should now be, in
+   * the options' order. While searching it turns only the rows shown.
+   */
+  onPickMany?: (picked: T[]) => void;
   /** The card has its own field to type an answer in: an empty search says so. */
   typeable?: boolean;
 };
@@ -65,6 +71,7 @@ export function SelectSheet<T extends string>({
   picked = [],
   choice = false,
   onClear,
+  onPickMany,
   typeable = false,
 }: Props<T>) {
   const { locale, t } = useLocale();
@@ -84,6 +91,16 @@ export function SelectSheet<T extends string>({
   const count = multi ? picked.length : 0;
   // Korean takes the words with their particle: ‘스켈’과, ‘결제’와.
   const quoted = `‘${query.trim()}’` + (locale === "ko" ? koAnd(query.trim()) : "");
+
+  const found = shown.map((o) => ({ id: o.value as string, label: o.label }));
+  const allOn = allPicked(found, picked);
+  // One match is its own row's tap.
+  const offerAll = multi && !!onPickMany && shown.length > (needle ? 1 : 2);
+  function pickShown() {
+    const on = toggleAll(found, picked).length > 0;
+    const turned = new Set<string>(found.map((o) => o.id));
+    onPickMany?.(options.map((o) => o.value).filter((v) => (turned.has(v) ? on : picked.includes(v))));
+  }
 
   // ↑ and ↓ walk from the search field through the rows; Space or Enter on
   // a row is the button's own click.
@@ -126,9 +143,16 @@ export function SelectSheet<T extends string>({
       className={"select-sheet" + (choice ? " is-choice" : "")}
     >
       {choice ? (
-        <p className="select-lede">
-          {t(multi ? "select.ledeMulti" : "select.ledeOne", { count: options.length })}
-        </p>
+        <div className="select-lede">
+          <span>{t(multi ? "select.ledeMulti" : "select.ledeOne", { count: options.length })}</span>
+          {offerAll ? (
+            <button type="button" className="choice-all" onClick={pickShown}>
+              {needle
+                ? t(allOn ? "select.noneFound" : "select.allFound", { count: shown.length })
+                : t(allOn ? "thread.choiceNone" : "thread.choiceAll")}
+            </button>
+          ) : null}
+        </div>
       ) : null}
       {choice ? (
         <div className="select-search-box">
