@@ -116,6 +116,18 @@ export function heldWaiting(
   return out;
 }
 
+/** A time before this is from no working clock: the daemon's `FIRST_DAY`. */
+export const FIRST_DAY = 1_577_836_800_000;
+
+/**
+ * Whether the daemon left `m` in place when it removed the rows older than
+ * `cut`: what its `expired` does not take.
+ */
+export function outlives(m: ChatMessage, cut: number): boolean {
+  const sending = m.choice?.delivery === "held" || m.choice?.delivery === "queued";
+  return !cut || m.ts >= cut || m.ts < FIRST_DAY || !!m.queued || sending || waiting(m);
+}
+
 /** The window a page is on its own. */
 export function windowOf(page: MessagesPage): PageWindow {
   return { start: page.start, total: page.total, rev: page.rev, cut: page.cut };

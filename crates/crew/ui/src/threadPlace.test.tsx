@@ -172,9 +172,21 @@ describe("afterOlder", () => {
   });
 
   it("drops held rows the retention setting removed, but not what it keeps", () => {
+    const day = 1_800_000_000_000;
     const at = (id: string, ts: number, extra: Partial<ChatMessage> = {}) => ({ id, ts, ...extra }) as ChatMessage;
-    const held = [at("a", 1), at("ask", 2, { approval: "pending" }), at("b", 10), at("c", 20)];
-    expect(ids(afterOlder(held, [at("c", 20), at("d", 30)], 5))).toEqual(["ask", "b", "c", "d"]);
+    const card = (delivery: "held" | "queued" | "read") => ({ choice: { state: "answered", delivery } }) as Partial<ChatMessage>;
+    const held = [
+      at("a", day + 1),
+      at("no-time", 0),
+      at("ask", day + 2, { approval: "pending" }),
+      at("unsent", day + 2, { queued: true }),
+      at("held", day + 3, card("held")),
+      at("queued", day + 3, card("queued")),
+      at("read", day + 3, card("read")),
+      at("b", day + 10),
+      at("c", day + 20),
+    ];
+    expect(ids(afterOlder(held, [at("c", day + 20), at("d", day + 30)], day + 5))).toEqual(["no-time", "ask", "unsent", "held", "queued", "b", "c", "d"]);
   });
 
   it("takes the page alone when it does not start inside what is held", () => {

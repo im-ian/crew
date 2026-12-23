@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "./api";
-import { waiting } from "./messagePage";
+import { outlives } from "./messagePage";
 import { keepSame } from "./stableList";
 import { PAGE_ROWS } from "./useCrew";
 import type { ChatMessage } from "./types";
@@ -16,7 +16,7 @@ import { usePageHidden } from "./usePageHidden";
 export function afterOlder(held: ChatMessage[], page: ChatMessage[], cut = 0): ChatMessage[] {
   const at = page.length ? held.findIndex((m) => m.id === page[0].id) : -1;
   if (at <= 0) return page;
-  const older = held.slice(0, at).filter((m) => !cut || m.ts >= cut || m.queued || waiting(m));
+  const older = held.slice(0, at).filter((m) => outlives(m, cut));
   return [...older, ...page];
 }
 
