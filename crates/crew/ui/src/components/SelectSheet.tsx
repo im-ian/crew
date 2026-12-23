@@ -4,7 +4,7 @@ import { Check, X } from "../icons";
 import { koAnd } from "../koParticle";
 import { useLocale, useT } from "../LocaleContext";
 import { useMobile } from "../mobile";
-import { pictureLayout, useKeyboardUp, useRoomy, useStripRoom } from "../selectPictures";
+import { pictureLayout, stripSize, useKeyboardUp, useRoomy, useStripRoom } from "../selectPictures";
 import { BottomSheet } from "./BottomSheet";
 import { SheetPictures, type SheetPicturesOf } from "./ChoiceMedia";
 
@@ -102,8 +102,9 @@ export function SelectSheet<T extends string>({
   const roomy = useRoomy();
   const keyboard = useKeyboardUp();
   const layout = choice && pictures?.images.length ? pictureLayout(pictures.images, phone, roomy) : null;
-  const compact = layout === "strip" && phone && keyboard;
-  const stripRoom = useStripRoom(open && compact, listRef, `${needle}:${shown.length}`);
+  const strip = layout === "strip";
+  const room = useStripRoom(open && strip, listRef, `${needle}:${shown.length}`);
+  const size = strip ? stripSize(room, phone && keyboard) : "full";
   // Korean takes the words with their particle: ‘스켈’과, ‘결제’와.
   const quoted = `‘${query.trim()}’` + (locale === "ko" ? koAnd(query.trim()) : "");
 
@@ -150,120 +151,14 @@ export function SelectSheet<T extends string>({
     />
   ) : null;
 
-  const rest = (
-    <>
-        {choice ? (
-          <div className="select-lede">
-            <span>{t(multi ? "select.ledeMulti" : "select.ledeOne", { count: options.length })}</span>
-            {offerAll ? (
-              <button type="button" className="choice-all" onClick={pickShown}>
-                {needle
-                  ? t(allOn ? "select.noneFound" : "select.allFound", { count: shown.length })
-                  : t(allOn ? "thread.choiceNone" : "thread.choiceAll")}
-              </button>
-            ) : null}
-          </div>
-        ) : null}
-        {layout && layout !== "side" && pictures ? (
-          <SheetPictures {...pictures} layout={layout} compact={compact} hidden={!stripRoom} />
-        ) : null}
-        {choice ? (
-          <div className="select-search-box">
-            {field}
-            {query ? (
-              <button
-                type="button"
-                className="select-search-clear"
-                aria-label={t("select.clearSearch")}
-                title={t("select.clearSearch")}
-                onClick={clearSearch}
-              >
-                <X size={12} />
-              </button>
-            ) : null}
-          </div>
-        ) : (
-          field
-        )}
-        {choice && needle && shown.length ? (
-          <p className="select-matches" aria-live="polite">
-            {t("select.matches", { query: quoted, count: shown.length })}
-          </p>
-        ) : null}
-        <div
-          ref={listRef}
-          className="select-list"
-          role="listbox"
-          aria-label={title}
-          aria-multiselectable={multi || undefined}
-          onKeyDown={(e) => walk(e, e.target as HTMLElement)}
-        >
-          {shown.map((o) => {
-            const on = multi ? picked.includes(o.value) : o.value === value;
-            return (
-              <button
-                key={o.value || "default"}
-                type="button"
-                role="option"
-                aria-selected={on}
-                className={"select-row" + (on ? " on" : "")}
-                onClick={() => {
-                  onChange(o.value);
-                  if (!multi) onClose();
-                }}
-              >
-                {choice ? (
-                  <ChoiceRow option={o} on={on} multi={multi} needle={needle} />
-                ) : (
-                  <>
-                    <span className="select-row-check" aria-hidden="true">
-                      {on ? <Check size={16} /> : null}
-                    </span>
-                    <span className="select-row-label">{o.label}</span>
-                    {o.hint ? <span className="select-row-hint">{o.hint}</span> : null}
-                  </>
-                )}
-              </button>
-            );
-          })}
-          {shown.length === 0 && choice ? (
-            <div className="select-empty is-choice">
-              <p className="select-empty-title">
-                {t("select.noMatch", { query: quoted })}
-              </p>
-              <p className="select-empty-hint">{t(typeable ? "select.noMatchTyped" : "select.noMatchWords")}</p>
-              <button type="button" className="ghost sm" onClick={clearSearch}>
-                {t("select.clearSearch")}
-              </button>
-            </div>
-          ) : shown.length === 0 ? (
-            <p className="select-empty">{t("select.none")}</p>
-          ) : null}
-        </div>
-        {multi && choice ? (
-          <div className="actions select-foot">
-            <button type="button" className="ghost" disabled={!count} onClick={onClear}>
-              {t("select.clearAll")}
-            </button>
-            <button type="button" className="primary wide" onClick={onClose}>
-              {count ? t("select.pickedDone", { count }) : t("select.closeNone")}
-            </button>
-          </div>
-        ) : multi ? (
-          <div className="actions">
-            <button type="button" className="primary" onClick={onClose}>
-              {t("select.done")}
-            </button>
-          </div>
-        ) : null}
-    </>
-  );
-
   return (
     <BottomSheet
       open={open}
       title={title}
       onClose={onClose}
+      // While its big view is up the sheet is out of sight, and an Escape in
+      // the chat bar under that view is not for it.
+      escape={!(layout && pictures?.viewing)}
       className={
         "select-sheet" +
         (choice ? " is-choice" : "") +
@@ -272,14 +167,112 @@ export function SelectSheet<T extends string>({
         (layout && pictures?.viewing ? " is-behind" : "")
       }
     >
-      {layout === "side" && pictures ? (
-        <div className="select-split">
-          <SheetPictures {...pictures} layout="side" />
-          <div className="select-col">{rest}</div>
+      {choice ? (
+        <div className="select-lede">
+          <span>{t(multi ? "select.ledeMulti" : "select.ledeOne", { count: options.length })}</span>
+          {offerAll ? (
+            <button type="button" className="choice-all" onClick={pickShown}>
+              {needle
+                ? t(allOn ? "select.noneFound" : "select.allFound", { count: shown.length })
+                : t(allOn ? "thread.choiceNone" : "thread.choiceAll")}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {/* One place in every layout, so a window that crosses 960px keeps the
+          search and the list as they were; the side layout places it by CSS. */}
+      {layout && pictures ? (
+        <SheetPictures {...pictures} layout={layout} compact={size === "compact"} hidden={size === "hidden"} />
+      ) : null}
+      {choice ? (
+        <div className="select-search-box">
+          {field}
+          {query ? (
+            <button
+              type="button"
+              className="select-search-clear"
+              aria-label={t("select.clearSearch")}
+              title={t("select.clearSearch")}
+              onClick={clearSearch}
+            >
+              <X size={12} />
+            </button>
+          ) : null}
         </div>
       ) : (
-        rest
+        field
       )}
+      {choice && needle && shown.length ? (
+        <p className="select-matches" aria-live="polite">
+          {t("select.matches", { query: quoted, count: shown.length })}
+        </p>
+      ) : null}
+      <div
+        ref={listRef}
+        className="select-list"
+        role="listbox"
+        aria-label={title}
+        aria-multiselectable={multi || undefined}
+        onKeyDown={(e) => walk(e, e.target as HTMLElement)}
+      >
+        {shown.map((o) => {
+          const on = multi ? picked.includes(o.value) : o.value === value;
+          return (
+            <button
+              key={o.value || "default"}
+              type="button"
+              role="option"
+              aria-selected={on}
+              className={"select-row" + (on ? " on" : "")}
+              onClick={() => {
+                onChange(o.value);
+                if (!multi) onClose();
+              }}
+            >
+              {choice ? (
+                <ChoiceRow option={o} on={on} multi={multi} needle={needle} />
+              ) : (
+                <>
+                  <span className="select-row-check" aria-hidden="true">
+                    {on ? <Check size={16} /> : null}
+                  </span>
+                  <span className="select-row-label">{o.label}</span>
+                  {o.hint ? <span className="select-row-hint">{o.hint}</span> : null}
+                </>
+              )}
+            </button>
+          );
+        })}
+        {shown.length === 0 && choice ? (
+          <div className="select-empty is-choice">
+            <p className="select-empty-title">
+              {t("select.noMatch", { query: quoted })}
+            </p>
+            <p className="select-empty-hint">{t(typeable ? "select.noMatchTyped" : "select.noMatchWords")}</p>
+            <button type="button" className="ghost sm" onClick={clearSearch}>
+              {t("select.clearSearch")}
+            </button>
+          </div>
+        ) : shown.length === 0 ? (
+          <p className="select-empty">{t("select.none")}</p>
+        ) : null}
+      </div>
+      {multi && choice ? (
+        <div className="actions select-foot">
+          <button type="button" className="ghost" disabled={!count} onClick={onClear}>
+            {t("select.clearAll")}
+          </button>
+          <button type="button" className="primary wide" onClick={onClose}>
+            {count ? t("select.pickedDone", { count }) : t("select.closeNone")}
+          </button>
+        </div>
+      ) : multi ? (
+        <div className="actions">
+          <button type="button" className="primary" onClick={onClose}>
+            {t("select.done")}
+          </button>
+        </div>
+      ) : null}
     </BottomSheet>
   );
 }
