@@ -118,6 +118,22 @@ it("keeps one line in the thread for the subagents, apart from the teammates, an
   expect(host.querySelector(".sub-run .sub-time.is-x, .sub-run .sub-item.is-failed .sub-time")?.textContent).toContain("실패");
 });
 
+it("does not say the work was split when only one subagent did it", async () => {
+  mount();
+  const agent = bot({ status: "idle" });
+  const messages: ChatMessage[] = [
+    { id: "u", role: "user", from: "user", text: "해 줘", ts: 900 } as ChatMessage,
+    row("a1", "to:sub:t1:Explore", "sent", { sub: sub({ report: "찾았어요." }) }),
+  ];
+  await act(async () =>
+    root.render(<ChatThread messages={messages} agents={[agent]} selected="me" selectedKind="agent" currentAgent={agent} stick={false} onStick={() => {}} />),
+  );
+  const line = host.querySelector<HTMLButtonElement>(".sub-run-head")!;
+  expect(line.textContent).toBe("하위 에이전트에게 작업을 맡겼어요");
+  expect(line.getAttribute("aria-label")).toBe("하위 에이전트에게 작업을 맡겼어요");
+  expect(translate("en", "sub.handedToOne")).toBe("Handed work to a subagent");
+});
+
 it("still says a subagent is running only while the bot lists it, so a restart does not leave a spinner", async () => {
   mount();
   const agent = bot({ status: "idle" });
