@@ -5224,7 +5224,10 @@ button.choice-option:active:not(:disabled) .choice-badge {
   overflow-x: auto;
   overscroll-behavior-x: contain;
   scroll-snap-type: x mandatory;
-  scroll-padding-left: var(--cmp-key, 0px);
+  /* The name column, then an 8px gap on each side of it. Padding by the
+     name alone snapped 16px in, so the first card's left edge sat under
+     the cover beside the names. */
+  scroll-padding-left: calc(var(--cmp-key, 0px) + 2 * var(--space-8));
 }
 .choice-cmp {
   width: 100%;
