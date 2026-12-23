@@ -208,7 +208,7 @@ describe("SelectSheet for a question card", () => {
 
   it("always has the search, even for three rows, under one line on what may be picked", () => {
     sheet();
-    expect(document.querySelector(".select-lede")?.textContent).toBe("여러 개 고를 수 있어요 · 선택지 3개");
+    expect(document.querySelector(".select-lede")?.textContent).toBe("여러 개 선택 가능 · 선택지 3개");
     expect(document.querySelector("input.select-search")).not.toBeNull();
     // The search sits outside the list, so it stays on top while the rows scroll.
     expect(document.querySelector(".select-list input")).toBeNull();

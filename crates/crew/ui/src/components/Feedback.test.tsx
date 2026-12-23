@@ -179,7 +179,7 @@ describe("feedback on a bot's reply", () => {
     expect(rateCalls[2]?.[2]).toBeNull();
     expect(document.querySelector(".rate-mark")).toBeNull();
     const toast = document.querySelector(".rate-toast");
-    expect(toast?.textContent).toContain("피드백을 거뒀어요");
+    expect(toast?.textContent).toContain("피드백을 취소했어요");
     await click(toast?.querySelector("button"));
     await flush();
     expect(rateCalls[3]?.[2]).toBe(false);

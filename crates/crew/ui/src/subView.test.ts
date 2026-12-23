@@ -84,6 +84,6 @@ describe("the time on a line", () => {
     expect(subTimeLabel(sub({ state: "running", since: 0, until: null }), 2 * 60_000, t)).toBe("2분째");
     expect(subTimeLabel(sub({ state: "done" }), 0, t)).toBe("12초");
     expect(subTimeLabel(sub({ state: "failed", until: 42_000 }), 0, t)).toBe("실패 · 41초");
-    expect(subTimeLabel(sub({ state: "stopped" }), 0, t)).toBe("중단 · 12초");
+    expect(subTimeLabel(sub({ state: "stopped" }), 0, t)).toBe("멈춤 · 12초");
   });
 });

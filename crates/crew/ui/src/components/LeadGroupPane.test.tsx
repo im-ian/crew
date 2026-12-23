@@ -82,7 +82,7 @@ describe("LeadGroupPane rows", () => {
     for (const [name, tone, word] of [
       ["대기 봇", "idle", "대기"],
       ["작업 봇", "working", "작업 중"],
-      ["확인 봇", "blocked", "확인 필요"],
+      ["확인 봇", "blocked", "답변 대기"],
     ]) {
       const dot = rowOf(name).querySelector<HTMLElement>(".head-status")!;
       expect(dot.className, name).toBe(`head-status is-${tone} is-dot`);

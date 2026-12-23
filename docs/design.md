@@ -117,7 +117,7 @@ import { SettingRow, SettingSwitch, SettingsGroup } from "./Field";
 | `--field`, `--input-bg`, `--input-line` | 입력칸 바탕·테두리 |
 | `--track`, `--track-on`, `--track-on-ink`, `--track-on-shadow` | 세그먼트 바탕, 고른 칸 |
 | `--working` | 파랑: 작업 중, 켜진 스위치, 할 일 하나(`.primary` 설정 버튼) |
-| `--idle`, `--blocked`, `--exited`, `--lead` | 초록 대기, 빨강 확인 필요·오류, 회색 꺼짐, 노랑 대표 ★ |
+| `--idle`, `--blocked`, `--exited`, `--lead` | 초록 대기, 빨강 답변 대기·오류, 회색 꺼짐, 노랑 대표 ★ |
 | `--danger-line` | 지우기 버튼 테두리 |
 | `--link` | 링크 |
 
@@ -169,7 +169,7 @@ import { SettingRow, SettingSwitch, SettingsGroup } from "./Field";
 - 설명은 한두 문장으로, 켜면 무엇이 되는지를 써요.
 - 문구는 `locales.ts`의 한글(`KO`)·영어(`EN`)에 같이 넣어요. 화면에 글자를 바로 쓰지 않아요.
 - 짧은 상태는 글자 대신 점이나 아이콘으로 보이고, 문장은 `title`·`aria-label`에 둬요(헤더·봇 목록의 `StatusMark`).
-  - 단, 봇 목록의 줄은 사용자가 바로 움직여야 하는 두 상태를 낱말로 보여요: 미리보기 앞의 '답 기다림'(노랑, `--wait-ink`)과 '멈춤'(회색). 서브 봇의 '서브'도 같은 자리·같은 모양(`.rail-word`)이에요. 접힌 그룹 머리는 '답 기다림 N'과 '● N 작업 중'만 말해요.
+  - 단, 봇 목록의 줄은 사용자가 바로 움직여야 하는 두 상태를 낱말로 보여요: 미리보기 앞의 '답변 대기'(노랑, `--wait-ink`)과 '멈춤'(회색). 서브 봇의 '서브'도 같은 자리·같은 모양(`.rail-word`)이에요. 접힌 그룹 머리는 '답 기다림 N'과 '● N 작업 중'만 말해요.
 - 삭제처럼 되돌릴 수 없는 동작은 `ConfirmDialog`로 확인하고, 두 번 누르기 확인은 쓰지 않아요.
 
 ## 새 화면을 만들 때
