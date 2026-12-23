@@ -105,7 +105,7 @@ import {
   VIRTUAL_THRESHOLD,
 } from "../virtualThread";
 import { unreadDividerId } from "../readCursors";
-import { cardKey } from "../choiceKeys";
+import { CARD_LAYER, cardKey, stepFocus } from "../choiceKeys";
 import { foldLine, plainAnswer } from "../foldSummary";
 import { followsFrom, mayGrow, pathOf, shownQuestions } from "../choicePath";
 import { isSnoozed, snoozeWords } from "../snooze";
@@ -2914,6 +2914,8 @@ function QuestionCard({
   // A two-finger swipe on a trackpad turns one step per gesture. Fingers
   // moving left bring the next one, as it comes in from the right.
   function onStackWheel(e: ReactWheelEvent) {
+    // A sheet or a picker opened from the card: its swipe is its own.
+    if (!e.currentTarget.contains(e.target as Node)) return;
     if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
     const s = swipe.current;
     if (Date.now() < s.until) return;
@@ -2963,13 +2965,48 @@ function QuestionCard({
   // A text box on the card has the keys: its letters type, so the hint goes.
   const [typing, setTyping] = useState(false);
   const typingProps = {
-    onFocusCapture: (e: { target: EventTarget }) => setTyping(isTypingTarget(e.target)),
+    onFocusCapture: (e: { target: EventTarget }) =>
+      setTyping(!!cardRef.current?.contains(e.target as Node) && isTypingTarget(e.target)),
     onBlurCapture: () => setTyping(false),
   };
+  /** A sheet or a picker opened from this card is up. */
+  const layerOpen = () => !!cardRef.current?.querySelector("[aria-haspopup][aria-expanded='true']");
+  function stepInto(back: boolean) {
+    const layers = document.querySelectorAll<HTMLElement>(CARD_LAYER);
+    const top = layers[layers.length - 1];
+    return !!top && stepFocus(top, null, back);
+  }
+  // A click on a row there leaves WebKit's focus on the page itself, whose
+  // keys do not come to the card: Tab goes in from there too.
+  const takesKeys = open && !!onAnswer && !handed;
+  useEffect(() => {
+    if (!takesKeys) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Tab" || e.target !== document.body || e.defaultPrevented) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || !layerOpen()) return;
+      if (stepInto(e.shiftKey)) e.preventDefault();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [takesKeys]);
   function onCardKey(e: ReactKeyboardEvent<HTMLDivElement>) {
-    if (!open || !onAnswer || handed || e.defaultPrevented || e.nativeEvent.isComposing) return;
+    if (!takesKeys || e.defaultPrevented || e.nativeEvent.isComposing) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const target = e.target as HTMLElement;
+    // A sheet, a picker or a big picture opened from the card is drawn on the
+    // page's body, but React still hands its keys on to here. They are not the
+    // card's; Tab goes on inside the sheet or the picker.
+    if (!cardRef.current?.contains(target)) {
+      const layer = target.closest<HTMLElement>(CARD_LAYER);
+      if (layer && e.key === "Tab" && stepFocus(layer, target, e.shiftKey)) e.preventDefault();
+      return;
+    }
+    // One is open and the focus stayed on the card, as after a click on a
+    // button in WebKit: the card behind takes no keys, and Tab goes in.
+    if (layerOpen()) {
+      if (e.key === "Tab" && stepInto(e.shiftKey)) e.preventDefault();
+      return;
+    }
     if (isTypingTarget(target)) {
       // Out of the box, back to the card; the next Esc leaves the card.
       if (e.key === "Escape") {
@@ -4301,19 +4338,28 @@ function QuestionCard({
           {path.map((qi) => {
             const q = questions[qi];
             const ok = done(qi);
+            const gaps = missing(qi);
             // Left empty where it may be, it reads as the bot will get it.
-            const leftEmpty = !ok && !missing(qi).length;
+            const leftEmpty = !ok && !gaps.length;
+            // Answered in part: what is still to come is named after it.
+            const unfilled = gaps.map((need) =>
+              need === "pick"
+                ? t("thread.choiceUnanswered")
+                : `${q.fields![need].label}: ${t("thread.choiceUnanswered")}`,
+            );
             return (
               <button
                 type="button"
                 key={q.question + qi}
-                className={"choice-sum-row" + (ok || leftEmpty ? "" : " is-missing")}
+                className={"choice-sum-row" + (gaps.length ? " is-missing" : "")}
                 onClick={() => go(qi)}
               >
                 <span className="choice-sum-q">{(q.header || q.question || "").trim()}</span>
                 <span className="choice-sum-a">
                   {ok
-                    ? mentionText(answerSummary(q, picks[qi], values[qi], chosenOthers[qi]), agents, labelGroups)
+                    ? [mentionText(answerSummary(q, picks[qi], values[qi], chosenOthers[qi]), agents, labelGroups), ...unfilled]
+                        .filter(Boolean)
+                        .join(", ")
                     : leftEmpty
                       ? t("thread.choiceLeftEmpty")
                       : t("thread.choiceUnanswered")}
@@ -4366,7 +4412,8 @@ function QuestionCard({
               </button>
               <div className="choice-dots">
                 {/* One dot a question. The review page has none of its own: there
-                    every dot is filled, as all the questions are behind. */}
+                    every dot is filled, as all the questions are behind. One with
+                    something required still empty is not. */}
                 {path.map((i, k) => (
                   <button
                     key={i}
@@ -4374,7 +4421,7 @@ function QuestionCard({
                     className={
                       "choice-dot" +
                       (i === step ? " is-here" : "") +
-                      (onSummary || done(i) ? " is-done" : "") +
+                      ((onSummary || done(i)) && !missing(i).length ? " is-done" : "") +
                       (needs(i).length ? " is-bad" : "") +
                       (fresh.includes(i) ? " is-new" : "")
                     }

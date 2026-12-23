@@ -49,3 +49,27 @@ export function cardKey(
   }
   return null;
 }
+
+/** A sheet or a picker opened from a card, drawn on the page's body. */
+export const CARD_LAYER = ".modal.open .bottom-sheet, .picker-layer";
+
+const FOCUSABLE = "a[href], button, input, select, textarea, [tabindex], [contenteditable='true']";
+
+/**
+ * Tab inside `layer`: the focus goes from `from` (null: from outside) to the
+ * next control that takes it, round from the last to the first. Done by hand
+ * because the Mac app's WebKit passes over buttons with Tab, and so would
+ * never get to a sheet's 완료. True when something took the focus.
+ */
+export function stepFocus(layer: HTMLElement, from: HTMLElement | null, back: boolean): boolean {
+  const stops = [...layer.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.tabIndex >= 0);
+  const at = from ? stops.indexOf(from) : -1;
+  const first = at < 0 && back ? stops.length : at;
+  for (let n = 1; n <= stops.length; n++) {
+    const el = stops[(first + (back ? -n : n) + stops.length * 2) % stops.length];
+    // One that is hidden or off does not take it: on to the next.
+    el.focus();
+    if (document.activeElement === el) return true;
+  }
+  return false;
+}

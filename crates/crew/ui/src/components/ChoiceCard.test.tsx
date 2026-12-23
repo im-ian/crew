@@ -369,6 +369,164 @@ describe("question card keys", () => {
     press("Slash", "/");
     expect(document.activeElement?.classList.contains("choice-other-input")).toBe(true);
   });
+
+  // The sheet, its big picture and the pickers are drawn on the page's body,
+  // but React hands their keys on to the card that opened them.
+  describe("with a window of its own open", () => {
+    const many = () =>
+      own(
+        pending([
+          {
+            question: "어떤 모양을 넣을까요?",
+            multi: true,
+            options: Array.from({ length: 8 }, (_, i) => ({ id: `o${i}`, label: `모양 ${i}` })),
+            images: [{ path: "/h/1.png", w: 600, h: 800 }],
+          },
+          { question: "언제?", options: [{ id: "t", label: "오늘" }, { id: "m", label: "내일" }] },
+        ]),
+      );
+    const page = (sel: string) => document.querySelector<HTMLElement>(sel);
+    const title = () => front().querySelector(".choice-title")?.textContent;
+    const picked = () => front().querySelectorAll(".answer-chip").length;
+    /** The key at `at`, and whether the browser still gets to act on it. */
+    function key(at: Element, code: string, k: string) {
+      const e = new KeyboardEvent("keydown", { code, key: k, bubbles: true, cancelable: true });
+      act(() => {
+        at.dispatchEvent(e);
+      });
+      return !e.defaultPrevented;
+    }
+    function openSheet(card = many()) {
+      mount(<ChoiceCard card={card} agents={[]} asker={null} onAnswer={vi.fn()} />);
+      click(".choice-q:not(.is-away) .select-trigger");
+      expect(page(".select-sheet")).not.toBeNull();
+    }
+
+    it("leaves letters, numbers and / to the choice sheet", () => {
+      openSheet();
+      for (const sel of [".select-row", ".select-lede .choice-all", ".select-foot .primary"]) {
+        const at = page(sel)!;
+        act(() => at.focus());
+        for (const [code, k] of [["Digit2", "2"], ["KeyB", "b"], ["Slash", "/"]]) {
+          expect([sel, k, key(at, code, k)]).toEqual([sel, k, true]);
+          expect(document.activeElement).toBe(at);
+          expect([title(), picked()]).toEqual(["어떤 모양을 넣을까요?", 0]);
+        }
+      }
+      expect(page(".select-sheet")).not.toBeNull();
+    });
+
+    it.each([1, 2])("leaves them to a picture opened big from the sheet, on a card of %i", (count) => {
+      const card = many();
+      openSheet({ ...card, questions: card.questions.slice(0, count) });
+      act(() => page(".sheet-pictures button.choice-media")!.click());
+      const close = page(".img-preview button")!;
+      act(() => close.focus());
+      for (const [code, k] of [["Digit2", "2"], ["KeyB", "b"], ["Slash", "/"], ["Tab", "Tab"]]) {
+        key(close, code, k);
+        expect([title(), picked()]).toEqual(["어떤 모양을 넣을까요?", 0]);
+      }
+    });
+
+    it("leaves them to a picture opened big from a card of one question", () => {
+      const onAnswer = vi.fn();
+      const q = { question: "어느 쪽?", multi: true, options: [{ id: "a", label: "왼쪽" }, { id: "b", label: "오른쪽" }], images: [{ path: "/h/1.png" }] };
+      mount(<ChoiceCard card={own(pending([q]))} agents={[]} asker={null} onAnswer={onAnswer} />);
+      click("button.choice-media");
+      const close = page(".img-preview button")!;
+      key(close, "Digit2", "2");
+      expect(host!.querySelectorAll(".choice-option.is-on")).toHaveLength(0);
+    });
+
+    it("leaves them to a day picker", () => {
+      const q = {
+        question: "언제 배포할까요?",
+        options: [{ id: "a", label: "정한 날" }, { id: "b", label: "나중에" }],
+        multi: true,
+        fields: [{ id: "d", label: "날짜", kind: "date" as const, value: "" }],
+      };
+      mount(<ChoiceCard card={own(pending([q, two0.questions[1]]))} agents={[]} asker={null} onAnswer={vi.fn()} />);
+      click(".choice-q:not(.is-away) .answer-trigger");
+      const day = page(".picker-layer button:not(:disabled)")!;
+      act(() => day.focus());
+      for (const [code, k] of [["Digit2", "2"], ["KeyB", "b"], ["Slash", "/"]]) {
+        expect([k, key(day, code, k)]).toEqual([k, true]);
+        expect(document.activeElement).toBe(day);
+        expect(title()).toMatch(/^언제 배포할까요\?/);
+        expect(on()).toEqual([]);
+      }
+      key(day, "Tab", "Tab");
+      expect(title()).toMatch(/^언제 배포할까요\?/);
+      expect(page(".picker-layer")!.contains(document.activeElement)).toBe(true);
+    });
+
+    it("walks the sheet with Tab to its done button and round, and back with Shift", () => {
+      openSheet();
+      const rows = [...document.querySelectorAll<HTMLElement>(".select-row")];
+      const done = page(".select-foot .primary")!;
+      act(() => rows[6].focus());
+      const tab = (shiftKey = false) => {
+        press("Tab", "Tab", document.activeElement, shiftKey);
+        return document.activeElement;
+      };
+      expect(tab()).toBe(rows[7]);
+      // 모두 지우기 is off with nothing picked, and is passed over.
+      expect(tab()).toBe(done);
+      expect(page(".select-sheet")!.contains(tab())).toBe(true);
+      expect(tab(true)).toBe(done);
+      expect(tab(true)).toBe(rows[7]);
+      expect([title(), picked()]).toEqual(["어떤 모양을 넣을까요?", 0]);
+    });
+
+    // A click on a button in the Mac app leaves the focus on the card itself.
+    it("keeps the card still when the focus stayed on it, and Tab goes into the sheet", () => {
+      openSheet();
+      const card = host!.querySelector<HTMLElement>(".choice-card")!;
+      act(() => card.focus());
+      for (const [code, k] of [["Digit2", "2"], ["KeyB", "b"], ["Slash", "/"]]) {
+        key(card, code, k);
+        expect([title(), picked()]).toEqual(["어떤 모양을 넣을까요?", 0]);
+        expect(document.activeElement).toBe(card);
+      }
+      key(card, "Tab", "Tab");
+      expect(title()).toBe("어떤 모양을 넣을까요?");
+      expect(page(".select-sheet")!.contains(document.activeElement)).toBe(true);
+    });
+
+    // And a click on a row there leaves it on the page.
+    it("goes into the sheet with Tab from the page itself, and only while it is open", () => {
+      openSheet();
+      act(() => (document.activeElement as HTMLElement | null)?.blur());
+      expect(key(document.body, "Tab", "Tab")).toBe(false);
+      expect(page(".select-sheet")!.contains(document.activeElement)).toBe(true);
+      act(() => page(".select-foot .primary")!.click());
+      expect(key(document.body, "Tab", "Tab")).toBe(true);
+    });
+
+    it("gives the keys back to the card once the sheet shuts", () => {
+      openSheet();
+      act(() => page(".select-foot .primary")!.click());
+      expect(page(".select-sheet")).toBeNull();
+      press("Digit2", "2");
+      expect(picked()).toBe(1);
+      press("Tab", "Tab");
+      expect(title()).toBe("언제?");
+    });
+
+    it("does not turn the card for a sideways swipe over the sheet", () => {
+      openSheet();
+      act(() => {
+        page(".select-list")!.dispatchEvent(new WheelEvent("wheel", { deltaX: 400, bubbles: true, cancelable: true }));
+      });
+      expect(title()).toBe("어떤 모양을 넣을까요?");
+    });
+
+    it("keeps its key hints while the sheet's search has the focus", () => {
+      openSheet();
+      act(() => page(".select-search")!.focus());
+      expect(host!.querySelector(".choice-card")!.classList.contains("is-typing")).toBe(false);
+    });
+  });
 });
 
 describe("a typed answer beside the options", () => {
@@ -670,6 +828,36 @@ describe("a question card's required answers", () => {
     expect(marked[0].classList.contains("is-shake")).toBe(true);
     expect(document.activeElement).toBe(marked[0].querySelector(".choice-input"));
     expect(host!.querySelector(".choice-left")?.classList.contains("is-bad")).toBe(true);
+  });
+
+  it("reads a question with one of its two fields filled as not done, on the review page too", () => {
+    const card = (id: string): ChoiceCardData => ({
+      id,
+      state: "pending",
+      questions: [
+        { question: "어느 쪽?", options: [{ id: "a", label: "왼쪽" }, { id: "b", label: "오른쪽" }] },
+        { ...form(id).questions[0], fields: form(id).questions[0].fields!.map((f, i) => (i === 0 ? { ...f, value: "main" } : f)) },
+      ],
+    });
+    mount(<ChoiceCard card={card("req-half")} agents={[]} asker={null} onAnswer={vi.fn()} />);
+    act(() => host!.querySelector<HTMLElement>(".choice-option")!.click());
+    const dots = () => [...host!.querySelectorAll(".choice-dot")].map((d) => d.classList.contains("is-done"));
+    expect(dots()).toEqual([true, false]);
+    click(".choice-step.is-next");
+    expect(host!.querySelector(".choice-left")?.textContent).toBe("1개의 질문이 남았어요");
+    expect(dots()).toEqual([true, false]);
+    const rows = [...host!.querySelectorAll(".choice-sum-row")];
+    expect(rows.map((r) => r.classList.contains("is-missing"))).toEqual([false, true]);
+    // What is there still reads, with what is not.
+    expect(rows[1].querySelector(".choice-sum-a")?.textContent).toContain("브랜치: main");
+    expect(rows[1].querySelector(".choice-sum-a")?.textContent).toContain("배포 시각");
+    const box = host!.querySelectorAll<HTMLElement>(".choice-field .choice-input")[1];
+    act(() => {
+      box.textContent = "15시";
+      box.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    });
+    expect(dots()).toEqual([true, true]);
+    expect(host!.querySelector(".choice-sum-row.is-missing, .choice-left")).toBeNull();
   });
 
   it("sends an empty required field when the user goes on", () => {
