@@ -5212,9 +5212,11 @@ button.choice-option:active:not(:disabled) .choice-badge {
   color: var(--blocked);
   font-weight: calc(700 + var(--weight-shift, 0));
 }
-/* Options side by side: a column each, a row per thing they are compared
-   by. The row names stay at the left; the columns scroll under them and
-   stop one column at a time. A pick tints its whole column. */
+/* Options side by side: one card each, a row per thing they are compared
+   by. The row names stay at the left; the cards scroll under them and stop
+   one card at a time. A pick rings the whole card, the same colours as an
+   option row. Hover uses that row's mix too: --hover sits one step off
+   --elevated, so a flat hover wash did not show on a dark card. */
 .choice-compare {
   padding: 0 var(--space-12) var(--space-10);
 }
@@ -5223,48 +5225,86 @@ button.choice-option:active:not(:disabled) .choice-badge {
   overscroll-behavior-x: contain;
   scroll-snap-type: x mandatory;
   scroll-padding-left: var(--cmp-key, 0px);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
 }
 .choice-cmp {
   width: 100%;
   border-collapse: separate;
-  border-spacing: 0;
+  border-spacing: var(--space-8) 0;
   font-size: var(--text-md);
 }
 .choice-cmp th,
 .choice-cmp td {
   padding: var(--space-8) var(--space-10);
-  border-bottom: 1px solid var(--line);
+  border: 0;
   text-align: left;
   vertical-align: middle;
-}
-.choice-cmp tbody tr:last-child th,
-.choice-cmp tbody tr:last-child td {
-  border-bottom: 0;
 }
 .choice-cmp-key {
   position: sticky;
   left: 0;
-  z-index: 1;
+  z-index: 2;
   width: 1%;
-  border-right: 1px solid var(--line);
+  padding-left: 0;
+  padding-right: var(--space-4);
   background: var(--elevated);
+  /* Covers the gap a scrolling card would show through beside the names. */
+  box-shadow: calc(-1 * var(--space-8)) 0 0 var(--elevated);
   color: var(--muted);
   font-size: var(--text-sm);
   font-weight: calc(500 + var(--weight-shift, 0));
   white-space: nowrap;
 }
+.choice-cmp-key::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 100%;
+  width: var(--space-8);
+  background: var(--elevated);
+}
 .choice-cmp-col,
 .choice-cmp-cell {
+  --ring: transparent;
   min-width: 118px;
   scroll-snap-align: start;
   cursor: pointer;
+  background: color-mix(in srgb, var(--ink) var(--option-mix, 6%), var(--elevated));
   transition: background-color var(--dur) var(--ease);
+}
+/* Beats `.choice-cmp th, td { border: 0 }`. A style of none would also
+   zero the used width, so the ring never painted. */
+.choice-cmp th.choice-cmp-col,
+.choice-cmp td.choice-cmp-cell {
+  border-style: solid;
+  border-color: var(--ring);
+  border-width: 0 1px;
 }
 .choice-cmp thead .choice-cmp-col {
   padding: 0;
   vertical-align: top;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+}
+.choice-cmp thead th.choice-cmp-col {
+  border-top-width: 1px;
+}
+.choice-cmp tbody tr:last-child .choice-cmp-cell {
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+}
+.choice-cmp tbody tr:last-child td.choice-cmp-cell {
+  border-bottom-width: 1px;
+}
+.choice-cmp td.choice-cmp-cell {
+  position: relative;
+}
+.choice-cmp tbody td.choice-cmp-cell::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: var(--space-10);
+  right: var(--space-10);
+  height: 1px;
+  background: color-mix(in srgb, var(--ink) 9%, transparent);
 }
 .choice-cmp-head {
   display: flex;
@@ -5285,8 +5325,7 @@ button.choice-option:active:not(:disabled) .choice-badge {
   cursor: default;
 }
 .choice-cmp-head:focus-visible {
-  outline: 2px solid var(--working);
-  outline-offset: -2px;
+  outline: 0;
 }
 .choice-cmp-top {
   display: flex;
@@ -5307,25 +5346,76 @@ button.choice-option:active:not(:disabled) .choice-badge {
 .choice-cmp-cell.is-none {
   color: var(--faint);
 }
+.cmp-mark {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px var(--line-strong, var(--muted));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--on-ink);
+}
+.cmp-mark:not(.is-box) {
+  margin-left: auto;
+}
+.cmp-mark.is-box {
+  border-radius: 6px;
+}
+.choice-cmp .is-on .cmp-mark {
+  background: var(--working);
+  box-shadow: none;
+}
+.choice-cmp .is-hot:not(.is-on) .cmp-mark {
+  box-shadow: inset 0 0 0 1.5px var(--ink);
+}
 .choice-cmp .is-hot {
-  background: var(--hover);
+  background: color-mix(in srgb, var(--ink) var(--option-mix-hover, 10%), var(--elevated));
 }
-.choice-cmp .is-on {
-  background: color-mix(in srgb, var(--working) 12%, transparent);
-}
+.choice-cmp .is-on,
 .choice-cmp .is-on.is-hot {
-  background: color-mix(in srgb, var(--working) 16%, transparent);
+  --ring: var(--working);
+  background: color-mix(in srgb, var(--working) 16%, var(--elevated));
 }
-.choice-cmp thead .is-on {
-  box-shadow: inset 0 2px 0 var(--working);
+.choice-cmp .is-focus {
+  --ring: var(--working);
+}
+.choice-cmp th.is-focus,
+.choice-cmp td.is-focus {
+  border-left-width: 2px;
+  border-right-width: 2px;
+}
+.choice-cmp thead th.is-focus {
+  border-top-width: 2px;
+}
+.choice-cmp tbody tr:last-child td.is-focus {
+  border-bottom-width: 2px;
 }
 .choice-cmp .is-on .choice-badge {
   background: var(--working);
   color: var(--on-ink);
 }
-@container (max-width: 500px) {
-  .choice-cmp-col,
-  .choice-cmp-cell { min-width: 128px; }
+.choice-cmp-col:not(.is-on) .choice-badge {
+  background: color-mix(in srgb, var(--ink) 10%, transparent);
+}
+.choice-cmp .choice-badge {
+  transition: transform var(--dur) var(--ease-out);
+}
+.choice-cmp .is-hot .choice-badge {
+  transform: scale(1.08);
+}
+.choice-cmp-wrap.is-off .choice-cmp-col,
+.choice-cmp-wrap.is-off .choice-cmp-cell {
+  cursor: default;
+}
+.choice-cmp-wrap.is-off .choice-cmp-col:not(.is-on),
+.choice-cmp-wrap.is-off .choice-cmp-cell:not(.is-on) {
+  background: transparent;
+  --ring: var(--line);
+}
+.choice-cmp-wrap.is-off .choice-cmp-col:not(.is-on) .cmp-mark {
+  display: none;
 }
 .choice-cmp-swipe {
   margin: var(--space-6) 0 0;
@@ -5333,12 +5423,14 @@ button.choice-option:active:not(:disabled) .choice-badge {
   font-size: var(--text-xs);
 }
 .choice-compare.is-need .choice-cmp-wrap {
-  border-color: var(--blocked);
+  border: 1px solid var(--blocked);
+  border-radius: var(--radius-lg);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--blocked) 16%, transparent);
 }
 @media (prefers-reduced-motion: reduce) {
   .choice-cmp-col,
   .choice-cmp-cell { transition: none; }
+  .choice-cmp .is-hot .choice-badge { transform: none; }
 }
 /* What a send found missing: a red edge, a line under it, one short shake. */
 .choice-field.is-need .textin,

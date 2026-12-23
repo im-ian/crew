@@ -314,6 +314,15 @@ describe("styles.css", () => {
     expect(source).toMatch(/\.choice-steps > \.choice-q\.is-away\s*\{[^}]*max-height:\s*0;[^}]*overflow:\s*hidden/);
     // A comparison and a secret card are not given this cap. A picture keeps its own frame.
     expect(source).not.toMatch(/\.choice-compare\s*\{[^}]*max-height:\s*360px/);
+    // A compare card hovers with the option row's mix. --hover is one step
+    // off --elevated, so it did not show on a dark card.
+    expect(source).toMatch(/\.choice-cmp \.is-hot\s*\{[^}]*var\(--option-mix-hover/);
+    expect(source).not.toMatch(/\.choice-cmp \.is-hot\s*\{[^}]*background:\s*var\(--hover\)/);
+    // `th, td { border: 0 }` would zero the used width if it won, so the
+    // ring is declared on the element and the class together.
+    expect(source).toMatch(
+      /\.choice-cmp th\.choice-cmp-col,\s*\.choice-cmp td\.choice-cmp-cell\s*\{[^}]*border-style:\s*solid/,
+    );
     expect(source).not.toMatch(/\.secret-card\s*\{[^}]*max-height/);
   });
 

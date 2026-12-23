@@ -3972,7 +3972,8 @@ function QuestionCard({
                 keys={cmp.keys}
                 cell={cmp.cell}
                 selected={selected}
-                disabled={!open || !onAnswer}
+                disabled={!open || !onAnswer || handed}
+                multi={!!q.multi}
                 onToggle={(id) => choose(qi, id, !!q.multi)}
               />
             </div>
