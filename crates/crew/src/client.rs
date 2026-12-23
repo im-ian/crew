@@ -53,6 +53,9 @@ fn answer_timeout(req: &Request) -> Option<Duration> {
         | Request::AccountPickForget { .. } => Some(ANSWER_TIMEOUT),
         Request::Ping => Some(PING_TIMEOUT),
         Request::Storage { .. }
+        | Request::ChatRetention
+        | Request::ChatRetentionPreview { .. }
+        | Request::SetChatRetention { .. }
         | Request::LocateFile { .. }
         | Request::List
         | Request::Send { .. }
@@ -287,6 +290,9 @@ fn answers(req: &Request, ev: &Event) -> bool {
     match req {
         Request::Ping => matches!(ev, Event::Pong),
         Request::Storage { .. } => matches!(ev, Event::Storage { .. }),
+        Request::ChatRetention => matches!(ev, Event::ChatRetention { .. }),
+        Request::ChatRetentionPreview { .. } => matches!(ev, Event::ChatRetentionPreview { .. }),
+        Request::SetChatRetention { .. } => matches!(ev, Event::Ok),
         Request::LocateFile { .. } => matches!(ev, Event::Located { .. }),
         Request::List => matches!(ev, Event::Agents { .. }),
         // A stream: nothing on it ends the call.

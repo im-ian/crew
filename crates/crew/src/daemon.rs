@@ -6963,6 +6963,7 @@ pub async fn run() -> anyhow::Result<()> {
     spawn_status_ticker();
     spawn_transcript_ticker();
     spawn_routine_ticker();
+    crate::retention::spawn(retention_keys, |key| !daemon_may_retain(key));
     spawn_build_cache_ticker();
     // Mobile access, off unless the user turned it on. Its requests come back
     // through this socket, so it starts once the socket is there.
@@ -7215,6 +7216,36 @@ fn park_round(idle: Duration, may_park: impl Fn(&str) -> bool, seen: &mut u64) -
         );
     }
     (parked, back)
+}
+
+/// The chats chat retention keeps to its setting: every bot's on the roster,
+/// and each teammate's on another PC. An archived group's bots are off the
+/// roster, so theirs stay as they are.
+fn retention_keys() -> Vec<String> {
+    let mut keys: HashSet<String> = configs().lock().map(|map| map.keys().cloned().collect()).unwrap_or_default();
+    keys.extend(crate::remote::chat_keys());
+    let mut keys: Vec<String> = keys.into_iter().collect();
+    keys.sort_unstable();
+    keys
+}
+
+/// Whether rows may go from `key`'s chat now: what parking asks, and no
+/// background work left running, which may still report into it.
+fn daemon_may_retain(key: &str) -> bool {
+    if !daemon_may_park(key) {
+        return false;
+    }
+    let live = match agents().try_lock() {
+        Ok(map) => map.get(key).cloned(),
+        Err(_) => return false,
+    };
+    match live {
+        Some(LiveAgent::Headless(session)) => session
+            .inner
+            .try_lock()
+            .is_ok_and(|inner| !headless::has_background_work(&inner)),
+        _ => true,
+    }
 }
 
 /// The daemon's say on parking `key`'s chat (`transcript::park_idle`). Not
@@ -7580,6 +7611,9 @@ fn authorize(caller: &crate::caller::Caller, req: Request) -> Result<Request, St
             | Request::AccountForget { .. }
             | Request::AccountPickForget { .. }
             | Request::Storage { .. }
+            | Request::ChatRetention
+            | Request::ChatRetentionPreview { .. }
+            | Request::SetChatRetention { .. }
             | Request::HoldSend { .. }
             | Request::CancelHeld { .. }
             | Request::Input { .. }
@@ -8010,6 +8044,23 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
                 Err(message) => vec![Event::Error { message }],
             }
         }
+        Request::ChatRetention => vec![Event::ChatRetention {
+            keep: crate::retention::setting().map(|keep| keep.name()),
+        }],
+        Request::ChatRetentionPreview { keep } => match crate::retention::Keep::parse(&keep) {
+            Some(keep) => {
+                let (rows, chats) = crate::retention::preview(&retention_keys(), keep, crate::retention::now_ms());
+                vec![Event::ChatRetentionPreview { rows, chats }]
+            }
+            None => vec![Event::Error { message: format!("unknown chat retention: {keep}") }],
+        },
+        Request::SetChatRetention { keep } => match crate::retention::Keep::parse(&keep) {
+            Some(keep) => match crate::retention::set(keep) {
+                Ok(()) => vec![Event::Ok],
+                Err(err) => vec![Event::Error { message: err.to_string() }],
+            },
+            None => vec![Event::Error { message: format!("unknown chat retention: {keep}") }],
+        },
         Request::List | Request::Subscribe => {
             let mut out = vec![snapshot_event()];
             if matches!(req, Request::Subscribe) {
@@ -8453,7 +8504,11 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             )
             .map_err(anyhow::Error::msg)
         }) {
-            Ok(page) => vec![Event::MessagesPage {
+            // Read after the rows: a cut the window hears of early makes it
+            // take the rows again, one too late would leave them shifted.
+            Ok(page) => {
+                let cut = crate::retention::cut_of(&agent);
+                vec![Event::MessagesPage {
                 agent,
                 messages: page.messages,
                 start: page.start,
@@ -8461,7 +8516,9 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
                 rev: page.rev,
                 unchanged: page.unchanged,
                 waiting: page.waiting,
-            }],
+                cut,
+            }]
+            }
             Err(err) => vec![Event::Error {
                 message: err.to_string(),
             }],
@@ -14358,9 +14415,11 @@ esac; done ;; esac"#
             let file = ino(&path);
             let said = crate::transcript::messages(&bot).len();
 
+            assert!(retention_keys().contains(&bot));
             archive_group("g1", false, None).unwrap();
             assert_eq!(fs::read(&path).unwrap(), bytes, "archiving changed the chat");
             assert_eq!(ino(&path), file, "archiving wrote the parked chat again");
+            assert!(!retention_keys().contains(&bot), "an archived group's chat is kept whole");
             restore_archived_group("g1").unwrap();
             let back = crate::transcript::messages(&bot);
             assert_eq!(back.len(), said);

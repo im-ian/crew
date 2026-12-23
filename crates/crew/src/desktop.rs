@@ -659,6 +659,7 @@ pub(crate) fn get_messages_page(
             rev,
             unchanged,
             waiting,
+            cut,
             agent: _,
         }) => Ok(MessagesPage {
             messages,
@@ -667,6 +668,7 @@ pub(crate) fn get_messages_page(
             rev,
             unchanged,
             waiting,
+            cut,
         }),
         Ok(Event::Error { message }) => Err(message),
         Ok(_) => Err("unexpected daemon response".into()),
@@ -685,6 +687,7 @@ pub(crate) struct MessagesPage {
     unchanged: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     waiting: Vec<ChatMessage>,
+    cut: u64,
 }
 
 #[tauri::command(async)]
@@ -1943,6 +1946,45 @@ pub(crate) fn media_paths(paths: Vec<String>) -> Vec<crate::hidden_media::MediaP
 
 /// What Crew keeps under `uploads`, after clearing when `purge`: the card
 /// named or all of them, and files chats still show only when `used`.
+/// How long chats are kept: `30`, `forever`, or None when the setting cannot
+/// be read and nothing is removed.
+#[tauri::command(async)]
+pub(crate) fn get_chat_retention() -> Result<Option<String>, String> {
+    match client::rpc(Request::ChatRetention) {
+        Ok(Event::ChatRetention { keep }) => Ok(keep),
+        Ok(Event::Error { message }) => Err(message),
+        Ok(_) => Err("unexpected daemon response".into()),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+/// How much keeping chats for `keep` would remove now.
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct ChatRetentionPreview {
+    rows: u64,
+    chats: u64,
+}
+
+#[tauri::command(async)]
+pub(crate) fn preview_chat_retention(keep: String) -> Result<ChatRetentionPreview, String> {
+    match client::rpc(Request::ChatRetentionPreview { keep }) {
+        Ok(Event::ChatRetentionPreview { rows, chats }) => Ok(ChatRetentionPreview { rows, chats }),
+        Ok(Event::Error { message }) => Err(message),
+        Ok(_) => Err("unexpected daemon response".into()),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+#[tauri::command(async)]
+pub(crate) fn set_chat_retention(keep: String) -> Result<(), String> {
+    match client::rpc(Request::SetChatRetention { keep }) {
+        Ok(Event::Ok) => Ok(()),
+        Ok(Event::Error { message }) => Err(message),
+        Ok(_) => Err("unexpected daemon response".into()),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
 #[tauri::command(async)]
 pub(crate) fn storage_files(
     purge: bool,
@@ -2454,6 +2496,9 @@ pub fn run() -> anyhow::Result<()> {
             file_states,
             media_paths,
             storage_files,
+            get_chat_retention,
+            preview_chat_retention,
+            set_chat_retention,
             link_states,
             get_pins,
             set_pin,
