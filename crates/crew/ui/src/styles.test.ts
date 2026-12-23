@@ -349,6 +349,23 @@ describe("styles.css", () => {
     );
   });
 
+  it("selects only the words a person copies, and leaves the chrome alone", () => {
+    expect(source).toMatch(/html,\s*html \* \{\s*-webkit-user-select: none;\s*user-select: none;/);
+    expect(source).toContain(
+      ".bubble :is(p, li, h1, h2, h3, h4, h5, h6, blockquote, pre, code, td, th) * {\n  -webkit-user-select: text;\n  user-select: text;\n}",
+    );
+    expect(source).toMatch(/\[contenteditable="true"\][\s\S]*user-select: text;/);
+    expect(source).toMatch(/\.choice-title,\s*\.choice-card-title,\s*\.md:not\(\.bubble\)/);
+    expect(source).toMatch(/\.file-src,\s*\.file-view :is\(\.file-name, \.file-dir\)/);
+    expect(source).toMatch(/\.field-error,\s*\.login-error,\s*\.mobile-error/);
+    expect(source).toMatch(/\.tool-args,\s*\.tool-row-summary/);
+    // A chip in the field stays one unit. The bubble's own line stays text.
+    expect(source).toMatch(
+      /:is\(\[contenteditable="true"\], \[contenteditable=""\], \[contenteditable="plaintext-only"\]\) \.mention-chip \* \{\s*-webkit-user-select: none;/,
+    );
+    expect(source).toMatch(/html\.rail-dragging \* \{[^}]*user-select: none !important/);
+  });
+
   it("makes a bot that is out of its AI's plan translucent, and lets it come back over 0.8s", () => {
     expect(source).toMatch(/:root\s*\{[^}]*--sleep-fade:\s*0\.6;/);
     expect(source).toMatch(/html\[data-theme="light"\]\s*\{[^}]*--sleep-fade:\s*0\.72;/);
