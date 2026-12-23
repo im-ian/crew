@@ -256,3 +256,75 @@ describe("a chip's split where the halves would be too narrow", () => {
     expect(groupPane()).not.toBeNull();
   });
 });
+
+describe("the lead's reader part way up", () => {
+  // happy-dom lays nothing out: a thread with lines is 2000 tall in a 500
+  // view, and an empty one has nothing to scroll.
+  beforeEach(() => {
+    const stub = (name: "scrollHeight" | "clientHeight", px: (el: Element) => number) => {
+      const owner = [HTMLElement.prototype, Element.prototype].find((p) => Object.getOwnPropertyDescriptor(p, name))!;
+      vi.spyOn(owner as HTMLElement, name, "get").mockImplementation(function (this: Element) {
+        return px(this);
+      } as () => number);
+    };
+    stub("scrollHeight", (el) => (el.querySelector("[data-msg-id]") ? 2000 : 500));
+    stub("clientHeight", () => 500);
+  });
+  const leadThread = () => panes()[0].querySelector<HTMLElement>(".thread")!;
+  async function readUp() {
+    await settle(100);
+    await act(async () => {
+      leadThread().scrollTop = 700;
+      leadThread().dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    await settle();
+  }
+
+  it("stays there when a split moves the chat off the composer", async () => {
+    await open();
+    await readUp();
+    await act(async () => {
+      await emit("split", "row");
+    });
+    await settle();
+    await press([...document.querySelectorAll<HTMLElement>(".rail-row")].find((r) => r.textContent?.includes("리뷰어")));
+    expect(names()).toEqual(["구현", "리뷰어"]);
+    expect(composerSlot()).toBe("1");
+    expect(leadThread().scrollTop).toBe(700);
+  });
+
+  it("stays there when the other half is closed by its ✕", async () => {
+    await open();
+    await readUp();
+    await press(chip("review"));
+    asked = [];
+    await closeRight();
+    expect(names()).toEqual(["구현"]);
+    // Closed from where it was: its chat was not opened on the way.
+    expect(asked.some(([cmd, a]) => cmd === "mark_read" && String(a.key).includes("review"))).toBe(false);
+    expect(leadThread().scrollTop).toBe(700);
+  });
+
+  it("stays there when a bot is dropped beside it and takes the composer", async () => {
+    await open();
+    await readUp();
+    // The chat area, which happy-dom gives no size.
+    const real = Element.prototype.getBoundingClientRect;
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      return this.tagName === "MAIN" ? ({ x: 200, y: 0, top: 0, left: 200, right: 1200, bottom: 600, width: 1000, height: 600 } as DOMRect) : real.call(this);
+    });
+    const row = [...document.querySelectorAll<HTMLElement>(".rail-row")].find((r) => r.textContent?.includes("리뷰어"))!;
+    const at = (type: string, x: number, to: EventTarget) =>
+      act(async () => {
+        to.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, pointerType: "mouse", button: 0, buttons: type === "pointerup" ? 0 : 1, clientX: x, clientY: 300 }));
+      });
+    await at("pointerdown", 20, row);
+    await at("pointermove", 600, window);
+    await at("pointermove", 1150, window);
+    await at("pointerup", 1150, window);
+    await settle();
+    expect(names()).toEqual(["구현", "리뷰어"]);
+    expect(composerSlot()).toBe("1");
+    expect(leadThread().scrollTop).toBe(700);
+  });
+});

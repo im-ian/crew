@@ -154,7 +154,7 @@ import { useStepHeight } from "../choiceHeight";
 import { WhoButton, WhoLabel } from "./WhoButton";
 import { RouteTag, RoutedLine } from "./RoutedLine";
 import { SubRun } from "./SubRun";
-import { STICK_PX, rebuiltTop, stickMove, type StickMove } from "../stick";
+import { STICK_PX, placeScroll, readPlace, rebuiltTop, stickMove, type StickMove, type Place } from "../stick";
 
 /** How near the top of the loaded rows a scroll asks for older ones. */
 const LOAD_OLDER_PX = 800;
@@ -358,7 +358,7 @@ function ChatThreadView({
   } | null>(null);
   const holdRef = useRef(false);
   holdRef.current = !!resume?.hold;
-  const { away, sync: syncStick, jump: jumpBottom, pin, restore } = useStick(ref, (at) => {
+  const { away, sync: syncStick, jump: jumpBottom, pin, restore, held } = useStick(ref, (at) => {
     if (at && holdRef.current && settledRef.current) {
       holdRef.current = false;
       setResume((r) => (r && r.hold ? { ...r, hold: false } : r));
@@ -679,7 +679,9 @@ function ChatThreadView({
 
   // Splitting or joining the chat rebuilds the box around the thread, and
   // WebKit drops its scroll to the top. Put it back before paint, before the
-  // scroll event that drop fires can read it as the reader moving up.
+  // scroll event that drop fires can read it as the reader moving up. A reader
+  // part way up goes back to the line they were on, not the pixel: the lines
+  // wrap differently at the new width.
   const splitRef = useRef(split);
   useLayoutEffect(() => {
     if (splitRef.current === split) return;
@@ -746,7 +748,10 @@ function ChatThreadView({
     } else if (el && before && before.length === offsets.length) {
       // A jumped-to row holds its place while the rows above it are measured;
       // at the very top, the first row would, and the hit slid off screen.
-      const anchor = focusIndex >= 0 ? focusIndex : anchorIndex(before, el.scrollTop, flow.length);
+      // Just after a change of width it is the line put back that holds: the
+      // row over it, when the top is in the gap between them, is taller now.
+      const kept = focusIndex >= 0 ? focusIndex : indexOfRow(flow, held());
+      const anchor = kept >= 0 ? kept : anchorIndex(before, el.scrollTop, flow.length);
       const shift = anchorShift(before, offsets, anchor);
       if (shift) el.scrollTop += shift;
     } else if (el && before && prevKeys.current && !highlightId) {
@@ -1053,6 +1058,7 @@ function ChatThreadView({
   }
   resizedRef.current = () => {
     if (stickRef.current && !unpinnedRef.current && !highlightId && !holdRef.current) pin();
+    else syncStick();
     syncAsk();
   };
 
@@ -1218,15 +1224,31 @@ export function useStick(
   const [away, setAway] = useState(false);
   // Where the last check found the thread, to tell a move up from a reflow.
   const lastTop = useRef<number | null>(null);
+  // The line the reader is on, part way up, and whether it was put back after
+  // a change of width, with no move since.
+  const place = useRef<Place | null>(null);
+  const putBack = useRef(false);
 
   function sync(): StickMove {
     const el = ref.current;
     if (!el) return null;
     if (el.scrollLeft !== 0) el.scrollLeft = 0;
+    // A narrower or wider thread wraps its lines differently, so the same
+    // pixel is another message. That is nobody's move: put the line back.
+    const turned = !!place.current && el.clientWidth > 0 && el.clientWidth !== place.current.width;
+    if (turned) seat(el);
     const top = el.scrollTop;
     const gap = el.scrollHeight - top - el.clientHeight;
     const overflow = el.scrollHeight - el.clientHeight > 8;
-    const move = stickMove(lastTop.current, top, gap);
+    const move = turned ? null : stickMove(lastTop.current, top, gap);
+    // Only a move picks another line: a row still being measured can lie over
+    // the one that was put back.
+    const moved = !place.current || lastTop.current === null || Math.abs(top - lastTop.current) > 1;
+    if (!turned && gap < STICK_PX) place.current = null;
+    else if (!turned && moved) {
+      place.current = readPlace(el);
+      putBack.current = false;
+    }
     lastTop.current = top;
     if (move === "bottom") onStick(true);
     else if (move === "up") onStick(false);
@@ -1239,6 +1261,8 @@ export function useStick(
     if (!el) return;
     el.scrollTop = el.scrollHeight;
     lastTop.current = el.scrollTop;
+    place.current = null;
+    putBack.current = false;
     onStick(true);
     setAway(false);
   }
@@ -1258,16 +1282,34 @@ export function useStick(
     sync();
   }
 
+  /** Put the line the reader was on back. False when there is none to put. */
+  function seat(el: HTMLDivElement): boolean {
+    const at = place.current;
+    const top = at && placeScroll(el, at);
+    if (at) at.width = el.clientWidth;
+    if (top === null) return false;
+    if (Math.abs(el.scrollTop - top) > 1) el.scrollTop = top;
+    lastTop.current = el.scrollTop;
+    putBack.current = true;
+    return true;
+  }
+
   /** Back to where the thread was after the box around it was rebuilt. */
   function restore(follow: boolean) {
     const el = ref.current;
     if (!el) return;
-    const top = rebuiltTop(follow, lastTop.current, el.scrollHeight);
-    if (top !== null && Math.abs(el.scrollTop - top) > 1) el.scrollTop = top;
+    if (follow || !seat(el)) {
+      const top = rebuiltTop(follow, lastTop.current, el.scrollHeight);
+      if (top !== null && Math.abs(el.scrollTop - top) > 1) el.scrollTop = top;
+      if (follow) place.current = null;
+    }
     sync();
   }
 
-  return { away, sync, jump, pin, restore };
+  /** The line a change of width put back, until the thread moves again. */
+  const held = () => (putBack.current ? place.current?.id ?? null : null);
+
+  return { away, sync, jump, pin, restore, held };
 }
 
 /**

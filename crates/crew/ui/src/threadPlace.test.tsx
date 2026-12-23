@@ -1,0 +1,125 @@
+/**
+ * @vitest-environment happy-dom
+ */
+import { act, useRef, type RefObject } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useStick } from "./components/ChatThread";
+import { afterOlder } from "./usePaneMessages";
+import type { ChatMessage } from "./types";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+// Ten lines in a 500px thread. At 800 wide each is 100 tall; at 400 they wrap
+// to 200.
+let width = 800;
+const lineHeight = () => (width === 800 ? 100 : 200);
+const VIEW = 500;
+
+let root: Root | undefined;
+let host: HTMLDivElement;
+let follows: boolean[] = [];
+
+type Api = ReturnType<typeof useStick>;
+let thread: RefObject<HTMLDivElement | null>;
+let stick: Api;
+
+function Thread() {
+  const ref = useRef<HTMLDivElement>(null);
+  thread = ref;
+  stick = useStick(ref, (at) => follows.push(at));
+  return (
+    <div ref={ref} className="thread">
+      {Array.from({ length: 10 }, (_, i) => <p key={i} data-msg-id={`m${i}`} />)}
+    </div>
+  );
+}
+
+const rect = (top: number, height: number) => ({ top, height, bottom: top + height, left: 0, right: width, width, x: 0, y: top }) as DOMRect;
+
+beforeEach(() => {
+  width = 800;
+  follows = [];
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    const id = this.getAttribute("data-msg-id");
+    if (id === null) return rect(0, VIEW);
+    return rect(Number(id.slice(1)) * lineHeight() - (this.parentElement?.scrollTop ?? 0), lineHeight());
+  });
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  act(() => root!.render(<Thread />));
+  const el = thread.current!;
+  Object.defineProperty(el, "clientWidth", { get: () => width });
+  Object.defineProperty(el, "clientHeight", { get: () => VIEW });
+  Object.defineProperty(el, "scrollHeight", { get: () => 10 * lineHeight() });
+});
+
+afterEach(() => {
+  act(() => root?.unmount());
+  host.remove();
+  vi.restoreAllMocks();
+});
+
+/** The reader scrolls there. */
+const scroll = (top: number) => act(() => {
+  thread.current!.scrollTop = top;
+  stick.sync();
+});
+
+describe("a reader part way up", () => {
+  it("stays on their line when the thread narrows and widens again", () => {
+    // Line 3 with half of it past the top.
+    scroll(350);
+    width = 400;
+    act(() => void stick.sync());
+    expect(thread.current!.scrollTop).toBe(700);
+    width = 800;
+    act(() => void stick.sync());
+    expect(thread.current!.scrollTop).toBe(350);
+  });
+
+  it("goes back to the line, not the pixel, when the box around the thread is rebuilt", () => {
+    scroll(350);
+    width = 400;
+    // WebKit drops the scroll as it rebuilds.
+    thread.current!.scrollTop = 0;
+    act(() => stick.restore(false));
+    expect(thread.current!.scrollTop).toBe(700);
+    expect(stick.held()).toBe("m3");
+    // The reader moves on: that line no longer holds the thread.
+    scroll(900);
+    expect(stick.held()).toBeNull();
+  });
+
+  it("is not read as moving by a change of width", () => {
+    scroll(350);
+    follows = [];
+    width = 400;
+    act(() => void stick.sync());
+    expect(follows).toEqual([]);
+  });
+
+  it("follows the end after scrolling back down, whatever the width", () => {
+    scroll(350);
+    scroll(500);
+    width = 400;
+    thread.current!.scrollTop = 0;
+    act(() => stick.restore(true));
+    expect(thread.current!.scrollTop).toBe(2000);
+  });
+});
+
+describe("afterOlder", () => {
+  const rows = (...ids: string[]) => ids.map((id) => ({ id }) as ChatMessage);
+  const ids = (list: ChatMessage[]) => list.map((m) => m.id);
+
+  it("keeps the older rows held in front of the newest page", () => {
+    expect(ids(afterOlder(rows("a", "b", "c"), rows("b", "c", "d")))).toEqual(["a", "b", "c", "d"]);
+  });
+
+  it("takes the page alone when it does not start inside what is held", () => {
+    expect(ids(afterOlder(rows("a", "b"), rows("x", "y")))).toEqual(["x", "y"]);
+    expect(ids(afterOlder(rows("a", "b"), []))).toEqual([]);
+  });
+});
