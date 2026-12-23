@@ -359,6 +359,12 @@ describe("styles.css", () => {
     expect(source).toMatch(/\.file-src,\s*\.file-view :is\(\.file-name, \.file-dir\)/);
     expect(source).toMatch(/\.field-error,\s*\.login-error,\s*\.mobile-error/);
     expect(source).toMatch(/\.tool-args,\s*\.tool-row-summary/);
+    expect(source).toMatch(
+      /\.attach-error-lines,\s*\.update-banner-error,\s*\.apply-note\.is-error,\s*\.vault-error,\s*\.secret-error,\s*\.ng-error,\s*\.pair-error,\s*\.plan-usage-error,\s*\.remote-card-error,\s*\.secret-use-cmd,\s*\.cmd-pill/,
+    );
+    expect(source).toMatch(
+      /button:is\(\s*\.attach-error-lines,[\s\S]*\.cmd-pill\s*\) button \* \{\s*-webkit-user-select: none;\s*user-select: none;/,
+    );
     // A chip in the field stays one unit. The bubble's own line stays text.
     expect(source).toMatch(
       /:is\(\[contenteditable="true"\], \[contenteditable=""\], \[contenteditable="plaintext-only"\]\) \.mention-chip \* \{\s*-webkit-user-select: none;/,
