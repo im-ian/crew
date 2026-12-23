@@ -1,15 +1,15 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { koAnd, koObject, koSubject, koTopic, koWith } from "./koParticle";
+import { josa, koAnd, koSubject, koTopic, koWith } from "./koParticle";
 
 /** The words `ko_particle.rs` is held to as well, by how each ends. */
 const CASES: Record<"vowel" | "rieul" | "consonant" | "none", string[]> = JSON.parse(
   readFileSync(resolve(__dirname, "koParticle.cases.json"), "utf8"),
 );
 
-/** The five particles after one word, as each helper gives them. */
-const all = (word: string) => [koAnd(word), koTopic(word).slice(word.trim().length), koSubject(word).slice(word.length), koObject(word), koWith(word)];
+/** The five particles after one word. 을/를 has no helper of its own. */
+const all = (word: string) => [koAnd(word), koTopic(word).slice(word.trim().length), koSubject(word).slice(word.length), josa(word, "을를"), koWith(word)];
 
 const PARTICLES = {
   vowel: ["와", "는", "가", "를", "로"],

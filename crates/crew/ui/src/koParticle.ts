@@ -86,11 +86,6 @@ export function koSubject(name: string): string {
   return name + josa(name, "이가");
 }
 
-/** 을 or 를, alone, for a word quoted before it. */
-export function koObject(word: string): string {
-  return josa(word, "을를");
-}
-
 /** 으로 or 로, alone. */
 export function koWith(word: string): string {
   return josa(word, "으로");
