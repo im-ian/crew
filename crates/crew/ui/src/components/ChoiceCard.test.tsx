@@ -532,14 +532,27 @@ describe("question card keys", () => {
       afterEach(() => {
         vi.mocked(invoke).mockImplementation(async () => null);
       });
-      /** A paste or a drag's step at `at`, with the uploads it starts done. */
-      async function carry(at: Element, type: "paste" | "dragover" | "drop", files = [file()]) {
+      /**
+       * A paste or a drag's step at `at`, with the uploads it starts done.
+       * `stalled` holds the loop first, the way a busy runner does, so a
+       * wait queued with the reader would look before the chip exists.
+       */
+      async function carry(at: Element, type: "paste" | "dragover" | "drop", files = [file()], stalled = false) {
         const e = new Event(type, { bubbles: true, cancelable: true });
         const data = { files, types: files.length ? ["Files"] : ["text/plain"], getData: () => "모양", dropEffect: "copy" };
         Object.defineProperty(e, type === "paste" ? "clipboardData" : "dataTransfer", { value: data });
         await act(async () => {
+          if (stalled) {
+            setTimeout(() => {
+              const until = Date.now() + 40;
+              while (Date.now() < until) {}
+            }, 0);
+          }
           at.dispatchEvent(e);
-          await new Promise((done) => setTimeout(done, 20));
+          // The reader finishes on a later turn than the one that starts it.
+          // A delay queued in the same breath runs first once the loop was
+          // busy, and the chip is missing. Waiting turn by turn sees it.
+          for (let i = 0; i < 4; i++) await new Promise((done) => setTimeout(done, 0));
         });
         return { taken: e.defaultPrevented, effect: data.dropEffect };
       }
@@ -589,7 +602,8 @@ describe("question card keys", () => {
         openSheet();
         act(() => page(".select-foot .primary")!.click());
         const q = front();
-        expect((await carry(q, "paste")).taken).toBe(true);
+        // Held up first, as a busy runner is: the chip still has to be counted.
+        expect((await carry(q, "paste", [file()], true)).taken).toBe(true);
         expect(chips()).toBe(1);
         expect(await carry(q, "dragover")).toEqual({ taken: true, effect: "copy" });
         expect((await carry(q, "drop")).taken).toBe(true);
