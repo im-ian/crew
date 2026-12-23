@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it } from "vitest";
-import { serializeEditor, isEditorEmpty } from "./components/mentionEditor";
+import { appendEditorText, serializeEditor, isEditorEmpty } from "./components/mentionEditor";
 import {
   htmlLinks,
   linkEl,
@@ -189,5 +189,23 @@ describe("a link in the box", () => {
     sel.removeAllRanges();
     sel.addRange(r);
     expect(pasteLinks(el, data("https://a.com"))).toBe(false);
+  });
+});
+
+describe("appendEditorText", () => {
+  it("keeps a mention chip and puts the new sentence on the next line", () => {
+    const el = document.createElement("div");
+    document.body.append(el);
+    el.append("쓰던 ");
+    const chip = document.createElement("span");
+    chip.dataset.mention = "guwon";
+    chip.textContent = "구원";
+    el.append(chip);
+    appendEditorText(el, "이 부분을 쉽게 설명해 줘.");
+    expect(el.querySelector("[data-mention='guwon']")?.textContent).toBe("구원");
+    expect(serializeEditor(el)).toBe("쓰던 @guwon\n이 부분을 쉽게 설명해 줘.");
+    const empty = document.createElement("div");
+    appendEditorText(empty, "한 줄");
+    expect(serializeEditor(empty)).toBe("한 줄");
   });
 });

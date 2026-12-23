@@ -5,7 +5,7 @@ import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { botSearchText, groupOfBot } from "../botLabel";
 import { itemKey } from "../groups";
-import { linkMarkdown } from "../inputLinks";
+import { linkMarkdown, setEditorText } from "../inputLinks";
 import {
   HANDLE_START,
   mentionMatches,
@@ -158,6 +158,25 @@ export function clearLeftovers(el: HTMLElement): boolean {
     }
   }
   return true;
+}
+
+/**
+ * Adds `extra` after whatever is already in the box. An empty box is filled.
+ * A draft that already has chips is not rebuilt, so those chips stay.
+ */
+export function appendEditorText(el: HTMLElement, extra: string): void {
+  if (!extra) return;
+  const cur = serializeEditor(el);
+  if (!cur.trim()) {
+    setEditorText(el, extra);
+    return;
+  }
+  const doc = el.ownerDocument;
+  if (!cur.endsWith("\n")) el.append(doc.createElement("br"));
+  extra.split("\n").forEach((line, i) => {
+    if (i) el.append(doc.createElement("br"));
+    if (line) el.append(doc.createTextNode(line));
+  });
 }
 
 export function serializeEditor(root: HTMLElement): string {

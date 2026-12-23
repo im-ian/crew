@@ -62,6 +62,8 @@ pub struct ReplyHead {
     pub id: String,
     pub from: String,
     pub snippet: String,
+    /// The snippet is the dragged words, marks and line breaks included.
+    pub partial: bool,
 }
 
 /// Pull a `[crew reply:id from:name]` wrapper off a user message, if present.
@@ -80,11 +82,42 @@ pub fn split_reply(text: &str) -> (Option<ReplyHead>, &str) {
     let Some(bracket) = after_from.find("]\n") else {
         return (None, text);
     };
-    let from = &after_from[..bracket];
+    let from_raw = &after_from[..bracket];
+    let partial = from_raw.ends_with(" part");
+    let from = if partial { &from_raw[..from_raw.len() - " part".len()] } else { from_raw };
     if from.is_empty() || from.contains(']') {
         return (None, text);
     }
     let after_marker = &after_from[bracket + 2..];
+    if partial {
+        let end = "[/crew reply]";
+        let mut offset = 0;
+        let mut found = None;
+        for line in after_marker.split_inclusive('\n') {
+            if line.trim_end_matches('\n') == end {
+                found = Some(offset);
+                break;
+            }
+            offset += line.len();
+        }
+        let Some(at) = found else {
+            return (None, text);
+        };
+        let snippet = unescape_partial(after_marker[..at].trim_end_matches('\n'));
+        let mut body = &after_marker[at + end.len()..];
+        if let Some(rest) = body.strip_prefix('\n') {
+            body = rest;
+        }
+        return (
+            Some(ReplyHead {
+                id: id.to_string(),
+                from: from.to_string(),
+                snippet,
+                partial: true,
+            }),
+            body,
+        );
+    }
     let Some(split_at) = after_marker.find("\n\n") else {
         return (None, text);
     };
@@ -97,6 +130,7 @@ pub fn split_reply(text: &str) -> (Option<ReplyHead>, &str) {
             id: id.to_string(),
             from: from.to_string(),
             snippet: after_marker[..split_at].to_string(),
+            partial: false,
         }),
         body,
     )
@@ -137,6 +171,19 @@ fn strip_region_note(body: &str) -> &str {
 
 pub fn reply_body(text: &str) -> &str {
     split_reply(text).1
+}
+
+/// A dragged quote escapes a line that would be read as its own end.
+fn unescape_partial(text: &str) -> String {
+    let end = "[/crew reply]";
+    text.split('\n')
+        .map(|line| {
+            let stripped = line.trim_start_matches('\\');
+            let slashes = line.len() - stripped.len();
+            if slashes > 0 && stripped == end { &line[1..] } else { line }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn leaked_or_echo(msg: &ChatMessage, prev: Option<&ChatMessage>) -> bool {
@@ -399,6 +446,7 @@ mod tests {
                 id: "171-2".into(),
                 from: "alice".into(),
                 snippet: "please review the hero".into(),
+                partial: false,
             })
         );
         assert_eq!(body, "got it");
@@ -407,5 +455,23 @@ mod tests {
         let (head, body) = split_reply(colon);
         assert_eq!(head.unwrap().from, "to:beta");
         assert_eq!(body, "on it");
+    }
+
+    #[test]
+    fn split_reply_partial_keeps_lines_marks_and_emoji() {
+        let raw = "[crew reply:1-2 from:alice part]\nconst a = b_c * #not\n\nline \"one\"\n\\[/crew reply]\n한글 👩‍💻\n[/crew reply]\n봐 줘";
+        let (head, body) = split_reply(raw);
+        let head = head.expect("partial");
+        assert!(head.partial);
+        assert_eq!(head.id, "1-2");
+        assert_eq!(head.from, "alice");
+        assert_eq!(
+            head.snippet,
+            "const a = b_c * #not\n\nline \"one\"\n[/crew reply]\n한글 👩‍💻"
+        );
+        assert_eq!(body, "봐 줘");
+        let broken = "[crew reply:1-2 from:alice part]\nno end";
+        assert!(split_reply(broken).0.is_none());
+        assert_eq!(split_reply(broken).1, broken);
     }
 }

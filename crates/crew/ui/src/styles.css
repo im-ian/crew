@@ -3862,6 +3862,9 @@ button.sys-note:focus-visible {
   line-height: 1.45;
   word-break: break-word;
 }
+.reply-quote-text.is-raw {
+  white-space: pre-wrap;
+}
 .reply-quote:hover .reply-quote-text {
   color: color-mix(in srgb, currentColor 75%, transparent);
 }
@@ -14361,4 +14364,105 @@ button:is(
 .bubble .file-chip-ellipsis::before {
   -webkit-user-select: none;
   user-select: none;
+}
+
+/* A drag in the chat. Out of the thread's flow, on the computer above the
+   words and on a phone above the composer, so the messages do not move. */
+.select-toolbar {
+  position: fixed;
+  z-index: 45;
+  display: flex;
+  align-items: center;
+  width: max-content;
+  max-width: calc(100vw - 16px);
+  color: var(--ink);
+}
+.select-toolbar.is-hidden {
+  visibility: hidden;
+  pointer-events: none;
+}
+.select-toolbar.is-pc {
+  gap: 2px;
+  padding: 4px;
+  border-radius: var(--radius-xl);
+  background: var(--menu);
+  box-shadow: var(--shadow), 0 0 0 1px var(--line);
+}
+.select-toolbar.is-pc .select-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: var(--text-md);
+  font-weight: calc(500 + var(--weight-shift, 0));
+  cursor: pointer;
+}
+.select-toolbar.is-pc .select-btn.is-reply {
+  background: var(--active);
+}
+.select-toolbar.is-pc .select-btn:hover,
+.select-toolbar.is-pc .select-btn:focus-visible {
+  background: var(--hover);
+}
+.select-toolbar.is-pc .select-btn.is-reply:hover,
+.select-toolbar.is-pc .select-btn.is-reply:focus-visible {
+  background: color-mix(in srgb, var(--ink) 8%, var(--active));
+}
+.select-toolbar.is-phone {
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  align-items: flex-start;
+}
+.select-toolbar.is-phone .select-btn {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  height: 40px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--chip);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-md);
+  font-weight: calc(560 + var(--weight-shift, 0));
+  white-space: nowrap;
+}
+.select-toolbar.is-phone .select-btn::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -2px;
+  bottom: -2px;
+}
+.select-toolbar.is-phone .select-btn.is-reply {
+  background: var(--ink);
+  color: var(--bg);
+}
+/* Glass chips are a thin wash, so the same words would disappear on a light
+   desktop behind the window. --menu is already the opaque dark surface. */
+html[data-glass] .select-toolbar.is-phone .select-btn:not(.is-reply) {
+  background: var(--menu);
+  box-shadow: 0 0 0 1px var(--line);
+}
+.select-toolbar .select-btn:focus-visible {
+  outline: 2px solid var(--working);
+  outline-offset: 2px;
+}
+.select-toolbar .select-note {
+  flex: 1 0 100%;
+  margin: 4px 8px 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: 1.35;
 }

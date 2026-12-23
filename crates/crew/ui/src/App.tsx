@@ -4,6 +4,7 @@ import { ChatHeader } from "./components/ChatHeader";
 import { ChatThread, sideOnlyPeer } from "./components/ChatThread";
 import { PeekRoom } from "./components/PeekRoom";
 import { Composer, type ComposerHandle } from "./components/Composer";
+import { SelectToolbar } from "./components/SelectToolbar";
 import { CloneBotModal } from "./components/CloneBotModal";
 import { TemplatesHost } from "./components/TemplatesHost";
 import { UpdateConfirm } from "./components/UpdateConfirm";
@@ -1247,6 +1248,7 @@ export function App() {
             </div>
           ) : null}
         </div>
+        <SelectToolbar composerRef={composerRef} />
         {dropHint ? (
           <div className="split-drop" data-dir={dropHint.dir} data-slot={dropHint.slot} />
         ) : null}
