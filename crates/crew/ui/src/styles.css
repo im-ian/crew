@@ -9053,6 +9053,10 @@ label.set-name { cursor: pointer; }
   max-width: none;
 }
 .set-head .seg button { padding: 5px var(--space-14); white-space: nowrap; }
+/* How long chats are kept: seven choices on one line, "계속 보관" the only
+   long one, so each cell takes its own label's width and they share the rest. */
+.retention-row .seg[data-cols] { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: auto; }
+.retention-row .seg button { padding-inline: var(--space-8); white-space: nowrap; }
 .set-ctl > .select-trigger { width: auto; min-width: 120px; }
 .set-ctl .update-actions { justify-content: flex-end; }
 .set-row p.set-note {

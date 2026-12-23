@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "./api";
+import { waiting } from "./messagePage";
 import { keepSame } from "./stableList";
 import { PAGE_ROWS } from "./useCrew";
 import type { ChatMessage } from "./types";
@@ -9,11 +10,14 @@ import { usePageHidden } from "./usePageHidden";
 /**
  * The newest page, after the older rows already held: a half that was read far
  * up keeps those lines. A page that does not start inside what is held (a new
- * or reset chat) stands alone.
+ * or reset chat) stands alone. Held rows from before `cut` were removed by the
+ * retention setting and go, but for what the daemon keeps.
  */
-export function afterOlder(held: ChatMessage[], page: ChatMessage[]): ChatMessage[] {
+export function afterOlder(held: ChatMessage[], page: ChatMessage[], cut = 0): ChatMessage[] {
   const at = page.length ? held.findIndex((m) => m.id === page[0].id) : -1;
-  return at > 0 ? [...held.slice(0, at), ...page] : page;
+  if (at <= 0) return page;
+  const older = held.slice(0, at).filter((m) => !cut || m.ts >= cut || m.queued || waiting(m));
+  return [...older, ...page];
 }
 
 /**
@@ -52,7 +56,7 @@ export function usePaneMessages(
       busy = false;
       if (cancelled || !page || page.unchanged) return;
       rev = page.rev;
-      setHeld((cur) => ({ id, rows: cur.id === id ? keepSame(cur.rows, afterOlder(cur.rows, page.messages)) : page.messages }));
+      setHeld((cur) => ({ id, rows: cur.id === id ? keepSame(cur.rows, afterOlder(cur.rows, page.messages, page.cut)) : page.messages }));
     };
     void tick();
     const timer = window.setInterval(() => void tick(), hidden ? HIDDEN_POLL_MS : hot ? 300 : 2000);

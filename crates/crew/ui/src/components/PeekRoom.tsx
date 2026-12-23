@@ -10,7 +10,7 @@ import { CloseButton } from "./CloseButton";
 import { displayWho, peekMessages, subagentFace } from "../peek";
 import type { AgentInfo, ChatMessage } from "../types";
 import { Avatar } from "./Avatar";
-import { JumpBottom, MsgActions, WhoLine, useResized, useStick } from "./ChatThread";
+import { JumpBottom, MsgActions, WhoLine, useReseat, useResized, useStick } from "./ChatThread";
 import { useMobile } from "../mobile";
 import { sameSpeakerIds } from "../threadFace";
 import { MdBody } from "./MdBody";
@@ -61,7 +61,7 @@ export function PeekRoom({
   // Beside the thread the reader may be partway up an old run when a new
   // note lands; only follow the tail if they were already at it.
   const atBottom = useRef(true);
-  const { away, sync, jump, pin } = useStick(threadRef, (stick) => {
+  const { away, sync, jump, pin, reseat } = useStick(threadRef, (stick) => {
     atBottom.current = stick;
   });
   const focusKey = focus.join(",");
@@ -75,6 +75,7 @@ export function PeekRoom({
     else sync();
   };
   useResized(threadRef, resized, [peerId]);
+  useReseat(peerId, rows, reseat);
 
   useEffect(() => {
     const el = threadRef.current;

@@ -9,7 +9,17 @@ export type PageWindow = {
   total: number;
   /** What named the rows when the end was last asked for. */
   rev?: string;
+  /** The page's `cut` when the rows were taken. */
+  cut?: number;
 };
+
+/**
+ * Old rows were removed since the window was taken: every index in it is off,
+ * and the rows are taken again instead of merged.
+ */
+export function cutSince(win: PageWindow, page: MessagesPage): boolean {
+  return (page.cut ?? 0) !== (win.cut ?? 0);
+}
 
 /** A card or an approval that still waits on the user. */
 export function waiting(m: ChatMessage): boolean {
@@ -71,7 +81,7 @@ export function trimTail(
   const drop = rows.length - floor;
   return {
     rows: rows.slice(drop),
-    win: { start: win.start + drop, total: win.total, rev: win.rev },
+    win: { start: win.start + drop, total: win.total, rev: win.rev, cut: win.cut },
     held: rows.slice(0, drop).filter(waiting),
   };
 }
@@ -106,6 +116,11 @@ export function heldWaiting(
   return out;
 }
 
+/** The window a page is on its own. */
+export function windowOf(page: MessagesPage): PageWindow {
+  return { start: page.start, total: page.total, rev: page.rev, cut: page.cut };
+}
+
 /**
  * A poll's page on top of what was loaded. A page that starts at or above
  * the window (the first one, a widened one, or a chat that was cleared) is
@@ -117,11 +132,11 @@ export function mergeTail(
   page: MessagesPage,
 ): { rows: ChatMessage[]; win: PageWindow } {
   if (!win || page.start <= win.start || page.start - win.start > rows.length) {
-    return { rows: page.messages, win: { start: page.start, total: page.total, rev: page.rev } };
+    return { rows: page.messages, win: windowOf(page) };
   }
   return {
     rows: rows.slice(0, page.start - win.start).concat(page.messages),
-    win: { start: win.start, total: page.total, rev: page.rev },
+    win: { start: win.start, total: page.total, rev: page.rev, cut: page.cut },
   };
 }
 
@@ -132,5 +147,5 @@ export function mergeAbove(
   page: MessagesPage,
 ): { rows: ChatMessage[]; win: PageWindow } {
   if (page.start >= win.start) return { rows: rows.slice(), win };
-  return { rows: page.messages.concat(rows), win: { start: page.start, total: win.total } };
+  return { rows: page.messages.concat(rows), win: { start: page.start, total: win.total, cut: win.cut } };
 }

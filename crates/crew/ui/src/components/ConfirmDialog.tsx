@@ -25,6 +25,8 @@ type Props = {
    * (`archive_on_remove`), or null while that is not known.
    */
   removingSub?: { kept: boolean | null } | null;
+  /** A shorter chat retention: the new time and what it deletes now. */
+  retention?: { period: string; rows: number; chats: number } | null;
   /** The skill, template, rule, login or secret the question is about. */
   item?: string;
   /**
@@ -46,6 +48,7 @@ export function ConfirmDialog({
   deleting = null,
   movingLead = null,
   removingSub = null,
+  retention = null,
   item = "",
 }: Props) {
   const { locale, t } = useLocale();
@@ -166,6 +169,16 @@ export function ConfirmDialog({
     body = t(account ? "confirm.deleteAccount.body" : "confirm.deleteSecret.body", { name: item });
     ok = t("common.delete");
     okClass = "danger";
+    showToggle = false;
+  } else if (kind === "shorten-retention") {
+    const period = retention?.period ?? "";
+    const rows = retention?.rows ?? 0;
+    title = t("confirm.retention.title");
+    body = rows
+      ? t("confirm.retention.body", { period, rows: rows.toLocaleString(locale), chats: String(retention?.chats ?? 0) })
+      : t("confirm.retention.none", { period });
+    ok = t(rows ? "confirm.retention.ok" : "confirm.retention.okNone");
+    if (rows) okClass = "danger";
     showToggle = false;
   } else if (kind === "remove-group") {
     title = t("confirm.removeGroup.title");

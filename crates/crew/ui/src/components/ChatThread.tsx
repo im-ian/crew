@@ -358,7 +358,7 @@ function ChatThreadView({
   } | null>(null);
   const holdRef = useRef(false);
   holdRef.current = !!resume?.hold;
-  const { away, sync: syncStick, jump: jumpBottom, pin, restore, held } = useStick(ref, (at) => {
+  const { away, sync: syncStick, jump: jumpBottom, pin, restore, held, reseat, last } = useStick(ref, (at) => {
     if (at && holdRef.current && settledRef.current) {
       holdRef.current = false;
       setResume((r) => (r && r.hold ? { ...r, hold: false } : r));
@@ -745,7 +745,13 @@ function ChatThreadView({
     if (el && followBottom) {
       const next = el.scrollHeight;
       if (Math.abs(el.scrollTop - next) > 1) el.scrollTop = next;
-    } else if (el && before && before.length === offsets.length) {
+    } else if (
+      el &&
+      before &&
+      before.length === offsets.length &&
+      prevKeys.current?.[anchorIndex(before, el.scrollTop, flow.length)] ===
+        rowKey(flow[anchorIndex(before, el.scrollTop, flow.length)])
+    ) {
       // A jumped-to row holds its place while the rows above it are measured;
       // at the very top, the first row would, and the hit slid off screen.
       // Just after a change of width it is the line put back that holds: the
@@ -755,14 +761,16 @@ function ChatThreadView({
       const shift = anchorShift(before, offsets, anchor);
       if (shift) el.scrollTop += shift;
     } else if (el && before && prevKeys.current && !highlightId) {
-      // Older rows came in above: the row at the top of the screen stays
-      // where it was. A jump places its row itself.
+      // Rows came in or went from above: the row at the top of the screen
+      // stays where it was. A jump places its row itself. A thread that got
+      // shorter was pulled up by the browser first, so go by where it was.
+      const shrank = (offsets[flow.length] ?? 0) < (before[before.length - 1] ?? 0);
       const next = scrollAfterPrepend(
         before,
         prevKeys.current,
         offsets,
         flow.map(rowKey),
-        el.scrollTop,
+        shrank ? Math.max(el.scrollTop, last() ?? 0) : el.scrollTop,
       );
       if (next !== null) {
         el.scrollTop = next;
@@ -772,6 +780,8 @@ function ChatThreadView({
     prevOffsets.current = offsets;
     prevKeys.current = flow.map(rowKey);
   }, [virtual, offsetsKey, followBottom, flow.length]);
+
+  useReseat(chatKey, messages, reseat, virtualRef);
 
   const olderRef = useRef(olderRows);
   olderRef.current = olderRows;
@@ -1306,10 +1316,50 @@ export function useStick(
     sync();
   }
 
+  /**
+   * Rows left the thread. A reader part way up stays on their line; when it
+   * went too, on the oldest one left.
+   */
+  function reseat() {
+    const el = ref.current;
+    if (!el || !place.current) return;
+    if (!seat(el)) {
+      el.scrollTop = 0;
+      place.current = null;
+    }
+    sync();
+  }
+
+  /** Where the last check found the thread. */
+  const last = () => lastTop.current;
+
   /** The line a change of width put back, until the thread moves again. */
   const held = () => (putBack.current ? place.current?.id ?? null : null);
 
-  return { away, sync, jump, pin, restore, held };
+  return { away, sync, jump, pin, restore, held, reseat, last };
+}
+
+/**
+ * A short thread is in normal flow, and WebKit does not anchor its scroll: when
+ * some of its rows leave (the retention setting), put the reader's line back.
+ * A windowed thread (`windowed`) keeps its own place. Rows that all changed are
+ * another chat, with no line to keep.
+ */
+export function useReseat(
+  key: string,
+  rows: readonly { id: string }[],
+  reseat: () => void,
+  windowed?: RefObject<boolean>,
+) {
+  const before = useRef({ key, rows });
+  useLayoutEffect(() => {
+    const was = before.current;
+    before.current = { key, rows };
+    if (was.key !== key || was.rows === rows || windowed?.current) return;
+    const now = new Set(rows.map((m) => m.id));
+    const stayed = was.rows.filter((m) => now.has(m.id)).length;
+    if (stayed > 0 && stayed < was.rows.length) reseat();
+  }, [rows, key]);
 }
 
 /**

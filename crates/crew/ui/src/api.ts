@@ -388,6 +388,12 @@ export const api = {
    * What the files Crew keeps take, card by card. With `purge`, first delete
    * those no chat shows (`used` takes a card's shown ones too).
    */
+  /** How long chat lines are kept; null when the saved choice cannot be read. */
+  getChatRetention: () => invoke<string | null>("get_chat_retention"),
+  /** What keeping them for `keep` would delete now. */
+  previewChatRetention: (keep: string) =>
+    invoke<{ rows: number; chats: number }>("preview_chat_retention", { keep }),
+  setChatRetention: (keep: string) => invoke<void>("set_chat_retention", { keep }),
   storageFiles: (purge: boolean, card: StorageCardId | null, used: boolean, olderThanDays: number | null) =>
     invoke<StorageReport>("storage_files", { purge, card, used, olderThanDays }),
   /** The daemon's pid when it answers: a new one means it was replaced. */
