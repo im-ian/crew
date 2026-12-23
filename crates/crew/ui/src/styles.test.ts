@@ -402,4 +402,31 @@ describe("styles.css", () => {
     expect(rule(".remote-card .remote-card-error {")).toContain("margin: 0 0 var(--space-12)");
     expect(source).toContain(".field-error, .field-hint.field-error { color: var(--blocked); }");
   });
+
+  it("keeps a direct answer's corners still when it grows, and rests the buttons on the last line", () => {
+    const at = source.indexOf("\n.choice-direct {");
+    expect(at).toBeGreaterThan(-1);
+    const row = source.slice(at, source.indexOf("}", at));
+    // 999px would turn a tall field into a stadium. The pill token is a
+    // capsule at one line and a fixed corner after that.
+    expect(row).toContain("border-radius: var(--radius-pill)");
+    expect(row).not.toContain("999px");
+    expect(row).toContain("align-items: center");
+    expect(source).toContain(
+      ".choice-direct .choice-attach,\n.choice-direct .choice-direct-send {\n  margin-top: auto;\n}",
+    );
+    const attach = source.slice(
+      source.indexOf("\n.choice-direct .choice-attach {"),
+      source.indexOf("}", source.indexOf("\n.choice-direct .choice-attach {")),
+    );
+    // The circle stays the icon's size. The box is the send button's, so one
+    // line does not drop it.
+    expect(attach).toContain("width: 11px");
+    expect(attach).toContain("height: 28px");
+    const field = source.slice(
+      source.indexOf("\n.choice-direct .choice-other-input {"),
+      source.indexOf("}", source.indexOf("\n.choice-direct .choice-other-input {")),
+    );
+    expect(field).toContain("max-height: 120px");
+  });
 });
