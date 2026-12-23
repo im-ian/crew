@@ -68,6 +68,8 @@ export function fileMenuItems(o: {
   canAttach: boolean;
   /** A file Crew keeps: lock it against Storage and the Trash, or undo that. */
   lock?: { locked: boolean; toggle: () => void };
+  /** The link's full name, shown above a phone's long-press menu. */
+  name?: string;
   t: TFn;
   on: FileMenuActions;
 }): MenuEntry[] {
@@ -80,6 +82,7 @@ export function fileMenuItems(o: {
     ...more,
   });
   const items: MenuEntry[] = [];
+  if (o.name) items.push({ type: "label", label: o.name }, { type: "sep" });
   // A phone opens what Crew cannot show in the browser itself.
   if (o.shows || web) items.push(action(t("fileMenu.open"), on.open, { disabled }));
   if (!web) {

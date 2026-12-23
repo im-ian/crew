@@ -8,13 +8,23 @@ import { expandHome } from "../homeDir";
 import { useT } from "../LocaleContext";
 import { fileSrc } from "../transport";
 import { isCrewUpload } from "../uploadGone";
+import { isLongPress } from "../mobile";
 import { isWeb, openInTab } from "../web";
 import { ContextMenu } from "./ContextMenu";
 import { copyText } from "./CopyButton";
 import { fileMedia, splitFilePath } from "./FileView";
 import { Modal } from "./Modal";
 
-type Menu = { x: number; y: number; target: FileTarget; state: FileState; inComposer: boolean };
+type Menu = { x: number; y: number; target: FileTarget; state: FileState; inComposer: boolean; name: string | null };
+
+/** The written name, only for a phone's long press of a chat file chip. */
+function pressedName(e: MouseEvent): string | null {
+  if (!(e.target instanceof Element)) return null;
+  const name = e.target.closest("[data-file-label]")?.getAttribute("data-file-label");
+  if (!name) return null;
+  const coarse = typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
+  return isLongPress(e) || coarse ? name : null;
+}
 
 /**
  * The menu every file in the app opens: a right click, or a held finger on a
@@ -55,6 +65,7 @@ export function FileMenu({
       const { clientX: x, clientY: y } = e;
       // A file already waiting in the chat box is not attached again.
       const inComposer = e.target instanceof Element && !!e.target.closest(".composer, .choice-card");
+      const name = pressedName(e);
       const written = expandHome(target.path);
       void api
         .resolveFile(written, target)
@@ -64,7 +75,7 @@ export function FileMenu({
           if (seq !== asked.current) return;
           // Another device may have locked it since.
           if (isCrewUpload(found.path)) void loadLocks();
-          setMenu({ x, y, inComposer, target: { ...target, path: found.path }, state: found.state });
+          setMenu({ x, y, inComposer, name, target: { ...target, path: found.path }, state: found.state });
         });
     }
     document.addEventListener("contextmenu", onMenu, true);
@@ -149,6 +160,7 @@ export function FileMenu({
             }),
           }
         : undefined,
+      ...(menu.name ? { name: menu.name } : {}),
       t,
       on: {
         open: run(() => (shows ? openFile(menu.target) : void openInTab(fileSrc(path)))),

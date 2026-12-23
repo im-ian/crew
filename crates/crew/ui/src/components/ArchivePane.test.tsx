@@ -197,16 +197,16 @@ describe("a file that is gone from the archive", () => {
     );
     expect(gone.textContent).toBe("a.png");
     expect(gone.querySelector(".archive-shot-gone svg")).not.toBeNull();
-    expect(gone.getAttribute("aria-label")).toBe("a.png · 없어졌어요");
-    expect(gone.getAttribute("title")).toBe("없어졌어요\n/tmp/a.png");
+    expect(gone.getAttribute("aria-label")).toBe("a.png · 파일 없음");
+    expect(gone.getAttribute("title")).toBe("파일 없음\n/tmp/a.png");
     expect(kept.querySelector(".archive-shot-gone")).toBeNull();
     expect(kept.getAttribute("aria-label")).toBe("b.png");
 
     await show(button("파일 4"));
     const notes = row("notes.md")!;
-    expect(notes.textContent).not.toContain("없어졌어요");
-    expect(notes.querySelector(".archive-icon")?.getAttribute("aria-label")).toBe("없어졌어요");
-    expect(notes.querySelector(".archive-icon")?.getAttribute("title")).toBe("없어졌어요");
+    expect(notes.textContent).not.toContain("파일 없음");
+    expect(notes.querySelector(".archive-icon")?.getAttribute("aria-label")).toBe("파일 없음");
+    expect(notes.querySelector(".archive-icon")?.getAttribute("title")).toBe("파일 없음");
     expect(row("clip.mp4")?.querySelector(".archive-icon")?.hasAttribute("aria-label")).toBe(false);
   });
 
@@ -214,7 +214,7 @@ describe("a file that is gone from the archive", () => {
     missing.add("/tmp/a.png");
     missing.add("/tmp/notes.md");
     await mount(pane());
-    const label = "없어진 항목 2개 지우기";
+    const label = "없는 파일 2개 지우기";
     const drop = () => document.querySelector<HTMLButtonElement>(".archive-drop");
     expect(drop()?.getAttribute("title")).toBe(label);
     expect(drop()?.getAttribute("aria-label")).toBe(label);

@@ -7904,6 +7904,118 @@ button.mention-chip:active {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* A file link in a bubble. Same height and type as a mention chip, square,
+   with the kind of file in front and the extension faded. The stem is the
+   only part that ellipsizes, flush against the last 8 characters. */
+.file-chip.mention-chip {
+  max-width: 100%;
+  overflow: visible;
+  border-radius: var(--radius-sm);
+  padding: var(--space-2) 7px var(--space-2) 6px;
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 13%, transparent);
+  color: var(--ink);
+  text-decoration: none;
+  -webkit-user-select: text;
+  user-select: text;
+  cursor: pointer;
+}
+.bubble.md a.file-chip,
+.row.me .bubble.md a.file-chip {
+  color: var(--ink);
+}
+.file-chip-ico {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  color: var(--link);
+}
+.row.me .file-chip-ico { color: var(--link-me); }
+.file-chip-name {
+  display: inline-flex;
+  gap: 0;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: calc(500 + var(--weight-shift, 0));
+  letter-spacing: -0.01em;
+  line-height: 1.35;
+  white-space: pre;
+}
+.file-chip-stem {
+  min-width: 0;
+  overflow: hidden;
+}
+/* The ellipsis sits on the inner line, not the flex item. On the flex item
+   itself the line stops short and a gap opens before the tail. */
+.file-chip-stem-text {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  /* `pre` keeps a space that ends the stem, such as "2차 " before the date. */
+  white-space: pre;
+}
+/* The ellipsis glyph leaves about one em empty before the tail. Pull the
+   tail over that empty part only when the stem is actually cut. */
+.file-chip-stem.is-clip + .file-chip-tail {
+  margin-left: -0.85em;
+}
+.file-chip-tail,
+.file-chip-ext { flex: none; }
+.file-chip-ext { color: color-mix(in srgb, currentColor 62%, transparent); }
+.file-chip .lock-mark { color: var(--muted); flex: none; }
+a.file-chip.mention-chip:hover,
+.row.me a.file-chip.mention-chip:hover,
+a.file-chip.mention-chip.is-hover,
+.row.me a.file-chip.mention-chip.is-hover {
+  background: color-mix(in srgb, var(--ink) 11%, transparent);
+}
+a.file-chip.mention-chip:active,
+a.file-chip.mention-chip.is-down {
+  transform: scale(0.97);
+}
+.file-chip.mention-chip:focus-visible,
+.file-chip.mention-chip.is-focus {
+  outline: 2px solid var(--working);
+  outline-offset: 2px;
+}
+.file-chip.is-gone {
+  cursor: default;
+  background: transparent;
+  box-shadow: none;
+  border: 1px dashed color-mix(in srgb, currentColor 32%, transparent);
+}
+.bubble.md .file-chip.is-gone .file-chip-ico,
+.bubble.md .file-chip.is-gone .file-chip-name,
+.file-chip.is-gone .file-chip-ico,
+.file-chip.is-gone .file-chip-name {
+  color: color-mix(in srgb, currentColor 62%, transparent);
+}
+.file-chip.is-gone .file-chip-stem,
+.file-chip.is-gone .file-chip-tail,
+.file-chip.is-gone .file-chip-ext {
+  text-decoration: line-through;
+}
+.file-chip-why {
+  flex: none;
+  font-size: var(--text-sm);
+  font-weight: calc(500 + var(--weight-shift, 0));
+  letter-spacing: -0.01em;
+  color: color-mix(in srgb, currentColor 72%, transparent);
+  text-decoration: none;
+}
+/* A finger's extra reach stays inside the gap the chip already keeps, so the
+   line above and the chip beside it still take their own taps. */
+@media (pointer: coarse) {
+  .file-chip.mention-chip::after {
+    content: "";
+    position: absolute;
+    inset: calc(var(--chip-gap, var(--space-4)) / -2) 0;
+  }
+  .file-chip.mention-chip[data-file] {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
 .composer-box:hover { background: color-mix(in srgb, var(--field) 55%, var(--line)); }
 .composer-box:focus-within { background: var(--line); }
 /* A file from Finder is dragged over the window: the field takes it. */
@@ -9527,6 +9639,16 @@ textarea.textin.skill-body {
   height: 1px;
   background: var(--line);
   margin: var(--space-4) var(--space-6);
+}
+.ctx-label {
+  max-width: min(280px, calc(100vw - 40px));
+  padding: var(--space-6) var(--space-12) var(--space-4);
+  color: var(--ink);
+  font-size: var(--text-md);
+  font-weight: calc(600 + var(--weight-shift, 0));
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  cursor: default;
 }
 .ctx-sub { position: relative; }
 .ctx-sub > button {

@@ -68,19 +68,47 @@ describe("a deleted file Crew kept", () => {
     deleted.add(`${dir}/a-spec_pdf`);
     await act(async () => uploadsCleared());
     const notes = host!.querySelectorAll(".md-missing");
-    expect(notes).toHaveLength(2);
-    notes.forEach((note) => {
-      expect(note.textContent).toContain("없어졌어요");
-      expect(note.querySelector("svg")).not.toBeNull();
-    });
-    // The link keeps its own words, not the name the file was saved under.
-    expect(notes[1].textContent).toBe("spec.pdf없어졌어요");
+    expect(notes).toHaveLength(1);
+    expect(notes[0].textContent).toContain("파일 없음");
+    expect(notes[0].querySelector("svg")).not.toBeNull();
+    const chip = host!.querySelector(".file-chip.is-gone");
+    expect(chip?.querySelector(".file-chip-name")?.textContent).toBe("spec.pdf");
+    expect(chip?.textContent).toContain("파일 없음");
     expect(host!.querySelector("img")).toBeNull();
   });
 
   it("never asks about a file elsewhere", async () => {
     await mount("[notes](/Users/me/project/notes.md)");
     expect(fileStates).not.toHaveBeenCalled();
+  });
+});
+
+describe("a file link", () => {
+  it("is a square chip, and leaves a web link, a picture and a code path alone", async () => {
+    const long = "이슈_접수_구매팀 2차 20261223.xlsx";
+    await mount(
+      `[견적서.pdf](<${dir}/a-quote_pdf>)\n\n[${long}](<${dir}/a-sheet_png>)\n\n[화면 캡처.zip](/tmp/화면 캡처.zip)\n\n[워크허브에서 보기](https://example.com/t/1)\n\n![로고](/tmp/로고.png)\n\n\`src/components/MdBody.tsx:700\``,
+    );
+    const chips = [...host!.querySelectorAll(".file-chip")];
+    expect(chips.map((chip) => chip.querySelector(".file-chip-name")?.textContent)).toEqual([
+      "견적서.pdf",
+      long,
+      "화면 캡처.zip",
+    ]);
+    expect(chips[0].getAttribute("title")).toBe("견적서.pdf");
+    expect(chips[0].getAttribute("data-file-label")).toBe("견적서.pdf");
+    expect(chips[1].querySelector(".file-chip-tail")?.textContent).toBe("20261223");
+    expect(chips[1].querySelector(".file-chip-ext")?.textContent).toBe(".xlsx");
+    expect(chips[1].querySelector(".file-chip-stem")?.textContent).toBe("이슈_접수_구매팀 2차 ");
+    expect(chips[0].querySelector(".file-chip-ico")?.innerHTML).toContain("M10 9H8");
+    expect(chips[1].querySelector(".file-chip-ico")?.innerHTML).toContain("M8 13h2");
+    expect(chips[2].querySelector(".file-chip-ico")?.innerHTML).toContain("M13.659 22H18");
+    expect(host!.querySelector("a[href='https://example.com/t/1']")?.classList.contains("file-chip")).toBe(false);
+    expect(host!.querySelector("img")).not.toBeNull();
+    expect(host!.querySelector("img")?.closest(".file-chip")).toBeNull();
+    const code = [...host!.querySelectorAll("code")].find((el) => el.textContent === "src/components/MdBody.tsx:700");
+    expect(code).toBeTruthy();
+    expect(code?.classList.contains("file-chip")).toBe(false);
   });
 });
 

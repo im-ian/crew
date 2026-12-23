@@ -98,6 +98,16 @@ describe("a file's menu", () => {
     expect(folderOf("/a.ts")).toBe("/");
   });
 
+  it("puts the written name above a phone menu", () => {
+    const items = fileMenuItems({
+      state: "exists", web: true, shows: true, canAttach: false, t: ko, on,
+      name: "2026년_하반기_구매팀_이슈_접수_및_처리_현황_정리본_최종.xlsx",
+    });
+    expect(items[0]).toEqual({ type: "label", label: "2026년_하반기_구매팀_이슈_접수_및_처리_현황_정리본_최종.xlsx" });
+    expect(items[1]).toEqual({ type: "sep" });
+    expect(labels()[0]).toBe("열기");
+  });
+
   it("opens on a held finger on a phone", () => {
     const el = document.createElement("button");
     el.setAttribute("data-file", "/w/a.ts");
@@ -193,6 +203,20 @@ describe("the menu on the screen", () => {
     await rightClick(file);
     await act(async () => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
     expect(document.querySelector(".file-menu .ctx.open")).toBeNull();
+  });
+
+  it("puts the chip's full name at the top of a held-finger menu only", async () => {
+    const file = mount("/tmp/uploads/a-sheet_png");
+    file.setAttribute("data-file-label", "이슈_접수_구매팀 2차 20261223.xlsx");
+    const held = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 4, clientY: 4 });
+    (held as MouseEvent & { crewLongPress?: boolean }).crewLongPress = true;
+    await act(async () => void file.dispatchEvent(held));
+    expect(document.querySelector(".ctx-label")?.textContent).toBe("이슈_접수_구매팀 2차 20261223.xlsx");
+    expect(document.querySelector(".ctx-label")?.tagName).toBe("DIV");
+    await act(async () => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    const click = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 4, clientY: 4 });
+    await act(async () => void file.dispatchEvent(click));
+    expect(document.querySelector(".ctx-label")).toBeNull();
   });
 
   it("leaves a right click elsewhere alone", async () => {

@@ -14,6 +14,7 @@ export type MenuEntry =
       onClick: () => void;
     }
   | { type: "sep" }
+  | { type: "label"; label: string }
   | { type: "sub"; label: string; items: MenuEntry[] };
 
 type Props = {
@@ -75,6 +76,13 @@ function MenuList({ items }: { items: MenuEntry[] }) {
       {items.map((item, i) => {
         if (item.type === "sep") {
           return <div key={"sep-" + i} className="ctx-sep" />;
+        }
+        if (item.type === "label") {
+          return (
+            <div key={"lab-" + i} className="ctx-label">
+              {item.label}
+            </div>
+          );
         }
         if (item.type === "sub") {
           return (
