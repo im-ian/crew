@@ -524,25 +524,49 @@ describe("question card keys", () => {
     });
 
     describe("and a file", () => {
-      const file = () => new File(["x"], "보고서.txt", { type: "text/plain" });
-      const chips = () => host!.querySelectorAll(".choice-file-chip").length;
+      const file = (name = "보고서.txt") => new File(["x"], name, { type: "text/plain" });
+      const chips = () => [...host!.querySelectorAll(".choice-file-chip .attach-name")].map((el) => el.textContent);
+      const uploads = () =>
+        vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "save_upload").map(([, args]) => (args as { name: string }).name);
       beforeEach(() => {
+        vi.mocked(invoke).mockClear();
         vi.mocked(invoke).mockImplementation(async (cmd) => (cmd === "save_upload" ? "/h/uploads/a.txt" : null));
       });
       afterEach(() => {
         vi.mocked(invoke).mockImplementation(async () => null);
       });
-      /** A paste or a drag's step at `at`, with the uploads it starts done. */
+      /** A paste or a drag's step at `at`. An upload it starts is still under way. */
       async function carry(at: Element, type: "paste" | "dragover" | "drop", files = [file()]) {
         const e = new Event(type, { bubbles: true, cancelable: true });
         const data = { files, types: files.length ? ["Files"] : ["text/plain"], getData: () => "모양", dropEffect: "copy" };
         Object.defineProperty(e, type === "paste" ? "clipboardData" : "dataTransfer", { value: data });
         await act(async () => {
           at.dispatchEvent(e);
-          await new Promise((done) => setTimeout(done, 20));
         });
         return { taken: e.defaultPrevented, effect: data.dropEffect };
       }
+      /** The card's files, once the uploads that bring them are done. */
+      const attached = (names: string[]) =>
+        vi.waitFor(
+          async () => {
+            await act(async () => {
+              await new Promise((done) => setTimeout(done, 0));
+            });
+            expect(chips()).toEqual(names);
+          },
+          { timeout: 4000, interval: 10 },
+        );
+      /**
+       * Nothing before this was attached. No chip yet proves nothing, as an
+       * upload may still be under way. So a file the card does take goes in
+       * last: once it shows, an earlier one would show too.
+       */
+      async function onlyTakes(at: Element) {
+        expect((await carry(at, "paste", [file("확인용.txt")])).taken).toBe(true);
+        await attached(["확인용.txt"]);
+        expect(uploads()).toEqual(["확인용.txt"]);
+      }
+      const shutSheet = () => act(() => page(".select-foot .primary")!.click());
       /** A file dropped from Finder on the Mac app, as the composer hands it over. */
       const fromFinder = (at: Element) =>
         act(() => {
@@ -556,7 +580,8 @@ describe("question card keys", () => {
         const search = page(".select-search")!;
         expect((await carry(search, "paste")).taken).toBe(false);
         expect((await carry(search, "paste", [])).taken).toBe(false);
-        expect(chips()).toBe(0);
+        shutSheet();
+        await onlyTakes(front());
       });
 
       it("does not attach what is dropped on the sheet, and does not let the browser open it", async () => {
@@ -569,7 +594,8 @@ describe("question card keys", () => {
         // A drag of words is not a file's.
         expect((await carry(page(".select-search")!, "dragover", [])).taken).toBe(false);
         expect((await carry(page(".select-search")!, "drop", [])).taken).toBe(false);
-        expect(chips()).toBe(0);
+        shutSheet();
+        await onlyTakes(front());
       });
 
       it("does not attach to the card itself while its day picker is open", async () => {
@@ -582,20 +608,22 @@ describe("question card keys", () => {
           expect((await carry(at, "drop")).taken).toBe(true);
         }
         fromFinder(q);
-        expect(chips()).toBe(0);
+        click(".answer-trigger");
+        expect(page(".picker-layer")).toBeNull();
+        await onlyTakes(q);
       });
 
       it("attaches as before with nothing open, and again once the sheet shuts", async () => {
         openSheet();
-        act(() => page(".select-foot .primary")!.click());
+        shutSheet();
         const q = front();
         expect((await carry(q, "paste")).taken).toBe(true);
-        expect(chips()).toBe(1);
+        await attached(["보고서.txt"]);
         expect(await carry(q, "dragover")).toEqual({ taken: true, effect: "copy" });
         expect((await carry(q, "drop")).taken).toBe(true);
-        expect(chips()).toBe(2);
+        await attached(["보고서.txt", "보고서.txt"]);
         fromFinder(q);
-        expect(chips()).toBe(3);
+        expect(chips()).toEqual(["보고서.txt", "보고서.txt", "a.txt"]);
         expect((await carry(q, "paste", [])).taken).toBe(false);
       });
     });
