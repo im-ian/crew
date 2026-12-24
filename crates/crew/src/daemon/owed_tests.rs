@@ -259,7 +259,7 @@ fn a_result_read_in_someone_elses_turn_is_reported_once() {
         let asked = prompts_of(&id).pop().unwrap();
         assert!(asked.contains("[crew system]") && asked.contains(&format!("@{lead}")), "{asked}");
         assert!(asked.contains("CI 감시") && asked.contains("배포 감시"), "{asked}");
-        assert!(waiting_map().get(&lead).is_some_and(|on| on.contains(&id)), "the wait shows until then");
+        assert!(waiting_map().get(&lead).is_some_and(|on| on.contains(&id)), "it waits on the turn that reports");
         worker.answers("둘 다 끝났어요");
         hears_once(&lead, &id, "둘 다 끝났어요");
         worker.gets_nothing_more("");
@@ -269,6 +269,78 @@ fn a_result_read_in_someone_elses_turn_is_reported_once() {
 
         worker.close(&[&lead, &other]);
     });
+}
+
+/// A dev server never ends. The bot that asked for it shows as waiting, and
+/// its finish is held, only until the bot that runs it takes another message.
+/// What the work brings after that still comes, and wakes it once.
+#[test]
+fn work_that_never_ends_does_not_hold_the_askers_finish() {
+    for reported in [false, true] {
+        paths::testing::with_home("owed-finish", || {
+            let [lead, other] = ["lead", "other"].map(test_id);
+            let worker = Worker::new(&[&lead, &other]);
+            let id = worker.id.clone();
+            let waits = |asker: &str| waiting_map().get(asker).is_some_and(|on| on.contains(&id));
+            let done = |asker: &str| crate::notify::times_said(asker, "done");
+            // The daemon's status ticker.
+            let ready = std::cell::RefCell::new(HashSet::new());
+            let tick = || release_held_finishes(&mut ready.borrow_mut());
+            let ticks = || {
+                (0..8).for_each(|_| {
+                    tick();
+                    std::thread::sleep(Duration::from_millis(100));
+                })
+            };
+
+            tell_agent(&lead, &id, "서버 띄워줘").unwrap();
+            worker.gets("서버 띄워줘");
+            worker.answers_and_runs("서버 띄웠어요", &["개발 서버"]);
+            hears_once(&lead, &id, "서버 띄웠어요");
+            wait_idle(&lead);
+            ticks();
+            assert!(waits(&lead), "it waits on the work until another message comes");
+            assert_eq!(done(&lead), 0, "done was said while it waits");
+
+            // Another bot's message, whose own answer is whole.
+            tell_agent(&other, &id, "이것도").unwrap();
+            worker.gets("이것도");
+            assert!(!waits(&lead), "another message ends the wait");
+            worker.answers("했어요");
+            hears_once(&other, &id, "했어요");
+            for asker in [&lead, &other] {
+                eventually(SOON, "done was never said", || {
+                    tick();
+                    done(asker) > 0
+                });
+            }
+            ticks();
+            assert_eq!((done(&lead), done(&other)), (1, 1), "said once each");
+            assert!(!waits(&lead) && !waits(&other), "the server still runs, and nobody waits on it");
+
+            // It ends after all.
+            if reported {
+                send_agent(&id, "하나 더").unwrap();
+                worker.gets("하나 더");
+                worker.print(&[init(), running(&[]), says("더 했어요"), result("더 했어요")]);
+                worker.gets(ASKED);
+                worker.answers("서버가 꺼졌어요");
+            } else {
+                let off = "서버가 꺼졌어요";
+                worker.print(&[running(&[]), init(), says(off), result(off)]);
+            }
+            hears_once(&lead, &id, "서버가 꺼졌어요");
+            worker.gets_nothing_more("");
+            assert_eq!(prompts_of(&lead).len(), 2, "woken once for each reply");
+            assert_eq!(prompts_of(&other).len(), 1);
+            eventually(SOON, "the result's own turn was not said", || {
+                tick();
+                done(&lead) == 2
+            });
+            assert!(!waits(&lead));
+            worker.close(&[&lead, &other]);
+        });
+    }
 }
 
 /// Work left by the turn that reports gets no report of its own.

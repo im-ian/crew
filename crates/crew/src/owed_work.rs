@@ -447,21 +447,6 @@ pub fn running_asker(bot: &str) -> Option<Option<TurnOrigin>> {
     .flatten()
 }
 
-/// (bot, origin) for the background work whose asker still waits on it.
-pub fn waits() -> Vec<(String, TurnOrigin)> {
-    let Ok(map) = works().lock() else {
-        return Vec::new();
-    };
-    map.iter()
-        .flat_map(|(bot, work)| {
-            work.tasks
-                .iter()
-                .filter(|t| !t.quiet)
-                .filter_map(|t| Some((bot.clone(), t.turn.asker.clone()?)))
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
