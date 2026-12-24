@@ -138,3 +138,30 @@ describe("Enter on a phone", () => {
     expect(onWaitingEnter).not.toHaveBeenCalled();
   });
 });
+
+describe("a send while the bot compacts", () => {
+  it.each([
+    [true, false],
+    [false, true],
+  ])("compacting=%s steers=%s", async (compacting, steers) => {
+    const onSend = vi.fn(async () => true);
+    mount(
+      <Composer
+        agents={bots}
+        selected="a"
+        selectedKind="agent"
+        placeholder="메시지"
+        onSend={onSend}
+        canSteer
+        compacting={compacting}
+      />,
+    );
+    const box = host!.querySelector<HTMLDivElement>('[contenteditable="true"]')!;
+    box.textContent = "이것도 봐 줘";
+    await act(async () => {
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+      host!.querySelector("form")!.requestSubmit();
+    });
+    expect(onSend).toHaveBeenCalledWith("이것도 봐 줘", steers);
+  });
+});

@@ -89,6 +89,8 @@ type Props = {
   replyFlowing?: () => boolean;
   /** The bot answered and only watches background work: a send waits for it. */
   watching?: boolean;
+  /** The bot is compacting its session: the setting does not cut into it. */
+  compacting?: boolean;
   /** Queue waits behind a working bot. Interrupt cuts in on a normal send. */
   delivery?: Delivery;
   onStop?: () => void;
@@ -142,6 +144,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   canSteer = false,
   replyFlowing,
   watching = false,
+  compacting = false,
   delivery = "interrupt",
   onStop,
   onOpenSkills,
@@ -895,7 +898,14 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   const submit = async () => {
     const el = inputRef.current;
     if (!el) return;
-    const steer = sendSteers(pendingSteer.current, delivery, canSteer, watching, replyFlowing?.());
+    const steer = sendSteers(
+      pendingSteer.current,
+      delivery,
+      canSteer,
+      watching,
+      replyFlowing?.(),
+      compacting,
+    );
     pendingSteer.current = false;
     const text = mentionIds(serializeEditor(el).trim(), agents, groups);
     const files = attaches.map(attachMarkdown).filter(Boolean);

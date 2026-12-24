@@ -41,3 +41,11 @@ describe("a reply coming out", () => {
     expect(sendSteers(false, "interrupt", true, false, false)).toBe(true);
   });
 });
+
+describe("a bot compacting its session", () => {
+  it("is not cut into by the setting, only by the shortcut", () => {
+    expect(sendSteers(false, "interrupt", true, false, false, true)).toBe(false);
+    expect(sendSteers(true, "interrupt", true, false, false, true)).toBe(true);
+    expect(sendSteers(false, "queue", true, false, false, true)).toBe(false);
+  });
+});
