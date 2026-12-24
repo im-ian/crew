@@ -2198,6 +2198,29 @@ pub(crate) fn save_upload(name: String, data: String) -> Result<String, String> 
     Ok(path.to_string_lossy().into_owned())
 }
 
+/// Keeps a long paste as a text file for the bot, as `save_upload` keeps an
+/// attachment. Nothing is written when it holds a secret's value: a message
+/// is checked as it is sent, and a file it links to is not.
+#[tauri::command(async)]
+pub(crate) fn save_paste(text: String) -> Result<String, String> {
+    save_checked_paste(&text, |text| {
+        match client::rpc(Request::SecretCheck { text: text.to_string() }) {
+            Ok(Event::Ok) => Ok(()),
+            Ok(Event::Error { message }) => Err(message),
+            Ok(_) => Err("unexpected daemon response".into()),
+            Err(err) => Err(err.to_string()),
+        }
+    })
+}
+
+fn save_checked_paste(
+    text: &str,
+    check: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<String, String> {
+    check(text)?;
+    crate::web::save_bytes_as("pasted.txt", text.as_bytes()).map_err(|e| e.to_string())
+}
+
 /// The app's config and its built UI. The daemon reads the same UI from here
 /// to serve it to a phone (`web.rs`), so it is embedded once.
 pub(crate) fn context() -> tauri::Context<tauri::Wry> {
@@ -2479,6 +2502,7 @@ pub fn run() -> anyhow::Result<()> {
             save_skill,
             remove_skill,
             save_upload,
+            save_paste,
             save_to_downloads,
             peek_pending_focus,
             take_pending_focus,
@@ -2572,6 +2596,24 @@ mod tests {
         }
         let err = parse_effort(Some("careful".into())).unwrap_err();
         assert!(err.contains("none, minimal, low, medium, high, xhigh, max, ultra") && err.contains("careful"), "{err}");
+    }
+
+    #[test]
+    fn a_long_paste_is_written_only_after_the_secret_check() {
+        use super::*;
+        crate::paths::testing::with_home("save-paste", || {
+            let uploads = crate::paths::home_dir().join("uploads");
+            let refused = save_checked_paste("a log\nnot-a-real-secret\n", |text| {
+                assert!(text.contains("not-a-real-secret"));
+                Err("secret-in-text:PW".into())
+            });
+            assert_eq!(refused, Err("secret-in-text:PW".into()));
+            assert!(!uploads.exists(), "a refused paste leaves nothing on disk");
+
+            let path = save_checked_paste("긴 글\n둘째 줄", |_| Ok(())).unwrap();
+            assert!(path.ends_with("-pasted.txt"), "{path}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "긴 글\n둘째 줄");
+        });
     }
 
     /// The window's new lead is read as `add_agent` reads a new bot.

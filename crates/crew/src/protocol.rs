@@ -2,6 +2,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{AvatarShape, Effort, Routine};
 
+/// How the refusal of a `SecretCheck` starts; the secret's name follows. The
+/// window reads it and says it in the user's language.
+pub const SECRET_IN_TEXT: &str = "secret-in-text:";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
@@ -193,6 +197,12 @@ pub enum Request {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
+    },
+    /// Whether `text` may be written to a file: refused, with
+    /// [`SECRET_IN_TEXT`] and the name, when it holds a live secret's value.
+    /// A long paste goes to the bot as a file, past the check a message gets.
+    SecretCheck {
+        text: String,
     },
     /// Take a held line back. It is dropped; the window still has the text.
     CancelHeld {

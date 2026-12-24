@@ -86,6 +86,7 @@
     "allow-save-skill",
     "allow-remove-skill",
     "allow-save-upload",
+    "allow-save-paste",
     "allow-save-to-downloads",
     "allow-peek-pending-focus",
     "allow-take-pending-focus",
