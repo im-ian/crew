@@ -3804,8 +3804,7 @@ button.sys-note:focus-visible {
 }
 /* The message a reply answers, at the top of the reply's balloon: who it went
    to, then up to two lines of its words a step smaller and fainter than the
-   reply, and a faint rule across the balloon before the reply. Colours come
-   from the balloon's ink. */
+   reply, on a faint backdrop. Colours come from the balloon's ink. */
 .reply-quote {
   display: flex;
   flex-direction: column;
@@ -3814,15 +3813,20 @@ button.sys-note:focus-visible {
   width: 100%;
   min-width: 0;
   margin: 0 0 var(--space-8);
-  padding: 0 0 var(--space-8);
+  padding: var(--space-6) var(--space-8);
   border: 0;
-  border-bottom: 1px solid color-mix(in srgb, currentColor 14%, transparent);
-  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
-  background: none;
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, currentColor 6%, transparent);
   color: inherit;
   font: inherit;
   text-align: left;
   cursor: pointer;
+}
+/* The backdrop reaches into the balloon's padding, 6px from its edge on three
+   sides, so the quoted words keep the same left edge as the reply. */
+.bubble .reply-quote {
+  width: calc(100% + 2 * var(--space-8));
+  margin: calc(-1 * var(--space-4)) calc(-1 * var(--space-8)) var(--space-8);
 }
 .bubble .reply-quote + * {
   margin-top: 0;
@@ -3863,7 +3867,7 @@ button.sys-note:focus-visible {
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   overflow: hidden;
-  color: color-mix(in srgb, currentColor 55%, transparent);
+  color: color-mix(in srgb, currentColor 65%, transparent);
   font-size: var(--text-md);
   line-height: 1.45;
   word-break: break-word;
@@ -3872,16 +3876,15 @@ button.sys-note:focus-visible {
   white-space: pre-wrap;
 }
 .reply-quote:hover .reply-quote-text {
-  color: color-mix(in srgb, currentColor 75%, transparent);
+  color: color-mix(in srgb, currentColor 80%, transparent);
 }
 .reply-quote:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--working) 55%, transparent);
   outline-offset: 3px;
 }
 /* With no balloon to open (above a picture, or in a note between bots) the
-   quote draws a small balloon of its own, with no reply under it to rule off. */
+   quote draws a small balloon of its own in place of the backdrop. */
 .reply-quote.is-alone {
-  border-bottom: 0;
   width: auto;
   max-width: 100%;
   margin-bottom: var(--space-4);
@@ -7618,11 +7621,20 @@ html[data-theme="light"] .file-src span {
   border-radius: var(--radius-xl);
   padding-top: var(--space-10);
 }
+/* The backdrop under a quote or an edit sits 6px from the box on three sides. */
+.composer-box.has-reply {
+  padding-top: var(--space-6);
+}
+.reply-bar,
+.reply-draft {
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
 .reply-bar {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 2px 6px 0 10px;
+  padding: var(--space-4) var(--space-6) var(--space-4) var(--space-10);
   min-width: 0;
 }
 .reply-bar-main {
@@ -7667,26 +7679,27 @@ html[data-theme="light"] .file-src span {
   white-space: nowrap;
 }
 /* A reply being written: the quote a sent reply's balloon opens with (see
-   .reply-quote), at the top of the box and ruled off across it, so the draft
+   .reply-quote), at the top of the box on the same backdrop, so the draft
    reads the same once it is sent. Attachments and the input line follow. */
 .reply-draft {
   display: flex;
   align-items: flex-start;
   gap: var(--space-6);
   min-width: 0;
-  margin: 0 var(--space-4) 0 var(--space-10);
-  padding-bottom: var(--space-8);
-  border-bottom: 1px solid color-mix(in srgb, var(--ink) 14%, transparent);
+  padding-right: var(--space-6);
 }
 .reply-draft .reply-quote {
   flex: 1;
   margin: 0;
-  padding: 0;
-  border: 0;
+  padding: var(--space-8) 0 var(--space-8) var(--space-10);
+  background: none;
   color: var(--ink);
 }
+.reply-draft .reply-quote:focus-visible {
+  outline-offset: -2px;
+}
 .reply-draft .reply-bar-close {
-  margin-top: -3px;
+  margin-top: 5px;
 }
 .reply-bar-close {
   display: inline-flex;
@@ -11331,7 +11344,8 @@ html.kb-open {
   .head-action,
   .composer-box button[type="submit"],
   .composer-box .stop-btn,
-  .composer-row .attach-btn {
+  .composer-row .attach-btn,
+  .reply-bar-close {
     position: relative;
   }
   .head-action::after,
@@ -11344,6 +11358,12 @@ html.kb-open {
   }
   .head-action::after {
     inset: -3px;
+  }
+  /* Drawn at 22px beside a quote or an edit, pressed at 44px. */
+  .reply-bar-close::after {
+    content: "";
+    position: absolute;
+    inset: -11px;
   }
 
   /* Composer: room for the home bar. */
