@@ -78,7 +78,7 @@ describe("the chat header's status", () => {
     // Logos only: no words beside them.
     expect(el.querySelector(".head-status-text")).toBeNull();
     expect(el.textContent?.trim()).toBe("");
-    expect(el.title).toBe("Grok 한도가 차서 Claude가 대신 답하고 있어요");
+    expect(el.title).toBe("Grok 한도가 차서 Claude가 대신 답하고 있어요.");
     expect(el.getAttribute("aria-label")).toBe(el.title);
   });
 
@@ -86,7 +86,7 @@ describe("the chat header's status", () => {
     const el = header(bot({ covered: { from: "claude", to: "codex", via_key: "WORK_KEY" } }))!;
     const route = el.querySelector(".cover-route")!;
     expect([...route.children].map((c) => c.getAttribute("class"))).toEqual(["ai-logo", "cover-arrow", "ai-logo"]);
-    expect(el.title).toBe("Claude 한도가 차서 Codex API 키로 대신 답하고 있어요");
+    expect(el.title).toBe("Claude 한도가 차서 Codex API 키로 대신 답하고 있어요.");
   });
 
   it("names an AI with no logo in words", () => {
@@ -153,7 +153,7 @@ describe("the chat header's model chip", () => {
     // grok-4 is not what runs now; the cover's model is set in the AI list.
     expect(chip.querySelector(".head-chip-model")?.textContent).toBe("Claude");
     expect(chip.textContent).not.toContain("grok-4");
-    expect(chip.title).toBe("Grok 한도가 차서 Claude가 대신 답하고 있어요");
+    expect(chip.title).toBe("Grok 한도가 차서 Claude가 대신 답하고 있어요.");
     expect(el.querySelector(".head-status")).toBeNull();
   });
 

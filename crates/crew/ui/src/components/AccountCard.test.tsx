@@ -94,11 +94,11 @@ describe("AccountCard", () => {
     expect(el).not.toBeNull();
     expect(el.querySelector(".acct-title b")?.textContent).toBe("github.com 계정 고르기");
     expect(el.querySelector(".acct-title code")?.textContent).toBe("git push origin main");
-    expect(el.querySelector(".acct-title > span")?.textContent).toBe("구현이 git push origin main에 쓸 계정을 물어요");
+    expect(el.querySelector(".acct-title > span")?.textContent).toBe("구현이 git push origin main에 쓸 계정을 물어요.");
     expect(rows().map((r) => r.querySelector("b")?.textContent)).toEqual(["ada-lee", "lee-acme", "새 계정 입력"]);
     expect(rows()[0].textContent).toContain("개인");
     expect(rows()[0].querySelector(".acct-var")?.textContent).toBe("GITHUB_PW");
-    expect(el.querySelector(".acct-kt em")?.textContent).toBe("설정 › 시크릿에서 바꿀 수 있어요");
+    expect(el.querySelector(".acct-kt em")?.textContent).toBe("설정 › 시크릿에서 바꿀 수 있어요.");
     // No option letters or plain question rows from the generic card.
     expect(el.querySelector(".choice-list")).toBeNull();
   });
@@ -151,7 +151,7 @@ describe("AccountCard", () => {
     act(() => vi.advanceTimersByTime(5 * 60_000));
     const wait = document.querySelector(".acct-wait")!;
     expect(wait.classList.contains("is-late")).toBe(true);
-    expect(wait.textContent).toBe("기다리던 명령은 끝났어요 · 고르면 구현에게 전해져요");
+    expect(wait.textContent).toBe("기다리던 명령은 끝났어요. 고르면 구현에게 전해져요.");
     expect(sendButton().disabled).toBe(false);
     await act(async () => sendButton().click());
     expect(onAnswer).toHaveBeenCalledTimes(1);
@@ -233,6 +233,6 @@ describe("AccountCard", () => {
         onAnswer={vi.fn()}
       />,
     );
-    expect(document.querySelector(".acct-title > span")?.textContent).toBe("구현이 github.com에 로그인하려고 해요");
+    expect(document.querySelector(".acct-title > span")?.textContent).toBe("구현이 github.com에 로그인하려고 해요.");
   });
 });

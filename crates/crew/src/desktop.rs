@@ -1250,7 +1250,7 @@ pub(crate) fn remote_join(
         return Err(if crate::paths::locale() == "en" {
             "An alias is up to 32 lowercase letters, digits, - or _".into()
         } else {
-            "별칭은 32자 이하의 영문 소문자·숫자·-·_만 쓸 수 있어요".into()
+            "별칭은 32자 이하의 영문 소문자·숫자·-·_만 쓸 수 있어요.".into()
         });
     }
     let cwd = crate::remote::work_dir(&alias);

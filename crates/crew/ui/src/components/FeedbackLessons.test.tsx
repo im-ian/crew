@@ -157,7 +157,7 @@ describe("the lessons the bot reads", () => {
     });
     const pin = rows()[3].querySelector<HTMLButtonElement>(".lesson-pin")!;
     expect(pin.disabled).toBe(true);
-    expect(pin.title).toBe("고정은 3줄까지예요");
+    expect(pin.title).toBe("고정은 3줄까지예요.");
   });
 
   it("edits a line in place and writes a new one", async () => {

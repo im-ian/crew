@@ -68,19 +68,19 @@ const mine = () => [...host.querySelectorAll(".row.me .bubble")].map((b) => b.te
 describe("words left on closing a card", () => {
   it("show on the card's last line instead of as the user's own bubble", () => {
     draw([asked("u9"), { id: "u9", role: "user", from: "user", ts: 2, text: "작업 무시" }]);
-    expect(line()).toBe("카드를 닫았어요 · 작업 무시");
+    expect(line()).toBe("카드를 닫았어요. 작업 무시");
     expect(mine()).not.toContain("작업 무시");
   });
 
   it("stay in the bot's line too while they still wait there, to change or take back", () => {
     draw([asked("u9"), { id: "u9", role: "user", from: "user", ts: 2, text: "작업 무시", queued: true }]);
-    expect(line()).toBe("카드를 닫았어요 · 작업 무시");
+    expect(line()).toBe("카드를 닫았어요. 작업 무시");
     expect(host.querySelector('[data-msg-id="u9"]')).not.toBeNull();
   });
 
   it("are none when the close carried no words, and the line that carried it goes too", () => {
     draw([asked("r1"), { id: "r1", role: "user", from: "user", ts: 2, text: "사용자가 카드를 닫았어요: 다음 단계 고르기.", answer: true }]);
-    expect(line()).toBe("카드를 닫았어요");
+    expect(line()).toBe("카드를 닫았어요.");
     expect(host.querySelector('[data-msg-id="r1"]')).toBeNull();
   });
 });

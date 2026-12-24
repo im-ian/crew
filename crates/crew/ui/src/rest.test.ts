@@ -37,9 +37,9 @@ describe("the line for a bot that is out of its plan", () => {
   });
 
   it("names the AI standing in, with the particle Korean takes", () => {
-    expect(coveredLine({ from: "grok", to: "claude" }, ko)).toBe("Grok 한도가 차서 Claude가 대신 답하고 있어요");
-    expect(coveredLine({ from: "claude", to: "agy" }, ko)).toBe("Claude 한도가 차서 Antigravity가 대신 답하고 있어요");
-    expect(coveredLine({ from: "codex", to: "grok" }, ko)).toBe("Codex 한도가 차서 Grok이 대신 답하고 있어요");
+    expect(coveredLine({ from: "grok", to: "claude" }, ko)).toBe("Grok 한도가 차서 Claude가 대신 답하고 있어요.");
+    expect(coveredLine({ from: "claude", to: "agy" }, ko)).toBe("Claude 한도가 차서 Antigravity가 대신 답하고 있어요.");
+    expect(coveredLine({ from: "codex", to: "grok" }, ko)).toBe("Codex 한도가 차서 Grok이 대신 답하고 있어요.");
     expect(coveredLine({ from: "grok", to: "claude" }, en)).toBe("Grok hit its limit, so Claude is answering instead");
   });
 
@@ -51,7 +51,7 @@ describe("the line for a bot that is out of its plan", () => {
       "Asleep · claude (API key) limit · checking when it resets",
     );
     expect(coveredLine({ from: "claude", from_key: "TEAM_KEY", to: "claude" }, ko)).toBe(
-      "Claude(API 키) 한도가 차서 Claude가 대신 답하고 있어요",
+      "Claude(API 키) 한도가 차서 Claude가 대신 답하고 있어요.",
     );
     expect(coveredLine({ from: "claude", from_key: "K", to: "grok", via_key: "G" }, en)).toBe(
       "Claude (API key) hit its limit, so Grok is answering on an API key",
@@ -131,7 +131,7 @@ describe("wokeBots", () => {
 
   it("names the API key when a turn runs on one", () => {
     const c = { from: "claude", to: "claude", via_key: "WORK_KEY" };
-    expect(coveredLine(c, ko)).toBe("Claude 한도가 차서 Claude API 키로 대신 답하고 있어요");
+    expect(coveredLine(c, ko)).toBe("Claude 한도가 차서 Claude API 키로 대신 답하고 있어요.");
     expect(coveredLine(c, en)).toBe("Claude hit its limit, so Claude is answering on an API key");
     expect(restTag(bot({ covered: c }), ko)).toBe("claude(API 키)로 대체");
   });

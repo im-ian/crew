@@ -177,7 +177,7 @@ describe("a question's pictures in its choice sheet", () => {
     act(() => root?.unmount());
     document.body.innerHTML = "";
     mount(sheet([pic(1, 500, 1600)]));
-    expect($(".sheet-pictures-note")?.textContent).toBe("그림 1장누르면 크게 볼 수 있어요");
+    expect($(".sheet-pictures-note")?.textContent).toBe("그림 1장누르면 크게 볼 수 있어요.");
   });
 
   it("gets small while the phone's keyboard is up, and back when it goes", async () => {

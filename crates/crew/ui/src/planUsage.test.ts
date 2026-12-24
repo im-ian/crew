@@ -50,7 +50,7 @@ describe("plan usage", () => {
     const rows = usageRows([{ cli: "grok", windows: [w(99, WEEK, NOW / 1000 - 60)] }], NOW, t);
     expect(rows[0].cells[0]).toMatchObject({ percent: 99, stale: true, warn: false });
     expect(rows[0].cells[0].title).toBe(
-      "Grok 주간 한도 99% 사용 · 한도가 초기화됐어요. 다음 사용 때 새 값을 읽어요",
+      "Grok 주간 한도 99% 사용 · 한도가 초기화됐어요. 다음 사용 때 새 값을 읽어요.",
     );
     const html = renderToStaticMarkup(createElement(PlanUsageRows, { rows, label: "사용량" }));
     expect(html).toContain("99%");

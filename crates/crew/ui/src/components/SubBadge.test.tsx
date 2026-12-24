@@ -106,8 +106,8 @@ it("keeps one line in the thread for the subagents, apart from the teammates, an
     root.render(<ChatThread messages={messages} agents={teammates} selected="me" selectedKind="agent" currentAgent={agent} stick={false} onStick={() => {}} />),
   );
   const line = host.querySelector<HTMLButtonElement>(".sub-run-head")!;
-  expect(line.textContent).toBe("작업을 2개로 나눠 맡겼어요");
-  expect(line.getAttribute("aria-label")).toBe("하위 에이전트 2개에 작업을 나눠 맡겼어요");
+  expect(line.textContent).toBe("작업을 2개로 나눠 맡겼어요.");
+  expect(line.getAttribute("aria-label")).toBe("하위 에이전트 2개에 작업을 나눠 맡겼어요.");
   expect(line.querySelector("svg")).not.toBeNull();
   // The teammate stays on the line about who the bot talked with.
   expect(host.querySelector(".note-run-list")?.textContent).toContain("리뷰어");
@@ -129,8 +129,8 @@ it("does not say the work was split when only one subagent did it", async () => 
     root.render(<ChatThread messages={messages} agents={[agent]} selected="me" selectedKind="agent" currentAgent={agent} stick={false} onStick={() => {}} />),
   );
   const line = host.querySelector<HTMLButtonElement>(".sub-run-head")!;
-  expect(line.textContent).toBe("하위 에이전트에게 작업을 맡겼어요");
-  expect(line.getAttribute("aria-label")).toBe("하위 에이전트에게 작업을 맡겼어요");
+  expect(line.textContent).toBe("하위 에이전트에게 작업을 맡겼어요.");
+  expect(line.getAttribute("aria-label")).toBe("하위 에이전트에게 작업을 맡겼어요.");
   expect(translate("en", "sub.handedToOne")).toBe("Handed work to a subagent");
 });
 

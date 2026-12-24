@@ -211,7 +211,7 @@ describe("SelectToolbar", () => {
       sel?.addRange(range);
     });
     await drag(second);
-    expect(document.querySelector(".select-note")?.textContent).toBe("답장은 한 말풍선 안에서 고르면 할 수 있어요");
+    expect(document.querySelector(".select-note")?.textContent).toBe("답장은 한 말풍선 안에서 고르면 할 수 있어요.");
     expect(document.querySelectorAll(".select-btn")).toHaveLength(1);
     await selectAll(first);
     await drag(first);

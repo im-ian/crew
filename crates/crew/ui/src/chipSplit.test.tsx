@@ -130,7 +130,7 @@ const composerSlot = () => chatSplit().dataset.open;
 describe("a waited-on chip in the lead's header", () => {
   it("opens that bot beside the lead, which keeps the left half and the composer", async () => {
     await open();
-    expect(chip("review")?.getAttribute("aria-label")).toBe("리뷰어 기다리는 중. 누르면 오른쪽에 열어요");
+    expect(chip("review")?.getAttribute("aria-label")).toBe("리뷰어 기다리는 중. 누르면 오른쪽에 열어요.");
     await press(chip("review"));
     expect(names()).toEqual(["구현", "리뷰어"]);
     expect(chatSplit().dataset.dir).toBe("row");
@@ -186,7 +186,7 @@ describe("a waited-on chip in the lead's header", () => {
   it("switches to that bot's chat where the header's bot is not a lead", async () => {
     lead = undefined;
     await open();
-    expect(chip("review")?.getAttribute("aria-label")).toBe("리뷰어 기다리는 중. 누르면 그 봇 채팅으로 가요");
+    expect(chip("review")?.getAttribute("aria-label")).toBe("리뷰어 기다리는 중. 누르면 그 봇 채팅으로 가요.");
     await press(chip("review"));
     expect(names()).toEqual(["리뷰어"]);
   });
@@ -194,7 +194,7 @@ describe("a waited-on chip in the lead's header", () => {
   it("switches to that bot's chat on a phone", async () => {
     phone = true;
     await open();
-    expect(chip("review")?.getAttribute("aria-label")).toBe("리뷰어 기다리는 중. 누르면 그 봇 채팅으로 가요");
+    expect(chip("review")?.getAttribute("aria-label")).toBe("리뷰어 기다리는 중. 누르면 그 봇 채팅으로 가요.");
     await press(chip("review"));
     expect(names()).toEqual(["리뷰어"]);
   });

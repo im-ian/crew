@@ -984,7 +984,7 @@ fn retire_false_pickers(rows: &mut [ChatMessage]) {
         };
         card.state = ChoiceState::Closed;
         card.closed_by_bot = Some(crate::protocol::BotClosed {
-            reason: "답글에 적힌 목록이라 질문이 아니에요".into(),
+            reason: "답글에 적힌 목록이라 질문이 아니에요.".into(),
         });
     }
 }
@@ -10610,7 +10610,7 @@ Severity must be one of: bug.";
             assert_eq!(card.state, ChoiceState::Closed);
             assert_eq!(
                 card.closed_by_bot.as_ref().map(|c| c.reason.as_str()),
-                Some("답글에 적힌 목록이라 질문이 아니에요")
+                Some("답글에 적힌 목록이라 질문이 아니에요.")
             );
             assert!(!has_pending_choice(agent));
 

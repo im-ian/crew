@@ -73,3 +73,8 @@ export function makeT(locale: Locale, userName = "", touch = false): TFn {
 export function dropShortcut(text: string): string {
   return text.replace(/\s+[⌘⌥⌃⇧][^\s]*$/u, "");
 }
+
+/** A sentence's period already parts it from what follows, so no "요. ·". */
+export function undot(line: string): string {
+  return line.replace(/\. · /g, ". ");
+}

@@ -83,7 +83,7 @@ describe("pictures on a question card", () => {
       </>,
     );
     expect(host!.querySelector(".choice-thumb.is-none .choice-badge")?.textContent).toBe("B");
-    expect(host!.querySelector(".choice-thumb.is-broken")?.getAttribute("title")).toBe("이미지를 불러오지 못했어요");
+    expect(host!.querySelector(".choice-thumb.is-broken")?.getAttribute("title")).toBe("이미지를 불러오지 못했어요.");
   });
 
   it("says a done card's picture was cleared when its copy is gone", () => {
