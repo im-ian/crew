@@ -73,6 +73,12 @@ fn pick(keep: Keep, keys: &[String], now: u64) {
     set(keep, Some(cutoff), keys, now).unwrap();
 }
 
+/// Thirty days picked in an earlier run: the automatic rounds remove.
+fn keeps_thirty() {
+    paths::ensure_home().unwrap();
+    std::fs::write(setting_path(), "30").unwrap();
+}
+
 /// The clock last taken as right at `at`.
 fn looked(at: u64) {
     update_state(|state| *state = State { checked: at, ..State::default() }).unwrap();
@@ -111,9 +117,9 @@ fn a_row_goes_only_once_older_than_kept_and_with_nothing_waiting_on_it() {
 }
 
 #[test]
-fn a_missing_setting_keeps_thirty_days_and_one_that_cannot_be_read_keeps_all() {
+fn a_missing_setting_keeps_all_and_so_does_one_that_cannot_be_read() {
     with_home("retain-setting", || {
-        assert_eq!(setting(), Some(Keep::Days(30)));
+        assert_eq!(setting(), Some(Keep::Forever));
         pick(Keep::Days(7), &[], NOW);
         assert_eq!(setting(), Some(Keep::Days(7)));
         set(Keep::Forever, None, &[], NOW).unwrap();
@@ -130,6 +136,32 @@ fn a_missing_setting_keeps_thirty_days_and_one_that_cannot_be_read_keeps_all() {
         let done = round(&["retain-unread".into()], |_| Chat::Free, NOW);
         assert!(done.removed.is_empty());
         assert_eq!(file_ids("retain-unread"), ["old"]);
+    });
+}
+
+#[test]
+fn with_nothing_picked_no_round_removes_a_line() {
+    with_home("retain-default", || {
+        write_chat("retain-default", &[row("old", days(400)), row("new", days(1))]);
+        let keys = vec!["retain-default".to_string()];
+        let mut looks = Looks::default();
+        assert!(!look_until(&mut looks, &keys, NOW, NOW + 2 * DAY));
+        assert_eq!(file_ids("retain-default"), ["old", "new"]);
+        assert!(!setting_path().exists(), "a round picks nothing");
+    });
+}
+
+#[test]
+fn a_first_pick_of_days_says_what_goes_and_needs_that_cutoff() {
+    with_home("retain-first-pick", || {
+        write_chat("retain-first-pick", &[row("old", days(45)), row("new", days(1))]);
+        let keys = vec!["retain-first-pick".to_string()];
+        let found = preview(&keys, Keep::Days(30), NOW);
+        assert_eq!((found.rows, found.chats), (1, 1));
+        assert!(set(Keep::Days(30), None, &keys, NOW).is_err());
+        assert_eq!(setting(), Some(Keep::Forever));
+        set(Keep::Days(30), Some(found.cutoff), &keys, NOW).unwrap();
+        assert_eq!(setting(), Some(Keep::Days(30)));
     });
 }
 
@@ -172,6 +204,7 @@ fn a_clock_that_jumps_ahead_removes_nothing_until_it_has_held_for_a_day() {
 #[test]
 fn a_round_takes_old_rows_from_loaded_and_parked_chats() {
     with_home("retain-round", || {
+        keeps_thirty();
         let mut waiting = row("ask", days(100));
         waiting.choice = Some(card(ChoiceState::Pending, None));
         let rows = [row("old", days(45)), waiting, row("edge", days(30)), row("new", days(2))];
@@ -207,6 +240,7 @@ fn a_round_takes_old_rows_from_loaded_and_parked_chats() {
 #[test]
 fn a_busy_bot_waits_and_forever_removes_nothing() {
     with_home("retain-busy", || {
+        keeps_thirty();
         write_chat("retain-busy", &[row("old", days(45)), row("new", days(1))]);
         let keys = vec!["retain-busy".to_string()];
         let done = round(&keys, |_| Chat::Busy, NOW);
@@ -232,6 +266,7 @@ fn a_busy_bot_waits_and_forever_removes_nothing() {
 #[test]
 fn a_save_that_fails_leaves_the_file_whole_and_the_next_round_takes_the_rows() {
     with_home("retain-crash", || {
+        keeps_thirty();
         write_chat("retain-crash", &[row("old", days(45)), row("new", days(1))]);
         // A save cut short leaves its temporary file beside the chat.
         let path = paths::transcript_path("retain-crash");
@@ -253,6 +288,7 @@ fn a_save_that_fails_leaves_the_file_whole_and_the_next_round_takes_the_rows() {
 #[test]
 fn the_archive_drops_what_went_but_keeps_pins() {
     with_home("retain-archive", || {
+        keeps_thirty();
         let say = |id: &str, ts: u64, text: &str| ChatMessage { text: text.into(), ..row(id, ts) };
         write_chat(
             "retain-arch",
@@ -286,6 +322,7 @@ fn the_archive_drops_what_went_but_keeps_pins() {
 #[test]
 fn a_big_chat_is_cut_quickly() {
     with_home("retain-big", || {
+        keeps_thirty();
         let rows: Vec<ChatMessage> = (0..50_000u64)
             .map(|i| ChatMessage {
                 text: "긴 대화의 한 줄이에요. ".repeat(20),
@@ -324,6 +361,7 @@ fn a_clock_that_moves_again_while_held_starts_the_day_over() {
 #[test]
 fn a_longer_time_picked_while_held_releases_nothing() {
     with_home("retain-lengthen", || {
+        keeps_thirty();
         write_chat("retain-lengthen", &[row("old", days(100))]);
         let keys = vec!["retain-lengthen".to_string()];
         looked(NOW);
@@ -363,6 +401,7 @@ fn a_confirmation_removes_what_was_counted_whatever_the_clock_says_later() {
 #[test]
 fn a_shorter_time_needs_the_cutoff_its_preview_gave() {
     with_home("retain-refuse", || {
+        keeps_thirty();
         write_chat("retain-refuse", &[row("old", days(10))]);
         let keys = vec!["retain-refuse".to_string()];
         let limit = Keep::Days(7).cutoff(NOW).unwrap();
@@ -408,6 +447,7 @@ fn a_busy_chat_goes_by_the_confirmed_cutoff_later_unless_a_longer_time_is_picked
 #[test]
 fn nothing_goes_while_the_state_cannot_be_saved() {
     with_home("retain-unsaved", || {
+        keeps_thirty();
         write_chat("retain-unsaved", &[row("old", days(45)), row("new", days(1))]);
         let keys = vec!["retain-unsaved".to_string()];
         std::fs::create_dir_all(state_path()).unwrap();
@@ -434,6 +474,7 @@ fn look_until(looks: &mut Looks, keys: &[String], from: u64, until: u64) -> bool
 #[test]
 fn a_pc_back_after_days_off_cleans_up_a_day_later() {
     with_home("retain-off", || {
+        keeps_thirty();
         write_chat("retain-off", &[row("old", days(45)), row("new", days(6))]);
         let keys = vec!["retain-off".to_string()];
         looked(NOW - 5 * DAY);
@@ -447,6 +488,7 @@ fn a_pc_back_after_days_off_cleans_up_a_day_later() {
 #[test]
 fn a_first_run_holds_for_the_whole_day_though_looks_come_between() {
     with_home("retain-first", || {
+        keeps_thirty();
         write_chat("retain-first", &[row("old", days(200))]);
         let keys = vec!["retain-first".to_string()];
         let mut looks = Looks::default();
@@ -510,6 +552,7 @@ fn rows_wait_while_a_bot_is_leaving_the_roster() {
 #[test]
 fn a_look_with_no_bots_does_not_count_as_the_full_one() {
     with_home("retain-nobots", || {
+        keeps_thirty();
         write_chat("retain-nobots", &[row("old", days(45))]);
         let keys = vec!["retain-nobots".to_string()];
         looked(NOW);
