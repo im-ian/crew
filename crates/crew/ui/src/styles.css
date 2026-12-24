@@ -1098,7 +1098,7 @@ html[data-glass] .rail-row { --in-split-under: transparent; }
 .rail-row.in-split { background: var(--in-split); }
 .rail-row.in-split:hover { background: var(--in-split-hover); }
 .rail-row.active { background: var(--active); }
-.rail-row-text { min-width: 0; }
+.rail-row-text { min-width: 0; container: rail-text / inline-size; }
 .rail-row.has-avatar-action .avatar { cursor: pointer; }
 .rail-row .avatar {
   width: 32px;
@@ -1988,7 +1988,9 @@ button.avatar {
 /* The router a local bot stands in for: a quiet tag after the name, so the
    row still reads as that bot first. */
 .rep-mark {
-  flex-shrink: 0;
+  /* Gives way long before the name does. */
+  flex-shrink: 100;
+  min-width: 2em;
   max-width: 8em;
   margin-left: var(--space-6);
   padding: 0 var(--space-6);
@@ -2138,6 +2140,25 @@ button.avatar {
   line-height: 1.25;
   white-space: nowrap;
   user-select: none;
+}
+/* The name comes first. A wide row has the bot's marks beside the name. */
+.name-marks { display: contents; }
+.rail-marks,
+.rail-line2.is-marks { display: none; }
+/* Narrower than a star, four letters, "#1", the badge, two faces with "+N"
+   and "오후 12:35" need: the marks go to the end of the second line, where
+   the preview gives way, and the name line keeps the name, number and time. */
+@container rail-text (max-width: 251px) {
+  .name-marks,
+  .agent-name .draft-mark { display: none; }
+  .rail-marks { display: flex; flex: none; align-items: center; margin-left: auto; }
+  .rail-marks:empty { display: none; }
+  .rail-marks > :first-child { margin-left: 0; }
+  .rail-marks:not(:empty) + .unread-dot.is-inline { margin-left: 0; }
+  .rail-line2.is-marks:has(> .rail-marks > *) { display: flex; }
+  .lead-mark { margin-right: var(--space-2); }
+  .name-ordinal { margin-left: var(--space-2); }
+  .rail-stamp { padding-left: var(--space-4); }
 }
 /* A handle inside a preview: the thread's chip, shrunk to the 12.5px line
    so the row keeps its height. An ink tint, not `--chip`: the light rail's
@@ -10521,7 +10542,11 @@ html[data-glass] .dialog.quick-switch-box {
 .head-identity .head-status.is-waiting::before,
 .head-identity .head-status.is-waiting.is-quiet .wait-relay { margin-left: var(--space-8); }
 /* A teammate's line already keeps that room after itself. */
-.head-identity .head-run:has(~ .head-status.is-waiting) { margin-right: 0; }
+.head-identity .head-run:has(~ .head-status) { margin-right: 0; }
+/* The same room before another status. A dot alone has padding of its own
+   for the pointer, pulled back by a margin: this keeps both. */
+.head-identity .head-status:not(.is-waiting) { margin-left: var(--space-8); }
+.head-identity .head-status.is-dot:not(.is-waiting) { margin-left: calc(var(--space-8) - var(--space-4)); }
 /* That first status takes its own width and leaves the rest to the chips,
    instead of half the row (a phone) or all of it (watching). */
 .head-identity .head-status:has(+ .head-status.is-waiting) {
@@ -11374,6 +11399,9 @@ html.kb-open {
   }
   /* The words' dot is often all that fits: a little less room keeps it whole. */
   header .head-identity .head-status.is-waiting::before { margin-left: var(--space-6); }
+  /* The same before a status beside the chip: 8px would cut the name. */
+  header .head-identity .head-status:not(.is-waiting) { margin-left: var(--space-6); }
+  header .head-identity .head-status.is-dot:not(.is-waiting) { margin-left: calc(var(--space-6) - var(--space-4)); }
   /* That line has a row of its own here: the dots follow the name, whose
      button has room of its own. */
   header .head-run ~ .head-status.is-waiting::before,

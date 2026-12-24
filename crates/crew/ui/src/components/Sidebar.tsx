@@ -2029,9 +2029,35 @@ function ItemRowView({
     </div>
   ) : null;
   const dot = unread && !compact;
+  // What else the row says about the bot. A wide row has it beside the name;
+  // a narrow one at the end of the line under it, so the name keeps its room.
+  // Both are drawn and styles.css shows one, by the row's own width.
+  const draftMark = drafting ? (
+    <span className="draft-mark" title={t("sidebar.draft")} aria-label={t("sidebar.draft")}>
+      <Ellipsis size={14} />
+    </span>
+  ) : null;
+  const marks = () => (
+    <>
+      {watches ? (
+        <span className="watch-count" title={t("sidebar.watchCount", { count: watches })}>
+          <Layers size={11} strokeWidth={2.4} />
+          {watches}
+        </span>
+      ) : null}
+      {represents.length ? (
+        <span className="rep-mark" title={repLabel}>
+          {represents.join(" · ")}
+        </span>
+      ) : null}
+      {/* Mounted whatever the status, so a face folds out as its bot answers. */}
+      {!compact && a ? <WaitTag ids={waits} failed={waitingFailed(a)} agents={agents} /> : null}
+    </>
+  );
+  const hasLine = !!(sub || waitsUser || stopped || preview || dot);
   const line2 =
-    sub || waitsUser || stopped || preview || dot ? (
-      <div className="rail-line2">
+    hasLine || !compact ? (
+      <div className={"rail-line2" + (hasLine ? "" : " is-marks")}>
         {sub ? (
           <span className="rail-word is-sub sub-chip" title={subTitle}>
             {t("sidebar.subChip")}
@@ -2048,6 +2074,7 @@ function ItemRowView({
           </span>
         ) : null}
         {preview}
+        <span className="rail-marks">{compact ? null : <>{draftMark}{marks()}</>}</span>
         {dot ? <span className="unread-dot is-inline" aria-hidden /> : null}
       </div>
     ) : null;
@@ -2085,27 +2112,11 @@ function ItemRowView({
             ) : (
               <span className="agent-name-text">{item.name}</span>
             )}
-            {drafting ? (
-              <span className="draft-mark" title={t("sidebar.draft")} aria-label={t("sidebar.draft")}>
-                <Ellipsis size={14} />
-              </span>
-            ) : null}
+            {draftMark}
             {item.ordinal ? (
               <span className="name-ordinal">#{item.ordinal}</span>
             ) : null}
-            {watches ? (
-              <span className="watch-count" title={t("sidebar.watchCount", { count: watches })}>
-                <Layers size={11} strokeWidth={2.4} />
-                {watches}
-              </span>
-            ) : null}
-            {represents.length ? (
-              <span className="rep-mark" title={repLabel}>
-                {represents.join(" · ")}
-              </span>
-            ) : null}
-            {/* Mounted whatever the status, so a face folds out as its bot answers. */}
-            {!compact && a ? <WaitTag ids={waits} failed={waitingFailed(a)} agents={agents} /> : null}
+            <span className="name-marks">{marks()}</span>
           </span>
           {stamp ? (
             <time className="rail-stamp" dateTime={new Date(ts).toISOString()}>
