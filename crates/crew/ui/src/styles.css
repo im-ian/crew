@@ -11,6 +11,14 @@ html * {
   user-select: none;
 }
 
+/* iOS Safari enlarges the text of wide blocks by itself in landscape, so the
+   same chat grew and shrank with the layout. 100% turns that off and, unlike
+   `none`, still lets a person enlarge the text in the browser. */
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
 :root {
   /* A recommendation on a question card: amber, never the blue of a pick. */
   --rec: #f2b33d;

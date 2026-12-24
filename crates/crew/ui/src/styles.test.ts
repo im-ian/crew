@@ -12,6 +12,12 @@ const source = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
  * the phone got the desktop layout. Comments and strings are skipped.
  */
 describe("styles.css", () => {
+  it("keeps iOS from resizing chat text with the width of its box", () => {
+    const html = source.match(/^html \{[^}]*text-size-adjust[^}]*\}/m)?.[0] ?? "";
+    expect(html).toMatch(/\s-webkit-text-size-adjust:\s*100%;/);
+    expect(html).toMatch(/\stext-size-adjust:\s*100%;/);
+  });
+
   it("keeps a confirm above a sheet and a window, with one scrim", () => {
     const root = source.slice(source.indexOf(":root {"), source.indexOf("}", source.indexOf(":root {")));
     expect(root).toMatch(/--z-window:\s*25/);
