@@ -5754,7 +5754,9 @@ fn note_asked(asker: &str, bot: &str) {
 fn waiting_map() -> HashMap<String, Vec<String>> {
     let mut pairs: Vec<(String, String)> = Vec::new();
     // Answered already, with work it was given still running in the
-    // background: the asker is still waiting on how that ends.
+    // background: the asker is still waiting on how that ends. Only until the
+    // bot takes another message: a dev server never ends, and its asker would
+    // never be said to be done. The result still comes (`owed_work`).
     let mut answered: Vec<(String, String)> = Vec::new();
     if let Ok(map) = origins().lock() {
         for (bot, origin) in map.iter() {
@@ -5776,11 +5778,6 @@ fn waiting_map() -> HashMap<String, Vec<String>> {
                 }
             }
         }
-    }
-    // Other messages may have come in between: the work is still owed to the
-    // bot that asked for it.
-    for (bot, origin) in crate::owed_work::waits() {
-        pairs.extend(targeting::waiting_asker(&origin, &bot).map(|asker| (asker, bot)));
     }
     if let Ok(map) = displaced().lock() {
         for (bot, (_, origin, _)) in map.iter() {
