@@ -53,6 +53,24 @@ describe("styles.css", () => {
     expect(source).toMatch(/\.textin,\n\s*\.search-field > input,/);
   });
 
+  // Dark --line is nearly --menu's own grey, so the rules in a menu were there and could not be seen.
+  it("draws the rules in a menu with --menu-line, and its outer edge with --line", () => {
+    const rules = [...source.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g)];
+    const body = (sel: string) => rules.filter(([, s]) => s.trim() === sel).map(([, , b]) => b).join();
+    for (const sel of [".ctx-sep", ".plus-menu-sep", ".snooze-sep", ".lead-pick-sep", ".input-link-sep"]) {
+      expect(body(sel), sel).toContain("background: var(--menu-line);");
+    }
+    expect(body(".sub-group + .sub-group")).toContain("border-top: 1px solid var(--menu-line);");
+    expect(body(".model-pick-col + .model-pick-col")).toContain("border-left: 1px solid var(--menu-line);");
+    for (const sel of [".ctx", ".plus-menu", ".mention-menu", ".sub-pop"]) {
+      expect(body(sel), sel).toContain("border: 1px solid var(--line);");
+    }
+    expect(source.match(/^ {2}--menu-line: [^;]+;/gm)).toEqual([
+      "  --menu-line: color-mix(in srgb, var(--ink) 14%, transparent);",
+      "  --menu-line: var(--line);",
+    ]);
+  });
+
   it("sets the first row of tabs and the segments in the well, not the rows under a tab", () => {
     const rule = (sel: string) => source.match(new RegExp(`^\\${sel} \\{[^}]*\\}`, "m"))?.[0] ?? "";
     for (const sel of [".seg", ".pane-tabs"]) {
