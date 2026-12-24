@@ -476,6 +476,24 @@ impl Caps {
     }
 }
 
+/// Where `path` is on the disk. For a folder not made yet: its nearest parent
+/// that is there, with the rest of the names after it.
+pub(crate) fn real_or_nearest(path: &Path) -> Option<PathBuf> {
+    let mut at = path.to_path_buf();
+    let mut rest = Vec::new();
+    loop {
+        if let Ok(real) = at.canonicalize() {
+            let mut out = real;
+            for part in rest.iter().rev() {
+                out.push(part);
+            }
+            return Some(out);
+        }
+        rest.push(at.file_name()?.to_os_string());
+        at = at.parent()?.to_path_buf();
+    }
+}
+
 /// `path` is `root` or inside it as the disk has them: links followed (one
 /// out of the folder is where it leads) and `/tmp` read as `/private/tmp`.
 /// A path with `..` in it is never inside.
@@ -486,23 +504,7 @@ pub fn under(path: &Path, root: &Path) -> bool {
     if root.as_os_str().is_empty() || !root.is_absolute() {
         return false;
     }
-    let real = |p: &Path| -> Option<PathBuf> {
-        // A folder not made yet: its nearest parent that is there.
-        let mut at = p.to_path_buf();
-        let mut rest = Vec::new();
-        loop {
-            if let Ok(real) = at.canonicalize() {
-                let mut out = real;
-                for part in rest.iter().rev() {
-                    out.push(part);
-                }
-                return Some(out);
-            }
-            rest.push(at.file_name()?.to_os_string());
-            at = at.parent()?.to_path_buf();
-        }
-    };
-    match (real(path), real(root)) {
+    match (real_or_nearest(path), real_or_nearest(root)) {
         (Some(p), Some(r)) => p.starts_with(r),
         _ => false,
     }

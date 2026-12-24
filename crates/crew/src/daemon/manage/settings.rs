@@ -207,14 +207,26 @@ fn folder(cwd: &str, ko: bool) -> Result<(PathBuf, PathBuf), String> {
             "A folder whose name has spaces at an end, or characters that cannot be seen, cannot be a bot's folder.",
         ));
     }
-    if holds_secrets(&path, &real, &crate::hidden_media::user_homes(), &crate::paths::home_dir()) {
+    no_secrets(&path, &real, ko)?;
+    Ok((path, real))
+}
+
+fn no_secrets(path: &Path, real: &Path, ko: bool) -> Result<(), String> {
+    if holds_secrets(path, real, &crate::hidden_media::user_homes(), &crate::paths::home_dir()) {
         return Err(say(
             ko,
             "키나 자격 증명이 있는 폴더(.ssh, .aws, Crew 데이터 폴더 등)는 봇의 작업 폴더로 할 수 없어요.",
             "A folder that holds keys or credentials (.ssh, .aws, Crew's own data) cannot be a bot's folder.",
         ));
     }
-    Ok((path, real))
+    Ok(())
+}
+
+/// The same rule for a sub bot's folder, which may not be made yet.
+pub(super) fn keys_ok(cwd: &str, ko: bool) -> Result<(), String> {
+    let path = crate::paths::expand_tilde(cwd);
+    let real = perms::real_or_nearest(&path).unwrap_or_else(|| path.clone());
+    no_secrets(&path, &real, ko)
 }
 
 /// Turns what the request names into what will run: the picture's bytes, so

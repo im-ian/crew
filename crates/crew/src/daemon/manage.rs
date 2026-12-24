@@ -392,6 +392,9 @@ fn judge(me: &str, req: &Request, w: &World, ko: bool) -> Result<Option<Decision
             caps.model(model.as_deref(), ko)?;
             caps.effort(*effort, ko)?;
             caps.folder(cwd.as_deref(), Some(&crate::config::default_add_cwd(id)), ko)?;
+            if let Some(cwd) = cwd {
+                settings::keys_ok(cwd, ko)?;
+            }
             room(me, group, w, ko)?;
             Ok(Some(decided))
         }
@@ -413,6 +416,9 @@ fn judge(me: &str, req: &Request, w: &World, ko: bool) -> Result<Option<Decision
             let (_, copy) = clone_config(me, name.as_deref(), *parts, true).map_err(|e| e.to_string())?;
             if copy.name.chars().any(|c| c.is_control() || settings::hidden(c)) {
                 return Err(say::unseen_name(ko));
+            }
+            if let Some(cwd) = &copy.cwd {
+                settings::keys_ok(cwd, ko)?;
             }
             room(me, actor.group, w, ko)?;
             Ok(Some(decided))
@@ -455,6 +461,10 @@ fn judge(me: &str, req: &Request, w: &World, ko: bool) -> Result<Option<Decision
                     return Err(say::folder_cap(&sub.made_by, ko));
                 }
                 caps.folder(cwd.as_deref(), None, ko)?;
+                // A maker changes its sub bot with no card to look at.
+                if let Some(cwd) = cwd {
+                    settings::keys_ok(cwd, ko)?;
+                }
             }
             // Nothing wrong reaches a card.
             if decided == Some(Decision::Ask) {
@@ -2802,6 +2812,11 @@ mod tests {
             let lead = test_id("lead");
             fake_bot(&lead, "");
             crate::groups::save(&[group("g1", &[&lead], Some(&lead))]).unwrap();
+            // A folder of its own outside Crew's data, which no sub bot gets.
+            let dir = Scratch::new();
+            let mut cfg = cfg_of(&lead);
+            cfg.cwd = Some(dir.path().to_string_lossy().into_owned());
+            persist_config(&cfg).unwrap();
             let with = |f: &dyn Fn(&mut Request)| {
                 let mut req = add_req("n1");
                 f(&mut req);
@@ -2834,7 +2849,7 @@ mod tests {
                 }),
                 Gate::Ask(_)
             ));
-            let here = paths::home_dir().join("sub-work").display().to_string();
+            let here = dir.path().join("sub-work").display().to_string();
             assert!(matches!(
                 with(&|r| if let Request::AddAgent { cwd, .. } = r {
                     *cwd = Some(here.clone())
@@ -3722,6 +3737,50 @@ mod tests {
         });
     }
 
+    /// A bot's sub bot gets no folder with keys, inside its maker's reach or
+    /// not, as it is made and when its maker moves it.
+    #[test]
+    fn a_sub_bot_gets_no_folder_with_keys() {
+        paths::testing::with_home("mg-sub-keys", || {
+            let (lead, kid) = (test_id("lead"), test_id("kid"));
+            fake_bot(&lead, "");
+            make_sub(&kid, &lead);
+            crate::groups::save(&[group("alpha", &[&lead, &kid], Some(&lead))]).unwrap();
+            let dir = Scratch::new();
+            for folder in ["work", ".ssh/inner"] {
+                std::fs::create_dir_all(dir.path().join(folder)).unwrap();
+            }
+            let mut cfg = cfg_of(&lead);
+            cfg.cwd = Some(dir.path().to_string_lossy().into_owned());
+            persist_config(&cfg).unwrap();
+            let at = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+            let add = |cwd: String| {
+                let mut req = add_req("n1");
+                if let Request::AddAgent { cwd: c, .. } = &mut req {
+                    *c = Some(cwd);
+                }
+                req
+            };
+            assert!(matches!(gate(&lead, add(at("work"))), Gate::Ask(_)));
+            assert!(matches!(gate(&lead, add(at("work/new"))), Gate::Ask(_)));
+            let mut denied = vec![".ssh", ".ssh/inner", ".ssh/new"];
+            // A link that leads inside one says nothing by its name.
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(dir.path().join(".ssh/inner"), dir.path().join("notes")).unwrap();
+                denied.extend(["notes", "notes/new"]);
+            }
+            for name in denied {
+                assert!(deny_of(gate(&lead, add(at(name)))).contains("자격 증명"), "add {name}");
+                let moved = with!(&kid, cwd = Some(at(name)));
+                assert!(deny_of(gate(&lead, moved)).contains("자격 증명"), "set {name}");
+            }
+            assert!(matches!(gate(&lead, with!(&kid, cwd = Some(at("work")))), Gate::Run(_)));
+            remove_agent(&kid).unwrap();
+            remove_agent(&lead).unwrap();
+        });
+    }
+
     /// The clone card says what the copy will be, the words it takes over
     /// too, and a yes after any of it moved makes nothing.
     #[test]
@@ -3855,8 +3914,9 @@ mod tests {
             for b in [&lead, &mate, &other, &gone, &loose] {
                 fake_bot(b, "");
             }
-            let work = paths::home_dir().join("g1-work");
-            let far = paths::home_dir().join("g2-work");
+            let dir = Scratch::new();
+            let work = dir.path().join("g1-work");
+            let far = dir.path().join("g2-work");
             std::fs::create_dir_all(&work).unwrap();
             std::fs::create_dir_all(&far).unwrap();
             let mut g1 = group("g1", &[&lead, &mate], Some(&lead));
