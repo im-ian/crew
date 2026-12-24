@@ -8,7 +8,7 @@ import { api } from "../api";
 import { translate } from "../i18n";
 import { previewMark, previewSubject, setPreviewMark, setPreviewSubject } from "../previewNote";
 import { regionNote } from "../pictureRegions";
-import { wrapPictureReply } from "../reply";
+import { withReply } from "../reply";
 import type { AgentInfo } from "../types";
 import { Composer } from "./Composer";
 import { MediaPreview } from "./MediaPreview";
@@ -219,7 +219,7 @@ describe("regions on a picture", () => {
       document.querySelector<HTMLButtonElement>("button[type='submit']")!.click();
     });
     const note = regionNote(400, 200, [{ x: 20, y: 20, w: 200, h: 100 }], "/tmp/uploads/marked.png");
-    expect(sent).toEqual([wrapPictureReply(NOTE, PATH, note)]);
+    expect(sent).toEqual([withReply(NOTE, [], { ref: PATH }, false, note)]);
     expect(save).toHaveBeenCalled();
     expect(drawn[0]).toBe(bitmap);
     expect(drawn.some((src) => src instanceof HTMLImageElement)).toBe(false);
@@ -255,7 +255,7 @@ describe("regions on a picture", () => {
     await act(async () => {
       document.querySelector<HTMLButtonElement>("button[type='submit']")!.click();
     });
-    expect(sent).toEqual([wrapPictureReply(NOTE, PATH)]);
+    expect(sent).toEqual([withReply(NOTE, [], { ref: PATH }, false)]);
     expect(save).not.toHaveBeenCalled();
   });
 

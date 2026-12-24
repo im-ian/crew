@@ -6,7 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { translate } from "../i18n";
 import { setPreviewSubject } from "../previewNote";
-import { wrapPictureReply } from "../reply";
+import { withReply } from "../reply";
 import type { AgentInfo } from "../types";
 import { Composer } from "./Composer";
 import { MediaPreview } from "./MediaPreview";
@@ -97,7 +97,7 @@ async function send(phone: boolean) {
   });
 }
 
-const quoted = wrapPictureReply(NOTE, PATH);
+const quoted = withReply(NOTE, [], { ref: PATH }, false);
 
 describe("a picture closes when its note is sent", () => {
   it.each([

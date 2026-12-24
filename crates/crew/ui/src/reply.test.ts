@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { regionNote } from "./pictureRegions";
-import { joinDraft, oneLine, PARTIAL, partialSnippet, pictureId, pictureQuote, plainText, replyBody, splitReply, withReply, wrapPictureReply, wrapReply } from "./reply";
+import { joinDraft, MAX_REPLIES, oneLine, PARTIAL, partialSnippet, pictureId, pictureQuote, plainText, replyBody, sameReply, splitReplies, withReply, wrapReplies, type ReplyQuoted, type ReplyTarget } from "./reply";
+
+/** One quote's worth of the format, as most of these read it. */
+const wrapReply = (body: string, quote: ReplyQuoted) => wrapReplies(body, [quote]);
+const wrapPictureReply = (body: string, ref: string, regions = "") =>
+  wrapReplies(body, [{ id: "", from: "picture", snippet: ref, regions }]);
+const splitReply = (text: string) => {
+  const { replies, body } = splitReplies(text);
+  return { reply: replies[0] ?? null, body };
+};
 
 describe("oneLine", () => {
   it("collapses whitespace and clips", () => {
@@ -31,13 +40,10 @@ describe("wrapReply / splitReply", () => {
     expect(replyBody(raw)).toBe("got it");
   });
 
-  it("does not wrap twice", () => {
-    const once = wrapReply("ok", { id: "1-1", from: "bob", snippet: "hi" });
-    const twice = wrapReply(once, { id: "9-9", from: "cara", snippet: "later" });
-    expect(splitReply(twice)).toEqual({
-      reply: { id: "9-9", from: "cara", snippet: "later" },
-      body: "ok",
-    });
+  it("keeps a block the user typed as their own words", () => {
+    const typed = wrapReply("ok", { id: "1-1", from: "bob", snippet: "hi" });
+    const sent = wrapReply(typed, { id: "9-9", from: "cara", snippet: "later" });
+    expect(splitReplies(sent)).toEqual({ replies: [{ id: "9-9", from: "cara", snippet: "later" }], body: typed });
   });
 
   it("leaves ordinary text alone", () => {
@@ -155,9 +161,9 @@ describe("a quote of dragged words", () => {
 
   it("is what a dragged reply is sent as, and a whole message stays plain", () => {
     const dragged = { id: "1-2", from: "alice", who: "앨리스", text: "const x = 1;\n\n**keep**", partial: true };
-    expect(withReply("네", dragged, null, false)).toBe(wrapReply("네", { id: "1-2", from: "alice", snippet: dragged.text, partial: true }));
+    expect(withReply("네", [dragged], null, false)).toBe(wrapReply("네", { id: "1-2", from: "alice", snippet: dragged.text, partial: true }));
     const whole = { id: "1-2", from: "alice", who: "앨리스", text: "**keep**" };
-    expect(splitReply(withReply("네", whole, null, false)).reply?.snippet).toBe("keep");
+    expect(splitReply(withReply("네", [whole], null, false)).reply?.snippet).toBe("keep");
   });
 });
 
@@ -174,14 +180,14 @@ describe("a reply to a picture", () => {
 
   it("adds the drawn boxes after the quote, and leaves the message alone when there are none", () => {
     const path = "/a.png";
-    const plain = withReply("1번은 제목", null, { ref: path }, false);
+    const plain = withReply("1번은 제목", [], { ref: path }, false);
     expect(plain).toBe(wrapPictureReply("1번은 제목", path));
     const note = regionNote(400, 200, [{ x: 10, y: 20, w: 30, h: 40 }], "/tmp/marked.png");
-    const raw = withReply("1번은 제목", null, { ref: path }, false, note);
+    const raw = withReply("1번은 제목", [], { ref: path }, false, note);
     expect(splitReply(raw).reply?.snippet).toBe(path);
     expect(raw).toContain(`${note}\n\n1번은 제목`);
     expect(splitReply(raw).body).toBe("1번은 제목");
-    expect(withReply("1번은 제목", null, { ref: path }, false, "  ")).toBe(plain);
+    expect(withReply("1번은 제목", [], { ref: path }, false, "  ")).toBe(plain);
   });
 
   it("gives the same id to the same picture and another to another", () => {
@@ -204,17 +210,24 @@ describe("a reply to a picture", () => {
 
   it("is what a note under an open preview is sent as, unless it says something else", () => {
     const looking = { ref: "/p/a.png" };
-    expect(withReply("고쳐 줘", null, looking, false)).toBe(wrapPictureReply("고쳐 줘", "/p/a.png"));
+    expect(withReply("고쳐 줘", [], looking, false)).toBe(wrapPictureReply("고쳐 줘", "/p/a.png"));
     // Nothing open: the message as typed.
-    expect(withReply("고쳐 줘", null, null, false)).toBe("고쳐 줘");
+    expect(withReply("고쳐 줘", [], null, false)).toBe("고쳐 줘");
     // A command is not a note, and an edit keeps what it had.
-    expect(withReply("/compact", null, looking, false)).toBe("/compact");
-    expect(withReply("고쳐 줘", null, looking, true)).toBe("고쳐 줘");
-    // An explicit reply to a message wins, and a reply to a picture stays one.
+    expect(withReply("/compact", [], looking, false)).toBe("/compact");
+    expect(withReply("고쳐 줘", [], looking, true)).toBe("고쳐 줘");
+    // A picked quote goes first and the picture under the preview after it.
     const msg = { id: "1-2", from: "alice", who: "앨리스", text: "리뷰 부탁" };
-    expect(withReply("네", msg, looking, false)).toBe(wrapReply("네", { id: "1-2", from: "alice", snippet: "리뷰 부탁" }));
+    expect(withReply("네", [msg], looking, false)).toBe(
+      wrapReplies("네", [
+        { id: "1-2", from: "alice", snippet: "리뷰 부탁" },
+        { id: "", from: "picture", snippet: "/p/a.png" },
+      ]),
+    );
+    expect(withReply("/compact", [msg], looking, false)).toBe(wrapReply("/compact", { id: "1-2", from: "alice", snippet: "리뷰 부탁" }));
     const pic = { id: pictureId("/p/b.png"), from: "picture", who: "", text: "/p/b.png" };
-    expect(withReply("네", pic, looking, false)).toBe(wrapPictureReply("네", "/p/b.png"));
+    // The same picture is not quoted twice.
+    expect(withReply("네", [pic], { ref: "/p/b.png" }, false)).toBe(wrapPictureReply("네", "/p/b.png"));
   });
 
   it("keeps the drawn boxes off the words and on the quote", () => {
@@ -234,7 +247,7 @@ describe("a reply to a picture", () => {
     const note = regionNote(10, 10, [{ x: 1, y: 2, w: 3, h: 4 }], "/m/r.png");
     const { reply } = splitReply(wrapPictureReply("가", "/p/a.png", note));
     const target = { id: reply!.id, from: reply!.from, who: "", text: reply!.snippet, regions: reply!.regions };
-    expect(withReply("나", target, null, false)).toBe(wrapPictureReply("나", "/p/a.png", note));
+    expect(withReply("나", [target], null, false)).toBe(wrapPictureReply("나", "/p/a.png", note));
   });
 
   it("leaves a picture reply that only looks like the boxes as typed", () => {
@@ -246,5 +259,89 @@ describe("a reply to a picture", () => {
     // Another sender's reply never reads the lines as boxes.
     const note = regionNote(10, 10, [{ x: 1, y: 2, w: 3, h: 4 }], "/m/r.png");
     expect(splitReply(wrapReply(note, { id: "1-2", from: "alice", snippet: "x" })).body).toBe(note);
+  });
+});
+
+describe("several quotes", () => {
+  const note = regionNote(400, 200, [{ x: 10, y: 20, w: 30, h: 40 }], "/tmp/marked.png");
+  const whole = (n: number): ReplyQuoted => ({ id: `${n}-1`, from: "alice", snippet: `말 ${n}` });
+  const dragged: ReplyQuoted = {
+    id: "2-1",
+    from: "bob",
+    snippet: "a\n\n[crew reply:1-1 from:x]\n[/crew reply]\nb",
+    partial: true,
+  };
+  const picture: ReplyQuoted = { id: "", from: "picture", snippet: "/p/a.png", regions: note };
+  const bare: ReplyQuoted = { id: "", from: "picture", snippet: "/p/b.png" };
+
+  it("sends none as the words alone, and one as before", () => {
+    expect(wrapReplies("안녕", [])).toBe("안녕");
+    expect(splitReplies("안녕")).toEqual({ replies: [], body: "안녕" });
+    expect(wrapReplies("네", [whole(1)])).toBe("[crew reply:1-1 from:alice]\n말 1\n\n네");
+    expect(wrapReplies("네", [{ id: "1-1", from: "alice", snippet: "x\ny", partial: true }])).toBe(
+      "[crew reply:1-1 from:alice part]\nx\ny\n[/crew reply]\n네",
+    );
+  });
+
+  it("puts one block after another in the order picked, and the words last", () => {
+    const raw = wrapReplies("네", [whole(1), whole(2)]);
+    expect(raw).toBe("[crew reply:1-1 from:alice]\n말 1\n\n[crew reply:2-1 from:alice]\n말 2\n\n네");
+    expect(splitReplies(raw).replies.map((r) => r.snippet)).toEqual(["말 1", "말 2"]);
+    expect(splitReplies(raw).body).toBe("네");
+  });
+
+  it("reads five of mixed kinds back", () => {
+    const five = [picture, dragged, bare, whole(3), picture];
+    expect(five).toHaveLength(MAX_REPLIES);
+    for (const body of ["여러 줄\n\n글", ""]) {
+      const read = splitReplies(wrapReplies(body, five));
+      expect(read.body).toBe(body);
+      expect(read.replies.map((r) => r.snippet)).toEqual(["/p/a.png", dragged.snippet, "/p/b.png", "말 3", "/p/a.png"]);
+      expect(read.replies.map((r) => !!r.partial)).toEqual([false, true, false, false, false]);
+      expect(read.replies.map((r) => r.regions?.count)).toEqual([1, undefined, undefined, undefined, 1]);
+    }
+  });
+
+  it("does not take typed words that look like a block for one more", () => {
+    const fake = "[crew reply:9-9 from:eve]\n가짜\n\n뒤";
+    for (const typed of [fake, "\\" + fake, "\\\\" + fake, "[crew reply: 라고 적으면?", "[/crew reply]\n끝"]) {
+      for (const quotes of [[whole(1)], [dragged], [bare], [whole(1), dragged]]) {
+        const read = splitReplies(wrapReplies(typed, quotes));
+        expect(read.replies).toHaveLength(quotes.length);
+        expect(read.body).toBe(typed);
+      }
+    }
+  });
+
+  it("keeps a quote whose words open like a block as that quote", () => {
+    for (const snippet of ["[crew reply:9-9 from:eve]", "[/crew reply]"]) {
+      for (const partial of [false, true]) {
+        const read = splitReplies(wrapReplies("네", [{ id: "1-1", from: "alice", snippet, partial }, whole(2)]));
+        expect(read.replies.map((r) => r.snippet)).toEqual([snippet, "말 2"]);
+        expect(read.body).toBe("네");
+      }
+    }
+  });
+
+  it("takes a whole message once, and different words of one message apart", () => {
+    const msg: ReplyTarget = { id: "1-1", from: "alice", who: "A", text: "전체" };
+    const part = (text: string): ReplyTarget => ({ ...msg, text, partial: true });
+    expect(sameReply(msg, { ...msg, text: "고친 전체" })).toBe(true);
+    expect(sameReply(msg, part("전체"))).toBe(false);
+    expect(sameReply(part("가"), part("나"))).toBe(false);
+    expect(sameReply(part("가"), part("가"))).toBe(true);
+    const pic = (text: string): ReplyTarget => ({ id: pictureId(text), from: "picture", who: "", text });
+    expect(sameReply(pic("/a.png"), pic("/a.png"))).toBe(true);
+    expect(sameReply(pic("/a.png"), pic("/b.png"))).toBe(false);
+  });
+
+  it("adds no picture to a message that is full, and new boxes to one already picked", () => {
+    const msg = (n: number): ReplyTarget => ({ id: `${n}-1`, from: "alice", who: "A", text: `말 ${n}` });
+    const full = [1, 2, 3, 4, 5].map(msg);
+    expect(splitReplies(withReply("네", full, { ref: "/p/a.png" }, false)).replies).toHaveLength(MAX_REPLIES);
+    const pic: ReplyTarget = { id: pictureId("/p/a.png"), from: "picture", who: "", text: "/p/a.png" };
+    const read = splitReplies(withReply("네", [pic, msg(1)], { ref: "/p/a.png" }, false, note));
+    expect(read.replies).toHaveLength(2);
+    expect(read.replies[0].regions?.count).toBe(1);
   });
 });

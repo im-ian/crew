@@ -187,6 +187,12 @@ mod tests {
         assert!(!is_stop_command(
             "[crew reply:1-2 from:alice]\nstop\n\nkeep going"
         ));
+        assert!(!is_stop_command(
+            "[crew reply:1-2 from:alice]\nhi\n\n[crew reply:1-3 from:alice]\nstop\n\nkeep going"
+        ));
+        assert!(is_stop_command(
+            "[crew reply:1-2 from:alice]\nkeep going\n\n[crew reply:1-3 from:alice part]\nmore\n[/crew reply]\nstop"
+        ));
     }
 
     #[test]

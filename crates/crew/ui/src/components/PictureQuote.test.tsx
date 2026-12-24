@@ -47,8 +47,9 @@ describe("the quote of a picture a reply is about", () => {
     expect(host!.querySelector(".reply-quote-thumb img")?.getAttribute("src")).toBe(
       "asset://localhost/Users/me/%ED%99%94%EB%A9%B4%20%EC%BA%A1%EC%B2%98.png",
     );
-    expect(host!.querySelector(".reply-quote-to")?.textContent).toBe("사진에 답장");
+    expect(host!.querySelector(".reply-quote-who")?.textContent).toBe("사진");
     expect(host!.querySelector(".reply-quote-text")?.textContent).toBe("화면 캡처.png");
+    expect(button.getAttribute("aria-label")).toBe("사진에 답장: 화면 캡처.png (사진 다시 보기)");
   });
 
   it("opens that picture in the preview when pressed, and closes it again", () => {
@@ -68,7 +69,7 @@ describe("the quote of a picture a reply is about", () => {
       img.dispatchEvent(new Event("error"));
     });
     expect(host!.querySelector(".reply-quote-thumb img")).toBeNull();
-    expect(host!.querySelector(".reply-quote-thumb-none")?.textContent).toBe("사진 없음");
+    expect(host!.querySelector(".reply-quote-who")?.textContent).toBe("사진 없음");
     const button = host!.querySelector("button.reply-quote") as HTMLButtonElement;
     expect(button.disabled).toBe(true);
     // The name stays, so the reader still knows which picture it was.
@@ -77,15 +78,14 @@ describe("the quote of a picture a reply is about", () => {
 
   it("has nothing to show for a picture known only by its name", () => {
     mount(<PictureQuote quote={quote("노을")} />);
-    expect(host!.querySelector(".reply-quote-thumb-none")?.textContent).toBe("사진 없음");
+    expect(host!.querySelector(".reply-quote-who")?.textContent).toBe("사진 없음");
     expect((host!.querySelector("button.reply-quote") as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it("draws a clip or a file without a thumbnail, and its own balloon when alone", () => {
-    mount(<PictureQuote quote={quote("/Users/me/clip.mp4")} alone />);
+  it("draws a clip or a file without a thumbnail", () => {
+    mount(<PictureQuote quote={quote("/Users/me/clip.mp4")} />);
     expect(host!.querySelector(".reply-quote-thumb img")).toBeNull();
     expect(host!.querySelector(".reply-quote-thumb svg")).not.toBeNull();
-    expect(host!.querySelector(".reply-quote")?.classList.contains("is-alone")).toBe(true);
   });
 
   it("tells a picture, a clip, a sound and anything else apart by its name", () => {

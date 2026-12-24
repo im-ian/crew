@@ -14,13 +14,13 @@ import { groupCandidates, mentionIds } from "../mentions";
 import { sendSteers, type Delivery } from "../deliveryPref";
 import { composerAfterSend } from "../sendGate";
 import { stepQueuePick } from "../queuePick";
-import { oneLine, PICTURE_FROM, pictureQuote, withReply, type ReplyTarget } from "../reply";
+import { MAX_REPLIES, oneLine, PICTURE_FROM, pictureQuote, sameReply, withReply, type ReplyTarget } from "../reply";
 import { closePreview, openPreview, previewClosesOnSend, previewMark, usePreviewNote } from "../previewNote";
 import { regionNote } from "../pictureRegions";
 import { PictureQuote } from "./PictureQuote";
 import { caretClientPoint, type CaretPoint } from "../caretPoint";
 import { droppedAttaches, type PathKind } from "../dropAttach";
-import { ReplyQuote, quoteFrom } from "./ReplyQuote";
+import { ReplyQuote, namedQuotes, quoteFrom } from "./ReplyQuote";
 import { isWeb, uploadFailure, webUpload } from "../web";
 import { readFileData } from "../fileData";
 import { thumbSrc } from "../answerFiles";
@@ -44,7 +44,8 @@ import {
 } from "./mentionEditor";
 import { ArrowUp, CircleDot, Folder, Paperclip, PenLine, Plus, StopSquare, X } from "../icons";
 import { DrawPad } from "./DrawPad";
-import { AttachPhotos } from "./AttachPhotos";
+import { AttachPhotos, type AttachPhoto } from "./AttachPhotos";
+import { ChipRow } from "./ChipRow";
 
 export type ComposerHandle = {
   focus: () => void;
@@ -52,10 +53,13 @@ export type ComposerHandle = {
   /** Attaches files already on the Mac, by their paths. */
   attachPaths: (paths: string[]) => void;
   replyTo: (target: ReplyTarget) => void;
-  /** Add words after the draft. Does not send, and does not drop what is there. */
+  /**
+   * Add the words that go with the quote just taken, once. Does not send, and
+   * does not drop what is there. Nothing is added when that quote was refused.
+   */
   appendText: (extra: string) => void;
   /** Change a message still waiting for the bot. */
-  edit: (messageId: string, text: string, reply: ReplyTarget | null) => void;
+  edit: (messageId: string, text: string, replies: ReplyTarget[]) => void;
 };
 
 type Props = {
@@ -104,7 +108,7 @@ type Props = {
 
 type Mention = { start: number; query: string };
 
-type Draft = { html: string; attaches: Attach[]; reply: ReplyTarget | null };
+type Draft = { html: string; attaches: Attach[]; replies: ReplyTarget[] };
 
 /** A waiting message open in the editor, and what was typed before it. */
 type Editing = { id: string; text: string; was: Draft };
@@ -177,10 +181,15 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   const [drawing, setDrawing] = useState(false);
   const [plusOpen, setPlusOpen] = useState(false);
   const [plusSkills, setPlusSkills] = useState(false);
-  const [reply, setReply] = useState<ReplyTarget | null>(null);
-  // The bot the quoted message was with, for its face. The user's own has none.
-  const replyFrom = reply ? quoteFrom(reply.from) : null;
-  const replyAgent = replyFrom ? agents.find((a) => a.id === replyFrom) ?? null : null;
+  // The quotes picked for this message, in order.
+  const [replies, setReplies] = useState<ReplyTarget[]>([]);
+  // A quote past the limit was asked for: say why it was not added.
+  const [quoteFull, setQuoteFull] = useState(false);
+  const quoteRefused = useRef(false);
+  // Once there is room again the notice is done with, however the room came.
+  useEffect(() => {
+    if (replies.length < MAX_REPLIES) setQuoteFull(false);
+  }, [replies]);
   const [editing, setEditing] = useState<Editing | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const plusRef = useRef<HTMLDivElement>(null);
@@ -212,29 +221,44 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
       fileRef.current?.click();
     },
     replyTo(target: ReplyTarget) {
-      setReply(target);
+      // Read and written through the ref: two picks can come before a render.
+      const cur = repliesRef.current;
+      quoteRefused.current = false;
+      if (!cur.some((quote) => sameReply(quote, target))) {
+        if (cur.length >= MAX_REPLIES) {
+          quoteRefused.current = true;
+          setQuoteFull(true);
+        } else {
+          repliesRef.current = [...cur, target];
+          setReplies(repliesRef.current);
+        }
+      }
       queueMicrotask(focusEditor);
     },
     appendText(extra: string) {
       const el = inputRef.current;
-      if (!el) return;
+      if (!el || quoteRefused.current) return;
+      if (serializeEditor(el).includes(extra)) {
+        queueMicrotask(focusEditor);
+        return;
+      }
       appendEditorText(el, extra);
       refreshEmpty();
       fit();
       queueMicrotask(focusEditor);
     },
-    edit(id: string, text: string, target: ReplyTarget | null) {
+    edit(id: string, text: string, targets: ReplyTarget[]) {
       const el = inputRef.current;
       if (!el) return;
       if (editingRef.current) for (const a of attachRef.current) revokePreview(a);
       const was = editingRef.current?.was ?? {
         html: isEditorEmpty(el) ? "" : el.innerHTML,
         attaches: attachRef.current,
-        reply: replyRef.current,
+        replies: repliesRef.current,
       };
       setEditorText(el, text);
       setAttaches([]);
-      setReply(target);
+      setReplies(targets);
       setEditing({ id, text, was });
       setMention(null);
       setSlash(null);
@@ -580,8 +604,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   const drafts = useRef(new Map<string, Draft>());
   const attachRef = useRef(attaches);
   attachRef.current = attaches;
-  const replyRef = useRef(reply);
-  replyRef.current = reply;
+  const repliesRef = useRef(replies);
+  repliesRef.current = replies;
   const editingRef = useRef(editing);
   editingRef.current = editing;
 
@@ -593,13 +617,13 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
       return;
     }
     const el = inputRef.current;
-    if ((el && !isEditorEmpty(el)) || attachRef.current.length || replyRef.current) return;
+    if ((el && !isEditorEmpty(el)) || attachRef.current.length || repliesRef.current.length) return;
     if (el) el.innerHTML = snapshot.html;
     attachRef.current = snapshot.attaches;
-    replyRef.current = snapshot.reply;
+    repliesRef.current = snapshot.replies;
     drafts.current.set(key, snapshot);
     setAttaches(snapshot.attaches);
-    setReply(snapshot.reply);
+    setReplies(snapshot.replies);
     setMention(null);
     setSlash(null);
     refreshEmpty();
@@ -612,10 +636,10 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     if (el) el.innerHTML = was.html;
     // Read before the next render by a chat switch.
     attachRef.current = was.attaches;
-    replyRef.current = was.reply;
+    repliesRef.current = was.replies;
     editingRef.current = null;
     setAttaches(was.attaches);
-    setReply(was.reply);
+    setReplies(was.replies);
     setEditing(null);
     setMention(null);
     setSlash(null);
@@ -681,16 +705,16 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     dropEdit();
     if (from && el) {
       const held = attachRef.current;
-      const heldReply = replyRef.current;
-      if (isEditorEmpty(el) && !held.length && !heldReply) drafts.current.delete(from);
-      else drafts.current.set(from, { html: el.innerHTML, attaches: held, reply: heldReply });
+      const heldReplies = repliesRef.current;
+      if (isEditorEmpty(el) && !held.length && !heldReplies.length) drafts.current.delete(from);
+      else drafts.current.set(from, { html: el.innerHTML, attaches: held, replies: heldReplies });
     }
     const next = chatKey ? drafts.current.get(chatKey) : undefined;
     const nextAttaches = next?.attaches ?? [];
-    const nextReply = next?.reply ?? null;
+    const nextReplies = next?.replies ?? [];
     // The draft report below reads these before the next render.
     attachRef.current = nextAttaches;
-    replyRef.current = nextReply;
+    repliesRef.current = nextReplies;
     if (el) {
       el.innerHTML = next?.html ?? "";
       if (document.activeElement === el && !isEditorEmpty(el)) {
@@ -706,7 +730,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
       }
     }
     setAttaches(nextAttaches);
-    setReply(nextReply);
+    setReplies(nextReplies);
+    setQuoteFull(false);
     setMention(null);
     setSlash(null);
     closePlus();
@@ -760,12 +785,12 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
       const live =
         (!!el && !isEditorEmpty(el)) ||
         attachRef.current.length > 0 ||
-        !!replyRef.current;
+        repliesRef.current.length > 0;
       if (live) ids.add(selected);
       else ids.delete(selected);
     }
     onDraftsRef.current?.([...ids].sort());
-  }, [attaches, reply, empty, editing, chatKey, selected, selectedKind]);
+  }, [attaches, replies, empty, editing, chatKey, selected, selectedKind]);
 
   useEffect(() => {
     fit();
@@ -855,7 +880,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
 
   // Offered on an empty box only: the first typed letter takes it away.
   const offered =
-    suggest && empty && dismissed !== suggest && spent !== suggest && !previewNote && !editing && !reply && attaches.length === 0 && !busy && !watching && !drawing
+    suggest && empty && dismissed !== suggest && spent !== suggest && !previewNote && !editing && !replies.length && attaches.length === 0 && !busy && !watching && !drawing
       ? suggest
       : null;
 
@@ -863,6 +888,9 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   const slashOpen = !!slash && skillMatches.length > 0;
   const photos = attaches.filter((a) => a.preview && (a.image || a.media === "video"));
   const files = attaches.filter((a) => !a.preview || (!a.image && a.media !== "video"));
+
+  const chips = replies.length > 0 || files.length > 0;
+  const named = namedQuotes(replies.map((quote) => quote.from));
 
   const submit = async () => {
     const el = inputRef.current;
@@ -881,7 +909,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     // picture is not attached: the quote tells the bot which one.
     const looking = openPreview();
     if (editing) {
-      raw = withReply(raw, reply, looking, true);
+      raw = withReply(raw, replies, looking, true);
       const { id, was } = editing;
       const result = await onEdit?.(id, raw);
       // Dropped, or another edit opened, while this one saved.
@@ -894,7 +922,9 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
         // what was typed before it after it.
         if (was.html) el.insertAdjacentHTML("beforeend", `<div>${was.html}</div>`);
         setAttaches([...attachRef.current, ...was.attaches]);
-        setReply(replyRef.current ?? was.reply);
+        const now = repliesRef.current;
+        const before = was.replies.filter((quote) => !now.some((q) => sameReply(q, quote)));
+        setReplies([...now, ...before].slice(0, MAX_REPLIES));
         setEditing(null);
         refreshEmpty();
         fit();
@@ -905,9 +935,15 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     // a copy that has them drawn on. Saving that copy is part of sending.
     // A failure leaves the note in the bar and the picture open.
     let note = "";
-    if (!reply && looking && !raw.startsWith("/")) {
+    if (looking && !raw.startsWith("/")) {
       const mark = previewMark();
       if (mark && mark.regions.length) {
+        // Boxes on a picture there is no room to quote: keep the draft.
+        const picked = replies.some((q) => q.from === PICTURE_FROM && q.text === looking.ref);
+        if (!picked && replies.length >= MAX_REPLIES) {
+          setQuoteFull(true);
+          return;
+        }
         try {
           note = regionNote(mark.width, mark.height, mark.regions, await mark.save());
         } catch (err) {
@@ -917,12 +953,12 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
         }
       }
     }
-    raw = withReply(raw, reply, looking, false, note);
+    raw = withReply(raw, replies, looking, false, note);
     const key = chatKey;
     const snapshot: Draft = {
       html: el.innerHTML,
       attaches: attachRef.current,
-      reply: replyRef.current,
+      replies: repliesRef.current,
     };
     el.innerHTML = "";
     drafts.current.delete(key);
@@ -930,7 +966,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     setMention(null);
     setAttaches([]);
     setUploadErrors([]);
-    setReply(null);
+    setReplies([]);
     setEmpty(true);
     fit();
     let accepted = false;
@@ -977,7 +1013,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
         className={
           "composer-box" +
           (attaches.length ? " has-attach" : "") +
-          (reply || editing ? " has-reply" : "") +
+          (replies.length || editing ? " has-reply" : "") +
+          (chips ? " has-chips" : "") +
           (dropHover ? " is-drop" : "")
         }
       >
@@ -1033,28 +1070,17 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
             </button>
           </div>
         ) : null}
-        {reply ? (
-          // Drawn as the quote at the top of the reply's balloon, so what is
-          // written here reads the same once it is sent.
-          <div className="reply-draft">
-            {reply.from === PICTURE_FROM && pictureQuote({ from: reply.from, snippet: reply.text, regions: reply.regions }) ? (
-              <PictureQuote quote={pictureQuote({ from: reply.from, snippet: reply.text, regions: reply.regions })!} />
-            ) : (
-              <ReplyQuote
-                agent={replyAgent}
-                who={reply.who}
-                snippet={reply.text}
-                raw={reply.partial}
-                title={t("thread.jumpToReply")}
-                onClick={() => onJump?.(reply.id)}
-              />
-            )}
+        {quoteFull && replies.length >= MAX_REPLIES ? (
+          <div className="attach-error" role="alert">
+            <div className="attach-error-lines">
+              <p>{t("composer.replyFull", { max: MAX_REPLIES })}</p>
+            </div>
             <button
               type="button"
               className="reply-bar-close"
-              title={t("composer.replyCancel")}
-              aria-label={t("composer.replyCancel")}
-              onClick={() => setReply(null)}
+              title={t("common.close")}
+              aria-label={t("common.close")}
+              onClick={() => setQuoteFull(false)}
             >
               <X size={14} />
             </button>
@@ -1078,20 +1104,47 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
             </button>
           </div>
         ) : null}
-        {photos.length ? (
-          <AttachPhotos
-            photos={photos.map((a) => ({
-              id: a.id,
-              name: a.name,
-              path: a.path,
-              preview: a.preview || "",
-              ...(a.media === "video" ? { media: "video" as const } : null),
-            }))}
-            onRemove={removeAttach}
-          />
-        ) : null}
-        {files.length ? (
-          <div className="attach-row">
+        {chips ? (
+          <ChipRow
+            draft={`${chatKey} ${editing?.id ?? ""}`}
+            ids={[...replies.map(quoteKey), ...files.map((a) => a.id), ...photos.map((a) => a.id)]}
+          >
+            {replies.map((quote, i) => {
+              const picture =
+                quote.from === PICTURE_FROM
+                  ? pictureQuote({ from: quote.from, snippet: quote.text, regions: quote.regions })
+                  : null;
+              // The bot the quoted message was with, for its face. The user's own has none.
+              const from = quoteFrom(quote.from);
+              return (
+                // Drawn as the quote at the top of the reply's balloon, so what is
+                // written here reads the same once it is sent.
+                <div className="reply-draft" data-chip key={quoteKey(quote)}>
+                  {picture ? (
+                    <PictureQuote quote={picture} />
+                  ) : (
+                    <ReplyQuote
+                      agent={from ? agents.find((a) => a.id === from) ?? null : null}
+                      who={quote.who}
+                      snippet={quote.text}
+                      raw={quote.partial}
+                      named={named[i]}
+                      onClick={() => onJump?.(quote.id)}
+                    />
+                  )}
+                  <button
+                    type="button"
+                    className="reply-bar-close"
+                    title={t("composer.replyCancel")}
+                    aria-label={t("composer.replyCancel")}
+                    onClick={() => setReplies(replies.filter((_, j) => j !== i))}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              );
+            })}
+            {replies.length && attaches.length ? <span className="chip-row-sep" aria-hidden="true" /> : null}
             {files.map((a) => a.pasted !== undefined ? (
               <PasteChip
                 key={a.id}
@@ -1101,11 +1154,11 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
                 onRemove={() => removeAttach(a.id)}
               />
             ) : (
-              <div key={a.id} className="attach-chip" {...fileAttrs({ path: a.path })}>
+              <div key={a.id} className="attach-chip" data-chip title={a.name} {...fileAttrs({ path: a.path })}>
                 <span className="attach-file">
-                  {a.dir ? <Folder size={16} /> : fileExt(a.name)}
+                  {a.dir ? <Folder size={14} /> : fileExt(a.name)}
                 </span>
-                <span className="attach-name">{a.name}</span>
+                <span className="attach-name">{a.dir ? a.name : chipName(a.name)}</span>
                 <button
                   type="button"
                   className="attach-remove"
@@ -1117,7 +1170,11 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
                 </button>
               </div>
             ))}
-          </div>
+            {photos.length ? <AttachPhotos inRow photos={photos.map(asPhoto)} onRemove={removeAttach} /> : null}
+          </ChipRow>
+        ) : photos.length ? (
+          // Pictures with nothing beside them keep their size.
+          <AttachPhotos photos={photos.map(asPhoto)} onRemove={removeAttach} />
         ) : null}
         <div className="composer-row">
         <input
@@ -1388,7 +1445,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
             }
             if (
               !editing &&
-              !reply &&
+              !replies.length &&
               attaches.length === 0 &&
               !e.metaKey &&
               !e.ctrlKey &&
@@ -1421,9 +1478,9 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
               dropEdit();
               return;
             }
-            if (e.key === "Escape" && reply) {
+            if (e.key === "Escape" && replies.length) {
               e.preventDefault();
-              setReply(null);
+              setReplies(replies.slice(0, -1));
               return;
             }
             const enter = enterAction(e, enterBreaksLine());
@@ -1491,6 +1548,27 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     </form>
   );
 });
+
+/** Tells one quote of a draft from another. */
+function quoteKey(quote: ReplyTarget): string {
+  return `${quote.id}:${quote.partial ? "part" : ""}:${quote.text}`;
+}
+
+/** The name without the extension the tile beside it shows in full. */
+function chipName(name: string): string {
+  const ext = name.slice(name.lastIndexOf(".") + 1);
+  return fileExt(name) === ext.toUpperCase() ? name.slice(0, -ext.length - 1) : name;
+}
+
+function asPhoto(a: Attach): AttachPhoto {
+  return {
+    id: a.id,
+    name: a.name,
+    path: a.path,
+    preview: a.preview || "",
+    ...(a.media === "video" ? { media: "video" as const } : null),
+  };
+}
 
 export function attachMarkdown(a: {
   name: string;

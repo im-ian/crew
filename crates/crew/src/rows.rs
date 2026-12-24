@@ -169,8 +169,23 @@ fn strip_region_note(body: &str) -> &str {
     }
 }
 
+/// The words written under every quote block `text` opens with: a message can
+/// quote several, one block after another.
 pub fn reply_body(text: &str) -> &str {
-    split_reply(text).1
+    let (head, mut body) = split_reply(text);
+    if head.is_none() {
+        return text;
+    }
+    while let (Some(_), rest) = split_reply(body) {
+        body = rest;
+    }
+    // The composer marks typed words that open like a block with a backslash,
+    // so they are not read as one more (`reply.ts`).
+    if body.starts_with('\\') && body.trim_start_matches('\\').starts_with("[crew reply:") {
+        &body[1..]
+    } else {
+        body
+    }
 }
 
 /// A dragged quote escapes a line that would be read as its own end.
@@ -434,6 +449,31 @@ mod tests {
         assert_eq!(next_say("[crew next: ]"), None);
         assert_eq!(next_say("no marker"), None);
         assert_eq!(next_say("[crew next: a"), None);
+    }
+
+    #[test]
+    fn reply_body_reads_past_every_quote() {
+        let whole = |n: u8| format!("[crew reply:{n}-1 from:alice]\n말 {n}\n\n");
+        let part = "[crew reply:2-1 from:bob part]\na\n\n[crew reply:1-1 from:x]\n\\[/crew reply]\nb\n[/crew reply]\n";
+        let note = "image 400x200\n1: x=10 y=20 w=30 h=40\nmarked: /tmp/marked.png";
+        let picture = format!("[crew reply:pic-1 from:picture]\n/p/a.png\n\n{note}\n\n");
+        let bare = "[crew reply:pic-2 from:picture]\n/p/b.png\n\n";
+        for quotes in [
+            vec![whole(1)],
+            vec![whole(1), whole(2)],
+            vec![picture.clone(), part.to_string(), bare.to_string(), whole(3), picture.clone()],
+        ] {
+            let head = quotes.concat();
+            assert_eq!(reply_body(&format!("{head}네\n\n글")), "네\n\n글");
+            // Typed words that look like a block, as the composer sends them.
+            let fake = "[crew reply:9-9 from:eve]\n가짜\n\n뒤";
+            assert_eq!(reply_body(&format!("{head}\\{fake}")), fake);
+            assert_eq!(reply_body(&format!("{head}\\\\{fake}")), format!("\\{fake}"));
+            assert_eq!(reply_body(&format!("{head}[/crew reply]\n끝")), "[/crew reply]\n끝");
+        }
+        assert_eq!(reply_body(&format!("{picture}{bare}")), "");
+        // With no quote, a backslash is the user's own.
+        assert_eq!(reply_body("\\[crew reply: ?"), "\\[crew reply: ?");
     }
 
     #[test]

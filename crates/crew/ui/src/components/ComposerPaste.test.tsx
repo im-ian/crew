@@ -95,7 +95,7 @@ describe("a long paste in the chat box", () => {
     box().textContent = "이거 봐 줘";
     await paste(LONG);
     expect(box().textContent).toBe("이거 봐 줘");
-    expect(document.querySelector(".is-paste")!.textContent).toBe("오류 기록붙여넣은 글 · 42줄");
+    expect(document.querySelector(".is-paste")!.textContent).toBe("오류 기록42줄");
     expect(savePaste).toHaveBeenCalledWith(LONG);
     await send();
     expect(onSend.mock.calls).toEqual([[`이거 봐 줘\n\n${LINK}`, false]]);
@@ -148,7 +148,7 @@ describe("a long paste in the chat box", () => {
     await paste(LONG, { files: [new File(["x"], "a.pdf")] });
     await vi.waitFor(async () => {
       await act(async () => {});
-      expect(document.querySelector(".attach-chip:not(.is-paste)")?.textContent).toContain("a.pdf");
+      expect(document.querySelector(".attach-chip:not(.is-paste)")?.textContent).toBe("PDFa");
     });
     expect(savePaste).not.toHaveBeenCalled();
   });
@@ -157,7 +157,7 @@ describe("a long paste in the chat box", () => {
     box().textContent = "/goal ";
     await paste(LONG);
     expect(box().textContent).toBe("/goal " + LONG);
-    await act(async () => handle.current!.edit("m1", "고칠 글", null));
+    await act(async () => handle.current!.edit("m1", "고칠 글", []));
     await paste(LONG);
     expect(box().textContent).toBe("고칠 글" + LONG);
     expect(savePaste).not.toHaveBeenCalled();
@@ -256,7 +256,7 @@ describe("saving a long paste", () => {
   it("finds its place in what an edit put aside", async () => {
     const save = slowSave();
     await paste(LONG);
-    await act(async () => handle.current!.edit("m1", "고칠 글", null));
+    await act(async () => handle.current!.edit("m1", "고칠 글", []));
     await save.done();
     expect(chips()).toBe(0);
     await send();
