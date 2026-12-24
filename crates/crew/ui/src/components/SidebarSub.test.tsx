@@ -152,6 +152,20 @@ describe("sub bots in the sidebar (S2)", () => {
   });
 });
 
+describe("a row's marks", () => {
+  it("end the line under the name, so the name line is the name and the time", () => {
+    const busy = bot("lead", "설계자", { status: "working", waiting_on: ["dev"], watch: [{ what: "CI", since: NOW }] });
+    sidebar([busy, dev], []);
+    const row = host!.querySelector<HTMLElement>('[data-rail-row="agent:lead"]')!;
+    for (const mark of [".watch-count", ".wait-chip"]) {
+      expect(row.querySelector(`.rail-line2 .rail-marks ${mark}`)).not.toBeNull();
+      expect(row.querySelector(`.agent-name ${mark}`)).toBeNull();
+    }
+    // A bot with nothing to say has no second line to draw.
+    expect(host!.querySelector('[data-rail-row="agent:dev"] .rail-line2.is-marks > .rail-marks:empty')).not.toBeNull();
+  });
+});
+
 describe("dropping a bot by a maker and its sub bots", () => {
   const box = (top: number, left = 0, width = 200) =>
     ({ top, bottom: top + 20, height: 20, left, right: left + width, width, x: left, y: top, toJSON: () => ({}) }) as DOMRect;

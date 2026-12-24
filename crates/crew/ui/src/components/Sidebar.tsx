@@ -2029,9 +2029,10 @@ function ItemRowView({
     </div>
   ) : null;
   const dot = unread && !compact;
+  const hasLine = !!(sub || waitsUser || stopped || preview || dot);
   const line2 =
-    sub || waitsUser || stopped || preview || dot ? (
-      <div className="rail-line2">
+    hasLine || !compact ? (
+      <div className={"rail-line2" + (hasLine ? "" : " is-marks")}>
         {sub ? (
           <span className="rail-word is-sub sub-chip" title={subTitle}>
             {t("sidebar.subChip")}
@@ -2048,6 +2049,28 @@ function ItemRowView({
           </span>
         ) : null}
         {preview}
+        {/* What else the row says about the bot, here and not beside the name:
+            the name keeps its room whatever the rail's width. */}
+        <span className="rail-marks">
+          {!compact && drafting ? (
+            <span className="draft-mark" title={t("sidebar.draft")} aria-label={t("sidebar.draft")}>
+              <Ellipsis size={14} />
+            </span>
+          ) : null}
+          {!compact && watches ? (
+            <span className="watch-count" title={t("sidebar.watchCount", { count: watches })}>
+              <Layers size={11} strokeWidth={2.4} />
+              {watches}
+            </span>
+          ) : null}
+          {!compact && represents.length ? (
+            <span className="rep-mark" title={repLabel}>
+              {represents.join(" · ")}
+            </span>
+          ) : null}
+          {/* Mounted whatever the status, so a face folds out as its bot answers. */}
+          {!compact && a ? <WaitTag ids={waits} failed={waitingFailed(a)} agents={agents} /> : null}
+        </span>
         {dot ? <span className="unread-dot is-inline" aria-hidden /> : null}
       </div>
     ) : null;
@@ -2085,27 +2108,9 @@ function ItemRowView({
             ) : (
               <span className="agent-name-text">{item.name}</span>
             )}
-            {drafting ? (
-              <span className="draft-mark" title={t("sidebar.draft")} aria-label={t("sidebar.draft")}>
-                <Ellipsis size={14} />
-              </span>
-            ) : null}
             {item.ordinal ? (
               <span className="name-ordinal">#{item.ordinal}</span>
             ) : null}
-            {watches ? (
-              <span className="watch-count" title={t("sidebar.watchCount", { count: watches })}>
-                <Layers size={11} strokeWidth={2.4} />
-                {watches}
-              </span>
-            ) : null}
-            {represents.length ? (
-              <span className="rep-mark" title={repLabel}>
-                {represents.join(" · ")}
-              </span>
-            ) : null}
-            {/* Mounted whatever the status, so a face folds out as its bot answers. */}
-            {!compact && a ? <WaitTag ids={waits} failed={waitingFailed(a)} agents={agents} /> : null}
           </span>
           {stamp ? (
             <time className="rail-stamp" dateTime={new Date(ts).toISOString()}>
