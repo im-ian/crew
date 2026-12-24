@@ -68,8 +68,8 @@ import { ShortcutList } from "./ShortcutHelp";
 import { isWindows } from "../hostOs";
 import { isWeb } from "../web";
 import { useTouch } from "../mobile";
-import { mirrorDisplayPrefs, setDeviceText, useDeviceText, useLaptopPrefs } from "../displayPrefs";
-import { shownText, type TextField } from "../deviceText";
+import { mirrorDisplayPrefs, setDeviceText, setFollowPc, useDeviceText, useLaptopPrefs } from "../displayPrefs";
+import { shownText } from "../deviceText";
 
 type Props = {
   open: boolean;
@@ -186,15 +186,6 @@ export function SettingsPane({
   const shownTrack = phoneText?.letterSpacing ?? tracking;
   const shownLead = phoneText?.lineHeight ?? leading;
   const shownWeight = phoneText?.fontWeight ?? weight;
-  // On a phone these three follow the PC until changed here, and can go back to it.
-  const followOf = (field: TextField) =>
-    web
-      ? { following: deviceText[field] == null, onFollow: () => setDeviceText(field, null) }
-      : undefined;
-  const followNote = (field: TextField, note: string) =>
-    web
-      ? `${note} ${t(deviceText[field] == null ? "settings.type.following" : "settings.type.own")}`
-      : note;
   const measure = useMemo(pageMeasure, []);
   // A phone lacks the laptop's fonts by nature; that is no mistake to flag.
   const missing = useMemo(() => (web ? [] : missingFonts(font, measure)), [web, font, measure]);
@@ -319,6 +310,44 @@ export function SettingsPane({
       .querySelector<HTMLButtonElement>(`[data-section="${next.id}"]`)
       ?.focus();
   }
+
+  const typeRows = (
+    <>
+      <SettingRow label={t("settings.tracking")} htmlFor="settings-tracking" className="is-metric">
+        <TypeMetric
+          id="settings-tracking"
+          label={t("settings.tracking")}
+          value={shownTrack}
+          spec={TRACKING}
+          unit="em"
+          resettable={!web}
+          onCommit={changeTracking}
+        />
+      </SettingRow>
+      <SettingRow label={t("settings.leading")} htmlFor="settings-leading" className="is-metric">
+        <TypeMetric
+          id="settings-leading"
+          label={t("settings.leading")}
+          value={shownLead}
+          spec={LEADING}
+          unit={t("settings.leading.unit")}
+          resettable={!web}
+          onCommit={changeLeading}
+        />
+      </SettingRow>
+      <SettingRow label={t("settings.weight")} htmlFor="settings-weight" className="is-metric">
+        <TypeMetric
+          id="settings-weight"
+          label={t("settings.weight")}
+          value={shownWeight}
+          spec={WEIGHT}
+          unit=""
+          resettable={!web}
+          onCommit={changeWeight}
+        />
+      </SettingRow>
+    </>
+  );
 
   return (
     <Modal
@@ -540,65 +569,45 @@ export function SettingsPane({
                 </SettingRow>
               </SettingsGroup>
               <SettingsGroup title={t("settings.section.text")}>
-                <SettingRow
-                  wide
-                  label={t("settings.fontSize")}
-                  htmlFor="settings-font-size"
-                  note={
-                    t(touch ? "settings.fontSize.noteTouch" : "settings.fontSize.note") +
-                    (web ? ` ${t("settings.fontSize.device")}` : "")
-                  }
-                >
+                {/* A real balloon: it takes the size, spacing, height, and weight as they change. */}
+                <div className="type-sample">
+                  <div className="row them">
+                    <div className="bubble incoming">{t("settings.type.sample")}</div>
+                  </div>
+                </div>
+                <SettingRow label={t("settings.fontSize")} htmlFor="settings-font-size" className="is-metric">
                   <TypeMetric
                     id="settings-font-size"
                     label={t("settings.fontSize")}
                     value={shownSize}
                     spec={FONT_PX}
                     unit="px"
-                    preview={t("settings.fontSize.preview")}
-                    previewStyle={{ fontSize: `${shownSize}px` }}
+                    resettable
                     onCommit={changeFontSize}
                   />
                 </SettingRow>
-                <SettingRow wide label={t("settings.tracking")} htmlFor="settings-tracking" note={followNote("letterSpacing", t("settings.tracking.note"))}>
-                  <TypeMetric
-                    id="settings-tracking"
-                    label={t("settings.tracking")}
-                    value={shownTrack}
-                    spec={TRACKING}
-                    unit="em"
-                    preview={t("settings.tracking.preview")}
-                    previewStyle={{ letterSpacing: `${shownTrack}em` }}
-                    follow={followOf("letterSpacing")}
-                    onCommit={changeTracking}
-                  />
-                </SettingRow>
-                <SettingRow wide label={t("settings.leading")} htmlFor="settings-leading" note={followNote("lineHeight", t("settings.leading.note"))}>
-                  <TypeMetric
-                    id="settings-leading"
-                    label={t("settings.leading")}
-                    value={shownLead}
-                    spec={LEADING}
-                    unit="×"
-                    preview={t("settings.leading.preview")}
-                    previewStyle={{ lineHeight: shownLead }}
-                    follow={followOf("lineHeight")}
-                    onCommit={changeLeading}
-                  />
-                </SettingRow>
-                <SettingRow wide label={t("settings.weight")} htmlFor="settings-weight" note={followNote("fontWeight", t("settings.weight.note"))}>
-                  <TypeMetric
-                    id="settings-weight"
-                    label={t("settings.weight")}
-                    value={shownWeight}
-                    spec={WEIGHT}
-                    unit=""
-                    preview={t("settings.weight.preview")}
-                    previewStyle={{ fontWeight: shownWeight }}
-                    follow={followOf("fontWeight")}
-                    onCommit={changeWeight}
-                  />
-                </SettingRow>
+                {web ? (
+                  <div className={"answer-hold" + (deviceText.follow ? "" : " is-on")}>
+                    <SettingSwitch
+                      id="settings-follow-pc"
+                      label={t("settings.type.follow")}
+                      checked={deviceText.follow}
+                      title={deviceText.follow ? t("common.on") : t("common.off")}
+                      onChange={(e) => setFollowPc(e.target.checked)}
+                      note={deviceText.follow ? t("settings.type.follow.note") : undefined}
+                    />
+                    <div className="answer-hold-fold" aria-hidden={deviceText.follow} inert={deviceText.follow}>
+                      <div>
+                        {typeRows}
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  typeRows
+                )}
+                <div className="set-row">
+                  <p className="set-note">{t(web ? "settings.type.note.web" : "settings.type.note")}</p>
+                </div>
               </SettingsGroup>
             </div>
           ) : section === "chat" ? (

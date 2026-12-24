@@ -93,29 +93,68 @@ describe("a phone's text size", () => {
 });
 
 describe("a phone's other text settings", () => {
-  it("follow the PC except the ones changed here, until given back", async () => {
-    await prefs.loadLaptopPrefs(pc());
-    prefs.setDeviceText("letterSpacing", 0.05);
-    await prefs.loadLaptopPrefs(pc({ letterSpacing: "0.08", lineHeight: "1.9" }));
-    expect(props.get("--chat-tracking")).toBe("0.05em");
-    expect(props.get("--chat-leading")).toBe("1.9");
+  const FOLLOW = "crew.device.follow-pc";
+  const tracking = () => props.get("--chat-tracking");
 
-    prefs.setDeviceText("letterSpacing", null);
+  it("follow the PC while the switch is on, as it is at first", async () => {
+    await prefs.loadLaptopPrefs(pc());
+    expect(prefs.getDeviceText().follow).toBe(true);
     expect(store.has(TRACK)).toBe(false);
-    expect(props.get("--chat-tracking")).toBe("0.08em");
+    await prefs.loadLaptopPrefs(pc({ letterSpacing: "0.08", lineHeight: "1.9" }));
+    expect(tracking()).toBe("0.08em");
+    expect(props.get("--chat-leading")).toBe("1.9");
+  });
+
+  it("start from the PC's values when turned off, and stop taking them", async () => {
+    await prefs.loadLaptopPrefs(pc());
+    prefs.setFollowPc(false);
+    expect(tracking()).toBe("0.02em");
+    await prefs.loadLaptopPrefs(pc({ letterSpacing: "0.08" }));
+    expect(tracking()).toBe("0.02em");
+  });
+
+  it("go back to the PC when turned on, and bring this device's values back when turned off", async () => {
+    await prefs.loadLaptopPrefs(pc());
+    prefs.setFollowPc(false);
+    prefs.setDeviceText("letterSpacing", 0.05);
+    prefs.setFollowPc(true);
+    expect(tracking()).toBe("0.02em");
+    await prefs.loadLaptopPrefs(pc({ letterSpacing: "0.08" }));
+    expect(tracking()).toBe("0.08em");
+    prefs.setFollowPc(false);
+    expect(tracking()).toBe("0.05em");
+  });
+
+  it("start from the first read when turned off before the PC is heard", async () => {
+    prefs.setFollowPc(false);
+    expect(store.has(TRACK)).toBe(false);
+    await prefs.loadLaptopPrefs(pc());
+    await prefs.loadLaptopPrefs(pc({ letterSpacing: "0.08" }));
+    expect(tracking()).toBe("0.02em");
+  });
+
+  it("leave the text size to the device either way", async () => {
+    await prefs.loadLaptopPrefs(pc());
+    prefs.setDeviceText("fontSize", 20);
+    prefs.setFollowPc(false);
+    prefs.setFollowPc(true);
+    expect(scale()).toBeCloseTo(20 / 15);
   });
 
   it("show this device's values after a reload with the PC away", async () => {
+    prefs.setFollowPc(false);
     prefs.setDeviceText("fontSize", 20);
     prefs.setDeviceText("lineHeight", 1.8);
     await reload();
     prefs.applyDeviceText();
+    expect(store.get(FOLLOW)).toBe("0");
     expect(scale()).toBeCloseTo(20 / 15);
     expect(props.get("--chat-leading")).toBe("1.8");
   });
 
   it("are never sent to the PC", () => {
     const send = vi.fn(async () => undefined);
+    prefs.setFollowPc(false);
     prefs.setDeviceText("fontWeight", 600);
     prefs.mirrorDisplayPrefs(send);
     expect(send).not.toHaveBeenCalled();
@@ -128,7 +167,10 @@ describe("a phone's other text settings", () => {
     vi.stubGlobal("localStorage", { getItem: refuse, setItem: refuse, removeItem: refuse });
     await prefs.loadLaptopPrefs(pc());
     prefs.setDeviceText("fontSize", 20);
+    prefs.setFollowPc(false);
+    prefs.setDeviceText("letterSpacing", 0.05);
     await prefs.loadLaptopPrefs(pc());
     expect(scale()).toBeCloseTo(20 / 15);
+    expect(tracking()).toBe("0.05em");
   });
 });

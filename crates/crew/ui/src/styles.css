@@ -9135,24 +9135,30 @@ label.set-name { cursor: pointer; }
 .set-row > .set-after,
 .set-row > button.mobile-password-change { align-self: flex-start; margin-top: var(--space-4); }
 .set-row > .mobile-others { margin-top: calc(var(--field-label-gap) - var(--field-hint-gap)); }
-/* A number, its steps, and a sample of that one setting. */
-.type-metric {
-  display: flex;
-  align-items: center;
-  gap: var(--space-12);
-  flex-wrap: wrap;
-}
+/* Text settings: one balloon that takes all four, then a row for each. */
+.type-sample { padding: var(--space-14) 0 var(--space-4); }
+.type-sample .row.them { padding: var(--space-12); background: var(--bg); border-radius: var(--radius-lg); }
+.type-sample .bubble { white-space: pre-line; }
+.type-sample + .set-row { border-top: 0 !important; }
+.set-row.is-metric .set-head { column-gap: var(--space-8); }
+.type-metric { display: flex; align-items: center; gap: var(--space-8); }
+.type-metric-reset { background: transparent; color: var(--muted); }
 .type-metric-ctl {
   display: flex;
   align-items: center;
-  gap: var(--space-6);
-  flex: none;
+  width: 136px;
+  height: 28px;
+  box-sizing: border-box;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--input-bg);
 }
 .type-metric-btn {
-  width: 28px;
-  height: 28px;
+  flex: none;
+  width: 32px;
+  height: 100%;
   padding: 0;
-  border: 1px solid var(--line);
+  border: 0;
   border-radius: var(--radius-md);
   background: transparent;
   color: var(--ink);
@@ -9162,33 +9168,38 @@ label.set-name { cursor: pointer; }
 }
 .type-metric-btn:hover:not(:disabled) { background: var(--active); }
 .type-metric-btn:disabled { opacity: 0.4; cursor: default; }
+.type-metric-value {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  cursor: text;
+}
+.type-metric-value:focus-within { box-shadow: inset 0 -2px 0 var(--working); }
 .type-metric .textin.type-metric-in {
-  width: 4.8em;
-  padding: 4px 8px;
+  box-sizing: content-box;
+  min-width: 1ch;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  outline: none;
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
-.type-metric-unit {
-  color: var(--faint);
-  font-size: var(--text-sm);
-  min-width: 1.6em;
-}
-.type-metric .ghost.sm { height: 28px; padding: 0 8px; }
-.type-metric-preview {
-  margin: 0;
-  flex: 1 1 140px;
-  min-width: 0;
-  color: var(--ink);
-  white-space: pre-line;
-}
-/* A finger on the text settings: 44px targets, and the reset drops to its own
-   line rather than leaving the box. */
+.type-metric-unit { color: var(--faint); font-size: var(--text-sm); }
+/* A finger on the text settings: 44px targets. */
 @media (pointer: coarse), (hover: none) {
-  html.is-web .type-metric-ctl { flex: 0 1 auto; flex-wrap: wrap; }
-  html.is-web .type-metric-btn { width: 44px; height: 44px; }
-  html.is-web .type-metric .textin.type-metric-in { height: 44px; }
-  html.is-web .type-metric .ghost.sm { height: 44px; padding: 0 var(--space-12); }
-  html.is-web .type-metric .ghost.sm:disabled { opacity: 0.4; cursor: default; }
+  html.is-web .type-metric-ctl { width: 164px; height: 44px; }
+  /* The box's own border counts toward the finger's 44px. */
+  html.is-web .type-metric-btn { width: 44px; height: 44px; margin-block: -1px; }
+  html.is-web .set-row.is-metric { padding-block: var(--space-4); }
+  html.is-web .type-metric-reset { width: 44px; height: 44px; }
 }
 
 /* The answer wait: its length folds out under the switch while it is on. */

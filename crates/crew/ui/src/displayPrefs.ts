@@ -1,8 +1,17 @@
 import { useSyncExternalStore } from "react";
 import { api } from "./api";
 import { applyCodeFont, applyFont, loadCodeFont, loadFont } from "./fontPref";
-import { applyText, readDeviceText, shownText, writeDeviceText, type DeviceText, type TextField } from "./deviceText";
-import { fontPxOf, storedFontSize, storedLeading, storedTracking, storedWeight } from "./fontSize";
+import {
+  applyText,
+  readDeviceText,
+  seedDeviceText,
+  shownText,
+  writeDeviceText,
+  writeFollow,
+  type DeviceText,
+  type TextField,
+} from "./deviceText";
+import { storedFontSize, storedLeading, storedTracking, storedWeight } from "./fontSize";
 import { getPairState, isWeb, subscribePair } from "./web";
 
 /**
@@ -82,12 +91,23 @@ export function applyDeviceText() {
   applyText(shownText(getDeviceText(), laptop));
 }
 
-/** Change one setting on this device. Null goes back to following the laptop. */
-export function setDeviceText(field: TextField, value: number | null) {
-  writeDeviceText(field, value);
+function reread() {
   own = readDeviceText();
   applyDeviceText();
   for (const fn of listeners) fn();
+}
+
+/** Change one setting on this device. */
+export function setDeviceText(field: TextField, value: number) {
+  writeDeviceText(field, value);
+  reread();
+}
+
+/** The phone's "PC 설정 따르기" switch. */
+export function setFollowPc(follow: boolean) {
+  writeFollow(follow);
+  seedDeviceText(laptop);
+  reread();
 }
 
 /** Read the laptop's settings and show chat by them. */
@@ -95,13 +115,9 @@ export async function loadLaptopPrefs(read = api.getDisplayPrefs): Promise<void>
   try {
     const next = await read();
     laptop = next;
+    seedDeviceText(next);
     // Read again: another tab of this browser may have changed them.
     own = readDeviceText();
-    // Text size is kept once. Empty means the PC has not told its size yet.
-    if (own.fontSize == null && next.fontSize?.trim()) {
-      writeDeviceText("fontSize", fontPxOf(next.fontSize));
-      own = readDeviceText();
-    }
     applyDisplayPrefs(next);
     for (const fn of listeners) fn();
   } catch {

@@ -62,8 +62,6 @@ describe("TypeMetric", () => {
         value={15}
         spec={FONT_PX}
         unit="px"
-        preview="가나다"
-        previewStyle={{ fontSize: "15px" }}
         onCommit={onCommit}
       />,
     );
@@ -78,8 +76,6 @@ describe("TypeMetric", () => {
           value={24}
           spec={FONT_PX}
           unit="px"
-          preview="가나다"
-          previewStyle={{}}
           onCommit={onCommit}
         />,
       );
@@ -96,8 +92,6 @@ describe("TypeMetric", () => {
         value={0}
         spec={TRACKING}
         unit="em"
-        preview="가나다"
-        previewStyle={{}}
         onCommit={onCommit}
       />,
     );
@@ -120,48 +114,34 @@ describe("TypeMetric", () => {
     expect(field().value).toBe("0");
   });
 
-  it("returns to the default and shows the sample with this setting", () => {
+  it("offers the way back to the default only once the value is not it", () => {
     const onCommit = vi.fn();
-    mount(
+    const at = (value: number, resettable: boolean) => (
       <TypeMetric
         id="lead"
         label="줄 간격"
-        value={1.8}
+        value={value}
         spec={LEADING}
-        unit="×"
-        preview={"첫째 줄\n둘째 줄"}
-        previewStyle={{ lineHeight: 1.8 }}
-        onCommit={onCommit}
-      />,
-    );
-    const sample = host?.querySelector(".type-metric-preview") as HTMLElement;
-    expect(sample.textContent).toContain("첫째 줄");
-    expect(sample.style.lineHeight).toBe("1.8");
-    act(() => button("기본으로").click());
-    expect(onCommit).toHaveBeenCalledWith(1.5);
-  });
-
-  it("goes back to the PC setting instead of the default, only once changed here", () => {
-    const onCommit = vi.fn();
-    const onFollow = vi.fn();
-    const at = (following: boolean) => (
-      <TypeMetric
-        id="track"
-        label="자간"
-        value={0.04}
-        spec={TRACKING}
-        unit="em"
-        preview="가나다"
-        previewStyle={{}}
-        follow={{ following, onFollow }}
+        unit="배"
+        resettable={resettable}
         onCommit={onCommit}
       />
     );
-    mount(at(true));
-    expect(button("PC 설정 따르기").disabled).toBe(true);
-    act(() => root?.render(at(false)));
-    act(() => button("PC 설정 따르기").click());
-    expect(onFollow).toHaveBeenCalled();
-    expect(onCommit).not.toHaveBeenCalled();
+    const reset = () => host?.querySelector<HTMLButtonElement>('[aria-label="기본값으로 되돌리기"]');
+    mount(at(1.5, true));
+    expect(reset()).toBeNull();
+    act(() => root?.render(at(1.8, false)));
+    expect(reset()).toBeNull();
+    act(() => root?.render(at(1.8, true)));
+    expect(reset()?.title).toBe("기본값으로 되돌리기");
+    act(() => reset()?.click());
+    expect(onCommit).toHaveBeenCalledWith(1.5);
+  });
+
+  it("steps with the arrow keys", () => {
+    const onCommit = vi.fn();
+    mount(<TypeMetric id="track" label="자간" value={0} spec={TRACKING} unit="em" onCommit={onCommit} />);
+    act(() => void field().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })));
+    expect(onCommit).toHaveBeenCalledWith(0.01);
   });
 });
