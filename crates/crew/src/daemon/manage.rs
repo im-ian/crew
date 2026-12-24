@@ -335,6 +335,10 @@ fn judge(me: &str, req: &Request, w: &World, ko: bool) -> Result<Option<Decision
     let actor = w.actor(me);
     match req {
         Request::AddAgent { id, name, cmd, cwd, model, effort, headless, group, .. } => {
+            // The card the user answers must show the whole name.
+            if name.chars().any(settings::unseen_in_name) {
+                return Err(say::unseen_name(ko));
+            }
             let group = group.as_deref();
             let decided = perms::decide(&actor, Action::Create, &new_bot(if name.is_empty() { id } else { name }, group), ko);
             if matches!(decided, Decision::Deny(_)) {
@@ -365,6 +369,9 @@ fn judge(me: &str, req: &Request, w: &World, ko: bool) -> Result<Option<Decision
             Ok(Some(decided))
         }
         Request::CloneAgent { id, name, .. } => {
+            if name.iter().flat_map(|n| n.chars()).any(settings::unseen_in_name) {
+                return Err(say::unseen_name(ko));
+            }
             let decided = perms::decide(&actor, Action::Create, &new_bot(name.as_deref().unwrap_or(id), actor.group), ko);
             if matches!(decided, Decision::Deny(_)) {
                 return Ok(Some(decided));
@@ -3406,6 +3413,12 @@ mod tests {
             assert!(failed_with(&outcome(&mut rx)).contains("달라져서"));
             assert_eq!(cwd_of(&mate), text(&at("next")));
 
+            // A folder whose stored name would be another one's.
+            std::fs::create_dir(at("spaced ")).unwrap();
+            link(&paths::home_dir(), "spaced");
+            let spaced = link(&at("spaced "), "to-spaced");
+            assert!(deny_of(gate(&lead, with!(&mate, cwd = Some(spaced)))).contains("공백"));
+
             // What is stored already is written out where it cannot be seen.
             let mut cfg = cfg_of(&mate);
             cfg.description = Some("앞\u{3164}뒤".into());
@@ -3438,6 +3451,64 @@ mod tests {
             remove_agent(&lead).unwrap();
             remove_agent(&mate).unwrap();
         });
+    }
+
+    /// Every code point Unicode says a screen need not show is refused in a
+    /// name, whichever card it would be on: a change, a team, a new bot or a
+    /// copy.
+    #[test]
+    fn a_name_takes_nothing_that_is_not_seen() {
+        const UNSEEN: &[(u32, u32)] = &[
+            (0xAD, 0xAD), (0x34F, 0x34F), (0x61C, 0x61C), (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x180F),
+            (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x206F), (0x2800, 0x2800), (0x3164, 0x3164),
+            (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF), (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0x1BCA0, 0x1BCA3),
+            (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF),
+        ];
+        for c in UNSEEN.iter().flat_map(|(a, b)| *a..=*b).filter_map(char::from_u32) {
+            assert!(settings::unseen_in_name(c), "U+{:04X}", c as u32);
+            assert!(!member_name_ok(&format!("리뷰어{c}")), "U+{:04X}", c as u32);
+        }
+        paths::testing::with_home("mg-unseen", || {
+            let lead = test_id("lead");
+            fake_bot(&lead, "");
+            crate::groups::save(&[group("alpha", &[&lead], Some(&lead))]).unwrap();
+            for c in ['\u{3164}', '\u{200b}', '\u{200d}', '\u{e0041}'] {
+                let name = format!("설계자{c}");
+                let mut add = add_req("n1");
+                if let Request::AddAgent { name: n, .. } = &mut add {
+                    *n = name.clone();
+                }
+                assert_eq!(deny_of(gate(&lead, add)), say::unseen_name(true), "add U+{:04X}", c as u32);
+                let copy = Request::CloneAgent { id: lead.clone(), name: Some(name), parts: Default::default() };
+                assert_eq!(deny_of(gate(&lead, copy)), say::unseen_name(true), "clone U+{:04X}", c as u32);
+            }
+            remove_agent(&lead).unwrap();
+        });
+    }
+
+    /// A folder with keys is that folder under any name, and behind a link.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_with_keys_is_known_by_more_than_its_name() {
+        let dir = Scratch::new();
+        let at = |name: &str| dir.path().join(name);
+        for folder in ["home/work", "dotfiles/keys/inner", "dotfiles/conf/gh", "crew/agents"] {
+            std::fs::create_dir_all(at(folder)).unwrap();
+        }
+        std::os::unix::fs::symlink(at("dotfiles/keys"), at("home/.ssh")).unwrap();
+        std::os::unix::fs::symlink(at("dotfiles/conf"), at("home/.config")).unwrap();
+        let held = |p: &std::path::Path| settings::holds_secrets(p, p, &[at("home")], &at("crew"));
+        for secret in ["dotfiles/keys", "dotfiles/keys/inner", "dotfiles/conf/gh", "crew", "crew/agents"] {
+            assert!(held(&at(secret)), "{secret}");
+            #[cfg(target_os = "macos")]
+            {
+                let again = std::path::PathBuf::from(format!("/System/Volumes/Data{}", at(secret).display()));
+                assert!(again.is_dir() && held(&again), "{}", again.display());
+            }
+        }
+        for plain in ["home", "home/work", "dotfiles"] {
+            assert!(!held(&at(plain)), "{plain}");
+        }
     }
 
     fn pick_err(bot: &str, row: &str) -> bool {

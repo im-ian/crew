@@ -29,23 +29,34 @@ fn say(ko: bool, korean: &str, english: &str) -> String {
 }
 
 /// Characters that are not seen on a card but are read by a bot, or turn the
-/// line around. The zero width joiner stays: emoji are made with it.
-fn hidden(c: char) -> bool {
+/// line around: controls, Unicode's default ignorable code points and the
+/// blank braille cell. The zero width joiner and the two selectors emoji are
+/// written with stay.
+pub(super) fn hidden(c: char) -> bool {
     (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
         || matches!(
             c,
-            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{180e}' | '\u{200b}' | '\u{200c}' | '\u{200e}' | '\u{200f}'
+            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{200b}' | '\u{200c}' | '\u{200e}' | '\u{200f}'
                 | '\u{2028}'..='\u{202e}'
                 | '\u{2060}'..='\u{206f}'
-                | '\u{feff}'
-                | '\u{115f}'
-                | '\u{1160}'
+                | '\u{2800}'
                 | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0d}'
+                | '\u{feff}'
                 | '\u{ffa0}'
-                | '\u{fff9}'..='\u{fffb}'
-                | '\u{e0000}'..='\u{e007f}'
-                | '\u{e0100}'..='\u{e01ef}'
+                | '\u{fff0}'..='\u{fffb}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0000}'..='\u{e0fff}'
         )
+}
+
+/// A name has no use for the ones kept for emoji either: at its end they are
+/// one more thing that is not seen.
+pub(super) fn unseen_in_name(c: char) -> bool {
+    hidden(c) || matches!(c, '\u{200d}' | '\u{fe0e}' | '\u{fe0f}')
 }
 
 /// `text` with every character that would not be seen written out, for what is
@@ -101,13 +112,23 @@ fn face_bytes(src: &str, ko: bool) -> Result<(Vec<u8>, &'static str), String> {
     Ok((bytes, ext))
 }
 
-/// macOS shows the data volume a second time under `/System/Volumes/Data`, and
-/// canonicalize does not fold the two: `path` as it is named without it.
-fn unfirmed(path: &Path) -> PathBuf {
-    match path.strip_prefix("/System/Volumes/Data") {
-        Ok(rest) => Path::new("/").join(rest),
-        Err(_) => path.to_path_buf(),
+/// Whether the folder at `real`, asked for as `path`, holds keys or
+/// credentials, or is inside one that does: by name, and by being that very
+/// folder whatever it is called (`/System/Volumes/Data/...`, a `~/.ssh` that
+/// is a link).
+pub(super) fn holds_secrets(path: &Path, real: &Path, homes: &[PathBuf], crew: &Path) -> bool {
+    use crate::hidden_media::{is_sensitive, SENSITIVE_ANYWHERE, SENSITIVE_UNDER_HOME};
+    use crate::sys::fs::file_id;
+    if [path, real].iter().any(|p| is_sensitive(p, homes)) {
+        return true;
     }
+    let kept: Vec<_> = homes
+        .iter()
+        .flat_map(|home| SENSITIVE_ANYWHERE.iter().chain(SENSITIVE_UNDER_HOME).map(move |e| home.join(e)))
+        .chain([crew.to_path_buf()])
+        .filter_map(|p| file_id(&p))
+        .collect();
+    real.ancestors().any(|a| file_id(a).is_some_and(|id| kept.contains(&id)))
 }
 
 /// A folder a bot may be moved to on a card, and where it really is.
@@ -122,14 +143,17 @@ fn folder(cwd: &str, ko: bool) -> Result<(PathBuf, PathBuf), String> {
     let real = path.canon().ok().filter(|p| p.is_dir()).ok_or_else(|| {
         say(ko, "그런 폴더가 없어요. 이미 있는 폴더의 경로를 주세요.", "There is no such folder. Give one that exists.")
     })?;
-    let homes: Vec<PathBuf> = crate::hidden_media::user_homes().iter().map(|h| unfirmed(h)).collect();
-    let crew = crate::paths::home_dir();
-    let crew = unfirmed(&crew.canon().unwrap_or(crew));
-    let secret = [&path, &real]
-        .iter()
-        .map(|p| unfirmed(p))
-        .any(|p| crate::hidden_media::is_sensitive(&p, &homes) || p.starts_with(&crew));
-    if secret {
+    // What is stored is trimmed, and the card could not show what is not seen:
+    // either way the folder kept would not be the one checked.
+    let named = real.to_string_lossy();
+    if named.trim() != named || named.chars().any(hidden) {
+        return Err(say(
+            ko,
+            "폴더 이름에 앞뒤 공백이나 보이지 않는 글자가 있어서 작업 폴더로 할 수 없어요.",
+            "A folder whose name has spaces at an end, or characters that cannot be seen, cannot be a bot's folder.",
+        ));
+    }
+    if holds_secrets(&path, &real, &crate::hidden_media::user_homes(), &crate::paths::home_dir()) {
         return Err(say(
             ko,
             "키나 자격 증명이 있는 폴더(.ssh, .aws, Crew 데이터 폴더 등)는 봇의 작업 폴더로 할 수 없어요.",

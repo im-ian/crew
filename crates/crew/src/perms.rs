@@ -554,6 +554,14 @@ pub mod say {
         }
     }
 
+    pub fn unseen_name(ko: bool) -> String {
+        if ko {
+            "이름에 화면에 보이지 않는 글자가 들어 있어요. 빼고 다시 하세요.".into()
+        } else {
+            "The name has characters that cannot be seen. Take them out and try again.".into()
+        }
+    }
+
     pub fn no_group_archive(ko: bool) -> String {
         if ko {
             "봇은 그룹을 보관하거나 되살리거나 지울 수 없어요. 사용자가 Crew 창에서 해야 해요.".into()
@@ -1278,6 +1286,7 @@ mod tests {
         for ko in [true, false] {
             let mut lines = vec![
                 say::own_group_only(ko),
+                say::unseen_name(ko),
                 say::no_group_archive(ko),
                 say::sub_cannot_create(ko),
                 say::rep_stays("x", ko),
