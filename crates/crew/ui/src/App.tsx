@@ -95,6 +95,7 @@ import { botsAtWork, useUpdater } from "./updater";
 import { api, errMsg } from "./api";
 import { escapeLayerOpen, previewTakesEscape } from "./escapeLayer";
 import { watchHoldsSend } from "./watchView";
+import { runningIds } from "./subView";
 import { loadAiList } from "./aiListSync";
 import {
   alsoShown,
@@ -1220,6 +1221,7 @@ export function App() {
             watching={watchHoldsSend(crew.currentAgent)}
             replyFlowing={replyFlowing}
             compacting={!!crew.currentAgent?.compacting}
+            delegating={runningIds(crew.currentAgent).size > 0}
             delivery={delivery}
             onStop={() => stopTurn(() => void crew.stopAgent())}
             onOpenSkills={() => setSkillsOpen(true)}

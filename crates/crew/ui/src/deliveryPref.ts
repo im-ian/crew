@@ -34,6 +34,7 @@ export function saveDelivery(mode: Delivery) {
  * is not cut into by the setting: that would stop the watch. Neither is a
  * reply whose words are coming out: cutting in would leave it half written.
  * Nor is a bot compacting its session: cutting in would lose the compact.
+ * Nor one with a subagent running: cutting in would end it and lose its report.
  */
 export function sendSteers(
   shortcut: boolean,
@@ -42,8 +43,10 @@ export function sendSteers(
   watching = false,
   replying = false,
   compacting = false,
+  delegating = false,
 ): boolean {
-  return canSteer && (shortcut || (mode === "interrupt" && !watching && !replying && !compacting));
+  if (!canSteer) return false;
+  return shortcut || (mode === "interrupt" && !watching && !replying && !compacting && !delegating);
 }
 
 /** A reply counts as coming out this long after its words last changed. */

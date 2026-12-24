@@ -91,6 +91,8 @@ type Props = {
   watching?: boolean;
   /** The bot is compacting its session: the setting does not cut into it. */
   compacting?: boolean;
+  /** A subagent of the bot is running: the setting does not cut into it. */
+  delegating?: boolean;
   /** Queue waits behind a working bot. Interrupt cuts in on a normal send. */
   delivery?: Delivery;
   onStop?: () => void;
@@ -147,6 +149,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   replyFlowing,
   watching = false,
   compacting = false,
+  delegating = false,
   delivery = "interrupt",
   onStop,
   onOpenSkills,
@@ -948,6 +951,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
       watching,
       replyFlowing?.(),
       compacting,
+      delegating,
     );
     pendingSteer.current = false;
     const text = mentionIds(serializeEditor(el).trim(), agents, groups);

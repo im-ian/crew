@@ -49,3 +49,11 @@ describe("a bot compacting its session", () => {
     expect(sendSteers(false, "queue", true, false, false, true)).toBe(false);
   });
 });
+
+describe("a bot with a subagent running", () => {
+  it("is not cut into by the setting, only by the shortcut", () => {
+    expect(sendSteers(false, "interrupt", true, false, false, false, true)).toBe(false);
+    expect(sendSteers(true, "interrupt", true, false, false, false, true)).toBe(true);
+    expect(sendSteers(false, "queue", true, false, false, false, true)).toBe(false);
+  });
+});
