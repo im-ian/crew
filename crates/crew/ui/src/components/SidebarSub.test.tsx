@@ -1,6 +1,8 @@
 /**
  * @vitest-environment happy-dom
  */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -149,6 +151,21 @@ describe("sub bots in the sidebar (S2)", () => {
     expect(kid.className).toContain("sub-nested");
     expect(kid.getAttribute("aria-label")).toContain("설계자가 만든 서브 봇이에요");
     expect(kid.getAttribute("aria-label")).toContain("쉬는 중 · 18분 뒤에 지워요");
+  });
+});
+
+describe("a row's marks", () => {
+  it("are beside the name and, for a narrow list, under it, so the name keeps its room", () => {
+    const busy = bot("lead", "설계자", { waiting_on: ["dev"], watch: [{ what: "CI", since: NOW }] });
+    sidebar([busy, dev], []);
+    const row = host!.querySelector<HTMLElement>('[data-rail-row="agent:lead"]')!;
+    for (const at of [".agent-name .name-marks", ".rail-line2.is-marks .rail-marks"]) {
+      expect(row.querySelector(`${at} .watch-count`)).not.toBeNull();
+      expect(row.querySelector(`${at} .wait-chip`)).not.toBeNull();
+    }
+    const css = readFileSync(resolve(__dirname, "../styles.css"), "utf8");
+    const narrow = css.slice(css.indexOf("@container rail-text"));
+    expect(narrow).toMatch(/^@container rail-text \(max-width: 251px\) \{\s*\.name-marks,\s*\.agent-name \.draft-mark\s*\{\s*display:\s*none/);
   });
 });
 
