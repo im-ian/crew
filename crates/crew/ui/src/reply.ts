@@ -141,21 +141,49 @@ function unescapePartial(text: string): string {
     .join("\n");
 }
 
-export function wrapReply(
-  body: string,
-  reply: { id: string; from: string; snippet: string; partial?: boolean },
-): string {
-  const { body: inner } = splitReply(body);
-  const id = token(reply.id);
-  const from = token(reply.from) || "user";
-  if (reply.partial) {
-    const snippet = partialSnippet(reply.snippet);
-    if (!id || !snippet) return inner;
-    return `[crew reply:${id} from:${from} part]\n${escapePartial(snippet)}\n${PARTIAL_END}\n${inner}`;
+/** How many quotes one message can carry. */
+export const MAX_REPLIES = 5;
+
+/** One quote as it goes out. A picture quote's `snippet` is its reference. */
+export type ReplyQuoted = { id: string; from: string; snippet: string; partial?: boolean; regions?: string };
+
+const BLOCK = "[crew reply:";
+
+/** Typed words that open like a quote block, so they are not read as one more. */
+function escapeBody(body: string): string {
+  return body.replace(/^\\*/, "").startsWith(BLOCK) ? "\\" + body : body;
+}
+
+function unescapeBody(body: string): string {
+  return body.startsWith("\\") && body.replace(/^\\*/, "").startsWith(BLOCK) ? body.slice(1) : body;
+}
+
+/** One quote's block in front of `rest`, or null when there is nothing to quote. */
+function block(quote: ReplyQuoted): ((rest: string) => string) | null {
+  if (quote.from === PICTURE_FROM) {
+    const line = quote.snippet.replace(/\s+/g, " ").trim();
+    if (!line) return null;
+    const note = quote.regions?.trim() ?? "";
+    return (rest) =>
+      `[crew reply:${pictureId(line)} from:${PICTURE_FROM}]\n${line}\n\n${note && rest ? `${note}\n\n${rest}` : note || rest}`;
   }
-  const snippet = oneLine(plainText(reply.snippet));
-  if (!id || !snippet) return inner;
-  return `[crew reply:${id} from:${from}]\n${snippet}\n\n${inner}`;
+  const id = token(quote.id);
+  const from = token(quote.from) || "user";
+  if (quote.partial) {
+    const snippet = partialSnippet(quote.snippet);
+    if (!id || !snippet) return null;
+    return (rest) => `[crew reply:${id} from:${from} part]\n${escapePartial(snippet)}\n${PARTIAL_END}\n${rest}`;
+  }
+  const snippet = oneLine(plainText(quote.snippet));
+  if (!id || !snippet) return null;
+  return (rest) => `[crew reply:${id} from:${from}]\n${snippet}\n\n${rest}`;
+}
+
+/** The message with its quotes in front, one block each, in the order picked. */
+export function wrapReplies(body: string, quotes: ReplyQuoted[]): string {
+  const blocks = quotes.map(block).filter((b) => b !== null);
+  if (!blocks.length) return body;
+  return blocks.reduceRight((rest, wrap) => wrap(rest), escapeBody(body));
 }
 
 /** The `from` of a reply whose quote is a picture the user was looking at. */
@@ -173,34 +201,49 @@ export function pictureId(ref: string): string {
  * reference on one line, as it is (a path, a link, or its name), not a
  * summary: the bot reads it to find the file, and the picture is not attached.
  */
-export function wrapPictureReply(body: string, ref: string, regions = ""): string {
-  const { body: inner } = splitReply(body);
-  const line = ref.replace(/\s+/g, " ").trim();
-  if (!line) return inner;
-  const note = regions.trim();
-  const text = note && inner ? `${note}\n\n${inner}` : note || inner;
-  return `[crew reply:${pictureId(line)} from:${PICTURE_FROM}]\n${line}\n\n${text}`;
+function pictureReply(ref: string, regions = ""): ReplyQuoted {
+  return { id: "", from: PICTURE_FROM, snippet: ref, regions };
+}
+
+/** What a quote in the composer sends. */
+function quoted(reply: ReplyTarget): ReplyQuoted {
+  return {
+    id: reply.id,
+    from: reply.from,
+    snippet: reply.text,
+    partial: reply.partial,
+    regions: reply.regions?.raw,
+  };
+}
+
+/** Whether two picks quote the same thing: a whole message, the same words of it, or a picture. */
+export function sameReply(a: ReplyTarget, b: ReplyTarget): boolean {
+  if (a.from === PICTURE_FROM || b.from === PICTURE_FROM) return a.from === b.from && a.text === b.text;
+  return a.id === b.id && !!a.partial === !!b.partial && (!a.partial || a.text === b.text);
 }
 
 /**
- * What goes to the bot: the message with the quote it answers. An explicit
- * reply wins. With none, a note typed under an open picture preview is a
- * reply to that picture; a new line, not an edit and not a slash command.
+ * What goes to the bot: the message with the quotes it answers. A note typed
+ * under an open picture preview also replies to that picture, after the picked
+ * quotes; a new line, not an edit and not a slash command. A picture already
+ * picked takes the new boxes, and a message that is full takes no more.
  */
 export function withReply(
   raw: string,
-  reply: ReplyTarget | null,
+  replies: ReplyTarget[],
   looking: { ref: string } | null,
   editing: boolean,
   regions = "",
 ): string {
-  if (reply) {
-    return reply.from === PICTURE_FROM
-      ? wrapPictureReply(raw, reply.text, reply.regions?.raw ?? "")
-      : wrapReply(raw, { id: reply.id, from: reply.from, snippet: reply.text, partial: reply.partial });
+  const quotes = replies.map(quoted);
+  if (looking && !editing && !raw.startsWith("/")) {
+    const picture = pictureReply(looking.ref, regions);
+    const at = quotes.findIndex((q) => q.from === PICTURE_FROM && q.snippet === looking.ref);
+    if (at >= 0) {
+      if (regions) quotes[at] = picture;
+    } else if (quotes.length < MAX_REPLIES) quotes.push(picture);
   }
-  if (looking && !editing && !raw.startsWith("/")) return wrapPictureReply(raw, looking.ref, regions);
-  return raw;
+  return wrapReplies(raw, quotes);
 }
 
 /** What a picture quote points at: where it is, and its name. Null for any other reply. */
@@ -215,26 +258,27 @@ export function pictureQuote(
   return { ref, name, src, regions: reply.regions };
 }
 
-export function splitReply(text: string): { reply: ReplyHead | null; body: string } {
+/** The quote block `text` opens with, and what follows it. */
+function readBlock(text: string): { reply: ReplyHead; body: string } | null {
   const nl = text.indexOf("\n");
-  if (nl < 0) return { reply: null, body: text };
+  if (nl < 0) return null;
   const line = text.slice(0, nl);
   const m = line.match(/^\[crew reply:([^\s\]]+) from:([^\]]+)\]$/);
-  if (!m) return { reply: null, body: text };
+  if (!m) return null;
   let from = m[2];
   const partial = from.endsWith(" part");
   if (partial) from = from.slice(0, -" part".length);
-  if (!from) return { reply: null, body: text };
+  if (!from) return null;
   const rest = text.slice(nl + 1);
   if (partial) {
     const lines = rest.split("\n");
     const at = lines.indexOf(PARTIAL_END);
-    if (at < 0) return { reply: null, body: text };
+    if (at < 0) return null;
     const reply: ReplyHead = { id: m[1], from, snippet: unescapePartial(lines.slice(0, at).join("\n")), partial: true };
     return { reply, body: lines.slice(at + 1).join("\n") };
   }
   const split = rest.indexOf("\n\n");
-  if (split < 0) return { reply: null, body: text };
+  if (split < 0) return null;
   const reply: ReplyHead = { id: m[1], from, snippet: rest.slice(0, split) };
   let body = rest.slice(split + 2);
   // The boxes ride in the body for the bot; people see them on the quote.
@@ -248,6 +292,17 @@ export function splitReply(text: string): { reply: ReplyHead | null; body: strin
   return { reply, body };
 }
 
+/** The quotes a message opens with, in order, and the words written under them. */
+export function splitReplies(text: string): { replies: ReplyHead[]; body: string } {
+  const replies: ReplyHead[] = [];
+  let body = text;
+  for (let next = readBlock(body); next; next = readBlock(body)) {
+    replies.push(next.reply);
+    body = next.body;
+  }
+  return { replies, body: replies.length ? unescapeBody(body) : body };
+}
+
 export function replyBody(text: string): string {
-  return splitReply(text).body;
+  return splitReplies(text).body;
 }

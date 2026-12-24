@@ -1,6 +1,6 @@
 import type { TFn } from "./i18n";
 import { displayWho, sentTarget } from "./peek";
-import { PICTURE_FROM, splitReply, type ReplyTarget } from "./reply";
+import { PICTURE_FROM, splitReplies, type ReplyTarget } from "./reply";
 import type { AgentInfo } from "./types";
 
 /**
@@ -70,20 +70,21 @@ export function waitingEdit(
   text: string,
   agents: AgentInfo[],
   t: TFn,
-): { body: string; reply: ReplyTarget | null } {
-  const { reply, body } = splitReply(text);
-  if (!reply) return { body, reply: null };
-  // A reply to a picture is edited as it is: the quote stays on it.
-  if (reply.from === PICTURE_FROM) {
-    return { body, reply: { id: reply.id, from: reply.from, who: "", text: reply.snippet, regions: reply.regions } };
-  }
-  const id = sentTarget(reply.from) ?? reply.from;
-  const who =
-    reply.from === "user"
-      ? t("thread.you")
-      : displayWho(id, agents.find((a) => a.id === id) ?? null, t);
+): { body: string; replies: ReplyTarget[] } {
+  const { replies, body } = splitReplies(text);
   return {
     body,
-    reply: { id: reply.id, from: reply.from, who, text: reply.snippet },
+    replies: replies.map((reply) => {
+      // A reply to a picture is edited as it is: the quote stays on it.
+      if (reply.from === PICTURE_FROM) {
+        return { id: reply.id, from: reply.from, who: "", text: reply.snippet, regions: reply.regions };
+      }
+      const id = sentTarget(reply.from) ?? reply.from;
+      const who =
+        reply.from === "user"
+          ? t("thread.you")
+          : displayWho(id, agents.find((a) => a.id === id) ?? null, t);
+      return { id: reply.id, from: reply.from, who, text: reply.snippet, partial: reply.partial };
+    }),
   };
 }

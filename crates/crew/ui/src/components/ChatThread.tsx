@@ -23,7 +23,7 @@ import { useBotLabel, useLabelGroups } from "../BotLabelContext";
 import type { MessageKey, TFn } from "../i18n";
 import { pictureQuote, type ReplyHead, type ReplyTarget } from "../reply";
 import { PictureQuote } from "./PictureQuote";
-import { splitReply } from "../reply";
+import { replyBody, splitReplies } from "../reply";
 import type {
   AgentInfo,
   ChatMessage,
@@ -271,7 +271,7 @@ type Props = {
   /** Take back the user's own message while it waits for the bot. */
   onCancelQueued?: (messageId: string) => void;
   /** Change it in the composer; it keeps its place in line. */
-  onEditQueued?: (messageId: string, text: string, reply: ReplyTarget | null) => void;
+  onEditQueued?: (messageId: string, text: string, replies: ReplyTarget[]) => void;
   /** Send this waiting line without typing another one in front of it. */
   onSendQueued?: (messageId: string) => void;
   /** Waiting line the empty composer is pointing at. */
@@ -986,7 +986,7 @@ function ChatThreadView({
             }
             onEdit={
               revise.edit && onEditQueued && !m.answer
-                ? (text, reply) => onEditQueued(m.id, text, reply)
+                ? (text, replies) => onEditQueued(m.id, text, replies)
                 : undefined
             }
             onSend={
@@ -1802,7 +1802,7 @@ function TransferNote({
       : kind === "handoff"
         ? t(progress ? "thread.progress" : "thread.handoff")
         : t("thread.received");
-  const { reply, body } = splitReply(m.text || "");
+  const { replies, body } = splitReplies(m.text || "");
   // A bot, deleted or not, opens beside the thread; a room still unfolds here.
   const side =
     onPeek && !otherId.startsWith("#") ? () => onPeek(otherId, [m.id]) : null;
@@ -1856,9 +1856,7 @@ function TransferNote({
       )}
       {show ? (
         <>
-          {reply ? (
-            <ReplyQuote reply={reply} agents={agents} onJump={onJump} alone />
-          ) : null}
+          <ReplyQuotes replies={replies} agents={agents} onJump={onJump} alone />
           {body ? (
             <XferBody
               text={body}
@@ -2023,7 +2021,7 @@ function IncomingView({
   const phone = useMobile();
   const queued = !!m.queued;
   const pendingAsk = m.approval === "pending";
-  const { reply, body } = splitReply(m.text || "");
+  const { replies, body } = splitReplies(m.text || "");
   const defs = useMemo(() => messageDefinitions(body), [body]);
   // The wait dots get a bubble of their own under the text, not a tail on it.
   // Closing that bubble keeps it mounted for the shrink, so the thread does
@@ -2036,7 +2034,7 @@ function IncomingView({
   const parts = raw.filter((part) => !isMediaBlock(part));
   // The quote opens the first balloon, so it reads as part of this answer.
   // A picture comes before the balloons, so then the quote stands above it.
-  const quoteInside = !!reply && !media.length && parts.length > 0 && !pendingAsk;
+  const quoteInside = !!replies.length && !media.length && parts.length > 0 && !pendingAsk;
   // 👍 👎 go on a finished bot reply, on its last balloon with words.
   let rateAt = -1;
   if (m.role === "assistant" && agent && !caret && !queued && !m.choice) {
@@ -2102,8 +2100,8 @@ function IncomingView({
             <WhoLine agent={phone ? agent : null} who={who} />
           </div>
         )}
-        {reply && !quoteInside ? (
-          <ReplyQuote reply={reply} agents={agents} onJump={onJump} alone />
+        {!quoteInside ? (
+          <ReplyQuotes replies={replies} agents={agents} onJump={onJump} alone />
         ) : null}
         {media.length ? (
           <div className="msg-media">
@@ -2153,8 +2151,8 @@ function IncomingView({
                 baseDir={workDir(agent)}
                 albumKey={partKey(m.id, i)}
                 lead={
-                  quoteInside && reply && i === 0 ? (
-                    <ReplyQuote reply={reply} agents={agents} onJump={onJump} />
+                  quoteInside && i === 0 ? (
+                    <ReplyQuotes replies={replies} agents={agents} onJump={onJump} />
                   ) : undefined
                 }
               />
@@ -4777,7 +4775,7 @@ function Bubble({
   onHandOff?: (to: string, note: string) => void | Promise<void>;
   answerWaiting?: boolean;
   onCancel?: () => void;
-  onEdit?: (text: string, reply: ReplyTarget | null) => void;
+  onEdit?: (text: string, replies: ReplyTarget[]) => void;
   onSend?: () => void;
   picked?: boolean;
   onReply?: (target: ReplyTarget) => void;
@@ -4825,12 +4823,12 @@ function Bubble({
   const queued = appearance === "waiting";
   // Drawn at once, before the daemon has it. Its row has no id to reply to yet.
   const sending = appearance === "sending";
-  const { reply, body } = splitReply(text);
+  const { replies, body } = splitReplies(text);
   const parts = splitBubbles(body);
   const media = parts.filter((part) => isMediaBlock(part));
   const prose = parts.filter((part) => !isMediaBlock(part)).join("\n\n");
   // Inside the balloon when the reply is words only; a picture comes first.
-  const quoteInside = !!reply && !media.length && !!prose.trim();
+  const quoteInside = !!replies.length && !media.length && !!prose.trim();
   const cls =
     "bubble md" + (caret ? " streaming" : "") + (queued ? " queued" : "");
   return (
@@ -4848,8 +4846,8 @@ function Bubble({
       data-reply-who={t("thread.you")}
     >
       <div className="me-msg">
-        {reply && !quoteInside ? (
-          <ReplyQuote reply={reply} agents={agents} onJump={onJump} alone />
+        {!quoteInside ? (
+          <ReplyQuotes replies={replies} agents={agents} onJump={onJump} alone />
         ) : null}
         {media.length ? (
           <div className="msg-media">
@@ -4876,8 +4874,8 @@ function Bubble({
               baseDir={workDir(currentAgent)}
               albumKey={proseKey(m.id)}
               lead={
-                quoteInside && reply ? (
-                  <ReplyQuote reply={reply} agents={agents} onJump={onJump} />
+                quoteInside ? (
+                  <ReplyQuotes replies={replies} agents={agents} onJump={onJump} />
                 ) : undefined
               }
             />
@@ -4901,13 +4899,14 @@ function Bubble({
                 ? () =>
                     onEdit(
                       body,
-                      reply && {
+                      replies.map((reply) => ({
                         id: reply.id,
                         from: reply.from,
                         who: quoteWho(reply.from, agents, t),
                         text: reply.snippet,
                         regions: reply.regions,
-                      },
+                        partial: reply.partial,
+                      })),
                     )
                 : undefined
             }
@@ -4956,7 +4955,7 @@ function QueueWait({
 }
 
 function makeReply(m: ChatMessage, agents: AgentInfo[], t: TFn): ReplyTarget {
-  const text = splitReply(m.text || "").body.trim();
+  const text = replyBody(m.text || "").trim();
   const agent = agents.find((a) => a.id === m.from) ?? null;
   const who =
     m.role === "user" || m.from === "user"
@@ -4969,6 +4968,19 @@ function quoteWho(from: string, agents: AgentInfo[], t: TFn): string {
   const id = quoteFrom(from);
   if (!id) return t("thread.you");
   return displayWho(id, agents.find((a) => a.id === id) ?? null, t);
+}
+
+/** A message's quotes, one over the next in the order picked. */
+function ReplyQuotes({
+  replies,
+  ...props
+}: {
+  replies: ReplyHead[];
+  agents: AgentInfo[];
+  onJump?: (id: string) => void;
+  alone?: boolean;
+}) {
+  return replies.map((reply, i) => <ReplyQuote key={i} reply={reply} {...props} />);
 }
 
 /**

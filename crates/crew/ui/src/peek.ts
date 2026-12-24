@@ -1,5 +1,5 @@
 import type { TFn } from "./i18n";
-import { splitReply } from "./reply";
+import { replyBody } from "./reply";
 import type { AgentInfo, ChatMessage } from "./types";
 
 export function sentTarget(from: string): string | null {
@@ -105,7 +105,7 @@ function stripCrewMarkers(text: string): string {
 }
 
 function speechText(m: ChatMessage): string {
-  return stripCrewMarkers(splitReply(m.text || "").body);
+  return stripCrewMarkers(replyBody(m.text || ""));
 }
 
 function speakerIsUser(m: ChatMessage): boolean {

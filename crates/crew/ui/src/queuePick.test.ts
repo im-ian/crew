@@ -46,18 +46,32 @@ describe("waitingEdit", () => {
     const text = "[crew reply:m1 from:bot-a]\n앞서 한 말\n\n고친 문장";
     expect(waitingEdit(text, [{ id: "bot-a", name: "에이" } as never], t)).toEqual({
       body: "고친 문장",
-      reply: { id: "m1", from: "bot-a", who: "에이", text: "앞서 한 말" },
+      replies: [{ id: "m1", from: "bot-a", who: "에이", text: "앞서 한 말" }],
     });
   });
 
   it("names the user's own quoted line by the name they set", () => {
     const text = "[crew reply:m2 from:user]\n내가 한 말\n\n고친 문장";
-    expect(waitingEdit(text, [], makeT("ko")).reply?.who).toBe("나");
-    expect(waitingEdit(text, [], makeT("ko", "민수")).reply?.who).toBe("민수");
+    expect(waitingEdit(text, [], makeT("ko")).replies[0]?.who).toBe("나");
+    expect(waitingEdit(text, [], makeT("ko", "민수")).replies[0]?.who).toBe("민수");
   });
 
   it("leaves a line with no quote as its own text", () => {
-    expect(waitingEdit("그냥", [], t)).toEqual({ body: "그냥", reply: null });
+    expect(waitingEdit("그냥", [], t)).toEqual({ body: "그냥", replies: [] });
+  });
+});
+
+describe("waitingEdit of several quotes", () => {
+  it("opens them all, dragged words as dragged words", () => {
+    const t = makeT("ko", "나", false) as TFn;
+    const text = "[crew reply:m1 from:user part]\n가\n\n나\n[/crew reply]\n[crew reply:pic-1 from:picture]\n/a.png\n\n고친 문장";
+    expect(waitingEdit(text, [], t)).toEqual({
+      body: "고친 문장",
+      replies: [
+        { id: "m1", from: "user", who: "나", text: "가\n\n나", partial: true },
+        { id: "pic-1", from: "picture", who: "", text: "/a.png" },
+      ],
+    });
   });
 });
 
@@ -67,7 +81,7 @@ describe("waitingEdit of a reply to a picture", () => {
     const text = "[crew reply:pic-1 from:picture]\n/Users/me/a.png\n\n여기 고쳐 줘";
     expect(waitingEdit(text, [], t)).toEqual({
       body: "여기 고쳐 줘",
-      reply: { id: "pic-1", from: "picture", who: "", text: "/Users/me/a.png" },
+      replies: [{ id: "pic-1", from: "picture", who: "", text: "/Users/me/a.png" }],
     });
   });
 });

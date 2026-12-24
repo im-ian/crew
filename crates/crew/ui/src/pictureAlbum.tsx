@@ -2,7 +2,7 @@ import { createContext, useContext, type ReactNode } from "react";
 import { isMediaBlock, splitBubbles } from "./bubbles";
 import { workDir } from "./fileRef";
 import { mediaKind, mediaSrc, messageDefinitions, renderMarkdown, resolveLocalPath } from "./markdown";
-import { splitReply } from "./reply";
+import { replyBody } from "./reply";
 import { runPeer } from "./tools";
 import type { AgentInfo, ChatMessage } from "./types";
 import type { Shot } from "./components/MediaPreview";
@@ -118,7 +118,7 @@ function buildAlbum(pieces: Piece[]): Album {
  * which is the order the thread paints them. A video is not a neighbour.
  */
 function incomingPieces(message: ChatMessage, baseDir: string | undefined): Piece[] {
-  const { body } = splitReply(shownText(message));
+  const body = replyBody(shownText(message));
   const defs = messageDefinitions(body) || undefined;
   const raw = splitBubbles(body);
   const media = raw.filter((part) => isMediaBlock(part));
@@ -131,7 +131,7 @@ function incomingPieces(message: ChatMessage, baseDir: string | undefined): Piec
 
 /** A user's row: the same media blocks, then the words joined into one balloon. */
 function userPieces(message: ChatMessage, baseDir: string | undefined): Piece[] {
-  const { body } = splitReply(message.text || "");
+  const body = replyBody(message.text || "");
   const raw = splitBubbles(body);
   const media = raw.filter((part) => isMediaBlock(part));
   const prose = raw.filter((part) => !isMediaBlock(part)).join("\n\n");
