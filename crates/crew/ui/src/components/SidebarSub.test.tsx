@@ -1,8 +1,6 @@
 /**
  * @vitest-environment happy-dom
  */
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -155,17 +153,16 @@ describe("sub bots in the sidebar (S2)", () => {
 });
 
 describe("a row's marks", () => {
-  it("are beside the name and, for a narrow list, under it, so the name keeps its room", () => {
-    const busy = bot("lead", "설계자", { waiting_on: ["dev"], watch: [{ what: "CI", since: NOW }] });
+  it("end the line under the name, so the name line is the name and the time", () => {
+    const busy = bot("lead", "설계자", { status: "working", waiting_on: ["dev"], watch: [{ what: "CI", since: NOW }] });
     sidebar([busy, dev], []);
     const row = host!.querySelector<HTMLElement>('[data-rail-row="agent:lead"]')!;
-    for (const at of [".agent-name .name-marks", ".rail-line2.is-marks .rail-marks"]) {
-      expect(row.querySelector(`${at} .watch-count`)).not.toBeNull();
-      expect(row.querySelector(`${at} .wait-chip`)).not.toBeNull();
+    for (const mark of [".watch-count", ".wait-chip"]) {
+      expect(row.querySelector(`.rail-line2 .rail-marks ${mark}`)).not.toBeNull();
+      expect(row.querySelector(`.agent-name ${mark}`)).toBeNull();
     }
-    const css = readFileSync(resolve(__dirname, "../styles.css"), "utf8");
-    const narrow = css.slice(css.indexOf("@container rail-text"));
-    expect(narrow).toMatch(/^@container rail-text \(max-width: 251px\) \{\s*\.name-marks,\s*\.agent-name \.draft-mark\s*\{\s*display:\s*none/);
+    // A bot with nothing to say has no second line to draw.
+    expect(host!.querySelector('[data-rail-row="agent:dev"] .rail-line2.is-marks > .rail-marks:empty')).not.toBeNull();
   });
 });
 

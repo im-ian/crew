@@ -1098,7 +1098,7 @@ html[data-glass] .rail-row { --in-split-under: transparent; }
 .rail-row.in-split { background: var(--in-split); }
 .rail-row.in-split:hover { background: var(--in-split-hover); }
 .rail-row.active { background: var(--active); }
-.rail-row-text { min-width: 0; container: rail-text / inline-size; }
+.rail-row-text { min-width: 0; }
 .rail-row.has-avatar-action .avatar { cursor: pointer; }
 .rail-row .avatar {
   width: 32px;
@@ -1866,7 +1866,8 @@ button.avatar {
   margin-top: var(--space-2);
 }
 .rail-line2 .agent-preview {
-  flex: 1 1 auto;
+  /* It takes what the words and the marks leave. */
+  flex: 1 1 0;
   min-width: 0;
   margin-top: 0;
 }
@@ -1918,7 +1919,7 @@ button.avatar {
    text on the rail keeps it legible where a chip background did not. */
 .name-ordinal {
   flex-shrink: 0;
-  margin-left: var(--space-4);
+  margin-left: var(--space-2);
   color: var(--muted);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
@@ -1988,8 +1989,8 @@ button.avatar {
 /* The router a local bot stands in for: a quiet tag after the name, so the
    row still reads as that bot first. */
 .rep-mark {
-  /* Gives way long before the name does. */
-  flex-shrink: 100;
+  /* The one mark that can be cut: the alias is in its title. */
+  flex-shrink: 1;
   min-width: 2em;
   max-width: 8em;
   margin-left: var(--space-6);
@@ -2010,7 +2011,7 @@ button.avatar {
   flex-shrink: 0;
   align-self: center;
   display: inline-flex;
-  margin-right: 4px;
+  margin-right: var(--space-2);
   color: var(--lead);
 }
 .lead-mark svg {
@@ -2132,7 +2133,7 @@ button.avatar {
 .rail-stamp {
   margin-left: auto;
   flex-shrink: 0;
-  padding-left: var(--space-8);
+  padding-left: var(--space-4);
   color: var(--faint);
   font-size: var(--text-xs);
   font-weight: calc(400 + var(--weight-shift, 0));
@@ -2141,25 +2142,23 @@ button.avatar {
   white-space: nowrap;
   user-select: none;
 }
-/* The name comes first. A wide row has the bot's marks beside the name. */
-.name-marks { display: contents; }
-.rail-marks,
-.rail-line2.is-marks { display: none; }
-/* Narrower than a star, four letters, "#1", the badge, two faces with "+N"
-   and "오후 12:35" need: the marks go to the end of the second line, where
-   the preview gives way, and the name line keeps the name, number and time. */
-@container rail-text (max-width: 251px) {
-  .name-marks,
-  .agent-name .draft-mark { display: none; }
-  .rail-marks { display: flex; flex: none; align-items: center; margin-left: auto; }
-  .rail-marks:empty { display: none; }
-  .rail-marks > :first-child { margin-left: 0; }
-  .rail-marks:not(:empty) + .unread-dot.is-inline { margin-left: 0; }
-  .rail-line2.is-marks:has(> .rail-marks > *) { display: flex; }
-  .lead-mark { margin-right: var(--space-2); }
-  .name-ordinal { margin-left: var(--space-2); }
-  .rail-stamp { padding-left: var(--space-4); }
+/* The bot's marks end the second line, so the name line is the name, its
+   number and the time, whatever the rail's width. */
+.rail-marks {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  /* On the narrowest rail they are cut inside the row, the badge before the
+     faces. */
+  justify-content: flex-end;
+  overflow: hidden;
+  min-width: 0;
+  margin-left: auto;
 }
+.rail-marks:empty,
+.rail-line2.is-marks:has(> .rail-marks:empty) { display: none; }
+.rail-marks > :first-child { margin-left: 0; }
+.rail-marks:not(:empty) + .unread-dot.is-inline { margin-left: 0; }
 /* A handle inside a preview: the thread's chip, shrunk to the 12.5px line
    so the row keeps its height. An ink tint, not `--chip`: the light rail's
    hover grey is the chip's own, and the pill would vanish under the cursor. */

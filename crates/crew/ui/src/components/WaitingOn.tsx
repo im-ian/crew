@@ -288,8 +288,8 @@ export function WaitStatus({ ids, agents, onOpen, beside, failed }: StatusProps)
 }
 
 /**
- * The sidebar's mark beside a bot's name (under it on a narrow rail): the
- * bots it waits on as face chips, two at most, then "+N" for the rest. Each
+ * The sidebar's mark at the end of the line under a bot's name: the bots it
+ * waits on as face chips, two at most, then "+N" for the rest. Each
  * face names its bot on hover, and "+N" names the rest. A chip whose bot
  * answers glows and folds out as in the header. No dots here: the row needs
  * the room. The last-message line under the name stays as it was.

@@ -2029,31 +2029,6 @@ function ItemRowView({
     </div>
   ) : null;
   const dot = unread && !compact;
-  // What else the row says about the bot. A wide row has it beside the name;
-  // a narrow one at the end of the line under it, so the name keeps its room.
-  // Both are drawn and styles.css shows one, by the row's own width.
-  const draftMark = drafting ? (
-    <span className="draft-mark" title={t("sidebar.draft")} aria-label={t("sidebar.draft")}>
-      <Ellipsis size={14} />
-    </span>
-  ) : null;
-  const marks = () => (
-    <>
-      {watches ? (
-        <span className="watch-count" title={t("sidebar.watchCount", { count: watches })}>
-          <Layers size={11} strokeWidth={2.4} />
-          {watches}
-        </span>
-      ) : null}
-      {represents.length ? (
-        <span className="rep-mark" title={repLabel}>
-          {represents.join(" · ")}
-        </span>
-      ) : null}
-      {/* Mounted whatever the status, so a face folds out as its bot answers. */}
-      {!compact && a ? <WaitTag ids={waits} failed={waitingFailed(a)} agents={agents} /> : null}
-    </>
-  );
   const hasLine = !!(sub || waitsUser || stopped || preview || dot);
   const line2 =
     hasLine || !compact ? (
@@ -2074,7 +2049,28 @@ function ItemRowView({
           </span>
         ) : null}
         {preview}
-        <span className="rail-marks">{compact ? null : <>{draftMark}{marks()}</>}</span>
+        {/* What else the row says about the bot, here and not beside the name:
+            the name keeps its room whatever the rail's width. */}
+        <span className="rail-marks">
+          {!compact && drafting ? (
+            <span className="draft-mark" title={t("sidebar.draft")} aria-label={t("sidebar.draft")}>
+              <Ellipsis size={14} />
+            </span>
+          ) : null}
+          {!compact && watches ? (
+            <span className="watch-count" title={t("sidebar.watchCount", { count: watches })}>
+              <Layers size={11} strokeWidth={2.4} />
+              {watches}
+            </span>
+          ) : null}
+          {!compact && represents.length ? (
+            <span className="rep-mark" title={repLabel}>
+              {represents.join(" · ")}
+            </span>
+          ) : null}
+          {/* Mounted whatever the status, so a face folds out as its bot answers. */}
+          {!compact && a ? <WaitTag ids={waits} failed={waitingFailed(a)} agents={agents} /> : null}
+        </span>
         {dot ? <span className="unread-dot is-inline" aria-hidden /> : null}
       </div>
     ) : null;
@@ -2112,11 +2108,9 @@ function ItemRowView({
             ) : (
               <span className="agent-name-text">{item.name}</span>
             )}
-            {draftMark}
             {item.ordinal ? (
               <span className="name-ordinal">#{item.ordinal}</span>
             ) : null}
-            <span className="name-marks">{marks()}</span>
           </span>
           {stamp ? (
             <time className="rail-stamp" dateTime={new Date(ts).toISOString()}>
