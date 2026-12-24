@@ -30,11 +30,12 @@ use serde_json::Value;
 
 use super::{
     apply_grok_stdout, arm_first_output_watch, claude_background, claude_subagent_notes,
-    cli_command, end_agy_subagents, end_turn_early, event_session_id, grok_event, is_claude_turn_start, is_stale,
-    is_turn_end, keep_background, kill_all, note_claude_background, note_sealed_grok_child,
-    note_stdout, note_stopped_grok_line, release_sealed_if_idle, settle_grok_reply, show_compacts, stream_line, CompactingGuard,
-    strip_tui_noise, CliKind, HeadlessInner, HeadlessSession, ParseState, SubagentNote,
-    TurnOutcome,
+    cli_command, end_agy_subagents, end_turn_early, event_session_id, grok_event,
+    is_claude_turn_start, is_stale, is_turn_end, keep_background, kill_all, listed_subagent_end,
+    note_claude_background, note_sealed_grok_child, note_stdout, note_stopped_line,
+    push_subagent_note, release_sealed_if_idle, settle_grok_reply, show_compacts, stream_line,
+    strip_tui_noise, CliKind, CompactingGuard, HeadlessInner, HeadlessSession, ParseState,
+    SubagentNote, TurnOutcome,
 };
 use crate::config::AcpCli;
 use crate::paths::Canonical;
@@ -1303,15 +1304,18 @@ fn read_turn(
         heard = true;
         // A stopped turn reads on to its `result`, and shows none of it.
         if note_stdout(session, generation, &line) {
-            if ctx.proto == Proto::Acp(AcpCli::Grok) {
-                note_stopped_grok_line(session, &mut state, &line);
-            }
+            note_stopped_line(session, ctx.proto, &mut state, &line);
             continue;
         }
         show_compacts(session, &mut state);
         let (turn_end, failure) = match ctx.proto {
             Proto::Claude => {
                 let end = stream_line(session, CliKind::Claude, &line, &mut state, &mut plain);
+                // One this turn did not start: `stream_line` passed it over.
+                let v = serde_json::from_str::<Value>(line.trim()).ok();
+                if let Some(note) = v.as_ref().and_then(|v| listed_subagent_end(&session.id, v)) {
+                    push_subagent_note(&session.id, &note);
+                }
                 let failure = end
                     .then(|| serde_json::from_str::<Value>(line.trim()).ok())
                     .flatten()
