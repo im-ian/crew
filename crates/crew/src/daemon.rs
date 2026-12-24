@@ -307,8 +307,14 @@ fn pending_handoffs() -> &'static Mutex<HashMap<String, Vec<PendingHandoff>>> {
     PENDING_HANDOFFS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// A reply or a note as it waits for `peer`'s next prompt: masked now, since
+/// it may wait longer than its values are (`secrets::drop_late`).
+fn waiting_text(text: &str) -> String {
+    crate::protocol::clip_middle(crate::secrets::redact(text).trim(), crate::protocol::HANDOFF_CLIP)
+}
+
 fn enqueue_handoff(peer: &str, from: &str, text: &str, row: Option<&str>) {
-    let text = crate::protocol::clip_middle(text.trim(), crate::protocol::HANDOFF_CLIP);
+    let text = waiting_text(text);
     if text.is_empty() || peer == from {
         return;
     }
@@ -333,7 +339,7 @@ fn enqueue_handoff(peer: &str, from: &str, text: &str, row: Option<&str>) {
 /// waits here with no row: gone once the tell is out (`settle_handoff`), and
 /// the answer after all if it does not go (`give_back`).
 fn hold_reply(peer: &str, from: &str, text: &str, progress: bool, wake: Option<TurnOrigin>) {
-    let text = crate::protocol::clip_middle(text.trim(), crate::protocol::HANDOFF_CLIP);
+    let text = waiting_text(text);
     if text.is_empty() || peer == from {
         return;
     }
@@ -356,7 +362,7 @@ fn hold_reply(peer: &str, from: &str, text: &str, progress: bool, wake: Option<T
 
 /// A note for `peer` to read with its next prompt (`crew tell --fyi`).
 fn enqueue_fyi(peer: &str, from: &str, text: &str, row: Option<&str>) {
-    let text = crate::protocol::clip_middle(text.trim(), crate::protocol::HANDOFF_CLIP);
+    let text = waiting_text(text);
     if let Ok(mut map) = pending_handoffs().lock() {
         map.entry(peer.to_string()).or_default().push(PendingHandoff {
             from: from.to_string(),
@@ -4401,6 +4407,9 @@ fn submit_delivery_then(
     origin: TurnOrigin,
     then: &mut VecDeque<SerialJob>,
 ) -> anyhow::Result<()> {
+    // The bot never gets a value (`start_delivery`), and a line may wait in
+    // the inbox longer than its values are masked (`secrets::drop_late`).
+    let text = &*crate::secrets::redact(text);
     // A bot being removed starts nothing new either, not only queues nothing.
     if is_closing(id) {
         return Err(closing_error(id));
@@ -6173,6 +6182,21 @@ struct AgentWaits {
     task: Option<String>,
 }
 
+impl AgentWaits {
+    /// The words in it, masked as the chat's file has them. Ids are left.
+    fn mask(&mut self, masks: &crate::secrets::Masks) {
+        if masks.is_empty() {
+            return;
+        }
+        let turn = self.turn.iter_mut().flat_map(|t| std::iter::once(&mut t.text).chain(t.after.iter_mut().map(|j| &mut j.text)));
+        let waiting = self.tells.iter_mut().map(|t| &mut t.text).chain(self.fyis.iter_mut().map(|f| &mut f.text));
+        let watch = self.watch.iter_mut().flat_map(|w| &mut w.what).chain(&mut self.task);
+        for text in turn.chain(waiting).chain(self.held.iter_mut().map(|h| &mut h.text)).chain(watch) {
+            masks.mask(text);
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct SavedWatch {
     /// What it was watching, as the header showed it.
@@ -6298,6 +6322,7 @@ fn update_waits(id: &str, edit: impl FnOnce(&mut AgentWaits)) {
     let mut saved = load_waits(id);
     let before = serde_json::to_string(&saved).unwrap_or_default();
     edit(&mut saved);
+    saved.mask(&crate::secrets::masks());
     let after = serde_json::to_string(&saved).unwrap_or_default();
     if before == after {
         return;
@@ -7120,6 +7145,10 @@ pub async fn run() -> anyhow::Result<()> {
     crate::headless::reap_orphaned_clis();
 
     crate::transcript::set_seal_hook(on_assistant_sealed);
+    // Kept secrets back from secrets.enc and the Keychain. Before any chat
+    // is read in or bot woken: from then on chats are written, masked by them.
+    crate::secrets::start();
+    let _ = std::thread::Builder::new().name("crew-archive-old".into()).spawn(crate::archive_index::drop_old_files);
 
     let cfg = Config::load()?;
     {
@@ -7170,8 +7199,6 @@ pub async fn run() -> anyhow::Result<()> {
     subs::sweep_at_start();
     start_waiting(&cfg);
     let _ = write_roster(&cfg.agents);
-    // Kept secrets back from secrets.enc and the Keychain.
-    crate::secrets::start();
     crate::remote::start();
 
     let listener = UnixListener::bind(paths::socket_path())
@@ -7616,6 +7643,9 @@ fn spawn_routine_ticker() {
             // Its own fault stops neither routines nor held lines.
             if std::panic::catch_unwind(subs::tick).is_err() {
                 eprintln!("[crew] sub bot tick failed");
+            }
+            if std::panic::catch_unwind(|| crate::secrets::drop_late(Instant::now())).is_err() {
+                eprintln!("[crew] secrets: a round of masking failed; the next one tries again");
             }
             std::thread::sleep(Duration::from_secs(15));
             if EVENTS.get().is_none() {
@@ -9648,6 +9678,8 @@ fn tell_agent_origin(
     allow_defer: bool,
     then: &mut VecDeque<SerialJob>,
 ) -> anyhow::Result<()> {
+    // It may wait longer than its values are masked (`secrets::drop_late`).
+    let text = &*crate::secrets::redact(text);
     let to = to.trim();
     if to.is_empty() {
         anyhow::bail!("unknown agent {to}");
@@ -11086,7 +11118,7 @@ fn reset_agent(id: &str, drop_routines: bool) -> anyhow::Result<String> {
 
     let stamp = paths::utc_timestamp();
     let dir = paths::new_archive_dir(id, &stamp)?;
-    fs::write(dir.join("pane.txt"), pane)?;
+    fs::write(dir.join("pane.txt"), crate::secrets::redact(&pane).as_ref())?;
     crate::transcript::archive_and_clear(id, &dir)?;
     // The cards went with the chat: what waited on them is let go, or a
     // request still counted as waiting would turn the next one away.
@@ -19396,6 +19428,53 @@ exec sleep 5"#,
             answers(&worker);
             assert_eq!(rows_from(&lead, &worker)[1], (MessageKind::Handoff, "다음 것도 끝났어요".into()));
             assert_eq!(waiting_texts(&lead).len(), 1);
+            part(&[&lead, &worker]);
+        });
+    }
+
+    /// What a bot waits with is on disk for the next daemon, masked as the
+    /// chat is, and in memory too: it may wait longer than its value is
+    /// looked for.
+    #[test]
+    fn what_a_bot_waits_with_holds_no_secret() {
+        paths::testing::with_home("waits-masked", || {
+            paths::write_notifications_enabled(false);
+            const VALUE: &str = "zq-waits-value-1";
+            let (lead, worker) = asked_pair();
+            let new = crate::secrets::NewSecret {
+                name: "WAITS".into(),
+                about: None,
+                scope: crate::secrets::Scope::Bot(worker.clone()),
+                storage: crate::secrets::Storage::Memory,
+                keychain: false,
+                domains: Vec::new(),
+                value: zeroize::Zeroizing::new(VALUE.into()),
+                shown: false,
+                account: None,
+                agent: None,
+            };
+            crate::secrets::with_store(|s, v| s.put(new, 1, v)).unwrap();
+            tell_agent(&worker, &lead, &format!("tell {VALUE}")).unwrap();
+            says(&worker, &format!("reply {VALUE}"));
+            enqueue_fyi(&lead, &worker, &format!("note {VALUE}"), None);
+            update_waits(&lead, |saved| {
+                saved.task = Some(format!("task {VALUE}"));
+                saved.turn = Some(saved_turn(&format!("prompt {VALUE}"), TurnOrigin::user(), 0, 0));
+            });
+            let on_disk = |id: &str| fs::read_to_string(paths::waits_path(id)).unwrap_or_default();
+            let waits = on_disk(&lead);
+            for what in ["reply", "note", "task", "prompt"] {
+                assert!(waits.contains(&format!("{what} •••")), "{what}: {waits}");
+            }
+            assert!(!waits.contains(VALUE) && !on_disk(&worker).contains(VALUE));
+            update_waits(&lead, |saved| saved.turn = None);
+
+            crate::secrets::end_turn(&worker);
+            crate::secrets::drop_late(crate::secrets::after_late());
+            answers(&worker);
+            assert_eq!(waiting_texts(&lead).iter().filter(|t| t.contains("tell •••")).count(), 1);
+            assert!(waiting_texts(&lead).iter().all(|t| !t.contains(VALUE)));
+            assert!(!flush_handoffs(&lead, "다른 일").contains(VALUE));
             part(&[&lead, &worker]);
         });
     }

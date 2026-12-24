@@ -1133,6 +1133,8 @@ pub(crate) mod testing {
                 // Caught: a panic that left a drop here would end the process.
                 let _ = catch_unwind(crate::daemon::clean_after_failed_test);
             }
+            // The secrets are this home's.
+            crate::secrets::clear_for_test();
             match self.old.take() {
                 Some(v) => std::env::set_var("CREW_HOME", v),
                 None => std::env::remove_var("CREW_HOME"),

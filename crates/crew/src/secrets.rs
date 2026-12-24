@@ -11,12 +11,19 @@
 //!
 //! A kept secret stays until it is deleted. One that is not kept is for the
 //! bot that asked, and goes when that turn ends.
+//!
+//! A value that goes can no longer be used at once, and is masked a while
+//! longer (`LATE`): what is masked is the values in the store and those late
+//! ones, in a list of its own (`masks`). A chat's rows hold what was said, and
+//! are masked each time they are written, so a value is taken off that list
+//! only once no row in memory holds it and no write that began before is
+//! still under way (`drop_late`).
 
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -29,6 +36,9 @@ use zeroize::Zeroizing;
 pub const MASK: &str = "•••";
 /// Shorter values are not looked for: `1234` would mask half a log.
 pub const MIN_REDACT: usize = 6;
+/// How long a value is still masked after it went: what background work says
+/// after its turn, and rows on their way to a file, come in within it.
+const LATE: Duration = Duration::from_secs(10 * 60);
 const KEYCHAIN_SERVICE: &str = "Crew Secret";
 /// The Keychain account holding the key of `secrets.enc`. A secret's own
 /// account always has a `/`, so they cannot meet.
@@ -452,17 +462,26 @@ impl Vault for Keychain {
     }
 }
 
+/// The forms one value is looked for in (`variants`).
+type Forms = Arc<Vec<Zeroizing<String>>>;
+
 struct Entry {
     info: SecretInfo,
     value: Zeroizing<String>,
-    masks: Vec<Zeroizing<String>>,
+    masks: Forms,
+}
+
+/// A value that went, still masked until then.
+struct Late {
+    masks: Forms,
+    until: Instant,
 }
 
 impl Entry {
     fn new(info: SecretInfo, value: Zeroizing<String>) -> Entry {
         // A login id is shown, so it is not looked for.
         let masks = if info.shown.is_some() { Vec::new() } else { variants(&value) };
-        Entry { info, value, masks }
+        Entry { info, value, masks: Arc::new(masks) }
     }
     fn account(&self) -> String {
         account(&self.info.scope, &self.info.name)
@@ -521,6 +540,7 @@ pub struct Store {
     /// its key gone). Saving moves it aside first instead of writing over
     /// the values it still holds.
     unread: bool,
+    late: Vec<Late>,
 }
 
 /// A secret to save, from a card or Settings.
@@ -658,12 +678,6 @@ impl Store {
 
     /// `agent`'s turn ended: what it was given only for that turn goes.
     pub fn end_turn(&mut self, agent: &str) -> Vec<String> {
-        self.take_turn_ones(agent).entries.into_iter().map(|e| e.info.name).collect()
-    }
-
-    /// `end_turn`, giving back what went: its values are masked in the chats
-    /// still in memory before they are dropped.
-    fn take_turn_ones(&mut self, agent: &str) -> Store {
         let scope = Scope::Bot(agent.into());
         let (gone, kept): (Vec<Entry>, Vec<Entry>) =
             std::mem::take(&mut self.entries).into_iter().partition(|e| !e.kept() && e.info.scope == scope);
@@ -671,7 +685,7 @@ impl Store {
         for e in &gone {
             drop_session(&scope, &e.info.name);
         }
-        Store { entries: gone, ..Store::default() }
+        gone.into_iter().map(|e| e.info.name).collect()
     }
 
     /// Keep a Keychain copy, or drop it. An account does it as one.
@@ -945,13 +959,33 @@ impl Store {
         Ok((entry.info.clone(), entry.value.clone()))
     }
 
-    /// `text` with every live value masked, and how many were.
-    pub fn redact_counted<'a>(&self, text: &'a str) -> (Cow<'a, str>, usize) {
-        mask_with(self.entries.iter().flat_map(|e| &e.masks), text)
+    /// What is masked: every value here, and those that went a moment ago.
+    fn masks(&self) -> Masks {
+        let live = self.entries.iter().map(|e| &e.masks);
+        Masks(live.chain(self.late.iter().map(|l| &l.masks)).filter(|m| !m.is_empty()).cloned().collect())
     }
 
+    /// What each value is looked for in, for `keep_late`.
+    fn forms(&self) -> Vec<Forms> {
+        self.entries.iter().map(|e| e.masks.clone()).filter(|m| !m.is_empty()).collect()
+    }
+
+    /// Of `before`, the values no entry has any more: each is masked until
+    /// `until`.
+    fn keep_late(&mut self, before: Vec<Forms>, until: Instant) -> Masks {
+        let gone: Vec<Forms> = before.into_iter().filter(|m| !self.entries.iter().any(|e| e.masks == *m)).collect();
+        for masks in &gone {
+            match self.late.iter_mut().find(|l| l.masks == *masks) {
+                Some(late) => late.until = until,
+                None => self.late.push(Late { masks: masks.clone(), until }),
+            }
+        }
+        Masks(gone.into())
+    }
+
+    #[cfg(test)]
     pub fn redact<'a>(&self, text: &'a str) -> Cow<'a, str> {
-        self.redact_counted(text).0
+        self.masks().redact(text)
     }
 
     /// The secret whose value `text` holds, if one does.
@@ -1281,57 +1315,99 @@ fn store() -> &'static Mutex<Store> {
     STORE.get_or_init(|| Mutex::new(Store::default()))
 }
 
+fn lock() -> MutexGuard<'static, Store> {
+    store().lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The list the masking reads, apart from the store: a save of the secrets
+/// holds the store's lock while it reads the Keychain, which can wait on a
+/// dialog, and no chat's output, page or save waits on that.
+fn masked() -> &'static RwLock<Masks> {
+    static MASKED: OnceLock<RwLock<Masks>> = OnceLock::new();
+    MASKED.get_or_init(RwLock::default)
+}
+
+/// The masking goes by `s` from here on. With the store's lock held, so two
+/// changes land in order.
+fn publish(s: &Store) {
+    *masked().write().unwrap_or_else(|e| e.into_inner()) = s.masks();
+}
+
 /// Loaded once, when the daemon starts. Other processes (the window, `crew`)
 /// never hold values: they ask the daemon.
 pub fn start() {
     let loaded = Store::load(&files(), vault());
-    if let Ok(mut s) = store().lock() {
-        *s = loaded;
-    }
+    let mut s = lock();
+    *s = loaded;
+    publish(&s);
 }
 
-/// Runs `f` on the daemon's store, saving afterwards.
+/// Runs `f` on the daemon's store, saving afterwards. A value `f` takes out
+/// (deleted, written over, gone with its bot) is masked a while longer, and
+/// the chats in memory lose it now.
 pub fn with_store<T>(f: impl FnOnce(&mut Store, &dyn Vault) -> anyhow::Result<T>) -> anyhow::Result<T> {
-    let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
-    let out = f(&mut s, vault())?;
-    s.save(&files(), vault())?;
-    Ok(out)
+    let (out, gone) = {
+        let mut s = lock();
+        let before = s.forms();
+        let out = f(&mut s, vault());
+        // On an error too: `f` may have taken some out before it.
+        let gone = s.keep_late(before, Instant::now() + LATE);
+        publish(&s);
+        (out.and_then(|out| s.save(&files(), vault()).map(|()| out)), gone)
+    };
+    scrub(&gone);
+    out
 }
 
 /// Reads the store without saving.
 pub fn read_store<T>(f: impl FnOnce(&Store) -> T) -> T {
-    let s = store().lock().unwrap_or_else(|e| e.into_inner());
-    f(&s)
+    f(&lock())
 }
 
 /// `agent`'s turn ended: its one-off secrets go.
 pub fn end_turn(agent: &str) -> Vec<String> {
-    let gone = {
-        let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
+    let (names, gone) = {
+        let mut s = lock();
         if s.is_empty() {
             return Vec::new();
         }
-        s.take_turn_ones(agent)
+        let before = s.forms();
+        let names = s.end_turn(agent);
+        let gone = s.keep_late(before, Instant::now() + LATE);
+        publish(&s);
+        (names, gone)
     };
-    if !gone.is_empty() {
-        // A value that got into a chat is masked on disk only while it is
-        // live. The chats in memory are written again later (a reply sealed
-        // after the turn, a compaction), so they lose it now, with the store's
-        // lock let go: writing a chat takes that lock.
-        crate::transcript::scrub(&|v| {
-            redact_json_with(&gone, v);
-        });
-    }
-    gone.entries.into_iter().map(|e| e.info.name).collect()
+    scrub(&gone);
+    names
 }
 
-/// `text` with every live value masked. Cheap when there are none.
-pub fn redact(text: &str) -> Cow<'_, str> {
-    let s = store().lock().unwrap_or_else(|e| e.into_inner());
-    if s.is_empty() {
-        return Cow::Borrowed(text);
+/// The chats in memory, and what the archive holds of them, lose the values
+/// of `gone`. False when a reply being written still has one.
+fn scrub(gone: &Masks) -> bool {
+    if gone.is_empty() {
+        return true;
     }
-    Cow::Owned(s.redact(text).into_owned())
+    crate::archive_index::scrub(gone);
+    crate::transcript::scrub(gone)
+}
+
+/// The values that went by `now` less `LATE` are masked no longer. The rows
+/// that came with one since it went lose it first, and the writes under way,
+/// which may hold such rows, are waited for: nothing can write it after.
+pub fn drop_late(now: Instant) {
+    let due = Masks(lock().late.iter().filter(|l| l.until <= now).map(|l| l.masks.clone()).collect());
+    if due.is_empty() || !scrub(&due) {
+        return;
+    }
+    crate::transcript::wait_for_saves();
+    let mut s = lock();
+    s.late.retain(|l| l.until > now || !due.0.contains(&l.masks));
+    publish(&s);
+}
+
+/// `text` with every value masked. Cheap when there are none.
+pub fn redact(text: &str) -> Cow<'_, str> {
+    masks().redact(text)
 }
 
 /// `text` with each of `masks` masked, in turn, and how many were.
@@ -1348,73 +1424,148 @@ fn mask_with<'a, 'm>(masks: impl Iterator<Item = &'m Zeroizing<String>>, text: &
     (out, count)
 }
 
-/// The live values to mask, copied out of the store (`masks`).
-pub struct Masks(Vec<Zeroizing<String>>);
+/// The values to mask at one moment. A save takes them once and goes by them
+/// to its end.
+#[derive(Clone)]
+pub struct Masks(Arc<[Forms]>);
+
+impl Default for Masks {
+    fn default() -> Self {
+        Masks(Vec::new().into())
+    }
+}
 
 impl Masks {
-    /// `text` masked as `redact` masks it.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn forms(&self) -> impl Iterator<Item = &Zeroizing<String>> {
+        self.0.iter().flat_map(|m| m.iter())
+    }
+
+    /// `text` with every value masked.
     pub fn redact<'a>(&self, text: &'a str) -> Cow<'a, str> {
-        mask_with(self.0.iter(), text).0
+        self.redact_counted(text).0
     }
-}
 
-/// The live values to mask, for masking many texts with the store's lock
-/// taken once and not held. A save holds that lock while it reads the
-/// Keychain, which can wait on a dialog: a caller holding another lock
-/// (the chats lock, for a recap) copies these first instead of taking the
-/// store's lock under it.
-pub fn masks() -> Masks {
-    let s = store().lock().unwrap_or_else(|e| e.into_inner());
-    Masks(s.entries.iter().flat_map(|e| e.masks.iter().cloned()).collect())
-}
-
-/// The store's lock, held as a save of the secrets holds it.
-#[cfg(test)]
-pub fn hold_store() -> std::sync::MutexGuard<'static, Store> {
-    store().lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// `text` masked, and how many values were.
-pub fn redact_counted(text: &str) -> (String, usize) {
-    let s = store().lock().unwrap_or_else(|e| e.into_inner());
-    let (out, n) = s.redact_counted(text);
-    (out.into_owned(), n)
-}
-
-/// Every string in `value`, masked. Whether any value was.
-pub fn redact_json(value: &mut serde_json::Value) -> bool {
-    let s = store().lock().unwrap_or_else(|e| e.into_inner());
-    if s.is_empty() {
-        return false;
+    /// `redact`, and how many values were masked.
+    pub fn redact_counted<'a>(&self, text: &'a str) -> (Cow<'a, str>, usize) {
+        mask_with(self.forms(), text)
     }
-    redact_json_with(&s, value)
-}
 
-fn redact_json_with(s: &Store, value: &mut serde_json::Value) -> bool {
-    match value {
-        serde_json::Value::String(text) => match s.redact(text) {
+    /// Every string in `value`, masked. Whether any value was.
+    pub fn redact_json(&self, value: &mut serde_json::Value) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        match value {
+            serde_json::Value::String(text) => match self.redact(text) {
+                Cow::Owned(masked) => {
+                    *text = masked;
+                    true
+                }
+                Cow::Borrowed(_) => false,
+            },
+            // Every item gone over, not only up to the first one masked.
+            serde_json::Value::Array(items) => items.iter_mut().fold(false, |any, v| self.redact_json(v) | any),
+            serde_json::Value::Object(map) => map.values_mut().fold(false, |any, v| self.redact_json(v) | any),
+            _ => false,
+        }
+    }
+
+    /// `text` masked in place. Whether it changed.
+    pub fn mask(&self, text: &mut String) -> bool {
+        match self.redact(text) {
             Cow::Owned(masked) => {
                 *text = masked;
                 true
             }
             Cow::Borrowed(_) => false,
-        },
-        // Every item gone over, not only up to the first one masked.
-        serde_json::Value::Array(items) => items.iter_mut().fold(false, |any, v| redact_json_with(s, v) | any),
-        serde_json::Value::Object(map) => map.values_mut().fold(false, |any, v| redact_json_with(s, v) | any),
-        _ => false,
+        }
+    }
+
+    /// Finds the few things to mask among many.
+    pub fn finder(&self) -> Finder<'_> {
+        let inner = |m: &Zeroizing<String>| {
+            let json = Zeroizing::new(serde_json::to_string(m.as_str()).unwrap_or_default());
+            Zeroizing::new(json.get(1..json.len().saturating_sub(1)).unwrap_or_default().to_string())
+        };
+        Finder { masks: self, needles: self.forms().map(inner).collect(), line: Vec::new() }
     }
 }
 
-/// Whether any secret is live: callers skip their masking work when not.
+/// Masks things that serialize, taking one apart only when it holds a value:
+/// JSON escapes a character at a time, so the JSON of what holds a value
+/// holds the value escaped.
+pub struct Finder<'a> {
+    masks: &'a Masks,
+    needles: Vec<Zeroizing<String>>,
+    line: Vec<u8>,
+}
+
+impl Finder<'_> {
+    /// `item` masked, when it holds a value.
+    pub fn masked<T: Serialize + serde::de::DeserializeOwned>(&mut self, item: &T) -> Option<T> {
+        if self.needles.is_empty() {
+            return None;
+        }
+        self.line.clear();
+        serde_json::to_writer(&mut self.line, item).ok()?;
+        let line = std::str::from_utf8(&self.line).ok()?;
+        if !self.needles.iter().any(|n| line.contains(n.as_str())) {
+            return None;
+        }
+        let mut v = serde_json::to_value(item).ok()?;
+        self.masks.redact_json(&mut v).then(|| serde_json::from_value(v).ok()).flatten()
+    }
+}
+
+/// What is masked now, for masking many texts by the same values.
+pub fn masks() -> Masks {
+    masked().read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// The store's lock, held as a save of the secrets holds it.
+#[cfg(test)]
+pub fn hold_store() -> MutexGuard<'static, Store> {
+    lock()
+}
+
+/// No secret, and none masked: the next test starts with its own.
+#[cfg(test)]
+pub fn clear_for_test() {
+    let mut s = lock();
+    *s = Store::default();
+    publish(&s);
+}
+
+/// The time for `drop_late` when all that went by now is due.
+#[cfg(test)]
+pub fn after_late() -> Instant {
+    Instant::now() + LATE + Duration::from_secs(1)
+}
+
+/// `text` masked, and how many values were.
+pub fn redact_counted(text: &str) -> (String, usize) {
+    let masks = masks();
+    let (out, n) = masks.redact_counted(text);
+    (out.into_owned(), n)
+}
+
+/// Every string in `value`, masked. Whether any value was.
+pub fn redact_json(value: &mut serde_json::Value) -> bool {
+    masks().redact_json(value)
+}
+
+/// Whether there is anything to mask: callers skip their masking work when not.
 pub fn active() -> bool {
-    store().lock().map(|s| !s.is_empty()).unwrap_or(true)
+    !masks().is_empty()
 }
 
 /// The secret whose value `text` holds.
 pub fn found_in(text: &str) -> Option<String> {
-    let s = store().lock().unwrap_or_else(|e| e.into_inner());
-    s.found_in(text)
+    lock().found_in(text)
 }
 
 #[cfg(test)]
@@ -1534,7 +1685,7 @@ pub(crate) mod tests {
             assert!(s.redact(&basic).contains(MASK), "{lead}");
         }
         assert_eq!(s.redact("nothing here"), "nothing here");
-        let (_, n) = s.redact_counted(&format!("{value} and {value}"));
+        let (_, n) = s.masks().redact_counted(&format!("{value} and {value}"));
         assert_eq!(n, 2);
     }
 
@@ -1562,7 +1713,7 @@ pub(crate) mod tests {
         let mut s = Store::default();
         s.put(new("TOKEN", "ghp_secretvalue", Scope::All, Storage::Memory, false), 0, &v).unwrap();
         let mut j = serde_json::json!({"type": "message", "text": "token ghp_secretvalue", "rows": [{"t": "ghp_secretvalue"}]});
-        redact_json_with(&s, &mut j);
+        s.masks().redact_json(&mut j);
         assert_eq!(j["text"], format!("token {MASK}"));
         assert_eq!(j["rows"][0]["t"], MASK);
         assert_eq!(j["type"], "message");

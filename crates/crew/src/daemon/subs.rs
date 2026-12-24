@@ -577,7 +577,7 @@ fn archive_chat(id: &str, sub: &Sub, why: Why) -> anyhow::Result<std::path::Path
             "sub": true,
             "made_by": sub.made_by,
             "made_at": sub.made_at,
-            "task": sub.task,
+            "task": sub.task.as_deref().map(crate::secrets::redact),
             "reason": why.as_str(),
             "archived_at": stamp,
             "archived_ms": now_ms_u64(),

@@ -27,8 +27,8 @@
 //!
 //! The secrets' lock is not taken under the chats lock: a save of the
 //! secrets holds it while it reads the Keychain, which can wait on a dialog.
-//! A closure that masks rows takes a copy of the live values first
-//! (`secrets::masks`).
+//! What masks rows goes by the values to mask (`secrets::masks`), which have
+//! a lock of their own, held only to copy them.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -685,6 +685,18 @@ pub(super) fn for_each_loaded(mut f: impl FnMut(&str, &mut AgentChat)) {
         f(key, chat);
         None::<()>
     });
+}
+
+/// What a parked chat keeps of its rows loses the values of `gone`.
+pub(super) fn mask_parked(gone: &crate::secrets::Masks) {
+    let _inside = Inside::enter();
+    for slot in chats().values_mut() {
+        let Slot::Parked(parked) = slot else { continue };
+        let said = parked.summary.iter_mut().flat_map(|s| s.preview.iter_mut().chain(&mut s.ask_title));
+        for text in said.chain(parked.sealed_result.iter_mut().map(|(_, result)| result)) {
+            gone.mask(text);
+        }
+    }
 }
 
 /// The keys of the chats in memory, for work done one chat at a time.
