@@ -198,6 +198,10 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
     },
+    /// Notes for a bot to read: answered with a secret's value masked.
+    Notes {
+        notes: crate::memory::Notes,
+    },
     /// Whether `text` may be written to a file: refused, with
     /// [`SECRET_IN_TEXT`] and the name, when it holds a live secret's value.
     /// A long paste goes to the bot as a file, past the check a message gets.
@@ -824,6 +828,9 @@ pub enum Event {
     },
     Located {
         located: crate::locate::Located,
+    },
+    Notes {
+        text: String,
     },
     Ok,
     /// What `Request::Reconnect` set in motion.

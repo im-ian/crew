@@ -2291,7 +2291,7 @@ fn system_text(
         body.push_str("\n\n");
         body.push_str(&headed(memory));
     }
-    body
+    instructions("", &body)
 }
 
 /// Memory under its heading. Feedback lessons ride after it under their own,
@@ -2805,10 +2805,7 @@ pub fn prompt_off_command_line(agent: &str, argv: &[String]) -> Vec<String> {
         return argv.to_vec();
     };
     let path = paths::cli_prompt_path(agent);
-    let written = path
-        .parent()
-        .map_or(Ok(()), fs::create_dir_all)
-        .and_then(|()| paths::write_atomic(&path, text.as_bytes()));
+    let written = crate::cli_copies::write(&path, text);
     if let Err(err) = written {
         eprintln!("[crew] {agent}: system prompt file {}: {err}", path.display());
         return argv.to_vec();
@@ -2849,10 +2846,7 @@ pub fn prompt_off_argv(
         }
         "grok" if head.last().map(String::as_str) == Some("-p") => {
             let path = paths::cli_turn_prompt_path(agent);
-            let written = path
-                .parent()
-                .map_or(Ok(()), fs::create_dir_all)
-                .and_then(|()| paths::write_atomic(&path, prompt.as_bytes()));
+            let written = crate::cli_copies::write(&path, prompt);
             if let Err(err) = written {
                 eprintln!("[crew] {agent}: prompt file {}: {err}", path.display());
                 return unchanged();
@@ -2873,18 +2867,13 @@ fn append_codex_config(args: &mut Vec<String>, key: &str, extra: &str) {
     let mut i = 1;
     while i < args.len() {
         if args[i] == "-c" && i + 1 < args.len() && args[i + 1].starts_with(&prefix) {
-            let existing = args[i + 1][prefix.len()..].trim();
-            if existing.is_empty() {
-                args[i + 1] = format!("{prefix}{extra}");
-            } else {
-                args[i + 1] = format!("{prefix}{existing}\n\n{extra}");
-            }
+            args[i + 1] = format!("{prefix}{}", instructions(&args[i + 1][prefix.len()..], extra));
             return;
         }
         i += 1;
     }
     args.push("-c".into());
-    args.push(format!("{prefix}{extra}"));
+    args.push(format!("{prefix}{}", instructions("", extra)));
 }
 
 fn append_flag_value(args: &mut Vec<String>, flag: &str, extra: &str) {
@@ -2893,31 +2882,30 @@ fn append_flag_value(args: &mut Vec<String>, flag: &str, extra: &str) {
         let a = &args[i];
         if a == flag {
             if i + 1 < args.len() && !args[i + 1].starts_with('-') {
-                let existing = args[i + 1].trim();
-                if existing.is_empty() {
-                    args[i + 1] = extra.to_string();
-                } else {
-                    args[i + 1] = format!("{existing}\n\n{extra}");
-                }
+                args[i + 1] = instructions(&args[i + 1], extra);
                 return;
             }
-            args.insert(i + 1, extra.to_string());
+            args.insert(i + 1, instructions("", extra));
             return;
         }
         let prefix = format!("{flag}=");
         if a.starts_with(&prefix) {
-            let existing = a[prefix.len()..].trim();
-            if existing.is_empty() {
-                args[i] = format!("{flag}={extra}");
-            } else {
-                args[i] = format!("{flag}={existing}\n\n{extra}");
-            }
+            args[i] = format!("{flag}={}", instructions(&a[prefix.len()..], extra));
             return;
         }
         i += 1;
     }
     args.push(flag.into());
-    args.push(extra.to_string());
+    args.push(instructions("", extra));
+}
+
+/// The instructions a CLI starts with: `extra` after what is there already. A
+/// bot is never handed a secret's value, wherever it was written: its memory,
+/// a name, the command's own flag.
+fn instructions(existing: &str, extra: &str) -> String {
+    let existing = existing.trim();
+    let gap = if existing.is_empty() { "" } else { "\n\n" };
+    crate::secrets::redact(&format!("{existing}{gap}{extra}")).into_owned()
 }
 
 pub fn format_roster(agents: &[AgentConfig]) -> String {
@@ -5253,6 +5241,44 @@ mod tests {
             let team_at = text.find("You are Crew agent `t`").expect("team_rules");
             let mem_at = text.find("remember the harbor").expect("memory");
             assert!(team_at < mem_at, "{text}");
+        });
+    }
+
+    /// Whichever way a CLI takes its instructions, and a name or the
+    /// command's own flag that holds a value too.
+    #[test]
+    fn no_cli_starts_with_a_value_in_its_instructions() {
+        const VALUE: &str = "zq-rules-value-1";
+        crate::paths::testing::with_home("rules-masked", || {
+            crate::memory::write("t", &format!("열쇠 {VALUE}")).unwrap();
+            crate::secrets::keep_for_test("KEY", VALUE);
+            let flag = format!("developer_instructions=flag {VALUE}");
+            let cmds: [&[&str]; 9] = [
+                &["claude"],
+                &["claude", "--append-system-prompt", flag.as_str()],
+                &["grok"],
+                &["grok", "--rules", flag.as_str()],
+                &["codex", "--yolo"],
+                &["codex", "--yolo", "-c", flag.as_str()],
+                &["agy"],
+                &["gemini"],
+                &["opencode"],
+            ];
+            for cmd in cmds {
+                let mut bot = cfg(cmd, None, None);
+                bot.name = format!("이름 {VALUE}");
+                let memory = crate::memory::read("t");
+                let all = format!(
+                    "{:?} {:?} {:?} {:?} {:?}",
+                    bot.spawn_cmd_with(true, &[]),
+                    bot.turn_cmd("hi", None, &[], &memory),
+                    bot.live_cmd_in(None, &[], &memory, None),
+                    bot.acp_launch(&[], &memory, None),
+                    bot.codex_launch(&[], &memory, None),
+                );
+                assert!(all.contains("열쇠 •••"), "{cmd:?}: {all}");
+                assert!(!all.contains(VALUE), "{cmd:?}: {all}");
+            }
         });
     }
 

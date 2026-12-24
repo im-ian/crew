@@ -7874,6 +7874,7 @@ fn authorize(caller: &crate::caller::Caller, req: Request) -> Result<Request, St
             | Request::RemoteList
             | Request::TeamMemory { .. }
             | Request::LocateFile { .. }
+            | Request::Notes { .. }
             | Request::RoutineRuns { .. }
             | Request::FallbackStandings
             | Request::GetSubCleanup { .. }
@@ -8307,6 +8308,11 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
                 Err(message) => vec![Event::Error { message }],
             }
         }
+        // `event_line` masks it on its way out.
+        Request::Notes { notes } => vec![match crate::memory::shown(&notes) {
+            Ok(text) => Event::Notes { text },
+            Err(err) => Event::Error { message: err.to_string() },
+        }],
         Request::LocateFile { agent, rel, base } => vec![Event::Located {
             located: locate_file(&agent, &rel, base.as_deref()),
         }],
@@ -19429,6 +19435,145 @@ exec sleep 5"#,
             assert_eq!(rows_from(&lead, &worker)[1], (MessageKind::Handoff, "다음 것도 끝났어요".into()));
             assert_eq!(waiting_texts(&lead).len(), 1);
             part(&[&lead, &worker]);
+        });
+    }
+
+    /// The notes that go with a prompt say no secret's value, nor do their
+    /// copies on disk; the notes themselves keep what they say. Masking is no
+    /// news: a value saved or deleted has nothing told again.
+    #[cfg(unix)]
+    #[test]
+    fn a_bot_is_told_its_notes_without_a_secret() {
+        const VALUE: &str = "zq-notes-value-1";
+        paths::testing::with_home("notes-masked", || {
+            paths::write_notifications_enabled(false);
+            let home = paths::home_dir();
+            let calls = home.join("calls");
+            let answer = r#"printf '%s\n' '{"type":"text","data":"네"}' '{"type":"end","stopReason":"end_turn"}'"#;
+            let script = format!("printf '%s\n' \"$@\" > '{}'\n{answer}\n", calls.display());
+            let bin = write_fake_cli(&home, "grok", &script);
+            let [bot, mate] = ["notes", "mate"].map(test_id);
+            for (id, name) in [(&bot, "노트".to_string()), (&mate, format!("이름 {VALUE}"))] {
+                let cwd = Some(home.display().to_string());
+                insert_spawned_agent(AgentConfig::new(id.clone(), name, grok_per_turn(&bin), cwd)).unwrap();
+            }
+            let group = serde_json::json!([{"id": "g1", "name": "app", "items": [format!("agent:{bot}"), format!("agent:{mate}")]}]);
+            crate::groups::save(&serde_json::from_value::<Vec<crate::groups::SidebarGroup>>(group).unwrap()).unwrap();
+            let say = |what: &str| format!("{what} \"{VALUE}\"");
+            crate::memory::write(&bot, &say("메모리")).unwrap();
+            crate::memory::write_shared(&say("공유")).unwrap();
+            crate::memory::write_group("g1", &say("그룹")).unwrap();
+            crate::feedback::lesson_put(&bot, None, &say("레슨"), true).unwrap();
+            // Taken now, compared at the end.
+            let originals = || {
+                [crate::memory::read(&bot), crate::memory::read_shared(), crate::memory::read_group("g1"), crate::feedback::block(&bot)]
+            };
+            let before = originals();
+            assert!(before.iter().all(|text| text.contains(VALUE)));
+            let turn = |text: &str| {
+                let _ = fs::remove_file(&calls);
+                send_agent(&bot, text).unwrap();
+                wait_idle(&bot);
+                let call = fs::read_to_string(&calls).unwrap();
+                assert!(call.contains(text), "{call}");
+                call
+            };
+            let copies = || -> String {
+                ["cli-memory", "cli-lessons", "cli-shared"]
+                    .map(|dir| fs::read_to_string(home.join(dir).join(&bot)).unwrap())
+                    .concat()
+            };
+            let news = |call: &str| {
+                ["Your memory changed", "lessons changed", "Shared memory. This is current"].map(|note| call.contains(note))
+            };
+
+            // Not known yet: told as it is.
+            let call = turn("하나");
+            assert!(call.contains(VALUE) && news(&call)[2], "{call}");
+            assert!(copies().contains(VALUE));
+
+            crate::secrets::keep_for_test("KEY", VALUE);
+            assert!(!copies().contains(VALUE), "saved, before any turn: {}", copies());
+            for text in ["둘", "셋"] {
+                crate::cli_copies::forget_told();
+                let call = turn(text);
+                assert!(call.contains("메모리 \"•••\"") && call.contains("레슨 \"•••\""), "{call}");
+                assert!(!call.contains(VALUE), "{call}");
+                assert_eq!(news(&call), [false; 3], "{call}");
+                assert!(!copies().contains(VALUE), "{}", copies());
+            }
+
+            crate::secrets::with_store(|s, v| s.forget(&crate::secrets::Scope::All, "KEY", v)).unwrap();
+            crate::secrets::drop_late(crate::secrets::after_late());
+            for text in ["넷", "다섯"] {
+                let call = turn(text);
+                assert!(!call.contains(VALUE), "{call}");
+                assert_eq!(news(&call), [false; 3], "{call}");
+            }
+            assert_eq!(originals(), before);
+
+            // A note that says something else is news, masked.
+            crate::secrets::keep_for_test("KEY", VALUE);
+            crate::memory::append(&bot, "새 줄").unwrap();
+            crate::memory::append_shared("새 공유 줄").unwrap();
+            crate::feedback::lesson_put(&bot, None, "새 레슨", true).unwrap();
+            crate::feedback::rate(&bot, "m1", Some(false), &format!("이유 {VALUE}"), "").unwrap();
+            let call = turn("여섯");
+            assert_eq!(news(&call), [true; 3], "{call}");
+            for note in ["새 줄", "새 공유 줄", "새 레슨", "이유 •••", "공유 \"•••\"", "그룹 \"•••\"", "이름 •••"] {
+                assert!(call.contains(note), "{note}: {call}");
+            }
+            assert!(!call.contains(VALUE), "{call}");
+            assert!(!copies().contains(VALUE), "{}", copies());
+            for id in [&bot, &mate] {
+                remove_agent(id).unwrap();
+            }
+        });
+    }
+
+    /// The system prompt file a Claude bot starts with, and one written
+    /// before the value was known.
+    #[test]
+    fn a_prompt_file_holds_no_secret() {
+        const VALUE: &str = "zq-prompt-value-1";
+        paths::testing::with_home("prompt-masked", || {
+            let bot = test_id("prompt");
+            crate::memory::write(&bot, &format!("열쇠 {VALUE}")).unwrap();
+            fake_bot(&bot, r#"{"type":"result","subtype":"success","result":"네"}"#);
+            wait_idle(&bot);
+            let file = || fs::read_to_string(paths::cli_prompt_path(&bot)).unwrap();
+            send_agent(&bot, "하나").unwrap();
+            wait_idle(&bot);
+            assert!(file().contains(VALUE));
+            crate::secrets::keep_for_test("KEY", VALUE);
+            assert!(file().contains("열쇠 •••") && !file().contains(VALUE), "{}", file());
+            send_agent(&bot, "둘").unwrap();
+            wait_idle(&bot);
+            assert!(file().contains("열쇠 •••") && !file().contains(VALUE), "{}", file());
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// `crew memory show` and the like, run by a bot.
+    #[test]
+    fn a_bot_reads_notes_without_a_secret() {
+        const VALUE: &str = "zq-shown-value-1";
+        paths::testing::with_home("notes-shown", || {
+            crate::memory::write("bot-a", &format!("메모리 {VALUE}")).unwrap();
+            crate::memory::write_shared(&format!("공유 {VALUE}")).unwrap();
+            crate::memory::write_group("g1", &format!("그룹 {VALUE}")).unwrap();
+            crate::secrets::keep_for_test("KEY", VALUE);
+            let (shutdown, _) = tokio::sync::watch::channel(false);
+            use crate::memory::Notes;
+            for (notes, line) in [
+                (Notes::Bot { agent: "bot-a".into() }, "메모리 •••"),
+                (Notes::Shared { agent: Some("bot-a".into()) }, "공유 •••"),
+                (Notes::Group { group: "g1".into() }, "그룹 •••"),
+            ] {
+                let req = authorize(&crate::caller::Caller::Bot("bot-a".into()), Request::Notes { notes }).unwrap();
+                let sent: String = dispatch(req, &shutdown).iter().map(|ev| event_line(ev).unwrap()).collect();
+                assert!(sent.contains(line) && !sent.contains(VALUE), "{sent}");
+            }
         });
     }
 

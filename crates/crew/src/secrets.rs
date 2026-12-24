@@ -1349,22 +1349,29 @@ pub fn start() {
     let mut s = lock();
     *s = loaded;
     publish(&s);
+    drop(s);
+    crate::cli_copies::mask_all();
 }
 
 /// Runs `f` on the daemon's store, saving afterwards. A value `f` takes out
 /// (deleted, written over, gone with its bot) is masked a while longer, and
-/// the chats in memory lose it now.
+/// the chats in memory lose it now. One it puts in leaves the copies of the
+/// notes a bot was told.
 pub fn with_store<T>(f: impl FnOnce(&mut Store, &dyn Vault) -> anyhow::Result<T>) -> anyhow::Result<T> {
-    let (out, gone) = {
+    let (out, gone, new) = {
         let mut s = lock();
         let before = s.forms();
         let out = f(&mut s, vault());
+        let new = s.forms().iter().any(|m| !before.contains(m));
         // On an error too: `f` may have taken some out before it.
         let gone = s.keep_late(before, Instant::now() + LATE);
         publish(&s);
-        (out.and_then(|out| s.save(&files(), vault()).map(|()| out)), gone)
+        (out.and_then(|out| s.save(&files(), vault()).map(|()| out)), gone, new)
     };
     scrub(&gone);
+    if new {
+        crate::cli_copies::mask_all();
+    }
     out
 }
 
@@ -1554,6 +1561,24 @@ pub fn masks() -> Masks {
 #[cfg(test)]
 pub fn hold_store() -> MutexGuard<'static, Store> {
     lock()
+}
+
+/// Keeps `value` for every bot, as the settings do.
+#[cfg(test)]
+pub fn keep_for_test(name: &str, value: &str) {
+    let new = NewSecret {
+        name: name.into(),
+        about: None,
+        scope: Scope::All,
+        storage: Storage::Saved,
+        keychain: false,
+        domains: Vec::new(),
+        value: Zeroizing::new(value.into()),
+        shown: false,
+        account: None,
+        agent: None,
+    };
+    with_store(|s, v| s.put(new, 1, v)).unwrap();
 }
 
 /// No secret, and none masked: the next test starts with its own.

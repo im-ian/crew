@@ -11339,8 +11339,7 @@ Severity must be one of: bug.";
     }
 
     fn keep_secret(name: &str, value: &str) {
-        let new = secret_of(name, value, crate::secrets::Scope::All, crate::secrets::Storage::Saved);
-        crate::secrets::with_store(|s, v| s.put(new, 1, v)).unwrap();
+        crate::secrets::keep_for_test(name, value);
     }
 
     fn one_off(name: &str, value: &str, bot: &str) {

@@ -2,6 +2,8 @@ use std::fs::{self, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
+
 use crate::paths;
 
 pub fn read(agent_id: &str) -> String {
@@ -77,6 +79,34 @@ pub fn remove_group(group_id: &str) {
 pub fn group_notes(folder: Option<&crate::groups::SidebarGroup>) -> Option<(String, String)> {
     let folder = folder?;
     Some((folder.name.clone(), read_group(&folder.id)))
+}
+
+/// Notes to show, by whose they are.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "of", rename_all = "snake_case")]
+pub enum Notes {
+    Bot { agent: String },
+    /// The shared notes with the teammate list, as `agent` has them.
+    Shared { agent: Option<String> },
+    Group { group: String },
+}
+
+/// What the `show` commands print.
+pub fn shown(notes: &Notes) -> anyhow::Result<String> {
+    let id = match notes {
+        Notes::Bot { agent } => return Ok(read(agent)),
+        Notes::Group { group } => return Ok(read_group(group)),
+        Notes::Shared { agent } => agent.as_deref(),
+    };
+    let cfg = crate::config::Config::load()?;
+    let agent = id.and_then(|id| cfg.agents.iter().find(|a| a.id == id));
+    // Read once, so the teammate list and the group notes name one group.
+    let folder = id.and_then(crate::groups::folder_of);
+    let mut text = crate::config::shared_memory_body(agent, &cfg.agents, &read_shared(), folder.as_ref());
+    if id.is_some() {
+        text.push_str(&crate::config::group_memory_section(group_notes(folder.as_ref()).as_ref()));
+    }
+    Ok(text)
 }
 
 fn read_path(path: &Path) -> String {

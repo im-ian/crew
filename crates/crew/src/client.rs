@@ -57,6 +57,7 @@ fn answer_timeout(req: &Request) -> Option<Duration> {
         | Request::ChatRetentionPreview { .. }
         | Request::SetChatRetention { .. }
         | Request::LocateFile { .. }
+        | Request::Notes { .. }
         | Request::List
         | Request::Send { .. }
         | Request::HoldSend { .. }
@@ -295,6 +296,7 @@ fn answers(req: &Request, ev: &Event) -> bool {
         Request::ChatRetentionPreview { .. } => matches!(ev, Event::ChatRetentionPreview { .. }),
         Request::SetChatRetention { .. } => matches!(ev, Event::Ok),
         Request::LocateFile { .. } => matches!(ev, Event::Located { .. }),
+        Request::Notes { .. } => matches!(ev, Event::Notes { .. }),
         Request::List => matches!(ev, Event::Agents { .. }),
         // A stream: nothing on it ends the call.
         Request::Subscribe => false,
