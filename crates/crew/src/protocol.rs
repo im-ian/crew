@@ -1796,7 +1796,7 @@ impl SubState {
 }
 
 /// One subagent a bot's CLI started on its own: Claude's `Agent` tool, grok's
-/// `spawn_subagent`. It is no roster bot and has no chat.
+/// `spawn_subagent`, agy's `invoke_subagent`. It is no roster bot and has no chat.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubAgent {
     /// The call that started it.

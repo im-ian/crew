@@ -30,15 +30,15 @@ use serde_json::Value;
 
 use super::{
     apply_grok_stdout, arm_first_output_watch, claude_background, claude_subagent_notes,
-    cli_command, end_turn_early, event_session_id, grok_event, is_claude_turn_start, is_stale,
+    cli_command, end_agy_subagents, end_turn_early, event_session_id, grok_event, is_claude_turn_start, is_stale,
     is_turn_end, keep_background, kill_all, note_claude_background, note_sealed_grok_child,
-    note_stdout, release_sealed_if_idle, settle_grok_reply, show_compacts, stream_line, CompactingGuard,
+    note_stdout, note_stopped_grok_line, release_sealed_if_idle, settle_grok_reply, show_compacts, stream_line, CompactingGuard,
     strip_tui_noise, CliKind, HeadlessInner, HeadlessSession, ParseState, SubagentNote,
     TurnOutcome,
 };
 use crate::config::AcpCli;
 use crate::paths::Canonical;
-use crate::protocol::{AgentStatus, Watch};
+use crate::protocol::{AgentStatus, SubState, Watch};
 
 pub(super) struct LiveCli {
     /// Which process this is, so a reader can tell its own from the next.
@@ -1303,6 +1303,9 @@ fn read_turn(
         heard = true;
         // A stopped turn reads on to its `result`, and shows none of it.
         if note_stdout(session, generation, &line) {
+            if ctx.proto == Proto::Acp(AcpCli::Grok) {
+                note_stopped_grok_line(session, &mut state, &line);
+            }
             continue;
         }
         show_compacts(session, &mut state);
@@ -1325,6 +1328,9 @@ fn read_turn(
             }
         }
         if turn_end {
+            // Before the bot goes idle and what waited for it starts a turn.
+            let end = if failure.is_some() { SubState::Failed } else { SubState::Done };
+            end_agy_subagents(session, &mut state, end);
             ended = Some(failure);
             // What grok held back while a subagent spoke goes before the end.
             if matches!(ctx.proto, Proto::Acp(_)) {
@@ -1346,6 +1352,8 @@ fn read_turn(
     if matches!(ctx.proto, Proto::Acp(_)) {
         settle_grok_reply(session, &mut state);
     }
+    // Left only when the turn did not end by itself: it was stopped.
+    end_agy_subagents(session, &mut state, SubState::Stopped);
     let mut error = state.error.take();
     match ended {
         // It answered and says it went well: an error it got past is not news.

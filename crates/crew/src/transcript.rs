@@ -2273,6 +2273,18 @@ pub fn track_subagent(agent: &str, change: &SubChange) {
     crate::daemon::emit_agent_frame(agent);
 }
 
+/// End a subagent that still runs, with no report. One that already ended, or
+/// left the list with its CLI, is left as it is.
+pub fn finish_subagent(agent: &str, id: &str, state: crate::protocol::SubState) {
+    let running = live_subs()
+        .lock()
+        .ok()
+        .is_some_and(|map| map.get(agent).is_some_and(|l| l.iter().any(|s| s.id == id && !s.state.ended())));
+    if running {
+        track_subagent(agent, &SubChange::End { id: id.to_string(), state, report: None });
+    }
+}
+
 /// The CLI is gone, and what it still ran with it: those subagents ended
 /// without a word, and the list is emptied.
 pub fn end_subagents(agent: &str) {
