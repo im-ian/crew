@@ -11433,11 +11433,15 @@ fn displaced() -> &'static Mutex<HashMap<String, Displaced>> {
 }
 
 /// Who asked for the turn `id` starts now, as the origin the background work
-/// of that turn carries on with. None when no bot did.
-pub(crate) fn work_asker(id: &str) -> Option<TurnOrigin> {
-    let origin = get_origin(id)?;
-    let next = continued_origin(&origin, id)?;
-    Some(TurnOrigin { work_report: origin.work_report, ..next })
+/// of that turn carries on with, None when no bot did, and whether the turn is
+/// the user's own message.
+pub(crate) fn work_asker(id: &str) -> (Option<TurnOrigin>, bool) {
+    let Some(origin) = get_origin(id) else {
+        return (None, true);
+    };
+    let for_user = origin.from == "user" && origin.reply_agent.is_none() && origin.routine.is_none() && !origin.work_report;
+    let next = continued_origin(&origin, id).or_else(|| origin.work_report.then(TurnOrigin::user));
+    (next.map(|next| TurnOrigin { work_report: origin.work_report, ..next }), for_user)
 }
 
 /// A CLI kept up between turns opened turn `no` itself: it answers `asker`,
@@ -11501,13 +11505,17 @@ pub(crate) fn report_work_later(id: &str) {
     });
 }
 
-/// Ask `id` to report the work whose result reached nobody: one turn for each
-/// bot that asked, behind what already waits for `id`.
+/// Ask `id` to report the work whose result may have reached nobody: one turn
+/// for each bot that asked and one for the user, behind what already waits for
+/// `id`.
 fn report_work(id: &str) {
     let mut asked = false;
     for report in crate::owed_work::due(id) {
-        let asker = report.reply_agent.as_deref().unwrap_or_default();
-        if known_agent(id) && !is_closing(id) && known_agent(asker) && !is_closing(asker) {
+        let reached = report
+            .reply_agent
+            .as_deref()
+            .is_none_or(|asker| known_agent(asker) && !is_closing(asker) || crate::remote::is_remote(asker));
+        if known_agent(id) && !is_closing(id) && reached {
             ask_for_report(id, report);
             asked = true;
         } else {
@@ -11544,24 +11552,41 @@ fn ask_for_report(id: &str, origin: TurnOrigin) {
 }
 
 fn report_text(origin: &TurnOrigin, what: &[String]) -> String {
-    let asker = origin.reply_agent.as_deref().unwrap_or(&origin.from);
     let what: Vec<&str> = what.iter().map(|w| w.trim()).filter(|w| !w.is_empty()).collect();
     let list = if what.is_empty() { String::new() } else { format!(": {}", what.join("; ")) };
+    let (told, how) = match origin.reply_agent.as_deref() {
+        None => (
+            format!("Background work you ran for the user has finished while you worked for someone else, and the user may not have read its result in this chat{list}."),
+            "Report the result of that work as your reply, which the user reads here.".to_string(),
+        ),
+        // On another PC, where the request ended with the first answer.
+        Some(asker) if origin.wake_spent => (
+            format!("Background work that @{asker} asked you for has finished, and its result may not have reached them{list}."),
+            format!("They are on another PC, and your reply to this does not go to them. Send them the result with `crew tell {asker} <text>`, and say which request it is about."),
+        ),
+        Some(asker) => (
+            format!("Background work that @{asker} asked you for has finished, and its result may not have reached them{list}."),
+            "Report the result of that work as your reply, which goes to them.".to_string(),
+        ),
+    };
     crate::protocol::system_envelope(&format!(
-        "Background work that @{asker} asked you for has finished, and its result has not reached them{list}. Report the result of that work as your reply, which goes to them. Check its output if you have not read it. Leave out what you did for anyone else, and do not run the work again."
+        "{told} {how} Check its output if you have not read it. If you already told them this result, only say so in one short line. Leave out what you did for anyone else, and do not run the work again."
     ))
 }
 
 /// The origin of a turn that carries on `prev`'s work: the same asker, with a
 /// wake of its own. That wake comes back to the asker as a
 /// turn that answers no one, so the two cannot keep waking each other. None
-/// when `prev`'s reply went to no bot.
+/// when `prev`'s reply went to no bot. The request of a bot on another PC ended
+/// with that turn, so there the wake is spent: the reply is not the answer to
+/// another request of theirs.
 fn continued_origin(prev: &TurnOrigin, id: &str) -> Option<TurnOrigin> {
-    targeting::postback_targets(prev, id).agent?;
+    let asker = targeting::postback_targets(prev, id).agent?;
     Some(TurnOrigin {
         from: prev.from.clone(),
         reply_agent: prev.reply_agent.clone(),
         routine: prev.routine.clone(),
+        wake_spent: crate::remote::is_remote(&asker),
         ..TurnOrigin::default()
     })
 }

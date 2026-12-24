@@ -286,6 +286,8 @@ struct Sink {
     no: u64,
     /// The bot that asked for it, if one did.
     asker: Option<crate::targeting::TurnOrigin>,
+    /// What it says is for the user (`owed_work::Turn::for_user`).
+    for_user: bool,
     /// It has said something.
     said: bool,
     generation: u64,
@@ -309,6 +311,7 @@ impl Sink {
         crate::owed_work::Turn {
             no: self.no,
             asker: self.asker.clone(),
+            for_user: self.for_user,
         }
     }
 }
@@ -570,6 +573,7 @@ fn claim(
             live.turns.push_back(Sink {
                 no: TURN_NO.fetch_add(1, Ordering::Relaxed),
                 asker: inner.asker.clone(),
+                for_user: inner.for_user,
                 said: false,
                 generation,
                 tx,
@@ -649,6 +653,7 @@ fn claim(
             live.turns.push_back(Sink {
                 no: TURN_NO.fetch_add(1, Ordering::Relaxed),
                 asker: inner.asker.clone(),
+                for_user: inner.for_user,
                 said: false,
                 generation,
                 tx,
@@ -2151,6 +2156,7 @@ fn open_own_turn(
         }
         live.turns.push_front(Sink {
             no,
+            for_user: asker.is_none(),
             asker: asker.clone(),
             said: false,
             generation,
@@ -3387,6 +3393,7 @@ mod tests {
             turns: VecDeque::from([Sink {
                 no: 1,
                 asker: None,
+                for_user: true,
                 said: false,
                 generation: 3,
                 tx,
@@ -3428,6 +3435,7 @@ mod tests {
                 live_turn: true,
                 user_turns: 1,
                 asker: None,
+                for_user: true,
                 floor: Default::default(),
                 floor_waits: Vec::new(),
             }),
