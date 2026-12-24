@@ -43,6 +43,7 @@ import {
   markedPng,
   regionBox,
   spanBox,
+  type PictureMarks,
   type PictureRegion,
 } from "../pictureRegions";
 import { isWeb } from "../web";
@@ -245,6 +246,7 @@ export function MediaPreview({
   onClose,
   pick,
   reply = true,
+  marks,
 }: {
   shots: Shot[];
   start: number;
@@ -253,9 +255,17 @@ export function MediaPreview({
   /**
    * The chat bar under the picture, for a note about it. Off when the picture
    * is a thumbnail of the user's own unsent attachment: there is nothing to
-   * reply to, and no region to mark.
+   * reply to.
    */
   reply?: boolean;
+  /**
+   * Whoever holds these pictures keeps their boxes, each picture its own. Left
+   * out, the boxes live as long as the picture is open, for the chat bar's note.
+   */
+  marks?: {
+    of: (index: number) => PictureRegion[];
+    set: (index: number, next: PictureMarks) => void;
+  };
 }) {
   const t = useT();
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -455,12 +465,18 @@ export function MediaPreview({
     return () => window.removeEventListener("keydown", onKey, true);
   }, [onClose, shot, index, shots.length, zoom, copyPicture]);
   const [selecting, setSelecting] = useState(false);
-  const [regions, setRegions] = useState<PictureRegion[]>([]);
+  const [drawn, setDrawn] = useState<PictureRegion[]>([]);
   const [draft, setDraft] = useState<PictureRegion | null>(null);
   const [natural, setNatural] = useState({ w: 0, h: 0 });
+  const canSelect = reply || !!marks;
+  const regions = marks ? marks.of(index) : drawn;
+  const setRegions = (next: PictureRegion[]) => {
+    if (!marks) setDrawn(next);
+    else if (shot) marks.set(index, { src: shot.src, width: natural.w, height: natural.h, regions: next });
+  };
   // A new picture drops the boxes. They belong to the pixels of the one open.
   useEffect(() => {
-    setRegions([]);
+    setDrawn([]);
     setDraft(null);
     setNatural({ w: 0, h: 0 });
     const img = imgRef.current;
@@ -510,7 +526,7 @@ export function MediaPreview({
     shot.alt ||
     (shot.kind === "video" ? t("media.video") : shot.kind === "audio" ? t("media.audio") : t("image.preview"));
   const keep = (e: { stopPropagation: () => void }) => e.stopPropagation();
-  const drawing = reply && selecting && shot.kind === "image" && !waiting;
+  const drawing = canSelect && selecting && shot.kind === "image" && !waiting;
   // A drag while Select is on draws a box in the picture's own pixels. Space
   // still pans, and a press on a number does not start a box.
   const onSelectDown = (e: ReactPointerEvent<HTMLSpanElement>) => {
@@ -554,7 +570,7 @@ export function MediaPreview({
       const point = at(ev) ?? start;
       const box = regionBox(start, point);
       setDraft(null);
-      if (box) setRegions((list) => [...list, box]);
+      if (box) setRegions([...regions, box]);
     };
     host.addEventListener("pointermove", move);
     host.addEventListener("pointerup", up);
@@ -574,7 +590,7 @@ export function MediaPreview({
     setMotion(name);
   };
   const go = (next: number, dir: -1 | 1) => {
-    setRegions([]);
+    setDrawn([]);
     setDraft(null);
     setSpin(null);
     zoom.fit();
@@ -588,7 +604,8 @@ export function MediaPreview({
       play(dir > 0 ? "is-bounce-next" : "is-bounce-prev");
       return;
     }
-    if (regions.length) {
+    // Boxes that are kept with their picture have nothing to lose.
+    if (regions.length && !marks) {
       setPending(dir);
       return;
     }
@@ -700,7 +717,7 @@ export function MediaPreview({
             >
               <Scan size={16} />
             </button>
-            {reply && !waiting ? (
+            {canSelect && !waiting ? (
               <button
                 type="button"
                 className={selecting ? "is-on" : undefined}
@@ -870,7 +887,7 @@ export function MediaPreview({
                       type="button"
                       className="img-region-n"
                       aria-label={t("image.regionRemove", { n: String(i + 1) })}
-                      onClick={() => setRegions((list) => list.filter((_, at) => at !== i))}
+                      onClick={() => setRegions(regions.filter((_, at) => at !== i))}
                     >
                       {i + 1}
                     </button>

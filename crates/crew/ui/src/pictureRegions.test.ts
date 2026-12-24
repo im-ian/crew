@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { clientToImagePx, paintRegions, regionBox, regionNote, spanBox } from "./pictureRegions";
+import { describe, expect, it, vi } from "vitest";
+import { clientToImagePx, paintRegions, regionBox, regionNote, spanBox, markedDataUrl } from "./pictureRegions";
 
 const box = { left: 0, top: 0, width: 200, height: 100 };
 const natural = { width: 400, height: 200 };
@@ -69,5 +69,18 @@ describe("paintRegions", () => {
     expect(rects).toHaveLength(2);
     expect(text).toEqual(["1", "2"]);
     expect(ctx.strokeStyle).toBe("#3b82f6");
+  });
+});
+
+describe("markedDataUrl", () => {
+  it("shrinks only the copy of a photo too large for a phone's canvas, boxes with it", () => {
+    const drawn: number[][] = [];
+    const ctx = { drawImage: (_: unknown, ...at: number[]) => drawn.push(at), strokeRect() {}, beginPath() {}, arc: (x: number, y: number) => drawn.push([x, y]), fill() {}, fillText() {} };
+    const canvas = { width: 0, height: 0, getContext: () => ctx, toDataURL: () => "data:image/png;base64,AA==" };
+    vi.stubGlobal("document", { createElement: () => canvas });
+    markedDataUrl({} as CanvasImageSource, [{ x: 0, y: 0, w: 8192, h: 0 }], 8192, 8192);
+    expect([canvas.width, canvas.height]).toEqual([4096, 4096]);
+    expect(drawn).toEqual([[0, 0, 4096, 4096], [4096, 0]]);
+    vi.unstubAllGlobals();
   });
 });

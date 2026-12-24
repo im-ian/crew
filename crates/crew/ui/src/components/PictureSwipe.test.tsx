@@ -97,7 +97,7 @@ describe("picture paging", () => {
     expect(document.querySelector("[aria-label='다음 이미지']")).toBeNull();
     await press("0");
     act(() => {
-      document.querySelector<HTMLButtonElement>("[aria-label='선택']")?.click();
+      document.querySelector<HTMLButtonElement>("[aria-label='영역 선택']")?.click();
     });
     await press("ArrowRight");
     expect(count()).toBe("1 / 3");
@@ -115,7 +115,7 @@ describe("picture paging", () => {
     await act(async () => {
       img.dispatchEvent(new Event("load"));
     });
-    act(() => document.querySelector<HTMLButtonElement>("[aria-label='선택']")?.click());
+    act(() => document.querySelector<HTMLButtonElement>("[aria-label='영역 선택']")?.click());
     const frame = document.querySelector(".img-preview-frame");
     if (!frame) throw new Error("no frame");
     const at = (type: string, x: number, y: number) =>
@@ -128,7 +128,7 @@ describe("picture paging", () => {
       at("pointerup", 110, 60);
     });
     expect(document.querySelectorAll(".img-region button")).toHaveLength(1);
-    act(() => document.querySelector<HTMLButtonElement>("[aria-label='선택']")?.click());
+    act(() => document.querySelector<HTMLButtonElement>("[aria-label='영역 선택']")?.click());
     await press("ArrowRight");
     expect(count()).toBe("1 / 3");
     const ask = document.querySelector("[role='alertdialog']");

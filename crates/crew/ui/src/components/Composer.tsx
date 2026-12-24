@@ -16,7 +16,7 @@ import { composerAfterSend } from "../sendGate";
 import { stepQueuePick } from "../queuePick";
 import { MAX_REPLIES, oneLine, PICTURE_FROM, pictureQuote, sameReply, withReply, type ReplyTarget } from "../reply";
 import { closePreview, openPreview, previewClosesOnSend, previewMark, usePreviewNote } from "../previewNote";
-import { regionNote } from "../pictureRegions";
+import { regionNote, saveMarks, splitRegionNote, type PictureMarks } from "../pictureRegions";
 import { PictureQuote } from "./PictureQuote";
 import { caretClientPoint, type CaretPoint } from "../caretPoint";
 import { droppedAttaches, type PathKind } from "../dropAttach";
@@ -122,6 +122,8 @@ type Attach = {
   preview?: string;
   /** A folder dropped from Finder, at its own path. */
   dir?: boolean;
+  /** Boxes drawn on the picture. `note` is what goes with it, once their copy is saved. */
+  marks?: PictureMarks & { note?: string };
   /** A long paste: its text. `path` is empty until it is saved. */
   pasted?: string;
 };
@@ -572,6 +574,12 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     return draft;
   }
 
+  /** An attachment by its id, in whichever draft holds it by now. */
+  function heldAttach(id: string): Attach | undefined {
+    const aside = [...drafts.current.values(), ...(editingRef.current ? [editingRef.current.was] : [])];
+    return [attachRef.current, ...aside.map((d) => d.attaches)].flat().find((a) => a.id === id);
+  }
+
   function appendPasted(text: string) {
     const el = inputRef.current;
     if (!el) return;
@@ -745,6 +753,41 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     fit();
   }, [chatKey]);
 
+  /** Boxes drawn on, or taken off, a picture still in the box. */
+  function markAttach(id: string, marks: PictureMarks) {
+    const a = attachRef.current.find((x) => x.id === id);
+    if (a) swapAttach(id, { ...a, marks: marks.regions.length ? marks : undefined });
+  }
+
+  /**
+   * Saves the copy with an attachment's boxes on, for the send that waits for
+   * it. A failure sends nothing and leaves the words, files and boxes.
+   */
+  const savingMarks = useRef(new Set<Attach["marks"]>());
+  async function saveAttachMarks(a: Attach) {
+    const marks = a.marks;
+    if (!marks || savingMarks.current.has(marks)) return;
+    savingMarks.current.add(marks);
+    setUploadErrors([]);
+    try {
+      const note = await saveMarks(marks);
+      // Boxes changed since: that send was for the ones before.
+      if (heldAttach(a.id)?.marks === marks) swapAttach(a.id, { ...a, marks: { ...marks, note } });
+      else {
+        setSendAfter(null);
+        pendingSteer.current = false;
+      }
+    } catch (err) {
+      const why = err instanceof Error ? err.message : "save";
+      void api.noteUiError(`picture region: ${why}`).catch(() => {});
+      setSendAfter(null);
+      pendingSteer.current = false;
+      if (attachRef.current.some((x) => x.id === a.id)) setUploadErrors([t("composer.regionFailed", { name: a.name })]);
+    } finally {
+      savingMarks.current.delete(marks);
+    }
+  }
+
   // Send pressed while a paste is being saved: the pastes it waits for. It goes
   // once they are all saved, and not at all if one is gone from this box (it
   // failed, was taken off, or the chat changed: the swap above ran first).
@@ -754,7 +797,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     if (!sendAfter) return;
     const waits = attachRef.current.filter((a) => sendAfter.includes(a.id));
     const gone = waits.length < sendAfter.length;
-    if (!gone && waits.some((a) => !a.path)) return;
+    if (!gone && !waits.every(attachReady)) return;
     setSendAfter(null);
     if (gone) pendingSteer.current = false;
     else formRef.current?.requestSubmit();
@@ -909,7 +952,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     // picture is not attached: the quote tells the bot which one.
     const looking = openPreview();
     if (editing) {
-      raw = withReply(raw, replies, looking, true);
+      raw = withReply(raw, replies, looking, true, "", markedQuotes(attaches));
       const { id, was } = editing;
       const result = await onEdit?.(id, raw);
       // Dropped, or another edit opened, while this one saved.
@@ -924,7 +967,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
         setAttaches([...attachRef.current, ...was.attaches]);
         const now = repliesRef.current;
         const before = was.replies.filter((quote) => !now.some((q) => sameReply(q, quote)));
-        setReplies([...now, ...before].slice(0, MAX_REPLIES));
+        // The message's own quotes all stay: boxes on its pictures can take it past the limit.
+        setReplies([...now, ...before.slice(0, Math.max(0, MAX_REPLIES - now.length))]);
         setEditing(null);
         refreshEmpty();
         fit();
@@ -953,7 +997,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
         }
       }
     }
-    raw = withReply(raw, replies, looking, false, note);
+    raw = withReply(raw, replies, looking, false, note, markedQuotes(attaches));
     const key = chatKey;
     const snapshot: Draft = {
       html: el.innerHTML,
@@ -996,9 +1040,10 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
         // same words (a suggestion offered again on the emptied box, a note
         // being saved) never go out twice.
         if (sendingRef.current) return;
-        const saving = attaches.filter((a) => !a.path);
+        const saving = attaches.filter((a) => !attachReady(a));
         if (saving.length) {
           setSendAfter(saving.map((a) => a.id));
+          for (const a of saving) if (a.path) void saveAttachMarks(a);
           return;
         }
         sendingRef.current = true;
@@ -1170,11 +1215,11 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
                 </button>
               </div>
             ))}
-            {photos.length ? <AttachPhotos inRow photos={photos.map(asPhoto)} onRemove={removeAttach} /> : null}
+            {photos.length ? <AttachPhotos inRow photos={photos.map(asPhoto)} onRemove={removeAttach} onMarks={markAttach} /> : null}
           </ChipRow>
         ) : photos.length ? (
           // Pictures with nothing beside them keep their size.
-          <AttachPhotos photos={photos.map(asPhoto)} onRemove={removeAttach} />
+          <AttachPhotos photos={photos.map(asPhoto)} onRemove={removeAttach} onMarks={markAttach} />
         ) : null}
         <div className="composer-row">
         <input
@@ -1549,6 +1594,24 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   );
 });
 
+/** Whether an attachment can go: its file is saved, and so is the copy with its boxes. */
+function attachReady(a: Attach): boolean {
+  return !!a.path && (!a.marks || !!a.marks.note);
+}
+
+/**
+ * The boxes on the attached pictures, each as a quote of its own picture: the
+ * same lines a note about an open picture sends. They come after the picked
+ * quotes.
+ */
+function markedQuotes(attaches: Attach[]): ReplyTarget[] {
+  return attaches.flatMap((a) => {
+    const note = a.marks?.note;
+    const regions = note ? splitRegionNote(note).note : null;
+    return regions ? [{ id: "", from: PICTURE_FROM, who: "", text: a.path, regions }] : [];
+  });
+}
+
 /** Tells one quote of a draft from another. */
 function quoteKey(quote: ReplyTarget): string {
   return `${quote.id}:${quote.partial ? "part" : ""}:${quote.text}`;
@@ -1567,6 +1630,7 @@ function asPhoto(a: Attach): AttachPhoto {
     path: a.path,
     preview: a.preview || "",
     ...(a.media === "video" ? { media: "video" as const } : null),
+    regions: a.marks?.regions,
   };
 }
 

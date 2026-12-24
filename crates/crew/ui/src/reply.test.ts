@@ -344,4 +344,9 @@ describe("several quotes", () => {
     expect(read.replies).toHaveLength(2);
     expect(read.replies[0].regions?.count).toBe(1);
   });
+
+  it("keeps the narrow space a Mac puts in a screenshot's name, so the file is found", () => {
+    const path = "/Users/me/Screenshot 2026-12-24 at 3.04\u202fPM.png";
+    expect(splitReplies(withReply("이거", [], { ref: path }, false)).replies[0].snippet).toBe(path);
+  });
 });

@@ -161,7 +161,9 @@ function unescapeBody(body: string): string {
 /** One quote's block in front of `rest`, or null when there is nothing to quote. */
 function block(quote: ReplyQuoted): ((rest: string) => string) | null {
   if (quote.from === PICTURE_FROM) {
-    const line = quote.snippet.replace(/\s+/g, " ").trim();
+    // One line, and otherwise the path as it is: a Mac's screenshot name holds a
+    // space that is not the plain one, and the file is not found without it.
+    const line = quote.snippet.replace(/\s*[\r\n]+\s*/g, " ").trim();
     if (!line) return null;
     const note = quote.regions?.trim() ?? "";
     return (rest) =>
@@ -227,6 +229,8 @@ export function sameReply(a: ReplyTarget, b: ReplyTarget): boolean {
  * under an open picture preview also replies to that picture, after the picked
  * quotes; a new line, not an edit and not a slash command. A picture already
  * picked takes the new boxes, and a message that is full takes no more.
+ * `marked` are the attached pictures with boxes on them. They go last, and the
+ * limit is not theirs: boxes on an attachment never keep a message from going.
  */
 export function withReply(
   raw: string,
@@ -234,6 +238,7 @@ export function withReply(
   looking: { ref: string } | null,
   editing: boolean,
   regions = "",
+  marked: ReplyTarget[] = [],
 ): string {
   const quotes = replies.map(quoted);
   if (looking && !editing && !raw.startsWith("/")) {
@@ -243,7 +248,7 @@ export function withReply(
       if (regions) quotes[at] = picture;
     } else if (quotes.length < MAX_REPLIES) quotes.push(picture);
   }
-  return wrapReplies(raw, quotes);
+  return wrapReplies(raw, [...quotes, ...marked.map(quoted)]);
 }
 
 /** What a picture quote points at: where it is, and its name. Null for any other reply. */
