@@ -704,6 +704,60 @@ mod tests {
         assert_eq!(&caller.join().unwrap(), b"pong\n");
     }
 
+    /// A process that has just started and connects at once is still the
+    /// caller. Once is not enough: the gap is about one system tick, so the
+    /// check is repeated.
+    #[tokio::test]
+    async fn a_process_that_just_started_is_still_the_caller() {
+        if std::env::var("CREW_PIPE_CHILD").is_ok() {
+            let path = std::env::var("CREW_PIPE_PATH").expect("path");
+            let mut c = connect(Path::new(&path)).unwrap();
+            c.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+            c.write_all(b"ping\n").unwrap();
+            let mut back = [0u8; 5];
+            let mut got = 0;
+            while got < back.len() {
+                got += c.read(&mut back[got..]).unwrap();
+            }
+            assert_eq!(&back, b"pong\n");
+            return;
+        }
+
+        let dir = Dir::new();
+        let path = socket_in(&dir);
+        let listener = Listener::bind(&path).unwrap();
+        for i in 0..8 {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg("sys::ipc::windows::tests::a_process_that_just_started_is_still_the_caller")
+                .env("CREW_PIPE_CHILD", "1")
+                .env("CREW_PIPE_PATH", &path)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let pid = child.id();
+            let accepted = tokio::time::timeout(Duration::from_secs(60), listener.accept()).await;
+            let (conn, ()) = accepted.unwrap_or_else(|_| panic!("run {i}: the child did not connect")).unwrap();
+            let seen = peer_pid(&conn);
+            let (read, mut write) = conn.into_split();
+            let mut line = String::new();
+            BufReader::new(read).read_line(&mut line).await.unwrap();
+            write.write_all(b"pong\n").await.unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert!(
+                out.status.success(),
+                "run {i}: child {} {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(seen.pid, Some(pid as i32), "run {i}: {:?}", seen.miss);
+            assert!(seen.miss.is_none(), "run {i}");
+            assert_eq!(line, "ping\n", "run {i}");
+        }
+    }
+
     #[tokio::test]
     async fn a_second_daemon_cannot_take_the_name() {
         let dir = Dir::new();
