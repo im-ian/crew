@@ -10456,9 +10456,13 @@ html[data-glass] .dialog.quick-switch-box {
 .head-status.is-waiting::before { flex: 0 0 auto; }
 /* Only the dots and the chips: the words would say what they already show. */
 .head-status.is-waiting.is-quiet::before { display: none; }
-/* Working, needs review, watching or asleep, then the bots it waits on: two
-   statuses side by side, with room between so they do not read as one. */
-.head-identity .head-status + .head-status { margin-left: var(--space-10); }
+/* Room before the dots (or before the words' dot), as much as after them,
+   whatever comes first: the model chip, the badge, another status. It is inside
+   the box, so a narrow header takes none of it from the name or the chip. */
+.head-identity .head-status.is-waiting::before,
+.head-identity .head-status.is-waiting.is-quiet .wait-relay { margin-left: var(--space-8); }
+/* A teammate's line already keeps that room after itself. */
+.head-identity .head-run:has(~ .head-status.is-waiting) { margin-right: 0; }
 /* That first status takes its own width and leaves the rest to the chips,
    instead of half the row (a phone) or all of it (watching). */
 .head-identity .head-status:has(+ .head-status.is-waiting) {
@@ -10646,7 +10650,6 @@ button.wait-chip:focus-visible {
   flex: 0 0 auto;
   gap: 4px;
 }
-.wait-cluster.is-side .wait-relay { gap: 3px; margin-right: 4px; }
 .wait-relay i {
   width: 3px;
   height: 3px;
@@ -10661,8 +10664,6 @@ button.wait-chip:focus-visible {
   0%, 56%, 100% { opacity: 0.22; transform: scale(1); }
   28% { opacity: 0.95; transform: scale(1.25); }
 }
-/* The sidebar has no line to fade: with its last chip the dots go. */
-.wait-cluster.is-side.is-ending .wait-relay { opacity: 0; transition: opacity 0.26s ease; }
 
 /* Breathing: once a cycle each chip takes a faint ring and tint of its
    bot's colour, passing left to right (`--d`). `--cycle` is 1.8s, slower
@@ -10751,8 +10752,7 @@ button.wait-chip:focus-visible {
   .avatar-face.is-waiting:not(.is-tracking):not(.is-gaze-return) .avatar-gaze { transform: translate(-2.2px, 1.6px); }
   .avatar-face.is-waiting .avatar-pill { transform: scaleY(0.8); }
   .wait-chip.is-leaving { display: none; }
-  .head-status.is-waiting.is-ending,
-  .wait-cluster.is-side.is-ending .wait-relay { transition: none; }
+  .head-status.is-waiting.is-ending { transition: none; }
 }
 
 /* Templates: the window, the editor, and white faces (a template keeps no color). */
@@ -11313,6 +11313,12 @@ html.kb-open {
     margin: var(--space-2) 0 0;
     padding-left: var(--space-4);
   }
+  /* The words' dot is often all that fits: a little less room keeps it whole. */
+  header .head-identity .head-status.is-waiting::before { margin-left: var(--space-6); }
+  /* That line has a row of its own here: the dots follow the name, whose
+     button has room of its own. */
+  header .head-run ~ .head-status.is-waiting::before,
+  header .head-run ~ .head-status.is-waiting.is-quiet .wait-relay { margin-left: 0; }
   /* A long "waiting" phrase would otherwise stay full width and shove the
      chips off the row. It ellipsizes; the chips keep the rest and scroll. */
   header .head-status.is-waiting .head-status-text {

@@ -79,8 +79,8 @@ function useWaitChips(ids: readonly string[]) {
 }
 
 /**
- * Three dots before the chips, lit one after another towards them, so the
- * last lights as the first chip breathes. Same `--cycle` as the chips.
+ * Three dots before the header's chips, lit one after another towards them, so
+ * the last lights as the first chip breathes. Same `--cycle` as the chips.
  */
 function Relay() {
   return (
@@ -291,8 +291,8 @@ export function WaitStatus({ ids, agents, onOpen, beside, failed }: StatusProps)
  * The sidebar's mark beside a bot's name: the bots it waits on as face
  * chips, two at most, then "+N" for the rest. Each face names its bot on
  * hover, and "+N" names the rest. A chip whose bot answers glows and folds
- * out as in the header, and with the last one the dots before the chips
- * fade. The last-message line under it stays as it was.
+ * out as in the header. No dots here: the bot's name needs the room. The
+ * last-message line under it stays as it was.
  */
 export function WaitTag({ ids, agents, failed }: Props) {
   const t = useT();
@@ -308,7 +308,6 @@ export function WaitTag({ ids, agents, failed }: Props) {
       className={"wait-cluster is-side" + (more ? " has-more" : "") + (ids.length ? "" : " is-ending")}
       style={cycleStyle(chips)}
     >
-      <Relay />
       <ChipList chips={chips} agents={agents} refFor={refFor} withName={false} failed={failed} />
       {more ? (
         <span
