@@ -14333,6 +14333,30 @@ esac; done ;; esac"#
         });
     }
 
+    /// The window queues a send behind a compacting bot, so a `/compact` turn
+    /// is one from its start, before the CLI has printed a line.
+    #[test]
+    fn a_compact_turn_is_compacting_until_it_ends() {
+        paths::testing::with_home("compact-turn", || {
+            let bot = test_id("compact");
+            fake_bot_running(
+                &bot,
+                "while [ ! -f compact-end ]; do sleep 0.05; done\ncat <<'EOF'\n\
+                 {\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"\"}\nEOF",
+            );
+            send_agent(&bot, "/compact keep the API notes").unwrap();
+            let deadline = Instant::now() + patience(Duration::from_secs(10));
+            while !is_compacting(&bot) {
+                assert!(Instant::now() < deadline, "the turn never read as compacting");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            fs::write(paths::home_dir().join("compact-end"), "").unwrap();
+            wait_idle(&bot);
+            assert!(!is_compacting(&bot), "compacting stayed on after the turn");
+            remove_agent(&bot).unwrap();
+        });
+    }
+
     /// The window draws a bot's face from the list, so a turn that errored and
     /// said nothing has to show there, and only until the next turn starts.
     #[test]

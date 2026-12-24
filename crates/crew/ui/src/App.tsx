@@ -1219,6 +1219,7 @@ export function App() {
             canSteer={crew.currentAgent?.status === "working"}
             watching={watchHoldsSend(crew.currentAgent)}
             replyFlowing={replyFlowing}
+            compacting={!!crew.currentAgent?.compacting}
             delivery={delivery}
             onStop={() => stopTurn(() => void crew.stopAgent())}
             onOpenSkills={() => setSkillsOpen(true)}

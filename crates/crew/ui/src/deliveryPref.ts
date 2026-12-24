@@ -33,6 +33,7 @@ export function saveDelivery(mode: Delivery) {
  * A bot that already answered and only watches background work, such as CI,
  * is not cut into by the setting: that would stop the watch. Neither is a
  * reply whose words are coming out: cutting in would leave it half written.
+ * Nor is a bot compacting its session: cutting in would lose the compact.
  */
 export function sendSteers(
   shortcut: boolean,
@@ -40,8 +41,9 @@ export function sendSteers(
   canSteer: boolean,
   watching = false,
   replying = false,
+  compacting = false,
 ): boolean {
-  return canSteer && (shortcut || (mode === "interrupt" && !watching && !replying));
+  return canSteer && (shortcut || (mode === "interrupt" && !watching && !replying && !compacting));
 }
 
 /** A reply counts as coming out this long after its words last changed. */

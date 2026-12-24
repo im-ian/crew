@@ -1311,6 +1311,12 @@ fn run_turn(
     });
     // A slash command such as `/compact` can rewrite what the session holds.
     let slash = crate::daemon::is_slash_command(&prompt);
+    // The CLI says it is compacting only once it is up, and not every CLI
+    // says it: a `/compact` turn counts as compacting from its start.
+    let _compact_turn = is_compact_command(&prompt).then(|| {
+        crate::daemon::note_compacting(&session.id, true);
+        CompactingGuard(session.id.clone())
+    });
     // New marks the bot has not been asked about yet ride in with this turn.
     let ask = (!slash).then(|| crate::feedback::ask(&session.id)).flatten();
     let (asked, prompt) = match ask {
@@ -2758,6 +2764,11 @@ fn settle_grok_reply(session: &HeadlessSession, state: &mut ParseState) {
         state.got_text = true;
     }
     flush_held_tools(session, state);
+}
+
+/// `/compact`, with or without what to keep.
+fn is_compact_command(prompt: &str) -> bool {
+    prompt.split_whitespace().next() == Some("/compact")
 }
 
 /// Tells the chat when the CLI starts or stops compacting. It is a passing
