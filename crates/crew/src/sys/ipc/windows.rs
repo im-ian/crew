@@ -463,19 +463,38 @@ impl AsyncWrite for Conn {
 }
 
 /// The process on the other end of `conn`.
-pub fn peer_pid(conn: &Conn) -> Option<i32> {
+///
+/// The caller may have connected, passed the pipe on and gone, and its pid
+/// been given to a new process. A process that began after the connection is
+/// not the caller: nobody is named, and nobody is read only. When that
+/// happens, or the call itself fails, `miss` names the OS error or the two
+/// times. The pid is still none, so the text does not let anyone through.
+pub fn peer_pid(conn: &Conn) -> super::Peer {
     let mut pid = 0u32;
     // SAFETY: the handle is an open, connected pipe, and `pid` is written.
     let ok = unsafe { GetNamedPipeClientProcessId(conn.pipe.as_raw_handle() as HANDLE, &mut pid) };
     if ok == 0 {
-        return None;
+        // SAFETY: this is the error of the call above, read before anything
+        // else replaces it.
+        let err = unsafe { GetLastError() };
+        return super::Peer {
+            pid: None,
+            miss: Some(format!("no peer pid: GetNamedPipeClientProcessId failed (os error {err})")),
+        };
     }
-    // The caller may have connected, passed the pipe on and gone, and its pid
-    // been given to a new process. A process that began after the connection
-    // is not the caller: nobody is named, and nobody is read only.
-    match super::super::job::start_time(pid) {
-        Some(began) if began <= conn.accepted => Some(pid as i32),
-        _ => None,
+    match super::super::job::start_time_os(pid) {
+        Ok(began) if began <= conn.accepted => super::Peer { pid: Some(pid as i32), miss: None },
+        Ok(began) => super::Peer {
+            pid: None,
+            miss: Some(format!(
+                "no peer pid: process {pid} began at {began}, after the connection at {}",
+                conn.accepted
+            )),
+        },
+        Err(err) => super::Peer {
+            pid: None,
+            miss: Some(format!("no peer pid: process {pid} start time unreadable (os error {err})")),
+        },
     }
 }
 
@@ -637,13 +656,106 @@ mod tests {
             }
         });
         let (conn, ()) = listener.accept().await.unwrap();
-        assert_eq!(peer_pid(&conn), Some(std::process::id() as i32));
+        let seen = peer_pid(&conn);
+        assert_eq!(seen.pid, Some(std::process::id() as i32), "{:?}", seen.miss);
+        assert!(seen.miss.is_none());
         let (read, mut write) = conn.into_split();
         let mut line = String::new();
         BufReader::new(read).read_line(&mut line).await.unwrap();
         assert_eq!(line, "ping\n");
         write.write_all(b"pong\n").await.unwrap();
         assert_eq!(&caller.join().unwrap(), b"pong\n");
+    }
+
+    /// A pid that belongs to a process created after the accept is not the
+    /// caller. The log says the two times; the pid stays none.
+    #[tokio::test]
+    async fn a_process_newer_than_the_connection_is_not_named() {
+        let dir = Dir::new();
+        let path = socket_in(&dir);
+        let listener = Listener::bind(&path).unwrap();
+        let caller = std::thread::spawn({
+            let path = path.clone();
+            move || {
+                let mut c = connect(&path).unwrap();
+                c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+                c.write_all(b"ping\n").unwrap();
+                let mut back = [0u8; 5];
+                let mut got = 0;
+                while got < back.len() {
+                    got += c.read(&mut back[got..]).unwrap();
+                }
+                back
+            }
+        });
+        let (mut conn, ()) = listener.accept().await.unwrap();
+        conn.accepted = 0;
+        let seen = peer_pid(&conn);
+        assert_eq!(seen.pid, None);
+        let miss = seen.miss.expect("a none names why");
+        assert!(
+            miss.contains("began at") && miss.contains("after the connection at 0"),
+            "{miss}"
+        );
+        let (read, mut write) = conn.into_split();
+        let mut line = String::new();
+        BufReader::new(read).read_line(&mut line).await.unwrap();
+        write.write_all(b"pong\n").await.unwrap();
+        assert_eq!(&caller.join().unwrap(), b"pong\n");
+    }
+
+    /// A process that has just started and connects at once is still the
+    /// caller. Once is not enough: the gap is about one system tick, so the
+    /// check is repeated.
+    #[tokio::test]
+    async fn a_process_that_just_started_is_still_the_caller() {
+        if std::env::var("CREW_PIPE_CHILD").is_ok() {
+            let path = std::env::var("CREW_PIPE_PATH").expect("path");
+            let mut c = connect(Path::new(&path)).unwrap();
+            c.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+            c.write_all(b"ping\n").unwrap();
+            let mut back = [0u8; 5];
+            let mut got = 0;
+            while got < back.len() {
+                got += c.read(&mut back[got..]).unwrap();
+            }
+            assert_eq!(&back, b"pong\n");
+            return;
+        }
+
+        let dir = Dir::new();
+        let path = socket_in(&dir);
+        let listener = Listener::bind(&path).unwrap();
+        for i in 0..8 {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg("sys::ipc::windows::tests::a_process_that_just_started_is_still_the_caller")
+                .env("CREW_PIPE_CHILD", "1")
+                .env("CREW_PIPE_PATH", &path)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let pid = child.id();
+            let accepted = tokio::time::timeout(Duration::from_secs(60), listener.accept()).await;
+            let (conn, ()) = accepted.unwrap_or_else(|_| panic!("run {i}: the child did not connect")).unwrap();
+            let seen = peer_pid(&conn);
+            let (read, mut write) = conn.into_split();
+            let mut line = String::new();
+            BufReader::new(read).read_line(&mut line).await.unwrap();
+            write.write_all(b"pong\n").await.unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert!(
+                out.status.success(),
+                "run {i}: child {} {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(seen.pid, Some(pid as i32), "run {i}: {:?}", seen.miss);
+            assert!(seen.miss.is_none(), "run {i}");
+            assert_eq!(line, "ping\n", "run {i}");
+        }
     }
 
     #[tokio::test]

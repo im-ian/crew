@@ -23,6 +23,15 @@ pub use tokio::net::{UnixListener as Listener, UnixStream as Conn};
 #[cfg(unix)]
 pub type WriteHalf = tokio::net::unix::OwnedWriteHalf;
 
+/// Who is on the other end of a connection.
+///
+/// `miss` is why `pid` is none, for the daemon log only. It never decides who
+/// may stop: a none stays nobody.
+pub struct Peer {
+    pub pid: Option<i32>,
+    pub miss: Option<String>,
+}
+
 /// Connect to the daemon that listens at `path`.
 #[cfg(unix)]
 pub fn connect(path: &Path) -> io::Result<Client> {
@@ -30,11 +39,12 @@ pub fn connect(path: &Path) -> io::Result<Client> {
 }
 
 /// The process on the other end of `conn`, which the daemon tells a bot from
-/// the window by.
+/// the window by. Unix has no separate error to keep: a missing pid is `miss`
+/// none, and the log says only that.
 #[cfg(unix)]
-pub fn peer_pid(conn: &Conn) -> Option<i32> {
+pub fn peer_pid(conn: &Conn) -> Peer {
     use std::os::unix::io::AsRawFd;
-    crate::caller::peer_pid(conn.as_raw_fd())
+    Peer { pid: crate::caller::peer_pid(conn.as_raw_fd()), miss: None }
 }
 
 #[cfg(windows)]

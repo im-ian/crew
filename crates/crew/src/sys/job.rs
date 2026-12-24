@@ -54,30 +54,49 @@ pub fn assign(pid: u32, id: &str) -> bool {
 /// When `pid` started, in 100 ns units since 1601. A pid used again has a
 /// later one.
 pub fn start_time(pid: u32) -> Option<u64> {
-    use windows_sys::Win32::Foundation::FILETIME;
+    start_time_os(pid).ok()
+}
+
+/// `start_time`, or the OS error when the process cannot be opened or its
+/// times cannot be read.
+pub fn start_time_os(pid: u32) -> Result<u64, u32> {
+    use windows_sys::Win32::Foundation::{GetLastError, FILETIME};
     use windows_sys::Win32::System::Threading::GetProcessTimes;
     // SAFETY: the handle is closed before returning, and each out value is a
-    // `FILETIME`.
+    // `FILETIME`. The error is read before `CloseHandle`, which would replace it.
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if process.is_null() {
-            return None;
+            return Err(GetLastError());
         }
         let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
         let (mut created, mut exit, mut kernel, mut user) = (zero, zero, zero, zero);
         let ok = GetProcessTimes(process, &mut created, &mut exit, &mut kernel, &mut user);
+        let err = if ok == 0 { GetLastError() } else { 0 };
         CloseHandle(process);
-        (ok != 0).then(|| (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+        if ok != 0 {
+            Ok((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+        } else {
+            Err(err)
+        }
     }
 }
 
 /// The time now, as `start_time` counts it.
+///
+/// `GetSystemTimeAsFileTime` stands still between system ticks, so it can
+/// read up to one tick (~15.6 ms) earlier than the real time.
+/// `GetProcessTimes` stamps a process more finely. A process that connects
+/// inside that gap then looks like it began after the connection, and a stop
+/// from it is refused. `GetSystemTimePreciseAsFileTime` (Windows 8) reads the
+/// same FILETIME finely. The rule stays `began <= accepted`, with no margin
+/// added.
 pub fn now() -> u64 {
     use windows_sys::Win32::Foundation::FILETIME;
-    use windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
+    use windows_sys::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
     let mut t = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
     // SAFETY: writes the one `FILETIME`.
-    unsafe { GetSystemTimeAsFileTime(&mut t) };
+    unsafe { GetSystemTimePreciseAsFileTime(&mut t) };
     (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)
 }
 
@@ -97,5 +116,36 @@ pub fn bot_of(pid: u32) -> Option<String> {
         });
         CloseHandle(process);
         found
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A process that has just been created began at or before a precise
+    /// `now`. Repeated so a tick boundary is crossed more than once. A miss
+    /// here means the clock `now` reads is still earlier than
+    /// `GetProcessTimes`, which is the refusal this function exists to avoid.
+    #[test]
+    fn a_process_that_just_started_began_before_now() {
+        use std::os::windows::process::CommandExt;
+        let shell = std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into());
+        for i in 0..32 {
+            let mut child = std::process::Command::new(&shell)
+                .args(["/d", "/c", "ping -n 30 127.0.0.1 >nul"])
+                .creation_flags(0x0800_0000)
+                .spawn()
+                .unwrap_or_else(|e| panic!("run {i}: spawn {shell}: {e}"));
+            let began = start_time_os(child.id());
+            let now = now();
+            let _ = child.kill();
+            let _ = child.wait();
+            let began = began.unwrap_or_else(|e| panic!("run {i}: start time unreadable (os error {e})"));
+            assert!(
+                began <= now,
+                "run {i}: process began at {began}, after the precise now {now}"
+            );
+        }
     }
 }
