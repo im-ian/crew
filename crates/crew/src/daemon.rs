@@ -26,6 +26,8 @@ use crate::pty_agent::{self, PtySession};
 use crate::targeting::{self, TurnOrigin};
 
 mod manage;
+#[cfg(test)]
+mod owed_tests;
 mod subs;
 
 const DEFAULT_COLS: u16 = 100;
@@ -220,6 +222,9 @@ struct PendingDelivery {
     /// for the next line the user types, or for them to send it on purpose.
     /// Starting it on its own would walk into the same silence.
     parked: bool,
+    /// Crew's own request to report background work (`ask_for_report`). What
+    /// it asks for is written as it starts, and it goes if nothing is left.
+    report: bool,
 }
 
 struct PendingHandoff {
@@ -533,7 +538,7 @@ fn give_back(peer: &str, mut reply: PendingHandoff, turn_end: bool) {
     }
     if let Some(wake) = reply.wake.take() {
         if !reply.progress || progress_may_wake(peer, &reply.from) {
-            let text = reply_block(&reply.from, &reply.text, turn_end);
+            let text = reply_block(&reply.from, peer, &reply.text, turn_end);
             if submit_delivery(peer, &text, true, None, wake).is_ok() {
                 return;
             }
@@ -566,10 +571,10 @@ fn flush_handoffs(agent: &str, prompt: &str) -> String {
     if items.is_empty() {
         return prompt.to_string();
     }
-    crate::protocol::attach_after_marker(prompt, &render_handoffs(&items))
+    crate::protocol::attach_after_marker(prompt, &render_handoffs(agent, &items))
 }
 
-fn render_handoffs(items: &[PendingHandoff]) -> String {
+fn render_handoffs(reader: &str, items: &[PendingHandoff]) -> String {
     // Notes are each read; only replies are cut to the newest few.
     let (fyis, items): (Vec<&PendingHandoff>, Vec<&PendingHandoff>) =
         items.iter().partition(|h| h.fyi);
@@ -597,7 +602,7 @@ fn render_handoffs(items: &[PendingHandoff]) -> String {
         }
     }
     for h in keep {
-        out.push_str(&reply_block(&h.from, &h.text, false));
+        out.push_str(&reply_block(&h.from, reader, &h.text, false));
         if !out.ends_with('\n') {
             out.push('\n');
         }
@@ -612,20 +617,16 @@ fn render_handoffs(items: &[PendingHandoff]) -> String {
 ///
 /// `turn_end`: read as the sender's turn ends. Its status may still say
 /// working for that turn then, so only the work it left running counts.
-fn teammate_state(id: &str, turn_end: bool) -> Option<String> {
+/// Work it runs for someone else than `reader` brings `reader` nothing.
+fn teammate_state(id: &str, reader: &str, turn_end: bool) -> Option<String> {
     if !known_agent(id) || crate::remote::split_id(id).is_some() {
         return None;
     }
     let name = agent_config(id)
         .map(|cfg| cfg.display_name().to_string())
         .unwrap_or_else(|| id.to_string());
-    let watch: Vec<String> = match agents().lock().ok().and_then(|map| map.get(id).cloned()) {
-        Some(LiveAgent::Headless(session)) => headless::running_work(&session),
-        _ => Vec::new(),
-    }
-    .into_iter()
-    .map(|w| w.what)
-    .collect();
+    let all = running_work(id);
+    let watch = work_for(id, reader, &all);
     let line = if !watch.is_empty() {
         let n = watch.len();
         let tasks = if n == 1 { "task" } else { "tasks" };
@@ -639,6 +640,9 @@ fn teammate_state(id: &str, turn_end: bool) -> Option<String> {
                 format!("{name} is waiting for the user to allow or deny an action.")
             }
             Ok(AgentStatus::Working) if !turn_end => format!("{name} is working on a turn now."),
+            _ if !all.is_empty() => format!(
+                "{name} finished what you asked for. What it still runs in the background is for someone else, so nothing more comes to you from it."
+            ),
             _ => format!(
                 "{name} is idle after this reply: no turn and no background work is running, so nothing goes on unless someone tells it to."
             ),
@@ -648,8 +652,8 @@ fn teammate_state(id: &str, turn_end: bool) -> Option<String> {
 }
 
 /// A reply as the bot that asked reads it, with what its sender is doing.
-fn with_state(from: &str, envelope: String, turn_end: bool) -> String {
-    match teammate_state(from, turn_end) {
+fn with_state(from: &str, reader: &str, envelope: String, turn_end: bool) -> String {
+    match teammate_state(from, reader, turn_end) {
         Some(line) => format!("{envelope}\n{line}"),
         None => envelope,
     }
@@ -659,25 +663,46 @@ fn with_state(from: &str, envelope: String, turn_end: bool) -> String {
 /// now is a progress report: the result comes when that work ends. A bot on
 /// another PC is not known here, so what it says is a result.
 fn working_in_background(id: &str) -> bool {
+    !running_work(id).is_empty()
+}
+
+/// What `id` runs in the background, one line each.
+fn running_work(id: &str) -> Vec<String> {
     if !known_agent(id) || crate::remote::split_id(id).is_some() {
-        return false;
+        return Vec::new();
     }
     match agents().lock().ok().and_then(|map| map.get(id).cloned()) {
-        Some(LiveAgent::Headless(session)) => !headless::running_work(&session).is_empty(),
-        _ => false,
+        Some(LiveAgent::Headless(session)) => {
+            headless::running_work(&session).into_iter().map(|w| w.what).collect()
+        }
+        _ => Vec::new(),
     }
+}
+
+/// The part of `all`, what `id` runs, whose result goes to `reader`. All of it
+/// when who asked for it is not known: a CLI that is not kept up between turns.
+fn work_for(id: &str, reader: &str, all: &[String]) -> Vec<String> {
+    if all.is_empty() {
+        return Vec::new();
+    }
+    crate::owed_work::running_for(id, reader).unwrap_or_else(|| all.to_vec())
+}
+
+/// `working_in_background`, for the bot that reads what `id` says.
+fn working_for(id: &str, reader: &str) -> bool {
+    !work_for(id, reader, &running_work(id)).is_empty()
 }
 
 /// A reply as the bot that asked reads it: a handoff, or a progress report
 /// when its sender left background work running, with what the sender is
 /// doing now.
-fn reply_block(from: &str, text: &str, turn_end: bool) -> String {
-    let envelope = if working_in_background(from) {
+fn reply_block(from: &str, reader: &str, text: &str, turn_end: bool) -> String {
+    let envelope = if working_for(from, reader) {
         crate::protocol::progress_envelope(from, text)
     } else {
         crate::protocol::handoff_envelope(from, text)
     };
-    with_state(from, envelope, turn_end)
+    with_state(from, reader, envelope, turn_end)
 }
 
 /// Progress reports to one asker from one bot come this far apart at most:
@@ -834,6 +859,7 @@ fn one_prompt(
         origin: origin.clone(),
         then: then.clone(),
         parked: false,
+        report: false,
     }]
 }
 
@@ -916,6 +942,7 @@ pub(crate) fn requeue_unanswered_as(id: &str, flight: headless::InFlight, waitin
             origin: TurnOrigin::user(),
             then: VecDeque::new(),
             parked: false,
+            report: false,
         }],
     };
     // `set_queued` takes the chat lock. The inbox is already held here, which
@@ -1006,6 +1033,7 @@ fn enqueue_delivery(
             origin,
             then: std::mem::take(then),
             parked: false,
+            report: false,
         };
         let saved = item.clone();
         q.push_back(item);
@@ -1092,6 +1120,9 @@ fn halt_turn_as(id: &str, by_user: bool, steer: bool) -> anyhow::Result<bool> {
     // the one that runs when they eventually go out.
     clear_serial_after(id);
     take_wake(id);
+    if crate::owed_work::halted(id, by_user && !steer) {
+        report_work_later(id);
+    }
     // Epoch is already moved. Failing to record the stop, or to take a lock,
     // must not keep the turn alive or panic out of the stop.
     let live = match agents().lock() {
@@ -4288,7 +4319,7 @@ fn start_delivery(
     let text = if pending.is_empty() {
         text.to_string()
     } else {
-        crate::protocol::attach_after_marker(text, &render_handoffs(&pending))
+        crate::protocol::attach_after_marker(text, &render_handoffs(id, &pending))
     };
     // A bot is never handed a live secret's value, whoever wrote it.
     let text = crate::secrets::redact(&text).into_owned();
@@ -4316,6 +4347,7 @@ fn start_delivery(
     let prev_origin = get_origin(id);
     let epoch = serial_epoch(id);
     let recorded = note_turn_started(id, asked, &text, msg_id, &origin, epoch);
+    let report = origin.work_report.then(|| origin.clone());
     set_origin(id, origin);
     let from_user = msg_id
         .into_iter()
@@ -4333,6 +4365,9 @@ fn start_delivery(
                 map.insert(id.to_string(), Instant::now());
             }
             follow_turn(id, epoch, std::mem::take(then));
+            if let Some(origin) = &report {
+                crate::owed_work::report_taken(id, origin);
+            }
             if recorded.is_some() {
                 note_followers(id);
             }
@@ -4511,6 +4546,7 @@ fn steer_delivery(
                 origin: TurnOrigin::user(),
                 then: std::mem::take(then),
                 parked: false,
+                report: false,
             });
     }
     note_parked(id, parked_ids(id));
@@ -4546,6 +4582,7 @@ fn steer_with_unanswered(
         origin: TurnOrigin::user(),
         then: std::mem::take(then),
         parked: false,
+        report: false,
     });
     if !agent_busy(id)? {
         if let Some(start) = claim_start(id) {
@@ -4611,7 +4648,7 @@ fn pump_inbox_inner(id: &str) {
     let Some(start) = claim_start(id) else {
         return;
     };
-    let mut run = next_run(id);
+    let run = next_run(id);
     if run.first().is_none() {
         // A parked user line stays until the user sends. A restored tell is
         // not that line, and it does not start ahead of one.
@@ -4659,7 +4696,9 @@ fn start_run(id: &str, start: Starting, mut run: Vec<PendingDelivery>) {
     let joined_ids: Vec<String> = run.iter().filter_map(|item| item.msg_id.clone()).collect();
     // Cloned before `then` is taken, so a silent stop can put each line back
     // with what it carried.
-    let prompt = run.clone();
+    let mut prompt = run.clone();
+    // Once it started it is a prompt like any other, and goes back whole.
+    prompt.iter_mut().for_each(|item| item.report = false);
     let named: Vec<usize> = run.iter().map(|item| item.then.len()).collect();
     let mut then: VecDeque<SerialJob> = run
         .iter_mut()
@@ -4721,12 +4760,25 @@ fn next_run(id: &str) -> Vec<PendingDelivery> {
     let Some(q) = map.get_mut(id) else {
         return run;
     };
+    // What a report asks for is read now: it may have reached the bot that
+    // asked while this waited.
+    q.retain_mut(|item| {
+        if !item.report {
+            return true;
+        }
+        let what = crate::owed_work::still_asked(id, &item.origin);
+        item.text = report_text(&item.origin, &what);
+        !what.is_empty()
+    });
     let Some(first) = q.front() else {
         return run;
     };
     // Put back because the CLI never answered. Leave it until the user sends
-    // another line or asks to send it now.
+    // another line or asks to send it now. Crew's request for a report does
+    // not wait for the user.
     if first.parked {
+        let report = q.iter().position(|item| !item.parked).filter(|at| q[*at].report);
+        run.extend(report.and_then(|at| q.remove(at)));
         return run;
     }
     let Some(first) = q.pop_front() else {
@@ -4759,7 +4811,8 @@ fn next_run(id: &str) -> Vec<PendingDelivery> {
 /// own word.
 fn from_teammate(item: &PendingDelivery) -> bool {
     let from = item.origin.from.as_str();
-    !item.joins && !from.is_empty() && from != "user" && from != "crew"
+    // A request for a report is Crew's, though it names the bot it is for.
+    !item.joins && !item.origin.work_report && !from.is_empty() && from != "user" && from != "crew"
 }
 
 /// One prompt for a run of deliveries. Several from one teammate say which
@@ -5028,7 +5081,7 @@ fn serial_board() -> &'static Mutex<SerialBoard> {
 }
 
 /// A turn being started on the bot it names. Dropping it lets the next start in.
-struct Starting(String);
+pub(crate) struct Starting(String);
 
 impl Drop for Starting {
     fn drop(&mut self) {
@@ -5050,6 +5103,19 @@ fn claim_start(agent: &str) -> Option<Starting> {
         .starting
         .insert(agent.to_string())
         .then(|| Starting(agent.to_string()))
+}
+
+/// `claim_start`, waiting out a start under way. None when the bot is being
+/// removed, or that start does not end.
+pub(crate) fn hold_start(agent: &str) -> Option<Starting> {
+    let until = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < until && !is_closing(agent) {
+        if let Some(start) = claim_start(agent) {
+            return Some(start);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    None
 }
 
 fn is_starting(agent: &str) -> bool {
@@ -5704,10 +5770,22 @@ fn waiting_map() -> HashMap<String, Vec<String>> {
     if !answered.is_empty() {
         if let Ok(map) = agents().lock() {
             for (asker, bot) in answered {
-                if map.get(&bot).is_some_and(|a| !a.watch().is_empty()) {
+                let elsewhere = crate::owed_work::running_for(&bot, &asker).is_some_and(|w| w.is_empty());
+                if !elsewhere && map.get(&bot).is_some_and(|a| !a.watch().is_empty()) {
                     pairs.push((asker, bot));
                 }
             }
+        }
+    }
+    // Other messages may have come in between: the work is still owed to the
+    // bot that asked for it.
+    for (bot, origin) in crate::owed_work::waits() {
+        pairs.extend(targeting::waiting_asker(&origin, &bot).map(|asker| (asker, bot)));
+    }
+    if let Ok(map) = displaced().lock() {
+        for (bot, (_, origin, _)) in map.iter() {
+            let owed = origin.as_ref().and_then(|origin| owed_wake(origin, bot));
+            pairs.extend(owed.map(|(asker, _)| (asker, bot.clone())));
         }
     }
     let queued = |map: &HashMap<String, VecDeque<PendingDelivery>>, pairs: &mut Vec<_>| {
@@ -6707,6 +6785,7 @@ fn resumed_turn(id: &str, agent_cfg: &AgentConfig, current: u64) -> Option<Pendi
             .map(SavedJob::job)
             .collect(),
         parked: false,
+        report: false,
     })
 }
 
@@ -6821,6 +6900,7 @@ fn restore_waiting(cfg: &Config) {
                     origin: TurnOrigin::user(),
                     then: VecDeque::new(),
                     parked,
+                    report: false,
                 });
             }
             front.extend(existing);
@@ -6859,9 +6939,11 @@ fn restore_waiting(cfg: &Config) {
                     skip_judgment: meta.skip_judgment,
                     watch_wake: meta.watch_wake,
                     compact_wake: false,
+                    work_report: false,
                 },
                 then: VecDeque::new(),
                 parked: false,
+                report: false,
             });
         }
         for item in &tells {
@@ -6991,7 +7073,9 @@ pub(crate) fn note_watch(id: &str, what: &[String]) {
     if is_cut_off(id) {
         return;
     }
-    let origin = get_origin(id);
+    // The bot that asked for it, not the one that spoke last. With more than
+    // one, a restart tells the bot alone.
+    let origin = crate::owed_work::running_asker(id).unwrap_or_else(|| get_origin(id));
     let what = what.to_vec();
     update_waits(id, |saved| {
         saved.watch = (!what.is_empty()).then_some(SavedWatch { what, origin });
@@ -7056,6 +7140,7 @@ fn restart_watch_wake(id: &str, agent_cfg: &AgentConfig, resumed: bool) -> Optio
         },
         then: VecDeque::new(),
         parked: false,
+        report: false,
     })
 }
 
@@ -9408,6 +9493,7 @@ fn send_user_line_as(
                 origin,
                 then: VecDeque::new(),
                 parked: false,
+                report: false,
             },
         );
         // What waited on a blocked turn goes on without it.
@@ -9505,12 +9591,16 @@ fn tell_agent(from: &str, to: &str, text: &str) -> anyhow::Result<()> {
 /// long the tell will wait, so a bot is not left guessing why nothing came.
 fn tell_with(from: &str, to: &str, text: &str, now: bool) -> anyhow::Result<Option<String>> {
     let to = to.trim();
-    if now {
-        return tell_now(from, to, text);
-    }
-    // Read before the tell: once it starts, the teammate is busy with it.
-    let note = wait_note(to);
-    tell_agent(from, to, text)?;
+    let note = if now {
+        tell_now(from, to, text)?
+    } else {
+        // Read before the tell: once it starts, the teammate is busy with it.
+        let note = wait_note(to);
+        tell_agent(from, to, text)?;
+        note
+    };
+    // What ended before it is told: no report is asked for on top.
+    crate::owed_work::told(&from_id(from), to);
     Ok(note)
 }
 
@@ -10431,6 +10521,8 @@ fn remove_marked(
     forget_auto_approve(id);
     crate::perms::forget(id);
     note_turn_failed(id, false);
+    crate::owed_work::forget(id);
+    crate::owed_work::forget_asker(id);
     if let Ok(mut map) = failed_waits().lock() {
         map.remove(id);
         map.values_mut().for_each(|list| list.retain(|w| w.bot != id));
@@ -10574,6 +10666,8 @@ fn park_agent(id: &str) {
     crate::transcript::unload_agent(id);
     forget_auto_approve(id);
     note_turn_failed(id, false);
+    crate::owed_work::forget(id);
+    crate::owed_work::forget_asker(id);
     if let Ok(mut map) = failed_waits().lock() {
         map.remove(id);
         map.values_mut().for_each(|list| list.retain(|w| w.bot != id));
@@ -11263,7 +11357,7 @@ fn on_assistant_sealed(agent: &str, msg: &ChatMessage) {
             forget_failed_wait(&peer, agent);
             // Background work still running makes this a progress report. The
             // result comes in the reply the work brings.
-            let progress = working_in_background(agent);
+            let progress = working_for(agent, &peer);
             // A progress report is not the result, and a tell still waiting
             // (in the inbox, on disk, or behind the sender's turn) is newer
             // work. Either one keeps the line. The turn record itself is
@@ -11330,6 +11424,135 @@ pub(crate) fn turn_reopened(id: &str) {
     }
     crate::transcript::set_peer(id, peer);
     sync_waiting();
+}
+
+/// The number of a turn the CLI opened itself, and the asker and side chat of
+/// the prompt that waits behind it, which come back once it is over.
+type Displaced = (u64, Option<TurnOrigin>, Option<String>);
+
+fn displaced() -> &'static Mutex<HashMap<String, Displaced>> {
+    static DISPLACED: OnceLock<Mutex<HashMap<String, Displaced>>> = OnceLock::new();
+    DISPLACED.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Who asked for the turn `id` starts now, as the origin the background work
+/// of that turn carries on with. None when no bot did.
+pub(crate) fn work_asker(id: &str) -> Option<TurnOrigin> {
+    let origin = get_origin(id)?;
+    let next = continued_origin(&origin, id)?;
+    Some(TurnOrigin { work_report: origin.work_report, ..next })
+}
+
+/// A CLI kept up between turns opened turn `no` itself: it answers `asker`,
+/// the bot whose background work it is about, not whoever spoke last.
+/// `pending`: a prompt waits behind it, and keeps its own asker for later.
+pub(crate) fn own_turn_opened(id: &str, no: u64, asker: Option<TurnOrigin>, pending: bool) {
+    // Nobody sent this one.
+    if !pending {
+        note_asked_while_waiting(id, false);
+    }
+    let peer = asker.as_ref().and_then(|o| asked_by(o, id));
+    let before = take_origin(id);
+    if let Some(origin) = asker {
+        set_origin(id, origin);
+    }
+    let before_peer = crate::transcript::set_peer(id, peer);
+    if let Ok(mut map) = displaced().lock() {
+        if pending {
+            map.insert(id.to_string(), (no, before, before_peer));
+        } else {
+            map.remove(id);
+        }
+    }
+    sync_waiting();
+}
+
+/// Turn `no` of the CLI's own is over. A prompt that waited behind it goes on
+/// with its own asker, after the bot this turn answered is woken.
+pub(crate) fn own_turn_over(id: &str, no: u64) {
+    let Some((_, origin, peer)) = take_displaced(id, no) else {
+        return;
+    };
+    wake_asker_inner(id);
+    take_origin(id);
+    if let Some(origin) = origin {
+        set_origin(id, origin);
+    }
+    crate::transcript::set_peer(id, peer);
+    sync_waiting();
+}
+
+/// A stop took turn `no`, and the prompt behind it with it.
+pub(crate) fn own_turn_cut(id: &str, no: u64) {
+    take_displaced(id, no);
+}
+
+fn take_displaced(id: &str, no: u64) -> Option<Displaced> {
+    let mut map = displaced().lock().ok()?;
+    map.get(id).filter(|(n, _, _)| *n == no)?;
+    map.remove(id)
+}
+
+/// Background work of `id`'s ended, or its last chance to be answered did.
+/// Its CLI gets a moment to answer by itself first.
+pub(crate) fn report_work_later(id: &str) {
+    let id = id.to_string();
+    let wait = crate::owed_work::grace(&id) + Duration::from_millis(50);
+    std::thread::spawn(move || {
+        std::thread::sleep(wait);
+        report_work(&id);
+    });
+}
+
+/// Ask `id` to report the work whose result reached nobody: one turn for each
+/// bot that asked, behind what already waits for `id`.
+fn report_work(id: &str) {
+    let mut asked = false;
+    for report in crate::owed_work::due(id) {
+        let asker = report.reply_agent.as_deref().unwrap_or_default();
+        if known_agent(id) && !is_closing(id) && known_agent(asker) && !is_closing(asker) {
+            ask_for_report(id, report);
+            asked = true;
+        } else {
+            crate::owed_work::report_taken(id, &report);
+        }
+    }
+    if asked {
+        pump_inbox_inner(id);
+    }
+    sync_waiting();
+}
+
+/// A report for the same bot that still waits takes this one along.
+fn ask_for_report(id: &str, origin: TurnOrigin) {
+    let Ok(mut map) = inbox().lock() else {
+        return;
+    };
+    let q = map.entry(id.to_string()).or_default();
+    if q.iter().any(|item| item.report && item.origin == origin) {
+        return;
+    }
+    eprintln!("[crew] {id}: asked to report background work to {}", origin.from);
+    q.push_back(PendingDelivery {
+        // Written as it starts (`next_run`).
+        text: String::new(),
+        newline: true,
+        msg_id: None,
+        joins: false,
+        origin,
+        then: VecDeque::new(),
+        parked: false,
+        report: true,
+    });
+}
+
+fn report_text(origin: &TurnOrigin, what: &[String]) -> String {
+    let asker = origin.reply_agent.as_deref().unwrap_or(&origin.from);
+    let what: Vec<&str> = what.iter().map(|w| w.trim()).filter(|w| !w.is_empty()).collect();
+    let list = if what.is_empty() { String::new() } else { format!(": {}", what.join("; ")) };
+    crate::protocol::system_envelope(&format!(
+        "Background work that @{asker} asked you for has finished, and its result has not reached them{list}. Report the result of that work as your reply, which goes to them. Check its output if you have not read it. Leave out what you did for anyone else, and do not run the work again."
+    ))
 }
 
 /// The origin of a turn that carries on `prev`'s work: the same asker, with a
@@ -11505,11 +11728,11 @@ fn wake_asker_inner(id: &str) {
     // wakes it with those notes: once, either way.
     // A progress report that comes soon after the last one waits for the
     // asker's next prompt instead of waking it again. A result always wakes.
-    if working_in_background(id) && !progress_may_wake(&asker, id) {
+    if working_for(id, &asker) && !progress_may_wake(&asker, id) {
         return;
     }
     let (text, taken) = match take_handoff_from(&asker, id) {
-        Some(reply) => (reply_block(id, &reply.text, true), vec![reply]),
+        Some(reply) => (reply_block(id, &asker, &reply.text, true), vec![reply]),
         None => {
             let notes = take_fyis_from(&asker, id);
             if notes.is_empty() {
@@ -12485,6 +12708,7 @@ mod daemon_tests {
                 origin: told.clone(),
                 then: VecDeque::new(),
                 parked: false,
+                report: false,
             });
         set_origin(&mentioned, TurnOrigin::reply_to(&asker));
         let waits = || waiting_map().remove(&asker).unwrap_or_default();
@@ -13078,7 +13302,7 @@ fi
     /// runners have, through a `name.cmd` beside it. The `.cmd` makes the name
     /// the one Crew knows the CLI by (`claude.cmd` is `claude`, see
     /// `paths::program_stem`), so the product code is as it is in use.
-    fn write_fake_cli(dir: &std::path::Path, name: &str, script: &str) -> PathBuf {
+    pub(super) fn write_fake_cli(dir: &std::path::Path, name: &str, script: &str) -> PathBuf {
         let bin = dir.join(name);
         fs::write(&bin, format!("#!/bin/sh\n{script}")).unwrap();
         #[cfg(unix)]
@@ -13520,7 +13744,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
         )
     }
 
-    fn end_watch() {
+    pub(super) fn end_watch() {
         fs::write(watch_end_path(), "").unwrap();
     }
 
@@ -14924,6 +15148,7 @@ esac; done ;; esac"#
                 origin: TurnOrigin::user(),
                 then: VecDeque::new(),
                 parked: false,
+                report: false,
             };
             for list in [inbox(), recovered_tells()] {
                 list.lock().unwrap().entry(bot.clone()).or_default().push_back(line.clone());
@@ -21366,7 +21591,7 @@ exec sleep 1"#,
         });
     }
 
-    fn watch_of(id: &str) -> Vec<String> {
+    pub(super) fn watch_of(id: &str) -> Vec<String> {
         list_agents()
             .into_iter()
             .find(|a| a.id == id)
@@ -21374,7 +21599,7 @@ exec sleep 1"#,
             .unwrap_or_default()
     }
 
-    fn assistant_texts(id: &str) -> Vec<String> {
+    pub(super) fn assistant_texts(id: &str) -> Vec<String> {
         crate::transcript::messages(id)
             .into_iter()
             .filter(|m| m.role == Role::Assistant)
@@ -22200,7 +22425,7 @@ while IFS= read -r line; do handle "$line"; done"#,
     /// With `spawn` a subagent answers for it. With
     /// `load-fails` in the home, the next load finds no session. While
     /// `slow-start` is in the home it does not answer `initialize`.
-    fn fake_acp(id: &str, cli: &str, args: &[&str]) -> (PathBuf, PathBuf) {
+    pub(super) fn fake_acp(id: &str, cli: &str, args: &[&str]) -> (PathBuf, PathBuf) {
         paths::write_notifications_enabled(false);
         let home = paths::home_dir();
         let (starts, stdin) = (home.join("starts"), home.join("stdin"));
@@ -23150,7 +23375,7 @@ done
     /// once that command ends a moment later says so in a reply of its own.
     /// The first ordinary turn also asks for a command approval. With
     /// `load-fails` in the home, the next resume finds no thread.
-    fn fake_codex(id: &str) -> (PathBuf, PathBuf) {
+    pub(super) fn fake_codex(id: &str) -> (PathBuf, PathBuf) {
         paths::write_notifications_enabled(false);
         let home = paths::home_dir();
         let (starts, stdin) = (home.join("starts"), home.join("stdin"));
@@ -24952,6 +25177,7 @@ sleep 1"#,
                     },
                     then: VecDeque::new(),
                     parked: false,
+                    report: false,
                 },
             );
             crate::transcript::flush();
@@ -25055,6 +25281,7 @@ sleep 1"#,
                     origin: TurnOrigin::user(),
                     then: VecDeque::new(),
                     parked: false,
+                    report: false,
                 },
             );
 
@@ -25071,6 +25298,7 @@ sleep 1"#,
                     origin: TurnOrigin::reply_to(&bot),
                     then: VecDeque::new(),
                     parked: false,
+                    report: false,
                 },
             );
             let direct = crate::transcript::push_system(&peer, "user", "직접", None);
@@ -25085,6 +25313,7 @@ sleep 1"#,
                     origin: TurnOrigin::user(),
                     then: VecDeque::new(),
                     parked: false,
+                    report: false,
                 },
             );
 
