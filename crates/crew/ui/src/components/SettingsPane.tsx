@@ -25,9 +25,7 @@ import {
   applyTracking,
   applyWeight,
   FONT_PX,
-  fontPxOf,
   LEADING,
-  leadingOf,
   loadFontSize,
   loadLeading,
   loadTracking,
@@ -37,9 +35,7 @@ import {
   saveTracking,
   saveWeight,
   TRACKING,
-  trackingOf,
   WEIGHT,
-  weightOf,
 } from "../fontSize";
 import { TypeMetric } from "./TypeMetric";
 import {
@@ -72,7 +68,8 @@ import { ShortcutList } from "./ShortcutHelp";
 import { isWindows } from "../hostOs";
 import { isWeb } from "../web";
 import { useTouch } from "../mobile";
-import { mirrorDisplayPrefs, useLaptopPrefs } from "../displayPrefs";
+import { mirrorDisplayPrefs, setDeviceText, useDeviceText, useLaptopPrefs } from "../displayPrefs";
+import { shownText, type TextField } from "../deviceText";
 
 type Props = {
   open: boolean;
@@ -149,40 +146,55 @@ export function SettingsPane({
   const [weight, setWeight] = useState(loadWeight);
 
   function changeFontSize(next: number) {
+    if (web) return setDeviceText("fontSize", next);
     setFontSize(next);
     applyFontSize(next);
     saveFontSize(next);
     mirrorDisplayPrefs();
   }
   function changeTracking(next: number) {
+    if (web) return setDeviceText("letterSpacing", next);
     setTracking(next);
     applyTracking(next);
     saveTracking(next);
     mirrorDisplayPrefs();
   }
   function changeLeading(next: number) {
+    if (web) return setDeviceText("lineHeight", next);
     setLeading(next);
     applyLeading(next);
     saveLeading(next);
     mirrorDisplayPrefs();
   }
   function changeWeight(next: number) {
+    if (web) return setDeviceText("fontWeight", next);
     setWeight(next);
     applyWeight(next);
     saveWeight(next);
     mirrorDisplayPrefs();
   }
-  // A phone shows chat as the laptop does, and changes it there.
+  // A phone shows the laptop's name and fonts; its text settings are its own.
   const web = isWeb();
   const win = !web && isWindows();
   const laptop = useLaptopPrefs();
   const shownName = web ? (laptop?.userName ?? "") : userName;
   const shownFont = web ? (laptop?.font ?? "") : font;
   const shownCodeFont = web ? (laptop?.codeFont ?? "") : codeFont;
-  const shownSize = web ? fontPxOf(laptop?.fontSize ?? null) : fontSize;
-  const shownTrack = web ? trackingOf(laptop?.letterSpacing ?? null) : tracking;
-  const shownLead = web ? leadingOf(laptop?.lineHeight ?? null) : leading;
-  const shownWeight = web ? weightOf(laptop?.fontWeight ?? null) : weight;
+  const deviceText = useDeviceText();
+  const phoneText = web ? shownText(deviceText, laptop) : null;
+  const shownSize = phoneText?.fontSize ?? fontSize;
+  const shownTrack = phoneText?.letterSpacing ?? tracking;
+  const shownLead = phoneText?.lineHeight ?? leading;
+  const shownWeight = phoneText?.fontWeight ?? weight;
+  // On a phone these three follow the PC until changed here, and can go back to it.
+  const followOf = (field: TextField) =>
+    web
+      ? { following: deviceText[field] == null, onFollow: () => setDeviceText(field, null) }
+      : undefined;
+  const followNote = (field: TextField, note: string) =>
+    web
+      ? `${note} ${t(deviceText[field] == null ? "settings.type.following" : "settings.type.own")}`
+      : note;
   const measure = useMemo(pageMeasure, []);
   // A phone lacks the laptop's fonts by nature; that is no mistake to flag.
   const missing = useMemo(() => (web ? [] : missingFonts(font, measure)), [web, font, measure]);
@@ -532,7 +544,10 @@ export function SettingsPane({
                   wide
                   label={t("settings.fontSize")}
                   htmlFor="settings-font-size"
-                  note={t(touch ? "settings.fontSize.noteTouch" : "settings.fontSize.note")}
+                  note={
+                    t(touch ? "settings.fontSize.noteTouch" : "settings.fontSize.note") +
+                    (web ? ` ${t("settings.fontSize.device")}` : "")
+                  }
                 >
                   <TypeMetric
                     id="settings-font-size"
@@ -542,11 +557,10 @@ export function SettingsPane({
                     unit="px"
                     preview={t("settings.fontSize.preview")}
                     previewStyle={{ fontSize: `${shownSize}px` }}
-                    disabled={web}
                     onCommit={changeFontSize}
                   />
                 </SettingRow>
-                <SettingRow wide label={t("settings.tracking")} htmlFor="settings-tracking" note={t("settings.tracking.note")}>
+                <SettingRow wide label={t("settings.tracking")} htmlFor="settings-tracking" note={followNote("letterSpacing", t("settings.tracking.note"))}>
                   <TypeMetric
                     id="settings-tracking"
                     label={t("settings.tracking")}
@@ -555,11 +569,11 @@ export function SettingsPane({
                     unit="em"
                     preview={t("settings.tracking.preview")}
                     previewStyle={{ letterSpacing: `${shownTrack}em` }}
-                    disabled={web}
+                    follow={followOf("letterSpacing")}
                     onCommit={changeTracking}
                   />
                 </SettingRow>
-                <SettingRow wide label={t("settings.leading")} htmlFor="settings-leading" note={t("settings.leading.note")}>
+                <SettingRow wide label={t("settings.leading")} htmlFor="settings-leading" note={followNote("lineHeight", t("settings.leading.note"))}>
                   <TypeMetric
                     id="settings-leading"
                     label={t("settings.leading")}
@@ -568,11 +582,11 @@ export function SettingsPane({
                     unit="×"
                     preview={t("settings.leading.preview")}
                     previewStyle={{ lineHeight: shownLead }}
-                    disabled={web}
+                    follow={followOf("lineHeight")}
                     onCommit={changeLeading}
                   />
                 </SettingRow>
-                <SettingRow wide label={t("settings.weight")} htmlFor="settings-weight" note={t("settings.weight.note")}>
+                <SettingRow wide label={t("settings.weight")} htmlFor="settings-weight" note={followNote("fontWeight", t("settings.weight.note"))}>
                   <TypeMetric
                     id="settings-weight"
                     label={t("settings.weight")}
@@ -581,7 +595,7 @@ export function SettingsPane({
                     unit=""
                     preview={t("settings.weight.preview")}
                     previewStyle={{ fontWeight: shownWeight }}
-                    disabled={web}
+                    follow={followOf("fontWeight")}
                     onCommit={changeWeight}
                   />
                 </SettingRow>

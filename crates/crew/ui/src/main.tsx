@@ -16,7 +16,7 @@ import { isWeb } from "./web";
 import { loadHomeDir } from "./homeDir";
 import { watchViewport } from "./mobile";
 import { watchPinchOpen } from "./pinchOpen";
-import { followLaptopPrefs, mirrorDisplayPrefs } from "./displayPrefs";
+import { applyDeviceText, followLaptopPrefs, mirrorDisplayPrefs } from "./displayPrefs";
 import { followNotifyPrefs } from "./notifyPref";
 import { saveLastChat } from "./lastChat";
 import { takeChatFromUrl } from "./webPush";
@@ -30,10 +30,15 @@ applyTheme(loadThemePref());
 applyFont(loadFont());
 applyCodeFont(loadCodeFont());
 void installNerdFonts(() => api.listNerdFonts());
-applyFontSize(loadFontSize());
-applyTracking(loadTracking());
-applyLeading(loadLeading());
-applyWeight(loadWeight());
+// A phone's own settings show at once, before (or without) the laptop's answer.
+if (isWeb()) {
+  applyDeviceText();
+} else {
+  applyFontSize(loadFontSize());
+  applyTracking(loadTracking());
+  applyLeading(loadLeading());
+  applyWeight(loadWeight());
+}
 applyLocale(loadLocale());
 blockNativeMenu(document);
 installBubbleCopy(document);

@@ -11,12 +11,13 @@ type Props = {
   preview: string;
   /** How the sample sentence shows this one setting. */
   previewStyle: CSSProperties;
-  disabled?: boolean;
+  /** A phone's setting that can follow the PC: the reset goes back to that. */
+  follow?: { following: boolean; onFollow: () => void };
   onCommit: (next: number) => void;
 };
 
 /** A number, −/+, and a reset. A bad draft is dropped; a draft past the range snaps. */
-export function TypeMetric({ id, label, value, spec, unit, preview, previewStyle, disabled, onCommit }: Props) {
+export function TypeMetric({ id, label, value, spec, unit, preview, previewStyle, follow, onCommit }: Props) {
   const t = useT();
   const [draft, setDraft] = useState<string | null>(null);
   const shown = draft ?? formatMetric(value, spec.step);
@@ -42,7 +43,7 @@ export function TypeMetric({ id, label, value, spec, unit, preview, previewStyle
           type="button"
           className="type-metric-btn"
           aria-label={t("settings.type.down", { label })}
-          disabled={disabled || value <= spec.min}
+          disabled={value <= spec.min}
           onClick={() => nudge(-1)}
         >
           −
@@ -53,7 +54,6 @@ export function TypeMetric({ id, label, value, spec, unit, preview, previewStyle
           inputMode="decimal"
           autoComplete="off"
           spellCheck={false}
-          disabled={disabled}
           aria-label={label}
           value={shown}
           onChange={(e) => setDraft(e.target.value)}
@@ -71,7 +71,7 @@ export function TypeMetric({ id, label, value, spec, unit, preview, previewStyle
           type="button"
           className="type-metric-btn"
           aria-label={t("settings.type.up", { label })}
-          disabled={disabled || value >= spec.max}
+          disabled={value >= spec.max}
           onClick={() => nudge(1)}
         >
           +
@@ -79,13 +79,14 @@ export function TypeMetric({ id, label, value, spec, unit, preview, previewStyle
         <button
           type="button"
           className="ghost sm"
-          disabled={disabled || value === spec.base}
+          disabled={follow ? follow.following : value === spec.base}
           onClick={() => {
             setDraft(null);
-            onCommit(spec.base);
+            if (follow) follow.onFollow();
+            else onCommit(spec.base);
           }}
         >
-          {t("settings.type.reset")}
+          {t(follow ? "settings.type.follow" : "settings.type.reset")}
         </button>
       </div>
       <p className="type-metric-preview" style={previewStyle}>

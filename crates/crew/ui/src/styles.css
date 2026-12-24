@@ -9181,6 +9181,16 @@ label.set-name { cursor: pointer; }
   color: var(--ink);
   white-space: pre-line;
 }
+/* A finger on the text settings: 44px targets, and the reset drops to its own
+   line rather than leaving the box. */
+@media (pointer: coarse), (hover: none) {
+  html.is-web .type-metric-ctl { flex: 0 1 auto; flex-wrap: wrap; }
+  html.is-web .type-metric-btn { width: 44px; height: 44px; }
+  html.is-web .type-metric .textin.type-metric-in { height: 44px; }
+  html.is-web .type-metric .ghost.sm { height: 44px; padding: 0 var(--space-12); }
+  html.is-web .type-metric .ghost.sm:disabled { opacity: 0.4; cursor: default; }
+}
+
 /* The answer wait: its length folds out under the switch while it is on. */
 .answer-hold-fold {
   display: grid; grid-template-rows: 0fr; opacity: 0;

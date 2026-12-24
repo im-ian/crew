@@ -141,23 +141,27 @@ describe("TypeMetric", () => {
     expect(onCommit).toHaveBeenCalledWith(1.5);
   });
 
-  it("does not move a read-only phone control", () => {
+  it("goes back to the PC setting instead of the default, only once changed here", () => {
     const onCommit = vi.fn();
-    mount(
+    const onFollow = vi.fn();
+    const at = (following: boolean) => (
       <TypeMetric
-        id="size"
-        label="글자 크기"
-        value={17}
-        spec={FONT_PX}
-        unit="px"
+        id="track"
+        label="자간"
+        value={0.04}
+        spec={TRACKING}
+        unit="em"
         preview="가나다"
         previewStyle={{}}
-        disabled
+        follow={{ following, onFollow }}
         onCommit={onCommit}
-      />,
+      />
     );
-    expect(field().disabled).toBe(true);
-    expect(button("글자 크기 키우기").disabled).toBe(true);
-    expect(button("기본으로").disabled).toBe(true);
+    mount(at(true));
+    expect(button("PC 설정 따르기").disabled).toBe(true);
+    act(() => root?.render(at(false)));
+    act(() => button("PC 설정 따르기").click());
+    expect(onFollow).toHaveBeenCalled();
+    expect(onCommit).not.toHaveBeenCalled();
   });
 });
