@@ -38,16 +38,27 @@ fn hidden(c: char) -> bool {
                 | '\u{2028}'..='\u{202e}'
                 | '\u{2060}'..='\u{206f}'
                 | '\u{feff}'
+                | '\u{115f}'
+                | '\u{1160}'
+                | '\u{3164}'
+                | '\u{ffa0}'
                 | '\u{fff9}'..='\u{fffb}'
                 | '\u{e0000}'..='\u{e007f}'
                 | '\u{e0100}'..='\u{e01ef}'
         )
 }
 
+/// `text` with every character that would not be seen written out, for what is
+/// stored already: a new value with one is refused.
+fn visible(text: &str) -> String {
+    text.chars().map(|c| if hidden(c) { format!("<U+{:04X}>", c as u32) } else { c.to_string() }).collect()
+}
+
 /// Text a bot or the user wrote, drawn as code so it cannot pass for the
 /// card's own words. A long one, or one with lines or backticks, is a block
 /// whose fence is longer than any run of backticks in it.
 fn quoted(text: &str) -> String {
+    let text = &visible(text);
     if !text.contains(['\n', '\r', '`']) && text.chars().count() <= 60 {
         return format!("`{text}`");
     }
@@ -90,6 +101,15 @@ fn face_bytes(src: &str, ko: bool) -> Result<(Vec<u8>, &'static str), String> {
     Ok((bytes, ext))
 }
 
+/// macOS shows the data volume a second time under `/System/Volumes/Data`, and
+/// canonicalize does not fold the two: `path` as it is named without it.
+fn unfirmed(path: &Path) -> PathBuf {
+    match path.strip_prefix("/System/Volumes/Data") {
+        Ok(rest) => Path::new("/").join(rest),
+        Err(_) => path.to_path_buf(),
+    }
+}
+
 /// A folder a bot may be moved to on a card, and where it really is.
 fn folder(cwd: &str, ko: bool) -> Result<(PathBuf, PathBuf), String> {
     let path = crate::paths::expand_tilde(cwd);
@@ -102,10 +122,13 @@ fn folder(cwd: &str, ko: bool) -> Result<(PathBuf, PathBuf), String> {
     let real = path.canon().ok().filter(|p| p.is_dir()).ok_or_else(|| {
         say(ko, "그런 폴더가 없어요. 이미 있는 폴더의 경로를 주세요.", "There is no such folder. Give one that exists.")
     })?;
-    let homes = crate::hidden_media::user_homes();
+    let homes: Vec<PathBuf> = crate::hidden_media::user_homes().iter().map(|h| unfirmed(h)).collect();
     let crew = crate::paths::home_dir();
-    let crew = crew.canon().unwrap_or(crew);
-    let secret = [&path, &real].iter().any(|p| crate::hidden_media::is_sensitive(p, &homes)) || real.starts_with(&crew);
+    let crew = unfirmed(&crew.canon().unwrap_or(crew));
+    let secret = [&path, &real]
+        .iter()
+        .map(|p| unfirmed(p))
+        .any(|p| crate::hidden_media::is_sensitive(&p, &homes) || p.starts_with(&crew));
     if secret {
         return Err(say(
             ko,
@@ -118,15 +141,28 @@ fn folder(cwd: &str, ko: bool) -> Result<(PathBuf, PathBuf), String> {
 
 /// Turns what the request names into what will run: the picture's bytes, so
 /// the file can change afterwards without changing what was allowed, and the
-/// folder's full path.
+/// folder itself, so a link turned afterwards leads nowhere new. A folder the
+/// bot is in already is taken out: the card does not show it, so nothing of it
+/// may be stored.
 pub(super) fn freeze(mut req: Request, ko: bool) -> Result<Request, String> {
-    if let Request::SetAgent { avatar, unset_avatar, cwd, .. } = &mut req {
+    if let Request::SetAgent { id, avatar, unset_avatar, cwd, unset_cwd, .. } = &mut req {
         if let Some(src) = avatar.as_deref().map(str::trim).filter(|s| !s.is_empty() && !*unset_avatar) {
             let (bytes, ext) = face_bytes(src, ko)?;
             *avatar = Some(crate::avatar::data_url(&bytes, ext));
         }
-        if let Some(path) = cwd.as_mut().filter(|c| !c.is_empty()) {
-            *path = crate::paths::expand_tilde(path).to_string_lossy().into_owned();
+        if let Some(asked) = cwd.clone().filter(|c| !c.is_empty() && !*unset_cwd) {
+            let path = crate::paths::expand_tilde(&asked);
+            let now = agent_config(id)
+                .and_then(|c| c.cwd)
+                .filter(|c| !c.is_empty())
+                .and_then(|c| crate::paths::expand_tilde(&c).canon().ok());
+            let text = |p: &Path| p.to_string_lossy().into_owned();
+            *cwd = match path.canon().ok() {
+                Some(real) if now.as_ref() == Some(&real) => None,
+                // A relative one stays as it is, to be refused.
+                Some(real) if path.is_absolute() => Some(text(&real)),
+                _ => Some(text(&path)),
+            };
         }
     }
     Ok(req)
@@ -266,6 +302,15 @@ pub(super) fn plan(me: &str, req: &Request, w: &World, ko: bool) -> Result<Plan,
         let key = name.to_lowercase();
         if roster_vec().iter().any(|a| &a.id != id && a.display_name().trim().to_lowercase() == key) {
             return Err(say::member_name_taken(name, ko));
+        }
+        // Its router takes the new name first: an AI change refused after that
+        // (the bot started working) would leave half of it done.
+        if switch.is_some() && crate::remote::is_rep(id) {
+            return Err(say(
+                ko,
+                "라우터 대표 봇은 이름과 AI를 한 번에 바꿀 수 없어요. 따로 바꾸세요.",
+                "A router representative's name and AI cannot change at once. Change them one at a time.",
+            ));
         }
         rows.push(row(if ko { "이름" } else { "Name" }, Some(cfg.display_name()), Some(name), none, ko));
     }
@@ -411,16 +456,16 @@ pub(super) fn plan(me: &str, req: &Request, w: &World, ko: bool) -> Result<Plan,
     }
 
     let group = |bot: &str| match w.group_of(bot).and_then(|g| w.groups.iter().find(|x| x.id == g)) {
-        Some(g) if ko => format!("그룹 `{}`", one_line(&g.name)),
-        Some(g) => format!("group `{}`", one_line(&g.name)),
+        Some(g) if ko => format!("그룹 `{}`", one_line(&visible(&g.name))),
+        Some(g) => format!("group `{}`", one_line(&visible(&g.name))),
         None => say(ko, "그룹 없음", "no group"),
     };
     let (asks, target) = if ko { ("요청", "대상") } else { ("Asks", "Bot") };
     let head = format!(
         "**{asks}** `{}` · {}\n**{target}** `{}` (`{id}`) · {}",
-        one_line(&bot_name(me)),
+        one_line(&visible(&bot_name(me))),
         group(me),
-        one_line(cfg.display_name()),
+        one_line(&visible(cfg.display_name())),
         group(id),
     );
     let about = format!("{head}\n\n{}\n\n{}", rows.join("\n\n"), notes.join("\n"));

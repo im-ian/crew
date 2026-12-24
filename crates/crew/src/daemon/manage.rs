@@ -531,11 +531,13 @@ const TEAM_NONE: [&str; 2] = ["아무도 만들지 않기", "None of them"];
 
 /// A letter of a script a member's name may use. Scripts whose letters look
 /// like Latin ones (Cyrillic, Greek, full-width forms) are left out, so a
-/// name cannot pass for Crew's own "None of them" option.
+/// name cannot pass for Crew's own "None of them" option. So are conjoining
+/// jamo, combining kana marks and the Hangul filler: a name spelled with them
+/// looks like another bot's and is not equal to it.
 fn name_letter(c: char) -> bool {
     c.is_ascii_alphanumeric()
-        || matches!(c, '\u{AC00}'..='\u{D7A3}' | '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}')
-        || matches!(c, '\u{3040}'..='\u{30FF}' | '\u{4E00}'..='\u{9FFF}')
+        || matches!(c, '\u{AC00}'..='\u{D7A3}' | '\u{3131}'..='\u{3163}' | '\u{3165}'..='\u{318E}')
+        || matches!(c, '\u{3041}'..='\u{3096}' | '\u{309B}'..='\u{30FF}' | '\u{4E00}'..='\u{9FFF}')
 }
 
 /// A name Crew can show as a card's answer and make an id from, and that
@@ -3298,6 +3300,15 @@ mod tests {
                 (with!(&mate, cli = Some("antigravity".into()), effort = Some(Effort::Ultra)), "받지 않는 노력"),
                 (with!(&mate, name = Some(lead.to_uppercase())), "이미 있어요"),
                 (with!(&mate, name = Some("a`b".into())), "이름은"),
+                // Another bot's name, with what is not seen added to it.
+                (with!(&mate, name = Some(format!("{lead}\u{3164}"))), "이름은"),
+                (with!(&mate, name = Some(format!("{lead}\u{115f}"))), "이름은"),
+                (with!(&mate, name = Some(format!("{lead}\u{1160}"))), "이름은"),
+                (with!(&mate, name = Some(format!("{lead}\u{ffa0}"))), "이름은"),
+                // Spelled out in jamo, and a kana with its mark apart.
+                (with!(&mate, name = Some("\u{1109}\u{1165}\u{11af}".into())), "이름은"),
+                (with!(&mate, name = Some("\u{304b}\u{3099}".into())), "이름은"),
+                (with!(&mate, title = Some("a\u{3164}b".into())), "보이지 않는"),
                 (with!(&mate, role = Some("a\u{e0041}b".into())), "보이지 않는"),
                 (with!(&mate, role = Some("a".repeat(8001))), "8000자"),
                 (with!(&mate, color = Some("red".into())), "16진수"),
@@ -3312,10 +3323,120 @@ mod tests {
                 let said = deny_of(gate(&lead, req));
                 assert!(said.contains(why), "{why}: {said}");
             }
+            // The data volume's other name for the Crew home.
+            #[cfg(target_os = "macos")]
+            {
+                let inside = paths::home_dir().join("inside");
+                std::fs::create_dir_all(&inside).unwrap();
+                let again = format!("/System/Volumes/Data{}", path(&inside.canonicalize().unwrap()));
+                assert!(std::path::Path::new(&again).is_dir(), "{again}");
+                assert!(deny_of(gate(&lead, with!(&mate, cwd = Some(again)))).contains("자격 증명"));
+            }
             assert!(open_card(&lead).is_none());
             for id in [&lead, &mate, &own] {
                 remove_agent(id).unwrap();
             }
+        });
+    }
+
+    /// The folder a yes stores is the one the card showed: none at all for
+    /// the folder the bot is in already, and the real one for a link.
+    #[cfg(unix)]
+    #[test]
+    fn a_settings_card_stores_only_the_folder_it_shows() {
+        paths::testing::with_home("mg-settings-folder", || {
+            let (lead, mate) = (test_id("lead"), test_id("mate"));
+            fake_bot(&lead, "");
+            fake_bot(&mate, "");
+            crate::groups::save(&[group("alpha", &[&lead], Some(&lead))]).unwrap();
+            let dir = Scratch::new();
+            let text = |p: &std::path::Path| p.to_string_lossy().into_owned();
+            let at = |name: &str| dir.path().join(name);
+            let link = |to: &std::path::Path, name: &str| {
+                std::os::unix::fs::symlink(to, at(name)).unwrap();
+                text(&at(name))
+            };
+            std::fs::create_dir(at("now")).unwrap();
+            std::fs::create_dir(at("next")).unwrap();
+            let here = text(&std::env::current_dir().unwrap());
+            let yes = |req: Request| {
+                let Gate::Ask(req) = gate(&lead, req) else { panic!("not asked") };
+                let (_, rx) = ask(&lead, req, None).unwrap();
+                (open_card(&lead).unwrap(), rx)
+            };
+            let cwd_of = |id: &str| cfg_of(id).cwd.unwrap();
+            let start_in = |folder: String| {
+                let mut cfg = cfg_of(&mate);
+                cfg.cwd = Some(folder);
+                persist_config(&cfg).unwrap();
+            };
+
+            // A link to the folder it is in, and a relative path to it.
+            let same = [(text(&at("now")), link(&at("now"), "to-now")), (here.clone(), ".".into())];
+            for (n, (now, asked)) in same.into_iter().enumerate() {
+                start_in(now.clone());
+                let (row, mut rx) = yes(with!(&mate, cwd = Some(asked), title = Some(format!("직함 {n}"))));
+                let about = row.choice.clone().unwrap().about.unwrap();
+                assert!(!about.contains("작업 폴더"), "{about}");
+                pick(&lead, &row.id, "A");
+                assert!(matches!(outcome(&mut rx).events.first(), Some(Event::Ok)));
+                assert_eq!(cwd_of(&mate), now);
+                assert_eq!(cfg_of(&mate).title, Some(format!("직함 {n}")));
+            }
+
+            // A link elsewhere: the folder it led to then, however it is
+            // turned afterwards.
+            start_in(text(&at("now")));
+            let turned = link(&at("next"), "to-next");
+            let (row, mut rx) = yes(with!(&mate, cwd = Some(turned.clone())));
+            let about = row.choice.clone().unwrap().about.unwrap();
+            assert!(about.contains(&text(&at("next"))) && !about.contains("to-next"), "{about}");
+            std::fs::remove_file(&turned).unwrap();
+            link(&paths::home_dir(), "to-next");
+            pick(&lead, &row.id, "A");
+            assert!(matches!(outcome(&mut rx).events.first(), Some(Event::Ok)));
+            assert_eq!(cwd_of(&mate), text(&at("next")));
+
+            // The folder itself swapped for a link while the card waits.
+            std::fs::create_dir(at("third")).unwrap();
+            let (row, mut rx) = yes(with!(&mate, cwd = Some(text(&at("third")))));
+            std::fs::rename(at("third"), at("moved")).unwrap();
+            link(&at("moved"), "third");
+            pick(&lead, &row.id, "A");
+            assert!(failed_with(&outcome(&mut rx)).contains("달라져서"));
+            assert_eq!(cwd_of(&mate), text(&at("next")));
+
+            // What is stored already is written out where it cannot be seen.
+            let mut cfg = cfg_of(&mate);
+            cfg.description = Some("앞\u{3164}뒤".into());
+            persist_config(&cfg).unwrap();
+            let (row, mut rx) = yes(with!(&mate, description = Some("새 설명".into())));
+            let about = row.choice.clone().unwrap().about.unwrap();
+            assert!(about.contains("앞<U+3164>뒤"), "{about}");
+            close_stopped_cards(&lead);
+            outcome(&mut rx);
+            remove_agent(&lead).unwrap();
+            remove_agent(&mate).unwrap();
+        });
+    }
+
+    /// A representative is renamed at its router before the rest is stored,
+    /// so its name and AI go one at a time.
+    #[test]
+    fn a_reps_name_and_ai_are_not_moved_together() {
+        paths::testing::with_home("mg-settings-rep", || {
+            let (lead, mate, alias) = (test_id("lead"), test_id("mate"), test_id("router"));
+            fake_bot(&lead, "");
+            fake_bot(&mate, "");
+            crate::groups::save(&[group("alpha", &[&lead], Some(&lead))]).unwrap();
+            let _sent = crate::remote::test_rep(&alias, &mate);
+            let both = with!(&mate, cli = Some("codex".into()), name = Some("새 대표".into()));
+            assert!(deny_of(gate(&lead, both)).contains("따로"));
+            assert!(matches!(gate(&lead, with!(&mate, cli = Some("codex".into()))), Gate::Ask(_)));
+            assert!(matches!(gate(&lead, with!(&mate, name = Some("새 대표".into()))), Gate::Ask(_)));
+            crate::remote::drop_test_link(&alias);
+            remove_agent(&lead).unwrap();
+            remove_agent(&mate).unwrap();
         });
     }
 
