@@ -2148,11 +2148,15 @@ fn multipart_file<'a>(ctype: &str, body: &'a [u8]) -> Option<(String, &'a [u8])>
 
 /// Like the window's `save_upload`, from raw bytes.
 pub fn save_bytes(name: &str, bytes: &[u8]) -> anyhow::Result<String> {
+    save_bytes_as(&crate::paths::safe_agent_id(name), bytes)
+}
+
+/// `save_bytes` under a file name Crew made itself, kept as it is.
+pub(crate) fn save_bytes_as(name: &str, bytes: &[u8]) -> anyhow::Result<String> {
     let dir = crate::paths::home_dir().join("uploads");
     fs::create_dir_all(&dir)?;
     let stamp = crate::paths::utc_timestamp();
-    let safe = crate::paths::safe_agent_id(name);
-    let path = crate::paths::write_new_file(&dir, &stamp, &safe, bytes)?;
+    let path = crate::paths::write_new_file(&dir, &stamp, name, bytes)?;
     Ok(path.to_string_lossy().into_owned())
 }
 

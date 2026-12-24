@@ -457,6 +457,10 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let data: String = arg(&args, "data")?;
             ok(crate::desktop::save_upload(name, data)?)
         }
+        "save_paste" => {
+            let text: String = arg(&args, "text")?;
+            ok(crate::desktop::save_paste(text)?)
+        }
         "save_to_downloads" => {
             let path: Option<String> = arg(&args, "path")?;
             let name: String = arg(&args, "name")?;
@@ -792,6 +796,7 @@ pub const NAMES: &[&str] = &[
     "save_skill",
     "remove_skill",
     "save_upload",
+    "save_paste",
     "save_to_downloads",
     "peek_pending_focus",
     "take_pending_focus",

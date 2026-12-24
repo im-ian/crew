@@ -7864,6 +7864,8 @@ fn authorize(caller: &crate::caller::Caller, req: Request) -> Result<Request, St
             | Request::ChatRetentionPreview { .. }
             | Request::SetChatRetention { .. }
             | Request::HoldSend { .. }
+            // An answer says whether a guess is a secret: not for a bot.
+            | Request::SecretCheck { .. }
             | Request::CancelHeld { .. }
             | Request::Input { .. }
             | Request::Resize { .. }
@@ -8353,6 +8355,12 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
                 }],
             }
         }
+        Request::SecretCheck { text } => match crate::secrets::found_in(&text) {
+            None => vec![Event::Ok],
+            Some(name) => vec![Event::Error {
+                message: format!("{}{name}", crate::protocol::SECRET_IN_TEXT),
+            }],
+        },
         Request::HoldSend { text, .. } if crate::secrets::found_in(&text).is_some() => {
             let name = crate::secrets::found_in(&text).unwrap_or_default();
             vec![Event::Error {
@@ -11495,6 +11503,7 @@ mod daemon_tests {
             assert!(authorize(caller, Request::RemoteSet { alias: "x".into(), trusted: Some(vec![]), blocked: None }).is_err());
             assert!(authorize(caller, Request::LoginScreen { agent: "bot-b".into() }).is_err());
             assert!(authorize(caller, Request::Input { agent: "bot-b".into(), data: "y".into() }).is_err());
+            assert!(authorize(caller, Request::SecretCheck { text: "guess".into() }).is_err());
             assert!(matches!(authorize(caller, Request::List), Ok(Request::List)));
         }
         assert!(authorize(&Caller::App, put()).is_ok());
@@ -15940,6 +15949,12 @@ fi"#,
                 &shutdown,
             );
             assert!(matches!(&refused[..], [Event::Error { message }] if message.contains(&name) && !message.contains(value)));
+
+            // So is a long paste holding it, before it is written to a file.
+            let long = format!("{}\n{value}\n", "a line of a log\n".repeat(40));
+            let refused = dispatch(Request::SecretCheck { text: long }, &shutdown);
+            assert!(matches!(&refused[..], [Event::Error { message }] if *message == format!("{}{name}", crate::protocol::SECRET_IN_TEXT)));
+            assert!(matches!(&dispatch(Request::SecretCheck { text: "a line of a log\n".repeat(40) }, &shutdown)[..], [Event::Ok]));
 
             // A teammate's tell holding it reaches the bot masked.
             dispatch(
