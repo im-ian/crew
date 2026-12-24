@@ -75,7 +75,7 @@ fn loose_enabled() -> bool {
 
 /// A group's on or off wins. A group not yet copied follows the old file
 /// (missing counts as off). A bot in no group follows `loose_enabled`.
-fn enabled_for(agent_id: &str) -> bool {
+pub(crate) fn enabled_for(agent_id: &str) -> bool {
     match crate::groups::folder_of(agent_id).map(|group| group.worktree) {
         Some(crate::groups::WorktreeChoice::On) => true,
         Some(crate::groups::WorktreeChoice::Off) => false,

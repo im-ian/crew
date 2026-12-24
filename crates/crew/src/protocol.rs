@@ -425,6 +425,9 @@ pub enum Request {
     },
     SetAgent {
         id: String,
+        /// Move it to another CLI Crew knows. Never a command of its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cli: Option<String>,
         #[serde(default)]
         model: Option<String>,
         #[serde(default)]
@@ -2931,6 +2934,7 @@ mod tests {
     fn set_agent_avatar_roundtrip() {
         let req = Request::SetAgent {
             id: "grok".into(),
+            cli: None,
             model: None,
             effort: None,
             unset_model: false,

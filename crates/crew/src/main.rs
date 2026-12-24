@@ -550,6 +550,10 @@ enum AgentCmd {
         id: Option<String>,
         #[arg(long)]
         name: Option<String>,
+        /// Move it to another AI: claude, codex, grok, antigravity or opencode.
+        /// From a bot this is for another bot only, and the user allows it on a card.
+        #[arg(long)]
+        cli: Option<String>,
         #[arg(long)]
         model: Option<String>,
         /// Reasoning effort, by the name the AI's CLI takes: claude low, medium, high,
@@ -1256,6 +1260,7 @@ fn run() -> anyhow::Result<()> {
         Some(Cmd::Agent(AgentCmd::Set {
             id,
             name,
+            cli,
             model,
             effort,
             unset_model,
@@ -1274,6 +1279,7 @@ fn run() -> anyhow::Result<()> {
             unset_cwd,
         })) => {
             if name.is_none()
+                && cli.is_none()
                 && model.is_none()
                 && effort.is_none()
                 && title.is_none()
@@ -1292,13 +1298,14 @@ fn run() -> anyhow::Result<()> {
                 && !unset_cwd
             {
                 anyhow::bail!(
-                    "nothing to set; pass --name, --model, --effort, --title, --description, --role, --avatar, --shape, --color, --cwd, or an --unset-* flag"
+                    "nothing to set; pass --name, --cli, --model, --effort, --title, --description, --role, --avatar, --shape, --color, --cwd, or an --unset-* flag"
                 );
             }
             let id = require_agent_id(id, "agent set")?;
             if paths::is_socket_live() {
                 match client::rpc(Request::SetAgent {
                     id,
+                    cli,
                     model,
                     effort,
                     unset_model,
@@ -1324,6 +1331,10 @@ fn run() -> anyhow::Result<()> {
                 // A bot's own profile is its own to change; another's is the
                 // daemon's to check.
                 bot_needs_crew(session_agent_id().is_some_and(|me| me != id), "change another bot")?;
+                // The old session and the chat's summary are the daemon's.
+                if cli.is_some() {
+                    anyhow::bail!("Crew has to be running to change a bot's AI");
+                }
                 let mut cfg = Config::load()?;
                 let agent = cfg
                     .agents

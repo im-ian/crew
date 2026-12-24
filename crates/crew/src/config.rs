@@ -1959,7 +1959,7 @@ pub(crate) fn bots_guidance(
     let cleanup = crate::perms::cleanup_of(book, &agent.id);
     let kept = if cleanup.archive_on_remove { "keeps its chat" } else { "does not keep its chat" };
     Some(format!(
-        "When work piles up and the teammates who could do it are all busy (`crew agent list --json`: `status`, `waiting`), you may make a sub bot for one job with `crew agent add --sub --name \"<job>\" --task \"<one line>\"` (your AI unless `--cli`). Crew asks the user on a card each time; at most {} at a time. It remembers nothing: in your first `crew tell`, give the goal, the files and what done looks like. It goes when done: `crew agent remove <id>`, or by itself after {} idle minutes, and it {kept}. A team member stays: at any time, suggest ones the group lacks with `crew team propose --member \"name|role|cli\"` ({} in the group at most); Crew makes only those the user picks on its card, and that answer is the approval. If the user says no or a command is refused, carry on with the teammates you have; do not try another way (`crew agent clone`, `crew group add`, a terminal).",
+        "When work piles up and the teammates who could do it are all busy (`crew agent list --json`: `status`, `waiting`), you may make a sub bot for one job with `crew agent add --sub --name \"<job>\" --task \"<one line>\"` (your AI unless `--cli`). Crew asks the user on a card each time; at most {} at a time. It remembers nothing: in your first `crew tell`, give the goal, the files and what done looks like. It goes when done: `crew agent remove <id>`, or by itself after {} idle minutes, and it {kept}. A team member stays: at any time, suggest ones the group lacks with `crew team propose --member \"name|role|cli\"` ({} in the group at most); Crew makes only those the user picks on its card, and that answer is the approval. If the user says no or a command is refused, carry on with the teammates you have; do not try another way (`crew agent clone`, `crew group add`, a terminal). You may also change any bot's settings, in any group: `crew agent set <id>` (model, effort, name, title, description, role, look, `--cwd`, `--cli`). Except for your sub bots, the user allows each on a card. Do it only when asked or clearly needed; if refused, do not get there another way.",
         crate::perms::MAX_SUBS_PER_BOT,
         cleanup.idle_min,
         crate::perms::MAX_TEAM_PER_GROUP
@@ -4684,16 +4684,16 @@ mod tests {
         let led = say(&lead, &book, Some(&group)).unwrap();
         assert_eq!(
             led,
-            "When work piles up and the teammates who could do it are all busy (`crew agent list --json`: `status`, `waiting`), you may make a sub bot for one job with `crew agent add --sub --name \"<job>\" --task \"<one line>\"` (your AI unless `--cli`). Crew asks the user on a card each time; at most 3 at a time. It remembers nothing: in your first `crew tell`, give the goal, the files and what done looks like. It goes when done: `crew agent remove <id>`, or by itself after 30 idle minutes, and it keeps its chat. A team member stays: at any time, suggest ones the group lacks with `crew team propose --member \"name|role|cli\"` (6 in the group at most); Crew makes only those the user picks on its card, and that answer is the approval. If the user says no or a command is refused, carry on with the teammates you have; do not try another way (`crew agent clone`, `crew group add`, a terminal)."
+            "When work piles up and the teammates who could do it are all busy (`crew agent list --json`: `status`, `waiting`), you may make a sub bot for one job with `crew agent add --sub --name \"<job>\" --task \"<one line>\"` (your AI unless `--cli`). Crew asks the user on a card each time; at most 3 at a time. It remembers nothing: in your first `crew tell`, give the goal, the files and what done looks like. It goes when done: `crew agent remove <id>`, or by itself after 30 idle minutes, and it keeps its chat. A team member stays: at any time, suggest ones the group lacks with `crew team propose --member \"name|role|cli\"` (6 in the group at most); Crew makes only those the user picks on its card, and that answer is the approval. If the user says no or a command is refused, carry on with the teammates you have; do not try another way (`crew agent clone`, `crew group add`, a terminal). You may also change any bot's settings, in any group: `crew agent set <id>` (model, effort, name, title, description, role, look, `--cwd`, `--cli`). Except for your sub bots, the user allows each on a card. Do it only when asked or clearly needed; if refused, do not get there another way."
         );
-        assert!(led.len() < 900, "short: {}", led.len());
+        assert!(led.len() < 1200, "short: {}", led.len());
         // A sub bot against a team member, one sentence each, and the bound.
         assert!(led.contains("A team member stays: at any time"), "{led}");
         assert!(led.contains("that answer is the approval"), "{led}");
         let mut slowest = book.clone();
         slowest.insert("bot-lead".into(), Entry { cleanup: Some(Cleanup { archive_on_remove: false, idle_min: 120, ..Cleanup::default() }), ..Entry::default() });
         let longest = say(&lead, &slowest, Some(&group)).unwrap();
-        assert!(longest.len() < 900, "short: {}", longest.len());
+        assert!(longest.len() < 1200, "short: {}", longest.len());
         // The rest and the keeping the user set for it.
         let mut slow = book.clone();
         slow.insert("bot-lead".into(), Entry { cleanup: Some(Cleanup { archive_on_remove: false, idle_min: 60, ..Cleanup::default() }), ..Entry::default() });
