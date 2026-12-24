@@ -275,6 +275,53 @@ describe("SelectToolbar", () => {
     expect(document.activeElement).toBe(buttons[1]);
   });
 
+  it("stays over the words when the slot box is empty", async () => {
+    // An unsplit slot is display:contents, so its box is 0×0. happy-dom
+    // reports every box as 0, so the slot and the thread are set by hand.
+    const { first } = chat();
+    const section = document.querySelector("section[data-slot]") as HTMLElement;
+    const thread = document.querySelector(".thread") as HTMLElement;
+    const slot = { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0, toJSON() {} } as DOMRect;
+    const pane = { left: 240, top: 88, right: 900, bottom: 640, width: 660, height: 552, x: 240, y: 88, toJSON() {} } as DOMRect;
+    const words = { left: 400, top: 200, right: 520, bottom: 220, width: 120, height: 20, x: 400, y: 200, toJSON() {} } as DOMRect;
+    vi.spyOn(section, "getBoundingClientRect").mockReturnValue(slot);
+    vi.spyOn(thread, "getBoundingClientRect").mockReturnValue(pane);
+    vi.spyOn(Range.prototype, "getClientRects").mockReturnValue([words] as unknown as DOMRectList);
+    vi.spyOn(Range.prototype, "getBoundingClientRect").mockReturnValue(words);
+    const widthDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth");
+    const heightDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+    Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
+      configurable: true,
+      get() {
+        return (this as HTMLElement).classList.contains("select-toolbar") ? 180 : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+      configurable: true,
+      get() {
+        return (this as HTMLElement).classList.contains("select-toolbar") ? 36 : 0;
+      },
+    });
+    try {
+      await render();
+      await selectAll(first);
+      await drag(first);
+      const bar = document.querySelector(".select-toolbar") as HTMLElement;
+      const left = parseFloat(bar.style.left);
+      const width = bar.offsetWidth;
+      // Centered on the selection, and inside the thread. A 0×0 slot clamps left to 8.
+      expect(left).toBe((words.left + words.right) / 2 - width / 2);
+      expect(left).toBeGreaterThanOrEqual(pane.left + 8);
+      expect(left + width).toBeLessThanOrEqual(pane.right - 8);
+      expect(parseFloat(bar.style.top)).toBe(words.top - 8 - bar.offsetHeight);
+      expect(bar.style.maxWidth).toBe(`${pane.width - 16}px`);
+    } finally {
+      if (widthDesc) Object.defineProperty(HTMLElement.prototype, "offsetWidth", widthDesc);
+      if (heightDesc) Object.defineProperty(HTMLElement.prototype, "offsetHeight", heightDesc);
+      vi.restoreAllMocks();
+    }
+  });
+
   it("does not redraw the thread while the selection is still moving", async () => {
     let paints = 0;
     function Host({ composerRef }: { composerRef: { current: ComposerHandle | null } }) {

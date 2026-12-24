@@ -1,8 +1,8 @@
 /**
  * @vitest-environment happy-dom
  */
-import { describe, expect, it } from "vitest";
-import { placeBar, placePhone, readSelection } from "./selectQuote";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { paneBox, placeBar, placePhone, readSelection, type Box } from "./selectQuote";
 
 function mount(html: string) {
   document.body.innerHTML = html;
@@ -143,6 +143,71 @@ describe("readSelection", () => {
     const peek = textOf(".peek-thread .bubble");
     expect(readSelection(select(peek, 0, peek, peek.data.length))?.reply).toBeNull();
     expect(readSelection(select(peek, 0, peek, peek.data.length))?.text).toBe("엿보기");
+  });
+});
+
+function asRect(box: Box): DOMRect {
+  return {
+    ...box,
+    x: box.left,
+    y: box.top,
+    width: box.right - box.left,
+    height: box.bottom - box.top,
+    toJSON() {},
+  } as DOMRect;
+}
+
+function setBox(el: Element, box: Box) {
+  vi.spyOn(el, "getBoundingClientRect").mockReturnValue(asRect(box));
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("paneBox", () => {
+  const threadBox: Box = { left: 240, top: 88, right: 900, bottom: 640 };
+  const none: Box = { left: 0, top: 0, right: 0, bottom: 0 };
+
+  it("uses the thread when the slot has no box", () => {
+    mount(`<section data-slot="0"><header></header><div class="thread-wrap"><div class="thread"><div class="bubble">글</div></div></div></section>`);
+    const slot = document.querySelector("section") as HTMLElement;
+    const thread = document.querySelector(".thread") as HTMLElement;
+    const head = document.querySelector("header") as HTMLElement;
+    setBox(slot, none);
+    setBox(thread, threadBox);
+    setBox(head, { left: 240, top: 40, right: 900, bottom: 80 });
+    expect(paneBox(document.querySelector(".bubble"))).toEqual(threadBox);
+  });
+
+  it("keeps a split slot that has a box", () => {
+    mount(`<section data-slot="0"><header></header><div class="thread-wrap"><div class="thread"><div class="bubble">글</div></div></div></section>`);
+    const slotBox: Box = { left: 100, top: 40, right: 500, bottom: 600 };
+    setBox(document.querySelector("section") as HTMLElement, slotBox);
+    setBox(document.querySelector(".thread") as HTMLElement, { left: 100, top: 100, right: 500, bottom: 600 });
+    expect(paneBox(document.querySelector(".bubble"))).toEqual(slotBox);
+  });
+
+  it("skips a contents slot even when the engine reports a box", () => {
+    mount(`<section data-slot="0"><div class="thread-wrap"><div class="thread"><div class="bubble">글</div></div></div></section>`);
+    const slot = document.querySelector("section") as HTMLElement;
+    setBox(slot, { left: 0, top: 0, right: 1200, bottom: 800 });
+    setBox(document.querySelector(".thread") as HTMLElement, threadBox);
+    vi.spyOn(window, "getComputedStyle").mockImplementation((el) => {
+      return { display: el === slot ? "contents" : "block" } as CSSStyleDeclaration;
+    });
+    expect(paneBox(document.querySelector(".bubble"))).toEqual(threadBox);
+  });
+
+  it("uses the nearest ancestor with a box, and stays under the header", () => {
+    mount(`<main><section data-slot="0"><header></header><div class="thread-wrap"><div class="thread"><div class="bubble">글</div></div></div></section></main>`);
+    const main = document.querySelector("main") as HTMLElement;
+    setBox(document.querySelector("section") as HTMLElement, none);
+    setBox(document.querySelector(".thread-wrap") as HTMLElement, none);
+    setBox(document.querySelector(".thread") as HTMLElement, none);
+    setBox(main, { left: 200, top: 0, right: 1000, bottom: 700 });
+    setBox(document.querySelector("header") as HTMLElement, { left: 200, top: 28, right: 1000, bottom: 72 });
+    expect(paneBox(document.querySelector(".bubble"))).toEqual({ left: 200, top: 72, right: 1000, bottom: 700 });
   });
 });
 
