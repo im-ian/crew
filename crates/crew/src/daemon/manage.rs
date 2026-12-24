@@ -290,8 +290,18 @@ fn tidy(me: &str, mut req: Request, w: &World, ko: bool) -> Result<Request, Stri
         *s = s.trim().to_string();
     }
     match &mut req {
-        Request::AddAgent { id, .. } => {
+        Request::AddAgent { id, name, model, role, description, avatar_color, .. } => {
             trim(id);
+            trim(name);
+            *model = model.take().map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
+            for text in [role, description] {
+                *text = text.take().filter(|t| !t.trim().is_empty());
+            }
+            // As it is stored; a wrong one stays, to be refused.
+            *avatar_color = avatar_color
+                .take()
+                .filter(|c| !c.trim().is_empty())
+                .map(|c| parse_hex_color(&c).unwrap_or(c));
             settle_add(&mut req, Some(me), &w.groups, ko)?;
         }
         Request::GroupMember { bot, group } => {
@@ -309,7 +319,11 @@ fn tidy(me: &str, mut req: Request, w: &World, ko: bool) -> Result<Request, Stri
                 trim(cwd);
             }
         }
-        Request::CloneAgent { id, .. } | Request::RemoveAgent { id } => trim(id),
+        Request::CloneAgent { id, name, .. } => {
+            trim(id);
+            *name = name.take().map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
+        }
+        Request::RemoveAgent { id } => trim(id),
         Request::Reset { agent, .. } => trim(agent),
         Request::GroupSetLead { group, lead, .. } => {
             *group = find_group(group, Some(me), &w.groups, ko)?;
@@ -334,9 +348,9 @@ fn tidy(me: &str, mut req: Request, w: &World, ko: bool) -> Result<Request, Stri
 fn judge(me: &str, req: &Request, w: &World, ko: bool) -> Result<Option<Decision>, String> {
     let actor = w.actor(me);
     match req {
-        Request::AddAgent { id, name, cmd, cwd, model, effort, headless, group, .. } => {
+        Request::AddAgent { id, name, cmd, cwd, model, effort, headless, group, role, description, avatar_color, task, .. } => {
             // The card the user answers must show the whole name.
-            if name.chars().any(settings::unseen_in_name) {
+            if name.chars().any(|c| c.is_control() || settings::unseen_in_name(c)) {
                 return Err(say::unseen_name(ko));
             }
             let group = group.as_deref();
@@ -357,6 +371,19 @@ fn judge(me: &str, req: &Request, w: &World, ko: bool) -> Result<Option<Decision
             let Some(cli) = cli else {
                 return Err(say::custom_cmd(ko));
             };
+            // What is stored has to be readable on the card.
+            let (job, desc, part) = if ko { ("일", "설명", "역할") } else { ("Job", "Description", "Role") };
+            for (label, text) in [(job, task), (desc, description), (part, role)] {
+                if let Some(text) = text {
+                    settings::text_ok(label, text, ko)?;
+                }
+            }
+            if let Some(cwd) = cwd {
+                settings::path_ok(cwd, ko)?;
+            }
+            if let Some(color) = avatar_color {
+                settings::color(color, ko)?;
+            }
             let mut caps = caps_for(me, Some(cli), w);
             // The group it goes in has its folder too, reach given.
             if let Some(path) = group_path(w, group) {
@@ -368,8 +395,8 @@ fn judge(me: &str, req: &Request, w: &World, ko: bool) -> Result<Option<Decision
             room(me, group, w, ko)?;
             Ok(Some(decided))
         }
-        Request::CloneAgent { id, name, .. } => {
-            if name.iter().flat_map(|n| n.chars()).any(settings::unseen_in_name) {
+        Request::CloneAgent { id, name, parts } => {
+            if name.iter().flat_map(|n| n.chars()).any(|c| c.is_control() || settings::unseen_in_name(c)) {
                 return Err(say::unseen_name(ko));
             }
             let decided = perms::decide(&actor, Action::Create, &new_bot(name.as_deref().unwrap_or(id), actor.group), ko);
@@ -381,6 +408,11 @@ fn judge(me: &str, req: &Request, w: &World, ko: bool) -> Result<Option<Decision
             }
             if agent_config(me).and_then(|c| AgentCli::from_cmd(&c.cmd)).is_none() {
                 return Err(say::clone_custom(ko));
+            }
+            // With no name given, the copy's comes from the bot's own.
+            let (_, copy) = clone_config(me, name.as_deref(), *parts, true).map_err(|e| e.to_string())?;
+            if copy.name.chars().any(|c| c.is_control() || settings::hidden(c)) {
+                return Err(say::unseen_name(ko));
             }
             room(me, actor.group, w, ko)?;
             Ok(Some(decided))
@@ -795,7 +827,8 @@ struct Asked {
     /// The request as sent: the same one twice is one card.
     key: String,
     req: Request,
-    /// For a settings change, what the card said: see `settings::Plan`.
+    /// For a settings change, a new bot or a copy, what the card said: see
+    /// `settings::Plan` and `made_stamp`.
     stamp: Option<String>,
     waiter: Option<oneshot::Sender<Outcome>>,
 }
@@ -940,29 +973,7 @@ pub(super) fn card_words(me: &str, req: &Request, ko: bool) -> (String, String, 
         (Action::Settings, false) => format!("Change a bot's settings · {who} asks"),
         (Action::Delete, false) => format!("Remove a bot · {who} asks"),
     };
-    let ai = |cmd: &[String], model: Option<&str>, effort: Option<Effort>| {
-        let cli = AgentCli::from_cmd(cmd).map(|c| c.default_cmd()[0].clone()).unwrap_or_else(|| "?".into());
-        let model = model.unwrap_or(if ko { "기본 모델" } else { "default model" });
-        let effort = effort.map(|e| e.as_str()).unwrap_or(if ko { "기본" } else { "default" });
-        format!("{cli} · {model} · {effort}")
-    };
-    let none = if ko { "없음" } else { "none" };
     let about = match (req, ko) {
-        (Request::AddAgent { cmd, cwd, model, effort, group, task, .. }, true) => format!(
-            "AI: {}\n폴더: `{}`\n그룹: {}\n할 일: {}\n봇이 만든 봇은 {}의 서브 봇이 돼요. 서브 봇은 사용자의 AI 사용량을 써요.",
-            ai(cmd, model.as_deref(), *effort),
-            cwd.as_deref().unwrap_or("-"),
-            group.as_deref().map(group_name).unwrap_or_else(|| none.into()),
-            task.as_deref().unwrap_or("-"),
-            who
-        ),
-        (Request::AddAgent { cmd, cwd, model, effort, group, task, .. }, false) => format!(
-            "AI: {}\nFolder: `{}`\nGroup: {}\nJob: {}\nA bot a bot makes is its sub bot. A sub bot uses the user's AI plan.",
-            ai(cmd, model.as_deref(), *effort),
-            cwd.as_deref().unwrap_or("-"),
-            group.as_deref().map(group_name).unwrap_or_else(|| none.into()),
-            task.as_deref().unwrap_or("-")
-        ),
         (Request::GroupMember { group, .. }, true) => {
             let folder = group.as_deref().and_then(folder_of_group).map(|p| format!("\n봇의 폴더가 `{p}`로 바뀌어요.")).unwrap_or_default();
             format!("봇은 한 그룹에만 있어서 원래 그룹에서는 빠져요. 그 그룹의 대표 봇이었다면 대표에서도 내려와요.{folder}")
@@ -971,12 +982,7 @@ pub(super) fn card_words(me: &str, req: &Request, ko: bool) -> (String, String, 
             let folder = group.as_deref().and_then(folder_of_group).map(|p| format!("\nIts folder becomes `{p}`.")).unwrap_or_default();
             format!("A bot is in one group only, so it leaves the one it was in, and stops leading it if it did.{folder}")
         }
-        (Request::CloneAgent { .. }, true) => {
-            format!("{who}와 같은 AI·설정으로 새 봇을 만들어요. 루틴은 가져가지 않아요. 서브 봇은 사용자의 AI 사용량을 써요.")
-        }
-        (Request::CloneAgent { .. }, false) => {
-            format!("A new bot with {who}'s AI and settings, without its routines. A sub bot uses the user's AI plan.")
-        }
+        (Request::CloneAgent { name, parts, .. }, ko) => clone_words(me, name.as_deref(), *parts, ko),
         (Request::RemoveAgent { id }, ko) => remove_words(id, ko),
         (Request::Reset { .. }, true) => "지금 대화는 보관하고 새 대화로 시작해요.".into(),
         (Request::Reset { .. }, false) => "Its chat is put away, and it starts a new one.".into(),
@@ -1037,32 +1043,161 @@ fn short_folder(path: &str) -> String {
     }
 }
 
-pub(super) fn make_card(me: &str, req: &Request, ko: bool) -> Option<MakeCard> {
-    let Request::AddAgent { id, name, cmd, cwd, model, effort, group, task, .. } = req else {
+/// The AI of a new bot as a card says it.
+fn ai_words(cli: &str, model: Option<&str>, effort: Option<Effort>, ko: bool) -> String {
+    let model = model.map_or_else(|| if ko { "기본 모델" } else { "default model" }.to_string(), settings::inline);
+    let effort = effort.map(|e| format!(" · {}", e.as_str())).unwrap_or_default();
+    format!("{cli} · {model}{effort}")
+}
+
+/// The words and face a new bot is to be given, each in full, under `intro`.
+fn look_rows(
+    intro: String,
+    description: Option<&str>,
+    role: Option<&str>,
+    shape: Option<AvatarShape>,
+    color: Option<&str>,
+    more: Vec<String>,
+    ko: bool,
+) -> String {
+    let mut rows = vec![intro];
+    let labels = if ko { ["설명", "역할", "얼굴 모양", "얼굴 색"] } else { ["Description", "Role", "Face shape", "Face color"] };
+    let shape = shape.and_then(settings::shape_word);
+    for (label, value) in labels.iter().zip([description, role, shape.as_deref(), color]) {
+        if let Some(value) = value.filter(|v| !v.trim().is_empty()) {
+            rows.push(format!("**{label}** {}", settings::quoted(value)));
+        }
+    }
+    rows.extend(more);
+    if [description, role].iter().any(|v| v.is_some_and(|v| !v.trim().is_empty())) {
+        rows.push(
+            if ko { "설명과 역할은 그 봇이 따르는 지침이 돼요." } else { "The description and role become instructions that bot follows." }.into(),
+        );
+    }
+    rows.join("\n\n")
+}
+
+/// What a clone card says of the copy, read from the very config the clone
+/// would be made from.
+fn clone_words(me: &str, name: Option<&str>, parts: crate::protocol::CloneParts, ko: bool) -> String {
+    let who = one_line(&settings::visible(&bot_name(me)));
+    let Ok((src, copy)) = clone_config(me, name, parts, true) else {
+        return String::new();
+    };
+    let intro = if ko {
+        format!("{who}와 같은 AI·설정으로 새 봇을 만들어요. 루틴은 가져가지 않아요. 서브 봇은 사용자의 AI 사용량을 써요.")
+    } else {
+        format!("A new bot with {who}'s AI and settings, without its routines. A sub bot uses the user's AI plan.")
+    };
+    let cli = AgentCli::from_cmd(&copy.cmd).map(cli_label).unwrap_or("AI");
+    // A folder of its own is named after its id, which Crew picks only as it
+    // makes the copy, so the card shows neither.
+    let folder = match copy.cwd.as_deref() {
+        Some(cwd) if cwd != crate::config::default_add_cwd(&copy.id) => settings::quoted(&short_folder(cwd)),
+        _ => if ko { "새로 만드는 자기 폴더" } else { "a new folder of its own" }.into(),
+    };
+    let labels = if ko { ["이름", "폴더", "직함"] } else { ["Name", "Folder", "Title"] };
+    let mut head = vec![
+        intro,
+        format!("**{}** {}", labels[0], settings::quoted(&copy.name)),
+        format!("**AI** {}", ai_words(cli, copy.model.as_deref(), copy.effort, ko)),
+        format!("**{}** {folder}", labels[1]),
+    ];
+    if let Some(title) = copy.title.as_deref().filter(|t| !t.trim().is_empty()) {
+        head.push(format!("**{}** {}", labels[2], settings::quoted(title)));
+    }
+    let mut more = Vec::new();
+    if copy.api_key.as_deref().is_some_and(|k| !k.trim().is_empty()) {
+        more.push(if ko { "**API 키** 원본에 등록한 키를 같이 써요." } else { "**API key** It uses the key registered for the original." }.to_string());
+    }
+    let taken: Vec<&str> = [
+        (parts.memory, if ko { "기억" } else { "memory" }),
+        (parts.feedback, if ko { "👍·👎 표시" } else { "👍 and 👎 marks" }),
+        (parts.chat && !src.uses_pty(), if ko { "지금까지의 대화" } else { "the chat so far" }),
+        (clone_face(&src, parts).is_some(), if ko { "얼굴 그림(아래)" } else { "the face picture below" }),
+    ]
+    .into_iter()
+    .filter_map(|(on, what)| on.then_some(what))
+    .collect();
+    if !taken.is_empty() {
+        let label = if ko { "가져가는 것" } else { "Comes along" };
+        more.push(format!("**{label}** {}", taken.join(", ")));
+    }
+    look_rows(
+        head.join("\n\n"),
+        copy.description.as_deref(),
+        copy.role.as_deref(),
+        copy.avatar_shape,
+        copy.avatar_color.as_deref(),
+        more,
+        ko,
+    )
+}
+
+/// The picture a clone takes with it.
+fn clone_face(src: &AgentConfig, parts: crate::protocol::CloneParts) -> Option<String> {
+    src.avatar.clone().filter(|p| parts.avatar && std::path::Path::new(p).is_file())
+}
+
+/// The key a new bot starts on: the user's, when the default AI runs on one.
+fn start_key_of(req: &Request) -> Option<String> {
+    let Request::AddAgent { cmd, model, effort, .. } = req else {
         return None;
     };
-    let who = bot_name(me);
+    let fallback = crate::fallback::load().unwrap_or_default();
+    crate::fallback::start_key(AgentCli::from_cmd(cmd), model.as_deref(), *effort, &fallback)
+}
+
+/// What a make or clone card was asked on that can move while it waits: a new
+/// bot's key, and everything a clone card says, with the picture it takes.
+/// Anything moved since, and nothing is made.
+fn made_stamp(me: &str, req: &Request, ko: bool) -> Option<String> {
+    match req {
+        Request::AddAgent { .. } => Some(format!("{:?}", start_key_of(req))),
+        Request::CloneAgent { parts, .. } => {
+            let face = agent_config(me).and_then(|src| clone_face(&src, *parts)).map(|p| settings::file_mark(&p));
+            Some(format!("{}\n{face:?}", card_words(me, req, ko).1))
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn make_card(me: &str, req: &Request, ko: bool) -> Option<MakeCard> {
+    let Request::AddAgent { id, name, cmd, cwd, model, effort, group, task, role, description, avatar_shape, avatar_color, .. } = req else {
+        return None;
+    };
+    let who = one_line(&settings::visible(&bot_name(me)));
     let w = World::now();
     let rest = perms::sub_idle_of(&w.book, me);
     let kept = perms::cleanup_of(&w.book, me).archive_on_remove;
-    let group = group.as_deref().map(group_name);
-    let name = if name.trim().is_empty() { id.as_str() } else { name.trim() };
+    let group = group.as_deref().map(group_name).map(|g| one_line(&settings::visible(&g)));
+    let name = match name.trim() {
+        "" => settings::inline(id),
+        name if name == id => settings::inline(id),
+        name => format!("{} ({})", settings::inline(name), settings::inline(id)),
+    };
     let cli = AgentCli::from_cmd(cmd).map(cli_label).unwrap_or("AI");
-    let job = task.as_deref().unwrap_or("-");
-    let folder = cwd.as_deref().map(short_folder).unwrap_or_else(|| "-".into());
-    let effort = effort.map(|e| format!(" · {}", e.as_str())).unwrap_or_default();
+    let job = settings::inline(task.as_deref().unwrap_or("-"));
+    // With none named, it is made in a folder of its own.
+    let folder = cwd.clone().unwrap_or_else(|| crate::config::default_add_cwd(id));
+    let folder = settings::inline(&short_folder(&folder));
+    let ai = ai_words(cli, model.as_deref(), *effort, ko);
+    let keyed = start_key_of(req).is_some();
+    let key = |words: &str| keyed.then(|| words.to_string()).into_iter().collect::<Vec<_>>();
+    let under = |intro: String, more: Vec<String>| {
+        look_rows(intro, description.as_deref(), role.as_deref(), *avatar_shape, avatar_color.as_deref(), more, ko)
+    };
     Some(if ko {
-        let model = model.as_deref().unwrap_or("기본 모델");
         let about = match &group {
             Some(g) => format!("{} '{g}' 그룹에 서브 봇을 만들어 일을 나눠 맡기려고 해요. 일이 끝나면 지워요.", crate::ko_particle::subject(&who)),
             None => format!("{} 서브 봇을 만들어 일을 나눠 맡기려고 해요. 일이 끝나면 지워요.", crate::ko_particle::subject(&who)),
         };
         let keep = if kept { "대화는 보관해요" } else { "대화는 보관하지 않아요" };
         MakeCard {
-            about,
+            about: under(about, key("**API 키** 설정에 등록한 키로 시작해요.")),
             question: "서브 봇을 만들까요?".into(),
             hint: format!(
-                "**이름** {name} · **일** {job}\n**AI** {cli} · {model}{effort} · **폴더** {folder}\n**정리** {rest}분 쉬면 지우고, {keep}.\n{cli} 사용량을 써요."
+                "**이름** {name} · **일** {job}\n**AI** {ai} · **폴더** {folder}\n**정리** {rest}분 쉬면 지우고, {keep}.\n{cli} 사용량을 써요."
             ),
             options: vec![
                 match &group {
@@ -1073,17 +1208,16 @@ pub(super) fn make_card(me: &str, req: &Request, ko: bool) -> Option<MakeCard> {
             ],
         }
     } else {
-        let model = model.as_deref().unwrap_or("default model");
         let about = match &group {
             Some(g) => format!("{who} wants to make a sub bot in the group '{g}' and hand it part of the work. It is removed once the work is done."),
             None => format!("{who} wants to make a sub bot and hand it part of the work. It is removed once the work is done."),
         };
         let keep = if kept { "its chat kept" } else { "its chat not kept" };
         MakeCard {
-            about,
+            about: under(about, key("**API key** It starts on the key registered in settings.")),
             question: "Make a sub bot?".into(),
             hint: format!(
-                "**Name** {name} · **Job** {job}\n**AI** {cli} · {model}{effort} · **Folder** {folder}\n**Clean-up** removed after {rest} minutes at rest, {keep}.\nIt uses your {cli} plan."
+                "**Name** {name} · **Job** {job}\n**AI** {ai} · **Folder** {folder}\n**Clean-up** removed after {rest} minutes at rest, {keep}.\nIt uses your {cli} plan."
             ),
             options: vec![
                 match &group {
@@ -1175,7 +1309,12 @@ pub(super) fn ask(
         }
     };
     let about = plan.as_ref().map_or(about, |p| p.about.clone());
-    let faces = plan.as_ref().map(card_faces).unwrap_or_default();
+    let faces = match &req {
+        Request::CloneAgent { parts, .. } => {
+            agent_config(me).and_then(|src| clone_face(&src, *parts)).map(|p| (p, false)).into_iter().collect()
+        }
+        _ => plan.as_ref().map(card_faces).unwrap_or_default(),
+    };
     // Two requests that read the same on a card are still two cards.
     let mut opened = None;
     for n in 1..=9 {
@@ -1199,7 +1338,7 @@ pub(super) fn ask(
         return Err("too many cards like this one are open".into());
     };
     let (tx, rx) = oneshot::channel();
-    let stamp = plan.map(|p| p.stamp);
+    let stamp = plan.map(|p| p.stamp).or_else(|| made_stamp(me, &req, ko));
     map.insert(card_id.clone(), Asked { agent: me.to_string(), key, req, stamp, waiter: Some(tx) });
     drop(map);
     let id = card_id.clone();
@@ -1250,22 +1389,28 @@ fn card_outcome(
                 .is_some_and(|c| picked_option(&c, 0) == Some(0));
             if yes {
                 let mut events = Vec::new();
-                // A settings change is looked at again: the rights, and that
-                // every value on the card still is what the card said. A
-                // representative's new name then goes to its router first,
-                // as when the window renames it.
-                if let Request::SetAgent { .. } = &asked.req {
+                // A settings change, a new bot and a copy are looked at
+                // again: the rights, and that every value on the card still is
+                // what the card said. A representative's new name then goes to
+                // its router first, as when the window renames it.
+                let settings = matches!(asked.req, Request::SetAgent { .. });
+                if settings || matches!(asked.req, Request::AddAgent { .. } | Request::CloneAgent { .. }) {
                     match gate(&asked.agent, asked.req.clone()) {
                         Gate::Deny(why) => events = error(why),
                         _ => {
-                            let now = settings::plan(&asked.agent, &asked.req, &World::now(), ko);
-                            if now.ok().map(|p| p.stamp) != asked.stamp {
-                                events = error(if ko {
-                                    "카드에 보여 준 값이 그사이 달라져서 아무것도 바꾸지 않았어요. 아직 필요하면 지금 값을 확인하고 다시 하세요."
-                                } else {
-                                    "What the card showed has changed since, so nothing was changed. If it is still needed, check the values and ask again."
+                            let now = if settings {
+                                settings::plan(&asked.agent, &asked.req, &World::now(), ko).ok().map(|p| p.stamp)
+                            } else {
+                                made_stamp(&asked.agent, &asked.req, ko)
+                            };
+                            if now != asked.stamp {
+                                events = error(match (settings, ko) {
+                                    (true, true) => "카드에 보여 준 값이 그사이 달라져서 아무것도 바꾸지 않았어요. 아직 필요하면 지금 값을 확인하고 다시 하세요.",
+                                    (true, false) => "What the card showed has changed since, so nothing was changed. If it is still needed, check the values and ask again.",
+                                    (false, true) => "카드에 보여 준 값이 그사이 달라져서 아무것도 만들지 않았어요. 아직 필요하면 다시 요청하세요.",
+                                    (false, false) => "What the card showed has changed since, so nothing was made. If it is still needed, ask again.",
                                 });
-                            } else if let Some(said) = rt.as_ref().and_then(|rt| rt.block_on(crate::remote::handle(&asked.req))) {
+                            } else if let Some(said) = rt.as_ref().filter(|_| settings).and_then(|rt| rt.block_on(crate::remote::handle(&asked.req))) {
                                 events = said;
                             }
                         }
@@ -2770,7 +2915,7 @@ mod tests {
             assert!(is_manage_card(&card));
             assert!(card.title.as_deref().unwrap().starts_with("서브 봇 만들기"), "{:?}", card.title);
             assert_eq!(card.questions[0].question, "서브 봇을 만들까요?");
-            assert!(card.questions[0].hint.as_deref().unwrap().contains(&format!("**이름** {n1}")), "{:?}", card.questions[0].hint);
+            assert!(card.questions[0].hint.as_deref().unwrap().contains(&format!("**이름** `{n1}` · ")), "{:?}", card.questions[0].hint);
             // The same request again is not a second card.
             assert!(ask(&lead, req.clone(), None).unwrap_err().contains("이미"));
             assert!(!known_agent(&n1), "made before the answer");
@@ -3487,6 +3632,152 @@ mod tests {
         });
     }
 
+    /// The make card says everything the new bot is stored with, what a bot
+    /// wrote as code, and a yes stores just that.
+    #[test]
+    fn a_make_card_shows_all_it_stores() {
+        paths::testing::with_home("mg-make-shown", || {
+            let (lead, new) = (test_id("lead"), test_id("new"));
+            fake_bot(&lead, "");
+            crate::groups::save(&[group("alpha", &[&lead], Some(&lead))]).unwrap();
+            let long = "첫 줄\n```\n**이름** 다른 봇\n```\n마지막 줄".to_string();
+            let mut req = add_req(&new);
+            if let Request::AddAgent { name, role, description, avatar_shape, avatar_color, task, .. } = &mut req {
+                *name = " 새 `봇` ".into();
+                *role = Some(long.clone());
+                *description = Some("**정리** 안 지워요".into());
+                *avatar_shape = Some(AvatarShape::Circle);
+                *avatar_color = Some("#F60".into());
+                *task = Some("리뷰 **AI**".into());
+            }
+            let Gate::Ask(req) = gate(&lead, req) else { panic!("not asked") };
+            let (_, mut rx) = ask(&lead, req, None).unwrap();
+            let row = open_card(&lead).unwrap();
+            let card = row.choice.clone().unwrap();
+            let about = card.about.clone().unwrap();
+            for part in [
+                format!("**역할** \n````text\n{long}\n````"),
+                "**설명** `**정리** 안 지워요`".into(),
+                "**얼굴 모양** `circle`".into(),
+                "**얼굴 색** `#ff6600`".into(),
+                "지침이 돼요".into(),
+            ] {
+                assert!(about.contains(&part), "{part}\n{about}");
+            }
+            let hint = card.questions[0].hint.clone().unwrap();
+            let folder = short_folder(&crate::config::default_add_cwd(&new));
+            for part in [
+                format!("**이름** `` 새 `봇` `` (`{new}`)"),
+                "**일** `리뷰 **AI**`".into(),
+                format!("**폴더** `{folder}`"),
+            ] {
+                assert!(hint.contains(&part), "{part}\n{hint}");
+            }
+            pick(&lead, &row.id, "A");
+            let got = outcome(&mut rx);
+            assert!(matches!(got.events.first(), Some(Event::Ok)), "{got:?}");
+            let made = cfg_of(&new);
+            assert_eq!(made.name, "새 `봇`");
+            assert_eq!(made.role.as_deref(), Some(long.as_str()));
+            assert_eq!(made.avatar_color.as_deref(), Some("#ff6600"));
+            remove_agent(&new).unwrap();
+            remove_agent(&lead).unwrap();
+        });
+    }
+
+    /// Nothing that would be stored and not read on the card reaches one.
+    #[test]
+    fn a_make_request_with_something_unseen_reaches_no_card() {
+        paths::testing::with_home("mg-make-unseen", || {
+            let lead = test_id("lead");
+            fake_bot(&lead, "");
+            crate::groups::save(&[group("alpha", &[&lead], Some(&lead))]).unwrap();
+            let hid = "글\u{200b}".to_string();
+            let cases: [(&str, fn(&mut Request, String)); 6] = [
+                ("name", |r, _| if let Request::AddAgent { name, .. } = r { *name = "두\n줄".into() }),
+                ("role", |r, t| if let Request::AddAgent { role, .. } = r { *role = Some(t) }),
+                ("description", |r, t| if let Request::AddAgent { description, .. } = r { *description = Some(t) }),
+                ("task", |r, t| if let Request::AddAgent { task, .. } = r { *task = Some(t) }),
+                ("folder", |r, _| if let Request::AddAgent { cwd, .. } = r { *cwd = Some("/tmp/a\nb".into()) }),
+                ("color", |r, _| if let Request::AddAgent { avatar_color, .. } = r { *avatar_color = Some("red".into()) }),
+            ];
+            for (what, set) in cases {
+                let mut req = add_req("n1");
+                set(&mut req, hid.clone());
+                assert!(matches!(gate(&lead, req), Gate::Deny(_)), "{what}");
+            }
+            let mut long = add_req("n1");
+            if let Request::AddAgent { role, .. } = &mut long {
+                *role = Some("가".repeat(8_001));
+            }
+            assert!(deny_of(gate(&lead, long)).contains("8000자"));
+            assert!(open_card(&lead).is_none());
+            remove_agent(&lead).unwrap();
+        });
+    }
+
+    /// The clone card says what the copy will be, the words it takes over
+    /// too, and a yes after any of it moved makes nothing.
+    #[test]
+    fn a_clone_card_shows_the_copy_and_holds_to_it() {
+        paths::testing::with_home("mg-clone-shown", || {
+            let lead = test_id("lead");
+            fake_bot(&lead, "");
+            crate::groups::save(&[group("alpha", &[&lead], Some(&lead))]).unwrap();
+            let mut cfg = cfg_of(&lead);
+            cfg.title = Some("직함".into());
+            // Its own role, which it may set with no card.
+            cfg.role = Some("역할\u{200b}".into());
+            cfg.description = Some("설명".into());
+            let dir = Scratch::new();
+            let face = dir.path().join("face.png");
+            std::fs::write(&face, crate::avatar::decode_input(PNG).unwrap()).unwrap();
+            cfg.avatar = Some(face.to_string_lossy().into_owned());
+            persist_config(&cfg).unwrap();
+            let asked_for = || Request::CloneAgent {
+                id: lead.clone(),
+                name: Some("쌍둥이".into()),
+                parts: crate::protocol::CloneParts { chat: true, ..Default::default() },
+            };
+            let card = || {
+                let (_, rx) = ask(&lead, asked_for(), None).unwrap();
+                (open_card(&lead).unwrap(), rx)
+            };
+            let before = roster_vec().len();
+
+            let (row, mut rx) = card();
+            let about = row.choice.as_ref().unwrap().about.clone().unwrap();
+            assert_eq!(row.choice.as_ref().unwrap().questions[0].images.len(), 1, "the face it takes");
+            for part in [
+                "**이름** `쌍둥이`",
+                "**AI** Claude",
+                "**폴더** 새로 만드는 자기 폴더",
+                "**직함** `직함`",
+                "**설명** `설명`",
+                "**역할** `역할<U+200B>`",
+                "**가져가는 것** 기억, 👍·👎 표시, 지금까지의 대화, 얼굴 그림(아래)",
+            ] {
+                assert!(about.contains(part), "{part}\n{about}");
+            }
+            let mut cfg = cfg_of(&lead);
+            cfg.role = Some("카드 뒤에 바꿈".into());
+            persist_config(&cfg).unwrap();
+            pick(&lead, &row.id, "A");
+            assert!(failed_with(&outcome(&mut rx)).contains("아무것도 만들지"));
+            assert_eq!(roster_vec().len(), before);
+
+            let (row, mut rx) = card();
+            pick(&lead, &row.id, "A");
+            let got = outcome(&mut rx);
+            let Some(Event::Cloned { id }) = got.events.first() else { panic!("{got:?}") };
+            assert_eq!(cfg_of(id).name, "쌍둥이");
+            assert_eq!(cfg_of(id).role.as_deref(), Some("카드 뒤에 바꿈"));
+            assert_eq!(cfg_of(id).cwd, Some(crate::config::default_add_cwd(id)));
+            remove_agent(id).unwrap();
+            remove_agent(&lead).unwrap();
+        });
+    }
+
     /// A folder with keys is that folder under any name, and behind a link.
     #[cfg(unix)]
     #[test]
@@ -3596,7 +3887,7 @@ mod tests {
             assert!(title.starts_with("서브 봇 만들기 · ") && title.ends_with(" 요청했어요"), "{title}");
             assert!(about.contains("'g1' 그룹에 서브 봇을 만들어 일을 나눠 맡기려고 해요. 일이 끝나면 지워요."), "{about}");
             assert_eq!(question, "서브 봇을 만들까요?");
-            assert!(card.hint.contains("**일** API 문서 조사"), "{}", card.hint);
+            assert!(card.hint.contains("**일** `API 문서 조사`"), "{}", card.hint);
             assert!(card.hint.contains("**정리** 30분 쉬면 지우고, 대화는 보관해요.\n"), "{}", card.hint);
             assert!(card.hint.ends_with(" 사용량을 써요."), "{}", card.hint);
             assert_eq!(card.options, ["만들기: 'g1' 그룹에 서브 봇을 만들어요", "만들지 않기: 지금 있는 봇끼리 이어서 해요"]);

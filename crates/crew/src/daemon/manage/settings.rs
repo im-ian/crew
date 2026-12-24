@@ -1,6 +1,9 @@
 //! A lead asking to change another bot's settings: every value is checked
 //! before there is a card, and the card says each one as it is and as it
 //! would be. The same text is read again before anything runs.
+//!
+//! The cards that make and clone a bot, and a team's roles, draw and refuse
+//! words the same way.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -61,14 +64,14 @@ pub(super) fn unseen_in_name(c: char) -> bool {
 
 /// `text` with every character that would not be seen written out, for what is
 /// stored already: a new value with one is refused.
-fn visible(text: &str) -> String {
+pub(super) fn visible(text: &str) -> String {
     text.chars().map(|c| if hidden(c) { format!("<U+{:04X}>", c as u32) } else { c.to_string() }).collect()
 }
 
 /// Text a bot or the user wrote, drawn as code so it cannot pass for the
 /// card's own words. A long one, or one with lines or backticks, is a block
 /// whose fence is longer than any run of backticks in it.
-fn quoted(text: &str) -> String {
+pub(super) fn quoted(text: &str) -> String {
     let text = &visible(text);
     if !text.contains(['\n', '\r', '`']) && text.chars().count() <= 60 {
         return format!("`{text}`");
@@ -76,6 +79,59 @@ fn quoted(text: &str) -> String {
     let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     let fence = "`".repeat(longest.max(2) + 1);
     format!("\n{fence}text\n{text}\n{fence}")
+}
+
+/// The same for a value that has to stay in its line.
+pub(super) fn inline(text: &str) -> String {
+    let text = visible(text).replace(['\n', '\r', '\t'], " ");
+    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest + 1);
+    let pad = if text.starts_with('`') || text.ends_with('`') { " " } else { "" };
+    format!("{fence}{pad}{text}{pad}{fence}")
+}
+
+/// Words a bot is to be given: nothing unseen in them, and short enough to
+/// read on a card.
+pub(super) fn text_ok(label: &str, text: &str, ko: bool) -> Result<(), String> {
+    if text.chars().any(hidden) {
+        return Err(say(
+            ko,
+            "보이지 않는 제어 글자가 들어 있어서 사용자가 카드에서 다 볼 수 없어요. 빼고 다시 하세요.",
+            "It has characters that cannot be seen, so the user could not read all of it on a card. Take them out.",
+        ));
+    }
+    if text.chars().count() > MAX_TEXT {
+        return Err(say(
+            ko,
+            &format!("{label}: {MAX_TEXT}자를 넘어요. 줄여서 다시 하세요."),
+            &format!("{label}: over {MAX_TEXT} characters. Make it shorter."),
+        ));
+    }
+    Ok(())
+}
+
+/// A folder path written with something that would not show on a card.
+pub(super) fn path_ok(path: &str, ko: bool) -> Result<(), String> {
+    if path.chars().any(|c| c.is_control() || hidden(c)) {
+        return Err(say(ko, "폴더 경로에 보이지 않는 제어 글자가 들어 있어요.", "The folder path has characters that cannot be seen."));
+    }
+    Ok(())
+}
+
+/// A face color as it is stored.
+pub(super) fn color(text: &str, ko: bool) -> Result<String, String> {
+    parse_hex_color(text).map_err(|_| say(ko, "색은 #ff6a00 같은 16진수로 주세요.", "Give the color as a hex value like #ff6a00."))
+}
+
+pub(super) fn shape_word(shape: AvatarShape) -> Option<String> {
+    serde_json::to_value(shape).ok().and_then(|v| v.as_str().map(str::to_string))
+}
+
+/// What a picture file holds, to tell that it is still the one on a card.
+pub(super) fn file_mark(path: &str) -> u64 {
+    let mut hash = DefaultHasher::new();
+    std::fs::read(path).unwrap_or_default().hash(&mut hash);
+    hash.finish()
 }
 
 /// One field: what it is, and what it would be. `none` is Crew's word for
@@ -134,9 +190,7 @@ pub(super) fn holds_secrets(path: &Path, real: &Path, homes: &[PathBuf], crew: &
 /// A folder a bot may be moved to on a card, and where it really is.
 fn folder(cwd: &str, ko: bool) -> Result<(PathBuf, PathBuf), String> {
     let path = crate::paths::expand_tilde(cwd);
-    if cwd.chars().any(hidden) {
-        return Err(say(ko, "폴더 경로에 보이지 않는 제어 글자가 들어 있어요.", "The folder path has characters that cannot be seen."));
-    }
+    path_ok(cwd, ko)?;
     if !path.is_absolute() {
         return Err(say(ko, "작업 폴더는 절대 경로로 주세요.", "Give the folder as an absolute path."));
     }
@@ -355,20 +409,7 @@ pub(super) fn plan(me: &str, req: &Request, w: &World, ko: bool) -> Result<Plan,
             continue;
         }
         if let Some(text) = to.as_deref() {
-            if text.chars().any(hidden) {
-                return Err(say(
-                    ko,
-                    "보이지 않는 제어 글자가 들어 있어서 사용자가 카드에서 다 볼 수 없어요. 빼고 다시 하세요.",
-                    "It has characters that cannot be seen, so the user could not read all of it on a card. Take them out.",
-                ));
-            }
-            if text.chars().count() > MAX_TEXT {
-                return Err(say(
-                    ko,
-                    &format!("{label}: {MAX_TEXT}자를 넘어요. 줄여서 다시 하세요."),
-                    &format!("{label}: over {MAX_TEXT} characters. Make it shorter."),
-                ));
-            }
+            text_ok(label, text, ko)?;
         }
         rows.push(row(label, from.as_deref(), to.as_deref(), none, ko));
         instructions |= guides;
@@ -381,14 +422,12 @@ pub(super) fn plan(me: &str, req: &Request, w: &World, ko: bool) -> Result<Plan,
         ));
     }
 
-    let kebab = |s: AvatarShape| serde_json::to_value(s).ok().and_then(|v| v.as_str().map(str::to_string));
     if let Some(shape) = shape.filter(|s| Some(*s) != cfg.avatar_shape) {
-        let from = cfg.avatar_shape.and_then(kebab);
-        rows.push(row(if ko { "얼굴 모양" } else { "Face shape" }, from.as_deref(), kebab(shape).as_deref(), if ko { "기본" } else { "default" }, ko));
+        let from = cfg.avatar_shape.and_then(shape_word);
+        rows.push(row(if ko { "얼굴 모양" } else { "Face shape" }, from.as_deref(), shape_word(shape).as_deref(), if ko { "기본" } else { "default" }, ko));
     }
-    if let Some(color) = color.as_deref() {
-        let color = parse_hex_color(color)
-            .map_err(|_| say(ko, "색은 #ff6a00 같은 16진수로 주세요.", "Give the color as a hex value like #ff6a00."))?;
+    if let Some(asked) = color.as_deref() {
+        let color = self::color(asked, ko)?;
         if cfg.avatar_color.as_deref() != Some(&color) {
             let none = if ko { "기본" } else { "default" };
             rows.push(row(if ko { "얼굴 색" } else { "Face color" }, cfg.avatar_color.as_deref(), Some(&color), none, ko));
@@ -414,9 +453,7 @@ pub(super) fn plan(me: &str, req: &Request, w: &World, ko: bool) -> Result<Plan,
         face_new = Some(bytes);
     }
     if let Some(path) = face_now.as_deref() {
-        let mut hash = DefaultHasher::new();
-        std::fs::read(path).unwrap_or_default().hash(&mut hash);
-        face_mark = hash.finish();
+        face_mark = file_mark(path);
     }
 
     let asked = if *unset_cwd || cwd.as_deref() == Some("") {
