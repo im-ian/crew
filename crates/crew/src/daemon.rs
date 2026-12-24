@@ -10194,28 +10194,8 @@ fn clone_agent_by(
     parts: crate::protocol::CloneParts,
     by_bot: Option<&str>,
 ) -> anyhow::Result<String> {
-    let src = clone_agent_cfg(src_id)?;
+    let (src, mut cfg) = clone_config(src_id, name.as_deref(), parts, by_bot.is_some())?;
     let source_name = src.display_name().to_string();
-    // An archived bot's id is still its own: a copy on it would be made
-    // over what is kept of it.
-    let existing: Vec<String> = roster_vec()
-        .into_iter()
-        .map(|a| a.id)
-        .chain(crate::group_archive::load().into_iter().flat_map(|g| g.bots.into_iter().map(|b| b.id)))
-        .collect();
-    let mut cfg = src.duplicate(
-        name.as_deref(),
-        existing.iter().map(|s| s.as_str()),
-        crate::worktree::isolates,
-    );
-    if !parts.routines || by_bot.is_some() {
-        cfg.routines.clear();
-    }
-    if by_bot.is_some() {
-        let cli = AgentCli::from_cmd(&src.cmd).context("a bot on a command Crew does not know is not cloned")?;
-        cfg.cmd = cli.default_cmd();
-        cfg.headless = false;
-    }
     // A terminal's chat is read off its screen. The copy's terminal would
     // show none of it, so it starts empty.
     let chat = parts.chat && !src.uses_pty();
@@ -10251,6 +10231,35 @@ fn clone_agent_by(
     }
     greet_clone(&new_id, &source_name, parts.memory, chat);
     Ok(new_id)
+}
+
+/// The original and the copy of it that `clone_agent_by` would make, before
+/// anything is made: the card a bot's clone is asked on reads the same. The
+/// picture is copied only as it is made.
+fn clone_config(
+    src_id: &str,
+    name: Option<&str>,
+    parts: crate::protocol::CloneParts,
+    by_bot: bool,
+) -> anyhow::Result<(AgentConfig, AgentConfig)> {
+    let src = clone_agent_cfg(src_id)?;
+    // An archived bot's id is still its own: a copy on it would be made
+    // over what is kept of it.
+    let existing: Vec<String> = roster_vec()
+        .into_iter()
+        .map(|a| a.id)
+        .chain(crate::group_archive::load().into_iter().flat_map(|g| g.bots.into_iter().map(|b| b.id)))
+        .collect();
+    let mut cfg = src.duplicate(name, existing.iter().map(|s| s.as_str()), crate::worktree::isolates);
+    if !parts.routines || by_bot {
+        cfg.routines.clear();
+    }
+    if by_bot {
+        let cli = AgentCli::from_cmd(&src.cmd).context("a bot on a command Crew does not know is not cloned")?;
+        cfg.cmd = cli.default_cmd();
+        cfg.headless = false;
+    }
+    Ok((src, cfg))
 }
 
 /// The copy starts with the original's chat, and its CLI hears it too: the
