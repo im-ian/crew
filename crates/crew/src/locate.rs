@@ -334,6 +334,7 @@ mod tests {
 
     #[test]
     fn a_file_outside_the_bots_folder_is_found_from_another_folder() {
+        let _home = crate::paths::testing::temp_home("locate");
         let work = dir("work");
         let other = dir("other");
         touch(&other.join("images/a.png"));
@@ -349,6 +350,7 @@ mod tests {
 
     #[test]
     fn a_file_in_several_places_is_every_one_of_them_once() {
+        let _home = crate::paths::testing::temp_home("locate");
         let a = dir("many-a");
         let b = dir("many-b");
         touch(&a.join("images/a.png"));
@@ -360,6 +362,7 @@ mod tests {
 
     #[test]
     fn a_file_where_files_are_not_shown_is_not_found() {
+        let _home = crate::paths::testing::temp_home("locate");
         let d = dir("hidden");
         let session = d.join(".grok/sessions/s1");
         touch(&session.join("images/a.png"));

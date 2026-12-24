@@ -3960,6 +3960,7 @@ mod tests {
 
     #[test]
     fn group_lead_and_team_flags() {
+        let _home = crate::paths::testing::temp_home("main");
         match parse_ok(&[
             "crew", "group", "add", "--name", "작업", "--folder", "~/w", "--new-lead", "--lead-name", "대표", "--cli", "codex",
             "--effort", "low",

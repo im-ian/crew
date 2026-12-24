@@ -2769,6 +2769,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn file_states_say_exists_missing_or_blocked() {
+        let _home = crate::paths::testing::temp_home("desktop");
         use crate::web::FileState::*;
         let dir = std::env::temp_dir().join(format!("cw-fe-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

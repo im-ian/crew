@@ -1520,6 +1520,7 @@ mod tests {
 
     #[test]
     fn a_balance_that_ran_out_on_a_key_is_tried_again_later_and_never_touches_the_login() {
+        let _home = crate::paths::testing::temp_home("fallback");
         let slot = "codex#KEY_BALANCE_TEST";
         note_key_no_balance(slot);
         assert_eq!(standing(slot), Standing::NoBalance);

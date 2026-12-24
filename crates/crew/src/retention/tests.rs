@@ -278,6 +278,8 @@ fn the_archive_drops_what_went_but_keeps_pins() {
             page.items.iter().chain(&page.pinned).map(|i| (i.key.rsplit('/').next().unwrap().to_string(), i.msg_id.clone())).collect();
         shown.sort();
         assert_eq!(shown, [("2".into(), "b".into()), ("3".into(), "d".into())]);
+        // Its writer thread saves a moment later, into the next test's home.
+        crate::archive_index::forget("retain-arch");
     });
 }
 

@@ -2247,6 +2247,7 @@ mod tests {
     /// as the user turns it on also listens on the Tailscale IPv4 address.
     #[test]
     fn a_remembered_file_state_is_judged_again_when_the_file_changes() {
+        let _home = crate::paths::testing::temp_home("web");
         let dir = std::env::temp_dir().join(format!("cw-remembered-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
