@@ -804,6 +804,7 @@ fn asked() -> &'static Mutex<HashMap<String, Asked>> {
 const CREATE_OPTIONS: [[&str; 2]; 2] = [["만들기", "만들지 않기"], ["Make it", "Don't make it"]];
 const EDIT_OPTIONS: [[&str; 2]; 2] = [["고치기", "고치지 않기"], ["Change it", "Leave it"]];
 const DELETE_OPTIONS: [[&str; 2]; 2] = [["지우기", "지우지 않기"], ["Remove it", "Keep it"]];
+const SETTINGS_OPTIONS: [[&str; 2]; 2] = [["바꾸기", "바꾸지 않기"], ["Change it", "Leave it"]];
 
 pub(super) fn is_manage_card(card: &crate::protocol::ChoiceCard) -> bool {
     let Some(q) = card.questions.first() else {
@@ -811,7 +812,7 @@ pub(super) fn is_manage_card(card: &crate::protocol::ChoiceCard) -> bool {
     };
     let labels: Vec<&str> = q.options.iter().map(|o| o.label.as_str()).collect();
     card.crew_only
-        && ([CREATE_OPTIONS, EDIT_OPTIONS, DELETE_OPTIONS].iter().flatten().any(|pair| labels == pair.as_slice())
+        && ([CREATE_OPTIONS, EDIT_OPTIONS, DELETE_OPTIONS, SETTINGS_OPTIONS].iter().flatten().any(|pair| labels == pair.as_slice())
             || TEAM_QUESTIONS.iter().any(|t| q.question.starts_with(t)))
 }
 
@@ -824,6 +825,7 @@ fn kind_of(req: &Request) -> Action {
             Action::Create
         }
         Request::RemoveAgent { .. } => Action::Delete,
+        Request::SetAgent { .. } => Action::Settings,
         Request::GroupArchive { action, .. } if action == "delete" => Action::Delete,
         _ => Action::Edit,
     }
@@ -921,10 +923,12 @@ pub(super) fn card_words(me: &str, req: &Request, ko: bool) -> (String, String, 
     let who = bot_name(me);
     let title = match (kind_of(req), ko) {
         (Action::Create, true) => format!("서브 봇 만들기 · {} 요청했어요", crate::ko_particle::subject(&who)),
-        (Action::Edit | Action::Settings, true) => format!("봇 고치기 · {} 요청했어요", crate::ko_particle::subject(&who)),
+        (Action::Edit, true) => format!("봇 고치기 · {} 요청했어요", crate::ko_particle::subject(&who)),
+        (Action::Settings, true) => format!("봇 설정 바꾸기 · {} 요청했어요.", crate::ko_particle::subject(&who)),
         (Action::Delete, true) => format!("봇 지우기 · {} 요청했어요", crate::ko_particle::subject(&who)),
         (Action::Create, false) => format!("Make a sub bot · {who} asks"),
-        (Action::Edit | Action::Settings, false) => format!("Change a bot · {who} asks"),
+        (Action::Edit, false) => format!("Change a bot · {who} asks"),
+        (Action::Settings, false) => format!("Change a bot's settings · {who} asks"),
         (Action::Delete, false) => format!("Remove a bot · {who} asks"),
     };
     let ai = |cmd: &[String], model: Option<&str>, effort: Option<Effort>| {
@@ -978,7 +982,12 @@ pub(super) fn card_words(me: &str, req: &Request, ko: bool) -> (String, String, 
         _ => String::new(),
     };
     let what = summary(req, ko);
-    let question = if ko { format!("{what}, 할까요?") } else { format!("Go ahead: {what}?") };
+    let question = match req {
+        Request::SetAgent { id, .. } if ko => format!("{} ({id}) 설정을 바꿀까요?", bot_name(id)),
+        Request::SetAgent { id, .. } => format!("Change the settings of {} ({id})?", bot_name(id)),
+        _ if ko => format!("{what}, 할까요?"),
+        _ => format!("Go ahead: {what}?"),
+    };
     if let Some(card) = make_card(me, req, ko) {
         return (title, card.about, card.question);
     }
@@ -1094,8 +1103,9 @@ fn remove_words(id: &str, ko: bool) -> String {
 fn options(kind: Action, ko: bool) -> Vec<String> {
     let pair = match kind {
         Action::Create => CREATE_OPTIONS,
-        Action::Edit | Action::Settings => EDIT_OPTIONS,
+        Action::Edit => EDIT_OPTIONS,
         Action::Delete => DELETE_OPTIONS,
+        Action::Settings => SETTINGS_OPTIONS,
     };
     pair[usize::from(!ko)].iter().map(|s| s.to_string()).collect()
 }
@@ -3090,6 +3100,11 @@ mod tests {
             let row = open_card(&lead).unwrap();
             let card = row.choice.clone().unwrap();
             assert!(is_manage_card(&card));
+            let title = format!("봇 설정 바꾸기 · {} 요청했어요.", crate::ko_particle::subject(&lead));
+            assert_eq!(card.title.as_deref(), Some(title.as_str()));
+            assert_eq!(card.questions[0].question, format!("{mate} ({mate}) 설정을 바꿀까요?"));
+            let labels: Vec<&str> = card.questions[0].options.iter().map(|o| o.label.as_str()).collect();
+            assert_eq!(labels, ["바꾸기", "바꾸지 않기"]);
             let about = card.about.clone().unwrap();
             for part in [
                 format!("**요청** `{lead}` · 그룹 `alpha`"),
