@@ -514,7 +514,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
         // In a chat left since: its draft gets the words.
         const box = document.createElement("div");
         box.innerHTML = from.html;
-        appendEditorText(box, text);
+        appendEditorText(box, text.replace(/\r\n?/g, "\n"));
         from.html = box.innerHTML;
         return;
       }
@@ -551,7 +551,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   function appendPasted(text: string) {
     const el = inputRef.current;
     if (!el) return;
-    appendEditorText(el, text);
+    appendEditorText(el, text.replace(/\r\n?/g, "\n"));
     refreshEmpty();
     fit();
   }

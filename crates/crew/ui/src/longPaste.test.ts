@@ -32,7 +32,7 @@ describe("a long paste", () => {
 
   it("is named by its first line, without marks that break a link", () => {
     expect(pasteName("붙여넣은 글", "\n\n## [회의록] 12월\n본문")).toBe("붙여넣은 글 · 회의록 12월.txt");
-    expect(pasteName("붙여넣은 글", "---\n***")).toBe("붙여넣은 글 · ---.txt");
+    expect(pasteName("붙여넣은 글", "---\n본문")).toBe("붙여넣은 글 · 본문.txt");
     expect(pasteName("붙여넣은 글", "***")).toBe("붙여넣은 글.txt");
     expect(pasteName("붙여넣은 글", "npm run build 실패 로그 (12월 24일 오후)")).toBe("붙여넣은 글 · npm run build 실패 로그.txt");
     expect(pasteName("붙여넣은 글", "가나다라마바 사아자차카타파하거너더러머버")).toBe("붙여넣은 글 · 가나다라마바 사아자차카타파하거너더러머.txt");
@@ -40,10 +40,19 @@ describe("a long paste", () => {
     expect(Array.from(pasteLead("가".repeat(100)))).toHaveLength(80);
   });
 
-  it("keeps its links' addresses and evens out its line breaks", () => {
+  it("shows its first line without Markdown marks, and leaves names alone", () => {
+    expect(pasteLead("`notes-app`의 **QA 목록**을 정리해 주세요")).toBe("notes-app의 QA 목록을 정리해 주세요");
+    expect(pasteLead("> ## 1. _저장_ 버튼")).toBe("1. 저장 버튼");
+    expect(pasteLead("[로그인] src/save_file.ts < 2초")).toBe("[로그인] src/save_file.ts < 2초");
+    expect(pasteName("붙여넣은 글", "[로그인] src/save.ts")).toBe("붙여넣은 글 · 로그인 src save.ts.txt");
+  });
+
+  it("keeps its links' addresses, and every other letter as it was", () => {
     const data = (plain: string, html = "") =>
       ({ getData: (type: string) => (type === "text/html" ? html : plain) }) as unknown as DataTransfer;
-    expect(pastedText(data("a\r\nb"))).toBe("a\nb");
+    const exact = "`src/a.ts`\r\n\r\n\n  <br> &amp; **굵게**\t한글 \u00a0끝 \n\n";
+    expect(pastedText(data(exact, "<p>아무 <b>서식</b></p>"))).toBe(exact);
+    expect(lineCount("a\r\nb\r\n")).toBe(2);
     expect(pastedText(data("여기 문서 끝", '여기 <a href="https://example.com/a">문서</a> 끝'))).toBe("여기 [문서](https://example.com/a) 끝");
     expect(pastedText(null)).toBe("");
   });

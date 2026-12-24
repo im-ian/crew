@@ -102,6 +102,24 @@ describe("a long paste in the chat box", () => {
     expect(chips()).toBe(0);
   });
 
+  it("is saved letter for letter", async () => {
+    const text = "`notes`의 <br> 글\r\n\n\n**굵게** &lt;b&gt;\t끝 \n" + "- 줄 <2초\n".repeat(30) + "\n\n";
+    await paste(text);
+    expect(savePaste.mock.calls).toEqual([[text]]);
+  });
+
+  it("can be one of several, sent in the order they came", async () => {
+    savePaste.mockReset().mockResolvedValueOnce("/w/uploads/1.txt").mockResolvedValueOnce("/w/uploads/2.txt");
+    box().textContent = "두 개예요";
+    await paste("`notes`의 QA 목록\n" + LONG);
+    await paste("## 담당 나누기\n" + LONG);
+    expect([...document.querySelectorAll(".is-paste .attach-name")].map((el) => el.textContent)).toEqual(["notes의 QA 목록", "담당 나누기"]);
+    await send();
+    expect(onSend.mock.calls[0][0]).toBe(
+      "두 개예요\n\n[붙여넣은 글 · notes의 QA 목록.txt](/w/uploads/1.txt)\n[붙여넣은 글 · 담당 나누기.txt](/w/uploads/2.txt)",
+    );
+  });
+
   it("opens beside the chat", async () => {
     await paste(LONG);
     await act(async () => document.querySelector<HTMLElement>(".attach-paste-open")!.click());

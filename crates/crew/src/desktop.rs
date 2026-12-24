@@ -2610,9 +2610,10 @@ mod tests {
             assert_eq!(refused, Err("secret-in-text:PW".into()));
             assert!(!uploads.exists(), "a refused paste leaves nothing on disk");
 
-            let path = save_checked_paste("긴 글\n둘째 줄", |_| Ok(())).unwrap();
+            let text = "`src/a.ts`\r\n\n\n  <br> &amp; **굵게**\t한글 \u{a0}끝 \n\n";
+            let path = save_checked_paste(text, |_| Ok(())).unwrap();
             assert!(path.ends_with("-pasted.txt"), "{path}");
-            assert_eq!(std::fs::read_to_string(&path).unwrap(), "긴 글\n둘째 줄");
+            assert_eq!(std::fs::read(&path).unwrap(), text.as_bytes());
         });
     }
 

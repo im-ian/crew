@@ -7852,7 +7852,9 @@ html[data-theme="light"] .file-src span {
 }
 /* A long paste: its first line over how long it is. */
 .attach-chip.is-paste {
-  max-width: min(280px, 100%);
+  /* Not a percentage: with one, a long first line counts at its full width
+     and pushes the chat wider than a phone. */
+  max-width: 280px;
 }
 .attach-paste-open {
   display: flex;
