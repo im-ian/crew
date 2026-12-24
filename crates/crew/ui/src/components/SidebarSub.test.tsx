@@ -115,12 +115,12 @@ describe("sub bots in the sidebar (S2)", () => {
     expect(r[3].cls).not.toContain("sub-nested");
     expect([r[1].chip, r[2].chip, r[0].chip, r[3].chip]).toEqual(["서브", "서브", null, null]);
     // Resting: when Crew clears it away. Working: its work, as any bot.
-    expect(r[1].line).toBe("쉬는 중 · 18분 뒤에 지워요");
+    expect(r[1].line).toBe("쉬는 중 · 18분 뒤에 지워요.");
     expect(r[2].line).toBe("README 초안 쓰기");
-    expect(host!.querySelector(".sub-chip")?.getAttribute("title")).toBe("설계자가 만든 서브 봇이에요");
+    expect(host!.querySelector(".sub-chip")?.getAttribute("title")).toBe("설계자가 만든 서브 봇이에요.");
     // The time goes on, and so does the line.
     act(() => vi.advanceTimersByTime(17 * 60_000 + 30_000));
-    expect(rows()[1].line).toBe("쉬는 중 · 곧 지워요");
+    expect(rows()[1].line).toBe("쉬는 중 · 곧 지워요.");
   });
 
   it("sits first without the indent or the chip once it is the group's lead, and still says when it goes", () => {
@@ -130,7 +130,7 @@ describe("sub bots in the sidebar (S2)", () => {
     expect(r.map((x) => x.id)).toEqual(["sub1", "lead", "dev"]);
     expect(r[0].cls).not.toContain("sub-nested");
     expect(r[0].chip).toBeNull();
-    expect(r[0].line).toBe("쉬는 중 · 18분 뒤에 지워요");
+    expect(r[0].line).toBe("쉬는 중 · 18분 뒤에 지워요.");
   });
 
   it("is a plain row with its chip when its maker is in another group", () => {
@@ -139,7 +139,7 @@ describe("sub bots in the sidebar (S2)", () => {
     const kid = rows().find((x) => x.id === "sub1")!;
     expect(kid.cls).not.toContain("sub-nested");
     expect(kid.chip).toBe("서브");
-    expect(kid.line).toBe("쉬는 중 · 18분 뒤에 지워요");
+    expect(kid.line).toBe("쉬는 중 · 18분 뒤에 지워요.");
   });
 
   it("keeps its place on the folded rail without the indent, the line said in its label", () => {
@@ -147,8 +147,8 @@ describe("sub bots in the sidebar (S2)", () => {
     const kid = host!.querySelector<HTMLElement>('[data-rail-row="agent:sub1"]')!;
     expect(kid.className).toContain("compact");
     expect(kid.className).toContain("sub-nested");
-    expect(kid.getAttribute("aria-label")).toContain("설계자가 만든 서브 봇이에요");
-    expect(kid.getAttribute("aria-label")).toContain("쉬는 중 · 18분 뒤에 지워요");
+    expect(kid.getAttribute("aria-label")).toContain("설계자가 만든 서브 봇이에요.");
+    expect(kid.getAttribute("aria-label")).toContain("쉬는 중 · 18분 뒤에 지워요.");
   });
 });
 

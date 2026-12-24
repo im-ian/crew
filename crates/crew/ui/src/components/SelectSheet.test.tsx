@@ -138,7 +138,7 @@ describe("Select", () => {
     expect([...document.querySelectorAll(".select-row")].map((r) => r.textContent)).toEqual(["Model 7fast-id"]);
     type("zzz");
     expect(document.querySelectorAll(".select-row")).toHaveLength(0);
-    expect(document.querySelector(".select-empty")?.textContent).toBe("맞는 항목이 없어요");
+    expect(document.querySelector(".select-empty")?.textContent).toBe("맞는 항목이 없어요.");
   });
 
   it("has no search field for a short list", () => {

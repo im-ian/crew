@@ -15,7 +15,7 @@ import {
   useUndo,
 } from "../feedbackStore";
 import { useT } from "../LocaleContext";
-import type { MessageKey } from "../i18n";
+import { undot, type MessageKey } from "../i18n";
 import { ThumbsDown, ThumbsUp } from "../icons";
 import { useMobile } from "../mobile";
 import { BottomSheet } from "./BottomSheet";
@@ -123,8 +123,8 @@ export function RateMark({ agent, id, text }: { agent: string; id: string; text:
     <button
       type="button"
       className="rate-mark down"
-      title={why ? `${label} · ${why}` : label}
-      aria-label={why ? `${label} · ${why}` : label}
+      title={why ? undot(`${label} · ${why}`) : label}
+      aria-label={why ? undot(`${label} · ${why}`) : label}
       onClick={(e) => {
         e.stopPropagation();
         ask({ agent, id, quote: mark.quote || quoteOf(text) });

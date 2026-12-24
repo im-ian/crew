@@ -1566,12 +1566,18 @@ fn last_answer_row(agent: &str) -> Option<String> {
     crate::transcript::find_last(agent, |m| m.answer.then(|| m.id.clone()))
 }
 
-/// A card's title, or its first question.
+/// A card's title, or its first question, to put inside another sentence: a
+/// period at its end is left off, since that sentence brings its own.
 fn card_name(card: &crate::protocol::ChoiceCard) -> String {
-    card.title
+    let mut name = card
+        .title
         .clone()
         .or_else(|| card.questions.first().map(|q| q.question.clone()))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if name.ends_with('.') && !name.ends_with("..") {
+        name.pop();
+    }
+    name
 }
 
 /// Sends the bot `text` as the user's line `row`, already in the chat with the
@@ -2637,8 +2643,8 @@ fn fill_trust_card(
             ),
             format!("{lines}\n\n직접 설치한 게 맞으면 믿고 쓰세요. 이 해시로 고정하고, 바뀌면 다시 물어요."),
             vec![
-                "믿고 쓰기: 이 해시로 고정하고 로그인해요".to_string(),
-                "쓰지 않기: 로그인하지 않아요".to_string(),
+                "믿고 쓰기: 이 해시로 고정하고 로그인해요.".to_string(),
+                "쓰지 않기: 로그인하지 않아요.".to_string(),
             ],
         )
     } else {
@@ -2818,7 +2824,7 @@ fn account_card(
     let labels: Vec<String> = accounts.iter().map(|a| a.pass_name.clone()).collect();
     if offer_new {
         options.push(if ko {
-            "새 계정 입력: 아이디와 비밀번호를 새로 적어요".into()
+            "새 계정 입력: 아이디와 비밀번호를 새로 적어요.".into()
         } else {
             "New account: type a new id and password".into()
         });
@@ -2830,8 +2836,8 @@ fn account_card(
             format!("`crew secret {tool}`에 {host} 계정이 필요해요. 이 봇이 쓸 수 있는 계정이 {n}개예요."),
             "다음에도 이 계정을 쓸까요?",
             [
-                "이번만: 다음에 또 물어요",
-                "이 계정 기억하기: 이 사이트에서는 다시 묻지 않아요. 설정 › 시크릿에서 바꿀 수 있어요",
+                "이번만: 다음에 또 물어요.",
+                "이 계정 기억하기: 이 사이트에서는 다시 묻지 않아요. 설정 › 시크릿에서 바꿀 수 있어요.",
             ],
         )
     } else {
@@ -3901,12 +3907,17 @@ fn routed_line(asker: &str, card: &crate::protocol::ChoiceCard) -> String {
     let about: String = card_name(card).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
     let about = about.trim();
     let name = asker.split_whitespace().collect::<Vec<_>>().join(" ");
-    let line = if paths::locale() == "ko" {
+    let ko = paths::locale() == "ko";
+    let line = if ko {
         format!("{} 질문을 보냈어요", crate::ko_particle::subject(&name))
     } else {
         format!("{name} sent a question")
     };
-    if about.is_empty() { line } else { format!("{line} · {about}") }
+    match (about.is_empty(), ko) {
+        (true, true) => format!("{line}."),
+        (true, false) => line,
+        (false, _) => format!("{line} · {about}"),
+    }
 }
 
 /// A question routed to `boss` goes to it as a handed card. If it cannot be

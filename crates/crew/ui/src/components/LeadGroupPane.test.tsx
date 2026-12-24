@@ -121,8 +121,8 @@ describe("LeadGroupPane rows", () => {
     expect(first.className).not.toContain("sub-last");
     expect(last.className).toContain("sub-nested sub-last");
     expect(first.querySelector(".sub-chip")?.textContent).toBe("서브");
-    expect(first.querySelector<HTMLElement>(".sub-chip")?.title).toBe("설계자가 만든 서브 봇이에요");
-    expect(first.querySelector(".clear-line")?.textContent).toBe("쉬는 중 · 18분 뒤에 지워요");
+    expect(first.querySelector<HTMLElement>(".sub-chip")?.title).toBe("설계자가 만든 서브 봇이에요.");
+    expect(first.querySelector(".clear-line")?.textContent).toBe("쉬는 중 · 18분 뒤에 지워요.");
     // A working sub bot shows its state and line, not the clean-up.
     expect(last.querySelector(".clear-line")).toBeNull();
     expect(rowOf("개발자").className).not.toContain("sub-nested");

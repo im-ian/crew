@@ -76,6 +76,7 @@ import {
 } from "../icons";
 import { followPress, pressWokeWindow } from "../press";
 import { minutesToClear, nestSubs, type Nest } from "../subBots";
+import { undot } from "../i18n";
 import { ClearLine } from "./ClearLine";
 
 const RAIL_DEFAULT = 232;
@@ -2124,17 +2125,18 @@ function ItemRowView({
       {unread && compact ? <span className="unread-dot" aria-hidden /> : null}
     </>
   );
-  const label =
-    (item.ordinal ? `${item.name} #${item.ordinal}` : item.name) +
-    (remote ? ` · ${online ? t("sidebar.online") : t("sidebar.offline")}` : "") +
-    (lead ? ` · ${t("sidebar.groupLead")}` : "") +
-    (sub ? ` · ${subTitle}` : "") +
-    (waitsUser ? ` · ${t("sidebar.wordAsking")}` : stopped ? ` · ${t("sidebar.wordStopped")}` : "") +
-    (repLabel ? ` · ${repLabel}` : "") +
-    (watches ? ` · ${t("sidebar.watchCount", { count: watches })}` : "") +
-    (restLine ? ` · ${restLine}` : onTask ? ` · ${taskText}` : clearText ? ` · ${clearText}` : "") +
-    (coverNote ? ` · ${coverNote}` : "") +
-    (drafting ? ` · ${t("sidebar.draft")}` : "");
+  const label = undot(
+      (item.ordinal ? `${item.name} #${item.ordinal}` : item.name) +
+      (remote ? ` · ${online ? t("sidebar.online") : t("sidebar.offline")}` : "") +
+      (lead ? ` · ${t("sidebar.groupLead")}` : "") +
+      (sub ? ` · ${subTitle}` : "") +
+      (waitsUser ? ` · ${t("sidebar.wordAsking")}` : stopped ? ` · ${t("sidebar.wordStopped")}` : "") +
+      (repLabel ? ` · ${repLabel}` : "") +
+      (watches ? ` · ${t("sidebar.watchCount", { count: watches })}` : "") +
+      (restLine ? ` · ${restLine}` : onTask ? ` · ${taskText}` : clearText ? ` · ${clearText}` : "") +
+      (coverNote ? ` · ${coverNote}` : "") +
+      (drafting ? ` · ${t("sidebar.draft")}` : ""),
+  );
   if (ghost) {
     return (
       <div className={"rail-row" + (compact ? " compact" : "")} aria-hidden>

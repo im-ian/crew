@@ -58,7 +58,7 @@ it("shows the daemon's answer wait and writes what the user changes", async () =
   await openChat();
   expect(toggle().checked).toBe(true);
   expect(picked()).toBe("5초");
-  expect(block().textContent).toContain("5초 뒤에 전달합니다");
+  expect(block().textContent).toContain("5초 뒤에 전달해요");
 
   await click([...block().querySelectorAll<HTMLElement>(".seg button")].find((b) => b.textContent === "3초")!);
   expect(picked()).toBe("3초");
@@ -67,7 +67,7 @@ it("shows the daemon's answer wait and writes what the user changes", async () =
   await click(toggle());
   expect(block().classList.contains("is-on")).toBe(false);
   expect(block().querySelector(".answer-hold-fold")?.hasAttribute("inert")).toBe(true);
-  expect(block().textContent).toContain("바로 전달합니다");
+  expect(block().textContent).toContain("바로 전달해요");
   expect(daemon.writes).toEqual([
     { enabled: true, secs: 3 },
     { enabled: false, secs: 3 },

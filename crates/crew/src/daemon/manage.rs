@@ -982,10 +982,10 @@ fn summary(req: &Request, ko: bool) -> String {
 pub(super) fn card_words(me: &str, req: &Request, ko: bool) -> (String, String, String) {
     let who = bot_name(me);
     let title = match (kind_of(req), ko) {
-        (Action::Create, true) => format!("서브 봇 만들기 · {} 요청했어요", crate::ko_particle::subject(&who)),
-        (Action::Edit, true) => format!("봇 고치기 · {} 요청했어요", crate::ko_particle::subject(&who)),
+        (Action::Create, true) => format!("서브 봇 만들기 · {} 요청했어요.", crate::ko_particle::subject(&who)),
+        (Action::Edit, true) => format!("봇 고치기 · {} 요청했어요.", crate::ko_particle::subject(&who)),
         (Action::Settings, true) => format!("봇 설정 바꾸기 · {} 요청했어요.", crate::ko_particle::subject(&who)),
-        (Action::Delete, true) => format!("봇 지우기 · {} 요청했어요", crate::ko_particle::subject(&who)),
+        (Action::Delete, true) => format!("봇 지우기 · {} 요청했어요.", crate::ko_particle::subject(&who)),
         (Action::Create, false) => format!("Make a sub bot · {who} asks"),
         (Action::Edit, false) => format!("Change a bot · {who} asks"),
         (Action::Settings, false) => format!("Change a bot's settings · {who} asks"),
@@ -1219,10 +1219,10 @@ pub(super) fn make_card(me: &str, req: &Request, ko: bool) -> Option<MakeCard> {
             ),
             options: vec![
                 match &group {
-                    Some(g) => format!("만들기: '{g}' 그룹에 서브 봇을 만들어요"),
-                    None => "만들기: 서브 봇을 만들어요".into(),
+                    Some(g) => format!("만들기: '{g}' 그룹에 서브 봇을 만들어요."),
+                    None => "만들기: 서브 봇을 만들어요.".into(),
                 },
-                "만들지 않기: 지금 있는 봇끼리 이어서 해요".into(),
+                "만들지 않기: 지금 있는 봇끼리 이어서 해요.".into(),
             ],
         }
     } else {
@@ -1542,7 +1542,7 @@ pub(super) fn close_leftover_cards(bots: &[String]) {
             let question = card.questions.first().map(|q| q.question.clone()).unwrap_or_default();
             let (reason, note) = if ko {
                 (
-                    "Crew가 다시 시작해서 닫았어요".to_string(),
+                    "Crew가 다시 시작해서 닫았어요.".to_string(),
                     format!("Crew가 다시 시작해서 답을 기다리던 카드를 닫았어요. 아무것도 실행하지 않았어요: {question} 아직 필요하면 명령을 다시 하세요."),
                 )
             } else {
@@ -2251,9 +2251,9 @@ fn team_card(me: &str, req: &Request, ko: bool) -> Option<TeamCard> {
     let mut options: Vec<String> =
         members.iter().map(|m| format!("{}: {}{}{}", m.name, m.role, sep(&m.role), ai(m))).collect();
     Some(if ko {
-        options.push(format!("{}: 지금 있는 봇끼리 이어서 해요", TEAM_NONE[0]));
+        options.push(format!("{}: 지금 있는 봇끼리 이어서 해요.", TEAM_NONE[0]));
         TeamCard {
-            title: format!("팀원 만들기 · {} 제안했어요", crate::ko_particle::subject(&who)),
+            title: format!("팀원 만들기 · {} 제안했어요.", crate::ko_particle::subject(&who)),
             about: format!(
                 "{} '{g}' 그룹에서 계속 함께 일할 팀원을 만들자고 해요. 고른 팀원만 만들고, 고르지 않은 팀원은 만들지 않아요. 이 카드에 답하면 만드는 것도 승인한 거예요. 팀원은 서브 봇과 달리 저절로 지워지지 않아요.",
                 crate::ko_particle::subject(&who)
@@ -4030,18 +4030,18 @@ mod tests {
             }
             let (title, about, question) = card_words(&lead, &asked, true);
             let card = make_card(&lead, &asked, true).unwrap();
-            assert!(title.starts_with("서브 봇 만들기 · ") && title.ends_with(" 요청했어요"), "{title}");
+            assert!(title.starts_with("서브 봇 만들기 · ") && title.ends_with(" 요청했어요."), "{title}");
             assert!(about.contains("'g1' 그룹에 서브 봇을 만들어 일을 나눠 맡기려고 해요. 일이 끝나면 지워요."), "{about}");
             assert_eq!(question, "서브 봇을 만들까요?");
             assert!(card.hint.contains("**일** `API 문서 조사`"), "{}", card.hint);
             assert!(card.hint.contains("**정리** 30분 쉬면 지우고, 대화는 보관해요.\n"), "{}", card.hint);
             assert!(card.hint.ends_with(" 사용량을 써요."), "{}", card.hint);
-            assert_eq!(card.options, ["만들기: 'g1' 그룹에 서브 봇을 만들어요", "만들지 않기: 지금 있는 봇끼리 이어서 해요"]);
+            assert_eq!(card.options, ["만들기: 'g1' 그룹에 서브 봇을 만들어요.", "만들지 않기: 지금 있는 봇끼리 이어서 해요."]);
             // Each answer is its label and a line under it, and the card is known as one of these.
             let ask = AskQuestion { question, options: card.options.clone(), hint: Some(card.hint.clone()), ..Default::default() };
             let mut parsed = crate::choice::card_from_asks(&[ask]).unwrap();
             let opts = &parsed.questions[0].options;
-            assert_eq!((opts[0].label.as_str(), opts[0].description.as_deref()), ("만들기", Some("'g1' 그룹에 서브 봇을 만들어요")));
+            assert_eq!((opts[0].label.as_str(), opts[0].description.as_deref()), ("만들기", Some("'g1' 그룹에 서브 봇을 만들어요.")));
             assert_eq!(opts[1].label, "만들지 않기");
             parsed.crew_only = true;
             assert!(is_manage_card(&parsed));

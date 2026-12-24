@@ -142,7 +142,7 @@ describe("SecretCard", () => {
       first.dispatchEvent(paste);
     });
     expect(fields().map((f) => f.value)).toEqual(["ghp_abc", "sk_1"]);
-    expect(host?.querySelector(".secret-pasted")?.textContent).toBe("GH_TOKEN API_KEY 입력됨 · 요청하지 않은 1개는 무시했어요");
+    expect(host?.querySelector(".secret-pasted")?.textContent).toBe("GH_TOKEN API_KEY 입력됨 · 요청하지 않은 1개는 무시했어요.");
     expect(host?.textContent).not.toContain("ghp_abc");
   });
 
@@ -198,7 +198,7 @@ describe("SecretCard", () => {
       />,
     );
     const text = host?.textContent ?? "";
-    expect(text).toContain("입력했어요 · Crew에 보관 · 키체인에도");
+    expect(text).toContain("입력했어요. Crew에 보관 · 키체인에도");
     expect(text).toContain("값이 짧아서 출력에서 가려지지 않아요.");
     expect(text).not.toContain("GITHUB_PW");
     expect(host?.querySelector("input")).toBeNull();

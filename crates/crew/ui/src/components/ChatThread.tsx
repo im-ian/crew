@@ -2947,6 +2947,15 @@ function QuestionCard({
   const cardTitle = (card.title || "").trim();
   // A closed card says so on its last line: who closed it, and the words
   // they left or the reason the bot gave.
+  const closedSaid = t(
+    card.closed_by_bot
+      ? "thread.choiceClosedByBot"
+      : card.closed_by_user
+        ? "thread.choiceClosedByUser"
+        : "thread.choiceClosedLine",
+  );
+  // A period already parts the line from what follows.
+  const closedSep = closedSaid.endsWith(".") ? " " : " · ";
   const closedLine =
     card.state === "closed" ? (
       <p className="choice-closed-line">
@@ -2954,19 +2963,11 @@ function QuestionCard({
           {card.closed_by_bot ? <Bot size={15} /> : <CircleX size={15} />}
         </span>
         <span className="choice-closed-text">
-          <b>
-            {t(
-              card.closed_by_bot
-                ? "thread.choiceClosedByBot"
-                : card.closed_by_user
-                  ? "thread.choiceClosedByUser"
-                  : "thread.choiceClosedLine",
-            )}
-          </b>
+          <b>{closedSaid}</b>
           {card.closed_by_bot?.reason ? (
-            <> · {card.closed_by_bot.reason}</>
+            <>{closedSep}{card.closed_by_bot.reason}</>
           ) : card.close_note ? (
-            <> · <span className="choice-closed-said">{card.close_note}</span></>
+            <>{closedSep}<span className="choice-closed-said">{card.close_note}</span></>
           ) : null}
         </span>
       </p>

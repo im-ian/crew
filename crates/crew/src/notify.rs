@@ -57,9 +57,9 @@ pub fn finish_quiet(agent_id: &str, groups: &[crate::groups::SidebarGroup], aski
 pub fn notify_body(name: &str, next: AgentStatus, lang: &str) -> String {
     match (next == AgentStatus::Blocked, lang == "en") {
         (true, true) => format!("{name} needs a look"),
-        (true, false) => format!("{name} 확인이 필요합니다"),
+        (true, false) => format!("{name} 확인이 필요해요."),
         (false, true) => format!("{name} finished"),
-        (false, false) => format!("{name} 작업을 마쳤습니다"),
+        (false, false) => format!("{name} 작업을 마쳤어요."),
     }
 }
 
@@ -67,7 +67,7 @@ pub fn routine_fail_body(routine: &str, lang: &str) -> String {
     if lang == "en" {
         format!("Routine \"{routine}\" failed")
     } else {
-        format!("루틴 \"{routine}\" 실행에 실패했습니다")
+        format!("루틴 \"{routine}\" 실행에 실패했어요.")
     }
 }
 
@@ -148,7 +148,7 @@ pub fn question_due_body(name: &str, lang: &str) -> String {
     if lang == "en" {
         format!("{name}'s question you put off is back")
     } else {
-        format!("{name}의 미뤘던 질문이에요")
+        format!("{name}의 미뤘던 질문이에요.")
     }
 }
 
@@ -345,7 +345,7 @@ mod tests {
         );
         assert_eq!(
             notify_body("에이다", AgentStatus::Idle, "ko"),
-            "에이다 작업을 마쳤습니다"
+            "에이다 작업을 마쳤어요."
         );
         assert_eq!(routine_fail_body("brief", "en"), "Routine \"brief\" failed");
         assert!(routine_fail_body("brief", "ko").contains("실패"));
@@ -375,7 +375,7 @@ mod tests {
             &FocusTarget {
                 kind: "agent".into(),
                 id: "alpha".into(),
-                body: "춘식이 작업을 마쳤습니다".into(),
+                body: "춘식이 작업을 마쳤어요.".into(),
                 event: "done".into(),
                 name: "춘식이".into(),
             },

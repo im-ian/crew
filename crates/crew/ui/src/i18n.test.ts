@@ -77,7 +77,7 @@ describe("a particle slot", () => {
     expect(translate("ko", "header.waitingUser", { name: "설계자" })).toBe("설계자가 사용자 답을 기다리는 중");
     expect(translate("ko", "picker.fileFailed", { name: "report.pdf" })).toBe("report.pdf를 올리지 못했어요.");
     expect(translate("ko", "picker.fileTooLarge", { name: "data.json" })).toBe("data.json은 100MB가 넘어요.");
-    expect(translate("ko", "settings.update.available", { version: "v0.7.0" })).toBe("v0.7.0을 받을 수 있습니다");
+    expect(translate("ko", "settings.update.available", { version: "v0.7.0" })).toBe("v0.7.0을 받을 수 있어요.");
     expect(translate("ko", "rest.tagCovered", { to: "claude" })).toBe("claude로 대체");
     expect(translate("en", "header.waitingUser", { name: "민준" })).not.toContain("민준이");
   });
@@ -121,7 +121,7 @@ describe("the phone calls the computer a PC", () => {
     expect(KO["settings.font.note"]).toContain("이 Mac");
     expect(KO["settings.font.missing"]).toContain("이 Mac");
     expect(KO["settings.codeFont.note"]).toContain("이 Mac");
-    expect(KO["settings.theme.note.system"]).toBe("맥 외관 설정을 따릅니다.");
+    expect(KO["settings.theme.note.system"]).toBe("맥 외관 설정을 따라요.");
     expect(KO["settings.pushSkipWatching.note.on"]).toContain("Mac의 Crew 창");
     expect(EN["settings.theme.note.system"]).toContain("Mac");
     expect(KO["picker.localTime"]).toBe("이 Mac 시간");
@@ -138,7 +138,7 @@ describe("the phone calls the computer a PC", () => {
     expect(KO["settings.font.note.win"]).toContain("이 PC");
     expect(KO["settings.font.missing.win"]).toContain("이 PC");
     expect(KO["settings.codeFont.note.win"]).toContain("이 PC");
-    expect(KO["settings.theme.note.system.win"]).toBe("Windows 외관 설정을 따릅니다.");
+    expect(KO["settings.theme.note.system.win"]).toBe("Windows 외관 설정을 따라요.");
     expect(EN["settings.theme.note.system.win"]).toBe("Follow your Windows appearance setting.");
     expect(KO["settings.pushSkipWatching.note.on.win"]).toContain("PC의 Crew 창");
     expect(KO["picker.localTime.win"]).toBe("이 PC 시간");
@@ -175,5 +175,32 @@ describe("dropShortcut", () => {
   it("is what a touch t() gives", () => {
     expect(makeT("ko", "", true)("header.botInfo")).toBe("봇 정보");
     expect(makeT("ko")("header.botInfo")).toBe("봇 정보 ⌘I");
+  });
+});
+
+describe("Korean copy style", () => {
+  // What is pressed or names a setting, not a sentence said to the user.
+  const noPeriod: (keyof typeof KO)[] = [
+    "feedback.up",
+    "feedback.down",
+    "feedback.reason.wrong",
+    "feedback.reason.long",
+    "feedback.reason.offTask",
+    "feedback.reason.noAsk",
+    "subCleanup.idle",
+  ];
+
+  it("ends every sentence with a period", () => {
+    const bare = Object.entries(KO)
+      .filter(([key, value]) => /[요다죠]$/.test(value) && !(noPeriod as string[]).includes(key))
+      .map(([key]) => key);
+    expect(bare).toEqual([]);
+  });
+
+  it("speaks in ~해요, not ~합니다", () => {
+    const formal = Object.entries(KO)
+      .filter(([, value]) => /니다|니까|십시오/.test(value))
+      .map(([key]) => key);
+    expect(formal).toEqual([]);
   });
 });

@@ -167,7 +167,7 @@ describe("closing a question card", () => {
     expect(box()).toBeNull();
     click(".choice-step.is-next");
     click(".choice-step.is-next");
-    expect(host!.querySelector(".choice-q:not(.is-away) .choice-title")?.textContent).toBe("이렇게 보낼게요");
+    expect(host!.querySelector(".choice-q:not(.is-away) .choice-title")?.textContent).toBe("이렇게 보낼게요.");
     act(() => frontX().click());
     expect(box()).not.toBeNull();
     expect(onAnswer).not.toHaveBeenCalled();
@@ -242,7 +242,7 @@ describe("a question card its bot took back", () => {
     mount(<ChoiceCard card={closedByBot("구현이 답을 줘서 해결됨")} agents={[]} asker={null} onAnswer={onAnswer} />);
     const card = host!.querySelector(".choice-card")!;
     expect(card.classList.contains("is-closed")).toBe(true);
-    expect(line()).toBe("봇이 닫았어요 · 구현이 답을 줘서 해결됨");
+    expect(line()).toBe("봇이 닫았어요. 구현이 답을 줘서 해결됨");
     // Nothing to submit, nothing to close, no free-text row.
     expect(host!.querySelector(".choice-submit")).toBeNull();
     expect(host!.querySelector(".choice-close")).toBeNull();
@@ -252,26 +252,26 @@ describe("a question card its bot took back", () => {
 
   it("says only that the bot closed it when it gave no reason", () => {
     mount(<ChoiceCard card={closedByBot("")} agents={[]} asker={null} onAnswer={() => {}} />);
-    expect(line()).toBe("봇이 닫았어요");
+    expect(line()).toBe("봇이 닫았어요.");
   });
 
   it("says the user closed it, with the words they left", () => {
     const card: ChoiceCardData = { ...closedByBot(""), closed_by_bot: undefined, closed_by_user: true, close_note: "작업 무시" };
     mount(<ChoiceCard card={card} agents={[]} asker={null} onAnswer={() => {}} />);
-    expect(line()).toBe("카드를 닫았어요 · 작업 무시");
+    expect(line()).toBe("카드를 닫았어요. 작업 무시");
     expect(host!.querySelector(".choice-closed-said")?.textContent).toBe("작업 무시");
   });
 
   it("says only that the user closed it when they left no words", () => {
     const card: ChoiceCardData = { ...closedByBot(""), closed_by_bot: undefined, closed_by_user: true };
     mount(<ChoiceCard card={card} agents={[]} asker={null} onAnswer={() => {}} />);
-    expect(line()).toBe("카드를 닫았어요");
+    expect(line()).toBe("카드를 닫았어요.");
   });
 
   it("says the card was closed when neither the user nor the bot closed it", () => {
     const card: ChoiceCardData = { ...closedByBot(""), closed_by_bot: undefined };
     mount(<ChoiceCard card={card} agents={[]} asker={null} onAnswer={() => {}} />);
-    expect(line()).toBe("카드가 닫혔어요");
+    expect(line()).toBe("카드가 닫혔어요.");
   });
 
   const two: ChoiceCardData["questions"] = [
@@ -726,7 +726,7 @@ describe("a sent answer on its way", () => {
   it("opens again with what was sent while it waits in line, and sends the change", () => {
     const onAnswer = vi.fn();
     mount(<ChoiceCard card={sent({ delivery: "queued", answer_row: "r1" })} agents={bots} asker="bot-1" onAnswer={onAnswer} answerWaiting />);
-    expect(status()).toContain("진행 중인 작업이 완료되면 질문 카드를 확인할게요");
+    expect(status()).toContain("진행 중인 작업이 완료되면 질문 카드를 확인할게요.");
     expect(host!.querySelector(".choice-status-btn")?.textContent).toBe("수정");
     click(".choice-status-btn");
     expect(host!.querySelector(".choice-option.is-on .choice-label")?.textContent).toBe("새로 짜기");
@@ -831,12 +831,12 @@ describe("a question card's follow-ups", () => {
     expect(dots()).toEqual(["is-here", "is-maybe"]);
     // More may come: on to the next, not yet to the review.
     expect(host!.querySelector(".choice-step.is-next")?.textContent).toBe("다음");
-    expect(host!.querySelector(".choice-dot.is-maybe")?.getAttribute("title")).toBe("답에 따라 질문이 더 나올 수 있어요");
+    expect(host!.querySelector(".choice-dot.is-maybe")?.getAttribute("title")).toBe("답에 따라 질문이 더 나올 수 있어요.");
     // A single pick goes on to the next question by itself.
     pick("네");
     expect(dots()).toEqual(["is-done", "is-here is-new"]);
     expect(front().querySelector(".choice-title")?.textContent).toBe("어느 서버?");
-    expect(front().querySelector(".choice-why")?.textContent).toBe("1번에서 ‘네’ 선택 시 이어지는 질문이에요");
+    expect(front().querySelector(".choice-why")?.textContent).toBe("1번에서 ‘네’ 선택 시 이어지는 질문이에요.");
   });
 
   it("has a dot a question, none for the review page, and fills them all there", () => {
@@ -857,7 +857,7 @@ describe("a question card's follow-ups", () => {
     pick("가");
     pick("다");
     // The review page: its title says where it is, and the dots are all full.
-    expect(front().querySelector(".choice-title")?.textContent).toBe("이렇게 보낼게요");
+    expect(front().querySelector(".choice-title")?.textContent).toBe("이렇게 보낼게요.");
     expect(dots()).toEqual(["is-done", "is-done"]);
     expect(host!.querySelector(".choice-dot.is-summary")).toBeNull();
     expect(host!.querySelector(".choice-dot[aria-current]")).toBeNull();
@@ -918,12 +918,12 @@ describe("a question card's required answers", () => {
     const send = host!.querySelector<HTMLButtonElement>(".choice-submit")!;
     expect(send.disabled).toBe(false);
     expect(send.getAttribute("aria-disabled")).toBeNull();
-    expect(host!.querySelector(".choice-left")?.textContent).toBe("1개의 질문이 남았어요");
+    expect(host!.querySelector(".choice-left")?.textContent).toBe("1개의 질문이 남았어요.");
     expect(host!.querySelector(".choice-need")).toBeNull();
     click(".choice-submit");
     expect(onAnswer).not.toHaveBeenCalled();
     const dialog = document.querySelector(".dialog.empty-required")!;
-    expect(dialog.querySelector("h3")?.textContent).toBe("필수 질문이 비어 있어요");
+    expect(dialog.querySelector("h3")?.textContent).toBe("필수 질문이 비어 있어요.");
     expect(dialog.querySelector("p")?.textContent).toBe("필수 질문을 입력하지 않았어요. 그래도 보낼까요?");
     expect(dialog.querySelector(".primary")?.textContent).toBe("보내기");
     expect(host!.querySelector(".choice-need")).toBeNull();
@@ -951,7 +951,7 @@ describe("a question card's required answers", () => {
     const dots = () => [...host!.querySelectorAll(".choice-dot")].map((d) => d.classList.contains("is-done"));
     expect(dots()).toEqual([true, false]);
     click(".choice-step.is-next");
-    expect(host!.querySelector(".choice-left")?.textContent).toBe("1개의 질문이 남았어요");
+    expect(host!.querySelector(".choice-left")?.textContent).toBe("1개의 질문이 남았어요.");
     expect(dots()).toEqual([true, false]);
     const rows = [...host!.querySelectorAll(".choice-sum-row")];
     expect(rows.map((r) => r.classList.contains("is-missing"))).toEqual([false, true]);
@@ -1004,7 +1004,7 @@ describe("a question card's required answers", () => {
     expect([...host!.querySelectorAll(".choice-sum-a")].map((el) => el.textContent)).toEqual(["아직 안 정함", "(비움)"]);
     click(".choice-submit");
     expect(onAnswer).not.toHaveBeenCalled();
-    expect(host!.querySelector(".choice-q:not(.is-away) .choice-title")?.textContent).toBe("이렇게 보낼게요");
+    expect(host!.querySelector(".choice-q:not(.is-away) .choice-title")?.textContent).toBe("이렇게 보낼게요.");
     expect(document.querySelector(".dialog.empty-required")).not.toBeNull();
     act(() => document.querySelector<HTMLButtonElement>(".dialog.empty-required .ghost")!.click());
     const front = host!.querySelector(".choice-q:not(.is-away)")!;
@@ -1256,7 +1256,7 @@ describe("answer later", () => {
     mount(<ChoiceCard card={card({ snoozed_until: Date.now() + 3_600_000 })} agents={[]} asker={null} onAnswer={vi.fn()} onSnooze={onSnooze} />);
     expect(host!.querySelector(".choice-card.is-snoozed .choice-title")?.textContent).toBe("회고 정하기");
     expect(host!.querySelector(".choice-option")).toBeNull();
-    expect(host!.textContent).toContain("에 다시 알려요");
+    expect(host!.textContent).toContain("에 다시 알려요.");
     click(".choice-status-btn:not(.is-plain)");
     expect(onSnooze).toHaveBeenCalledWith(null, "");
   });
@@ -1301,7 +1301,7 @@ describe("hand a card to another bot", () => {
     act(() => {
       host!.querySelector(".choice-hand .mention-item")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
     });
-    expect(host!.querySelector(".choice-hand-to")?.textContent).toContain("디버거에게 넘겨요");
+    expect(host!.querySelector(".choice-hand-to")?.textContent).toContain("디버거에게 넘겨요.");
     const note = host!.querySelector<HTMLInputElement>(".choice-hand-note")!;
     type(note, "로그 보고 판단해 줘");
     act(() => {
@@ -1340,7 +1340,7 @@ describe("hand a card to another bot", () => {
     const onAnswer = vi.fn();
     mount(<ChoiceCard card={card({ handed_to: "dbg" })} agents={bots} asker="asker" onAnswer={onAnswer} onHandOff={onHandOff} />);
     expect(host!.querySelector(".choice-card.is-handed")).not.toBeNull();
-    expect(status()).toContain("디버거에게 넘겼어요");
+    expect(status()).toContain("디버거에게 넘겼어요.");
     expect(status()).toContain("디버거의 답이 설계자에게 바로 가요.");
     expect(host!.querySelector(".choice-hand-btn")).toBeNull();
     expect(host!.querySelector(".choice-later")).toBeNull();
@@ -1383,7 +1383,7 @@ describe("hand a card to another bot", () => {
         onOpenAgent={open}
       />,
     );
-    expect(host!.textContent).toContain("디버거의 답을 설계자에게 보냈어요");
+    expect(host!.textContent).toContain("디버거의 답을 설계자에게 보냈어요.");
     // Both bots are their mention chips, and a chip opens that bot's chat.
     const chips = [...host!.querySelectorAll<HTMLButtonElement>(".choice-status .mention-chip")];
     expect(chips.map((c) => c.dataset.mention)).toEqual(["dbg", "asker"]);
@@ -1540,7 +1540,7 @@ describe("an answered card in the chat", () => {
     mount(<ChoiceCard card={card} agents={[]} asker={null} onAnswer={vi.fn()} foldable />);
     expect(fold()?.getAttribute("aria-expanded")).toBe("false");
     expect(fold()?.textContent).toContain("결제 모듈 · 방식 정하기");
-    expect(fold()?.textContent).toContain("‘새로 짜기’로 답했어요");
+    expect(fold()?.textContent).toContain("‘새로 짜기’로 답했어요.");
     expect(host!.querySelector(".choice-card")?.classList.contains("is-folded")).toBe(true);
     click(".choice-fold");
     expect(fold()?.getAttribute("aria-expanded")).toBe("true");
@@ -1811,7 +1811,7 @@ describe("the card's head and the single pick", () => {
         onAnswer={vi.fn()}
       />,
     );
-    expect(host!.querySelector(".choice-submit .choice-left")?.textContent).toBe("1개의 질문이 남았어요");
+    expect(host!.querySelector(".choice-submit .choice-left")?.textContent).toBe("1개의 질문이 남았어요.");
     expect(host!.querySelectorAll(".choice-left")).toHaveLength(1);
   });
 
@@ -1831,7 +1831,7 @@ describe("the card's head and the single pick", () => {
     // The send button waits on the review page, after both questions.
     click(".choice-step.is-next");
     click(".choice-step.is-next");
-    expect(host!.querySelector(".choice-left")?.textContent).toBe("2개의 질문이 남았어요");
+    expect(host!.querySelector(".choice-left")?.textContent).toBe("2개의 질문이 남았어요.");
   });
 });
 
@@ -1914,7 +1914,7 @@ describe("a question asked for another bot's work", () => {
 
   it("shows one line where it went, not a card to answer", () => {
     mount(<ChoiceCard card={card()} agents={bots} asker="dev" onAnswer={vi.fn()} />);
-    expect(line()).toContain("설계자에게 물었어요");
+    expect(line()).toContain("설계자에게 물었어요.");
     expect(line()).toContain("배포 순서 정하기");
     expect(host!.querySelector(".choice-card")).toBeNull();
     expect(host!.querySelector(".choice-option")).toBeNull();
@@ -1922,13 +1922,13 @@ describe("a question asked for another bot's work", () => {
 
   it("says when the lead put it to the user, and how it ended", () => {
     mount(<ChoiceCard card={card({ routed: { to: "lead", copy: "copy-1" } })} agents={bots} asker="dev" />);
-    expect(line()).toContain("설계자의 채팅에서 사용자에게 물어요");
+    expect(line()).toContain("설계자의 채팅에서 사용자에게 물어요.");
     act(() => root?.render(<ChoiceCard card={card({ state: "answered", answered_by: "lead" })} agents={bots} asker="dev" />));
-    expect(line()).toContain("설계자가 답했어요");
+    expect(line()).toContain("설계자가 답했어요.");
     act(() => root?.render(<ChoiceCard card={card({ state: "answered" })} agents={bots} asker="dev" />));
-    expect(line()).toContain("사용자가 답했어요");
+    expect(line()).toContain("사용자가 답했어요.");
     act(() => root?.render(<ChoiceCard card={card({ state: "closed", closed_by_bot: { reason: "다른 길" } })} agents={bots} asker="dev" />));
-    expect(line()).toContain("질문을 취소했어요");
+    expect(line()).toContain("질문을 취소했어요.");
   });
 
   it("is a card again once the lead sent it back", () => {

@@ -72,7 +72,7 @@ describe("the window's confirm for removing a bot", () => {
   it("is as before for any other bot", () => {
     const { title, body } = removing(null);
     expect(title).toBe("봇을 삭제할까요?");
-    expect(body).toBe("이 봇과 대화가 삭제됩니다.");
+    expect(body).toBe("이 봇과 대화가 삭제돼요.");
   });
 
   it("means the same as the daemon's words, in English too", () => {

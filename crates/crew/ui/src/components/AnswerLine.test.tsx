@@ -71,7 +71,7 @@ const button = (text: string) =>
 describe("AnswerLine", () => {
   it("stays, saying it was answered, once it went to the bot, by the card's title", () => {
     mount(answer(false), card);
-    expect(host?.textContent).toBe("배포 순서의 답변을 완료했어요");
+    expect(host?.textContent).toBe("배포 순서의 답변을 완료했어요.");
     expect(button("바로전송")).toBeUndefined();
   });
 
@@ -163,13 +163,13 @@ describe("a queued answer", () => {
     expect(cardEl).toBeTruthy();
     expect(cardEl?.classList.contains("is-folded")).toBe(false);
     expect(cardEl?.textContent).toContain("이대로 머지할까요?");
-    expect(cardEl?.textContent).toContain("진행 중인 작업이 완료되면 질문 카드를 확인할게요");
+    expect(cardEl?.textContent).toContain("진행 중인 작업이 완료되면 질문 카드를 확인할게요.");
     expect(cardEl?.textContent).toContain("수정");
   });
 
   it("becomes the short line once it has gone, and the card is still there", () => {
     thread(false);
-    expect(host?.querySelector(".sent-answer")?.textContent).toContain("머지 확인의 답변을 완료했어요");
+    expect(host?.querySelector(".sent-answer")?.textContent).toContain("머지 확인의 답변을 완료했어요.");
     expect(host?.querySelector('[data-msg-id="ans"].queued')).toBeNull();
     expect(host?.querySelector(".choice-card")).toBeTruthy();
   });

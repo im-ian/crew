@@ -72,7 +72,7 @@ describe("the lines held for a sleeping bot", () => {
   it("lists each one, and takes one back by its id", () => {
     const onCancel = vi.fn();
     mount(<HeldStrip lines={lines} onCancel={onCancel} />);
-    expect(document.querySelector(".held-title")?.textContent).toBe("풀리면 전달돼요");
+    expect(document.querySelector(".held-title")?.textContent).toBe("풀리면 전달돼요.");
     const rows = [...document.querySelectorAll(".held-line")];
     expect(rows.map((r) => r.querySelector(".held-text")?.textContent)).toEqual(["첫 번째 줄", "두 번째 줄"]);
     click(rows[1].querySelector("button"));

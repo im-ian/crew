@@ -346,7 +346,7 @@ fn member_name(alias: &str, account: &str) -> String {
 pub fn ws_url(input: &str) -> anyhow::Result<String> {
     let raw = input.trim();
     if raw.is_empty() {
-        bail!("{}", say("주소를 넣어 주세요", "Enter an address"));
+        bail!("{}", say("주소를 넣어 주세요.", "Enter an address"));
     }
     let (scheme, rest) = match raw.split_once("://") {
         Some(("https", rest)) => ("wss", rest),
@@ -355,7 +355,7 @@ pub fn ws_url(input: &str) -> anyhow::Result<String> {
         Some((other, _)) => bail!(
             "{}",
             say(
-                &format!("{other}:// 주소는 쓸 수 없어요"),
+                &format!("{other}:// 주소는 쓸 수 없어요."),
                 &format!("{other}:// is not a router address")
             )
         ),
@@ -363,7 +363,7 @@ pub fn ws_url(input: &str) -> anyhow::Result<String> {
     };
     let rest = rest.trim_end_matches('/');
     if rest.is_empty() || rest.starts_with('/') {
-        bail!("{}", say("주소가 비어 있어요", "The address has no host"));
+        bail!("{}", say("주소가 비어 있어요.", "The address has no host"));
     }
     if rest.contains('/') {
         Ok(format!("{scheme}://{rest}"))
@@ -410,7 +410,7 @@ async fn open(url: &str) -> anyhow::Result<Ws> {
     match tokio::time::timeout(PROBE_TIMEOUT, connecting).await {
         Err(_) => bail!(
             "{}",
-            say("라우터가 응답하지 않아요", "The router did not answer")
+            say("라우터가 응답하지 않아요.", "The router did not answer")
         ),
         Ok(Err(err)) => bail!("{}", connect_error(&err)),
         Ok(Ok((ws, _))) => Ok(ws),
@@ -435,7 +435,7 @@ async fn next_frame(ws: &mut Ws) -> anyhow::Result<Value> {
         bail!(
             "{}",
             say(
-                "라우터가 연결을 닫았어요",
+                "라우터가 연결을 닫았어요.",
                 "The router closed the connection"
             )
         )
@@ -444,7 +444,7 @@ async fn next_frame(ws: &mut Ws) -> anyhow::Result<Value> {
         Ok(v) => v,
         Err(_) => bail!(
             "{}",
-            say("라우터가 응답하지 않아요", "The router did not answer")
+            say("라우터가 응답하지 않아요.", "The router did not answer")
         ),
     }
 }
@@ -458,7 +458,7 @@ fn server_from(url: &str, v: &Value) -> anyhow::Result<RemoteServer> {
         bail!(
             "{}",
             say(
-                "crew-router가 아닌 서버예요",
+                "crew-router가 아닌 서버예요.",
                 "That server is not a crew-router"
             )
         );
@@ -469,7 +469,7 @@ fn server_from(url: &str, v: &Value) -> anyhow::Result<RemoteServer> {
             "{}",
             say(
                 &format!(
-                    "라우터 프로토콜 버전이 맞지 않아요 (라우터 v{protocol}, Crew v{PROTOCOL})"
+                    "라우터 프로토콜 버전이 맞지 않아요 (라우터 v{protocol}, Crew v{PROTOCOL})."
                 ),
                 &format!("Router protocol mismatch (router v{protocol}, Crew v{PROTOCOL})"),
             )
@@ -496,14 +496,14 @@ pub async fn probe(url: &str) -> anyhow::Result<RemoteServer> {
 
 fn signup_error(code: &str, message: &str) -> String {
     match code {
-        "name_taken" => say("이름이 이미 있어요", "That name is taken"),
+        "name_taken" => say("이름이 이미 있어요.", "That name is taken"),
         "bad_name" => say(
-            "이름은 1–32자의 글자·숫자·-·_만 쓸 수 있어요",
+            "이름은 1–32자의 글자·숫자·-·_만 쓸 수 있어요.",
             "A name is 1–32 letters, digits, - or _",
         ),
-        "invite_required" => say("초대 코드가 맞지 않아요", "The invite code is wrong"),
+        "invite_required" => say("초대 코드가 맞지 않아요.", "The invite code is wrong"),
         "signup_closed" => say(
-            "이 라우터는 가입을 받지 않아요",
+            "이 라우터는 가입을 받지 않아요.",
             "This router takes no signups",
         ),
         _ if !message.is_empty() => message.to_string(),
@@ -2236,7 +2236,7 @@ async fn change_team_memory(alias: &str, frame: Value) -> anyhow::Result<bool> {
         bail!(
             "{}",
             say(
-                "라우터에 연결되어 있지 않아요",
+                "라우터에 연결되어 있지 않아요.",
                 "Not connected to the router"
             )
         );
@@ -2254,7 +2254,7 @@ async fn change_team_memory(alias: &str, frame: Value) -> anyhow::Result<bool> {
         Ok(Ok(Err(_))) => Ok(false),
         _ => bail!(
             "{}",
-            say("라우터가 응답하지 않아요", "The router did not answer")
+            say("라우터가 응답하지 않아요.", "The router did not answer")
         ),
     }
 }
@@ -2276,7 +2276,7 @@ fn resolve_rename(v: &Value, result: Result<(), String>) -> bool {
 async fn rename_on(alias: &str, name: &str) -> Result<(), String> {
     if !is_connected(alias) {
         return Err(say(
-            &format!("{alias} 라우터에 연결되어 있지 않아서 이름을 바꿀 수 없어요"),
+            &format!("{alias} 라우터에 연결되어 있지 않아서 이름을 바꿀 수 없어요."),
             &format!("Not connected to {alias}, so the name cannot change"),
         ));
     }
@@ -2297,18 +2297,18 @@ async fn rename_on(alias: &str, name: &str) -> Result<(), String> {
     };
     Err(match code.as_str() {
         "name_taken" => say(
-            &format!("{alias} 라우터에 이미 {} 있어요", crate::ko_particle::subject(name)),
+            &format!("{alias} 라우터에 이미 {} 있어요.", crate::ko_particle::subject(name)),
             &format!("{name} is taken on {alias}"),
         ),
         "bad_name" => say(
-            "대표 봇 이름은 1–32자 글자·숫자·-·_만 쓸 수 있어요",
+            "대표 봇 이름은 1–32자 글자·숫자·-·_만 쓸 수 있어요.",
             "A representative's name is 1–32 letters, digits, - or _",
         ),
         "bad_frame" => say(
-            &format!("{alias} 라우터가 이름 변경을 지원하지 않아요. 라우터를 업데이트해 주세요"),
+            &format!("{alias} 라우터가 이름 변경을 지원하지 않아요. 라우터를 업데이트해 주세요."),
             &format!("{alias} cannot rename members. Update the router"),
         ),
-        "" => say("라우터가 응답하지 않아요", "The router did not answer"),
+        "" => say("라우터가 응답하지 않아요.", "The router did not answer"),
         other => other.to_string(),
     })
 }
@@ -2642,7 +2642,7 @@ async fn join(
         bail!(
             "{}",
             say(
-                "별칭은 32자 이하의 영문 소문자·숫자·-·_만 쓸 수 있어요",
+                "별칭은 32자 이하의 영문 소문자·숫자·-·_만 쓸 수 있어요.",
                 "An alias is up to 32 lowercase letters, digits, - or _"
             )
         );
@@ -2651,7 +2651,7 @@ async fn join(
         bail!(
             "{}",
             say(
-                "같은 별칭의 라우터가 이미 있어요",
+                "같은 별칭의 라우터가 이미 있어요.",
                 "A router with that alias is already here"
             )
         );
@@ -2839,7 +2839,7 @@ pub async fn handle(req: &Request) -> Option<Vec<Event>> {
                     version,
                 }],
                 None => error(say(
-                    "어느 라우터인지 모르겠어요. --remote <별칭>을 붙여 주세요",
+                    "어느 라우터인지 모르겠어요. --remote <별칭>을 붙여 주세요.",
                     "Which router? Add --remote <alias>",
                 )),
             }
@@ -2847,7 +2847,7 @@ pub async fn handle(req: &Request) -> Option<Vec<Event>> {
         Request::TeamMemoryAppend { alias, bot, text } => {
             let Some(alias) = alias.clone().or_else(|| default_alias(bot.as_deref())) else {
                 return Some(error(say(
-                    "어느 라우터인지 모르겠어요. --remote <별칭>을 붙여 주세요",
+                    "어느 라우터인지 모르겠어요. --remote <별칭>을 붙여 주세요.",
                     "Which router? Add --remote <alias>",
                 )));
             };
@@ -2865,7 +2865,7 @@ pub async fn handle(req: &Request) -> Option<Vec<Event>> {
         } => {
             let Some(alias) = alias.clone().or_else(|| default_alias(bot.as_deref())) else {
                 return Some(error(say(
-                    "어느 라우터인지 모르겠어요. --remote <별칭>을 붙여 주세요",
+                    "어느 라우터인지 모르겠어요. --remote <별칭>을 붙여 주세요.",
                     "Which router? Add --remote <alias>",
                 )));
             };
@@ -3405,7 +3405,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            err == "이름이 이미 있어요" || err == "That name is taken",
+            err == "이름이 이미 있어요." || err == "That name is taken",
             "{err}"
         );
     }

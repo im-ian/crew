@@ -59,7 +59,7 @@ describe("the line for a question another bot answers", () => {
   it("is a line of the chat beside the balloon it came with, not inside its column", () => {
     draw([asked("a1", "확인을 요청합니다.", { state: "answered" })]);
     const line = host.querySelector(".route-line")!;
-    expect(line.textContent).toContain("사용자가 답했어요");
+    expect(line.textContent).toContain("사용자가 답했어요.");
     expect(line.closest(".row")).toBeNull();
     expect(line.closest(".channel-msg")).toBeNull();
     // The same box a "대화했어요" line stands in, so both share its middle.
@@ -84,11 +84,11 @@ describe("the line for a question another bot answers", () => {
     ]);
     const lines = [...host.querySelectorAll(".route-line")];
     expect(lines.map((l) => l.querySelector(".route-said")!.textContent)).toEqual([
-      "PM에게 물었어요",
-      "PM의 채팅에서 사용자에게 물어요",
-      "질문을 취소했어요",
-      "사용자가 카드를 닫았어요",
-      "질문이 닫혔어요",
+      "PM에게 물었어요.",
+      "PM의 채팅에서 사용자에게 물어요.",
+      "질문을 취소했어요.",
+      "사용자가 카드를 닫았어요.",
+      "질문이 닫혔어요.",
     ]);
     expect(lines.every((l) => !l.closest(".row"))).toBe(true);
     expect(host.querySelectorAll(".row")).toHaveLength(1);

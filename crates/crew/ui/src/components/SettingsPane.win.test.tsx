@@ -83,7 +83,7 @@ it("names this PC and Windows on the Windows app", async () => {
     document.querySelector<HTMLElement>('[data-section="display"]')!.click();
   });
   const text = document.body.textContent ?? "";
-  expect(text).toContain("Windows 외관 설정을 따릅니다.");
+  expect(text).toContain("Windows 외관 설정을 따라요.");
   expect(text).toContain("이 PC에 있는 글꼴");
   expect(text).toContain("이 PC에 없는 글꼴: Pretendard");
   expect(text).not.toContain("맥 외관");
@@ -101,7 +101,7 @@ it("keeps the Mac wording on the Mac app", async () => {
     document.querySelector<HTMLElement>('[data-section="display"]')!.click();
   });
   const text = document.body.textContent ?? "";
-  expect(text).toContain("맥 외관 설정을 따릅니다.");
+  expect(text).toContain("맥 외관 설정을 따라요.");
   expect(text).toContain("이 Mac에 있는 글꼴");
 });
 

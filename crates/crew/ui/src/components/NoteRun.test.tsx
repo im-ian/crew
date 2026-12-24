@@ -53,21 +53,21 @@ afterEach(() => {
 it("reads as a sentence of chips, no commas, that ends with the last name's particle", async () => {
   mount();
   await show("a", "a");
-  expect(sentence()).toEqual(["설계자|와 대화했어요"]);
+  expect(sentence()).toEqual(["설계자|와 대화했어요."]);
   await show("a", "b");
-  expect(sentence()).toEqual(["설계자", "개발팀|과 대화했어요"]);
+  expect(sentence()).toEqual(["설계자", "개발팀|과 대화했어요."]);
   await show("a", "b", "c");
-  expect(sentence()).toEqual(["설계자", "개발팀", "Grok|과 대화했어요"]);
+  expect(sentence()).toEqual(["설계자", "개발팀", "Grok|과 대화했어요."]);
 });
 
 it("folds four bots or more to two and 외 N명, which unfolds the rest", async () => {
   mount();
   await show("a", "b", "c", "d");
-  expect(sentence()).toEqual(["설계자", "개발팀", "외|2명|과 대화했어요"]);
+  expect(sentence()).toEqual(["설계자", "개발팀", "외|2명|과 대화했어요."]);
   const more = host.querySelector<HTMLButtonElement>(".note-run-head.is-more")!;
   expect(more.getAttribute("aria-label")).toBe("나머지 2명도 보기");
   act(() => more.click());
-  expect(sentence()).toEqual(["설계자", "개발팀", "Grok", "디자이너|와 대화했어요"]);
+  expect(sentence()).toEqual(["설계자", "개발팀", "Grok", "디자이너|와 대화했어요."]);
   expect(host.querySelector(".note-run-head.is-more")).toBeNull();
 });
 

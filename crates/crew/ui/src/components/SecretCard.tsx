@@ -7,6 +7,7 @@ import { useLocale, useT } from "../LocaleContext";
 import type { MessageKey } from "../locales";
 import { cardChoice, cardScopes, envFill, looksLikeEnv } from "../secrets";
 import type { SecretCard as SecretCardData } from "../types";
+import { undot } from "../i18n";
 import { cardIsClosing, CloseCardDialog, keepCloseNote } from "./CloseCardDialog";
 import { Seg } from "./Seg";
 
@@ -81,7 +82,7 @@ export function SecretCard({
                 {fields.map((f) => <code key={f.name}>{f.name}</code>)}
               </span>
             )}
-            <span>{card.state === "saved" ? `${t("secret.saved")} · ${kept}` : t("secret.closed")}</span>
+            <span>{card.state === "saved" ? undot(`${t("secret.saved")} · ${kept}`) : t("secret.closed")}</span>
           </div>
           {card.state === "saved" && card.short?.length ? <p className="secret-short">{t("secret.short")}</p> : null}
         </div>
