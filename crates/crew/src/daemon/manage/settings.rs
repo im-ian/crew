@@ -171,8 +171,8 @@ fn face_bytes(src: &str, ko: bool) -> Result<(Vec<u8>, &'static str), String> {
 /// Whether the folder at `real`, asked for as `path`, holds keys or
 /// credentials, or is inside one that does: by name, and by being that very
 /// folder whatever it is called (`/System/Volumes/Data/...`, a `~/.ssh` that
-/// is a link).
-pub(super) fn holds_secrets(path: &Path, real: &Path, homes: &[PathBuf], crew: &Path) -> bool {
+/// is a link). Crew's own data is one of them when `crew` names it.
+pub(super) fn holds_secrets(path: &Path, real: &Path, homes: &[PathBuf], crew: Option<&Path>) -> bool {
     use crate::hidden_media::{is_sensitive, SENSITIVE_ANYWHERE, SENSITIVE_UNDER_HOME};
     use crate::sys::fs::file_id;
     if [path, real].iter().any(|p| is_sensitive(p, homes)) {
@@ -181,7 +181,7 @@ pub(super) fn holds_secrets(path: &Path, real: &Path, homes: &[PathBuf], crew: &
     let kept: Vec<_> = homes
         .iter()
         .flat_map(|home| SENSITIVE_ANYWHERE.iter().chain(SENSITIVE_UNDER_HOME).map(move |e| home.join(e)))
-        .chain([crew.to_path_buf()])
+        .chain(crew.map(Path::to_path_buf))
         .filter_map(|p| file_id(&p))
         .collect();
     real.ancestors().any(|a| file_id(a).is_some_and(|id| kept.contains(&id)))
@@ -207,12 +207,12 @@ fn folder(cwd: &str, ko: bool) -> Result<(PathBuf, PathBuf), String> {
             "A folder whose name has spaces at an end, or characters that cannot be seen, cannot be a bot's folder.",
         ));
     }
-    no_secrets(&path, &real, ko)?;
+    no_secrets(&path, &real, Some(&crate::paths::home_dir()), ko)?;
     Ok((path, real))
 }
 
-fn no_secrets(path: &Path, real: &Path, ko: bool) -> Result<(), String> {
-    if holds_secrets(path, real, &crate::hidden_media::user_homes(), &crate::paths::home_dir()) {
+fn no_secrets(path: &Path, real: &Path, crew: Option<&Path>, ko: bool) -> Result<(), String> {
+    if holds_secrets(path, real, &crate::hidden_media::user_homes(), crew) {
         return Err(say(
             ko,
             "키나 자격 증명이 있는 폴더(.ssh, .aws, Crew 데이터 폴더 등)는 봇의 작업 폴더로 할 수 없어요.",
@@ -222,11 +222,18 @@ fn no_secrets(path: &Path, real: &Path, ko: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// The same rule for a sub bot's folder, which may not be made yet.
-pub(super) fn keys_ok(cwd: &str, ko: bool) -> Result<(), String> {
+/// The same rule for a sub bot's folder, which may not be made yet. `own` is
+/// the worktree of the maker who asks: it is in Crew's data, and what the
+/// maker has not committed is there for its sub bot, so inside it only the
+/// other keys count.
+pub(super) fn keys_ok(cwd: &str, own: Option<&Path>, ko: bool) -> Result<(), String> {
+    use crate::sys::fs::file_id;
     let path = crate::paths::expand_tilde(cwd);
     let real = perms::real_or_nearest(&path).unwrap_or_else(|| path.clone());
-    no_secrets(&path, &real, ko)
+    // By being that very folder, so a link out of it or a name like it is not.
+    let inside = own.and_then(file_id).is_some_and(|own| real.ancestors().any(|a| file_id(a) == Some(own)));
+    let crew = crate::paths::home_dir();
+    no_secrets(&path, &real, (!inside).then_some(crew.as_path()), ko)
 }
 
 /// Turns what the request names into what will run: the picture's bytes, so

@@ -241,6 +241,12 @@ fn caps_for(maker: &str, cli: Option<AgentCli>, w: &World) -> perms::Caps {
     }
 }
 
+/// The worktree `bot` itself works in, when it has one.
+fn own_worktree(bot: &str) -> Option<std::path::PathBuf> {
+    let cfg = agent_config(bot)?;
+    crate::worktree::place_for(&cfg.id, &Config::default_cwd(&cfg)).isolated.map(|place| place.dir)
+}
+
 /// Whether `req` is one the gate looks at.
 fn about_bots(req: &Request) -> bool {
     matches!(
@@ -393,7 +399,7 @@ fn judge(me: &str, req: &Request, w: &World, ko: bool) -> Result<Option<Decision
             caps.effort(*effort, ko)?;
             caps.folder(cwd.as_deref(), Some(&crate::config::default_add_cwd(id)), ko)?;
             if let Some(cwd) = cwd {
-                settings::keys_ok(cwd, ko)?;
+                settings::keys_ok(cwd, own_worktree(me).as_deref(), ko)?;
             }
             room(me, group, w, ko)?;
             Ok(Some(decided))
@@ -418,7 +424,7 @@ fn judge(me: &str, req: &Request, w: &World, ko: bool) -> Result<Option<Decision
                 return Err(say::unseen_name(ko));
             }
             if let Some(cwd) = &copy.cwd {
-                settings::keys_ok(cwd, ko)?;
+                settings::keys_ok(cwd, own_worktree(me).as_deref(), ko)?;
             }
             room(me, actor.group, w, ko)?;
             Ok(Some(decided))
@@ -463,7 +469,8 @@ fn judge(me: &str, req: &Request, w: &World, ko: bool) -> Result<Option<Decision
                 caps.folder(cwd.as_deref(), None, ko)?;
                 // A maker changes its sub bot with no card to look at.
                 if let Some(cwd) = cwd {
-                    settings::keys_ok(cwd, ko)?;
+                    let own = (sub.made_by == me).then(|| own_worktree(me)).flatten();
+                    settings::keys_ok(cwd, own.as_deref(), ko)?;
                 }
             }
             // Nothing wrong reaches a card.
@@ -3781,6 +3788,79 @@ mod tests {
         });
     }
 
+    /// The one part of Crew's data a sub bot is given: the worktree of the
+    /// maker who asks.
+    #[test]
+    fn a_sub_bot_may_work_in_its_makers_worktree() {
+        paths::testing::with_home("mg-sub-worktree", || {
+            let (lead, mate, kid) = (test_id("lead"), test_id("mate"), test_id("kid"));
+            fake_bot(&lead, "");
+            fake_bot(&mate, "");
+            make_sub(&kid, &lead);
+            let repo = Scratch::new();
+            let git = |args: &[&str]| {
+                let done = std::process::Command::new("git")
+                    .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+                    .args(args)
+                    .current_dir(repo.path())
+                    .output()
+                    .unwrap();
+                assert!(done.status.success(), "{args:?}: {}", String::from_utf8_lossy(&done.stderr));
+            };
+            git(&["init", "-q"]);
+            git(&["commit", "-q", "--allow-empty", "-m", "start"]);
+            let mut g = group("alpha", &[&lead, &mate, &kid], Some(&lead));
+            // Reach over all of Crew's data, so only the rule itself refuses.
+            g.path = Some(paths::home_dir().to_string_lossy().into_owned());
+            crate::groups::save(&[g]).unwrap();
+            for id in [&lead, &mate] {
+                let mut cfg = cfg_of(id);
+                cfg.cwd = Some(repo.path().to_string_lossy().into_owned());
+                persist_config(&cfg).unwrap();
+            }
+            let own = own_worktree(&lead).expect("no worktree");
+            let theirs = own_worktree(&mate).expect("no worktree");
+            assert!(own.starts_with(paths::home_dir().canonicalize().unwrap()) || own.starts_with(paths::home_dir()));
+            std::fs::create_dir_all(own.join("src")).unwrap();
+            let add = |cwd: &std::path::Path| {
+                let mut req = add_req("n1");
+                if let Request::AddAgent { cwd: c, .. } = &mut req {
+                    *c = Some(cwd.to_string_lossy().into_owned());
+                }
+                req
+            };
+            let moved = |to: &std::path::Path| with!(&kid, cwd = Some(to.to_string_lossy().into_owned()));
+            for ok in [own.clone(), own.join("src"), own.join("not-yet")] {
+                assert!(matches!(gate(&lead, add(&ok)), Gate::Ask(_)), "add {}", ok.display());
+                assert!(matches!(gate(&lead, moved(&ok)), Gate::Run(_)), "set {}", ok.display());
+            }
+            let mut no = vec![
+                own.join(".ssh"),
+                own.join("src/.aws/keys"),
+                theirs.clone(),
+                theirs.join("src"),
+                paths::home_dir(),
+                paths::home_dir().join("worktrees"),
+                own.parent().unwrap().to_path_buf(),
+            ];
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(&theirs, own.join("over")).unwrap();
+                std::os::unix::fs::symlink(paths::home_dir(), own.join("data")).unwrap();
+                no.extend([own.join("over"), own.join("data")]);
+            }
+            for bad in no {
+                assert!(deny_of(gate(&lead, add(&bad))).contains("자격 증명"), "add {}", bad.display());
+                assert!(deny_of(gate(&lead, moved(&bad))).contains("자격 증명"), "set {}", bad.display());
+            }
+            // The sub bot itself asked: the worktree is its maker's, not its.
+            assert!(matches!(gate(&kid, moved(&own)), Gate::Deny(_)));
+            for id in [&kid, &mate, &lead] {
+                remove_agent(id).unwrap();
+            }
+        });
+    }
+
     /// The clone card says what the copy will be, the words it takes over
     /// too, and a yes after any of it moved makes nothing.
     #[test]
@@ -3854,7 +3934,7 @@ mod tests {
         }
         std::os::unix::fs::symlink(at("dotfiles/keys"), at("home/.ssh")).unwrap();
         std::os::unix::fs::symlink(at("dotfiles/conf"), at("home/.config")).unwrap();
-        let held = |p: &std::path::Path| settings::holds_secrets(p, p, &[at("home")], &at("crew"));
+        let held = |p: &std::path::Path| settings::holds_secrets(p, p, &[at("home")], Some(&at("crew")));
         for secret in ["dotfiles/keys", "dotfiles/keys/inner", "dotfiles/conf/gh", "crew", "crew/agents"] {
             assert!(held(&at(secret)), "{secret}");
             #[cfg(target_os = "macos")]
