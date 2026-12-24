@@ -38,6 +38,7 @@ mod models;
 mod nerd_font;
 mod nl_routine;
 mod notify;
+mod owed_work;
 mod paths;
 mod perms;
 mod pins;

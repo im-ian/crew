@@ -112,6 +112,21 @@ impl Proto {
         }
     }
 
+    /// How it tells that background work ended. Claude answers at once, grok
+    /// up to a few seconds later; codex was not measured.
+    fn habit(self) -> crate::owed_work::Habit {
+        let (secs, waits_for_idle) = match self {
+            Proto::Claude => (2, false),
+            Proto::Acp(_) => (15, true),
+            Proto::Codex => (10, true),
+        };
+        crate::owed_work::Habit {
+            grace: if cfg!(test) { Duration::from_millis(500) } else { Duration::from_secs(secs) },
+            waits_for_idle,
+            lists_all: self == Proto::Codex,
+        }
+    }
+
     /// How a reply the CLI starts by itself ends.
     fn own_end(self) -> TurnEnd {
         match self {
@@ -173,7 +188,105 @@ pub(super) struct AcpSetup {
     pub load: Option<String>,
 }
 
+/// A turn whose words are, or will be, the bot's (`HeadlessInner::floor`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Speaker {
+    /// A prompted turn, by the thread that runs it from its start to its end.
+    Prompt(std::thread::ThreadId),
+    /// A turn the CLI opened itself, by its number.
+    Own(u64),
+}
+
+impl Speaker {
+    pub(super) fn this_prompt() -> Self {
+        Speaker::Prompt(std::thread::current().id())
+    }
+}
+
+pub(super) fn leave_floor(inner: &mut HeadlessInner, who: Speaker) {
+    inner.floor.retain(|s| *s != who);
+    if let Speaker::Prompt(thread) = who {
+        inner.floor_waits.retain(|t| *t != thread);
+    }
+}
+
+/// Take the floor for this prompt if no other turn holds it.
+fn try_floor(inner: &mut HeadlessInner) -> bool {
+    let me = Speaker::this_prompt();
+    if inner.floor.is_empty() {
+        inner.floor.push_back(me);
+    }
+    let mine = inner.floor.front() == Some(&me);
+    let thread = std::thread::current().id();
+    inner.floor_waits.retain(|t| *t != thread);
+    if !mine {
+        inner.floor_waits.push(thread);
+    }
+    mine
+}
+
+/// Wait until every other turn has said its last word and handed it over, then
+/// speak. False when the turn was stopped meanwhile.
+pub(super) fn take_floor(session: &HeadlessSession, generation: u64) -> bool {
+    loop {
+        {
+            let Ok(mut inner) = session.inner.lock() else {
+                return false;
+            };
+            if inner.generation != generation {
+                return false;
+            }
+            if try_floor(&mut inner) {
+                return true;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Holds a self-started turn's place until its thread is done with it.
+struct OwnFloor {
+    session: Arc<HeadlessSession>,
+    who: Speaker,
+}
+
+impl OwnFloor {
+    /// Wait for the turns before this one. False when it was stopped.
+    fn wait(&self, generation: u64) -> bool {
+        loop {
+            {
+                let Ok(inner) = self.session.inner.lock() else {
+                    return false;
+                };
+                if inner.generation != generation {
+                    return false;
+                }
+                if inner.floor.front().is_none_or(|s| *s == self.who) {
+                    return true;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+impl Drop for OwnFloor {
+    fn drop(&mut self) {
+        if let Ok(mut inner) = self.session.inner.lock() {
+            leave_floor(&mut inner, self.who);
+        }
+    }
+}
+
+static TURN_NO: AtomicU64 = AtomicU64::new(1);
+
 struct Sink {
+    /// This turn's number (`owed_work::Turn::no`).
+    no: u64,
+    /// The bot that asked for it, if one did.
+    asker: Option<crate::targeting::TurnOrigin>,
+    /// It has said something.
+    said: bool,
     generation: u64,
     tx: Sender<LiveLine>,
     end: TurnEnd,
@@ -188,6 +301,15 @@ struct Sink {
     own: bool,
     /// Codex turn id, once a start or the `turn/start` result names it.
     turn_id: Option<String>,
+}
+
+impl Sink {
+    fn turn(&self) -> crate::owed_work::Turn {
+        crate::owed_work::Turn {
+            no: self.no,
+            asker: self.asker.clone(),
+        }
+    }
 }
 
 /// The line a turn ends at.
@@ -385,7 +507,7 @@ pub(super) fn run_turn(
             proto: launch.proto,
             serial: claimed.serial,
             end: claimed.end,
-            own: false,
+            pending: false,
         };
         let read = read_turn(session, &rx, generation, turn, &ctx);
         if read.unheard && reused && !fresh && !is_stale(session, generation) {
@@ -445,6 +567,9 @@ fn claim(
             let live = inner.live.as_mut().expect("kept");
             let (prompt_id, end) = live.prompt_end();
             live.turns.push_back(Sink {
+                no: TURN_NO.fetch_add(1, Ordering::Relaxed),
+                asker: inner.asker.clone(),
+                said: false,
                 generation,
                 tx,
                 end,
@@ -468,6 +593,9 @@ fn claim(
     // Outside the lock: the CLI gets a moment to close.
     if let Some(mut old) = old {
         kill_all(&mut old.child);
+        if crate::owed_work::process_gone(&session.id) {
+            crate::daemon::report_work_later(&session.id);
+        }
     }
 
     let mut cmd = cli_command(session, argv, &started.cwd);
@@ -518,6 +646,9 @@ fn claim(
             };
             let (prompt_id, end) = live.prompt_end();
             live.turns.push_back(Sink {
+                no: TURN_NO.fetch_add(1, Ordering::Relaxed),
+                asker: inner.asker.clone(),
+                said: false,
                 generation,
                 tx,
                 end,
@@ -1027,6 +1158,7 @@ fn mark_prompted(session: &HeadlessSession, generation: u64) {
                 .find(|turn| !turn.own && turn.generation == generation)
             {
                 sink.prompted = true;
+                crate::owed_work::opened(&session.id, sink.turn());
             }
         }
     }
@@ -1055,7 +1187,7 @@ fn write_prompt(
             std::thread::sleep(Duration::from_millis(20));
             continue;
         }
-        let _gate = session
+        let gate = session
             .route_gate
             .lock()
             .unwrap_or_else(|err| err.into_inner());
@@ -1063,7 +1195,13 @@ fn write_prompt(
             drop_generation(session, generation);
             return Written::Stale;
         }
-        if own_turn_open(session) {
+        // Asked with the gate held, so no turn of the CLI's opens behind this
+        // one and waits for a floor this one never uses.
+        let speaks = !own_turn_open(session)
+            && session.inner.lock().is_ok_and(|mut inner| try_floor(&mut inner));
+        if !speaks {
+            drop(gate);
+            std::thread::sleep(Duration::from_millis(20));
             continue;
         }
         let Ok(mut stdin) = stdin.lock() else {
@@ -1097,8 +1235,9 @@ struct TurnCtx {
     proto: Proto,
     serial: u64,
     end: TurnEnd,
-    /// The CLI opened this turn. Its end must not answer a prompt still open.
-    own: bool,
+    /// The CLI opened this turn, and a prompt waits behind it. Its end must not
+    /// answer that prompt.
+    pending: bool,
 }
 
 /// What a turn starts from. Claude's and codex's are new each turn. An ACP
@@ -1196,8 +1335,7 @@ fn read_turn(
             // not reported yet is still this turn's work, so the bot stays
             // working until that line arrives. A turn the CLI opened while a
             // prompt is still open only seals its own bubble.
-            let pending_own = ctx.own && user_turn_pending(session, generation);
-            if state.got_text && !pending_own {
+            if state.got_text && !ctx.pending {
                 let waiting = (ctx.proto == Proto::Claude && claude_still_waiting(session, ctx.serial))
                     || grok_subagents_out(ctx.proto, &state);
                 end_turn_early(session, generation, *turn, waiting);
@@ -1747,6 +1885,53 @@ struct Routing {
     session: Option<String>,
     /// A JSON-RPC error. It ends the open turn: the request did not start.
     failed: bool,
+    /// Reply text of the turn's.
+    says: bool,
+    /// The turn it ends went wrong.
+    fails: bool,
+    /// grok: the background task whose end this turn of its own is about.
+    task: Option<String>,
+    /// grok: a subagent of its session started, as (id, what).
+    child: Option<(String, String)>,
+    /// grok: that subagent ended.
+    child_over: Option<String>,
+}
+
+/// Whether `text` at `pointer` says anything.
+fn has_text(v: &Value, pointer: &str) -> bool {
+    v.pointer(pointer).and_then(Value::as_str).is_some_and(|text| !text.trim().is_empty())
+}
+
+/// Claude's answer text, not a subagent's.
+fn claude_says(v: &Value) -> bool {
+    match v.get("type").and_then(Value::as_str) {
+        Some("assistant") if !super::from_subagent(v) => v
+            .pointer("/message/content")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|block| has_text(block, "/text")),
+        Some("result") => has_text(v, "/result"),
+        _ => false,
+    }
+}
+
+/// grok names the prompt each line of a turn answers. One it made itself is
+/// `task-completed-<id>` or `subagent-completed-<id>`.
+fn grok_task(v: &Value) -> Option<String> {
+    let prompt = ["/params/_meta/promptId", "/params/update/prompt_id"]
+        .iter()
+        .find_map(|at| v.pointer(at).and_then(Value::as_str))?;
+    let (kind, id) = prompt.split_once("-completed-")?;
+    (matches!(kind, "task" | "subagent") && !id.is_empty()).then(|| id.to_string())
+}
+
+/// The id a subagent's end is told under, and the one it is known by.
+fn grok_child_id(event: &Value) -> Option<String> {
+    ["subagent_id", "child_session_id"]
+        .iter()
+        .find_map(|key| event.get(key).and_then(Value::as_str).filter(|id| !id.is_empty()))
+        .map(str::to_string)
 }
 
 fn routing(proto: Proto, v: &Value) -> Routing {
@@ -1755,12 +1940,16 @@ fn routing(proto: Proto, v: &Value) -> Routing {
             ends: is_turn_end(CliKind::Claude, v).then_some(TurnEnd::Result),
             starts: is_claude_turn_start(v),
             tasks: claude_background(v),
+            says: claude_says(v),
+            fails: is_turn_end(CliKind::Claude, v) && result_failure(v).is_some(),
             ..Routing::default()
         },
         Proto::Acp(cli) => {
             if v.get("method").is_none() {
                 return Routing {
                     answer: v.get("id").and_then(Value::as_u64),
+                    fails: v.get("error").is_some()
+                        || stop_failure(proto, v.pointer("/result/stopReason").and_then(Value::as_str)).is_some(),
                     ..Routing::default()
                 };
             }
@@ -1777,6 +1966,15 @@ fn routing(proto: Proto, v: &Value) -> Routing {
                         "agent_message_chunk" | "agent_thought_chunk" | "tool_call"
                     ),
                 tasks: (kind == "background_tasks").then(|| acp_background(event)),
+                says: kind == "agent_message_chunk" && has_text(event, "/content/text"),
+                fails: kind == "turn_completed"
+                    && stop_failure(proto, event.get("stop_reason").and_then(Value::as_str)).is_some(),
+                task: grok_task(v),
+                child: (kind == "subagent_spawned").then(|| {
+                    let what = event.get("description").and_then(Value::as_str).unwrap_or_default();
+                    Some((grok_child_id(event)?, what.trim().to_string()))
+                }).flatten(),
+                child_over: (kind == "subagent_finished").then(|| grok_child_id(event)).flatten(),
                 session: event_session_id(v).map(str::to_string),
                 ..Routing::default()
             }
@@ -1794,6 +1992,10 @@ fn routing(proto: Proto, v: &Value) -> Routing {
                     .and_then(Value::as_str)
                     .map(str::to_string),
                 failed: v.get("method").is_none() && v.get("error").is_some(),
+                says: method == "item/agentMessage/delta" && has_text(v, "/params/delta")
+                    || method == "item/completed" && has_text(v, "/params/item/text")
+                        && v.pointer("/params/item/type").and_then(Value::as_str) == Some("agentMessage"),
+                fails: v.pointer("/params/turn/status").and_then(Value::as_str) == Some("failed"),
                 ..Routing::default()
             }
         }
@@ -1879,18 +2081,6 @@ fn unbound_prompted_user(inner: &HeadlessInner) -> bool {
     })
 }
 
-/// A prompt Crew started and has not finished, or a sink waiting on one.
-fn user_turn_pending(session: &HeadlessSession, generation: u64) -> bool {
-    session.inner.lock().ok().is_some_and(|inner| {
-        inner.generation == generation
-            && (inner.user_turns > 0
-                || inner
-                    .live
-                    .as_ref()
-                    .is_some_and(|live| live.turns.iter().any(|turn| !turn.own)))
-    })
-}
-
 /// Drop the interrupt target when the turn it names just ended. Another
 /// turn's end leaves it, so a stop still cuts the prompt that is open.
 fn clear_tracked(live: &mut LiveCli, ended: Option<String>) {
@@ -1908,21 +2098,36 @@ fn clear_tracked(live: &mut LiveCli, ended: Option<String>) {
     }
 }
 
+/// A turn the CLI opened, for `run_unprompted` to read.
+struct OwnTurn {
+    rx: Receiver<LiveLine>,
+    generation: u64,
+    ctx: TurnCtx,
+    no: u64,
+    /// The bot whose request it goes on with (`owed_work::open_own`).
+    asker: Option<crate::targeting::TurnOrigin>,
+}
+
 /// Read `line` as a turn the CLI opened. The sink sits in front of a prompt
 /// that has not been written, so that prompt waits.
 fn open_own_turn(
+    bot: &str,
     inner: &mut HeadlessInner,
     proto: Proto,
     serial: u64,
     line: String,
     turn_id: Option<String>,
-) -> Option<(Receiver<LiveLine>, u64, TurnCtx)> {
+    task: Option<&str>,
+) -> Option<OwnTurn> {
     let end = proto.own_end();
     let generation = inner.generation;
     let (tx, rx) = channel();
     let _ = tx.send(LiveLine::Line(line));
+    let no = TURN_NO.fetch_add(1, Ordering::Relaxed);
+    let asker;
     {
         let live = inner.live.as_mut()?;
+        asker = crate::owed_work::open_own(bot, no, task);
         let user_bound = live
             .turns
             .iter()
@@ -1933,6 +2138,9 @@ fn open_own_turn(
             }
         }
         live.turns.push_front(Sink {
+            no,
+            asker: asker.clone(),
+            said: false,
             generation,
             tx,
             end,
@@ -1942,42 +2150,48 @@ fn open_own_turn(
             turn_id,
         });
     }
+    inner.floor.push_back(Speaker::Own(no));
     inner.interrupted = false;
     if inner.status == AgentStatus::Idle {
         inner.status = AgentStatus::Working;
     }
     inner.last_output = Instant::now();
     open_turn(inner);
-    Some((
+    Some(OwnTurn {
         rx,
         generation,
-        TurnCtx {
+        ctx: TurnCtx {
             proto,
             serial,
             end,
-            own: true,
+            pending: false,
         },
-    ))
+        no,
+        asker,
+    })
 }
 
 /// A start line. The front sink takes it when the prompt was already written
 /// and has no turn yet, or when that sink is itself an unbound turn of the
-/// CLI's. Otherwise the CLI opened a new one.
+/// CLI's. Otherwise the CLI opened a new one, as when the line names the
+/// background task it is about.
 fn open_or_give(
+    bot: &str,
     inner: &mut HeadlessInner,
     proto: Proto,
     serial: u64,
     line: String,
     turn_id: Option<String>,
-) -> Option<(Receiver<LiveLine>, u64, TurnCtx)> {
+    task: Option<&str>,
+) -> Option<OwnTurn> {
     let give_front = inner.live.as_ref().is_some_and(|live| {
         live.turns.front().is_some_and(|turn| {
             (turn.own && turn.turn_id.is_none())
-                || (turn.prompted && !turn.own && turn.turn_id.is_none())
+                || (turn.prompted && !turn.own && turn.turn_id.is_none() && task.is_none())
         })
     });
     if !give_front {
-        return open_own_turn(inner, proto, serial, line, turn_id);
+        return open_own_turn(bot, inner, proto, serial, line, turn_id, task);
     }
     let live = inner.live.as_mut()?;
     let user = live.turns.front().is_some_and(|turn| !turn.own);
@@ -2002,16 +2216,20 @@ fn open_or_give(
 }
 
 /// Give `line` to the sink it belongs to. A new own turn comes back for
-/// `run_unprompted` to read.
+/// `run_unprompted` to read. The turns it ends go to `over`.
 fn deliver_line(
+    bot: &str,
     inner: &mut HeadlessInner,
     proto: Proto,
     serial: u64,
     routing: &Routing,
     v: Option<&Value>,
     line: &mut Option<String>,
-) -> Option<(Receiver<LiveLine>, u64, TurnCtx)> {
+    over: &mut Vec<Sink>,
+) -> Option<OwnTurn> {
     let own = session_owns(inner, proto, routing);
+    let task = routing.task.as_deref();
+    let says = own && routing.says;
     if let Some(id) = routing.answer {
         let live = inner.live.as_mut()?;
         let at = live
@@ -2019,14 +2237,14 @@ fn deliver_line(
             .iter()
             .position(|turn| turn.end == TurnEnd::Response(id));
         if let Some(at) = at {
-            live.turns.drain(..at);
+            over.extend(live.turns.drain(..at));
         }
         if let Some(front) = live.turns.front() {
             let _ = front
                 .tx
                 .send(LiveLine::Line(line.take().unwrap_or_default()));
             if at.is_some() {
-                live.turns.pop_front();
+                over.extend(live.turns.pop_front());
             }
         }
         return None;
@@ -2050,7 +2268,7 @@ fn deliver_line(
                 .send(LiveLine::Line(line.take().unwrap_or_default()));
             if failed {
                 let ended = live.turns[at].turn_id.clone();
-                live.turns.remove(at);
+                over.extend(live.turns.remove(at));
                 clear_tracked(live, ended);
             }
             return None;
@@ -2066,23 +2284,26 @@ fn deliver_line(
             if let Some(at) = matched {
                 let live = inner.live.as_mut()?;
                 let ends = own && routing.ends.is_some_and(|end| end == live.turns[at].end);
+                live.turns[at].said |= says;
                 let _ = live.turns[at]
                     .tx
                     .send(LiveLine::Line(line.take().unwrap_or_default()));
                 if ends {
                     let ended = live.turns[at].turn_id.clone();
-                    live.turns.remove(at);
+                    over.extend(live.turns.remove(at));
                     clear_tracked(live, ended);
                 }
                 return None;
             }
             if own && routing.starts {
                 return open_or_give(
+                    bot,
                     inner,
                     proto,
                     serial,
                     line.take().unwrap_or_default(),
                     Some(id),
+                    task,
                 );
             }
             let close_unbound = routing.ends.is_some()
@@ -2095,11 +2316,13 @@ fn deliver_line(
             if !close_unbound {
                 if own && routing.ends.is_none() && !unbound_prompted_user(inner) {
                     return open_or_give(
+                        bot,
                         inner,
                         proto,
                         serial,
                         line.take().unwrap_or_default(),
                         Some(id),
+                        task,
                     );
                 }
                 if unbound_prompted_user(inner) && routing.ends.is_none() {
@@ -2122,12 +2345,17 @@ fn deliver_line(
         }
     }
     if own && routing.starts {
-        return open_or_give(inner, proto, serial, line.take().unwrap_or_default(), None);
+        let start = open_or_give(bot, inner, proto, serial, line.take().unwrap_or_default(), None, task);
+        if let Some(front) = inner.live.as_mut().and_then(|live| live.turns.front_mut()) {
+            front.said |= says;
+        }
+        return start;
     }
     let pop = inner.live.as_mut().and_then(|live| {
         let front = live.turns.front_mut()?;
         let ends = own && routing.ends.is_some_and(|end| end == front.end);
         let failed = v.is_some_and(|v| prompt_failed(routing, v, front.prompt_id));
+        front.said |= says;
         let _ = front
             .tx
             .send(LiveLine::Line(line.take().unwrap_or_default()));
@@ -2136,7 +2364,7 @@ fn deliver_line(
     if pop == Some(true) {
         if let Some(live) = inner.live.as_mut() {
             let ended = live.turns.front().and_then(|turn| turn.turn_id.clone());
-            live.turns.pop_front();
+            over.extend(live.turns.pop_front());
             clear_tracked(live, ended);
         }
     }
@@ -2179,6 +2407,7 @@ fn route(session: &Arc<HeadlessSession>, serial: u64, proto: Proto, line: String
     let mut between = None;
     let mut claude_notes: Vec<SubagentNote> = Vec::new();
     let mut release_at: Option<u64> = None;
+    let mut owed = false;
     let start;
     {
         let Ok(mut guard) = session.inner.lock() else {
@@ -2217,6 +2446,7 @@ fn route(session: &Arc<HeadlessSession>, serial: u64, proto: Proto, line: String
         // session is the subagent's.
         let own = session_owns(inner, proto, &routing);
         let watch = tasks.take().filter(|_| own).map(|next| {
+            owed |= crate::owed_work::list(&session.id, proto.habit(), &next);
             let live = inner.live.as_mut().expect("serial checked");
             keep_background(&mut live.background, next);
             watch_of(&live.background)
@@ -2228,7 +2458,24 @@ fn route(session: &Arc<HeadlessSession>, serial: u64, proto: Proto, line: String
                 emit = true;
             }
         }
-        start = deliver_line(inner, proto, serial, &routing, v.as_ref(), &mut line);
+        if own {
+            if let Some((key, what)) = &routing.child {
+                crate::owed_work::started(&session.id, proto.habit(), key, what);
+            }
+            if let Some(key) = &routing.child_over {
+                owed |= crate::owed_work::ended(&session.id, key);
+            }
+        }
+        let mut over = Vec::new();
+        start = deliver_line(&session.id, inner, proto, serial, &routing, v.as_ref(), &mut line, &mut over);
+        for sink in &over {
+            owed |= crate::owed_work::closed(&session.id, sink.no, sink.said && !routing.fails);
+        }
+        // The prompt a turn of the CLI's cut in front of goes on.
+        let front = inner.live.as_ref().and_then(|live| live.turns.front());
+        if let Some(sink) = front.filter(|sink| !over.is_empty() && sink.prompted) {
+            crate::owed_work::opened(&session.id, sink.turn());
+        }
         if line.is_some() {
             if proto == Proto::Claude {
                 // A process on an API key says nothing of the login's plan.
@@ -2249,6 +2496,9 @@ fn route(session: &Arc<HeadlessSession>, serial: u64, proto: Proto, line: String
     }
     if emit {
         crate::daemon::emit_agent_frame(&session.id);
+    }
+    if owed {
+        crate::daemon::report_work_later(&session.id);
     }
     if let Some(generation) = release_at {
         for note in claude_notes.drain(..) {
@@ -2279,11 +2529,16 @@ fn route(session: &Arc<HeadlessSession>, serial: u64, proto: Proto, line: String
             release_after_grok_subagents(session, serial);
         }
     }
-    if let Some((rx, generation, ctx)) = start {
+    if let Some(own) = start {
+        let generation = own.generation;
         let turn_session = Arc::clone(session);
+        let floor = OwnFloor {
+            session: Arc::clone(session),
+            who: Speaker::Own(own.no),
+        };
         if let Err(err) = std::thread::Builder::new()
             .name(format!("crew-turn-{}", session.id))
-            .spawn(move || run_unprompted(turn_session, rx, generation, ctx))
+            .spawn(move || run_unprompted(turn_session, own, floor))
         {
             eprintln!("[crew] {}: {}'s own reply: {err}", session.id, proto.name());
             if let Ok(mut inner) = session.inner.lock() {
@@ -2312,17 +2567,36 @@ fn route(session: &Arc<HeadlessSession>, serial: u64, proto: Proto, line: String
 /// A reply the CLI started by itself. It reads like a prompted turn's and
 /// ends the same way, with nothing to save for a prompt. While a prompt is
 /// still open it does not settle that prompt or hand its text over as the
-/// answer.
-fn run_unprompted(
-    session: Arc<HeadlessSession>,
-    rx: Receiver<LiveLine>,
-    generation: u64,
-    ctx: TurnCtx,
-) {
-    let pending = user_turn_pending(&session, generation);
+/// answer: what it says goes to the bot that asked for the work it is about,
+/// and the prompt goes on with its own asker after it.
+fn run_unprompted(session: Arc<HeadlessSession>, own: OwnTurn, floor: OwnFloor) {
+    let OwnTurn { rx, generation, mut ctx, no, asker } = own;
+    // The turn before it is sealed and handed over under its own asker first.
+    if !floor.wait(generation) {
+        return;
+    }
+    {
+        // No delivery starts in between and puts its own asker on this turn.
+        let _start = crate::daemon::hold_start(&session.id);
+        {
+            let Ok(mut inner) = session.inner.lock() else {
+                return;
+            };
+            if inner.generation != generation {
+                return;
+            }
+            ctx.pending = inner.user_turns > 0;
+            // The end of the turn before it may have let the bot go idle.
+            if inner.status == AgentStatus::Idle {
+                inner.status = AgentStatus::Working;
+            }
+            open_turn(&mut inner);
+        }
+        crate::daemon::own_turn_opened(&session.id, no, asker, ctx.pending);
+    }
+    let pending = ctx.pending;
     let mut turn = crate::transcript::begin_turn(&session.id);
     if !pending {
-        crate::daemon::turn_reopened(&session.id);
         crate::daemon::note_turn_failed(&session.id, false);
     }
     crate::daemon::emit_agent_frame(&session.id);
@@ -2338,17 +2612,26 @@ fn run_unprompted(
             if outcome.got_text {
                 crate::transcript::push_system(&session.id, "crew", &err, None);
             } else {
+                // Before the row seals: an error is no answer to the asker.
+                crate::daemon::note_turn_failed(&session.id, true);
                 crate::transcript::on_assistant_delta(&session.id, &err);
             }
         }
     }
     crate::transcript::end_turn_gen(&session.id, Some(turn));
     match prompt_after_own(&session, generation) {
-        After::Stale => return,
+        After::Stale => {
+            crate::daemon::own_turn_cut(&session.id, no);
+            return;
+        }
         After::Settles => {
+            crate::daemon::own_turn_over(&session.id, no);
+            // The prompt still open has not failed.
+            crate::daemon::note_turn_failed(&session.id, false);
             crate::daemon::emit_agent_frame(&session.id);
             return;
         }
+        After::Mine if pending => crate::daemon::own_turn_over(&session.id, no),
         After::Mine => {}
     }
     crate::daemon::note_turn_failed(&session.id, failed);
@@ -2380,9 +2663,10 @@ enum After {
     Mine,
 }
 
-/// A prompt counted with no sink is either on its way to the CLI, and then
-/// it opens one, or already settled and letting go, and then nothing would
-/// end the turn this one leaves open. So it waits to see which.
+/// A prompt counted with no sink is either on its way, and then it opens one
+/// or waits for the floor this turn holds, or a stopped one letting go, and
+/// then nothing would end the turn this one leaves open. So it waits to see
+/// which.
 fn prompt_after_own(session: &HeadlessSession, generation: u64) -> After {
     loop {
         let Ok(inner) = session.inner.lock() else {
@@ -2392,7 +2676,7 @@ fn prompt_after_own(session: &HeadlessSession, generation: u64) -> After {
             return After::Stale;
         }
         let sink_open = inner.live.as_ref().is_some_and(|live| !live.turns.is_empty());
-        if sink_open {
+        if sink_open || !inner.floor_waits.is_empty() {
             return After::Settles;
         }
         if inner.user_turns == 0 {
@@ -2461,6 +2745,9 @@ fn exited(session: &HeadlessSession, serial: u64, stderr: Option<JoinHandle<Stri
     let Some(mut live) = live else {
         return;
     };
+    if crate::owed_work::process_gone(&session.id) {
+        crate::daemon::report_work_later(&session.id);
+    }
     let status = live.child.wait().ok();
     let stderr = stderr.and_then(|h| h.join().ok()).unwrap_or_default();
     let open = !live.turns.is_empty();
@@ -2768,6 +3055,9 @@ fn take_and_kill(session: &HeadlessSession, serial: Option<u64>) {
     if let Some(mut live) = live {
         kill_all(&mut live.child);
         crate::transcript::end_subagents(&session.id);
+        if crate::owed_work::process_gone(&session.id) {
+            crate::daemon::report_work_later(&session.id);
+        }
     }
 }
 
@@ -2970,6 +3260,41 @@ mod tests {
         });
     }
 
+    /// grok names the task a reply of its own is about. That reply is not the
+    /// prompt's, even when the prompt was already written.
+    #[cfg(unix)]
+    #[test]
+    fn a_grok_reply_about_a_task_is_not_the_written_prompts() {
+        crate::paths::testing::with_home("grok-named", || {
+            let (session, serial, rx) = codex_session("gs", true);
+            let _guard = KillChild(Arc::clone(&session));
+            {
+                let mut inner = session.inner.lock().unwrap();
+                let live = inner.live.as_mut().unwrap();
+                live.proto = Proto::Acp(AcpCli::Grok);
+                live.turns[0].end = TurnEnd::Response(4);
+            }
+            let line = |prompt: &str, update: &str| {
+                format!(
+                    r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"gs","_meta":{{"promptId":"{prompt}"}},"update":{{{update}}}}}}}"#
+                )
+            };
+            let says = |text: &str| {
+                format!(r#""sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"{text}"}}"#)
+            };
+            let proto = Proto::Acp(AcpCli::Grok);
+            route(&session, serial, proto, line("task-completed-t1", &says("CI passed")));
+            assert!(rx.try_recv().is_err(), "the prompt took the task's reply");
+            let over = r#""sessionUpdate":"turn_completed","prompt_id":"task-completed-t1","stop_reason":"end_turn""#;
+            route(&session, serial, proto, line("task-completed-t1", over));
+            route(&session, serial, proto, line("p-2", &says("hello")));
+            let Ok(LiveLine::Line(got)) = rx.try_recv() else {
+                panic!("the prompt did not get its own reply");
+            };
+            assert!(got.contains("hello"), "{got}");
+        });
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_start_after_the_prompt_belongs_to_that_prompt() {
@@ -3048,6 +3373,9 @@ mod tests {
                 key: String::new(),
             },
             turns: VecDeque::from([Sink {
+                no: 1,
+                asker: None,
+                said: false,
                 generation: 3,
                 tx,
                 end: TurnEnd::Completed,
@@ -3087,6 +3415,9 @@ mod tests {
                 live: Some(live),
                 live_turn: true,
                 user_turns: 1,
+                asker: None,
+                floor: Default::default(),
+                floor_waits: Vec::new(),
             }),
             route_gate: Mutex::new(()),
         });

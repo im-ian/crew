@@ -18,6 +18,9 @@ pub struct TurnOrigin {
     /// Crew started this turn because a compact cut the last one short. A
     /// compact that cuts this one short too gets no second such turn.
     pub compact_wake: bool,
+    /// Crew asked for this turn: it reports background work a bot asked for
+    /// and was not told of. Work it leaves gets no such turn (`owed_work`).
+    pub work_report: bool,
 }
 
 impl TurnOrigin {

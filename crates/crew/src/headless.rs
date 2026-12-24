@@ -54,6 +54,15 @@ pub struct HeadlessInner {
     /// Prompts `kick` has handed off and `run_turn` has not returned.
     /// A reply the CLI opens itself must not idle the agent while one remains.
     user_turns: u32,
+    /// Who asked for the prompt `kick` took last, for the background work its
+    /// turn starts (`owed_work`).
+    asker: Option<crate::targeting::TurnOrigin>,
+    /// The turns whose words are the bot's now, first the one that speaks. A
+    /// turn waits here for the one before it to be sealed and handed over, so
+    /// a reply never closes under the next turn's asker.
+    floor: std::collections::VecDeque<live::Speaker>,
+    /// Prompts that wait for the floor, so they are sure to end their turn.
+    floor_waits: Vec<std::thread::ThreadId>,
 }
 
 impl HeadlessInner {
@@ -136,6 +145,9 @@ pub fn open(
             live: None,
             live_turn: false,
             user_turns: 0,
+            asker: None,
+            floor: Default::default(),
+            floor_waits: Vec::new(),
         }),
         route_gate: Mutex::new(()),
     }))
@@ -166,6 +178,8 @@ fn listed_work(inner: &HeadlessInner) -> Vec<Watch> {
 }
 
 pub fn clear_session(agent_id: &str) {
+    // What the old session's background work brings, a new one cannot tell.
+    crate::owed_work::forget(agent_id);
     let _ = fs::remove_file(paths::cli_session_path(agent_id));
     let _ = fs::remove_file(paths::cli_memory_path(agent_id));
     let _ = fs::remove_file(paths::cli_lessons_path(agent_id));
@@ -255,6 +269,7 @@ impl Drop for UserTurn<'_> {
         testing::hold_wind_down(&self.session.id);
         if let Ok(mut inner) = self.session.inner.lock() {
             inner.user_turns = inner.user_turns.saturating_sub(1);
+            live::leave_floor(&mut inner, live::Speaker::this_prompt());
         }
     }
 }
@@ -770,6 +785,9 @@ fn claim_turn(inner: &mut HeadlessInner) -> PulledTurn {
     inner.live_turn = false;
     inner.generation = inner.generation.wrapping_add(1);
     inner.interrupted = true;
+    // The stopped turn says no more, so the next one does not wait for it.
+    inner.floor.clear();
+    inner.floor_waits.clear();
     inner.watch.clear();
     if inner.status != AgentStatus::Exited {
         inner.status = AgentStatus::Idle;
@@ -1063,11 +1081,13 @@ pub fn kick(
     prompt: String,
     skip_rows: Vec<String>,
 ) -> anyhow::Result<()> {
+    let asker = crate::daemon::work_asker(&session.id);
     let generation = {
         let mut inner = session.inner.lock().expect("headless inner");
         if inner.status == AgentStatus::Working || inner.turn_running() {
             anyhow::bail!("agent {} is working", session.id);
         }
+        inner.asker = asker;
         inner.interrupted = false;
         inner.status = AgentStatus::Working;
         inner.last_output = Instant::now();
@@ -1169,7 +1189,7 @@ fn run_turn(
                     crate::transcript::end_turn_gen(&session.id, Some(turn));
                     return;
                 }
-                let (failed, hold) = show_result(&session, result);
+                let (failed, hold) = show_result(&session, generation, result);
                 close_turn(&session, generation, turn, failed, hold);
                 return;
             }
@@ -1193,7 +1213,7 @@ fn run_turn(
             watched: Vec::new(),
             subagents: false,
         };
-        let (failed, hold) = show_result(&session, Ok(outcome));
+        let (failed, hold) = show_result(&session, generation, Ok(outcome));
         close_turn(&session, generation, turn, failed, hold);
         return;
     }
@@ -1398,7 +1418,7 @@ fn run_turn(
             crate::transcript::end_turn_gen(&session.id, Some(turn));
             return;
         }
-        let (failed, hold) = show_result(&session, fell.map_or(result, say_balance));
+        let (failed, hold) = show_result(&session, generation, fell.map_or(result, say_balance));
         close_turn(&session, generation, turn, failed, hold);
         return;
     }
@@ -1443,7 +1463,7 @@ fn run_turn(
                 crate::transcript::end_turn_gen(&session.id, Some(turn));
                 return;
             }
-            let (failed, hold) = show_result(&session, say_balance(fell));
+            let (failed, hold) = show_result(&session, generation, say_balance(fell));
             close_turn(&session, generation, turn, failed, hold);
             return;
         }
@@ -1477,7 +1497,7 @@ fn run_turn(
                     crate::transcript::end_turn_gen(&session.id, Some(turn));
                     return;
                 }
-                let (failed, hold) = show_result(&session, say_balance(fell));
+                let (failed, hold) = show_result(&session, generation, say_balance(fell));
                 close_turn(&session, generation, turn, failed, hold);
                 return;
             }
@@ -1550,7 +1570,7 @@ fn run_turn(
     // A balance that ran out is said as such, not as the CLI's "Internal error".
     let result = say_balance(result);
     if on_fallback {
-        let (failed, hold) = show_result(&session, result);
+        let (failed, hold) = show_result(&session, generation, result);
         close_turn(&session, generation, turn, failed, hold);
         return;
     }
@@ -1699,6 +1719,7 @@ fn run_turn(
                     }
                 }
             }
+            live::take_floor(&session, generation);
             show_outcome_error(&session, &outcome);
         }
         Err(err) => {
@@ -1708,6 +1729,7 @@ fn run_turn(
                     inner.session_id = None;
                 }
             }
+            live::take_floor(&session, generation);
             show_spawn_error(&session, &err);
         }
     }
@@ -1908,7 +1930,13 @@ fn give_back_busy(session: &Arc<HeadlessSession>, generation: u64, error: &str) 
 
 /// A turn another AI ran: its error shown, and whether it failed and waits on
 /// a subagent. Nothing of the bot's own session is touched.
-fn show_result(session: &Arc<HeadlessSession>, result: anyhow::Result<TurnOutcome>) -> (bool, bool) {
+fn show_result(
+    session: &Arc<HeadlessSession>,
+    generation: u64,
+    result: anyhow::Result<TurnOutcome>,
+) -> (bool, bool) {
+    // One that failed before it spoke lets a reply of the CLI's own finish.
+    live::take_floor(session, generation);
     match result {
         Ok(outcome) => {
             show_outcome_error(session, &outcome);
@@ -2390,6 +2418,11 @@ fn spawn_and_stream(
 ) -> anyhow::Result<TurnOutcome> {
     if argv.is_empty() {
         anyhow::bail!("empty command");
+    }
+    // The kept-up CLI may be speaking for itself while another AI takes this
+    // prompt (`run_as`).
+    if !live::take_floor(session, generation) {
+        anyhow::bail!("turn cancelled");
     }
     // On Windows a long or multi-line prompt cannot ride on the command line.
     let (turn_argv, input) = crate::config::prompt_off_argv(&session.id, argv, cfg!(windows));
@@ -5642,6 +5675,9 @@ mod tests {
                 live: None,
                 live_turn: false,
                 user_turns: 0,
+                asker: None,
+                floor: Default::default(),
+            floor_waits: Vec::new(),
             }),
             route_gate: Mutex::new(()),
         }

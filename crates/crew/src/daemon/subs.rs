@@ -1030,6 +1030,7 @@ mod tests {
                     origin: TurnOrigin::user(),
                     then: VecDeque::new(),
                     parked: false,
+                    report: false,
                 });
             tick_at(t0 + 40 * MIN);
             tick_at(t0 + 42 * MIN);
