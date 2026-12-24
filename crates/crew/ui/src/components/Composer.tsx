@@ -6,6 +6,9 @@ import { fileAttrs } from "../fileMenu";
 import { useBotLabel, useLabelGroups } from "../BotLabelContext";
 import { mediaKind, mediaSrc } from "../markdown";
 import { pasteLinks, setEditorText } from "../inputLinks";
+import { pasteAttaches, pastedText, pasteName, secretInPaste } from "../longPaste";
+import { readClipboard } from "../clipboard";
+import { PasteChip } from "./PasteChip";
 import { useInputLinkTip } from "./InputLinkTip";
 import { groupCandidates, mentionIds } from "../mentions";
 import { sendSteers, type Delivery } from "../deliveryPref";
@@ -115,6 +118,8 @@ type Attach = {
   preview?: string;
   /** A folder dropped from Finder, at its own path. */
   dir?: boolean;
+  /** A long paste: its text. `path` is empty until it is saved. */
+  pasted?: string;
 };
 
 export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
@@ -180,6 +185,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   const fileRef = useRef<HTMLInputElement>(null);
   const plusRef = useRef<HTMLDivElement>(null);
   const pendingSteer = useRef(false);
+  /** The next paste was asked for as plain words (⌘⇧V). */
+  const plainPaste = useRef(false);
   const onDraftsRef = useRef(onDrafts);
   onDraftsRef.current = onDrafts;
 
@@ -484,6 +491,77 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     fit();
   }
 
+  /** A long paste as an attachment. It shows at once and is saved behind that. */
+  async function attachPaste(text: string) {
+    const a: Attach = {
+      id: `${Date.now()}-paste-${Math.random().toString(36).slice(2)}`,
+      name: pasteName(t("composer.pasted"), text),
+      path: "",
+      image: false,
+      pasted: text,
+    };
+    setUploadErrors([]);
+    attachRef.current = [...attachRef.current, a];
+    setAttaches((prev) => [...prev, a]);
+    try {
+      const path = await api.savePaste(text);
+      swapAttach(a.id, { ...a, path });
+    } catch (err) {
+      const from = swapAttach(a.id, null);
+      // Taken off, or already put in the box as words.
+      if (!from) return;
+      if (from !== "here") {
+        // In a chat left since: its draft gets the words.
+        const box = document.createElement("div");
+        box.innerHTML = from.html;
+        appendEditorText(box, text);
+        from.html = box.innerHTML;
+        return;
+      }
+      appendPasted(text);
+      const secret = secretInPaste(err);
+      const why = uploadFailure(err);
+      setUploadErrors([
+        secret
+          ? t("composer.pastedSecret", { name: secret })
+          : t("composer.pastedFailed", { error: typeof why === "object" ? why.error : "" }).trim(),
+      ]);
+    }
+  }
+
+  /**
+   * Changes an attachment, or takes it off (null), in the draft that holds it
+   * by now: the box, a chat left since, or what an edit put aside.
+   */
+  function swapAttach(id: string, next: Attach | null): Draft | "here" | null {
+    const swap = (list: Attach[]) => list.flatMap((a) => (a.id !== id ? [a] : next ? [next] : []));
+    const holds = (list: Attach[]) => list.some((a) => a.id === id);
+    if (holds(attachRef.current)) {
+      attachRef.current = swap(attachRef.current);
+      setAttaches(swap);
+      return "here";
+    }
+    const aside = [...drafts.current.values(), ...(editingRef.current ? [editingRef.current.was] : [])];
+    const draft = aside.find((d) => holds(d.attaches));
+    if (!draft) return null;
+    draft.attaches = swap(draft.attaches);
+    return draft;
+  }
+
+  function appendPasted(text: string) {
+    const el = inputRef.current;
+    if (!el) return;
+    appendEditorText(el, text);
+    refreshEmpty();
+    fit();
+  }
+
+  function expandPaste(a: Attach) {
+    removeAttach(a.id);
+    appendPasted(a.pasted ?? "");
+    focusEditor();
+  }
+
   function removeAttach(id: string) {
     setAttaches((prev) => {
       revokePreview(prev.find((a) => a.id === id));
@@ -641,6 +719,21 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     refreshEmpty();
     fit();
   }, [chatKey]);
+
+  // Send pressed while a paste is being saved: the pastes it waits for. It goes
+  // once they are all saved, and not at all if one is gone from this box (it
+  // failed, was taken off, or the chat changed: the swap above ran first).
+  const [sendAfter, setSendAfter] = useState<string[] | null>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    if (!sendAfter) return;
+    const waits = attachRef.current.filter((a) => sendAfter.includes(a.id));
+    const gone = waits.length < sendAfter.length;
+    if (!gone && waits.some((a) => !a.path)) return;
+    setSendAfter(null);
+    if (gone) pendingSteer.current = false;
+    else formRef.current?.requestSubmit();
+  }, [sendAfter, attaches, chatKey]);
 
   // The draft swap above runs first. The value from mount is the restored
   // chat, which must not take the caret until someone opens one.
@@ -859,6 +952,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
 
   return (
     <form
+      ref={formRef}
       className="composer"
       onSubmit={async (e) => {
         e.preventDefault();
@@ -866,6 +960,11 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
         // same words (a suggestion offered again on the emptied box, a note
         // being saved) never go out twice.
         if (sendingRef.current) return;
+        const saving = attaches.filter((a) => !a.path);
+        if (saving.length) {
+          setSendAfter(saving.map((a) => a.id));
+          return;
+        }
         sendingRef.current = true;
         try {
           await submit();
@@ -993,7 +1092,15 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
         ) : null}
         {files.length ? (
           <div className="attach-row">
-            {files.map((a) => (
+            {files.map((a) => a.pasted !== undefined ? (
+              <PasteChip
+                key={a.id}
+                text={a.pasted}
+                path={a.path}
+                onExpand={() => expandPaste(a)}
+                onRemove={() => removeAttach(a.id)}
+              />
+            ) : (
               <div key={a.id} className="attach-chip" {...fileAttrs({ path: a.path })}>
                 <span className="attach-file">
                   {a.dir ? <Folder size={16} /> : fileExt(a.name)}
@@ -1187,11 +1294,39 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
               return;
             }
             e.preventDefault();
+            const asWords = plainPaste.current;
+            plainPaste.current = false;
+            const long = pastedText(e.clipboardData);
+            // A message being changed keeps its words as words.
+            if (!asWords && !editing && pasteAttaches(long, serializeEditor(e.currentTarget))) {
+              // A paste takes the place of what is selected.
+              if (!window.getSelection()?.isCollapsed) document.execCommand("delete");
+              void attachPaste(long);
+              return;
+            }
             if (pasteLinks(e.currentTarget, e.clipboardData)) return;
             const text = e.clipboardData?.getData("text/plain") ?? "";
             document.execCommand("insertText", false, text);
           }}
           onKeyDown={(e) => {
+            plainPaste.current = false;
+            // ⌘⇧V: the words as they are, however long. The desktop's web view
+            // has no paste on these keys, so the app reads the clipboard; a
+            // browser pastes by itself and only needs to be told apart.
+            if (e.code === "KeyV" && e.shiftKey && !e.altKey && (e.metaKey || e.ctrlKey)) {
+              if (isWeb()) {
+                plainPaste.current = true;
+                return;
+              }
+              e.preventDefault();
+              const key = prevKey.current;
+              void readClipboard()
+                .then((text) => {
+                  if (prevKey.current === key) document.execCommand("insertText", false, text);
+                })
+                .catch(() => {});
+              return;
+            }
             if (slashOpen) {
               if (e.key === "ArrowDown") {
                 e.preventDefault();

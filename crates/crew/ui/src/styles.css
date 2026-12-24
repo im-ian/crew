@@ -7850,6 +7850,55 @@ html[data-theme="light"] .file-src span {
   background: var(--hover);
   color: var(--ink);
 }
+/* A long paste: its first line over how long it is. */
+.attach-chip.is-paste {
+  max-width: min(280px, 100%);
+}
+.attach-paste-open {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.attach-paste-open:disabled {
+  cursor: default;
+}
+.attach-paste-open:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+}
+.attach-paste-words {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.3;
+}
+.attach-paste-size {
+  font-size: var(--text-xs);
+  color: var(--muted);
+  white-space: nowrap;
+}
+/* Two buttons side by side need room for a finger. */
+@media (pointer: coarse) {
+  .attach-chip.is-paste .attach-remove {
+    position: relative;
+    width: 36px;
+    height: 36px;
+  }
+  .attach-chip.is-paste .attach-remove::after {
+    content: "";
+    position: absolute;
+    inset: -4px;
+  }
+}
 .mention-menu {
   position: absolute;
   left: 0;

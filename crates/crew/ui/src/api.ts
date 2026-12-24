@@ -594,6 +594,8 @@ export const api = {
   removeSkill: (name: string) => invoke<void>("remove_skill", { name }),
   saveUpload: (name: string, data: string) =>
     invoke<string>("save_upload", { name, data }),
+  /** Keep a long paste as a text file. Refused when it holds a secret's value. */
+  savePaste: (text: string) => invoke<string>("save_paste", { text }),
   /** Copy a local file, or the bytes of a remote one, into Downloads. */
   saveToDownloads: (args: { path?: string; name: string; data?: string }) =>
     invoke<string>("save_to_downloads", {
