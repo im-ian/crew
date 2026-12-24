@@ -554,6 +554,10 @@ fn with_repeated_tell(agent: &str, prompt: String) -> (String, bool) {
     (format!("{}\n\n{prompt}", tell_note(&saved)), true)
 }
 
+pub fn is_working(session: &HeadlessSession) -> bool {
+    session.inner.lock().is_ok_and(|inner| inner.status == AgentStatus::Working || inner.turn_running())
+}
+
 /// Drop the CLI session so the next turn opens a new one. Refused mid-turn:
 /// that turn would save its session back when it ends.
 pub fn forget_session(session: &HeadlessSession) -> anyhow::Result<()> {

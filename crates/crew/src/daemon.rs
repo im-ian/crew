@@ -8869,6 +8869,7 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
         }
         Request::SetAgent {
             id,
+            cli,
             model,
             effort,
             unset_model,
@@ -8888,6 +8889,7 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             unset_cwd,
         } => match set_agent(
             &id,
+            cli,
             model,
             effort,
             unset_model,
@@ -10675,6 +10677,7 @@ fn check_effort(cmd: &[String], effort: Effort) -> anyhow::Result<()> {
 
 fn set_agent(
     id: &str,
+    cli: Option<String>,
     model: Option<String>,
     effort: Option<Effort>,
     unset_model: bool,
@@ -10699,6 +10702,19 @@ fn set_agent(
             .cloned()
             .with_context(|| format!("unknown agent {id}"))?
     };
+    let moved_to = match cli.as_deref() {
+        Some(cli) => {
+            let cli = AgentCli::from_key(cli)?;
+            (AgentCli::from_cmd(&cfg.cmd) != Some(cli) || cfg.headless).then_some(cli)
+        }
+        None => None,
+    };
+    // Held, so no turn starts between the old session and the new config.
+    let held = moved_to.map(|_| HeldBots::all([id])).transpose()?;
+    // First, so the model and effort below are the new CLI's.
+    if let Some(cli) = moved_to {
+        move_cli(&mut cfg, cli);
+    }
     if unset_model {
         cfg.model = None;
     } else if let Some(model) = model {
@@ -10744,8 +10760,17 @@ fn set_agent(
     } else if let Some(cwd) = cwd {
         cfg.cwd = empty_to_none(cwd);
     }
+    // Every value is good by now. Refused while it works, before anything of
+    // it has changed.
+    if moved_to.is_some() {
+        leave_session(id)?;
+    }
     crate::avatar::apply(&mut cfg, avatar, unset_avatar)?;
     persist_config(&cfg)?;
+    if moved_to.is_some() {
+        emit_agent_frame(id);
+    }
+    drop(held);
     if renamed {
         inject_roster_update(None);
     }
@@ -10775,6 +10800,26 @@ fn set_cli(id: &str, cli: &str, cmd: Vec<String>) -> anyhow::Result<()> {
     if custom && cfg.headless && cfg.cmd == cmd {
         return Ok(());
     }
+    let _held = HeldBots::all([id])?;
+    leave_session(id)?;
+    match parsed {
+        Some(cli) => move_cli(&mut cfg, cli),
+        None => {
+            cfg.headless = crate::config::headless_cmd(true, &cmd);
+            cfg.cmd = cmd;
+            cfg.model = None;
+            cfg.api_key = None;
+        }
+    }
+    persist_config(&cfg)?;
+    emit_agent_frame(id);
+    Ok(())
+}
+
+/// The old CLI's session cannot follow a bot to another one, so it is dropped
+/// and the chat as it stands is saved for the new CLI's first turn. Refused,
+/// with nothing touched, while the bot works.
+fn leave_session(id: &str) -> anyhow::Result<()> {
     let session = {
         let map = agents().lock().expect("agents mutex");
         match map.get(id) {
@@ -10783,34 +10828,31 @@ fn set_cli(id: &str, cli: &str, cmd: Vec<String>) -> anyhow::Result<()> {
             None => anyhow::bail!("unknown agent {id}"),
         }
     };
-    // Forgotten before the config moves, so a failed save below leaves the old
-    // CLI on a fresh session that reads the recap: still a working bot.
-    // ponytail: a turn that starts between here and persist_config runs on the
-    // old CLI and takes the recap; a per-agent config lock would close that.
+    // Forgotten before the config moves, so a failed save after this leaves
+    // the old CLI on a fresh session that reads the recap: still a working bot.
     headless::forget_session(&session)?;
     headless::clear_recap(id);
     if let Some(recap) = crate::transcript::recap(id) {
         headless::save_recap(id, &recap)?;
     }
-    if custom {
-        cfg.headless = crate::config::headless_cmd(true, &cmd);
-        cfg.cmd = cmd;
-    } else {
-        cfg.cmd = parsed.expect("known cli").default_cmd();
-        cfg.headless = false;
-    }
-    // Model names, and the API key, belong to the old CLI. So does an effort
-    // the new one does not take: it would refuse to start with it.
+    Ok(())
+}
+
+/// Model names, and the API key, belong to the old CLI. So does an effort the
+/// new one does not take: it would refuse to start with it.
+fn move_cli(cfg: &mut AgentConfig, cli: AgentCli) {
+    cfg.cmd = cli.default_cmd();
+    cfg.headless = false;
     cfg.model = None;
     cfg.api_key = None;
-    if let (Some(effort), Some(cli)) = (cfg.effort, parsed) {
-        if !Effort::of(cli).contains(&effort) {
-            cfg.effort = None;
-        }
+    if cfg.effort.is_some_and(|e| !Effort::of(cli).contains(&e)) {
+        cfg.effort = None;
     }
-    persist_config(&cfg)?;
-    emit_agent_frame(id);
-    Ok(())
+}
+
+/// Whether a turn of this bot's is under way.
+fn working(id: &str) -> bool {
+    headless_of(id).is_some_and(|session| headless::is_working(&session))
 }
 
 fn read_routines(agent: &str) -> anyhow::Result<Vec<Routine>> {

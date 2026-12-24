@@ -327,7 +327,10 @@ pub fn sub_of<'a>(book: &'a Book, id: &str) -> Option<&'a Sub> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Create,
+    /// Start another bot over, or move it in or out of a group.
     Edit,
+    /// Change another bot's settings.
+    Settings,
     Delete,
 }
 
@@ -363,8 +366,9 @@ pub enum Decision {
 }
 
 /// Whether `me` may do `action` to `target`: a lead asks to make a sub bot
-/// in its own group and changes and removes the ones it made; no other bot
-/// does any of it. Nothing saved changes this.
+/// in its own group, changes and removes the ones it made, and asks to change
+/// any other bot's settings; no other bot does any of it. Nothing saved
+/// changes this.
 pub fn decide(me: &Actor, action: Action, target: &Target, ko: bool) -> Decision {
     if action == Action::Create && me.sub {
         return Decision::Deny(say::sub_cannot_create(ko));
@@ -378,7 +382,9 @@ pub fn decide(me: &Actor, action: Action, target: &Target, ko: bool) -> Decision
     match action {
         Action::Create if me.group.is_some() && target.group == me.group => Decision::Ask,
         Action::Create => Decision::Deny(say::own_group_only(ko)),
-        Action::Edit | Action::Delete if target.made_by == Some(me.id) => Decision::Go,
+        Action::Edit | Action::Delete | Action::Settings if target.made_by == Some(me.id) => Decision::Go,
+        // Any other bot's settings, in any group: the user allows each one.
+        Action::Settings => Decision::Ask,
         Action::Edit | Action::Delete => Decision::Deny(say::not_its_sub(action, target.id, ko)),
     }
 }
@@ -514,6 +520,8 @@ pub mod say {
             (Action::Create, false) => "Only a group's lead may make sub bots. If another bot is needed, ask the user, who can make one in the Crew window.".into(),
             (Action::Edit, true) => "대표 봇만 자기가 만든 서브 봇을 고칠 수 있어요. 다른 봇을 고쳐야 하면 사용자에게 부탁하세요. 사용자는 Crew 창에서 고칠 수 있어요.".into(),
             (Action::Edit, false) => "Only a group's lead may change bots, and only the sub bots it made. If another bot needs a change, ask the user, who can make it in the Crew window.".into(),
+            (Action::Settings, true) => "다른 봇의 설정은 그룹 대표 봇만 바꿀 수 있어요. 바꿔야 하면 대표 봇이나 사용자에게 부탁하세요.".into(),
+            (Action::Settings, false) => "Only a group's lead may change another bot's settings. Ask your lead or the user.".into(),
             (Action::Delete, true) => "대표 봇만 자기가 만든 서브 봇을 지울 수 있어요. 다른 봇을 지워야 하면 사용자에게 부탁하세요. 사용자는 Crew 창에서 지울 수 있어요.".into(),
             (Action::Delete, false) => "Only a group's lead may remove bots, and only the sub bots it made. If another bot has to go, ask the user, who can remove it in the Crew window.".into(),
         }
@@ -543,6 +551,14 @@ pub mod say {
             (_, false) => format!(
                 "{target} is not a sub bot this bot made, so it may not change it. A lead changes only the sub bots it made; the user changes any other bot in the Crew window."
             ),
+        }
+    }
+
+    pub fn unseen_name(ko: bool) -> String {
+        if ko {
+            "이름에 화면에 보이지 않는 글자가 들어 있어요. 빼고 다시 하세요.".into()
+        } else {
+            "The name has characters that cannot be seen. Take them out and try again.".into()
         }
     }
 
@@ -1218,6 +1234,17 @@ mod tests {
         assert_eq!(decide(&lead, Action::Create, &here, true), Decision::Ask);
         assert_eq!(decide(&lead, Action::Create, &there, true), Decision::Deny(say::own_group_only(true)));
         assert_eq!(decide(&lead, Action::Create, &loose, true), Decision::Deny(say::own_group_only(true)));
+        // Settings: its own sub bots at once, any other bot with a yes.
+        assert_eq!(decide(&lead, Action::Settings, &mine, true), Decision::Go);
+        assert_eq!(decide(&lead, Action::Settings, &moved, true), Decision::Go);
+        for t in [&mate, &theirs, &far] {
+            assert_eq!(decide(&lead, Action::Settings, t, true), Decision::Ask, "{}", t.id);
+        }
+        for me in [actor("me", Some("g1"), false, false), actor("me", None, false, false), actor("me", Some("g1"), false, true)] {
+            for t in [&mine, &mate, &far] {
+                assert_eq!(decide(&me, Action::Settings, t, true), Decision::Deny(say::lead_only(Action::Settings, true)), "{}", t.id);
+            }
+        }
         for action in [Action::Edit, Action::Delete] {
             assert_eq!(decide(&lead, action, &mine, true), Decision::Go, "{action:?}");
             assert_eq!(decide(&lead, action, &moved, true), Decision::Go, "its own sub bot, wherever it is: {action:?}");
@@ -1259,6 +1286,7 @@ mod tests {
         for ko in [true, false] {
             let mut lines = vec![
                 say::own_group_only(ko),
+                say::unseen_name(ko),
                 say::no_group_archive(ko),
                 say::sub_cannot_create(ko),
                 say::rep_stays("x", ko),
@@ -1285,6 +1313,7 @@ mod tests {
                 say::rep_stays_put("x", ko),
                 say::lead_stays(ko),
             ];
+            lines.push(say::lead_only(Action::Settings, ko));
             for action in [Action::Create, Action::Edit, Action::Delete] {
                 lines.push(say::lead_only(action, ko));
                 lines.push(say::not_its_sub(action, "x", ko));

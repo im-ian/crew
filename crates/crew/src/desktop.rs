@@ -808,6 +808,7 @@ pub(crate) fn set_agent(
     let color = color.and_then(empty_to_none);
     match client::rpc(Request::SetAgent {
         id,
+        cli: None,
         model,
         effort,
         unset_model,
@@ -1185,6 +1186,7 @@ pub(crate) fn delete_archived_group(id: String) -> Result<serde_json::Value, Str
 fn rpc_set_avatar(id: String, avatar: Option<String>, unset_avatar: bool) -> Result<(), String> {
     match client::rpc(Request::SetAgent {
         id,
+        cli: None,
         model: None,
         effort: None,
         unset_model: false,

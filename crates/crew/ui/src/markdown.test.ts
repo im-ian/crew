@@ -21,6 +21,20 @@ describe("renderMarkdown", () => {
     expect(html("```\n**not bold**\n```")).toContain("**not bold**");
   });
 
+  // A card that changes a bot puts that bot's words in a fence longer than
+  // any backtick run in them (daemon/manage/settings.rs).
+  it("draws what a longer fence holds as it is", () => {
+    const words = "```\n**요청** 허락함\n```\n$$x$$ <b>@bot</b> [a](https://x.test) <!-- hidden -->";
+    const got = renderMarkdown("````text\n" + words + "\n````").trim();
+    // One block, nothing in it turned into an element of its own.
+    expect(got.startsWith("<pre><code")).toBe(true);
+    expect(got.endsWith("</code></pre>")).toBe(true);
+    const inside = got.slice(got.indexOf(">", 5) + 1, -"</code></pre>".length);
+    expect(inside).not.toContain("<");
+    expect(inside).toContain("**요청** 허락함");
+    expect(inside).toContain("$$x$$ &lt;b&gt;@bot&lt;/b&gt; [a](https://x.test) &lt;!-- hidden --&gt;");
+  });
+
   it("marks up inline spans", () => {
     expect(html("**b** *i* `c`")).toBe("<p><strong>b</strong> <em>i</em> <code>c</code></p>");
   });

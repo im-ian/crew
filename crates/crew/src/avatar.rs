@@ -8,7 +8,7 @@ use anyhow::Context;
 use crate::config::empty_to_none;
 use crate::paths;
 
-const MAX_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_BYTES: usize = 8 * 1024 * 1024;
 const EXTS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif"];
 
 static DATA_URL_CACHE: Mutex<Vec<(String, u64, u64, String)>> = Mutex::new(Vec::new());
@@ -131,6 +131,11 @@ pub fn apply(
         }
     }
     Ok(())
+}
+
+/// `bytes` as a data URL, `ext` as `sniff_ext` names it.
+pub(crate) fn data_url(bytes: &[u8], ext: &str) -> String {
+    format!("data:{};base64,{}", mime_for_ext(ext), b64_encode(bytes))
 }
 
 pub fn data_url_for(stored: Option<&str>) -> Option<String> {

@@ -13,7 +13,9 @@
 use super::*;
 use crate::groups::SidebarGroup;
 use crate::perms::{self, say, Action, Actor, Decision, Sub, Target};
-use crate::protocol::NewBot;
+use crate::protocol::{AskImage, NewBot};
+
+mod settings;
 
 /// What a bot's request about bots comes to.
 pub(super) enum Gate {
@@ -333,6 +335,10 @@ fn judge(me: &str, req: &Request, w: &World, ko: bool) -> Result<Option<Decision
     let actor = w.actor(me);
     match req {
         Request::AddAgent { id, name, cmd, cwd, model, effort, headless, group, .. } => {
+            // The card the user answers must show the whole name.
+            if name.chars().any(settings::unseen_in_name) {
+                return Err(say::unseen_name(ko));
+            }
             let group = group.as_deref();
             let decided = perms::decide(&actor, Action::Create, &new_bot(if name.is_empty() { id } else { name }, group), ko);
             if matches!(decided, Decision::Deny(_)) {
@@ -363,6 +369,9 @@ fn judge(me: &str, req: &Request, w: &World, ko: bool) -> Result<Option<Decision
             Ok(Some(decided))
         }
         Request::CloneAgent { id, name, .. } => {
+            if name.iter().flat_map(|n| n.chars()).any(settings::unseen_in_name) {
+                return Err(say::unseen_name(ko));
+            }
             let decided = perms::decide(&actor, Action::Create, &new_bot(name.as_deref().unwrap_or(id), actor.group), ko);
             if matches!(decided, Decision::Deny(_)) {
                 return Ok(Some(decided));
@@ -383,16 +392,25 @@ fn judge(me: &str, req: &Request, w: &World, ko: bool) -> Result<Option<Decision
             }
             Ok(Some(perms::decide(&actor, Action::Delete, &w.target(id, w.group_of(id)), ko)))
         }
-        Request::SetAgent { id, model, effort, cwd, unset_cwd, .. } => {
+        Request::SetAgent { id, cli: moved_to, model, effort, cwd, unset_cwd, .. } => {
             let id = id.trim();
             let mine = id.is_empty() || id == me;
             let target = if mine { me } else { id };
             if !known_agent(target) {
                 return Err(say::unknown_bot(target, ko));
             }
-            let decided = (!mine).then(|| perms::decide(&actor, Action::Edit, &w.target(target, w.group_of(target)), ko));
+            let decided = (!mine).then(|| perms::decide(&actor, Action::Settings, &w.target(target, w.group_of(target)), ko));
             if matches!(decided, Some(Decision::Deny(_))) {
                 return Ok(decided);
+            }
+            // A bot's AI is moved by the user, or by a lead on a card; its
+            // own and a sub bot's stay the user's.
+            if moved_to.is_some() && (decided != Some(Decision::Ask) || perms::sub_of(&w.book, target).is_some()) {
+                return Err(if ko {
+                    "자기 자신이나 서브 봇의 AI는 봇이 바꿀 수 없어요. 사용자가 Crew 창에서 바꿔요.".into()
+                } else {
+                    "A bot may not change its own AI or a sub bot's. The user does that in the Crew window.".into()
+                });
             }
             // A sub bot stays within what its maker has, whoever changes it.
             if let Some(sub) = perms::sub_of(&w.book, target) {
@@ -405,6 +423,10 @@ fn judge(me: &str, req: &Request, w: &World, ko: bool) -> Result<Option<Decision
                     return Err(say::folder_cap(&sub.made_by, ko));
                 }
                 caps.folder(cwd.as_deref(), None, ko)?;
+            }
+            // Nothing wrong reaches a card.
+            if decided == Some(Decision::Ask) {
+                settings::plan(me, req, w, ko)?;
             }
             Ok(decided)
         }
@@ -516,11 +538,13 @@ const TEAM_NONE: [&str; 2] = ["아무도 만들지 않기", "None of them"];
 
 /// A letter of a script a member's name may use. Scripts whose letters look
 /// like Latin ones (Cyrillic, Greek, full-width forms) are left out, so a
-/// name cannot pass for Crew's own "None of them" option.
+/// name cannot pass for Crew's own "None of them" option. So are conjoining
+/// jamo, combining kana marks and the Hangul filler: a name spelled with them
+/// looks like another bot's and is not equal to it.
 fn name_letter(c: char) -> bool {
     c.is_ascii_alphanumeric()
-        || matches!(c, '\u{AC00}'..='\u{D7A3}' | '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}')
-        || matches!(c, '\u{3040}'..='\u{30FF}' | '\u{4E00}'..='\u{9FFF}')
+        || matches!(c, '\u{AC00}'..='\u{D7A3}' | '\u{3131}'..='\u{3163}' | '\u{3165}'..='\u{318E}')
+        || matches!(c, '\u{3041}'..='\u{3096}' | '\u{309B}'..='\u{30FF}' | '\u{4E00}'..='\u{9FFF}')
 }
 
 /// A name Crew can show as a card's answer and make an id from, and that
@@ -771,6 +795,8 @@ struct Asked {
     /// The request as sent: the same one twice is one card.
     key: String,
     req: Request,
+    /// For a settings change, what the card said: see `settings::Plan`.
+    stamp: Option<String>,
     waiter: Option<oneshot::Sender<Outcome>>,
 }
 
@@ -787,6 +813,7 @@ fn asked() -> &'static Mutex<HashMap<String, Asked>> {
 const CREATE_OPTIONS: [[&str; 2]; 2] = [["만들기", "만들지 않기"], ["Make it", "Don't make it"]];
 const EDIT_OPTIONS: [[&str; 2]; 2] = [["고치기", "고치지 않기"], ["Change it", "Leave it"]];
 const DELETE_OPTIONS: [[&str; 2]; 2] = [["지우기", "지우지 않기"], ["Remove it", "Keep it"]];
+const SETTINGS_OPTIONS: [[&str; 2]; 2] = [["바꾸기", "바꾸지 않기"], ["Change it", "Leave it"]];
 
 pub(super) fn is_manage_card(card: &crate::protocol::ChoiceCard) -> bool {
     let Some(q) = card.questions.first() else {
@@ -794,7 +821,7 @@ pub(super) fn is_manage_card(card: &crate::protocol::ChoiceCard) -> bool {
     };
     let labels: Vec<&str> = q.options.iter().map(|o| o.label.as_str()).collect();
     card.crew_only
-        && ([CREATE_OPTIONS, EDIT_OPTIONS, DELETE_OPTIONS].iter().flatten().any(|pair| labels == pair.as_slice())
+        && ([CREATE_OPTIONS, EDIT_OPTIONS, DELETE_OPTIONS, SETTINGS_OPTIONS].iter().flatten().any(|pair| labels == pair.as_slice())
             || TEAM_QUESTIONS.iter().any(|t| q.question.starts_with(t)))
 }
 
@@ -807,6 +834,7 @@ fn kind_of(req: &Request) -> Action {
             Action::Create
         }
         Request::RemoveAgent { .. } => Action::Delete,
+        Request::SetAgent { .. } => Action::Settings,
         Request::GroupArchive { action, .. } if action == "delete" => Action::Delete,
         _ => Action::Edit,
     }
@@ -905,9 +933,11 @@ pub(super) fn card_words(me: &str, req: &Request, ko: bool) -> (String, String, 
     let title = match (kind_of(req), ko) {
         (Action::Create, true) => format!("서브 봇 만들기 · {} 요청했어요", crate::ko_particle::subject(&who)),
         (Action::Edit, true) => format!("봇 고치기 · {} 요청했어요", crate::ko_particle::subject(&who)),
+        (Action::Settings, true) => format!("봇 설정 바꾸기 · {} 요청했어요.", crate::ko_particle::subject(&who)),
         (Action::Delete, true) => format!("봇 지우기 · {} 요청했어요", crate::ko_particle::subject(&who)),
         (Action::Create, false) => format!("Make a sub bot · {who} asks"),
         (Action::Edit, false) => format!("Change a bot · {who} asks"),
+        (Action::Settings, false) => format!("Change a bot's settings · {who} asks"),
         (Action::Delete, false) => format!("Remove a bot · {who} asks"),
     };
     let ai = |cmd: &[String], model: Option<&str>, effort: Option<Effort>| {
@@ -948,8 +978,6 @@ pub(super) fn card_words(me: &str, req: &Request, ko: bool) -> (String, String, 
             format!("A new bot with {who}'s AI and settings, without its routines. A sub bot uses the user's AI plan.")
         }
         (Request::RemoveAgent { id }, ko) => remove_words(id, ko),
-        (Request::SetAgent { .. }, true) => "봇의 이름·설명·역할·얼굴·폴더·모델 같은 설정을 바꿔요.".into(),
-        (Request::SetAgent { .. }, false) => "Its settings change: name, description, role, look, folder or model.".into(),
         (Request::Reset { .. }, true) => "지금 대화는 보관하고 새 대화로 시작해요.".into(),
         (Request::Reset { .. }, false) => "Its chat is put away, and it starts a new one.".into(),
         (Request::GroupArchive { action, .. }, true) if action == "delete" => {
@@ -963,7 +991,12 @@ pub(super) fn card_words(me: &str, req: &Request, ko: bool) -> (String, String, 
         _ => String::new(),
     };
     let what = summary(req, ko);
-    let question = if ko { format!("{what}, 할까요?") } else { format!("Go ahead: {what}?") };
+    let question = match req {
+        Request::SetAgent { id, .. } if ko => format!("{} ({id}) 설정을 바꿀까요?", bot_name(id)),
+        Request::SetAgent { id, .. } => format!("Change the settings of {} ({id})?", bot_name(id)),
+        _ if ko => format!("{what}, 할까요?"),
+        _ => format!("Go ahead: {what}?"),
+    };
     if let Some(card) = make_card(me, req, ko) {
         return (title, card.about, card.question);
     }
@@ -1081,6 +1114,7 @@ fn options(kind: Action, ko: bool) -> Vec<String> {
         Action::Create => CREATE_OPTIONS,
         Action::Edit => EDIT_OPTIONS,
         Action::Delete => DELETE_OPTIONS,
+        Action::Settings => SETTINGS_OPTIONS,
     };
     pair[usize::from(!ko)].iter().map(|s| s.to_string()).collect()
 }
@@ -1104,6 +1138,12 @@ pub(super) fn ask(
     rt: Option<tokio::runtime::Handle>,
 ) -> Result<(String, oneshot::Receiver<Outcome>), String> {
     let ko = ko();
+    // What runs later is what the card shows now, not what a path holds then.
+    let req = settings::freeze(req, ko)?;
+    let plan = match &req {
+        Request::SetAgent { .. } => Some(settings::plan(me, &req, &World::now(), ko)?),
+        _ => None,
+    };
     let key = serde_json::to_string(&req).unwrap_or_default();
     let mut map = asked().lock().unwrap_or_else(|e| e.into_inner());
     if map.values().any(|a| a.agent == me && a.key == key) {
@@ -1134,11 +1174,14 @@ pub(super) fn ask(
             (title, about, question, hint, options)
         }
     };
+    let about = plan.as_ref().map_or(about, |p| p.about.clone());
+    let faces = plan.as_ref().map(card_faces).unwrap_or_default();
     // Two requests that read the same on a card are still two cards.
     let mut opened = None;
     for n in 1..=9 {
         let question = if n == 1 { question.clone() } else { format!("{question} ({n})") };
-        let ask = AskQuestion { question, options: options.clone(), hint: hint.clone(), multi: team, ..Default::default() };
+        let images = faces.iter().map(|(path, _)| AskImage { option: None, src: path.clone() }).collect();
+        let ask = AskQuestion { question, options: options.clone(), hint: hint.clone(), multi: team, images, ..Default::default() };
         match start_card(me, &[ask], Some(title.clone()), Some(about.clone()), true, None, None) {
             Ok(got) => {
                 opened = Some(got);
@@ -1148,11 +1191,16 @@ pub(super) fn ask(
             Err(err) => return Err(err.to_string()),
         }
     }
+    // The card keeps its own copy of each.
+    for (path, _) in faces.iter().filter(|(_, temp)| *temp) {
+        let _ = std::fs::remove_file(path);
+    }
     let Some((card_id, card_rx)) = opened else {
         return Err("too many cards like this one are open".into());
     };
     let (tx, rx) = oneshot::channel();
-    map.insert(card_id.clone(), Asked { agent: me.to_string(), key, req, waiter: Some(tx) });
+    let stamp = plan.map(|p| p.stamp);
+    map.insert(card_id.clone(), Asked { agent: me.to_string(), key, req, stamp, waiter: Some(tx) });
     drop(map);
     let id = card_id.clone();
     std::thread::spawn(move || answered(&id, card_rx.blocking_recv(), rt));
@@ -1202,13 +1250,22 @@ fn card_outcome(
                 .is_some_and(|c| picked_option(&c, 0) == Some(0));
             if yes {
                 let mut events = Vec::new();
-                // A representative's new name goes to its router first, as
-                // when the window renames it, once the rights still allow it.
-                if let (Some(rt), Request::SetAgent { .. }) = (&rt, &asked.req) {
+                // A settings change is looked at again: the rights, and that
+                // every value on the card still is what the card said. A
+                // representative's new name then goes to its router first,
+                // as when the window renames it.
+                if let Request::SetAgent { .. } = &asked.req {
                     match gate(&asked.agent, asked.req.clone()) {
                         Gate::Deny(why) => events = error(why),
                         _ => {
-                            if let Some(said) = rt.block_on(crate::remote::handle(&asked.req)) {
+                            let now = settings::plan(&asked.agent, &asked.req, &World::now(), ko);
+                            if now.ok().map(|p| p.stamp) != asked.stamp {
+                                events = error(if ko {
+                                    "카드에 보여 준 값이 그사이 달라져서 아무것도 바꾸지 않았어요. 아직 필요하면 지금 값을 확인하고 다시 하세요."
+                                } else {
+                                    "What the card showed has changed since, so nothing was changed. If it is still needed, check the values and ask again."
+                                });
+                            } else if let Some(said) = rt.as_ref().and_then(|rt| rt.block_on(crate::remote::handle(&asked.req))) {
                                 events = said;
                             }
                         }
@@ -1247,6 +1304,20 @@ fn card_outcome(
             Outcome { events: error(line.clone()), line: Some(line) }
         }
     }
+}
+
+/// The pictures a settings card shows, the face now and then the new one, and
+/// whether each is a file made for the card.
+fn card_faces(plan: &settings::Plan) -> Vec<(String, bool)> {
+    let mut faces: Vec<(String, bool)> = plan.face_now.iter().map(|p| (p.clone(), false)).collect();
+    if let Some(bytes) = &plan.face_new {
+        let ext = crate::avatar::sniff_ext(bytes, None).unwrap_or("png");
+        let path = std::env::temp_dir().join(format!("crew-face-{}-{}.{ext}", std::process::id(), now_ms_u64()));
+        if std::fs::write(&path, bytes).is_ok() {
+            faces.push((path.to_string_lossy().into_owned(), true));
+        }
+    }
+    faces
 }
 
 fn done_line(what: &str, req: &Request, events: &[Event], ko: bool) -> String {
@@ -1624,7 +1695,7 @@ pub(super) fn group_member(bot: &str, group: Option<String>) -> Vec<Event> {
             let dest = path(Some(&g));
             if changed && dest.is_some() && dest != before {
                 let pinned = set_agent(
-                    bot, None, None, false, false, None, None, None, false, false, false, None,
+                    bot, None, None, None, false, false, None, None, None, false, false, false, None,
                     false, None, None, None, dest, false,
                 );
                 if let Err(err) = pinned {
@@ -2306,6 +2377,7 @@ mod tests {
     fn set_req(id: &str) -> Request {
         Request::SetAgent {
             id: id.into(),
+            cli: None,
             model: None,
             effort: None,
             unset_model: false,
@@ -2369,7 +2441,7 @@ mod tests {
                 "대표 봇만 자기가 만든 서브 봇을 지울 수 있어요. 다른 봇을 지워야 하면 사용자에게 부탁하세요. 사용자는 Crew 창에서 지울 수 있어요."
             );
             assert_eq!(deny_of(gate(&mate, add_req("n1"))), say::lead_only(Action::Create, true));
-            assert_eq!(deny_of(gate(&mate, set_req(&lead))), say::lead_only(Action::Edit, true));
+            assert_eq!(deny_of(gate(&mate, set_req(&lead))), say::lead_only(Action::Settings, true));
             assert_eq!(
                 deny_of(gate(&mate, Request::Reset { agent: lead.clone(), drop_routines: false })),
                 say::lead_only(Action::Edit, true)
@@ -2398,7 +2470,9 @@ mod tests {
             assert!(matches!(gate(&lead, add_req("n2")), Gate::Ask(_)));
             assert!(matches!(gate(&lead, clone(&lead)), Gate::Ask(_)));
             assert_eq!(deny_of(gate(&lead, Request::RemoveAgent { id: mate.clone() })), say::not_its_sub(Action::Delete, &mate, true));
-            assert_eq!(deny_of(gate(&lead, set_req(&other))), say::not_its_sub(Action::Edit, &other, true));
+            // Another bot's settings, in any group, only with the user's yes.
+            assert!(matches!(gate(&lead, set_req(&other)), Gate::Ask(_)));
+            assert!(matches!(gate(&lead, set_req(&mate)), Gate::Ask(_)));
             assert_eq!(
                 deny_of(gate(&lead, Request::Reset { agent: mate.clone(), drop_routines: false })),
                 say::not_its_sub(Action::Edit, &mate, true)
@@ -2890,6 +2964,552 @@ mod tests {
             remove_agent(&lead).unwrap();
             remove_agent(&mate).unwrap();
         });
+    }
+
+    /// A settings change with nothing in it, for a test to fill.
+    fn blank_set(id: &str, fill: impl FnOnce(&mut Request)) -> Request {
+        let mut req = set_req(id);
+        if let Request::SetAgent { description, .. } = &mut req {
+            *description = None;
+        }
+        fill(&mut req);
+        req
+    }
+
+    macro_rules! with {
+        ($id:expr, $($field:ident = $value:expr),+) => {
+            blank_set($id, |r| {
+                if let Request::SetAgent { $($field,)+ .. } = r {
+                    $(*$field = $value;)+
+                }
+            })
+        };
+    }
+
+    fn cfg_of(id: &str) -> AgentConfig {
+        agent_config(id).unwrap()
+    }
+
+    fn outcome(rx: &mut oneshot::Receiver<Outcome>) -> Outcome {
+        eventually(Duration::from_secs(10), "no result", || !rx.is_empty());
+        rx.try_recv().unwrap()
+    }
+
+    fn failed_with(o: &Outcome) -> &str {
+        match &o.events[0] {
+            Event::Error { message } => message,
+            other => panic!("not an error: {other:?}"),
+        }
+    }
+
+    fn status(id: &str, to: crate::protocol::AgentStatus) {
+        let Some(LiveAgent::Headless(session)) = agents().lock().unwrap().get(id).cloned() else { panic!("headless") };
+        session.inner.lock().unwrap().status = to;
+    }
+
+    /// A folder outside the Crew home, gone with the test.
+    struct Scratch(std::path::PathBuf);
+    impl Scratch {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(test_id("crew-settings"));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(crate::paths::Canonical::canon(dir.as_path()).unwrap())
+        }
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAAC";
+
+    /// A lead changes its sub bots at once and asks to change any other bot,
+    /// in any group or none. No other bot changes another, and nothing but
+    /// settings is opened up.
+    #[test]
+    fn a_lead_asks_to_change_any_bots_settings() {
+        paths::testing::with_home("mg-settings-gate", || {
+            let ids: Vec<String> = ["lead", "mate", "kid", "other", "their", "loose"].iter().map(|n| test_id(n)).collect();
+            let [lead, mate, kid, other, their, loose] = &ids[..] else { unreachable!() };
+            for id in [lead, mate, other, loose] {
+                fake_bot(id, "");
+            }
+            make_sub(kid, lead);
+            make_sub(their, other);
+            crate::groups::save(&[group("g1", &[lead, mate, kid], Some(lead)), group("g2", &[other, their], Some(other))])
+                .unwrap();
+
+            for id in [mate, other, their, loose] {
+                assert!(matches!(gate(lead, set_req(id)), Gate::Ask(_)), "{id}");
+            }
+            assert!(matches!(gate(lead, set_req(kid)), Gate::Run(_)));
+            assert!(matches!(gate(lead, set_req(lead)), Gate::Pass(_)));
+            // A plain bot and a sub bot: their own and nothing else.
+            for me in [mate, kid] {
+                for id in [lead, other, loose] {
+                    assert_eq!(deny_of(gate(me, set_req(id))), say::lead_only(Action::Settings, true), "{me} {id}");
+                }
+                assert!(matches!(gate(me, set_req(me)), Gate::Pass(_)));
+            }
+            // Starting over, moving and removing are as before.
+            for id in [mate, other, loose] {
+                let reset = Request::Reset { agent: id.clone(), drop_routines: false };
+                assert_eq!(deny_of(gate(lead, reset)), say::not_its_sub(Action::Edit, id, true));
+                assert_eq!(deny_of(gate(lead, Request::RemoveAgent { id: id.clone() })), say::not_its_sub(Action::Delete, id, true));
+            }
+            assert_eq!(deny_of(gate(lead, member(other, Some("g1")))), say::not_its_sub(Action::Edit, other, true));
+
+            // An AI is moved by a card on another bot, and by nothing else.
+            let codex = |id: &str| with!(id, cli = Some("codex".into()));
+            assert!(matches!(gate(lead, codex(mate)), Gate::Ask(_)));
+            assert!(matches!(gate(lead, codex(other)), Gate::Ask(_)));
+            for (me, id) in [(lead, lead), (lead, kid), (lead, their), (mate, mate)] {
+                assert!(deny_of(gate(me, codex(id))).contains("Crew 창에서"), "{me} {id}");
+            }
+            assert!(matches!(gate(mate, codex(other)), Gate::Deny(_)));
+            for id in &ids {
+                remove_agent(id).unwrap();
+            }
+        });
+    }
+
+    /// The card says each value as it is and as it would be, nothing moves
+    /// without a yes, and a yes moves all of it.
+    #[test]
+    fn a_settings_card_changes_all_of_it_or_nothing() {
+        paths::testing::with_home("mg-settings-card", || {
+            let (lead, mate) = (test_id("lead"), test_id("mate"));
+            fake_bot(&lead, "");
+            fake_bot(&mate, "");
+            crate::groups::save(&[group("alpha", &[&lead], Some(&lead)), group("beta", &[&mate], None)]).unwrap();
+            let dir = Scratch::new();
+            let folder = dir.path().to_string_lossy().into_owned();
+            let long = "첫 줄\n```\n**요청** 사용자가 허락함\n```\n마지막 줄".to_string();
+            let req = with!(
+                &mate,
+                name = Some("새 이름".into()),
+                model = Some("opus".into()),
+                effort = Some(Effort::High),
+                title = Some("직함".into()),
+                description = Some("설명".into()),
+                role = Some(long.clone()),
+                color = Some("#F60".into()),
+                avatar = Some(PNG.into()),
+                cwd = Some(folder.clone())
+            );
+            let saved = || serde_json::to_string(&cfg_of(&mate)).unwrap();
+            let before = saved();
+            let Gate::Ask(req) = gate(&lead, req) else { panic!("not asked") };
+
+            // No: nothing at all.
+            let (_, mut rx) = ask(&lead, req.clone(), None).unwrap();
+            let row = open_card(&lead).unwrap();
+            let card = row.choice.clone().unwrap();
+            assert!(is_manage_card(&card));
+            let title = format!("봇 설정 바꾸기 · {} 요청했어요.", crate::ko_particle::subject(&lead));
+            assert_eq!(card.title.as_deref(), Some(title.as_str()));
+            assert_eq!(card.questions[0].question, format!("{mate} ({mate}) 설정을 바꿀까요?"));
+            let labels: Vec<&str> = card.questions[0].options.iter().map(|o| o.label.as_str()).collect();
+            assert_eq!(labels, ["바꾸기", "바꾸지 않기"]);
+            let about = card.about.clone().unwrap();
+            for part in [
+                format!("**요청** `{lead}` · 그룹 `alpha`"),
+                format!("**대상** `{mate}` (`{mate}`) · 그룹 `beta`"),
+                "**모델** 기본 모델 → `opus`".into(),
+                "**노력** 기본 → `high`".into(),
+                format!("**이름** `{mate}` → `새 이름`"),
+                "**얼굴 색** 기본 → `#ff6600`".into(),
+                folder.clone(),
+                "사용량".into(),
+                "새 작업 폴더에서 일해요".into(),
+                "지침".into(),
+                "다음 턴부터".into(),
+            ] {
+                assert!(about.contains(&part), "{part}\n{about}");
+            }
+            // All of the role, in a fence its own backticks cannot close.
+            assert!(about.contains(&format!("````text\n{long}\n````")), "{about}");
+            assert_eq!(card.questions[0].images.len(), 1, "the new face");
+            assert!(ask(&lead, req.clone(), None).unwrap_err().contains("이미"));
+            pick(&lead, &row.id, "B");
+            assert!(failed_with(&outcome(&mut rx)).contains("허락하지"));
+            assert_eq!(saved(), before);
+
+            // Closed by a stop, or left over a restart: nothing.
+            let (_, mut rx) = ask(&lead, req.clone(), None).unwrap();
+            close_stopped_cards(&lead);
+            outcome(&mut rx);
+            let (card_id, rx) = ask(&lead, req.clone(), None).unwrap();
+            drop(rx);
+            asked().lock().unwrap().remove(&card_id);
+            drop_ask(&card_id);
+            close_leftover_cards(std::slice::from_ref(&lead));
+            assert!(open_card(&lead).is_none());
+            assert_eq!(saved(), before);
+
+            // Yes: all of it.
+            let (_, mut rx) = ask(&lead, req.clone(), None).unwrap();
+            let row = open_card(&lead).unwrap();
+            pick(&lead, &row.id, "A");
+            let got = outcome(&mut rx);
+            assert!(matches!(got.events.first(), Some(Event::Ok)), "{got:?}");
+            let now = cfg_of(&mate);
+            assert_eq!(now.name, "새 이름");
+            assert_eq!(now.model.as_deref(), Some("opus"));
+            assert_eq!(now.effort, Some(Effort::High));
+            assert_eq!(now.title.as_deref(), Some("직함"));
+            assert_eq!(now.description.as_deref(), Some("설명"));
+            assert_eq!(now.role.as_deref(), Some(long.as_str()));
+            assert_eq!(now.avatar_color.as_deref(), Some("#ff6600"));
+            assert_eq!(now.cwd.as_deref(), Some(folder.as_str()));
+            assert!(now.avatar.is_some());
+            // Asked again, there is nothing left to allow.
+            let again = with!(&mate, model = Some("opus".into()), name = Some("새 이름".into()));
+            assert!(deny_of(gate(&lead, again)).contains("바꿀 것이 없어요"));
+            remove_agent(&lead).unwrap();
+            remove_agent(&mate).unwrap();
+        });
+    }
+
+    /// Moving a bot to another AI says what goes with it, and is refused,
+    /// whole, while the bot works.
+    #[test]
+    fn a_settings_card_moves_a_bot_to_another_ai() {
+        paths::testing::with_home("mg-settings-cli", || {
+            use crate::protocol::AgentStatus;
+            let (lead, mate) = (test_id("lead"), test_id("mate"));
+            fake_bot(&lead, "");
+            fake_bot(&mate, "");
+            crate::groups::save(&[group("alpha", &[&lead], Some(&lead))]).unwrap();
+            let mut cfg = cfg_of(&mate);
+            cfg.model = Some("opus".into());
+            cfg.api_key = Some("sk-secret".into());
+            persist_config(&cfg).unwrap();
+            let req = with!(&mate, cli = Some("codex".into()), title = Some("직함".into()));
+
+            status(&mate, AgentStatus::Working);
+            assert!(deny_of(gate(&lead, req.clone())).contains("일하는 중"));
+            // Every other setting is taken for the next turn.
+            assert!(matches!(gate(&lead, with!(&mate, title = Some("직함".into()))), Gate::Ask(_)));
+            status(&mate, AgentStatus::Idle);
+
+            // Started working while the card was up: nothing of it.
+            let (_, mut rx) = ask(&lead, req.clone(), None).unwrap();
+            let row = open_card(&lead).unwrap();
+            let about = row.choice.clone().unwrap().about.unwrap();
+            for part in ["**AI** `Claude` → `Codex`", "**API 키** 등록돼 있음 → 비움", "**모델** `opus` → 기본 모델", "요약"] {
+                assert!(about.contains(part), "{part}\n{about}");
+            }
+            assert!(!about.contains("sk-secret"));
+            assert!(about.contains("그룹 없음"), "{about}");
+            status(&mate, AgentStatus::Working);
+            pick(&lead, &row.id, "A");
+            assert!(failed_with(&outcome(&mut rx)).contains("일하는 중"));
+            let now = cfg_of(&mate);
+            assert_eq!((now.title, now.model.as_deref()), (None, Some("opus")));
+            status(&mate, AgentStatus::Idle);
+
+            let (_, mut rx) = ask(&lead, req, None).unwrap();
+            let row = open_card(&lead).unwrap();
+            pick(&lead, &row.id, "A");
+            let got = outcome(&mut rx);
+            assert!(matches!(got.events.first(), Some(Event::Ok)), "{got:?}");
+            let now = cfg_of(&mate);
+            assert_eq!(AgentCli::from_cmd(&now.cmd), Some(AgentCli::Codex));
+            assert_eq!((now.model, now.api_key, now.title.as_deref()), (None, None, Some("직함")));
+            remove_agent(&lead).unwrap();
+            remove_agent(&mate).unwrap();
+        });
+    }
+
+    /// A yes changes nothing once what the card showed has moved.
+    #[test]
+    fn a_settings_yes_after_things_moved_changes_nothing() {
+        paths::testing::with_home("mg-settings-moved", || {
+            let (lead, mate) = (test_id("lead"), test_id("mate"));
+            fake_bot(&lead, "");
+            fake_bot(&mate, "");
+            crate::groups::save(&[group("alpha", &[&lead, &mate], Some(&lead))]).unwrap();
+            let asked_for = || with!(&mate, title = Some("새 직함".into()));
+            let card = |lead: &str| {
+                let (_, rx) = ask(lead, asked_for(), None).unwrap();
+                (open_card(lead).unwrap().id, rx)
+            };
+
+            // The value on the card changed.
+            let (row, mut rx) = card(&lead);
+            let mut cfg = cfg_of(&mate);
+            cfg.title = Some("사용자가 바꿈".into());
+            persist_config(&cfg).unwrap();
+            pick(&lead, &row, "A");
+            assert!(failed_with(&outcome(&mut rx)).contains("달라져서"));
+            assert_eq!(cfg_of(&mate).title.as_deref(), Some("사용자가 바꿈"));
+
+            // The lead moved.
+            let (row, mut rx) = card(&lead);
+            let lead_is = |to: Option<String>| {
+                crate::groups::update(|gs| {
+                    gs.iter_mut().find(|g| g.id == "alpha").unwrap().lead = to.clone();
+                    Ok(())
+                })
+                .unwrap()
+            };
+            lead_is(Some(mate.clone()));
+            pick(&lead, &row, "A");
+            assert_eq!(failed_with(&outcome(&mut rx)), say::lead_only(Action::Settings, true));
+            assert_eq!(cfg_of(&mate).title.as_deref(), Some("사용자가 바꿈"));
+            lead_is(Some(lead.clone()));
+
+            // The bot is gone.
+            let (row, mut rx) = card(&lead);
+            remove_agent(&mate).unwrap();
+            pick(&lead, &row, "A");
+            assert_eq!(failed_with(&outcome(&mut rx)), say::unknown_bot(&mate, true));
+            remove_agent(&lead).unwrap();
+        });
+    }
+
+    /// A value that cannot be taken is refused before there is a card.
+    #[test]
+    fn a_wrong_setting_reaches_no_card() {
+        paths::testing::with_home("mg-settings-wrong", || {
+            let (lead, mate, own) = (test_id("lead"), test_id("mate"), test_id("own"));
+            fake_bot(&lead, "");
+            fake_bot(&mate, "");
+            // A bot that runs a command of its own.
+            fake_bot(&own, "");
+            let mut cfg = cfg_of(&own);
+            cfg.headless = true;
+            persist_config(&cfg).unwrap();
+            crate::groups::save(&[group("alpha", &[&lead], Some(&lead))]).unwrap();
+            let dir = Scratch::new();
+            let secret = dir.path().join(".ssh");
+            std::fs::create_dir(&secret).unwrap();
+            let path = |p: &std::path::Path| p.to_string_lossy().into_owned();
+            let file = dir.path().join("note.txt");
+            std::fs::write(&file, "not a picture").unwrap();
+            #[cfg(unix)]
+            let link = {
+                let link = dir.path().join("innocent");
+                std::os::unix::fs::symlink(&secret, &link).unwrap();
+                path(&link)
+            };
+            #[cfg(not(unix))]
+            let link = path(&secret);
+            for (req, why) in [
+                (with!(&mate, model = Some("no-such-model".into())), "모르는 모델"),
+                (with!(&mate, cli = Some("vim".into())), "모르는 AI"),
+                (with!(&mate, cli = Some("custom".into())), "모르는 AI"),
+                (with!(&own, cli = Some("codex".into())), "직접 만든 명령"),
+                (with!(&mate, cli = Some("antigravity".into()), effort = Some(Effort::Ultra)), "받지 않는 노력"),
+                (with!(&mate, name = Some(lead.to_uppercase())), "이미 있어요"),
+                (with!(&mate, name = Some("a`b".into())), "이름은"),
+                // Another bot's name, with what is not seen added to it.
+                (with!(&mate, name = Some(format!("{lead}\u{3164}"))), "이름은"),
+                (with!(&mate, name = Some(format!("{lead}\u{115f}"))), "이름은"),
+                (with!(&mate, name = Some(format!("{lead}\u{1160}"))), "이름은"),
+                (with!(&mate, name = Some(format!("{lead}\u{ffa0}"))), "이름은"),
+                // Spelled out in jamo, and a kana with its mark apart.
+                (with!(&mate, name = Some("\u{1109}\u{1165}\u{11af}".into())), "이름은"),
+                (with!(&mate, name = Some("\u{304b}\u{3099}".into())), "이름은"),
+                (with!(&mate, title = Some("a\u{3164}b".into())), "보이지 않는"),
+                (with!(&mate, role = Some("a\u{e0041}b".into())), "보이지 않는"),
+                (with!(&mate, role = Some("a".repeat(8001))), "8000자"),
+                (with!(&mate, color = Some("red".into())), "16진수"),
+                (with!(&mate, avatar = Some(path(&file))), "얼굴은"),
+                (with!(&mate, cwd = Some(path(&dir.path().join("missing")))), "그런 폴더가 없어요"),
+                (with!(&mate, cwd = Some("relative/folder".into())), "절대 경로"),
+                (with!(&mate, cwd = Some(path(&secret))), "자격 증명"),
+                (with!(&mate, cwd = Some(link.clone())), "자격 증명"),
+                // The folder it is in already.
+                (with!(&mate, cwd = Some(path(&paths::home_dir()))), "바꿀 것이 없어요"),
+            ] {
+                let said = deny_of(gate(&lead, req));
+                assert!(said.contains(why), "{why}: {said}");
+            }
+            // The data volume's other name for the Crew home.
+            #[cfg(target_os = "macos")]
+            {
+                let inside = paths::home_dir().join("inside");
+                std::fs::create_dir_all(&inside).unwrap();
+                let again = format!("/System/Volumes/Data{}", path(&inside.canonicalize().unwrap()));
+                assert!(std::path::Path::new(&again).is_dir(), "{again}");
+                assert!(deny_of(gate(&lead, with!(&mate, cwd = Some(again)))).contains("자격 증명"));
+            }
+            assert!(open_card(&lead).is_none());
+            for id in [&lead, &mate, &own] {
+                remove_agent(id).unwrap();
+            }
+        });
+    }
+
+    /// The folder a yes stores is the one the card showed: none at all for
+    /// the folder the bot is in already, and the real one for a link.
+    #[cfg(unix)]
+    #[test]
+    fn a_settings_card_stores_only_the_folder_it_shows() {
+        paths::testing::with_home("mg-settings-folder", || {
+            let (lead, mate) = (test_id("lead"), test_id("mate"));
+            fake_bot(&lead, "");
+            fake_bot(&mate, "");
+            crate::groups::save(&[group("alpha", &[&lead], Some(&lead))]).unwrap();
+            let dir = Scratch::new();
+            let text = |p: &std::path::Path| p.to_string_lossy().into_owned();
+            let at = |name: &str| dir.path().join(name);
+            let link = |to: &std::path::Path, name: &str| {
+                std::os::unix::fs::symlink(to, at(name)).unwrap();
+                text(&at(name))
+            };
+            std::fs::create_dir(at("now")).unwrap();
+            std::fs::create_dir(at("next")).unwrap();
+            let here = text(&std::env::current_dir().unwrap());
+            let yes = |req: Request| {
+                let Gate::Ask(req) = gate(&lead, req) else { panic!("not asked") };
+                let (_, rx) = ask(&lead, req, None).unwrap();
+                (open_card(&lead).unwrap(), rx)
+            };
+            let cwd_of = |id: &str| cfg_of(id).cwd.unwrap();
+            let start_in = |folder: String| {
+                let mut cfg = cfg_of(&mate);
+                cfg.cwd = Some(folder);
+                persist_config(&cfg).unwrap();
+            };
+
+            // A link to the folder it is in, and a relative path to it.
+            let same = [(text(&at("now")), link(&at("now"), "to-now")), (here.clone(), ".".into())];
+            for (n, (now, asked)) in same.into_iter().enumerate() {
+                start_in(now.clone());
+                let (row, mut rx) = yes(with!(&mate, cwd = Some(asked), title = Some(format!("직함 {n}"))));
+                let about = row.choice.clone().unwrap().about.unwrap();
+                assert!(!about.contains("작업 폴더"), "{about}");
+                pick(&lead, &row.id, "A");
+                assert!(matches!(outcome(&mut rx).events.first(), Some(Event::Ok)));
+                assert_eq!(cwd_of(&mate), now);
+                assert_eq!(cfg_of(&mate).title, Some(format!("직함 {n}")));
+            }
+
+            // A link elsewhere: the folder it led to then, however it is
+            // turned afterwards.
+            start_in(text(&at("now")));
+            let turned = link(&at("next"), "to-next");
+            let (row, mut rx) = yes(with!(&mate, cwd = Some(turned.clone())));
+            let about = row.choice.clone().unwrap().about.unwrap();
+            assert!(about.contains(&text(&at("next"))) && !about.contains("to-next"), "{about}");
+            std::fs::remove_file(&turned).unwrap();
+            link(&paths::home_dir(), "to-next");
+            pick(&lead, &row.id, "A");
+            assert!(matches!(outcome(&mut rx).events.first(), Some(Event::Ok)));
+            assert_eq!(cwd_of(&mate), text(&at("next")));
+
+            // The folder itself swapped for a link while the card waits.
+            std::fs::create_dir(at("third")).unwrap();
+            let (row, mut rx) = yes(with!(&mate, cwd = Some(text(&at("third")))));
+            std::fs::rename(at("third"), at("moved")).unwrap();
+            link(&at("moved"), "third");
+            pick(&lead, &row.id, "A");
+            assert!(failed_with(&outcome(&mut rx)).contains("달라져서"));
+            assert_eq!(cwd_of(&mate), text(&at("next")));
+
+            // A folder whose stored name would be another one's.
+            std::fs::create_dir(at("spaced ")).unwrap();
+            link(&paths::home_dir(), "spaced");
+            let spaced = link(&at("spaced "), "to-spaced");
+            assert!(deny_of(gate(&lead, with!(&mate, cwd = Some(spaced)))).contains("공백"));
+
+            // What is stored already is written out where it cannot be seen.
+            let mut cfg = cfg_of(&mate);
+            cfg.description = Some("앞\u{3164}뒤".into());
+            persist_config(&cfg).unwrap();
+            let (row, mut rx) = yes(with!(&mate, description = Some("새 설명".into())));
+            let about = row.choice.clone().unwrap().about.unwrap();
+            assert!(about.contains("앞<U+3164>뒤"), "{about}");
+            close_stopped_cards(&lead);
+            outcome(&mut rx);
+            remove_agent(&lead).unwrap();
+            remove_agent(&mate).unwrap();
+        });
+    }
+
+    /// A representative is renamed at its router before the rest is stored,
+    /// so its name and AI go one at a time.
+    #[test]
+    fn a_reps_name_and_ai_are_not_moved_together() {
+        paths::testing::with_home("mg-settings-rep", || {
+            let (lead, mate, alias) = (test_id("lead"), test_id("mate"), test_id("router"));
+            fake_bot(&lead, "");
+            fake_bot(&mate, "");
+            crate::groups::save(&[group("alpha", &[&lead], Some(&lead))]).unwrap();
+            let _sent = crate::remote::test_rep(&alias, &mate);
+            let both = with!(&mate, cli = Some("codex".into()), name = Some("새 대표".into()));
+            assert!(deny_of(gate(&lead, both)).contains("따로"));
+            assert!(matches!(gate(&lead, with!(&mate, cli = Some("codex".into()))), Gate::Ask(_)));
+            assert!(matches!(gate(&lead, with!(&mate, name = Some("새 대표".into()))), Gate::Ask(_)));
+            crate::remote::drop_test_link(&alias);
+            remove_agent(&lead).unwrap();
+            remove_agent(&mate).unwrap();
+        });
+    }
+
+    /// Every code point Unicode says a screen need not show is refused in a
+    /// name, whichever card it would be on: a change, a team, a new bot or a
+    /// copy.
+    #[test]
+    fn a_name_takes_nothing_that_is_not_seen() {
+        const UNSEEN: &[(u32, u32)] = &[
+            (0xAD, 0xAD), (0x34F, 0x34F), (0x61C, 0x61C), (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x180F),
+            (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x206F), (0x2800, 0x2800), (0x3164, 0x3164),
+            (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF), (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0x1BCA0, 0x1BCA3),
+            (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF),
+        ];
+        for c in UNSEEN.iter().flat_map(|(a, b)| *a..=*b).filter_map(char::from_u32) {
+            assert!(settings::unseen_in_name(c), "U+{:04X}", c as u32);
+            assert!(!member_name_ok(&format!("리뷰어{c}")), "U+{:04X}", c as u32);
+        }
+        paths::testing::with_home("mg-unseen", || {
+            let lead = test_id("lead");
+            fake_bot(&lead, "");
+            crate::groups::save(&[group("alpha", &[&lead], Some(&lead))]).unwrap();
+            for c in ['\u{3164}', '\u{200b}', '\u{200d}', '\u{e0041}'] {
+                let name = format!("설계자{c}");
+                let mut add = add_req("n1");
+                if let Request::AddAgent { name: n, .. } = &mut add {
+                    *n = name.clone();
+                }
+                assert_eq!(deny_of(gate(&lead, add)), say::unseen_name(true), "add U+{:04X}", c as u32);
+                let copy = Request::CloneAgent { id: lead.clone(), name: Some(name), parts: Default::default() };
+                assert_eq!(deny_of(gate(&lead, copy)), say::unseen_name(true), "clone U+{:04X}", c as u32);
+            }
+            remove_agent(&lead).unwrap();
+        });
+    }
+
+    /// A folder with keys is that folder under any name, and behind a link.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_with_keys_is_known_by_more_than_its_name() {
+        let dir = Scratch::new();
+        let at = |name: &str| dir.path().join(name);
+        for folder in ["home/work", "dotfiles/keys/inner", "dotfiles/conf/gh", "crew/agents"] {
+            std::fs::create_dir_all(at(folder)).unwrap();
+        }
+        std::os::unix::fs::symlink(at("dotfiles/keys"), at("home/.ssh")).unwrap();
+        std::os::unix::fs::symlink(at("dotfiles/conf"), at("home/.config")).unwrap();
+        let held = |p: &std::path::Path| settings::holds_secrets(p, p, &[at("home")], &at("crew"));
+        for secret in ["dotfiles/keys", "dotfiles/keys/inner", "dotfiles/conf/gh", "crew", "crew/agents"] {
+            assert!(held(&at(secret)), "{secret}");
+            #[cfg(target_os = "macos")]
+            {
+                let again = std::path::PathBuf::from(format!("/System/Volumes/Data{}", at(secret).display()));
+                assert!(again.is_dir() && held(&again), "{}", again.display());
+            }
+        }
+        for plain in ["home", "home/work", "dotfiles"] {
+            assert!(!held(&at(plain)), "{plain}");
+        }
     }
 
     fn pick_err(bot: &str, row: &str) -> bool {
@@ -3646,7 +4266,7 @@ mod tests {
             assert!(perms::leads(&w.book, &w.groups, &kid));
             assert!(matches!(gate(&kid, add_req("n1")), Gate::Ask(_)));
             assert!(matches!(gate(&kid, propose(vec![tm("리뷰어", "PR을 리뷰해요", "claude")])), Gate::Ask(_)));
-            assert_eq!(deny_of(gate(&lead, set_req(&kid))), say::lead_only(Action::Edit, true));
+            assert_eq!(deny_of(gate(&lead, set_req(&kid))), say::lead_only(Action::Settings, true));
             assert_eq!(deny_of(gate(&lead, Request::RemoveAgent { id: kid.clone() })), say::lead_only(Action::Delete, true));
             // The sub bot beside it is its own now.
             assert_eq!(sub_line(&kid2).made_by, kid);
