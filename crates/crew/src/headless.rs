@@ -1637,12 +1637,20 @@ fn run_turn(
                 }
             }
             // Like the recap: a turn that failed leaves the news for the next.
-            if outcome.got_text && !dead {
+            if outcome.got_text && !dead && !asked.is_empty() {
+                let _ = crate::feedback::asked(&session.id, &asked);
+            }
+            // A compact may have folded the note that brought a newer memory,
+            // leaving the one the session started with. The next turn tells
+            // when it differs; an unchanged memory stays in the system prompt.
+            if outcome.compacted || slash {
+                let mut held = memory_seen;
+                held.seen = held.start.clone();
+                let _ = save_memory_seen(&session.id, &held);
+                memory_now.told(&session.id, Kind::Memory, Some(&held.seen));
+            } else if outcome.got_text && !dead {
                 let _ = save_memory_seen(&session.id, &memory_seen);
                 memory_now.told(&session.id, Kind::Memory, Some(&memory_seen.seen));
-                if !asked.is_empty() {
-                    let _ = crate::feedback::asked(&session.id, &asked);
-                }
             }
             // A compact may have folded the note that brought newer lessons,
             // leaving the ones the session started with: the next turn tells.

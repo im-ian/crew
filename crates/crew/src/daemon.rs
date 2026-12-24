@@ -19575,6 +19575,92 @@ exec sleep 5"#,
         });
     }
 
+    /// A compact folds the prompt note that carried a newer memory. The next
+    /// turn tells it again, masked. Shared and group notes already come back,
+    /// because their copy is dropped. A memory that never changed stays in the
+    /// system prompt, so nothing is added.
+    #[cfg(unix)]
+    #[test]
+    fn a_compact_tells_a_changed_memory_again() {
+        const VALUE: &str = "zq-compact-value-1";
+        paths::testing::with_home("memory-after-compact", || {
+            paths::write_notifications_enabled(false);
+            let home = paths::home_dir();
+            let calls = home.join("calls");
+            let script = format!(
+                r#"printf '%s\n' "$@" > '{calls}'
+case "$*" in
+*압축해*) printf '%s\n' '{{"type":"auto_compact_completed"}}' '{{"type":"text","data":"네"}}' '{{"type":"end","stopReason":"end_turn"}}' ;;
+*) printf '%s\n' '{{"type":"text","data":"네"}}' '{{"type":"end","stopReason":"end_turn"}}' ;;
+esac
+"#,
+                calls = calls.display(),
+            );
+            let bin = write_fake_cli(&home, "grok", &script);
+            let bot = test_id("fold");
+            let cwd = Some(home.display().to_string());
+            insert_spawned_agent(AgentConfig::new(bot.clone(), "접힘".into(), grok_per_turn(&bin), cwd.clone())).unwrap();
+            let group = serde_json::json!([{
+                "id": "g1",
+                "name": "app",
+                "items": [format!("agent:{bot}")],
+            }]);
+            crate::groups::save(
+                &serde_json::from_value::<Vec<crate::groups::SidebarGroup>>(group).unwrap(),
+            )
+            .unwrap();
+            crate::memory::write(&bot, "개인처음").unwrap();
+            crate::memory::write_shared("공유처음").unwrap();
+            crate::memory::write_group("g1", "그룹처음").unwrap();
+            let turn = |id: &str, text: &str| {
+                let _ = fs::remove_file(&calls);
+                send_agent(id, text).unwrap();
+                wait_idle(id);
+                fs::read_to_string(&calls).unwrap()
+            };
+
+            let first = turn(&bot, "하나");
+            assert!(!first.contains("Your memory changed"), "{first}");
+            assert!(first.contains("공유처음") && first.contains("그룹처음"), "{first}");
+
+            crate::secrets::keep_for_test("KEY", VALUE);
+            crate::memory::append(&bot, &format!("개인나중 {VALUE}")).unwrap();
+            crate::memory::append_shared("공유나중").unwrap();
+            crate::memory::append_group("g1", "그룹나중").unwrap();
+            let folded = turn(&bot, "압축해");
+            assert!(
+                folded.contains("Your memory changed") && folded.contains("개인나중 •••"),
+                "{folded}"
+            );
+            assert!(!folded.contains(VALUE), "{folded}");
+            assert!(folded.contains("공유나중") && folded.contains("그룹나중"), "{folded}");
+
+            let still = test_id("still");
+            insert_spawned_agent(AgentConfig::new(
+                still.clone(),
+                "그대로".into(),
+                grok_per_turn(&bin),
+                cwd,
+            ))
+            .unwrap();
+            crate::memory::write(&still, "그대로인 메모").unwrap();
+            assert!(!turn(&still, "하나").contains("Your memory changed"));
+            assert!(!turn(&still, "압축해").contains("Your memory changed"));
+            let unchanged = turn(&still, "다음");
+            assert!(!unchanged.contains("Your memory changed"), "{unchanged}");
+
+            let next = turn(&bot, "다음");
+            assert!(next.contains("공유나중") && next.contains("그룹나중"), "{next}");
+            assert!(
+                next.contains("Your memory changed") && next.contains("개인나중 •••"),
+                "{next}"
+            );
+            assert!(!next.contains(VALUE), "{next}");
+            remove_agent(&bot).unwrap();
+            remove_agent(&still).unwrap();
+        });
+    }
+
     /// The system prompt file a Claude bot starts with, and one written
     /// before the value was known.
     #[test]
