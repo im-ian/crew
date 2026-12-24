@@ -98,6 +98,17 @@ export type ShotPick = {
 const SWIPE_FAR = 60;
 const SWIPE_REST_MS = 550;
 
+/**
+ * Something drawn over the picture answers Escape before the picture does: a
+ * confirm, the chat bar's + menu, or the mention and skill list of the bar
+ * that has the keys.
+ */
+function escapeGoesAbove(target: EventTarget | null): boolean {
+  if (document.querySelector(".confirm-over, .composer .plus-menu")) return true;
+  const bar = target instanceof Element ? target.closest(".composer") : null;
+  return !!bar?.querySelector(".mention-menu");
+}
+
 function regionStyle(box: PictureRegion, natural: { w: number; h: number }): {
   left: string;
   top: string;
@@ -378,10 +389,12 @@ export function MediaPreview({
   }, [shot?.src, shot?.kind]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      // A note being typed in the chat bar keeps its own keys: Escape still
-      // drops a mention, and ⌘C copies the text rather than the picture.
-      if (isTypingTarget(e.target)) return;
-      if (e.key === "Escape" && !document.fullscreenElement) {
+      // Escape closes the picture wherever the caret is. The draft, its reply
+      // or edit, and whatever is behind the picture stay as they are.
+      if (e.key === "Escape") {
+        // 229: the Escape that ends a composition, as WebKit reports it.
+        if (e.isComposing || e.keyCode === 229 || document.fullscreenElement) return;
+        if (escapeGoesAbove(e.target)) return;
         e.preventDefault();
         e.stopPropagation();
         if (pendingRef.current) {
@@ -391,6 +404,9 @@ export function MediaPreview({
         onClose();
         return;
       }
+      // A note being typed in the chat bar keeps its other keys: ⌘C copies the
+      // text rather than the picture, and arrows and + − 0 stay in the text.
+      if (isTypingTarget(e.target)) return;
       // ⌘C and Ctrl+C copy the picture, turn included. A text selection
       // inside the preview, such as a caption, keeps the browser's own copy.
       if (

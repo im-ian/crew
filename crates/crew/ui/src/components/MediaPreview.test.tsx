@@ -157,7 +157,7 @@ describe("the picture preview", () => {
     await expect(writeClipboardImage.mock.calls[0][0]).resolves.toMatchObject({ width: 2, height: 4 });
   });
 
-  it("leaves ⌘C to the chat bar, and does not close on Escape while it is being typed in", () => {
+  it("leaves ⌘C and Space to the chat bar while it is being typed in", () => {
     const onClose = vi.fn();
     mount(<MediaPreview shots={[shot, { ...shot, src: "/b.png" }]} start={0} onClose={onClose} />);
     const split = document.createElement("div");
@@ -175,11 +175,87 @@ describe("the picture preview", () => {
     const copied = press("c", { metaKey: true }, field);
     expect(writeClipboardImage).not.toHaveBeenCalled();
     expect(copied.defaultPrevented).toBe(false);
-    press("Escape", {}, field);
-    expect(onClose).not.toHaveBeenCalled();
     const spaced = new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true });
     act(() => field.dispatchEvent(spaced));
     expect(spaced.defaultPrevented).toBe(false);
+  });
+
+  function chatBar(extra = "") {
+    const composer = document.createElement("form");
+    composer.className = "composer";
+    composer.innerHTML = `<div class="composer-input" contenteditable="true">대비를 낮추면</div>${extra}`;
+    host?.appendChild(composer);
+    return composer.querySelector<HTMLElement>(".composer-input")!;
+  }
+
+  it("closes on one Escape from the chat bar, and the bar never gets the key", () => {
+    const onClose = vi.fn();
+    mount(<MediaPreview shots={[shot]} start={0} onClose={onClose} />);
+    const field = chatBar('<div class="reply-quote">답장</div>');
+    // The bar's own Escape drops a reply or an edit.
+    const heard = vi.fn();
+    field.addEventListener("keydown", heard);
+
+    expect(press("Escape", {}, field).defaultPrevented).toBe(true);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(heard).not.toHaveBeenCalled();
+    expect(field.textContent).toBe("대비를 낮추면");
+  });
+
+  it("leaves the Escape that ends a composition to the text", () => {
+    const onClose = vi.fn();
+    mount(<MediaPreview shots={[shot]} start={0} onClose={onClose} />);
+    const field = chatBar();
+    press("Escape", { isComposing: true }, field);
+    press("Escape", { keyCode: 229 }, field);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a mention or skill list", '<div class="mention-menu"></div>'],
+    ["the + menu", '<div class="plus-menu"></div>'],
+  ])("lets %s in the chat bar take Escape first", (_name, menu) => {
+    const onClose = vi.fn();
+    mount(<MediaPreview shots={[shot]} start={0} onClose={onClose} />);
+    const field = chatBar(menu);
+    const heard = vi.fn();
+    field.addEventListener("keydown", heard);
+    press("Escape", {}, field);
+    expect(heard).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("closes when a list is left open in a bar that no longer has the keys", () => {
+    const onClose = vi.fn();
+    mount(<MediaPreview shots={[shot]} start={0} onClose={onClose} />);
+    chatBar('<div class="mention-menu"></div>');
+    press("Escape");
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets a confirm drawn over the picture answer Escape", () => {
+    const onClose = vi.fn();
+    mount(<MediaPreview shots={[shot]} start={0} onClose={onClose} />);
+    const confirm = document.createElement("div");
+    confirm.className = "confirm-over";
+    document.body.appendChild(confirm);
+    press("Escape");
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("keeps Escape from the card the picture was opened from", () => {
+    const onClose = vi.fn();
+    const onCardKey = vi.fn();
+    mount(
+      <div onKeyDown={onCardKey}>
+        <textarea />
+        <MediaPreview shots={[shot]} start={0} onClose={onClose} />
+      </div>,
+    );
+    press("Escape", {}, document.querySelector("textarea")!);
+    press("Escape", {}, document.querySelector(".img-preview-close")!);
+    expect(onClose).toHaveBeenCalledTimes(2);
+    expect(onCardKey).not.toHaveBeenCalled();
   });
 
   it("drops the hand when Space is released in the chat bar", () => {

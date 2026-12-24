@@ -13,6 +13,18 @@ export const ESCAPE_LAYERS = [
   ".select-toolbar",
 ] as const;
 
+/**
+ * An Escape that belongs to the picture preview, which lies over every panel
+ * and window: nothing behind it closes on the same press. `defaultPrevented`
+ * covers the preview having taken it, and gone, before this listener ran.
+ */
+export function previewTakesEscape(
+  e: { key: string; defaultPrevented: boolean },
+  root: { querySelector(selector: string): unknown },
+): boolean {
+  return e.key === "Escape" && (e.defaultPrevented || root.querySelector(".img-preview") != null);
+}
+
 export function escapeLayerSelector(): string {
   return ESCAPE_LAYERS.join(", ");
 }

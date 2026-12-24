@@ -93,7 +93,7 @@ import { useNextSuggest } from "./nextSuggestPref";
 import { useCrew } from "./useCrew";
 import { botsAtWork, useUpdater } from "./updater";
 import { api, errMsg } from "./api";
-import { escapeLayerOpen } from "./escapeLayer";
+import { escapeLayerOpen, previewTakesEscape } from "./escapeLayer";
 import { watchHoldsSend } from "./watchView";
 import { loadAiList } from "./aiListSync";
 import {
@@ -703,6 +703,7 @@ export function App() {
       // A confirm drawn over a window answers Escape itself. Closing the pane
       // or settings under it would throw that question away.
       if (document.querySelector(".confirm-over")) return;
+      if (previewTakesEscape(e, document)) return;
       // The skills window handles its own Escape, and no shortcut should act
       // on the app hidden behind it.
       if (skillsOpen || templatesOpen) return;
