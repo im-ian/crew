@@ -49,8 +49,8 @@ html {
   --input-bg: var(--field);
   --input-line: color-mix(in srgb, var(--ink) 8%, transparent);
   --menu: #2c2c2e;
-  /* Every rule and edge on --menu. --line is nearly --menu's own grey here and
-     would vanish. */
+  /* The rules inside a menu. --line is nearly --menu's own grey here and would
+     vanish, which is how a menu's outer edge stays quiet. */
   --menu-line: color-mix(in srgb, var(--ink) 14%, transparent);
   --btn: #3a3a3c;
   --btn-hover: #48484a;
@@ -616,7 +616,7 @@ html.peek-resizing * {
   width: 220px;
   padding: var(--space-8) var(--space-10, 10px);
   background: var(--menu);
-  border: 1px solid var(--menu-line);
+  border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow);
 }
@@ -2608,7 +2608,7 @@ header .who-name {
   overflow-y: auto;
   padding: var(--space-8) var(--space-6);
   background: var(--menu);
-  border: 1px solid var(--menu-line);
+  border: 1px solid var(--line);
   border-radius: var(--radius-xl);
   box-shadow: var(--shadow);
   color: var(--ink);
@@ -4011,7 +4011,7 @@ button.sys-note:focus-visible {
   max-height: 260px;
   overflow-y: auto;
   padding: var(--space-4);
-  border: 1px solid var(--menu-line);
+  border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: var(--menu);
   color: var(--ink);
@@ -5951,7 +5951,7 @@ button.choice-option:active:not(:disabled) .choice-badge {
   max-height: 240px;
   overflow: auto;
   background: var(--menu);
-  border: 1px solid var(--menu-line);
+  border: 1px solid var(--line);
   border-radius: 18px;
   padding: var(--space-4);
   box-shadow: var(--shadow);
@@ -8161,7 +8161,7 @@ html[data-theme="light"] .file-src span {
   right: 0;
   bottom: calc(100% + 8px);
   background: var(--menu);
-  border: 1px solid var(--menu-line);
+  border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   padding: var(--space-4);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
@@ -8762,7 +8762,7 @@ a.file-chip.mention-chip.is-down {
   translate: -50% 0;
   width: min(360px, calc(100vw - 72px));
   background: var(--menu);
-  border: 1px solid var(--menu-line);
+  border: 1px solid var(--line);
   border-radius: var(--radius-xl);
   padding: var(--space-14);
   display: flex;
@@ -8895,7 +8895,7 @@ a.file-chip.mention-chip.is-down {
   right: 0;
   bottom: calc(100% + var(--space-8));
   background: var(--menu);
-  border: 1px solid var(--menu-line);
+  border: 1px solid var(--line);
   border-radius: var(--radius-xl);
   padding: var(--space-12);
   display: flex;
@@ -10127,7 +10127,7 @@ textarea.textin.skill-body {
   display: none;
   min-width: 168px;
   background: var(--menu);
-  border: 1px solid var(--menu-line);
+  border: 1px solid var(--line);
   padding: var(--space-4);
   border-radius: var(--radius-lg);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
@@ -12114,7 +12114,7 @@ html.kb-open {
   width: min(300px, calc(100vw - 48px));
   padding: var(--space-10) var(--space-12);
   background: var(--menu);
-  border: 1px solid var(--menu-line);
+  border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.32);
   color: var(--ink);
@@ -14405,7 +14405,7 @@ html.is-away .wait-chip.is-leaving {
   display: grid;
   gap: var(--space-6);
   background: var(--menu);
-  border: 1px solid var(--menu-line);
+  border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow);
   font-size: var(--text-sm);
@@ -14768,7 +14768,7 @@ button:is(
   padding: 4px;
   border-radius: var(--radius-xl);
   background: var(--menu);
-  box-shadow: var(--shadow), 0 0 0 1px var(--menu-line);
+  box-shadow: var(--shadow), 0 0 0 1px var(--line);
 }
 .select-toolbar.is-pc .select-btn {
   display: inline-flex;
@@ -14835,7 +14835,7 @@ button:is(
    desktop behind the window. --menu is already the opaque dark surface. */
 html[data-glass] .select-toolbar.is-phone .select-btn:not(.is-reply) {
   background: var(--menu);
-  box-shadow: 0 0 0 1px var(--menu-line);
+  box-shadow: 0 0 0 1px var(--line);
 }
 .select-toolbar .select-btn:focus-visible {
   outline: 2px solid var(--working);

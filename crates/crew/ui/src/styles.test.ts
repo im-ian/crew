@@ -53,16 +53,17 @@ describe("styles.css", () => {
     expect(source).toMatch(/\.textin,\n\s*\.search-field > input,/);
   });
 
-  // Dark --line is nearly --menu's own grey, so the rules of a menu were there and could not be seen.
-  it("draws the edges and rules of a menu with --menu-line", () => {
+  // Dark --line is nearly --menu's own grey, so the rules in a menu were there and could not be seen.
+  it("draws the rules in a menu with --menu-line, and its outer edge with --line", () => {
     const rules = [...source.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g)];
-    const onMenu = rules.filter(([, , body]) => /background: var\(--menu\);/.test(body));
-    expect(onMenu.length).toBeGreaterThan(10);
-    for (const [, sel, body] of onMenu) expect(body, sel.trim()).not.toContain("var(--line)");
+    const body = (sel: string) => rules.filter(([, s]) => s.trim() === sel).map(([, , b]) => b).join();
     for (const sel of [".ctx-sep", ".plus-menu-sep", ".snooze-sep", ".lead-pick-sep", ".input-link-sep"]) {
-      const own = rules.filter(([, s]) => s.trim().endsWith(sel));
-      expect(own.map(([, , body]) => body).join(), sel).toContain("background: var(--menu-line);");
-      expect(own.map(([, , body]) => body).join(), sel).not.toContain("var(--line)");
+      expect(body(sel), sel).toContain("background: var(--menu-line);");
+    }
+    expect(body(".sub-group + .sub-group")).toContain("border-top: 1px solid var(--menu-line);");
+    expect(body(".model-pick-col + .model-pick-col")).toContain("border-left: 1px solid var(--menu-line);");
+    for (const sel of [".ctx", ".plus-menu", ".mention-menu", ".sub-pop"]) {
+      expect(body(sel), sel).toContain("border: 1px solid var(--line);");
     }
     expect(source.match(/^ {2}--menu-line: [^;]+;/gm)).toEqual([
       "  --menu-line: color-mix(in srgb, var(--ink) 14%, transparent);",
