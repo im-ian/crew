@@ -24919,6 +24919,111 @@ sleep 1"#,
         });
     }
 
+    /// A kept-up Claude: `zzbg` starts a background subagent and answers,
+    /// `zzlater` is a turn that one reports in, `zzfg` waits on a subagent
+    /// until a stop ends it and `zzdeaf` ignores the stop, and `zzdie` exits
+    /// with one still out.
+    fn claude_with_subagents(id: &str) {
+        fake_bot_running(
+            id,
+            r#"say() { printf '%s\n' "{\"type\":\"assistant\",\"message\":{\"content\":[$1]}}"; }
+agent() { say "{\"type\":\"tool_use\",\"id\":\"$1\",\"name\":\"Agent\",\"input\":{\"prompt\":\"look\"}}"; }
+text() { say "{\"type\":\"text\",\"text\":\"$1\"}"; }
+told() { printf '%s\n' "{\"type\":\"system\",\"subtype\":\"task_notification\",\"tool_use_id\":\"$1\",\"status\":\"$2\",\"summary\":\"found\"}"; }
+result() { printf '%s\n' '{"type":"result","subtype":"success","is_error":false}'; }
+handle() {
+  case "$1" in *control_request*)
+    [ -n "$deaf" ] && return
+    [ -n "$fg" ] && told toolu_fg stopped
+    fg=
+    printf '%s\n' '{"type":"control_response","response":{"subtype":"success"}}' '{"type":"result","subtype":"error_during_execution","is_error":true}'
+    return ;;
+  esac
+  printf '%s\n' '{"type":"system","subtype":"init","session_id":"s-sub"}'
+  case "$1" in
+  *zzbg*) agent toolu_bg; text "started"; result ;;
+  *zzlater*) told toolu_bg completed; text "later answer"; result ;;
+  *zzfg*) fg=1; agent toolu_fg; text "waiting on it" ;;
+  *zzdeaf*) deaf=1; agent toolu_deaf; text "not listening" ;;
+  *zzdie*) agent toolu_die; text "going"; sleep 0.5; exit 0 ;;
+  *) text "ok"; result ;;
+  esac
+}
+handle "$line"
+while IFS= read -r line; do handle "$line"; done"#,
+        );
+    }
+
+    /// A subagent left running by an earlier turn ends in whatever turn is
+    /// open then, and one a cut turn takes with it is said in that turn.
+    #[test]
+    fn claude_subagents_end_in_a_later_turn_and_in_a_cut_one() {
+        use crate::protocol::SubState;
+        paths::testing::with_home("claude-sub-ends", || {
+            let bot = test_id("subends");
+            claude_with_subagents(&bot);
+            wait_idle(&bot);
+            send_agent(&bot, "zzbg").unwrap();
+            eventually(Duration::from_secs(5), "no background subagent", || {
+                told(&bot, "started") && sub_state(&bot, "toolu_bg") == Some(SubState::Running)
+            });
+            send_user_line(&bot, "zzlater", "zzlater", true, false, None).unwrap();
+            eventually(Duration::from_secs(5), "no later answer", || told(&bot, "later answer"));
+            eventually(Duration::from_secs(5), "the finished one still runs", || {
+                sub_state(&bot, "toolu_bg") == Some(SubState::Done)
+            });
+            // Its report is in its side chat, as one that ends between turns.
+            assert!(crate::transcript::messages(&bot)
+                .iter()
+                .any(|m| m.from == "sub:toolu_bg:general-purpose" && m.text == "found"));
+            wait_idle(&bot);
+
+            send_agent(&bot, "zzfg").unwrap();
+            eventually(Duration::from_secs(5), "no foreground subagent", || told(&bot, "waiting on it"));
+            send_user_line(&bot, "go on", "go on", true, false, None).unwrap();
+            eventually(Duration::from_secs(5), "the cut one still runs", || {
+                sub_state(&bot, "toolu_fg") == Some(SubState::Stopped)
+            });
+            wait_idle(&bot);
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// A stop between turns says nothing to the CLI, so what it runs lives on
+    /// and stays listed. With no word at all, the end of the CLI ends it.
+    #[test]
+    fn claude_subagents_run_while_their_cli_does() {
+        use crate::protocol::SubState;
+        paths::testing::with_home("claude-sub-gone", || {
+            let bot = test_id("subgone");
+            claude_with_subagents(&bot);
+            wait_idle(&bot);
+            send_agent(&bot, "zzbg").unwrap();
+            eventually(Duration::from_secs(5), "no background subagent", || {
+                told(&bot, "started") && sub_state(&bot, "toolu_bg") == Some(SubState::Running)
+            });
+            interrupt_turn(&bot).unwrap();
+            wait_idle(&bot);
+            assert_eq!(sub_state(&bot, "toolu_bg"), Some(SubState::Running));
+
+            send_agent(&bot, "zzdie").unwrap();
+            eventually(Duration::from_secs(5), "the exited ones still run", || {
+                sub_state(&bot, "toolu_die") == Some(SubState::Stopped)
+                    && sub_state(&bot, "toolu_bg") == Some(SubState::Stopped)
+            });
+            wait_idle(&bot);
+
+            send_agent(&bot, "zzdeaf").unwrap();
+            eventually(Duration::from_secs(5), "no subagent", || told(&bot, "not listening"));
+            interrupt_turn(&bot).unwrap();
+            eventually(Duration::from_secs(30), "the killed one still runs", || {
+                sub_state(&bot, "toolu_deaf") == Some(SubState::Stopped)
+            });
+            wait_idle(&bot);
+            remove_agent(&bot).unwrap();
+        });
+    }
+
     #[test]
     fn a_busy_tell_keeps_its_place_in_the_chain() {
         let anchor = test_id("serial-upgrade");

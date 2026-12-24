@@ -4556,21 +4556,60 @@ fn end_agy_subagents(session: &HeadlessSession, state: &mut ParseState, end: cra
     }
 }
 
-/// A stopped turn shows nothing, but grok still says how the subagents it
-/// cancelled ended. Only their record takes that.
-fn note_stopped_grok_line(session: &HeadlessSession, state: &mut ParseState, line: &str) {
+/// A stopped turn shows nothing, but the CLI still says in it how the
+/// subagents it stopped ended. Only their record takes that.
+fn note_stopped_line(session: &HeadlessSession, proto: live::Proto, state: &mut ParseState, line: &str) {
     let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
         return;
     };
-    let (event, kind) = grok_event(&v);
-    if kind != "subagent_finished" {
-        return;
+    match proto {
+        live::Proto::Claude => {
+            if let Some(note) = listed_subagent_end(&session.id, &v) {
+                if let Some(track) = &note.track {
+                    crate::transcript::track_subagent(&session.id, track);
+                }
+            }
+        }
+        live::Proto::Acp(crate::config::AcpCli::Grok) => {
+            let (event, kind) = grok_event(&v);
+            if kind != "subagent_finished" {
+                return;
+            }
+            let mut notes = Vec::new();
+            finish_grok_child(state, event, &mut notes);
+            for track in notes.iter().filter_map(|n| n.track.as_ref()) {
+                crate::transcript::track_subagent(&session.id, track);
+            }
+        }
+        _ => {}
     }
-    let mut notes = Vec::new();
-    finish_grok_child(state, event, &mut notes);
-    for track in notes.iter().filter_map(|n| n.track.as_ref()) {
-        crate::transcript::track_subagent(&session.id, track);
+}
+
+/// Claude's word that a subagent `agent` still lists as running has ended. A
+/// turn keeps only the calls it made, so one left running by an earlier turn,
+/// or ended in a cut one, is known by its record alone.
+fn listed_subagent_end(agent: &str, v: &Value) -> Option<SubagentNote> {
+    if v.get("type").and_then(Value::as_str) != Some("system")
+        || v.get("subtype").and_then(Value::as_str) != Some("task_notification")
+    {
+        return None;
     }
+    let id = v.get("tool_use_id").and_then(Value::as_str)?;
+    let end = subagent_end(v.get("status").and_then(Value::as_str).unwrap_or(""))?;
+    let listed = crate::transcript::subagents_of(agent)
+        .into_iter()
+        .find(|s| s.id == id && !s.state.ended())?;
+    let report = subagent_report(v);
+    Some(SubagentNote {
+        key: format!("{id}/report"),
+        from: report.as_ref().map(|_| format!("sub:{id}:{}", listed.kind)).unwrap_or_default(),
+        text: report.clone().unwrap_or_default(),
+        track: Some(crate::transcript::SubChange::End {
+            id: id.to_string(),
+            state: end,
+            report,
+        }),
+    })
 }
 
 /// Streaming-json tags the event with `type`. ACP puts the same names on
