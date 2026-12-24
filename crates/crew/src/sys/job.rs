@@ -54,20 +54,31 @@ pub fn assign(pid: u32, id: &str) -> bool {
 /// When `pid` started, in 100 ns units since 1601. A pid used again has a
 /// later one.
 pub fn start_time(pid: u32) -> Option<u64> {
-    use windows_sys::Win32::Foundation::FILETIME;
+    start_time_os(pid).ok()
+}
+
+/// `start_time`, or the OS error when the process cannot be opened or its
+/// times cannot be read.
+pub fn start_time_os(pid: u32) -> Result<u64, u32> {
+    use windows_sys::Win32::Foundation::{GetLastError, FILETIME};
     use windows_sys::Win32::System::Threading::GetProcessTimes;
     // SAFETY: the handle is closed before returning, and each out value is a
-    // `FILETIME`.
+    // `FILETIME`. The error is read before `CloseHandle`, which would replace it.
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if process.is_null() {
-            return None;
+            return Err(GetLastError());
         }
         let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
         let (mut created, mut exit, mut kernel, mut user) = (zero, zero, zero, zero);
         let ok = GetProcessTimes(process, &mut created, &mut exit, &mut kernel, &mut user);
+        let err = if ok == 0 { GetLastError() } else { 0 };
         CloseHandle(process);
-        (ok != 0).then(|| (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+        if ok != 0 {
+            Ok((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+        } else {
+            Err(err)
+        }
     }
 }
 

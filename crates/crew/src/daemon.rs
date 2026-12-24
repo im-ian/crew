@@ -8081,7 +8081,8 @@ async fn handle_client(
     stream: UnixStream,
     shutdown: tokio::sync::watch::Sender<bool>,
 ) -> anyhow::Result<()> {
-    let peer = crate::sys::ipc::peer_pid(&stream);
+    let seen = crate::sys::ipc::peer_pid(&stream);
+    let peer = seen.pid;
     let caller = crate::caller::identify(peer);
     let (read, mut write) = stream.into_split();
     let mut lines = BufReader::new(read).lines();
@@ -8103,17 +8104,19 @@ async fn handle_client(
                     }
                 };
                 // Only a refused stop is logged. The decision is already made;
-                // the note says where the parent chain stopped, for the next
-                // time a terminal is told it is not one.
+                // the note says where the parent chain stopped, or, when the
+                // pipe named no process, which call failed. Neither lets a
+                // caller through.
                 let stopping = matches!(req, Request::Shutdown);
                 let req = match authorize(&caller, req) {
                     Ok(req) => req,
                     Err(message) => {
                         if stopping {
-                            eprintln!(
-                                "[crew] stop refused ({caller:?}): {}",
-                                crate::caller::stop_chain_note(peer)
-                            );
+                            let note = seen
+                                .miss
+                                .clone()
+                                .unwrap_or_else(|| crate::caller::stop_chain_note(peer));
+                            eprintln!("[crew] stop refused ({caller:?}): {note}");
                         }
                         write_event(&mut write, &Event::Error { message }).await?;
                         continue;
