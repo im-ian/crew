@@ -5,7 +5,7 @@ import { copyText } from "./CopyButton";
 import type { ComposerHandle } from "./Composer";
 import { BookOpen, Copy, Reply } from "../icons";
 import { useMobile } from "../mobile";
-import { placeBar, placePhone, rangeVisible, readSelection, type SelectRead } from "../selectQuote";
+import { paneBox, placeBar, placePhone, rangeVisible, readSelection, type SelectRead } from "../selectQuote";
 
 const SCROLL_HOLD = 140;
 
@@ -157,18 +157,17 @@ export function SelectToolbar({ composerRef }: Props) {
     const bar = barRef.current;
     const range = rangeRef.current;
     if (!bar || !range) return;
-    const anchor = elOfRange(range);
-    const paneEl = anchor?.closest("section[data-slot]") ?? anchor?.closest(".thread");
+    const pane = paneBox(elOfRange(range));
     const box = document.querySelector(".chat-split > form.composer .composer-box");
     const phoneBox = phone && box ? box.getBoundingClientRect() : null;
     const limit = phoneBox
       ? Math.min(phoneBox.width || window.innerWidth, window.innerWidth)
-      : (paneEl?.getBoundingClientRect().width ?? window.innerWidth);
+      : pane.right - pane.left;
     const room = Math.max(0, limit - 16);
     // Measure after the cap, so a wrapped phone row is placed at its real height.
     if (room > 0) bar.style.maxWidth = `${room}px`;
     const size = { width: bar.offsetWidth, height: bar.offsetHeight };
-    const next = phoneBox ? placePhone(phoneBox, size, window.innerWidth) : placeOverRange(range, size);
+    const next = phoneBox ? placePhone(phoneBox, size, window.innerWidth) : placeOverRange(range, pane, size);
     setPos((cur) =>
       cur && cur.left === next.left && cur.top === next.top && cur.maxWidth === room
         ? cur
@@ -176,7 +175,11 @@ export function SelectToolbar({ composerRef }: Props) {
     );
   }, [offer, hidden, phone, tick]);
 
-  function placeOverRange(range: Range, size: { width: number; height: number }) {
+  function placeOverRange(
+    range: Range,
+    pane: { left: number; top: number; right: number; bottom: number },
+    size: { width: number; height: number },
+  ) {
     const rects = [...range.getClientRects()].filter((r) => r.width > 0 || r.height > 0);
     const first = rects[0];
     const sel = first
@@ -187,10 +190,6 @@ export function SelectToolbar({ composerRef }: Props) {
           bottom: rects[rects.length - 1].bottom,
         }
       : range.getBoundingClientRect();
-    const pane =
-      elOfRange(range)?.closest("section[data-slot]")?.getBoundingClientRect() ??
-      elOfRange(range)?.closest(".thread")?.getBoundingClientRect() ??
-      new DOMRect(0, 0, window.innerWidth, window.innerHeight);
     return placeBar(sel, pane, size);
   }
 

@@ -158,6 +158,60 @@ export function readSelection(sel: Selection | null): SelectRead | null {
 
 export type Box = { left: number; top: number; right: number; bottom: number };
 
+function readBox(el: Element): Box {
+  const r = el.getBoundingClientRect();
+  return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+}
+
+function hasBox(box: Box): boolean {
+  return box.right > box.left && box.bottom > box.top;
+}
+
+/** The header that belongs to this thread, not one in another pane. */
+function chatHeader(thread: Element | null): Element | null {
+  const wrap = thread?.parentElement;
+  const prev = wrap?.classList.contains("thread-wrap") ? wrap.previousElementSibling : null;
+  return prev instanceof HTMLElement && prev.tagName === "HEADER" ? prev : null;
+}
+
+/**
+ * The pane the bar stays inside. An unsplit slot is display:contents, so its
+ * box is empty and would pin the bar to the window's left edge. The thread
+ * (or the nearest ancestor that has a box) is used instead, and the top stays
+ * under that chat's header. A split slot has a box and is used unchanged.
+ */
+export function paneBox(anchor: Element | null): Box {
+  const slot = anchor?.closest("section[data-slot]");
+  if (slot && getComputedStyle(slot).display !== "contents") {
+    const box = readBox(slot);
+    if (hasBox(box)) return box;
+  }
+  const thread = anchor?.closest(".thread") ?? null;
+  let box: Box | null = null;
+  if (thread) {
+    const threadBox = readBox(thread);
+    if (hasBox(threadBox)) box = threadBox;
+  }
+  if (!box) {
+    let el = (thread ?? anchor)?.parentElement ?? null;
+    while (el) {
+      const next = readBox(el);
+      if (hasBox(next)) {
+        box = next;
+        break;
+      }
+      el = el.parentElement;
+    }
+  }
+  if (!box) return { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
+  const head = chatHeader(thread);
+  if (head) {
+    const h = readBox(head);
+    if (hasBox(h) && h.bottom > box.top && h.bottom < box.bottom) return { ...box, top: h.bottom };
+  }
+  return box;
+}
+
 /** The bar above the selection, or below when the pane has no room above. Stays inside the pane. */
 export function placeBar(
   sel: Box,
