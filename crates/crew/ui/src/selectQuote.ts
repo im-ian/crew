@@ -175,34 +175,14 @@ function chatHeader(thread: Element | null): Element | null {
 }
 
 /**
- * The pane the bar stays inside. An unsplit slot is display:contents, so its
- * box is empty and would pin the bar to the window's left edge. The thread
- * (or the nearest ancestor that has a box) is used instead, and the top stays
- * under that chat's header. A split slot has a box and is used unchanged.
+ * The pane the bar stays inside, its top under that chat's header. An unsplit
+ * slot is display:contents, so its box is empty and would pin the bar to the
+ * window's left edge: the thread (or the nearest ancestor that has a box) is
+ * used instead. A split slot has a box, and that box holds its header.
  */
 export function paneBox(anchor: Element | null): Box {
-  const slot = anchor?.closest("section[data-slot]");
-  if (slot && getComputedStyle(slot).display !== "contents") {
-    const box = readBox(slot);
-    if (hasBox(box)) return box;
-  }
   const thread = anchor?.closest(".thread") ?? null;
-  let box: Box | null = null;
-  if (thread) {
-    const threadBox = readBox(thread);
-    if (hasBox(threadBox)) box = threadBox;
-  }
-  if (!box) {
-    let el = (thread ?? anchor)?.parentElement ?? null;
-    while (el) {
-      const next = readBox(el);
-      if (hasBox(next)) {
-        box = next;
-        break;
-      }
-      el = el.parentElement;
-    }
-  }
+  const box = areaBox(anchor, thread);
   if (!box) return { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
   const head = chatHeader(thread);
   if (head) {
@@ -210,6 +190,20 @@ export function paneBox(anchor: Element | null): Box {
     if (hasBox(h) && h.bottom > box.top && h.bottom < box.bottom) return { ...box, top: h.bottom };
   }
   return box;
+}
+
+/** The split slot, the thread, or the nearest ancestor with a box, in that order. */
+function areaBox(anchor: Element | null, thread: Element | null): Box | null {
+  const slot = anchor?.closest("section[data-slot]");
+  if (slot && getComputedStyle(slot).display !== "contents") {
+    const box = readBox(slot);
+    if (hasBox(box)) return box;
+  }
+  for (let el = thread ?? anchor?.parentElement ?? null; el; el = el.parentElement) {
+    const box = readBox(el);
+    if (hasBox(box)) return box;
+  }
+  return null;
 }
 
 /** The bar above the selection, or below when the pane has no room above. Stays inside the pane. */
