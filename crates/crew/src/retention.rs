@@ -24,7 +24,6 @@ const DAY: u64 = 24 * HOUR;
 
 /// The days a chat can be kept for, besides forever.
 pub const CHOICES: [u32; 6] = [1, 7, 14, 30, 90, 365];
-const DEFAULT_DAYS: u32 = 30;
 /// What the setting file says for keeping everything.
 const FOREVER: &str = "forever";
 
@@ -97,13 +96,13 @@ fn state_path() -> PathBuf {
     paths::home_dir().join("chat-retention.state")
 }
 
-/// The setting: 30 days when it was never set. None when the file is there
+/// The setting: forever when it was never set. None when the file is there
 /// and cannot be read, or says something this Crew does not know: then
 /// nothing is removed.
 pub fn setting() -> Option<Keep> {
     match std::fs::read_to_string(setting_path()) {
         Ok(raw) => Keep::parse(&raw),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(Keep::Days(DEFAULT_DAYS)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(Keep::Forever),
         Err(_) => None,
     }
 }
