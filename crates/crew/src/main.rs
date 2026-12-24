@@ -6,6 +6,7 @@ mod avatar;
 #[cfg_attr(windows, path = "caller_windows.rs")]
 mod caller;
 mod choice;
+mod cli_copies;
 mod client;
 mod codex_rollout;
 mod config;
@@ -1527,31 +1528,7 @@ fn team_memory_cmd(remote: Option<String>, cmd: TeamMemoryCmd) -> anyhow::Result
 fn run_share(cmd: ShareCmd) -> anyhow::Result<()> {
     match cmd {
         ShareCmd::Show => {
-            let cfg = Config::load()?;
-            let id = session_agent_id();
-            let agent = id
-                .as_ref()
-                .and_then(|id| cfg.agents.iter().find(|a| &a.id == id));
-            // Read once, so the teammate list and the group notes name one group.
-            let folder = id.as_deref().and_then(crate::groups::folder_of);
-            print!(
-                "{}",
-                crate::config::shared_memory_body(
-                    agent,
-                    &cfg.agents,
-                    &crate::memory::read_shared(),
-                    folder.as_ref(),
-                )
-            );
-            if id.is_some() {
-                print!(
-                    "{}",
-                    crate::config::group_memory_section(
-                        crate::memory::group_notes(folder.as_ref()).as_ref()
-                    )
-                );
-            }
-            Ok(())
+            show_notes(memory::Notes::Shared { agent: session_agent_id() })
         }
         ShareCmd::Set { text } => {
             let body = memory_body(text)?;
@@ -1572,12 +1549,27 @@ fn run_share(cmd: ShareCmd) -> anyhow::Result<()> {
     }
 }
 
+/// Notes as they are for the user. A bot reads them through the daemon, which
+/// masks a secret's value as in all it gives a bot.
+fn show_notes(notes: memory::Notes) -> anyhow::Result<()> {
+    let text = if session_agent_id().is_some() {
+        match client::rpc(Request::Notes { notes })? {
+            Event::Notes { text } => text,
+            Event::Error { message } => anyhow::bail!(message),
+            _ => anyhow::bail!("unexpected daemon response"),
+        }
+    } else {
+        memory::shown(&notes)?
+    };
+    print!("{text}");
+    Ok(())
+}
+
 fn run_memory(cmd: MemoryCmd) -> anyhow::Result<()> {
     match cmd {
         MemoryCmd::Show { agent } => {
             let id = memory_agent(agent, &mut Vec::new())?;
-            print!("{}", crate::memory::read(&id));
-            Ok(())
+            show_notes(memory::Notes::Bot { agent: id })
         }
         MemoryCmd::Set { agent, mut text } => {
             let id = memory_agent(agent, &mut text)?;
@@ -2901,8 +2893,7 @@ fn group_memory_cmd(group: Option<String>, cmd: GroupMemoryCmd) -> anyhow::Resul
     let id = memory_group_id(group)?;
     match cmd {
         GroupMemoryCmd::Show => {
-            print!("{}", crate::memory::read_group(&id));
-            Ok(())
+            show_notes(memory::Notes::Group { group: id })
         }
         GroupMemoryCmd::Set { text } => {
             let body = memory_body(text)?;

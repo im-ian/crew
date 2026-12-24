@@ -10,6 +10,7 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::cli_copies::{Kind, Note};
 use crate::config::{AgentConfig, TurnSession};
 use crate::paths::{self, Canonical};
 use crate::protocol::{AgentStatus, Watch};
@@ -311,11 +312,7 @@ fn load_memory_seen(agent_id: &str) -> Option<MemorySeen> {
 }
 
 fn save_memory_seen(agent_id: &str, seen: &MemorySeen) -> anyhow::Result<()> {
-    let path = paths::cli_memory_path(agent_id);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, serde_json::to_string(seen)?)?;
+    crate::cli_copies::write(&paths::cli_memory_path(agent_id), &serde_json::to_string(seen)?)?;
     Ok(())
 }
 
@@ -386,11 +383,7 @@ fn load_lessons_seen(agent_id: &str) -> Option<MemorySeen> {
 }
 
 fn save_lessons_seen(agent_id: &str, seen: &MemorySeen) -> anyhow::Result<()> {
-    let path = paths::cli_lessons_path(agent_id);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, serde_json::to_string(seen)?)?;
+    crate::cli_copies::write(&paths::cli_lessons_path(agent_id), &serde_json::to_string(seen)?)?;
     Ok(())
 }
 
@@ -452,10 +445,7 @@ fn save_shared_seen(agent_id: &str, note: Option<&str>) {
         let _ = fs::remove_file(path);
         return;
     };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let _ = fs::write(path, note);
+    let _ = crate::cli_copies::write(&path, note);
 }
 
 /// Whether this turn's prompt carries the shared memory note. A resumed
@@ -1285,30 +1275,24 @@ fn run_turn(
         None => prompt,
     };
     mark_resumed(&session, resume);
-    let memory_now = crate::memory::read(&session.id);
-    let (memory_seen, memory_note) = memory_for_turn(
-        resume,
-        load_memory_seen(&session.id),
-        memory_now.trim(),
-        &prompt,
-    );
-    let (lessons_seen, lessons_note) = lessons_for_turn(
-        resume,
-        load_lessons_seen(&session.id),
-        &crate::feedback::block(&session.id),
-        &prompt,
-    );
+    let held = |seen: &Option<MemorySeen>| seen.as_ref().filter(|_| resume).map(|s| s.seen.clone());
+    let known = load_memory_seen(&session.id);
+    let memory_raw = crate::memory::read(&session.id);
+    let memory_now = Note::new(&session.id, Kind::Memory, memory_raw.trim(), held(&known).as_deref());
+    let (memory_seen, memory_note) = memory_for_turn(resume, known, &memory_now.text, &prompt);
+    let known = load_lessons_seen(&session.id);
+    let lessons_raw = crate::feedback::block(&session.id);
+    let lessons_now = Note::new(&session.id, Kind::Lessons, &lessons_raw, held(&known).as_deref());
+    let (lessons_seen, lessons_note) = lessons_for_turn(resume, known, &lessons_now.text, &prompt);
     let instructions = with_lessons(&memory_seen.start, &lessons_seen.start);
     let shared_every_turn = cfg.prompt_mode() || program == "codex";
-    let shared_live = shared_note_for_turn(&prompt, &cfg, &roster);
-    let shared_note = shared_live.clone().filter(|note| {
-        shared_note_due(
-            shared_every_turn,
-            resume,
-            load_shared_seen(&session.id).as_deref(),
-            note,
-        )
-    });
+    let shared_seen = load_shared_seen(&session.id);
+    let shared_live = shared_note_for_turn(&prompt, &cfg, &roster)
+        .map(|note| Note::new(&session.id, Kind::Shared, &note, shared_seen.as_deref().filter(|_| resume)));
+    let shared_note = shared_live
+        .as_ref()
+        .map(|note| note.text.clone())
+        .filter(|note| shared_note_due(shared_every_turn, resume, shared_seen.as_deref(), note));
     // A slash command such as `/compact` can rewrite what the session holds.
     let slash = crate::daemon::is_slash_command(&prompt);
     // The CLI says it is compacting only once it is up, and not every CLI
@@ -1344,6 +1328,8 @@ fn run_turn(
     } else {
         prompt
     };
+    // Masked before it came here, but what was put around it since was not all.
+    let prompt = crate::secrets::redact(&prompt).into_owned();
     if let Err(err) = crate::paths::create_cwd(&cwd) {
         eprintln!("[crew] cwd {}: {err:#}", cwd.display());
     }
@@ -1653,6 +1639,7 @@ fn run_turn(
             // Like the recap: a turn that failed leaves the news for the next.
             if outcome.got_text && !dead {
                 let _ = save_memory_seen(&session.id, &memory_seen);
+                memory_now.told(&session.id, Kind::Memory, Some(&memory_seen.seen));
                 if !asked.is_empty() {
                     let _ = crate::feedback::asked(&session.id, &asked);
                 }
@@ -1663,8 +1650,10 @@ fn run_turn(
                 let mut held = lessons_seen;
                 held.seen = held.start.clone();
                 let _ = save_lessons_seen(&session.id, &held);
+                lessons_now.told(&session.id, Kind::Lessons, Some(&held.seen));
             } else if outcome.got_text && !dead {
                 let _ = save_lessons_seen(&session.id, &lessons_seen);
+                lessons_now.told(&session.id, Kind::Lessons, Some(&lessons_seen.seen));
             }
             // The tell this turn was on, unless a compact folded it. A slash
             // command did not carry the note, so the file stays for the next one.
@@ -1677,8 +1666,9 @@ fn run_turn(
             if outcome.compacted || slash {
                 save_shared_seen(&session.id, None);
             } else if outcome.got_text && !dead {
-                if let Some(note) = shared_live.as_deref() {
-                    save_shared_seen(&session.id, Some(note));
+                if let Some(note) = &shared_live {
+                    save_shared_seen(&session.id, Some(&note.text));
+                    note.told(&session.id, Kind::Shared, Some(&note.text));
                 }
             }
             if dead {
@@ -2127,6 +2117,7 @@ fn run_as(
         text = with_prior(&prior, &text);
     }
     let instructions = with_lessons(&memory.start, &crate::feedback::block(&session.id));
+    let text = crate::secrets::redact(&text);
     let argv = fb.turn_cmd_in(&text, None, roster, &instructions, isolated);
     spawn_and_stream(session, &argv, generation, turn, cwd, key)
 }
