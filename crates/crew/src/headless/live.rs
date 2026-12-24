@@ -2654,6 +2654,10 @@ fn run_unprompted(session: Arc<HeadlessSession>, own: OwnTurn, floor: OwnFloor) 
     }
     crate::daemon::note_turn_failed(&session.id, failed);
     crate::daemon::remote_turn_over(&session.id);
+    crate::daemon::wind_up_turn(&session.id);
+    if is_stale(&session, generation) {
+        return;
+    }
     if let Ok(mut inner) = session.inner.lock() {
         settle(&mut inner, generation);
         // Another subagent grok left is still out: the bot keeps working.
@@ -3091,6 +3095,12 @@ pub(super) fn running(inner: &HeadlessInner) -> Vec<Watch> {
 
 fn watch_of(background: &[(String, Watch)]) -> Vec<Watch> {
     background.iter().map(|(_, w)| w.clone()).collect()
+}
+
+/// How many turns the process has open, a stopped one included.
+#[cfg(test)]
+pub(crate) fn open_turns(session: &HeadlessSession) -> usize {
+    session.inner.lock().unwrap().live.as_ref().map_or(0, |live| live.turns.len())
 }
 
 #[cfg(test)]
