@@ -18,7 +18,7 @@ README에서 뺀 개념 설명이에요. 쓰는 데는 몰라도 되지만, 봇�
 | Copilot | `copilot --allow-all --no-ask-user` |
 | OpenCode | `opencode run --auto` |
 
-Claude / Grok / Antigravity / Codex는 봇마다 CLI 프로세스 하나를 띄워 두고, 메시지를 그 프로세스의 stdin으로 넘겨요. Claude는 `-p --input-format stream-json`으로, Grok은 `grok agent … stdio`로, Antigravity는 `agy acp`로, Codex는 `codex app-server`로 띄워요. Grok과 Antigravity는 ACP(JSON-RPC)로, Codex는 app-server JSON-RPC로 말해요. Codex의 `--yolo`는 그 프로토콜의 승인 정책 `never`와 샌드박스 `danger-full-access`예요. app-server는 `--yolo` 플래그 자체를 받지 않아요. 승인 정책이 `never`가 아니면 Codex는 상주하지 않고 메시지마다 `codex exec`를 띄워요. Crew는 그 승인을 대신 수락하지 않아요. 답이 끝나면 봇은 바로 대기 상태가 되고, 그동안 보낸 메시지도 바로 같은 프로세스로 가요. Claude, Grok, Antigravity가 백그라운드로 돌리는 작업(CI 감시, 개발 서버)은 그대로 이어지면서 봇 옆에 표시돼요. Codex는 명령 항목이 끝나면 그 작업도 같이 꺼져요. 답 뒤에도 떠 있을 프로그램은 `nohup`이나 `open -a`로 따로 띄워요. 작업이 끝나 Claude, Grok, Codex가 스스로 다시 말하면 그 말은 말풍선이 따로 생겨요. 중지는 지금 턴만 멈추고 프로세스와 백그라운드 작업은 남겨요. Codex는 `turn/interrupt`로 턴만 끊어요. 프로세스가 죽으면 다음 메시지 때 같은 세션으로 다시 띄우고, 명령이나 모델, 추론 수준, 작업 폴더, 지침이 바뀌면 다음 메시지 때 새로 띄워요. Grok, Antigravity, Codex라도 그 모드가 받지 않는 플래그가 `cmd`에 있으면 예전처럼 메시지마다 프로세스를 띄워요.
+Claude / Grok / Antigravity / Codex는 봇마다 CLI 프로세스 하나를 띄워 두고, 메시지를 그 프로세스의 stdin으로 넘겨요. Claude는 `-p --input-format stream-json`으로, Grok은 `grok agent … stdio`로, Antigravity는 `agy acp`로, Codex는 `codex app-server`로 띄워요. Grok과 Antigravity는 ACP(JSON-RPC)로, Codex는 app-server JSON-RPC로 말해요. Codex의 `--yolo`는 그 프로토콜의 승인 정책 `never`와 샌드박스 `danger-full-access`예요. app-server는 `--yolo` 플래그 자체를 받지 않아요. 승인 정책이 `never`가 아니면 Codex는 상주하지 않고 메시지마다 `codex exec`를 띄워요. Crew는 그 승인을 대신 수락하지 않아요. 답이 끝나면 봇은 바로 대기 상태가 되고, 그동안 보낸 메시지도 바로 같은 프로세스로 가요. Claude, Grok, Antigravity가 백그라운드로 돌리는 작업(CI 감시, 개발 서버)은 그대로 이어지면서 봇 옆에 표시돼요. Codex는 명령 항목이 끝나면 그 작업도 같이 꺼져요. 답 뒤에도 떠 있을 프로그램은 `nohup`이나 `open -a`로 따로 띄워요. 작업이 끝나 Claude, Grok, Codex가 스스로 다시 말하면 그 말은 말풍선이 따로 생겨요. 중지는 지금 턴을 멈추고 프로세스와 백그라운드 셸 작업은 남겨요. 돌고 있던 서브에이전트는 함께 꺼지고 결과도 사라져요. Codex는 `turn/interrupt`로 턴만 끊어요. 프로세스가 죽으면 다음 메시지 때 같은 세션으로 다시 띄우고, 명령이나 모델, 추론 수준, 작업 폴더, 지침이 바뀌면 다음 메시지 때 새로 띄워요. Grok, Antigravity, Codex라도 그 모드가 받지 않는 플래그가 `cmd`에 있으면 예전처럼 메시지마다 프로세스를 띄워요.
 
 어느 쪽이든 스트리밍 JSON만 읽기 때문에 배너나 스피너, 단축키 안내가 말풍선에 섞이지 않아요. CLI 세션 id는 봇별로 보관하니까 대화를 이어서 할 수 있고, 대화를 지우면 새 세션이 열려요.
 
@@ -94,7 +94,7 @@ Claude, Grok, Antigravity가 상주일 때는 이 문단을 넣지 않아요. �
 
 ## 메시지 전달과 중지
 
-- 설정의 메시지 전달은 기본이 인터럽트예요. 작업 중일 때 보낸 메시지가 지금 턴을 멈추고 그 메시지부터 시작해요. 답 글자가 흘러나오는 중(마지막 글자 뒤 1초까지)이거나 대화를 압축하는 중(직접 보낸 `/compact` 턴 전체 포함)이면 끊지 않고 다음 차례로 보내요. 도구 작업 중이거나 글자가 멈춘 사이에는 끊어요(`⌘⇧↩`·정지·"멈춰"는 언제든 끊어요). 대기열로 바꾸면 순서대로 기다려요. 대기열은 봇당 최대 32개예요.
+- 설정의 메시지 전달은 기본이 인터럽트예요. 작업 중일 때 보낸 메시지가 지금 턴을 멈추고 그 메시지부터 시작해요. 답 글자가 흘러나오는 중(마지막 글자 뒤 1초까지)이거나, 대화를 압축하는 중(직접 보낸 `/compact` 턴 전체 포함)이거나, 서브에이전트(Claude의 Agent, grok의 spawn_subagent)가 도는 중이면 끊지 않고 다음 차례로 보내요. 도구 작업 중이거나 글자가 멈춘 사이에는 끊어요(`⌘⇧↩`·정지·"멈춰"는 언제든 끊어요). 대기열로 바꾸면 순서대로 기다려요. 대기열은 봇당 최대 32개예요.
 - 대기 중인 메시지는 그 자리에서 수정하거나 취소할 수 있어요. 입력창이 비어 있으면 `↑` / `↓`로 대기 중인 줄을 고르고 Enter로 수정해요. Enter는 보내지 않아요.
 - 대기열 모드에서 바로전송을 누르면, 봇이 작업 중이어도 지금 턴은 멈추지 않고 그 줄이 턴 다음에 혼자 나가요.
 - 봇이 다른 봇에게 일을 맡기고 기다리는 동안, 그 봇이 사용자 질문 카드를 열어 두면 맡긴 쪽의 대기 상태와 칩에 `그 봇이 사용자 답을 기다리는 중`으로 보여요. 다른 PC의 봇이 연 카드는 그 주인 답이므로 이 문구를 쓰지 않아요.
