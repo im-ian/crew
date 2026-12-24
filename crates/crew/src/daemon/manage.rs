@@ -2480,6 +2480,7 @@ mod tests {
     /// terminal; the window and the phone do.
     #[test]
     fn only_the_window_sets_the_clean_up() {
+        let _home = crate::paths::testing::temp_home("manage");
         let set = || Request::SetSubCleanup { bot: "bot-a".into(), archive_on_remove: Some(false), idle_min: Some(600) };
         let keep = || Request::KeepSub { bot: "bot-a".into() };
         for caller in [Caller::Bot("bot-a".into()), Caller::Terminal, Caller::Escaped] {

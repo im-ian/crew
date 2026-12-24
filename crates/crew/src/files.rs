@@ -430,6 +430,7 @@ mod tests {
 
     #[test]
     fn a_stamp_changes_when_the_file_is_written_and_goes_when_it_is_removed() {
+        let _home = crate::paths::testing::temp_home("files");
         let d = dir();
         let f = d.join("a.txt");
         let path = f.display().to_string();
@@ -447,6 +448,7 @@ mod tests {
 
     #[test]
     fn a_stamp_finds_the_file_under_base_like_a_read_does() {
+        let _home = crate::paths::testing::temp_home("files");
         let d = dir();
         std::fs::create_dir_all(d.join("ui")).unwrap();
         std::fs::write(d.join("ui/watch.html"), "x").unwrap();
@@ -484,6 +486,7 @@ mod tests {
 
     #[test]
     fn reads_text_and_turns_away_a_folder_or_binary() {
+        let _home = crate::paths::testing::temp_home("files");
         let d = dir();
         let text = d.join("a.txt");
         std::fs::write(&text, "하나\n둘\n").unwrap();
@@ -528,6 +531,7 @@ mod tests {
     /// from the root; one that is nowhere stays not found.
     #[test]
     fn a_relative_path_is_looked_for_under_the_work_dir() {
+        let _home = crate::paths::testing::temp_home("files");
         let root = dir();
         std::fs::create_dir_all(root.join("crates/crew/ui")).unwrap();
         std::fs::create_dir_all(root.join("node_modules/x")).unwrap();

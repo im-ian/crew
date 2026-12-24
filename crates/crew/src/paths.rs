@@ -1090,14 +1090,26 @@ pub fn cli_recap_path(agent_id: &str) -> PathBuf {
 #[cfg(test)]
 pub(crate) mod testing {
     use std::fs;
-    use std::sync::Mutex;
+    use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+    use std::path::PathBuf;
+    use std::sync::{Mutex, MutexGuard};
 
     static LOCK: Mutex<()> = Mutex::new(());
 
-    /// Run `f` with `CREW_HOME` pointed at a fresh temp dir. Serialised across the
-    /// suite, since the env var is process-wide.
-    pub fn with_home<R>(tag: &str, f: impl FnOnce() -> R) -> R {
-        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    /// `CREW_HOME` is a fresh temp dir while this lives; see `temp_home`.
+    pub struct TempHome {
+        dir: PathBuf,
+        old: Option<String>,
+        _lock: MutexGuard<'static, ()>,
+    }
+
+    /// Point `CREW_HOME` at a fresh temp dir until the guard is dropped.
+    /// Serialised across the suite, since the env var is process-wide: a test
+    /// that reads or writes the Crew home without this (or `with_home`) uses
+    /// the home of whichever test runs beside it, which goes when that one
+    /// ends. Take it on the test's first line, so all the rest drops before it.
+    pub fn temp_home(tag: &str) -> TempHome {
+        let lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // Short on purpose: tests bind a socket in here, and macOS caps a
         // unix path at 104 bytes counting the temp dir in front of it.
         let dir = std::env::temp_dir().join(format!(
@@ -1112,20 +1124,36 @@ pub(crate) mod testing {
         fs::create_dir_all(&dir).expect("temp home");
         let old = std::env::var("CREW_HOME").ok();
         std::env::set_var("CREW_HOME", &dir);
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+        TempHome { dir, old, _lock: lock }
+    }
+
+    impl Drop for TempHome {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                // Caught: a panic that left a drop here would end the process.
+                let _ = catch_unwind(crate::daemon::clean_after_failed_test);
+            }
+            match self.old.take() {
+                Some(v) => std::env::set_var("CREW_HOME", v),
+                None => std::env::remove_var("CREW_HOME"),
+            }
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// Run `f` in a `temp_home`.
+    pub fn with_home<R>(tag: &str, f: impl FnOnce() -> R) -> R {
+        let home = temp_home(tag);
+        let result = catch_unwind(AssertUnwindSafe(f));
         if result.is_err() {
             // A test that failed did not get to its clean-up. Its bots live on
             // in this process, and the tests after it would share it with them.
             crate::daemon::clean_after_failed_test();
         }
-        match old {
-            Some(v) => std::env::set_var("CREW_HOME", v),
-            None => std::env::remove_var("CREW_HOME"),
-        }
-        let _ = fs::remove_dir_all(&dir);
+        drop(home);
         match result {
             Ok(r) => r,
-            Err(panic) => std::panic::resume_unwind(panic),
+            Err(panic) => resume_unwind(panic),
         }
     }
 }

@@ -706,6 +706,7 @@ mod tests {
 
     #[test]
     fn copies_a_picture_and_refuses_what_is_not_one() {
+        let _home = crate::paths::testing::temp_home("ask-images");
         let base = std::env::temp_dir().join(format!("crew-askimg-{}", std::process::id()));
         let dir = base.join("card");
         fs::create_dir_all(&base).unwrap();

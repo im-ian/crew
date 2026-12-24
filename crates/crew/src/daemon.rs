@@ -11486,6 +11486,7 @@ mod daemon_tests {
     /// for the user but cannot change Settings, and can still stop Crew.
     #[test]
     fn a_request_is_what_its_caller_may_ask() {
+        let _home = crate::paths::testing::temp_home("daemon");
         use crate::caller::Caller;
         let bot = Caller::Bot("bot-a".into());
         let put = || Request::SecretPut {
@@ -12350,6 +12351,7 @@ mod daemon_tests {
     /// and a user's @mention is not the bot waiting.
     #[test]
     fn a_bot_waits_on_the_bots_it_told_until_the_wake_is_used() {
+        let _home = crate::paths::testing::temp_home("daemon");
         let asker = test_id("waiter");
         let first = format!("first-{asker}");
         let second = format!("second-{asker}");
@@ -12415,6 +12417,7 @@ mod daemon_tests {
 
     #[test]
     fn sealed_reply_handoff_to_origin_agent() {
+        let _home = crate::paths::testing::temp_home("daemon");
         let peer = test_id("alpha");
         let speaker = format!("beta-{peer}");
         configs().lock().unwrap().insert(
@@ -12443,6 +12446,7 @@ mod daemon_tests {
     /// failed, but waits on nobody, so nobody shows as a failed wait.
     #[test]
     fn a_failed_mention_is_said_but_not_waited_on() {
+        let _home = crate::paths::testing::temp_home("daemon");
         let peer = test_id("chat");
         let speaker = format!("named-{peer}");
         configs().lock().unwrap().insert(
@@ -12469,6 +12473,7 @@ mod daemon_tests {
     /// A reply with nothing after its last tool call goes whole.
     #[test]
     fn a_handoff_carries_the_result_not_the_words_said_while_working() {
+        let _home = crate::paths::testing::temp_home("daemon");
         crate::transcript::set_seal_hook(on_assistant_sealed);
         let peer = test_id("asker");
         configs().lock().unwrap().insert(
@@ -20687,6 +20692,7 @@ exec sleep 1"#,
     /// was: where its reply goes, and which bot its rows belong to.
     #[test]
     fn a_failed_delivery_keeps_the_running_turn() {
+        let _home = crate::paths::testing::temp_home("daemon");
         let id = test_id("unknown");
         let running = TurnOrigin {
             ..TurnOrigin::reply_to("asker")
@@ -24254,6 +24260,7 @@ sleep 1"#,
     /// turn: the followers the start brought are not put on after it.
     #[test]
     fn a_stop_during_a_start_drops_the_followers_it_brought() {
+        let _home = crate::paths::testing::temp_home("daemon");
         let bot = test_id("stop-start");
         let seen = serial_epoch(&bot);
         clear_serial_after(&bot);
@@ -24277,6 +24284,7 @@ sleep 1"#,
 
     #[test]
     fn a_cleared_chain_drops_a_tell_that_arrives_late() {
+        let _home = crate::paths::testing::temp_home("daemon");
         let anchor = test_id("serial-epoch");
         let b = test_id("epoch-b");
         let seen = serial_epoch(&anchor);

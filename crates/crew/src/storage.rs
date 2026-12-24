@@ -553,6 +553,7 @@ mod tests {
 
     #[test]
     fn a_clean_up_takes_only_what_no_chat_shows_and_is_a_day_old() {
+        let _home = crate::paths::testing::temp_home("storage");
         let home = home("unused");
         let shown = put(&home, &format!("{STAMP}-image_png"), 10, 40);
         let lost = put(&home, &format!("{STAMP}-2-image_png"), 20, 40);
@@ -609,6 +610,7 @@ mod tests {
 
     #[test]
     fn used_files_go_only_when_asked_and_an_open_question_keeps_its_own() {
+        let _home = crate::paths::testing::temp_home("storage");
         let home = home("used");
         let shown = put(&home, &format!("{STAMP}-image_png"), 10, 40);
         let asked = put(&home, "uploads/asks/c1/1.png", 20, 40);
@@ -702,6 +704,7 @@ mod tests {
 
     #[test]
     fn what_a_bot_has_not_read_yet_is_never_taken() {
+        let _home = crate::paths::testing::temp_home("storage");
         let home = home("unread");
         let held = put(&home, "uploads/asks/c1/1-a.pdf", 10, 40);
         let queued = put(&home, &format!("{STAMP}-a_txt"), 20, 40);
@@ -754,6 +757,7 @@ mod tests {
 
     #[test]
     fn a_copy_of_an_old_file_is_new_here_and_a_remote_folder_stays() {
+        let _home = crate::paths::testing::temp_home("storage");
         let home = home("copy");
         let source = put(&home, "elsewhere/old.pdf", 10, 0);
         fs::File::options()
@@ -791,6 +795,7 @@ mod tests {
 
     #[test]
     fn a_locked_file_stays_whatever_is_asked() {
+        let _home = crate::paths::testing::temp_home("storage");
         let home = home("kept");
         let shown = put(&home, &format!("{STAMP}-image_png"), 10, 40);
         let lost = put(&home, &format!("{STAMP}-2-image_png"), 20, 40);

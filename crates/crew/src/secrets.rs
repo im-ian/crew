@@ -1593,6 +1593,7 @@ pub(crate) mod tests {
     /// never on disk.
     #[test]
     fn a_one_off_secret_goes_when_the_turn_ends() {
+        let _home = crate::paths::testing::temp_home("secrets");
         let (dir, files) = temp_files(line!());
         let v = FakeVault::default();
         let mut s = Store::default();
@@ -1777,6 +1778,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_keychain_copy_is_added_and_dropped_in_place() {
+        let _home = crate::paths::testing::temp_home("secrets");
         let (dir, files) = temp_files(line!());
         let v = FakeVault::default();
         let mut s = Store::default();
@@ -1819,6 +1821,7 @@ pub(crate) mod tests {
     /// and deleted as one.
     #[test]
     fn an_account_is_a_site_an_id_and_a_password_never_shown() {
+        let _home = crate::paths::testing::temp_home("secrets");
         let v = FakeVault::default();
         let mut s = Store::default();
         assert!(s.put_account(github(None, "daeho"), None, 0, &v).is_err(), "a new account needs its password");
@@ -1871,6 +1874,7 @@ pub(crate) mod tests {
     /// come from the site, stay with a change, and do not collide.
     #[test]
     fn an_account_from_settings_is_named_after_its_site() {
+        let _home = crate::paths::testing::temp_home("secrets");
         let v = FakeVault::default();
         let mut s = Store::default();
         let unnamed = |user: &str, pass: Option<&str>, site: &str| NewAccount {

@@ -3133,6 +3133,7 @@ mod tests {
 
     #[test]
     fn grok_gets_real_model_and_effort_flags() {
+        let _home = crate::paths::testing::temp_home("config");
         let argv = cfg(
             &["grok", "--always-approve"],
             Some("grok-4"),
@@ -3151,6 +3152,7 @@ mod tests {
 
     #[test]
     fn claude_gets_real_model_and_effort_flags() {
+        let _home = crate::paths::testing::temp_home("config");
         let argv = cfg(&["claude"], Some("sonnet"), Some(Effort::Low)).spawn_cmd(false);
         assert_eq!(argv[0], "claude");
         assert!(argv.contains(&"--model".to_string()));
@@ -3162,6 +3164,7 @@ mod tests {
 
     #[test]
     fn codex_uses_model_flag_and_config_override() {
+        let _home = crate::paths::testing::temp_home("config");
         let argv = cfg(&["codex", "--yolo"], Some("o3"), Some(Effort::Medium)).spawn_cmd(false);
         assert_eq!(argv[0], "codex");
         assert!(argv.contains(&"--yolo".to_string()));
@@ -3177,6 +3180,7 @@ mod tests {
     /// flag or setting that CLI reads, and a saved one reads back as it was.
     #[test]
     fn every_effort_a_cli_takes_reaches_it_by_its_own_name() {
+        let _home = crate::paths::testing::temp_home("config");
         let has = |argv: &[String], flag: &str, value: &str| argv.windows(2).any(|w| w[0] == flag && w[1] == value);
         for effort in Effort::of(AgentCli::Claude) {
             let argv = cfg(&["claude"], None, Some(*effort)).spawn_cmd(false);
@@ -3229,6 +3233,7 @@ mod tests {
 
     #[test]
     fn unknown_cli_does_not_invent_flags() {
+        let _home = crate::paths::testing::temp_home("config");
         let argv = cfg(&["cat"], Some("whatever"), Some(Effort::High)).spawn_cmd(false);
         assert_eq!(argv, vec!["cat"]);
     }
@@ -3245,6 +3250,7 @@ mod tests {
     /// "error: unknown option", quoting it back as if the bot had said it.
     #[test]
     fn a_prompt_starting_with_a_dash_is_not_read_as_a_flag() {
+        let _home = crate::paths::testing::temp_home("config");
         let clis = [
             vec!["grok", "--always-approve"],
             vec!["claude", "--dangerously-skip-permissions"],
@@ -3275,6 +3281,7 @@ mod tests {
 
     #[test]
     fn grok_turn_uses_real_headless_flags() {
+        let _home = crate::paths::testing::temp_home("config");
         let c = cfg(
             &["grok", "--always-approve"],
             Some("grok-4"),
@@ -3308,6 +3315,7 @@ mod tests {
     /// grok's own 10 minutes stopped CI watches before CI finished.
     #[test]
     fn grok_waits_an_hour_for_its_background_work() {
+        let _home = crate::paths::testing::temp_home("config");
         let c = cfg(&["grok", "--always-approve"], None, None);
         let argv = c.turn_cmd("hello", None, &[], "");
         let at = argv
@@ -3331,6 +3339,7 @@ mod tests {
 
     #[test]
     fn claude_turn_uses_print_and_stream_json() {
+        let _home = crate::paths::testing::temp_home("config");
         let c = cfg(&["claude", "--dangerously-skip-permissions"], None, None);
         let argv = c.turn_cmd("hello", None, &[], "");
         assert!(argv.contains(&"-p".to_string()));
@@ -3350,6 +3359,7 @@ mod tests {
 
     #[test]
     fn live_claude_reads_its_prompts_from_stdin() {
+        let _home = crate::paths::testing::temp_home("config");
         let pair = |argv: &[String], flag: &str, value: &str| {
             argv.windows(2).any(|w| w[0] == flag && w[1] == value)
         };
@@ -3377,6 +3387,7 @@ mod tests {
 
     #[test]
     fn acp_grok_is_grok_agent_on_stdio_with_rules_for_the_session() {
+        let _home = crate::paths::testing::temp_home("config");
         let c = cfg(
             &[
                 "grok",
@@ -3430,6 +3441,7 @@ mod tests {
 
     #[test]
     fn acp_agy_is_agy_acp_with_model_and_effort_for_the_session() {
+        let _home = crate::paths::testing::temp_home("config");
         let c = cfg(
             &["agy", "--add-dir", "/tmp/x", "-c"],
             Some("gemini-3.8-flash-low"),
@@ -3462,6 +3474,7 @@ mod tests {
 
     #[test]
     fn codex_stays_up_as_app_server_and_keeps_yolo_off_the_command() {
+        let _home = crate::paths::testing::temp_home("config");
         let c = cfg(
             &["codex", "--yolo"],
             Some("gpt-5.6-terra"),
@@ -3495,6 +3508,7 @@ mod tests {
     /// stays on `exec`, which applies the policy without Crew answering.
     #[test]
     fn codex_stays_up_only_when_approval_is_never() {
+        let _home = crate::paths::testing::temp_home("config");
         let plain = cfg(&["codex"], None, None);
         assert!(!plain.live_cli());
         assert!(plain.codex_launch(&[], "", None).is_none());
@@ -3520,6 +3534,7 @@ mod tests {
 
     #[test]
     fn codex_turn_inserts_exec_json_and_resume() {
+        let _home = crate::paths::testing::temp_home("config");
         let c = cfg(&["codex", "--yolo"], None, None);
         let argv = c.turn_cmd("hello", None, &[], "");
         assert_eq!(argv[0], "codex");
@@ -3541,6 +3556,7 @@ mod tests {
 
     #[test]
     fn gemini_turn_is_text_and_does_not_keep_a_session_id() {
+        let _home = crate::paths::testing::temp_home("config");
         let c = cfg(&["gemini"], Some("gemini-2.5-flash"), Some(Effort::High));
         let session = TurnSession {
             id: "11111111-2222-4333-8444-555555555555".into(),
@@ -3560,6 +3576,7 @@ mod tests {
 
     #[test]
     fn agy_turn_prints_text_with_model_and_effort() {
+        let _home = crate::paths::testing::temp_home("config");
         let c = cfg(
             &["agy", "--dangerously-skip-permissions"],
             Some("gemini-3.8-flash-low"),
@@ -3578,6 +3595,7 @@ mod tests {
 
     #[test]
     fn copilot_turn_is_silent_and_does_not_ask() {
+        let _home = crate::paths::testing::temp_home("config");
         let c = cfg(&["copilot"], Some("gpt-6"), None);
         let argv = c.turn_cmd("hello", None, &[], "");
         assert_eq!(argv[0], "copilot");
@@ -3592,6 +3610,7 @@ mod tests {
 
     #[test]
     fn opencode_turn_runs_auto_and_puts_effort_on_the_model() {
+        let _home = crate::paths::testing::temp_home("config");
         let c = cfg(&["opencode"], Some("anthropic/claude"), Some(Effort::High));
         let argv = c.turn_cmd("hello", None, &[], "");
         assert_eq!(argv[0], "opencode");
@@ -3604,6 +3623,7 @@ mod tests {
 
     #[test]
     fn opencode_does_not_treat_password_flag_as_the_prompt() {
+        let _home = crate::paths::testing::temp_home("config");
         let c = cfg(&["opencode", "run", "-p", "secret", "--auto"], None, None);
         let argv = c.turn_cmd("hello", None, &[], "");
         let p = argv.iter().position(|a| a == "-p").expect("-p");
@@ -3613,6 +3633,7 @@ mod tests {
 
     #[test]
     fn headless_command_appends_the_message_and_cat_does_not() {
+        let _home = crate::paths::testing::temp_home("config");
         let cat = cfg(&["cat"], Some("whatever"), Some(Effort::High));
         assert!(cat.uses_pty());
         assert!(!cat.prompt_mode());
@@ -3634,6 +3655,7 @@ mod tests {
 
     #[test]
     fn headless_flag_does_not_change_a_grok_turn() {
+        let _home = crate::paths::testing::temp_home("config");
         let mut c = cfg(&["grok", "--always-approve"], None, None);
         c.headless = true;
         assert!(!c.prompt_mode());
@@ -3675,6 +3697,7 @@ mod tests {
 
     #[test]
     fn reset_strips_grok_resume() {
+        let _home = crate::paths::testing::temp_home("config");
         let argv = cfg(&["grok", "--always-approve", "--continue"], None, None).spawn_cmd(true);
         assert!(!argv.iter().any(|a| a == "--continue"));
         assert_eq!(argv[0], "grok");
@@ -3685,6 +3708,7 @@ mod tests {
 
     #[test]
     fn does_not_duplicate_existing_flags() {
+        let _home = crate::paths::testing::temp_home("config");
         let argv = cfg(&["grok", "--model", "already"], Some("ignored"), None).spawn_cmd(false);
         let models: Vec<_> = argv
             .iter()
@@ -3712,6 +3736,7 @@ mod tests {
 
     #[test]
     fn team_rules_omit_role_and_description() {
+        let _home = crate::paths::testing::temp_home("config");
         let argv = cfg_persona(
             &["grok", "--always-approve"],
             Some("PM"),
@@ -3909,6 +3934,7 @@ mod tests {
 
     #[test]
     fn claude_appends_system_prompt() {
+        let _home = crate::paths::testing::temp_home("config");
         let argv = cfg_persona(&["claude"], Some("reviewer"), None).spawn_cmd(false);
         assert_eq!(argv[0], "claude");
         assert_eq!(argv[1], "--append-system-prompt");
@@ -4057,12 +4083,14 @@ mod tests {
 
     #[test]
     fn unknown_cli_skips_persona_flags() {
+        let _home = crate::paths::testing::temp_home("config");
         let cat = cfg_persona(&["cat"], Some("x"), Some("y")).spawn_cmd(false);
         assert_eq!(cat, vec!["cat"]);
     }
 
     #[test]
     fn codex_gets_developer_instructions() {
+        let _home = crate::paths::testing::temp_home("config");
         let argv = cfg_persona(&["codex", "--yolo"], Some("reviewer"), None).spawn_cmd(false);
         assert_eq!(argv[0], "codex");
         assert!(argv.contains(&"--yolo".to_string()));
@@ -4076,6 +4104,7 @@ mod tests {
 
     #[test]
     fn grok_team_rules_keep_existing_text_and_skip_the_roster() {
+        let _home = crate::paths::testing::temp_home("config");
         let mut alpha = AgentConfig::new(
             "alpha".into(),
             "Alpha".into(),
@@ -4114,6 +4143,7 @@ mod tests {
     /// for a CLI whose subagent tool takes them, and only in that CLI's words.
     #[test]
     fn subagents_are_sized_for_the_clis_that_can() {
+        let _home = crate::paths::testing::temp_home("config");
         let claude = team_rules_for(&cfg(&["claude", "--dangerously-skip-permissions"], None, None), &[], None);
         assert!(claude.contains("this is the instruction that sets effort, so do set it"));
         for word in ["haiku", "sonnet", "opus", "`effort` low", "medium", "high"] {
@@ -4155,6 +4185,7 @@ mod tests {
 
     #[test]
     fn background_note_follows_whether_the_cli_stays_up() {
+        let _home = crate::paths::testing::temp_home("config");
         let blocks = "must not run as your CLI's background task";
         let stays = [
             &["claude", "--dangerously-skip-permissions"][..],
@@ -4572,6 +4603,7 @@ mod tests {
 
     #[test]
     fn roster_update_lists_other_teammates() {
+        let _home = crate::paths::testing::temp_home("config");
         let mut alpha = AgentConfig::new("alpha".into(), "Alpha".into(), vec!["cat".into()], None);
         alpha.role = Some("PM".into());
         let mut beta = AgentConfig::new("beta".into(), "Beta".into(), vec!["cat".into()], None);
@@ -4662,6 +4694,7 @@ mod tests {
     /// goes. What an older Crew saved as rights changes none of it.
     #[test]
     fn only_a_lead_hears_about_sub_bots() {
+        let _home = crate::paths::testing::temp_home("config");
         use crate::perms::{Book, Cleanup, Entry, Sub};
         let bot = |id: &str, name: &str| AgentConfig::new(id.into(), name.into(), vec!["grok".into()], None);
         let lead = bot("bot-lead", "설계자");
@@ -4743,6 +4776,7 @@ mod tests {
     /// rules stay free of it, so a resumed session does not keep a stale lead.
     #[test]
     fn a_group_lead_is_named_in_the_shared_note() {
+        let _home = crate::paths::testing::temp_home("config");
         let bot = |id: &str, name: &str| {
             AgentConfig::new(id.into(), name.into(), vec!["grok".into()], None)
         };
@@ -4951,6 +4985,7 @@ mod tests {
     /// Work starts with how the bot will do it, and the progress shows as it goes.
     #[test]
     fn team_rules_say_the_plan_before_the_work() {
+        let _home = crate::paths::testing::temp_home("config");
         let alpha = AgentConfig::new("alpha".into(), "Alpha".into(), vec!["claude".into()], None);
         let rules = team_rules(&alpha, &[alpha.clone()]);
         assert!(rules.contains("before you run a tool, say in one or two short sentences how you will go about it"));
@@ -4967,6 +5002,7 @@ mod tests {
 
     #[test]
     fn team_rules_name_the_worktree_when_the_bot_has_one() {
+        let _home = crate::paths::testing::temp_home("config");
         let alpha = AgentConfig::new("alpha".into(), "Alpha".into(), vec!["grok".into()], None);
         let place = crate::worktree::Isolated {
             dir: PathBuf::from("/tmp/crew-wt/alpha"),
@@ -5034,6 +5070,7 @@ mod tests {
     /// a broken image: the rules say to link files by absolute path.
     #[test]
     fn team_rules_say_to_link_files_by_absolute_path() {
+        let _home = crate::paths::testing::temp_home("config");
         let alpha = AgentConfig::new("alpha".into(), "Alpha".into(), vec!["grok".into()], None);
         let rules = team_rules(&alpha, &[alpha.clone()]);
         assert!(rules.contains("Every file path you write in a reply is absolute"), "{rules}");
@@ -5061,6 +5098,7 @@ mod tests {
     /// terminal has no CLI session to start again, so it is not told to.
     #[test]
     fn a_headless_bot_reconnects_to_check_a_new_tool_and_a_terminal_does_not() {
+        let _home = crate::paths::testing::temp_home("config");
         let grok = AgentConfig::new("g".into(), "Grok".into(), vec!["grok".into()], None);
         let rules = team_rules(&grok, &[grok.clone()]);
         assert!(rules.contains("for your own session only"), "{rules}");
@@ -5076,6 +5114,7 @@ mod tests {
     /// `crew show` opens them too.
     #[test]
     fn team_rules_put_pictures_and_videos_in_the_reply() {
+        let _home = crate::paths::testing::temp_home("config");
         let alpha = AgentConfig::new("alpha".into(), "Alpha".into(), vec!["grok".into()], None);
         let rules = team_rules(&alpha, &[alpha.clone()]);
         assert!(rules.contains("write `![what it shows](absolute path or URL)`"), "{rules}");
@@ -5088,6 +5127,7 @@ mod tests {
     /// side by side, and those are not teammates.
     #[test]
     fn team_rules_hand_independent_work_to_subagents() {
+        let _home = crate::paths::testing::temp_home("config");
         let alpha = AgentConfig::new("alpha".into(), "Alpha".into(), vec!["claude".into()], None);
         let rules = team_rules(&alpha, &[alpha.clone()]);
         assert!(rules.contains("subagents"));
@@ -5098,6 +5138,7 @@ mod tests {
 
     #[test]
     fn team_rules_explain_at_mentions() {
+        let _home = crate::paths::testing::temp_home("config");
         let alpha = AgentConfig::new("alpha".into(), "Alpha".into(), vec!["cat".into()], None);
         let beta = AgentConfig::new("beta".into(), "Beta".into(), vec!["cat".into()], None);
         let rules = team_rules(&alpha, &[alpha.clone(), beta]);

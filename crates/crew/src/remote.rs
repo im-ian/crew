@@ -2916,6 +2916,7 @@ mod tests {
 
     #[test]
     fn a_bare_host_gets_a_secure_socket_on_ws() {
+        let _home = crate::paths::testing::temp_home("remote");
         assert_eq!(
             ws_url("router.example.com:7420").unwrap(),
             "wss://router.example.com:7420/ws"
@@ -3046,6 +3047,7 @@ mod tests {
 
     #[test]
     fn every_way_a_job_ends_says_why() {
+        let _home = crate::paths::testing::temp_home("remote");
         let codes = [
             "denied",
             "recipient_gone",
@@ -3065,6 +3067,7 @@ mod tests {
 
     #[test]
     fn only_a_lost_account_stops_the_reconnects() {
+        let _home = crate::paths::testing::temp_home("remote");
         assert!(halts("replaced"));
         assert!(halts("bad_token"));
         assert!(halts("account_gone"));
@@ -3106,6 +3109,7 @@ mod tests {
 
     #[test]
     fn received_files_are_listed_under_the_text() {
+        let _home = crate::paths::testing::temp_home("remote");
         let text = with_files("봐 줘", &[PathBuf::from("/tmp/a.png")]);
         assert!(text.starts_with("봐 줘\n\n["));
         assert!(text.contains("/tmp/a.png"));
@@ -3114,6 +3118,7 @@ mod tests {
 
     #[test]
     fn a_router_that_is_not_one_or_too_new_is_refused() {
+        let _home = crate::paths::testing::temp_home("remote");
         let ok = json!({"type": "server", "name": "crew-router", "version": "0.1.0", "protocol": 1, "title": "Team", "signup": "invite"});
         let server = server_from("wss://x", &ok).unwrap();
         assert_eq!(server.title, "Team");
@@ -3358,6 +3363,7 @@ mod tests {
 
     #[tokio::test]
     async fn signup_returns_the_token_or_why_not() {
+        let _home = crate::paths::testing::temp_home("remote");
         let url = fake_router(json!({"type": "signed_up", "account": "acc_abc123def456", "name": "민수", "token": "crt_x"})).await;
         let (account, name, token) = signup(&url, "민수", None, json!({})).await.unwrap();
         assert_eq!(
@@ -3378,6 +3384,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_closed_port_says_it_could_not_connect() {
+        let _home = crate::paths::testing::temp_home("remote");
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         drop(listener);

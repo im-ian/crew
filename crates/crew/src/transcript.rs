@@ -9381,6 +9381,7 @@ mod tests {
 
     #[test]
     fn last_ts_tracks_latest_message() {
+        let _home = crate::paths::testing::temp_home("transcript");
         let agent = format!(
             "ts-{}",
             std::time::SystemTime::now()
@@ -9418,6 +9419,7 @@ mod tests {
     /// 빵셔틀's own chat stays read and every row of it is tagged with the asker.
     #[test]
     fn another_bots_turn_leaves_the_chat_read() {
+        let _home = crate::paths::testing::temp_home("transcript");
         let agent = format!(
             "peer-{}",
             std::time::SystemTime::now()
@@ -9457,6 +9459,7 @@ mod tests {
 
     #[test]
     fn tool_events_sharing_a_call_id_stay_one_row() {
+        let _home = crate::paths::testing::temp_home("transcript");
         let agent = format!(
             "tool-{}",
             std::time::SystemTime::now()
@@ -9505,6 +9508,7 @@ mod tests {
     /// header's list follows it until the next turn begins.
     #[test]
     fn a_subagents_row_keeps_how_it_ended() {
+        let _home = crate::paths::testing::temp_home("transcript");
         use crate::protocol::SubState;
         let agent = sub_agent_id("subrec");
         drop_agent(&agent);
@@ -9588,6 +9592,7 @@ mod tests {
     /// A failed one is on the list too, and the next turn drops what ended.
     #[test]
     fn a_new_turn_drops_the_subagents_that_ended() {
+        let _home = crate::paths::testing::temp_home("transcript");
         use crate::protocol::SubState;
         let agent = sub_agent_id("subturn");
         drop_agent(&agent);
@@ -9609,6 +9614,7 @@ mod tests {
 
     #[test]
     fn subagent_notes_sit_above_the_reply_they_came_in() {
+        let _home = crate::paths::testing::temp_home("transcript");
         let agent = format!(
             "sub-{}",
             std::time::SystemTime::now()
@@ -9647,6 +9653,7 @@ mod tests {
     /// read from the time it finished.
     #[test]
     fn what_was_said_after_a_compact_is_read_by_time() {
+        let _home = crate::paths::testing::temp_home("transcript");
         let agent = format!(
             "compact-{}",
             std::time::SystemTime::now()
@@ -9671,6 +9678,7 @@ mod tests {
 
     #[test]
     fn pending_assistant_reuses_id_before_seal() {
+        let _home = crate::paths::testing::temp_home("transcript");
         let agent = format!(
             "stream-{}",
             std::time::SystemTime::now()
@@ -9721,6 +9729,7 @@ mod tests {
 
     #[test]
     fn hold_skips_idle_seal_until_end_turn() {
+        let _home = crate::paths::testing::temp_home("transcript");
         let agent = format!(
             "hold-{}",
             std::time::SystemTime::now()
@@ -10315,6 +10324,7 @@ Severity must be one of: bug.";
     /// switched the turn's stream off, and the whole reply was lost.
     #[test]
     fn a_failed_delivery_leaves_the_turn_in_flight_alone() {
+        let _home = crate::paths::testing::temp_home("transcript");
         let agent = format!(
             "inflight-{}",
             std::time::SystemTime::now()
@@ -10335,6 +10345,7 @@ Severity must be one of: bug.";
 
     #[test]
     fn cancelled_end_turn_does_not_drop_successor_output() {
+        let _home = crate::paths::testing::temp_home("transcript");
         let agent = format!(
             "stale-{}",
             std::time::SystemTime::now()
@@ -10394,6 +10405,7 @@ Severity must be one of: bug.";
 
     #[test]
     fn push_notice_does_not_expect_a_turn() {
+        let _home = crate::paths::testing::temp_home("transcript");
         let agent = format!(
             "notice-{}",
             std::time::SystemTime::now()
@@ -10441,6 +10453,7 @@ Severity must be one of: bug.";
 
     #[test]
     fn set_queued_toggles_in_memory() {
+        let _home = crate::paths::testing::temp_home("transcript");
         let agent = format!(
             "queued-{}",
             std::time::SystemTime::now()
@@ -10486,6 +10499,7 @@ Severity must be one of: bug.";
 
     #[test]
     fn deltas_starting_with_a_newline_keep_it() {
+        let _home = crate::paths::testing::temp_home("transcript");
         // grok streams "\n\n" as its own chunk; swallowing it flattened whole
         // replies into one line and broke every ``` fence in them.
         assert_eq!(strip_crew_markers("\n"), "\n");
@@ -10517,6 +10531,7 @@ Severity must be one of: bug.";
 
     #[test]
     fn envelope_echo_is_not_stored_as_assistant() {
+        let _home = crate::paths::testing::temp_home("transcript");
         let agent = format!(
             "echo-{}",
             std::time::SystemTime::now()
@@ -10590,6 +10605,7 @@ Severity must be one of: bug.";
 
     #[test]
     fn ask_tool_becomes_a_choice_not_a_tool_row() {
+        let _home = crate::paths::testing::temp_home("transcript");
         let agent = format!(
             "ask-{}",
             std::time::SystemTime::now()
@@ -10624,6 +10640,7 @@ Severity must be one of: bug.";
 
     #[test]
     fn choice_stays_where_it_was_asked() {
+        let _home = crate::paths::testing::temp_home("transcript");
         let agent = format!(
             "ask-at-{}",
             std::time::SystemTime::now()
@@ -10671,6 +10688,7 @@ Severity must be one of: bug.";
     /// does not repeat what the row above said.
     #[test]
     fn codex_messages_join_in_their_row() {
+        let _home = crate::paths::testing::temp_home("transcript");
         let agent = format!(
             "codex-join-{}",
             std::time::SystemTime::now()
@@ -10698,6 +10716,7 @@ Severity must be one of: bug.";
 
     #[test]
     fn codex_text_after_a_card_starts_a_new_row() {
+        let _home = crate::paths::testing::temp_home("transcript");
         let agent = format!(
             "ask-codex-{}",
             std::time::SystemTime::now()
@@ -10725,6 +10744,7 @@ Severity must be one of: bug.";
 
     #[test]
     fn sealed_lettered_list_becomes_a_choice() {
+        let _home = crate::paths::testing::temp_home("transcript");
         let agent = format!(
             "list-{}",
             std::time::SystemTime::now()
@@ -10746,6 +10766,7 @@ Severity must be one of: bug.";
 
     #[test]
     fn ask_tool_name_then_args_become_a_choice() {
+        let _home = crate::paths::testing::temp_home("transcript");
         let agent = format!(
             "ask2-{}",
             std::time::SystemTime::now()
@@ -10775,6 +10796,7 @@ Severity must be one of: bug.";
 
     #[test]
     fn a_second_ask_with_the_same_question_stays_one_card() {
+        let _home = crate::paths::testing::temp_home("transcript");
         let agent = format!(
             "ask-same-{}",
             std::time::SystemTime::now()
@@ -10813,6 +10835,7 @@ Severity must be one of: bug.";
 
     #[test]
     fn a_header_chip_does_not_decide_the_question() {
+        let _home = crate::paths::testing::temp_home("transcript");
         let agent = format!(
             "ask-header-{}",
             std::time::SystemTime::now()
@@ -10859,6 +10882,7 @@ Severity must be one of: bug.";
 
     #[test]
     fn a_later_turn_reuses_the_open_question() {
+        let _home = crate::paths::testing::temp_home("transcript");
         let agent = format!(
             "ask-later-{}",
             std::time::SystemTime::now()
@@ -10898,6 +10922,7 @@ Severity must be one of: bug.";
 
     #[test]
     fn a_different_question_opens_its_own_card() {
+        let _home = crate::paths::testing::temp_home("transcript");
         let agent = format!(
             "ask-diff-{}",
             std::time::SystemTime::now()
@@ -10929,6 +10954,7 @@ Severity must be one of: bug.";
 
     #[test]
     fn ask_tool_fields_become_a_choice() {
+        let _home = crate::paths::testing::temp_home("transcript");
         let agent = format!(
             "ask-in-{}",
             std::time::SystemTime::now()
@@ -11282,6 +11308,7 @@ Severity must be one of: bug.";
     /// makes, many longer than the budget; and they are a few, never the chat.
     #[test]
     fn a_recap_of_a_file_keeps_only_the_rows_it_can_reach() {
+        let _home = crate::paths::testing::temp_home("transcript");
         let mut seed = 0x2545_f491_4f6c_dd1du64;
         let mut next = move |n: usize| {
             seed ^= seed << 13;
@@ -11289,7 +11316,7 @@ Severity must be one of: bug.";
             seed ^= seed << 17;
             (seed % n.max(1) as u64) as usize
         };
-        // Live for the whole test, whatever other tests add and take away,
+        // Live for the whole test: the home is this one's own until it ends,
         // so the copy (`masks`) and the old recap mask the same.
         let _live = LiveSecret::new("RECAP_TAIL_TEST", RECAP_SECRET);
         let masks = crate::secrets::masks();

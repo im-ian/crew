@@ -1341,6 +1341,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_refused_start_on_its_own_responsibility_falls_back_to_the_usual_one() {
+        let _home = crate::paths::testing::temp_home("client");
         let (log, path) = throwaway_log("refused");
         let mut cmd = Command::new("/bin/sleep");
         cmd.arg("30").current_dir("/"); // a disclaimed start keeps the folder it is in
