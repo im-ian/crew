@@ -11595,7 +11595,32 @@ fn continued_origin(prev: &TurnOrigin, id: &str) -> Option<TurnOrigin> {
 }
 
 /// `id`'s turn is over: wake the bot waiting on its answer, and stop tagging
-/// the rows that come after with the bot that asked for the turn.
+/// the rows that come after with the bot that asked for the turn. Of this turn
+/// only, so a headless bot does it before it goes free: once it is, the next
+/// turn can start, and this would take that one's asker for its own.
+pub(crate) fn wind_up_turn(id: &str) {
+    #[cfg(test)]
+    owed_tests::end_slowly(id);
+    // A reply waiting on the user's approval is not the answer yet. The turn
+    // goes on once they answer, and ends after that. `live_status` says
+    // working for a turn whose CLI still runs, whatever it waits on.
+    let live = agents().lock().ok().and_then(|map| map.get(id).cloned());
+    if let Some(LiveAgent::Headless(session)) = live {
+        if session.inner.lock().is_ok_and(|inner| inner.status == AgentStatus::Blocked) {
+            return;
+        }
+    }
+    wake_asker(id);
+    crate::transcript::set_peer(id, None);
+    // What the user gave only for this turn goes with it, and the next
+    // turn's uses start a line of their own.
+    crate::secrets::end_turn(id);
+    if let Ok(mut rows) = use_rows().lock() {
+        rows.remove(id);
+    }
+}
+
+/// `id` went free after its turn.
 pub(crate) fn turn_ended(id: &str) {
     // A reply waiting on the user's approval is not the answer yet. The turn
     // goes on once they answer, and ends after that.
@@ -11612,17 +11637,10 @@ pub(crate) fn turn_ended(id: &str) {
     }
     // Only a headless turn has a record, and `close_turn` dropped it already,
     // before the bot was free: by now the next turn may have written its own.
-    // A headless turn closed its remote job before it went idle.
+    // A headless turn closed its remote job and was wound up before it, too.
     if !is_headless(id) {
         remote_turn_over(id);
-    }
-    wake_asker(id);
-    crate::transcript::set_peer(id, None);
-    // What the user gave only for this turn goes with it, and the next
-    // turn's uses start a line of their own.
-    crate::secrets::end_turn(id);
-    if let Ok(mut rows) = use_rows().lock() {
-        rows.remove(id);
+        wind_up_turn(id);
     }
     run_pending_reconnect(id, true);
 }
@@ -13249,7 +13267,7 @@ mod daemon_tests {
                 targeting::inherit_origin(Some(&TurnOrigin::user()), asked),
             );
             enqueue_handoff(&asker, &speaker, "가위로 낼까요?", None);
-            turn_ended(&speaker);
+            wind_up_turn(&speaker);
             assert!(
                 inbox_is_empty(&asker),
                 "a question for the user is not the answer"
@@ -13257,7 +13275,7 @@ mod daemon_tests {
 
             set_status(&speaker, AgentStatus::Idle);
             enqueue_handoff(&asker, &speaker, "보", None);
-            turn_ended(&speaker);
+            wind_up_turn(&speaker);
             let item = inbox()
                 .lock()
                 .unwrap()
@@ -16463,7 +16481,7 @@ fi"#,
             crate::transcript::push_crew_line(&other, "got b25jZS1rZXktdmFsdWUtMQ", crate::protocol::MessageKind::Login);
             // The turn ends: they go, and the chats in memory lose them too,
             // so a later write cannot put them on disk.
-            turn_ended(&bot);
+            wind_up_turn(&bot);
             assert!(crate::secrets::read_store(|s| s.visible(&bot, None)).is_empty());
             for who in [&bot, &other] {
                 let all = serde_json::to_string(&crate::transcript::messages(who)).unwrap();
@@ -16655,7 +16673,7 @@ fi"#,
             assert!(err.contains("ELSEWHERE_KEY may be used on example.com only"), "{err}");
 
             // The next turn starts a line of its own.
-            turn_ended(&bot);
+            wind_up_turn(&bot);
             assert!(run_secret(&mut SecretCall::default(), &bot, "curl", &args, "", None, None).is_err(), "a one-off is gone with its turn");
             remove_agent(&bot).unwrap();
         });
@@ -16759,7 +16777,7 @@ fi"#,
             let Event::SecretRan { code, stdout, .. } = fill(&url).unwrap() else { panic!() };
             assert_eq!(code, 0, "{stdout}");
             assert!(session.exists());
-            turn_ended(&bot);
+            wind_up_turn(&bot);
             assert!(!session.exists());
             remove_agent(&bot).unwrap();
         });

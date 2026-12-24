@@ -2187,6 +2187,12 @@ fn close_turn(
     // Also while the child is set: the next turn writes its own record when it
     // starts, and clearing after that would drop it.
     crate::daemon::headless_turn_over(&session.id);
+    // The same goes for its asker, and what the user gave only for it.
+    crate::daemon::wind_up_turn(&session.id);
+    // A stop, or a message that cut in, came meanwhile: the bot is its now.
+    if is_stale(session, generation) {
+        return;
+    }
     if let Ok(mut inner) = session.inner.lock() {
         inner.child = None;
         if inner.generation == generation {
@@ -2205,7 +2211,6 @@ fn close_turn(
         inner.seq += 1;
     }
     crate::daemon::emit_agent_frame(&session.id);
-    // Before the inbox: the next turn replaces this origin.
     crate::daemon::turn_ended(&session.id);
     crate::daemon::pump_inbox(&session.id);
 }

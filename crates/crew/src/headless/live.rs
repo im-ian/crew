@@ -2654,6 +2654,10 @@ fn run_unprompted(session: Arc<HeadlessSession>, own: OwnTurn, floor: OwnFloor) 
     }
     crate::daemon::note_turn_failed(&session.id, failed);
     crate::daemon::remote_turn_over(&session.id);
+    crate::daemon::wind_up_turn(&session.id);
+    if is_stale(&session, generation) {
+        return;
+    }
     if let Ok(mut inner) = session.inner.lock() {
         settle(&mut inner, generation);
         // Another subagent grok left is still out: the bot keeps working.

@@ -18,6 +18,16 @@ const ASKED: &str = "may not have reached them";
 /// The same, for work the user gave.
 const ASKED_FOR_USER: &str = "the user may not have read its result";
 
+/// A bot whose turns take this long to wind up once it is free again, as they
+/// may on a loaded computer.
+static SLOW_END: Mutex<Option<String>> = Mutex::new(None);
+
+pub(super) fn end_slowly(id: &str) {
+    if SLOW_END.lock().is_ok_and(|slow| slow.as_deref() == Some(id)) {
+        std::thread::sleep(Duration::from_millis(400));
+    }
+}
+
 /// The bot that does the work, on a CLI the test speaks for.
 struct Worker {
     id: String,
@@ -496,6 +506,58 @@ fn a_late_result_for_another_pc_goes_in_a_tell() {
             worker.close(&[]);
         });
     }
+}
+
+/// The next message comes in the moment the bot is free, while the end of its
+/// last turn is still being wound up. That end leaves the new turn alone: its
+/// answer reaches the bot that asked, here or on another PC.
+#[test]
+fn a_turn_that_starts_as_the_last_one_ends_wakes_the_bot_that_asked() {
+    paths::testing::with_home("owed-tail", || {
+        let lead = test_id("lead");
+        let worker = Worker::new(&[&lead]);
+        let id = worker.id.clone();
+        *SLOW_END.lock().unwrap() = Some(id.clone());
+        for n in 1..=3 {
+            tell_agent(&lead, &id, &format!("질문 {n}")).unwrap();
+            worker.gets(&format!("질문 {n}"));
+            worker.answers(&format!("답 {n}"));
+            worker.sealed(&format!("답 {n}"));
+        }
+        for n in 1..=3 {
+            hears_once(&lead, &id, &format!("답 {n}"));
+        }
+        *SLOW_END.lock().unwrap() = None;
+        worker.close(&[&lead]);
+    });
+}
+
+/// The same, for a bot on another PC.
+#[test]
+fn a_turn_that_starts_as_the_last_one_ends_answers_another_pc() {
+    paths::testing::with_home("owed-tail-far", || {
+        let worker = Worker::new(&[]);
+        let id = worker.id.clone();
+        let wire = std::cell::RefCell::new(crate::remote::test_rep("owedtail", &id));
+        *SLOW_END.lock().unwrap() = Some(id.clone());
+        for n in 1..=3 {
+            crate::remote::test_tell("owedtail", &id, "acc_lee000000000", &format!("job{n}"), &format!("질문 {n}"));
+            worker.gets(&format!("질문 {n}"));
+            worker.answers(&format!("답 {n}"));
+            worker.sealed(&format!("답 {n}"));
+        }
+        *SLOW_END.lock().unwrap() = None;
+        let sent = std::cell::RefCell::new(Vec::<Value>::new());
+        let frames = |kind: &str| {
+            sent.borrow_mut().extend(std::iter::from_fn(|| wire.borrow_mut().try_recv().ok()));
+            sent.borrow().iter().filter(|f| f["type"] == kind).cloned().collect::<Vec<_>>()
+        };
+        eventually(SOON, "not every request ended", || frames("done").len() == 3);
+        let replies: Vec<Value> = frames("reply").into_iter().map(|f| f["text"].clone()).collect();
+        assert_eq!(replies, ["답 1", "답 2", "답 3"]);
+        crate::remote::drop_test_link("owedtail");
+        worker.close(&[]);
+    });
 }
 
 /// Work left by the turn that reports gets no report of its own.
