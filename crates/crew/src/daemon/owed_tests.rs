@@ -72,7 +72,10 @@ if [ "$CREW_AGENT_ID" = '{WORKER}' ]; then
     while [ ! -e over ]; do
       if [ -e "out.$i" ]; then cat "out.$i"; i=$((i+1)); echo $i > next; else sleep 0.02; fi
     done ) &
-  while IFS= read -r line; do printf '%s\n' "$line" >> "in-$CREW_AGENT_ID"; done
+  while IFS= read -r line; do
+    printf '%s\n' "$line" >> "in-$CREW_AGENT_ID"
+    case "$line" in *'"subtype":"interrupt"'*) printf '%s\n' '{"type":"result","subtype":"success","result":""}' ;; esac
+  done
   kill $!
 else
   while IFS= read -r line; do
@@ -149,6 +152,14 @@ fi
                 remove_agent(id).unwrap();
             }
         }
+    }
+}
+
+/// The turns `id`'s CLI has open, a stopped one it has not ended among them.
+fn headless_turns(id: &str) -> usize {
+    match agents().lock().unwrap().get(id) {
+        Some(LiveAgent::Headless(session)) => headless::open_turns(session),
+        _ => 0,
     }
 }
 
@@ -355,6 +366,29 @@ fn work_that_never_ends_does_not_hold_the_askers_finish() {
     }
 }
 
+/// The answer goes out before the turn has wound up. The bot that asked waits
+/// on what still runs all that time too, or it would be said to be done.
+#[test]
+fn the_asker_waits_on_running_work_while_the_turn_winds_up() {
+    paths::testing::with_home("owed-winds-up", || {
+        let lead = test_id("lead");
+        let worker = Worker::new(&[&lead]);
+        let id = worker.id.clone();
+        *SLOW_END.lock().unwrap() = Some(id.clone());
+        tell_agent(&lead, &id, "서버 띄워줘").unwrap();
+        worker.gets("서버 띄워줘");
+        worker.answers_and_runs("서버 띄웠어요", &["개발 서버"]);
+        eventually(SOON, "the turn did not end", || {
+            let busy = agent_busy(&id).unwrap_or(true);
+            assert!(waiting_map().get(&lead).is_some_and(|on| on.contains(&id)), "it stopped waiting");
+            !busy
+        });
+        *SLOW_END.lock().unwrap() = None;
+        hears_once(&lead, &id, "서버 띄웠어요");
+        worker.close(&[&lead]);
+    });
+}
+
 /// The bot that asked speaks again before its first work ends, and the answer
 /// to that says nothing of the work. It is still reported. What ended in the
 /// turn that started it is not: the answer to that turn is its result.
@@ -417,16 +451,26 @@ fn the_users_work_that_ends_in_a_bots_turn_is_told_in_the_chat() {
                 tell_agent(&lead, &id, "이것도").unwrap();
             }
             worker.gets("이것도");
-            let end = if case == "merged" { running(&["CI 감시"]) } else { running(&[]) };
-            worker.print(&[init(), end, says("이건 했어요"), result("이건 했어요")]);
             if case == "merged" {
+                // In one go, as Claude does: it gets a moment to answer, no more.
                 let both = "CI와 배포 둘 다 끝";
-                worker.print(&[running(&[]), init(), says(both), result(both)]);
+                worker.print(&[
+                    init(),
+                    running(&["CI 감시"]),
+                    says("이건 했어요"),
+                    result("이건 했어요"),
+                    running(&[]),
+                    init(),
+                    says(both),
+                    result(both),
+                ]);
                 worker.sealed(both);
                 worker.gets(ASKED);
                 assert!(!prompts_of(&id).pop().unwrap().contains("배포 감시"));
                 worker.answers("CI 통과했어요");
                 hears_once(&lead, &id, "CI 통과했어요");
+            } else {
+                worker.print(&[init(), running(&[]), says("이건 했어요"), result("이건 했어요")]);
             }
             worker.sealed("이건 했어요");
             if matches!(case, "user" | "routine") {
@@ -603,9 +647,16 @@ fn results_for_two_bots_in_one_reply_are_reported_to_each() {
         worker.answers_and_runs("배포 보는 중", &["CI 감시", "배포 감시"]);
         hears_once(&other, &id, "배포 보는 중");
 
-        worker.print(&[running(&["배포 감시"]), init(), running(&[]), result("")]);
         let both = "CI와 배포 둘 다 끝";
-        worker.print(&[init(), says(both), result(both)]);
+        worker.print(&[
+            running(&["배포 감시"]),
+            init(),
+            running(&[]),
+            result(""),
+            init(),
+            says(both),
+            result(both),
+        ]);
         worker.sealed("CI와 배포 둘 다 끝");
         for _ in 0..2 {
             worker.gets(ASKED);
@@ -675,7 +726,9 @@ fn no_report_when_nobody_waits_for_it() {
                 worker.print(&[init(), running(&["CI 감시"])]);
                 eventually(SOON, "the task was not seen", || crate::owed_work::running_for(&id, &lead).is_some());
                 interrupt_turn(&id).unwrap();
-                worker.print(&[result("")]);
+                // A CLI that is slow to end the stopped turn is started again,
+                // and the next message with it: not what this is about.
+                eventually(SOON, "the stopped turn did not end", || headless_turns(&id) == 0);
             } else {
                 worker.answers_and_runs("보고 있어요", &["CI 감시"]);
                 worker.sealed("보고 있어요");
@@ -727,6 +780,8 @@ fn no_report_when_nobody_waits_for_it() {
             }
             if case == "worker-gone" {
                 remove_agent(&id).unwrap();
+                // It may have been asked just before it went.
+                worker.read.set(prompts_of(&id).len());
             }
             if case == "fyi" {
                 worker.gets(ASKED);

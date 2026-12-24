@@ -5769,14 +5769,11 @@ fn waiting_map() -> HashMap<String, Vec<String>> {
             }
         }
     }
-    if !answered.is_empty() {
-        if let Ok(map) = agents().lock() {
-            for (asker, bot) in answered {
-                let elsewhere = crate::owed_work::running_for(&bot, &asker).is_some_and(|w| w.is_empty());
-                if !elsewhere && map.get(&bot).is_some_and(|a| !a.watch().is_empty()) {
-                    pairs.push((asker, bot));
-                }
-            }
+    // What runs, not the watch the header shows: that one is empty until the
+    // turn that answered has wound up, and the asker would be said to be done.
+    for (asker, bot) in answered {
+        if working_for(&bot, &asker) {
+            pairs.push((asker, bot));
         }
     }
     if let Ok(map) = displaced().lock() {

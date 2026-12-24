@@ -3097,6 +3097,12 @@ fn watch_of(background: &[(String, Watch)]) -> Vec<Watch> {
     background.iter().map(|(_, w)| w.clone()).collect()
 }
 
+/// How many turns the process has open, a stopped one included.
+#[cfg(test)]
+pub(crate) fn open_turns(session: &HeadlessSession) -> usize {
+    session.inner.lock().unwrap().live.as_ref().map_or(0, |live| live.turns.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

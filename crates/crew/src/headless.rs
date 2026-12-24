@@ -16,6 +16,8 @@ use crate::paths::{self, Canonical};
 use crate::protocol::{AgentStatus, Watch};
 
 mod live;
+#[cfg(test)]
+pub(crate) use live::open_turns;
 
 pub struct HeadlessSession {
     pub id: String,
