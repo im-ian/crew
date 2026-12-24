@@ -634,6 +634,7 @@ fn check_team(members: &[crate::protocol::TeamMember], group: &str, w: &World, k
         if m.role.is_empty() {
             return Err(say::member_role(&m.name, ko));
         }
+        settings::text_ok(if ko { "역할" } else { "Role" }, &m.role, ko).map_err(|why| format!("{}: {why}", m.name))?;
         let Ok(cli) = AgentCli::from_key(&m.cli) else {
             return Err(say::member_cli(&m.name, &one_line(&m.cli), ko));
         };
@@ -3711,6 +3712,11 @@ mod tests {
                 *role = Some("가".repeat(8_001));
             }
             assert!(deny_of(gate(&lead, long)).contains("8000자"));
+            // A team member's role is held to the same.
+            for c in ['\u{200b}', '\u{3164}', '\u{e0041}'] {
+                let why = deny_of(gate(&lead, propose(vec![tm("리뷰어", &format!("리뷰해요{c}"), "claude")])));
+                assert!(why.starts_with("리뷰어: ") && why.contains("보이지 않는"), "{why}");
+            }
             assert!(open_card(&lead).is_none());
             remove_agent(&lead).unwrap();
         });
