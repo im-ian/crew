@@ -14,7 +14,9 @@ use std::cell::Cell;
 const LATER: Duration = Duration::from_millis(900);
 const SOON: Duration = Duration::from_secs(10);
 /// Words of the request for a report.
-const ASKED: &str = "has not reached them";
+const ASKED: &str = "may not have reached them";
+/// The same, for work the user gave.
+const ASKED_FOR_USER: &str = "the user may not have read its result";
 
 /// The bot that does the work, on a CLI the test speaks for.
 struct Worker {
@@ -339,6 +341,159 @@ fn work_that_never_ends_does_not_hold_the_askers_finish() {
             });
             assert!(!waits(&lead));
             worker.close(&[&lead, &other]);
+        });
+    }
+}
+
+/// The bot that asked speaks again before its first work ends, and the answer
+/// to that says nothing of the work. It is still reported. What ended in the
+/// turn that started it is not: the answer to that turn is its result.
+#[test]
+fn work_that_ends_while_the_same_bot_is_answered_is_reported() {
+    for same_turn in [false, true] {
+        paths::testing::with_home("owed-same", || {
+            let lead = test_id("lead");
+            let worker = Worker::new(&[&lead]);
+            let id = worker.id.clone();
+            tell_agent(&lead, &id, "CI 봐줘").unwrap();
+            worker.gets("CI 봐줘");
+            if same_turn {
+                worker.print(&[init(), running(&["CI 감시"]), running(&[]), says("CI 통과했어요"), result("CI 통과했어요")]);
+                hears_once(&lead, &id, "CI 통과했어요");
+            } else {
+                worker.answers_and_runs("보고 있어요", &["CI 감시"]);
+                hears_once(&lead, &id, "보고 있어요");
+                tell_agent(&lead, &id, "이것도").unwrap();
+                worker.gets("이것도");
+                worker.print(&[init(), running(&[]), says("이건 했어요"), result("이건 했어요")]);
+                hears_once(&lead, &id, "이건 했어요");
+                worker.gets(ASKED);
+                let asked = prompts_of(&id).pop().unwrap();
+                assert!(asked.contains("CI 감시") && asked.contains("If you already told them"), "{asked}");
+                worker.answers("CI 통과했어요");
+                hears_once(&lead, &id, "CI 통과했어요");
+            }
+            worker.gets_nothing_more("");
+            assert_eq!(prompts_of(&lead).len(), if same_turn { 1 } else { 3 }, "woken once for each reply");
+            worker.close(&[&lead]);
+        });
+    }
+}
+
+/// Work of the user's, or of a routine, ends inside another bot's turn, whose
+/// answer the user does not read. The bot says it once in its own chat. Not
+/// when the user's own turn saw the end, or a reply in the chat told it.
+#[test]
+fn the_users_work_that_ends_in_a_bots_turn_is_told_in_the_chat() {
+    for case in ["user", "routine", "users-turn", "merged", "stopped"] {
+        paths::testing::with_home("owed-user", || {
+            let lead = test_id("lead");
+            let worker = Worker::new(&[&lead]);
+            let id = worker.id.clone();
+            if case == "routine" {
+                submit_delivery(&id, "배포 봐줘", true, None, TurnOrigin::routine("아침")).unwrap();
+            } else {
+                send_agent(&id, "배포 봐줘").unwrap();
+            }
+            worker.gets("배포 봐줘");
+            worker.answers_and_runs("보고 있어요", &["배포 감시"]);
+            worker.sealed("보고 있어요");
+            if case == "stopped" {
+                interrupt_turn(&id).unwrap();
+            }
+            if case == "users-turn" {
+                send_agent(&id, "이것도").unwrap();
+            } else {
+                tell_agent(&lead, &id, "이것도").unwrap();
+            }
+            worker.gets("이것도");
+            let end = if case == "merged" { running(&["CI 감시"]) } else { running(&[]) };
+            worker.print(&[init(), end, says("이건 했어요"), result("이건 했어요")]);
+            if case == "merged" {
+                let both = "CI와 배포 둘 다 끝";
+                worker.print(&[running(&[]), init(), says(both), result(both)]);
+                worker.sealed(both);
+                worker.gets(ASKED);
+                assert!(!prompts_of(&id).pop().unwrap().contains("배포 감시"));
+                worker.answers("CI 통과했어요");
+                hears_once(&lead, &id, "CI 통과했어요");
+            }
+            worker.sealed("이건 했어요");
+            if matches!(case, "user" | "routine") {
+                worker.gets(ASKED_FOR_USER);
+                assert!(prompts_of(&id).pop().unwrap().contains("배포 감시"));
+                worker.answers_and_runs("배포 끝났어요", &["배포 다시"]);
+                worker.sealed("배포 끝났어요");
+                let row = crate::transcript::messages(&id).into_iter().find(|m| m.text == "배포 끝났어요").unwrap();
+                assert_eq!(row.peer, None, "it is in the bot's own chat");
+                // What a report leaves is not asked for again.
+                tell_agent(&lead, &id, "하나 더").unwrap();
+                worker.gets("하나 더");
+                worker.print(&[init(), running(&[]), says("더 했어요"), result("더 했어요")]);
+                hears_once(&lead, &id, "더 했어요");
+            }
+            worker.gets_nothing_more(case);
+            assert_eq!(heard(&lead, "배포 끝났어요"), 0, "{case}: the user's result");
+            worker.close(&[&lead]);
+        });
+    }
+}
+
+/// A bot on another PC asks this PC's representative. Its request ends with
+/// the first answer, so what the work brings later goes in a tell, and is
+/// never taken for the answer to the next request.
+#[test]
+fn a_late_result_for_another_pc_goes_in_a_tell() {
+    for own_reply in [false, true] {
+        paths::testing::with_home("owed-remote", || {
+            let worker = Worker::new(&[]);
+            let id = worker.id.clone();
+            let alias = format!("owed{own_reply}");
+            let wire = std::cell::RefCell::new(crate::remote::test_rep(&alias, &id));
+            let lee = format!("{alias}/acc_lee000000000");
+            let ask = |job: &str, text: &str| crate::remote::test_tell(&alias, &id, "acc_lee000000000", job, text);
+            let sent = std::cell::RefCell::new(Vec::<Value>::new());
+            let frames = |kind: &str| {
+                sent.borrow_mut().extend(std::iter::from_fn(|| wire.borrow_mut().try_recv().ok()));
+                sent.borrow().iter().filter(|f| f["type"] == kind).cloned().collect::<Vec<_>>()
+            };
+            ask("job1", "CI 봐줘");
+            worker.gets("CI 봐줘");
+            worker.answers_and_runs("보고 있어요", &["CI 감시"]);
+            worker.sealed("보고 있어요");
+            eventually(SOON, "the first request did not end", || frames("done").len() == 1);
+
+            if own_reply {
+                // The next request waits while the CLI tells how the first ended.
+                worker.print(&[running(&[]), init()]);
+                eventually(SOON, "no turn of its own", || agent_busy(&id).unwrap());
+                ask("job2", "이것도");
+                worker.print(&[says("CI 통과했어요"), result("CI 통과했어요")]);
+                worker.gets("이것도");
+                assert_eq!(frames("done").len(), 1, "the next request ended unanswered");
+                worker.answers("이건 했어요");
+            } else {
+                ask("job2", "이것도");
+                worker.gets("이것도");
+                worker.print(&[init(), running(&[]), says("이건 했어요"), result("이건 했어요")]);
+            }
+            worker.gets(ASKED);
+            let asked = prompts_of(&id).pop().unwrap();
+            assert!(asked.contains(&format!("crew tell {lee} ")) && asked.contains("CI 감시"), "{asked}");
+            tell_with(&id, &lee, "CI 결과: 통과", false).unwrap();
+            worker.answers("알렸어요");
+            worker.sealed("알렸어요");
+            worker.gets_nothing_more("");
+            let replies: Vec<(Value, Value)> =
+                frames("reply").into_iter().map(|f| (f["id"].clone(), f["text"].clone())).collect();
+            assert_eq!(replies, [(json!("job1"), json!("보고 있어요")), (json!("job2"), json!("이건 했어요"))]);
+            let done: Vec<Value> = frames("done").into_iter().map(|f| f["id"].clone()).collect();
+            assert_eq!(done, [json!("job1"), json!("job2")]);
+            let tells = frames("tell");
+            assert_eq!(tells.len(), 1, "{tells:?}");
+            assert_eq!(tells[0]["text"], "CI 결과: 통과");
+            crate::remote::drop_test_link(&alias);
+            worker.close(&[]);
         });
     }
 }

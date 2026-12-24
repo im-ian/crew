@@ -10,7 +10,12 @@
 //! apart: Claude reads the end of a task inside a turn someone else asked for
 //! and never answers it, or answers the tasks of several bots in one reply.
 //! Those tasks stay owed, and `due` hands them out: Crew asks the bot, once for
-//! each bot that is owed, to report them.
+//! each bot that is owed, to report them. A reply may have told the result all
+//! the same. That cannot be seen here, and a line too many is better than a
+//! result nobody hears of, so the request says to answer briefly then.
+//!
+//! The user's own work answers in the bot's chat. Only what ended in a turn for
+//! someone else is asked for: the user does not read that turn's reply there.
 //!
 //! In memory only. A restart ends the CLIs and their tasks, and then nothing
 //! is owed rather than guessed. Nothing here calls out while the lock is held,
@@ -28,8 +33,13 @@ pub struct Turn {
     /// One number per turn of a process.
     pub no: u64,
     /// The bot whose request it answers, as an origin its background work
-    /// carries on. None when no bot asked: the user's own work.
+    /// carries on. None when no bot asked: the user's own work. With no
+    /// `reply_agent` it is the user's too, reported in such a turn.
+    /// `wake_spent`: a bot on another PC, whose request ended with the first
+    /// answer, so no later reply reaches it.
     pub asker: Option<TurnOrigin>,
+    /// What it says is for the user, in the bot's own chat.
+    pub for_user: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,8 +60,10 @@ struct Task {
     turn: Turn,
     state: State,
     /// Crew does not ask for a report: the user stopped it, the bot told the
-    /// asker itself, or a turn that answered the asker ended after it.
+    /// asker itself, or the turn that started it also saw it end.
     quiet: bool,
+    /// It ended inside a later turn, one that was not for the user.
+    unseen: bool,
     /// When it may be asked for, if the CLI has not answered it by then. None
     /// while the turn it ended in still runs.
     due: Option<Instant>,
@@ -125,6 +137,7 @@ impl Work {
         }
         task.state = State::Ended;
         task.quiet |= self.stopped;
+        task.unseen = self.open && !self.turn.for_user && task.turn.no != self.turn.no;
         task.due = (!self.open).then(|| Instant::now() + self.grace);
         task.due.is_some()
     }
@@ -194,6 +207,7 @@ fn start_in(work: &mut Work, key: &str, what: &str, listed: bool) {
         turn: work.turn.clone(),
         state: State::Running,
         quiet: false,
+        unseen: false,
         due: None,
     });
 }
@@ -221,6 +235,7 @@ pub fn ended(bot: &str, key: &str) -> bool {
 /// The CLI opened a turn of its own, `no`. `key` is the task it names, when
 /// the CLI says so. Returns who that turn answers: the bot that asked for
 /// every task it can be about. None when that is the user, or cannot be told.
+/// To a bot on another PC its words do not go: they stay in that bot's thread.
 pub fn open_own(bot: &str, no: u64, key: Option<&str>) -> Option<TurnOrigin> {
     let mut map = works().lock().ok()?;
     let work = map.entry(bot.to_string()).or_default();
@@ -243,14 +258,17 @@ pub fn open_own(bot: &str, no: u64, key: Option<&str>) -> Option<TurnOrigin> {
         }
     };
     work.answering = about.iter().filter(|t| t.over()).map(|t| t.key.clone()).collect();
-    work.turn = Turn { no, asker: asker.clone() };
+    let bot_asked = asker.clone().filter(|o| o.reply_agent.is_some());
+    work.turn = Turn { no, asker, for_user: bot_asked.is_none() };
     work.open = true;
-    asker
+    bot_asked
 }
 
 /// The turn that ran is over. `said`: it answered, and did not fail. A turn of
 /// the CLI's own leaves what it answered settled, unless it answered more than
-/// one asker at once: each of those still gets its own. True when `due` should
+/// one asker at once, or one its words do not reach: each of those still gets
+/// its own. What an earlier turn started stays owed though this one answered
+/// the same bot: its reply may be about something else. True when `due` should
 /// be asked after the grace.
 pub fn closed(bot: &str, no: u64, said: bool) -> bool {
     with(bot, |work| {
@@ -261,13 +279,13 @@ pub fn closed(bot: &str, no: u64, said: bool) -> bool {
         let answering = std::mem::take(&mut work.answering);
         let asker = work.turn.asker.clone();
         if said {
-            work.tasks.retain(|t| {
-                !(answering.contains(&t.key) && (t.turn.asker.is_none() || same_asker(t.turn.asker.as_ref(), asker.as_ref())))
-            });
-            if asker.is_some() {
-                for task in work.tasks.iter_mut().filter(|t| t.over()) {
-                    task.quiet |= same_asker(task.turn.asker.as_ref(), asker.as_ref());
-                }
+            let heard = |t: &Task| {
+                t.asker().is_none()
+                    || same_asker(t.turn.asker.as_ref(), asker.as_ref()) && asker.as_ref().is_some_and(|o| !o.wake_spent)
+            };
+            work.tasks.retain(|t| !(answering.contains(&t.key) && heard(t)));
+            for task in work.tasks.iter_mut().filter(|t| t.over()) {
+                task.quiet |= task.turn.no == no;
             }
         }
         work.arm()
@@ -345,13 +363,15 @@ pub fn forget_asker(asker: &str) {
             let of = task.turn.asker.as_ref();
             if of.is_some_and(|o| o.from == asker || o.reply_agent.as_deref() == Some(asker)) {
                 task.turn.asker = None;
+                task.quiet = true;
             }
         }
     }
 }
 
-/// The reports to ask `bot` for now, one for each bot it owes, as the origin
-/// of the turn that reports. What nobody needs asking for is let go here.
+/// The reports to ask `bot` for now, one for each bot it owes, and one for the
+/// user, as the origin of the turn that reports. What nobody needs asking for
+/// is let go here.
 pub fn due(bot: &str) -> Vec<TurnOrigin> {
     with(bot, |work| {
         let now = Instant::now();
@@ -375,15 +395,17 @@ pub fn due(bot: &str) -> Vec<TurnOrigin> {
             }
             // Work a report started is not asked for again, or one report
             // could bring the next.
-            let asker = task.turn.asker.clone().filter(|o| !task.quiet && !o.work_report);
-            let Some(asker) = asker else {
+            let asker = task.turn.asker.clone().or_else(|| task.unseen.then(TurnOrigin::user));
+            let Some(asker) = asker.filter(|o| !task.quiet && !o.work_report) else {
                 work.let_go = true;
                 continue;
             };
-            if !reports.iter().any(|r| same_asker(Some(r), Some(&asker))) {
-                reports.push(TurnOrigin { work_report: true, ..asker });
+            let report = TurnOrigin { work_report: true, ..asker };
+            if !reports.iter().any(|r| same_asker(Some(r), Some(&report))) {
+                reports.push(report.clone());
             }
-            keep.push(Task { state: State::Asked, due: None, ..task });
+            let turn = Turn { asker: Some(report), ..task.turn };
+            keep.push(Task { state: State::Asked, due: None, turn, ..task });
         }
         work.tasks = keep;
         reports
@@ -459,7 +481,8 @@ mod tests {
     }
 
     fn turn(bot: &str, no: u64, asker: Option<TurnOrigin>) {
-        opened(bot, Turn { no, asker });
+        let for_user = asker.is_none();
+        opened(bot, Turn { no, asker, for_user });
     }
 
     fn runs(bot: &str, habit: Habit, tasks: &[&str]) {

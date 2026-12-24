@@ -57,6 +57,8 @@ pub struct HeadlessInner {
     /// Who asked for the prompt `kick` took last, for the background work its
     /// turn starts (`owed_work`).
     asker: Option<crate::targeting::TurnOrigin>,
+    /// What it says is for the user (`owed_work::Turn::for_user`).
+    for_user: bool,
     /// The turns whose words are the bot's now, first the one that speaks. A
     /// turn waits here for the one before it to be sealed and handed over, so
     /// a reply never closes under the next turn's asker.
@@ -146,6 +148,7 @@ pub fn open(
             live_turn: false,
             user_turns: 0,
             asker: None,
+            for_user: true,
             floor: Default::default(),
             floor_waits: Vec::new(),
         }),
@@ -1081,13 +1084,14 @@ pub fn kick(
     prompt: String,
     skip_rows: Vec<String>,
 ) -> anyhow::Result<()> {
-    let asker = crate::daemon::work_asker(&session.id);
+    let (asker, for_user) = crate::daemon::work_asker(&session.id);
     let generation = {
         let mut inner = session.inner.lock().expect("headless inner");
         if inner.status == AgentStatus::Working || inner.turn_running() {
             anyhow::bail!("agent {} is working", session.id);
         }
         inner.asker = asker;
+        inner.for_user = for_user;
         inner.interrupted = false;
         inner.status = AgentStatus::Working;
         inner.last_output = Instant::now();
@@ -5815,6 +5819,7 @@ mod tests {
                 live_turn: false,
                 user_turns: 0,
                 asker: None,
+                for_user: true,
                 floor: Default::default(),
             floor_waits: Vec::new(),
             }),

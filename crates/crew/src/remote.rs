@@ -635,11 +635,18 @@ pub(crate) fn test_rep(alias: &str, bot: &str) -> mpsc::UnboundedReceiver<Value>
     rx
 }
 
+/// A tell from the teammate `from` that the owner already lets in.
+#[cfg(test)]
+pub(crate) fn test_tell(alias: &str, bot: &str, from: &str, job: &str, text: &str) {
+    accept(alias, bot, json!({"type": "tell", "id": job, "from": from, "text": text}));
+}
+
 #[cfg(test)]
 pub(crate) fn drop_test_link(alias: &str) {
     let mut st = state().lock().unwrap();
     st.links.remove(alias);
     st.jobs.out.retain(|job| job.alias != alias);
+    st.jobs.inbound.retain(|job| job.alias != alias);
 }
 
 fn link_cfg(alias: &str) -> Option<RemoteConfig> {
@@ -1655,8 +1662,12 @@ pub fn hold_local_tell(
         {
             return false;
         }
-        // The owner talking to it, or a routine, is not a teammate's job.
-        if current_in(&mut st, rep, origin.as_ref()).is_none() {
+        // The owner talking to it, or a routine, is not a teammate's job. A
+        // turn that goes on with work a teammate asked for is.
+        let theirs = origin
+            .as_ref()
+            .is_some_and(|o| o.reply_agent.as_deref() == Some(o.from.as_str()) && split_id(&o.from).is_some());
+        if !theirs && current_in(&mut st, rep, origin.as_ref()).is_none() {
             return false;
         }
     }
@@ -1917,8 +1928,9 @@ fn current_in(st: &mut State, bot: &str, origin: Option<&TurnOrigin>) -> Option<
     let at = match split_id(from) {
         // A tell from a teammate names them as the one to answer. The wake
         // with a teammate's answer to a tell of ours does not: that turn is
-        // not their job, even when they also asked us something.
-        Some((alias, account)) if origin.reply_agent.as_deref() == Some(from) => {
+        // not their job, even when they also asked us something. Nor is a
+        // turn that goes on after their job was answered (`wake_spent`).
+        Some((alias, account)) if !origin.wake_spent && origin.reply_agent.as_deref() == Some(from) => {
             st.jobs.inbound.iter().position(|j| {
                 j.bot == bot
                     && j.alias == alias
@@ -3278,6 +3290,24 @@ mod tests {
         let mut st = state().lock().unwrap();
         assert!(!st.jobs.outbox.contains_key(alias), "the next welcome sends it");
         st.links.remove(alias);
+    }
+
+    /// Work a teammate asked for goes to a local bot only once the owner picks
+    /// it, also in a turn that goes on after their request was answered.
+    #[tokio::test]
+    async fn a_late_turn_for_a_teammate_asks_the_owner_before_it_hands_on() {
+        let _home = crate::paths::testing::temp_home("remote-late-hand");
+        let (alias, rep) = ("latehand", "latehand-rep");
+        let _rx = test_rep(alias, rep);
+        let theirs = TurnOrigin {
+            from: remote_id(alias, "acc_lee000000000"),
+            reply_agent: Some(remote_id(alias, "acc_lee000000000")),
+            wake_spent: true,
+            ..TurnOrigin::default()
+        };
+        assert!(hold_local_tell(rep, "latehand-helper", "봐줘", Some(theirs), &[]));
+        assert!(!hold_local_tell(rep, "latehand-helper", "봐줘", Some(TurnOrigin::user()), &[]));
+        drop_test_link(alias);
     }
 
     /// Right after a boot, a representative whose chat the boot parked says
