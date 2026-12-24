@@ -22,7 +22,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, TryLockError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aes_gcm::aead::{Aead, KeyInit};
@@ -1319,6 +1319,15 @@ fn lock() -> MutexGuard<'static, Store> {
     store().lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The store's lock, when it is free.
+fn lock_now() -> Option<MutexGuard<'static, Store>> {
+    match store().try_lock() {
+        Ok(s) => Some(s),
+        Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
+
 /// The list the masking reads, apart from the store: a save of the secrets
 /// holds the store's lock while it reads the Keychain, which can wait on a
 /// dialog, and no chat's output, page or save waits on that.
@@ -1392,17 +1401,27 @@ fn scrub(gone: &Masks) -> bool {
 }
 
 /// The values that went by `now` less `LATE` are masked no longer. The rows
-/// that came with one since it went lose it first, and the writes under way,
-/// which may hold such rows, are waited for: nothing can write it after.
+/// that came with one since it went lose it first. No chat is saved from then
+/// until the list is without it: a save has the rows and the list of before,
+/// or those of after. When the store is busy (its lock may wait on a Keychain
+/// dialog, which the saves must not), this is left for the next round.
 pub fn drop_late(now: Instant) {
-    let due = Masks(lock().late.iter().filter(|l| l.until <= now).map(|l| l.masks.clone()).collect());
-    if due.is_empty() || !scrub(&due) {
+    let Some(due) = lock_now().map(|s| s.late.iter().filter(|l| l.until <= now).map(|l| l.masks.clone()).collect())
+    else {
+        return;
+    };
+    let due = Masks(due);
+    if due.is_empty() {
         return;
     }
-    crate::transcript::wait_for_saves();
-    let mut s = lock();
-    s.late.retain(|l| l.until > now || !due.0.contains(&l.masks));
-    publish(&s);
+    crate::transcript::between_saves(|| {
+        if !scrub(&due) {
+            return;
+        }
+        let Some(mut s) = lock_now() else { return };
+        s.late.retain(|l| l.until > now || !due.0.contains(&l.masks));
+        publish(&s);
+    });
 }
 
 /// `text` with every value masked. Cheap when there are none.
@@ -1505,6 +1524,11 @@ pub struct Finder<'a> {
 }
 
 impl Finder<'_> {
+    /// Whether `json`, a text of JSON, holds a value.
+    pub fn in_json(&self, json: &str) -> bool {
+        self.needles.iter().any(|n| json.contains(n.as_str()))
+    }
+
     /// `item` masked, when it holds a value.
     pub fn masked<T: Serialize + serde::de::DeserializeOwned>(&mut self, item: &T) -> Option<T> {
         if self.needles.is_empty() {
@@ -1513,7 +1537,7 @@ impl Finder<'_> {
         self.line.clear();
         serde_json::to_writer(&mut self.line, item).ok()?;
         let line = std::str::from_utf8(&self.line).ok()?;
-        if !self.needles.iter().any(|n| line.contains(n.as_str())) {
+        if !self.in_json(line) {
             return None;
         }
         let mut v = serde_json::to_value(item).ok()?;

@@ -3748,9 +3748,11 @@ pub fn scrub(gone: &crate::secrets::Masks) -> bool {
     all
 }
 
-/// Returns once every save under way when it was called is out.
-pub fn wait_for_saves() {
-    drop(disk());
+/// Runs `f` with no save of a chat under way: those that were are out, and the
+/// next waits for it.
+pub fn between_saves(f: impl FnOnce()) {
+    let _held = disk();
+    f();
 }
 
 fn redact_secrets(m: &mut ChatMessage) {
@@ -3768,7 +3770,7 @@ fn redact_secrets(m: &mut ChatMessage) {
 
 /// `m` as a line of its file, its newline last, in `line`, which is cleared
 /// first. The values in `masks`, taken once for a whole save with `DISK`
-/// held (`secrets::drop_late` waits for it), never reach the disk
+/// held (`secrets::drop_late` holds it too), never reach the disk
 /// (docs/design/secrets.md), and a value typed into a secret field is
 /// cleared. Whether either made the line other than the row
 /// (`Disk::masked`); None when it does not serialize, and the row gets no
@@ -11405,6 +11407,51 @@ Severity must be one of: bug.";
         });
     }
 
+    /// A row that comes with the value as it stops being masked loses it too.
+    #[test]
+    fn a_row_that_comes_as_a_value_is_dropped_is_masked() {
+        crate::paths::testing::with_home("mask-drop", || {
+            let key = unique("maskdrop");
+            push_user(&key, "user", "첫 줄");
+            one_off("ONCE", RECAP_SECRET, &key);
+            crate::secrets::end_turn(&key);
+            let saving = disk();
+            let dropping = std::thread::spawn(|| crate::secrets::drop_late(crate::secrets::after_late()));
+            std::thread::sleep(Duration::from_millis(200));
+            push_user(&key, "user", &format!("늦게 온 {RECAP_SECRET}"));
+            cancel_expect(&key);
+            drop(saving);
+            dropping.join().unwrap();
+            assert_eq!(crate::secrets::redact(RECAP_SECRET), RECAP_SECRET, "dropped");
+            // The whole file again.
+            store::with_resident(&key, |chat| {
+                chat.messages[0].text = "바꾼 말".into();
+                persist(&key, chat);
+            });
+            flush();
+            assert_eq!(in_a_file(RECAP_SECRET), Vec::<PathBuf>::new());
+            assert_eq!(in_a_file("늦게 온").len(), 1);
+            drop_agent(&key);
+        });
+    }
+
+    /// The store's lock held by a save of the secrets: a value waits for the
+    /// next round, and the saves of the chats do not wait at all.
+    #[test]
+    fn a_busy_store_leaves_a_value_masked_for_the_next_round() {
+        crate::paths::testing::with_home("mask-busy", || {
+            let key = unique("maskbusy");
+            one_off("ONCE", RECAP_SECRET, &key);
+            crate::secrets::end_turn(&key);
+            let store = crate::secrets::hold_store();
+            std::thread::spawn(|| crate::secrets::drop_late(crate::secrets::after_late())).join().unwrap();
+            assert_eq!(crate::secrets::redact(RECAP_SECRET), crate::secrets::MASK);
+            drop(store);
+            crate::secrets::drop_late(crate::secrets::after_late());
+            assert_eq!(crate::secrets::redact(RECAP_SECRET), RECAP_SECRET);
+        });
+    }
+
     /// Deleted, written over, or gone with its bot: what the chat said before
     /// is masked in memory by then, so a later save of the whole file is too.
     #[test]
@@ -11586,6 +11633,17 @@ Severity must be one of: bug.";
             flush();
             crate::archive_index::flush();
             assert_eq!(in_a_file(value), Vec::<PathBuf>::new(), "gone");
+
+            // An index that is a file only, as after a restart.
+            crate::secrets::drop_late(crate::secrets::after_late());
+            say(&other, &format!("https://github.com/{value}/early/pull/4 https://github.com/plain/app/pull/5"));
+            crate::archive_index::forget_memory(&other);
+            keep_secret("KEPT", value);
+            crate::secrets::with_store(|s, v| s.forget(&crate::secrets::Scope::All, "KEPT", v)).unwrap();
+            flush();
+            crate::archive_index::flush();
+            assert_eq!(in_a_file(value), Vec::<PathBuf>::new(), "gone, not in memory");
+            assert!(in_a_file("plain/app/pull/5").iter().any(|p| p.starts_with(&index)), "the rest of it stays");
             drop_agent(&key);
             drop_agent(&other);
         });
