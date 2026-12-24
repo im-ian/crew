@@ -22197,7 +22197,9 @@ while IFS= read -r line; do handle "$line"; done"#,
     /// the cancel too, and with `die` it answers and exits. With `watch` it
     /// starts a CI watch, answers, and once the watch ends a moment later says
     /// so in a reply of its own. With `stray` it says a word after the answer.
-    /// With `spawn` a subagent answers for it. With
+    /// With `spawn` a subagent answers for it. With `agyone` it starts two
+    /// agy subagents, one of which fails, and answers once `agy-release` is in
+    /// the home. With `agyhold` or `killkid` a subagent runs until a cancel. With
     /// `load-fails` in the home, the next load finds no session. While
     /// `slow-start` is in the home it does not answer `initialize`.
     fn fake_acp(id: &str, cli: &str, args: &[&str]) -> (PathBuf, PathBuf) {
@@ -22205,7 +22207,8 @@ while IFS= read -r line; do handle "$line"; done"#,
         let home = paths::home_dir();
         let (starts, stdin) = (home.join("starts"), home.join("stdin"));
         let script = r#"{ printf '%s ' "$$" "$@" | tr '\n' ' '; echo; } >> '{STARTS}'
-sid=; n=0; pending=; deaf=
+sid=; n=0; pending=; deaf=; kid=
+agy() { upd "\"sessionUpdate\":\"$1\",\"toolCallId\":\"$2\",\"name\":\"invoke_subagent\",\"status\":\"$3\",\"rawInput\":{\"Prompt\":\"Read a.txt\",\"Role\":\"Reader\",\"TypeName\":\"research\"}"; }
 answer() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"; }
 upd() { printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{%s}}}\n' "$sid" "$1"; }
 note() { printf '{"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":"%s","update":{%s}}}\n' "${2:-$sid}" "$1"; }
@@ -22229,7 +22232,10 @@ while IFS= read -r line; do
       answer "$id" '{}'
     fi ;;
   *'"method":"session/cancel"'*)
-    if [ -z "$deaf" ] && [ -n "$pending" ]; then answer "$pending" '{"stopReason":"cancelled"}'; pending=; fi ;;
+    if [ -z "$deaf" ] && [ -n "$pending" ]; then
+      [ -n "$kid" ] && note '"sessionUpdate":"subagent_finished","subagent_id":"kid-4","child_session_id":"kid-4","status":"cancelled"'
+      kid=; answer "$pending" '{"stopReason":"cancelled"}'; pending=
+    fi ;;
   *'"method":"session/prompt"'*)
     p=$(printf '%s' "$line" | sed -e 's/.*"prompt":\[{"text":"//' -e 's/","type":"text"}\].*//')
     # The message is the last line: notes above it name other bots.
@@ -22258,6 +22264,17 @@ while IFS= read -r line; do
       upd '"sessionUpdate":"tool_call_update","toolCallId":"c2","status":"completed","content":[{"type":"content","content":{"type":"text","text":"KIWI is the word the subagent found for you"}}]'
       say "The subagent is done."
       answer "$id" '{"stopReason":"end_turn"}' ;;
+    *agyone*)
+      agy tool_call a1 in_progress; agy tool_call_update a1 completed
+      agy tool_call a2 in_progress; agy tool_call_update a2 failed
+      i=0; while [ ! -e '{GATE}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done
+      say "ALPHA"
+      answer "$id" '{"stopReason":"end_turn"}' ;;
+    *agyhold*) agy tool_call a3 in_progress; agy tool_call_update a3 completed; say "waiting"; pending=$id ;;
+    *killkid*)
+      upd '"sessionUpdate":"tool_call","toolCallId":"c4","title":"spawn_subagent","rawInput":{"description":"Long kid","prompt":"Take a while."},"_meta":{"x.ai/tool":{"name":"spawn_subagent"}}'
+      note '"sessionUpdate":"subagent_spawned","subagent_id":"kid-4","child_session_id":"kid-4","description":"Long kid"'
+      kid=kid-4; say "working on it"; pending=$id ;;
     *stray*) say "answer $n from $$"; answer "$id" '{"stopReason":"end_turn"}'; ( sleep 0.5; say "a stray word" ) & ;;
     *slow*) say "slow start"; sleep 1; say " answer $n from $$"; answer "$id" '{"stopReason":"end_turn"}' ;;
     *bgkid*)
@@ -22285,7 +22302,8 @@ done
         .replace("{STDIN}", &stdin.display().to_string())
         .replace("{FAILS}", &home.join("load-fails").display().to_string())
         .replace("{SLOW}", &home.join("slow-start").display().to_string())
-        .replace("{WATCH}", &watch_until_ended());
+        .replace("{WATCH}", &watch_until_ended())
+        .replace("{GATE}", &home.join("agy-release").display().to_string());
         let bin = write_fake_cli(&home, cli, &script);
         let mut cmd = vec![bin.display().to_string()];
         cmd.extend(args.iter().map(|a| a.to_string()));
@@ -22325,6 +22343,71 @@ done
             .and_then(|t| t.as_str())
             .unwrap_or_default()
             .to_string()
+    }
+
+    /// How the subagent `call` stands on its row in `bot`'s chat.
+    fn sub_state(bot: &str, call: &str) -> Option<crate::protocol::SubState> {
+        crate::transcript::messages(bot)
+            .iter()
+            .filter_map(|m| m.sub.as_ref())
+            .find(|s| s.id == call)
+            .map(|s| s.state)
+    }
+
+    /// agy says a subagent started, never that it ended: it holds the turn
+    /// open until all have, so they run until the turn's end, or its stop.
+    #[test]
+    fn agy_subagents_run_until_its_turn_ends() {
+        use crate::protocol::SubState;
+        paths::testing::with_home("acp-agy-subs", || {
+            let bot = test_id("agysubs");
+            fake_acp(&bot, "agy", &[]);
+            wait_idle(&bot);
+            send_agent(&bot, "agyone").unwrap();
+            eventually(Duration::from_secs(5), "the failed one never ended", || {
+                sub_state(&bot, "a2") == Some(SubState::Failed)
+            });
+            assert_eq!(sub_state(&bot, "a1"), Some(SubState::Running));
+            let listed = crate::transcript::subagents_of(&bot);
+            let first = listed.iter().find(|s| s.id == "a1").unwrap();
+            assert_eq!((first.kind.as_str(), first.what.as_str()), ("research", "Reader"));
+            fs::write(paths::home_dir().join("agy-release"), "").unwrap();
+            wait_idle(&bot);
+            assert_eq!(sub_state(&bot, "a1"), Some(SubState::Done));
+            assert_eq!(sub_state(&bot, "a2"), Some(SubState::Failed));
+
+            send_agent(&bot, "agyhold").unwrap();
+            eventually(Duration::from_secs(5), "no third subagent", || {
+                told(&bot, "waiting")
+            });
+            assert_eq!(sub_state(&bot, "a3"), Some(SubState::Running));
+            send_user_line(&bot, "go on", "go on", true, false, None).unwrap();
+            eventually(Duration::from_secs(5), "the stopped one still runs", || {
+                sub_state(&bot, "a3") == Some(SubState::Stopped)
+            });
+            wait_idle(&bot);
+        });
+    }
+
+    /// The words of a turn cut into are dropped, but not how grok's subagents
+    /// ended when it cancelled them.
+    #[test]
+    fn a_cut_turn_still_ends_the_subagents_grok_cancelled() {
+        use crate::protocol::SubState;
+        paths::testing::with_home("acp-kill-kid", || {
+            let bot = test_id("killkid");
+            fake_acp(&bot, "grok", &["--always-approve"]);
+            wait_idle(&bot);
+            send_agent(&bot, "killkid").unwrap();
+            eventually(Duration::from_secs(5), "no subagent", || {
+                sub_state(&bot, "c4") == Some(SubState::Running)
+            });
+            send_user_line(&bot, "go on", "go on", true, false, None).unwrap();
+            eventually(Duration::from_secs(5), "the cancelled one still runs", || {
+                sub_state(&bot, "c4") == Some(SubState::Stopped)
+            });
+            wait_idle(&bot);
+        });
     }
 
     /// grok stays up between turns as an ACP server: the process that

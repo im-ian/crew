@@ -3088,6 +3088,9 @@ fn apply_grok_stdout(session: &HeadlessSession, state: &mut ParseState, line: &s
         for note in grok_subagent_notes(&v, state) {
             push_subagent_note(&session.id, &note);
         }
+        for note in agy_subagent_notes(&v, state) {
+            push_subagent_note(&session.id, &note);
+        }
         remember_grok_tool_owner(&v, state);
     }
     let chunk = ingest_line(CliKind::Grok, line, state);
@@ -3195,6 +3198,8 @@ struct ParseState {
     /// Utterances already placed in a side chat. A later copy on the parent
     /// stream is the same report and stays out of the parent's reply.
     grok_child_lines: HashSet<String>,
+    /// agy's `invoke_subagent` calls of this turn that have not failed.
+    agy_subagents: Vec<String>,
     /// Tests point this at a temp dir. Empty uses `~/.grok/sessions`.
     grok_sessions_root: PathBuf,
     /// Canonical directory of this grok process. A spawn with no `cwd` stores
@@ -4095,7 +4100,7 @@ fn finish_grok_child(state: &mut ParseState, event: &Value, notes: &mut Vec<Suba
                 notes.push(note);
             }
             settle_child_call(state, &unbound[0]);
-            notes.push(grok_end_note(state, &unbound[0]));
+            notes.push(grok_end_note(state, &unbound[0], grok_end(event)));
         }
         return;
     };
@@ -4122,14 +4127,22 @@ fn finish_grok_child(state: &mut ParseState, event: &Value, notes: &mut Vec<Suba
         notes.push(note);
     }
     settle_child_call(state, &call);
-    notes.push(grok_end_note(state, &call));
+    notes.push(grok_end_note(state, &call, grok_end(event)));
+}
+
+/// How `subagent_finished` says the child ended. One with no status finished.
+fn grok_end(event: &Value) -> crate::protocol::SubState {
+    let status = event.get("status").and_then(Value::as_str).unwrap_or("");
+    subagent_end(status).unwrap_or(crate::protocol::SubState::Done)
 }
 
 /// A grok subagent finished: how it went, for its row and the header's list.
-fn grok_end_note(state: &ParseState, call: &str) -> SubagentNote {
+fn grok_end_note(state: &ParseState, call: &str, end: crate::protocol::SubState) -> SubagentNote {
+    // Failed or stopped, what it had said is not what it handed back.
     let report = state
         .grok_children
         .get(call)
+        .filter(|_| end == crate::protocol::SubState::Done)
         .map(|child| child.report.clone())
         .filter(|r| !r.trim().is_empty());
     SubagentNote {
@@ -4138,7 +4151,7 @@ fn grok_end_note(state: &ParseState, call: &str) -> SubagentNote {
         text: String::new(),
         track: Some(crate::transcript::SubChange::End {
             id: call.to_string(),
-            state: crate::protocol::SubState::Done,
+            state: end,
             report,
         }),
     }
@@ -4267,6 +4280,7 @@ fn remember_grok_tool_owner(v: &Value, state: &mut ParseState) {
 
 fn hide_grok_tool(card: &crate::tool_card::ToolCard, v: &Value, state: &ParseState) -> bool {
     card.name == "spawn_subagent"
+        || card.name == "invoke_subagent"
         || grok_other_session(v, state)
         || card
             .id
@@ -4405,12 +4419,17 @@ fn grok_subagent_notes(v: &Value, state: &mut ParseState) -> Vec<SubagentNote> {
     if kind == "tool_call_update" {
         if let Some(id) = tool_call_id(event).filter(|id| state.grok_children.contains_key(*id))
         {
+            let id = id.to_string();
             if let Some(child_sid) = tagged_subagent_id(event) {
-                let id = id.to_string();
                 remember_session(state, &id, &child_sid);
                 if let Some(note) = flush_pending(state, &id, &child_sid) {
                     notes.push(note);
                 }
+            }
+            // A spawn that never started sends no `subagent_finished`.
+            let status = event.get("status").and_then(Value::as_str).unwrap_or("");
+            if let Some(end) = subagent_end(status).filter(|_| status != "completed") {
+                notes.push(grok_end_note(state, &id, end));
             }
         }
     }
@@ -4438,6 +4457,87 @@ fn grok_subagent_notes(v: &Value, state: &mut ParseState) -> Vec<SubagentNote> {
         finish_grok_child(state, event, &mut notes);
     }
     notes
+}
+
+/// agy's `invoke_subagent`, as a note exchange like the others. Its
+/// `completed` only says the subagent started, and nothing says when it
+/// ended: agy holds the turn open until all have reported, so the turn's end
+/// is theirs (`end_agy_subagents`).
+fn agy_subagent_notes(v: &Value, state: &mut ParseState) -> Vec<SubagentNote> {
+    let (event, kind) = grok_event(v);
+    let mut notes = Vec::new();
+    if !matches!(kind, "tool_call" | "tool_call_update") || !is_agy_spawn(event) {
+        return notes;
+    }
+    let Some(id) = tool_call_id(event) else {
+        return notes;
+    };
+    let status = event.get("status").and_then(Value::as_str).unwrap_or("");
+    if kind == "tool_call" && !state.agy_subagents.iter().any(|known| known == id) {
+        let arg = |key: &str| {
+            raw_input(event)
+                .and_then(|input| input.get(key))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+        };
+        let kind = Some(arg("TypeName")).filter(|t| !t.is_empty()).unwrap_or("general-purpose");
+        let prompt = arg("Prompt");
+        let what = Some(arg("Role")).filter(|r| !r.is_empty()).unwrap_or(prompt);
+        state.agy_subagents.push(id.to_string());
+        notes.push(SubagentNote {
+            key: id.to_string(),
+            from: format!("to:sub:{id}:{kind}"),
+            text: prompt.to_string(),
+            track: Some(crate::transcript::SubChange::Start {
+                id: id.to_string(),
+                kind: kind.to_string(),
+                what: what.lines().next().unwrap_or("").chars().take(160).collect(),
+            }),
+        });
+    }
+    if let Some(end @ crate::protocol::SubState::Failed) = subagent_end(status) {
+        state.agy_subagents.retain(|known| known != id);
+        notes.push(SubagentNote {
+            key: format!("{id}/end"),
+            from: String::new(),
+            text: String::new(),
+            track: Some(crate::transcript::SubChange::End {
+                id: id.to_string(),
+                state: end,
+                report: None,
+            }),
+        });
+    }
+    notes
+}
+
+fn is_agy_spawn(event: &Value) -> bool {
+    event.get("name").and_then(Value::as_str) == Some("invoke_subagent")
+}
+
+/// agy's turn is over, and its subagents with it.
+fn end_agy_subagents(session: &HeadlessSession, state: &mut ParseState, end: crate::protocol::SubState) {
+    for id in std::mem::take(&mut state.agy_subagents) {
+        crate::transcript::finish_subagent(&session.id, &id, end);
+    }
+}
+
+/// A stopped turn shows nothing, but grok still says how the subagents it
+/// cancelled ended. Only their record takes that.
+fn note_stopped_grok_line(session: &HeadlessSession, state: &mut ParseState, line: &str) {
+    let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
+        return;
+    };
+    let (event, kind) = grok_event(&v);
+    if kind != "subagent_finished" {
+        return;
+    }
+    let mut notes = Vec::new();
+    finish_grok_child(state, event, &mut notes);
+    for track in notes.iter().filter_map(|n| n.track.as_ref()) {
+        crate::transcript::track_subagent(&session.id, track);
+    }
 }
 
 /// Streaming-json tags the event with `type`. ACP puts the same names on
@@ -6335,6 +6435,64 @@ mod tests {
         );
         // A background shell is no subagent.
         assert!(stopped(r#"{"type":"system","subtype":"task_notification","tool_use_id":"sh","status":"failed"}"#).is_empty());
+    }
+
+    #[test]
+    fn grok_says_how_a_subagent_ended() {
+        use crate::protocol::SubState;
+        use crate::transcript::SubChange;
+        let mut st = ParseState::default();
+        let mut take = |line: String| -> Vec<SubChange> {
+            let v: Value = serde_json::from_str(&line).unwrap();
+            grok_subagent_notes(&v, &mut st).into_iter().filter_map(|n| n.track).collect()
+        };
+        let spawn = |id: &str| format!(r#"{{"type":"tool_call","toolCallId":"{id}","toolName":"spawn_subagent","rawInput":{{"prompt":"x"}}}}"#);
+        for (call, status, end) in [("c1", "cancelled", SubState::Stopped), ("c2", "failed", SubState::Failed)] {
+            take(spawn(call));
+            take(format!(r#"{{"type":"subagent_spawned","child_session_id":"kid-{call}"}}"#));
+            let ended = take(format!(
+                r#"{{"type":"subagent_finished","child_session_id":"kid-{call}","status":"{status}","output":"half of it"}}"#
+            ));
+            assert_eq!(ended, [SubChange::End { id: call.into(), state: end, report: None }]);
+        }
+        // One that never started has only its call to say so.
+        take(spawn("c3"));
+        assert_eq!(
+            take(r#"{"type":"tool_call_update","toolCallId":"c3","status":"failed"}"#.into()),
+            [SubChange::End { id: "c3".into(), state: SubState::Failed, report: None }]
+        );
+    }
+
+    #[test]
+    fn agy_records_each_invoke_subagent_call_once() {
+        use crate::protocol::SubState;
+        use crate::transcript::SubChange;
+        let mut st = ParseState::default();
+        let mut take = |line: &str| -> Vec<SubagentNote> {
+            agy_subagent_notes(&serde_json::from_str(line).unwrap(), &mut st)
+        };
+        let call = r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"call_1","name":"invoke_subagent","status":"in_progress","rawInput":{"Prompt":"Read a.txt","Role":"File A Reader","TypeName":"research"}}}}"#;
+        let started = take(call);
+        assert_eq!(started.len(), 1);
+        assert_eq!((started[0].from.as_str(), started[0].text.as_str()), ("to:sub:call_1:research", "Read a.txt"));
+        assert_eq!(
+            started[0].track,
+            Some(SubChange::Start { id: "call_1".into(), kind: "research".into(), what: "File A Reader".into() })
+        );
+        assert!(take(call).is_empty());
+        // `completed` is the start going through, not the end.
+        assert!(take(&call.replace("\"tool_call\"", "\"tool_call_update\"").replace("in_progress", "completed")).is_empty());
+        let failed = take(&call.replace("\"tool_call\"", "\"tool_call_update\"").replace("in_progress", "failed"));
+        assert_eq!(
+            failed[0].track,
+            Some(SubChange::End { id: "call_1".into(), state: SubState::Failed, report: None })
+        );
+        assert!(st.agy_subagents.is_empty());
+        // Its card is the note, not a tool row.
+        let v: Value = serde_json::from_str(call).unwrap();
+        for card in crate::tool_card::from_events(&v) {
+            assert!(hide_grok_tool(&card, &v, &st), "{card:?}");
+        }
     }
 
     #[test]
