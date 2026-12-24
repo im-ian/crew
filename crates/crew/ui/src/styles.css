@@ -3929,8 +3929,12 @@ button.sys-note:focus-visible {
   color: #fff;
   background: #3b82f6;
 }
-[data-bare] .reply-quote-regions {
+/* Then how many boxes says more than the file's name does. */
+[data-bare] .reply-quote-text:has(+ .reply-quote-regions) {
   display: none;
+}
+[data-bare] > .reply-quote:has(> .reply-quote-regions) {
+  flex: none;
 }
 .reply-quotes {
   position: relative;
@@ -8120,12 +8124,42 @@ html[data-theme="light"] .file-src span {
   height: 22px;
   border-radius: 5px;
 }
+/* Boxes are drawn on this picture: said in the words its sent quote uses. */
+.attach-regions {
+  position: absolute;
+  left: 4px;
+  bottom: 4px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #3b82f6;
+  color: #fff;
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.chip-row .attach-chip.is-photo .attach-photo-frame:has(.attach-regions) {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: auto;
+  background: none;
+}
+.chip-row .attach-photo-frame > .attach-regions {
+  position: static;
+  flex: none;
+}
 .chip-row .attach-chip.is-photo :is(img, video) {
   display: block;
   width: 100%;
   height: 100%;
   object-fit: cover;
   pointer-events: none;
+}
+.chip-row .attach-chip.is-photo .attach-photo-frame > img:has(+ .attach-regions) {
+  flex: none;
+  width: 30px;
+  border-radius: 5px;
 }
 .chip-row .attach-chip.is-photo .attach-play {
   width: 14px;

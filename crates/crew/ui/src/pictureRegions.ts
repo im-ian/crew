@@ -1,3 +1,5 @@
+import { api } from "./api";
+
 /** A rectangle on a picture, in the picture's own pixels. */
 export type PictureRegion = { x: number; y: number; w: number; h: number };
 
@@ -59,6 +61,15 @@ export function regionBox(a: ImagePoint, b: ImagePoint): PictureRegion | null {
   return box;
 }
 
+/** Boxes drawn on a picture, and what it takes to save a copy with them on. */
+export type PictureMarks = {
+  /** The address the picture was read from. */
+  src: string;
+  width: number;
+  height: number;
+  regions: PictureRegion[];
+};
+
 /** What the bot reads after the picture quote: size, each box, and the marked copy. */
 export function regionNote(width: number, height: number, regions: PictureRegion[], marked: string): string {
   const lines = [`image ${Math.round(width)}x${Math.round(height)}`];
@@ -67,6 +78,14 @@ export function regionNote(width: number, height: number, regions: PictureRegion
   });
   lines.push(`marked: ${marked.trim()}`);
   return lines.join("\n");
+}
+
+/** Saves the copy with the boxes on, and gives the lines that go with it. */
+export async function saveMarks(marks: PictureMarks): Promise<string> {
+  const { src, width, height, regions } = marks;
+  const path = await api.saveUpload("regions.png", await markedPng(src, regions, width, height));
+  if (!path) throw new Error("save");
+  return regionNote(width, height, regions, path);
 }
 
 /** What regionNote wrote, read back: the picture's size, how many boxes, and the marked copy. */
@@ -129,16 +148,27 @@ export function paintRegions(ctx: CanvasRenderingContext2D, regions: PictureRegi
   }
 }
 
-/** The picture with the numbered boxes drawn on it, as a PNG data URL. */
+/** iOS draws nothing on a canvas with more pixels than this. */
+const CANVAS_MAX = 16_777_216;
+
+/**
+ * The picture with the numbered boxes drawn on it, as a PNG data URL. Only
+ * this copy of a very large photo is smaller: the note's numbers stay in the
+ * picture's own pixels.
+ */
 export function markedDataUrl(img: CanvasImageSource, regions: PictureRegion[], width: number, height: number): string {
   if (width <= 0 || height <= 0) throw new Error("empty");
+  const shrink = Math.min(1, Math.sqrt(CANVAS_MAX / (width * height)));
+  const w = Math.floor(width * shrink);
+  const h = Math.floor(height * shrink);
   const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
+  canvas.width = w;
+  canvas.height = h;
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("no canvas");
-  ctx.drawImage(img, 0, 0, width, height);
-  paintRegions(ctx, regions, width, height);
+  ctx.drawImage(img, 0, 0, w, h);
+  const boxes = regions.map((r) => ({ x: r.x * shrink, y: r.y * shrink, w: r.w * shrink, h: r.h * shrink }));
+  paintRegions(ctx, boxes, w, h);
   const url = canvas.toDataURL("image/png");
   if (!url.startsWith("data:image/")) throw new Error("png");
   return url;
@@ -158,10 +188,28 @@ export async function markedPng(
 ): Promise<string> {
   const res = await fetch(src);
   if (!res.ok) throw new Error(String(res.status));
-  const bitmap = await createImageBitmap(await res.blob());
+  const blob = await res.blob();
+  const bitmap = await createImageBitmap(blob).catch(() => null);
+  if (!bitmap) return markedFromImage(blob, regions, width, height);
   try {
     return markedDataUrl(bitmap, regions, width, height);
   } finally {
     bitmap.close();
+  }
+}
+
+/** The same for a picture no bitmap is made of: an SVG only opens as an image. */
+async function markedFromImage(blob: Blob, regions: PictureRegion[], width: number, height: number): Promise<string> {
+  const src = URL.createObjectURL(blob);
+  try {
+    const img = new Image();
+    await new Promise<void>((ok, no) => {
+      img.onload = () => ok();
+      img.onerror = () => no(new Error("decode"));
+      img.src = src;
+    });
+    return markedDataUrl(img, regions, width, height);
+  } finally {
+    URL.revokeObjectURL(src);
   }
 }

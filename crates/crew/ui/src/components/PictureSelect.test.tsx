@@ -165,7 +165,7 @@ describe("regions on a picture", () => {
   it("numbers each drag, and renumbers when a number is removed", async () => {
     mount(<MediaPreview shots={[shot()]} start={0} onClose={() => {}} />);
     await loadPicture();
-    const select = document.querySelector<HTMLButtonElement>("[aria-label='선택']");
+    const select = document.querySelector<HTMLButtonElement>("[aria-label='영역 선택']");
     expect(select?.getAttribute("aria-pressed")).toBe("false");
     act(() => select?.click());
     expect(select?.getAttribute("aria-pressed")).toBe("true");
@@ -208,7 +208,7 @@ describe("regions on a picture", () => {
     }
     mount(<Chat />);
     await loadPicture();
-    act(() => document.querySelector<HTMLButtonElement>("[aria-label='선택']")?.click());
+    act(() => document.querySelector<HTMLButtonElement>("[aria-label='영역 선택']")?.click());
     drag([10, 10], [110, 60]);
     const box = document.querySelector<HTMLElement>(".composer-input")!;
     act(() => {
@@ -275,7 +275,7 @@ describe("regions on a picture", () => {
     }
     mount(<Chat />);
     await loadPicture();
-    act(() => document.querySelector<HTMLButtonElement>("[aria-label='선택']")?.click());
+    act(() => document.querySelector<HTMLButtonElement>("[aria-label='영역 선택']")?.click());
     drag([10, 10], [110, 60]);
     const box = document.querySelector<HTMLElement>(".composer-input")!;
     act(() => {
@@ -303,7 +303,7 @@ describe("regions on a picture", () => {
       </>,
     );
     await loadPicture();
-    act(() => document.querySelector<HTMLButtonElement>("[aria-label='선택']")?.click());
+    act(() => document.querySelector<HTMLButtonElement>("[aria-label='영역 선택']")?.click());
     drag([10, 10], [110, 60]);
     const box = document.querySelector<HTMLElement>(".composer-input")!;
     act(() => {
@@ -326,7 +326,7 @@ describe("whose picture it is", () => {
     expect(preview.classList.contains("has-composer")).toBe(false);
     expect(preview.classList.contains("no-reply")).toBe(true);
     expect(preview.style.getPropertyValue("--preview-composer")).toBe("");
-    expect(document.querySelector("[aria-label='선택']")).toBeNull();
+    expect(document.querySelector("[aria-label='영역 선택']")).toBeNull();
     expect(previewSubject()).toBeNull();
   });
 
@@ -336,7 +336,7 @@ describe("whose picture it is", () => {
     expect(preview.classList.contains("has-composer")).toBe(true);
     expect(preview.classList.contains("no-reply")).toBe(false);
     expect(preview.style.getPropertyValue("--preview-composer")).toBe("100px");
-    expect(document.querySelector("[aria-label='선택']")).not.toBeNull();
+    expect(document.querySelector("[aria-label='영역 선택']")).not.toBeNull();
     expect(previewSubject()?.ref).toBe(PATH);
   });
 });
