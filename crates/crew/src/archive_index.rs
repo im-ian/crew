@@ -12,7 +12,7 @@
 //! to apply the same rule itself to every row of every chat it opened.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -585,6 +585,28 @@ struct Bot {
 }
 
 impl Bot {
+    fn of(stored: Stored) -> Bot {
+        let mut bot = Bot { built: stored.built, ..Bot::default() };
+        for item in stored.items {
+            bot.add(item);
+        }
+        bot
+    }
+
+    /// Its items lose what `finder` finds. Whether any had it.
+    fn mask(&mut self, finder: &mut crate::secrets::Finder) -> bool {
+        let masked: Vec<Option<Item>> = self.items.iter().map(|item| finder.masked(item)).collect();
+        if masked.iter().all(Option::is_none) {
+            return false;
+        }
+        let items = std::mem::take(&mut self.items);
+        self.at.clear();
+        for (item, masked) in items.into_iter().zip(masked) {
+            self.add(masked.unwrap_or(item));
+        }
+        true
+    }
+
     /// Adds `item`, or when its address is here already, keeps the earlier
     /// time. True when something changed.
     fn add(&mut self, item: Item) -> bool {
@@ -608,8 +630,8 @@ impl Bot {
 
 /// 2 keeps a Windows drive or UNC path. 1 left those out, so it is read again.
 /// 3 reads past a target that broke the reading of 2, which left out the rows
-/// saved with it.
-const INDEX_VERSION: u32 = 3;
+/// saved with it. 4 holds rows as the chat's file does.
+const INDEX_VERSION: u32 = 4;
 
 #[derive(Serialize, Deserialize)]
 struct Stored {
@@ -644,23 +666,19 @@ fn path_of(agent: &str) -> PathBuf {
 fn read_file(agent: &str) -> Bot {
     let stored: Option<Stored> =
         std::fs::read_to_string(path_of(agent)).ok().and_then(|raw| serde_json::from_str(&raw).ok());
-    let mut bot = Bot::default();
-    if let Some(stored) = stored.filter(|s| s.v == INDEX_VERSION) {
-        bot.built = stored.built;
-        for item in stored.items {
-            bot.add(item);
-        }
-    }
-    bot
+    stored.filter(|s| s.v == INDEX_VERSION).map(Bot::of).unwrap_or_default()
 }
 
 fn write_file(agent: &str, bot: &Bot) -> std::io::Result<()> {
-    let path = path_of(agent);
+    write_to(&path_of(agent), bot)
+}
+
+fn write_to(path: &Path, bot: &Bot) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let raw = serde_json::to_vec(&Stored { v: INDEX_VERSION, built: bot.built, items: bot.items.clone() })?;
-    paths::write_atomic(&path, &raw)
+    paths::write_atomic(path, &raw)
 }
 
 fn bot_in<'a>(map: &'a mut HashMap<String, Bot>, agent: &str) -> &'a mut Bot {
@@ -702,13 +720,15 @@ fn changed(map: &mut HashMap<String, Bot>, agent: &str) {
     registry().wake.notify_one();
 }
 
-/// What a row of `agent`'s chat brings up. A row that breaks the reading is
-/// left out alone: the sheets of its bot and group, and the thread that saves
-/// every chat, read through here.
-fn read_row(agent: &str, m: &ChatMessage) -> Vec<Item> {
+/// What a row of `agent`'s chat brings up, read as the chat's file has it. A
+/// row that breaks the reading is left out alone: the sheets of its bot and
+/// group, and the thread that saves every chat, read through here.
+fn read_row(agent: &str, m: &ChatMessage, finder: &mut crate::secrets::Finder) -> Vec<Item> {
     if !worth_reading(m) {
         return Vec::new();
     }
+    let masked = finder.masked(m);
+    let m = masked.as_ref().unwrap_or(m);
     let mut found = std::panic::catch_unwind(|| found_in(m)).unwrap_or_else(|_| {
         eprintln!("crew: the archive of {agent} leaves out row {}: reading it broke", m.id);
         Vec::new()
@@ -721,9 +741,11 @@ fn read_row(agent: &str, m: &ChatMessage) -> Vec<Item> {
 
 /// Rows of `agent`'s chat that were saved: what they bring up joins the index.
 pub fn note(agent: &str, rows: &[ChatMessage]) {
+    let masks = crate::secrets::masks();
+    let mut finder = masks.finder();
     let found: Vec<Item> = rows
         .iter()
-        .flat_map(|m| read_row(agent, m))
+        .flat_map(|m| read_row(agent, m, &mut finder))
         .collect();
     if found.is_empty() {
         return;
@@ -746,8 +768,10 @@ pub fn ensure_built(agent: &str) {
     if bot_in(&mut lock(), agent).built {
         return;
     }
+    let masks = crate::secrets::masks();
+    let mut finder = masks.finder();
     let found = crate::transcript::scan_final_rows(agent, |m| {
-        let items = read_row(agent, m);
+        let items = read_row(agent, m, &mut finder);
         (!items.is_empty()).then_some(items)
     });
     let mut map = lock();
@@ -793,6 +817,63 @@ pub fn forget(agent: &str) {
     let mut map = lock();
     map.remove(agent);
     let _ = std::fs::remove_file(path_of(agent));
+}
+
+/// The indexes lose the values of `gone`, and are saved again: one said before
+/// its value was known has it. Those not in memory first: one read in after
+/// its file was gone over has lost them, and one already in is masked below.
+pub fn scrub(gone: &crate::secrets::Masks) {
+    let mut finder = gone.finder();
+    for path in index_files() {
+        // One file at a time: the chat writer notes its rows under this lock.
+        let map = lock();
+        if map.keys().any(|agent| path_of(agent) == path) {
+            continue;
+        }
+        let Some(raw) = std::fs::read_to_string(&path).ok().filter(|raw| finder.in_json(raw)) else { continue };
+        // Its items are masked and not the file dropped: read again from the
+        // chat, it would lose what is pinned.
+        let saved = serde_json::from_str::<Stored>(&raw).ok().is_some_and(|stored| {
+            let mut bot = Bot::of(stored);
+            bot.mask(&mut finder);
+            write_to(&path, &bot).is_ok()
+        });
+        if !saved {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    let mut map = lock();
+    let mut hit = Vec::new();
+    for (agent, bot) in map.iter_mut() {
+        if bot.mask(&mut finder) {
+            hit.push(agent.clone());
+        }
+    }
+    for agent in hit {
+        changed(&mut map, &agent);
+    }
+}
+
+fn index_files() -> Vec<PathBuf> {
+    let Ok(dir) = std::fs::read_dir(paths::home_dir().join("archive-index")) else { return Vec::new() };
+    dir.flatten().map(|file| file.path()).filter(|path| path.extension().is_some_and(|e| e == "json")).collect()
+}
+
+/// Index files an older Crew wrote go, whoever's sheet is opened or not: the
+/// chat is read again when its sheet is.
+pub fn drop_old_files() {
+    #[derive(Deserialize)]
+    struct Head {
+        v: u32,
+    }
+    for path in index_files() {
+        // No index is written meanwhile, so what is read is what goes.
+        let _map = lock();
+        let v = std::fs::read(&path).ok().and_then(|raw| serde_json::from_slice::<Head>(&raw).ok()).map(|head| head.v);
+        if v != Some(INDEX_VERSION) {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
 }
 
 /// Saves what has not been saved yet. For the daemon on its way down.
@@ -1531,6 +1612,23 @@ mod tests {
                 assert_eq!(keys_of(agent).len(), 2);
                 crate::transcript::drop_agent(agent);
             }
+        });
+    }
+
+    /// The files an older Crew wrote go at the start, opened or not; one of
+    /// this version stays.
+    #[test]
+    fn index_files_of_an_older_crew_go() {
+        with_home("archive-index-old", || {
+            let write = |agent: &str, raw: &str| {
+                std::fs::create_dir_all(path_of(agent).parent().unwrap()).unwrap();
+                std::fs::write(path_of(agent), raw).unwrap();
+            };
+            write("bot-old", r#"{"v":3,"built":true,"items":[]}"#);
+            write("bot-torn", r#"{"v":"#);
+            write("bot-new", &format!(r#"{{"v":{INDEX_VERSION},"built":true,"items":[]}}"#));
+            drop_old_files();
+            assert_eq!(["bot-old", "bot-torn", "bot-new"].map(|a| path_of(a).exists()), [false, false, true]);
         });
     }
 

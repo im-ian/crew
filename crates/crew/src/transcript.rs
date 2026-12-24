@@ -874,6 +874,7 @@ pub fn ensure_loaded(key: &str) {
 /// What still waits on the original stays with it: a queued line is not the
 /// copy's to send, and an open card or approval is not the copy's to answer.
 pub fn copy_chat(src: &str, dst: &str) {
+    let masks = crate::secrets::masks();
     let rows = store::with_rows_at(src, |rows| {
         rows.picked(|m| {
             !m.queued
@@ -885,6 +886,9 @@ pub fn copy_chat(src: &str, dst: &str) {
     if rows.is_empty() {
         return;
     }
+    // Out of every chat for a moment, where `scrub` does not find them.
+    let mut finder = masks.finder();
+    let rows: Vec<ChatMessage> = rows.into_iter().map(|m| finder.masked(&m).unwrap_or(m)).collect();
     // A bot that has not written yet may have no chat open. One whose file
     // could not be read gets no copy (`store::with_loaded` says so).
     store::with_loaded(dst, |chat| {
@@ -1812,9 +1816,8 @@ pub fn recap_since(agent: &str, since_ms: i64, skip: &[String]) -> Option<String
 /// recap can reach (`RecapTail`). It used to copy the whole chat, once or
 /// twice, on every prompt-mode turn.
 ///
-/// The live secrets are copied first (`secrets::masks`): a save of them holds
-/// their lock while it reads the Keychain, and taking it under the chats lock
-/// would hold up every chat while a Keychain dialog is open.
+/// The values to mask are copied first (`secrets::masks`), and gone by to the
+/// end, whatever comes and goes meanwhile.
 fn recap_rows(agent: &str, keep: impl Fn(&ChatMessage) -> bool, prior: bool) -> Option<String> {
     let masks = crate::secrets::masks();
     store::with_rows_at(agent, |rows| match rows {
@@ -3707,26 +3710,49 @@ pub fn archive_and_clear(agent: &str, archive_dir: &Path) -> anyhow::Result<()> 
     Ok(())
 }
 
-/// Every chat in memory run through `mask`: a message it changes is put
-/// back as masked. For values that stop being looked for (a one-off secret
-/// gone with its turn), so the chat never holds them when it is written.
-pub fn scrub(mask: &dyn Fn(&mut serde_json::Value)) {
-    // A chat not in memory, parked ones too, has no turn, and its file was
-    // written with live secrets masked already. What this changes is saved
-    // with the next change, or by `park` before the chat leaves memory.
-    store::for_each_loaded(|_, chat| {
-        chat.messages.each_mut(|m| {
-            let Ok(mut v) = serde_json::to_value(&*m) else { return false };
-            let before = v.clone();
-            mask(&mut v);
-            if v == before {
-                return false;
+/// The chats in memory lose the values of `gone`, which are not masked for
+/// long any more: a row that holds one is masked in place, and its chat saved
+/// again. One chat at a time, so none waits on the others. False when a reply
+/// still being written holds one: where it is taken up from counts in its
+/// text, so it is left for later.
+pub fn scrub(gone: &crate::secrets::Masks) -> bool {
+    let mut finder = gone.finder();
+    let mut all = true;
+    // A chat not in memory, parked ones too, was written with its values
+    // masked already.
+    for key in store::loaded_keys() {
+        store::with_resident(&key, |chat| {
+            let writing = chat.pending_idx;
+            let (mut at, mut changed) = (0, false);
+            chat.messages.each_mut(|m| {
+                let here = at;
+                at += 1;
+                let Some(masked) = finder.masked(m) else { return false };
+                if Some(here) == writing {
+                    all = false;
+                    return false;
+                }
+                *m = masked;
+                changed = true;
+                true
+            });
+            if let Some((_, result)) = chat.sealed_result.as_mut() {
+                gone.mask(result);
             }
-            let Ok(masked) = serde_json::from_value::<ChatMessage>(v) else { return false };
-            *m = masked;
-            true
+            if changed {
+                persist(&key, chat);
+            }
         });
-    });
+    }
+    store::mask_parked(gone);
+    all
+}
+
+/// Runs `f` with no save of a chat under way: those that were are out, and the
+/// next waits for it.
+pub fn between_saves(f: impl FnOnce()) {
+    let _held = disk();
+    f();
 }
 
 fn redact_secrets(m: &mut ChatMessage) {
@@ -3743,12 +3769,13 @@ fn redact_secrets(m: &mut ChatMessage) {
 }
 
 /// `m` as a line of its file, its newline last, in `line`, which is cleared
-/// first. Values of live secrets never reach the disk
+/// first. The values in `masks`, taken once for a whole save with `DISK`
+/// held (`secrets::drop_late` holds it too), never reach the disk
 /// (docs/design/secrets.md), and a value typed into a secret field is
 /// cleared. Whether either made the line other than the row
 /// (`Disk::masked`); None when it does not serialize, and the row gets no
 /// line.
-fn line_of(m: &ChatMessage, masking: bool, line: &mut Vec<u8>) -> Option<bool> {
+fn line_of(m: &ChatMessage, masks: &crate::secrets::Masks, line: &mut Vec<u8>) -> Option<bool> {
     line.clear();
     if line.capacity() > LONG_LINE {
         line.shrink_to(READ_BUF);
@@ -3765,9 +3792,9 @@ fn line_of(m: &ChatMessage, masking: bool, line: &mut Vec<u8>) -> Option<bool> {
     } else {
         m
     };
-    let hid = if masking {
+    let hid = if !masks.is_empty() {
         let mut v = serde_json::to_value(m).ok()?;
-        let hid = crate::secrets::redact_json(&mut v);
+        let hid = masks.redact_json(&mut v);
         serde_json::to_writer(&mut *line, &v).ok()?;
         hid
     } else {
@@ -4140,10 +4167,10 @@ fn stored_lines(rows: &[ChatMessage], base: u64) -> Lines {
     let mut out = Vec::new();
     let mut starts = Vec::with_capacity(rows.len());
     let mut masked = false;
-    let masking = crate::secrets::active();
+    let masks = crate::secrets::masks();
     let mut line = Vec::new();
     for m in rows {
-        if let Some(hid) = line_of(m, masking, &mut line) {
+        if let Some(hid) = line_of(m, &masks, &mut line) {
             masked |= hid;
             starts.push(base + out.len() as u64);
             out.extend_from_slice(&line);
@@ -4175,8 +4202,8 @@ fn write_rows(path: &Path, rows: &[ChatMessage]) -> Option<Written> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
-    let masking = crate::secrets::active();
-    let Ok(written) = fs::File::create(&tmp).and_then(|file| put_rows(file, rows, masking)) else {
+    let masks = crate::secrets::masks();
+    let Ok(written) = fs::File::create(&tmp).and_then(|file| put_rows(file, rows, &masks)) else {
         let _ = fs::remove_file(&tmp);
         return None;
     };
@@ -4202,14 +4229,14 @@ const WRITE_BUF: usize = 64 * 1024;
 /// `rows` as a file's lines (`line_of`), the same bytes `stored_lines` makes,
 /// written to `file` a line at a time: a 12 MB chat is never one 12 MB
 /// string, only a line and the writer's buffer.
-fn put_rows(file: fs::File, rows: &[ChatMessage], masking: bool) -> std::io::Result<Written> {
+fn put_rows(file: fs::File, rows: &[ChatMessage], masks: &crate::secrets::Masks) -> std::io::Result<Written> {
     use std::io::Write;
     let mut out = std::io::BufWriter::with_capacity(WRITE_BUF, file);
     let mut starts = Vec::with_capacity(rows.len());
     let (mut end, mut masked) = (0u64, false);
     let mut line = Vec::new();
     for m in rows {
-        if let Some(hid) = line_of(m, masking, &mut line) {
+        if let Some(hid) = line_of(m, masks, &mut line) {
             masked |= hid;
             starts.push(end);
             out.write_all(&line)?;
@@ -6691,20 +6718,15 @@ mod tests {
             assert_eq!(slot_of(&key), LOADED);
             drop_agent(&key);
 
-            // A change with no save asked for (`scrub` masks in place): saved by the park.
+            // A change with no save asked for: saved by the park.
             let (key, _) = resting_chat("parkbusy", 3);
-            let mark = format!("가릴 값 {key}");
-            push_notice(&key, "crew", &mark, None);
+            push_notice(&key, "crew", "앞의 말", None);
             flush();
-            scrub(&|v| {
-                if v.get("text").and_then(|t| t.as_str()) == Some(mark.as_str()) {
-                    v["text"] = serde_json::json!("가림");
-                }
-            });
+            store::with_resident(&key, |chat| chat.messages.last_mut().unwrap().text = "바꾼 말".into());
             assert!(!is_dirty(&key));
             park_now(&key);
             let on_disk = read_rows(&paths::transcript_path(&key)).0;
-            assert_eq!(on_disk.last().unwrap().text, "가림");
+            assert_eq!(on_disk.last().unwrap().text, "바꾼 말");
             drop_agent(&key);
         });
     }
@@ -11267,11 +11289,10 @@ Severity must be one of: bug.";
         });
     }
 
-    /// A recap takes the secrets' lock before the chats lock, never under
-    /// it: while a save of the secrets holds it (reading the Keychain, maybe
-    /// behind a dialog), the recap waits and every other chat still reads.
+    /// A save of the secrets holds their lock while it reads the Keychain,
+    /// maybe behind a dialog. No recap, page or save of a chat waits on it.
     #[test]
-    fn a_recap_waiting_on_the_secrets_holds_up_no_other_chat() {
+    fn a_save_of_the_secrets_holds_up_no_chat() {
         crate::paths::testing::with_home("recap-secrets-wait", || {
             let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
             let (a, b) = (format!("recap-wait-a-{n}"), format!("recap-wait-b-{n}"));
@@ -11279,27 +11300,352 @@ Severity must be one of: bug.";
                 load_agent(id);
                 push_user(id, "u", "hello");
             }
+            let _live = LiveSecret::new("HELD_UP_TEST", RECAP_SECRET);
             let held = crate::secrets::hold_store();
-            let recapped = {
-                let a = a.clone();
-                std::thread::spawn(move || recap(&a))
-            };
-            // The recap is waiting on the secrets by now.
-            std::thread::sleep(std::time::Duration::from_millis(200));
             let (tx, rx) = std::sync::mpsc::channel();
             {
-                let b = b.clone();
+                let (a, b) = (a.clone(), b.clone());
                 std::thread::spawn(move || {
-                    let _ = tx.send(messages(&b).len());
+                    let quoted = recap(&a);
+                    push_user(&b, "u", RECAP_SECRET);
+                    flush();
+                    let _ = tx.send((quoted, messages(&b).len(), fs::read_to_string(paths::transcript_path(&b)).unwrap()));
                 });
             }
-            let read = rx.recv_timeout(std::time::Duration::from_secs(2));
+            let did = rx.recv_timeout(std::time::Duration::from_secs(5));
             drop(held);
-            let quoted = recapped.join().unwrap();
-            assert_eq!(read, Ok(1), "another chat waited on the secrets");
+            let (quoted, rows, on_disk) = did.expect("a chat waited on the secrets");
             assert_eq!(quoted.as_deref(), Some("u: hello"));
+            assert_eq!(rows, 2);
+            assert!(!on_disk.contains(RECAP_SECRET));
             drop_agent(&a);
             drop_agent(&b);
+        });
+    }
+
+    fn secret_of(name: &str, value: &str, scope: crate::secrets::Scope, storage: crate::secrets::Storage) -> crate::secrets::NewSecret {
+        crate::secrets::NewSecret {
+            name: name.into(),
+            about: None,
+            scope,
+            storage,
+            keychain: false,
+            domains: Vec::new(),
+            value: zeroize::Zeroizing::new(value.into()),
+            shown: false,
+            account: None,
+            agent: None,
+        }
+    }
+
+    fn keep_secret(name: &str, value: &str) {
+        let new = secret_of(name, value, crate::secrets::Scope::All, crate::secrets::Storage::Saved);
+        crate::secrets::with_store(|s, v| s.put(new, 1, v)).unwrap();
+    }
+
+    fn one_off(name: &str, value: &str, bot: &str) {
+        let new = secret_of(name, value, crate::secrets::Scope::Bot(bot.into()), crate::secrets::Storage::Memory);
+        crate::secrets::with_store(|s, v| s.put(new, 1, v)).unwrap();
+    }
+
+    /// Whether any file of this test's home holds `value`.
+    fn in_a_file(value: &str) -> Vec<PathBuf> {
+        let (mut found, mut dirs) = (Vec::new(), vec![paths::home_dir()]);
+        while let Some(dir) = dirs.pop() {
+            for path in fs::read_dir(dir).unwrap().flatten().map(|e| e.path()) {
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if fs::read(&path).is_ok_and(|b| String::from_utf8_lossy(&b).contains(value)) {
+                    found.push(path);
+                }
+            }
+        }
+        found
+    }
+
+    /// A turn that ends while its chat is being saved: the save goes by the
+    /// values it began with, to its last row.
+    #[test]
+    fn a_turn_that_ends_during_a_save_leaves_no_value_in_the_file() {
+        crate::paths::testing::with_home("mask-save", || {
+            for round in 0..12u64 {
+                let key = unique(&format!("masksave{round}"));
+                for _ in 0..150 {
+                    push_user(&key, "user", &"가 ".repeat(700));
+                }
+                push_user(&key, "user", &format!("값 {RECAP_SECRET}"));
+                cancel_expect(&key);
+                one_off("ONCE", RECAP_SECRET, &key);
+                let saving = std::thread::spawn(flush);
+                std::thread::sleep(Duration::from_micros(300 * round));
+                assert_eq!(crate::secrets::end_turn(&key), ["ONCE"]);
+                crate::secrets::drop_late(crate::secrets::after_late());
+                saving.join().unwrap();
+                // As a crash right here would leave it, and once saved again.
+                assert_eq!(in_a_file(RECAP_SECRET), Vec::<PathBuf>::new(), "round {round}, as saved");
+                flush();
+                assert_eq!(in_a_file(RECAP_SECRET), Vec::<PathBuf>::new(), "round {round}");
+                drop_agent(&key);
+            }
+        });
+    }
+
+    /// A value is masked until the saves that may hold it are out.
+    #[test]
+    fn a_value_is_masked_until_the_saves_under_way_are_out() {
+        crate::paths::testing::with_home("mask-wait", || {
+            let key = unique("maskwait");
+            one_off("ONCE", RECAP_SECRET, &key);
+            crate::secrets::end_turn(&key);
+            let saving = disk();
+            let dropping = std::thread::spawn(|| crate::secrets::drop_late(crate::secrets::after_late()));
+            std::thread::sleep(Duration::from_millis(200));
+            assert_eq!(crate::secrets::redact(RECAP_SECRET), crate::secrets::MASK);
+            drop(saving);
+            dropping.join().unwrap();
+            assert_eq!(crate::secrets::redact(RECAP_SECRET), RECAP_SECRET);
+        });
+    }
+
+    /// A row that comes with the value as it stops being masked loses it too.
+    #[test]
+    fn a_row_that_comes_as_a_value_is_dropped_is_masked() {
+        crate::paths::testing::with_home("mask-drop", || {
+            let key = unique("maskdrop");
+            push_user(&key, "user", "첫 줄");
+            one_off("ONCE", RECAP_SECRET, &key);
+            crate::secrets::end_turn(&key);
+            let saving = disk();
+            let dropping = std::thread::spawn(|| crate::secrets::drop_late(crate::secrets::after_late()));
+            std::thread::sleep(Duration::from_millis(200));
+            push_user(&key, "user", &format!("늦게 온 {RECAP_SECRET}"));
+            cancel_expect(&key);
+            drop(saving);
+            dropping.join().unwrap();
+            assert_eq!(crate::secrets::redact(RECAP_SECRET), RECAP_SECRET, "dropped");
+            // The whole file again.
+            store::with_resident(&key, |chat| {
+                chat.messages[0].text = "바꾼 말".into();
+                persist(&key, chat);
+            });
+            flush();
+            assert_eq!(in_a_file(RECAP_SECRET), Vec::<PathBuf>::new());
+            assert_eq!(in_a_file("늦게 온").len(), 1);
+            drop_agent(&key);
+        });
+    }
+
+    /// The store's lock held by a save of the secrets: a value waits for the
+    /// next round, and the saves of the chats do not wait at all.
+    #[test]
+    fn a_busy_store_leaves_a_value_masked_for_the_next_round() {
+        crate::paths::testing::with_home("mask-busy", || {
+            let key = unique("maskbusy");
+            one_off("ONCE", RECAP_SECRET, &key);
+            crate::secrets::end_turn(&key);
+            let store = crate::secrets::hold_store();
+            std::thread::spawn(|| crate::secrets::drop_late(crate::secrets::after_late())).join().unwrap();
+            assert_eq!(crate::secrets::redact(RECAP_SECRET), crate::secrets::MASK);
+            drop(store);
+            crate::secrets::drop_late(crate::secrets::after_late());
+            assert_eq!(crate::secrets::redact(RECAP_SECRET), RECAP_SECRET);
+        });
+    }
+
+    /// Deleted, written over, or gone with its bot: what the chat said before
+    /// is masked in memory by then, so a later save of the whole file is too.
+    #[test]
+    fn a_value_that_went_does_not_come_back_with_a_whole_save() {
+        use crate::secrets::{with_store, Scope, Storage};
+        crate::paths::testing::with_home("mask-gone", || {
+            let bot = unique("maskgone");
+            type Goes = Box<dyn Fn(&str)>;
+            let ways: Vec<(&str, Goes)> = vec![
+                ("deleted", Box::new(|_| assert!(with_store(|s, v| s.forget(&Scope::All, "KEPT", v)).unwrap()))),
+                ("written over", Box::new(|_| keep_secret("KEPT", "zq-another-value-0044"))),
+                ("taken out by a change that then failed", Box::new(|_| {
+                    let failed = with_store(|s, v| {
+                        s.forget(&Scope::All, "KEPT", v)?;
+                        anyhow::bail!("no") as anyhow::Result<()>
+                    });
+                    assert!(failed.is_err());
+                })),
+                ("gone with its bot", Box::new(|bot| {
+                    let _ = with_store(|s, v| {
+                        s.forget(&Scope::All, "KEPT", v)?;
+                        s.put(secret_of("OWN", RECAP_SECRET, Scope::Bot(bot.into()), Storage::Saved), 1, v)?;
+                        Ok(())
+                    });
+                    with_store(|s, v| {
+                        s.forget_bot(bot, v);
+                        Ok(())
+                    })
+                    .unwrap();
+                })),
+            ];
+            for (how, go) in ways {
+                let key = unique("maskgone");
+                let first = push_user(&key, "user", "첫 줄").id;
+                push_user(&key, "user", &format!("값 {RECAP_SECRET} 과 \"{RECAP_SECRET}\""));
+                cancel_expect(&key);
+                keep_secret("KEPT", RECAP_SECRET);
+                flush();
+                assert_eq!(in_a_file(RECAP_SECRET), Vec::<PathBuf>::new(), "{how}, before");
+                go(&bot);
+                assert_eq!(in_a_file(RECAP_SECRET), Vec::<PathBuf>::new(), "{how}, right after");
+                crate::secrets::drop_late(crate::secrets::after_late());
+                assert_eq!(crate::secrets::redact(RECAP_SECRET), RECAP_SECRET, "{how}");
+                set_text(&key, &first, "고친 첫 줄");
+                flush();
+                assert_eq!(in_a_file(RECAP_SECRET), Vec::<PathBuf>::new(), "{how}, saved whole");
+                assert_eq!(messages(&key)[1].text, "값 ••• 과 \"•••\"");
+                drop_agent(&key);
+            }
+        });
+    }
+
+    /// What was said before the value was known is in the file as it was
+    /// said. The value going takes it out of there too.
+    #[test]
+    fn a_value_said_before_it_was_known_leaves_the_file_when_it_goes() {
+        crate::paths::testing::with_home("mask-before", || {
+            let key = unique("maskbefore");
+            push_user(&key, "user", RECAP_SECRET);
+            cancel_expect(&key);
+            flush();
+            one_off("ONCE", RECAP_SECRET, &key);
+            crate::secrets::end_turn(&key);
+            flush();
+            assert_eq!(in_a_file(RECAP_SECRET), Vec::<PathBuf>::new());
+            drop_agent(&key);
+        });
+    }
+
+    /// Background work can say a one-off value after its turn. Such a row is
+    /// masked as it is written, and in memory by the time the value is not
+    /// looked for any more. Kept meanwhile, the value is not for use.
+    #[test]
+    fn a_row_that_comes_after_its_turn_is_masked_too() {
+        crate::paths::testing::with_home("mask-late", || {
+            let key = unique("masklate");
+            let first = push_user(&key, "user", "첫 줄").id;
+            one_off("ONCE", RECAP_SECRET, &key);
+            crate::secrets::end_turn(&key);
+            assert!(crate::secrets::read_store(|s| s.visible(&key, None)).is_empty());
+            push_user(&key, "user", &format!("늦은 줄 {RECAP_SECRET}"));
+            cancel_expect(&key);
+            flush();
+            assert_eq!(in_a_file(RECAP_SECRET), Vec::<PathBuf>::new());
+            // Not due yet.
+            crate::secrets::drop_late(Instant::now());
+            assert_eq!(crate::secrets::redact(RECAP_SECRET), crate::secrets::MASK);
+            crate::secrets::drop_late(crate::secrets::after_late());
+            assert_eq!(crate::secrets::redact(RECAP_SECRET), RECAP_SECRET);
+            set_text(&key, &first, "고친 첫 줄");
+            flush();
+            assert_eq!(in_a_file(RECAP_SECRET), Vec::<PathBuf>::new());
+            drop_agent(&key);
+        });
+    }
+
+    /// A reply being written keeps its text as it is, since where it goes on
+    /// is counted in it: its value is masked until the reply is done.
+    #[test]
+    fn a_value_in_a_reply_being_written_is_masked_until_it_is_done() {
+        crate::paths::testing::with_home("mask-writing", || {
+            let key = unique("maskwriting");
+            begin_turn(&key);
+            on_assistant_delta(&key, &format!("값은 {RECAP_SECRET}"));
+            one_off("ONCE", RECAP_SECRET, &key);
+            crate::secrets::end_turn(&key);
+            crate::secrets::drop_late(crate::secrets::after_late());
+            assert_eq!(crate::secrets::redact(RECAP_SECRET), crate::secrets::MASK);
+            on_assistant_delta(&key, " 이에요");
+            end_turn(&key);
+            crate::secrets::drop_late(crate::secrets::after_late());
+            assert_eq!(crate::secrets::redact(RECAP_SECRET), RECAP_SECRET);
+            assert_eq!(messages(&key).last().unwrap().text, "값은 ••• 이에요");
+            flush();
+            assert_eq!(in_a_file(RECAP_SECRET), Vec::<PathBuf>::new());
+            drop_agent(&key);
+        });
+    }
+
+    /// A parked chat and a copy of a chat hold none either.
+    #[test]
+    fn a_parked_chat_and_a_copy_lose_a_value_that_went() {
+        crate::paths::testing::with_home("mask-copy", || {
+            let (src, _) = resting_chat("maskcopy", 2);
+            push_user(&src, "user", &format!("값 {RECAP_SECRET}"));
+            cancel_expect(&src);
+            flush();
+            keep_secret("KEPT", RECAP_SECRET);
+            let copy = unique("maskcopied");
+            copy_chat(&src, &copy);
+            assert_eq!(messages(&copy).last().unwrap().text, "값 •••");
+            store::with_resident(&src, |chat| chat.sealed_result = Some(("x".into(), RECAP_SECRET.into())));
+            park_now(&src);
+            crate::secrets::with_store(|s, v| s.forget(&crate::secrets::Scope::All, "KEPT", v)).unwrap();
+            assert_eq!(slot_of(&src), PARKED);
+            assert_eq!(sealed_result(&src, "x").as_deref(), Some(crate::secrets::MASK));
+            crate::secrets::drop_late(crate::secrets::after_late());
+            flush();
+            assert!(in_a_file(RECAP_SECRET).iter().all(|p| *p == paths::transcript_path(&src)));
+            drop_agent(&src);
+            drop_agent(&copy);
+        });
+    }
+
+    /// The archive is read from rows as the chat's file has them, live value
+    /// or not, and loses one it took in before the value was known.
+    #[test]
+    fn the_archive_index_holds_no_value() {
+        crate::paths::testing::with_home("mask-index", || {
+            let value = "sunflowers";
+            let say = |key: &str, text: &str| {
+                begin_turn(key);
+                on_assistant_delta(key, text);
+                end_turn(key);
+                flush();
+                crate::archive_index::flush();
+            };
+            let key = unique("maskindex");
+            say(&key, "https://github.com/plain/app/pull/1");
+            assert_eq!(in_a_file("plain/app/pull/1").len(), 2, "the chat and its index");
+            // Taken in before it was known.
+            say(&key, &format!("https://github.com/{value}/early/pull/2"));
+            keep_secret("KEPT", value);
+            say(&key, &format!("https://github.com/{value}/late/pull/3 와 `/tmp/{value}/notes.md`"));
+            // Read from the chat, as a sheet opened for the first time does.
+            crate::archive_index::forget(&key);
+            crate::archive_index::ensure_built(&key);
+            crate::archive_index::flush();
+            let index = paths::home_dir().join("archive-index");
+            assert!(in_a_file(value).iter().all(|p| !p.starts_with(&index)), "built");
+
+            let other = unique("maskindex");
+            crate::secrets::with_store(|s, v| s.forget(&crate::secrets::Scope::All, "KEPT", v)).unwrap();
+            crate::secrets::drop_late(crate::secrets::after_late());
+            say(&other, &format!("https://github.com/{value}/early/pull/2"));
+            assert!(in_a_file(value).iter().any(|p| p.starts_with(&index)));
+            keep_secret("KEPT", value);
+            crate::secrets::with_store(|s, v| s.forget(&crate::secrets::Scope::All, "KEPT", v)).unwrap();
+            flush();
+            crate::archive_index::flush();
+            assert_eq!(in_a_file(value), Vec::<PathBuf>::new(), "gone");
+
+            // An index that is a file only, as after a restart.
+            crate::secrets::drop_late(crate::secrets::after_late());
+            say(&other, &format!("https://github.com/{value}/early/pull/4 https://github.com/plain/app/pull/5"));
+            crate::archive_index::forget_memory(&other);
+            keep_secret("KEPT", value);
+            crate::secrets::with_store(|s, v| s.forget(&crate::secrets::Scope::All, "KEPT", v)).unwrap();
+            flush();
+            crate::archive_index::flush();
+            assert_eq!(in_a_file(value), Vec::<PathBuf>::new(), "gone, not in memory");
+            assert!(in_a_file("plain/app/pull/5").iter().any(|p| p.starts_with(&index)), "the rest of it stays");
+            drop_agent(&key);
+            drop_agent(&other);
         });
     }
 
@@ -11552,9 +11898,10 @@ Severity must be one of: bug.";
             let rows = rows_to_save();
             let path = paths::home_dir().join("golden.jsonl");
             let check = |what: &str, masking: bool, want_masked: bool| {
+                let masks = if masking { crate::secrets::masks() } else { Default::default() };
                 let (text, starts, masked) = before::stored_lines(&rows, 0, masking);
                 assert_eq!(masked, want_masked, "{what}");
-                let written = put_rows(fs::File::create(&path).unwrap(), &rows, masking).unwrap();
+                let written = put_rows(fs::File::create(&path).unwrap(), &rows, &masks).unwrap();
                 assert!(fs::read(&path).unwrap() == text.as_bytes(), "{what}: the file");
                 assert_eq!(written.starts, starts, "{what}: where the lines start");
                 assert_eq!(written.end, text.len() as u64, "{what}: the end");
@@ -11566,7 +11913,10 @@ Severity must be one of: bug.";
             };
             // The typed secret is cleared, masking on or off.
             check("no masking", false, true);
-            check("masking, nothing live in the rows", true, true);
+            {
+                let _live = LiveSecret::new("SAVE_STREAM_OTHER", "zq-not-in-a-row-0043");
+                check("masking, nothing live in the rows", true, true);
+            }
             {
                 let _live = LiveSecret::new("SAVE_STREAM_TEST", RECAP_SECRET);
                 check("masking a live secret", true, true);
@@ -11578,7 +11928,7 @@ Severity must be one of: bug.";
             let plain: Vec<ChatMessage> = rows.iter().filter(|m| !holds_secret(m)).cloned().collect();
             let (_, _, masked) = before::stored_lines(&plain, 0, false);
             assert!(!masked);
-            assert!(!put_rows(fs::File::create(&path).unwrap(), &plain, false).unwrap().masked);
+            assert!(!put_rows(fs::File::create(&path).unwrap(), &plain, &Default::default()).unwrap().masked);
 
             // A chat's whole save, end to end, is those bytes.
             let key = unique("savestream");

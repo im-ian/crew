@@ -26,7 +26,7 @@ pub fn record(agent: &str, key: &str, ok: bool, detail: &str) -> anyhow::Result<
     runs.push(RoutineRun {
         ts: now_ms(),
         ok,
-        detail: detail.chars().take(240).collect(),
+        detail: crate::secrets::redact(detail).chars().take(240).collect(),
     });
     runs = cap_runs(runs);
     let path = path(agent, key);

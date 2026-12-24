@@ -818,6 +818,9 @@ fn send(alias: &str, frame: Value) {
         }
     }
     if frame["type"] != "progress" {
+        // It waits on disk, for as long as the router is away.
+        let mut frame = frame;
+        crate::secrets::redact_json(&mut frame);
         st.jobs.outbox.entry(alias.to_string()).or_default().push(frame);
         save_jobs(&st);
     }
@@ -3210,6 +3213,7 @@ mod tests {
 
     #[test]
     fn a_changed_profile_goes_out_once_and_only_while_connected() {
+        let _home = crate::paths::testing::temp_home("remote");
         let alias = "profiletest";
         let cfg = RemoteConfig {
             alias: alias.into(),
@@ -3247,6 +3251,30 @@ mod tests {
         }
         on_profile_changed("profile-rep");
         assert!(sent(&mut rx).is_empty());
+        // What waits for the router waits on disk, with no secret in it.
+        crate::secrets::with_store(|s, v| {
+            let value = zeroize::Zeroizing::new("zq-outbox-value-1".to_string());
+            s.put(
+                crate::secrets::NewSecret {
+                    name: "OUTBOX".into(),
+                    about: None,
+                    scope: crate::secrets::Scope::All,
+                    storage: crate::secrets::Storage::Saved,
+                    keychain: false,
+                    domains: Vec::new(),
+                    value,
+                    shown: false,
+                    account: None,
+                    agent: None,
+                },
+                1,
+                v,
+            )
+        })
+        .unwrap();
+        send(alias, json!({"type": "reply", "text": "값 zq-outbox-value-1"}));
+        assert_eq!(state().lock().unwrap().jobs.outbox.remove(alias).unwrap()[0]["text"], "값 •••");
+        assert!(!fs::read_to_string(jobs_path()).unwrap().contains("zq-outbox-value-1"));
         let mut st = state().lock().unwrap();
         assert!(!st.jobs.outbox.contains_key(alias), "the next welcome sends it");
         st.links.remove(alias);
