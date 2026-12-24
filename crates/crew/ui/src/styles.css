@@ -49,6 +49,9 @@ html {
   --input-bg: var(--field);
   --input-line: color-mix(in srgb, var(--ink) 8%, transparent);
   --menu: #2c2c2e;
+  /* Every rule and edge on --menu. --line is nearly --menu's own grey here and
+     would vanish. */
+  --menu-line: color-mix(in srgb, var(--ink) 14%, transparent);
   --btn: #3a3a3c;
   --btn-hover: #48484a;
   --chip: #3a3a3c;
@@ -213,6 +216,7 @@ html[data-theme="light"] {
   --input-bg: var(--bg);
   --input-line: var(--line);
   --menu: #ffffff;
+  --menu-line: var(--line);
   --btn: #3a3a3c;
   --btn-hover: #2c2c2e;
   --chip: #efeff1;
@@ -612,11 +616,12 @@ html.peek-resizing * {
   width: 220px;
   padding: var(--space-8) var(--space-10, 10px);
   background: var(--menu);
-  border: 1px solid var(--line);
+  border: 1px solid var(--menu-line);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow);
 }
 .plan-usage-pop .plan-usage { padding: 0; }
+.plan-usage-pop .plan-usage-meter { background: var(--menu-line); }
 .plan-usage-empty { margin: 0; font-size: 12px; color: var(--muted); }
 .dialog.plan-usage-modal h3 { margin-bottom: var(--space-16); }
 .plan-usage-detail { display: flex; flex-direction: column; gap: var(--space-12, 12px); }
@@ -2603,7 +2608,7 @@ header .who-name {
   overflow-y: auto;
   padding: var(--space-8) var(--space-6);
   background: var(--menu);
-  border: 1px solid var(--line);
+  border: 1px solid var(--menu-line);
   border-radius: var(--radius-xl);
   box-shadow: var(--shadow);
   color: var(--ink);
@@ -2612,7 +2617,7 @@ header .who-name {
 .sub-group + .sub-group {
   margin-top: var(--space-6);
   padding-top: var(--space-6);
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--menu-line);
 }
 .sub-heading {
   margin: 0;
@@ -4006,7 +4011,7 @@ button.sys-note:focus-visible {
   max-height: 260px;
   overflow-y: auto;
   padding: var(--space-4);
-  border: 1px solid var(--line);
+  border: 1px solid var(--menu-line);
   border-radius: var(--radius-lg);
   background: var(--menu);
   color: var(--ink);
@@ -5946,7 +5951,7 @@ button.choice-option:active:not(:disabled) .choice-badge {
   max-height: 240px;
   overflow: auto;
   background: var(--menu);
-  border: 1px solid var(--line);
+  border: 1px solid var(--menu-line);
   border-radius: 18px;
   padding: var(--space-4);
   box-shadow: var(--shadow);
@@ -5981,7 +5986,7 @@ button.choice-option:active:not(:disabled) .choice-badge {
 .plus-menu-icon.is-teach { color: var(--blocked); }
 .plus-menu-sep {
   height: 1px;
-  background: var(--line);
+  background: var(--menu-line);
   margin: var(--space-4) var(--space-6);
 }
 .plus-menu-empty {
@@ -8156,7 +8161,7 @@ html[data-theme="light"] .file-src span {
   right: 0;
   bottom: calc(100% + 8px);
   background: var(--menu);
-  border: 1px solid var(--line);
+  border: 1px solid var(--menu-line);
   border-radius: var(--radius-lg);
   padding: var(--space-4);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
@@ -8757,7 +8762,7 @@ a.file-chip.mention-chip.is-down {
   translate: -50% 0;
   width: min(360px, calc(100vw - 72px));
   background: var(--menu);
-  border: 1px solid var(--line);
+  border: 1px solid var(--menu-line);
   border-radius: var(--radius-xl);
   padding: var(--space-14);
   display: flex;
@@ -8890,7 +8895,7 @@ a.file-chip.mention-chip.is-down {
   right: 0;
   bottom: calc(100% + var(--space-8));
   background: var(--menu);
-  border: 1px solid var(--line);
+  border: 1px solid var(--menu-line);
   border-radius: var(--radius-xl);
   padding: var(--space-12);
   display: flex;
@@ -8930,7 +8935,7 @@ a.file-chip.mention-chip.is-down {
 }
 .model-pick-card > .field-block { flex-shrink: 0; margin-top: calc(var(--field-gap) - var(--space-12)); }
 .model-pick-col + .model-pick-col {
-  border-left: 1px solid var(--line);
+  border-left: 1px solid var(--menu-line);
   padding-left: var(--space-8);
 }
 .model-pick-row {
@@ -10122,7 +10127,7 @@ textarea.textin.skill-body {
   display: none;
   min-width: 168px;
   background: var(--menu);
-  border: 1px solid var(--line);
+  border: 1px solid var(--menu-line);
   padding: var(--space-4);
   border-radius: var(--radius-lg);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
@@ -10146,7 +10151,7 @@ textarea.textin.skill-body {
 .ctx-remove { color: var(--blocked); }
 .ctx-sep {
   height: 1px;
-  background: var(--line);
+  background: var(--menu-line);
   margin: var(--space-4) var(--space-6);
 }
 .ctx-label {
@@ -12109,7 +12114,7 @@ html.kb-open {
   width: min(300px, calc(100vw - 48px));
   padding: var(--space-10) var(--space-12);
   background: var(--menu);
-  border: 1px solid var(--line);
+  border: 1px solid var(--menu-line);
   border-radius: var(--radius-lg);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.32);
   color: var(--ink);
@@ -12199,7 +12204,7 @@ html.kb-open {
 .lead-pick-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1 1 auto; }
 .lead-pick-name { font-size: var(--text-md); font-weight: calc(600 + var(--weight-shift, 0)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lead-pick-desc { color: var(--muted); font-size: var(--text-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.lead-pick-sep { height: 1px; margin: 4px 10px; background: var(--line); }
+.lead-pick-sep { height: 1px; margin: 4px 10px; background: var(--menu-line); }
 .lead-pick-plus {
   flex: none;
   width: 32px;
@@ -13940,7 +13945,7 @@ textarea.answer-long {
   font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
 }
-.snooze-sep { height: 1px; margin: var(--space-4) var(--space-6); background: var(--line); }
+.snooze-sep { height: 1px; margin: var(--space-4) var(--space-6); background: var(--menu-line); }
 .snooze-back {
   display: inline-flex;
   align-items: center;
@@ -14400,7 +14405,7 @@ html.is-away .wait-chip.is-leaving {
   display: grid;
   gap: var(--space-6);
   background: var(--menu);
-  border: 1px solid var(--line);
+  border: 1px solid var(--menu-line);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow);
   font-size: var(--text-sm);
@@ -14434,10 +14439,8 @@ html.is-away .wait-chip.is-leaving {
   align-self: stretch;
   width: 1px;
   margin: var(--space-4) 0;
-  /* --line is the menu's own colour in the dark themes, so the rule would vanish. */
-  background: color-mix(in srgb, var(--ink) 24%, var(--menu));
+  background: var(--menu-line);
 }
-html[data-theme="light"] .input-link-sep { background: var(--line); }
 .input-link-tools { display: flex; gap: var(--space-2, 2px); }
 .input-link-tools button {
   width: 32px;
@@ -14475,7 +14478,7 @@ html[data-theme="light"] .input-link-sep { background: var(--line); }
   height: 30px;
   box-sizing: border-box;
   padding: 0 var(--space-8);
-  border: 1px solid var(--line);
+  border: 1px solid var(--menu-line);
   border-radius: var(--radius-md);
   background: var(--field);
   color: var(--ink);
@@ -14765,7 +14768,7 @@ button:is(
   padding: 4px;
   border-radius: var(--radius-xl);
   background: var(--menu);
-  box-shadow: var(--shadow), 0 0 0 1px var(--line);
+  box-shadow: var(--shadow), 0 0 0 1px var(--menu-line);
 }
 .select-toolbar.is-pc .select-btn {
   display: inline-flex;
@@ -14832,7 +14835,7 @@ button:is(
    desktop behind the window. --menu is already the opaque dark surface. */
 html[data-glass] .select-toolbar.is-phone .select-btn:not(.is-reply) {
   background: var(--menu);
-  box-shadow: 0 0 0 1px var(--line);
+  box-shadow: 0 0 0 1px var(--menu-line);
 }
 .select-toolbar .select-btn:focus-visible {
   outline: 2px solid var(--working);

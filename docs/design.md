@@ -124,6 +124,7 @@ import { SettingRow, SettingSwitch, SettingsGroup } from "./Field";
 | `--bg`, `--elevated` | 창 바탕, 떠 있는 면(대화상자·메뉴) |
 | `--ink`, `--muted`, `--faint` | 본문 글자, 설명 글자, 더 흐린 글자 |
 | `--line` | 테두리·구분선 |
+| `--menu`, `--menu-line` | 메뉴·팝오버 바탕, 그 위의 테두리·구분선. 다크에서 `--line`은 `--menu`와 거의 같은 색이라 메뉴 위에서는 안 보여요 |
 | `--hover`, `--active` | 마우스를 올렸을 때, 누른 것 |
 | `--field`, `--input-bg`, `--input-line` | 입력칸 바탕·테두리 |
 | `--track`, `--track-on`, `--track-on-ink`, `--track-on-shadow` | 세그먼트 바탕, 고른 칸 |

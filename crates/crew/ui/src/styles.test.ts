@@ -53,6 +53,23 @@ describe("styles.css", () => {
     expect(source).toMatch(/\.textin,\n\s*\.search-field > input,/);
   });
 
+  // Dark --line is nearly --menu's own grey, so the rules of a menu were there and could not be seen.
+  it("draws the edges and rules of a menu with --menu-line", () => {
+    const rules = [...source.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g)];
+    const onMenu = rules.filter(([, , body]) => /background: var\(--menu\);/.test(body));
+    expect(onMenu.length).toBeGreaterThan(10);
+    for (const [, sel, body] of onMenu) expect(body, sel.trim()).not.toContain("var(--line)");
+    for (const sel of [".ctx-sep", ".plus-menu-sep", ".snooze-sep", ".lead-pick-sep", ".input-link-sep"]) {
+      const own = rules.filter(([, s]) => s.trim().endsWith(sel));
+      expect(own.map(([, , body]) => body).join(), sel).toContain("background: var(--menu-line);");
+      expect(own.map(([, , body]) => body).join(), sel).not.toContain("var(--line)");
+    }
+    expect(source.match(/^ {2}--menu-line: [^;]+;/gm)).toEqual([
+      "  --menu-line: color-mix(in srgb, var(--ink) 14%, transparent);",
+      "  --menu-line: var(--line);",
+    ]);
+  });
+
   it("sets the first row of tabs and the segments in the well, not the rows under a tab", () => {
     const rule = (sel: string) => source.match(new RegExp(`^\\${sel} \\{[^}]*\\}`, "m"))?.[0] ?? "";
     for (const sel of [".seg", ".pane-tabs"]) {
