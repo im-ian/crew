@@ -188,6 +188,16 @@ describe("paneBox", () => {
     expect(paneBox(document.querySelector(".bubble"))).toEqual(slotBox);
   });
 
+  it("keeps a split pane's top under its header, so a top line gets the bar below it", () => {
+    mount(`<section data-slot="0"><header></header><div class="thread-wrap"><div class="thread"><div class="bubble">글</div></div></div></section>`);
+    setBox(document.querySelector("section") as HTMLElement, { left: 100, top: 28, right: 500, bottom: 600 });
+    setBox(document.querySelector("header") as HTMLElement, { left: 100, top: 28, right: 500, bottom: 60 });
+    const pane = paneBox(document.querySelector(".bubble"));
+    expect(pane).toEqual({ left: 100, top: 60, right: 500, bottom: 600 });
+    const bar = placeBar({ left: 200, top: 99, right: 240, bottom: 119 }, pane, { width: 80, height: 36 });
+    expect(bar).toMatchObject({ top: 127, below: true });
+  });
+
   it("skips a contents slot even when the engine reports a box", () => {
     mount(`<section data-slot="0"><div class="thread-wrap"><div class="thread"><div class="bubble">글</div></div></div></section>`);
     const slot = document.querySelector("section") as HTMLElement;
