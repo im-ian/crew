@@ -25,9 +25,7 @@ import {
   applyTracking,
   applyWeight,
   FONT_PX,
-  fontPxOf,
   LEADING,
-  leadingOf,
   loadFontSize,
   loadLeading,
   loadTracking,
@@ -37,9 +35,7 @@ import {
   saveTracking,
   saveWeight,
   TRACKING,
-  trackingOf,
   WEIGHT,
-  weightOf,
 } from "../fontSize";
 import { TypeMetric } from "./TypeMetric";
 import {
@@ -72,7 +68,8 @@ import { ShortcutList } from "./ShortcutHelp";
 import { isWindows } from "../hostOs";
 import { isWeb } from "../web";
 import { useTouch } from "../mobile";
-import { mirrorDisplayPrefs, useLaptopPrefs } from "../displayPrefs";
+import { mirrorDisplayPrefs, setDeviceText, setFollowPc, useDeviceText, useLaptopPrefs } from "../displayPrefs";
+import { shownText } from "../deviceText";
 
 type Props = {
   open: boolean;
@@ -149,40 +146,46 @@ export function SettingsPane({
   const [weight, setWeight] = useState(loadWeight);
 
   function changeFontSize(next: number) {
+    if (web) return setDeviceText("fontSize", next);
     setFontSize(next);
     applyFontSize(next);
     saveFontSize(next);
     mirrorDisplayPrefs();
   }
   function changeTracking(next: number) {
+    if (web) return setDeviceText("letterSpacing", next);
     setTracking(next);
     applyTracking(next);
     saveTracking(next);
     mirrorDisplayPrefs();
   }
   function changeLeading(next: number) {
+    if (web) return setDeviceText("lineHeight", next);
     setLeading(next);
     applyLeading(next);
     saveLeading(next);
     mirrorDisplayPrefs();
   }
   function changeWeight(next: number) {
+    if (web) return setDeviceText("fontWeight", next);
     setWeight(next);
     applyWeight(next);
     saveWeight(next);
     mirrorDisplayPrefs();
   }
-  // A phone shows chat as the laptop does, and changes it there.
+  // A phone shows the laptop's name and fonts; its text settings are its own.
   const web = isWeb();
   const win = !web && isWindows();
   const laptop = useLaptopPrefs();
   const shownName = web ? (laptop?.userName ?? "") : userName;
   const shownFont = web ? (laptop?.font ?? "") : font;
   const shownCodeFont = web ? (laptop?.codeFont ?? "") : codeFont;
-  const shownSize = web ? fontPxOf(laptop?.fontSize ?? null) : fontSize;
-  const shownTrack = web ? trackingOf(laptop?.letterSpacing ?? null) : tracking;
-  const shownLead = web ? leadingOf(laptop?.lineHeight ?? null) : leading;
-  const shownWeight = web ? weightOf(laptop?.fontWeight ?? null) : weight;
+  const deviceText = useDeviceText();
+  const phoneText = web ? shownText(deviceText, laptop) : null;
+  const shownSize = phoneText?.fontSize ?? fontSize;
+  const shownTrack = phoneText?.letterSpacing ?? tracking;
+  const shownLead = phoneText?.lineHeight ?? leading;
+  const shownWeight = phoneText?.fontWeight ?? weight;
   const measure = useMemo(pageMeasure, []);
   // A phone lacks the laptop's fonts by nature; that is no mistake to flag.
   const missing = useMemo(() => (web ? [] : missingFonts(font, measure)), [web, font, measure]);
@@ -307,6 +310,44 @@ export function SettingsPane({
       .querySelector<HTMLButtonElement>(`[data-section="${next.id}"]`)
       ?.focus();
   }
+
+  const typeRows = (
+    <>
+      <SettingRow label={t("settings.tracking")} htmlFor="settings-tracking" className="is-metric">
+        <TypeMetric
+          id="settings-tracking"
+          label={t("settings.tracking")}
+          value={shownTrack}
+          spec={TRACKING}
+          unit="em"
+          resettable={!web}
+          onCommit={changeTracking}
+        />
+      </SettingRow>
+      <SettingRow label={t("settings.leading")} htmlFor="settings-leading" className="is-metric">
+        <TypeMetric
+          id="settings-leading"
+          label={t("settings.leading")}
+          value={shownLead}
+          spec={LEADING}
+          unit={t("settings.leading.unit")}
+          resettable={!web}
+          onCommit={changeLeading}
+        />
+      </SettingRow>
+      <SettingRow label={t("settings.weight")} htmlFor="settings-weight" className="is-metric">
+        <TypeMetric
+          id="settings-weight"
+          label={t("settings.weight")}
+          value={shownWeight}
+          spec={WEIGHT}
+          unit=""
+          resettable={!web}
+          onCommit={changeWeight}
+        />
+      </SettingRow>
+    </>
+  );
 
   return (
     <Modal
@@ -528,63 +569,45 @@ export function SettingsPane({
                 </SettingRow>
               </SettingsGroup>
               <SettingsGroup title={t("settings.section.text")}>
-                <SettingRow
-                  wide
-                  label={t("settings.fontSize")}
-                  htmlFor="settings-font-size"
-                  note={t(touch ? "settings.fontSize.noteTouch" : "settings.fontSize.note")}
-                >
+                {/* A real balloon: it takes the size, spacing, height, and weight as they change. */}
+                <div className="type-sample">
+                  <div className="row them">
+                    <div className="bubble incoming">{t("settings.type.sample")}</div>
+                  </div>
+                </div>
+                <SettingRow label={t("settings.fontSize")} htmlFor="settings-font-size" className="is-metric">
                   <TypeMetric
                     id="settings-font-size"
                     label={t("settings.fontSize")}
                     value={shownSize}
                     spec={FONT_PX}
                     unit="px"
-                    preview={t("settings.fontSize.preview")}
-                    previewStyle={{ fontSize: `${shownSize}px` }}
-                    disabled={web}
+                    resettable
                     onCommit={changeFontSize}
                   />
                 </SettingRow>
-                <SettingRow wide label={t("settings.tracking")} htmlFor="settings-tracking" note={t("settings.tracking.note")}>
-                  <TypeMetric
-                    id="settings-tracking"
-                    label={t("settings.tracking")}
-                    value={shownTrack}
-                    spec={TRACKING}
-                    unit="em"
-                    preview={t("settings.tracking.preview")}
-                    previewStyle={{ letterSpacing: `${shownTrack}em` }}
-                    disabled={web}
-                    onCommit={changeTracking}
-                  />
-                </SettingRow>
-                <SettingRow wide label={t("settings.leading")} htmlFor="settings-leading" note={t("settings.leading.note")}>
-                  <TypeMetric
-                    id="settings-leading"
-                    label={t("settings.leading")}
-                    value={shownLead}
-                    spec={LEADING}
-                    unit="×"
-                    preview={t("settings.leading.preview")}
-                    previewStyle={{ lineHeight: shownLead }}
-                    disabled={web}
-                    onCommit={changeLeading}
-                  />
-                </SettingRow>
-                <SettingRow wide label={t("settings.weight")} htmlFor="settings-weight" note={t("settings.weight.note")}>
-                  <TypeMetric
-                    id="settings-weight"
-                    label={t("settings.weight")}
-                    value={shownWeight}
-                    spec={WEIGHT}
-                    unit=""
-                    preview={t("settings.weight.preview")}
-                    previewStyle={{ fontWeight: shownWeight }}
-                    disabled={web}
-                    onCommit={changeWeight}
-                  />
-                </SettingRow>
+                {web ? (
+                  <div className={"answer-hold" + (deviceText.follow ? "" : " is-on")}>
+                    <SettingSwitch
+                      id="settings-follow-pc"
+                      label={t("settings.type.follow")}
+                      checked={deviceText.follow}
+                      title={deviceText.follow ? t("common.on") : t("common.off")}
+                      onChange={(e) => setFollowPc(e.target.checked)}
+                      note={deviceText.follow ? t("settings.type.follow.note") : undefined}
+                    />
+                    <div className="answer-hold-fold" aria-hidden={deviceText.follow} inert={deviceText.follow}>
+                      <div>
+                        {typeRows}
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  typeRows
+                )}
+                <div className="set-row">
+                  <p className="set-note">{t(web ? "settings.type.note.web" : "settings.type.note")}</p>
+                </div>
               </SettingsGroup>
             </div>
           ) : section === "chat" ? (

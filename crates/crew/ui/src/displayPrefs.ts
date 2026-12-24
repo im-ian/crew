@@ -2,25 +2,22 @@ import { useSyncExternalStore } from "react";
 import { api } from "./api";
 import { applyCodeFont, applyFont, loadCodeFont, loadFont } from "./fontPref";
 import {
-  applyFontSize,
-  applyLeading,
-  applyTracking,
-  applyWeight,
-  fontPxOf,
-  leadingOf,
-  storedFontSize,
-  storedLeading,
-  storedTracking,
-  storedWeight,
-  trackingOf,
-  weightOf,
-} from "./fontSize";
+  applyText,
+  readDeviceText,
+  seedDeviceText,
+  shownText,
+  writeDeviceText,
+  writeFollow,
+  type DeviceText,
+  type TextField,
+} from "./deviceText";
+import { storedFontSize, storedLeading, storedTracking, storedWeight } from "./fontSize";
 import { getPairState, isWeb, subscribePair } from "./web";
 
 /**
  * How the laptop's window shows chat. The window keeps these in its own
- * storage and mirrors them to the daemon; a paired phone reads them back, so
- * chat looks the same there. The phone does not write them.
+ * storage and mirrors them to the daemon; a paired phone reads them back. The
+ * phone does not write them: what it changes stays on it (`deviceText.ts`).
  */
 export type DisplayPrefs = {
   font: string;
@@ -49,7 +46,7 @@ export function currentDisplayPrefs(): DisplayPrefs {
   };
 }
 
-/** The laptop's window tells the daemon. A phone has nothing of its own to tell. */
+/** The laptop's window tells the daemon. A phone's own settings stay on the phone. */
 export function mirrorDisplayPrefs(send = api.setDisplayPrefs) {
   if (isWeb()) return;
   void send(currentDisplayPrefs()).catch(() => {});
@@ -58,10 +55,7 @@ export function mirrorDisplayPrefs(send = api.setDisplayPrefs) {
 export function applyDisplayPrefs(prefs: DisplayPrefs) {
   applyFont(prefs.font);
   applyCodeFont(prefs.codeFont);
-  applyFontSize(fontPxOf(prefs.fontSize));
-  applyTracking(trackingOf(prefs.letterSpacing));
-  applyLeading(leadingOf(prefs.lineHeight));
-  applyWeight(weightOf(prefs.fontWeight));
+  applyText(shownText(getDeviceText(), prefs));
 }
 
 let laptop: DisplayPrefs | null = null;
@@ -81,11 +75,49 @@ export function useLaptopPrefs(): DisplayPrefs | null {
   return useSyncExternalStore(subscribe, getLaptopPrefs, getLaptopPrefs);
 }
 
+let own: DeviceText | null = null;
+
+/** The phone's own text settings; the same object until one changes. */
+export function getDeviceText(): DeviceText {
+  return (own ??= readDeviceText());
+}
+
+export function useDeviceText(): DeviceText {
+  return useSyncExternalStore(subscribe, getDeviceText, getDeviceText);
+}
+
+/** Show chat by this device's settings and the last read of the laptop's. */
+export function applyDeviceText() {
+  applyText(shownText(getDeviceText(), laptop));
+}
+
+function reread() {
+  own = readDeviceText();
+  applyDeviceText();
+  for (const fn of listeners) fn();
+}
+
+/** Change one setting on this device. */
+export function setDeviceText(field: TextField, value: number) {
+  writeDeviceText(field, value);
+  reread();
+}
+
+/** The phone's "PC 설정 따르기" switch. */
+export function setFollowPc(follow: boolean) {
+  writeFollow(follow);
+  seedDeviceText(laptop);
+  reread();
+}
+
 /** Read the laptop's settings and show chat by them. */
 export async function loadLaptopPrefs(read = api.getDisplayPrefs): Promise<void> {
   try {
     const next = await read();
     laptop = next;
+    seedDeviceText(next);
+    // Read again: another tab of this browser may have changed them.
+    own = readDeviceText();
     applyDisplayPrefs(next);
     for (const fn of listeners) fn();
   } catch {

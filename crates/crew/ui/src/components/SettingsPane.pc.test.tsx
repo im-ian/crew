@@ -86,3 +86,18 @@ it("calls the computer a PC on the phone's display page", async () => {
   expect(text).not.toContain("이 Mac");
   expect(text).not.toContain("맥 외관");
 });
+
+const fold = () => document.querySelector(".answer-hold-fold")!;
+
+it("folds a phone's three rows away under the switch until it is turned off", async () => {
+  localStorage.clear();
+  await open("display");
+  const follow = document.querySelector<HTMLInputElement>("#settings-follow-pc")!;
+  expect(follow.checked).toBe(true);
+  expect(fold().hasAttribute("inert")).toBe(true);
+  expect(fold().getAttribute("aria-hidden")).toBe("true");
+  expect(fold().querySelector("#settings-tracking")).not.toBeNull();
+  await act(async () => follow.click());
+  expect(follow.checked).toBe(false);
+  expect(fold().hasAttribute("inert")).toBe(false);
+});

@@ -104,3 +104,17 @@ it("keeps the Mac wording on the Mac app", async () => {
   expect(text).toContain("맥 외관 설정을 따릅니다.");
   expect(text).toContain("이 Mac에 있는 글꼴");
 });
+
+it("has no follow switch on the PC, and offers the way back on a changed row", async () => {
+  await open("display");
+  expect(document.querySelector("#settings-follow-pc")).toBeNull();
+  expect(document.querySelector('[aria-label="기본값으로 되돌리기"]')).toBeNull();
+  await act(async () => {
+    document.querySelector<HTMLElement>('[aria-label="자간 키우기"]')!.click();
+  });
+  expect(localStorage.getItem("crew.letter-spacing")).toBe("0.01");
+  await act(async () => {
+    document.querySelector<HTMLElement>('[aria-label="기본값으로 되돌리기"]')!.click();
+  });
+  expect(localStorage.getItem("crew.letter-spacing")).not.toBe("0.01");
+});

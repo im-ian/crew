@@ -62,8 +62,6 @@ describe("TypeMetric", () => {
         value={15}
         spec={FONT_PX}
         unit="px"
-        preview="가나다"
-        previewStyle={{ fontSize: "15px" }}
         onCommit={onCommit}
       />,
     );
@@ -78,8 +76,6 @@ describe("TypeMetric", () => {
           value={24}
           spec={FONT_PX}
           unit="px"
-          preview="가나다"
-          previewStyle={{}}
           onCommit={onCommit}
         />,
       );
@@ -96,8 +92,6 @@ describe("TypeMetric", () => {
         value={0}
         spec={TRACKING}
         unit="em"
-        preview="가나다"
-        previewStyle={{}}
         onCommit={onCommit}
       />,
     );
@@ -120,44 +114,34 @@ describe("TypeMetric", () => {
     expect(field().value).toBe("0");
   });
 
-  it("returns to the default and shows the sample with this setting", () => {
+  it("offers the way back to the default only once the value is not it", () => {
     const onCommit = vi.fn();
-    mount(
+    const at = (value: number, resettable: boolean) => (
       <TypeMetric
         id="lead"
         label="줄 간격"
-        value={1.8}
+        value={value}
         spec={LEADING}
-        unit="×"
-        preview={"첫째 줄\n둘째 줄"}
-        previewStyle={{ lineHeight: 1.8 }}
+        unit="배"
+        resettable={resettable}
         onCommit={onCommit}
-      />,
+      />
     );
-    const sample = host?.querySelector(".type-metric-preview") as HTMLElement;
-    expect(sample.textContent).toContain("첫째 줄");
-    expect(sample.style.lineHeight).toBe("1.8");
-    act(() => button("기본으로").click());
+    const reset = () => host?.querySelector<HTMLButtonElement>('[aria-label="기본값으로 되돌리기"]');
+    mount(at(1.5, true));
+    expect(reset()).toBeNull();
+    act(() => root?.render(at(1.8, false)));
+    expect(reset()).toBeNull();
+    act(() => root?.render(at(1.8, true)));
+    expect(reset()?.title).toBe("기본값으로 되돌리기");
+    act(() => reset()?.click());
     expect(onCommit).toHaveBeenCalledWith(1.5);
   });
 
-  it("does not move a read-only phone control", () => {
+  it("steps with the arrow keys", () => {
     const onCommit = vi.fn();
-    mount(
-      <TypeMetric
-        id="size"
-        label="글자 크기"
-        value={17}
-        spec={FONT_PX}
-        unit="px"
-        preview="가나다"
-        previewStyle={{}}
-        disabled
-        onCommit={onCommit}
-      />,
-    );
-    expect(field().disabled).toBe(true);
-    expect(button("글자 크기 키우기").disabled).toBe(true);
-    expect(button("기본으로").disabled).toBe(true);
+    mount(<TypeMetric id="track" label="자간" value={0} spec={TRACKING} unit="em" onCommit={onCommit} />);
+    act(() => void field().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })));
+    expect(onCommit).toHaveBeenCalledWith(0.01);
   });
 });
