@@ -5,8 +5,8 @@ import { lineCount, pasteLead } from "../longPaste";
 import { FileText, TextCursorInput, X } from "../icons";
 
 /**
- * A long paste waiting to be sent: its first line, how long it is, and the way
- * back to words in the box. Pressing it shows the text beside the chat.
+ * A long paste waiting to be sent, on one line: its first words, how long it
+ * is, and the way back to words in the box. Pressing it shows the text beside the chat.
  */
 export function PasteChip({
   text,
@@ -28,23 +28,25 @@ export function PasteChip({
     lines > 1
       ? t("composer.pastedLines", { n: lines.toLocaleString() })
       : t("composer.pastedChars", { n: text.trim().length.toLocaleString() });
+  const short =
+    lines > 1
+      ? t("composer.pastedLinesShort", { n: lines.toLocaleString() })
+      : t("composer.pastedCharsShort", { n: text.trim().length.toLocaleString() });
   return (
-    <div className="attach-chip is-paste" aria-busy={!path} {...(path ? fileAttrs({ path }) : null)}>
+    <div className="attach-chip is-paste" data-chip aria-busy={!path} {...(path ? fileAttrs({ path }) : null)}>
       <button
         type="button"
         className="attach-paste-open"
-        title={t("composer.pastedOpen")}
+        title={`${lead} · ${size}`}
         aria-label={`${t("composer.pastedOpen")} ${lead}, ${size}`}
         disabled={!path || !files}
         onClick={() => files?.open({ path })}
       >
         <span className="attach-file">
-          <FileText size={16} />
+          <FileText size={14} />
         </span>
-        <span className="attach-paste-words">
-          <span className="attach-name">{lead}</span>
-          <span className="attach-paste-size">{size}</span>
-        </span>
+        <span className="attach-name">{lead}</span>
+        <span className="attach-paste-size">{short}</span>
       </button>
       <button
         type="button"

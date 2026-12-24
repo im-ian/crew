@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { FileText } from "../icons";
+import { FileText, ImageOff } from "../icons";
 import { useT } from "../LocaleContext";
 import { fileName, mediaKind } from "../markdown";
 import type { pictureQuote } from "../reply";
@@ -16,13 +16,12 @@ export function quoteKind(name: string): "image" | "video" | "audio" | null {
 type Quote = NonNullable<ReturnType<typeof pictureQuote>>;
 
 /**
- * The picture a reply is about: a small thumbnail and its name, over the
- * reply's words. Pressing it opens that picture in the preview again. A
- * picture that is gone from disk shows "사진 없음" where the thumbnail was.
- * It is the picture's own quote, drawn where a reply to a message shows that
- * message's (`ReplyQuote`), and shares its balloon and spacing.
+ * The picture a reply is about, on one line: a small thumbnail, "사진", and its
+ * name. Pressing it opens that picture in the preview again. A picture that is
+ * gone from disk says "사진 없음". It is the picture's own quote, drawn where a
+ * reply to a message shows that message's (`ReplyQuote`), and shares its shape.
  */
-export function PictureQuote({ quote, alone = false }: { quote: Quote; alone?: boolean }) {
+export function PictureQuote({ quote, onPreview }: { quote: Quote; onPreview?: (open: boolean) => void }) {
   const t = useT();
   const [gone, setGone] = useState(false);
   const [markedGone, setMarkedGone] = useState(false);
@@ -35,37 +34,46 @@ export function PictureQuote({ quote, alone = false }: { quote: Quote; alone?: b
   const marked = quote.regions && quote.regions.marked.startsWith("/") && !markedGone ? fileSrc(quote.regions.marked) : null;
   const src = marked ?? original;
   const canOpen = !!src && !!kind && !gone;
+  const drawn = kind === "image" && !!src && !gone;
+  const missing = !drawn && (kind === "image" || quote.src === "name");
+  const regions = quote.regions ? t("thread.pictureRegions", { n: quote.regions.count }) : "";
+  const about = [`${t("thread.replyToPicture")}: ${name}`, regions, missing ? t("thread.pictureGone") : ""]
+    .filter(Boolean)
+    .join(", ");
+  const show = (on: boolean) => {
+    setOpen(on);
+    onPreview?.(on);
+  };
   return (
     <>
       <button
         type="button"
-        className={"reply-quote is-picture" + (alone ? " is-alone" : "")}
-        title={t("thread.pictureOpen")}
+        className="reply-quote is-picture"
+        title={about}
+        aria-label={canOpen ? `${about} (${t("thread.pictureOpen")})` : about}
         disabled={!canOpen}
-        onClick={() => setOpen(true)}
+        onClick={() => show(true)}
       >
         <span className="reply-quote-thumb">
-          {kind === "image" && src && !gone ? (
+          {drawn ? (
             <img src={src} alt="" draggable={false} onError={() => (marked ? setMarkedGone(true) : setGone(true))} />
-          ) : kind === "image" || quote.src === "name" ? (
-            <span className="reply-quote-thumb-none">{t("thread.pictureGone")}</span>
+          ) : missing ? (
+            <ImageOff size={12} />
           ) : (
-            <FileText size={16} />
+            <FileText size={12} />
           )}
         </span>
-        <span className="reply-quote-pic">
-          <span className="reply-quote-to">{t("thread.replyToPicture")}</span>
-          <span className="reply-quote-text">{name}</span>
-          {quote.regions ? (
-            <span className="reply-quote-regions">{t("thread.pictureRegions", { n: quote.regions.count })}</span>
-          ) : null}
-        </span>
+        <b className={"reply-quote-who" + (missing ? " is-kept" : "")}>
+          {t(missing ? "thread.pictureGone" : "thread.picture")}
+        </b>
+        <span className="reply-quote-text">{name}</span>
+        {regions ? <span className="reply-quote-regions">{regions}</span> : null}
       </button>
       {open && src && kind ? (
         <MediaPreview
           shots={[{ src, alt: name, kind, path: quote.src === "path" ? quote.ref : undefined }]}
           start={0}
-          onClose={() => setOpen(false)}
+          onClose={() => show(false)}
         />
       ) : null}
     </>

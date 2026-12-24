@@ -21,8 +21,7 @@ import { koAnd, koSubject } from "../koParticle";
 import { useMobile } from "../mobile";
 import { useBotLabel, useLabelGroups } from "../BotLabelContext";
 import type { MessageKey, TFn } from "../i18n";
-import { pictureQuote, type ReplyHead, type ReplyTarget } from "../reply";
-import { PictureQuote } from "./PictureQuote";
+import type { ReplyTarget } from "../reply";
 import { replyBody, splitReplies } from "../reply";
 import type {
   AgentInfo,
@@ -129,7 +128,8 @@ import { AlarmClock, ArrowUp, Check, ChevronDown, Ellipsis, Clock, ChevronLeft, 
 import { parseFileRef, sameFile, useFileOpen, workDir } from "../fileRef";
 import { splitFilePath } from "./FileView";
 import { Avatar } from "./Avatar";
-import { ReplyQuote as SharedReplyQuote, quoteFrom } from "./ReplyQuote";
+import { quoteFrom } from "./ReplyQuote";
+import { ReplyQuotes } from "./ReplyQuotes";
 import { CopyButton } from "./CopyButton";
 import { MdBody } from "./MdBody";
 import { ChoiceCompare } from "./ChoiceCompare";
@@ -1856,7 +1856,7 @@ function TransferNote({
       )}
       {show ? (
         <>
-          <ReplyQuotes replies={replies} agents={agents} onJump={onJump} alone />
+          <ReplyQuotes replies={replies} agents={agents} whoOf={quoteWho} onJump={onJump} alone />
           {body ? (
             <XferBody
               text={body}
@@ -2101,7 +2101,7 @@ function IncomingView({
           </div>
         )}
         {!quoteInside ? (
-          <ReplyQuotes replies={replies} agents={agents} onJump={onJump} alone />
+          <ReplyQuotes replies={replies} agents={agents} whoOf={quoteWho} onJump={onJump} alone />
         ) : null}
         {media.length ? (
           <div className="msg-media">
@@ -2152,7 +2152,7 @@ function IncomingView({
                 albumKey={partKey(m.id, i)}
                 lead={
                   quoteInside && i === 0 ? (
-                    <ReplyQuotes replies={replies} agents={agents} onJump={onJump} />
+                    <ReplyQuotes replies={replies} agents={agents} whoOf={quoteWho} onJump={onJump} />
                   ) : undefined
                 }
               />
@@ -4847,7 +4847,7 @@ function Bubble({
     >
       <div className="me-msg">
         {!quoteInside ? (
-          <ReplyQuotes replies={replies} agents={agents} onJump={onJump} alone />
+          <ReplyQuotes replies={replies} agents={agents} whoOf={quoteWho} onJump={onJump} alone />
         ) : null}
         {media.length ? (
           <div className="msg-media">
@@ -4875,7 +4875,7 @@ function Bubble({
               albumKey={proseKey(m.id)}
               lead={
                 quoteInside ? (
-                  <ReplyQuotes replies={replies} agents={agents} onJump={onJump} />
+                  <ReplyQuotes replies={replies} agents={agents} whoOf={quoteWho} onJump={onJump} />
                 ) : undefined
               }
             />
@@ -4968,52 +4968,6 @@ function quoteWho(from: string, agents: AgentInfo[], t: TFn): string {
   const id = quoteFrom(from);
   if (!id) return t("thread.you");
   return displayWho(id, agents.find((a) => a.id === id) ?? null, t);
-}
-
-/** A message's quotes, one over the next in the order picked. */
-function ReplyQuotes({
-  replies,
-  ...props
-}: {
-  replies: ReplyHead[];
-  agents: AgentInfo[];
-  onJump?: (id: string) => void;
-  alone?: boolean;
-}) {
-  return replies.map((reply, i) => <ReplyQuote key={i} reply={reply} {...props} />);
-}
-
-/**
- * The message a reply answers: who it went to and its first words. It opens
- * the reply's balloon; `alone` draws it on its own where there is no balloon
- * to open, above a picture or in a note between bots.
- */
-function ReplyQuote({
-  reply,
-  agents,
-  onJump,
-  alone = false,
-}: {
-  reply: ReplyHead;
-  agents: AgentInfo[];
-  onJump?: (id: string) => void;
-  alone?: boolean;
-}) {
-  const t = useT();
-  const picture = pictureQuote(reply);
-  if (picture) return <PictureQuote quote={picture} alone={alone} />;
-  const id = quoteFrom(reply.from);
-  return (
-    <SharedReplyQuote
-      agent={id ? agents.find((a) => a.id === id) ?? null : null}
-      who={quoteWho(reply.from, agents, t)}
-      snippet={reply.snippet}
-      raw={reply.partial}
-      title={t("thread.jumpToReply")}
-      onClick={() => onJump?.(reply.id)}
-      alone={alone}
-    />
-  );
 }
 
 function NewFromHere() {

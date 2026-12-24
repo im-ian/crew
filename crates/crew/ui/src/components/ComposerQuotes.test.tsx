@@ -4,6 +4,7 @@
 import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { api } from "../api";
 import { translate } from "../i18n";
 import { splitReplies, type ReplyTarget } from "../reply";
 import type { AgentInfo } from "../types";
@@ -69,6 +70,7 @@ afterEach(() => {
   host?.remove();
   document.body.innerHTML = "";
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 const msg = (n: number): ReplyTarget => ({ id: `${n}-1`, from: "b", who: "비", text: `말 ${n}` });
@@ -174,5 +176,35 @@ describe("several quotes in the composer", () => {
     await key("Enter");
     expect(splitReplies(edited[0]).replies.map((r) => r.snippet)).toEqual(["말 2", "말 3", "말 4"]);
     expect(quotes()).toEqual(["말 1"]);
+  });
+
+  it("puts quotes before files on one line, with a rule between", async () => {
+    vi.spyOn(api, "pathKinds").mockResolvedValue(["file", "file"]);
+    await act(async () => handle.current!.attachPaths(["/tmp/점검-목록.md", "/tmp/그림.png"]));
+    // A picture beside a file is one of the line's chips.
+    expect(document.querySelectorAll(".chip-row > [data-chip]")).toHaveLength(2);
+    expect(document.querySelector(".chip-row-sep")).toBeNull();
+    await reply(msg(1));
+    const line = [...document.querySelector(".chip-row")!.children].map((el) => el.className);
+    expect(line).toEqual(["reply-draft", "chip-row-sep", "attach-chip", "attach-chip is-photo"]);
+    expect(document.querySelector(".attach-chip .attach-name")?.textContent).toBe("점검-목록");
+    expect(document.querySelector(".attach-photos")).toBeNull();
+    // The drawer's swipe stays off the line's own.
+    expect(document.querySelector(".chip-row")!.hasAttribute("data-no-rail-swipe")).toBe(true);
+  });
+
+  it("keeps a picture large with nothing beside it", async () => {
+    vi.spyOn(api, "pathKinds").mockResolvedValue(["file"]);
+    await act(async () => handle.current!.attachPaths(["/tmp/그림.png"]));
+    expect(document.querySelector(".attach-photos.is-one")).not.toBeNull();
+    expect(document.querySelector(".chip-row")).toBeNull();
+    await reply(msg(1));
+    expect(document.querySelector(".attach-photos")).toBeNull();
+    expect(document.querySelector(".chip-row .attach-chip.is-photo")).not.toBeNull();
+  });
+
+  it("names a run of quotes from one bot once", async () => {
+    await reply(msg(1), msg(2), { id: "9-1", from: "a", who: "에이", text: "말 9" });
+    expect([...document.querySelectorAll(".reply-quote-who")].map((el) => el.textContent)).toEqual(["비", "에이"]);
   });
 });

@@ -20,7 +20,7 @@ import { regionNote } from "../pictureRegions";
 import { PictureQuote } from "./PictureQuote";
 import { caretClientPoint, type CaretPoint } from "../caretPoint";
 import { droppedAttaches, type PathKind } from "../dropAttach";
-import { ReplyQuote, quoteFrom } from "./ReplyQuote";
+import { ReplyQuote, namedQuotes, quoteFrom } from "./ReplyQuote";
 import { isWeb, uploadFailure, webUpload } from "../web";
 import { readFileData } from "../fileData";
 import { thumbSrc } from "../answerFiles";
@@ -44,7 +44,8 @@ import {
 } from "./mentionEditor";
 import { ArrowUp, CircleDot, Folder, Paperclip, PenLine, Plus, StopSquare, X } from "../icons";
 import { DrawPad } from "./DrawPad";
-import { AttachPhotos } from "./AttachPhotos";
+import { AttachPhotos, type AttachPhoto } from "./AttachPhotos";
+import { ChipRow } from "./ChipRow";
 
 export type ComposerHandle = {
   focus: () => void;
@@ -888,6 +889,9 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   const photos = attaches.filter((a) => a.preview && (a.image || a.media === "video"));
   const files = attaches.filter((a) => !a.preview || (!a.image && a.media !== "video"));
 
+  const chips = replies.length > 0 || files.length > 0;
+  const named = namedQuotes(replies.map((quote) => quote.from));
+
   const submit = async () => {
     const el = inputRef.current;
     if (!el) return;
@@ -1010,6 +1014,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
           "composer-box" +
           (attaches.length ? " has-attach" : "") +
           (replies.length || editing ? " has-reply" : "") +
+          (chips ? " has-chips" : "") +
           (dropHover ? " is-drop" : "")
         }
       >
@@ -1065,41 +1070,6 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
             </button>
           </div>
         ) : null}
-        {replies.map((quote, i) => {
-          const picture =
-            quote.from === PICTURE_FROM
-              ? pictureQuote({ from: quote.from, snippet: quote.text, regions: quote.regions })
-              : null;
-          // The bot the quoted message was with, for its face. The user's own has none.
-          const from = quoteFrom(quote.from);
-          return (
-            // Drawn as the quote at the top of the reply's balloon, so what is
-            // written here reads the same once it is sent.
-            <div className="reply-draft" key={`${quote.id}:${quote.partial ? quote.text : ""}`}>
-              {picture ? (
-                <PictureQuote quote={picture} />
-              ) : (
-                <ReplyQuote
-                  agent={from ? agents.find((a) => a.id === from) ?? null : null}
-                  who={quote.who}
-                  snippet={quote.text}
-                  raw={quote.partial}
-                  title={t("thread.jumpToReply")}
-                  onClick={() => onJump?.(quote.id)}
-                />
-              )}
-              <button
-                type="button"
-                className="reply-bar-close"
-                title={t("composer.replyCancel")}
-                aria-label={t("composer.replyCancel")}
-                onClick={() => setReplies(replies.filter((_, j) => j !== i))}
-              >
-                <X size={14} />
-              </button>
-            </div>
-          );
-        })}
         {quoteFull && replies.length >= MAX_REPLIES ? (
           <div className="attach-error" role="alert">
             <div className="attach-error-lines">
@@ -1134,20 +1104,47 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
             </button>
           </div>
         ) : null}
-        {photos.length ? (
-          <AttachPhotos
-            photos={photos.map((a) => ({
-              id: a.id,
-              name: a.name,
-              path: a.path,
-              preview: a.preview || "",
-              ...(a.media === "video" ? { media: "video" as const } : null),
-            }))}
-            onRemove={removeAttach}
-          />
-        ) : null}
-        {files.length ? (
-          <div className="attach-row">
+        {chips ? (
+          <ChipRow
+            draft={`${chatKey} ${editing?.id ?? ""}`}
+            ids={[...replies.map(quoteKey), ...files.map((a) => a.id), ...photos.map((a) => a.id)]}
+          >
+            {replies.map((quote, i) => {
+              const picture =
+                quote.from === PICTURE_FROM
+                  ? pictureQuote({ from: quote.from, snippet: quote.text, regions: quote.regions })
+                  : null;
+              // The bot the quoted message was with, for its face. The user's own has none.
+              const from = quoteFrom(quote.from);
+              return (
+                // Drawn as the quote at the top of the reply's balloon, so what is
+                // written here reads the same once it is sent.
+                <div className="reply-draft" data-chip key={quoteKey(quote)}>
+                  {picture ? (
+                    <PictureQuote quote={picture} />
+                  ) : (
+                    <ReplyQuote
+                      agent={from ? agents.find((a) => a.id === from) ?? null : null}
+                      who={quote.who}
+                      snippet={quote.text}
+                      raw={quote.partial}
+                      named={named[i]}
+                      onClick={() => onJump?.(quote.id)}
+                    />
+                  )}
+                  <button
+                    type="button"
+                    className="reply-bar-close"
+                    title={t("composer.replyCancel")}
+                    aria-label={t("composer.replyCancel")}
+                    onClick={() => setReplies(replies.filter((_, j) => j !== i))}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              );
+            })}
+            {replies.length && attaches.length ? <span className="chip-row-sep" aria-hidden="true" /> : null}
             {files.map((a) => a.pasted !== undefined ? (
               <PasteChip
                 key={a.id}
@@ -1157,11 +1154,11 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
                 onRemove={() => removeAttach(a.id)}
               />
             ) : (
-              <div key={a.id} className="attach-chip" {...fileAttrs({ path: a.path })}>
+              <div key={a.id} className="attach-chip" data-chip title={a.name} {...fileAttrs({ path: a.path })}>
                 <span className="attach-file">
-                  {a.dir ? <Folder size={16} /> : fileExt(a.name)}
+                  {a.dir ? <Folder size={14} /> : fileExt(a.name)}
                 </span>
-                <span className="attach-name">{a.name}</span>
+                <span className="attach-name">{a.dir ? a.name : chipName(a.name)}</span>
                 <button
                   type="button"
                   className="attach-remove"
@@ -1173,7 +1170,11 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
                 </button>
               </div>
             ))}
-          </div>
+            {photos.length ? <AttachPhotos inRow photos={photos.map(asPhoto)} onRemove={removeAttach} /> : null}
+          </ChipRow>
+        ) : photos.length ? (
+          // Pictures with nothing beside them keep their size.
+          <AttachPhotos photos={photos.map(asPhoto)} onRemove={removeAttach} />
         ) : null}
         <div className="composer-row">
         <input
@@ -1547,6 +1548,27 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     </form>
   );
 });
+
+/** Tells one quote of a draft from another. */
+function quoteKey(quote: ReplyTarget): string {
+  return `${quote.id}:${quote.partial ? "part" : ""}:${quote.text}`;
+}
+
+/** The name without the extension the tile beside it shows in full. */
+function chipName(name: string): string {
+  const ext = name.slice(name.lastIndexOf(".") + 1);
+  return fileExt(name) === ext.toUpperCase() ? name.slice(0, -ext.length - 1) : name;
+}
+
+function asPhoto(a: Attach): AttachPhoto {
+  return {
+    id: a.id,
+    name: a.name,
+    path: a.path,
+    preview: a.preview || "",
+    ...(a.media === "video" ? { media: "video" as const } : null),
+  };
+}
 
 export function attachMarkdown(a: {
   name: string;

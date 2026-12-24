@@ -3810,36 +3810,39 @@ button.sys-note:focus-visible {
   font-weight: calc(600 + var(--weight-shift, 0));
   cursor: pointer;
 }
-/* The message a reply answers, at the top of the reply's balloon: who it went
-   to, then up to two lines of its words a step smaller and fainter than the
-   reply, and a faint rule across the balloon before the reply. Colours come
-   from the balloon's ink. */
+/* The messages a reply answers, on one line at the top of its balloon: each a
+   pill with a face, a name and the first words. Files are squares, so the two
+   never look alike. Colours come from the balloon's ink. The type is the
+   app's, not the chat's: a larger chat text does not grow the line. */
 .reply-quote {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 2px;
-  width: 100%;
-  min-width: 0;
-  margin: 0 0 var(--space-8);
-  padding: 0 0 var(--space-8);
-  border: 0;
-  border-bottom: 1px solid color-mix(in srgb, currentColor 14%, transparent);
-  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.bubble .reply-quote + * {
-  margin-top: 0;
-}
-.reply-quote-head {
   display: flex;
   align-items: center;
   gap: var(--space-6);
   min-width: 0;
+  height: 24px;
+  margin: 0;
+  padding: 0 9px 0 var(--space-6);
+  border: 0;
+  border-radius: 12px;
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  color: inherit;
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 18px;
+  letter-spacing: 0;
+  white-space: nowrap;
+  text-align: left;
+  cursor: pointer;
+}
+.reply-quote:not(:disabled):hover {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.reply-quote:disabled {
+  cursor: default;
+}
+.reply-quote:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--working) 55%, transparent);
+  outline-offset: -2px;
 }
 .reply-quote-face {
   width: 16px;
@@ -3849,90 +3852,37 @@ button.sys-note:focus-visible {
   flex: none;
   overflow: visible;
 }
-.reply-quote-to {
+.reply-quote-who {
+  flex: none;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: calc(650 + var(--weight-shift, 0));
+}
+/* No room for the names: the faces say it (`useFitNames.ts`). */
+[data-bare] .reply-quote-who:not(.is-kept) {
+  display: none;
+}
+.reply-quote-text {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
-  color: color-mix(in srgb, currentColor 72%, transparent);
-  font-size: 12.5px;
-  font-weight: calc(500 + var(--weight-shift, 0));
-  line-height: 1.35;
+  color: color-mix(in srgb, currentColor 68%, transparent);
 }
-.reply-quote-to b {
-  color: var(--ink);
-  font-weight: calc(650 + var(--weight-shift, 0));
-}
-.row.me .reply-quote-to b {
-  color: var(--bubble-me-ink);
-}
-.reply-quote-text {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-  color: color-mix(in srgb, currentColor 55%, transparent);
-  font-size: var(--text-md);
-  line-height: 1.45;
-  word-break: break-word;
-}
-.reply-quote-text.is-raw {
-  white-space: pre-wrap;
-}
-.reply-quote:hover .reply-quote-text {
-  color: color-mix(in srgb, currentColor 75%, transparent);
-}
-.reply-quote:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--working) 55%, transparent);
-  outline-offset: 3px;
-}
-/* With no balloon to open (above a picture, or in a note between bots) the
-   quote draws a small balloon of its own, with no reply under it to rule off. */
-.reply-quote.is-alone {
-  border-bottom: 0;
-  width: auto;
-  max-width: 100%;
-  margin-bottom: var(--space-4);
-  padding: var(--space-8) var(--space-12);
-  border-radius: var(--radius-xl);
-  background: var(--bubble-them);
-  color: var(--ink);
-}
-.row.me .reply-quote.is-alone {
-  align-self: flex-end;
-  background: color-mix(in srgb, var(--user) 60%, transparent);
-  color: var(--bubble-me-ink);
-}
-.xfer .reply-quote.is-alone {
-  align-self: center;
-  max-width: 28em;
-  background: color-mix(in srgb, var(--ink) 6%, transparent);
-}
-/* A reply to a picture: its thumbnail and name in place of a bot's face and
-   words. The thumbnail is a fixed square; a picture that is gone says so in it. */
-.reply-quote.is-picture {
-  flex-direction: row;
-  align-items: center;
-  gap: var(--space-10);
-}
-.reply-quote.is-picture:disabled {
-  cursor: default;
-}
+/* A quoted picture: its thumbnail where a bot's face would be. */
 .reply-quote-thumb {
+  position: relative;
   flex: none;
-  width: 44px;
-  height: 44px;
+  width: 18px;
+  height: 18px;
   display: grid;
   place-items: center;
   overflow: hidden;
-  border-radius: var(--radius-md);
+  border-radius: 5px;
   background: color-mix(in srgb, currentColor 10%, transparent);
-  color: color-mix(in srgb, currentColor 60%, transparent);
 }
-.reply-quote-thumb {
-  position: relative;
-}
-.reply-quote.is-picture .reply-quote-thumb img {
+.reply-quote .reply-quote-thumb img {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -3945,34 +3895,150 @@ button.sys-note:focus-visible {
   object-fit: cover;
   display: block;
 }
-.reply-quote-thumb-none {
-  padding: 0 2px;
-  font-size: 10px;
-  line-height: 1.2;
-  text-align: center;
-  word-break: keep-all;
-}
-.reply-quote-pic {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-.reply-quote.is-picture .reply-quote-text {
-  -webkit-line-clamp: 1;
-  word-break: break-all;
-}
 .reply-quote-regions {
-  align-self: flex-start;
-  padding: 0 6px;
+  flex: none;
+  padding: 0 5px;
   border-radius: 999px;
   font-size: 11px;
-  line-height: 1.6;
+  line-height: 16px;
   color: #fff;
   background: #3b82f6;
 }
-.reply-quote.is-picture.is-alone {
-  max-width: min(28em, 100%);
+[data-bare] .reply-quote-regions {
+  display: none;
+}
+.reply-quotes {
+  position: relative;
+  max-width: 100%;
+  min-width: 0;
+}
+/* The line reaches into the balloon's padding, 6px from its edge. */
+.bubble > .reply-quotes {
+  max-width: none;
+  margin: calc(-1 * var(--space-4)) calc(-1 * var(--space-8)) 5px;
+}
+.bubble > .reply-quotes + * {
+  margin-top: 0;
+}
+.reply-quotes-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-width: 0;
+}
+.reply-quotes-row > .reply-quote {
+  flex: 0 1 auto;
+  max-width: 176px;
+}
+.reply-quotes.is-one > .reply-quotes-row > .reply-quote {
+  max-width: 290px;
+}
+.reply-quotes-more {
+  flex: none;
+  height: 24px;
+  margin: 0;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 12px;
+  background: color-mix(in srgb, currentColor 13%, transparent);
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  font-weight: calc(600 + var(--weight-shift, 0));
+  line-height: 18px;
+  letter-spacing: 0;
+  cursor: pointer;
+}
+.reply-quotes-more:hover,
+.reply-quotes-more[aria-expanded="true"] {
+  background: color-mix(in srgb, currentColor 20%, transparent);
+}
+.reply-quotes-more:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--working) 55%, transparent);
+  outline-offset: -2px;
+}
+.reply-quotes-more.is-narrow-only,
+.reply-quotes-more > .is-narrow {
+  display: none;
+}
+/* A phone, a split half or a side chat: one quote fewer. */
+@container (max-width: 560px) {
+  .reply-quotes-row > .reply-quote:nth-child(3),
+  .reply-quotes-more > .is-wide {
+    display: none;
+  }
+  .reply-quotes-more.is-narrow-only {
+    display: block;
+  }
+  .reply-quotes-more > .is-narrow {
+    display: inline;
+  }
+}
+/* Every quote of the message, over the chat. */
+.thread-row:has(.reply-quotes[data-popover-open]),
+.bubble:has(> .reply-quotes[data-popover-open]) {
+  z-index: 6;
+}
+.reply-quotes-list {
+  position: absolute;
+  bottom: calc(100% + var(--space-6));
+  z-index: 6;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--menu);
+  color: var(--ink);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+.reply-quotes-list[hidden] {
+  display: none;
+}
+.reply-quotes-list.is-under {
+  top: calc(100% + var(--space-6));
+  bottom: auto;
+}
+.reply-quotes-list > .reply-quote {
+  width: 100%;
+  height: 32px;
+  gap: var(--space-8);
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
+  background: transparent;
+}
+.reply-quotes-list > .reply-quote:not(:disabled):hover {
+  background: var(--hover);
+}
+@media (pointer: coarse) {
+  .reply-quotes-list {
+    max-height: 320px;
+  }
+  .reply-quotes-list > .reply-quote {
+    height: 44px;
+  }
+}
+/* With no balloon to open (above a picture, or in a note between bots) each
+   quote is a small balloon of its own. */
+.reply-quotes.is-alone {
+  margin-bottom: var(--space-4);
+  color: var(--ink);
+}
+.reply-quotes.is-alone > .reply-quotes-row > * {
+  background: var(--bubble-them);
+}
+.row.me .reply-quotes.is-alone {
+  align-self: flex-end;
+  color: var(--bubble-me-ink);
+}
+.row.me .reply-quotes.is-alone > .reply-quotes-row > * {
+  background: color-mix(in srgb, var(--user) 70%, transparent);
+}
+.xfer .reply-quotes.is-alone {
+  align-self: center;
+}
+.xfer .reply-quotes.is-alone > .reply-quotes-row > * {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
 }
 .code-wrap {
   position: relative;
@@ -7626,11 +7692,21 @@ html[data-theme="light"] .file-src span {
   border-radius: var(--radius-xl);
   padding-top: var(--space-10);
 }
+/* What sits at the top keeps 6px from the box on three sides. */
+.composer-box.has-chips,
+.composer-box.has-reply {
+  padding-top: var(--space-6);
+}
+.composer-box.has-chips {
+  gap: var(--space-4);
+}
 .reply-bar {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 2px 6px 0 10px;
+  padding: var(--space-4) var(--space-6) var(--space-4) var(--space-10);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
   min-width: 0;
 }
 .reply-bar-main {
@@ -7674,27 +7750,85 @@ html[data-theme="light"] .file-src span {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* A reply being written: the quote a sent reply's balloon opens with (see
-   .reply-quote), at the top of the box and ruled off across it, so the draft
-   reads the same once it is sent. Attachments and the input line follow. */
+/* What goes with the message, on one line over the input: quotes, then files,
+   pastes and pictures. Its own width never widens the chat. */
+.chip-row {
+  contain: inline-size;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  height: 28px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 18px;
+  white-space: nowrap;
+  --fade-left: 0px;
+  --fade-right: 0px;
+}
+.chip-row::-webkit-scrollbar {
+  display: none;
+}
+.chip-row[data-more-left] { --fade-left: 32px; }
+.chip-row[data-more-right] { --fade-right: 32px; }
+.chip-row:is([data-more-left], [data-more-right]) {
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 var(--fade-left), #000 calc(100% - var(--fade-right)), transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 var(--fade-left), #000 calc(100% - var(--fade-right)), transparent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .chip-row {
+    scroll-behavior: smooth;
+  }
+}
+.chip-row-sep {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  margin: 0 var(--space-4);
+  background: color-mix(in srgb, currentColor 18%, transparent);
+}
+/* A quote being written: the pill a sent reply opens with, and a way off. */
 .reply-draft {
   display: flex;
-  align-items: flex-start;
-  gap: var(--space-6);
-  min-width: 0;
-  margin: 0 var(--space-4) 0 var(--space-10);
-  padding-bottom: var(--space-8);
-  border-bottom: 1px solid color-mix(in srgb, var(--ink) 14%, transparent);
+  align-items: center;
+  flex: 1 1 92px;
+  min-width: 92px;
+  max-width: max-content;
+  height: 28px;
+  padding-right: var(--space-4);
+  border-radius: 14px;
+  background: color-mix(in srgb, currentColor 7%, transparent);
 }
-.reply-draft .reply-quote {
-  flex: 1;
-  margin: 0;
-  padding: 0;
-  border: 0;
+.reply-draft:has(.reply-quote:not(:disabled):hover) {
+  background: color-mix(in srgb, currentColor 11%, transparent);
+}
+.reply-draft .reply-quote,
+.reply-draft .reply-quote:not(:disabled):hover {
+  flex: 0 1 auto;
+  height: 28px;
+  padding: 0 var(--space-6) 0 7px;
+  border-radius: 14px;
+  background: transparent;
+}
+.reply-draft .reply-quote-text {
+  max-width: 170px;
+}
+.reply-draft:only-child .reply-quote-text {
+  max-width: 380px;
+}
+.chip-row :is(.reply-bar-close, .attach-remove) {
+  position: relative;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-left: auto;
+  color: var(--faint);
+}
+.chip-row :is(.reply-bar-close, .attach-remove):is(:hover, :focus-visible) {
   color: var(--ink);
-}
-.reply-draft .reply-bar-close {
-  margin-top: -3px;
 }
 .reply-bar-close {
   display: inline-flex;
@@ -7858,17 +7992,54 @@ html[data-theme="light"] .file-src span {
   background: var(--hover);
   color: var(--ink);
 }
-/* A long paste: its first line over how long it is. */
-.attach-chip.is-paste {
-  /* Not a percentage: with one, a long first line counts at its full width
-     and pushes the chat wider than a phone. */
-  max-width: 280px;
+/* A file, a paste or a picture: a square with a faint edge. */
+.chip-row .attach-chip {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  flex: 1 1 88px;
+  min-width: 84px;
+  max-width: max-content;
+  height: 28px;
+  padding: 0 var(--space-4) 0 3px;
+  border-radius: 7px;
+  background: color-mix(in srgb, currentColor 4%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 13%, transparent);
 }
-.attach-paste-open {
+.chip-row .attach-file {
+  flex: none;
+  width: auto;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 3px;
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  color: var(--muted);
+  font-size: 8.5px;
+  font-weight: calc(700 + var(--weight-shift, 0));
+  letter-spacing: 0.02em;
+}
+.chip-row .attach-chip .attach-name {
+  max-width: 130px;
+  font-size: inherit;
+}
+/* A long paste: its first words, how long it is, then the two buttons. */
+.chip-row .attach-chip.is-paste {
+  flex-basis: 170px;
+  min-width: 170px;
+}
+.chip-row .attach-chip.is-paste .attach-remove + .attach-remove {
+  margin-left: -4px;
+}
+.chip-row .attach-paste-open {
   display: flex;
   align-items: center;
   gap: var(--space-6);
   min-width: 0;
+  height: 100%;
+  margin: 0;
   padding: 0;
   border: 0;
   border-radius: 6px;
@@ -7878,35 +8049,85 @@ html[data-theme="light"] .file-src span {
   text-align: left;
   cursor: pointer;
 }
-.attach-paste-open:disabled {
+.chip-row .attach-paste-open:disabled {
   cursor: default;
 }
-.attach-paste-open:focus-visible {
+.chip-row .attach-paste-open:focus-visible {
   outline: 2px solid var(--link);
-  outline-offset: 2px;
+  outline-offset: -2px;
 }
-.attach-paste-words {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  line-height: 1.3;
-}
-.attach-paste-size {
+.chip-row .attach-paste-size {
+  flex: none;
   font-size: var(--text-xs);
   color: var(--muted);
-  white-space: nowrap;
 }
-/* Two buttons side by side need room for a finger. */
-@media (pointer: coarse) {
-  .attach-chip.is-paste .attach-remove {
+.chip-row .attach-chip.is-photo {
+  flex: none;
+  min-width: 0;
+  gap: 2px;
+  padding: 0 3px;
+}
+.chip-row .attach-chip.is-photo .attach-photo-frame {
+  width: 30px;
+  height: 22px;
+  border-radius: 5px;
+}
+.chip-row .attach-chip.is-photo :is(img, video) {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+}
+.chip-row .attach-chip.is-photo .attach-play {
+  width: 14px;
+  height: 14px;
+}
+/* For a finger: the closes are drawn small and pressed at 44px. The line of
+   chips is 44px tall to match, over the gaps around it, and gives way to what
+   is above it. */
+@media (max-width: 640px), (pointer: coarse) {
+  .reply-bar-close {
     position: relative;
-    width: 36px;
-    height: 36px;
   }
-  .attach-chip.is-paste .attach-remove::after {
+  .reply-bar-close::after,
+  .chip-row .attach-remove::after {
     content: "";
     position: absolute;
-    inset: -4px;
+    inset: -11px;
+  }
+  .chip-row {
+    position: relative;
+    z-index: 2;
+    height: 44px;
+    margin: -12px 0 -4px;
+    padding: 12px 0 4px;
+  }
+  .composer-box > :is(.reply-bar, .attach-error) {
+    position: relative;
+    z-index: 3;
+  }
+  .chip-row :is(.reply-bar-close, .attach-remove) {
+    z-index: 1;
+  }
+  .chip-row :is(.reply-bar-close, .attach-remove)::after {
+    inset: -16px -12px -8px;
+  }
+  /* The last one's reaches inward, so it does not make the line longer. */
+  .chip-row > :last-child :is(.reply-bar-close, .attach-remove)::after {
+    inset: -16px -3px -8px -21px;
+  }
+  /* Two buttons side by side, or one beside a small picture: each has its own
+     width, so neither covers what is next to it. */
+  .chip-row > .attach-chip.is-paste .attach-remove {
+    width: 36px;
+    margin-left: 0;
+  }
+  .chip-row > .attach-chip.is-photo .attach-remove {
+    width: 32px;
+  }
+  .chip-row > .attach-chip:is(.is-paste, .is-photo) .attach-remove::after {
+    inset: -16px 0 -8px;
   }
 }
 .mention-menu {
@@ -11409,6 +11630,22 @@ html.kb-open {
   }
   .head-action::after {
     inset: -3px;
+  }
+  /* Chips keep their size and the line moves sideways. */
+  .chip-row > :is(.reply-draft, .attach-chip, .attach-chip.is-paste) {
+    flex: none;
+  }
+  .chip-row > .reply-draft {
+    max-width: 190px;
+  }
+  .chip-row > .reply-draft:only-child {
+    max-width: 100%;
+  }
+  .chip-row > .attach-chip {
+    max-width: 160px;
+  }
+  .chip-row > .attach-chip.is-paste {
+    max-width: 250px;
   }
 
   /* Composer: room for the home bar. */
