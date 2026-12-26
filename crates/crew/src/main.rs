@@ -1536,17 +1536,29 @@ fn run_share(cmd: ShareCmd) -> anyhow::Result<()> {
             if body.trim().is_empty() {
                 anyhow::bail!("share set needs text; it replaces the shared notes");
             }
-            crate::memory::write_shared(&body)?;
-            Ok(())
+            save_notes(memory::Notes::Shared { agent: None }, body, memory::Save::Set)
         }
         ShareCmd::Append { text } => {
             let body = memory_body(text)?;
             if body.trim().is_empty() {
                 anyhow::bail!("share append needs text");
             }
-            crate::memory::append_shared(&body)?;
-            Ok(())
+            save_notes(memory::Notes::Shared { agent: None }, body, memory::Save::Append)
         }
+    }
+}
+
+/// The daemon writes the notes, so that it can refuse a secret's value. With
+/// none running there is no one who holds a value, and `crew` writes them.
+fn save_notes(notes: memory::Notes, text: String, how: memory::Save) -> anyhow::Result<()> {
+    if !paths::is_socket_live() {
+        memory::save(&notes, &text, &how)?;
+        return Ok(());
+    }
+    match client::rpc(Request::SaveNotes { notes, text, how })? {
+        Event::Ok => Ok(()),
+        Event::Error { message } => anyhow::bail!(message),
+        _ => anyhow::bail!("unexpected daemon response"),
     }
 }
 
@@ -1580,8 +1592,7 @@ fn run_memory(cmd: MemoryCmd) -> anyhow::Result<()> {
             if body.trim().is_empty() {
                 anyhow::bail!("memory set needs text; it replaces the whole memory");
             }
-            crate::memory::write(&id, &body)?;
-            Ok(())
+            save_notes(memory::Notes::Bot { agent: id }, body, memory::Save::Set)
         }
         MemoryCmd::Append { agent, mut text } => {
             let id = memory_agent(agent, &mut text)?;
@@ -1589,8 +1600,7 @@ fn run_memory(cmd: MemoryCmd) -> anyhow::Result<()> {
             if body.trim().is_empty() {
                 anyhow::bail!("memory append needs text");
             }
-            crate::memory::append(&id, &body)?;
-            Ok(())
+            save_notes(memory::Notes::Bot { agent: id }, body, memory::Save::Append)
         }
     }
 }
@@ -2901,14 +2911,14 @@ fn group_memory_cmd(group: Option<String>, cmd: GroupMemoryCmd) -> anyhow::Resul
             if body.trim().is_empty() {
                 anyhow::bail!("group memory set needs text; it replaces the group's notes");
             }
-            crate::memory::write_group(&id, &body)
+            save_notes(memory::Notes::Group { group: id }, body, memory::Save::Set)
         }
         GroupMemoryCmd::Append { text } => {
             let body = memory_body(text)?;
             if body.trim().is_empty() {
                 anyhow::bail!("group memory append needs text");
             }
-            crate::memory::append_group(&id, &body)
+            save_notes(memory::Notes::Group { group: id }, body, memory::Save::Append)
         }
     }
 }

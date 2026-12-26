@@ -208,6 +208,21 @@ pub enum Request {
     SecretCheck {
         text: String,
     },
+    /// Keep notes. Every save of them comes through the daemon, which alone
+    /// holds the secrets' values and refuses a text with one in it.
+    SaveNotes {
+        notes: crate::memory::Notes,
+        text: String,
+        how: crate::memory::Save,
+    },
+    /// The user writes a lesson line (`id: None`) or rewrites one. Refused
+    /// with [`SECRET_IN_TEXT`] and the secret's name, as `SecretCheck` is.
+    LessonPut {
+        agent: String,
+        id: Option<String>,
+        text: String,
+        keep: bool,
+    },
     /// Take a held line back. It is dropped; the window still has the text.
     CancelHeld {
         agent: String,
@@ -995,6 +1010,9 @@ pub enum Event {
     },
     /// Someone changed the team notes first. Nothing was written.
     TeamMemoryConflict,
+    /// The notes no longer read what a `SaveNotes` was made from. Nothing was
+    /// written.
+    NotesChanged,
     Shutdown,
 }
 

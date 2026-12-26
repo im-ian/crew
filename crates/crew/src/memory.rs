@@ -91,6 +91,33 @@ pub enum Notes {
     Group { group: String },
 }
 
+/// How new notes go in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "how", rename_all = "snake_case")]
+pub enum Save {
+    /// Over what is there.
+    Set,
+    Append,
+    /// Over what is there, only if it still reads `base`.
+    Replace { base: String },
+}
+
+/// Saves notes. False when a `Replace` found them changed.
+pub fn save(notes: &Notes, text: &str, how: &Save) -> anyhow::Result<bool> {
+    match (notes, how) {
+        (Notes::Bot { agent }, Save::Set) => write(agent, text)?,
+        (Notes::Bot { agent }, Save::Append) => append(agent, text)?,
+        (Notes::Bot { .. }, Save::Replace { .. }) => anyhow::bail!("a bot's memory is set or appended"),
+        (Notes::Shared { .. }, Save::Set) => write_shared(text)?,
+        (Notes::Shared { .. }, Save::Append) => append_shared(text)?,
+        (Notes::Shared { .. }, Save::Replace { base }) => return write_shared_if_unchanged(base, text),
+        (Notes::Group { group }, Save::Set) => write_group(group, text)?,
+        (Notes::Group { group }, Save::Append) => append_group(group, text)?,
+        (Notes::Group { group }, Save::Replace { base }) => return write_group_if_unchanged(group, base, text),
+    }
+    Ok(true)
+}
+
 /// What the `show` commands print.
 pub fn shown(notes: &Notes) -> anyhow::Result<String> {
     let id = match notes {

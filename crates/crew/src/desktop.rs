@@ -593,9 +593,22 @@ pub(crate) fn get_shared_memory() -> Result<String, String> {
 
 /// `base` is the notes the settings loaded. False means a bot changed them
 /// since and nothing was written.
-#[tauri::command]
+#[tauri::command(async)]
 pub(crate) fn set_shared_memory(text: String, base: String) -> Result<bool, String> {
-    crate::memory::write_shared_if_unchanged(&base, &text).map_err(|e| e.to_string())
+    replace_notes(crate::memory::Notes::Shared { agent: None }, text, base)
+}
+
+/// Saves notes through the daemon, which refuses a secret's value. False when
+/// they no longer read `base`.
+fn replace_notes(notes: crate::memory::Notes, text: String, base: String) -> Result<bool, String> {
+    let how = crate::memory::Save::Replace { base };
+    match client::rpc(Request::SaveNotes { notes, text, how }) {
+        Ok(Event::Ok) => Ok(true),
+        Ok(Event::NotesChanged) => Ok(false),
+        Ok(Event::Error { message }) => Err(message),
+        Ok(_) => Err("unexpected daemon response".into()),
+        Err(err) => Err(err.to_string()),
+    }
 }
 
 #[tauri::command]
@@ -609,13 +622,13 @@ pub(crate) fn get_group_memory(group: String) -> Result<String, String> {
 
 /// `base` is the notes the dialog loaded. False means a bot changed them since
 /// and nothing was written.
-#[tauri::command]
+#[tauri::command(async)]
 pub(crate) fn set_group_memory(group: String, text: String, base: String) -> Result<bool, String> {
     let group = group.trim();
     if group.is_empty() {
         return Err("group is required".into());
     }
-    crate::memory::write_group_if_unchanged(group, &base, &text).map_err(|e| e.to_string())
+    replace_notes(crate::memory::Notes::Group { group: group.to_string() }, text, base)
 }
 
 /// Only an explicit delete drops the notes. A layout saved without a group,
@@ -2086,7 +2099,12 @@ pub(crate) fn feedback_lesson_put(
     text: String,
     keep: bool,
 ) -> Result<crate::feedback::BotFeedback, String> {
-    crate::feedback::lesson_put(&agent, id.as_deref(), &text, keep)
+    match client::rpc(Request::LessonPut { agent: agent.clone(), id, text, keep }) {
+        Ok(Event::Ok) => Ok(crate::feedback::get(&agent)),
+        Ok(Event::Error { message }) => Err(message),
+        Ok(_) => Err("unexpected daemon response".into()),
+        Err(err) => Err(err.to_string()),
+    }
 }
 
 #[tauri::command(async)]

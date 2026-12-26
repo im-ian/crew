@@ -103,6 +103,24 @@ describe("the lessons the bot reads", () => {
     api.feedbackLessonPin = pin;
   });
 
+  it("keeps what was written when a secret's value refuses the save", async () => {
+    await mount();
+    const { api } = await import("../api");
+    const put = api.feedbackLessonPut;
+    api.feedbackLessonPut = async () => {
+      throw "secret-in-text:API_KEY";
+    };
+    await click(document.querySelector(".lessons-add"));
+    await type(document.querySelector<HTMLTextAreaElement>(".lesson-text-in")!, "키는 fake-value");
+    await click(document.querySelector(".lesson-edit .primary"));
+    expect(document.querySelector('.lessons [role="alert"]')?.textContent).toContain("시크릿 API_KEY의 값");
+    expect(document.querySelector<HTMLTextAreaElement>(".lesson-text-in")?.value).toBe("키는 fake-value");
+    api.feedbackLessonPut = put;
+    await click(document.querySelector(".lesson-edit .primary"));
+    expect(document.querySelector('.lessons [role="alert"]')).toBeNull();
+    expect(document.querySelector(".lesson-text-in")).toBeNull();
+  });
+
   it("lists the lines it reads, pinned first, and leaves out waiting and dropped ones", async () => {
     await mount();
     expect(rows().map((r) => r.querySelector(".lesson-text")?.textContent)).toEqual([

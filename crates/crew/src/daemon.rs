@@ -26,6 +26,7 @@ use crate::pty_agent::{self, PtySession};
 use crate::targeting::{self, TurnOrigin};
 
 mod manage;
+mod secret_gate;
 #[cfg(test)]
 mod owed_tests;
 mod subs;
@@ -7987,6 +7988,8 @@ fn authorize(caller: &crate::caller::Caller, req: Request) -> Result<Request, St
             | Request::HoldSend { .. }
             // An answer says whether a guess is a secret: not for a bot.
             | Request::SecretCheck { .. }
+            // A bot's lessons go through `FeedbackLesson`.
+            | Request::LessonPut { .. }
             | Request::CancelHeld { .. }
             | Request::Input { .. }
             | Request::Resize { .. }
@@ -8019,6 +8022,9 @@ fn authorize(caller: &crate::caller::Caller, req: Request) -> Result<Request, St
     let me = match caller {
         Caller::App => unreachable!(),
         Caller::Terminal => return Ok(req),
+        // Notes are plain files such a process could write itself; through
+        // here they are checked for secrets.
+        Caller::Escaped if matches!(req, Request::SaveNotes { .. }) => return Ok(req),
         Caller::Escaped if matches!(req, Request::Shutdown) => return Err(stop_refused(caller)),
         Caller::Escaped => {
             return Err("this process is not under a bot Crew runs, so it may only read; run crew from the bot's own shell".into())
@@ -8342,6 +8348,11 @@ async fn handle_client(
                     }
                     continue;
                 }
+                let by_bot = matches!(caller, crate::caller::Caller::Bot(_) | crate::caller::Caller::Escaped);
+                if let Some(message) = secret_gate::refusal(&req, by_bot) {
+                    write_event(&mut write, &Event::Error { message }).await?;
+                    continue;
+                }
                 if let Some(responses) = crate::remote::handle(&req).await {
                     for ev in responses {
                         write_event(&mut write, &ev).await?;
@@ -8483,6 +8494,17 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
                     message: err.to_string(),
                 }],
             }
+        }
+        Request::SaveNotes { notes, text, how } => vec![match crate::memory::save(&notes, &text, &how) {
+            Ok(true) => Event::Ok,
+            Ok(false) => Event::NotesChanged,
+            Err(err) => Event::Error { message: err.to_string() },
+        }],
+        Request::LessonPut { agent, id, text, keep } => {
+            vec![match crate::feedback::lesson_put(&agent, id.as_deref(), &text, keep) {
+                Ok(_) => Event::Ok,
+                Err(message) => Event::Error { message },
+            }]
         }
         Request::SecretCheck { text } => match crate::secrets::found_in(&text) {
             None => vec![Event::Ok],
