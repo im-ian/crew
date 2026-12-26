@@ -7,6 +7,7 @@ import { createPortal } from "react-dom";
 import type { FeedbackMark } from "../api";
 import {
   ask,
+  closeAsk,
   dismissUndo,
   offerUndo,
   rate,
@@ -14,6 +15,7 @@ import {
   useMark,
   useUndo,
 } from "../feedbackStore";
+import { secretInPaste } from "../longPaste";
 import { useT } from "../LocaleContext";
 import { undot, type MessageKey } from "../i18n";
 import { ThumbsDown, ThumbsUp } from "../icons";
@@ -160,9 +162,22 @@ function ReasonForm({
   const start = splitReason(mark?.reason ?? "", labels);
   const [chips, setChips] = useState<string[]>(start.chips);
   const [note, setNote] = useState(start.note.slice(0, NOTE_MAX));
+  // The form closes only on a reason that was kept: a refused one stays as
+  // written.
+  const [failed, setFailed] = useState<string | null>(null);
+  const sending = useRef(false);
   const send = () => {
-    void rate(agent, id, false, reasonLine(chips, note), quote).catch(() => {});
-    onDone();
+    if (sending.current) return;
+    sending.current = true;
+    setFailed(null);
+    void rate(agent, id, false, reasonLine(chips, note), quote)
+      .then(onDone, (err) => {
+        const secret = secretInPaste(err);
+        if (secret === null) onDone();
+        else if (secret) setFailed(t("feedback.ask.secret", { name: secret }));
+        else setFailed(t("feedback.ask.secretGone"));
+      })
+      .finally(() => (sending.current = false));
   };
   return (
     <div className="rate-form">
@@ -202,6 +217,11 @@ function ReasonForm({
       <div className="rate-count">
         {note.length} / {NOTE_MAX}
       </div>
+      {failed ? (
+        <p className="apply-note is-error" role="alert">
+          {failed}
+        </p>
+      ) : null}
       <div className="actions rate-actions">
         <button type="button" className="ghost" onClick={onDone}>
           {t("feedback.ask.skip")}
@@ -226,6 +246,8 @@ export function ReasonAsk({ agent, id }: { agent: string; id: string }) {
   const box = useRef<HTMLDivElement>(null);
   const open = !!asking && asking.agent === agent && asking.id === id;
   const close = () => ask(null);
+  // A save that answers late must not close the question on another reply.
+  const done = () => closeAsk(agent, id);
 
   useEffect(() => {
     if (!open || mobile) return;
@@ -249,7 +271,7 @@ export function ReasonAsk({ agent, id }: { agent: string; id: string }) {
   }, [open, mobile]);
 
   if (!open || !asking) return null;
-  const form = <ReasonForm agent={agent} id={id} quote={asking.quote} onDone={close} />;
+  const form = <ReasonForm agent={agent} id={id} quote={asking.quote} onDone={done} />;
   if (mobile) {
     return (
       <BottomSheet open title={t("feedback.ask.title")} onClose={close} className="rate-sheet">
@@ -286,7 +308,12 @@ export function FeedbackToast() {
         type="button"
         onClick={() => {
           dismissUndo();
-          void rate(agent, mark.id, mark.up, mark.reason ?? "", mark.quote ?? "").catch(() => {});
+          // A reason that has since become a secret's value stays off the mark.
+          void rate(agent, mark.id, mark.up, mark.reason ?? "", mark.quote ?? "")
+            .catch((err) =>
+              secretInPaste(err) === null ? undefined : rate(agent, mark.id, mark.up, "", mark.quote ?? ""),
+            )
+            .catch(() => {});
         }}
       >
         {t("feedback.undo")}

@@ -3797,6 +3797,9 @@ button.sys-note:focus-visible {
   text-align: right;
 }
 .actions.rate-actions { margin-top: var(--space-8); gap: 6px; }
+.rate-form .apply-note {
+  margin-top: var(--field-hint-gap);
+}
 .rate-pop .rate-actions button {
   padding: 5px var(--space-12);
   font-size: var(--text-sm);

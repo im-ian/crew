@@ -1,8 +1,8 @@
-//! No notes, lesson or routine keeps a secret's value. Every one of them is
-//! saved by a request to the daemon, and `handle_client` asks here before it
-//! acts on one. Only the text that comes in is looked at: an append passes
-//! whatever the notes already hold, and a save without the line that holds a
-//! value goes through.
+//! No notes, lesson, rating reason or routine keeps a secret's value. Every
+//! one of them is saved by a request to the daemon, and `handle_client` asks
+//! here before it acts on one, or sends it on to a router. Only the text that
+//! comes in is looked at: an append passes whatever the notes already hold,
+//! and a save without the line that holds a value goes through.
 
 use crate::protocol::Request;
 use crate::secrets::Held;
@@ -12,17 +12,21 @@ use crate::secrets::Held;
 enum Field {
     Notes,
     GroupNotes,
+    TeamNotes,
     RoutineName,
     RoutinePrompt,
     RoutineSchedule,
     Lesson,
+    Reason,
 }
 
 fn texts(req: &Request) -> Vec<(Field, &str)> {
     match req {
         Request::SaveNotes { text, .. } => vec![(Field::Notes, text)],
+        Request::TeamMemorySet { text, .. } | Request::TeamMemoryAppend { text, .. } => vec![(Field::TeamNotes, text)],
         Request::GroupAdd { memory: Some(text), .. } => vec![(Field::GroupNotes, text)],
-        // A schedule in words becomes the name and the prompt.
+        // A schedule in words becomes the name and the prompt. An edited one
+        // is kept as cron alone, so `EditRoutine` has none to look at.
         Request::AddRoutine { name, schedule, prompt, .. } => vec![
             (Field::RoutinePrompt, prompt),
             (Field::RoutineName, name),
@@ -34,6 +38,8 @@ fn texts(req: &Request) -> Vec<(Field, &str)> {
             .collect(),
         Request::LessonPut { text, .. } => vec![(Field::Lesson, text)],
         Request::FeedbackLesson { text: Some(text), .. } => vec![(Field::Lesson, text)],
+        // A thumb up keeps no reason. The quote is the reply's own words.
+        Request::FeedbackRate { up: Some(false), reason, .. } => vec![(Field::Reason, reason)],
         _ => Vec::new(),
     }
 }
@@ -42,8 +48,8 @@ fn texts(req: &Request) -> Vec<(Field, &str)> {
 pub(super) fn refusal(req: &Request, by_bot: bool) -> Option<String> {
     let (field, held) = texts(req).into_iter().find_map(|(field, text)| {
         let held = crate::secrets::held_in(text).or_else(|| match field {
-            // As the lesson is kept: on one line, its spaces single.
-            Field::Lesson => crate::secrets::held_in(&text.split_whitespace().collect::<Vec<_>>().join(" ")),
+            // As these are kept: on one line, their spaces single.
+            Field::Lesson | Field::Reason => crate::secrets::held_in(&text.split_whitespace().collect::<Vec<_>>().join(" ")),
             _ => None,
         })?;
         Some((field, held))
@@ -56,8 +62,8 @@ pub(super) fn refusal(req: &Request, by_bot: bool) -> Option<String> {
             true => "시크릿 값이 들어 있어서 저장하지 않았어요. 값을 빼고 다시 저장해 주세요.".into(),
             false => "Not saved: the text holds a secret's value. Take the value out and save it again.".into(),
         }
-    } else if matches!(req, Request::LessonPut { .. }) {
-        // The window words this one itself, beside the line being written.
+    } else if matches!(req, Request::LessonPut { .. } | Request::FeedbackRate { .. }) {
+        // The window words these itself, beside what is being written.
         format!("{}{}", crate::protocol::SECRET_IN_TEXT, held.name.unwrap_or_default())
     } else {
         say(field, &held, ko)
@@ -71,10 +77,12 @@ fn say(field: Field, held: &Held, ko: bool) -> String {
         let place = match field {
             Field::Notes => format!("{n}번째 줄에"),
             Field::GroupNotes => format!("그룹 메모리 {n}번째 줄에"),
+            Field::TeamNotes => format!("팀 공용 메모 {n}번째 줄에"),
             Field::RoutineName => "루틴 이름에".into(),
             Field::RoutinePrompt => format!("프롬프트 {n}번째 줄에"),
             Field::RoutineSchedule => "일정에".into(),
             Field::Lesson => "규칙에".into(),
+            Field::Reason => "평가 이유에".into(),
         };
         let what = match &held.name {
             Some(name) => format!("시크릿 {name}의 값이"),
@@ -85,10 +93,12 @@ fn say(field: Field, held: &Held, ko: bool) -> String {
         let place = match field {
             Field::Notes => format!("Line {n}"),
             Field::GroupNotes => format!("Line {n} of the group memory"),
+            Field::TeamNotes => format!("Line {n} of the team memory"),
             Field::RoutineName => "The routine's name".into(),
             Field::RoutinePrompt => format!("Line {n} of the prompt"),
             Field::RoutineSchedule => "The schedule".into(),
             Field::Lesson => "The rule".into(),
+            Field::Reason => "The reason".into(),
         };
         let what = match &held.name {
             Some(name) => format!("the value of the secret {name}"),
@@ -136,6 +146,14 @@ mod tests {
         }
     }
 
+    fn rate(up: bool, reason: &str) -> Request {
+        Request::FeedbackRate { agent: "bot-a".into(), id: "m1".into(), up: Some(up), reason: reason.into(), quote: "ok".into() }
+    }
+
+    fn team(text: &str) -> Request {
+        Request::TeamMemoryAppend { alias: None, bot: None, text: text.into() }
+    }
+
     #[test]
     fn the_user_hears_which_secret_and_line_and_a_bot_neither() {
         with_home("secret-gate", || {
@@ -153,6 +171,12 @@ mod tests {
             };
             for (req, place, name) in [
                 (notes(&held), "2번째 줄", "KEY"),
+                (team(&held), "팀 공용 메모 2번째 줄", "KEY"),
+                (
+                    Request::TeamMemorySet { alias: None, bot: None, text: held.clone(), version: Some(1) },
+                    "팀 공용 메모 2번째 줄",
+                    "KEY",
+                ),
                 // As the masking sees it: an encoded form too.
                 (notes("a b\nenEtZ2F0ZS12YWx1ZS0x"), "2번째 줄", "KEY"),
                 (group, "그룹 메모리 2번째 줄", "KEY"),
@@ -174,6 +198,12 @@ mod tests {
 
             let put = Request::LessonPut { agent: "bot-a".into(), id: None, text: VALUE.into(), keep: true };
             assert_eq!(refusal(&put, false).unwrap(), format!("{}KEY", crate::protocol::SECRET_IN_TEXT));
+            for (reason, name) in [(VALUE, "KEY"), ("open   zq  sesame", "PHRASE")] {
+                let marked = refusal(&rate(false, reason), false).unwrap();
+                assert_eq!(marked, format!("{}{name}", crate::protocol::SECRET_IN_TEXT));
+            }
+            assert_eq!(refusal(&rate(true, VALUE), false), None);
+            assert_eq!(refusal(&rate(false, "too long"), false), None);
 
             for clean in [notes("a plain note"), routine("daily", "0 9 * * *", "go"), edit(None, None), lesson("short")] {
                 assert_eq!(refusal(&clean, false), None, "{clean:?}");
@@ -247,6 +277,19 @@ mod tests {
             assert!(crate::feedback::get("bot-a").lessons.is_empty());
             assert!(matches!(put("short answers"), Event::Ok));
             assert_eq!(crate::feedback::get("bot-a").lessons.len(), 1);
+
+            let Event::Error { message } = send(rate(false, VALUE)) else { panic!() };
+            assert_eq!(message, format!("{}KEY", crate::protocol::SECRET_IN_TEXT));
+            assert!(crate::feedback::get("bot-a").marks.is_empty());
+            assert!(matches!(send(rate(false, "too long")), Event::Ok));
+            assert_eq!(crate::feedback::get("bot-a").marks[0].reason, "too long");
+
+            // Refused before it goes to a router: with none joined, a clean
+            // line gets as far as asking which one.
+            let Event::Error { message } = send(team(VALUE)) else { panic!() };
+            assert!(message.contains("KEY"), "{message}");
+            let Event::Error { message } = send(team("a new line")) else { panic!() };
+            assert!(message.contains("라우터"), "{message}");
         });
     }
 
@@ -256,6 +299,7 @@ mod tests {
         let put = Request::LessonPut { agent: "bot-b".into(), id: None, text: "x".into(), keep: true };
         for caller in [Caller::Bot("bot-a".into()), Caller::Escaped] {
             assert!(super::super::authorize(&caller, put.clone()).is_err(), "{caller:?}");
+            assert!(super::super::authorize(&caller, rate(true, "")).is_err(), "{caller:?}");
             assert!(super::super::authorize(&caller, notes("x")).is_ok(), "{caller:?}");
         }
         assert!(super::super::authorize(&Caller::App, put).is_ok());

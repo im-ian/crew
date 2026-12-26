@@ -9,9 +9,10 @@ import { translate } from "../i18n";
 import { resetFeedbackStore } from "../feedbackStore";
 import { FeedbackToast, RateButtons, RateMark, ReasonAsk, reasonLine } from "./Feedback";
 
-const { store, rateCalls, mobile } = vi.hoisted(() => ({
+const { store, rateCalls, mobile, secret } = vi.hoisted(() => ({
   store: new Map<string, BotFeedback>(),
   rateCalls: [] as unknown[][],
+  secret: { value: "" },
   mobile: { on: false },
 }));
 
@@ -20,6 +21,7 @@ vi.mock("../api", () => ({
     feedbackGet: async (agent: string) => store.get(agent) ?? { marks: [] },
     feedbackRate: async (agent: string, id: string, up: boolean | null, reason: string, quote: string) => {
       rateCalls.push([agent, id, up, reason, quote]);
+      if (secret.value && reason.includes(secret.value)) throw "secret-in-text:API_KEY";
       const fb = store.get(agent) ?? { marks: [] };
       const marks = fb.marks.filter((m) => m.id !== id);
       if (up !== null) marks.push({ id, up, reason: up ? "" : reason, quote, ts: 1 });
@@ -107,6 +109,45 @@ describe("feedback on a bot's reply", () => {
     expect(document.querySelector(".rate-mark.up")).not.toBeNull();
     // A 👍 asks nothing.
     expect(document.querySelector(".rate-pop")).toBeNull();
+  });
+
+  it("keeps the question and the note when a secret's value refuses the reason", async () => {
+    secret.value = "fake-value";
+    await mount(<Reply />);
+    await click(down());
+    await flush();
+    const note = document.querySelector<HTMLInputElement>(".rate-note")!;
+    await act(async () => {
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      set.call(note, "키는 fake-value");
+      note.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(document.querySelector(".rate-actions .primary"));
+    await flush();
+    expect(document.querySelector('.rate-pop [role="alert"]')?.textContent).toContain("시크릿 API_KEY의 값");
+    expect(document.querySelector<HTMLInputElement>(".rate-note")?.value).toBe("키는 fake-value");
+    expect(document.querySelector(".rate-mark-why")).toBeNull();
+    secret.value = "";
+    await click(document.querySelector(".rate-actions .primary"));
+    await flush();
+    expect(document.querySelector(".rate-pop")).toBeNull();
+  });
+
+  it("puts a mark back without a reason that has since become a secret", async () => {
+    store.set("impl", { marks: [{ id: "m1", up: false, reason: "키는 fake-value", quote: TEXT, ts: 1 }] });
+    await mount(<Reply />);
+    await flush();
+    await click(down());
+    await flush();
+    secret.value = "fake-value";
+    await click(document.querySelector(".rate-toast button"));
+    await flush();
+    secret.value = "";
+    expect(rateCalls.slice(-2)).toEqual([
+      ["impl", "m1", false, "키는 fake-value", TEXT],
+      ["impl", "m1", false, "", TEXT],
+    ]);
+    expect(down()?.getAttribute("aria-pressed")).toBe("true");
   });
 
   it("asks why after a 👎 and saves the chips and the note", async () => {

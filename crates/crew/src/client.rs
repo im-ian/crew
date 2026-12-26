@@ -64,6 +64,7 @@ fn answer_timeout(req: &Request) -> Option<Duration> {
         | Request::SecretCheck { .. }
         | Request::SaveNotes { .. }
         | Request::LessonPut { .. }
+        | Request::FeedbackRate { .. }
         | Request::CancelHeld { .. }
         | Request::Tell { .. }
         | Request::FeedbackLesson { .. }
@@ -363,6 +364,7 @@ fn answers(req: &Request, ev: &Event) -> bool {
         | Request::HoldSend { .. }
         | Request::SecretCheck { .. }
         | Request::LessonPut { .. }
+        | Request::FeedbackRate { .. }
         | Request::CancelHeld { .. }
         | Request::Input { .. }
         | Request::Resize { .. }

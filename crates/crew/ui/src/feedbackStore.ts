@@ -87,6 +87,11 @@ export function ask(next: Asking) {
   emit();
 }
 
+/** Closes the question, if it still is the one on this reply. */
+export function closeAsk(agent: string, id: string) {
+  if (asking?.agent === agent && asking.id === id) ask(null);
+}
+
 export function useAsking(): Asking {
   return useSyncExternalStore(subscribe, () => asking);
 }

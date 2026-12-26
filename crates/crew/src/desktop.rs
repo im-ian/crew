@@ -2088,7 +2088,19 @@ pub(crate) fn feedback_rate(
     reason: Option<String>,
     quote: Option<String>,
 ) -> Result<crate::feedback::BotFeedback, String> {
-    crate::feedback::rate(&agent, &id, up, reason.as_deref().unwrap_or(""), quote.as_deref().unwrap_or(""))
+    let (reason, quote) = (reason.unwrap_or_default(), quote.unwrap_or_default());
+    save_feedback(Request::FeedbackRate { agent: agent.clone(), id, up, reason, quote }, &agent)
+}
+
+/// Writes feedback through the daemon, which refuses a secret's value, and
+/// reads back what the bot now has.
+fn save_feedback(req: Request, agent: &str) -> Result<crate::feedback::BotFeedback, String> {
+    match client::rpc(req) {
+        Ok(Event::Ok) => Ok(crate::feedback::get(agent)),
+        Ok(Event::Error { message }) => Err(message),
+        Ok(_) => Err("unexpected daemon response".into()),
+        Err(err) => Err(err.to_string()),
+    }
 }
 
 /// The user writes a lesson line (`id: null`) or rewrites one.
@@ -2099,12 +2111,7 @@ pub(crate) fn feedback_lesson_put(
     text: String,
     keep: bool,
 ) -> Result<crate::feedback::BotFeedback, String> {
-    match client::rpc(Request::LessonPut { agent: agent.clone(), id, text, keep }) {
-        Ok(Event::Ok) => Ok(crate::feedback::get(&agent)),
-        Ok(Event::Error { message }) => Err(message),
-        Ok(_) => Err("unexpected daemon response".into()),
-        Err(err) => Err(err.to_string()),
-    }
+    save_feedback(Request::LessonPut { agent: agent.clone(), id, text, keep }, &agent)
 }
 
 #[tauri::command(async)]
