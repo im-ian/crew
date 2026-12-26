@@ -5394,6 +5394,19 @@ fn roster_vec() -> Vec<AgentConfig> {
     v
 }
 
+/// Names, titles and routine prompts in memory lose the picked values.
+/// The sweep rewrites `agents.json` itself, field by field, so a key this
+/// struct does not know stays. A later save writes these words, not the value.
+pub(crate) fn mask_roster_memory(masks: &crate::secrets::Masks) {
+    if masks.is_empty() {
+        return;
+    }
+    let mut cfgs = configs().lock().expect("configs mutex");
+    for cfg in cfgs.values_mut() {
+        crate::sweep::mask_agent_config(cfg, masks);
+    }
+}
+
 fn save_state() -> anyhow::Result<()> {
     let agents = roster_vec();
     Config {
@@ -6410,6 +6423,38 @@ fn update_waits(id: &str, edit: impl FnOnce(&mut AgentWaits)) {
     if before == after {
         return;
     }
+    store_waits(id, &saved);
+}
+
+/// Every waits file loses the picked values, and so does the task line kept
+/// in memory. The next save would otherwise write the old line back.
+pub(crate) fn mask_wait_files(masks: &crate::secrets::Masks) {
+    if masks.is_empty() {
+        return;
+    }
+    let _guard = waits_edit_lock().lock().unwrap_or_else(|p| p.into_inner());
+    if let Ok(dir) = fs::read_dir(paths::home_dir().join("waits")) {
+        for entry in dir.flatten() {
+            let Some(name) = entry.file_name().to_str().and_then(|n| n.strip_suffix(".json")).map(str::to_string) else {
+                continue;
+            };
+            let mut saved = load_waits(&name);
+            let before = serde_json::to_string(&saved).unwrap_or_default();
+            saved.mask(masks);
+            let after = serde_json::to_string(&saved).unwrap_or_default();
+            if before != after {
+                store_waits(&name, &saved);
+            }
+        }
+    }
+    if let Ok(mut cache) = task_cache().lock() {
+        for line in cache.values_mut().flatten() {
+            masks.mask(line);
+        }
+    }
+}
+
+fn store_waits(id: &str, saved: &AgentWaits) {
     let path = paths::waits_path(id);
     let empty = saved.epoch == 0
         && saved.parked.is_empty()
@@ -6426,7 +6471,7 @@ fn update_waits(id: &str, edit: impl FnOnce(&mut AgentWaits)) {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    if let Ok(bytes) = serde_json::to_vec(&saved) {
+    if let Ok(bytes) = serde_json::to_vec(saved) {
         let _ = paths::write_atomic(&path, &bytes);
     }
 }
@@ -8012,6 +8057,9 @@ fn authorize(caller: &crate::caller::Caller, req: Request) -> Result<Request, St
             | Request::RemoteLeave { .. }
             | Request::SetSubCleanup { .. }
             | Request::KeepSub { .. }
+            | Request::SweepFind
+            | Request::SweepMask { .. }
+            | Request::SweepCancel
     );
     if window_only {
         return Err("only the Crew window does that: the user changes it there".into());
@@ -8082,6 +8130,9 @@ async fn handle_client(
     let mut lines = BufReader::new(read).lines();
     let mut rx = events().subscribe();
     let mut subscribed = false;
+    // The sweep writes here, not on the broadcast. The window reads this
+    // socket. `client::rpc` would keep only the last event.
+    let (sweep_tx, mut sweep_rx) = tokio::sync::mpsc::channel(64);
 
     loop {
         tokio::select! {
@@ -8116,6 +8167,26 @@ async fn handle_client(
                         continue;
                     }
                 };
+                if matches!(req, Request::SweepFind | Request::SweepMask { .. } | Request::SweepCancel) {
+                    // App includes the phone (its peer is this process). The
+                    // window's peer is the Crew program, a different pid.
+                    if let Err(message) = crate::sweep::allowed(&caller, peer) {
+                        write_event(&mut write, &Event::Error { message: message.into() }).await?;
+                        continue;
+                    }
+                    match req {
+                        Request::SweepCancel => {
+                            crate::sweep::cancel();
+                            write_event(&mut write, &Event::Ok).await?;
+                        }
+                        other => {
+                            if let Err(message) = crate::sweep::begin(sweep_tx.clone(), other) {
+                                write_event(&mut write, &Event::Error { message }).await?;
+                            }
+                        }
+                    }
+                    continue;
+                }
                 // A bot's request about other bots: its rights decide, before
                 // anything acts on it (a router's representative is renamed
                 // in `remote::handle` below).
@@ -8351,6 +8422,15 @@ async fn handle_client(
                 let responses = dispatch(req, &shutdown);
                 for ev in responses {
                     write_event(&mut write, &ev).await?;
+                }
+            }
+            ev = sweep_rx.recv() => {
+                let Some(ev) = ev else { break };
+                if write_event(&mut write, &ev).await.is_err() {
+                    // The sheet closed, or the window went away. A search
+                    // stops. A mask keeps going until the files are done.
+                    crate::sweep::reader_gone();
+                    break;
                 }
             }
             ev = rx.recv(), if subscribed => {
@@ -9131,6 +9211,12 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             eprintln!("[crew] asked to shut down");
             let _ = shutdown.send(true);
             vec![Event::Shutdown]
+        }
+        // The walk is long. `handle_client` runs it and writes on that
+        // socket. This arm is only so a dispatch of the request cannot
+        // broadcast the result.
+        Request::SweepFind | Request::SweepMask { .. } | Request::SweepCancel => {
+            vec![Event::Error { message: "sweep runs on the window connection".into() }]
         }
     }
 }
@@ -11923,6 +12009,10 @@ mod daemon_tests {
             assert!(why.contains("Crew"), "{who}: {why}");
             assert!(!why.contains("may only read"), "{who}: {why}");
         }
+        assert!(authorize(&bot, Request::SweepFind).is_err(), "a bot cannot sweep");
+        assert!(authorize(&Caller::Terminal, Request::SweepMask { ticket: 1, ids: vec![] }).is_err());
+        assert!(authorize(&Caller::Escaped, Request::SweepCancel).is_err());
+        assert!(authorize(&Caller::App, Request::SweepFind).is_ok());
     }
 
     /// A daemon winding down refuses connections at once. Accepted into the

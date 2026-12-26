@@ -42,6 +42,9 @@ fn answer_timeout(req: &Request) -> Option<Duration> {
         // A push or a slow API: the helper's own limit, and a little more.
         Request::SecretRun { .. } => Some(crate::secret_tools::RUN_LIMIT + Duration::from_secs(30)),
         Request::Subscribe => None,
+        // A sweep walks for as long as the files take. The window reads every
+        // event on the socket; `rpc` keeps only `SweepFound` or `SweepDone`.
+        Request::SweepFind | Request::SweepMask { .. } | Request::SweepCancel => None,
         Request::AskClose { .. }
         | Request::SecretAnswer { .. }
         | Request::SecretList { .. }
@@ -356,6 +359,9 @@ fn answers(req: &Request, ev: &Event) -> bool {
             matches!(ev, Event::Ok | Event::TeamMemoryConflict)
         }
         Request::Shutdown => matches!(ev, Event::Shutdown | Event::Ok),
+        Request::SweepFind => matches!(ev, Event::SweepFound { .. }),
+        Request::SweepMask { .. } => matches!(ev, Event::SweepDone { .. }),
+        Request::SweepCancel => matches!(ev, Event::Ok | Event::SweepDone { .. }),
         Request::Send { .. }
         | Request::HoldSend { .. }
         | Request::SecretCheck { .. }

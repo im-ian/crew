@@ -21,7 +21,20 @@ fn path(agent: &str, key: &str) -> std::path::PathBuf {
         .join(format!("{}.jsonl", paths::safe_agent_id(key)))
 }
 
+fn writing() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Held across `record` and a sweep of `routine_runs`, so a rewrite is not
+/// torn by the truncate in `record`.
+pub fn with_writing<T>(f: impl FnOnce() -> T) -> T {
+    let _guard = writing();
+    f()
+}
+
 pub fn record(agent: &str, key: &str, ok: bool, detail: &str) -> anyhow::Result<()> {
+    let _guard = writing();
     let mut runs = list(agent, key);
     runs.push(RoutineRun {
         ts: now_ms(),

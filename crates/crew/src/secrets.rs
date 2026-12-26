@@ -22,6 +22,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, TryLockError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -988,6 +989,37 @@ impl Store {
         self.masks().redact(text)
     }
 
+    /// One registered value for a sweep. Not a value that went (`late`):
+    /// those are already being masked, and a deleted value cannot be found.
+    /// A login id (`shown`) is empty on purpose.
+    pub fn sweep_snap(&self) -> SweepSnap {
+        let secrets = self
+            .entries
+            .iter()
+            .filter(|e| e.info.shown.is_none() && !e.masks.is_empty())
+            .map(|e| SweepSecret {
+                id: e.account(),
+                name: e.info.name.clone(),
+                forms: e.masks.clone(),
+            })
+            .collect();
+        SweepSnap { ticket: SWEEP_TICKET.fetch_add(1, Ordering::Relaxed), secrets }
+    }
+
+    /// Whether the registered set is still the one `snap` took: same ids,
+    /// same forms. A change means the sweep has to look again.
+    pub fn sweep_unchanged(&self, snap: &SweepSnap) -> bool {
+        let live: Vec<&Entry> = self
+            .entries
+            .iter()
+            .filter(|e| e.info.shown.is_none() && !e.masks.is_empty())
+            .collect();
+        if live.len() != snap.secrets.len() {
+            return false;
+        }
+        live.iter().all(|e| snap.secrets.iter().any(|s| s.id == e.account() && s.forms == e.masks))
+    }
+
     /// The secret whose value `text` holds, if one does.
     pub fn found_in(&self, text: &str) -> Option<String> {
         self.entries
@@ -1470,6 +1502,14 @@ impl Masks {
         self.0.iter().flat_map(|m| m.iter())
     }
 
+    /// Every form, longest first, each once. Borrowed from this list.
+    pub fn needles(&self) -> Vec<&str> {
+        let mut v: Vec<&str> = self.forms().map(|z| z.as_str()).collect();
+        v.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        v.dedup();
+        v
+    }
+
     /// `text` with every value masked.
     pub fn redact<'a>(&self, text: &'a str) -> Cow<'a, str> {
         self.redact_counted(text).0
@@ -1555,6 +1595,57 @@ impl Finder<'_> {
 /// What is masked now, for masking many texts by the same values.
 pub fn masks() -> Masks {
     masked().read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Tickets for a sweep. Not a hash of a value: a counter the window sends
+/// back with the secrets it picked.
+static SWEEP_TICKET: AtomicU64 = AtomicU64::new(1);
+
+/// One registered secret as a sweep sees it. `forms` stay in this process
+/// and are wiped when this is dropped. No `Debug`: a log must not grow them.
+pub struct SweepSecret {
+    pub id: String,
+    pub name: String,
+    forms: Forms,
+}
+
+impl SweepSecret {
+    pub fn forms(&self) -> &[Zeroizing<String>] {
+        &self.forms
+    }
+}
+
+/// The registered secrets at one moment, and the ticket that names that moment.
+pub struct SweepSnap {
+    pub ticket: u64,
+    pub secrets: Vec<SweepSecret>,
+}
+
+/// The registered secrets, copied out from under the store lock.
+pub fn take_sweep_snap() -> SweepSnap {
+    read_store(|s| s.sweep_snap())
+}
+
+/// `take_sweep_snap`'s set is still what is registered.
+pub fn sweep_still(snap: &SweepSnap) -> bool {
+    read_store(|s| s.sweep_unchanged(snap))
+}
+
+/// Masks for the picked ids. Empty, or an id this snapshot does not have,
+/// is an error. The id is `scope/name`, never the value.
+pub fn masks_for(snap: &SweepSnap, ids: &[String]) -> Result<Masks, String> {
+    if ids.is_empty() {
+        return Err("pick at least one secret".into());
+    }
+    let mut parts = Vec::with_capacity(ids.len());
+    for id in ids {
+        match snap.secrets.iter().find(|s| s.id == *id) {
+            Some(s) => parts.push(s.forms.clone()),
+            None => return Err(format!("unknown secret {id}")),
+        }
+    }
+    parts.sort_by_key(|f| std::cmp::Reverse(f.iter().map(|s| s.len()).max().unwrap_or(0)));
+    Ok(Masks(parts.into()))
 }
 
 /// The store's lock, held as a save of the secrets holds it.

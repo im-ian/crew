@@ -7,7 +7,7 @@
 //! process that does not own the pipe.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::sync::Mutex;
 use std::thread;
 
@@ -86,42 +86,87 @@ fn emit(file: &mut Option<File>, line: &str, limit: u64) {
     // A live secret's value never reaches the log (docs/design/secrets.md).
     let line = crate::secrets::redact(line);
     let text = format!("{} {line}\n", stamp());
+    // One lock around the write and the rotation. A second lock in this
+    // process would wait on itself: flock is not re-entrant. The sweep scrubs
+    // the same file under this lock, so it never renames an inode a writer
+    // still has open.
+    let lock = log_lock();
+    let locked = lock.as_ref().filter(|file| crate::sys::lock::lock_waiting(file));
     let _ = out.write_all(text.as_bytes());
     let big = out.metadata().map(|meta| meta.len() >= limit).unwrap_or(false);
-    if !big {
-        return;
-    }
-    *file = None;
-    rotate_if_big(limit);
-    *file = open_log();
-}
-
-/// Rotate the log if the file at its path is full. The window and the CLI
-/// append to this file too, and rotate it when they fill it. Then a handle
-/// that filled it is on the old log, now `crew.log.1`, and the file at the
-/// path is a new, small one: rotating again would delete the old log with
-/// the line just written to it. The look and the rotation are made under a
-/// lock on `crew.log.lock`, so two that fill it at once rotate it once: the
-/// second finds the new, small file.
-fn rotate_if_big(limit: u64) {
-    let path = paths::log_path();
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(path.with_extension("log.lock"))
-        .ok();
-    // No lock to be had: rotate all the same, as before there was one.
-    let locked = lock.as_ref().filter(|file| crate::sys::lock::lock_waiting(file));
-    let path_big = fs::metadata(&path).map(|meta| meta.len() >= limit).unwrap_or(false);
-    #[cfg(test)]
-    tests::before_rotate();
-    if path_big {
-        rotate();
+    if big {
+        // Drop the handle before the rename. On Windows a file still open
+        // under this name cannot be renamed. The lock stays held.
+        *file = None;
+        let path = paths::log_path();
+        let path_big = fs::metadata(&path).map(|meta| meta.len() >= limit).unwrap_or(false);
+        #[cfg(test)]
+        tests::before_rotate();
+        if path_big {
+            rotate();
+        }
+        *file = open_log();
     }
     if let Some(file) = locked {
         crate::sys::lock::unlock(file);
     }
+}
+
+fn log_lock() -> Option<File> {
+    OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(paths::log_path().with_extension("log.lock"))
+        .ok()
+}
+
+/// A sweep rewrites `crew.log` and `crew.log.1` in place. Renaming the live
+/// log would drop lines a process still has open on the old inode. `(changed,
+/// skipped)`: skipped when a log is too large to rewrite here.
+pub fn scrub_in_place(masks: &crate::secrets::Masks) -> (bool, bool) {
+    if masks.is_empty() {
+        return (false, false);
+    }
+    let lock = log_lock();
+    let locked = lock.as_ref().filter(|file| crate::sys::lock::lock_waiting(file));
+    let path = paths::log_path();
+    let (a, skip_a) = scrub_one(&path, masks);
+    let (b, skip_b) = scrub_one(&path.with_extension("log.1"), masks);
+    if let Some(file) = locked {
+        crate::sys::lock::unlock(file);
+    }
+    (a || b, skip_a || skip_b)
+}
+
+const LOG_SCRUB_MAX: u64 = 16 * 1024 * 1024;
+
+fn scrub_one(path: &std::path::Path, masks: &crate::secrets::Masks) -> (bool, bool) {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return (false, false);
+    };
+    if meta.file_type().is_symlink() {
+        return (false, false);
+    }
+    if meta.len() > LOG_SCRUB_MAX {
+        return (false, true);
+    }
+    let Ok(mut file) = OpenOptions::new().read(true).write(true).open(path) else {
+        return (false, true);
+    };
+    let mut raw = Vec::new();
+    if file.read_to_end(&mut raw).is_err() {
+        return (false, true);
+    }
+    let needles = masks.needles();
+    let forms: Vec<&[u8]> = needles.iter().map(|s| s.as_bytes()).collect();
+    let Some(next) = crate::sweep::mask_bytes(&raw, &forms) else {
+        return (false, false);
+    };
+    if file.seek(SeekFrom::Start(0)).is_err() || file.write_all(&next).is_err() || file.set_len(next.len() as u64).is_err() {
+        return (false, true);
+    }
+    (true, false)
 }
 
 fn rotate() {

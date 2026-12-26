@@ -42,6 +42,22 @@ fn with<R>(f: impl FnOnce(&mut Vec<Entry>) -> R) -> R {
     f(list)
 }
 
+/// The held lines lose the picked values. The id and the bot stay.
+pub fn mask_texts(masks: &crate::secrets::Masks) {
+    if masks.is_empty() {
+        return;
+    }
+    with(|list| {
+        let mut changed = false;
+        for entry in list.iter_mut() {
+            changed |= masks.mask(&mut entry.send.text);
+        }
+        if changed {
+            save(list);
+        }
+    });
+}
+
 fn save(list: &[Entry]) {
     let path = path();
     if list.is_empty() {
