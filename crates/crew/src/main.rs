@@ -56,6 +56,7 @@ mod search;
 mod secret_login;
 mod secret_tools;
 mod secrets;
+mod sweep;
 mod site_icon;
 mod skills;
 mod storage;

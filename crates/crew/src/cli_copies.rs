@@ -22,6 +22,12 @@ fn lock() -> MutexGuard<'static, ()> {
     WRITING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Held while a CLI copy is written or a sweep rewrites one, so the two do
+/// not pass through each other.
+pub fn writing_lock() -> MutexGuard<'static, ()> {
+    lock()
+}
+
 /// `raw` masked, when it holds a value. A copy that is JSON is masked string
 /// by string, so it stays JSON.
 fn masked(masks: &Masks, raw: &str) -> Option<String> {

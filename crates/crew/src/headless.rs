@@ -282,6 +282,7 @@ impl Drop for UserTurn<'_> {
 /// Chat a bot had before its session was dropped (it moved to this CLI or to
 /// another folder, or its session hung), for the new session to read once.
 pub fn save_recap(agent_id: &str, recap: &str) -> anyhow::Result<()> {
+    let _writing = crate::cli_copies::writing_lock();
     let path = paths::cli_recap_path(agent_id);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -530,6 +531,7 @@ fn read_saved_tell(agent: &str) -> Option<String> {
 }
 
 fn save_tell(agent: &str, prompt: &str) {
+    let _writing = crate::cli_copies::writing_lock();
     let path = paths::cli_tell_path(agent);
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
