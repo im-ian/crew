@@ -62,6 +62,8 @@ fn answer_timeout(req: &Request) -> Option<Duration> {
         | Request::Send { .. }
         | Request::HoldSend { .. }
         | Request::SecretCheck { .. }
+        | Request::SaveNotes { .. }
+        | Request::LessonPut { .. }
         | Request::CancelHeld { .. }
         | Request::Tell { .. }
         | Request::FeedbackLesson { .. }
@@ -355,10 +357,12 @@ fn answers(req: &Request, ev: &Event) -> bool {
         Request::TeamMemoryAppend { .. } | Request::TeamMemorySet { .. } => {
             matches!(ev, Event::Ok | Event::TeamMemoryConflict)
         }
+        Request::SaveNotes { .. } => matches!(ev, Event::Ok | Event::NotesChanged),
         Request::Shutdown => matches!(ev, Event::Shutdown | Event::Ok),
         Request::Send { .. }
         | Request::HoldSend { .. }
         | Request::SecretCheck { .. }
+        | Request::LessonPut { .. }
         | Request::CancelHeld { .. }
         | Request::Input { .. }
         | Request::Resize { .. }

@@ -996,6 +996,14 @@ impl Store {
             .map(|e| e.info.name.clone())
     }
 
+    /// The secret whose value `text` starts with.
+    fn name_at(&self, text: &str) -> Option<String> {
+        self.entries
+            .iter()
+            .find(|e| e.masks.iter().any(|m| text.starts_with(m.as_str())))
+            .map(|e| e.info.name.clone())
+    }
+
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -1448,6 +1456,25 @@ fn mask_with<'a, 'm>(masks: impl Iterator<Item = &'m Zeroizing<String>>, text: &
         }
     }
     (out, count)
+}
+
+/// A secret's value in a text that is to be kept.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Held {
+    /// None for a value deleted or written over a moment ago: still masked,
+    /// no longer listed.
+    pub name: Option<String>,
+    /// From 1.
+    pub line: usize,
+}
+
+/// The first value `text` holds, by the list the masking goes by.
+pub fn held_in(text: &str) -> Option<Held> {
+    let at = masks().forms().filter_map(|m| text.find(m.as_str())).min()?;
+    Some(Held {
+        name: read_store(|s| s.name_at(&text[at..])),
+        line: text[..at].matches('\n').count() + 1,
+    })
 }
 
 /// The values to mask at one moment. A save takes them once and goes by them

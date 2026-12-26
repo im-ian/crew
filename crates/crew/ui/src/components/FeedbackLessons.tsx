@@ -13,6 +13,7 @@ import {
   MAX_PINS,
   meter,
 } from "../feedbackLessons";
+import { secretInPaste } from "../longPaste";
 import { useLocale } from "../LocaleContext";
 import { Pencil, Pin, Plus, RotateCcw, Trash2 } from "../icons";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -116,12 +117,33 @@ export function FeedbackLessons({ agent, fb, open }: { agent: string; fb: BotFee
     if (!open) setRemoving(null);
   }, [open]);
 
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
   // The daemon refuses a change past its rules (80 characters, 3 pins, 8 lines
-  // all pinned or the user's own); say so rather than leave it unchanged.
-  const run = (op: () => Promise<BotFeedback>) => {
-    setFailed(false);
-    void changeLessons(agent, op).catch(() => setFailed(true));
+  // all pinned or the user's own) and a line with a secret's value; say so
+  // rather than leave it unchanged.
+  const run = (op: () => Promise<BotFeedback>, done?: () => void) => {
+    setFailed(null);
+    void changeLessons(agent, op).then(done, (err) => {
+      const secret = secretInPaste(err);
+      if (secret === null) setFailed(t("feedback.lesson.failed"));
+      else if (secret) setFailed(t("feedback.lesson.secret", { name: secret }));
+      else setFailed(t("feedback.lesson.secretGone"));
+    });
+  };
+  // The editor closes only on a save that went through: a refused one keeps
+  // what was written.
+  const saving = useRef(false);
+  const put = (id: string | null, text: string, keep: boolean) => {
+    if (saving.current) return;
+    saving.current = true;
+    run(
+      () => api.feedbackLessonPut(agent, id, text, keep).finally(() => (saving.current = false)),
+      () => setEditing((now) => (now === (id ?? "new") ? null : now)),
+    );
+  };
+  const cancel = () => {
+    setFailed(null);
+    setEditing(null);
   };
   const day = (ts: number) => {
     const d = new Date(ts);
@@ -137,11 +159,8 @@ export function FeedbackLessons({ agent, fb, open }: { agent: string; fb: BotFee
           <LessonEdit
             start={l.text}
             keep={l.keep}
-            onCancel={() => setEditing(null)}
-            onSave={(text, keep) => {
-              setEditing(null);
-              run(() => api.feedbackLessonPut(agent, l.id, text, keep));
-            }}
+            onCancel={cancel}
+            onSave={(text, keep) => put(l.id, text, keep)}
           />
         </div>
       );
@@ -229,7 +248,7 @@ export function FeedbackLessons({ agent, fb, open }: { agent: string; fb: BotFee
       <p className="apply-note lessons-note">{t("feedback.lesson.note")}</p>
       {failed ? (
         <p className="apply-note is-error" role="alert">
-          {t("feedback.lesson.failed")}
+          {failed}
         </p>
       ) : null}
       {editing === "new" ? (
@@ -237,11 +256,8 @@ export function FeedbackLessons({ agent, fb, open }: { agent: string; fb: BotFee
           <LessonEdit
             start=""
             keep={false}
-            onCancel={() => setEditing(null)}
-            onSave={(text, keep) => {
-              setEditing(null);
-              run(() => api.feedbackLessonPut(agent, null, text, keep));
-            }}
+            onCancel={cancel}
+            onSave={(text, keep) => put(null, text, keep)}
           />
         </div>
       ) : null}
