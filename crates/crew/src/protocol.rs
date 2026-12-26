@@ -223,6 +223,15 @@ pub enum Request {
         text: String,
         keep: bool,
     },
+    /// Leave, change or (`up: None`) take back the user's mark on a reply. A
+    /// reason holding a secret's value is refused as a `LessonPut` is.
+    FeedbackRate {
+        agent: String,
+        id: String,
+        up: Option<bool>,
+        reason: String,
+        quote: String,
+    },
     /// Take a held line back. It is dropped; the window still has the text.
     CancelHeld {
         agent: String,

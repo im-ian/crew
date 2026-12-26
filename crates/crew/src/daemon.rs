@@ -7990,6 +7990,7 @@ fn authorize(caller: &crate::caller::Caller, req: Request) -> Result<Request, St
             | Request::SecretCheck { .. }
             // A bot's lessons go through `FeedbackLesson`.
             | Request::LessonPut { .. }
+            | Request::FeedbackRate { .. }
             | Request::CancelHeld { .. }
             | Request::Input { .. }
             | Request::Resize { .. }
@@ -8502,6 +8503,12 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
         }],
         Request::LessonPut { agent, id, text, keep } => {
             vec![match crate::feedback::lesson_put(&agent, id.as_deref(), &text, keep) {
+                Ok(_) => Event::Ok,
+                Err(message) => Event::Error { message },
+            }]
+        }
+        Request::FeedbackRate { agent, id, up, reason, quote } => {
+            vec![match crate::feedback::rate(&agent, &id, up, &reason, &quote) {
                 Ok(_) => Event::Ok,
                 Err(message) => Event::Error { message },
             }]
