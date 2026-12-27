@@ -8137,6 +8137,8 @@ fn authorize(caller: &crate::caller::Caller, req: Request) -> Result<Request, St
             Request::Ask { agent: me, question, options, inputs, input_specs, hint, multi, more, images, recommended, title, about, optional, option_fields }
         }
         Request::AskClose { id, last, reason, .. } => Request::AskClose { agent: me, id, last, reason },
+        // Which skills it sees and changes goes by who it is.
+        Request::Skill { op, .. } => Request::Skill { agent: Some(me), op },
         // A bot writes only its own lessons.
         Request::FeedbackLesson { mark, keep, text, same, .. } => Request::FeedbackLesson { agent: me, mark, keep, text, same },
         // Only a card the user handed to this bot: `answer_as` checks it.
@@ -8243,6 +8245,12 @@ async fn handle_client(
                             }
                         }
                     }
+                    continue;
+                }
+                // Before the gate, so a value never reaches its card.
+                let by_bot = matches!(caller, crate::caller::Caller::Bot(_) | crate::caller::Caller::Escaped);
+                if let Some(message) = secret_gate::refusal(&req, by_bot) {
+                    write_event(&mut write, &Event::Error { message }).await?;
                     continue;
                 }
                 // A bot's request about other bots: its rights decide, before
@@ -8469,11 +8477,6 @@ async fn handle_client(
                             }
                         }
                     }
-                    continue;
-                }
-                let by_bot = matches!(caller, crate::caller::Caller::Bot(_) | crate::caller::Caller::Escaped);
-                if let Some(message) = secret_gate::refusal(&req, by_bot) {
-                    write_event(&mut write, &Event::Error { message }).await?;
                     continue;
                 }
                 if let Some(responses) = crate::remote::handle(&req).await {
@@ -9142,6 +9145,7 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             manage::set_sub_cleanup(&bot, archive_on_remove, idle_min)
         }
         Request::KeepSub { bot } => manage::keep_sub(&bot),
+        Request::Skill { agent, op } => manage::skill::run(agent, op),
         Request::GroupArchive { action, id, stop, slot } => {
             let done = match action.as_str() {
                 "archive" => archive_group(&id, stop, slot),
@@ -10683,6 +10687,7 @@ fn remove_marked(
     let _ = crate::feedback::clear(id);
     forget_auto_approve(id);
     crate::perms::forget(id);
+    crate::skills::forget_maker(id);
     note_turn_failed(id, false);
     crate::owed_work::forget(id);
     crate::owed_work::forget_asker(id);
@@ -10930,6 +10935,7 @@ fn delete_archived_group(group_id: &str) -> anyhow::Result<serde_json::Value> {
         let _ = crate::archive_drops::clear(id);
         let _ = crate::feedback::clear(id);
         crate::perms::forget(id);
+        crate::skills::forget_maker(id);
     }
     crate::memory::remove_group(&held.group.id);
     crate::group_archive::save(&archived)?;

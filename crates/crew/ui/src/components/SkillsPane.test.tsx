@@ -47,12 +47,12 @@ afterEach(() => {
 const agents = [{ id: "a", name: "개발자", status: "idle", cmd: [], cwd: "", routines: [] } as unknown as AgentInfo];
 const groups: Group[] = [{ id: "g1", name: "Crew", collapsed: false, items: ["agent:a"] }];
 
-async function pane() {
+async function pane(initial?: string) {
   const host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
   await act(async () => {
-    root?.render(<SkillsPane open onClose={vi.fn()} agents={agents} groups={groups} />);
+    root?.render(<SkillsPane open onClose={vi.fn()} agents={agents} groups={groups} initial={initial} />);
   });
 }
 
@@ -76,6 +76,22 @@ async function write(id: string, value: string) {
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
+
+describe("opening on a skill", () => {
+  const field = (id: string) => document.querySelector<HTMLInputElement>(id)!.value;
+
+  it("shows the one asked for, with nothing to save", async () => {
+    await pane("kept");
+    expect(field("#skill-name")).toBe("kept");
+    expect(field("#skill-about")).toBe("팀용");
+    expect(save().disabled).toBe(true);
+  });
+
+  it("opens as ever when that skill is gone", async () => {
+    await pane("removed");
+    expect(field("#skill-name")).toBe("");
+  });
+});
 
 describe("where a skill can be used", () => {
   it("is every bot for a skill from before, with nothing to save", async () => {

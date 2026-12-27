@@ -73,6 +73,7 @@ import {
   shortLabels,
 } from "../choiceView";
 import { routineSwitchName } from "../routineNote";
+import { skillNoteName } from "../skillNote";
 import { queueActions, userLineAppearance } from "../sendGate";
 import { isSelfMentionDelivery, mentionRuns, mentionText, sameMentionAgents } from "../mentions";
 import { memoHandlers, sameFields, useKept } from "../memoProps";
@@ -302,6 +303,8 @@ type Props = {
   showTools?: boolean;
   /** A routine run opens the routines pane instead of quoting its prompt. */
   onOpenRoutines?: () => void;
+  /** A line about a bot's skill opens the skills window on it. */
+  onOpenSkill?: (name: string) => void;
   /** The bot's face follows the composer caret: it is idle. */
   lookAtCaret?: boolean;
   /** Rows of this chat older than the ones loaded; `onLoadOlder` brings some in. */
@@ -341,6 +344,7 @@ function ChatThreadView({
   onPeek,
   showTools = false,
   onOpenRoutines,
+  onOpenSkill,
   lookAtCaret = false,
   olderRows = 0,
   onLoadOlder,
@@ -952,6 +956,7 @@ function ChatThreadView({
             onPeek={onPeek}
             flash={flash}
             onOpenRoutines={onOpenRoutines}
+            onOpenSkill={onOpenSkill}
             chatAgent={currentAgent?.id ?? null}
           />
         ) : (
@@ -1659,6 +1664,7 @@ function SystemOrIncoming({
   flash = false,
   showChip = true,
   onOpenRoutines,
+  onOpenSkill,
   chatAgent = null,
 }: {
   /** The bot whose chat this is. */
@@ -1675,6 +1681,7 @@ function SystemOrIncoming({
   /** A lone note's run already names it, so a second chip would repeat it. */
   showChip?: boolean;
   onOpenRoutines?: () => void;
+  onOpenSkill?: (name: string) => void;
 }) {
   const t = useT();
   if (m.from === "user") {
@@ -1711,6 +1718,20 @@ function SystemOrIncoming({
           data-msg-id={m.id}
           title={t("thread.routineOpen")}
           onClick={() => onOpenRoutines()}
+        >
+          {text}
+        </button>
+      );
+    }
+    const skill = skillNoteName(text);
+    if (skill && onOpenSkill) {
+      return (
+        <button
+          type="button"
+          className={"sys-note" + (flash ? " flash" : "")}
+          data-msg-id={m.id}
+          title={t("thread.skillOpen")}
+          onClick={() => onOpenSkill(skill)}
         >
           {text}
         </button>

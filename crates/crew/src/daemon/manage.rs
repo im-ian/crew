@@ -13,9 +13,10 @@
 use super::*;
 use crate::groups::SidebarGroup;
 use crate::perms::{self, say, Action, Actor, Decision, Sub, Target};
-use crate::protocol::{AskImage, NewBot};
+use crate::protocol::{AskImage, NewBot, SkillOp};
 
 mod settings;
+pub(super) mod skill;
 
 /// What a bot's request about bots comes to.
 pub(super) enum Gate {
@@ -264,6 +265,8 @@ fn about_bots(req: &Request) -> bool {
             | Request::TeamPropose { .. }
             | Request::SetSubCleanup { .. }
             | Request::KeepSub { .. }
+            // A skill may be the user's or another bot's.
+            | Request::Skill { op: SkillOp::Edit { .. } | SkillOp::Remove { .. }, .. }
     )
 }
 
@@ -331,6 +334,7 @@ fn tidy(me: &str, mut req: Request, w: &World, ko: bool) -> Result<Request, Stri
         }
         Request::RemoveAgent { id } => trim(id),
         Request::Reset { agent, .. } => trim(agent),
+        Request::Skill { op, .. } => skill::tidy(op),
         Request::GroupSetLead { group, lead, .. } => {
             *group = find_group(group, Some(me), &w.groups, ko)?;
             *lead = lead.take().map(|l| l.trim().to_string()).filter(|l| !l.is_empty());
@@ -534,6 +538,7 @@ fn judge(me: &str, req: &Request, w: &World, ko: bool) -> Result<Option<Decision
             }
             Ok(Some(decided))
         }
+        Request::Skill { op, .. } => skill::judge(me, op, ko),
         Request::SetSubCleanup { .. } | Request::KeepSub { .. } => {
             Err("only the Crew window does that: the user changes it there".into())
         }
@@ -884,7 +889,7 @@ fn kind_of(req: &Request) -> Action {
         Request::AddAgent { .. } | Request::CloneAgent { .. } | Request::GroupAdd { .. } | Request::TeamPropose { .. } => {
             Action::Create
         }
-        Request::RemoveAgent { .. } => Action::Delete,
+        Request::RemoveAgent { .. } | Request::Skill { op: SkillOp::Remove { .. }, .. } => Action::Delete,
         Request::SetAgent { .. } => Action::Settings,
         Request::GroupArchive { action, .. } if action == "delete" => Action::Delete,
         _ => Action::Edit,
@@ -923,6 +928,7 @@ fn summary(req: &Request, ko: bool) -> String {
         (Request::CloneAgent { id, .. }, false) => format!("clone {}", named(id)),
         (Request::RemoveAgent { id }, true) => format!("봇 {} 지우기", named(id)),
         (Request::RemoveAgent { id }, false) => format!("remove the bot {}", named(id)),
+        (Request::Skill { op, .. }, ko) => skill::summary(op, ko),
         (Request::SetAgent { id, .. }, true) => format!("봇 {} 설정 바꾸기", named(id)),
         (Request::SetAgent { id, .. }, false) => format!("change the bot {}", named(id)),
         (Request::Reset { agent, .. }, true) => format!("봇 {} 대화 새로 시작하기", named(agent)),
@@ -980,6 +986,9 @@ fn summary(req: &Request, ko: bool) -> String {
 
 /// The card's title, the lines under it, and its question.
 pub(super) fn card_words(me: &str, req: &Request, ko: bool) -> (String, String, String) {
+    if let Request::Skill { op, .. } = req {
+        return skill::card_words(me, op, ko);
+    }
     let who = bot_name(me);
     let title = match (kind_of(req), ko) {
         (Action::Create, true) => format!("서브 봇 만들기 · {} 요청했어요.", crate::ko_particle::subject(&who)),
@@ -1176,6 +1185,7 @@ fn made_stamp(me: &str, req: &Request, ko: bool) -> Option<String> {
             let face = agent_config(me).and_then(|src| clone_face(&src, *parts)).map(|p| settings::file_mark(&p));
             Some(format!("{}\n{face:?}", card_words(me, req, ko).1))
         }
+        Request::Skill { op, .. } => skill::stamp(op),
         _ => None,
     }
 }
@@ -1435,12 +1445,20 @@ fn card_outcome(
                     }
                 }
                 if events.is_empty() {
-                    events = execute(&asked.agent, asked.req.clone(), true);
+                    events = match &asked.req {
+                        Request::Skill { op, .. } => skill::allowed(&asked.agent, op, asked.stamp.as_deref()),
+                        req => execute(&asked.agent, req.clone(), true),
+                    };
                 }
                 let line = done_line(&what, &asked.req, &events, ko);
                 Outcome { events, line: Some(line) }
             } else {
-                let line = if ko {
+                let line = if matches!(asked.req, Request::Skill { .. }) {
+                    match ko {
+                        true => format!("사용자가 허락하지 않아서 Crew는 실행하지 않았어요: {what}. 스킬 파일을 직접 고치거나 지우지 마세요."),
+                        false => format!("The user said no, so Crew did not do it: {what}. Do not change or remove the skill's file yourself."),
+                    }
+                } else if ko {
                     format!("사용자가 허락하지 않아서 Crew는 실행하지 않았어요: {what}. 다른 방법으로 다시 하지 말고, 지금 있는 봇들로 이어서 하세요.")
                 } else {
                     format!("The user said no, so Crew did not do it: {what}. Do not try it another way; carry on with the bots you have.")

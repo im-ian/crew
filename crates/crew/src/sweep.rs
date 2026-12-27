@@ -130,6 +130,7 @@ const HOME: &[(&str, Class)] = &[
     ("shared.md", Class::Mask),
     ("site-icons", Class::Skip),
     ("skills", Class::Report),
+    ("skills.lock", Class::Skip),
     ("team-memory", Class::Server),
     ("templates.json", Class::Mask),
     ("tls", Class::Skip),

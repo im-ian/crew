@@ -412,8 +412,12 @@ impl Drop for FileHold {
 /// Waits for the other writers. A lock file that cannot be opened holds
 /// nothing, and the write goes on as it did before there was one.
 pub fn hold_file() -> FileHold {
+    hold_path(paths::groups_path().with_extension("json.lock"))
+}
+
+/// The same for another file of the Crew home, by the lock file beside it.
+pub(crate) fn hold_path(path: std::path::PathBuf) -> FileHold {
     let _ = paths::ensure_home();
-    let path = paths::groups_path().with_extension("json.lock");
     let file = fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).ok();
     let file = file.filter(crate::sys::lock::lock_waiting);
     FileHold { file }

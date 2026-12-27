@@ -77,6 +77,14 @@ crew share show
 crew share append 배포는 develop에서 확인한다
 crew share set 팀 규칙만 남긴다
 
+crew skill list
+crew skill show 주간-보고
+crew skill add --name "주간 보고" --about "금요일 정리" <<'EOF'
+이번 주에 한 일을 세 줄로 정리해 줘.
+EOF
+crew skill edit 주간-보고 --about "월요일 정리"
+crew skill remove 주간-보고
+
 crew remote list                              # 붙어 있는 라우터와 그 위의 원격 봇
 crew tell lab/acc_k3j9x0abcd12 이 API 리뷰 부탁해   # 다른 PC의 봇
 crew team memory show
@@ -87,6 +95,20 @@ crew messages grok
 crew reset grok
 crew reset grok --drop-routines
 ```
+
+## `crew skill`
+
+입력창에 `/이름`을 치면 들어가는 스킬을 터미널과 봇이 다뤄요. 데몬이 떠 있어야 해요. 사용자가 터미널에서 쓰면 모든 스킬을 바로 다루고, 봇이 부르면 아래 규칙을 따라요.
+
+- `list`와 `show`는 그 봇이 쓸 수 있는 스킬만 보여요. 시크릿 값은 `•••`로 가려요.
+- `add --name "..." [--about "한 줄 설명"]`은 본문을 표준 입력(heredoc)으로 받아요. 빈 이름과 빈 본문은 거절해요. 이름은 글자·숫자·`-`·`_`만 남기고(빈칸은 `-`), 바뀌면 바뀐 이름을 출력해요. 같은 이름이 있으면(대소문자 무시) 덮지 않아요.
+- `--bot <id>`, `--group <id>`(여러 번)를 주면 그 봇과 그 그룹의 봇만 써요. 없는 id는 거절해요. 안 주면 모든 봇이에요.
+- `edit <이름>`은 준 것만 바꿔요: `--name`(새 이름), `--about`, `--bot`/`--group`(그 목록으로 바꿔요), `--every-bot`, 표준 입력(새 본문).
+- 봇은 **자기가 만든 스킬**을 바로 고치고 지워요. 사용자나 다른 봇이 만든 스킬은 그 봇의 채팅에 카드로 물어요. 카드에는 바뀔 내용(지울 때는 지워질 본문)이 보여요. 허락해야 실행하고, 기다리는 동안 그 스킬이 바뀌었으면 덮지 않아요.
+- 이름·설명·본문에 시크릿 값이 있으면 저장하지 않아요.
+- 봇이 저장·수정·삭제하면 그 봇의 채팅에 한 줄이 남아요. 저장·수정 줄을 누르면 스킬 창이 그 스킬로 열려요.
+
+다른 PC의 봇이 부르면 그 PC의 Crew가 처리해요. 스킬은 그 PC에 저장되고 카드도 그쪽 채팅에 떠요.
 
 ## `crew agent add`
 
