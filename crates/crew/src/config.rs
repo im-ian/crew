@@ -951,6 +951,10 @@ impl Config {
     }
 
     pub fn save(&self) -> anyhow::Result<()> {
+        with_agents_saved(|| self.save_unlocked())
+    }
+
+    pub(crate) fn save_unlocked(&self) -> anyhow::Result<()> {
         paths::ensure_home()?;
         let path = paths::agents_path();
         let raw = serde_json::to_string_pretty(self)?;
@@ -2936,9 +2940,23 @@ pub fn format_roster(agents: &[AgentConfig]) -> String {
 }
 
 pub fn write_roster(agents: &[AgentConfig]) -> anyhow::Result<()> {
+    with_agents_saved(|| write_roster_unlocked(agents))
+}
+
+pub(crate) fn write_roster_unlocked(agents: &[AgentConfig]) -> anyhow::Result<()> {
     paths::ensure_home()?;
     fs::write(paths::roster_path(), format_roster(agents))?;
     Ok(())
+}
+
+/// One save of `agents.json` and `roster.md` at a time, in this process and
+/// across processes. The sweep masks under the same lock, so a save that
+/// lands during a mask is not replaced by the bytes the mask already read.
+pub fn with_agents_saved<T>(f: impl FnOnce() -> T) -> T {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let _file = crate::sys::lock::hold_beside(&paths::agents_path());
+    f()
 }
 
 fn strip_resume_flags(program: &str, args: &mut Vec<String>) {

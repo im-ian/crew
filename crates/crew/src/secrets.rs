@@ -22,6 +22,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, TryLockError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -988,6 +989,37 @@ impl Store {
         self.masks().redact(text)
     }
 
+    /// One registered value for a sweep. Not a value that went (`late`):
+    /// those are already being masked, and a deleted value cannot be found.
+    /// A login id (`shown`) is empty on purpose.
+    pub fn sweep_snap(&self) -> SweepSnap {
+        let secrets = self
+            .entries
+            .iter()
+            .filter(|e| e.info.shown.is_none() && !e.masks.is_empty())
+            .map(|e| SweepSecret {
+                id: e.account(),
+                name: e.info.name.clone(),
+                forms: e.masks.clone(),
+            })
+            .collect();
+        SweepSnap { ticket: SWEEP_TICKET.fetch_add(1, Ordering::Relaxed), secrets }
+    }
+
+    /// Whether the registered set is still the one `snap` took: same ids,
+    /// same forms. A change means the sweep has to look again.
+    pub fn sweep_unchanged(&self, snap: &SweepSnap) -> bool {
+        let live: Vec<&Entry> = self
+            .entries
+            .iter()
+            .filter(|e| e.info.shown.is_none() && !e.masks.is_empty())
+            .collect();
+        if live.len() != snap.secrets.len() {
+            return false;
+        }
+        live.iter().all(|e| snap.secrets.iter().any(|s| s.id == e.account() && s.forms == e.masks))
+    }
+
     /// The secret whose value `text` holds, if one does.
     pub fn found_in(&self, text: &str) -> Option<String> {
         self.entries
@@ -1444,18 +1476,72 @@ pub fn redact(text: &str) -> Cow<'_, str> {
     masks().redact(text)
 }
 
-/// `text` with each of `masks` masked, in turn, and how many were.
-fn mask_with<'a, 'm>(masks: impl Iterator<Item = &'m Zeroizing<String>>, text: &'a str) -> (Cow<'a, str>, usize) {
-    let mut out: Cow<'a, str> = Cow::Borrowed(text);
-    let mut count = 0;
-    for m in masks {
-        let n = out.matches(m.as_str()).count();
-        if n > 0 {
-            count += n;
-            out = Cow::Owned(out.replace(m.as_str(), MASK));
+/// Every match, including one that starts inside the same form. Overlapping
+/// matches become one span, so the tail of a later match is not left behind.
+pub(crate) fn spans(hay: &[u8], forms: &[&[u8]]) -> Vec<(usize, usize)> {
+    let mut hits = Vec::new();
+    for form in forms {
+        let n = form.len();
+        if n == 0 || hay.len() < n {
+            continue;
+        }
+        let last = hay.len() - n;
+        let b0 = form[0];
+        let mut i = 0;
+        while i <= last {
+            if hay[i] == b0 && &hay[i..i + n] == *form {
+                hits.push((i, i + n));
+            }
+            i += 1;
         }
     }
-    (out, count)
+    if hits.is_empty() {
+        return hits;
+    }
+    hits.sort_by_key(|hit| hit.0);
+    let mut out = Vec::new();
+    let mut cur = hits[0];
+    for hit in hits.into_iter().skip(1) {
+        if hit.0 < cur.1 {
+            cur.1 = cur.1.max(hit.1);
+        } else {
+            out.push(cur);
+            cur = hit;
+        }
+    }
+    out.push(cur);
+    out
+}
+
+/// `text` with each value masked, longer spans first so a short value that
+/// sits inside a longer one does not leave the tail.
+fn mask_with<'a, 'm>(masks: impl Iterator<Item = &'m Zeroizing<String>>, text: &'a str) -> (Cow<'a, str>, usize) {
+    let owned: Vec<&str> = masks.map(|m| m.as_str()).filter(|s| !s.is_empty()).collect();
+    if owned.is_empty() || text.is_empty() {
+        return (Cow::Borrowed(text), 0);
+    }
+    let forms: Vec<&[u8]> = owned.iter().map(|s| s.as_bytes()).collect();
+    let found = spans(text.as_bytes(), &forms);
+    if found.is_empty() {
+        return (Cow::Borrowed(text), 0);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0usize;
+    let mut count = 0usize;
+    for (start, end) in found {
+        if !text.is_char_boundary(start) || !text.is_char_boundary(end) || start < last {
+            continue;
+        }
+        out.push_str(&text[last..start]);
+        out.push_str(MASK);
+        last = end;
+        count += 1;
+    }
+    if count == 0 {
+        return (Cow::Borrowed(text), 0);
+    }
+    out.push_str(&text[last..]);
+    (Cow::Owned(out), count)
 }
 
 /// A secret's value in a text that is to be kept.
@@ -1497,6 +1583,14 @@ impl Masks {
         self.0.iter().flat_map(|m| m.iter())
     }
 
+    /// Every form, longest first, each once. Borrowed from this list.
+    pub fn needles(&self) -> Vec<&str> {
+        let mut v: Vec<&str> = self.forms().map(|z| z.as_str()).collect();
+        v.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        v.dedup();
+        v
+    }
+
     /// `text` with every value masked.
     pub fn redact<'a>(&self, text: &'a str) -> Cow<'a, str> {
         self.redact_counted(text).0
@@ -1507,35 +1601,45 @@ impl Masks {
         mask_with(self.forms(), text)
     }
 
-    /// Every string in `value`, masked. Whether any value was.
-    pub fn redact_json(&self, value: &mut serde_json::Value) -> bool {
+    /// Every string in `value`, masked. How many places were rewritten.
+    /// One run of overlapping values is one place.
+    pub fn redact_json_counted(&self, value: &mut serde_json::Value) -> u64 {
         if self.is_empty() {
-            return false;
+            return 0;
         }
         match value {
-            serde_json::Value::String(text) => match self.redact(text) {
-                Cow::Owned(masked) => {
+            serde_json::Value::String(text) => match self.redact_counted(text) {
+                (Cow::Owned(masked), n) => {
                     *text = masked;
-                    true
+                    n as u64
                 }
-                Cow::Borrowed(_) => false,
+                _ => 0,
             },
-            // Every item gone over, not only up to the first one masked.
-            serde_json::Value::Array(items) => items.iter_mut().fold(false, |any, v| self.redact_json(v) | any),
-            serde_json::Value::Object(map) => map.values_mut().fold(false, |any, v| self.redact_json(v) | any),
-            _ => false,
+            serde_json::Value::Array(items) => items.iter_mut().map(|v| self.redact_json_counted(v)).sum(),
+            serde_json::Value::Object(map) => map.values_mut().map(|v| self.redact_json_counted(v)).sum(),
+            _ => 0,
+        }
+    }
+
+    /// Every string in `value`, masked. Whether any value was.
+    pub fn redact_json(&self, value: &mut serde_json::Value) -> bool {
+        self.redact_json_counted(value) > 0
+    }
+
+    /// `text` masked in place. How many places were rewritten.
+    pub fn mask_counted(&self, text: &mut String) -> u64 {
+        match self.redact_counted(text) {
+            (Cow::Owned(masked), n) => {
+                *text = masked;
+                n as u64
+            }
+            _ => 0,
         }
     }
 
     /// `text` masked in place. Whether it changed.
     pub fn mask(&self, text: &mut String) -> bool {
-        match self.redact(text) {
-            Cow::Owned(masked) => {
-                *text = masked;
-                true
-            }
-            Cow::Borrowed(_) => false,
-        }
+        self.mask_counted(text) > 0
     }
 
     /// Finds the few things to mask among many.
@@ -1563,8 +1667,8 @@ impl Finder<'_> {
         self.needles.iter().any(|n| json.contains(n.as_str()))
     }
 
-    /// `item` masked, when it holds a value.
-    pub fn masked<T: Serialize + serde::de::DeserializeOwned>(&mut self, item: &T) -> Option<T> {
+    /// `item` masked, when it holds a value, and how many places that rewrote.
+    pub fn masked_counted<T: Serialize + serde::de::DeserializeOwned>(&mut self, item: &T) -> Option<(T, u64)> {
         if self.needles.is_empty() {
             return None;
         }
@@ -1575,13 +1679,97 @@ impl Finder<'_> {
             return None;
         }
         let mut v = serde_json::to_value(item).ok()?;
-        self.masks.redact_json(&mut v).then(|| serde_json::from_value(v).ok()).flatten()
+        let n = self.masks.redact_json_counted(&mut v);
+        if n == 0 {
+            return None;
+        }
+        serde_json::from_value(v).ok().map(|item| (item, n))
+    }
+
+    /// `item` masked, when it holds a value.
+    pub fn masked<T: Serialize + serde::de::DeserializeOwned>(&mut self, item: &T) -> Option<T> {
+        self.masked_counted(item).map(|(item, _)| item)
     }
 }
 
 /// What is masked now, for masking many texts by the same values.
 pub fn masks() -> Masks {
     masked().read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Tickets for a sweep. Not a hash of a value: a counter the window sends
+/// back with the secrets it picked.
+static SWEEP_TICKET: AtomicU64 = AtomicU64::new(1);
+
+/// One registered secret as a sweep sees it. `forms` stay in this process
+/// and are wiped when this is dropped. No `Debug`: a log must not grow them.
+pub struct SweepSecret {
+    pub id: String,
+    pub name: String,
+    forms: Forms,
+}
+
+impl SweepSecret {
+    pub fn forms(&self) -> &[Zeroizing<String>] {
+        &self.forms
+    }
+}
+
+/// The registered secrets at one moment, and the ticket that names that moment.
+pub struct SweepSnap {
+    pub ticket: u64,
+    pub secrets: Vec<SweepSecret>,
+}
+
+/// The registered secrets, copied out from under the store lock.
+pub fn take_sweep_snap() -> SweepSnap {
+    read_store(|s| s.sweep_snap())
+}
+
+/// `take_sweep_snap`'s set is still what is registered.
+pub fn sweep_still(snap: &SweepSnap) -> bool {
+    read_store(|s| s.sweep_unchanged(snap))
+}
+
+/// Masks for the picked ids. Empty, or an id this snapshot does not have,
+/// is an error. The id is `scope/name`, never the value.
+pub fn masks_for(snap: &SweepSnap, ids: &[String]) -> Result<Masks, String> {
+    if ids.is_empty() {
+        return Err("pick at least one secret".into());
+    }
+    let mut parts = Vec::with_capacity(ids.len());
+    let mut selected = Vec::new();
+    for id in ids {
+        match snap.secrets.iter().find(|s| s.id == *id) {
+            Some(s) => {
+                selected.extend(s.forms.iter().map(|z| z.as_str().to_string()));
+                parts.push(s.forms.clone());
+            }
+            None => return Err(format!("unknown secret {id}")),
+        }
+    }
+    // A picked value that sits inside a longer secret's value: mask that
+    // whole longer value, or the tail would stay. Counted with the picked
+    // secret, and only where the picked value really is part of it.
+    let mut cover: Vec<Zeroizing<String>> = Vec::new();
+    for secret in &snap.secrets {
+        if ids.iter().any(|id| id == &secret.id) {
+            continue;
+        }
+        for form in secret.forms() {
+            let text = form.as_str();
+            if selected.iter().any(|sel| sel.len() < text.len() && text.contains(sel.as_str())) {
+                cover.push(form.clone());
+            }
+        }
+    }
+    if !cover.is_empty() {
+        cover.sort_by(|a, b| b.len().cmp(&a.len()).then(a.as_str().cmp(b.as_str())));
+        cover.dedup_by(|a, b| a.as_str() == b.as_str());
+        parts.push(std::sync::Arc::new(cover));
+    }
+    parts.sort_by_key(|f| std::cmp::Reverse(f.iter().map(|s| s.len()).max().unwrap_or(0)));
+    Ok(Masks(parts.into()))
 }
 
 /// The store's lock, held as a save of the secrets holds it.

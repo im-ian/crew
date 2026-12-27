@@ -812,6 +812,25 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         same: Option<String>,
     },
+    /// Look through saved files for the values registered now. Changes nothing.
+    /// The window only: a bot cannot start it, and the phone is refused later
+    /// because its peer is the daemon itself.
+    SweepFind,
+    /// Replace the picked secrets in Crew's own files. `ticket` is the one
+    /// `SweepFound` carried. `ids` are `scope/name`, not the bare name.
+    SweepMask {
+        ticket: u64,
+        ids: Vec<String>,
+    },
+    /// Stop before the next file. Closing the settings sheet is not this:
+    /// that drops the socket, which stops a search and leaves a mask running.
+    SweepCancel,
+    /// Show the file `SweepHit.file` names in Finder. `path` on the hit is
+    /// masked; this number is the real file, known only here.
+    SweepOpen {
+        ticket: u64,
+        file: u64,
+    },
     Shutdown,
 }
 
@@ -1022,7 +1041,142 @@ pub enum Event {
     /// The notes no longer read what a `SaveNotes` was made from. Nothing was
     /// written.
     NotesChanged,
+    /// How far a sweep has walked. `folder` is a top-level name, never a line
+    /// from a file. Sent only on the socket that asked, ahead of the result.
+    SweepProgress {
+        /// `find` or `mask`.
+        phase: String,
+        files_seen: u64,
+        files_done: u64,
+        /// Files we tried to read or rewrite and could not. A binary or a
+        /// link is not in this number.
+        skipped: u64,
+        folder: String,
+        /// Files this walk will open. Absent until they have been counted,
+        /// and the screen then shows no total.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        files_total: Option<u64>,
+    },
+    /// Where a registered value still is. Name, path and count: never the
+    /// value. A long walk sends several of these.
+    SweepHits {
+        hits: Vec<SweepHit>,
+    },
+    /// One AI's saved chats. `unchecked` means the folder is not known, so
+    /// nothing was opened. Per-file counts are `SweepHit`s with kind `ai`.
+    SweepAi {
+        cli: String,
+        /// `files` or `unchecked`.
+        status: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        root: String,
+        scanned: u64,
+        hits: u64,
+        /// Files we tried to read and could not.
+        skipped: u64,
+        /// Files left closed on purpose, such as a binary or a link.
+        #[serde(default)]
+        left_out: u64,
+    },
+    /// The search is done. `ticket` goes back on `SweepMask` with the ids
+    /// the user picked.
+    SweepFound {
+        ticket: u64,
+        /// Files we tried to read or rewrite and could not. `unread` names
+        /// the ones with a reason, up to a first run, so this is larger only
+        /// when that list is cut or a failure has no reason to name.
+        skipped: u64,
+        /// Files left closed on purpose, such as a binary or a link.
+        #[serde(default)]
+        left_out: u64,
+        unknown: Vec<SweepUnknown>,
+        unscanned: Vec<SweepUnscanned>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        ai_unchecked: Vec<String>,
+        /// Files that could not be opened. `why` is `busy`, `denied`, or
+        /// `gone`. At most a first run of them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unread: Vec<SweepUnread>,
+    },
+    /// The mask is done, or it stopped before the next file.
+    SweepDone {
+        masked_files: u64,
+        /// Places rewritten. Not the file count in `masked_files`.
+        #[serde(default)]
+        masked: u64,
+        report_only: u64,
+        /// Files we tried to read or rewrite and could not.
+        skipped: u64,
+        /// Files left closed on purpose, such as a binary or a link.
+        #[serde(default)]
+        left_out: u64,
+        cancelled: bool,
+        /// Chats whose reply was still being written, so a value there was
+        /// left. Empty when every loaded chat was masked.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        missed: Vec<SweepMissed>,
+    },
     Shutdown,
+}
+
+/// One place a registered value was found. `kind` is `mask` (Crew will
+/// rewrite it), `report` (left as it is), `server` (the team notes, whose
+/// original is on the server), or `ai` (not Crew's file).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SweepHit {
+    pub id: String,
+    pub name: String,
+    /// Masked. A value in a folder name is masked here too. Open it with
+    /// `SweepOpen` and `file`, not with this string.
+    pub path: String,
+    pub count: u64,
+    pub kind: String,
+    /// Which file this hit is, for `SweepOpen`. The same file shares one
+    /// number across secrets.
+    #[serde(default)]
+    pub file: u64,
+    /// The bot this file belongs to, when the path says so and that bot is
+    /// registered. Empty when it is not known. Never a guess.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub bot: String,
+}
+
+/// A file the search could not open. `path` is masked. `why` is `busy`,
+/// `denied`, or `gone`, and nothing else: an error string can carry a path.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SweepUnread {
+    pub path: String,
+    pub why: String,
+    /// Which file this is, for `SweepOpen`.
+    #[serde(default)]
+    pub file: u64,
+    /// Set on the same rule as `SweepHit.bot`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub bot: String,
+}
+
+/// A chat a mask could not finish because a reply was still being written.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SweepMissed {
+    /// The chat's id, masked when it holds a value.
+    pub chat: String,
+    /// Masked path. Open it with `file`.
+    pub path: String,
+    pub file: u64,
+}
+
+/// A top-level name in the Crew home that no rule names. Counted, not rewritten.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SweepUnknown {
+    pub name: String,
+    pub files: u64,
+}
+
+/// A folder the sweep does not open. Always named, so the screen can say so.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SweepUnscanned {
+    pub name: String,
+    pub present: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

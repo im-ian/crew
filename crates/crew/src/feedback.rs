@@ -280,6 +280,29 @@ fn locked() -> Result<(std::sync::MutexGuard<'static, ()>, fs::File), String> {
     Ok((guard, file))
 }
 
+/// Reasons, quotes and lesson lines lose the picked values. Ids stay.
+pub fn mask_texts(masks: &crate::secrets::Masks) -> Result<u64, String> {
+    if masks.is_empty() {
+        return Ok(0);
+    }
+    let _lock = locked()?;
+    let mut all = read_for_write()?;
+    let mut n = 0u64;
+    for bot in all.values_mut() {
+        for mark in &mut bot.marks {
+            n += masks.mask_counted(&mut mark.reason);
+            n += masks.mask_counted(&mut mark.quote);
+        }
+        for lesson in &mut bot.lessons {
+            n += masks.mask_counted(&mut lesson.text);
+        }
+    }
+    if n > 0 {
+        write(&all)?;
+    }
+    Ok(n)
+}
+
 /// Runs `f` on one bot's feedback under the lock, and saves what it leaves.
 pub(crate) fn update<T>(
     agent: &str,

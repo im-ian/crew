@@ -54,15 +54,17 @@ pub fn load() -> Vec<ArchivedGroup> {
 }
 
 pub fn save(list: &[ArchivedGroup]) -> anyhow::Result<()> {
+    let path = store_path();
+    let _hold = crate::sys::lock::hold_beside(&path);
     if list.is_empty() {
-        return match fs::remove_file(store_path()) {
+        return match fs::remove_file(&path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e.into()),
         };
     }
     paths::ensure_home()?;
-    paths::write_atomic(&store_path(), &serde_json::to_vec_pretty(list)?)?;
+    paths::write_atomic(&path, &serde_json::to_vec_pretty(list)?)?;
     Ok(())
 }
 

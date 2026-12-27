@@ -5395,13 +5395,61 @@ fn roster_vec() -> Vec<AgentConfig> {
     v
 }
 
-fn save_state() -> anyhow::Result<()> {
-    let agents = roster_vec();
-    Config {
-        agents: agents.clone(),
+/// Names, titles and routine prompts in memory lose the picked values.
+/// A later save writes these words, not the value. The id, the command, the
+/// folder and the secret's name stay.
+pub(crate) fn mask_roster_memory(masks: &crate::secrets::Masks) -> u64 {
+    if masks.is_empty() {
+        return 0;
     }
-    .save()?;
-    let _ = write_roster(&agents);
+    let mut cfgs = configs().lock().expect("configs mutex");
+    let mut n = 0u64;
+    for cfg in cfgs.values_mut() {
+        n += crate::sweep::mask_agent_config(cfg, masks);
+    }
+    n
+}
+
+/// Masks the roster in memory and saves it, under the same lock as every
+/// other save. The bool is false when nothing is loaded: the daemon is off,
+/// and the sweep masks the file itself, field by field, so a key the struct
+/// does not know stays. The count is places actually rewritten.
+pub(crate) fn mask_roster_and_save(masks: &crate::secrets::Masks) -> (bool, u64) {
+    let loaded = configs().lock().map(|map| !map.is_empty()).unwrap_or(false);
+    if !loaded {
+        return (false, 0);
+    }
+    crate::config::with_agents_saved(|| {
+        let n = mask_roster_memory(masks);
+        (save_state_unlocked().is_ok(), n)
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn test_put_agent(cfg: crate::config::AgentConfig) {
+    configs().lock().expect("configs").insert(cfg.id.clone(), cfg);
+}
+
+#[cfg(test)]
+pub(crate) fn test_take_agent(id: &str) -> Option<crate::config::AgentConfig> {
+    configs().lock().expect("configs").remove(id)
+}
+
+/// The roster is one for the process. A bot a finished test left would be
+/// saved over this test's `agents.json`.
+#[cfg(test)]
+pub(crate) fn test_clear_agents() {
+    configs().lock().expect("configs").clear();
+}
+
+fn save_state() -> anyhow::Result<()> {
+    crate::config::with_agents_saved(|| save_state_unlocked())
+}
+
+fn save_state_unlocked() -> anyhow::Result<()> {
+    let agents = roster_vec();
+    Config { agents: agents.clone() }.save_unlocked()?;
+    let _ = crate::config::write_roster_unlocked(&agents);
     Ok(())
 }
 
@@ -6268,16 +6316,18 @@ struct AgentWaits {
 
 impl AgentWaits {
     /// The words in it, masked as the chat's file has them. Ids are left.
-    fn mask(&mut self, masks: &crate::secrets::Masks) {
+    fn mask(&mut self, masks: &crate::secrets::Masks) -> u64 {
         if masks.is_empty() {
-            return;
+            return 0;
         }
+        let mut n = 0u64;
         let turn = self.turn.iter_mut().flat_map(|t| std::iter::once(&mut t.text).chain(t.after.iter_mut().map(|j| &mut j.text)));
         let waiting = self.tells.iter_mut().map(|t| &mut t.text).chain(self.fyis.iter_mut().map(|f| &mut f.text));
         let watch = self.watch.iter_mut().flat_map(|w| &mut w.what).chain(&mut self.task);
         for text in turn.chain(waiting).chain(self.held.iter_mut().map(|h| &mut h.text)).chain(watch) {
-            masks.mask(text);
+            n += masks.mask_counted(text);
         }
+        n
     }
 }
 
@@ -6411,6 +6461,43 @@ fn update_waits(id: &str, edit: impl FnOnce(&mut AgentWaits)) {
     if before == after {
         return;
     }
+    store_waits(id, &saved);
+}
+
+/// Every waits file loses the picked values, and so does the task line kept
+/// in memory. The next save would otherwise write the old line back.
+/// `(places, files written)`. A task line that is only in memory is not a file.
+pub(crate) fn mask_wait_files(masks: &crate::secrets::Masks) -> (u64, u64) {
+    if masks.is_empty() {
+        return (0, 0);
+    }
+    let mut n = 0u64;
+    let mut files = 0u64;
+    let _guard = waits_edit_lock().lock().unwrap_or_else(|p| p.into_inner());
+    if let Ok(dir) = fs::read_dir(paths::home_dir().join("waits")) {
+        for entry in dir.flatten() {
+            let Some(name) = entry.file_name().to_str().and_then(|n| n.strip_suffix(".json")).map(str::to_string) else {
+                continue;
+            };
+            let mut saved = load_waits(&name);
+            let before = serde_json::to_string(&saved).unwrap_or_default();
+            let masked = saved.mask(masks);
+            let after = serde_json::to_string(&saved).unwrap_or_default();
+            if before != after && store_waits(&name, &saved) {
+                n += masked;
+                files += 1;
+            }
+        }
+    }
+    if let Ok(mut cache) = task_cache().lock() {
+        for line in cache.values_mut().flatten() {
+            n += masks.mask_counted(line);
+        }
+    }
+    (n, files)
+}
+
+fn store_waits(id: &str, saved: &AgentWaits) -> bool {
     let path = paths::waits_path(id);
     let empty = saved.epoch == 0
         && saved.parked.is_empty()
@@ -6421,15 +6508,13 @@ fn update_waits(id: &str, edit: impl FnOnce(&mut AgentWaits)) {
         && saved.watch.is_none()
         && saved.task.is_none();
     if empty {
-        let _ = fs::remove_file(&path);
-        return;
+        return fs::remove_file(&path).is_ok() || !path.exists();
     }
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    if let Ok(bytes) = serde_json::to_vec(&saved) {
-        let _ = paths::write_atomic(&path, &bytes);
-    }
+    let Ok(bytes) = serde_json::to_vec(saved) else { return false };
+    paths::write_atomic(&path, &bytes).is_ok()
 }
 
 /// The waits file of `id`, so two homes in tests do not share one cache entry.
@@ -8016,6 +8101,10 @@ fn authorize(caller: &crate::caller::Caller, req: Request) -> Result<Request, St
             | Request::RemoteLeave { .. }
             | Request::SetSubCleanup { .. }
             | Request::KeepSub { .. }
+            | Request::SweepFind
+            | Request::SweepMask { .. }
+            | Request::SweepCancel
+            | Request::SweepOpen { .. }
     );
     if window_only {
         return Err("only the Crew window does that: the user changes it there".into());
@@ -8089,6 +8178,9 @@ async fn handle_client(
     let mut lines = BufReader::new(read).lines();
     let mut rx = events().subscribe();
     let mut subscribed = false;
+    // The sweep writes here, not on the broadcast. The window reads this
+    // socket. `client::rpc` would keep only the last event.
+    let (sweep_tx, mut sweep_rx) = tokio::sync::mpsc::channel(64);
 
     loop {
         tokio::select! {
@@ -8123,6 +8215,36 @@ async fn handle_client(
                         continue;
                     }
                 };
+                if matches!(
+                    req,
+                    Request::SweepFind | Request::SweepMask { .. } | Request::SweepCancel | Request::SweepOpen { .. }
+                ) {
+                    // App includes the phone (its peer is this process). The
+                    // window's peer is the Crew program, a different pid.
+                    if let Err(message) = crate::sweep::allowed(&caller, peer) {
+                        write_event(&mut write, &Event::Error { message: message.into() }).await?;
+                        continue;
+                    }
+                    match req {
+                        Request::SweepCancel => {
+                            crate::sweep::cancel();
+                            write_event(&mut write, &Event::Ok).await?;
+                        }
+                        Request::SweepOpen { ticket, file } => {
+                            let ev = match crate::sweep::reveal_found(ticket, file) {
+                                Ok(()) => Event::Ok,
+                                Err(message) => Event::Error { message },
+                            };
+                            write_event(&mut write, &ev).await?;
+                        }
+                        other => {
+                            if let Err(message) = crate::sweep::begin(sweep_tx.clone(), other) {
+                                write_event(&mut write, &Event::Error { message }).await?;
+                            }
+                        }
+                    }
+                    continue;
+                }
                 // A bot's request about other bots: its rights decide, before
                 // anything acts on it (a router's representative is renamed
                 // in `remote::handle` below).
@@ -8363,6 +8485,15 @@ async fn handle_client(
                 let responses = dispatch(req, &shutdown);
                 for ev in responses {
                     write_event(&mut write, &ev).await?;
+                }
+            }
+            ev = sweep_rx.recv() => {
+                let Some(ev) = ev else { break };
+                if write_event(&mut write, &ev).await.is_err() {
+                    // The sheet closed, or the window went away. A search
+                    // stops. A mask keeps going until the files are done.
+                    crate::sweep::reader_gone();
+                    break;
                 }
             }
             ev = rx.recv(), if subscribed => {
@@ -9160,6 +9291,12 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             eprintln!("[crew] asked to shut down");
             let _ = shutdown.send(true);
             vec![Event::Shutdown]
+        }
+        // The walk is long. `handle_client` runs it and writes on that
+        // socket. This arm is only so a dispatch of the request cannot
+        // broadcast the result.
+        Request::SweepFind | Request::SweepMask { .. } | Request::SweepCancel | Request::SweepOpen { .. } => {
+            vec![Event::Error { message: "sweep runs on the window connection".into() }]
         }
     }
 }
@@ -11952,6 +12089,11 @@ mod daemon_tests {
             assert!(why.contains("Crew"), "{who}: {why}");
             assert!(!why.contains("may only read"), "{who}: {why}");
         }
+        assert!(authorize(&bot, Request::SweepFind).is_err(), "a bot cannot sweep");
+        assert!(authorize(&Caller::Terminal, Request::SweepMask { ticket: 1, ids: vec![] }).is_err());
+        assert!(authorize(&Caller::Escaped, Request::SweepCancel).is_err());
+        assert!(authorize(&Caller::Escaped, Request::SweepOpen { ticket: 1, file: 1 }).is_err());
+        assert!(authorize(&Caller::App, Request::SweepFind).is_ok());
     }
 
     /// A daemon winding down refuses connections at once. Accepted into the

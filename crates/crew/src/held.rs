@@ -42,22 +42,43 @@ fn with<R>(f: impl FnOnce(&mut Vec<Entry>) -> R) -> R {
     f(list)
 }
 
-fn save(list: &[Entry]) {
+/// The held lines lose the picked values. The id and the bot stay.
+/// `(places, wrote the file)`. The list changes only after the file does.
+pub fn mask_texts(masks: &crate::secrets::Masks) -> (u64, bool) {
+    if masks.is_empty() {
+        return (0, false);
+    }
+    with(|list| {
+        let mut next = list.clone();
+        let mut n = 0u64;
+        for entry in &mut next {
+            n += masks.mask_counted(&mut entry.send.text);
+        }
+        if n == 0 {
+            return (0, false);
+        }
+        if save(&next) {
+            *list = next;
+            (n, true)
+        } else {
+            (0, false)
+        }
+    })
+}
+
+fn save(list: &[Entry]) -> bool {
     let path = path();
     if list.is_empty() {
-        let _ = fs::remove_file(&path);
-        return;
+        return fs::remove_file(&path).is_ok() || !path.exists();
     }
     let Ok(text) = serde_json::to_string_pretty(list) else {
-        return;
+        return false;
     };
     if crate::paths::ensure_home().is_err() {
-        return;
+        return false;
     }
     let tmp = path.with_extension("json.tmp");
-    if fs::write(&tmp, text).is_ok() {
-        let _ = fs::rename(&tmp, &path);
-    }
+    fs::write(&tmp, text).is_ok() && fs::rename(&tmp, &path).is_ok()
 }
 
 /// Keep `text` for `agent`. `id` is the row id the window drew the line under,

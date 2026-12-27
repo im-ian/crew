@@ -41,7 +41,7 @@ use super::{
     read_held, redo_path, scan, settle, stamp_of, summarize, waits_on_user_row, write_rows, Disk,
     DiskGuard, ReadIn, Rows, Scan, Scanned, Stamp, Stored, Summary,
 };
-use crate::protocol::ChatMessage;
+use crate::protocol::{ChatMessage, Role};
 
 /// A chat in the map.
 enum Slot {
@@ -688,15 +688,96 @@ pub(super) fn for_each_loaded(mut f: impl FnMut(&str, &mut AgentChat)) {
 }
 
 /// What a parked chat keeps of its rows loses the values of `gone`.
-pub(super) fn mask_parked(gone: &crate::secrets::Masks) {
+/// How many places that rewrote.
+pub(super) fn mask_parked(gone: &crate::secrets::Masks) -> u64 {
     let _inside = Inside::enter();
+    let mut n = 0u64;
     for slot in chats().values_mut() {
         let Slot::Parked(parked) = slot else { continue };
         let said = parked.summary.iter_mut().flat_map(|s| s.preview.iter_mut().chain(&mut s.ask_title));
         for text in said.chain(parked.sealed_result.iter_mut().map(|(_, result)| result)) {
-            gone.mask(text);
+            n += gone.mask_counted(text);
         }
     }
+    n
+}
+
+/// Where a chat sits. A sweep masks a loaded one and a parked one differently,
+/// and a key that left the map meanwhile is neither.
+pub(super) enum Residence {
+    Loaded,
+    Parked,
+    Absent,
+}
+
+pub(super) fn residence(key: &str) -> Residence {
+    let _inside = Inside::enter();
+    match chats().get(key) {
+        Some(Slot::Loaded(_)) => Residence::Loaded,
+        Some(Slot::Parked(_)) => Residence::Parked,
+        None => Residence::Absent,
+    }
+}
+
+/// A parked chat's file is no longer the rows the park stored. The next
+/// read takes a new rev.
+pub(super) fn forget_parked_stamp(key: &str) {
+    let _inside = Inside::enter();
+    if let Some(Slot::Parked(parked)) = chats().get_mut(key) {
+        parked.stamp = None;
+    }
+}
+
+/// A loaded chat with a settled row and a reply still being written.
+/// Tests only: nothing else may put a chat in the map.
+#[cfg(test)]
+pub(super) fn plant_writing(key: &str, settled: &str, pending: &str) {
+    let _inside = Inside::enter();
+    let row = |id: &str, text: &str| ChatMessage {
+        id: id.into(),
+        role: Role::Assistant,
+        from: "bot".into(),
+        text: text.into(),
+        ts: 1,
+        queued: false,
+        peer: None,
+        kind: None,
+        approval: None,
+        choice: None,
+        secret: None,
+        secret_event: None,
+        mention: false,
+        answer: false,
+        sub: None,
+    };
+    let mut chat = AgentChat::of(
+        Rows::new(vec![row("settled", settled), row("pending", pending)]),
+        Disk::of(Vec::new(), 0, true),
+    );
+    chat.pending_idx = Some(1);
+    chats().insert(key.to_string(), Slot::Loaded(chat));
+}
+
+#[cfg(test)]
+pub(super) fn finish_writing(key: &str) {
+    let _inside = Inside::enter();
+    if let Some(Slot::Loaded(chat)) = chats().get_mut(key) {
+        chat.pending_idx = None;
+    }
+}
+
+#[cfg(test)]
+pub(super) fn drop_planted(key: &str) {
+    let _inside = Inside::enter();
+    chats().remove(key);
+}
+
+#[cfg(test)]
+pub(super) fn planted_text(key: &str, idx: usize) -> Option<String> {
+    let _inside = Inside::enter();
+    let map = chats();
+    let Slot::Loaded(chat) = map.get(key)? else { return None };
+    chat.messages.iter().nth(idx).map(|m| m.text.clone())
 }
 
 /// The keys of the chats in memory, for work done one chat at a time.
@@ -1047,4 +1128,18 @@ pub(super) fn forget(key: &str) {
     let _disk = disk();
     chats().remove(key);
     forget_dirty(key);
+}
+
+/// Every chat leaves the map with nothing written. The map is one for the
+/// whole process, so a chat a finished test left would be read against this
+/// test's home.
+#[cfg(test)]
+pub(super) fn forget_all() {
+    let _inside = Inside::enter();
+    let _disk = disk();
+    let keys: Vec<String> = chats().keys().cloned().collect();
+    for key in keys {
+        chats().remove(&key);
+        forget_dirty(&key);
+    }
 }

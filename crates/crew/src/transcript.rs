@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -794,6 +794,18 @@ pub fn restore_agent(agent: &str) -> Restored {
 #[cfg(test)]
 pub(crate) fn forget_for_test(key: &str) {
     store::forget(key);
+}
+
+/// Every chat leaves memory with nothing written (`store::forget_all`).
+#[cfg(test)]
+pub(crate) fn forget_all_for_test() {
+    store::forget_all();
+}
+
+/// Reads a parked chat back in, without adding a row.
+#[cfg(test)]
+pub(crate) fn test_load(key: &str) {
+    store::with_existing(key, |_| ());
 }
 
 pub fn drop_agent(agent: &str) {
@@ -3728,36 +3740,639 @@ pub fn archive_and_clear(agent: &str, archive_dir: &Path) -> anyhow::Result<()> 
 /// still being written holds one: where it is taken up from counts in its
 /// text, so it is left for later.
 pub fn scrub(gone: &crate::secrets::Masks) -> bool {
+    scrub_busy(gone).0.is_empty()
+}
+
+#[cfg(test)]
+pub fn test_plant_writing(key: &str, settled: &str, pending: &str) {
+    store::plant_writing(key, settled, pending);
+}
+
+#[cfg(test)]
+pub fn test_finish_writing(key: &str) {
+    store::finish_writing(key);
+}
+
+#[cfg(test)]
+pub fn test_drop_chat(key: &str) {
+    store::drop_planted(key);
+}
+
+#[cfg(test)]
+pub fn test_chat_text(key: &str, idx: usize) -> Option<String> {
+    store::planted_text(key, idx)
+}
+
+/// Runs once, with `DISK` held and the chats lock free, after a loaded chat's
+/// rows are masked and before its save copies them. Must not wait on `DISK`.
+#[cfg(test)]
+static MASK_SAVE_HOOK: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+
+#[cfg(test)]
+pub fn on_mask_save(f: impl FnOnce() + Send + 'static) {
+    *MASK_SAVE_HOOK.lock().unwrap_or_else(|err| err.into_inner()) = Some(Box::new(f));
+}
+
+#[cfg(test)]
+pub fn clear_mask_save_hook() {
+    *MASK_SAVE_HOOK.lock().unwrap_or_else(|err| err.into_inner()) = None;
+}
+
+#[cfg(test)]
+fn poke_mask_save() {
+    if let Some(hook) = MASK_SAVE_HOOK.lock().unwrap_or_else(|err| err.into_inner()).take() {
+        hook();
+    }
+}
+
+/// Row `idx` reads `text` now, and the chat is saved from there.
+#[cfg(test)]
+pub fn test_set_text(key: &str, idx: usize, text: &str) -> bool {
+    store::with_resident(key, |chat| {
+        let row = chat.messages.get_mut(idx)?;
+        row.text = text.to_string();
+        persist(key, chat);
+        Some(())
+    })
+    .flatten()
+    .is_some()
+}
+
+/// Row `idx` is gone. A reply still being written keeps a true index.
+#[cfg(test)]
+pub fn test_drop_row(key: &str, idx: usize) -> bool {
+    store::with_resident(key, |chat| {
+        if idx >= chat.messages.len() {
+            return false;
+        }
+        chat.messages.remove(idx);
+        if let Some(pending) = chat.pending_idx {
+            if pending == idx {
+                chat.pending_idx = None;
+            } else if pending > idx {
+                chat.pending_idx = Some(pending - 1);
+            }
+        }
+        persist(key, chat);
+        true
+    })
+    .unwrap_or(false)
+}
+
+/// The loaded chat's sealed result, not saved by itself.
+#[cfg(test)]
+pub fn test_set_sealed(key: &str, text: &str) {
+    store::with_resident(key, |chat| {
+        chat.sealed_result = Some(("seal".into(), text.to_string()));
+    });
+}
+
+/// A secret input on row `idx`, typed as `value`.
+#[cfg(test)]
+pub fn test_put_secret_input(key: &str, idx: usize, value: &str) -> bool {
+    let input = format!("password: {value}");
+    let Ok(card) = crate::choice::card_from_cli("which", &[], &[input], None) else {
+        return false;
+    };
+    store::with_resident(key, |chat| {
+        let row = chat.messages.get_mut(idx)?;
+        row.choice = Some(Box::new(card));
+        persist(key, chat);
+        Some(())
+    })
+    .flatten()
+    .is_some()
+}
+
+/// The file's last line is cut into a `.redo`, as a tail save that stopped
+/// after the cut. The file keeps its identity, so the next read can finish it.
+#[cfg(test)]
+pub fn test_cut_last_line(path: &Path) -> bool {
+    let original = match fs::read(path) {
+        Ok(bytes) if !bytes.is_empty() => bytes,
+        _ => return false,
+    };
+    let at = match original[..original.len() - 1].iter().rposition(|b| *b == b'\n') {
+        Some(i) => i + 1,
+        None => 0,
+    };
+    if at >= original.len() {
+        return false;
+    }
+    let Ok(tail) = std::str::from_utf8(&original[at..]) else {
+        return false;
+    };
+    let log = redo_log(path, at as u64, tail);
+    if fs::OpenOptions::new().write(true).open(path).and_then(|f| f.set_len(at as u64)).is_err() {
+        return false;
+    }
+    fs::write(redo_path(path), log).is_ok()
+}
+
+/// The reply still being written gains `extra` and is finished.
+#[cfg(test)]
+pub fn test_extend_pending(key: &str, extra: &str) -> bool {
+    store::with_resident(key, |chat| {
+        let idx = chat.pending_idx?;
+        let row = chat.messages.get_mut(idx)?;
+        row.text.push_str(extra);
+        chat.pending_idx = None;
+        persist(key, chat);
+        Some(())
+    })
+    .flatten()
+    .is_some()
+}
+
+/// `scrub`, the chats whose reply is still being written, and how many places
+/// were actually rewritten. A row still being written is left, and is not
+/// part of that count.
+pub fn scrub_busy(gone: &crate::secrets::Masks) -> (Vec<String>, u64) {
     let mut finder = gone.finder();
-    let mut all = true;
+    let mut busy = Vec::new();
+    let mut places = 0u64;
     // A chat not in memory, parked ones too, was written with its values
     // masked already.
     for key in store::loaded_keys() {
-        store::with_resident(&key, |chat| {
+        let held = store::with_resident(&key, |chat| {
             let writing = chat.pending_idx;
             let (mut at, mut changed) = (0, false);
+            let mut held = false;
             chat.messages.each_mut(|m| {
                 let here = at;
                 at += 1;
-                let Some(masked) = finder.masked(m) else { return false };
+                let Some((masked, n)) = finder.masked_counted(m) else { return false };
                 if Some(here) == writing {
-                    all = false;
+                    held = true;
                     return false;
                 }
                 *m = masked;
+                places += n;
                 changed = true;
                 true
             });
             if let Some((_, result)) = chat.sealed_result.as_mut() {
-                gone.mask(result);
+                places += gone.mask_counted(result);
             }
             if changed {
                 persist(&key, chat);
             }
+            held
         });
+        if held == Some(true) {
+            busy.push(key);
+        }
     }
-    store::mask_parked(gone);
-    all
+    places += store::mask_parked(gone);
+    (busy, places)
+}
+
+/// What masking the chats rewrote. `files` are the transcripts whose bytes
+/// changed. `busy` still have a reply being written. `failed` could not be
+/// read or written. `left` were not started, because the sweep stopped.
+pub struct MaskedChats {
+    pub places: u64,
+    pub files: Vec<PathBuf>,
+    pub busy: Vec<String>,
+    pub failed: Vec<String>,
+    pub left: Vec<String>,
+    /// A transcript no chat has open could not be read or written.
+    pub skipped: u64,
+}
+
+/// Masks each chat under the same lock as its save (`DISK`). Rows are masked
+/// in place and written by that save. Lines that are not rows are masked
+/// after it, and only the row offsets move. A layout that does not match the
+/// file is left as it is and the chat is `failed`. A cancel finishes the chat
+/// already started and leaves the rest in `left`. `only` limits the pass to
+/// those keys: the retry of a reply that was still being written.
+pub fn mask_chats(masks: &crate::secrets::Masks, only: Option<&[String]>, stop: impl Fn() -> bool) -> MaskedChats {
+    let mut out = MaskedChats {
+        places: 0,
+        files: Vec::new(),
+        busy: Vec::new(),
+        failed: Vec::new(),
+        left: Vec::new(),
+        skipped: 0,
+    };
+    if only.is_none() {
+        // The channel list keeps a copy of a parked chat. It is masked, and
+        // it is not a line of the file.
+        let _ = store::mask_parked(masks);
+    }
+    let mut keys = match only {
+        Some(keys) => keys.to_vec(),
+        None => store::keys(),
+    };
+    keys.sort();
+    keys.dedup();
+    let mut known = HashSet::new();
+    for key in &keys {
+        known.insert(persist_path(key));
+    }
+    let mut stopped = false;
+    for (at, key) in keys.iter().enumerate() {
+        if stop() {
+            out.left.extend(keys[at..].iter().cloned());
+            stopped = true;
+            break;
+        }
+        match mask_one(masks, key) {
+            One::Places { places, path } => {
+                out.places += places;
+                if let Some(path) = path {
+                    out.files.push(path);
+                }
+            }
+            One::Busy { places, path } => {
+                out.places += places;
+                if let Some(path) = path {
+                    out.files.push(path);
+                }
+                out.busy.push(key.clone());
+            }
+            One::Failed => out.failed.push(key.clone()),
+            One::Skip => {}
+        }
+    }
+    if !stopped && only.is_none() {
+        let mut orphans = orphan_transcripts(&known);
+        orphans.sort();
+        for path in orphans {
+            if stop() {
+                break;
+            }
+            match mask_orphan(masks, &path) {
+                Orphan::Places(places) if places > 0 => {
+                    out.places += places;
+                    out.files.push(path);
+                }
+                Orphan::Places(_) => {}
+                Orphan::Miss => {
+                    if let Some(key) = orphan_key(&path) {
+                        out.failed.push(key);
+                    } else {
+                        out.skipped += 1;
+                    }
+                }
+                Orphan::Skip => out.skipped += 1,
+            }
+        }
+    }
+    out
+}
+
+enum One {
+    /// Masked, and the reply is done. `path` when the file bytes changed.
+    Places { places: u64, path: Option<PathBuf> },
+    /// The reply still being written was left in place.
+    Busy { places: u64, path: Option<PathBuf> },
+    Failed,
+    Skip,
+}
+
+fn mask_one(masks: &crate::secrets::Masks, key: &str) -> One {
+    let held = disk();
+    match store::residence(key) {
+        store::Residence::Absent => One::Skip,
+        store::Residence::Parked => mask_parked_file(&held, masks, key),
+        store::Residence::Loaded => mask_loaded(&held, masks, key),
+    }
+}
+
+/// Rows masked in place, then `flush_locked`. A reply still being written is
+/// left, and the chat is busy. Lines that are not rows are masked after the
+/// save. When the chat knows its file, offsets that are not that file's lines
+/// fail the chat before a row changes, and the file is left as it is.
+fn mask_loaded(held: &DiskGuard, masks: &crate::secrets::Masks, key: &str) -> One {
+    let path = persist_path(key);
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => return One::Failed,
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return One::Failed,
+    }
+    let before = fs::read(&path).unwrap_or_default();
+    let Some(masked) = store::with_resident(key, |chat| {
+        if chat.disk.unread {
+            return None;
+        }
+        // The save below writes from these offsets: a file they are not for is not touched.
+        if chat.disk.known {
+            let heads: HashSet<u64> = split_lines(&before).iter().map(|(at, _)| *at).collect();
+            if before.len() as u64 != chat.disk.end || !chat.disk.starts.iter().all(|at| heads.contains(at)) {
+                return None;
+            }
+        }
+        let writing = chat.pending_idx;
+        let mut finder = masks.finder();
+        let mut row_places = 0u64;
+        let mut changed = false;
+        let mut at = 0usize;
+        chat.messages.each_mut(|row| {
+            let here = at;
+            at += 1;
+            let Some((masked, n)) = finder.masked_counted(row) else { return false };
+            if Some(here) == writing {
+                return false;
+            }
+            *row = masked;
+            row_places += n;
+            changed = true;
+            true
+        });
+        if let Some((_, result)) = chat.sealed_result.as_mut() {
+            let _ = masks.mask_counted(result);
+        }
+        Some((row_places, changed))
+    }) else {
+        return One::Skip;
+    };
+    let Some((row_places, changed)) = masked else { return One::Failed };
+    if changed {
+        mark_dirty(key, &path);
+    }
+    // The chats lock is free and `DISK` is held, so a test can change rows
+    // before the save copies them. It must not wait on `DISK`.
+    #[cfg(test)]
+    poke_mask_save();
+    if !flush_locked(held, key) {
+        return One::Failed;
+    }
+    let other = match mask_other_lines(masks, key, &path) {
+        Ok(n) => n,
+        Err(()) => return One::Failed,
+    };
+    // A sealed result is not a line of the file, so it is not a place.
+    let places = row_places + other;
+    let after = fs::read(&path).unwrap_or_default();
+    // A save of rows that were already waiting is not a mask of the file.
+    let path = ((row_places > 0 && before != after) || other > 0).then_some(path);
+    let busy = store::with_resident(key, |chat| match chat.pending_idx {
+        Some(idx) => {
+            let mut finder = masks.finder();
+            chat.messages.get(idx).is_some_and(|row| finder.masked_counted(row).is_some())
+        }
+        None => false,
+    })
+    .unwrap_or(false);
+    if busy {
+        One::Busy { places, path }
+    } else {
+        One::Places { places, path }
+    }
+}
+
+fn mask_parked_file(held: &DiskGuard, masks: &crate::secrets::Masks, key: &str) -> One {
+    let path = persist_path(key);
+    let settled = match file_settled(held, &path) {
+        Ok(ready) => ready,
+        Err(()) => return One::Failed,
+    };
+    if !settled {
+        return One::Failed;
+    }
+    match mask_lines(masks, &path) {
+        Ok((places, true)) => {
+            store::forget_parked_stamp(key);
+            One::Places { places, path: Some(path) }
+        }
+        Ok((places, false)) => One::Places { places, path: None },
+        Err(()) => One::Failed,
+    }
+}
+
+/// A transcript no chat has open.
+enum Orphan {
+    /// Masked. `0` when the file did not change.
+    Places(u64),
+    /// A cut save is not finished. The file is left as it is.
+    Miss,
+    /// The file could not be read or written.
+    Skip,
+}
+
+/// A transcript no chat has open. Its lines are masked once `settle` has
+/// left the file as the last save meant. A cut save that is not finished is
+/// not written over.
+fn mask_orphan(masks: &crate::secrets::Masks, path: &Path) -> Orphan {
+    let held = disk();
+    let settled = match file_settled(&held, path) {
+        Ok(ready) => ready,
+        Err(()) => return Orphan::Skip,
+    };
+    if !settled {
+        return Orphan::Miss;
+    }
+    match mask_lines(masks, path) {
+        Ok((places, true)) => Orphan::Places(places),
+        Ok((_, false)) => Orphan::Places(0),
+        Err(()) => Orphan::Skip,
+    }
+}
+
+/// `Ok(true)` when `path` is a plain file and `settle` left it as the last
+/// save meant, with no `.redo` beside it. `Ok(false)` when that save is not
+/// finished: nothing is written over the file. `Err` when it is not a plain
+/// file. A symlink is not opened, so `settle` does not follow it.
+fn file_settled(held: &DiskGuard, path: &Path) -> Result<bool, ()> {
+    let meta = fs::symlink_metadata(path).map_err(|_| ())?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(());
+    }
+    Ok(matches!(
+        settle(held, path),
+        Ok(Settled { body: Body::File { redo_left: false, .. }, .. })
+    ))
+}
+
+fn orphan_key(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    let stem = name.strip_suffix(".jsonl")?;
+    (!stem.is_empty()).then(|| stem.to_string())
+}
+
+fn orphan_transcripts(known: &HashSet<PathBuf>) -> Vec<PathBuf> {
+    let Ok(dir) = fs::read_dir(paths::transcripts_dir()) else { return Vec::new() };
+    dir.flatten()
+        .map(|ent| ent.path())
+        .filter(|path| {
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else { return false };
+            name.ends_with(".jsonl")
+                && !name.ends_with(".jsonl.redo")
+                && !name.ends_with(".jsonl.tmp")
+                && !name.ends_with(".lock")
+                && !known.contains(path)
+        })
+        .collect()
+}
+
+/// Lines whose start is not one of `disk.starts`, masked in the file. The
+/// row offsets, the end, and whether the file ends on a newline move with
+/// them. The rows, `low` and the dirty list stay. `Err` when the offsets
+/// are not this file's lines: nothing is written over it.
+fn mask_other_lines(masks: &crate::secrets::Masks, key: &str, path: &Path) -> Result<u64, ()> {
+    let Some((known, starts, end)) = store::with_resident(key, |chat| {
+        (chat.disk.known, chat.disk.starts.clone(), chat.disk.end)
+    }) else {
+        return Ok(0);
+    };
+    let original = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(_) => return Err(()),
+    };
+    if !layout_fits(known, &starts, end, &original) {
+        return Err(());
+    }
+    let row_at: HashSet<u64> = starts.iter().copied().collect();
+    let mut expect = starts.iter().copied();
+    let mut bytes = Vec::with_capacity(original.len());
+    let mut new_starts = Vec::with_capacity(starts.len());
+    let mut places = 0u64;
+    for (start, line) in split_lines(&original) {
+        if row_at.contains(&start) {
+            if expect.next() != Some(start) {
+                return Err(());
+            }
+            new_starts.push(bytes.len() as u64);
+            bytes.extend_from_slice(line);
+            continue;
+        }
+        let body = line_body(line);
+        match mask_one_line(body, masks) {
+            Some((masked, n)) => {
+                places += n;
+                bytes.extend_from_slice(&masked);
+                if line.last() == Some(&b'\n') {
+                    bytes.push(b'\n');
+                }
+            }
+            None => bytes.extend_from_slice(line),
+        }
+    }
+    if expect.next().is_some() || new_starts.len() != starts.len() {
+        return Err(());
+    }
+    if bytes == original {
+        return Ok(0);
+    }
+    if !write_whole(path, &bytes) {
+        return Err(());
+    }
+    let end = bytes.len() as u64;
+    let clean_end = bytes.last().is_none_or(|b| *b == b'\n');
+    store::with_resident(key, |chat| {
+        chat.disk.starts = new_starts;
+        chat.disk.end = end;
+        chat.disk.clean_end = clean_end;
+    });
+    Ok(places)
+}
+
+/// The offsets still name lines of `file`. An empty layout over no file does.
+/// A file shorter than `end`, or one the chat was never written as, does not.
+fn layout_fits(known: bool, starts: &[u64], end: u64, file: &[u8]) -> bool {
+    if starts.is_empty() && end == 0 && file.is_empty() {
+        return true;
+    }
+    if !known || (file.len() as u64) < end {
+        return false;
+    }
+    !starts.iter().any(|start| *start > end)
+}
+
+fn split_lines(file: &[u8]) -> Vec<(u64, &[u8])> {
+    let mut out = Vec::new();
+    let mut start = 0u64;
+    let mut at = 0usize;
+    while at < file.len() {
+        if file[at] == b'\n' {
+            at += 1;
+            out.push((start, &file[start as usize..at]));
+            start = at as u64;
+        } else {
+            at += 1;
+        }
+    }
+    if start < file.len() as u64 {
+        out.push((start, &file[start as usize..]));
+    }
+    out
+}
+
+fn line_body(line: &[u8]) -> &[u8] {
+    line.strip_suffix(b"\n").unwrap_or(line)
+}
+
+/// Every line of `path`, masked. `(places, wrote)`.
+fn mask_lines(masks: &crate::secrets::Masks, path: &Path) -> Result<(u64, bool), ()> {
+    let meta = fs::symlink_metadata(path).map_err(|_| ())?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(());
+    }
+    let original = fs::read(path).map_err(|_| ())?;
+    let mut bytes = Vec::with_capacity(original.len());
+    let mut places = 0u64;
+    for (_start, line) in split_lines(&original) {
+        let body = line_body(line);
+        match mask_one_line(body, masks) {
+            Some((masked, n)) => {
+                places += n;
+                bytes.extend_from_slice(&masked);
+                if line.last() == Some(&b'\n') {
+                    bytes.push(b'\n');
+                }
+            }
+            None => bytes.extend_from_slice(line),
+        }
+    }
+    if bytes == original {
+        return Ok((0, false));
+    }
+    if !write_whole(path, &bytes) {
+        return Err(());
+    }
+    Ok((places, true))
+}
+
+fn mask_one_line(body: &[u8], masks: &crate::secrets::Masks) -> Option<(Vec<u8>, u64)> {
+    if let Ok(text) = std::str::from_utf8(body) {
+        if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(text) {
+            let n = masks.redact_json_counted(&mut value);
+            if n == 0 {
+                return None;
+            }
+            return serde_json::to_vec(&value).ok().map(|bytes| (bytes, n));
+        }
+    }
+    let needles = masks.needles();
+    let forms: Vec<&[u8]> = needles.iter().map(|s| s.as_bytes()).collect();
+    crate::sweep::mask_bytes(body, &forms)
+}
+
+fn write_whole(path: &Path, bytes: &[u8]) -> bool {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    if fs::write(&tmp, bytes).is_err() {
+        let _ = fs::remove_file(&tmp);
+        return false;
+    }
+    if let Err(err) = fs::remove_file(redo_path(path)) {
+        if err.kind() != std::io::ErrorKind::NotFound {
+            let _ = fs::remove_file(&tmp);
+            return false;
+        }
+    }
+    if fs::rename(&tmp, path).is_err() {
+        let _ = fs::remove_file(&tmp);
+        return false;
+    }
+    true
 }
 
 /// Runs `f` with no save of a chat under way: those that were are out, and the
