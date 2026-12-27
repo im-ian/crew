@@ -51,7 +51,7 @@ export type SweepDone = {
   cancelled: boolean;
   /** Places rewritten. */
   masked: number;
-  /** Chats left because a reply was still being written. */
+  /** Chats left because a reply was still being written, the file could not be read or written, or a cancel meant they never started. */
   missed?: { chat: string; path: string; file: number }[];
 };
 

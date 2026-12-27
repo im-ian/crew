@@ -1359,7 +1359,8 @@ fn redact_saved(out: &mut dyn Out, ticket: u64, ids: &[String]) {
         poke_retry();
         let again = crate::transcript::mask_chats(&masks, Some(&mem.busy), cancelled);
         outcome_places += again.places;
-        skipped += again.skipped + again.failed.len() as u64;
+        // `again.failed` is named in `missed` below, so it is not a skipped file too.
+        skipped += again.skipped;
         for path in again.files {
             if masked_paths.insert(path) {
                 masked_files += 1;
@@ -1478,7 +1479,9 @@ fn memory_first(masks: &Masks, stats: &mut Stats) -> MemPass {
     poke_mem();
     let chats = crate::transcript::mask_chats(masks, None, cancelled);
     stats.places += chats.places;
-    stats.skipped += chats.skipped + chats.failed.len() as u64;
+    // `failed` is named in `missed`, so it is not a skipped file too.
+    // `skipped` stays: a transcript no chat has open, with no name to show.
+    stats.skipped += chats.skipped;
     stats.masked_files += chats.files.len() as u64;
     pass.files.extend(chats.files);
     pass.busy = chats.busy;
@@ -4440,6 +4443,57 @@ mod tests {
             assert_eq!(fs::read(&path).unwrap(), cut);
             assert!(redo.is_file());
             assert!(!fs::read_to_string(&path).unwrap().contains("LASTROW"));
+        });
+    }
+
+    /// A chat named in `missed` is not counted again as a skipped file.
+    /// A different file that could not be read still is.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_chat_is_missed_and_another_blocked_file_is_skipped() {
+        use std::os::unix::fs::PermissionsExt;
+        with_home("sweep-missed-skip", || {
+            let _flags = Flags::new();
+            let _planted = Planted("locked-bot");
+            keep("ALPHAKEY", VALUE);
+            say("locked-bot", &format!("hello {VALUE}"));
+            crate::transcript::flush();
+            let home = crate::paths::home_dir();
+            let chat = crate::paths::transcript_path("locked-bot");
+            let other = home.join("memory/blocked.md");
+            put(&home, "memory/blocked.md", "plain note");
+            for path in [&chat, &other] {
+                let mut perms = fs::metadata(path).unwrap().permissions();
+                perms.set_mode(0);
+                fs::set_permissions(path, perms).unwrap();
+            }
+            // Drops before `Planted`, so the chat file can be written again.
+            struct Open([PathBuf; 2]);
+            impl Drop for Open {
+                fn drop(&mut self) {
+                    for path in &self.0 {
+                        let Ok(meta) = fs::metadata(path) else { continue };
+                        let mut perms = meta.permissions();
+                        perms.set_mode(0o644);
+                        let _ = fs::set_permissions(path, perms);
+                    }
+                }
+            }
+            let _open = Open([chat, other]);
+            let events = find_home();
+            let events = mask(ticket_of(&events), &["all/ALPHAKEY"]);
+            assert!(err_of(&events).is_empty(), "{}", err_of(&events));
+            let (skipped, missed) = events
+                .iter()
+                .find_map(|ev| match ev {
+                    Event::SweepDone { skipped, missed, .. } => Some((*skipped, missed.clone())),
+                    _ => None,
+                })
+                .expect("done");
+            assert_eq!(missed.len(), 1, "{missed:?}");
+            assert_eq!(missed[0].chat, "locked-bot");
+            assert_eq!(skipped, 1);
+            assert_clean(&events, VALUE);
         });
     }
 

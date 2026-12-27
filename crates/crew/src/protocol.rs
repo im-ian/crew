@@ -1105,14 +1105,16 @@ pub enum Event {
         #[serde(default)]
         masked: u64,
         report_only: u64,
-        /// Files we tried to read or rewrite and could not.
+        /// Files we tried to read or rewrite and could not. A chat named in
+        /// `missed` is not counted again here.
         skipped: u64,
         /// Files left closed on purpose, such as a binary or a link.
         #[serde(default)]
         left_out: u64,
         cancelled: bool,
-        /// Chats whose reply was still being written, so a value there was
-        /// left. Empty when every loaded chat was masked.
+        /// Chats a mask did not finish: a reply was still being written, the
+        /// file could not be read or written, or a cancel meant they never
+        /// started. Empty when every loaded chat was masked.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         missed: Vec<SweepMissed>,
     },
@@ -1155,7 +1157,8 @@ pub struct SweepUnread {
     pub bot: String,
 }
 
-/// A chat a mask could not finish because a reply was still being written.
+/// One chat `SweepDone` names in `missed`: a reply was still being written,
+/// the file could not be read or written, or a cancel meant it never started.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SweepMissed {
     /// The chat's id, masked when it holds a value.
