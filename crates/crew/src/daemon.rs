@@ -5398,29 +5398,41 @@ fn roster_vec() -> Vec<AgentConfig> {
 /// Names, titles and routine prompts in memory lose the picked values.
 /// A later save writes these words, not the value. The id, the command, the
 /// folder and the secret's name stay.
-pub(crate) fn mask_roster_memory(masks: &crate::secrets::Masks) {
+pub(crate) fn mask_roster_memory(masks: &crate::secrets::Masks) -> u64 {
     if masks.is_empty() {
-        return;
+        return 0;
     }
     let mut cfgs = configs().lock().expect("configs mutex");
+    let mut n = 0u64;
     for cfg in cfgs.values_mut() {
-        crate::sweep::mask_agent_config(cfg, masks);
+        n += crate::sweep::mask_agent_config(cfg, masks);
     }
+    n
 }
 
 /// Masks the roster in memory and saves it, under the same lock as every
-/// other save. False when nothing is loaded: the daemon is off, and the
-/// sweep masks the file itself, field by field, so a key the struct does
-/// not know stays.
-pub(crate) fn mask_roster_and_save(masks: &crate::secrets::Masks) -> bool {
+/// other save. The bool is false when nothing is loaded: the daemon is off,
+/// and the sweep masks the file itself, field by field, so a key the struct
+/// does not know stays. The count is places actually rewritten.
+pub(crate) fn mask_roster_and_save(masks: &crate::secrets::Masks) -> (bool, u64) {
     let loaded = configs().lock().map(|map| !map.is_empty()).unwrap_or(false);
     if !loaded {
-        return false;
+        return (false, 0);
     }
     crate::config::with_agents_saved(|| {
-        mask_roster_memory(masks);
-        save_state_unlocked().is_ok()
+        let n = mask_roster_memory(masks);
+        (save_state_unlocked().is_ok(), n)
     })
+}
+
+#[cfg(test)]
+pub(crate) fn test_put_agent(cfg: crate::config::AgentConfig) {
+    configs().lock().expect("configs").insert(cfg.id.clone(), cfg);
+}
+
+#[cfg(test)]
+pub(crate) fn test_take_agent(id: &str) -> Option<crate::config::AgentConfig> {
+    configs().lock().expect("configs").remove(id)
 }
 
 fn save_state() -> anyhow::Result<()> {
@@ -6297,16 +6309,18 @@ struct AgentWaits {
 
 impl AgentWaits {
     /// The words in it, masked as the chat's file has them. Ids are left.
-    fn mask(&mut self, masks: &crate::secrets::Masks) {
+    fn mask(&mut self, masks: &crate::secrets::Masks) -> u64 {
         if masks.is_empty() {
-            return;
+            return 0;
         }
+        let mut n = 0u64;
         let turn = self.turn.iter_mut().flat_map(|t| std::iter::once(&mut t.text).chain(t.after.iter_mut().map(|j| &mut j.text)));
         let waiting = self.tells.iter_mut().map(|t| &mut t.text).chain(self.fyis.iter_mut().map(|f| &mut f.text));
         let watch = self.watch.iter_mut().flat_map(|w| &mut w.what).chain(&mut self.task);
         for text in turn.chain(waiting).chain(self.held.iter_mut().map(|h| &mut h.text)).chain(watch) {
-            masks.mask(text);
+            n += masks.mask_counted(text);
         }
+        n
     }
 }
 
@@ -6445,10 +6459,11 @@ fn update_waits(id: &str, edit: impl FnOnce(&mut AgentWaits)) {
 
 /// Every waits file loses the picked values, and so does the task line kept
 /// in memory. The next save would otherwise write the old line back.
-pub(crate) fn mask_wait_files(masks: &crate::secrets::Masks) {
+pub(crate) fn mask_wait_files(masks: &crate::secrets::Masks) -> u64 {
     if masks.is_empty() {
-        return;
+        return 0;
     }
+    let mut n = 0u64;
     let _guard = waits_edit_lock().lock().unwrap_or_else(|p| p.into_inner());
     if let Ok(dir) = fs::read_dir(paths::home_dir().join("waits")) {
         for entry in dir.flatten() {
@@ -6457,7 +6472,7 @@ pub(crate) fn mask_wait_files(masks: &crate::secrets::Masks) {
             };
             let mut saved = load_waits(&name);
             let before = serde_json::to_string(&saved).unwrap_or_default();
-            saved.mask(masks);
+            n += saved.mask(masks);
             let after = serde_json::to_string(&saved).unwrap_or_default();
             if before != after {
                 store_waits(&name, &saved);
@@ -6466,9 +6481,10 @@ pub(crate) fn mask_wait_files(masks: &crate::secrets::Masks) {
     }
     if let Ok(mut cache) = task_cache().lock() {
         for line in cache.values_mut().flatten() {
-            masks.mask(line);
+            n += masks.mask_counted(line);
         }
     }
+    n
 }
 
 fn store_waits(id: &str, saved: &AgentWaits) {

@@ -593,18 +593,19 @@ impl Bot {
         bot
     }
 
-    /// Its items lose what `finder` finds. Whether any had it.
-    fn mask(&mut self, finder: &mut crate::secrets::Finder) -> bool {
-        let masked: Vec<Option<Item>> = self.items.iter().map(|item| finder.masked(item)).collect();
+    /// Its items lose what `finder` finds. How many places that rewrote.
+    fn mask(&mut self, finder: &mut crate::secrets::Finder) -> u64 {
+        let masked: Vec<Option<(Item, u64)>> = self.items.iter().map(|item| finder.masked_counted(item)).collect();
         if masked.iter().all(Option::is_none) {
-            return false;
+            return 0;
         }
+        let places = masked.iter().map(|item| item.as_ref().map(|(_, n)| *n).unwrap_or(0)).sum();
         let items = std::mem::take(&mut self.items);
         self.at.clear();
         for (item, masked) in items.into_iter().zip(masked) {
-            self.add(masked.unwrap_or(item));
+            self.add(masked.map(|(item, _)| item).unwrap_or(item));
         }
-        true
+        places
     }
 
     /// Adds `item`, or when its address is here already, keeps the earlier
@@ -822,8 +823,9 @@ pub fn forget(agent: &str) {
 /// The indexes lose the values of `gone`, and are saved again: one said before
 /// its value was known has it. Those not in memory first: one read in after
 /// its file was gone over has lost them, and one already in is masked below.
-pub fn scrub(gone: &crate::secrets::Masks) {
+pub fn scrub(gone: &crate::secrets::Masks) -> u64 {
     let mut finder = gone.finder();
+    let mut places = 0u64;
     for path in index_files() {
         // One file at a time: the chat writer notes its rows under this lock.
         let map = lock();
@@ -833,25 +835,36 @@ pub fn scrub(gone: &crate::secrets::Masks) {
         let Some(raw) = std::fs::read_to_string(&path).ok().filter(|raw| finder.in_json(raw)) else { continue };
         // Its items are masked and not the file dropped: read again from the
         // chat, it would lose what is pinned.
+        let mut wrote = 0u64;
         let saved = serde_json::from_str::<Stored>(&raw).ok().is_some_and(|stored| {
             let mut bot = Bot::of(stored);
-            bot.mask(&mut finder);
-            write_to(&path, &bot).is_ok()
+            let n = bot.mask(&mut finder);
+            if write_to(&path, &bot).is_ok() {
+                wrote = n;
+                true
+            } else {
+                false
+            }
         });
-        if !saved {
+        if saved {
+            places += wrote;
+        } else {
             let _ = std::fs::remove_file(&path);
         }
     }
     let mut map = lock();
     let mut hit = Vec::new();
     for (agent, bot) in map.iter_mut() {
-        if bot.mask(&mut finder) {
+        let n = bot.mask(&mut finder);
+        if n > 0 {
+            places += n;
             hit.push(agent.clone());
         }
     }
     for agent in hit {
         changed(&mut map, &agent);
     }
+    places
 }
 
 fn index_files() -> Vec<PathBuf> {

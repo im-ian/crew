@@ -20,7 +20,6 @@
 //! still under way (`drop_late`).
 
 use std::borrow::Cow;
-use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1542,33 +1541,7 @@ fn mask_with<'a, 'm>(masks: impl Iterator<Item = &'m Zeroizing<String>>, text: &
         return (Cow::Borrowed(text), 0);
     }
     out.push_str(&text[last..]);
-    note_places(count as u64);
     (Cow::Owned(out), count)
-}
-
-// This thread's in-memory pass counts its own replacements. Another thread's
-// redact does not. The disk walk counts its own places and leaves this off,
-// so a file is not counted twice.
-thread_local! {
-    static COUNT_PLACES: Cell<bool> = const { Cell::new(false) };
-    static PLACES: Cell<u64> = const { Cell::new(0) };
-}
-
-pub(crate) fn places_on() {
-    PLACES.with(|places| places.set(0));
-    COUNT_PLACES.with(|on| on.set(true));
-}
-
-pub(crate) fn places_off() -> u64 {
-    COUNT_PLACES.with(|on| on.set(false));
-    PLACES.with(|places| places.replace(0))
-}
-
-pub(crate) fn note_places(n: u64) {
-    if n == 0 || !COUNT_PLACES.with(|on| on.get()) {
-        return;
-    }
-    PLACES.with(|places| places.set(places.get().saturating_add(n)));
 }
 
 /// A secret's value in a text that is to be kept.
@@ -1628,35 +1601,45 @@ impl Masks {
         mask_with(self.forms(), text)
     }
 
-    /// Every string in `value`, masked. Whether any value was.
-    pub fn redact_json(&self, value: &mut serde_json::Value) -> bool {
+    /// Every string in `value`, masked. How many places were rewritten.
+    /// One run of overlapping values is one place.
+    pub fn redact_json_counted(&self, value: &mut serde_json::Value) -> u64 {
         if self.is_empty() {
-            return false;
+            return 0;
         }
         match value {
-            serde_json::Value::String(text) => match self.redact(text) {
-                Cow::Owned(masked) => {
+            serde_json::Value::String(text) => match self.redact_counted(text) {
+                (Cow::Owned(masked), n) => {
                     *text = masked;
-                    true
+                    n as u64
                 }
-                Cow::Borrowed(_) => false,
+                _ => 0,
             },
-            // Every item gone over, not only up to the first one masked.
-            serde_json::Value::Array(items) => items.iter_mut().fold(false, |any, v| self.redact_json(v) | any),
-            serde_json::Value::Object(map) => map.values_mut().fold(false, |any, v| self.redact_json(v) | any),
-            _ => false,
+            serde_json::Value::Array(items) => items.iter_mut().map(|v| self.redact_json_counted(v)).sum(),
+            serde_json::Value::Object(map) => map.values_mut().map(|v| self.redact_json_counted(v)).sum(),
+            _ => 0,
+        }
+    }
+
+    /// Every string in `value`, masked. Whether any value was.
+    pub fn redact_json(&self, value: &mut serde_json::Value) -> bool {
+        self.redact_json_counted(value) > 0
+    }
+
+    /// `text` masked in place. How many places were rewritten.
+    pub fn mask_counted(&self, text: &mut String) -> u64 {
+        match self.redact_counted(text) {
+            (Cow::Owned(masked), n) => {
+                *text = masked;
+                n as u64
+            }
+            _ => 0,
         }
     }
 
     /// `text` masked in place. Whether it changed.
     pub fn mask(&self, text: &mut String) -> bool {
-        match self.redact(text) {
-            Cow::Owned(masked) => {
-                *text = masked;
-                true
-            }
-            Cow::Borrowed(_) => false,
-        }
+        self.mask_counted(text) > 0
     }
 
     /// Finds the few things to mask among many.
@@ -1684,8 +1667,8 @@ impl Finder<'_> {
         self.needles.iter().any(|n| json.contains(n.as_str()))
     }
 
-    /// `item` masked, when it holds a value.
-    pub fn masked<T: Serialize + serde::de::DeserializeOwned>(&mut self, item: &T) -> Option<T> {
+    /// `item` masked, when it holds a value, and how many places that rewrote.
+    pub fn masked_counted<T: Serialize + serde::de::DeserializeOwned>(&mut self, item: &T) -> Option<(T, u64)> {
         if self.needles.is_empty() {
             return None;
         }
@@ -1696,7 +1679,16 @@ impl Finder<'_> {
             return None;
         }
         let mut v = serde_json::to_value(item).ok()?;
-        self.masks.redact_json(&mut v).then(|| serde_json::from_value(v).ok()).flatten()
+        let n = self.masks.redact_json_counted(&mut v);
+        if n == 0 {
+            return None;
+        }
+        serde_json::from_value(v).ok().map(|item| (item, n))
+    }
+
+    /// `item` masked, when it holds a value.
+    pub fn masked<T: Serialize + serde::de::DeserializeOwned>(&mut self, item: &T) -> Option<T> {
+        self.masked_counted(item).map(|(item, _)| item)
     }
 }
 

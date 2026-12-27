@@ -123,50 +123,51 @@ fn log_lock() -> Option<File> {
 
 /// A sweep rewrites `crew.log` and `crew.log.1` in place. Renaming the live
 /// log would drop lines a process still has open on the old inode. `(changed,
-/// skipped)`: skipped when a log is too large to rewrite here.
-pub fn scrub_in_place(masks: &crate::secrets::Masks) -> (bool, bool) {
+/// skipped, places)`: skipped when a log is too large to rewrite here, and
+/// places is how many runs were rewritten.
+pub fn scrub_in_place(masks: &crate::secrets::Masks) -> (bool, bool, u64) {
     if masks.is_empty() {
-        return (false, false);
+        return (false, false, 0);
     }
     let lock = log_lock();
     let locked = lock.as_ref().filter(|file| crate::sys::lock::lock_waiting(file));
     let path = paths::log_path();
-    let (a, skip_a) = scrub_one(&path, masks);
-    let (b, skip_b) = scrub_one(&path.with_extension("log.1"), masks);
+    let (a, skip_a, na) = scrub_one(&path, masks);
+    let (b, skip_b, nb) = scrub_one(&path.with_extension("log.1"), masks);
     if let Some(file) = locked {
         crate::sys::lock::unlock(file);
     }
-    (a || b, skip_a || skip_b)
+    (a || b, skip_a || skip_b, na.saturating_add(nb))
 }
 
 const LOG_SCRUB_MAX: u64 = 16 * 1024 * 1024;
 
-fn scrub_one(path: &std::path::Path, masks: &crate::secrets::Masks) -> (bool, bool) {
+fn scrub_one(path: &std::path::Path, masks: &crate::secrets::Masks) -> (bool, bool, u64) {
     let Ok(meta) = fs::symlink_metadata(path) else {
-        return (false, false);
+        return (false, false, 0);
     };
     if meta.file_type().is_symlink() {
-        return (false, false);
+        return (false, false, 0);
     }
     if meta.len() > LOG_SCRUB_MAX {
-        return (false, true);
+        return (false, true, 0);
     }
     let Ok(mut file) = OpenOptions::new().read(true).write(true).open(path) else {
-        return (false, true);
+        return (false, true, 0);
     };
     let mut raw = Vec::new();
     if file.read_to_end(&mut raw).is_err() {
-        return (false, true);
+        return (false, true, 0);
     }
     let needles = masks.needles();
     let forms: Vec<&[u8]> = needles.iter().map(|s| s.as_bytes()).collect();
-    let Some(next) = crate::sweep::mask_bytes(&raw, &forms) else {
-        return (false, false);
+    let Some((next, n)) = crate::sweep::mask_bytes(&raw, &forms) else {
+        return (false, false, 0);
     };
     if file.seek(SeekFrom::Start(0)).is_err() || file.write_all(&next).is_err() || file.set_len(next.len() as u64).is_err() {
-        return (false, true);
+        return (false, true, 0);
     }
-    (true, false)
+    (true, false, n)
 }
 
 fn rotate() {

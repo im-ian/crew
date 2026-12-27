@@ -418,12 +418,12 @@ fn consume(hay: &[u8], commit: usize, secs: &[Sec<'_>], replace: &[&[u8]]) -> (V
     (counts, consumed)
 }
 
-fn replace_forms(hay: &[u8], forms: &[&[u8]]) -> (Vec<u8>, bool) {
+fn replace_forms(hay: &[u8], forms: &[&[u8]]) -> (Vec<u8>, u64) {
     let found = secrets::spans(hay, forms);
     if found.is_empty() {
-        return (hay.to_vec(), false);
+        return (hay.to_vec(), 0);
     }
-    (apply_spans(hay, &found), true)
+    (apply_spans(hay, &found), found.len() as u64)
 }
 
 fn apply_spans(hay: &[u8], found: &[(usize, usize)]) -> Vec<u8> {
@@ -446,9 +446,10 @@ fn all_forms<'a>(secs: &'a [Sec<'a>]) -> Vec<&'a [u8]> {
     forms
 }
 
-/// `raw` with every form replaced by the mask. `None` when nothing changed.
+/// `raw` with every form replaced by the mask, and how many places that was.
+/// `None` when nothing changed. One run of overlapping values is one place.
 /// Byte based, so a line that is not UTF-8 keeps the bytes that were not a value.
-pub fn mask_bytes(raw: &[u8], forms: &[&[u8]]) -> Option<Vec<u8>> {
+pub fn mask_bytes(raw: &[u8], forms: &[&[u8]]) -> Option<(Vec<u8>, u64)> {
     let mut forms: Vec<&[u8]> = forms.iter().copied().filter(|f| !f.is_empty()).collect();
     if forms.is_empty() {
         return None;
@@ -459,14 +460,13 @@ pub fn mask_bytes(raw: &[u8], forms: &[&[u8]]) -> Option<Vec<u8>> {
     if found.is_empty() {
         return None;
     }
-    // The in-memory pass counts here. The disk walk adds its own total and
-    // keeps this switch off.
-    secrets::note_places(found.len() as u64);
-    Some(apply_spans(raw, &found))
+    Some((apply_spans(raw, &found), found.len() as u64))
 }
 
 enum Flow {
-    Done { counts: Vec<u64>, changed: bool },
+    /// `places` is how many runs were rewritten. It is 0 when the file was
+    /// not written.
+    Done { counts: Vec<u64>, changed: bool, places: u64 },
     /// Opened, or a rewrite was started, and it did not finish.
     Skip,
     /// Left closed on purpose: binary, a link, or not a file we open.
@@ -482,7 +482,7 @@ enum Flow {
 /// a second hit.
 fn stream_file(path: &Path, secs: &[Sec<'_>], write: bool, replace: &[&[u8]]) -> Flow {
     if secs.is_empty() && write {
-        return Flow::Done { counts: Vec::new(), changed: false };
+        return Flow::Done { counts: Vec::new(), changed: false, places: 0 };
     }
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
@@ -515,6 +515,7 @@ fn stream_file(path: &Path, secs: &[Sec<'_>], write: bool, replace: &[&[u8]]) ->
     let mut buf = vec![0u8; chunk_len()];
     let mut counts = vec![0u64; secs.len()];
     let mut changed = false;
+    let mut places = 0u64;
     loop {
         if cancelled() {
             return Flow::Cancel;
@@ -537,8 +538,11 @@ fn stream_file(path: &Path, secs: &[Sec<'_>], write: bool, replace: &[&[u8]]) ->
             counts[i] += n;
         }
         if let Some((out, _)) = tmp.as_mut() {
-            let (piece, piece_changed) = replace_forms(&window[..consumed], &forms);
-            changed |= piece_changed;
+            let (piece, n) = replace_forms(&window[..consumed], &forms);
+            if n > 0 {
+                changed = true;
+                places += n;
+            }
             if out.write_all(&piece).is_err() {
                 return Flow::Skip;
             }
@@ -549,16 +553,16 @@ fn stream_file(path: &Path, secs: &[Sec<'_>], write: bool, replace: &[&[u8]]) ->
         }
     }
     if !write {
-        return Flow::Done { counts, changed: false };
+        return Flow::Done { counts, changed: false, places: 0 };
     }
     let Some((mut out, mut tmp)) = tmp else {
-        return Flow::Done { counts, changed: false };
+        return Flow::Done { counts, changed: false, places: 0 };
     };
     if cancelled() {
         return Flow::Cancel;
     }
     if !changed {
-        return Flow::Done { counts, changed: false };
+        return Flow::Done { counts, changed: false, places: 0 };
     }
     if out.flush().is_err() {
         return Flow::Skip;
@@ -570,7 +574,7 @@ fn stream_file(path: &Path, secs: &[Sec<'_>], write: bool, replace: &[&[u8]]) ->
         let _ = fs::remove_file(&tmp_path);
         return Flow::Skip;
     }
-    Flow::Done { counts, changed: true }
+    Flow::Done { counts, changed: true, places }
 }
 
 /// One JSON value per line. A line that parses is masked as JSON, so an
@@ -593,6 +597,7 @@ fn mask_jsonl(path: &Path, secs: &[Sec<'_>], replace: &[&[u8]], masks: Option<&M
     let mut reader = std::io::BufReader::new(file);
     let mut line = Vec::new();
     let mut changed = false;
+    let mut places = 0u64;
     let mut counts = vec![0u64; secs.len()];
     loop {
         if cancelled() {
@@ -611,8 +616,14 @@ fn mask_jsonl(path: &Path, secs: &[Sec<'_>], replace: &[&[u8]], masks: Option<&M
             counts[i] += n;
         }
         let next = mask_line(body, replace, masks);
-        let piece = next.as_deref().unwrap_or(body);
-        changed |= next.is_some();
+        let piece: &[u8] = match &next {
+            Some((bytes, n)) => {
+                places += *n;
+                changed = true;
+                bytes
+            }
+            None => body,
+        };
         if tmp.write_all(piece).is_err() || (nl && tmp.write_all(b"\n").is_err()) {
             return Flow::Skip;
         }
@@ -621,7 +632,7 @@ fn mask_jsonl(path: &Path, secs: &[Sec<'_>], replace: &[&[u8]], masks: Option<&M
         if cancelled() {
             return Flow::Cancel;
         }
-        return Flow::Done { counts, changed: false };
+        return Flow::Done { counts, changed: false, places: 0 };
     }
     if tmp.flush().is_err() {
         return Flow::Skip;
@@ -633,16 +644,17 @@ fn mask_jsonl(path: &Path, secs: &[Sec<'_>], replace: &[&[u8]], masks: Option<&M
         let _ = fs::remove_file(&tmp_path);
         return Flow::Skip;
     }
-    Flow::Done { counts, changed: true }
+    Flow::Done { counts, changed: true, places }
 }
 
-fn mask_line(body: &[u8], replace: &[&[u8]], masks: Option<&Masks>) -> Option<Vec<u8>> {
+fn mask_line(body: &[u8], replace: &[&[u8]], masks: Option<&Masks>) -> Option<(Vec<u8>, u64)> {
     if let (Some(masks), Ok(text)) = (masks, std::str::from_utf8(body)) {
         if let Ok(mut value) = serde_json::from_str::<Value>(text) {
-            if masks.redact_json(&mut value) {
-                return serde_json::to_vec(&value).ok();
+            let n = masks.redact_json_counted(&mut value);
+            if n == 0 {
+                return None;
             }
-            return None;
+            return serde_json::to_vec(&value).ok().map(|bytes| (bytes, n));
         }
     }
     mask_bytes(body, replace)
@@ -726,7 +738,7 @@ fn display_of(home: &Path, path: &Path) -> String {
 fn mask_label(text: &str, secs: &[Sec<'_>]) -> String {
     let forms = all_forms(secs);
     match mask_bytes(text.as_bytes(), &forms) {
-        Some(bytes) => String::from_utf8(bytes).unwrap_or_else(|_| text.to_string()),
+        Some((bytes, _)) => String::from_utf8(bytes).unwrap_or_else(|_| text.to_string()),
         None => text.to_string(),
     }
 }
@@ -804,16 +816,12 @@ pub(crate) fn reveal_found(ticket: u64, file: u64) -> Result<(), String> {
     show_in_folder(&path)
 }
 
-/// The explorer argument that selects `path`. A path with a space keeps its
-/// quotes inside the argument. `raw_arg` sends that text as written.
+/// The explorer argument that selects `path`. The path is always quoted:
+/// explorer splits this argument on a comma. `raw_arg` sends that text as written.
 #[cfg(any(windows, test))]
 fn explorer_select_arg(path: &Path) -> String {
     let shown = path.display().to_string();
-    if shown.contains(' ') {
-        format!("/select,\"{shown}\"")
-    } else {
-        format!("/select,{shown}")
-    }
+    format!("/select,\"{shown}\"")
 }
 
 fn show_in_folder(path: &Path) -> Result<(), String> {
@@ -885,21 +893,24 @@ struct Stats {
 }
 
 /// Words a person wrote on a bot or a routine. The id, the command, the folder
-/// and the secret's name stay, so a masked roster still starts.
-pub(crate) fn mask_agent_config(cfg: &mut crate::config::AgentConfig, masks: &Masks) {
-    masks.mask(&mut cfg.name);
-    mask_opt(&mut cfg.title, masks);
-    mask_opt(&mut cfg.description, masks);
-    mask_opt(&mut cfg.role, masks);
+/// and the secret's name stay, so a masked roster still starts. How many
+/// places were rewritten.
+pub(crate) fn mask_agent_config(cfg: &mut crate::config::AgentConfig, masks: &Masks) -> u64 {
+    let mut n = masks.mask_counted(&mut cfg.name);
+    n += mask_opt(&mut cfg.title, masks);
+    n += mask_opt(&mut cfg.description, masks);
+    n += mask_opt(&mut cfg.role, masks);
     for routine in &mut cfg.routines {
-        masks.mask(&mut routine.name);
-        masks.mask(&mut routine.prompt);
+        n += masks.mask_counted(&mut routine.name);
+        n += masks.mask_counted(&mut routine.prompt);
     }
+    n
 }
 
-fn mask_opt(text: &mut Option<String>, masks: &Masks) {
-    if let Some(text) = text {
-        masks.mask(text);
+fn mask_opt(text: &mut Option<String>, masks: &Masks) -> u64 {
+    match text {
+        Some(text) => masks.mask_counted(text),
+        None => 0,
     }
 }
 
@@ -955,11 +966,21 @@ fn bot_of(home: &Path, path: &Path, bots: &HashSet<String>) -> String {
     let id = match top {
         "transcripts" => second.strip_suffix(".jsonl").unwrap_or(""),
         "memory" => second.strip_suffix(".md").unwrap_or(second),
+        "cli-prompts" => prompt_id(second),
         "archive" | "routine_runs" | "cli-sessions" | "cli-memory" | "cli-lessons" | "cli-shared"
-        | "cli-prompts" | "cli-tell" | "cli-recaps" => second,
+        | "cli-tell" | "cli-recaps" => second,
         _ => "",
     };
     if !id.is_empty() && bots.contains(id) { id.to_string() } else { String::new() }
+}
+
+/// `cli-prompts/<id>.md` and `cli-prompts/<id>.turn.md`. A folder name is not
+/// an id: those files sit directly under `cli-prompts`.
+fn prompt_id(name: &str) -> &str {
+    if let Some(id) = name.strip_suffix(".turn.md") {
+        return id;
+    }
+    name.strip_suffix(".md").unwrap_or("")
 }
 
 fn cli_used(name: &str, cmds: &[Vec<String>]) -> bool {
@@ -1289,11 +1310,13 @@ fn redact_saved(out: &mut dyn Out, ticket: u64, ids: &[String]) {
         walk.flush_hits();
         Outcome::from_walk(&walk)
     };
+    let mut outcome_places = outcome.places;
     let missed = if outcome.cancelled {
         Vec::new()
     } else {
         poke_retry();
-        let still = crate::transcript::scrub_busy(&masks);
+        let (still, n) = crate::transcript::scrub_busy(&masks);
+        outcome_places += n;
         let home = crate::paths::home_dir();
         let secs = secs_picked(&snap, &ids);
         still
@@ -1310,7 +1333,7 @@ fn redact_saved(out: &mut dyn Out, ticket: u64, ids: &[String]) {
     };
     out.event(done_now(
         outcome.masked,
-        outcome.places,
+        outcome_places,
         outcome.report,
         outcome.skipped,
         outcome.left_out,
@@ -1381,31 +1404,36 @@ fn memory_first(masks: &Masks, stats: &mut Stats) -> (HashSet<PathBuf>, Vec<Stri
     let before = snap_many(&roots);
     // Once. A reply still being written is left, and tried again after the
     // other files. Waiting here used to spin until that reply ended.
-    // Replacements made in memory are counted while this is on. The disk
-    // walk turns it off and counts the files it rewrites itself.
-    secrets::places_on();
-    let busy = crate::transcript::scrub_busy(masks);
+    // Each pass returns how many places it rewrote. A place left as it was
+    // is not in that number.
+    let (busy, mut places) = crate::transcript::scrub_busy(masks);
     let saved_roster = if cancelled() {
         stats.cancelled = true;
         false
     } else {
-        crate::archive_index::scrub(masks);
-        let saved = crate::daemon::mask_roster_and_save(masks);
-        crate::daemon::mask_wait_files(masks);
-        crate::held::mask_texts(masks);
-        if crate::feedback::mask_texts(masks).is_err() {
-            stats.skipped += 1;
+        places += crate::archive_index::scrub(masks);
+        let (saved, n) = crate::daemon::mask_roster_and_save(masks);
+        places += n;
+        places += crate::daemon::mask_wait_files(masks);
+        places += crate::held::mask_texts(masks);
+        match crate::feedback::mask_texts(masks) {
+            Ok(n) => places += n,
+            Err(_) => stats.skipped += 1,
         }
-        let (_changed, skipped) = crate::log::scrub_in_place(masks);
+        let (_changed, skipped, log_places) = crate::log::scrub_in_place(masks);
         if skipped {
             stats.skipped += 1;
         }
+        places += log_places;
         saved
     };
     if cancelled() {
         stats.cancelled = true;
     }
-    stats.places += secrets::places_off();
+    stats.places += places;
+    // Chats just rewritten are on disk before the second snapshot, so the
+    // walk does not count those places again.
+    crate::transcript::flush();
     let after = snap_many(&roots);
     let mut changed = diff_snaps(&before, &after);
     stats.masked_files += changed.len() as u64;
@@ -1740,6 +1768,7 @@ impl Walk<'_> {
         let keys = mask_keys(rel);
         let mut mask_counts = vec![0u64; self.secs.len()];
         let mut report_counts = vec![0u64; self.secs.len()];
+        let mut places = 0u64;
         let changed = fold_json(
             &mut value,
             None,
@@ -1750,6 +1779,7 @@ impl Walk<'_> {
             0,
             &mut mask_counts,
             &mut report_counts,
+            &mut places,
         );
         if self.finding {
             self.emit(path, rel, &mask_counts, "mask");
@@ -1761,7 +1791,7 @@ impl Walk<'_> {
                     poke_rewrite();
                     if crate::paths::write_atomic(path, &bytes).is_ok() {
                         self.stats.masked_files += 1;
-                        self.stats.places += mask_counts.iter().sum::<u64>();
+                        self.stats.places += places;
                     } else {
                         self.stats.skipped += 1;
                     }
@@ -1787,13 +1817,13 @@ impl Walk<'_> {
                 self.note_unread(path, why);
                 self.stats.done += 1;
             }
-            Flow::Done { counts, changed } => {
+            Flow::Done { counts, changed, places } => {
                 if self.finding {
                     self.emit(path, rel, &counts, kind);
                 }
                 if changed {
                     self.stats.masked_files += 1;
-                    self.stats.places += counts.iter().sum::<u64>();
+                    self.stats.places += places;
                 }
                 self.stats.done += 1;
             }
@@ -2210,6 +2240,7 @@ fn fold_json(
     depth: u32,
     mask_counts: &mut [u64],
     report_counts: &mut [u64],
+    places: &mut u64,
 ) -> bool {
     if depth >= DEPTH_MAX {
         if let Ok(text) = serde_json::to_string(value) {
@@ -2228,15 +2259,16 @@ fn fold_json(
             if !(write && maskable) {
                 return false;
             }
-            let Some(next) = mask_bytes(text.as_bytes(), replace) else { return false };
+            let Some((next, n)) = mask_bytes(text.as_bytes(), replace) else { return false };
             let Ok(s) = String::from_utf8(next) else { return false };
             *text = s;
+            *places += n;
             true
         }
         Value::Array(items) => {
             let mut changed = false;
             for item in items {
-                changed = fold_json(item, key, keys, secs, replace, write, depth + 1, mask_counts, report_counts) | changed;
+                changed = fold_json(item, key, keys, secs, replace, write, depth + 1, mask_counts, report_counts, places) | changed;
             }
             changed
         }
@@ -2245,7 +2277,7 @@ fn fold_json(
             let names: Vec<String> = map.keys().cloned().collect();
             for name in names {
                 if let Some(child) = map.get_mut(&name) {
-                    changed = fold_json(child, Some(&name), keys, secs, replace, write, depth + 1, mask_counts, report_counts) | changed;
+                    changed = fold_json(child, Some(&name), keys, secs, replace, write, depth + 1, mask_counts, report_counts, places) | changed;
                 }
             }
             changed
@@ -2356,7 +2388,6 @@ mod tests {
         clear_opens();
         clear_hooks();
         INSTALLED.with(|cell| *cell.borrow_mut() = Some(std::collections::HashSet::new()));
-        let _ = secrets::places_off();
     }
 
     fn arm(n: u32) {
@@ -2397,6 +2428,16 @@ mod tests {
 
     fn count_of(events: &[Event], suffix: &str, kind: &str) -> u64 {
         hits(events).into_iter().filter(|hit| hit.path.ends_with(suffix) && hit.kind == kind).map(|hit| hit.count).sum()
+    }
+
+    fn places_of(events: &[Event]) -> u64 {
+        events
+            .iter()
+            .find_map(|ev| match ev {
+                Event::SweepDone { masked, .. } => Some(*masked),
+                _ => None,
+            })
+            .expect("done")
     }
 
     fn ticket_of(events: &[Event]) -> u64 {
@@ -2918,6 +2959,9 @@ mod tests {
             .unwrap();
             put(&home, "cli-sessions/bot1", &format!("sess\n{VALUE}\n"));
             put(&home, "cli-sessions/other", &format!("sess\n{VALUE}\n"));
+            put(&home, "cli-prompts/bot1.md", &format!("prompt {VALUE}\n"));
+            put(&home, "cli-prompts/bot1.turn.md", &format!("turn {VALUE}\n"));
+            put(&home, "cli-prompts/other.md", &format!("other {VALUE}\n"));
             put(&home, "transcripts/bot1.jsonl", &format!("{{\"t\":\"{VALUE}\"}}\n"));
             let events = find_home();
             let found = hits(&events);
@@ -2926,6 +2970,9 @@ mod tests {
             };
             assert_eq!(bot("cli-sessions/bot1"), "bot1");
             assert_eq!(bot("cli-sessions/other"), "");
+            assert_eq!(bot("cli-prompts/bot1.md"), "bot1");
+            assert_eq!(bot("cli-prompts/bot1.turn.md"), "bot1");
+            assert_eq!(bot("cli-prompts/other.md"), "");
             assert_eq!(bot("transcripts/bot1.jsonl"), "bot1");
             assert_clean(&events, VALUE);
         });
@@ -3207,6 +3254,8 @@ mod tests {
             assert_eq!(missed.len(), 1);
             assert_eq!(missed[0].chat, "writing-bot");
             assert!(!missed[0].path.contains(VALUE));
+            // The reply still being written is left, so it is not a place.
+            assert_eq!(places_of(&events), 2);
             let settled = crate::transcript::test_chat_text("writing-bot", 0).unwrap();
             let pending = crate::transcript::test_chat_text("writing-bot", 1).unwrap();
             assert!(!settled.contains(VALUE), "{settled}");
@@ -3235,6 +3284,8 @@ mod tests {
                 .unwrap();
             assert!(!missed.1);
             assert!(missed.0.is_empty(), "{:?}", missed.0);
+            // Settled, the file, and the reply that finished before the retry.
+            assert_eq!(places_of(&events), 3);
             let pending = crate::transcript::test_chat_text("writing-bot", 1).unwrap();
             assert!(!pending.contains(VALUE), "{pending}");
             assert!(pending.contains(secrets::MASK), "{pending}");
@@ -3381,6 +3432,8 @@ mod tests {
             assert_clean(&events, right);
             let events = mask(ticket_of(&events), &["all/LEFTKEY", "all/RIGHTKEY"]);
             assert!(err_of(&events).is_empty(), "{}", err_of(&events));
+            // Two secrets, one run of mask.
+            assert_eq!(places_of(&events), 1);
             let body = read(&home, "memory/both.txt");
             assert!(!body.contains(left), "{body}");
             assert!(!body.contains(right), "{body}");
@@ -3402,14 +3455,97 @@ mod tests {
         with_home("sweep-places", || {
             let _flags = Flags::new();
             keep("ALPHAKEY", VALUE);
-            secrets::places_on();
+            let home = crate::paths::home_dir();
+            put(&home, "shared.md", VALUE);
+            let events = find_home();
             let value = VALUE.to_string();
-            let other = std::thread::spawn(move || {
-                let _ = secrets::redact(&format!("x {value} y")).into_owned();
-            });
-            other.join().unwrap();
-            let _ = secrets::redact(&format!("z {VALUE}"));
-            assert_eq!(secrets::places_off(), 1);
+            *REWRITE_HOOK.lock().unwrap_or_else(|err| err.into_inner()) = Some(Box::new(move || {
+                let value = value.clone();
+                let other = std::thread::spawn(move || {
+                    for _ in 0..20 {
+                        let _ = secrets::redact(&format!("x {value} y")).into_owned();
+                    }
+                });
+                other.join().unwrap();
+            }));
+            let events = mask(ticket_of(&events), &["all/ALPHAKEY"]);
+            assert!(err_of(&events).is_empty(), "{}", err_of(&events));
+            assert_eq!(places_of(&events), 1);
+            assert!(!read(&home, "shared.md").contains(VALUE));
+        });
+    }
+
+    #[test]
+    fn five_places_in_a_loaded_chat_are_five() {
+        with_home("sweep-five", || {
+            let _flags = Flags::new();
+            let _planted = Planted("five-bot");
+            keep("ALPHAKEY", VALUE);
+            let home = crate::paths::home_dir();
+            let five = format!("{VALUE} {VALUE} {VALUE} {VALUE} {VALUE}");
+            put(&home, "transcripts/five-bot.jsonl", &format!("{five}\n"));
+            crate::transcript::test_plant_writing("five-bot", &five, "still writing");
+            let events = find_home();
+            let events = mask(ticket_of(&events), &["all/ALPHAKEY"]);
+            assert!(err_of(&events).is_empty(), "{}", err_of(&events));
+            assert_eq!(places_of(&events), 5);
+            let settled = crate::transcript::test_chat_text("five-bot", 0).unwrap();
+            assert!(!settled.contains(VALUE), "{settled}");
+            assert_eq!(settled.matches(secrets::MASK).count(), 5);
+        });
+    }
+
+    #[test]
+    fn a_roster_in_memory_is_counted_once() {
+        with_home("sweep-roster-once", || {
+            let _flags = Flags::new();
+            keep("ALPHAKEY", VALUE);
+            let home = crate::paths::home_dir();
+            let name = format!("n {VALUE}");
+            put(
+                &home,
+                "agents.json",
+                &format!(r#"{{"agents":[{{"id":"bot1","name":"{name}","cmd":["echo"]}}]}}"#),
+            );
+            crate::daemon::test_put_agent(AgentConfig::new("bot1".into(), name, vec!["echo".into()], None));
+            struct Gone;
+            impl Drop for Gone {
+                fn drop(&mut self) {
+                    let _ = crate::daemon::test_take_agent("bot1");
+                }
+            }
+            let _gone = Gone;
+            let events = find_home();
+            let events = mask(ticket_of(&events), &["all/ALPHAKEY"]);
+            assert!(err_of(&events).is_empty(), "{}", err_of(&events));
+            assert_eq!(places_of(&events), 1);
+            let left = crate::daemon::test_take_agent("bot1").expect("bot");
+            assert_eq!(left.name, format!("n {}", secrets::MASK));
+            assert!(!read(&home, "agents.json").contains(VALUE));
+        });
+    }
+
+    #[test]
+    fn one_merged_mask_in_json_and_in_a_file_is_two_places() {
+        with_home("sweep-merge-json", || {
+            let _flags = Flags::new();
+            let left = "REDFOXSHARE111AAAA";
+            let right = "SHARE111AAAABLUE99";
+            let text = "REDFOXSHARE111AAAABLUE99";
+            keep("LEFTKEY", left);
+            keep("RIGHTKEY", right);
+            let home = crate::paths::home_dir();
+            put(&home, "memory/one.txt", text);
+            put(&home, "groups.json", &format!(r#"[{{"id":"g","name":"{text}"}}]"#));
+            let events = find_home();
+            let events = mask(ticket_of(&events), &["all/LEFTKEY", "all/RIGHTKEY"]);
+            assert!(err_of(&events).is_empty(), "{}", err_of(&events));
+            assert_eq!(places_of(&events), 2);
+            assert_eq!(read(&home, "memory/one.txt").matches(secrets::MASK).count(), 1);
+            let groups: serde_json::Value = serde_json::from_str(&read(&home, "groups.json")).unwrap();
+            assert_eq!(groups[0]["name"], secrets::MASK);
+            assert!(!read(&home, "groups.json").contains(left));
+            assert!(!read(&home, "groups.json").contains("BLUE99"));
         });
     }
 
@@ -3481,7 +3617,10 @@ mod tests {
         assert_eq!(explorer_select_arg(spaced), format!("/select,\"{shown}\""));
         let plain = Path::new("C:/Crew/note.txt");
         let plain_shown = plain.display().to_string();
-        assert_eq!(explorer_select_arg(plain), format!("/select,{plain_shown}"));
+        assert_eq!(explorer_select_arg(plain), format!("/select,\"{plain_shown}\""));
+        let comma = Path::new("C:/Crew/note,1.txt");
+        let comma_shown = comma.display().to_string();
+        assert_eq!(explorer_select_arg(comma), format!("/select,\"{comma_shown}\""));
     }
 
     #[test]
@@ -3495,7 +3634,7 @@ mod tests {
                 body.extend_from_slice(b" pad ");
             }
             let start = std::time::Instant::now();
-            let out = mask_bytes(&body, &[token]).expect("masked");
+            let (out, _) = mask_bytes(&body, &[token]).expect("masked");
             let masked_in = start.elapsed();
             assert!(masked_in.as_millis() < 2000, "mask_bytes {masked_in:?}");
             assert!(!out.windows(token.len()).any(|w| w == token));

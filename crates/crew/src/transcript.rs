@@ -3728,7 +3728,7 @@ pub fn archive_and_clear(agent: &str, archive_dir: &Path) -> anyhow::Result<()> 
 /// still being written holds one: where it is taken up from counts in its
 /// text, so it is left for later.
 pub fn scrub(gone: &crate::secrets::Masks) -> bool {
-    scrub_busy(gone).is_empty()
+    scrub_busy(gone).0.is_empty()
 }
 
 #[cfg(test)]
@@ -3751,11 +3751,13 @@ pub fn test_chat_text(key: &str, idx: usize) -> Option<String> {
     store::planted_text(key, idx)
 }
 
-/// `scrub`, and the chats whose reply is still being written, so the value
-/// there was left. The other rows of those chats are masked.
-pub fn scrub_busy(gone: &crate::secrets::Masks) -> Vec<String> {
+/// `scrub`, the chats whose reply is still being written, and how many places
+/// were actually rewritten. A row still being written is left, and is not
+/// part of that count.
+pub fn scrub_busy(gone: &crate::secrets::Masks) -> (Vec<String>, u64) {
     let mut finder = gone.finder();
     let mut busy = Vec::new();
+    let mut places = 0u64;
     // A chat not in memory, parked ones too, was written with its values
     // masked already.
     for key in store::loaded_keys() {
@@ -3766,17 +3768,18 @@ pub fn scrub_busy(gone: &crate::secrets::Masks) -> Vec<String> {
             chat.messages.each_mut(|m| {
                 let here = at;
                 at += 1;
-                let Some(masked) = finder.masked(m) else { return false };
+                let Some((masked, n)) = finder.masked_counted(m) else { return false };
                 if Some(here) == writing {
                     held = true;
                     return false;
                 }
                 *m = masked;
+                places += n;
                 changed = true;
                 true
             });
             if let Some((_, result)) = chat.sealed_result.as_mut() {
-                gone.mask(result);
+                places += gone.mask_counted(result);
             }
             if changed {
                 persist(&key, chat);
@@ -3787,8 +3790,8 @@ pub fn scrub_busy(gone: &crate::secrets::Masks) -> Vec<String> {
             busy.push(key);
         }
     }
-    store::mask_parked(gone);
-    busy
+    places += store::mask_parked(gone);
+    (busy, places)
 }
 
 /// Runs `f` with no save of a chat under way: those that were are out, and the

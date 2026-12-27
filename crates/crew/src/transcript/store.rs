@@ -688,15 +688,18 @@ pub(super) fn for_each_loaded(mut f: impl FnMut(&str, &mut AgentChat)) {
 }
 
 /// What a parked chat keeps of its rows loses the values of `gone`.
-pub(super) fn mask_parked(gone: &crate::secrets::Masks) {
+/// How many places that rewrote.
+pub(super) fn mask_parked(gone: &crate::secrets::Masks) -> u64 {
     let _inside = Inside::enter();
+    let mut n = 0u64;
     for slot in chats().values_mut() {
         let Slot::Parked(parked) = slot else { continue };
         let said = parked.summary.iter_mut().flat_map(|s| s.preview.iter_mut().chain(&mut s.ask_title));
         for text in said.chain(parked.sealed_result.iter_mut().map(|(_, result)| result)) {
-            gone.mask(text);
+            n += gone.mask_counted(text);
         }
     }
+    n
 }
 
 /// A loaded chat with a settled row and a reply still being written.
