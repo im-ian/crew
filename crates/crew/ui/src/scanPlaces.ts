@@ -79,7 +79,7 @@ export function places(hits: SweepHit[], ai: ScanState["ai"]): Place[] {
     if (h.kind === "mask") continue;
     let p = out.get(h.file);
     if (!p) {
-      const what = h.kind === "report" ? crewFile(h.path) : null;
+      const what = h.kind === "ai" ? null : crewFile(h.path);
       const group =
         h.kind === "ai"
           ? cliOf(h.path, ai)

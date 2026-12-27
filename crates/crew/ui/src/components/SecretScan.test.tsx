@@ -208,7 +208,7 @@ describe("secret values left in files", () => {
     await mount();
     await search(
       [
-        hit("API_KEY", "team-memory/acme.md", 1, "report"),
+        hit("API_KEY", "team-memory/acme.md", 1, "server"),
         hit("API_KEY", "uploads/note.txt", 2, "report"),
         hit("API_KEY", "/home/u/.claude/projects/shop/1.jsonl", 3, "ai"),
       ],
@@ -269,7 +269,7 @@ describe("secret values left in files", () => {
     await click(button("남은 값 찾기"));
     await say(
       progress("find", 1240),
-      found({ skipped: 3, unread: [{ path: "transcripts/b1.jsonl", why: "busy" }] }),
+      found({ skipped: 3, unread: [{ path: "transcripts/b1.jsonl", why: "busy", file: 1 }] }),
     );
     expect(text()).toContain("읽은 파일에는 남은 값이 없어요.");
     expect(text()).toContain("파일 1,240개 중 1,237개를 확인했어요.");

@@ -567,8 +567,8 @@ function Unread({ scan, words }: { scan: ScanState; words: Words }) {
       </div>
       {list.length ? (
         <div className="vault-list">
-          {list.map((f, i) => (
-            <div className="vault-row scan-hit is-flat" key={i}>
+          {list.map((f) => (
+            <div className="vault-row scan-hit is-flat" key={f.file}>
               <Tile>
                 <FileX size={15} />
               </Tile>

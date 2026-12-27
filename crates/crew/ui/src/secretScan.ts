@@ -10,15 +10,15 @@ export type SweepHit = {
   /** Masked, for showing only: under the Crew home, or absolute for another AI. */
   path: string;
   count: number;
-  /** `report` is only pointed at, the team notes under `team-memory/` among them. */
-  kind: "mask" | "report" | "ai";
+  /** `server` is the team notes, whose original is not on this computer. */
+  kind: "mask" | "report" | "server" | "ai";
   /** What `open` takes. One number per file. */
   file: number;
   /** The bot whose file it is, sent only when the path says so. */
   bot?: string;
 };
 
-export type SweepUnread = { path: string; why: "busy" | "denied" | "gone"; bot?: string };
+export type SweepUnread = { path: string; why: "busy" | "denied" | "gone"; file: number; bot?: string };
 
 export type SweepAi = {
   cli: string;
