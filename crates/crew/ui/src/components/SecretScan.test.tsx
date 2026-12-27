@@ -15,11 +15,9 @@ vi.mock("../LocaleContext", () => {
   const t = (key: Parameters<typeof translate>[1], vars?: Parameters<typeof translate>[2]) => translate(locale, key, vars);
   return { useLocale: () => ({ locale, t }), useT: () => t };
 });
-const reveal = vi.fn(async (_p: string) => {});
 vi.mock("../api", () => ({
   api: {
     secretList: async () => ({ secrets: [], accounts: [] }),
-    revealPath: (p: string) => reveal(p),
     siteIcon: async () => null,
   },
   errMsg: (e: unknown) => String(e),
@@ -51,12 +49,17 @@ const accounts: AccountInfo[] = [
 ];
 const agents = [{ id: "b1", name: "구현" } as AgentInfo];
 
+const files: string[] = [];
+const fileOf = (path: string) => (files.includes(path) ? files.indexOf(path) : files.push(path) - 1) + 1;
+
 const hit = (id: string, path: string, count: number, kind: SweepHit["kind"] = "mask"): SweepHit => ({
   id: `all/${id}`,
   name: id,
   path,
   count,
   kind,
+  // The daemon numbers each file of a search.
+  file: fileOf(path),
 });
 
 /** A daemon the test speaks for: it keeps the listener of the last call. */
@@ -73,6 +76,7 @@ const daemon = {
   find: vi.fn(stream),
   mask: vi.fn((_t: number, _ids: string[], on: (e: SweepEvent) => void) => stream(on)),
   cancel: vi.fn(async () => {}),
+  open: vi.fn(async (_t: number, _file: number) => {}),
 };
 
 let root: Root | undefined;
@@ -92,7 +96,8 @@ beforeEach(() => {
   daemon.find.mockClear();
   daemon.mask.mockClear();
   daemon.cancel.mockClear();
-  reveal.mockClear();
+  daemon.open.mockClear();
+  files.length = 0;
 });
 afterEach(() => {
   act(() => root?.unmount());
@@ -171,7 +176,7 @@ describe("secret values left in files", () => {
     expect(text()).toContain("설정을 닫아도 끝까지 해요.");
     expect(button("취소")).toBeUndefined();
 
-    await say({ type: "sweep_done", masked_files: 2, masked: 5, report_only: 0, skipped: 0, busy: 1, cancelled: false });
+    await say({ type: "sweep_done", masked_files: 2, masked: 5, report_only: 0, skipped: 0, cancelled: false, missed: [{ chat: "b1", path: "transcripts/b1.jsonl", file: 1 }] });
     expect(text()).toContain("5곳을 가렸어요.");
     expect(text()).toContain("고르지 않은 시크릿 1개는 2곳에 그대로 있어요.");
     expect(text()).toContain("답을 쓰는 중이라 대화 1개는 가리지 못했어요.");
@@ -199,18 +204,24 @@ describe("secret values left in files", () => {
     await mount();
     await search(
       [
-        hit("API_KEY", "team-memory/acme.md", 1),
+        hit("API_KEY", "team-memory/acme.md", 1, "server"),
         hit("API_KEY", "uploads/note.txt", 2, "report"),
         hit("API_KEY", "/home/u/.claude/projects/shop/1.jsonl", 3, "ai"),
       ],
-      found({ home: "/home/u/crew" }),
+      found(),
       [{ type: "sweep_ai", cli: "claude", status: "files", root: "/home/u/.claude", scanned: 1, hits: 3, skipped: 0 }],
     );
     expect(text()).not.toContain("가릴 수 있는 곳");
     expect(text()).toContain("팀 메모에서 직접 고쳐 주세요.");
     expect(text()).toContain("Claude 대화 기록");
+    // The team notes are edited in Crew, so they have no file to open.
+    expect(document.querySelectorAll(".scan-reveal")).toHaveLength(2);
     await click(button("note.txt Finder에서 보기"));
-    expect(reveal).toHaveBeenCalledWith("/home/u/crew/uploads/note.txt");
+    expect(daemon.open).toHaveBeenCalledWith(7, fileOf("uploads/note.txt"));
+
+    daemon.open.mockRejectedValueOnce(new Error("find them first"));
+    await click(button("note.txt Finder에서 보기"));
+    expect(text()).toContain("파일을 열지 못했어요. 다시 찾아 주세요.");
   });
 
   it("cuts a long path in the middle and keeps the file's name", async () => {

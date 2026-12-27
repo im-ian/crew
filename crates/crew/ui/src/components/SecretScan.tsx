@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { api, errMsg } from "../api";
+import { errMsg } from "../api";
 import { shortHome } from "../homeDir";
 import { isWindows } from "../hostOs";
 import {
@@ -20,7 +20,15 @@ import {
 import { useLocale } from "../LocaleContext";
 import type { MessageKey } from "../locales";
 import { crewFile, maskable, places, unchecked, type CrewFile, type Place, type Secret } from "../scanPlaces";
-import { cancelSearch, findSecrets, maskSecrets, pickSecrets, useSecretScan, type ScanState } from "../secretScan";
+import {
+  cancelSearch,
+  findSecrets,
+  maskSecrets,
+  openFound,
+  pickSecrets,
+  useSecretScan,
+  type ScanState,
+} from "../secretScan";
 import type { AccountInfo, AgentInfo, Group, SecretInfo } from "../types";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { SettingRow, SettingsGroup } from "./Field";
@@ -207,6 +215,7 @@ export function SecretScan({ secrets, ...names }: Names & { secrets: SecretInfo[
 }
 
 function errorText({ phase, message }: NonNullable<ScanState["error"]>, { t }: Words): string {
+  if (phase === "open") return t("scan.openError");
   if (message.includes("find them")) return t("scan.changed");
   if (message.includes("already running")) return t("scan.busy");
   return t(phase === "find" ? "scan.findError" : "scan.maskError", { error: errMsg(message) });
@@ -358,12 +367,6 @@ function Tile({ children }: { children: ReactNode }) {
   );
 }
 
-/** A file as it is shown, and where Finder finds it when that is known. */
-function located(path: string, home: string | undefined) {
-  const full = /^([A-Za-z]:)?\//.test(path) ? path : home ? `${home}/${path}` : null;
-  return { full, shown: full ? shortHome(full) : path };
-}
-
 /** How much of a file name's end always shows: enough for its extension. */
 const NAME_END = 10;
 
@@ -407,7 +410,6 @@ function Places({ spots, scan, words }: { spots: Place[]; scan: ScanState; words
   };
 
   const row = (p: Place, name: string, tile: ReactNode, flat: boolean) => {
-    const { full, shown } = located(p.path, scan.found?.home);
     const reveal = t(isWindows() ? "scan.reveal.win" : "fileMenu.reveal");
     return (
       <div className={"vault-row scan-hit" + (flat ? " is-flat" : "")} key={p.path}>
@@ -415,19 +417,12 @@ function Places({ spots, scan, words }: { spots: Place[]; scan: ScanState; words
         <span className="vault-row-main">
           <b title={name}>{name}</b>
           <span title={keys(p.ids)}>{keys(p.ids)}</span>
-          <MidPath path={shown} />
+          <MidPath path={shortHome(p.path)} />
         </span>
         <span className="scan-n">{unit("scan.u.places", p.count)}</span>
-        {full ? (
-          <button
-            type="button"
-            className="ghost sm scan-reveal"
-            aria-label={`${name} ${reveal}`}
-            onClick={() => void api.revealPath(full).catch(() => {})}
-          >
-            {reveal}
-          </button>
-        ) : null}
+        <button type="button" className="ghost sm scan-reveal" aria-label={`${name} ${reveal}`} onClick={() => openFound(p.file)}>
+          {reveal}
+        </button>
       </div>
     );
   };
@@ -540,7 +535,9 @@ function Done({
               : t("scan.done.masked", { places: unit("scan.u.places", outcome.masked) })}
           </b>
           {rest ? <p>{rest}</p> : null}
-          {outcome.busy ? <p>{t("scan.done.busy", { chats: unit("scan.u.chats", outcome.busy) })}</p> : null}
+          {outcome.missed?.length ? (
+            <p>{t("scan.done.busy", { chats: unit("scan.u.chats", outcome.missed.length) })}</p>
+          ) : null}
           {outcome.skipped ? <p>{t("scan.done.skipped", { files: unit("scan.u.files", outcome.skipped) })}</p> : null}
         </div>
       </div>

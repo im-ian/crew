@@ -21,7 +21,9 @@ export function expandHome(path: string): string {
 
 /** The other way, for showing: a path under the home folder as `~/…`. */
 export function shortHome(path: string): string {
-  return home && path.startsWith(home + "/") ? "~" + path.slice(home.length) : path;
+  // The daemon writes `/` on Windows too, where the home folder comes with `\`.
+  const root = home?.replace(/\\/g, "/");
+  return root && path.startsWith(root + "/") ? "~" + path.slice(root.length) : path;
 }
 
 export async function loadHomeDir(

@@ -45,6 +45,7 @@ export type Secret = {
 
 export type Place = {
   path: string;
+  file: number;
   /** The AI whose own files these are, or what kind of Crew file. */
   group: string;
   ai: boolean;
@@ -53,13 +54,10 @@ export type Place = {
   count: number;
 };
 
-const isTeam = (h: SweepHit) => h.path.startsWith("team-memory/");
-
-/** Team notes live on a server, so their copy here is pointed at, never masked. */
 export function maskable(hits: SweepHit[]): Secret[] {
   const out = new Map<string, Secret>();
   for (const h of hits) {
-    if (h.kind !== "mask" || isTeam(h)) continue;
+    if (h.kind !== "mask") continue;
     let s = out.get(h.id);
     if (!s) out.set(h.id, (s = { id: h.id, name: h.name, count: 0, files: [] }));
     s.count += h.count;
@@ -77,17 +75,20 @@ function cliOf(path: string, ai: ScanState["ai"]): string {
 export function places(hits: SweepHit[], ai: ScanState["ai"]): Place[] {
   const out = new Map<string, Place>();
   for (const h of hits) {
-    if (h.kind === "mask" && !isTeam(h)) continue;
+    if (h.kind === "mask") continue;
     let p = out.get(h.path);
     if (!p) {
-      const file = h.kind === "ai" ? null : crewFile(h.path);
-      const group = !file
-        ? cliOf(h.path, ai)
-        : file.what === "upload" || file.what === "skill" || file.what === "login" || file.what === "team"
-          ? file.what
-          : "file";
-      const bot = h.bot ?? (file && "bot" in file ? file.bot : undefined);
-      out.set(h.path, (p = { path: h.path, group, ai: !file, bot, ids: [], count: 0 }));
+      const what = h.kind === "report" ? crewFile(h.path) : null;
+      const group =
+        h.kind === "ai"
+          ? cliOf(h.path, ai)
+          : h.kind === "server"
+            ? "team"
+            : what?.what === "upload" || what?.what === "skill" || what?.what === "login"
+              ? what.what
+              : "file";
+      const bot = h.bot ?? (what && "bot" in what ? what.bot : undefined);
+      out.set(h.path, (p = { path: h.path, file: h.file, group, ai: h.kind === "ai", bot, ids: [], count: 0 }));
     }
     p.count += h.count;
     if (!p.ids.includes(h.id)) p.ids.push(h.id);

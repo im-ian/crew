@@ -7,10 +7,13 @@ export type SweepHit = {
   /** `scope/name`, the same key an account has. */
   id: string;
   name: string;
-  /** Under the Crew home with `/`, or absolute for another AI's files. */
+  /** Masked, for showing only: under the Crew home, or absolute for another AI. */
   path: string;
   count: number;
-  kind: "mask" | "report" | "ai";
+  /** `server` is the team notes, whose original is not on this computer. */
+  kind: "mask" | "report" | "server" | "ai";
+  /** What `open` takes. One number per file. */
+  file: number;
   /** The bot whose AI session the file is. Not sent by the daemon yet. */
   bot?: string;
 };
@@ -32,8 +35,6 @@ export type SweepFound = {
   ai_unchecked?: string[];
   /** Not sent by the daemon yet: the files behind `skipped`. */
   unread?: SweepUnread[];
-  /** Not sent by the daemon yet: the Crew home, to show and open its files. */
-  home?: string;
 };
 
 export type SweepDone = {
@@ -43,8 +44,8 @@ export type SweepDone = {
   cancelled: boolean;
   /** Not sent by the daemon yet: places rewritten. */
   masked?: number;
-  /** Not sent by the daemon yet: chats left because a reply was being written. */
-  busy?: number;
+  /** Chats left because a reply was still being written. */
+  missed?: { chat: string; path: string; file: number }[];
 };
 
 export type SweepEvent =
@@ -68,10 +69,12 @@ export type SweepBackend = {
   find: (on: (e: SweepEvent) => void) => Promise<void>;
   mask: (ticket: number, ids: string[], on: (e: SweepEvent) => void) => Promise<void>;
   cancel: () => Promise<void>;
+  /** Shows a found file in Finder or File Explorer. */
+  open: (ticket: number, file: number) => Promise<void>;
 };
 
 const unwired = () => Promise.reject(new Error("the sweep is not connected"));
-let backend: SweepBackend = { find: unwired, mask: unwired, cancel: unwired };
+let backend: SweepBackend = { find: unwired, mask: unwired, cancel: unwired, open: unwired };
 
 export function setSweepBackend(next: SweepBackend) {
   backend = next;
@@ -86,7 +89,7 @@ export type ScanState = {
   /** Secrets the user took out of the mask. */
   unpicked: string[];
   outcome: SweepDone | null;
-  error: { phase: "find" | "mask"; message: string } | null;
+  error: { phase: "find" | "mask" | "open"; message: string } | null;
 };
 
 const IDLE: ScanState = {
@@ -160,6 +163,15 @@ export function maskSecrets(ids: string[]) {
   const ticket = state.found?.ticket;
   if (state.run !== "found" || ticket === undefined || !ids.length) return;
   start("mask", {}, (on) => backend.mask(ticket, ids, on));
+}
+
+export function openFound(file: number) {
+  const ticket = state.found?.ticket;
+  if (ticket === undefined) return;
+  const mine = turn;
+  backend.open(ticket, file).catch((err) => {
+    if (mine === turn) set({ error: { phase: "open", message: err instanceof Error ? err.message : String(err) } });
+  });
 }
 
 export function pickSecrets(ids: string[], on: boolean) {

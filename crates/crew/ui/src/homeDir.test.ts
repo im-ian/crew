@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { expandHome, loadHomeDir, setHomeDir } from "./homeDir";
+import { expandHome, loadHomeDir, setHomeDir, shortHome } from "./homeDir";
 
 afterEach(() => {
   setHomeDir(null);
@@ -29,5 +29,14 @@ describe("homeDir", () => {
       throw new Error("no tauri");
     });
     expect(expandHome("~/a.png")).toBe("~/a.png");
+  });
+});
+
+describe("shortHome", () => {
+  it("writes a path under a Windows home as ~/…", () => {
+    setHomeDir("C:\\Users\\ada");
+    expect(shortHome("C:/Users/ada/.claude/a.jsonl")).toBe("~/.claude/a.jsonl");
+    expect(shortHome("uploads/a.txt")).toBe("uploads/a.txt");
+    setHomeDir(null);
   });
 });
