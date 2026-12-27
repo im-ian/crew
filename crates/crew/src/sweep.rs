@@ -27,7 +27,7 @@ use std::time::SystemTime;
 use serde_json::Value;
 
 use crate::protocol::{
-    Event, Request, SweepHit, SweepMissed, SweepUnknown, SweepUnscanned,
+    Event, Request, SweepHit, SweepMissed, SweepUnknown, SweepUnread, SweepUnscanned,
 };
 use crate::secrets::{self, Masks, SweepSnap};
 
@@ -35,6 +35,7 @@ const CHUNK: usize = 256 * 1024;
 const JSON_MAX: u64 = 32 * 1024 * 1024;
 const DEPTH_MAX: u32 = 64;
 const HIT_BATCH: usize = 40;
+const UNREAD_CAP: usize = 40;
 const PROGRESS_EVERY: u32 = 32;
 
 /// Folders the sweep never opens. Always named in the result, so the screen
@@ -448,13 +449,23 @@ pub fn mask_bytes(raw: &[u8], forms: &[&[u8]]) -> Option<Vec<u8>> {
     }
     forms.sort_by_key(|f| std::cmp::Reverse(f.len()));
     forms.dedup();
-    let (out, changed) = replace_forms(raw, &forms);
-    changed.then_some(out)
+    let found = secrets::spans(raw, &forms);
+    if found.is_empty() {
+        return None;
+    }
+    // The in-memory pass counts here. The disk walk adds its own total and
+    // keeps this switch off.
+    secrets::note_places(found.len() as u64);
+    let (out, _) = replace_forms(raw, &forms);
+    Some(out)
 }
 
 enum Flow {
     Done { counts: Vec<u64>, changed: bool },
+    /// Left alone on purpose: binary, a link, or not a file we open.
     Skip,
+    /// Could not be opened. `why` is `busy`, `denied`, or `gone`.
+    Unread(&'static str),
     Cancel,
 }
 
@@ -468,14 +479,19 @@ fn stream_file(path: &Path, secs: &[Sec<'_>], write: bool, replace: &[&[u8]]) ->
     }
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
-        Err(_) => return Flow::Skip,
+        Err(err) => return unread_flow(&err),
     };
     if meta.file_type().is_symlink() || !meta.is_file() {
         return Flow::Skip;
     }
-    let Ok(mut file) = File::open(path) else { return Flow::Skip };
-    if has_nul(&mut file) {
-        return Flow::Skip;
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(err) => return unread_flow(&err),
+    };
+    match has_nul(&mut file) {
+        Ok(true) => return Flow::Skip,
+        Ok(false) => {}
+        Err(err) => return unread_flow(&err),
     }
     let overlap = overlap_of(secs, replace);
     let forms = replace;
@@ -498,7 +514,7 @@ fn stream_file(path: &Path, secs: &[Sec<'_>], write: bool, replace: &[&[u8]]) ->
         }
         let n = match file.read(&mut buf) {
             Ok(n) => n,
-            Err(_) => return Flow::Skip,
+            Err(err) => return unread_flow(&err),
         };
         let eof = n == 0;
         if n > 0 {
@@ -555,12 +571,15 @@ fn stream_file(path: &Path, secs: &[Sec<'_>], write: bool, replace: &[&[u8]]) ->
 fn mask_jsonl(path: &Path, secs: &[Sec<'_>], replace: &[&[u8]], masks: Option<&Masks>) -> Flow {
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
-        Err(_) => return Flow::Skip,
+        Err(err) => return unread_flow(&err),
     };
     if meta.file_type().is_symlink() || !meta.is_file() {
         return Flow::Skip;
     }
-    let Ok(file) = File::open(path) else { return Flow::Skip };
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(err) => return unread_flow(&err),
+    };
     let tmp_path = temp_beside(path);
     let Some(mut tmp) = create_temp(&tmp_path) else { return Flow::Skip };
     let mut guard = Tmp(Some(tmp_path.clone()));
@@ -576,7 +595,7 @@ fn mask_jsonl(path: &Path, secs: &[Sec<'_>], replace: &[&[u8]], masks: Option<&M
         let n = match reader.read_until(b'\n', &mut line) {
             Ok(0) => break,
             Ok(n) => n,
-            Err(_) => return Flow::Skip,
+            Err(err) => return unread_flow(&err),
         };
         let nl = line.last() == Some(&b'\n');
         let body = if nl { &line[..n - 1] } else { &line[..n] };
@@ -621,13 +640,33 @@ fn mask_line(body: &[u8], replace: &[&[u8]], masks: Option<&Masks>) -> Option<Ve
     mask_bytes(body, replace)
 }
 
-fn has_nul(file: &mut File) -> bool {
+fn has_nul(file: &mut File) -> Result<bool, std::io::Error> {
     let mut buf = [0u8; 8192];
-    let Ok(n) = file.read(&mut buf) else { return true };
-    if file.seek(SeekFrom::Start(0)).is_err() {
-        return true;
+    let n = file.read(&mut buf)?;
+    file.seek(SeekFrom::Start(0))?;
+    Ok(buf[..n].contains(&0))
+}
+
+/// `busy` when something else holds the file, `denied` when it cannot be
+/// read, `gone` when it disappeared. Anything else is not named: the text
+/// of an error can carry a path.
+fn why_of(err: &std::io::Error) -> Option<&'static str> {
+    match err.kind() {
+        std::io::ErrorKind::NotFound => Some("gone"),
+        std::io::ErrorKind::PermissionDenied => Some("denied"),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => Some("busy"),
+        _ => match err.raw_os_error() {
+            Some(11 | 16 | 26 | 32 | 33 | 35) => Some("busy"),
+            _ => None,
+        },
     }
-    buf[..n].contains(&0)
+}
+
+fn unread_flow(err: &std::io::Error) -> Flow {
+    match why_of(err) {
+        Some(why) => Flow::Unread(why),
+        None => Flow::Skip,
+    }
 }
 
 struct Tmp(Option<PathBuf>);
@@ -682,8 +721,15 @@ fn mask_label(text: &str, secs: &[Sec<'_>]) -> String {
     }
 }
 
-fn done_now(masked: u64, report: u64, skipped: u64, cancelled: bool, missed: Vec<SweepMissed>) -> Event {
-    Event::SweepDone { masked_files: masked, report_only: report, skipped, cancelled, missed }
+fn done_now(
+    masked_files: u64,
+    masked: u64,
+    report: u64,
+    skipped: u64,
+    cancelled: bool,
+    missed: Vec<SweepMissed>,
+) -> Event {
+    Event::SweepDone { masked_files, masked, report_only: report, skipped, cancelled, missed }
 }
 
 struct OpenMap {
@@ -798,9 +844,12 @@ struct Stats {
     done: u64,
     skipped: u64,
     masked_files: u64,
+    /// Places rewritten, in memory and on disk.
+    places: u64,
     report_files: u64,
     unknown: BTreeMap<String, u64>,
     unscanned: Vec<SweepUnscanned>,
+    unread: Vec<SweepUnread>,
     cancelled: bool,
 }
 
@@ -833,6 +882,223 @@ fn dedup_ids(ids: &[String]) -> Vec<String> {
     out
 }
 
+#[cfg(test)]
+thread_local! {
+    static INSTALLED: std::cell::RefCell<Option<HashSet<String>>> = std::cell::RefCell::new(None);
+}
+
+struct Roster {
+    ids: HashSet<String>,
+    cmds: Vec<Vec<String>>,
+}
+
+/// Bots already saved. Does not create `agents.json`: loading would write
+/// the example roster into an empty home.
+fn load_roster() -> Roster {
+    let path = crate::paths::agents_path();
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return Roster { ids: HashSet::new(), cmds: Vec::new() };
+    };
+    let Ok(cfg) = serde_json::from_str::<crate::config::Config>(&raw) else {
+        return Roster { ids: HashSet::new(), cmds: Vec::new() };
+    };
+    Roster {
+        ids: cfg.agents.iter().map(|agent| agent.id.clone()).collect(),
+        cmds: cfg.agents.into_iter().map(|agent| agent.cmd).collect(),
+    }
+}
+
+/// The registered bot a Crew path belongs to. Empty for another AI's files
+/// and for a folder name that is not a registered id.
+fn bot_of(home: &Path, path: &Path, bots: &HashSet<String>) -> String {
+    if !path.starts_with(home) {
+        return String::new();
+    }
+    let rel = rel_home(home, path);
+    let mut parts = rel.split('/');
+    let top = parts.next().unwrap_or("");
+    let second = parts.next().unwrap_or("");
+    if second.is_empty() {
+        return String::new();
+    }
+    let id = match top {
+        "transcripts" => second.strip_suffix(".jsonl").unwrap_or(""),
+        "memory" => second.strip_suffix(".md").unwrap_or(second),
+        "archive" | "routine_runs" | "cli-sessions" | "cli-memory" | "cli-lessons" | "cli-shared"
+        | "cli-prompts" | "cli-tell" | "cli-recaps" => second,
+        _ => "",
+    };
+    if !id.is_empty() && bots.contains(id) { id.to_string() } else { String::new() }
+}
+
+fn cli_used(name: &str, cmds: &[Vec<String>]) -> bool {
+    cmds.iter().any(|cmd| cmd.first().is_some_and(|bin| crate::paths::program_stem(bin) == name))
+}
+
+fn cli_installed(name: &str) -> bool {
+    #[cfg(test)]
+    {
+        let over = INSTALLED.with(|cell| cell.borrow().clone());
+        if let Some(set) = over {
+            return set.contains(name);
+        }
+    }
+    crate::paths::resolve_program(name).is_file()
+}
+
+/// Files the walk will count as seen. `None` when the count itself is
+/// cancelled, so the screen is not given a partial total.
+fn count_files(home: &Path, finding: bool, skip: &HashSet<PathBuf>, roots: Option<&AiRoots>) -> Option<u64> {
+    let mut n = 0u64;
+    if !count_home(home, finding, skip, &mut n) {
+        return None;
+    }
+    if finding {
+        if let Some(roots) = roots {
+            if !count_roots(roots, &mut n) {
+                return None;
+            }
+        }
+    }
+    Some(n)
+}
+
+fn count_home(home: &Path, finding: bool, skip: &HashSet<PathBuf>, n: &mut u64) -> bool {
+    if cancelled() {
+        return false;
+    }
+    let Ok(entries) = list_dir(home) else { return true };
+    for path in entries {
+        if cancelled() {
+            return false;
+        }
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else { continue };
+        let Ok(meta) = fs::symlink_metadata(&path) else { continue };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let tree = match class_of(name) {
+            Some(Class::Skip | Class::Unscanned) => continue,
+            Some(Class::Report) => Tree::Report,
+            Some(Class::Server) => Tree::Server,
+            Some(Class::Mask) => {
+                if !finding && handed(name) {
+                    continue;
+                }
+                Tree::Mask
+            }
+            None => {
+                if !finding {
+                    continue;
+                }
+                Tree::Unknown
+            }
+        };
+        if !count_tree(&path, name, tree, finding, skip, n) {
+            return false;
+        }
+    }
+    true
+}
+
+fn count_tree(path: &Path, top: &str, tree: Tree, finding: bool, skip: &HashSet<PathBuf>, n: &mut u64) -> bool {
+    if cancelled() {
+        return false;
+    }
+    let Ok(meta) = fs::symlink_metadata(path) else { return true };
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    if meta.is_dir() {
+        let Ok(kids) = list_dir(path) else { return true };
+        for kid in kids {
+            if !count_tree(&kid, top, tree, finding, skip, n) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if !meta.is_file() {
+        return true;
+    }
+    let Some(name) = path.file_name().and_then(|s| s.to_str()) else { return true };
+    if is_temp_name(name) || name.ends_with(".lock") {
+        return true;
+    }
+    let reportish = matches!(tree, Tree::Report | Tree::Server | Tree::Unknown)
+        || (top == "uploads" && !name.ends_with("-pasted.txt"));
+    // The same order as `one_file`: a report is counted, then an extension
+    // we do not open, then a file the memory pass already rewrote.
+    if !finding && reportish {
+        *n += 1;
+        return true;
+    }
+    if skipped_ext(name) {
+        *n += 1;
+        return true;
+    }
+    if !finding && skip.contains(path) {
+        return true;
+    }
+    *n += 1;
+    true
+}
+
+fn count_roots(roots: &AiRoots, n: &mut u64) -> bool {
+    let one = |root: &Option<PathBuf>, keep: fn(&str) -> bool, n: &mut u64| -> bool {
+        match root {
+            Some(root) => count_ai_many(std::slice::from_ref(root), keep, n),
+            None => true,
+        }
+    };
+    one(&roots.claude, keep_claude, n)
+        && one(&roots.codex, keep_codex, n)
+        && one(&roots.grok, keep_grok, n)
+        && count_ai_many(&roots.gemini, keep_gemini, n)
+        && one(&roots.copilot, keep_copilot, n)
+        && one(&roots.opencode, keep_opencode, n)
+}
+
+fn count_ai_many(roots: &[PathBuf], keep: fn(&str) -> bool, n: &mut u64) -> bool {
+    for root in roots {
+        if !count_ai(root, root, keep, n) {
+            return false;
+        }
+    }
+    true
+}
+
+fn count_ai(root: &Path, path: &Path, keep: fn(&str) -> bool, n: &mut u64) -> bool {
+    if cancelled() {
+        return false;
+    }
+    let Ok(meta) = fs::symlink_metadata(path) else { return true };
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    if meta.is_dir() {
+        let Ok(kids) = list_dir(path) else { return true };
+        for kid in kids {
+            if !count_ai(root, &kid, keep, n) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if !meta.is_file() {
+        return true;
+    }
+    let Some(name) = path.file_name().and_then(|s| s.to_str()) else { return true };
+    if ai_skip_ext(name) {
+        *n += 1;
+        return true;
+    }
+    if keep(&rel_home(root, path)) {
+        *n += 1;
+    }
+    true
+}
+
 fn search(out: &mut dyn Out, roots: &AiRoots) {
     // `begin` already cleared a cancel. Clearing again here dropped one that
     // arrived after the request was accepted and before the walk.
@@ -840,15 +1106,30 @@ fn search(out: &mut dyn Out, roots: &AiRoots) {
     WINDOW_MAX.with(|c| c.set(0));
     *last() = None;
     if cancelled() {
-        out.event(done_now(0, 0, 0, true, Vec::new()));
+        out.event(done_now(0, 0, 0, 0, true, Vec::new()));
         return;
     }
+    out.progress(Event::SweepProgress {
+        phase: "find".into(),
+        files_seen: 0,
+        files_done: 0,
+        skipped: 0,
+        folder: String::new(),
+        files_total: None,
+    });
     let snap = secrets::take_sweep_snap();
     reset_opens(snap.ticket);
     let ticket = snap.ticket;
     let mut stats = Stats::default();
     let mut hits = Hits { batch: Vec::new() };
     let skip = HashSet::new();
+    let roster = load_roster();
+    let files_total = count_files(&crate::paths::home_dir(), true, &skip, Some(roots));
+    if cancelled() {
+        clear_opens();
+        out.event(done_now(0, 0, 0, 0, true, Vec::new()));
+        return;
+    }
     let outcome = {
         let secs = secs_of(&snap);
         let mut walk = Walk {
@@ -865,6 +1146,9 @@ fn search(out: &mut dyn Out, roots: &AiRoots) {
             ai_unchecked: Vec::new(),
             replace: &[],
             masks: None,
+            files_total,
+            bots: &roster.ids,
+            cmds: &roster.cmds,
         };
         walk.record_unscanned();
         walk.top_level();
@@ -877,7 +1161,7 @@ fn search(out: &mut dyn Out, roots: &AiRoots) {
     };
     if outcome.cancelled {
         clear_opens();
-        out.event(done_now(0, outcome.report, outcome.skipped, true, Vec::new()));
+        out.event(done_now(0, 0, outcome.report, outcome.skipped, true, Vec::new()));
         return;
     }
     *last() = Some(snap);
@@ -887,6 +1171,7 @@ fn search(out: &mut dyn Out, roots: &AiRoots) {
         unknown: outcome.unknown,
         unscanned: outcome.unscanned,
         ai_unchecked: outcome.ai_unchecked,
+        unread: outcome.unread,
     });
 }
 
@@ -915,7 +1200,7 @@ fn redact_saved(out: &mut dyn Out, ticket: u64, ids: &[String]) {
     };
     if cancelled() {
         *last() = Some(snap);
-        out.event(done_now(0, 0, 0, true, Vec::new()));
+        out.event(done_now(0, 0, 0, 0, true, Vec::new()));
         return;
     }
     // Drop the walk before this flag, so the result goes out while a mask is
@@ -931,6 +1216,20 @@ fn redact_saved(out: &mut dyn Out, ticket: u64, ids: &[String]) {
     let needles = masks.needles();
     let replace: Vec<&[u8]> = needles.iter().map(|s| s.as_bytes()).collect();
     let mut hits = Hits { batch: Vec::new() };
+    let roster = load_roster();
+    out.progress(Event::SweepProgress {
+        phase: "mask".into(),
+        files_seen: 0,
+        files_done: 0,
+        skipped: stats.skipped,
+        folder: String::new(),
+        files_total: None,
+    });
+    let files_total = if stats.cancelled {
+        None
+    } else {
+        count_files(&crate::paths::home_dir(), false, &skip, None)
+    };
     let outcome = {
         let secs = secs_picked(&snap, &ids);
         let mut walk = Walk {
@@ -947,6 +1246,9 @@ fn redact_saved(out: &mut dyn Out, ticket: u64, ids: &[String]) {
             ai_unchecked: Vec::new(),
             replace: &replace,
             masks: Some(&masks),
+            files_total,
+            bots: &roster.ids,
+            cmds: &roster.cmds,
         };
         if !walk.stats.cancelled {
             walk.top_level();
@@ -974,7 +1276,14 @@ fn redact_saved(out: &mut dyn Out, ticket: u64, ids: &[String]) {
             })
             .collect()
     };
-    out.event(done_now(outcome.masked, outcome.report, outcome.skipped, outcome.cancelled, missed));
+    out.event(done_now(
+        outcome.masked,
+        outcome.places,
+        outcome.report,
+        outcome.skipped,
+        outcome.cancelled,
+        missed,
+    ));
     if outcome.cancelled {
         *last() = Some(snap);
     }
@@ -985,9 +1294,11 @@ struct Outcome {
     skipped: u64,
     report: u64,
     masked: u64,
+    places: u64,
     unknown: Vec<SweepUnknown>,
     unscanned: Vec<SweepUnscanned>,
     ai_unchecked: Vec<String>,
+    unread: Vec<SweepUnread>,
 }
 
 impl Outcome {
@@ -997,6 +1308,7 @@ impl Outcome {
             skipped: walk.stats.skipped,
             report: walk.stats.report_files,
             masked: walk.stats.masked_files,
+            places: walk.stats.places,
             unknown: walk
                 .stats
                 .unknown
@@ -1005,6 +1317,7 @@ impl Outcome {
                 .collect(),
             unscanned: walk.stats.unscanned.clone(),
             ai_unchecked: walk.ai_unchecked.clone(),
+            unread: walk.stats.unread.clone(),
         }
     }
 }
@@ -1033,6 +1346,9 @@ fn memory_first(masks: &Masks, stats: &mut Stats) -> (HashSet<PathBuf>, Vec<Stri
     let before = snap_many(&roots);
     // Once. A reply still being written is left, and tried again after the
     // other files. Waiting here used to spin until that reply ended.
+    // Replacements made in memory are counted while this is on. The disk
+    // walk turns it off and counts the files it rewrites itself.
+    secrets::places_on();
     let busy = crate::transcript::scrub_busy(masks);
     let saved_roster = if cancelled() {
         stats.cancelled = true;
@@ -1054,6 +1370,7 @@ fn memory_first(masks: &Masks, stats: &mut Stats) -> (HashSet<PathBuf>, Vec<Stri
     if cancelled() {
         stats.cancelled = true;
     }
+    stats.places += secrets::places_off();
     let after = snap_many(&roots);
     let mut changed = diff_snaps(&before, &after);
     stats.masked_files += changed.len() as u64;
@@ -1083,7 +1400,7 @@ fn snap_one(path: &Path, out: &mut BTreeMap<PathBuf, (u64, SystemTime)>) {
         return;
     }
     if meta.is_dir() {
-        if let Some(kids) = list_dir(path) {
+        if let Ok(kids) = list_dir(path) {
             for kid in kids {
                 snap_one(&kid, out);
             }
@@ -1109,10 +1426,10 @@ fn diff_snaps(before: &BTreeMap<PathBuf, (u64, SystemTime)>, after: &BTreeMap<Pa
     changed
 }
 
-fn list_dir(path: &Path) -> Option<Vec<PathBuf>> {
-    let mut names: Vec<PathBuf> = fs::read_dir(path).ok()?.flatten().map(|ent| ent.path()).collect();
+fn list_dir(path: &Path) -> Result<Vec<PathBuf>, std::io::Error> {
+    let mut names: Vec<PathBuf> = fs::read_dir(path)?.flatten().map(|ent| ent.path()).collect();
     names.sort();
-    Some(names)
+    Ok(names)
 }
 
 fn with_file<T>(top: &str, path: &Path, f: impl FnOnce() -> T) -> T {
@@ -1166,6 +1483,12 @@ struct Walk<'a> {
     /// Empty while finding: a find does not write.
     replace: &'a [&'a [u8]],
     masks: Option<&'a Masks>,
+    /// `None` until the file list has been counted.
+    files_total: Option<u64>,
+    /// Registered bot ids. A path names a bot only when the id is here.
+    bots: &'a HashSet<String>,
+    /// Each bot's command, used to see which programs are in use.
+    cmds: &'a [Vec<String>],
 }
 
 impl Walk<'_> {
@@ -1178,7 +1501,7 @@ impl Walk<'_> {
     }
 
     fn top_level(&mut self) {
-        let Some(entries) = list_dir(&self.home) else { return };
+        let Ok(entries) = list_dir(&self.home) else { return };
         for path in entries {
             if self.stopped() {
                 return;
@@ -1217,9 +1540,12 @@ impl Walk<'_> {
             return;
         }
         if meta.is_dir() {
-            let Some(kids) = list_dir(path) else {
-                self.stats.skipped += 1;
-                return;
+            let kids = match list_dir(path) {
+                Ok(kids) => kids,
+                Err(err) => {
+                    self.note_failed(path, &err);
+                    return;
+                }
             };
             for kid in kids {
                 if self.stopped() {
@@ -1331,8 +1657,8 @@ impl Walk<'_> {
         }
         let raw = match fs::read(path) {
             Ok(raw) => raw,
-            Err(_) => {
-                self.stats.skipped += 1;
+            Err(err) => {
+                self.note_failed(path, &err);
                 self.stats.done += 1;
                 return;
             }
@@ -1382,6 +1708,7 @@ impl Walk<'_> {
                     poke_rewrite();
                     if crate::paths::write_atomic(path, &bytes).is_ok() {
                         self.stats.masked_files += 1;
+                        self.stats.places += mask_counts.iter().sum::<u64>();
                     } else {
                         self.stats.skipped += 1;
                     }
@@ -1399,12 +1726,17 @@ impl Walk<'_> {
                 self.stats.skipped += 1;
                 self.stats.done += 1;
             }
+            Flow::Unread(why) => {
+                self.note_unread(path, why);
+                self.stats.done += 1;
+            }
             Flow::Done { counts, changed } => {
                 if self.finding {
                     self.emit(path, rel, &counts, kind);
                 }
                 if changed {
                     self.stats.masked_files += 1;
+                    self.stats.places += counts.iter().sum::<u64>();
                 }
                 self.stats.done += 1;
             }
@@ -1440,16 +1772,18 @@ impl Walk<'_> {
             return;
         }
         self.flush_hits();
-        self.ai_unchecked.push("agy".to_string());
-        self.enter_folder("agy");
-        self.out.event(Event::SweepAi {
-            cli: "agy".into(),
-            status: "unchecked".into(),
-            root: String::new(),
-            scanned: 0,
-            hits: 0,
-            skipped: 0,
-        });
+        if cli_used("agy", self.cmds) || cli_installed("agy") {
+            self.ai_unchecked.push("agy".to_string());
+            self.enter_folder("agy");
+            self.out.event(Event::SweepAi {
+                cli: "agy".into(),
+                status: "unchecked".into(),
+                root: String::new(),
+                scanned: 0,
+                hits: 0,
+                skipped: 0,
+            });
+        }
     }
 
     fn one_ai(&mut self, cli: &str, root: Option<&PathBuf>, keep: fn(&str) -> bool) {
@@ -1497,9 +1831,12 @@ impl Walk<'_> {
             return;
         }
         if meta.is_dir() {
-            let Some(kids) = list_dir(path) else {
-                self.stats.skipped += 1;
-                return;
+            let kids = match list_dir(path) {
+                Ok(kids) => kids,
+                Err(err) => {
+                    self.note_failed(path, &err);
+                    return;
+                }
             };
             for kid in kids {
                 if self.stopped() {
@@ -1533,6 +1870,10 @@ impl Walk<'_> {
                 self.stats.skipped += 1;
                 self.stats.done += 1;
             }
+            Flow::Unread(why) => {
+                self.note_unread(path, why);
+                self.stats.done += 1;
+            }
             Flow::Done { counts, .. } => {
                 *scanned += 1;
                 *hits += counts.iter().sum::<u64>();
@@ -1560,6 +1901,7 @@ impl Walk<'_> {
                 count: n,
                 kind: kind.to_string(),
                 file,
+                bot: bot_of(&self.home, real, self.bots),
             };
             self.push_hit(hit);
         }
@@ -1606,6 +1948,28 @@ impl Walk<'_> {
             files_done: self.stats.done,
             skipped: self.stats.skipped,
             folder: mask_label(&self.folder, self.secs),
+            files_total: self.files_total,
+        });
+    }
+
+    fn note_failed(&mut self, path: &Path, err: &std::io::Error) {
+        match why_of(err) {
+            Some(why) => self.note_unread(path, why),
+            None => self.stats.skipped += 1,
+        }
+    }
+
+    fn note_unread(&mut self, path: &Path, why: &str) {
+        self.stats.skipped += 1;
+        if !self.finding || self.stats.unread.len() >= UNREAD_CAP {
+            return;
+        }
+        let shown = display_of(&self.home, path);
+        self.stats.unread.push(SweepUnread {
+            path: mask_label(&shown, self.secs),
+            why: why.to_string(),
+            file: file_number(path),
+            bot: bot_of(&self.home, path, self.bots),
         });
     }
 
@@ -1845,6 +2209,8 @@ mod tests {
         *last() = None;
         clear_opens();
         clear_hooks();
+        INSTALLED.with(|cell| *cell.borrow_mut() = Some(std::collections::HashSet::new()));
+        let _ = secrets::places_off();
     }
 
     fn arm(n: u32) {
@@ -1928,6 +2294,12 @@ mod tests {
 
     fn keep(name: &str, value: &str) {
         secrets::keep_for_test(name, value);
+    }
+
+    fn install(names: &[&str]) {
+        INSTALLED.with(|cell| {
+            *cell.borrow_mut() = Some(names.iter().map(|name| (*name).to_string()).collect());
+        });
     }
 
     fn put_bot(id: &str, name: &str, value: &str) {
@@ -2339,14 +2711,147 @@ mod tests {
                 .filter(|ev| matches!(ev, Event::SweepAi { .. }))
                 .collect();
             assert!(ai_events.iter().any(|ev| matches!(ev, Event::SweepAi { cli, status, scanned, .. } if cli == "grok" && status == "files" && *scanned == 0)));
-            assert!(ai_events.iter().any(|ev| matches!(ev, Event::SweepAi { cli, status, .. } if cli == "agy" && status == "unchecked")));
+            assert!(ai_events.iter().all(|ev| !matches!(ev, Event::SweepAi { cli, .. } if cli == "agy")));
             assert!(ai_events.iter().any(|ev| matches!(ev, Event::SweepAi { cli, skipped, .. } if cli == "copilot" && *skipped >= 1)));
             let unchecked = events.iter().find_map(|ev| match ev {
                 Event::SweepFound { ai_unchecked, .. } => Some(ai_unchecked.clone()),
                 _ => None,
             });
-            assert_eq!(unchecked.unwrap(), vec!["agy".to_string()]);
+            assert!(unchecked.unwrap().is_empty());
             assert_eq!(fs::read(ai.join("claude/history.jsonl")).unwrap(), VALUE.as_bytes());
+            assert_clean(&events, VALUE);
+        });
+    }
+
+    #[test]
+    fn the_total_arrives_after_the_list_and_masked_counts_places() {
+        with_home("sweep-total", || {
+            let _flags = Flags::new();
+            keep("ALPHAKEY", VALUE);
+            let home = crate::paths::home_dir();
+            put(&home, "shared.md", &format!("{VALUE}\n{VALUE}\n"));
+            let events = find_home();
+            assert!(events.iter().any(|ev| matches!(ev, Event::SweepProgress { phase, files_total: None, .. } if phase == "find")));
+            let (done, total) = events.iter().rev().find_map(|ev| match ev {
+                Event::SweepProgress { phase, files_done, files_total, .. } if phase == "find" => Some((*files_done, *files_total)),
+                _ => None,
+            }).expect("progress");
+            assert_eq!(total, Some(done));
+            assert!(done >= 1);
+            let masked = mask(ticket_of(&events), &["all/ALPHAKEY"]);
+            let places = masked.iter().find_map(|ev| match ev {
+                Event::SweepDone { masked_files, masked, .. } => Some((*masked_files, *masked)),
+                _ => None,
+            }).expect("done");
+            assert_eq!(places, (1, 2));
+            assert!(masked.iter().any(|ev| matches!(ev, Event::SweepProgress { phase, files_total: None, .. } if phase == "mask")));
+            let (mdone, mtotal) = masked.iter().rev().find_map(|ev| match ev {
+                Event::SweepProgress { phase, files_done, files_total, .. } if phase == "mask" => Some((*files_done, *files_total)),
+                _ => None,
+            }).expect("mask progress");
+            assert_eq!(mtotal, Some(mdone));
+            let body = read(&home, "shared.md");
+            assert!(!body.contains(VALUE));
+            assert_eq!(body.matches(secrets::MASK).count(), 2);
+            assert_clean(&events, VALUE);
+            assert_clean(&masked, VALUE);
+        });
+    }
+
+    #[test]
+    fn a_bot_is_named_only_when_the_path_is_that_bots() {
+        with_home("sweep-bot", || {
+            let _flags = Flags::new();
+            keep("ALPHAKEY", VALUE);
+            let home = crate::paths::home_dir();
+            fs::write(
+                home.join("agents.json"),
+                r#"{"agents":[{"id":"bot1","name":"One","cmd":["grok"]}]}"#,
+            )
+            .unwrap();
+            put(&home, "cli-sessions/bot1", &format!("sess\n{VALUE}\n"));
+            put(&home, "cli-sessions/other", &format!("sess\n{VALUE}\n"));
+            put(&home, "transcripts/bot1.jsonl", &format!("{{\"t\":\"{VALUE}\"}}\n"));
+            let events = find_home();
+            let found = hits(&events);
+            let bot = |suffix: &str| {
+                found.iter().find(|hit| hit.path.ends_with(suffix)).map(|hit| hit.bot.clone()).unwrap_or_default()
+            };
+            assert_eq!(bot("cli-sessions/bot1"), "bot1");
+            assert_eq!(bot("cli-sessions/other"), "");
+            assert_eq!(bot("transcripts/bot1.jsonl"), "bot1");
+            assert_clean(&events, VALUE);
+        });
+    }
+
+    #[test]
+    fn an_unchecked_program_is_named_only_when_used_or_installed() {
+        with_home("sweep-agy", || {
+            let _flags = Flags::new();
+            keep("ALPHAKEY", VALUE);
+            let home = crate::paths::home_dir();
+            let unchecked = |events: &[Event]| {
+                events.iter().find_map(|ev| match ev {
+                    Event::SweepFound { ai_unchecked, .. } => Some(ai_unchecked.clone()),
+                    _ => None,
+                }).expect("found")
+            };
+            install(&["agy"]);
+            let installed = find_home();
+            assert_eq!(unchecked(&installed), vec!["agy".to_string()]);
+            assert!(installed.iter().any(|ev| matches!(ev, Event::SweepAi { cli, status, .. } if cli == "agy" && status == "unchecked")));
+            install(&[]);
+            fs::write(
+                home.join("agents.json"),
+                r#"{"agents":[{"id":"bot1","name":"One","cmd":["agy"]}]}"#,
+            )
+            .unwrap();
+            let by_bot = find_home();
+            assert_eq!(unchecked(&by_bot), vec!["agy".to_string()]);
+            fs::write(
+                home.join("agents.json"),
+                r#"{"agents":[{"id":"bot1","name":"One","cmd":["grok"]}]}"#,
+            )
+            .unwrap();
+            let quiet = find_home();
+            assert!(unchecked(&quiet).is_empty());
+            assert!(quiet.iter().all(|ev| !matches!(ev, Event::SweepAi { cli, .. } if cli == "agy")));
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_we_cannot_read_is_named_without_its_value() {
+        use std::os::unix::fs::PermissionsExt;
+        with_home("sweep-unread", || {
+            let _flags = Flags::new();
+            keep("ALPHAKEY", VALUE);
+            let home = crate::paths::home_dir();
+            let path = home.join(format!("{VALUE}.txt"));
+            fs::write(&path, VALUE).unwrap();
+            let mut perms = fs::metadata(&path).unwrap().permissions();
+            perms.set_mode(0);
+            fs::set_permissions(&path, perms).unwrap();
+            struct Open(PathBuf);
+            impl Drop for Open {
+                fn drop(&mut self) {
+                    let Ok(meta) = fs::metadata(&self.0) else { return };
+                    let mut perms = meta.permissions();
+                    perms.set_mode(0o644);
+                    let _ = fs::set_permissions(&self.0, perms);
+                }
+            }
+            let _open = Open(path.clone());
+            let events = find_home();
+            let unread = events.iter().find_map(|ev| match ev {
+                Event::SweepFound { unread, .. } => Some(unread.clone()),
+                _ => None,
+            }).expect("found");
+            let row = unread.iter().find(|row| row.why == "denied").expect("denied");
+            assert!(!row.path.contains(VALUE));
+            assert!(row.file >= 1);
+            assert!(row.bot.is_empty());
+            assert_eq!(found_path(ticket_of(&events), row.file).unwrap(), path);
             assert_clean(&events, VALUE);
         });
     }

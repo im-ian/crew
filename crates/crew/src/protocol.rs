@@ -1050,6 +1050,10 @@ pub enum Event {
         files_done: u64,
         skipped: u64,
         folder: String,
+        /// Files this walk will open. Absent until they have been counted,
+        /// and the screen then shows no total.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        files_total: Option<u64>,
     },
     /// Where a registered value still is. Name, path and count: never the
     /// value. A long walk sends several of these.
@@ -1077,10 +1081,18 @@ pub enum Event {
         unscanned: Vec<SweepUnscanned>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         ai_unchecked: Vec<String>,
+        /// Files that could not be opened. `why` is `busy`, `denied`, or
+        /// `gone`. At most a first run of them; `skipped` stays the full
+        /// number of files left unread or unopened.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unread: Vec<SweepUnread>,
     },
     /// The mask is done, or it stopped before the next file.
     SweepDone {
         masked_files: u64,
+        /// Places rewritten. Not the file count in `masked_files`.
+        #[serde(default)]
+        masked: u64,
         report_only: u64,
         skipped: u64,
         cancelled: bool,
@@ -1108,6 +1120,24 @@ pub struct SweepHit {
     /// number across secrets.
     #[serde(default)]
     pub file: u64,
+    /// The bot this file belongs to, when the path says so and that bot is
+    /// registered. Empty when it is not known. Never a guess.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub bot: String,
+}
+
+/// A file the search could not open. `path` is masked. `why` is `busy`,
+/// `denied`, or `gone`, and nothing else: an error string can carry a path.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SweepUnread {
+    pub path: String,
+    pub why: String,
+    /// Which file this is, for `SweepOpen`.
+    #[serde(default)]
+    pub file: u64,
+    /// Set on the same rule as `SweepHit.bot`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub bot: String,
 }
 
 /// A chat a mask could not finish because a reply was still being written.

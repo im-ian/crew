@@ -22,7 +22,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, TryLockError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -1553,7 +1553,30 @@ fn mask_with<'a, 'm>(masks: impl Iterator<Item = &'m Zeroizing<String>>, text: &
         return (Cow::Borrowed(text), 0);
     }
     out.push_str(&text[last..]);
+    note_places(count as u64);
     (Cow::Owned(out), count)
+}
+
+/// While a sweep's in-memory pass is rewriting, each replacement adds up.
+/// The disk walk counts its own places and leaves this off, so a file is
+/// not counted twice.
+static COUNT_PLACES: AtomicBool = AtomicBool::new(false);
+static PLACES: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn places_on() {
+    PLACES.store(0, Ordering::Relaxed);
+    COUNT_PLACES.store(true, Ordering::Relaxed);
+}
+
+pub(crate) fn places_off() -> u64 {
+    COUNT_PLACES.store(false, Ordering::Relaxed);
+    PLACES.swap(0, Ordering::Relaxed)
+}
+
+pub(crate) fn note_places(n: u64) {
+    if n > 0 && COUNT_PLACES.load(Ordering::Relaxed) {
+        PLACES.fetch_add(n, Ordering::Relaxed);
+    }
 }
 
 /// A secret's value in a text that is to be kept.
