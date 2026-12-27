@@ -1048,6 +1048,8 @@ pub enum Event {
         phase: String,
         files_seen: u64,
         files_done: u64,
+        /// Files we tried to read or rewrite and could not. A binary or a
+        /// link is not in this number.
         skipped: u64,
         folder: String,
         /// Files this walk will open. Absent until they have been counted,
@@ -1070,20 +1072,29 @@ pub enum Event {
         root: String,
         scanned: u64,
         hits: u64,
+        /// Files we tried to read and could not.
         skipped: u64,
+        /// Files left closed on purpose, such as a binary or a link.
+        #[serde(default)]
+        left_out: u64,
     },
     /// The search is done. `ticket` goes back on `SweepMask` with the ids
     /// the user picked.
     SweepFound {
         ticket: u64,
+        /// Files we tried to read or rewrite and could not. `unread` names
+        /// the ones with a reason, up to a first run, so this is larger only
+        /// when that list is cut or a failure has no reason to name.
         skipped: u64,
+        /// Files left closed on purpose, such as a binary or a link.
+        #[serde(default)]
+        left_out: u64,
         unknown: Vec<SweepUnknown>,
         unscanned: Vec<SweepUnscanned>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         ai_unchecked: Vec<String>,
         /// Files that could not be opened. `why` is `busy`, `denied`, or
-        /// `gone`. At most a first run of them; `skipped` stays the full
-        /// number of files left unread or unopened.
+        /// `gone`. At most a first run of them.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         unread: Vec<SweepUnread>,
     },
@@ -1094,7 +1105,11 @@ pub enum Event {
         #[serde(default)]
         masked: u64,
         report_only: u64,
+        /// Files we tried to read or rewrite and could not.
         skipped: u64,
+        /// Files left closed on purpose, such as a binary or a link.
+        #[serde(default)]
+        left_out: u64,
         cancelled: bool,
         /// Chats whose reply was still being written, so a value there was
         /// left. Empty when every loaded chat was masked.
