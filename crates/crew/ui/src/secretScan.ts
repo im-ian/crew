@@ -1,0 +1,189 @@
+// Settings › 시크릿 "파일에 남은 시크릿 값": what the daemon's sweep sends, kept
+// outside the screen so a search goes on while another section is shown.
+// Only names, paths and counts come here: never a value or the text around it.
+import { useSyncExternalStore } from "react";
+
+export type SweepHit = {
+  /** `scope/name`, the same key an account has. */
+  id: string;
+  name: string;
+  /** Under the Crew home with `/`, or absolute for another AI's files. */
+  path: string;
+  count: number;
+  kind: "mask" | "report" | "ai";
+  /** The bot whose AI session the file is. Not sent by the daemon yet. */
+  bot?: string;
+};
+
+export type SweepUnread = { path: string; why: "busy" | "denied" | "gone"; bot?: string };
+
+export type SweepAi = {
+  cli: string;
+  status: "files" | "unchecked";
+  root?: string;
+  scanned: number;
+  hits: number;
+  skipped: number;
+};
+
+export type SweepFound = {
+  ticket: number;
+  skipped: number;
+  ai_unchecked?: string[];
+  /** Not sent by the daemon yet: the files behind `skipped`. */
+  unread?: SweepUnread[];
+  /** Not sent by the daemon yet: the Crew home, to show and open its files. */
+  home?: string;
+};
+
+export type SweepDone = {
+  masked_files: number;
+  report_only: number;
+  skipped: number;
+  cancelled: boolean;
+  /** Not sent by the daemon yet: places rewritten. */
+  masked?: number;
+  /** Not sent by the daemon yet: chats left because a reply was being written. */
+  busy?: number;
+};
+
+export type SweepEvent =
+  | {
+      type: "sweep_progress";
+      phase: "find" | "mask";
+      files_seen: number;
+      files_done: number;
+      skipped: number;
+      folder: string;
+      /** Not sent by the daemon yet. */
+      files_total?: number;
+    }
+  | { type: "sweep_hits"; hits: SweepHit[] }
+  | ({ type: "sweep_ai" } & SweepAi)
+  | ({ type: "sweep_found" } & SweepFound)
+  | ({ type: "sweep_done" } & SweepDone);
+
+export type SweepBackend = {
+  /** Settles when the stream ends. */
+  find: (on: (e: SweepEvent) => void) => Promise<void>;
+  mask: (ticket: number, ids: string[], on: (e: SweepEvent) => void) => Promise<void>;
+  cancel: () => Promise<void>;
+};
+
+const unwired = () => Promise.reject(new Error("the sweep is not connected"));
+let backend: SweepBackend = { find: unwired, mask: unwired, cancel: unwired };
+
+export function setSweepBackend(next: SweepBackend) {
+  backend = next;
+}
+
+export type ScanState = {
+  run: "idle" | "finding" | "found" | "masking" | "done";
+  progress: { seen: number; done: number; total: number | null };
+  hits: SweepHit[];
+  ai: SweepAi[];
+  found: SweepFound | null;
+  /** Secrets the user took out of the mask. */
+  unpicked: string[];
+  outcome: SweepDone | null;
+  error: { phase: "find" | "mask"; message: string } | null;
+};
+
+const IDLE: ScanState = {
+  run: "idle",
+  progress: { seen: 0, done: 0, total: null },
+  hits: [],
+  ai: [],
+  found: null,
+  unpicked: [],
+  outcome: null,
+  error: null,
+};
+
+let state = IDLE;
+/** Events of a search or mask that was left behind are dropped. */
+let turn = 0;
+const listeners = new Set<() => void>();
+
+function set(next: Partial<ScanState>) {
+  state = { ...state, ...next };
+  for (const fn of listeners) fn();
+}
+
+function subscribe(fn: () => void) {
+  listeners.add(fn);
+  return () => {
+    listeners.delete(fn);
+  };
+}
+
+export function useSecretScan(): ScanState {
+  return useSyncExternalStore(subscribe, () => state);
+}
+
+function apply(e: SweepEvent) {
+  if (e.type === "sweep_progress") {
+    set({ progress: { seen: e.files_seen, done: e.files_done, total: e.files_total ?? null } });
+  } else if (e.type === "sweep_hits") {
+    set({ hits: state.hits.concat(e.hits) });
+  } else if (e.type === "sweep_ai") {
+    set({ ai: [...state.ai, e] });
+  } else if (e.type === "sweep_found") {
+    set({ run: "found", found: e });
+  } else {
+    set({ run: "done", outcome: e });
+  }
+}
+
+function start(phase: "find" | "mask", begin: Partial<ScanState>, call: (on: (e: SweepEvent) => void) => Promise<void>) {
+  const mine = ++turn;
+  const running = phase === "find" ? "finding" : "masking";
+  set({ ...begin, run: running, progress: IDLE.progress, error: null });
+  const failed = (message: string) => {
+    if (mine !== turn) return;
+    set({ ...IDLE, error: { phase, message } });
+  };
+  call((e) => {
+    if (mine === turn) apply(e);
+  })
+    .then(() => {
+      if (state.run === running) failed("the sweep stopped");
+    })
+    .catch((err) => failed(err instanceof Error ? err.message : String(err)));
+}
+
+export function findSecrets() {
+  start("find", IDLE, (on) => backend.find(on));
+}
+
+export function maskSecrets(ids: string[]) {
+  const ticket = state.found?.ticket;
+  if (state.run !== "found" || ticket === undefined || !ids.length) return;
+  start("mask", {}, (on) => backend.mask(ticket, ids, on));
+}
+
+export function pickSecrets(ids: string[], on: boolean) {
+  const rest = state.unpicked.filter((id) => !ids.includes(id));
+  set({ unpicked: on ? rest : [...rest, ...ids] });
+}
+
+/** Stops a search. */
+export function cancelSearch() {
+  if (state.run !== "finding") return;
+  turn += 1;
+  set(IDLE);
+  void backend.cancel().catch(() => {});
+}
+
+/** Settings closed: a search stops, a mask runs to its end, the rest is forgotten. */
+export function closeScan() {
+  if (state.run === "masking") return;
+  if (state.run === "finding") return cancelSearch();
+  set(IDLE);
+}
+
+/** Tests start each case with nothing searched. */
+export function resetScan() {
+  turn += 1;
+  set(IDLE);
+}

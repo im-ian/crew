@@ -19,6 +19,11 @@ export function expandHome(path: string): string {
   return path;
 }
 
+/** The other way, for showing: a path under the home folder as `~/…`. */
+export function shortHome(path: string): string {
+  return home && path.startsWith(home + "/") ? "~" + path.slice(home.length) : path;
+}
+
 export async function loadHomeDir(
   read: () => Promise<string> = async () => (await import("@tauri-apps/api/path")).homeDir(),
 ): Promise<void> {

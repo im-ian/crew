@@ -23,6 +23,8 @@ import { SwitchRow } from "./Field";
 import { Seg } from "./Seg";
 import { SiteIcon } from "./SiteIcon";
 import { Select } from "./Select";
+import { SecretScan } from "./SecretScan";
+import { isWeb } from "../web";
 
 type Tab = "all" | "accounts" | "others";
 type Detail =
@@ -248,6 +250,10 @@ export function SecretSettings({ agents, groups }: { agents: AgentInfo[]; groups
           </div>
         </section>
       ) : null}
+      {/* The files are on this computer, so a phone has no such row. */}
+      {isWeb() ? null : (
+        <SecretScan secrets={list?.secrets ?? null} accounts={accounts} agents={agents} groups={groups} />
+      )}
       {detail
         ? createPortal(
             <SecretDetail
