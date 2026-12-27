@@ -369,9 +369,12 @@ enum SkillCmd {
         #[arg(long = "group")]
         groups: Vec<String>,
     },
-    /// Change what is given and keep the rest. New text comes from stdin
+    /// Change what is given and keep the rest
     Edit {
         skill: String,
+        /// New text: `--body -` reads it from stdin (a quoted heredoc)
+        #[arg(long, value_name = "-", value_parser = ["-"])]
+        body: Option<String>,
         /// A new name
         #[arg(long)]
         name: Option<String>,
@@ -1525,6 +1528,7 @@ fn run_skill(cmd: SkillCmd) -> anyhow::Result<()> {
     let body = || Ok::<_, anyhow::Error>(piped()?.map(|text| text.trim_end().to_string()));
     let mut asked = None;
     let mut show = false;
+    let mut text_kept = false;
     let op = match cmd {
         SkillCmd::List => SkillOp::List,
         SkillCmd::Show { name } => {
@@ -1536,9 +1540,15 @@ fn run_skill(cmd: SkillCmd) -> anyhow::Result<()> {
             let body = body()?.unwrap_or_default();
             SkillOp::Add { name, about: about.unwrap_or_default(), body, bots, groups }
         }
-        SkillCmd::Edit { skill, name, about, bots, groups, every_bot } => {
+        SkillCmd::Edit { skill, body: from, name, about, bots, groups, every_bot } => {
             asked = name.clone();
-            SkillOp::Edit { name: skill, rename: name, about, body: body()?, bots, groups, every_bot }
+            text_kept = from.is_none();
+            // Read only when asked: a bot's shell may leave stdin open and never close it.
+            let body = match from {
+                Some(_) => Some(body()?.unwrap_or_default()),
+                None => None,
+            };
+            SkillOp::Edit { name: skill, rename: name, about, body, bots, groups, every_bot }
         }
         SkillCmd::Remove { name } => SkillOp::Remove { name },
     };
@@ -1574,6 +1584,10 @@ fn run_skill(cmd: SkillCmd) -> anyhow::Result<()> {
                 println!("스킬을 저장했어요: /{name}\n부르는 법: 입력창에 /{name}");
             } else {
                 println!("Saved the skill /{name}\nTo use it, type /{name} in the message box.");
+            }
+            // A heredoc given without `--body -` was never read.
+            if text_kept {
+                println!("{}", if ko { "본문은 그대로예요. 새 본문은 `--body -`와 heredoc으로 주세요." } else { "Its text is unchanged. Give new text with `--body -` and a heredoc." });
             }
         }
         Event::Error { message } => anyhow::bail!(message),
@@ -3334,6 +3348,18 @@ mod tests {
             }
         }
         assert!(Cli::try_parse_from(["crew", "agent", "set", "bot", "--effort", "careful"]).is_err());
+    }
+
+    /// `skill edit` reads stdin only when told to with `--body -`.
+    #[test]
+    fn skill_edit_asks_for_new_text_with_a_dash() {
+        let body = |args: &[&str]| match parse_ok(args).cmd {
+            Some(Cmd::Skill(SkillCmd::Edit { body, .. })) => body,
+            _ => panic!("not skill edit"),
+        };
+        assert_eq!(body(&["crew", "skill", "edit", "daily", "--body", "-"]).as_deref(), Some("-"));
+        assert_eq!(body(&["crew", "skill", "edit", "daily", "--about", "x"]), None);
+        assert!(Cli::try_parse_from(["crew", "skill", "edit", "daily", "--body", "new text"]).is_err());
     }
 
     /// The name comes first and is required; what it is for is optional.

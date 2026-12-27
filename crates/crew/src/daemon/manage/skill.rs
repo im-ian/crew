@@ -115,7 +115,7 @@ fn edited(op: &SkillOp, now: &Skill, by_bot: bool, ko: bool) -> Result<Skill, St
         next.only = only;
     }
     if next == *now {
-        return Err(say(ko, "바뀌는 게 없어요. 바꿀 이름, 설명, 본문, 봇을 주세요.", "Nothing would change. Give a new name, description, text or bots."));
+        return Err(say(ko, "바뀌는 게 없어요. 바꿀 이름, 설명, 본문(`--body -`와 heredoc), 봇을 주세요.", "Nothing would change. Give a new name, description, text (`--body -` and a heredoc) or bots."));
     }
     if by_bot {
         seen(about.as_deref().unwrap_or_default(), ko)?;
