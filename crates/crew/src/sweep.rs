@@ -383,9 +383,14 @@ fn ranges(hay: &[u8], forms: &[&[u8]]) -> Vec<(usize, usize)> {
 }
 
 /// How far this window is finished, and how many times each secret starts
-/// before that. A value that began before the cut and ends in the overlap is
-/// counted once and consumed whole, so the next window does not see its tail.
-fn consume(hay: &[u8], commit: usize, secs: &[Sec<'_>], replace: &[&[u8]]) -> (Vec<u64>, usize) {
+/// before that.
+///
+/// `hold` is set while more of the file is still coming. One value that
+/// crosses the cut used to be consumed whole, because the overlap keeps its
+/// tail. A run of overlapping values can stick out past that overlap, and
+/// the tail was left. The run stays in the window instead, and the next read
+/// sees the rest. At the end of the file the run is consumed whole.
+fn consume(hay: &[u8], commit: usize, secs: &[Sec<'_>], replace: &[&[u8]], hold: bool) -> (Vec<u64>, usize) {
     let mut counts = vec![0u64; secs.len()];
     let mut all = Vec::new();
     for (si, sec) in secs.iter().enumerate() {
@@ -395,18 +400,32 @@ fn consume(hay: &[u8], commit: usize, secs: &[Sec<'_>], replace: &[&[u8]]) -> (V
     }
     // A longer secret a picked value sits inside is not counted, but the
     // window still has to keep its whole span or the tail would be left.
-    let covers: Vec<(usize, usize, usize)> = ranges(hay, replace).into_iter().map(|(start, end)| (0, start, end)).collect();
+    let covers: Vec<(usize, usize)> = ranges(hay, replace);
     let mut consumed = commit.min(hay.len());
-    loop {
-        let mut grew = false;
-        for (_, start, end) in all.iter().chain(covers.iter()) {
-            if *start < consumed && *end > consumed {
-                consumed = *end;
-                grew = true;
-            }
+    if hold {
+        let mut hits: Vec<(usize, usize)> = all.iter().map(|(_, start, end)| (*start, *end)).collect();
+        hits.extend_from_slice(&covers);
+        if let Some(start) = hold_from(hits, consumed) {
+            consumed = start;
         }
-        if !grew {
-            break;
+    } else {
+        loop {
+            let mut grew = false;
+            for (_, start, end) in &all {
+                if *start < consumed && *end > consumed {
+                    consumed = *end;
+                    grew = true;
+                }
+            }
+            for (start, end) in &covers {
+                if *start < consumed && *end > consumed {
+                    consumed = *end;
+                    grew = true;
+                }
+            }
+            if !grew {
+                break;
+            }
         }
     }
     for (si, start, _) in &all {
@@ -415,6 +434,27 @@ fn consume(hay: &[u8], commit: usize, secs: &[Sec<'_>], replace: &[&[u8]]) -> (V
         }
     }
     (counts, consumed)
+}
+
+/// Where a merged run crosses `commit`, so that run can wait for the next
+/// read. Touching runs stay apart, the same rule as [`secrets::spans`].
+fn hold_from(mut hits: Vec<(usize, usize)>, commit: usize) -> Option<usize> {
+    if hits.is_empty() {
+        return None;
+    }
+    hits.sort_by_key(|hit| hit.0);
+    let mut cur = hits[0];
+    let mut merged = Vec::new();
+    for hit in hits.into_iter().skip(1) {
+        if hit.0 < cur.1 {
+            cur.1 = cur.1.max(hit.1);
+        } else {
+            merged.push(cur);
+            cur = hit;
+        }
+    }
+    merged.push(cur);
+    merged.into_iter().find(|(start, end)| *start < commit && *end > commit).map(|(start, _)| start)
 }
 
 fn replace_forms(hay: &[u8], forms: &[&[u8]]) -> (Vec<u8>, u64) {
@@ -532,7 +572,7 @@ fn stream_file(path: &Path, secs: &[Sec<'_>], write: bool, replace: &[&[u8]]) ->
             continue;
         }
         let commit = if eof { window.len() } else { window.len() - overlap };
-        let (add, consumed) = consume(&window, commit, secs, forms);
+        let (add, consumed) = consume(&window, commit, secs, forms, !eof);
         for (i, n) in add.into_iter().enumerate() {
             counts[i] += n;
         }
@@ -1768,10 +1808,13 @@ impl Walk<'_> {
         let mut value: Value = match serde_json::from_slice(&raw) {
             Ok(value) => value,
             Err(_) => {
-                self.stats.skipped += 1;
+                // The find read the whole file, so it is not a skip. A mask
+                // cannot rewrite a value it could not parse.
                 if self.finding {
                     let counts = tally(&raw, self.secs);
                     self.emit(path, rel, &counts, "report");
+                } else {
+                    self.stats.skipped += 1;
                 }
                 self.stats.done += 1;
                 return;
@@ -2212,8 +2255,9 @@ fn tally(hay: &[u8], secs: &[Sec<'_>]) -> Vec<u64> {
 }
 
 /// What a JSONL line will rewrite, and what it will only report. A line that
-/// parses counts string values as maskable and key names as report. A line
-/// that does not parse is counted as bytes, which is how it is rewritten.
+/// parses counts string values as maskable. A key, a number, or any other
+/// non-string is report: it is named and not rewritten. A line that does not
+/// parse is counted as bytes, which is how it is rewritten.
 fn jsonl_line_counts(body: &[u8], secs: &[Sec<'_>]) -> (Vec<u64>, Vec<u64>) {
     let mut mask = vec![0u64; secs.len()];
     let mut report = vec![0u64; secs.len()];
@@ -2241,7 +2285,7 @@ fn json_value_counts(value: &Value, secs: &[Sec<'_>], mask: &mut [u64], report: 
                 json_value_counts(child, secs, mask, report);
             }
         }
-        _ => {}
+        _ => add_counts(report, value.to_string().as_bytes(), secs),
     }
 }
 
@@ -2303,7 +2347,12 @@ fn fold_json(
             }
             changed
         }
-        _ => false,
+        // A number (or anything else that is not a string) is reported and
+        // left as it is. Rewriting it would change the type.
+        _ => {
+            add_counts(report_counts, value.to_string().as_bytes(), secs);
+            false
+        }
     }
 }
 
@@ -3606,6 +3655,102 @@ mod tests {
             assert!(home.join("memory.lock").is_file());
             assert!(!home.join("memory/a.md.lock").exists());
             assert!(!home.join("memory/b.md.lock").exists());
+        });
+    }
+
+    #[test]
+    fn a_number_in_json_is_reported_and_not_rewritten() {
+        with_home("sweep-json-number", || {
+            let _flags = Flags::new();
+            let number = "111222333444";
+            keep("NUMKEY", number);
+            let home = crate::paths::home_dir();
+            let groups = format!(r#"[{{"id":"g","name":{number}}}]"#);
+            let line = format!(r#"{{"n":{number}}}"#);
+            put(&home, "groups.json", &groups);
+            put(&home, "transcripts/bot.jsonl", &format!("{line}\n"));
+            let events = find_home();
+            assert_eq!(count_of(&events, "groups.json", "report"), 1);
+            assert_eq!(count_of(&events, "groups.json", "mask"), 0);
+            assert_eq!(count_of(&events, "transcripts/bot.jsonl", "report"), 1);
+            assert_eq!(count_of(&events, "transcripts/bot.jsonl", "mask"), 0);
+            let found_skipped = events
+                .iter()
+                .find_map(|ev| match ev {
+                    Event::SweepFound { skipped, .. } => Some(*skipped),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(found_skipped, 0);
+            let events = mask(ticket_of(&events), &["all/NUMKEY"]);
+            assert!(err_of(&events).is_empty(), "{}", err_of(&events));
+            assert_eq!(places_of(&events), 0);
+            assert_eq!(read(&home, "groups.json"), groups);
+            assert_eq!(read(&home, "transcripts/bot.jsonl"), format!("{line}\n"));
+        });
+    }
+
+    #[test]
+    fn broken_json_is_reported_when_found_and_skipped_when_masking() {
+        with_home("sweep-broken-json", || {
+            let _flags = Flags::new();
+            keep("ALPHAKEY", VALUE);
+            let home = crate::paths::home_dir();
+            let raw = format!("{{not json {VALUE}");
+            put(&home, "groups.json", &raw);
+            let events = find_home();
+            assert!(count_of(&events, "groups.json", "report") >= 1);
+            assert_eq!(count_of(&events, "groups.json", "mask"), 0);
+            let found_skipped = events
+                .iter()
+                .find_map(|ev| match ev {
+                    Event::SweepFound { skipped, .. } => Some(*skipped),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(found_skipped, 0);
+            let events = mask(ticket_of(&events), &["all/ALPHAKEY"]);
+            assert_eq!(read(&home, "groups.json"), raw);
+            let masked_skipped = events
+                .iter()
+                .find_map(|ev| match ev {
+                    Event::SweepDone { skipped, .. } => Some(*skipped),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(masked_skipped, 1);
+        });
+    }
+
+    #[test]
+    fn an_overlap_across_a_chunk_is_masked_whole() {
+        with_home("sweep-chunk-overlap", || {
+            let _flags = Flags::new();
+            let left = "REDFOXSHARE111AAAA";
+            let right = "SHARE111AAAABLUE99";
+            let text = "REDFOXSHARE111AAAABLUE99";
+            keep("LEFTKEY", left);
+            keep("RIGHTKEY", right);
+            CHUNK_LEN.with(|c| c.set(64));
+            let home = crate::paths::home_dir();
+            let mut body = vec![b'x'; 42];
+            body.extend_from_slice(text.as_bytes());
+            body.extend(std::iter::repeat(b'x').take(200));
+            fs::create_dir_all(home.join("memory")).unwrap();
+            fs::write(home.join("memory/chunk.txt"), &body).unwrap();
+            let events = find_home();
+            assert_eq!(count_of(&events, "memory/chunk.txt", "mask"), 2);
+            let rows = hits(&events);
+            assert!(rows.iter().any(|hit| hit.id == "all/LEFTKEY" && hit.count == 1 && hit.path.ends_with("chunk.txt")));
+            assert!(rows.iter().any(|hit| hit.id == "all/RIGHTKEY" && hit.count == 1 && hit.path.ends_with("chunk.txt")));
+            let events = mask(ticket_of(&events), &["all/LEFTKEY", "all/RIGHTKEY"]);
+            assert!(err_of(&events).is_empty(), "{}", err_of(&events));
+            assert_eq!(places_of(&events), 1);
+            let written = read(&home, "memory/chunk.txt");
+            assert!(!written.contains(left), "{written}");
+            assert!(!written.contains(right), "{written}");
+            assert!(!written.contains("BLUE99"), "{written}");
+            assert!(written.contains(secrets::MASK));
         });
     }
 
