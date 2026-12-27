@@ -11,9 +11,10 @@
 //!
 //! A mask holds the same lock as the save it rewrites. Notes under `memory/`
 //! share one lock. Other files take the lock of that file only. `agents.json`
-//! is masked in memory and saved with the other roster saves. A chat whose
-//! reply is still being written is tried again at the end
-//! and, if it still is, named on `SweepDone` instead of being waited on.
+//! is masked in memory and saved with the other roster saves. A chat file is
+//! masked by the transcript save, under that same lock, not by the disk walk.
+//! A reply still being written is tried again at the end and, if it still is,
+//! named on `SweepDone` instead of being waited on.
 //! Paths on events are masked. `SweepOpen` is how the window shows the file.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -23,8 +24,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::thread;
-use std::time::SystemTime;
-
 use serde_json::Value;
 
 use crate::protocol::{
@@ -864,6 +863,7 @@ fn poke_retry() {
 fn clear_hooks() {
     *REWRITE_HOOK.lock().unwrap_or_else(|err| err.into_inner()) = None;
     *BEFORE_RETRY.lock().unwrap_or_else(|err| err.into_inner()) = None;
+    *MEM_HOOK.lock().unwrap_or_else(|err| err.into_inner()) = None;
 }
 
 #[cfg(test)]
@@ -1262,10 +1262,9 @@ fn redact_saved(out: &mut dyn Out, ticket: u64, ids: &[String]) {
     let _masking = MaskFlag;
     MASKING.store(true, Ordering::SeqCst);
     let mut stats = Stats::default();
-    let (mut skip, busy) = memory_first(&masks, &mut stats);
-    for key in &busy {
-        skip.insert(crate::paths::transcript_path(key));
-    }
+    let mem = memory_first(&masks, &mut stats);
+    let skip = mem.skip;
+    let mut masked_paths = mem.files;
     let needles = masks.needles();
     let replace: Vec<&[u8]> = needles.iter().map(|s| s.as_bytes()).collect();
     let mut hits = Hits { batch: Vec::new() };
@@ -1311,31 +1310,49 @@ fn redact_saved(out: &mut dyn Out, ticket: u64, ids: &[String]) {
         Outcome::from_walk(&walk)
     };
     let mut outcome_places = outcome.places;
-    let missed = if outcome.cancelled {
-        Vec::new()
+    let mut masked_files = outcome.masked;
+    let mut skipped = outcome.skipped;
+    let missed_keys = if outcome.cancelled {
+        join_keys([&mem.left, &mem.failed, &mem.busy])
     } else {
         poke_retry();
-        let (still, n) = crate::transcript::scrub_busy(&masks);
-        outcome_places += n;
-        let home = crate::paths::home_dir();
-        let secs = secs_picked(&snap, &ids);
-        still
+        let again = crate::transcript::mask_chats(&masks, Some(&mem.busy), cancelled);
+        outcome_places += again.places;
+        skipped += again.skipped + again.failed.len() as u64;
+        for path in again.files {
+            if masked_paths.insert(path) {
+                masked_files += 1;
+            }
+        }
+        join_keys([&mem.left, &mem.failed, &again.busy])
             .into_iter()
-            .map(|key| {
-                let path = crate::paths::transcript_path(&key);
-                SweepMissed {
-                    chat: mask_label(&key, &secs),
-                    path: mask_label(&display_of(&home, &path), &secs),
-                    file: file_number(&path),
+            .chain(again.failed)
+            .chain(again.left)
+            .fold(Vec::new(), |mut acc, key| {
+                if !acc.contains(&key) {
+                    acc.push(key);
                 }
+                acc
             })
-            .collect()
     };
+    let home = crate::paths::home_dir();
+    let secs = secs_picked(&snap, &ids);
+    let missed = missed_keys
+        .into_iter()
+        .map(|key| {
+            let path = crate::paths::transcript_path(&key);
+            SweepMissed {
+                chat: mask_label(&key, &secs),
+                path: mask_label(&display_of(&home, &path), &secs),
+                file: file_number(&path),
+            }
+        })
+        .collect();
     out.event(done_now(
-        outcome.masked,
+        masked_files,
         outcome_places,
         outcome.report,
-        outcome.skipped,
+        skipped,
         outcome.left_out,
         outcome.cancelled,
         missed,
@@ -1380,113 +1397,108 @@ impl Outcome {
     }
 }
 
-/// Files the memory pass rewrites, so the disk walk does not do them again.
-/// `crew.log` stays the same inode: `log::scrub_in_place` edits it in place.
-fn watched_roots() -> Vec<PathBuf> {
-    let log = crate::paths::home_dir().join("crew.log");
-    vec![
-        crate::paths::home_dir().join("transcripts"),
-        crate::paths::home_dir().join("archive-index"),
-        crate::paths::home_dir().join("waits"),
-        crate::paths::home_dir().join("held-sends.json"),
-        crate::paths::home_dir().join("feedback.json"),
-        log.clone(),
-        log.with_extension("log.1"),
-    ]
+struct MemPass {
+    skip: HashSet<PathBuf>,
+    files: HashSet<PathBuf>,
+    busy: Vec<String>,
+    failed: Vec<String>,
+    left: Vec<String>,
 }
 
-fn memory_first(masks: &Masks, stats: &mut Stats) -> (HashSet<PathBuf>, Vec<String>) {
-    if cancelled() {
-        stats.cancelled = true;
-        return (HashSet::new(), Vec::new());
-    }
-    let roots = watched_roots();
-    let before = snap_many(&roots);
-    // Once. A reply still being written is left, and tried again after the
-    // other files. Waiting here used to spin until that reply ended.
-    // Each pass returns how many places it rewrote. A place left as it was
-    // is not in that number.
-    let (busy, mut places) = crate::transcript::scrub_busy(masks);
-    let saved_roster = if cancelled() {
-        stats.cancelled = true;
-        false
-    } else {
-        places += crate::archive_index::scrub(masks);
-        let (saved, n) = crate::daemon::mask_roster_and_save(masks);
-        places += n;
-        places += crate::daemon::mask_wait_files(masks);
-        places += crate::held::mask_texts(masks);
-        match crate::feedback::mask_texts(masks) {
-            Ok(n) => places += n,
-            Err(_) => stats.skipped += 1,
+fn join_keys(groups: [&Vec<String>; 3]) -> Vec<String> {
+    let mut out = Vec::new();
+    for group in groups {
+        for key in group {
+            if !out.contains(key) {
+                out.push(key.clone());
+            }
         }
-        let (_changed, skipped, log_places) = crate::log::scrub_in_place(masks);
-        if skipped {
-            stats.skipped += 1;
-        }
-        places += log_places;
-        saved
-    };
-    if cancelled() {
-        stats.cancelled = true;
-    }
-    stats.places += places;
-    // Chats just rewritten are on disk before the second snapshot, so the
-    // walk does not count those places again.
-    crate::transcript::flush();
-    let after = snap_many(&roots);
-    let mut changed = diff_snaps(&before, &after);
-    stats.masked_files += changed.len() as u64;
-    if saved_roster {
-        let home = crate::paths::home_dir();
-        changed.insert(home.join("agents.json"));
-        changed.insert(home.join("roster.md"));
-    }
-    (changed, busy)
-}
-
-fn snap_many(roots: &[PathBuf]) -> BTreeMap<PathBuf, (u64, SystemTime)> {
-    let mut out = BTreeMap::new();
-    for root in roots {
-        snap_one(root, &mut out);
     }
     out
 }
 
-fn snap_one(path: &Path, out: &mut BTreeMap<PathBuf, (u64, SystemTime)>) {
-    let Ok(meta) = fs::symlink_metadata(path) else { return };
-    if meta.file_type().is_symlink() {
-        return;
+/// Chats first, under the transcript save's lock, then the other files that
+/// live in memory too. Each one says which files it rewrote. A size or a
+/// mtime is not a mask.
+fn memory_first(masks: &Masks, stats: &mut Stats) -> MemPass {
+    let mut pass = MemPass {
+        skip: HashSet::new(),
+        files: HashSet::new(),
+        busy: Vec::new(),
+        failed: Vec::new(),
+        left: Vec::new(),
+    };
+    if cancelled() {
+        stats.cancelled = true;
+        return pass;
     }
-    if meta.is_file() {
-        out.insert(path.to_path_buf(), (meta.len(), meta.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
-        return;
+    // A test writes a row here, while the files are still as the run left
+    // them and before a chat is masked.
+    poke_mem();
+    let chats = crate::transcript::mask_chats(masks, None, cancelled);
+    stats.places += chats.places;
+    stats.skipped += chats.skipped + chats.failed.len() as u64;
+    stats.masked_files += chats.files.len() as u64;
+    pass.files.extend(chats.files);
+    pass.busy = chats.busy;
+    pass.failed = chats.failed;
+    pass.left = chats.left;
+    if !pass.left.is_empty() {
+        stats.cancelled = true;
     }
-    if meta.is_dir() {
-        if let Ok(kids) = list_dir(path) {
-            for kid in kids {
-                snap_one(&kid, out);
-            }
+    if cancelled() {
+        stats.cancelled = true;
+        return pass;
+    }
+    let (archive_places, archive_files) = crate::archive_index::scrub(masks);
+    stats.places += archive_places;
+    stats.masked_files += archive_files;
+    let (saved, roster_places) = crate::daemon::mask_roster_and_save(masks);
+    stats.places += roster_places;
+    if saved {
+        let home = crate::paths::home_dir();
+        pass.skip.insert(home.join("agents.json"));
+        pass.skip.insert(crate::paths::roster_path());
+        if roster_places > 0 {
+            stats.masked_files += 2;
         }
     }
+    let (wait_places, wait_files) = crate::daemon::mask_wait_files(masks);
+    stats.places += wait_places;
+    stats.masked_files += wait_files;
+    let (held_places, held_file) = crate::held::mask_texts(masks);
+    stats.places += held_places;
+    if held_file {
+        stats.masked_files += 1;
+    }
+    match crate::feedback::mask_texts(masks) {
+        Ok(n) if n > 0 => {
+            stats.places += n;
+            stats.masked_files += 1;
+        }
+        Ok(_) => {}
+        Err(_) => stats.skipped += 1,
+    }
+    let (log_files, log_skipped, log_places) = crate::log::scrub_in_place(masks);
+    if log_skipped {
+        stats.skipped += 1;
+    }
+    stats.places += log_places;
+    stats.masked_files += log_files;
+    if cancelled() {
+        stats.cancelled = true;
+    }
+    pass
 }
 
-fn diff_snaps(before: &BTreeMap<PathBuf, (u64, SystemTime)>, after: &BTreeMap<PathBuf, (u64, SystemTime)>) -> HashSet<PathBuf> {
-    let mut changed = HashSet::new();
-    for (path, stamp) in before {
-        match after.get(path) {
-            Some(now) if now == stamp => {}
-            _ => {
-                changed.insert(path.clone());
-            }
-        }
+#[cfg(test)]
+static MEM_HOOK: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+
+fn poke_mem() {
+    #[cfg(test)]
+    if let Some(hook) = MEM_HOOK.lock().unwrap_or_else(|err| err.into_inner()).take() {
+        hook();
     }
-    for path in after.keys() {
-        if !before.contains_key(path) {
-            changed.insert(path.clone());
-        }
-    }
-    changed
 }
 
 fn list_dir(path: &Path) -> Result<Vec<PathBuf>, std::io::Error> {
@@ -2145,7 +2157,16 @@ impl Walk<'_> {
 }
 
 fn handed(top: &str) -> bool {
-    matches!(top, "archive-index" | "waits" | "crew.log" | "crew.log.1" | "held-sends.json" | "feedback.json")
+    matches!(
+        top,
+        "archive-index"
+            | "waits"
+            | "crew.log"
+            | "crew.log.1"
+            | "held-sends.json"
+            | "feedback.json"
+            | "transcripts"
+    )
 }
 
 fn is_field_file(rel: &str) -> bool {
@@ -3670,6 +3691,225 @@ mod tests {
             assert!(body.contains(secrets::MASK));
             #[cfg(unix)]
             assert_eq!(ino, fs::metadata(home.join("crew.log")).unwrap().ino());
+        });
+    }
+
+    fn during_mask(f: impl FnOnce() + Send + 'static) {
+        *MEM_HOOK.lock().unwrap_or_else(|err| err.into_inner()) = Some(Box::new(f));
+    }
+
+    fn park_chat(key: &str) {
+        crate::transcript::flush();
+        crate::transcript::forget_for_test(key);
+        crate::transcript::ensure_loaded(key);
+        assert!(crate::transcript::is_parked(key), "{key} stayed loaded");
+    }
+
+    fn say(key: &str, text: &str) {
+        crate::transcript::push_system(key, "s", text, None);
+    }
+
+    fn raw_rows(key: &str, n: usize) {
+        for i in 0..n {
+            say(key, &format!("old {i} {}", if i == 1 { VALUE } else { "plain" }));
+        }
+        crate::transcript::flush();
+    }
+
+    fn value_in(key: &str) -> usize {
+        fs::read(crate::paths::transcript_path(key))
+            .map(|bytes| String::from_utf8_lossy(&bytes).matches(VALUE).count())
+            .unwrap_or(0)
+    }
+
+    /// Rows in memory, rows read back, zero bytes in the file, and the later rows' text.
+    fn reread(key: &str) -> (usize, usize, usize, Vec<String>) {
+        crate::transcript::flush();
+        let mem = crate::transcript::messages(key).len();
+        crate::transcript::forget_for_test(key);
+        let back = crate::transcript::messages(key);
+        let raw = fs::read(crate::paths::transcript_path(key)).unwrap();
+        let nuls = raw.iter().filter(|b| **b == 0).count();
+        let later = back.iter().filter(|m| m.text.starts_with("LATER")).map(|m| m.text.clone()).collect();
+        (mem, back.len(), nuls, later)
+    }
+
+    fn masked_files_of(events: &[Event]) -> u64 {
+        events
+            .iter()
+            .find_map(|ev| match ev {
+                Event::SweepDone { masked_files, .. } => Some(*masked_files),
+                _ => None,
+            })
+            .expect("done")
+    }
+
+    #[test]
+    fn a_row_added_during_the_pass_keeps_the_rows_after_it() {
+        with_home("sweep-row", || {
+            let _flags = Flags::new();
+            let _planted = Planted("pp");
+            raw_rows("pp", 4);
+            park_chat("pp");
+            keep("ALPHAKEY", VALUE);
+            let events = find_home();
+            during_mask(|| {
+                say("pp", "new row");
+                crate::transcript::flush();
+            });
+            let events = mask(ticket_of(&events), &["all/ALPHAKEY"]);
+            assert!(err_of(&events).is_empty(), "{}", err_of(&events));
+            assert_eq!(value_in("pp"), 0);
+            say("pp", "LATER ONE");
+            crate::transcript::flush();
+            say("pp", "LATER TWO");
+            let (mem, back, nuls, later) = reread("pp");
+            assert_eq!(mem, back);
+            assert_eq!(nuls, 0);
+            assert_eq!(later, vec!["LATER ONE".to_string(), "LATER TWO".to_string()]);
+        });
+    }
+
+    #[test]
+    fn a_row_added_and_parked_again_does_not_keep_the_value() {
+        with_home("sweep-parked-again", || {
+            let _flags = Flags::new();
+            let _planted = Planted("pp");
+            raw_rows("pp", 4);
+            park_chat("pp");
+            keep("ALPHAKEY", VALUE);
+            let events = find_home();
+            during_mask(|| {
+                say("pp", "new row");
+                crate::transcript::flush();
+                park_chat("pp");
+            });
+            let events = mask(ticket_of(&events), &["all/ALPHAKEY"]);
+            assert!(err_of(&events).is_empty(), "{}", err_of(&events));
+            crate::transcript::flush();
+            assert_eq!(value_in("pp"), 0);
+            assert_eq!(hits(&find_home()).iter().map(|hit| hit.count).sum::<u64>(), 0);
+        });
+    }
+
+    #[test]
+    fn an_unreadable_line_is_masked_and_later_rows_stay() {
+        for changed in [false, true] {
+            with_home("sweep-odd-line", || {
+                let _flags = Flags::new();
+                let _planted = Planted("pp");
+                raw_rows("pp", 2);
+                crate::transcript::forget_for_test("pp");
+                let path = crate::paths::transcript_path("pp");
+                let mut body = fs::read_to_string(&path).unwrap().replace(VALUE, "gone");
+                let row = body.lines().next().unwrap().to_string();
+                body.push_str(&row.replace("\"role\":\"", "\"role\":\"later_").replace("old 0 plain", &format!("odd {VALUE}")));
+                body.push('\n');
+                for i in 0..6 {
+                    body.push_str(&row.replace("old 0 plain", &format!("tail {i}")));
+                    body.push('\n');
+                }
+                fs::write(&path, &body).unwrap();
+                say("pp", "loaded");
+                crate::transcript::flush();
+                keep("ALPHAKEY", VALUE);
+                let events = find_home();
+                if changed {
+                    during_mask(|| {
+                        say("pp", "busy row");
+                        crate::transcript::flush();
+                    });
+                }
+                let events = mask(ticket_of(&events), &["all/ALPHAKEY"]);
+                assert!(err_of(&events).is_empty(), "{}", err_of(&events));
+                let saved = fs::read_to_string(&path).unwrap();
+                assert!(!saved.contains(VALUE), "{saved}");
+                assert!(saved.contains(&format!("odd {}", secrets::MASK)), "{saved}");
+                say("pp", "LATER ONE");
+                crate::transcript::flush();
+                say("pp", "LATER TWO");
+                let (mem, back, nuls, later) = reread("pp");
+                assert_eq!(mem, back);
+                assert_eq!(nuls, 0, "changed={changed}");
+                assert_eq!(later, vec!["LATER ONE".to_string(), "LATER TWO".to_string()]);
+            });
+        }
+    }
+
+    #[test]
+    fn a_parked_chat_opened_during_the_pass_keeps_later_rows() {
+        for cancel in [false, true] {
+            with_home("sweep-open-parked", || {
+                let _flags = Flags::new();
+                let _planted = Planted("pp");
+                raw_rows("pp", 4);
+                park_chat("pp");
+                let home = crate::paths::home_dir();
+                put(&home, "uploads/z-pasted.txt", "x");
+                keep("ALPHAKEY", VALUE);
+                let events = find_home();
+                during_mask(|| crate::transcript::test_load("pp"));
+                if cancel {
+                    MASK_FILES.with(|cell| cell.set(0));
+                    arm(2);
+                }
+                let events = mask(ticket_of(&events), &["all/ALPHAKEY"]);
+                CANCEL.store(false, Ordering::SeqCst);
+                arm(0);
+                assert_eq!(value_in("pp"), 0);
+                say("pp", "LATER ONE");
+                crate::transcript::flush();
+                say("pp", "LATER TWO");
+                let (mem, back, nuls, later) = reread("pp");
+                assert_eq!(mem, back);
+                assert_eq!(nuls, 0, "cancel={cancel}");
+                assert_eq!(later, vec!["LATER ONE".to_string(), "LATER TWO".to_string()]);
+                let _ = events;
+            });
+        }
+    }
+
+    #[test]
+    fn a_file_that_only_grew_is_not_counted_as_masked() {
+        with_home("sweep-grew", || {
+            let _flags = Flags::new();
+            let _qq = Planted("qq");
+            say("qq", "nothing here");
+            crate::transcript::flush();
+            let home = crate::paths::home_dir();
+            put(&home, "crew.log", "a line\n");
+            put(&home, "shared.md", VALUE);
+            keep("ALPHAKEY", VALUE);
+            let events = find_home();
+            let log_home = home.clone();
+            during_mask(move || {
+                say("qq", "another");
+                crate::transcript::flush();
+                fs::write(log_home.join("crew.log"), "a line\nb line\n").unwrap();
+            });
+            let events = mask(ticket_of(&events), &["all/ALPHAKEY"]);
+            assert!(err_of(&events).is_empty(), "{}", err_of(&events));
+            assert_eq!(masked_files_of(&events), 1);
+            assert!(!read(&home, "shared.md").contains(VALUE));
+        });
+    }
+
+    #[test]
+    fn a_loaded_chat_is_masked_before_the_sweep_says_done() {
+        with_home("sweep-before-done", || {
+            let _flags = Flags::new();
+            let _planted = Planted("pp");
+            raw_rows("pp", 4);
+            keep("ALPHAKEY", VALUE);
+            let events = find_home();
+            let events = mask(ticket_of(&events), &["all/ALPHAKEY"]);
+            assert!(err_of(&events).is_empty(), "{}", err_of(&events));
+            assert_eq!(value_in("pp"), 0);
+            say("pp", "LATER ONE");
+            let (mem, back, nuls, later) = reread("pp");
+            assert_eq!(mem, back);
+            assert_eq!(nuls, 0);
+            assert_eq!(later, vec!["LATER ONE".to_string()]);
         });
     }
 

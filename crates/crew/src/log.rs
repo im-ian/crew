@@ -122,12 +122,12 @@ fn log_lock() -> Option<File> {
 }
 
 /// A sweep rewrites `crew.log` and `crew.log.1` in place. Renaming the live
-/// log would drop lines a process still has open on the old inode. `(changed,
-/// skipped, places)`: skipped when a log is too large to rewrite here, and
-/// places is how many runs were rewritten.
-pub fn scrub_in_place(masks: &crate::secrets::Masks) -> (bool, bool, u64) {
+/// log would drop lines a process still has open on the old inode. `(files,
+/// skipped, places)`: files is how many logs were rewritten, skipped when a
+/// log is too large to rewrite here, and places is how many runs were rewritten.
+pub fn scrub_in_place(masks: &crate::secrets::Masks) -> (u64, bool, u64) {
     if masks.is_empty() {
-        return (false, false, 0);
+        return (0, false, 0);
     }
     let lock = log_lock();
     let locked = lock.as_ref().filter(|file| crate::sys::lock::lock_waiting(file));
@@ -137,7 +137,7 @@ pub fn scrub_in_place(masks: &crate::secrets::Masks) -> (bool, bool, u64) {
     if let Some(file) = locked {
         crate::sys::lock::unlock(file);
     }
-    (a || b, skip_a || skip_b, na.saturating_add(nb))
+    (u64::from(a) + u64::from(b), skip_a || skip_b, na.saturating_add(nb))
 }
 
 const LOG_SCRUB_MAX: u64 = 16 * 1024 * 1024;

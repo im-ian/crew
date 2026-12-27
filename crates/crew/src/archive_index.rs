@@ -820,12 +820,13 @@ pub fn forget(agent: &str) {
     let _ = std::fs::remove_file(path_of(agent));
 }
 
-/// The indexes lose the values of `gone`, and are saved again: one said before
-/// its value was known has it. Those not in memory first: one read in after
-/// its file was gone over has lost them, and one already in is masked below.
-pub fn scrub(gone: &crate::secrets::Masks) -> u64 {
+/// The indexes lose the values of `gone`, and are saved again before this
+/// returns: one said before its value was known has it. Those not in memory
+/// first. `(places, files written)`.
+pub fn scrub(gone: &crate::secrets::Masks) -> (u64, u64) {
     let mut finder = gone.finder();
     let mut places = 0u64;
+    let mut files = 0u64;
     for path in index_files() {
         // One file at a time: the chat writer notes its rows under this lock.
         let map = lock();
@@ -846,9 +847,10 @@ pub fn scrub(gone: &crate::secrets::Masks) -> u64 {
                 false
             }
         });
-        if saved {
+        if saved && wrote > 0 {
             places += wrote;
-        } else {
+            files += 1;
+        } else if !saved {
             let _ = std::fs::remove_file(&path);
         }
     }
@@ -857,14 +859,22 @@ pub fn scrub(gone: &crate::secrets::Masks) -> u64 {
     for (agent, bot) in map.iter_mut() {
         let n = bot.mask(&mut finder);
         if n > 0 {
-            places += n;
-            hit.push(agent.clone());
+            hit.push((agent.clone(), n));
         }
     }
-    for agent in hit {
-        changed(&mut map, &agent);
+    for (agent, n) in hit {
+        let wrote = map.get(&agent).is_some_and(|bot| write_file(&agent, bot).is_ok());
+        if wrote {
+            if let Some(bot) = map.get_mut(&agent) {
+                bot.dirty = false;
+            }
+            places += n;
+            files += 1;
+        } else {
+            changed(&mut map, &agent);
+        }
     }
-    places
+    (places, files)
 }
 
 fn index_files() -> Vec<PathBuf> {

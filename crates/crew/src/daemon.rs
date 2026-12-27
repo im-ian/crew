@@ -6459,11 +6459,13 @@ fn update_waits(id: &str, edit: impl FnOnce(&mut AgentWaits)) {
 
 /// Every waits file loses the picked values, and so does the task line kept
 /// in memory. The next save would otherwise write the old line back.
-pub(crate) fn mask_wait_files(masks: &crate::secrets::Masks) -> u64 {
+/// `(places, files written)`. A task line that is only in memory is not a file.
+pub(crate) fn mask_wait_files(masks: &crate::secrets::Masks) -> (u64, u64) {
     if masks.is_empty() {
-        return 0;
+        return (0, 0);
     }
     let mut n = 0u64;
+    let mut files = 0u64;
     let _guard = waits_edit_lock().lock().unwrap_or_else(|p| p.into_inner());
     if let Ok(dir) = fs::read_dir(paths::home_dir().join("waits")) {
         for entry in dir.flatten() {
@@ -6472,10 +6474,11 @@ pub(crate) fn mask_wait_files(masks: &crate::secrets::Masks) -> u64 {
             };
             let mut saved = load_waits(&name);
             let before = serde_json::to_string(&saved).unwrap_or_default();
-            n += saved.mask(masks);
+            let masked = saved.mask(masks);
             let after = serde_json::to_string(&saved).unwrap_or_default();
-            if before != after {
-                store_waits(&name, &saved);
+            if before != after && store_waits(&name, &saved) {
+                n += masked;
+                files += 1;
             }
         }
     }
@@ -6484,10 +6487,10 @@ pub(crate) fn mask_wait_files(masks: &crate::secrets::Masks) -> u64 {
             n += masks.mask_counted(line);
         }
     }
-    n
+    (n, files)
 }
 
-fn store_waits(id: &str, saved: &AgentWaits) {
+fn store_waits(id: &str, saved: &AgentWaits) -> bool {
     let path = paths::waits_path(id);
     let empty = saved.epoch == 0
         && saved.parked.is_empty()
@@ -6498,15 +6501,13 @@ fn store_waits(id: &str, saved: &AgentWaits) {
         && saved.watch.is_none()
         && saved.task.is_none();
     if empty {
-        let _ = fs::remove_file(&path);
-        return;
+        return fs::remove_file(&path).is_ok() || !path.exists();
     }
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    if let Ok(bytes) = serde_json::to_vec(saved) {
-        let _ = paths::write_atomic(&path, &bytes);
-    }
+    let Ok(bytes) = serde_json::to_vec(saved) else { return false };
+    paths::write_atomic(&path, &bytes).is_ok()
 }
 
 /// The waits file of `id`, so two homes in tests do not share one cache entry.
