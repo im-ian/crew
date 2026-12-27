@@ -1698,8 +1698,11 @@ impl Walk<'_> {
             return;
         }
         let rel = rel_home(&self.home, path);
+        // A chat file is masked with its save. A copy, a `.redo`, or a file in
+        // a folder under `transcripts/` is named on a find and not written.
         let reportish = matches!(tree, Tree::Report | Tree::Server | Tree::Unknown)
-            || (top == "uploads" && !name.ends_with("-pasted.txt"));
+            || (top == "uploads" && !name.ends_with("-pasted.txt"))
+            || (top == "transcripts" && !chat_file(&self.home, path));
         if !self.finding && reportish {
             self.stats.report_files += 1;
             self.note_seen();
@@ -1838,6 +1841,7 @@ impl Walk<'_> {
             &mut places,
         );
         if self.finding {
+            cover_raw(&raw, self.secs, &mask_counts, &mut report_counts);
             self.emit(path, rel, &mask_counts, "mask");
             self.emit(path, rel, &report_counts, "report");
         } else if changed {
@@ -2200,6 +2204,20 @@ impl Walk<'_> {
     }
 }
 
+/// A `.jsonl` sitting in `transcripts/` itself. That is what `mask_chats`
+/// rewrites. One in a folder under it is not.
+fn chat_file(home: &Path, path: &Path) -> bool {
+    let Ok(rel) = path.strip_prefix(home) else { return false };
+    let mut parts = rel.components();
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(top), Some(file), None) => {
+            top.as_os_str() == "transcripts"
+                && file.as_os_str().to_str().is_some_and(|name| name.ends_with(".jsonl"))
+        }
+        _ => false,
+    }
+}
+
 fn handed(top: &str) -> bool {
     matches!(
         top,
@@ -2257,19 +2275,33 @@ fn tally(hay: &[u8], secs: &[Sec<'_>]) -> Vec<u64> {
 
 /// What a JSONL line will rewrite, and what it will only report. A line that
 /// parses counts string values as maskable. A key, a number, or any other
-/// non-string is report: it is named and not rewritten. A line that does not
-/// parse is counted as bytes, which is how it is rewritten.
+/// non-string is report: it is named and not rewritten. Bytes the parsed
+/// value does not show are reported too. A line that does not parse is
+/// counted as bytes, which is how it is rewritten.
 fn jsonl_line_counts(body: &[u8], secs: &[Sec<'_>]) -> (Vec<u64>, Vec<u64>) {
     let mut mask = vec![0u64; secs.len()];
     let mut report = vec![0u64; secs.len()];
     if let Ok(text) = std::str::from_utf8(body) {
         if let Ok(value) = serde_json::from_str::<Value>(text) {
             json_value_counts(&value, secs, &mut mask, &mut report);
+            cover_raw(body, secs, &mask, &mut report);
             return (mask, report);
         }
     }
     add_counts(&mut mask, body, secs);
     (mask, report)
+}
+
+/// The parsed value's text can differ from the bytes. The difference is
+/// reported and not rewritten.
+fn cover_raw(raw: &[u8], secs: &[Sec<'_>], mask: &[u64], report: &mut [u64]) {
+    for (i, sec) in secs.iter().enumerate() {
+        let seen = ranges(raw, &sec.forms).len() as u64;
+        let walked = mask[i].saturating_add(report[i]);
+        if seen > walked {
+            report[i] += seen - walked;
+        }
+    }
 }
 
 fn json_value_counts(value: &Value, secs: &[Sec<'_>], mask: &mut [u64], report: &mut [u64]) {
@@ -3556,11 +3588,10 @@ mod tests {
         with_home("sweep-five", || {
             let _flags = Flags::new();
             let _planted = Planted("five-bot");
-            keep("ALPHAKEY", VALUE);
-            let home = crate::paths::home_dir();
             let five = format!("{VALUE} {VALUE} {VALUE} {VALUE} {VALUE}");
-            put(&home, "transcripts/five-bot.jsonl", &format!("{five}\n"));
-            crate::transcript::test_plant_writing("five-bot", &five, "still writing");
+            say("five-bot", &five);
+            crate::transcript::flush();
+            keep("ALPHAKEY", VALUE);
             let events = find_home();
             let events = mask(ticket_of(&events), &["all/ALPHAKEY"]);
             assert!(err_of(&events).is_empty(), "{}", err_of(&events));
@@ -3691,6 +3722,38 @@ mod tests {
             let events = mask(ticket_of(&events), &["all/NUMKEY"]);
             assert!(err_of(&events).is_empty(), "{}", err_of(&events));
             assert_eq!(places_of(&events), 0);
+            assert_eq!(read(&home, "groups.json"), groups);
+            assert_eq!(read(&home, "transcripts/bot.jsonl"), format!("{line}\n"));
+        });
+    }
+
+    #[test]
+    fn a_long_number_in_json_is_reported_from_the_bytes() {
+        with_home("sweep-json-long-number", || {
+            let _flags = Flags::new();
+            let number = "111222333444555666777";
+            keep("NUMKEY", number);
+            let home = crate::paths::home_dir();
+            let groups = format!(r#"[{{"id":"g","name":{number}}}]"#);
+            let line = format!(r#"{{"n":{number}}}"#);
+            put(&home, "groups.json", &groups);
+            put(&home, "transcripts/bot.jsonl", &format!("{line}\n"));
+            let events = find_home();
+            assert_eq!(count_of(&events, "groups.json", "report"), 1);
+            assert_eq!(count_of(&events, "groups.json", "mask"), 0);
+            assert_eq!(count_of(&events, "transcripts/bot.jsonl", "report"), 1);
+            assert_eq!(count_of(&events, "transcripts/bot.jsonl", "mask"), 0);
+            let events = mask(ticket_of(&events), &["all/NUMKEY"]);
+            assert!(err_of(&events).is_empty(), "{}", err_of(&events));
+            assert_eq!(places_of(&events), 0);
+            let skipped = events
+                .iter()
+                .find_map(|ev| match ev {
+                    Event::SweepDone { skipped, .. } => Some(*skipped),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(skipped, 0);
             assert_eq!(read(&home, "groups.json"), groups);
             assert_eq!(read(&home, "transcripts/bot.jsonl"), format!("{line}\n"));
         });
@@ -4159,6 +4222,7 @@ mod tests {
             let events = mask(ticket_of(&events), &["all/ALPHAKEY"]);
             assert!(err_of(&events).is_empty(), "{}", err_of(&events));
             assert!(missed_chats(&events).is_empty(), "{:?}", missed_chats(&events));
+            assert_eq!(places_of(&events), 0);
             let sealed = crate::transcript::sealed_result("pp", "seal").unwrap();
             assert!(!sealed.contains(VALUE), "{sealed}");
             assert!(sealed.contains(secrets::MASK), "{sealed}");
@@ -4247,6 +4311,193 @@ mod tests {
             crate::transcript::forget_for_test("writing-bot");
             let back = row_texts("writing-bot");
             assert!(back.iter().any(|text| text.contains("TAILEND")), "{back:?}");
+        });
+    }
+
+    #[test]
+    fn a_cut_save_keeps_its_last_row() {
+        with_home("sweep-redo-row", || {
+            let _flags = Flags::new();
+            let _planted = Planted("parked-redo");
+            crate::transcript::push_user("parked-redo", "user", "keep this");
+            crate::transcript::push_user("parked-redo", "user", &format!("LASTROW {VALUE}"));
+            crate::transcript::cancel_expect("parked-redo");
+            crate::transcript::flush();
+            park_chat("parked-redo");
+            let parked = crate::paths::transcript_path("parked-redo");
+            let home = crate::paths::home_dir();
+            let orphan = home.join("transcripts/orphan-redo.jsonl");
+            fs::write(&orphan, format!("{{\"text\":\"keep\"}}\n{{\"text\":\"LASTROW {VALUE}\"}}\n")).unwrap();
+            keep("ALPHAKEY", VALUE);
+            let preview = crate::transcript::preview("parked-redo").unwrap_or_default();
+            assert!(preview.contains(VALUE), "{preview}");
+            let events = find_home();
+            assert!(crate::transcript::test_cut_last_line(&parked));
+            assert!(crate::transcript::test_cut_last_line(&orphan));
+            for path in [&parked, &orphan] {
+                let cut = fs::read_to_string(path).unwrap();
+                assert!(!cut.contains("LASTROW"), "{cut}");
+                let mut redo = path.as_os_str().to_owned();
+                redo.push(".redo");
+                assert!(PathBuf::from(redo).is_file(), "{}", path.display());
+            }
+            let events = mask(ticket_of(&events), &["all/ALPHAKEY"]);
+            assert!(err_of(&events).is_empty(), "{}", err_of(&events));
+            let missed = missed_chats(&events);
+            assert!(!missed.iter().any(|chat| chat == "parked-redo" || chat == "orphan-redo"), "{missed:?}");
+            assert_eq!(places_of(&events), 2);
+            for path in [&parked, &orphan] {
+                let body = fs::read_to_string(path).unwrap();
+                assert!(body.contains("LASTROW"), "{body}");
+                assert!(!body.contains(VALUE), "{body}");
+                assert!(body.contains(secrets::MASK), "{body}");
+                let mut redo = path.as_os_str().to_owned();
+                redo.push(".redo");
+                assert!(!PathBuf::from(redo).exists(), "{}", path.display());
+            }
+            let preview = crate::transcript::preview("parked-redo").unwrap_or_default();
+            assert!(!preview.contains(VALUE), "{preview}");
+        });
+    }
+
+    #[test]
+    fn a_file_changed_outside_is_left_as_it_is() {
+        with_home("sweep-outside", || {
+            let _flags = Flags::new();
+            let _front = Planted("front");
+            let _back = Planted("back");
+            let _cut = Planted("cut");
+            let _added = Planted("added");
+            let mut want = Vec::new();
+            for key in ["front", "back", "cut", "added"] {
+                say(key, &format!("one {VALUE}"));
+                say(key, "two plain");
+                say(key, &format!("three {VALUE}"));
+                crate::transcript::flush();
+                let path = crate::paths::transcript_path(key);
+                let saved = fs::read_to_string(&path).unwrap();
+                let next = match key {
+                    "front" => {
+                        format!("{{\"id\":\"x\",\"role\":\"system\",\"text\":\"OUTSIDE front\",\"ts\":1}}\n{saved}")
+                    }
+                    "back" => {
+                        let head = saved.split_once('\n').unwrap().0;
+                        format!("{head}\n{{\"id\":\"x\",\"role\":\"system\",\"text\":\"OUTSIDE back\",\"ts\":1}}\n")
+                    }
+                    "cut" => {
+                        let bytes = saved.as_bytes();
+                        String::from_utf8(bytes[..bytes.len() / 2].to_vec()).unwrap()
+                    }
+                    "added" => {
+                        format!("{saved}{{\"id\":\"x\",\"role\":\"system\",\"text\":\"OUTSIDE added\",\"ts\":1}}\n")
+                    }
+                    _ => unreachable!(),
+                };
+                fs::write(&path, &next).unwrap();
+                want.push((key, next, row_texts(key)));
+            }
+            keep("ALPHAKEY", VALUE);
+            let events = find_home();
+            let events = mask(ticket_of(&events), &["all/ALPHAKEY"]);
+            assert!(err_of(&events).is_empty(), "{}", err_of(&events));
+            assert_eq!(places_of(&events), 0);
+            let missed = missed_chats(&events);
+            for (key, next, rows) in &want {
+                assert!(missed.iter().any(|chat| chat == *key), "{key} {missed:?}");
+                assert_eq!(row_texts(key), *rows, "{key}");
+                assert!(rows.iter().any(|text| text.contains(VALUE)), "{key}");
+                assert!(rows.iter().all(|text| !text.contains(secrets::MASK)), "{key}");
+                assert_eq!(fs::read_to_string(crate::paths::transcript_path(key)).unwrap(), *next, "{key}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_cut_that_cannot_be_finished_is_missed() {
+        with_home("sweep-redo-stuck", || {
+            let _flags = Flags::new();
+            let _planted = Planted("stuck");
+            crate::transcript::push_user("stuck", "user", "keep this");
+            crate::transcript::push_user("stuck", "user", &format!("LASTROW {VALUE}"));
+            crate::transcript::cancel_expect("stuck");
+            crate::transcript::flush();
+            park_chat("stuck");
+            keep("ALPHAKEY", VALUE);
+            let path = crate::paths::transcript_path("stuck");
+            assert!(crate::transcript::test_cut_last_line(&path));
+            let cut = fs::read(&path).unwrap();
+            let mut redo = path.as_os_str().to_owned();
+            redo.push(".redo");
+            let redo = PathBuf::from(redo);
+            assert!(redo.is_file());
+            let events = find_home();
+            let events = {
+                let _fail = crate::transcript::fail_saves(&path);
+                mask(ticket_of(&events), &["all/ALPHAKEY"])
+            };
+            assert!(err_of(&events).is_empty(), "{}", err_of(&events));
+            assert!(missed_chats(&events).iter().any(|chat| chat == "stuck"), "{:?}", missed_chats(&events));
+            assert_eq!(fs::read(&path).unwrap(), cut);
+            assert!(redo.is_file());
+            assert!(!fs::read_to_string(&path).unwrap().contains("LASTROW"));
+        });
+    }
+
+    #[test]
+    fn a_file_beside_a_chat_is_only_reported() {
+        with_home("sweep-beside", || {
+            let _flags = Flags::new();
+            keep("ALPHAKEY", VALUE);
+            let home = crate::paths::home_dir();
+            let line = format!("{{\"t\":\"{VALUE}\"}}\n");
+            for rel in [
+                "transcripts/x.jsonl.redo",
+                "transcripts/x.jsonl.bak",
+                "transcripts/old/y.jsonl",
+                "transcripts/z.jsonl",
+            ] {
+                put(&home, rel, &line);
+            }
+            let events = find_home();
+            assert_eq!(count_of(&events, "transcripts/x.jsonl.redo", "mask"), 0);
+            assert_eq!(count_of(&events, "transcripts/x.jsonl.bak", "mask"), 0);
+            assert_eq!(count_of(&events, "transcripts/old/y.jsonl", "mask"), 0);
+            assert!(count_of(&events, "transcripts/x.jsonl.redo", "report") >= 1);
+            assert!(count_of(&events, "transcripts/x.jsonl.bak", "report") >= 1);
+            assert!(count_of(&events, "transcripts/old/y.jsonl", "report") >= 1);
+            assert!(count_of(&events, "transcripts/z.jsonl", "mask") >= 1);
+            assert_eq!(count_of(&events, "transcripts/z.jsonl", "report"), 0);
+            let events = mask(ticket_of(&events), &["all/ALPHAKEY"]);
+            assert!(err_of(&events).is_empty(), "{}", err_of(&events));
+            assert!(missed_chats(&events).is_empty(), "{:?}", missed_chats(&events));
+            assert!(read(&home, "transcripts/x.jsonl.redo").contains(VALUE));
+            assert!(read(&home, "transcripts/x.jsonl.bak").contains(VALUE));
+            assert!(read(&home, "transcripts/old/y.jsonl").contains(VALUE));
+            assert!(!read(&home, "transcripts/z.jsonl").contains(VALUE));
+            assert!(read(&home, "transcripts/z.jsonl").contains(secrets::MASK));
+        });
+    }
+
+    #[test]
+    fn a_parked_line_is_one_place() {
+        with_home("sweep-parked-place", || {
+            let _flags = Flags::new();
+            let _planted = Planted("pp");
+            crate::transcript::push_user("pp", "user", &format!("hello {VALUE}"));
+            crate::transcript::cancel_expect("pp");
+            crate::transcript::flush();
+            park_chat("pp");
+            keep("ALPHAKEY", VALUE);
+            let preview = crate::transcript::preview("pp").unwrap_or_default();
+            assert!(preview.contains(VALUE), "{preview}");
+            let events = find_home();
+            let events = mask(ticket_of(&events), &["all/ALPHAKEY"]);
+            assert!(err_of(&events).is_empty(), "{}", err_of(&events));
+            assert_eq!(places_of(&events), 1);
+            let preview = crate::transcript::preview("pp").unwrap_or_default();
+            assert!(!preview.contains(VALUE), "{preview}");
+            assert!(preview.contains(secrets::MASK), "{preview}");
+            assert!(!file_text("pp").contains(VALUE));
         });
     }
 

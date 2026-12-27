@@ -3844,6 +3844,31 @@ pub fn test_put_secret_input(key: &str, idx: usize, value: &str) -> bool {
     .is_some()
 }
 
+/// The file's last line is cut into a `.redo`, as a tail save that stopped
+/// after the cut. The file keeps its identity, so the next read can finish it.
+#[cfg(test)]
+pub fn test_cut_last_line(path: &Path) -> bool {
+    let original = match fs::read(path) {
+        Ok(bytes) if !bytes.is_empty() => bytes,
+        _ => return false,
+    };
+    let at = match original[..original.len() - 1].iter().rposition(|b| *b == b'\n') {
+        Some(i) => i + 1,
+        None => 0,
+    };
+    if at >= original.len() {
+        return false;
+    }
+    let Ok(tail) = std::str::from_utf8(&original[at..]) else {
+        return false;
+    };
+    let log = redo_log(path, at as u64, tail);
+    if fs::OpenOptions::new().write(true).open(path).and_then(|f| f.set_len(at as u64)).is_err() {
+        return false;
+    }
+    fs::write(redo_path(path), log).is_ok()
+}
+
 /// The reply still being written gains `extra` and is finished.
 #[cfg(test)]
 pub fn test_extend_pending(key: &str, extra: &str) -> bool {
@@ -3931,7 +3956,9 @@ pub fn mask_chats(masks: &crate::secrets::Masks, only: Option<&[String]>, stop: 
         skipped: 0,
     };
     if only.is_none() {
-        out.places += store::mask_parked(masks);
+        // The channel list keeps a copy of a parked chat. It is masked, and
+        // it is not a line of the file.
+        let _ = store::mask_parked(masks);
     }
     let mut keys = match only {
         Some(keys) => keys.to_vec(),
@@ -3976,12 +4003,19 @@ pub fn mask_chats(masks: &crate::secrets::Masks, only: Option<&[String]>, stop: 
                 break;
             }
             match mask_orphan(masks, &path) {
-                Some(places) if places > 0 => {
+                Orphan::Places(places) if places > 0 => {
                     out.places += places;
                     out.files.push(path);
                 }
-                None => out.skipped += 1,
-                _ => {}
+                Orphan::Places(_) => {}
+                Orphan::Miss => {
+                    if let Some(key) = orphan_key(&path) {
+                        out.failed.push(key);
+                    } else {
+                        out.skipped += 1;
+                    }
+                }
+                Orphan::Skip => out.skipped += 1,
             }
         }
     }
@@ -4001,15 +4035,15 @@ fn mask_one(masks: &crate::secrets::Masks, key: &str) -> One {
     let held = disk();
     match store::residence(key) {
         store::Residence::Absent => One::Skip,
-        store::Residence::Parked => mask_parked_file(masks, key),
+        store::Residence::Parked => mask_parked_file(&held, masks, key),
         store::Residence::Loaded => mask_loaded(&held, masks, key),
     }
 }
 
 /// Rows masked in place, then `flush_locked`. A reply still being written is
 /// left, and the chat is busy. Lines that are not rows are masked after the
-/// save. Offsets that do not match the file fail the chat, and the file is
-/// not replaced with the rows.
+/// save. When the chat knows its file, offsets that are not that file's lines
+/// fail the chat before a row changes, and the file is left as it is.
 fn mask_loaded(held: &DiskGuard, masks: &crate::secrets::Masks, key: &str) -> One {
     let path = persist_path(key);
     match fs::symlink_metadata(&path) {
@@ -4023,10 +4057,16 @@ fn mask_loaded(held: &DiskGuard, masks: &crate::secrets::Masks, key: &str) -> On
         if chat.disk.unread {
             return None;
         }
+        // The save below writes from these offsets: a file they are not for is not touched.
+        if chat.disk.known {
+            let heads: HashSet<u64> = split_lines(&before).iter().map(|(at, _)| *at).collect();
+            if before.len() as u64 != chat.disk.end || !chat.disk.starts.iter().all(|at| heads.contains(at)) {
+                return None;
+            }
+        }
         let writing = chat.pending_idx;
         let mut finder = masks.finder();
         let mut row_places = 0u64;
-        let mut sealed_places = 0u64;
         let mut changed = false;
         let mut at = 0usize;
         chat.messages.each_mut(|row| {
@@ -4042,13 +4082,13 @@ fn mask_loaded(held: &DiskGuard, masks: &crate::secrets::Masks, key: &str) -> On
             true
         });
         if let Some((_, result)) = chat.sealed_result.as_mut() {
-            sealed_places += masks.mask_counted(result);
+            let _ = masks.mask_counted(result);
         }
-        Some((row_places, sealed_places, changed))
+        Some((row_places, changed))
     }) else {
         return One::Skip;
     };
-    let Some((row_places, sealed_places, changed)) = masked else { return One::Failed };
+    let Some((row_places, changed)) = masked else { return One::Failed };
     if changed {
         mark_dirty(key, &path);
     }
@@ -4063,10 +4103,10 @@ fn mask_loaded(held: &DiskGuard, masks: &crate::secrets::Masks, key: &str) -> On
         Ok(n) => n,
         Err(()) => return One::Failed,
     };
-    let places = row_places + sealed_places + other;
+    // A sealed result is not a line of the file, so it is not a place.
+    let places = row_places + other;
     let after = fs::read(&path).unwrap_or_default();
-    // A sealed result is not a line of the file. A save of rows that were
-    // already waiting is not a mask of the file either.
+    // A save of rows that were already waiting is not a mask of the file.
     let path = ((row_places > 0 && before != after) || other > 0).then_some(path);
     let busy = store::with_resident(key, |chat| match chat.pending_idx {
         Some(idx) => {
@@ -4083,8 +4123,15 @@ fn mask_loaded(held: &DiskGuard, masks: &crate::secrets::Masks, key: &str) -> On
     }
 }
 
-fn mask_parked_file(masks: &crate::secrets::Masks, key: &str) -> One {
+fn mask_parked_file(held: &DiskGuard, masks: &crate::secrets::Masks, key: &str) -> One {
     let path = persist_path(key);
+    let settled = match file_settled(held, &path) {
+        Ok(ready) => ready,
+        Err(()) => return One::Failed,
+    };
+    if !settled {
+        return One::Failed;
+    }
     match mask_lines(masks, &path) {
         Ok((places, true)) => {
             store::forget_parked_stamp(key);
@@ -4095,14 +4142,54 @@ fn mask_parked_file(masks: &crate::secrets::Masks, key: &str) -> One {
     }
 }
 
-/// A transcript no chat has open. Its lines are masked as they stand.
-fn mask_orphan(masks: &crate::secrets::Masks, path: &Path) -> Option<u64> {
-    let _held = disk();
-    match mask_lines(masks, path) {
-        Ok((places, true)) => Some(places),
-        Ok((_, false)) => Some(0),
-        Err(()) => None,
+/// A transcript no chat has open.
+enum Orphan {
+    /// Masked. `0` when the file did not change.
+    Places(u64),
+    /// A cut save is not finished. The file is left as it is.
+    Miss,
+    /// The file could not be read or written.
+    Skip,
+}
+
+/// A transcript no chat has open. Its lines are masked once `settle` has
+/// left the file as the last save meant. A cut save that is not finished is
+/// not written over.
+fn mask_orphan(masks: &crate::secrets::Masks, path: &Path) -> Orphan {
+    let held = disk();
+    let settled = match file_settled(&held, path) {
+        Ok(ready) => ready,
+        Err(()) => return Orphan::Skip,
+    };
+    if !settled {
+        return Orphan::Miss;
     }
+    match mask_lines(masks, path) {
+        Ok((places, true)) => Orphan::Places(places),
+        Ok((_, false)) => Orphan::Places(0),
+        Err(()) => Orphan::Skip,
+    }
+}
+
+/// `Ok(true)` when `path` is a plain file and `settle` left it as the last
+/// save meant, with no `.redo` beside it. `Ok(false)` when that save is not
+/// finished: nothing is written over the file. `Err` when it is not a plain
+/// file. A symlink is not opened, so `settle` does not follow it.
+fn file_settled(held: &DiskGuard, path: &Path) -> Result<bool, ()> {
+    let meta = fs::symlink_metadata(path).map_err(|_| ())?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(());
+    }
+    Ok(matches!(
+        settle(held, path),
+        Ok(Settled { body: Body::File { redo_left: false, .. }, .. })
+    ))
+}
+
+fn orphan_key(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    let stem = name.strip_suffix(".jsonl")?;
+    (!stem.is_empty()).then(|| stem.to_string())
 }
 
 fn orphan_transcripts(known: &HashSet<PathBuf>) -> Vec<PathBuf> {
@@ -4121,9 +4208,9 @@ fn orphan_transcripts(known: &HashSet<PathBuf>) -> Vec<PathBuf> {
 }
 
 /// Lines whose start is not one of `disk.starts`, masked in the file. The
-/// row offsets and the end move with them. The rows, `low` and the dirty
-/// list stay. `Err` when the offsets are not this file's lines: nothing is
-/// written over it.
+/// row offsets, the end, and whether the file ends on a newline move with
+/// them. The rows, `low` and the dirty list stay. `Err` when the offsets
+/// are not this file's lines: nothing is written over it.
 fn mask_other_lines(masks: &crate::secrets::Masks, key: &str, path: &Path) -> Result<u64, ()> {
     let Some((known, starts, end)) = store::with_resident(key, |chat| {
         (chat.disk.known, chat.disk.starts.clone(), chat.disk.end)
@@ -4174,9 +4261,11 @@ fn mask_other_lines(masks: &crate::secrets::Masks, key: &str, path: &Path) -> Re
         return Err(());
     }
     let end = bytes.len() as u64;
+    let clean_end = bytes.last().is_none_or(|b| *b == b'\n');
     store::with_resident(key, |chat| {
         chat.disk.starts = new_starts;
         chat.disk.end = end;
+        chat.disk.clean_end = clean_end;
     });
     Ok(places)
 }
