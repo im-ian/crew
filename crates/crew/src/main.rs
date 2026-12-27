@@ -343,6 +343,55 @@ enum Cmd {
     /// Notes the whole team on a crew-router shares
     #[command(subcommand)]
     Team(TeamCmd),
+    /// Text the user puts in a message by typing `/name`. A bot changes its own
+    /// skills at once, and any other only after the user allows it on a card
+    #[command(subcommand)]
+    Skill(SkillCmd),
+}
+
+#[derive(Subcommand)]
+enum SkillCmd {
+    /// The skills you can use
+    List,
+    /// Print one skill
+    Show { name: String },
+    /// Save a new skill. Its text comes from stdin (a quoted heredoc)
+    Add {
+        #[arg(long)]
+        name: String,
+        /// One line on what it is for
+        #[arg(long)]
+        about: Option<String>,
+        /// Only this bot can use it (repeatable). Without --bot or --group, every bot
+        #[arg(long = "bot")]
+        bots: Vec<String>,
+        /// Only the bots in this group can use it (repeatable)
+        #[arg(long = "group")]
+        groups: Vec<String>,
+    },
+    /// Change what is given and keep the rest
+    Edit {
+        skill: String,
+        /// New text: `--body -` reads it from stdin (a quoted heredoc)
+        #[arg(long, value_name = "-", value_parser = ["-"])]
+        body: Option<String>,
+        /// A new name
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        about: Option<String>,
+        /// Keep it to these bots (repeatable)
+        #[arg(long = "bot")]
+        bots: Vec<String>,
+        /// Keep it to these groups (repeatable)
+        #[arg(long = "group")]
+        groups: Vec<String>,
+        /// Open it to every bot
+        #[arg(long, conflicts_with_all = ["bots", "groups"])]
+        every_bot: bool,
+    },
+    /// Remove a skill
+    Remove { name: String },
 }
 
 #[derive(Subcommand)]
@@ -1387,6 +1436,7 @@ fn run() -> anyhow::Result<()> {
                 crate::memory::remove(&id);
                 // The sub bots it made lose their maker, as when Crew removes it.
                 crate::perms::forget(&id);
+                crate::skills::forget_maker(&id);
                 cfg.save()?;
                 write_roster(&cfg.agents)?;
                 Ok(())
@@ -1456,7 +1506,95 @@ fn run() -> anyhow::Result<()> {
         Some(Cmd::Team(TeamCmd::Memory { remote, cmd })) => team_memory_cmd(remote, cmd),
         Some(Cmd::Team(TeamCmd::Propose { members, json, template })) => team_propose_cmd(members, json, template),
         Some(Cmd::Team(TeamCmd::Templates { json })) => team_templates_cmd(json),
+        Some(Cmd::Skill(sub)) => run_skill(sub),
     }
+}
+
+/// What is piped or typed in with a heredoc; None when there is nothing.
+fn piped() -> anyhow::Result<Option<String>> {
+    use std::io::{self, IsTerminal, Read};
+    if io::stdin().is_terminal() {
+        return Ok(None);
+    }
+    let mut buf = String::new();
+    io::stdin().read_to_string(&mut buf)?;
+    Ok(Some(buf).filter(|text| !text.trim().is_empty()))
+}
+
+/// `crew skill …`, answered by the daemon (`daemon/manage/skill.rs`).
+fn run_skill(cmd: SkillCmd) -> anyhow::Result<()> {
+    use protocol::SkillOp;
+    // As the daemon keeps it, but for the line end a heredoc adds.
+    let body = || Ok::<_, anyhow::Error>(piped()?.map(|text| text.trim_end().to_string()));
+    let mut asked = None;
+    let mut show = false;
+    let mut text_kept = false;
+    let op = match cmd {
+        SkillCmd::List => SkillOp::List,
+        SkillCmd::Show { name } => {
+            show = true;
+            SkillOp::Show { name }
+        }
+        SkillCmd::Add { name, about, bots, groups } => {
+            asked = Some(name.clone());
+            let body = body()?.unwrap_or_default();
+            SkillOp::Add { name, about: about.unwrap_or_default(), body, bots, groups }
+        }
+        SkillCmd::Edit { skill, body: from, name, about, bots, groups, every_bot } => {
+            asked = name.clone();
+            text_kept = from.is_none();
+            // Read only when asked: a bot's shell may leave stdin open and never close it.
+            let body = match from {
+                Some(_) => Some(body()?.unwrap_or_default()),
+                None => None,
+            };
+            SkillOp::Edit { name: skill, rename: name, about, body, bots, groups, every_bot }
+        }
+        SkillCmd::Remove { name } => SkillOp::Remove { name },
+    };
+    let removing = matches!(op, SkillOp::Remove { .. });
+    connect_for_tell()?;
+    let ko = paths::locale() == "ko";
+    match client::rpc(Request::Skill { agent: session_agent_id(), op })? {
+        Event::Skills { skills } if show => {
+            for s in skills {
+                print!("/{}", s.name);
+                if !s.about.is_empty() {
+                    print!(" — {}", s.about);
+                }
+                println!("\n\n{}", s.body);
+            }
+        }
+        Event::Skills { skills } => {
+            if skills.is_empty() {
+                println!("{}", if ko { "(스킬이 없어요)" } else { "(no skills)" });
+            }
+            for s in skills {
+                println!("/{}\t{}", s.name, s.about);
+            }
+        }
+        Event::SkillDone { name } if removing => {
+            println!("{}", if ko { format!("스킬을 지웠어요: /{name}") } else { format!("Removed the skill /{name}") });
+        }
+        Event::SkillDone { name } => {
+            if asked.is_some_and(|a| a.trim().trim_start_matches('/') != name) {
+                println!("{}", if ko { "이름은 규칙에 맞게 바꿔서 저장했어요." } else { "The name was changed to fit the rules." });
+            }
+            if ko {
+                println!("스킬을 저장했어요: /{name}\n부르는 법: 입력창에 /{name}");
+            } else {
+                println!("Saved the skill /{name}\nTo use it, type /{name} in the message box.");
+            }
+            // A heredoc given without `--body -` was never read.
+            if text_kept {
+                println!("{}", if ko { "본문은 그대로예요. 새 본문은 `--body -`와 heredoc으로 주세요." } else { "Its text is unchanged. Give new text with `--body -` and a heredoc." });
+            }
+        }
+        Event::Error { message } => anyhow::bail!(message),
+        ev @ Event::Pending { .. } => client::print_event(ev)?,
+        _ => anyhow::bail!("unexpected daemon response"),
+    }
+    Ok(())
 }
 
 fn remote_list_cmd() -> anyhow::Result<()> {
@@ -3210,6 +3348,18 @@ mod tests {
             }
         }
         assert!(Cli::try_parse_from(["crew", "agent", "set", "bot", "--effort", "careful"]).is_err());
+    }
+
+    /// `skill edit` reads stdin only when told to with `--body -`.
+    #[test]
+    fn skill_edit_asks_for_new_text_with_a_dash() {
+        let body = |args: &[&str]| match parse_ok(args).cmd {
+            Some(Cmd::Skill(SkillCmd::Edit { body, .. })) => body,
+            _ => panic!("not skill edit"),
+        };
+        assert_eq!(body(&["crew", "skill", "edit", "daily", "--body", "-"]).as_deref(), Some("-"));
+        assert_eq!(body(&["crew", "skill", "edit", "daily", "--about", "x"]), None);
+        assert!(Cli::try_parse_from(["crew", "skill", "edit", "daily", "--body", "new text"]).is_err());
     }
 
     /// The name comes first and is required; what it is for is optional.

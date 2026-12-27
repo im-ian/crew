@@ -14,9 +14,11 @@ type Props = {
   /** What a skill can be kept to. */
   agents: AgentInfo[];
   groups: readonly Group[];
+  /** The skill to open on, when there is one. */
+  initial?: string | null;
 };
 
-export function SkillsPane({ open, onClose, agents, groups }: Props) {
+export function SkillsPane({ open, onClose, agents, groups, initial = null }: Props) {
   const t = useT();
   const [skills, setSkills] = useState<Skill[]>([]);
   const [editing, setEditing] = useState<string | null>(null);
@@ -64,7 +66,11 @@ export function SkillsPane({ open, onClose, agents, groups }: Props) {
     load(null);
     void api
       .listSkills()
-      .then(setSkills)
+      .then((list) => {
+        setSkills(list);
+        const at = list.find((s) => s.name === initial);
+        if (at) load(at);
+      })
       .catch(() => setSkills([]));
   }, [open]);
 

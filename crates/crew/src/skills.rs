@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
 use crate::groups::SidebarGroup;
 use crate::paths;
@@ -14,6 +15,9 @@ pub struct Skill {
     /// Where it can be used. None: every bot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only: Option<Only>,
+    /// The bot that made it with `crew skill add`. None: the user's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
 }
 
 /// The bots a skill is for: those named, and every bot in a named group,
@@ -34,18 +38,48 @@ impl Only {
 }
 
 /// What a skill has besides its text, in `name.json` beside `name.md`. A skill
-/// with neither has no such file, so the folder an older Crew wrote reads as it
-/// was, and the text stays only the text.
+/// with none of it has no such file, so the folder an older Crew wrote reads as
+/// it was, and the text stays only the text.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Meta {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     about: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     only: Option<Only>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    by: Option<String>,
 }
 
 fn meta_file(dir: &Path, stem: &str) -> PathBuf {
     dir.join(format!("{stem}.json"))
+}
+
+fn read_meta(dir: &Path, stem: &str) -> Meta {
+    match fs::read_to_string(meta_file(dir, stem)) {
+        // Unreadable: kept from every bot rather than opened to all.
+        Ok(raw) => serde_json::from_str(&raw).unwrap_or(Meta { only: Some(Only::default()), ..Meta::default() }),
+        Err(_) => Meta::default(),
+    }
+}
+
+fn write_meta(dir: &Path, stem: &str, meta: &Meta) -> anyhow::Result<()> {
+    let beside = meta_file(dir, stem);
+    if meta.about.is_empty() && meta.only.is_none() && meta.by.is_none() {
+        let _ = fs::remove_file(&beside);
+    } else {
+        fs::write(&beside, serde_json::to_string_pretty(meta)? + "\n")?;
+    }
+    Ok(())
+}
+
+/// Held by every writer (the window, the phone, the daemon), and across a
+/// read by one whose write depends on it.
+pub struct Hold(#[allow(dead_code)] crate::groups::FileHold, #[allow(dead_code)] MutexGuard<'static, ()>);
+
+pub fn hold() -> Hold {
+    static LOCK: Mutex<()> = Mutex::new(());
+    let one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    Hold(crate::groups::hold_path(paths::home_dir().join("skills.lock")), one)
 }
 
 pub fn dir() -> PathBuf {
@@ -58,15 +92,8 @@ pub fn list() -> Vec<Skill> {
         .into_iter()
         .map(|name| {
             let body = fs::read_to_string(dir.join(format!("{name}.md"))).unwrap_or_default();
-            let meta = match fs::read_to_string(meta_file(&dir, &name)) {
-                // Unreadable: kept from every bot rather than opened to all.
-                Ok(raw) => serde_json::from_str(&raw).unwrap_or(Meta {
-                    about: String::new(),
-                    only: Some(Only::default()),
-                }),
-                Err(_) => Meta::default(),
-            };
-            Skill { name, body, about: meta.about, only: meta.only }
+            let meta = read_meta(&dir, &name);
+            Skill { name, body, about: meta.about, only: meta.only, by: meta.by }
         })
         .collect();
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
@@ -99,6 +126,22 @@ fn same_file(a: &Path, b: &Path) -> bool {
         (Some(a), Some(b)) => a == b,
         _ => false,
     }
+}
+
+/// The skill `query` names in `skills`, with or without its slash: the whole
+/// name in any case, not a prefix, so only what was named is changed.
+pub fn find<'a>(query: &str, skills: &'a [Skill]) -> Option<&'a Skill> {
+    let q = query.trim().trim_start_matches('/').trim();
+    if q.is_empty() {
+        return None;
+    }
+    let dir = dir();
+    let file = |stem: &str| dir.join(format!("{stem}.md"));
+    let clean = sanitize_name(q);
+    skills
+        .iter()
+        .find(|s| same_name(&s.name, q) || (!q.contains(['/', '\\']) && same_file(&file(&s.name), &file(q))))
+        .or_else(|| skills.iter().find(|s| same_name(&s.name, &clean)))
 }
 
 /// The skills `bot` can use.
@@ -166,6 +209,22 @@ pub fn save(
     previous: Option<&str>,
     overwrite: Option<&str>,
 ) -> anyhow::Result<Saved> {
+    save_held(&hold(), name, body, about, only, previous, overwrite, None)
+}
+
+/// `save` for a caller that holds the lock. `by` is who makes a new skill;
+/// an edited one keeps its own.
+#[allow(clippy::too_many_arguments)]
+pub fn save_held(
+    _held: &Hold,
+    name: &str,
+    body: &str,
+    about: &str,
+    only: Option<Only>,
+    previous: Option<&str>,
+    overwrite: Option<&str>,
+    by: Option<String>,
+) -> anyhow::Result<Saved> {
     let name = sanitize_name(name);
     if name.is_empty() {
         anyhow::bail!("skill name is empty");
@@ -178,6 +237,8 @@ pub fn save(
     // As stored, so a file named outside the app still renames; and only an
     // existing stem, so it cannot point outside the folder.
     let previous = previous.filter(|p| stems.iter().any(|s| s == p));
+    // Who made it goes with the text being edited.
+    let by = previous.map_or(by, |p| read_meta(&dir, p).by);
     let clash = stems.iter().find(|s| {
         Some(s.as_str()) != previous && (same_name(s, &name) || same_file(&file(s), &path))
     });
@@ -200,27 +261,60 @@ pub fn save(
     for old in [previous, clash.map(String::as_str)].into_iter().flatten() {
         let _ = fs::remove_file(meta_file(&dir, old));
     }
-    // One line: it sits beside the name in a list.
-    let about = about.split_whitespace().collect::<Vec<_>>().join(" ");
-    let meta = Meta { about, only };
-    let beside = meta_file(&dir, &name);
-    if meta.about.is_empty() && meta.only.is_none() {
-        let _ = fs::remove_file(&beside);
-    } else {
-        fs::write(&beside, serde_json::to_string_pretty(&meta)? + "\n")?;
-    }
+    let meta = Meta { about: one_line(about), only, by };
+    write_meta(&dir, &name, &meta)?;
     Ok(Saved::Saved {
         skill: Skill {
             name,
             body: body.to_string(),
             about: meta.about,
             only: meta.only,
+            by: meta.by,
         },
     })
 }
 
+/// Write over the skill stored as `stem`, its name and maker as they are,
+/// even a name this would not give a new one.
+pub fn rewrite_held(_held: &Hold, stem: &str, body: &str, about: &str, only: Option<Only>) -> anyhow::Result<()> {
+    let dir = dir();
+    anyhow::ensure!(stems(&dir).iter().any(|s| s == stem), "unknown skill {stem}");
+    let by = read_meta(&dir, stem).by;
+    fs::write(dir.join(format!("{stem}.md")), body)?;
+    write_meta(&dir, stem, &Meta { about: one_line(about), only, by })
+}
+
+/// One line: it sits beside the name in a list.
+pub fn one_line(about: &str) -> String {
+    about.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Bot `bot` is gone: what it made is the user's, so a later bot given the
+/// same id does not change it unasked.
+pub fn forget_maker(bot: &str) {
+    let _held = hold();
+    let dir = dir();
+    for stem in stems(&dir) {
+        let mut meta = read_meta(&dir, &stem);
+        if meta.by.as_deref() == Some(bot) {
+            meta.by = None;
+            if let Err(err) = write_meta(&dir, &stem, &meta) {
+                eprintln!("[crew] skill {stem}, maker not cleared: {err:#}");
+            }
+        }
+    }
+}
+
 pub fn remove(name: &str) -> anyhow::Result<()> {
-    let name = sanitize_name(name);
+    remove_held(&hold(), name)
+}
+
+/// `remove` for a caller that holds the lock.
+pub fn remove_held(_held: &Hold, name: &str) -> anyhow::Result<()> {
+    let name = match stems(&dir()).into_iter().find(|s| s == name) {
+        Some(stored) => stored,
+        None => sanitize_name(name),
+    };
     if name.is_empty() {
         anyhow::bail!("skill name is empty");
     }
@@ -233,7 +327,7 @@ pub fn remove(name: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn sanitize_name(name: &str) -> String {
+pub fn sanitize_name(name: &str) -> String {
     let s: String = name
         .trim()
         .trim_start_matches('/')
@@ -271,6 +365,7 @@ mod tests {
             body: body.into(),
             about: String::new(),
             only: None,
+            by: None,
         }
     }
 
@@ -469,6 +564,56 @@ mod tests {
             save("shut", "body").unwrap();
             fs::write(meta_file(&dir(), "shut"), "{").unwrap();
             assert!(usable("a").is_empty());
+        });
+    }
+
+    fn maker(name: &str) -> Option<String> {
+        list().into_iter().find(|s| s.name == name).unwrap().by
+    }
+
+    fn made_by(name: &str, bot: &str) {
+        let held = hold();
+        save_held(&held, name, "body", "", None, None, None, Some(bot.into())).expect("save");
+    }
+
+    #[test]
+    fn who_made_it_goes_with_the_text() {
+        crate::paths::testing::with_home("skills-by", || {
+            made_by("daily", "a");
+            super::save("daily", "the user's edit", "", None, Some("daily"), None).unwrap();
+            assert_eq!(maker("daily"), Some("a".into()), "an edit in Settings keeps it");
+            super::save("weekly", "renamed", "", None, Some("daily"), None).unwrap();
+            assert_eq!(maker("weekly"), Some("a".into()), "and a rename");
+            // A new skill written over it is the new writer's.
+            super::save("weekly", "another", "", None, None, Some("weekly")).unwrap();
+            assert_eq!(maker("weekly"), None);
+            assert!(!meta_file(&dir(), "weekly").exists(), "nothing to keep, no file");
+
+            made_by("mine", "a");
+            made_by("yours", "b");
+            forget_maker("a");
+            assert_eq!((maker("mine"), maker("yours")), (None, Some("b".into())));
+            remove("yours").unwrap();
+            assert!(!meta_file(&dir(), "yours").exists());
+        });
+    }
+
+    #[test]
+    fn a_name_finds_the_whole_skill_only() {
+        crate::paths::testing::with_home("skills-find", || {
+            fs::create_dir_all(dir()).unwrap();
+            fs::write(dir().join("my old.md"), "x").unwrap();
+            save("Weekly Report", "x").unwrap();
+            let all = list();
+            let named = |q: &str| super::find(q, &all).map(|s| s.name.clone());
+            for q in ["/weekly-report", "Weekly Report", " WEEKLY-REPORT "] {
+                assert_eq!(named(q).as_deref(), Some("Weekly-Report"), "{q}");
+            }
+            assert_eq!(named("my old").as_deref(), Some("my old"));
+            assert_eq!(named("weekly"), None, "not by a prefix");
+            assert_eq!(named("/"), None);
+            remove("my old").expect("a name from outside can be removed");
+            assert_eq!(names(), ["Weekly-Report"]);
         });
     }
 

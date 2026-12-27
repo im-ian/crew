@@ -195,6 +195,8 @@ export function App() {
   const [switchOpen, setSwitchOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [skillsOpen, setSkillsOpen] = useState(false);
+  // The skill a chat line asked for; the window opens on it.
+  const [skillAt, setSkillAt] = useState<string | null>(null);
   const [templatesOpen, setTemplatesOpen] = useState(false);
   /** Bots an update would cut short, while asking whether to go on. */
   const [updateAsk, setUpdateAsk] = useState(0);
@@ -1069,6 +1071,14 @@ export function App() {
                   if (crew.selected) crew.openRoutines(crew.selected);
                 }
           }
+          onOpenSkill={
+            crew.currentAgent?.remote
+              ? undefined
+              : (name) => {
+                  setSkillAt(name);
+                  setSkillsOpen(true);
+                }
+          }
           split={!!view}
           lookAtCaret={
             crew.currentAgent?.status !== "working" &&
@@ -1472,7 +1482,11 @@ export function App() {
       />
       <SkillsPane
         open={skillsOpen}
-        onClose={() => setSkillsOpen(false)}
+        initial={skillAt}
+        onClose={() => {
+          setSkillsOpen(false);
+          setSkillAt(null);
+        }}
         agents={crew.agents}
         groups={crew.groups}
       />

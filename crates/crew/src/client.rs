@@ -121,6 +121,7 @@ fn answer_timeout(req: &Request) -> Option<Duration> {
         | Request::GetSubCleanup { .. }
         | Request::SetSubCleanup { .. }
         | Request::KeepSub { .. }
+        | Request::Skill { .. }
         | Request::Shutdown => Some(ANSWER_TIMEOUT),
         // These wait on a router somewhere on the network.
         Request::RemoteProbe { .. }
@@ -362,6 +363,7 @@ fn answers(req: &Request, ev: &Event) -> bool {
         Request::TeamMemoryAppend { .. } | Request::TeamMemorySet { .. } => {
             matches!(ev, Event::Ok | Event::TeamMemoryConflict)
         }
+        Request::Skill { .. } => matches!(ev, Event::Skills { .. } | Event::SkillDone { .. }),
         Request::SaveNotes { .. } => matches!(ev, Event::Ok | Event::NotesChanged),
         Request::Shutdown => matches!(ev, Event::Shutdown | Event::Ok),
         Request::SweepFind => matches!(ev, Event::SweepFound { .. }),

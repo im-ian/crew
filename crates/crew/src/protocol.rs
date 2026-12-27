@@ -831,7 +831,55 @@ pub enum Request {
         ticket: u64,
         file: u64,
     },
+    /// `crew skill` (`daemon/manage/skill.rs`). `agent` is the bot that asks,
+    /// None for the user at a terminal.
+    Skill {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
+        op: SkillOp,
+    },
     Shutdown,
+}
+
+/// What `crew skill` does. `name` is a skill's, with or without its slash.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum SkillOp {
+    List,
+    Show {
+        name: String,
+    },
+    /// `bots` and `groups` both empty: every bot.
+    Add {
+        name: String,
+        #[serde(default)]
+        about: String,
+        body: String,
+        #[serde(default)]
+        bots: Vec<String>,
+        #[serde(default)]
+        groups: Vec<String>,
+    },
+    /// What is not given stays. `bots` or `groups` given: the skill is for
+    /// those only.
+    Edit {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rename: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        about: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<String>,
+        #[serde(default)]
+        bots: Vec<String>,
+        #[serde(default)]
+        groups: Vec<String>,
+        #[serde(default)]
+        every_bot: bool,
+    },
+    Remove {
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -930,6 +978,14 @@ pub enum Event {
     },
     Error {
         message: String,
+    },
+    /// The skills `crew skill list` and `show` answer with.
+    Skills {
+        skills: Vec<crate::skills::Skill>,
+    },
+    /// A skill was saved or removed, under the name it has or had.
+    SkillDone {
+        name: String,
     },
     Agents {
         agents: Vec<AgentInfo>,

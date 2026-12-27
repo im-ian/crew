@@ -1,10 +1,10 @@
-//! No notes, lesson, rating reason or routine keeps a secret's value. Every
-//! one of them is saved by a request to the daemon, and `handle_client` asks
-//! here before it acts on one, or sends it on to a router. Only the text that
+//! No notes, lesson, rating reason, routine or skill keeps a secret's value
+//! through a request to the daemon: `handle_client` asks here before it acts
+//! on one, or sends it on to a router. Only the text that
 //! comes in is looked at: an append passes whatever the notes already hold,
 //! and a save without the line that holds a value goes through.
 
-use crate::protocol::Request;
+use crate::protocol::{Request, SkillOp};
 use crate::secrets::Held;
 
 /// Which text of a request holds the value.
@@ -18,6 +18,9 @@ enum Field {
     RoutineSchedule,
     Lesson,
     Reason,
+    SkillName,
+    SkillAbout,
+    SkillBody,
 }
 
 fn texts(req: &Request) -> Vec<(Field, &str)> {
@@ -40,6 +43,15 @@ fn texts(req: &Request) -> Vec<(Field, &str)> {
         Request::FeedbackLesson { text: Some(text), .. } => vec![(Field::Lesson, text)],
         // A thumb up keeps no reason. The quote is the reply's own words.
         Request::FeedbackRate { up: Some(false), reason, .. } => vec![(Field::Reason, reason)],
+        Request::Skill { op: SkillOp::Add { name, about, body, .. }, .. } => {
+            vec![(Field::SkillBody, body), (Field::SkillName, name), (Field::SkillAbout, about)]
+        }
+        Request::Skill { op: SkillOp::Edit { rename, about, body, .. }, .. } => {
+            [(Field::SkillBody, body), (Field::SkillName, rename), (Field::SkillAbout, about)]
+                .into_iter()
+                .filter_map(|(field, text)| Some((field, text.as_deref()?)))
+                .collect()
+        }
         _ => Vec::new(),
     }
 }
@@ -49,7 +61,7 @@ pub(super) fn refusal(req: &Request, by_bot: bool) -> Option<String> {
     let (field, held) = texts(req).into_iter().find_map(|(field, text)| {
         let held = crate::secrets::held_in(text).or_else(|| match field {
             // As these are kept: on one line, their spaces single.
-            Field::Lesson | Field::Reason => crate::secrets::held_in(&text.split_whitespace().collect::<Vec<_>>().join(" ")),
+            Field::Lesson | Field::Reason | Field::SkillAbout => crate::secrets::held_in(&text.split_whitespace().collect::<Vec<_>>().join(" ")),
             _ => None,
         })?;
         Some((field, held))
@@ -83,6 +95,9 @@ fn say(field: Field, held: &Held, ko: bool) -> String {
             Field::RoutineSchedule => "일정에".into(),
             Field::Lesson => "규칙에".into(),
             Field::Reason => "평가 이유에".into(),
+            Field::SkillName => "스킬 이름에".into(),
+            Field::SkillAbout => "스킬 설명에".into(),
+            Field::SkillBody => format!("스킬 본문 {n}번째 줄에"),
         };
         let what = match &held.name {
             Some(name) => format!("시크릿 {name}의 값이"),
@@ -99,6 +114,9 @@ fn say(field: Field, held: &Held, ko: bool) -> String {
             Field::RoutineSchedule => "The schedule".into(),
             Field::Lesson => "The rule".into(),
             Field::Reason => "The reason".into(),
+            Field::SkillName => "The skill's name".into(),
+            Field::SkillAbout => "The skill's description".into(),
+            Field::SkillBody => format!("Line {n} of the skill's text"),
         };
         let what = match &held.name {
             Some(name) => format!("the value of the secret {name}"),
