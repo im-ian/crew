@@ -45,6 +45,7 @@ fn answer_timeout(req: &Request) -> Option<Duration> {
         // A sweep walks for as long as the files take. The window reads every
         // event on the socket; `rpc` keeps only `SweepFound` or `SweepDone`.
         Request::SweepFind | Request::SweepMask { .. } | Request::SweepCancel => None,
+        Request::SweepOpen { .. } => Some(ANSWER_TIMEOUT),
         Request::AskClose { .. }
         | Request::SecretAnswer { .. }
         | Request::SecretList { .. }
@@ -366,6 +367,7 @@ fn answers(req: &Request, ev: &Event) -> bool {
         Request::SweepFind => matches!(ev, Event::SweepFound { .. }),
         Request::SweepMask { .. } => matches!(ev, Event::SweepDone { .. }),
         Request::SweepCancel => matches!(ev, Event::Ok | Event::SweepDone { .. }),
+        Request::SweepOpen { .. } => matches!(ev, Event::Ok),
         Request::Send { .. }
         | Request::HoldSend { .. }
         | Request::SecretCheck { .. }

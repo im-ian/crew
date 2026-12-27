@@ -41,7 +41,7 @@ use super::{
     read_held, redo_path, scan, settle, stamp_of, summarize, waits_on_user_row, write_rows, Disk,
     DiskGuard, ReadIn, Rows, Scan, Scanned, Stamp, Stored, Summary,
 };
-use crate::protocol::ChatMessage;
+use crate::protocol::{ChatMessage, Role};
 
 /// A chat in the map.
 enum Slot {
@@ -697,6 +697,58 @@ pub(super) fn mask_parked(gone: &crate::secrets::Masks) {
             gone.mask(text);
         }
     }
+}
+
+/// A loaded chat with a settled row and a reply still being written.
+/// Tests only: nothing else may put a chat in the map.
+#[cfg(test)]
+pub(super) fn plant_writing(key: &str, settled: &str, pending: &str) {
+    let _inside = Inside::enter();
+    let row = |id: &str, text: &str| ChatMessage {
+        id: id.into(),
+        role: Role::Assistant,
+        from: "bot".into(),
+        text: text.into(),
+        ts: 1,
+        queued: false,
+        peer: None,
+        kind: None,
+        approval: None,
+        choice: None,
+        secret: None,
+        secret_event: None,
+        mention: false,
+        answer: false,
+        sub: None,
+    };
+    let mut chat = AgentChat::of(
+        Rows::new(vec![row("settled", settled), row("pending", pending)]),
+        Disk::of(Vec::new(), 0, true),
+    );
+    chat.pending_idx = Some(1);
+    chats().insert(key.to_string(), Slot::Loaded(chat));
+}
+
+#[cfg(test)]
+pub(super) fn finish_writing(key: &str) {
+    let _inside = Inside::enter();
+    if let Some(Slot::Loaded(chat)) = chats().get_mut(key) {
+        chat.pending_idx = None;
+    }
+}
+
+#[cfg(test)]
+pub(super) fn drop_planted(key: &str) {
+    let _inside = Inside::enter();
+    chats().remove(key);
+}
+
+#[cfg(test)]
+pub(super) fn planted_text(key: &str, idx: usize) -> Option<String> {
+    let _inside = Inside::enter();
+    let map = chats();
+    let Slot::Loaded(chat) = map.get(key)? else { return None };
+    chat.messages.iter().nth(idx).map(|m| m.text.clone())
 }
 
 /// The keys of the chats in memory, for work done one chat at a time.

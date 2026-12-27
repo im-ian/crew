@@ -3728,20 +3728,47 @@ pub fn archive_and_clear(agent: &str, archive_dir: &Path) -> anyhow::Result<()> 
 /// still being written holds one: where it is taken up from counts in its
 /// text, so it is left for later.
 pub fn scrub(gone: &crate::secrets::Masks) -> bool {
+    scrub_busy(gone).is_empty()
+}
+
+#[cfg(test)]
+pub fn test_plant_writing(key: &str, settled: &str, pending: &str) {
+    store::plant_writing(key, settled, pending);
+}
+
+#[cfg(test)]
+pub fn test_finish_writing(key: &str) {
+    store::finish_writing(key);
+}
+
+#[cfg(test)]
+pub fn test_drop_chat(key: &str) {
+    store::drop_planted(key);
+}
+
+#[cfg(test)]
+pub fn test_chat_text(key: &str, idx: usize) -> Option<String> {
+    store::planted_text(key, idx)
+}
+
+/// `scrub`, and the chats whose reply is still being written, so the value
+/// there was left. The other rows of those chats are masked.
+pub fn scrub_busy(gone: &crate::secrets::Masks) -> Vec<String> {
     let mut finder = gone.finder();
-    let mut all = true;
+    let mut busy = Vec::new();
     // A chat not in memory, parked ones too, was written with its values
     // masked already.
     for key in store::loaded_keys() {
-        store::with_resident(&key, |chat| {
+        let held = store::with_resident(&key, |chat| {
             let writing = chat.pending_idx;
             let (mut at, mut changed) = (0, false);
+            let mut held = false;
             chat.messages.each_mut(|m| {
                 let here = at;
                 at += 1;
                 let Some(masked) = finder.masked(m) else { return false };
                 if Some(here) == writing {
-                    all = false;
+                    held = true;
                     return false;
                 }
                 *m = masked;
@@ -3754,10 +3781,14 @@ pub fn scrub(gone: &crate::secrets::Masks) -> bool {
             if changed {
                 persist(&key, chat);
             }
+            held
         });
+        if held == Some(true) {
+            busy.push(key);
+        }
     }
     store::mask_parked(gone);
-    all
+    busy
 }
 
 /// Runs `f` with no save of a chat under way: those that were are out, and the

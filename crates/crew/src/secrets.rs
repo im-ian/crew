@@ -1476,18 +1476,84 @@ pub fn redact(text: &str) -> Cow<'_, str> {
     masks().redact(text)
 }
 
-/// `text` with each of `masks` masked, in turn, and how many were.
-fn mask_with<'a, 'm>(masks: impl Iterator<Item = &'m Zeroizing<String>>, text: &'a str) -> (Cow<'a, str>, usize) {
-    let mut out: Cow<'a, str> = Cow::Borrowed(text);
-    let mut count = 0;
-    for m in masks {
-        let n = out.matches(m.as_str()).count();
-        if n > 0 {
-            count += n;
-            out = Cow::Owned(out.replace(m.as_str(), MASK));
+/// Spans a leftmost-longest pass would mask. One scan per form, then the
+/// longer span when two start together, and none that overlaps an earlier one.
+pub(crate) fn spans(hay: &[u8], forms: &[&[u8]]) -> Vec<(usize, usize)> {
+    let mut hits = Vec::new();
+    for form in forms {
+        let n = form.len();
+        if n == 0 || hay.len() < n {
+            continue;
+        }
+        let last = hay.len() - n;
+        let b0 = form[0];
+        let mut i = 0;
+        while i <= last {
+            if hay[i] == b0 && &hay[i..i + n] == *form {
+                hits.push((i, i + n));
+                i += n;
+            } else {
+                i += 1;
+            }
         }
     }
-    (out, count)
+    if hits.is_empty() {
+        return hits;
+    }
+    hits.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+    let mut out = Vec::new();
+    let mut taken = 0usize;
+    let mut i = 0;
+    while i < hits.len() {
+        if hits[i].0 < taken {
+            i += 1;
+            continue;
+        }
+        let start = hits[i].0;
+        let mut best = i;
+        let mut j = i;
+        while j < hits.len() && hits[j].0 == start {
+            if hits[j].1 > hits[best].1 {
+                best = j;
+            }
+            j += 1;
+        }
+        out.push(hits[best]);
+        taken = hits[best].1;
+        i = j;
+    }
+    out
+}
+
+/// `text` with each value masked, longer spans first so a short value that
+/// sits inside a longer one does not leave the tail.
+fn mask_with<'a, 'm>(masks: impl Iterator<Item = &'m Zeroizing<String>>, text: &'a str) -> (Cow<'a, str>, usize) {
+    let owned: Vec<&str> = masks.map(|m| m.as_str()).filter(|s| !s.is_empty()).collect();
+    if owned.is_empty() || text.is_empty() {
+        return (Cow::Borrowed(text), 0);
+    }
+    let forms: Vec<&[u8]> = owned.iter().map(|s| s.as_bytes()).collect();
+    let found = spans(text.as_bytes(), &forms);
+    if found.is_empty() {
+        return (Cow::Borrowed(text), 0);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0usize;
+    let mut count = 0usize;
+    for (start, end) in found {
+        if !text.is_char_boundary(start) || !text.is_char_boundary(end) || start < last {
+            continue;
+        }
+        out.push_str(&text[last..start]);
+        out.push_str(MASK);
+        last = end;
+        count += 1;
+    }
+    if count == 0 {
+        return (Cow::Borrowed(text), 0);
+    }
+    out.push_str(&text[last..]);
+    (Cow::Owned(out), count)
 }
 
 /// A secret's value in a text that is to be kept.
@@ -1665,11 +1731,35 @@ pub fn masks_for(snap: &SweepSnap, ids: &[String]) -> Result<Masks, String> {
         return Err("pick at least one secret".into());
     }
     let mut parts = Vec::with_capacity(ids.len());
+    let mut selected = Vec::new();
     for id in ids {
         match snap.secrets.iter().find(|s| s.id == *id) {
-            Some(s) => parts.push(s.forms.clone()),
+            Some(s) => {
+                selected.extend(s.forms.iter().map(|z| z.as_str().to_string()));
+                parts.push(s.forms.clone());
+            }
             None => return Err(format!("unknown secret {id}")),
         }
+    }
+    // A picked value that sits inside a longer secret's value: mask that
+    // whole longer value, or the tail would stay. Counted with the picked
+    // secret, and only where the picked value really is part of it.
+    let mut cover: Vec<Zeroizing<String>> = Vec::new();
+    for secret in &snap.secrets {
+        if ids.iter().any(|id| id == &secret.id) {
+            continue;
+        }
+        for form in secret.forms() {
+            let text = form.as_str();
+            if selected.iter().any(|sel| sel.len() < text.len() && text.contains(sel.as_str())) {
+                cover.push(form.clone());
+            }
+        }
+    }
+    if !cover.is_empty() {
+        cover.sort_by(|a, b| b.len().cmp(&a.len()).then(a.as_str().cmp(b.as_str())));
+        cover.dedup_by(|a, b| a.as_str() == b.as_str());
+        parts.push(std::sync::Arc::new(cover));
     }
     parts.sort_by_key(|f| std::cmp::Reverse(f.iter().map(|s| s.len()).max().unwrap_or(0)));
     Ok(Masks(parts.into()))

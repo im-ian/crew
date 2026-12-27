@@ -1,7 +1,40 @@
 //! Locks on a file, to keep two processes from writing at once.
 
-use std::fs::File;
+use std::fs::{self, File, OpenOptions};
 use std::io;
+use std::path::Path;
+
+/// Holds an exclusive lock on `path`'s sibling lock file until dropped.
+/// The lock file is the name plus `.lock` (`notes.md` → `notes.md.lock`).
+/// A lock file that cannot be opened holds nothing, and the write goes on.
+pub struct Hold {
+    file: Option<File>,
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        if let Some(file) = self.file.take() {
+            unlock(&file);
+        }
+    }
+}
+
+pub fn hold_beside(path: &Path) -> Hold {
+    let Some(name) = path.file_name() else {
+        return Hold { file: None };
+    };
+    let mut lock_name = name.to_os_string();
+    lock_name.push(".lock");
+    let lock_path = path.with_file_name(lock_name);
+    if let Some(parent) = lock_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = fs::create_dir_all(parent);
+        }
+    }
+    let file = OpenOptions::new().create(true).truncate(false).write(true).open(lock_path).ok();
+    let file = file.filter(lock_waiting);
+    Hold { file }
+}
 
 /// Take an exclusive lock on the whole file without waiting. `Ok(false)` is
 /// another process having it. Dropping the file lets go.

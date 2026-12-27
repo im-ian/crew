@@ -825,6 +825,12 @@ pub enum Request {
     /// Stop before the next file. Closing the settings sheet is not this:
     /// that drops the socket, which stops a search and leaves a mask running.
     SweepCancel,
+    /// Show the file `SweepHit.file` names in Finder. `path` on the hit is
+    /// masked; this number is the real file, known only here.
+    SweepOpen {
+        ticket: u64,
+        file: u64,
+    },
     Shutdown,
 }
 
@@ -1078,19 +1084,40 @@ pub enum Event {
         report_only: u64,
         skipped: u64,
         cancelled: bool,
+        /// Chats whose reply was still being written, so a value there was
+        /// left. Empty when every loaded chat was masked.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        missed: Vec<SweepMissed>,
     },
     Shutdown,
 }
 
 /// One place a registered value was found. `kind` is `mask` (Crew will
-/// rewrite it), `report` (left as it is), or `ai` (not Crew's file).
+/// rewrite it), `report` (left as it is), `server` (the team notes, whose
+/// original is on the server), or `ai` (not Crew's file).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SweepHit {
     pub id: String,
     pub name: String,
+    /// Masked. A value in a folder name is masked here too. Open it with
+    /// `SweepOpen` and `file`, not with this string.
     pub path: String,
     pub count: u64,
     pub kind: String,
+    /// Which file this hit is, for `SweepOpen`. The same file shares one
+    /// number across secrets.
+    #[serde(default)]
+    pub file: u64,
+}
+
+/// A chat a mask could not finish because a reply was still being written.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SweepMissed {
+    /// The chat's id, masked when it holds a value.
+    pub chat: String,
+    /// Masked path. Open it with `file`.
+    pub path: String,
+    pub file: u64,
 }
 
 /// A top-level name in the Crew home that no rule names. Counted, not rewritten.

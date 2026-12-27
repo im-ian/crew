@@ -26,13 +26,15 @@ pub fn write_shared(text: &str) -> anyhow::Result<()> {
 /// can't drop a note a bot added while they were open. Blank notes remove the
 /// file, as the group notes do.
 pub fn write_shared_if_unchanged(base: &str, text: &str) -> anyhow::Result<bool> {
-    if read_shared() != base {
+    let path = paths::shared_memory_path();
+    let _hold = hold(&path);
+    if read_path(&path) != base {
         return Ok(false);
     }
     if text.trim().is_empty() {
-        let _ = fs::remove_file(paths::shared_memory_path());
+        let _ = fs::remove_file(&path);
     } else {
-        write_shared(text)?;
+        write_path_unlocked(&path, text)?;
     }
     Ok(true)
 }
@@ -49,20 +51,19 @@ pub fn read_group(group_id: &str) -> String {
 
 pub fn write_group(group_id: &str, text: &str) -> anyhow::Result<()> {
     let path = paths::group_memory_path(group_id);
-    if text.trim().is_empty() {
-        let _ = fs::remove_file(path);
-        return Ok(());
-    }
-    write_path(&path, text)
+    let _hold = hold(&path);
+    write_group_held(&path, text)
 }
 
 /// Writes `text` only if the notes still read `base`, so the settings dialog
 /// can't drop a note a bot added while it was open.
 pub fn write_group_if_unchanged(group_id: &str, base: &str, text: &str) -> anyhow::Result<bool> {
-    if read_group(group_id) != base {
+    let path = paths::group_memory_path(group_id);
+    let _hold = hold(&path);
+    if read_path(&path) != base {
         return Ok(false);
     }
-    write_group(group_id, text)?;
+    write_group_held(&path, text)?;
     Ok(true)
 }
 
@@ -71,7 +72,9 @@ pub fn append_group(group_id: &str, text: &str) -> anyhow::Result<()> {
 }
 
 pub fn remove_group(group_id: &str) {
-    let _ = fs::remove_file(paths::group_memory_path(group_id));
+    let path = paths::group_memory_path(group_id);
+    let _hold = hold(&path);
+    let _ = fs::remove_file(path);
 }
 
 /// The name and notes of `folder`, the group a bot sits in. Notes are blank
@@ -140,7 +143,24 @@ fn read_path(path: &Path) -> String {
     fs::read_to_string(path).unwrap_or_default()
 }
 
+fn hold(path: &Path) -> crate::sys::lock::Hold {
+    crate::sys::lock::hold_beside(path)
+}
+
+fn write_group_held(path: &Path, text: &str) -> anyhow::Result<()> {
+    if text.trim().is_empty() {
+        let _ = fs::remove_file(path);
+        return Ok(());
+    }
+    write_path_unlocked(path, text)
+}
+
 fn write_path(path: &Path, text: &str) -> anyhow::Result<()> {
+    let _hold = hold(path);
+    write_path_unlocked(path, text)
+}
+
+fn write_path_unlocked(path: &Path, text: &str) -> anyhow::Result<()> {
     ensure_parent(path)?;
     // A bot's turn or `crew memory append` may read it mid-write.
     paths::write_atomic(path, text.as_bytes())?;
@@ -156,6 +176,9 @@ fn append_path(path: &Path, text: &str) -> anyhow::Result<()> {
     if add.is_empty() {
         return Ok(());
     }
+    #[cfg(test)]
+    WRITER_AT.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _hold = hold(path);
     ensure_parent(path)?;
     // Append in place rather than read and rewrite: bots append on their own,
     // sometimes several at once, and a rewrite from a stale or failed read
@@ -190,13 +213,20 @@ pub fn copy(src: &str, dst: &str) -> anyhow::Result<()> {
         return Ok(());
     }
     ensure_parent(&to)?;
+    let _hold = hold(&to);
     fs::copy(&from, &to)?;
     Ok(())
 }
 
 pub fn remove(agent_id: &str) {
-    let _ = fs::remove_file(paths::memory_path(agent_id));
+    let path = paths::memory_path(agent_id);
+    let _hold = hold(&path);
+    let _ = fs::remove_file(path);
 }
+
+/// Set by a test just before a note save takes its file lock.
+#[cfg(test)]
+pub static WRITER_AT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn ensure_parent(path: &Path) -> anyhow::Result<()> {
     if let Some(parent) = path.parent() {

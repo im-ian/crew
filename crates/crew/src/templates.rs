@@ -161,6 +161,7 @@ pub fn save(mut t: Template) -> anyhow::Result<Template> {
         t.lead = None;
     }
     t.builtin = false;
+    let _hold = crate::sys::lock::hold_beside(&path());
     let mut mine = load_mine();
     if t.id.is_empty() {
         t.id = new_id(&mine);
@@ -178,6 +179,7 @@ pub fn remove(id: &str) -> anyhow::Result<()> {
     if is_builtin_id(id) {
         bail!("Crew's templates cannot be removed.");
     }
+    let _hold = crate::sys::lock::hold_beside(&path());
     let mut mine = load_mine();
     mine.retain(|t| t.id != id);
     write_mine(&mine)

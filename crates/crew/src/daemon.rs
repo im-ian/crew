@@ -5396,8 +5396,8 @@ fn roster_vec() -> Vec<AgentConfig> {
 }
 
 /// Names, titles and routine prompts in memory lose the picked values.
-/// The sweep rewrites `agents.json` itself, field by field, so a key this
-/// struct does not know stays. A later save writes these words, not the value.
+/// A later save writes these words, not the value. The id, the command, the
+/// folder and the secret's name stay.
 pub(crate) fn mask_roster_memory(masks: &crate::secrets::Masks) {
     if masks.is_empty() {
         return;
@@ -5408,13 +5408,29 @@ pub(crate) fn mask_roster_memory(masks: &crate::secrets::Masks) {
     }
 }
 
-fn save_state() -> anyhow::Result<()> {
-    let agents = roster_vec();
-    Config {
-        agents: agents.clone(),
+/// Masks the roster in memory and saves it, under the same lock as every
+/// other save. False when nothing is loaded: the daemon is off, and the
+/// sweep masks the file itself, field by field, so a key the struct does
+/// not know stays.
+pub(crate) fn mask_roster_and_save(masks: &crate::secrets::Masks) -> bool {
+    let loaded = configs().lock().map(|map| !map.is_empty()).unwrap_or(false);
+    if !loaded {
+        return false;
     }
-    .save()?;
-    let _ = write_roster(&agents);
+    crate::config::with_agents_saved(|| {
+        mask_roster_memory(masks);
+        save_state_unlocked().is_ok()
+    })
+}
+
+fn save_state() -> anyhow::Result<()> {
+    crate::config::with_agents_saved(|| save_state_unlocked())
+}
+
+fn save_state_unlocked() -> anyhow::Result<()> {
+    let agents = roster_vec();
+    Config { agents: agents.clone() }.save_unlocked()?;
+    let _ = crate::config::write_roster_unlocked(&agents);
     Ok(())
 }
 
@@ -8064,6 +8080,7 @@ fn authorize(caller: &crate::caller::Caller, req: Request) -> Result<Request, St
             | Request::SweepFind
             | Request::SweepMask { .. }
             | Request::SweepCancel
+            | Request::SweepOpen { .. }
     );
     if window_only {
         return Err("only the Crew window does that: the user changes it there".into());
@@ -8174,7 +8191,10 @@ async fn handle_client(
                         continue;
                     }
                 };
-                if matches!(req, Request::SweepFind | Request::SweepMask { .. } | Request::SweepCancel) {
+                if matches!(
+                    req,
+                    Request::SweepFind | Request::SweepMask { .. } | Request::SweepCancel | Request::SweepOpen { .. }
+                ) {
                     // App includes the phone (its peer is this process). The
                     // window's peer is the Crew program, a different pid.
                     if let Err(message) = crate::sweep::allowed(&caller, peer) {
@@ -8185,6 +8205,13 @@ async fn handle_client(
                         Request::SweepCancel => {
                             crate::sweep::cancel();
                             write_event(&mut write, &Event::Ok).await?;
+                        }
+                        Request::SweepOpen { ticket, file } => {
+                            let ev = match crate::sweep::reveal_found(ticket, file) {
+                                Ok(()) => Event::Ok,
+                                Err(message) => Event::Error { message },
+                            };
+                            write_event(&mut write, &ev).await?;
                         }
                         other => {
                             if let Err(message) = crate::sweep::begin(sweep_tx.clone(), other) {
@@ -9244,7 +9271,7 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
         // The walk is long. `handle_client` runs it and writes on that
         // socket. This arm is only so a dispatch of the request cannot
         // broadcast the result.
-        Request::SweepFind | Request::SweepMask { .. } | Request::SweepCancel => {
+        Request::SweepFind | Request::SweepMask { .. } | Request::SweepCancel | Request::SweepOpen { .. } => {
             vec![Event::Error { message: "sweep runs on the window connection".into() }]
         }
     }
@@ -12041,6 +12068,7 @@ mod daemon_tests {
         assert!(authorize(&bot, Request::SweepFind).is_err(), "a bot cannot sweep");
         assert!(authorize(&Caller::Terminal, Request::SweepMask { ticket: 1, ids: vec![] }).is_err());
         assert!(authorize(&Caller::Escaped, Request::SweepCancel).is_err());
+        assert!(authorize(&Caller::Escaped, Request::SweepOpen { ticket: 1, file: 1 }).is_err());
         assert!(authorize(&Caller::App, Request::SweepFind).is_ok());
     }
 

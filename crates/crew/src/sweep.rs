@@ -8,20 +8,26 @@
 //! Closing the settings sheet drops the socket. That is not `SweepCancel`:
 //! a search stops, and a mask runs to the end. The sheet sends `SweepCancel`
 //! only when the user cancels.
+//!
+//! A mask holds the same file lock as the save it rewrites, and only for that
+//! one file. `agents.json` is masked in memory and saved with the other roster
+//! saves. A chat whose reply is still being written is tried again at the end
+//! and, if it still is, named on `SweepDone` instead of being waited on.
+//! Paths on events are masked. `SweepOpen` is how the window shows the file.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use serde_json::Value;
 
 use crate::protocol::{
-    Event, Request, SweepHit, SweepUnknown, SweepUnscanned,
+    Event, Request, SweepHit, SweepMissed, SweepUnknown, SweepUnscanned,
 };
 use crate::secrets::{self, Masks, SweepSnap};
 
@@ -41,6 +47,9 @@ enum Class {
     Mask,
     /// Say where a value is. Do not write.
     Report,
+    /// Say where a value is, and that the original lives on the server.
+    /// Do not write: a later sync would put the value back.
+    Server,
     /// Do not open.
     Skip,
     /// Do not open, and say so even when the folder is absent.
@@ -108,7 +117,7 @@ const HOME: &[(&str, Class)] = &[
     ("plan-usage-grok.json", Class::Skip),
     ("push-skip-watching", Class::Skip),
     ("read.json", Class::Skip),
-    ("remote-jobs.json", Class::Skip),
+    ("remote-jobs.json", Class::Report),
     ("remote-work", Class::Unscanned),
     ("remotes.json", Class::Report),
     ("roster.md", Class::Mask),
@@ -119,7 +128,7 @@ const HOME: &[(&str, Class)] = &[
     ("shared.md", Class::Mask),
     ("site-icons", Class::Skip),
     ("skills", Class::Report),
-    ("team-memory", Class::Mask),
+    ("team-memory", Class::Server),
     ("templates.json", Class::Mask),
     ("tls", Class::Skip),
     ("transcripts", Class::Mask),
@@ -340,8 +349,10 @@ fn sec_one(secret: &secrets::SweepSecret) -> Sec<'_> {
     Sec { id: &secret.id, name: &secret.name, forms }
 }
 
-fn overlap_of(secs: &[Sec<'_>]) -> usize {
-    secs.iter().flat_map(|s| s.forms.iter()).map(|f| f.len()).max().unwrap_or(1).saturating_sub(1)
+fn overlap_of(secs: &[Sec<'_>], replace: &[&[u8]]) -> usize {
+    let from_secs = secs.iter().flat_map(|s| s.forms.iter()).map(|f| f.len());
+    let from_replace = replace.iter().map(|f| f.len());
+    from_secs.chain(from_replace).max().unwrap_or(1).saturating_sub(1)
 }
 
 thread_local! {
@@ -365,55 +376,14 @@ fn note_window(n: usize) {
     });
 }
 
-fn find_from(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
-    let n = needle.len();
-    if n == 0 || hay.len() < from + n {
-        return None;
-    }
-    let last = hay.len() - n;
-    let b0 = needle[0];
-    let mut i = from;
-    while i <= last {
-        if hay[i] == b0 && &hay[i..i + n] == needle {
-            return Some(i);
-        }
-        i += 1;
-    }
-    None
-}
-
-/// Leftmost match, and the longer one when two start together.
-fn next_match(hay: &[u8], from: usize, forms: &[&[u8]]) -> Option<(usize, usize)> {
-    let mut best: Option<(usize, usize)> = None;
-    for f in forms {
-        if let Some(start) = find_from(hay, f, from) {
-            let end = start + f.len();
-            let take = match best {
-                None => true,
-                Some((at, stop)) => start < at || (start == at && end > stop),
-            };
-            if take {
-                best = Some((start, end));
-            }
-        }
-    }
-    best
-}
-
 fn ranges(hay: &[u8], forms: &[&[u8]]) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
-    let mut i = 0;
-    while let Some((start, end)) = next_match(hay, i, forms) {
-        out.push((start, end));
-        i = end;
-    }
-    out
+    secrets::spans(hay, forms)
 }
 
 /// How far this window is finished, and how many times each secret starts
 /// before that. A value that began before the cut and ends in the overlap is
 /// counted once and consumed whole, so the next window does not see its tail.
-fn consume(hay: &[u8], commit: usize, secs: &[Sec<'_>]) -> (Vec<u64>, usize) {
+fn consume(hay: &[u8], commit: usize, secs: &[Sec<'_>], replace: &[&[u8]]) -> (Vec<u64>, usize) {
     let mut counts = vec![0u64; secs.len()];
     let mut all = Vec::new();
     for (si, sec) in secs.iter().enumerate() {
@@ -421,10 +391,13 @@ fn consume(hay: &[u8], commit: usize, secs: &[Sec<'_>]) -> (Vec<u64>, usize) {
             all.push((si, start, end));
         }
     }
+    // A longer secret a picked value sits inside is not counted, but the
+    // window still has to keep its whole span or the tail would be left.
+    let covers: Vec<(usize, usize, usize)> = ranges(hay, replace).into_iter().map(|(start, end)| (0, start, end)).collect();
     let mut consumed = commit.min(hay.len());
     loop {
         let mut grew = false;
-        for (_, start, end) in &all {
+        for (_, start, end) in all.iter().chain(covers.iter()) {
             if *start < consumed && *end > consumed {
                 consumed = *end;
                 grew = true;
@@ -443,28 +416,20 @@ fn consume(hay: &[u8], commit: usize, secs: &[Sec<'_>]) -> (Vec<u64>, usize) {
 }
 
 fn replace_forms(hay: &[u8], forms: &[&[u8]]) -> (Vec<u8>, bool) {
+    let found = secrets::spans(hay, forms);
+    if found.is_empty() {
+        return (hay.to_vec(), false);
+    }
     let mask = secrets::MASK.as_bytes();
     let mut out = Vec::with_capacity(hay.len());
-    let mut i = 0;
-    let mut changed = false;
-    while i < hay.len() {
-        if let Some((start, end)) = next_match(hay, i, forms) {
-            if start > i {
-                // `next_match` searches from `i`, so a hit further along means
-                // nothing at `i`. Copy up to it, then the mask.
-            }
-            if start > i {
-                out.extend_from_slice(&hay[i..start]);
-            }
-            out.extend_from_slice(mask);
-            i = end;
-            changed = true;
-            continue;
-        }
-        out.extend_from_slice(&hay[i..]);
-        break;
+    let mut last = 0;
+    for (start, end) in found {
+        out.extend_from_slice(&hay[last..start]);
+        out.extend_from_slice(mask);
+        last = end;
     }
-    (out, changed)
+    out.extend_from_slice(&hay[last..]);
+    (out, true)
 }
 
 fn all_forms<'a>(secs: &'a [Sec<'a>]) -> Vec<&'a [u8]> {
@@ -493,9 +458,11 @@ enum Flow {
     Cancel,
 }
 
-/// Read `path` in pieces. `write` replaces in a temp and renames only when
-/// the file changed and the walk was not cancelled.
-fn stream_file(path: &Path, secs: &[Sec<'_>], write: bool) -> Flow {
+/// Read `path` in pieces. `write` replaces `replace` in a temp and renames
+/// only when the file changed and the walk was not cancelled. Counts come
+/// from `secs` alone, so a longer secret covered only to hide a tail is not
+/// a second hit.
+fn stream_file(path: &Path, secs: &[Sec<'_>], write: bool, replace: &[&[u8]]) -> Flow {
     if secs.is_empty() && write {
         return Flow::Done { counts: Vec::new(), changed: false };
     }
@@ -510,8 +477,8 @@ fn stream_file(path: &Path, secs: &[Sec<'_>], write: bool) -> Flow {
     if has_nul(&mut file) {
         return Flow::Skip;
     }
-    let overlap = overlap_of(secs);
-    let forms = all_forms(secs);
+    let overlap = overlap_of(secs, replace);
+    let forms = replace;
     let tmp_path = temp_beside(path);
     let mut tmp = if write {
         match create_temp(&tmp_path) {
@@ -542,7 +509,7 @@ fn stream_file(path: &Path, secs: &[Sec<'_>], write: bool) -> Flow {
             continue;
         }
         let commit = if eof { window.len() } else { window.len() - overlap };
-        let (add, consumed) = consume(&window, commit, secs);
+        let (add, consumed) = consume(&window, commit, secs, forms);
         for (i, n) in add.into_iter().enumerate() {
             counts[i] += n;
         }
@@ -575,11 +542,83 @@ fn stream_file(path: &Path, secs: &[Sec<'_>], write: bool) -> Flow {
     }
     drop(out);
     let tmp_path = tmp.0.take().expect("temp");
+    poke_rewrite();
     if fs::rename(&tmp_path, path).is_err() {
         let _ = fs::remove_file(&tmp_path);
         return Flow::Skip;
     }
     Flow::Done { counts, changed: true }
+}
+
+/// One JSON value per line. A line that parses is masked as JSON, so an
+/// escaped value is one value. A line that does not parse is masked as bytes.
+fn mask_jsonl(path: &Path, secs: &[Sec<'_>], replace: &[&[u8]], masks: Option<&Masks>) -> Flow {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(_) => return Flow::Skip,
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Flow::Skip;
+    }
+    let Ok(file) = File::open(path) else { return Flow::Skip };
+    let tmp_path = temp_beside(path);
+    let Some(mut tmp) = create_temp(&tmp_path) else { return Flow::Skip };
+    let mut guard = Tmp(Some(tmp_path.clone()));
+    let mut reader = std::io::BufReader::new(file);
+    let mut line = Vec::new();
+    let mut changed = false;
+    let mut counts = vec![0u64; secs.len()];
+    loop {
+        if cancelled() {
+            return Flow::Cancel;
+        }
+        line.clear();
+        let n = match reader.read_until(b'\n', &mut line) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(_) => return Flow::Skip,
+        };
+        let nl = line.last() == Some(&b'\n');
+        let body = if nl { &line[..n - 1] } else { &line[..n] };
+        for (i, add) in tally(body, secs).into_iter().enumerate() {
+            counts[i] += add;
+        }
+        let next = mask_line(body, replace, masks);
+        let piece = next.as_deref().unwrap_or(body);
+        changed |= next.is_some();
+        if tmp.write_all(piece).is_err() || (nl && tmp.write_all(b"\n").is_err()) {
+            return Flow::Skip;
+        }
+    }
+    if !changed || cancelled() {
+        if cancelled() {
+            return Flow::Cancel;
+        }
+        return Flow::Done { counts, changed: false };
+    }
+    if tmp.flush().is_err() {
+        return Flow::Skip;
+    }
+    drop(tmp);
+    let tmp_path = guard.0.take().expect("temp");
+    poke_rewrite();
+    if fs::rename(&tmp_path, path).is_err() {
+        let _ = fs::remove_file(&tmp_path);
+        return Flow::Skip;
+    }
+    Flow::Done { counts, changed: true }
+}
+
+fn mask_line(body: &[u8], replace: &[&[u8]], masks: Option<&Masks>) -> Option<Vec<u8>> {
+    if let (Some(masks), Ok(text)) = (masks, std::str::from_utf8(body)) {
+        if let Ok(mut value) = serde_json::from_str::<Value>(text) {
+            if masks.redact_json(&mut value) {
+                return serde_json::to_vec(&value).ok();
+            }
+            return None;
+        }
+    }
+    mask_bytes(body, replace)
 }
 
 fn has_nul(file: &mut File) -> bool {
@@ -623,6 +662,125 @@ fn rel_home(home: &Path, path: &Path) -> String {
 
 fn show_path(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
+}
+
+fn display_of(home: &Path, path: &Path) -> String {
+    if path.starts_with(home) {
+        rel_home(home, path)
+    } else {
+        show_path(path)
+    }
+}
+
+/// A path or a folder name with values masked. The real path stays in
+/// [`file_number`], so the window can open it without this string.
+fn mask_label(text: &str, secs: &[Sec<'_>]) -> String {
+    let forms = all_forms(secs);
+    match mask_bytes(text.as_bytes(), &forms) {
+        Some(bytes) => String::from_utf8(bytes).unwrap_or_else(|_| text.to_string()),
+        None => text.to_string(),
+    }
+}
+
+fn done_now(masked: u64, report: u64, skipped: u64, cancelled: bool, missed: Vec<SweepMissed>) -> Event {
+    Event::SweepDone { masked_files: masked, report_only: report, skipped, cancelled, missed }
+}
+
+struct OpenMap {
+    ticket: u64,
+    next: u64,
+    paths: HashMap<PathBuf, u64>,
+    ids: HashMap<u64, PathBuf>,
+}
+
+fn fresh_opens(ticket: u64) -> OpenMap {
+    OpenMap { ticket, next: 1, paths: HashMap::new(), ids: HashMap::new() }
+}
+
+static OPENS: std::sync::LazyLock<Mutex<OpenMap>> = std::sync::LazyLock::new(|| Mutex::new(fresh_opens(0)));
+
+fn open_map() -> MutexGuard<'static, OpenMap> {
+    OPENS.lock().unwrap_or_else(|err| err.into_inner())
+}
+
+fn reset_opens(ticket: u64) {
+    *open_map() = OpenMap { ticket, next: 1, paths: HashMap::new(), ids: HashMap::new() };
+}
+
+fn clear_opens() {
+    reset_opens(0);
+}
+
+/// One number per real path, for this find. The same file shares it.
+fn file_number(path: &Path) -> u64 {
+    let mut map = open_map();
+    if let Some(id) = map.paths.get(path) {
+        return *id;
+    }
+    let id = map.next;
+    map.next = map.next.saturating_add(1);
+    map.paths.insert(path.to_path_buf(), id);
+    map.ids.insert(id, path.to_path_buf());
+    id
+}
+
+/// The real path `file` was given during the find `ticket` names.
+pub(crate) fn found_path(ticket: u64, file: u64) -> Result<PathBuf, String> {
+    let map = open_map();
+    if map.ticket == 0 || map.ticket != ticket {
+        return Err("find them first".into());
+    }
+    map.ids.get(&file).cloned().ok_or_else(|| "find them first".into())
+}
+
+/// Shows `file` in the folder. Tests use [`found_path`] and do not call this.
+pub(crate) fn reveal_found(ticket: u64, file: u64) -> Result<(), String> {
+    let path = found_path(ticket, file)?;
+    show_in_folder(&path)
+}
+
+fn show_in_folder(path: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let shown = path.display().to_string();
+        let arg = if shown.contains(' ') {
+            format!("/select,\"{shown}\"")
+        } else {
+            format!("/select,{shown}")
+        };
+        std::process::Command::new("explorer").arg(arg).status().map_err(|err| err.to_string())?;
+        return Ok(());
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new("open").arg("-R").arg(path).status().map_err(|err| err.to_string())?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+static REWRITE_HOOK: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+#[cfg(test)]
+static BEFORE_RETRY: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+
+fn poke_rewrite() {
+    #[cfg(test)]
+    if let Some(hook) = REWRITE_HOOK.lock().unwrap_or_else(|err| err.into_inner()).take() {
+        hook();
+    }
+}
+
+fn poke_retry() {
+    #[cfg(test)]
+    if let Some(hook) = BEFORE_RETRY.lock().unwrap_or_else(|err| err.into_inner()).take() {
+        hook();
+    }
+}
+
+#[cfg(test)]
+fn clear_hooks() {
+    *REWRITE_HOOK.lock().unwrap_or_else(|err| err.into_inner()) = None;
+    *BEFORE_RETRY.lock().unwrap_or_else(|err| err.into_inner()) = None;
 }
 
 #[cfg(test)]
@@ -676,11 +834,17 @@ fn dedup_ids(ids: &[String]) -> Vec<String> {
 }
 
 fn search(out: &mut dyn Out, roots: &AiRoots) {
-    CANCEL.store(false, Ordering::SeqCst);
+    // `begin` already cleared a cancel. Clearing again here dropped one that
+    // arrived after the request was accepted and before the walk.
     MASK_FILES.with(|c| c.set(0));
     WINDOW_MAX.with(|c| c.set(0));
     *last() = None;
+    if cancelled() {
+        out.event(done_now(0, 0, 0, true, Vec::new()));
+        return;
+    }
     let snap = secrets::take_sweep_snap();
+    reset_opens(snap.ticket);
     let ticket = snap.ticket;
     let mut stats = Stats::default();
     let mut hits = Hits { batch: Vec::new() };
@@ -699,6 +863,8 @@ fn search(out: &mut dyn Out, roots: &AiRoots) {
             folder: String::new(),
             since: 0,
             ai_unchecked: Vec::new(),
+            replace: &[],
+            masks: None,
         };
         walk.record_unscanned();
         walk.top_level();
@@ -710,12 +876,8 @@ fn search(out: &mut dyn Out, roots: &AiRoots) {
         Outcome::from_walk(&walk)
     };
     if outcome.cancelled {
-        out.event(Event::SweepDone {
-            masked_files: 0,
-            report_only: outcome.report,
-            skipped: outcome.skipped,
-            cancelled: true,
-        });
+        clear_opens();
+        out.event(done_now(0, outcome.report, outcome.skipped, true, Vec::new()));
         return;
     }
     *last() = Some(snap);
@@ -729,7 +891,7 @@ fn search(out: &mut dyn Out, roots: &AiRoots) {
 }
 
 fn redact_saved(out: &mut dyn Out, ticket: u64, ids: &[String]) {
-    CANCEL.store(false, Ordering::SeqCst);
+    // Same as `search`: a cancel that arrived as this started must stay.
     MASK_FILES.with(|c| c.set(0));
     let snap = match last().take() {
         Some(snap) => snap,
@@ -751,13 +913,23 @@ fn redact_saved(out: &mut dyn Out, ticket: u64, ids: &[String]) {
             return;
         }
     };
+    if cancelled() {
+        *last() = Some(snap);
+        out.event(done_now(0, 0, 0, true, Vec::new()));
+        return;
+    }
     // Drop the walk before this flag, so the result goes out while a mask is
     // still marked as running. A socket that closes on that result must not
     // be taken for the sheet closing mid-search.
     let _masking = MaskFlag;
     MASKING.store(true, Ordering::SeqCst);
     let mut stats = Stats::default();
-    let skip = memory_first(&masks, &mut stats);
+    let (mut skip, busy) = memory_first(&masks, &mut stats);
+    for key in &busy {
+        skip.insert(crate::paths::transcript_path(key));
+    }
+    let needles = masks.needles();
+    let replace: Vec<&[u8]> = needles.iter().map(|s| s.as_bytes()).collect();
     let mut hits = Hits { batch: Vec::new() };
     let outcome = {
         let secs = secs_picked(&snap, &ids);
@@ -773,6 +945,8 @@ fn redact_saved(out: &mut dyn Out, ticket: u64, ids: &[String]) {
             folder: String::new(),
             since: 0,
             ai_unchecked: Vec::new(),
+            replace: &replace,
+            masks: Some(&masks),
         };
         if !walk.stats.cancelled {
             walk.top_level();
@@ -781,12 +955,26 @@ fn redact_saved(out: &mut dyn Out, ticket: u64, ids: &[String]) {
         walk.flush_hits();
         Outcome::from_walk(&walk)
     };
-    out.event(Event::SweepDone {
-        masked_files: outcome.masked,
-        report_only: outcome.report,
-        skipped: outcome.skipped,
-        cancelled: outcome.cancelled,
-    });
+    let missed = if outcome.cancelled {
+        Vec::new()
+    } else {
+        poke_retry();
+        let still = crate::transcript::scrub_busy(&masks);
+        let home = crate::paths::home_dir();
+        let secs = secs_picked(&snap, &ids);
+        still
+            .into_iter()
+            .map(|key| {
+                let path = crate::paths::transcript_path(&key);
+                SweepMissed {
+                    chat: mask_label(&key, &secs),
+                    path: mask_label(&display_of(&home, &path), &secs),
+                    file: file_number(&path),
+                }
+            })
+            .collect()
+    };
+    out.event(done_now(outcome.masked, outcome.report, outcome.skipped, outcome.cancelled, missed));
     if outcome.cancelled {
         *last() = Some(snap);
     }
@@ -813,7 +1001,7 @@ impl Outcome {
                 .stats
                 .unknown
                 .iter()
-                .map(|(name, files)| SweepUnknown { name: name.clone(), files: *files })
+                .map(|(name, files)| SweepUnknown { name: mask_label(name, walk.secs), files: *files })
                 .collect(),
             unscanned: walk.stats.unscanned.clone(),
             ai_unchecked: walk.ai_unchecked.clone(),
@@ -836,19 +1024,22 @@ fn watched_roots() -> Vec<PathBuf> {
     ]
 }
 
-fn memory_first(masks: &Masks, stats: &mut Stats) -> HashSet<PathBuf> {
+fn memory_first(masks: &Masks, stats: &mut Stats) -> (HashSet<PathBuf>, Vec<String>) {
+    if cancelled() {
+        stats.cancelled = true;
+        return (HashSet::new(), Vec::new());
+    }
     let roots = watched_roots();
     let before = snap_many(&roots);
-    while !crate::transcript::scrub(masks) {
-        if cancelled() {
-            stats.cancelled = true;
-            break;
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-    if !stats.cancelled {
+    // Once. A reply still being written is left, and tried again after the
+    // other files. Waiting here used to spin until that reply ended.
+    let busy = crate::transcript::scrub_busy(masks);
+    let saved_roster = if cancelled() {
+        stats.cancelled = true;
+        false
+    } else {
         crate::archive_index::scrub(masks);
-        crate::daemon::mask_roster_memory(masks);
+        let saved = crate::daemon::mask_roster_and_save(masks);
         crate::daemon::mask_wait_files(masks);
         crate::held::mask_texts(masks);
         if crate::feedback::mask_texts(masks).is_err() {
@@ -858,14 +1049,20 @@ fn memory_first(masks: &Masks, stats: &mut Stats) -> HashSet<PathBuf> {
         if skipped {
             stats.skipped += 1;
         }
-    }
+        saved
+    };
     if cancelled() {
         stats.cancelled = true;
     }
     let after = snap_many(&roots);
-    let changed = diff_snaps(&before, &after);
+    let mut changed = diff_snaps(&before, &after);
     stats.masked_files += changed.len() as u64;
-    changed
+    if saved_roster {
+        let home = crate::paths::home_dir();
+        changed.insert(home.join("agents.json"));
+        changed.insert(home.join("roster.md"));
+    }
+    (changed, busy)
 }
 
 fn snap_many(roots: &[PathBuf]) -> BTreeMap<PathBuf, (u64, SystemTime)> {
@@ -918,7 +1115,7 @@ fn list_dir(path: &Path) -> Option<Vec<PathBuf>> {
     Some(names)
 }
 
-fn with_top<T>(top: &str, f: impl FnOnce() -> T) -> T {
+fn with_file<T>(top: &str, path: &Path, f: impl FnOnce() -> T) -> T {
     match top {
         "groups.json" => {
             let _hold = crate::groups::hold_file();
@@ -934,6 +1131,13 @@ fn with_top<T>(top: &str, f: impl FnOnce() -> T) -> T {
             crate::transcript::between_saves(|| slot = Some(f()));
             slot.expect("between saves")
         }
+        // The roster save writes both, and locks them together.
+        "agents.json" | "roster.md" => crate::config::with_agents_saved(f),
+        // The same lock the save of that file takes. One file, not the walk.
+        "memory" | "shared.md" | "group-memory" | "templates.json" | "archived-groups.json" => {
+            let _hold = crate::sys::lock::hold_beside(path);
+            f()
+        }
         _ => f(),
     }
 }
@@ -942,6 +1146,7 @@ fn with_top<T>(top: &str, f: impl FnOnce() -> T) -> T {
 enum Tree {
     Mask,
     Report,
+    Server,
     Unknown,
 }
 
@@ -957,6 +1162,10 @@ struct Walk<'a> {
     folder: String,
     since: u64,
     ai_unchecked: Vec<String>,
+    /// Forms to write, including a longer secret a picked value sits inside.
+    /// Empty while finding: a find does not write.
+    replace: &'a [&'a [u8]],
+    masks: Option<&'a Masks>,
 }
 
 impl Walk<'_> {
@@ -983,6 +1192,7 @@ impl Walk<'_> {
             match class_of(&name) {
                 Some(Class::Skip | Class::Unscanned) => {}
                 Some(Class::Report) => self.walk_tree(&path, &name, Tree::Report),
+                Some(Class::Server) => self.walk_tree(&path, &name, Tree::Server),
                 Some(Class::Mask) => {
                     if !self.finding && handed(&name) {
                         continue;
@@ -1033,7 +1243,8 @@ impl Walk<'_> {
             return;
         }
         let rel = rel_home(&self.home, path);
-        let reportish = matches!(tree, Tree::Report | Tree::Unknown) || (top == "uploads" && !name.ends_with("-pasted.txt"));
+        let reportish = matches!(tree, Tree::Report | Tree::Server | Tree::Unknown)
+            || (top == "uploads" && !name.ends_with("-pasted.txt"));
         if !self.finding && reportish {
             self.stats.report_files += 1;
             self.note_seen();
@@ -1053,7 +1264,13 @@ impl Walk<'_> {
             return;
         }
         self.note_seen();
-        let kind = if reportish { "report" } else { "mask" };
+        let kind = if tree == Tree::Server {
+            "server"
+        } else if reportish {
+            "report"
+        } else {
+            "mask"
+        };
         if is_field_file(&rel) && !reportish {
             self.do_json(path, &rel, top);
         } else {
@@ -1064,16 +1281,26 @@ impl Walk<'_> {
     fn do_text(&mut self, path: &Path, rel: &str, top: &str, kind: &str) {
         let write = !self.finding;
         let flow = if write {
-            let path = path.to_path_buf();
+            let owned = path.to_path_buf();
             let top = top.to_string();
+            let lock_path = owned.clone();
             let secs = self.secs;
+            let replace = self.replace;
+            let masks = self.masks;
             let mut slot = Flow::Skip;
-            with_top(&top, || slot = stream_file(&path, secs, true));
+            with_file(&top, &lock_path, || {
+                let jsonl = owned.extension().and_then(|ext| ext.to_str()) == Some("jsonl");
+                slot = if jsonl {
+                    mask_jsonl(&owned, secs, replace, masks)
+                } else {
+                    stream_file(&owned, secs, true, replace)
+                };
+            });
             slot
         } else {
-            stream_file(path, self.secs, false)
+            stream_file(path, self.secs, false, &[])
         };
-        self.take_flow(flow, rel, kind);
+        self.take_flow(flow, path, rel, kind);
     }
 
     fn do_json(&mut self, path: &Path, rel: &str, top: &str) {
@@ -1081,20 +1308,21 @@ impl Walk<'_> {
             self.json_body(path, rel, top);
             return;
         }
-        let path = path.to_path_buf();
+        let owned = path.to_path_buf();
         let rel = rel.to_string();
         let top = top.to_string();
+        let lock_path = owned.clone();
         // `top` is only the lock key. Passing it into the closure too would
         // borrow it twice.
-        with_top(&top, || self.json_body(&path, &rel, ""));
+        with_file(&top, &lock_path, || self.json_body(&owned, &rel, ""));
     }
 
     fn json_body(&mut self, path: &Path, rel: &str, _top: &str) {
         let len = fs::symlink_metadata(path).map(|meta| meta.len()).unwrap_or(0);
         if len > JSON_MAX {
             if self.finding {
-                let flow = stream_file(path, self.secs, false);
-                self.take_flow(flow, rel, "report");
+                let flow = stream_file(path, self.secs, false, &[]);
+                self.take_flow(flow, path, rel, "report");
             } else {
                 self.stats.skipped += 1;
                 self.stats.done += 1;
@@ -1124,7 +1352,7 @@ impl Walk<'_> {
                 self.stats.skipped += 1;
                 if self.finding {
                     let counts = tally(&raw, self.secs);
-                    self.emit(rel, &counts, "report");
+                    self.emit(path, rel, &counts, "report");
                 }
                 self.stats.done += 1;
                 return;
@@ -1138,18 +1366,20 @@ impl Walk<'_> {
             None,
             keys,
             self.secs,
+            self.replace,
             !self.finding,
             0,
             &mut mask_counts,
             &mut report_counts,
         );
         if self.finding {
-            self.emit(rel, &mask_counts, "mask");
-            self.emit(rel, &report_counts, "report");
+            self.emit(path, rel, &mask_counts, "mask");
+            self.emit(path, rel, &report_counts, "report");
         } else if changed {
             match serde_json::to_vec_pretty(&value) {
                 Ok(mut bytes) => {
                     bytes.push(b'\n');
+                    poke_rewrite();
                     if crate::paths::write_atomic(path, &bytes).is_ok() {
                         self.stats.masked_files += 1;
                     } else {
@@ -1162,7 +1392,7 @@ impl Walk<'_> {
         self.stats.done += 1;
     }
 
-    fn take_flow(&mut self, flow: Flow, rel: &str, kind: &str) {
+    fn take_flow(&mut self, flow: Flow, path: &Path, rel: &str, kind: &str) {
         match flow {
             Flow::Cancel => self.stats.cancelled = true,
             Flow::Skip => {
@@ -1171,7 +1401,7 @@ impl Walk<'_> {
             }
             Flow::Done { counts, changed } => {
                 if self.finding {
-                    self.emit(rel, &counts, kind);
+                    self.emit(path, rel, &counts, kind);
                 }
                 if changed {
                     self.stats.masked_files += 1;
@@ -1232,7 +1462,7 @@ impl Walk<'_> {
     fn one_ai_many(&mut self, cli: &str, roots: &[PathBuf], keep: fn(&str) -> bool) {
         self.flush_hits();
         self.enter_folder(cli);
-        let root_show = roots.iter().map(|p| show_path(p)).collect::<Vec<_>>().join(", ");
+        let root_show = roots.iter().map(|p| mask_label(&show_path(p), self.secs)).collect::<Vec<_>>().join(", ");
         let before = self.stats.skipped;
         let mut scanned = 0u64;
         let mut hits = 0u64;
@@ -1297,7 +1527,7 @@ impl Walk<'_> {
             return;
         }
         self.note_seen();
-        match stream_file(path, self.secs, false) {
+        match stream_file(path, self.secs, false, &[]) {
             Flow::Cancel => self.stats.cancelled = true,
             Flow::Skip => {
                 self.stats.skipped += 1;
@@ -1307,16 +1537,18 @@ impl Walk<'_> {
                 *scanned += 1;
                 *hits += counts.iter().sum::<u64>();
                 let shown = show_path(path);
-                self.emit(&shown, &counts, "ai");
+                self.emit(path, &shown, &counts, "ai");
                 self.stats.done += 1;
             }
         }
     }
 
-    fn emit(&mut self, path: &str, counts: &[u64], kind: &str) {
+    fn emit(&mut self, real: &Path, shown: &str, counts: &[u64], kind: &str) {
         if !self.finding {
             return;
         }
+        let path = mask_label(shown, self.secs);
+        let file = file_number(real);
         for (i, n) in counts.iter().copied().enumerate() {
             if n == 0 {
                 continue;
@@ -1324,9 +1556,10 @@ impl Walk<'_> {
             let hit = SweepHit {
                 id: self.secs[i].id.to_string(),
                 name: self.secs[i].name.to_string(),
-                path: path.to_string(),
+                path: path.clone(),
                 count: n,
                 kind: kind.to_string(),
+                file,
             };
             self.push_hit(hit);
         }
@@ -1372,7 +1605,7 @@ impl Walk<'_> {
             files_seen: self.stats.seen,
             files_done: self.stats.done,
             skipped: self.stats.skipped,
-            folder: self.folder.clone(),
+            folder: mask_label(&self.folder, self.secs),
         });
     }
 
@@ -1462,6 +1695,7 @@ fn fold_json(
     key: Option<&str>,
     keys: &[&str],
     secs: &[Sec<'_>],
+    replace: &[&[u8]],
     write: bool,
     depth: u32,
     mask_counts: &mut [u64],
@@ -1484,8 +1718,7 @@ fn fold_json(
             if !(write && maskable) {
                 return false;
             }
-            let forms = all_forms(secs);
-            let Some(next) = mask_bytes(text.as_bytes(), &forms) else { return false };
+            let Some(next) = mask_bytes(text.as_bytes(), replace) else { return false };
             let Ok(s) = String::from_utf8(next) else { return false };
             *text = s;
             true
@@ -1493,7 +1726,7 @@ fn fold_json(
         Value::Array(items) => {
             let mut changed = false;
             for item in items {
-                changed = fold_json(item, key, keys, secs, write, depth + 1, mask_counts, report_counts) | changed;
+                changed = fold_json(item, key, keys, secs, replace, write, depth + 1, mask_counts, report_counts) | changed;
             }
             changed
         }
@@ -1502,7 +1735,7 @@ fn fold_json(
             let names: Vec<String> = map.keys().cloned().collect();
             for name in names {
                 if let Some(child) = map.get_mut(&name) {
-                    changed = fold_json(child, Some(&name), keys, secs, write, depth + 1, mask_counts, report_counts) | changed;
+                    changed = fold_json(child, Some(&name), keys, secs, replace, write, depth + 1, mask_counts, report_counts) | changed;
                 }
             }
             changed
@@ -1610,6 +1843,8 @@ mod tests {
         CHUNK_LEN.with(|c| c.set(0));
         WINDOW_MAX.with(|c| c.set(0));
         *last() = None;
+        clear_opens();
+        clear_hooks();
     }
 
     fn arm(n: u32) {
@@ -2179,6 +2414,268 @@ mod tests {
     }
 
     #[test]
+    fn a_cancel_that_arrives_as_it_starts_is_kept() {
+        with_home("sweep-early-cancel", || {
+            let _flags = Flags::new();
+            keep("ALPHAKEY", VALUE);
+            let home = crate::paths::home_dir();
+            put(&home, "memory/a.md", VALUE);
+            CANCEL.store(true, Ordering::SeqCst);
+            let events = find_home();
+            assert!(events.iter().any(|ev| matches!(ev, Event::SweepDone { cancelled: true, .. })));
+            assert!(events.iter().all(|ev| !matches!(ev, Event::SweepFound { .. })));
+            assert!(last().is_none());
+            assert_eq!(read(&home, "memory/a.md"), VALUE);
+
+            CANCEL.store(false, Ordering::SeqCst);
+            let events = find_home();
+            let ticket = ticket_of(&events);
+            CANCEL.store(true, Ordering::SeqCst);
+            let events = mask(ticket, &["all/ALPHAKEY"]);
+            assert!(events.iter().any(|ev| matches!(ev, Event::SweepDone { cancelled: true, missed, .. } if missed.is_empty())));
+            assert!(last().is_some());
+            assert_eq!(read(&home, "memory/a.md"), VALUE);
+        });
+    }
+
+    #[test]
+    fn a_save_during_the_rewrite_is_not_lost() {
+        with_home("sweep-lock", || {
+            let _flags = Flags::new();
+            crate::memory::WRITER_AT.store(false, Ordering::SeqCst);
+            keep("ALPHAKEY", VALUE);
+            let home = crate::paths::home_dir();
+            put(&home, "shared.md", &format!("{VALUE}\n"));
+            let events = find_home();
+            let ticket = ticket_of(&events);
+            let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let flag = std::sync::Arc::clone(&done);
+            *REWRITE_HOOK.lock().unwrap_or_else(|err| err.into_inner()) = Some(Box::new(move || {
+                let flag = std::sync::Arc::clone(&flag);
+                let in_thread = std::sync::Arc::clone(&flag);
+                std::thread::spawn(move || {
+                    let _ = crate::memory::append_shared("FRESHLINE");
+                    in_thread.store(true, Ordering::SeqCst);
+                });
+                let start = std::time::Instant::now();
+                while !crate::memory::WRITER_AT.load(Ordering::SeqCst) {
+                    if start.elapsed() > std::time::Duration::from_secs(2) {
+                        panic!("the save never reached its lock");
+                    }
+                    std::thread::yield_now();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(40));
+                assert!(!flag.load(Ordering::SeqCst), "a save finished while the file was still locked");
+            }));
+            let events = mask(ticket, &["all/ALPHAKEY"]);
+            assert!(err_of(&events).is_empty(), "{}", err_of(&events));
+            let start = std::time::Instant::now();
+            while !done.load(Ordering::SeqCst) {
+                if start.elapsed() > std::time::Duration::from_secs(2) {
+                    panic!("the save did not finish after the lock");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let body = read(&home, "shared.md");
+            assert!(!body.contains(VALUE), "{body}");
+            assert!(body.contains(secrets::MASK), "{body}");
+            assert!(body.contains("FRESHLINE"), "{body}");
+        });
+    }
+
+    struct Planted(&'static str);
+    impl Drop for Planted {
+        fn drop(&mut self) {
+            crate::transcript::flush();
+            crate::transcript::test_drop_chat(self.0);
+        }
+    }
+
+    #[test]
+    fn a_reply_still_being_written_is_left_and_tried_once_more() {
+        with_home("sweep-busy", || {
+            let _flags = Flags::new();
+            let _planted = Planted("writing-bot");
+            keep("ALPHAKEY", VALUE);
+            let home = crate::paths::home_dir();
+            put(&home, "shared.md", VALUE);
+            crate::transcript::test_plant_writing("writing-bot", &format!("done {VALUE}"), &format!("wait {VALUE}"));
+            let events = find_home();
+            let events = mask(ticket_of(&events), &["all/ALPHAKEY"]);
+            assert!(err_of(&events).is_empty(), "{}", err_of(&events));
+            let missed = events
+                .iter()
+                .find_map(|ev| match ev {
+                    Event::SweepDone { missed, .. } => Some(missed.clone()),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(missed.len(), 1);
+            assert_eq!(missed[0].chat, "writing-bot");
+            assert!(!missed[0].path.contains(VALUE));
+            let settled = crate::transcript::test_chat_text("writing-bot", 0).unwrap();
+            let pending = crate::transcript::test_chat_text("writing-bot", 1).unwrap();
+            assert!(!settled.contains(VALUE), "{settled}");
+            assert!(settled.contains(secrets::MASK), "{settled}");
+            assert!(pending.contains(VALUE), "{pending}");
+            assert!(!read(&home, "shared.md").contains(VALUE));
+        });
+        with_home("sweep-busy-retry", || {
+            let _flags = Flags::new();
+            let _planted = Planted("writing-bot");
+            keep("ALPHAKEY", VALUE);
+            let home = crate::paths::home_dir();
+            put(&home, "shared.md", VALUE);
+            crate::transcript::test_plant_writing("writing-bot", &format!("done {VALUE}"), &format!("wait {VALUE}"));
+            let events = find_home();
+            *BEFORE_RETRY.lock().unwrap_or_else(|err| err.into_inner()) = Some(Box::new(|| {
+                crate::transcript::test_finish_writing("writing-bot");
+            }));
+            let events = mask(ticket_of(&events), &["all/ALPHAKEY"]);
+            let missed = events
+                .iter()
+                .find_map(|ev| match ev {
+                    Event::SweepDone { missed, cancelled, .. } => Some((missed.clone(), *cancelled)),
+                    _ => None,
+                })
+                .unwrap();
+            assert!(!missed.1);
+            assert!(missed.0.is_empty(), "{:?}", missed.0);
+            let pending = crate::transcript::test_chat_text("writing-bot", 1).unwrap();
+            assert!(!pending.contains(VALUE), "{pending}");
+            assert!(pending.contains(secrets::MASK), "{pending}");
+        });
+    }
+
+    #[test]
+    fn a_picked_value_inside_a_longer_one_masks_the_whole_longer_one() {
+        with_home("sweep-cover", || {
+            let _flags = Flags::new();
+            let long = format!("ZZZZ{VALUE}YYYY");
+            keep("ALPHAKEY", VALUE);
+            keep("BETAKEY", OTHER);
+            keep("LONGKEY", &long);
+            let home = crate::paths::home_dir();
+            put(&home, "memory/overlap.txt", &format!("{long}\n{OTHER}\n"));
+            put(&home, "memory/short.txt", VALUE);
+            put(&home, "groups.json", &format!(r#"[{{"id":"g","name":"{long}"}}]"#));
+            let events = find_home();
+            let events = mask(ticket_of(&events), &["all/ALPHAKEY"]);
+            assert!(err_of(&events).is_empty(), "{}", err_of(&events));
+            let body = read(&home, "memory/overlap.txt");
+            assert!(!body.contains(&long), "{body}");
+            assert!(!body.contains("YYYY"), "{body}");
+            assert!(!body.contains("ZZZZ"), "{body}");
+            assert!(!body.contains(VALUE), "{body}");
+            assert!(body.contains(OTHER), "{body}");
+            assert!(body.contains(secrets::MASK), "{body}");
+            assert_eq!(read(&home, "memory/short.txt"), secrets::MASK);
+            let groups: serde_json::Value = serde_json::from_str(&read(&home, "groups.json")).unwrap();
+            assert_eq!(groups[0]["name"], secrets::MASK);
+            assert_eq!(groups[0]["id"], "g");
+            assert!(!read(&home, "groups.json").contains("YYYY"));
+        });
+    }
+
+    #[test]
+    fn remote_jobs_are_named_and_team_notes_say_the_server() {
+        with_home("sweep-server", || {
+            let _flags = Flags::new();
+            keep("ALPHAKEY", VALUE);
+            let home = crate::paths::home_dir();
+            put(&home, "remote-jobs.json", &format!(r#"{{"job":"{VALUE}"}}"#));
+            put(&home, "team-memory/alias.md", &format!("note {VALUE}\n"));
+            let events = find_home();
+            assert!(count_of(&events, "remote-jobs.json", "report") >= 1);
+            assert_eq!(count_of(&events, "remote-jobs.json", "server"), 0);
+            assert!(count_of(&events, "team-memory/alias.md", "server") >= 1);
+            assert_eq!(count_of(&events, "team-memory/alias.md", "mask"), 0);
+            assert_clean(&events, VALUE);
+            let _ = mask(ticket_of(&events), &["all/ALPHAKEY"]);
+            assert!(read(&home, "remote-jobs.json").contains(VALUE));
+            assert!(read(&home, "team-memory/alias.md").contains(VALUE));
+        });
+    }
+
+    #[test]
+    fn a_value_in_a_path_is_masked_and_the_number_is_the_real_file() {
+        with_home("sweep-path", || {
+            let _flags = Flags::new();
+            keep("ALPHAKEY", VALUE);
+            let home = crate::paths::home_dir();
+            let rel = format!("memory/{VALUE}/note.md");
+            put(&home, &rel, &format!("see {VALUE}"));
+            put(&home, &format!("{VALUE}.txt"), "odd");
+            let events = find_home();
+            assert_clean(&events, VALUE);
+            let ticket = ticket_of(&events);
+            let hit = hits(&events).into_iter().find(|hit| hit.path.ends_with("note.md")).expect("hit");
+            assert!(hit.file >= 1);
+            assert!(!hit.path.contains(VALUE));
+            assert_eq!(found_path(ticket, hit.file).unwrap(), home.join(&rel));
+            assert!(found_path(ticket.wrapping_add(1), hit.file).is_err());
+            let unknown = events
+                .iter()
+                .find_map(|ev| match ev {
+                    Event::SweepFound { unknown, .. } => Some(unknown.clone()),
+                    _ => None,
+                })
+                .unwrap();
+            assert!(unknown.iter().all(|row| !row.name.contains(VALUE)));
+            assert!(unknown.iter().any(|row| row.files == 1 && row.name.contains(secrets::MASK)));
+        });
+    }
+
+    #[test]
+    fn a_jsonl_line_is_masked_as_json_and_a_broken_line_as_bytes() {
+        with_home("sweep-jsonl", || {
+            let _flags = Flags::new();
+            keep("ALPHAKEY", VALUE);
+            let home = crate::paths::home_dir();
+            let line = format!(r#"{{ "text" : "hello {VALUE}" }}"#);
+            put(&home, "transcripts/bot.jsonl", &format!("{line}\nnot json {VALUE}\n"));
+            let events = find_home();
+            assert!(count_of(&events, "transcripts/bot.jsonl", "mask") >= 1);
+            let _ = mask(ticket_of(&events), &["all/ALPHAKEY"]);
+            let body = read(&home, "transcripts/bot.jsonl");
+            assert!(!body.contains(VALUE), "{body}");
+            assert!(body.contains("\"text\":\"hello "), "{body}");
+            assert!(!body.contains(" : "), "{body}");
+            assert!(body.contains(&format!("not json {}", secrets::MASK)), "{body}");
+        });
+    }
+
+    #[test]
+    fn a_repeated_value_in_twelve_megabytes_stays_quick() {
+        with_home("sweep-12mb", || {
+            let _flags = Flags::new();
+            let token = VALUE.as_bytes();
+            let mut body = Vec::with_capacity(12 << 20);
+            while body.len() < 12 << 20 {
+                body.extend_from_slice(token);
+                body.extend_from_slice(b" pad ");
+            }
+            let start = std::time::Instant::now();
+            let out = mask_bytes(&body, &[token]).expect("masked");
+            let masked_in = start.elapsed();
+            assert!(masked_in.as_millis() < 2000, "mask_bytes {masked_in:?}");
+            assert!(!out.windows(token.len()).any(|w| w == token));
+            let home = crate::paths::home_dir();
+            fs::create_dir_all(home.join("memory")).unwrap();
+            fs::write(home.join("memory/big.txt"), &body).unwrap();
+            let sec = [Sec { id: "all/ALPHAKEY", name: "ALPHAKEY", forms: vec![token] }];
+            let start = std::time::Instant::now();
+            let flow = stream_file(&home.join("memory/big.txt"), &sec, true, &[token]);
+            let streamed = start.elapsed();
+            assert!(matches!(flow, Flow::Done { changed: true, .. }), "stream did not mask");
+            assert!(streamed.as_millis() < 2000, "stream_file {streamed:?}");
+            let written = fs::read(home.join("memory/big.txt")).unwrap();
+            assert!(!written.windows(token.len()).any(|w| w == token));
+            eprintln!("sweep 12MB mask_bytes {masked_in:?} stream_file {streamed:?}");
+        });
+    }
+
+    #[test]
     fn the_log_is_rewritten_in_place() {
         with_home("sweep-log", || {
             let _flags = Flags::new();
@@ -2208,6 +2705,8 @@ mod tests {
         assert!(unknown.is_empty(), "{unknown:?}");
         assert_eq!(class_of("crew.log.1"), Some(Class::Mask));
         assert_eq!(class_of("crew.log.lock"), Some(Class::Skip));
+        assert_eq!(class_of("remote-jobs.json"), Some(Class::Report));
+        assert_eq!(class_of("team-memory"), Some(Class::Server));
         for name in NOT_SCANNED {
             assert_eq!(class_of(name), Some(Class::Unscanned));
         }
