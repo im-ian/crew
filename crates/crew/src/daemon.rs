@@ -5435,6 +5435,13 @@ pub(crate) fn test_take_agent(id: &str) -> Option<crate::config::AgentConfig> {
     configs().lock().expect("configs").remove(id)
 }
 
+/// The roster is one for the process. A bot a finished test left would be
+/// saved over this test's `agents.json`.
+#[cfg(test)]
+pub(crate) fn test_clear_agents() {
+    configs().lock().expect("configs").clear();
+}
+
 fn save_state() -> anyhow::Result<()> {
     crate::config::with_agents_saved(|| save_state_unlocked())
 }

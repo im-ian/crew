@@ -904,6 +904,7 @@ fn clear_hooks() {
     *REWRITE_HOOK.lock().unwrap_or_else(|err| err.into_inner()) = None;
     *BEFORE_RETRY.lock().unwrap_or_else(|err| err.into_inner()) = None;
     *MEM_HOOK.lock().unwrap_or_else(|err| err.into_inner()) = None;
+    crate::transcript::clear_mask_save_hook();
 }
 
 #[cfg(test)]
@@ -2458,6 +2459,11 @@ mod tests {
         clear_opens();
         clear_hooks();
         INSTALLED.with(|cell| *cell.borrow_mut() = Some(std::collections::HashSet::new()));
+        // Chats and the roster are one for the process. A finished test's
+        // chat has line positions for another home, and a bot it left would
+        // be saved over this home's `agents.json`.
+        crate::transcript::forget_all_for_test();
+        crate::daemon::test_clear_agents();
     }
 
     fn arm(n: u32) {
@@ -4055,6 +4061,192 @@ mod tests {
             assert_eq!(mem, back);
             assert_eq!(nuls, 0);
             assert_eq!(later, vec!["LATER ONE".to_string()]);
+        });
+    }
+
+    fn row_texts(key: &str) -> Vec<String> {
+        crate::transcript::messages(key).into_iter().map(|row| row.text).collect()
+    }
+
+    fn missed_chats(events: &[Event]) -> Vec<String> {
+        events
+            .iter()
+            .find_map(|ev| match ev {
+                Event::SweepDone { missed, .. } => Some(missed.iter().map(|row| row.chat.clone()).collect()),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    /// Read straight from the file the mask just wrote, before another save.
+    fn file_text(key: &str) -> String {
+        fs::read_to_string(crate::paths::transcript_path(key)).unwrap_or_default()
+    }
+
+    #[test]
+    fn an_unpicked_secret_and_a_secret_field_are_not_in_the_file() {
+        with_home("sweep-unpicked", || {
+            let _flags = Flags::new();
+            let _planted = Planted("pp");
+            keep("ALPHAKEY", VALUE);
+            keep("BETAKEY", OTHER);
+            let typed = "typed-into-the-field";
+            say("pp", &format!("see {VALUE} and {OTHER}"));
+            assert!(crate::transcript::test_put_secret_input("pp", 0, typed));
+            crate::transcript::flush();
+            let events = find_home();
+            let events = mask(ticket_of(&events), &["all/ALPHAKEY"]);
+            assert!(err_of(&events).is_empty(), "{}", err_of(&events));
+            let file = file_text("pp");
+            assert!(!file.contains(VALUE), "{file}");
+            assert!(!file.contains(OTHER), "{file}");
+            assert!(!file.contains(typed), "{file}");
+            let row = crate::transcript::messages("pp").into_iter().next().unwrap();
+            assert!(!row.text.contains(VALUE), "{}", row.text);
+            assert!(row.text.contains(OTHER), "{}", row.text);
+            assert!(row.text.contains(secrets::MASK), "{}", row.text);
+            let field = row
+                .choice
+                .unwrap()
+                .questions
+                .into_iter()
+                .next()
+                .unwrap()
+                .fields
+                .into_iter()
+                .find(|field| field.secret)
+                .unwrap();
+            assert_eq!(field.value, typed);
+        });
+    }
+
+    #[test]
+    fn unsaved_rows_are_still_there_after_a_mask() {
+        with_home("sweep-unsaved", || {
+            let _flags = Flags::new();
+            let _planted = Planted("pp");
+            keep("ALPHAKEY", VALUE);
+            say("pp", "base");
+            say("pp", &format!("has {VALUE}"));
+            say("pp", "edit me");
+            crate::transcript::flush();
+            say("pp", "FRESHROW");
+            assert!(crate::transcript::test_set_text("pp", 2, "CHANGED"));
+            let events = find_home();
+            let events = mask(ticket_of(&events), &["all/ALPHAKEY"]);
+            assert!(err_of(&events).is_empty(), "{}", err_of(&events));
+            assert!(missed_chats(&events).is_empty(), "{:?}", missed_chats(&events));
+            let file = file_text("pp");
+            assert!(file.contains("FRESHROW"), "{file}");
+            assert!(file.contains("CHANGED"), "{file}");
+            assert!(!file.contains("edit me"), "{file}");
+            assert!(!file.contains(VALUE), "{file}");
+            let mem = row_texts("pp");
+            crate::transcript::forget_for_test("pp");
+            assert_eq!(row_texts("pp"), mem);
+        });
+        with_home("sweep-sealed-only", || {
+            let _flags = Flags::new();
+            let _planted = Planted("pp");
+            keep("ALPHAKEY", VALUE);
+            say("pp", "base");
+            say("pp", "edit me");
+            crate::transcript::flush();
+            say("pp", "FRESHSEAL");
+            assert!(crate::transcript::test_set_text("pp", 1, "CHANGED"));
+            crate::transcript::test_set_sealed("pp", &format!("seal {VALUE}"));
+            let events = find_home();
+            let events = mask(ticket_of(&events), &["all/ALPHAKEY"]);
+            assert!(err_of(&events).is_empty(), "{}", err_of(&events));
+            assert!(missed_chats(&events).is_empty(), "{:?}", missed_chats(&events));
+            let sealed = crate::transcript::sealed_result("pp", "seal").unwrap();
+            assert!(!sealed.contains(VALUE), "{sealed}");
+            assert!(sealed.contains(secrets::MASK), "{sealed}");
+            let file = file_text("pp");
+            assert!(file.contains("FRESHSEAL"), "{file}");
+            assert!(file.contains("CHANGED"), "{file}");
+            assert!(!file.contains("edit me"), "{file}");
+            let mem = row_texts("pp");
+            crate::transcript::forget_for_test("pp");
+            assert_eq!(row_texts("pp"), mem);
+        });
+    }
+
+    #[test]
+    fn rows_changed_during_the_mask_match_the_file() {
+        with_home("sweep-during-rows", || {
+            let _flags = Flags::new();
+            let _planted = Planted("pp");
+            keep("ALPHAKEY", VALUE);
+            say("pp", "keep");
+            say("pp", &format!("has {VALUE}"));
+            say("pp", "edit me");
+            say("pp", "drop me");
+            say("pp", "tail");
+            crate::transcript::flush();
+            crate::transcript::on_mask_save(|| {
+                let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let flag = std::sync::Arc::clone(&done);
+                let worker = std::thread::spawn(move || {
+                    crate::transcript::push_system("pp", "s", "ADDED", None);
+                    assert!(crate::transcript::test_set_text("pp", 2, "EDITED"));
+                    assert!(crate::transcript::test_drop_row("pp", 3));
+                    flag.store(true, Ordering::SeqCst);
+                });
+                let start = std::time::Instant::now();
+                while !done.load(Ordering::SeqCst) {
+                    if start.elapsed() > std::time::Duration::from_secs(2) {
+                        panic!("the other thread did not finish");
+                    }
+                    std::thread::yield_now();
+                }
+                worker.join().unwrap();
+            });
+            let events = find_home();
+            let events = mask(ticket_of(&events), &["all/ALPHAKEY"]);
+            assert!(err_of(&events).is_empty(), "{}", err_of(&events));
+            assert!(missed_chats(&events).is_empty(), "{:?}", missed_chats(&events));
+            let mem = row_texts("pp");
+            assert_eq!(
+                mem,
+                vec![
+                    "keep".to_string(),
+                    format!("has {}", secrets::MASK),
+                    "EDITED".to_string(),
+                    "tail".to_string(),
+                    "ADDED".to_string(),
+                ]
+            );
+            let raw = fs::read(crate::paths::transcript_path("pp")).unwrap();
+            assert_eq!(raw.iter().filter(|byte| **byte == 0).count(), 0);
+            crate::transcript::forget_for_test("pp");
+            assert_eq!(row_texts("pp"), mem);
+        });
+    }
+
+    #[test]
+    fn a_reply_that_finishes_during_the_mask_keeps_its_tail() {
+        with_home("sweep-finish-during", || {
+            let _flags = Flags::new();
+            let _planted = Planted("writing-bot");
+            keep("ALPHAKEY", VALUE);
+            crate::transcript::test_plant_writing("writing-bot", &format!("done {VALUE}"), &format!("wait {VALUE}"));
+            crate::transcript::on_mask_save(|| {
+                assert!(crate::transcript::test_extend_pending("writing-bot", " TAILEND"));
+            });
+            let events = find_home();
+            let events = mask(ticket_of(&events), &["all/ALPHAKEY"]);
+            assert!(err_of(&events).is_empty(), "{}", err_of(&events));
+            assert!(missed_chats(&events).is_empty(), "{:?}", missed_chats(&events));
+            let pending = crate::transcript::test_chat_text("writing-bot", 1).unwrap();
+            assert!(pending.contains("TAILEND"), "{pending}");
+            let file = file_text("writing-bot");
+            assert!(file.contains("TAILEND"), "{file}");
+            assert!(!file.contains(VALUE), "{file}");
+            assert_eq!(file.bytes().filter(|byte| *byte == 0).count(), 0);
+            crate::transcript::forget_for_test("writing-bot");
+            let back = row_texts("writing-bot");
+            assert!(back.iter().any(|text| text.contains("TAILEND")), "{back:?}");
         });
     }
 

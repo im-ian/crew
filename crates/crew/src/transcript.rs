@@ -796,6 +796,12 @@ pub(crate) fn forget_for_test(key: &str) {
     store::forget(key);
 }
 
+/// Every chat leaves memory with nothing written (`store::forget_all`).
+#[cfg(test)]
+pub(crate) fn forget_all_for_test() {
+    store::forget_all();
+}
+
 /// Reads a parked chat back in, without adding a row.
 #[cfg(test)]
 pub(crate) fn test_load(key: &str) {
@@ -3757,6 +3763,102 @@ pub fn test_chat_text(key: &str, idx: usize) -> Option<String> {
     store::planted_text(key, idx)
 }
 
+/// Runs once, with `DISK` held and the chats lock free, after a loaded chat's
+/// rows are masked and before its save copies them. Must not wait on `DISK`.
+#[cfg(test)]
+static MASK_SAVE_HOOK: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+
+#[cfg(test)]
+pub fn on_mask_save(f: impl FnOnce() + Send + 'static) {
+    *MASK_SAVE_HOOK.lock().unwrap_or_else(|err| err.into_inner()) = Some(Box::new(f));
+}
+
+#[cfg(test)]
+pub fn clear_mask_save_hook() {
+    *MASK_SAVE_HOOK.lock().unwrap_or_else(|err| err.into_inner()) = None;
+}
+
+#[cfg(test)]
+fn poke_mask_save() {
+    if let Some(hook) = MASK_SAVE_HOOK.lock().unwrap_or_else(|err| err.into_inner()).take() {
+        hook();
+    }
+}
+
+/// Row `idx` reads `text` now, and the chat is saved from there.
+#[cfg(test)]
+pub fn test_set_text(key: &str, idx: usize, text: &str) -> bool {
+    store::with_resident(key, |chat| {
+        let row = chat.messages.get_mut(idx)?;
+        row.text = text.to_string();
+        persist(key, chat);
+        Some(())
+    })
+    .flatten()
+    .is_some()
+}
+
+/// Row `idx` is gone. A reply still being written keeps a true index.
+#[cfg(test)]
+pub fn test_drop_row(key: &str, idx: usize) -> bool {
+    store::with_resident(key, |chat| {
+        if idx >= chat.messages.len() {
+            return false;
+        }
+        chat.messages.remove(idx);
+        if let Some(pending) = chat.pending_idx {
+            if pending == idx {
+                chat.pending_idx = None;
+            } else if pending > idx {
+                chat.pending_idx = Some(pending - 1);
+            }
+        }
+        persist(key, chat);
+        true
+    })
+    .unwrap_or(false)
+}
+
+/// The loaded chat's sealed result, not saved by itself.
+#[cfg(test)]
+pub fn test_set_sealed(key: &str, text: &str) {
+    store::with_resident(key, |chat| {
+        chat.sealed_result = Some(("seal".into(), text.to_string()));
+    });
+}
+
+/// A secret input on row `idx`, typed as `value`.
+#[cfg(test)]
+pub fn test_put_secret_input(key: &str, idx: usize, value: &str) -> bool {
+    let input = format!("password: {value}");
+    let Ok(card) = crate::choice::card_from_cli("which", &[], &[input], None) else {
+        return false;
+    };
+    store::with_resident(key, |chat| {
+        let row = chat.messages.get_mut(idx)?;
+        row.choice = Some(Box::new(card));
+        persist(key, chat);
+        Some(())
+    })
+    .flatten()
+    .is_some()
+}
+
+/// The reply still being written gains `extra` and is finished.
+#[cfg(test)]
+pub fn test_extend_pending(key: &str, extra: &str) -> bool {
+    store::with_resident(key, |chat| {
+        let idx = chat.pending_idx?;
+        let row = chat.messages.get_mut(idx)?;
+        row.text.push_str(extra);
+        chat.pending_idx = None;
+        persist(key, chat);
+        Some(())
+    })
+    .flatten()
+    .is_some()
+}
+
 /// `scrub`, the chats whose reply is still being written, and how many places
 /// were actually rewritten. A row still being written is left, and is not
 /// part of that count.
@@ -3813,16 +3915,12 @@ pub struct MaskedChats {
     pub skipped: u64,
 }
 
-/// Masks each chat under the same lock as its save (`DISK`). Memory rows and
-/// lines that are only on disk, including a line the app cannot read as a
-/// message, are masked together, and the row offsets are updated before the
-/// lock is let go. A cancel finishes the chat already started and leaves the
-/// rest in `left`. `only` limits the pass to those keys: the retry of a reply
-/// that was still being written.
-///
-/// A file that was never this chat's rows (no offsets, or an empty layout
-/// over a file that is already there) is replaced by the rows. One whose
-/// offsets match the file keeps every line the rows do not cover.
+/// Masks each chat under the same lock as its save (`DISK`). Rows are masked
+/// in place and written by that save. Lines that are not rows are masked
+/// after it, and only the row offsets move. A layout that does not match the
+/// file is left as it is and the chat is `failed`. A cancel finishes the chat
+/// already started and leaves the rest in `left`. `only` limits the pass to
+/// those keys: the retry of a reply that was still being written.
 pub fn mask_chats(masks: &crate::secrets::Masks, only: Option<&[String]>, stop: impl Fn() -> bool) -> MaskedChats {
     let mut out = MaskedChats {
         places: 0,
@@ -3900,43 +3998,85 @@ enum One {
 }
 
 fn mask_one(masks: &crate::secrets::Masks, key: &str) -> One {
-    let _held = disk();
+    let held = disk();
     match store::residence(key) {
         store::Residence::Absent => One::Skip,
         store::Residence::Parked => mask_parked_file(masks, key),
-        store::Residence::Loaded => mask_loaded(masks, key),
+        store::Residence::Loaded => mask_loaded(&held, masks, key),
     }
 }
 
-fn mask_loaded(masks: &crate::secrets::Masks, key: &str) -> One {
-    let Some(plan) = store::plan_mask(key, masks) else { return One::Skip };
-    if plan.unread {
-        return One::Failed;
-    }
+/// Rows masked in place, then `flush_locked`. A reply still being written is
+/// left, and the chat is busy. Lines that are not rows are masked after the
+/// save. Offsets that do not match the file fail the chat, and the file is
+/// not replaced with the rows.
+fn mask_loaded(held: &DiskGuard, masks: &crate::secrets::Masks, key: &str) -> One {
     let path = persist_path(key);
-    let original = match fs::symlink_metadata(&path) {
-        Ok(meta) if meta.file_type().is_symlink() => return One::Failed,
-        Ok(_) => match fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(_) => return One::Failed,
-        },
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => return One::Failed,
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return One::Failed,
+    }
+    let before = fs::read(&path).unwrap_or_default();
+    let Some(masked) = store::with_resident(key, |chat| {
+        if chat.disk.unread {
+            return None;
+        }
+        let writing = chat.pending_idx;
+        let mut finder = masks.finder();
+        let mut row_places = 0u64;
+        let mut sealed_places = 0u64;
+        let mut changed = false;
+        let mut at = 0usize;
+        chat.messages.each_mut(|row| {
+            let here = at;
+            at += 1;
+            let Some((masked, n)) = finder.masked_counted(row) else { return false };
+            if Some(here) == writing {
+                return false;
+            }
+            *row = masked;
+            row_places += n;
+            changed = true;
+            true
+        });
+        if let Some((_, result)) = chat.sealed_result.as_mut() {
+            sealed_places += masks.mask_counted(result);
+        }
+        Some((row_places, sealed_places, changed))
+    }) else {
+        return One::Skip;
     };
-    let composed = compose(&plan, &original, masks);
-    let places = plan.places + composed.extra;
-    let rewrite = composed.bytes != original;
-    if rewrite && !write_whole(&path, &composed.bytes) {
+    let Some((row_places, sealed_places, changed)) = masked else { return One::Failed };
+    if changed {
+        mark_dirty(key, &path);
+    }
+    // The chats lock is free and `DISK` is held, so a test can change rows
+    // before the save copies them. It must not wait on `DISK`.
+    #[cfg(test)]
+    poke_mask_save();
+    if !flush_locked(held, key) {
         return One::Failed;
     }
-    let changed = !plan.changed.is_empty() || plan.sealed.is_some() || rewrite || plan.held;
-    if changed {
-        let bytes = if rewrite { &composed.bytes } else { &original };
-        store::commit_mask(key, &plan, layout_of(bytes));
-    }
-    let path = (rewrite && places > 0).then_some(path);
-    if plan.held {
+    let other = match mask_other_lines(masks, key, &path) {
+        Ok(n) => n,
+        Err(()) => return One::Failed,
+    };
+    let places = row_places + sealed_places + other;
+    let after = fs::read(&path).unwrap_or_default();
+    // A sealed result is not a line of the file. A save of rows that were
+    // already waiting is not a mask of the file either.
+    let path = ((row_places > 0 && before != after) || other > 0).then_some(path);
+    let busy = store::with_resident(key, |chat| match chat.pending_idx {
+        Some(idx) => {
+            let mut finder = masks.finder();
+            chat.messages.get(idx).is_some_and(|row| finder.masked_counted(row).is_some())
+        }
+        None => false,
+    })
+    .unwrap_or(false);
+    if busy {
         One::Busy { places, path }
     } else {
         One::Places { places, path }
@@ -3980,49 +4120,42 @@ fn orphan_transcripts(known: &HashSet<PathBuf>) -> Vec<PathBuf> {
         .collect()
 }
 
-struct Composed {
-    bytes: Vec<u8>,
-    /// Places in lines that are not a loaded row.
-    extra: u64,
-}
-
-/// The file a loaded chat should have. Offsets that match the file keep the
-/// other lines. A chat that was never written as these rows is just the rows.
-fn compose(plan: &store::RowPlan, file: &[u8], masks: &crate::secrets::Masks) -> Composed {
-    let Some(prefix) = trusted_prefix(plan, file.len() as u64) else {
-        // Never written as these rows. Leave a file alone when this pass
-        // hides nothing in the rows: replacing it would drop lines that are
-        // not the chat. A value in the rows, or a reply still open, is written
-        // from the rows, which is what the first save does.
-        if plan.places == 0 && !plan.held && plan.sealed.is_none() {
-            return Composed { bytes: file.to_vec(), extra: 0 };
-        }
-        return Composed { bytes: rows_bytes(&plan.rows), extra: 0 };
+/// Lines whose start is not one of `disk.starts`, masked in the file. The
+/// row offsets and the end move with them. The rows, `low` and the dirty
+/// list stay. `Err` when the offsets are not this file's lines: nothing is
+/// written over it.
+fn mask_other_lines(masks: &crate::secrets::Masks, key: &str, path: &Path) -> Result<u64, ()> {
+    let Some((known, starts, end)) = store::with_resident(key, |chat| {
+        (chat.disk.known, chat.disk.starts.clone(), chat.disk.end)
+    }) else {
+        return Ok(0);
     };
-    let mut bytes = Vec::with_capacity(file.len());
-    let mut row_i = 0usize;
-    let mut extra = 0u64;
-    let mut parsed = 0usize;
-    for (start, line) in split_lines(file) {
-        let body = line_body(line);
-        if start < prefix && row_of(body).is_some() {
-            parsed += 1;
-            if row_i < plan.rows.len() && plan.changed.contains(&row_i) {
-                if let Ok(raw) = serde_json::to_vec(&plan.rows[row_i]) {
-                    bytes.extend_from_slice(&raw);
-                    bytes.push(b'\n');
-                } else {
-                    bytes.extend_from_slice(line);
-                }
-            } else {
-                bytes.extend_from_slice(line);
+    let original = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(_) => return Err(()),
+    };
+    if !layout_fits(known, &starts, end, &original) {
+        return Err(());
+    }
+    let row_at: HashSet<u64> = starts.iter().copied().collect();
+    let mut expect = starts.iter().copied();
+    let mut bytes = Vec::with_capacity(original.len());
+    let mut new_starts = Vec::with_capacity(starts.len());
+    let mut places = 0u64;
+    for (start, line) in split_lines(&original) {
+        if row_at.contains(&start) {
+            if expect.next() != Some(start) {
+                return Err(());
             }
-            row_i += 1;
+            new_starts.push(bytes.len() as u64);
+            bytes.extend_from_slice(line);
             continue;
         }
+        let body = line_body(line);
         match mask_one_line(body, masks) {
             Some((masked, n)) => {
-                extra += n;
+                places += n;
                 bytes.extend_from_slice(&masked);
                 if line.last() == Some(&b'\n') {
                     bytes.push(b'\n');
@@ -4031,49 +4164,33 @@ fn compose(plan: &store::RowPlan, file: &[u8], masks: &crate::secrets::Masks) ->
             None => bytes.extend_from_slice(line),
         }
     }
-    // The offsets and the lines disagree: the rows are the chat, as a first save.
-    if parsed != plan.starts.len() {
-        return Composed { bytes: rows_bytes(&plan.rows), extra: 0 };
+    if expect.next().is_some() || new_starts.len() != starts.len() {
+        return Err(());
     }
-    if extra > 0 || !plan.changed.is_empty() {
-        while row_i < plan.rows.len() {
-            if let Some(raw) = serde_json::to_vec(&plan.rows[row_i]).ok() {
-                if !bytes.is_empty() && bytes.last() != Some(&b'\n') {
-                    bytes.push(b'\n');
-                }
-                bytes.extend_from_slice(&raw);
-                bytes.push(b'\n');
-            }
-            row_i += 1;
-        }
+    if bytes == original {
+        return Ok(0);
     }
-    Composed { bytes, extra }
+    if !write_whole(path, &bytes) {
+        return Err(());
+    }
+    let end = bytes.len() as u64;
+    store::with_resident(key, |chat| {
+        chat.disk.starts = new_starts;
+        chat.disk.end = end;
+    });
+    Ok(places)
 }
 
-/// `end` when the file still starts where the last save left it. None when
-/// this chat was never written, so the bytes on disk are not its rows.
-fn trusted_prefix(plan: &store::RowPlan, file_len: u64) -> Option<u64> {
-    if plan.unread || !plan.known {
-        return None;
+/// The offsets still name lines of `file`. An empty layout over no file does.
+/// A file shorter than `end`, or one the chat was never written as, does not.
+fn layout_fits(known: bool, starts: &[u64], end: u64, file: &[u8]) -> bool {
+    if starts.is_empty() && end == 0 && file.is_empty() {
+        return true;
     }
-    if plan.end == 0 && plan.starts.is_empty() {
-        return None;
+    if !known || (file.len() as u64) < end {
+        return false;
     }
-    if plan.starts.iter().any(|start| *start > plan.end) || file_len < plan.end {
-        return None;
-    }
-    Some(plan.end)
-}
-
-fn rows_bytes(rows: &[ChatMessage]) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    for row in rows {
-        if let Some(raw) = serde_json::to_vec(row).ok() {
-            bytes.extend_from_slice(&raw);
-            bytes.push(b'\n');
-        }
-    }
-    bytes
+    !starts.iter().any(|start| *start > end)
 }
 
 fn split_lines(file: &[u8]) -> Vec<(u64, &[u8])> {
@@ -4097,10 +4214,6 @@ fn split_lines(file: &[u8]) -> Vec<(u64, &[u8])> {
 
 fn line_body(line: &[u8]) -> &[u8] {
     line.strip_suffix(b"\n").unwrap_or(line)
-}
-
-fn layout_of(bytes: &[u8]) -> Disk {
-    parse_rows(bytes).1
 }
 
 /// Every line of `path`, masked. `(places, wrote)`.

@@ -719,116 +719,6 @@ pub(super) fn residence(key: &str) -> Residence {
     }
 }
 
-/// One loaded chat as a mask is about to write it. The rows are already
-/// masked except the reply still being written. Nothing here is saved, and
-/// the chat in the map is not changed yet: the file is written first.
-pub(super) struct RowPlan {
-    pub rows: Vec<ChatMessage>,
-    /// Rows whose text was masked. The reply still being written is never one.
-    pub changed: Vec<usize>,
-    pub pending: Option<usize>,
-    pub known: bool,
-    pub end: u64,
-    pub starts: Vec<u64>,
-    pub unread: bool,
-    pub places: u64,
-    /// The reply still being written holds a value. It is left in the rows.
-    pub held: bool,
-    /// The last sealed reply, once a value in it was masked.
-    pub sealed: Option<String>,
-}
-
-/// `key`'s loaded rows, masked into a plan. None when it is not loaded.
-/// The map is not changed.
-pub(super) fn plan_mask(key: &str, masks: &crate::secrets::Masks) -> Option<RowPlan> {
-    let _inside = Inside::enter();
-    let mut map = chats();
-    let chat = map.get_mut(key)?.loaded()?;
-    let mut finder = masks.finder();
-    let pending = chat.pending_idx;
-    let mut rows = Vec::with_capacity(chat.messages.len());
-    let mut changed = Vec::new();
-    let mut places = 0u64;
-    let mut held = false;
-    for (at, row) in chat.messages.iter().enumerate() {
-        if Some(at) == pending {
-            if finder.masked_counted(row).is_some() {
-                held = true;
-            }
-            rows.push(row.clone());
-            continue;
-        }
-        match finder.masked_counted(row) {
-            Some((masked, n)) => {
-                places += n;
-                changed.push(at);
-                rows.push(masked);
-            }
-            None => rows.push(row.clone()),
-        }
-    }
-    let mut sealed = None;
-    if let Some((_, result)) = chat.sealed_result.as_ref() {
-        let mut text = result.clone();
-        let n = masks.mask_counted(&mut text);
-        if n > 0 {
-            places += n;
-            sealed = Some(text);
-        }
-    }
-    let disk = &chat.disk;
-    Some(RowPlan {
-        rows,
-        changed,
-        pending,
-        known: disk.known,
-        end: disk.end,
-        starts: disk.starts.clone(),
-        unread: disk.unread,
-        places,
-        held,
-        sealed,
-    })
-}
-
-/// The plan is in the chat, and `disk` is where the file now is. A reply
-/// still being written stays dirty from that row, so the next save continues
-/// it at the new offset. Any other chat is clean: the file is its rows.
-pub(super) fn commit_mask(key: &str, plan: &RowPlan, disk: Disk) {
-    let _inside = Inside::enter();
-    let dirty = {
-        let mut map = chats();
-        let Some(chat) = map.get_mut(key).and_then(Slot::loaded) else { return };
-        for at in &plan.changed {
-            if *at < chat.messages.len() {
-                chat.messages[*at] = plan.rows[*at].clone();
-            }
-        }
-        if let Some(text) = &plan.sealed {
-            if let Some((_, result)) = chat.sealed_result.as_mut() {
-                *result = text.clone();
-            }
-        }
-        chat.disk = disk;
-        let extra = chat.messages.len() > plan.rows.len();
-        if plan.held {
-            chat.messages.low = plan.pending.unwrap_or(0);
-            true
-        } else if extra {
-            chat.messages.low = plan.rows.len();
-            true
-        } else {
-            chat.messages.low = usize::MAX;
-            false
-        }
-    };
-    if dirty {
-        mark_dirty(key, &persist_path(key));
-    } else {
-        forget_dirty(key);
-    }
-}
-
 /// A parked chat's file is no longer the rows the park stored. The next
 /// read takes a new rev.
 pub(super) fn forget_parked_stamp(key: &str) {
@@ -1238,4 +1128,18 @@ pub(super) fn forget(key: &str) {
     let _disk = disk();
     chats().remove(key);
     forget_dirty(key);
+}
+
+/// Every chat leaves the map with nothing written. The map is one for the
+/// whole process, so a chat a finished test left would be read against this
+/// test's home.
+#[cfg(test)]
+pub(super) fn forget_all() {
+    let _inside = Inside::enter();
+    let _disk = disk();
+    let keys: Vec<String> = chats().keys().cloned().collect();
+    for key in keys {
+        chats().remove(&key);
+        forget_dirty(&key);
+    }
 }
