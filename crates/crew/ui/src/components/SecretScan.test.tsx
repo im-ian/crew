@@ -183,7 +183,7 @@ describe("secret values left in files", () => {
     await say({ type: "sweep_done", masked_files: 2, masked: 5, report_only: 0, skipped: 0, cancelled: false, missed: [{ chat: "b1", path: "transcripts/b1.jsonl", file: 1 }] });
     expect(text()).toContain("5곳을 가렸어요.");
     expect(text()).toContain("고르지 않은 시크릿 1개는 2곳에 그대로 있어요.");
-    expect(text()).toContain("답을 쓰는 중이라 대화 1개는 가리지 못했어요.");
+    expect(text()).toContain("대화 1개는 가리지 못했어요. 잠시 후 다시 찾아 주세요.");
     expect(button("다시 찾기")).toBeDefined();
   });
 
@@ -236,6 +236,29 @@ describe("secret values left in files", () => {
     expect(document.querySelectorAll(".scan-reveal")).toHaveLength(2);
   });
 
+  it("names a file beside the chats as another Crew file", async () => {
+    await mount();
+    await search([
+      hit("API_KEY", "transcripts/b1.jsonl.bak", 1, "report"),
+      hit("API_KEY", "transcripts/old/b1.jsonl", 1, "report"),
+      // The chat itself, with a value left in a place a mask does not rewrite.
+      hit("API_KEY", "transcripts/b1.jsonl", 1, "mask"),
+      hit("API_KEY", "transcripts/b1.jsonl", 1, "report"),
+    ]);
+    // The second block: the first is what can be masked.
+    const places = document.querySelectorAll(".scan-block")[1];
+    const titles = [...places.querySelectorAll(".scan-hit .vault-row-main > b")].map((el) => el.textContent);
+    expect(titles).toEqual(["Crew의 다른 파일 · b1.jsonl.bak", "Crew의 다른 파일 · b1.jsonl", "구현 · 대화 기록"]);
+  });
+
+  it("does not call a cancelled search a mask", async () => {
+    await mount();
+    await click(button("남은 값 찾기"));
+    await say({ type: "sweep_done", masked_files: 0, masked: 0, report_only: 0, skipped: 0, cancelled: true });
+    expect(text()).not.toContain("가렸어요");
+    expect(button("남은 값 찾기")).toBeDefined();
+  });
+
   it("cuts a long path in the middle and keeps the file's name", async () => {
     await mount();
     const long = "/home/u/.claude/projects/shop/서버-접속-정보-그리고-아주-긴-이름-최종.jsonl";
@@ -282,8 +305,10 @@ describe("secret values left in files", () => {
   it("only mentions, in one line, what was not searched on purpose", async () => {
     await mount();
     await click(button("남은 값 찾기"));
-    await say(progress("find", 10), found({ left_out: 1200 }));
+    await say(progress("find", 1300), found({ left_out: 1200 }));
     expect(text()).toContain("남은 값이 없어요.");
+    // What was left unopened is not counted as checked.
+    expect(text()).toContain("파일 100개를 확인했어요.");
     expect(text()).toContain("그림처럼 글이 아닌 파일과 링크 1,200개는 찾지 않았어요.");
     expect(text()).not.toContain("읽지 못한");
     expect(text()).not.toContain("읽은 파일에는");

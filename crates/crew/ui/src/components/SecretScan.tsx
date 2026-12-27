@@ -102,6 +102,10 @@ export function SecretScan({ secrets, ...names }: Names & { secrets: SecretInfo[
   const short = secrets?.filter((s) => s.short).length ?? 0;
   const shortLine = short ? t("scan.short", { secrets: unit("scan.u.secrets", short) }) : "";
 
+  // Files to be read: `files_seen` also has those left unopened on purpose.
+  // Links are not among them, so this can fall short of the truth, never over.
+  const meant = Math.max(0, scan.progress.seen - (scan.found?.left_out ?? 0));
+
   const running = scan.run === "finding" || scan.run === "masking";
   const found = scan.run === "found";
   const none = found && !scan.hits.length;
@@ -179,10 +183,10 @@ export function SecretScan({ secrets, ...names }: Names & { secrets: SecretInfo[
               <p>
                 {scan.found?.skipped
                   ? t("scan.none.partly", {
-                      total: num(scan.progress.seen),
-                      done: num(Math.max(0, scan.progress.seen - scan.found.skipped)),
+                      total: num(meant),
+                      done: num(Math.max(0, meant - scan.found.skipped)),
                     })
-                  : t("scan.none.checked", { files: unit("scan.u.files", scan.progress.seen) })}
+                  : t("scan.none.checked", { files: unit("scan.u.files", meant) })}
               </p>
               {shortLine ? <p>{shortLine}</p> : null}
               {unchecked(scan).map((cli) => (
@@ -408,7 +412,9 @@ function Places({ spots, scan, words }: { spots: Place[]; scan: ScanState; words
   };
   const title = (p: Place) => {
     if (p.ai) return p.bot ? `${groupName(p)} · ${bot(p.bot)}` : groupName(p);
-    return file(crewFile(p.path));
+    const what = crewFile(p.path);
+    // A bare file name such as "b1.jsonl.bak" does not say whose it is.
+    return what.what === "file" ? `${groupName(p)} · ${what.name}` : file(what);
   };
 
   const row = (p: Place, name: string, tile: ReactNode, flat: boolean) => {
@@ -534,7 +540,7 @@ function Done({
           <b>{t("scan.done.masked", { places: unit("scan.u.places", outcome.masked) })}</b>
           {rest ? <p>{rest}</p> : null}
           {outcome.missed?.length ? (
-            <p>{t("scan.done.busy", { chats: unit("scan.u.chats", outcome.missed.length) })}</p>
+            <p>{t("scan.done.missed", { chats: unit("scan.u.chats", outcome.missed.length) })}</p>
           ) : null}
           {outcome.skipped ? <p>{t("scan.done.skipped", { files: unit("scan.u.files", outcome.skipped) })}</p> : null}
         </div>

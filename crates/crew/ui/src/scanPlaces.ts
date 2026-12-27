@@ -14,7 +14,8 @@ const stem = (s: string) => s.replace(/\.(jsonl|json|md)$/, "");
 export function crewFile(path: string): CrewFile {
   const [top, second = "", ...rest] = path.split("/");
   const last = rest[rest.length - 1] ?? (second || top);
-  if (top === "transcripts") return { what: "chat", bot: stem(second) };
+  // Only the chat itself: a backup or a file in a folder beside it is just a file.
+  if (top === "transcripts" && !rest.length && second.endsWith(".jsonl")) return { what: "chat", bot: stem(second) };
   if (top === "archive") return { what: "archive", bot: second };
   if (top === "memory") return { what: "memory", bot: stem(second) };
   if (top === "routine_runs") return { what: "routine", bot: second };
