@@ -412,7 +412,7 @@ function Places({ spots, scan, words }: { spots: Place[]; scan: ScanState; words
   const row = (p: Place, name: string, tile: ReactNode, flat: boolean) => {
     const reveal = t(isWindows() ? "scan.reveal.win" : "fileMenu.reveal");
     return (
-      <div className={"vault-row scan-hit" + (flat ? " is-flat" : "")} key={p.path}>
+      <div className={"vault-row scan-hit" + (flat ? " is-flat" : "")} key={p.file}>
         {tile}
         <span className="vault-row-main">
           <b title={name}>{name}</b>
@@ -451,7 +451,7 @@ function Places({ spots, scan, words }: { spots: Place[]; scan: ScanState; words
           </div>
         ))}
         {team.map((p) => (
-          <div className="vault-row scan-hit is-flat" key={p.path}>
+          <div className="vault-row scan-hit is-flat" key={p.file}>
             <Tile>
               <FileText size={15} />
             </Tile>
@@ -529,11 +529,7 @@ function Done({
           <Check size={16} />
         </span>
         <div>
-          <b>
-            {outcome.masked === undefined
-              ? t("scan.done.files", { files: unit("scan.u.files", outcome.masked_files) })
-              : t("scan.done.masked", { places: unit("scan.u.places", outcome.masked) })}
-          </b>
+          <b>{t("scan.done.masked", { places: unit("scan.u.places", outcome.masked) })}</b>
           {rest ? <p>{rest}</p> : null}
           {outcome.missed?.length ? (
             <p>{t("scan.done.busy", { chats: unit("scan.u.chats", outcome.missed.length) })}</p>
@@ -571,8 +567,8 @@ function Unread({ scan, words }: { scan: ScanState; words: Words }) {
       </div>
       {list.length ? (
         <div className="vault-list">
-          {list.map((f) => (
-            <div className="vault-row scan-hit is-flat" key={f.path}>
+          {list.map((f, i) => (
+            <div className="vault-row scan-hit is-flat" key={i}>
               <Tile>
                 <FileX size={15} />
               </Tile>

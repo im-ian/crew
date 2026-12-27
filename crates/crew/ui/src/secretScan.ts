@@ -10,11 +10,11 @@ export type SweepHit = {
   /** Masked, for showing only: under the Crew home, or absolute for another AI. */
   path: string;
   count: number;
-  /** `server` is the team notes, whose original is not on this computer. */
-  kind: "mask" | "report" | "server" | "ai";
+  /** `report` is only pointed at, the team notes under `team-memory/` among them. */
+  kind: "mask" | "report" | "ai";
   /** What `open` takes. One number per file. */
   file: number;
-  /** The bot whose AI session the file is. Not sent by the daemon yet. */
+  /** The bot whose file it is, sent only when the path says so. */
   bot?: string;
 };
 
@@ -33,7 +33,7 @@ export type SweepFound = {
   ticket: number;
   skipped: number;
   ai_unchecked?: string[];
-  /** Not sent by the daemon yet: the files behind `skipped`. */
+  /** The files behind `skipped`, the first 40 of them. */
   unread?: SweepUnread[];
 };
 
@@ -42,8 +42,8 @@ export type SweepDone = {
   report_only: number;
   skipped: number;
   cancelled: boolean;
-  /** Not sent by the daemon yet: places rewritten. */
-  masked?: number;
+  /** Places rewritten. */
+  masked: number;
   /** Chats left because a reply was still being written. */
   missed?: { chat: string; path: string; file: number }[];
 };
@@ -56,7 +56,7 @@ export type SweepEvent =
       files_done: number;
       skipped: number;
       folder: string;
-      /** Not sent by the daemon yet. */
+      /** Absent while not yet counted. */
       files_total?: number;
     }
   | { type: "sweep_hits"; hits: SweepHit[] }

@@ -73,22 +73,21 @@ function cliOf(path: string, ai: ScanState["ai"]): string {
 }
 
 export function places(hits: SweepHit[], ai: ScanState["ai"]): Place[] {
-  const out = new Map<string, Place>();
+  // By file number: two names can read the same once the values in them are masked.
+  const out = new Map<number, Place>();
   for (const h of hits) {
     if (h.kind === "mask") continue;
-    let p = out.get(h.path);
+    let p = out.get(h.file);
     if (!p) {
       const what = h.kind === "report" ? crewFile(h.path) : null;
       const group =
         h.kind === "ai"
           ? cliOf(h.path, ai)
-          : h.kind === "server"
-            ? "team"
-            : what?.what === "upload" || what?.what === "skill" || what?.what === "login"
-              ? what.what
-              : "file";
+          : what?.what === "team" || what?.what === "upload" || what?.what === "skill" || what?.what === "login"
+            ? what.what
+            : "file";
       const bot = h.bot ?? (what && "bot" in what ? what.bot : undefined);
-      out.set(h.path, (p = { path: h.path, file: h.file, group, ai: h.kind === "ai", bot, ids: [], count: 0 }));
+      out.set(h.file, (p = { path: h.path, file: h.file, group, ai: h.kind === "ai", bot, ids: [], count: 0 }));
     }
     p.count += h.count;
     if (!p.ids.includes(h.id)) p.ids.push(h.id);

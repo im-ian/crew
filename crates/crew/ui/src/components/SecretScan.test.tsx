@@ -139,6 +139,10 @@ describe("secret values left in files", () => {
   it("shows progress and stops on cancel", async () => {
     await mount();
     await click(button("남은 값 찾기"));
+    await say(progress("find", 5));
+    // No total yet: no made-up one, and no bar to fill.
+    expect(text()).toContain("파일 5개를 확인했어요.");
+    expect(document.querySelector(".storage-bar i")).toBeNull();
     await say(progress("find", 412, 1240));
     expect(text()).toContain("파일 1,240개 중 412개를 확인했어요.");
     await click(button("취소"));
@@ -204,7 +208,7 @@ describe("secret values left in files", () => {
     await mount();
     await search(
       [
-        hit("API_KEY", "team-memory/acme.md", 1, "server"),
+        hit("API_KEY", "team-memory/acme.md", 1, "report"),
         hit("API_KEY", "uploads/note.txt", 2, "report"),
         hit("API_KEY", "/home/u/.claude/projects/shop/1.jsonl", 3, "ai"),
       ],
@@ -222,6 +226,13 @@ describe("secret values left in files", () => {
     daemon.open.mockRejectedValueOnce(new Error("find them first"));
     await click(button("note.txt Finder에서 보기"));
     expect(text()).toContain("파일을 열지 못했어요. 다시 찾아 주세요.");
+  });
+
+  it("keeps two files apart whose masked paths read the same", async () => {
+    await mount();
+    const one = hit("API_KEY", "uploads/•••.txt", 1, "report");
+    await search([one, { ...one, file: one.file + 1 }]);
+    expect(document.querySelectorAll(".scan-reveal")).toHaveLength(2);
   });
 
   it("cuts a long path in the middle and keeps the file's name", async () => {
@@ -293,8 +304,8 @@ describe("secret values left in files", () => {
     await click(document.querySelector(".storage-confirm .danger"));
     await act(async () => closeScan());
     expect(daemon.cancel).toHaveBeenCalledTimes(1);
-    await say({ type: "sweep_done", masked_files: 1, report_only: 0, skipped: 0, cancelled: false });
-    expect(text()).toContain("파일 1개의 값을 가렸어요.");
+    await say({ type: "sweep_done", masked_files: 1, masked: 3, report_only: 0, skipped: 0, cancelled: false });
+    expect(text()).toContain("3곳을 가렸어요.");
     // Seen once, the next close forgets it.
     await act(async () => closeScan());
     expect(text()).not.toContain("가렸어요.");
