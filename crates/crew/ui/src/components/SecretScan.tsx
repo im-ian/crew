@@ -549,8 +549,16 @@ function Done({
 }
 
 function Unread({ scan, words }: { scan: ScanState; words: Words }) {
-  const { t, unit, bot, file } = words;
+  const { t, num, unit, bot, file } = words;
   const list = scan.found?.unread ?? [];
+  // The count also has files left unopened on purpose (images and the like) and
+  // whatever is past the list's cap, so the list may be shorter, or empty.
+  const count = scan.found?.skipped ?? 0;
+  const lede = !list.length
+    ? t("scan.unread.lede.unopened")
+    : list.length < count
+      ? `${t("scan.unread.lede")} ${t("scan.unread.lede.some", { n: num(list.length) })}`
+      : t("scan.unread.lede");
   const title = (path: string, owner?: string) => {
     const ai = scan.ai.find((a) => a.root?.split(", ").some((root) => path.startsWith(`${root}/`)));
     if (ai) return [owner && bot(owner), t("scan.ai", { ai: AI[ai.cli] ?? ai.cli })].filter(Boolean).join(" · ");
@@ -561,8 +569,8 @@ function Unread({ scan, words }: { scan: ScanState; words: Words }) {
     <section className="scan-block">
       <div className="scan-block-head">
         <div>
-          <h3>{t("scan.unread.title", { files: unit("scan.u.files", scan.found?.skipped ?? 0) })}</h3>
-          <p>{t("scan.unread.lede")}</p>
+          <h3>{t("scan.unread.title", { files: unit("scan.u.files", count) })}</h3>
+          <p>{lede}</p>
         </div>
       </div>
       {list.length ? (

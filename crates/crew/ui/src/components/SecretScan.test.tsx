@@ -275,6 +275,17 @@ describe("secret values left in files", () => {
     expect(text()).toContain("파일 1,240개 중 1,237개를 확인했어요.");
     expect(text()).toContain("읽지 못한 파일 3개");
     expect(text()).toContain("다른 프로그램이 쓰고 있어요.");
+    // The count is bigger than the list: say how many are named.
+    expect(text()).toContain("아래에는 1개만 보여요.");
+  });
+
+  it("does not point at files it does not list", async () => {
+    await mount();
+    await click(button("남은 값 찾기"));
+    await say(progress("find", 10), found({ skipped: 2 }));
+    expect(text()).toContain("읽지 못한 파일 2개");
+    expect(text()).toContain("이미지처럼 열지 않은 파일에는 값이 남아 있을 수 있어요.");
+    expect(text()).not.toContain("이 파일에는");
   });
 
   it("asks for a new search when the saved secrets changed", async () => {
@@ -305,8 +316,9 @@ describe("secret values left in files", () => {
     await click(document.querySelector(".storage-confirm .danger"));
     await act(async () => closeScan());
     expect(daemon.cancel).toHaveBeenCalledTimes(1);
-    await say({ type: "sweep_done", masked_files: 1, masked: 3, report_only: 0, skipped: 0, cancelled: false });
+    await say({ type: "sweep_done", masked_files: 1, masked: 3, report_only: 0, skipped: 2, cancelled: false });
     expect(text()).toContain("3곳을 가렸어요.");
+    expect(text()).toContain("파일 2개는 열지 않았거나 바꾸지 못했어요.");
     // Seen once, the next close forgets it.
     await act(async () => closeScan());
     expect(text()).not.toContain("가렸어요.");
