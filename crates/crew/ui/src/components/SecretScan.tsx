@@ -494,7 +494,7 @@ function Done({
 }) {
   const rest = [
     left.length
-      ? t("scan.done.left", {
+      ? t(left.length === 1 ? "scan.done.left.one" : "scan.done.left", {
           secrets: unit("scan.u.secrets", left.length),
           places: unit(
             "scan.u.places",

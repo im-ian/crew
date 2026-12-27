@@ -273,7 +273,22 @@ describe("secret values left in files", () => {
     await mount(<SecretScan secrets={[]} accounts={[]} agents={[]} groups={[]} />);
     expect(button("Find leftover values")?.disabled).toBe(true);
     expect(text()).toContain("Save a secret first");
-    expect(translate("en", "scan.u.places.one", { n: "1" })).toBe("1 place");
+  });
+
+  it("agrees the verb with one secret left out, in English", async () => {
+    locale = "en";
+    await mount();
+    await click(button("Find leftover values"));
+    await say(
+      { type: "sweep_hits", hits: [hit("API_KEY", "transcripts/b1.jsonl", 1), hit("GITHUB_PW", "shared.md", 1)] },
+      found(),
+    );
+    await click(document.querySelector('input[aria-label="Mask github.com password"]'));
+    await click(document.querySelector(".vault-new-btn"));
+    await click(document.querySelector(".storage-confirm .danger"));
+    await say({ type: "sweep_done", masked_files: 1, masked: 1, report_only: 0, skipped: 0, cancelled: false });
+    expect(text()).toContain("Masked 1 place.");
+    expect(text()).toContain("1 secret you left out remains in 1 place.");
   });
 
   it("is not on a phone", async () => {
