@@ -216,6 +216,7 @@ describe("secret values left in files", () => {
       [{ type: "sweep_ai", cli: "claude", status: "files", root: "/home/u/.claude", scanned: 1, hits: 3, skipped: 0 }],
     );
     expect(text()).not.toContain("가릴 수 있는 곳");
+    expect(text()).toContain("팀 메모 · acme");
     expect(text()).toContain("팀 메모에서 직접 고쳐 주세요.");
     expect(text()).toContain("Claude 대화 기록");
     // The team notes are edited in Crew, so they have no file to open.
