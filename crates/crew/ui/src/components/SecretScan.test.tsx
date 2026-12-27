@@ -178,6 +178,16 @@ describe("secret values left in files", () => {
     expect(button("다시 찾기")).toBeDefined();
   });
 
+  it("tells two secrets of one name apart by who keeps them", async () => {
+    await mount(<SecretScan secrets={secrets} accounts={[]} agents={agents} groups={[]} />);
+    await search([
+      hit("API_KEY", "transcripts/b1.jsonl", 1),
+      { ...hit("API_KEY", "transcripts/b1.jsonl", 2), id: "bot/b1/API_KEY" },
+    ]);
+    const lines = [...document.querySelectorAll(".scan-item .vault-row-main > span")].map((el) => el.textContent);
+    expect(lines).toEqual(["모든 봇 · 구현", "봇 · 구현"]);
+  });
+
   it("turns the mask button off when nothing is picked", async () => {
     await mount();
     await search([hit("API_KEY", "transcripts/b1.jsonl", 4)]);

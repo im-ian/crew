@@ -294,7 +294,10 @@ function SecretRows({ masks, picked, words }: { masks: Secret[]; picked: Secret[
         }
         // Two bots may each keep their own secret under one name.
         const twice = labels.indexOf(name) !== labels.lastIndexOf(name);
-        const sub = [twice ? scope(s.id) : "", [...who].join(", ")].filter(Boolean).join(" · ");
+        const holder = twice ? scope(s.id) : "";
+        // Its own bot or group is already named by the scope.
+        const others = [...who].filter((n) => !holder.endsWith(` · ${n}`));
+        const sub = [holder, others.join(", ")].filter(Boolean).join(" · ");
         return (
           <div className="scan-item" key={s.id}>
             <div className="vault-row">
