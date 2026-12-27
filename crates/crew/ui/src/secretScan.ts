@@ -1,7 +1,9 @@
 // Settings › 시크릿 "파일에 남은 시크릿 값": what the daemon's sweep sends, kept
 // outside the screen so a search goes on while another section is shown.
 // Only names, paths and counts come here: never a value or the text around it.
+import { Channel } from "@tauri-apps/api/core";
 import { useSyncExternalStore } from "react";
+import { invoke } from "./transport";
 
 export type SweepHit = {
   /** `scope/name`, the same key an account has. */
@@ -78,8 +80,29 @@ export type SweepBackend = {
   open: (ticket: number, file: number) => Promise<void>;
 };
 
-const unwired = () => Promise.reject(new Error("the sweep is not connected"));
-let backend: SweepBackend = { find: unwired, mask: unwired, cancel: unwired, open: unwired };
+/**
+ * A search or a mask over a channel. It is over when its result is here, not
+ * when the command answers: Tauri fetches a large message after the fact, so
+ * the answer can come first.
+ */
+function stream(cmd: string, args: Record<string, unknown>, on: (e: SweepEvent) => void) {
+  return new Promise<void>((resolve, reject) => {
+    const channel = new Channel<SweepEvent>();
+    channel.onmessage = (e) => {
+      on(e);
+      if (e.type === "sweep_found" || e.type === "sweep_done") resolve();
+    };
+    invoke(cmd, { ...args, on: channel }).catch(reject);
+  });
+}
+
+/** The desktop window's commands. A phone has no screen for this. */
+let backend: SweepBackend = {
+  find: (on) => stream("sweep_find", {}, on),
+  mask: (ticket, ids, on) => stream("sweep_mask", { ticket, ids }, on),
+  cancel: () => invoke("sweep_cancel"),
+  open: (ticket, file) => invoke("sweep_open", { ticket, file }),
+};
 
 export function setSweepBackend(next: SweepBackend) {
   backend = next;
@@ -138,8 +161,11 @@ function apply(e: SweepEvent) {
     set({ ai: [...state.ai, e] });
   } else if (e.type === "sweep_found") {
     set({ run: "found", found: e });
-  } else {
+  } else if (state.run === "masking") {
     set({ run: "done", outcome: e });
+  } else {
+    // A search someone else cancelled: nothing was masked.
+    set(IDLE);
   }
 }
 

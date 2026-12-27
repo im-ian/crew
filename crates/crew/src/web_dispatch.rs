@@ -862,4 +862,8 @@ pub const SPECIAL: &[&str] = &[
     "set_escape_layer",
     "set_locale",
     "set_window_active",
+    "sweep_cancel",
+    "sweep_find",
+    "sweep_mask",
+    "sweep_open",
 ];

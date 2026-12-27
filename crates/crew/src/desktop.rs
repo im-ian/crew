@@ -359,6 +359,36 @@ fn secret_ok(ev: anyhow::Result<Event>) -> Result<(), String> {
     }
 }
 
+/// Each event of a search or a mask, to the window as it comes.
+async fn stream_sweep(req: Request, on: tauri::ipc::Channel<Event>) -> Result<(), String> {
+    // A thread of its own: a walk takes minutes, and command workers are few.
+    tauri::async_runtime::spawn_blocking(move || client::sweep(req, |ev| on.send(ev).is_ok()))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+pub(crate) async fn sweep_find(on: tauri::ipc::Channel<Event>) -> Result<(), String> {
+    stream_sweep(Request::SweepFind, on).await
+}
+
+#[tauri::command(async)]
+pub(crate) async fn sweep_mask(ticket: u64, ids: Vec<String>, on: tauri::ipc::Channel<Event>) -> Result<(), String> {
+    stream_sweep(Request::SweepMask { ticket, ids }, on).await
+}
+
+#[tauri::command(async)]
+pub(crate) fn sweep_cancel() -> Result<(), String> {
+    secret_ok(client::rpc(Request::SweepCancel))
+}
+
+/// Shows a found file in Finder or File Explorer. The daemon keeps the path.
+#[tauri::command(async)]
+pub(crate) fn sweep_open(ticket: u64, file: u64) -> Result<(), String> {
+    secret_ok(client::rpc(Request::SweepOpen { ticket, file }))
+}
+
 fn secret_info(ev: anyhow::Result<Event>) -> Result<crate::secrets::SecretInfo, String> {
     match ev {
         Ok(Event::Secret { secret }) => Ok(secret),
@@ -2477,6 +2507,10 @@ pub fn run() -> anyhow::Result<()> {
             account_put,
             account_forget,
             account_pick_forget,
+            sweep_find,
+            sweep_mask,
+            sweep_cancel,
+            sweep_open,
             site_icon,
             tell_message,
             get_snapshot,
