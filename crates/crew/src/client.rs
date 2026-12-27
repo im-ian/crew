@@ -436,7 +436,6 @@ pub const ASK_PAST_MESSAGE: &str = "The user sent a message while you were waiti
 /// What `crew secret request` says when `ASK_WAIT` runs out.
 pub const SECRET_STILL_OPEN: &str = "No answer yet. The secret card is still open in the chat. When the user fills it in, a message tells you it is ready. Do not run crew secret request again for it. End your turn now.";
 
-/// How an `Ask` ended for the caller.
 /// A sweep as the window reads it: every event goes to `on` as it comes, up to
 /// the result. `on` answering false hangs up, which stops a search and leaves a
 /// mask running.
@@ -465,6 +464,7 @@ pub fn sweep(req: Request, mut on: impl FnMut(Event) -> bool) -> anyhow::Result<
     bail!("the sweep stopped")
 }
 
+/// How an `Ask` ended for the caller.
 #[derive(Debug)]
 pub enum AskOutcome {
     /// The person's answer, or the daemon's error.
