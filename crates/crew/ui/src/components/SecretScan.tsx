@@ -364,6 +364,26 @@ function located(path: string, home: string | undefined) {
   return { full, shown: full ? shortHome(full) : path };
 }
 
+/** How much of a file name's end always shows: enough for its extension. */
+const NAME_END = 10;
+
+/**
+ * A path cut in the middle, so files in one folder stay apart: the folders give
+ * way first, then the middle of a long name. The whole path is in the tooltip.
+ */
+function MidPath({ path }: { path: string }) {
+  const at = path.lastIndexOf("/");
+  const name = path.slice(Math.max(0, at));
+  const end = name.slice(-NAME_END);
+  return (
+    <span className="scan-path" title={path}>
+      {at > 0 ? <span className="scan-path-dir">{path.slice(0, at)}</span> : null}
+      <span>{name.slice(0, -end.length)}</span>
+      <span className="scan-path-end">{end}</span>
+    </span>
+  );
+}
+
 function Places({ spots, scan, words }: { spots: Place[]; scan: ScanState; words: Words }) {
   const { t, unit, bot, secretName, file } = words;
   const [open, setOpen] = useState<Record<string, boolean>>({});
@@ -395,9 +415,7 @@ function Places({ spots, scan, words }: { spots: Place[]; scan: ScanState; words
         <span className="vault-row-main">
           <b title={name}>{name}</b>
           <span title={keys(p.ids)}>{keys(p.ids)}</span>
-          <span className="scan-path" title={shown}>
-            {shown}
-          </span>
+          <MidPath path={shown} />
         </span>
         <span className="scan-n">{unit("scan.u.places", p.count)}</span>
         {full ? (

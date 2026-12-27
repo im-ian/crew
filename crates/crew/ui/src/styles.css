@@ -12935,7 +12935,10 @@ textarea.textin.lesson-text-in { width: 100%; resize: none; line-height: 1.45; }
 .scan-n { flex: none; color: var(--muted); font-size: var(--text-sm); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .scan-hit, .scan-hit:hover { cursor: default; background: transparent; }
 .scan .vault-row-main.is-wrap b, .scan .vault-row-main.is-wrap span { white-space: normal; word-break: keep-all; overflow-wrap: anywhere; }
-.scan-hit .scan-path { color: var(--faint); font-family: var(--mono); font-size: var(--text-xs); }
+.scan-hit .scan-path { display: flex; min-width: 0; color: var(--faint); font-family: var(--mono); font-size: var(--text-xs); }
+.scan-hit .scan-path span { flex: 0 1 auto; min-width: 0; color: inherit; font-size: inherit; white-space: pre; }
+.scan-hit .scan-path .scan-path-dir { flex-shrink: 9999; min-width: 3ch; }
+.scan-hit .scan-path .scan-path-end { flex-shrink: 0; }
 .scan-reveal.ghost { flex: none; border-radius: var(--radius-pill); }
 .scan-sub { border-top: 1px solid var(--line); background: color-mix(in srgb, var(--ink) 3%, transparent); }
 .scan-sub .scan-hit { padding-left: 56px; padding-block: 8px; border-top: 0; }

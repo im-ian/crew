@@ -213,6 +213,17 @@ describe("secret values left in files", () => {
     expect(reveal).toHaveBeenCalledWith("/home/u/crew/uploads/note.txt");
   });
 
+  it("cuts a long path in the middle and keeps the file's name", async () => {
+    await mount();
+    const long = "/home/u/.claude/projects/shop/서버-접속-정보-그리고-아주-긴-이름-최종.jsonl";
+    await search([hit("API_KEY", long, 1, "ai")]);
+    const path = document.querySelector(".scan-path");
+    expect(path?.getAttribute("title")).toBe(long);
+    expect(path?.textContent).toBe(long);
+    expect(path?.querySelector(".scan-path-dir")?.textContent).toBe("/home/u/.claude/projects/shop");
+    expect(path?.querySelector(".scan-path-end")?.textContent).toBe(long.slice(-10));
+  });
+
   it("names the file explorer on Windows", async () => {
     vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Windows NT 10.0)");
     await mount();
