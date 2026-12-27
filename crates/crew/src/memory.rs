@@ -144,7 +144,16 @@ fn read_path(path: &Path) -> String {
 }
 
 fn hold(path: &Path) -> crate::sys::lock::Hold {
+    let dir = crate::paths::memory_dir();
+    if path.starts_with(&dir) {
+        return hold_dir();
+    }
     crate::sys::lock::hold_beside(path)
+}
+
+/// One lock for every note under `memory/`. A save and a sweep share it.
+pub(crate) fn hold_dir() -> crate::sys::lock::Hold {
+    crate::sys::lock::hold_beside(&crate::paths::memory_dir())
 }
 
 fn write_group_held(path: &Path, text: &str) -> anyhow::Result<()> {

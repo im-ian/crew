@@ -20,9 +20,10 @@
 //! still under way (`drop_late`).
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, TryLockError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -1476,8 +1477,8 @@ pub fn redact(text: &str) -> Cow<'_, str> {
     masks().redact(text)
 }
 
-/// Spans a leftmost-longest pass would mask. One scan per form, then the
-/// longer span when two start together, and none that overlaps an earlier one.
+/// Every match, including one that starts inside the same form. Overlapping
+/// matches become one span, so the tail of a later match is not left behind.
 pub(crate) fn spans(hay: &[u8], forms: &[&[u8]]) -> Vec<(usize, usize)> {
     let mut hits = Vec::new();
     for form in forms {
@@ -1491,37 +1492,25 @@ pub(crate) fn spans(hay: &[u8], forms: &[&[u8]]) -> Vec<(usize, usize)> {
         while i <= last {
             if hay[i] == b0 && &hay[i..i + n] == *form {
                 hits.push((i, i + n));
-                i += n;
-            } else {
-                i += 1;
             }
+            i += 1;
         }
     }
     if hits.is_empty() {
         return hits;
     }
-    hits.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+    hits.sort_by_key(|hit| hit.0);
     let mut out = Vec::new();
-    let mut taken = 0usize;
-    let mut i = 0;
-    while i < hits.len() {
-        if hits[i].0 < taken {
-            i += 1;
-            continue;
+    let mut cur = hits[0];
+    for hit in hits.into_iter().skip(1) {
+        if hit.0 < cur.1 {
+            cur.1 = cur.1.max(hit.1);
+        } else {
+            out.push(cur);
+            cur = hit;
         }
-        let start = hits[i].0;
-        let mut best = i;
-        let mut j = i;
-        while j < hits.len() && hits[j].0 == start {
-            if hits[j].1 > hits[best].1 {
-                best = j;
-            }
-            j += 1;
-        }
-        out.push(hits[best]);
-        taken = hits[best].1;
-        i = j;
     }
+    out.push(cur);
     out
 }
 
@@ -1557,26 +1546,29 @@ fn mask_with<'a, 'm>(masks: impl Iterator<Item = &'m Zeroizing<String>>, text: &
     (Cow::Owned(out), count)
 }
 
-/// While a sweep's in-memory pass is rewriting, each replacement adds up.
-/// The disk walk counts its own places and leaves this off, so a file is
-/// not counted twice.
-static COUNT_PLACES: AtomicBool = AtomicBool::new(false);
-static PLACES: AtomicU64 = AtomicU64::new(0);
+// This thread's in-memory pass counts its own replacements. Another thread's
+// redact does not. The disk walk counts its own places and leaves this off,
+// so a file is not counted twice.
+thread_local! {
+    static COUNT_PLACES: Cell<bool> = const { Cell::new(false) };
+    static PLACES: Cell<u64> = const { Cell::new(0) };
+}
 
 pub(crate) fn places_on() {
-    PLACES.store(0, Ordering::Relaxed);
-    COUNT_PLACES.store(true, Ordering::Relaxed);
+    PLACES.with(|places| places.set(0));
+    COUNT_PLACES.with(|on| on.set(true));
 }
 
 pub(crate) fn places_off() -> u64 {
-    COUNT_PLACES.store(false, Ordering::Relaxed);
-    PLACES.swap(0, Ordering::Relaxed)
+    COUNT_PLACES.with(|on| on.set(false));
+    PLACES.with(|places| places.replace(0))
 }
 
 pub(crate) fn note_places(n: u64) {
-    if n > 0 && COUNT_PLACES.load(Ordering::Relaxed) {
-        PLACES.fetch_add(n, Ordering::Relaxed);
+    if n == 0 || !COUNT_PLACES.with(|on| on.get()) {
+        return;
     }
+    PLACES.with(|places| places.set(places.get().saturating_add(n)));
 }
 
 /// A secret's value in a text that is to be kept.

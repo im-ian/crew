@@ -9,9 +9,10 @@
 //! a search stops, and a mask runs to the end. The sheet sends `SweepCancel`
 //! only when the user cancels.
 //!
-//! A mask holds the same file lock as the save it rewrites, and only for that
-//! one file. `agents.json` is masked in memory and saved with the other roster
-//! saves. A chat whose reply is still being written is tried again at the end
+//! A mask holds the same lock as the save it rewrites. Notes under `memory/`
+//! share one lock. Other files take the lock of that file only. `agents.json`
+//! is masked in memory and saved with the other roster saves. A chat whose
+//! reply is still being written is tried again at the end
 //! and, if it still is, named on `SweepDone` instead of being waited on.
 //! Paths on events are masked. `SweepOpen` is how the window shows the file.
 
@@ -100,6 +101,7 @@ const HOME: &[(&str, Class)] = &[
     ("live-cli.json", Class::Skip),
     ("locale", Class::Skip),
     ("memory", Class::Mask),
+    ("memory.lock", Class::Skip),
     ("mobile-devices.json", Class::Skip),
     ("mobile-devices.json.bak", Class::Skip),
     ("mobile-net.json", Class::Skip),
@@ -421,16 +423,20 @@ fn replace_forms(hay: &[u8], forms: &[&[u8]]) -> (Vec<u8>, bool) {
     if found.is_empty() {
         return (hay.to_vec(), false);
     }
+    (apply_spans(hay, &found), true)
+}
+
+fn apply_spans(hay: &[u8], found: &[(usize, usize)]) -> Vec<u8> {
     let mask = secrets::MASK.as_bytes();
     let mut out = Vec::with_capacity(hay.len());
     let mut last = 0;
     for (start, end) in found {
-        out.extend_from_slice(&hay[last..start]);
+        out.extend_from_slice(&hay[last..*start]);
         out.extend_from_slice(mask);
-        last = end;
+        last = *end;
     }
     out.extend_from_slice(&hay[last..]);
-    (out, true)
+    out
 }
 
 fn all_forms<'a>(secs: &'a [Sec<'a>]) -> Vec<&'a [u8]> {
@@ -456,8 +462,7 @@ pub fn mask_bytes(raw: &[u8], forms: &[&[u8]]) -> Option<Vec<u8>> {
     // The in-memory pass counts here. The disk walk adds its own total and
     // keeps this switch off.
     secrets::note_places(found.len() as u64);
-    let (out, _) = replace_forms(raw, &forms);
-    Some(out)
+    Some(apply_spans(raw, &found))
 }
 
 enum Flow {
@@ -599,8 +604,9 @@ fn mask_jsonl(path: &Path, secs: &[Sec<'_>], replace: &[&[u8]], masks: Option<&M
         };
         let nl = line.last() == Some(&b'\n');
         let body = if nl { &line[..n - 1] } else { &line[..n] };
-        for (i, add) in tally(body, secs).into_iter().enumerate() {
-            counts[i] += add;
+        let (add, _) = jsonl_line_counts(body, secs);
+        for (i, n) in add.into_iter().enumerate() {
+            counts[i] += n;
         }
         let next = mask_line(body, replace, masks);
         let piece = next.as_deref().unwrap_or(body);
@@ -785,16 +791,26 @@ pub(crate) fn reveal_found(ticket: u64, file: u64) -> Result<(), String> {
     show_in_folder(&path)
 }
 
+/// The explorer argument that selects `path`. A path with a space keeps its
+/// quotes inside the argument. `raw_arg` sends that text as written.
+#[cfg(any(windows, test))]
+fn explorer_select_arg(path: &Path) -> String {
+    let shown = path.display().to_string();
+    if shown.contains(' ') {
+        format!("/select,\"{shown}\"")
+    } else {
+        format!("/select,{shown}")
+    }
+}
+
 fn show_in_folder(path: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
-        let shown = path.display().to_string();
-        let arg = if shown.contains(' ') {
-            format!("/select,\"{shown}\"")
-        } else {
-            format!("/select,{shown}")
-        };
-        std::process::Command::new("explorer").arg(arg).status().map_err(|err| err.to_string())?;
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("explorer")
+            .raw_arg(explorer_select_arg(path))
+            .status()
+            .map_err(|err| err.to_string())?;
         return Ok(());
     }
     #[cfg(not(windows))]
@@ -1450,8 +1466,13 @@ fn with_file<T>(top: &str, path: &Path, f: impl FnOnce() -> T) -> T {
         }
         // The roster save writes both, and locks them together.
         "agents.json" | "roster.md" => crate::config::with_agents_saved(f),
+        // One lock for the folder, the same one a note save takes.
+        "memory" => {
+            let _hold = crate::memory::hold_dir();
+            f()
+        }
         // The same lock the save of that file takes. One file, not the walk.
-        "memory" | "shared.md" | "group-memory" | "templates.json" | "archived-groups.json" => {
+        "shared.md" | "group-memory" | "templates.json" | "archived-groups.json" => {
             let _hold = crate::sys::lock::hold_beside(path);
             f()
         }
@@ -1556,6 +1577,10 @@ impl Walk<'_> {
             return;
         }
         if meta.is_file() {
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else { return };
+            if is_temp_name(name) || name.ends_with(".lock") {
+                return;
+            }
             if tree == Tree::Unknown {
                 *self.stats.unknown.entry(top.to_string()).or_default() += 1;
             }
@@ -1606,6 +1631,11 @@ impl Walk<'_> {
 
     fn do_text(&mut self, path: &Path, rel: &str, top: &str, kind: &str) {
         let write = !self.finding;
+        let jsonl = path.extension().and_then(|ext| ext.to_str()) == Some("jsonl");
+        if !write && jsonl && kind == "mask" {
+            self.find_jsonl(path, rel);
+            return;
+        }
         let flow = if write {
             let owned = path.to_path_buf();
             let top = top.to_string();
@@ -1884,8 +1914,49 @@ impl Walk<'_> {
         }
     }
 
+    fn find_jsonl(&mut self, path: &Path, rel: &str) {
+        let file = match File::open(path) {
+            Ok(file) => file,
+            Err(err) => {
+                self.note_failed(path, &err);
+                self.stats.done += 1;
+                return;
+            }
+        };
+        let mut reader = std::io::BufReader::new(file);
+        let mut line = Vec::new();
+        let mut mask_counts = vec![0u64; self.secs.len()];
+        let mut report_counts = vec![0u64; self.secs.len()];
+        loop {
+            if cancelled() {
+                self.stats.cancelled = true;
+                return;
+            }
+            line.clear();
+            let n = match reader.read_until(b'\n', &mut line) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(err) => {
+                    self.note_failed(path, &err);
+                    self.stats.done += 1;
+                    return;
+                }
+            };
+            let nl = line.last() == Some(&b'\n');
+            let body = if nl { &line[..n - 1] } else { &line[..n] };
+            let (mask_add, report_add) = jsonl_line_counts(body, self.secs);
+            for i in 0..mask_counts.len() {
+                mask_counts[i] += mask_add[i];
+                report_counts[i] += report_add[i];
+            }
+        }
+        self.emit(path, rel, &mask_counts, "mask");
+        self.emit(path, rel, &report_counts, "report");
+        self.stats.done += 1;
+    }
+
     fn emit(&mut self, real: &Path, shown: &str, counts: &[u64], kind: &str) {
-        if !self.finding {
+        if !self.finding || counts.iter().all(|n| *n == 0) {
             return;
         }
         let path = mask_label(shown, self.secs);
@@ -2046,6 +2117,40 @@ fn tally(hay: &[u8], secs: &[Sec<'_>]) -> Vec<u64> {
     let mut counts = vec![0u64; secs.len()];
     add_counts(&mut counts, hay, secs);
     counts
+}
+
+/// What a JSONL line will rewrite, and what it will only report. A line that
+/// parses counts string values as maskable and key names as report. A line
+/// that does not parse is counted as bytes, which is how it is rewritten.
+fn jsonl_line_counts(body: &[u8], secs: &[Sec<'_>]) -> (Vec<u64>, Vec<u64>) {
+    let mut mask = vec![0u64; secs.len()];
+    let mut report = vec![0u64; secs.len()];
+    if let Ok(text) = std::str::from_utf8(body) {
+        if let Ok(value) = serde_json::from_str::<Value>(text) {
+            json_value_counts(&value, secs, &mut mask, &mut report);
+            return (mask, report);
+        }
+    }
+    add_counts(&mut mask, body, secs);
+    (mask, report)
+}
+
+fn json_value_counts(value: &Value, secs: &[Sec<'_>], mask: &mut [u64], report: &mut [u64]) {
+    match value {
+        Value::String(text) => add_counts(mask, text.as_bytes(), secs),
+        Value::Array(items) => {
+            for item in items {
+                json_value_counts(item, secs, mask, report);
+            }
+        }
+        Value::Object(map) => {
+            for (key, child) in map {
+                add_counts(report, key.as_bytes(), secs);
+                json_value_counts(child, secs, mask, report);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn add_counts(into: &mut [u64], hay: &[u8], secs: &[Sec<'_>]) {
@@ -3151,6 +3256,151 @@ mod tests {
     }
 
     #[test]
+    fn a_form_that_starts_inside_itself_is_one_span() {
+        let hay = b"AAAAA";
+        assert_eq!(secrets::spans(hay, &[b"AAAA"]), vec![(0, 5)]);
+        assert_eq!(secrets::spans(b"AAAA.AAAA", &[b"AAAA"]), vec![(0, 4), (5, 9)]);
+    }
+
+    #[test]
+    fn overlapping_values_are_masked_whole_in_either_order() {
+        let left = "REDFOXSHARE111AAAA";
+        let right = "SHARE111AAAABLUE99";
+        let text = "REDFOXSHARE111AAAABLUE99";
+        assert_eq!(secrets::spans(text.as_bytes(), &[left.as_bytes(), right.as_bytes()]), vec![(0, text.len())]);
+        assert_eq!(secrets::spans(text.as_bytes(), &[right.as_bytes(), left.as_bytes()]), vec![(0, text.len())]);
+        with_home("sweep-merge", || {
+            let _flags = Flags::new();
+            for (first, second) in [(left, right), (right, left)] {
+                secrets::clear_for_test();
+                keep("LEFTKEY", first);
+                keep("RIGHTKEY", second);
+                let (masked, n) = secrets::redact_counted(text);
+                assert_eq!(n, 1);
+                assert_eq!(masked, secrets::MASK);
+            }
+            secrets::clear_for_test();
+            keep("LEFTKEY", left);
+            keep("RIGHTKEY", right);
+            keep("BETAKEY", OTHER);
+            let home = crate::paths::home_dir();
+            put(&home, "blank.txt", "hello");
+            put(&home, "memory/both.txt", &format!("{text}\n{OTHER}\n"));
+            let events = find_home();
+            assert_eq!(count_of(&events, "memory/both.txt", "mask"), 1 + 1 + 1);
+            let rows = hits(&events);
+            let files: Vec<u64> = rows.iter().map(|hit| hit.file).collect();
+            assert!(files.iter().all(|file| *file == 1), "{files:?}");
+            assert!(rows.iter().any(|hit| hit.id == "all/LEFTKEY" && hit.count == 1));
+            assert!(rows.iter().any(|hit| hit.id == "all/RIGHTKEY" && hit.count == 1));
+            assert_clean(&events, left);
+            assert_clean(&events, right);
+            let events = mask(ticket_of(&events), &["all/LEFTKEY", "all/RIGHTKEY"]);
+            assert!(err_of(&events).is_empty(), "{}", err_of(&events));
+            let body = read(&home, "memory/both.txt");
+            assert!(!body.contains(left), "{body}");
+            assert!(!body.contains(right), "{body}");
+            assert!(!body.contains("BLUE99"), "{body}");
+            assert!(body.contains(OTHER), "{body}");
+            put(&home, "memory/both.txt", &format!("{text}\n{OTHER}\n"));
+            let events = find_home();
+            let events = mask(ticket_of(&events), &["all/LEFTKEY"]);
+            assert!(err_of(&events).is_empty(), "{}", err_of(&events));
+            let body = read(&home, "memory/both.txt");
+            assert!(!body.contains(left), "{body}");
+            assert!(body.contains("BLUE99"), "{body}");
+            assert!(body.contains(OTHER), "{body}");
+        });
+    }
+
+    #[test]
+    fn a_redact_on_another_thread_is_not_counted() {
+        with_home("sweep-places", || {
+            let _flags = Flags::new();
+            keep("ALPHAKEY", VALUE);
+            secrets::places_on();
+            let value = VALUE.to_string();
+            let other = std::thread::spawn(move || {
+                let _ = secrets::redact(&format!("x {value} y")).into_owned();
+            });
+            other.join().unwrap();
+            let _ = secrets::redact(&format!("z {VALUE}"));
+            assert_eq!(secrets::places_off(), 1);
+        });
+    }
+
+    #[test]
+    fn a_lock_file_is_not_an_unknown_name() {
+        with_home("sweep-dot-lock", || {
+            let _flags = Flags::new();
+            keep("ALPHAKEY", VALUE);
+            let home = crate::paths::home_dir();
+            put(&home, "agents.json.lock", VALUE);
+            put(&home, "shared.md.lock", VALUE);
+            put(&home, "memory/note.md", VALUE);
+            let events = find_home();
+            let unknown = events
+                .iter()
+                .find_map(|ev| match ev {
+                    Event::SweepFound { unknown, .. } => Some(unknown.clone()),
+                    _ => None,
+                })
+                .unwrap();
+            assert!(unknown.iter().all(|row| !row.name.ends_with(".lock")), "{unknown:?}");
+            assert_eq!(count_of(&events, "note.md", "mask"), 1);
+            let _ = mask(ticket_of(&events), &["all/ALPHAKEY"]);
+            assert_eq!(read(&home, "agents.json.lock"), VALUE);
+            assert_eq!(read(&home, "shared.md.lock"), VALUE);
+            assert!(!read(&home, "memory/note.md").contains(VALUE));
+        });
+    }
+
+    #[test]
+    fn memory_notes_share_one_lock_file() {
+        with_home("sweep-memory-lock", || {
+            let _flags = Flags::new();
+            crate::memory::write("a", "one").unwrap();
+            crate::memory::write("b", "two").unwrap();
+            let home = crate::paths::home_dir();
+            assert!(home.join("memory.lock").is_file());
+            assert!(!home.join("memory/a.md.lock").exists());
+            assert!(!home.join("memory/b.md.lock").exists());
+        });
+    }
+
+    #[test]
+    fn a_jsonl_key_is_reported_and_left_in_place() {
+        with_home("sweep-jsonl-key", || {
+            let _flags = Flags::new();
+            keep("ALPHAKEY", VALUE);
+            let home = crate::paths::home_dir();
+            let line = format!(r#"{{"{VALUE}":"keep","text":"{VALUE}"}}"#);
+            put(&home, "transcripts/bot.jsonl", &format!("{line}\n"));
+            let events = find_home();
+            assert_eq!(count_of(&events, "transcripts/bot.jsonl", "mask"), 1);
+            assert_eq!(count_of(&events, "transcripts/bot.jsonl", "report"), 1);
+            let rows = hits(&events);
+            assert!(rows.len() >= 2);
+            assert!(rows.iter().all(|hit| hit.file == rows[0].file));
+            let _ = mask(ticket_of(&events), &["all/ALPHAKEY"]);
+            let body = read(&home, "transcripts/bot.jsonl");
+            let saved: serde_json::Value = serde_json::from_str(body.lines().next().unwrap()).unwrap();
+            assert_eq!(saved[VALUE], "keep");
+            assert_eq!(saved["text"], secrets::MASK);
+        });
+    }
+
+    #[test]
+    fn a_windows_folder_open_quotes_a_path_that_has_a_space() {
+        let spaced = Path::new("C:/Program Files/Crew/note.txt");
+        let shown = spaced.display().to_string();
+        assert_eq!(explorer_select_arg(spaced), format!("/select,\"{shown}\""));
+        let plain = Path::new("C:/Crew/note.txt");
+        let plain_shown = plain.display().to_string();
+        assert_eq!(explorer_select_arg(plain), format!("/select,{plain_shown}"));
+    }
+
+    #[test]
     fn a_repeated_value_in_twelve_megabytes_stays_quick() {
         with_home("sweep-12mb", || {
             let _flags = Flags::new();
@@ -3210,6 +3460,7 @@ mod tests {
         assert!(unknown.is_empty(), "{unknown:?}");
         assert_eq!(class_of("crew.log.1"), Some(Class::Mask));
         assert_eq!(class_of("crew.log.lock"), Some(Class::Skip));
+        assert_eq!(class_of("memory.lock"), Some(Class::Skip));
         assert_eq!(class_of("remote-jobs.json"), Some(Class::Report));
         assert_eq!(class_of("team-memory"), Some(Class::Server));
         for name in NOT_SCANNED {
