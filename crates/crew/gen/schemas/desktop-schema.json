@@ -1029,6 +1029,30 @@
           "markdownDescription": "Enables the storage_files command without any pre-configured scope."
         },
         {
+          "description": "Enables the sweep_cancel command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-sweep-cancel",
+          "markdownDescription": "Enables the sweep_cancel command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the sweep_find command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-sweep-find",
+          "markdownDescription": "Enables the sweep_find command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the sweep_mask command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-sweep-mask",
+          "markdownDescription": "Enables the sweep_mask command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the sweep_open command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-sweep-open",
+          "markdownDescription": "Enables the sweep_open command without any pre-configured scope."
+        },
+        {
           "description": "Enables the take_pending_focus command without any pre-configured scope.",
           "type": "string",
           "const": "allow-take-pending-focus",
@@ -1915,6 +1939,30 @@
           "type": "string",
           "const": "deny-storage-files",
           "markdownDescription": "Denies the storage_files command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the sweep_cancel command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-sweep-cancel",
+          "markdownDescription": "Denies the sweep_cancel command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the sweep_find command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-sweep-find",
+          "markdownDescription": "Denies the sweep_find command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the sweep_mask command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-sweep-mask",
+          "markdownDescription": "Denies the sweep_mask command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the sweep_open command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-sweep-open",
+          "markdownDescription": "Denies the sweep_open command without any pre-configured scope."
         },
         {
           "description": "Denies the take_pending_focus command without any pre-configured scope.",
