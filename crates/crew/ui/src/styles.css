@@ -12914,6 +12914,7 @@ textarea.textin.lesson-text-in { width: 100%; resize: none; line-height: 1.45; }
 .scan { display: grid; gap: var(--space-22); margin-top: var(--space-10); min-width: 0; }
 .scan .set-group { margin: 0; }
 .scan .settings-action:disabled { opacity: 0.4; cursor: default; }
+.scan-left { margin: 0; color: var(--muted); font-size: var(--text-sm); line-height: 1.45; word-break: keep-all; }
 .scan-block { display: grid; gap: var(--space-8); min-width: 0; }
 .scan-block-head { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--space-12); }
 .scan-block-head > div { min-width: 0; }

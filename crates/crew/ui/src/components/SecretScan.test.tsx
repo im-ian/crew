@@ -279,13 +279,19 @@ describe("secret values left in files", () => {
     expect(text()).toContain("아래에는 1개만 보여요.");
   });
 
-  it("does not point at files it does not list", async () => {
+  it("only mentions, in one line, what was not searched on purpose", async () => {
     await mount();
     await click(button("남은 값 찾기"));
-    await say(progress("find", 10), found({ skipped: 2 }));
-    expect(text()).toContain("읽지 못한 파일 2개");
-    expect(text()).toContain("이미지처럼 열지 않은 파일에는 값이 남아 있을 수 있어요.");
-    expect(text()).not.toContain("이 파일에는");
+    await say(progress("find", 10), found({ left_out: 1200 }));
+    expect(text()).toContain("남은 값이 없어요.");
+    expect(text()).toContain("그림처럼 글이 아닌 파일과 링크 1,200개는 찾지 않았어요.");
+    expect(text()).not.toContain("읽지 못한");
+    expect(text()).not.toContain("읽은 파일에는");
+
+    // An older daemon sends no such count.
+    await click(button("다시 찾기"));
+    await say(progress("find", 10), found());
+    expect(document.querySelector(".scan-left")).toBeNull();
   });
 
   it("asks for a new search when the saved secrets changed", async () => {
@@ -316,9 +322,10 @@ describe("secret values left in files", () => {
     await click(document.querySelector(".storage-confirm .danger"));
     await act(async () => closeScan());
     expect(daemon.cancel).toHaveBeenCalledTimes(1);
-    await say({ type: "sweep_done", masked_files: 1, masked: 3, report_only: 0, skipped: 2, cancelled: false });
+    await say({ type: "sweep_done", masked_files: 1, masked: 3, report_only: 0, skipped: 2, left_out: 4, cancelled: false });
     expect(text()).toContain("3곳을 가렸어요.");
-    expect(text()).toContain("파일 2개는 열지 않았거나 바꾸지 못했어요.");
+    expect(text()).toContain("파일 2개는 바꾸지 못했어요.");
+    expect(document.querySelector(".scan-left")).toBeNull();
     // Seen once, the next close forgets it.
     await act(async () => closeScan());
     expect(text()).not.toContain("가렸어요.");

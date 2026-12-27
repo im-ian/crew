@@ -197,6 +197,8 @@ export function SecretScan({ secrets, ...names }: Names & { secrets: SecretInfo[
 
       {(found || scan.run === "done") && scan.found?.skipped ? <Unread scan={scan} words={words} /> : null}
 
+      {found && scan.found?.left_out ? <p className="scan-left">{t("scan.leftOut", { n: num(scan.found.left_out) })}</p> : null}
+
       <ConfirmDialog
         open={asking && found}
         kind="mask-secrets"
@@ -551,12 +553,10 @@ function Done({
 function Unread({ scan, words }: { scan: ScanState; words: Words }) {
   const { t, num, unit, bot, file } = words;
   const list = scan.found?.unread ?? [];
-  // The count also has files left unopened on purpose (images and the like) and
-  // whatever is past the list's cap, so the list may be shorter, or empty.
   const count = scan.found?.skipped ?? 0;
-  const lede = !list.length
-    ? t("scan.unread.lede.unopened")
-    : list.length < count
+  // The daemon caps the list, not the count.
+  const lede =
+    list.length && list.length < count
       ? `${t("scan.unread.lede")} ${t("scan.unread.lede.some", { n: num(list.length) })}`
       : t("scan.unread.lede");
   const title = (path: string, owner?: string) => {

@@ -27,11 +27,15 @@ export type SweepAi = {
   scanned: number;
   hits: number;
   skipped: number;
+  left_out?: number;
 };
 
 export type SweepFound = {
   ticket: number;
+  /** Files that could not be read. */
   skipped: number;
+  /** Binary files, links and the like, not opened on purpose. */
+  left_out?: number;
   ai_unchecked?: string[];
   /** The files behind `skipped`, the first 40 of them. */
   unread?: SweepUnread[];
@@ -41,6 +45,7 @@ export type SweepDone = {
   masked_files: number;
   report_only: number;
   skipped: number;
+  left_out?: number;
   cancelled: boolean;
   /** Places rewritten. */
   masked: number;
