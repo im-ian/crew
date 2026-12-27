@@ -22,7 +22,8 @@ export type ConfirmKind =
   | "discard-edits"
   | "overwrite-skill"
   | "delete-account"
-  | "delete-secret";
+  | "delete-secret"
+  | "mask-secrets";
 
 /** A bot of an archived group, as the daemon kept it. */
 export type ArchivedBot = {

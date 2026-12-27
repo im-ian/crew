@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useLocale } from "../LocaleContext";
 import { koTopic } from "../koParticle";
@@ -27,6 +27,8 @@ type Props = {
   removingSub?: { kept: boolean | null } | null;
   /** A shorter chat retention: the new time and what it deletes now. */
   retention?: { period: string; rows: number; chats: number } | null;
+  /** The secret values about to be masked: how many secrets, in how many places. */
+  masking?: { secrets: string; places: string } | null;
   /** The skill, template, rule, login or secret the question is about. */
   item?: string;
   /**
@@ -49,6 +51,7 @@ export function ConfirmDialog({
   movingLead = null,
   removingSub = null,
   retention = null,
+  masking = null,
   item = "",
 }: Props) {
   const { locale, t } = useLocale();
@@ -75,7 +78,7 @@ export function ConfirmDialog({
   }, [open]);
 
   let title = t("confirm.reset.title");
-  let body = t("confirm.reset.body");
+  let body: ReactNode = t("confirm.reset.body");
   let ok = t("confirm.reset.ok");
   let okClass = "primary";
   let showToggle = true;
@@ -170,6 +173,17 @@ export function ConfirmDialog({
     ok = t("common.delete");
     okClass = "danger";
     showToggle = false;
+  } else if (kind === "mask-secrets") {
+    title = t("confirm.mask.title");
+    const { secrets = "", places = "" } = masking ?? {};
+    // The two counts stand out in the sentence, wherever a language puts them.
+    body = t("confirm.mask.body", { secrets, places })
+      .split(new RegExp(`(${secrets}|${places})`))
+      .map((part, i) => (i % 2 ? <b key={i}>{part}</b> : part));
+    note = t("confirm.mask.note");
+    ok = t("scan.mask.button", { places });
+    okClass = "danger";
+    showToggle = false;
   } else if (kind === "shorten-retention") {
     const period = retention?.period ?? "";
     const rows = retention?.rows ?? 0;
@@ -189,9 +203,15 @@ export function ConfirmDialog({
   }
 
   const dialog = (
-    <Modal open={open} title={title} onClose={onCancel} closeButton={false}>
+    <Modal
+      open={open}
+      title={title}
+      onClose={onCancel}
+      closeButton={false}
+      className={kind === "mask-secrets" ? "storage-confirm" : undefined}
+    >
       <p>{body}</p>
-      {note ? <p className="confirm-note">{note}</p> : null}
+      {note ? <p className={kind === "mask-secrets" ? "apply-note" : "confirm-note"}>{note}</p> : null}
       {kind === "archive-group" && archiving && archiving.working > 0 ? (
         <p role="alert" className="confirm-working">
           {t("confirm.archiveGroup.working", { n: String(archiving.working) })}

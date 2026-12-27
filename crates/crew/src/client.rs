@@ -437,6 +437,34 @@ pub const ASK_PAST_MESSAGE: &str = "The user sent a message while you were waiti
 pub const SECRET_STILL_OPEN: &str = "No answer yet. The secret card is still open in the chat. When the user fills it in, a message tells you it is ready. Do not run crew secret request again for it. End your turn now.";
 
 /// How an `Ask` ended for the caller.
+/// A sweep as the window reads it: every event goes to `on` as it comes, up to
+/// the result. `on` answering false hangs up, which stops a search and leaves a
+/// mask running.
+pub fn sweep(req: Request, mut on: impl FnMut(Event) -> bool) -> anyhow::Result<()> {
+    let mut stream = connect()?;
+    // A walk takes as long as the files do.
+    stream.set_read_timeout(None).map_err(closed_early)?;
+    writeln!(stream, "{}", req.to_line()?).map_err(stalled)?;
+    stream.flush().map_err(stalled)?;
+    for line in BufReader::new(stream).lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        match Event::from_line(line.trim_end())? {
+            Event::Error { message } => bail!("{message}"),
+            ev => {
+                // A cancelled search ends with `SweepDone`, not `SweepFound`.
+                let last = matches!(ev, Event::SweepFound { .. } | Event::SweepDone { .. });
+                if !on(ev) || last {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    bail!("the sweep stopped")
+}
+
 #[derive(Debug)]
 pub enum AskOutcome {
     /// The person's answer, or the daemon's error.
@@ -1303,6 +1331,55 @@ mod tests {
             assert!(other.try_wait().unwrap().is_none(), "the stop ended a program a left pid file named");
             let _ = other.kill();
             let _ = other.wait();
+        });
+    }
+
+    /// The window's sweep hears every event up to the result. A cancelled
+    /// search ends with `SweepDone`, and a refusal is an error.
+    #[cfg(unix)]
+    #[test]
+    fn a_sweep_is_read_to_its_end() {
+        crate::paths::testing::with_home("sweep-read", || {
+            let listener = std::os::unix::net::UnixListener::bind(paths::socket_path()).unwrap();
+            let answering = thread::spawn(move || {
+                let progress = Event::SweepProgress {
+                    phase: "find".into(),
+                    files_seen: 1,
+                    files_done: 1,
+                    skipped: 0,
+                    folder: "memory".into(),
+                    files_total: None,
+                };
+                let done = Event::SweepDone {
+                    masked_files: 0,
+                    masked: 0,
+                    report_only: 0,
+                    skipped: 0,
+                    left_out: 0,
+                    cancelled: true,
+                    missed: Vec::new(),
+                };
+                let no = Event::Error { message: "a sweep is already running".into() };
+                for events in [vec![progress, done], vec![no]] {
+                    let (conn, _) = listener.accept().unwrap();
+                    BufReader::new(&conn).read_line(&mut String::new()).unwrap();
+                    for ev in events {
+                        writeln!(&conn, "{}", ev.to_line().unwrap()).unwrap();
+                    }
+                    // Held open: the reader has to end by itself.
+                    BufReader::new(&conn).read_line(&mut String::new()).unwrap();
+                }
+            });
+            let mut heard = 0;
+            sweep(Request::SweepFind, |_| {
+                heard += 1;
+                true
+            })
+            .unwrap();
+            assert_eq!(heard, 2);
+            let err = sweep(Request::SweepFind, |_| true).unwrap_err();
+            assert_eq!(err.to_string(), "a sweep is already running");
+            answering.join().unwrap();
         });
     }
 

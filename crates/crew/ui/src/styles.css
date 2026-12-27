@@ -12909,6 +12909,59 @@ textarea.textin.lesson-text-in { width: 100%; resize: none; line-height: 1.45; }
 .vault-empty p { margin: 0; color: var(--muted); font-size: var(--text-md); max-width: 340px; }
 .vault-empty-acts { display: flex; gap: var(--space-8); margin-top: var(--space-8); flex-wrap: wrap; justify-content: center; }
 
+/* Under the list: where saved values are still written (SecretScan). The search
+   row, the secrets that can be masked, and the places only pointed at. */
+.scan { display: grid; gap: var(--space-22); margin-top: var(--space-10); min-width: 0; }
+.scan .set-group { margin: 0; }
+.scan .settings-action:disabled { opacity: 0.4; cursor: default; }
+.scan-left { margin: 0; color: var(--muted); font-size: var(--text-sm); line-height: 1.45; word-break: keep-all; }
+.scan-block { display: grid; gap: var(--space-8); min-width: 0; }
+.scan-block-head { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--space-12); }
+.scan-block-head > div { min-width: 0; }
+.scan-block-head h3 { margin: 0; font-size: var(--text-md); font-weight: calc(600 + var(--weight-shift, 0)); }
+.scan-block-head p { margin: var(--space-2) 0 0; color: var(--muted); font-size: var(--text-sm); line-height: 1.45; word-break: keep-all; }
+.scan-block-head .vault-new-btn { flex: none; gap: var(--space-6); }
+.scan-block-head .vault-new-btn:disabled { opacity: 0.4; cursor: default; }
+/* A long list keeps its own height in the grid, and no row widens it. */
+.scan .vault-list { grid-template-columns: minmax(0, 1fr); }
+.scan-item { min-width: 0; }
+.scan-item + .scan-item, .scan-all + .scan-item, .scan-item + .scan-hit, .scan-hit + .scan-item { border-top: 1px solid var(--line); }
+.scan-item > div.vault-row { cursor: default; }
+.scan-item > div.vault-row:hover { background: transparent; }
+.scan-all.vault-row { padding-block: 8px; cursor: default; background: color-mix(in srgb, var(--ink) 3%, transparent); color: var(--muted); font-size: var(--text-sm); }
+.scan-tick { position: relative; flex: none; display: grid; place-items: center; width: 24px; height: 24px; margin: 0 -4px; cursor: pointer; }
+.scan-tick input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.scan-tick input:focus-visible + .acct-check { outline: 2px solid var(--working); outline-offset: 2px; }
+.scan-caret { flex: none; display: grid; place-items: center; width: 20px; height: 24px; padding: 0; border: 0; background: transparent; color: var(--faint); cursor: pointer; }
+.scan-n { flex: none; color: var(--muted); font-size: var(--text-sm); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.scan-hit, .scan-hit:hover { cursor: default; background: transparent; }
+.scan .vault-row-main.is-wrap b, .scan .vault-row-main.is-wrap span { white-space: normal; word-break: keep-all; overflow-wrap: anywhere; }
+.scan-hit .scan-path { display: flex; min-width: 0; color: var(--faint); font-family: var(--mono); font-size: var(--text-xs); }
+.scan-hit .scan-path span { flex: 0 1 auto; min-width: 0; color: inherit; font-size: inherit; white-space: pre; }
+.scan-hit .scan-path .scan-path-dir { flex-shrink: 9999; min-width: 3ch; }
+.scan-hit .scan-path .scan-path-end { flex-shrink: 0; }
+.scan-reveal.ghost { flex: none; border-radius: var(--radius-pill); }
+.scan-sub { border-top: 1px solid var(--line); background: color-mix(in srgb, var(--ink) 3%, transparent); }
+.scan-sub .scan-hit { padding-left: 56px; padding-block: 8px; border-top: 0; }
+.scan-sub .scan-hit b { font-size: var(--text-md); font-weight: calc(500 + var(--weight-shift, 0)); }
+.scan-prog { display: grid; gap: var(--space-8); margin-top: var(--space-10); }
+.scan-prog .storage-bar { grid-area: auto; width: 100%; }
+.scan-prog .storage-bar i { background: var(--working); }
+.scan-prog .storage-bar s { flex-basis: 0; }
+.scan-prog p { margin: 0; color: var(--muted); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
+.scan-pad { display: grid; gap: var(--space-14); padding: var(--space-14); }
+.scan-state, .scan-advice { display: flex; align-items: flex-start; gap: var(--space-12); }
+.scan-state > div, .scan-advice > div { min-width: 0; word-break: keep-all; }
+.scan-state b, .scan-advice b { font-size: var(--text-lg); font-weight: calc(600 + var(--weight-shift, 0)); }
+.scan-state p, .scan-advice p { margin: var(--space-2) 0 0; color: var(--muted); font-size: var(--text-sm); line-height: 1.5; }
+.scan-badge { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: var(--chip); color: var(--muted); }
+.scan-badge.is-ok { background: color-mix(in srgb, var(--idle) 16%, transparent); color: var(--idle); }
+.scan-advice { padding: var(--space-12); border-radius: var(--radius-lg); background: color-mix(in srgb, var(--rec) 10%, transparent); }
+.scan-advice > svg { flex: none; width: 30px; color: var(--rec-ink); }
+@media (max-width: 640px) {
+  .scan-sub .scan-hit { min-height: 0; padding-left: 14px; }
+}
+
 /* The item dialog: a label–value table; 편집 swaps the same rows for fields.
    Above the phone sheet (50), under a confirm. */
 .modal.vm-modal { z-index: 60; }

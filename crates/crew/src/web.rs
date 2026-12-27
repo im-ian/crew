@@ -2057,6 +2057,10 @@ pub fn run_command(cmd: &str, args: Value) -> Option<Result<Value, String>> {
                 .collect();
             Some(Ok(serde_json::json!(kinds)))
         }
+        // Saved values in the Mac's files are looked for and masked there.
+        "sweep_find" | "sweep_mask" | "sweep_cancel" | "sweep_open" => {
+            Some(Err("only the Crew window on this computer does that".into()))
+        }
         "pick_folder" | "open_path" | "reveal_path" | "open_url" | "relaunch_app" => Some(Err(format!(
             "{cmd} opens something on the Mac and is not available from the phone"
         ))),

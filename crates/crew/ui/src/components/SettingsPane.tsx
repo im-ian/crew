@@ -63,6 +63,7 @@ import { Modal } from "./Modal";
 import { AiList } from "./AiList";
 import { RemoteSettings, type RemoteChange } from "./RemoteSettings";
 import { SecretSettings } from "./SecretSettings";
+import { closeScan } from "../secretScan";
 import { Seg } from "./Seg";
 import { ShortcutList } from "./ShortcutHelp";
 import { isWindows } from "../hostOs";
@@ -129,6 +130,9 @@ export function SettingsPane({
   const { enabled: notify, leadOnly, pushSkipWatching } = useSyncExternalStore(subscribeNotifyPrefs, getNotifyPrefs, getNotifyPrefs);
   useEffect(() => {
     if (open) void refreshNotifyPrefs();
+  }, [open]);
+  useEffect(() => {
+    if (!open) closeScan();
   }, [open]);
   const [noticeKeep, setNoticeKeep] = useState(loadNoticeKeep);
   const [answerHold, setAnswerHold] = useAnswerHold(open);
