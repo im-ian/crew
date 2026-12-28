@@ -14,6 +14,7 @@ import {
   isLocalHref,
   mediaKind,
   mediaSrc,
+  missingReason,
   renderMarkdown,
   resolveLocalPath,
   type MediaKind,
@@ -33,7 +34,7 @@ import {
 } from "../fileRef";
 import { CornerDownRight, Play, Terminal } from "../icons";
 import { GALLERY_CAP, galleryExtra } from "../imageAlbum";
-import { placeInAlbum, usePictureAlbum } from "../pictureAlbum";
+import { placeInAlbum, rememberedSpelling, rememberLocalSpelling, usePictureAlbum } from "../pictureAlbum";
 import { CopyButton } from "./CopyButton";
 import { MediaPreview, type Shot } from "./MediaPreview";
 import { fileSrc } from "../transport";
@@ -305,20 +306,34 @@ function nodeToReact(
   }
   if (tag === "BR") return <br key={key} />;
   if (el.classList.contains("md-gallery")) {
-    const shots = galleryShots(el, baseDir);
+    const entries = galleryEntries(el, baseDir);
+    const shots = entries.map((entry) => entry.shot);
     const base = cursor.n;
     cursor.n += shots.length;
-    const shown = shots.slice(0, GALLERY_CAP);
+    const shown = entries.slice(0, GALLERY_CAP);
     const extra = galleryExtra(shots.length);
     return (
       <div key={key} className="md-gallery" data-count={String(shots.length)}>
-        {shown.map((shot, i) => (
+        {shown.map((entry, i) => (
           <AlbumImage
-            key={`${shot.src}-${i}`}
-            shot={shot}
-            label={shot.alt || zoomLabel}
+            key={`${entry.shot.src}-${i}`}
+            shot={entry.shot}
+            literal={entry.literal}
+            label={entry.shot.alt || zoomLabel}
             more={extra > 0 && i === shown.length - 1 ? extra : 0}
-            onOpen={() => onOpen(shots, i, base + i)}
+            onOpen={(path, src) =>
+              onOpen(
+                entries.map((entry, j) => {
+                  const shot = entry.shot;
+                  if (j === i) return { ...shot, path: path ?? shot.path, src };
+                  const chosen = rememberedSpelling(entry.literal, shot.path ?? null);
+                  if (!chosen || chosen === shot.path) return shot;
+                  return { ...shot, path: chosen, src: fileSrc(chosen) };
+                }),
+                i,
+                base + i,
+              )
+            }
           />
         ))}
       </div>
@@ -348,6 +363,8 @@ function nodeToReact(
     const raw = el.getAttribute("src") || "";
     const alt = el.getAttribute("alt") || "";
     const src = mediaSrc(raw, baseDir);
+    const local = resolveLocalPath(raw, baseDir);
+    const literal = resolveLocalPath(raw, baseDir, () => true);
     const clip = mediaKind(raw);
     if (clip && src) {
       return (
@@ -356,21 +373,19 @@ function nodeToReact(
           kind={clip}
           src={src}
           name={mediaLabel(alt, raw)}
-          path={resolveLocalPath(raw, baseDir) || undefined}
+          path={local || undefined}
+          literal={literal}
           onOpen={(shots, index) => onOpen(shots, index, -1)}
         />
       );
     }
-    const local = resolveLocalPath(raw, baseDir);
     const mine = src ? cursor.n : -1;
     if (src) cursor.n += 1;
-    const open = () => {
-      if (src) onOpen([{ src, alt, kind: "image", path: local ?? undefined }], 0, mine);
-    };
     return (
       <LocalImg
         key={key}
         path={local}
+        literal={literal}
         name={alt || (local ? fileName(local) : raw)}
         alt={alt}
         aria-label={alt || zoomLabel}
@@ -378,23 +393,9 @@ function nodeToReact(
         src={src}
         role={src ? "button" : undefined}
         tabIndex={src ? 0 : undefined}
-        onClick={
+        openWith={
           src
-            ? (e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                open();
-              }
-            : undefined
-        }
-        onKeyDown={
-          src
-            ? (e) => {
-                if (e.key !== "Enter" && e.key !== " ") return;
-                e.preventDefault();
-                e.stopPropagation();
-                open();
-              }
+            ? (path, chosen) => onOpen([{ src: chosen, alt, kind: "image", path: path ?? undefined }], 0, mine)
             : undefined
         }
       />
@@ -416,6 +417,7 @@ function nodeToReact(
             src={src}
             name={mediaLabel(el.textContent || "", href)}
             path={resolveLocalPath(href, baseDir) || undefined}
+            literal={resolveLocalPath(href, baseDir, () => true)}
             onOpen={(shots, index) => onOpen(shots, index, -1)}
           />
         );
@@ -498,32 +500,40 @@ function MediaCard({
   src: written,
   name,
   path,
+  literal,
   onOpen,
 }: {
   kind: MediaKind;
   src: string;
   name: string;
   path?: string;
+  /** The path with `%20` still in it, when that spelling may be the file's name. */
+  literal?: string | null;
   onOpen: (shots: Shot[], index: number) => void;
 }) {
   const t = useT();
   const [posterFailed, setPosterFailed] = useState(false);
+  const chosen = useChosenPath(literal ?? null, path ?? null);
+  const usePath = chosen.path ?? path;
   // A video under a hidden folder plays from the copy the Mac makes.
-  const shown = useShownMedia(kind === "video" ? path : null);
-  const gone = useUploadGone(path);
-  const locked = useLocked(path);
-  const src = shown.state === "copy" ? fileSrc(shown.path) : written;
-  if (path && gone) return <MissingNote path={path} name={name} />;
-  if (path && shown.state === "refused") return <MissingNote path={path} name={name} reason={shown.reason} />;
-  if (shown.state === "pending") return <span className="md-media md-media-video md-img-wait" aria-busy="true" />;
-  const open = () => onOpen([{ src, alt: name, kind, path }], 0);
+  const shown = useShownMedia(kind === "video" ? usePath : null);
+  const gone = useUploadGone(usePath);
+  const locked = useLocked(usePath);
+  const src =
+    shown.state === "copy" ? fileSrc(shown.path) : chosen.path && chosen.path !== path ? fileSrc(chosen.path) : written;
+  if (usePath && gone) return <MissingNote path={usePath} name={name} />;
+  if (usePath && shown.state === "refused") return <MissingNote path={usePath} name={name} reason={shown.reason} />;
+  if (chosen.pending || shown.state === "pending") {
+    return <span className="md-media md-media-video md-img-wait" aria-busy="true" />;
+  }
+  const open = () => onOpen([{ src, alt: name, kind, path: usePath }], 0);
   const label = name ? `${t("media.play")}: ${name}` : t("media.play");
   const press = (e: { preventDefault: () => void; stopPropagation: () => void }) => {
     e.preventDefault();
     e.stopPropagation();
     open();
   };
-  const marks = fileAttrs(path ? { path } : null);
+  const marks = fileAttrs(usePath ? { path: usePath } : null);
   if (kind === "audio") {
     return (
       <button type="button" {...marks} className="md-media md-media-audio" aria-label={label} onClick={press}>
@@ -558,50 +568,47 @@ function MediaCard({
   );
 }
 
-function galleryShots(el: HTMLElement, baseDir: string | undefined): Shot[] {
-  const shots: Shot[] = [];
+function galleryEntries(el: HTMLElement, baseDir: string | undefined): { shot: Shot; literal: string | null }[] {
+  const entries: { shot: Shot; literal: string | null }[] = [];
   for (const child of Array.from(el.children)) {
     if (!(child instanceof HTMLElement) || child.tagName !== "IMG") continue;
     const raw = child.getAttribute("src") || "";
     const src = mediaSrc(raw, baseDir);
     if (!src) continue;
     const path = resolveLocalPath(raw, baseDir) ?? undefined;
-    shots.push({ src, alt: child.getAttribute("alt") || "", kind: "image", path });
+    entries.push({
+      shot: { src, alt: child.getAttribute("alt") || "", kind: "image", path },
+      literal: resolveLocalPath(raw, baseDir, () => true),
+    });
   }
-  return shots;
+  return entries;
 }
 
 function AlbumImage({
   shot,
+  literal,
   label,
   more,
   onOpen,
 }: {
   shot: Shot;
+  literal: string | null;
   label: string;
   more: number;
-  onOpen: () => void;
+  onOpen: (path: string | null, src: string) => void;
 }) {
-  const open = (e: { preventDefault: () => void; stopPropagation: () => void }) => {
-    e.preventDefault();
-    e.stopPropagation();
-    onOpen();
-  };
   return (
     <span className="md-shot">
       <LocalImg
         path={shot.path ?? null}
+        literal={literal}
         name={shot.alt || (shot.path ? fileName(shot.path) : label)}
         alt={shot.alt}
         aria-label={more > 0 ? `${label}, +${more}` : label}
         src={shot.src}
         role="button"
         tabIndex={0}
-        onClick={open}
-        onKeyDown={(e) => {
-          if (e.key !== "Enter" && e.key !== " ") return;
-          open(e);
-        }}
+        openWith={onOpen}
       />
       {more > 0 ? (
         <span className="md-gallery-more" aria-hidden="true">
@@ -621,31 +628,61 @@ function AlbumImage({
  */
 function LocalImg({
   path,
+  literal,
   name,
+  openWith,
   ...img
-}: { path: string | null; name: string } & React.ImgHTMLAttributes<HTMLImageElement>) {
-  const shown = useShownMedia(path);
-  const src = shown.state === "copy" ? fileSrc(shown.path) : img.src;
+}: {
+  path: string | null;
+  name: string;
+  /** The path with `%20` still in it, when that spelling may be the file's name. */
+  literal?: string | null;
+  /** Enlarge, at the path the picture actually loaded. */
+  openWith?: (path: string | null, src: string) => void;
+} & React.ImgHTMLAttributes<HTMLImageElement>) {
+  const chosen = useChosenPath(literal ?? null, path);
+  const usePath = chosen.path ?? path;
+  const shown = useShownMedia(usePath);
+  const src =
+    shown.state === "copy" ? fileSrc(shown.path) : chosen.path && chosen.path !== path ? fileSrc(chosen.path) : img.src;
   const [failed, setFailed] = useState(false);
   // A picture already on screen stays in the window's cache after its file is deleted.
-  const gone = useUploadGone(path);
-  const locked = useLocked(path);
+  const gone = useUploadGone(usePath);
+  const locked = useLocked(usePath);
   useEffect(() => setFailed(false), [src]);
-  if (path && gone) return <MissingNote path={path} name={name} />;
-  if (path && shown.state === "refused") return <MissingNote path={path} name={name} reason={shown.reason} />;
-  // The copy is a moment away: hold its place, not a broken picture.
-  if (shown.state === "pending") return <span className="md-img-wait" aria-busy="true" aria-label={name} />;
-  if (failed && path) return <MissingNote path={path} name={name} />;
+  if (usePath && gone) return <MissingNote path={usePath} name={name} />;
+  if (usePath && shown.state === "refused") return <MissingNote path={usePath} name={name} reason={shown.reason} />;
+  // The copy, or which spelling of the name is the file, is a moment away.
+  if (chosen.pending || shown.state === "pending") {
+    return <span className="md-img-wait" aria-busy="true" aria-label={name} />;
+  }
+  if (failed && usePath) return <MissingNote path={usePath} name={name} />;
+  const show = openWith
+    ? (e: { preventDefault: () => void; stopPropagation: () => void }) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openWith(usePath, typeof src === "string" ? src : "");
+      }
+    : undefined;
   const picture = (
     <img
       {...img}
-      {...fileAttrs(path ? { path } : null)}
+      {...fileAttrs(usePath ? { path: usePath } : null)}
       src={src}
+      onClick={show ?? img.onClick}
+      onKeyDown={
+        show
+          ? (e) => {
+              if (e.key !== "Enter" && e.key !== " ") return;
+              show(e);
+            }
+          : img.onKeyDown
+      }
       onError={
-        path
+        usePath
           ? () => {
               // A copy cleared in Settings is made again, once.
-              if (shown.state === "copy" && retryCopy(path)) return;
+              if (shown.state === "copy" && retryCopy(usePath)) return;
               setFailed(true);
             }
           : undefined
@@ -679,28 +716,70 @@ function LocalLink({
 }) {
   const openFile = useFileOpen();
   const [missing, setMissing] = useState(false);
-  const gone = useUploadGone(path);
-  const locked = useLocked(path);
+  const literal = resolveLocalPath(href, baseDir, () => true);
+  const chosen = useChosenPath(literal, path);
+  // Until the spelling is known, the link uses the path the escapes spell.
+  const usePath = chosen.path ?? path;
+  const gone = useUploadGone(usePath);
+  const locked = useLocked(usePath);
   // A relative link keeps how it was written, for the search under the bot's folder.
-  const target = path ? (fileTarget(parseFileRef(href.replace(/^file:\/\//, "")), baseDir) ?? parseFileRef(path)) : null;
+  const written = usePath ? fileTarget(parseFileRef(href.replace(/^file:\/\//, "")), baseDir) : null;
+  const target = usePath ? { ...(written ?? { path: usePath }), path: usePath } : null;
   // The link's own words name the file better than the name it was saved under.
-  const knownGone = !!(path && gone);
+  const knownGone = !!(usePath && gone);
   return (
     <FileChip
-      name={chipLabel(children, path)}
-      path={path}
+      name={chipLabel(children, usePath)}
+      path={usePath}
       gone={knownGone || missing}
       locked={locked && !knownGone}
       href={knownGone ? undefined : href}
       target={target}
       onClick={(e) => {
         e.preventDefault();
-        if (!path || !target) return;
+        if (!usePath || !target) return;
         if (openFile && opensInPanel(target.path)) openFile.open(target);
-        else void api.openPath(path).then(() => setMissing(false), () => setMissing(true));
+        else void api.openPath(usePath).then(() => setMissing(false), () => setMissing(true));
       }}
     />
   );
+}
+
+/**
+ * Which spelling to open. The written path (`%20` still in the name) wins when
+ * that file or folder is there. Otherwise the escapes are the name (`%20` is a
+ * space). A decoded path under a hidden folder is never the written spelling:
+ * `%2e` must not skip the check that refuses that folder.
+ */
+function useChosenPath(literal: string | null, decoded: string | null): { path: string | null; pending: boolean } {
+  const differs =
+    !!literal && !!decoded && literal !== decoded && missingReason(decoded) !== "hidden";
+  const key = differs ? `${literal}\0${decoded}` : "";
+  const [settled, setSettled] = useState<{ key: string; path: string } | null>(null);
+  useEffect(() => {
+    if (!differs || !literal || !decoded) return;
+    let live = true;
+    void api.pathKinds([literal]).then(
+      (kinds) => {
+        if (!live) return;
+        const kind = kinds[0];
+        const path = kind === "file" || kind === "dir" ? literal : decoded;
+        rememberLocalSpelling(literal, path);
+        setSettled({ key, path });
+      },
+      () => {
+        if (!live) return;
+        rememberLocalSpelling(literal, decoded);
+        setSettled({ key, path: decoded });
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [differs, literal, decoded, key]);
+  if (!differs) return { path: decoded, pending: false };
+  if (!settled || settled.key !== key) return { path: null, pending: true };
+  return { path: settled.path, pending: false };
 }
 
 /** Inline code that names a file, `src/foo.ts:53`: a click shows it beside the chat. */

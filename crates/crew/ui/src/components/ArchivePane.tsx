@@ -33,7 +33,7 @@ import { groupBots } from "../leadGroup";
 import { useLocale } from "../LocaleContext";
 import { FILE_TRASHED, fileAttrs } from "../fileMenu";
 import { useFileLocks } from "../fileLocks";
-import { mediaSrc } from "../markdown";
+import { knownFileSrc } from "../transport";
 import type { AgentInfo, ChatMessage, Group } from "../types";
 import { Avatar } from "./Avatar";
 import { MediaPreview, type Shot } from "./MediaPreview";
@@ -220,7 +220,7 @@ export function ArchivePane({
       if (!item.path || !kind) continue;
       const state = fileStates[item.path];
       if (fileIsMissing(state) || state === "blocked") continue;
-      shots.push({ src: mediaSrc(item.path), alt: item.title, kind, path: item.path });
+      shots.push({ src: knownFileSrc(item.path), alt: item.title, kind, path: item.path });
     }
     return shots;
   }
@@ -418,7 +418,7 @@ export function ArchivePane({
                 ) : blocked ? (
                   <span className="archive-shot-gone">{t("archive.blocked")}</span>
                 ) : (
-                  <img src={mediaSrc(item.path!)} alt="" loading="lazy" />
+                  <img src={knownFileSrc(item.path!)} alt="" loading="lazy" />
                 )}
                 {item.path && locks.has(item.path) ? <LockMark corner /> : null}
                 <span className="archive-shot-name">{item.title}</span>

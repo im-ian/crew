@@ -4,7 +4,8 @@ import { api } from "../api";
 import { useT } from "../LocaleContext";
 import { fileAttrs } from "../fileMenu";
 import { useBotLabel, useLabelGroups } from "../BotLabelContext";
-import { mediaKind, mediaSrc } from "../markdown";
+import { mediaKind } from "../markdown";
+import { knownFileSrc } from "../transport";
 import { pasteLinks, setEditorText } from "../inputLinks";
 import { pasteAttaches, pastedText, pasteName, secretInPaste } from "../longPaste";
 import { readClipboard } from "../clipboard";
@@ -863,7 +864,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     const next: Attach[] = droppedAttaches(paths, kinds, have).map((d, i) => ({
       ...d,
       id: `${stamp}-drop-${i}-${d.name}`,
-      preview: d.image || d.media === "video" ? mediaSrc(d.path) : undefined,
+      // `d.path` is where the file sits. `%20` in that name is not a space.
+      preview: d.image || d.media === "video" ? knownFileSrc(d.path) : undefined,
     }));
     if (!next.length) return;
     setAttaches((prev) => [...prev, ...next]);

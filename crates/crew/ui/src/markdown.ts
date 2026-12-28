@@ -594,7 +594,9 @@ export function renderMarkdown(text: string, defs = ""): string {
   return md.render(String(text || ""), defs ? JSON.parse(defs) : {});
 }
 
-export function resolveLocalPath(src: string, baseDir?: string): string | null {
+/** The path as written, with `file://` and `~` and the bot's folder applied.
+ * Percent escapes are still in it: a name can really contain `%20`. */
+function writtenLocalPath(src: string, baseDir?: string): string | null {
   const s = src.trim();
   if (!s || s.startsWith("#")) return null;
   // Any scheme but `file:` (http, data, blob, mailto, asset, tauri...) is not
@@ -624,6 +626,40 @@ export function resolveLocalPath(src: string, baseDir?: string): string | null {
     return baseDir.replace(/\/$/, "") + "/" + rel;
   }
   return null;
+}
+
+/**
+ * `%HH` in a file path, as the bytes of the name. `+` is a plus, not a space.
+ * A run of escapes is decoded whole: when those bytes are not UTF-8, the run
+ * stays as written. One pass: `%2520` is the characters `%20`, not a space.
+ */
+function decodePathPercents(path: string): string {
+  return path.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      return run;
+    }
+  });
+}
+
+/**
+ * A local path a bot wrote. `%20` is a space when no file has that spelling;
+ * `exists` says the written spelling is a real file or folder, and then that
+ * name wins. Omit `exists` to take the spelled path (the file with the space).
+ * A `file://` url is decoded once already and is not decoded again.
+ */
+export function resolveLocalPath(
+  src: string,
+  baseDir?: string,
+  exists?: (path: string) => boolean,
+): string | null {
+  const written = writtenLocalPath(src, baseDir);
+  if (written == null) return null;
+  if (/^file:/i.test(src.trim())) return written;
+  const decoded = decodePathPercents(written);
+  if (decoded === written || exists?.(written)) return written;
+  return decoded;
 }
 
 export function mediaSrc(src: string, baseDir?: string): string {

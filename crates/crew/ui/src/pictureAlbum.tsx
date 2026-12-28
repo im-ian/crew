@@ -1,9 +1,11 @@
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { api } from "./api";
 import { isMediaBlock, splitBubbles } from "./bubbles";
 import { workDir } from "./fileRef";
-import { mediaKind, mediaSrc, messageDefinitions, renderMarkdown, resolveLocalPath } from "./markdown";
+import { mediaKind, mediaSrc, messageDefinitions, missingReason, renderMarkdown, resolveLocalPath } from "./markdown";
 import { replyBody } from "./reply";
 import { runPeer } from "./tools";
+import { fileSrc } from "./transport";
 import type { AgentInfo, ChatMessage } from "./types";
 import type { Shot } from "./components/MediaPreview";
 
@@ -15,8 +17,60 @@ export type Album = {
 
 const AlbumContext = createContext<Album | null>(null);
 
+/** The written spelling (`%20` still in the name) of an album shot, when it may be the file. */
+const literals = new WeakMap<Shot, string>();
+/** Which spelling a probe already chose, keyed by the written path. */
+const picked = new Map<string, string>();
+
+/** Remember which spelling of `literal` is the file, so the viewer uses the bubble's path. */
+export function rememberLocalSpelling(literal: string, path: string) {
+  picked.set(literal, path);
+}
+
+/** The spelling a probe chose, or null when it has not answered yet. */
+export function rememberedSpelling(literal: string | null, decoded: string | null): string | null {
+  if (!literal || !decoded || literal === decoded) return decoded;
+  return picked.get(literal) ?? null;
+}
+
+function chosenShot(shot: Shot): Shot {
+  const literal = literals.get(shot);
+  if (!literal || !shot.path) return shot;
+  const chosen = picked.get(literal);
+  if (!chosen || chosen === shot.path) return shot;
+  return { ...shot, path: chosen, src: fileSrc(chosen) };
+}
+
 export function PictureAlbumProvider({ album, children }: { album: Album; children: ReactNode }) {
-  return <AlbumContext.Provider value={album}>{children}</AlbumContext.Provider>;
+  const [source, setSource] = useState(album);
+  const [resolved, setResolved] = useState(album);
+  if (source !== album) {
+    setSource(album);
+    setResolved(album);
+  }
+  useEffect(() => {
+    const jobs = album.shots.filter((shot) => literals.has(shot));
+    if (!jobs.length) return;
+    let live = true;
+    void api.pathKinds(jobs.map((shot) => literals.get(shot)!)).then(
+      (kinds) => {
+        if (!live) return;
+        jobs.forEach((shot, i) => {
+          const literal = literals.get(shot);
+          const decoded = shot.path;
+          if (!literal || !decoded) return;
+          const kind = kinds[i];
+          rememberLocalSpelling(literal, kind === "file" || kind === "dir" ? literal : decoded);
+        });
+        setResolved({ shots: album.shots.map(chosenShot), at: album.at });
+      },
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [album]);
+  return <AlbumContext.Provider value={resolved}>{children}</AlbumContext.Provider>;
 }
 
 export function usePictureAlbum(): Album | null {
@@ -59,8 +113,14 @@ function imageShot(el: HTMLElement, baseDir: string | undefined): Shot | null {
   if (!raw || mediaKind(raw)) return null;
   const src = mediaSrc(raw, baseDir);
   if (!src) return null;
-  const path = resolveLocalPath(raw, baseDir) ?? undefined;
-  return { src, alt: el.getAttribute("alt") || "", kind: "image", path };
+  const decoded = resolveLocalPath(raw, baseDir);
+  const literal = resolveLocalPath(raw, baseDir, () => true);
+  const shot: Shot = { src, alt: el.getAttribute("alt") || "", kind: "image", path: decoded ?? undefined };
+  // The bubble probes this spelling. The viewer reads the same answer.
+  if (literal && decoded && literal !== decoded && missingReason(decoded) !== "hidden") {
+    literals.set(shot, literal);
+  }
+  return shot;
 }
 
 /** Pictures in the HTML `renderMarkdown` produced, in the order the bubble draws them. */
@@ -209,6 +269,9 @@ export function placeInAlbum(
   const at = start + bodyIndex;
   const hit = album.shots[at];
   const clicked = shots[index];
-  if (!hit || !clicked || hit.src !== clicked.src) return local;
-  return { shots: album.shots, index: at };
+  if (!hit || !clicked) return local;
+  const shown = chosenShot(hit);
+  // The bubble may already have picked the written name. Compare that too.
+  if (shown.src !== clicked.src && hit.src !== clicked.src) return local;
+  return { shots: album.shots.map(chosenShot), index: at };
 }

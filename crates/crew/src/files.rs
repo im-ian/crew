@@ -116,7 +116,9 @@ pub fn read_text(raw: &str) -> Result<TextFile, String> {
     if crate::web::file_state(&path) == crate::web::FileState::Blocked {
         return Err(format!("blocked: {}", path.display()));
     }
-    read_text_capped(raw, MAX_READ)
+    // `%20` names the file with a space when the percent spelling is not there.
+    let path = crate::web::choose_local_path(&path);
+    read_text_capped(&path.to_string_lossy(), MAX_READ)
 }
 
 /// `read_text`, and when the file is not at `path`, the first file under
@@ -151,7 +153,13 @@ pub struct FileStamp {
 
 fn stamp_of(path: &Path) -> FileStamp {
     // One that may not be shown is not there, so its size and time say nothing.
-    if crate::web::file_state(path) != crate::web::FileState::Exists {
+    // Judged before a `%20` is read as a space, so an encoded key folder is
+    // not stated by looking up the folder it spells.
+    if crate::web::file_state(path) == crate::web::FileState::Blocked {
+        return FileStamp::default();
+    }
+    let path = crate::web::choose_local_path(path);
+    if crate::web::file_state(&path) != crate::web::FileState::Exists {
         return FileStamp::default();
     }
     let Ok(meta) = std::fs::metadata(path) else {
@@ -202,7 +210,12 @@ pub(crate) fn resolve(path: &str, base: Option<&str>, rel: Option<&str>) -> Reso
         state: crate::web::file_state(&path),
         path: path.to_string_lossy().into_owned(),
     };
-    let first = resolved(crate::paths::expand_tilde(path.trim()));
+    let expanded = crate::paths::expand_tilde(path.trim());
+    // An encoded key folder stays blocked. It is not searched for under `base`.
+    if crate::web::file_state(&expanded) == crate::web::FileState::Blocked {
+        return resolved(expanded);
+    }
+    let first = resolved(crate::web::choose_local_path(&expanded));
     if first.state != crate::web::FileState::Missing {
         return first;
     }
@@ -217,8 +230,12 @@ pub(crate) fn resolve(path: &str, base: Option<&str>, rel: Option<&str>) -> Reso
 /// `path` as the menu's Finder and Trash take it: a file that may be shown,
 /// named from its real folder, so a link is the link and not what it points to.
 pub(crate) fn actionable(path: &str) -> Result<PathBuf, String> {
-    let written = crate::paths::expand_tilde(path.trim());
+    let expanded = crate::paths::expand_tilde(path.trim());
     let shown = |p: &Path| crate::web::file_state(p) == crate::web::FileState::Exists;
+    if crate::web::file_state(&expanded) == crate::web::FileState::Blocked {
+        return Err(format!("not a file Crew shows: {}", expanded.display()));
+    }
+    let written = crate::web::choose_local_path(&expanded);
     let refused = || format!("not a file Crew shows: {}", written.display());
     if !shown(&written) {
         return Err(refused());
