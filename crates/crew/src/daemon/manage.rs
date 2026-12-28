@@ -923,6 +923,8 @@ pub(super) struct Outcome {
     /// What the user reads in the chat when it differs from `line`. None
     /// posts `line` to both.
     pub shown: Option<String>,
+    /// `skill::note` just wrote this sentence, so the chat is not written again.
+    pub noted: bool,
 }
 
 /// A request waiting on its card, by card id.
@@ -1415,6 +1417,138 @@ fn user_why(why: &str, ko: bool) -> String {
     line("만드는 중에 오류가 났어요.", "Something went wrong while making it.")
 }
 
+/// A make's failure, as the chat shows it. [`user_why`] when that names the
+/// kind, so the id and the flag stay in what the bot hears. A reason that is
+/// already a short sentence is left there.
+fn make_fail_shown(why: &str, ko: bool) -> Option<String> {
+    let mapped = user_why(why, ko);
+    let fallback = if ko { "만드는 중에 오류가 났어요." } else { "Something went wrong while making it." };
+    if mapped != fallback || chat_has_command(why) { Some(mapped) } else { None }
+}
+
+fn chat_has_command(text: &str) -> bool {
+    text.contains("crew ") || text.contains("--")
+}
+
+fn ids_of(req: &Request) -> Vec<String> {
+    match req {
+        Request::AddAgent { id, .. }
+        | Request::CloneAgent { id, .. }
+        | Request::RemoveAgent { id }
+        | Request::SetAgent { id, .. } => vec![id.clone()],
+        Request::Reset { agent, .. } => vec![agent.clone()],
+        Request::GroupMember { bot, group } => {
+            let mut ids = vec![bot.clone()];
+            if let Some(group) = group {
+                ids.push(group.clone());
+            }
+            ids
+        }
+        Request::GroupArchive { id, .. } | Request::GroupSetLead { group: id, .. } => vec![id.clone()],
+        _ => Vec::new(),
+    }
+}
+
+fn line_leaks(text: &str, req: &Request) -> bool {
+    chat_has_command(text) || text.contains('`') || ids_of(req).iter().any(|id| !id.is_empty() && text.contains(id))
+}
+
+/// The name a refusal can say. None when the user has no name apart from the id.
+fn target_label(req: &Request) -> Option<String> {
+    match req {
+        Request::AddAgent { id, name, .. } => public_name(name, id).map(str::to_string),
+        Request::CloneAgent { id, .. } | Request::RemoveAgent { id } | Request::SetAgent { id, .. } => readable_name(id),
+        Request::Reset { agent, .. } | Request::GroupMember { bot: agent, .. } => readable_name(agent),
+        Request::GroupArchive { id, .. } | Request::GroupSetLead { group: id, .. } => readable_group(id),
+        _ => None,
+    }
+}
+
+/// What the chat shows when a card was allowed and still failed. A make uses
+/// [`user_why`]. Anything else keeps a sentence that already has no id, and
+/// drops one that does.
+fn shown_for_fail(req: &Request, message: &str, ko: bool) -> String {
+    let making = matches!(
+        req,
+        Request::AddAgent { .. } | Request::CloneAgent { .. } | Request::SubPropose { .. } | Request::TeamPropose { .. }
+    );
+    if making {
+        if let Some(shown) = make_fail_shown(message, ko) {
+            return shown;
+        }
+        // An id with no command still names a bot. The chat gets the short line.
+        if line_leaks(message, req) {
+            return user_why(message, ko);
+        }
+        return message.to_string();
+    }
+    if !line_leaks(message, req) {
+        return message.to_string();
+    }
+    make_fail_shown(message, ko)
+        .filter(|mapped| mapped != "만드는 중에 오류가 났어요." && mapped != "Something went wrong while making it.")
+        .unwrap_or_else(|| if ko { "실행하지 못했어요.".into() } else { "It could not be done.".into() })
+}
+
+/// What the chat shows when the user said no. Always, even when the line the
+/// bot hears has no id: that line also tells the bot what not to do.
+fn refused_shown(req: &Request, ko: bool) -> String {
+    let name = target_label(req);
+    match (name, ko, matches!(req, Request::Skill { .. })) {
+        (_, true, true) => "허락하지 않아서 실행하지 않았어요.".into(),
+        (_, false, true) => "You did not allow it, so it was not done.".into(),
+        (Some(name), true, false) => format!("{name}에 대한 요청을 허락하지 않았어요."),
+        (None, true, false) => "요청을 허락하지 않아서 실행하지 않았어요.".into(),
+        (Some(name), false, false) => format!("You did not allow the request for {name}."),
+        (None, false, false) => "You did not allow the request, so it was not done.".into(),
+    }
+}
+
+/// What the chat shows when the card closed. The "do not try again" stays in
+/// what the bot hears.
+fn closed_shown(req: &Request, ko: bool) -> String {
+    match (target_label(req), ko) {
+        (Some(name), true) => format!("카드가 닫혀서 {name}에 대한 요청은 실행하지 않았어요."),
+        (None, true) => "카드가 닫혀서 실행하지 않았어요.".into(),
+        (Some(name), false) => format!("The card closed, so the request for {name} was not done."),
+        (None, false) => "The card closed, so it was not done.".into(),
+    }
+}
+
+/// A team or sub card that failed before anyone was made. [`user_why`] when
+/// that names the kind. The lead moving is a fact, without the instruction
+/// that follows it. Anything else the chat cannot show becomes the short line.
+fn shown_for_make_err(why: &str, ko: bool) -> String {
+    if let Some(shown) = make_fail_shown(why, ko) {
+        return shown;
+    }
+    let team = if ko {
+        "카드를 띄운 뒤 대표나 그룹이 바뀌어서 팀원을 만들지 않았어요."
+    } else {
+        "The lead or its group changed after the card went up, so no team member was made."
+    };
+    let sub = if ko {
+        "카드를 띄운 뒤 대표나 그룹이 바뀌어서 서브 봇을 만들지 않았어요."
+    } else {
+        "The lead or its group changed after the card went up, so no sub bot was made."
+    };
+    if why.contains(team) {
+        return team.into();
+    }
+    if why.contains(sub) {
+        return sub.into();
+    }
+    user_why(why, ko)
+}
+
+/// One reason for every bot that was not made, in the chat. Mixed reasons keep
+/// the name-only line.
+fn shown_when_none_made(failed: &[crate::protocol::TeamFailed], otherwise: String, ko: bool) -> String {
+    let Some(first) = failed.first() else { return otherwise };
+    let mapped = user_why(&first.why, ko);
+    if failed.iter().all(|one| user_why(&one.why, ko) == mapped) { mapped } else { otherwise }
+}
+
 /// Puts each offered bot on its option, with a face chosen before it exists.
 /// Nothing is preselected in the card itself: a window from before spawn cards
 /// draws it as an ordinary question, where a preset would approve on Enter.
@@ -1868,7 +2002,7 @@ fn answered(card_id: &str, ev: Result<Event, oneshot::error::RecvError>, rt: Opt
         None => Some(outcome),
     };
     if let Some(outcome) = unheard {
-        untold(&asked.agent, outcome.line, outcome.shown);
+        untold(&asked.agent, outcome.line, outcome.shown, outcome.noted);
     }
 }
 
@@ -1919,9 +2053,24 @@ fn card_outcome(
                         }
                     }
                 }
+                // A removal drops the bot, and deleting a group drops the group,
+                // before the line is written, so the name is read first.
+                let removed_as = match &asked.req {
+                    Request::RemoveAgent { id } => readable_name(id),
+                    _ => None,
+                };
+                let group_as = match &asked.req {
+                    Request::GroupArchive { id, .. } | Request::GroupSetLead { group: id, .. } => readable_group(id),
+                    _ => None,
+                };
+                let mut noted = false;
                 if events.is_empty() {
                     events = match &asked.req {
-                        Request::Skill { op, .. } => skill::allowed(&asked.agent, op, asked.stamp.as_deref()),
+                        Request::Skill { op, .. } => {
+                            let (said, posted) = skill::allowed(&asked.agent, op, asked.stamp.as_deref());
+                            noted = posted;
+                            said
+                        }
                         req => execute(&asked.agent, req.clone(), true),
                     };
                 }
@@ -1929,12 +2078,17 @@ fn card_outcome(
                     note_add_end(card_id, &asked.agent, &asked.req, &events, ko);
                 }
                 let line = done_line(&what, &asked.req, &events, ko);
-                let shown = if events.iter().any(|e| matches!(e, Event::Error { .. })) {
-                    None
+                let shown = if let Some(message) = events.iter().find_map(|e| match e {
+                    Event::Error { message } => Some(message.as_str()),
+                    _ => None,
+                }) {
+                    Some(shown_for_fail(&asked.req, message, ko))
                 } else {
                     shown_for_create(&asked.req, ko)
+                        .or_else(|| shown_for_done(&asked.req, removed_as.as_deref(), group_as.as_deref(), ko))
+                        .or_else(|| skill_shown(&asked.req, &events, ko))
                 };
-                Outcome { events, line: Some(line), shown }
+                Outcome { events, line: Some(line), shown, noted }
             } else {
                 let line = if matches!(asked.req, Request::Skill { .. }) {
                     match ko {
@@ -1946,7 +2100,8 @@ fn card_outcome(
                 } else {
                     format!("The user said no, so Crew did not do it: {what}. Do not try it another way; carry on with the bots you have.")
                 };
-                Outcome { events: error(line.clone()), line: Some(line), shown: None }
+                let shown = Some(refused_shown(&asked.req, ko));
+                Outcome { events: error(line.clone()), line: Some(line), shown, noted: false }
             }
         }
         // The user stopped the bot's turn: it hears that with its next
@@ -1957,7 +2112,7 @@ fn card_outcome(
             } else {
                 format!("The user stopped your turn, so the card closed. Crew did not do it: {what}.")
             };
-            Outcome { events: error(line), line: None, shown: None }
+            Outcome { events: error(line), line: None, shown: None, noted: false }
         }
         _ => {
             let line = if ko {
@@ -1965,7 +2120,8 @@ fn card_outcome(
             } else {
                 format!("The card closed, so Crew did not do it: {what}. Do not try it again.")
             };
-            Outcome { events: error(line.clone()), line: Some(line), shown: None }
+            let shown = Some(closed_shown(&asked.req, ko));
+            Outcome { events: error(line.clone()), line: Some(line), shown, noted: false }
         }
     }
 }
@@ -2008,12 +2164,18 @@ fn done_line(what: &str, req: &Request, events: &[Event], ko: bool) -> String {
 }
 
 /// A result no command heard goes to the bot as a message, which starts
-/// its turn.
-pub(super) fn untold(agent: &str, line: Option<String>, shown: Option<String>) {
+/// its turn. `noted` means `skill::note` just wrote the sentence: the bot
+/// hears `line`, and the chat is not written again. The same words twice
+/// are still two lines.
+pub(super) fn untold(agent: &str, line: Option<String>, shown: Option<String>, noted: bool) {
     let Some(line) = line else { return };
-    let told = match shown.filter(|shown| shown != &line) {
-        Some(shown) => wake_from_crew_shown(agent, &line, &shown),
-        None => wake_from_crew(agent, &line),
+    let told = if noted {
+        wake_from_crew_heard(agent, &line)
+    } else {
+        match shown.filter(|shown| shown != &line) {
+            Some(shown) => wake_from_crew_shown(agent, &line, &shown),
+            None => wake_from_crew(agent, &line),
+        }
     };
     if let Err(err) = told {
         eprintln!("[crew] {agent}: card result not delivered: {err:#}");
@@ -2030,7 +2192,7 @@ pub(super) fn left(agent: &str, card_id: &str, mut rx: oneshot::Receiver<Outcome
     }
     rx.close();
     if let Ok(outcome) = rx.try_recv() {
-        untold(agent, outcome.line, outcome.shown);
+        untold(agent, outcome.line, outcome.shown, outcome.noted);
     }
 }
 
@@ -2791,9 +2953,14 @@ fn team_outcome(
     ko: bool,
 ) -> Outcome {
     let Request::TeamPropose { members, .. } = req else {
-        return Outcome { events: error("not a team card"), line: None, shown: None };
+        return Outcome { events: error("not a team card"), line: None, shown: None, noted: false };
     };
-    let nothing = |line: String, tell: bool| Outcome { events: error(line.clone()), line: tell.then_some(line), shown: None };
+    let report = |line: String, tell: bool, shown: Option<String>| Outcome {
+        events: error(line.clone()),
+        line: tell.then_some(line),
+        shown,
+        noted: false,
+    };
     match ev {
         Ok(Event::Answered { .. }) => {}
         Ok(Event::Error { message }) if message == "interrupted" => {
@@ -2802,7 +2969,7 @@ fn team_outcome(
             } else {
                 "The user stopped your turn, so the team card closed. Crew made no one.".to_string()
             };
-            return nothing(line, false);
+            return report(line, false, None);
         }
         _ => {
             let line = if ko {
@@ -2810,7 +2977,12 @@ fn team_outcome(
             } else {
                 "The team card closed, so Crew made no one. Do not suggest them again.".to_string()
             };
-            return nothing(line, true);
+            let shown = if ko {
+                "팀원 카드가 닫혀서 아무도 만들지 않았어요.".into()
+            } else {
+                "The team card closed, so no one was made.".into()
+            };
+            return report(line, true, Some(shown));
         }
     }
     // The answer as the user gave it on this card, kept by Crew: the card's
@@ -2824,7 +2996,7 @@ fn team_outcome(
         } else {
             "Crew could not read the team card's answer, so it made no one.".to_string()
         };
-        return nothing(line, true);
+        return report(line, true, None);
     };
     let mut picks: Vec<usize> = q.selected.iter().filter_map(|id| q.options.iter().position(|o| &o.id == id)).collect();
     picks.sort_unstable();
@@ -2839,7 +3011,8 @@ fn team_outcome(
         if !other.is_empty() {
             line.push_str(&if ko { format!(" 사용자가 카드에 이렇게 적었어요: {other}") } else { format!(" The user wrote on the card: {other}") });
         }
-        return nothing(line, true);
+        let shown = if ko { "팀원을 만들지 않았어요.".into() } else { "No team member was made.".into() };
+        return report(line, true, Some(shown));
     }
     let (made, failed) = match make_team(me, req, &picks, ko) {
         Ok(done) => done,
@@ -2849,11 +3022,17 @@ fn team_outcome(
             } else {
                 format!("The user picked team members, but they could not be made: {why}")
             };
-            return nothing(line, true);
+            return Outcome { events: error(line.clone()), line: Some(line), shown: Some(shown_for_make_err(&why, ko)), noted: false };
         }
     };
     let line = team_line(&made, &failed, &other, ko);
-    Outcome { events: vec![Event::Team { made, failed, note: line.clone() }], line: Some(line), shown: None }
+    let names = team_shown(
+        &made.iter().map(|m| m.name.clone()).collect::<Vec<_>>(),
+        &failed.iter().map(|f| f.name.clone()).collect::<Vec<_>>(),
+        ko,
+    );
+    let shown = if made.is_empty() { shown_when_none_made(&failed, names, ko) } else { names };
+    Outcome { events: vec![Event::Team { made, failed, note: line.clone() }], line: Some(line), shown: Some(shown), noted: false }
 }
 
 /// What the lead hears of its team card.
@@ -2879,6 +3058,30 @@ fn team_line(made: &[crate::protocol::TeamMade], failed: &[crate::protocol::Team
         line.push_str(&if ko { format!(" 사용자가 카드에 이렇게 적었어요: {other}") } else { format!(" The user wrote on the card: {other}") });
     }
     line
+}
+
+/// What the chat shows after a team card. Names only. The lead still hears [`team_line`].
+fn team_shown(made: &[String], failed: &[String], ko: bool) -> String {
+    if ko {
+        let made_bit = match made {
+            [] => None,
+            [one] => Some(format!("팀원 {} 만들었어요.", crate::ko_particle::object(one))),
+            many => Some(format!("팀원 {} 만들었어요.", quoted_with(many, crate::ko_particle::object))),
+        };
+        let fail_bit = (!failed.is_empty()).then(|| format!("{} 만들지 못했어요.", quoted_with(failed, crate::ko_particle::topic)));
+        match (made_bit, fail_bit) {
+            (None, _) => "고른 팀원을 만들지 못했어요.".into(),
+            (Some(made), None) => made,
+            (Some(made), Some(fail)) => format!("{made} {fail}"),
+        }
+    } else {
+        match (made.is_empty(), failed.is_empty()) {
+            (true, _) => "The picked team members could not be made.".into(),
+            (false, true) if made.len() == 1 => format!("Made the team member {}.", made[0]),
+            (false, true) => format!("Made the team members {}.", quote_names(made)),
+            (false, false) => format!("Made {}. Could not make {}.", quote_names(made), quote_names(failed)),
+        }
+    }
 }
 
 /// Makes the members at `picks` of `req`, a team card's request, after
@@ -2975,6 +3178,104 @@ fn sub_key_lines(members: &[crate::protocol::SubOffer], folder: Option<&str>) ->
             format!("{:?}\t{folder}", crate::fallback::start_key(cli, model.as_deref(), effort, &fallback))
         })
         .collect()
+}
+
+/// A display name, when the user has one that is not the id.
+fn readable_name(id: &str) -> Option<String> {
+    let name = bot_name(id);
+    public_name(&name, id).is_some().then_some(name)
+}
+
+/// A group's name, when it is not only the id.
+fn readable_group(id: &str) -> Option<String> {
+    let name = group_name(id);
+    public_name(&name, id).is_some().then_some(name)
+}
+
+/// The sentence the user reads after a card that is not making a bot. No id.
+/// `removed_as` is the name of a bot a removal already dropped. `group_as` is
+/// a group's name read before a delete removes it. A clone already has
+/// [`shown_for_create`]. A skill's sentence is [`skill_shown`], because the
+/// note is already in the chat.
+fn shown_for_done(req: &Request, removed_as: Option<&str>, group_as: Option<&str>, ko: bool) -> Option<String> {
+    match req {
+        Request::SetAgent { id, .. } => Some(match (readable_name(id), ko) {
+            (Some(name), true) => format!("{name}의 설정을 바꿨어요."),
+            (None, true) => "봇의 설정을 바꿨어요.".into(),
+            (Some(name), false) => format!("Changed the settings of {name}."),
+            (None, false) => "Changed the bot's settings.".into(),
+        }),
+        Request::RemoveAgent { .. } => Some(match (removed_as, ko) {
+            (Some(name), true) => format!("{} 지웠어요.", crate::ko_particle::object(name)),
+            (None, true) => "봇을 지웠어요.".into(),
+            (Some(name), false) => format!("Removed {name}."),
+            (None, false) => "Removed the bot.".into(),
+        }),
+        Request::Reset { agent, .. } => Some(match (readable_name(agent), ko) {
+            (Some(name), true) => format!("{name}의 대화를 새로 시작했어요."),
+            (None, true) => "봇의 대화를 새로 시작했어요.".into(),
+            (Some(name), false) => format!("Started {name}'s chat over."),
+            (None, false) => "Started the bot's chat over.".into(),
+        }),
+        Request::GroupMember { bot, group: Some(group) } => {
+            let who = match (readable_name(bot), ko) {
+                (Some(name), true) => crate::ko_particle::object(&name),
+                (None, true) => "봇을".into(),
+                (Some(name), false) => name,
+                (None, false) => "the bot".into(),
+            };
+            Some(match (readable_group(group), ko) {
+                (Some(group), true) => format!("{who} '{group}'에 넣었어요."),
+                (None, true) => format!("{who} 그룹에 넣었어요."),
+                (Some(group), false) => format!("Put {who} in '{group}'."),
+                (None, false) => format!("Put {who} in its group."),
+            })
+        }
+        Request::GroupMember { bot, group: None } => Some(match (readable_name(bot), ko) {
+            (Some(name), true) => format!("{} 그룹에서 뺐어요.", crate::ko_particle::object(&name)),
+            (None, true) => "봇을 그룹에서 뺐어요.".into(),
+            (Some(name), false) => format!("Took {name} out of its group."),
+            (None, false) => "Took the bot out of its group.".into(),
+        }),
+        Request::GroupArchive { action, .. } => Some(group_done(action, group_as, ko)),
+        Request::GroupSetLead { .. } => Some(match (group_as, ko) {
+            (Some(name), true) => format!("그룹 '{name}'의 대표를 바꿨어요."),
+            (None, true) => "그룹의 대표를 바꿨어요.".into(),
+            (Some(name), false) => format!("Changed who leads the group '{name}'."),
+            (None, false) => "Changed who leads the group.".into(),
+        }),
+        // Team and sub cards build their own line. A skill's note is already
+        // in the chat (`skill_shown`). A clone uses `shown_for_create`.
+        _ => None,
+    }
+}
+
+fn group_done(action: &str, name: Option<&str>, ko: bool) -> String {
+    let (ko_verb, kind) = match action {
+        "restore" => ("되살렸어요.", "back"),
+        "delete" => ("지웠어요.", "delete"),
+        _ => ("보관했어요.", "archive"),
+    };
+    match (name, ko, kind) {
+        (Some(name), true, _) => format!("그룹 {} {ko_verb}", crate::ko_particle::object(&format!("'{name}'"))),
+        (None, true, _) => format!("그룹을 {ko_verb}"),
+        (Some(name), false, "back") => format!("Brought the group '{name}' back."),
+        (None, false, "back") => "Brought the group back.".into(),
+        (Some(name), false, "delete") => format!("Deleted the group '{name}'."),
+        (None, false, "delete") => "Deleted the group.".into(),
+        (Some(name), false, _) => format!("Archived the group '{name}'."),
+        (None, false, _) => "Archived the group.".into(),
+    }
+}
+
+/// The skill sentence already posted by [`skill::note`]. None when this was not a skill, or it failed.
+fn skill_shown(req: &Request, events: &[Event], ko: bool) -> Option<String> {
+    let Request::Skill { op, .. } = req else { return None };
+    let name = events.iter().find_map(|e| match e {
+        Event::SkillDone { name } => Some(name.as_str()),
+        _ => None,
+    })?;
+    Some(skill::user_line(op, name, ko))
 }
 
 /// The sentence the user reads after a bot is made. No id.
@@ -3115,9 +3416,14 @@ fn sub_outcome(
     ko: bool,
 ) -> Outcome {
     let Request::SubPropose { members, .. } = req else {
-        return Outcome { events: error("not a sub-bot card"), line: None, shown: None };
+        return Outcome { events: error("not a sub-bot card"), line: None, shown: None, noted: false };
     };
-    let nothing = |line: String, tell: bool| Outcome { events: error(line.clone()), line: tell.then_some(line), shown: None };
+    let report = |line: String, tell: bool, shown: Option<String>| Outcome {
+        events: error(line.clone()),
+        line: tell.then_some(line),
+        shown,
+        noted: false,
+    };
     match ev {
         Ok(Event::Answered { .. }) => {}
         Ok(Event::Error { message }) if message == "interrupted" => {
@@ -3126,7 +3432,7 @@ fn sub_outcome(
             } else {
                 "The user stopped your turn, so the sub-bot card closed. Crew made no one.".to_string()
             };
-            return nothing(line, false);
+            return report(line, false, None);
         }
         _ => {
             let line = if ko {
@@ -3134,7 +3440,12 @@ fn sub_outcome(
             } else {
                 "The sub-bot card closed, so Crew made no one. Do not ask again.".to_string()
             };
-            return nothing(line, true);
+            let shown = if ko {
+                "서브 봇 카드가 닫혀서 아무도 만들지 않았어요.".into()
+            } else {
+                "The sub-bot card closed, so no one was made.".into()
+            };
+            return report(line, true, Some(shown));
         }
     }
     let card = crate::transcript::choice_by_id(card_id)
@@ -3146,7 +3457,7 @@ fn sub_outcome(
         } else {
             "Crew could not read the sub-bot card's answer, so it made no one.".to_string()
         };
-        return nothing(line, true);
+        return report(line, true, None);
     };
     let mut picks: Vec<usize> = q.selected.iter().filter_map(|id| q.options.iter().position(|o| &o.id == id)).collect();
     picks.sort_unstable();
@@ -3161,7 +3472,8 @@ fn sub_outcome(
         if !other.is_empty() {
             line.push_str(&if ko { format!(" 사용자가 카드에 이렇게 적었어요: {other}") } else { format!(" The user wrote on the card: {other}") });
         }
-        return nothing(line, true);
+        let shown = if ko { "서브 봇을 만들지 않았어요.".into() } else { "No sub bot was made.".into() };
+        return report(line, true, Some(shown));
     }
     let (made, failed) = match make_subs(me, req, &picks, stamp, card_id, ko) {
         Ok(done) => done,
@@ -3171,17 +3483,18 @@ fn sub_outcome(
             } else {
                 format!("The user picked sub bots, but they could not be made: {why}")
             };
-            return nothing(line, true);
+            return Outcome { events: error(line.clone()), line: Some(line), shown: Some(shown_for_make_err(&why, ko)), noted: false };
         }
     };
     note_sub_ends(card_id, me, &picks, &made, &failed, ko);
     let line = sub_line(&made, &failed, &other, ko);
-    let shown = user_made_line(
+    let names = user_made_line(
         &made.iter().map(|m| m.name.clone()).collect::<Vec<_>>(),
         &failed.iter().map(|f| f.name.clone()).collect::<Vec<_>>(),
         ko,
     );
-    Outcome { events: vec![Event::Subs { made, failed, note: line.clone() }], line: Some(line), shown: Some(shown) }
+    let shown = if made.is_empty() { shown_when_none_made(&failed, names, ko) } else { names };
+    Outcome { events: vec![Event::Subs { made, failed, note: line.clone() }], line: Some(line), shown: Some(shown), noted: false }
 }
 
 /// What the lead hears of its sub-bot card. Ids stay here, for `crew tell`.
@@ -3384,7 +3697,7 @@ fn mark_member(me: &str, id: &str) -> Result<Option<perms::Entry>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::daemon_tests::{eventually, test_id};
+    use super::super::daemon_tests::{eventually, test_id, wait_idle};
     use super::super::daemon_tests::fake_bot;
     use super::*;
     use crate::caller::Caller;
@@ -3898,8 +4211,13 @@ mod tests {
             pick(&lead, &row.id, "A");
             eventually(Duration::from_secs(10), "not removed", || !known_agent(&kid));
             eventually(Duration::from_secs(10), "the bot was not told", || {
-                crate::transcript::messages(&lead).iter().any(|m| m.from == "crew" && m.text.contains("허락해서"))
+                crate::transcript::messages(&lead).iter().any(|m| m.from == "crew" && m.text == "봇을 지웠어요.")
             });
+            let kid_heard = kid.clone();
+            eventually(Duration::from_secs(10), "the prompt was not written", || {
+                std::fs::read_to_string(paths::home_dir().join("prompt")).ok().is_some_and(|prompt| prompt.contains(&kid_heard) && prompt.contains("허락해서"))
+            });
+            wait_idle(&lead);
 
             // A stop closes the card, and a late yes finds nothing to run.
             let kid2 = test_id("kid2");
@@ -4912,7 +5230,6 @@ mod tests {
         });
     }
 
-
     /// A lead's new bot goes in its own group and nowhere else; a group that
     /// is not there, or is archived, is refused with what to do; the job is
     /// written down.
@@ -5601,8 +5918,14 @@ mod tests {
             // Rested long ago: the first tick tells its maker it goes in two minutes.
             let t0 = now_ms_u64();
             subs::tick_at(t0);
-            let warned = subs::warn_words(&kid, &sub_line(&kid), subs::Why::Idle, true, ko);
+            let warned = subs::warn_shown(&kid, &sub_line(&kid), subs::Why::Idle, true, ko);
             assert!(crate::transcript::messages(&lead).iter().any(|m| m.text == warned), "the maker was told");
+            assert!(!warned.contains("crew ") && !warned.contains('`') && !warned.contains("--"), "{warned}");
+            let kid_heard = kid.clone();
+            eventually(Duration::from_secs(10), "the prompt was not written", || {
+                std::fs::read_to_string(paths::home_dir().join("prompt")).ok().is_some_and(|prompt| prompt.contains(&kid_heard) && prompt.contains("crew tell"))
+            });
+            wait_idle(&lead);
             assert!(info(&kid).sub.is_some() && info(&kid).clears_at.is_some());
             let read_before = sub_line(&kid);
 
@@ -5682,7 +6005,7 @@ mod tests {
             fake_bot(&lead, "");
             make_sub(&kid, &lead);
             crate::groups::save(&[group("g1", &[&lead, &kid], Some(&lead))]).unwrap();
-            let warned = subs::warn_words(&kid, &sub_line(&kid), subs::Why::Idle, true, ko);
+            let warned = subs::warn_shown(&kid, &sub_line(&kid), subs::Why::Idle, true, ko);
             // The tick runs while the change about bots holds the lock.
             let held = run_lock().lock().unwrap();
             let tick = std::thread::spawn(|| subs::tick_at(now_ms_u64()));
@@ -5691,7 +6014,7 @@ mod tests {
             drop(held);
             tick.join().unwrap();
             assert!(perms::sub_of(&perms::load(), &kid).is_none());
-            assert!(!crate::transcript::messages(&lead).iter().any(|m| m.text == warned), "no warning");
+            assert!(!crate::transcript::messages(&lead).iter().any(|m| m.text == warned || m.text.contains("crew tell")), "no warning");
             assert!(subs::clears_at(&kid).is_none());
             for id in [&lead, &kid] {
                 remove_agent(id).unwrap();
@@ -6027,13 +6350,43 @@ mod tests {
             let offer = || propose(vec![tm("검사자", "테스트를 돌려요", "claude"), tm("설계자", "구조를 잡아요", "claude")]);
             for picks in [&["C"][..], &["A", "C"][..]] {
                 let Gate::Ask(req) = gate(&lead, offer()) else { panic!("not asked") };
-                let (_, mut rx) = ask(&lead, req, None).unwrap();
+                let (card_id, mut rx) = ask(&lead, req.clone(), None).unwrap();
                 let row = open_card(&lead).unwrap();
                 pick_many(&lead, &row.id, picks);
                 let got = team_of(&mut rx);
                 assert!(matches!(&got.events[0], Event::Error { message } if message.contains("고르지 않아서")), "{got:?}");
+                assert_eq!(got.shown.as_deref(), Some("팀원을 만들지 않았어요."));
+                assert!(got.line.as_deref().unwrap().contains("이어서 하세요"));
+                assert!(!got.shown.as_deref().unwrap().contains("하세요"));
+                let en = team_outcome(&card_id, &lead, &req, Ok(Event::Answered { text: String::new() }), false);
+                assert_eq!(en.shown.as_deref(), Some("No team member was made."));
+                assert!(en.line.as_deref().unwrap().contains("Carry on"));
                 assert!(named("검사자").is_empty() && named("설계자").is_empty());
             }
+            // Words the user typed on the card stay in what the bot hears.
+            let Gate::Ask(req) = gate(&lead, offer()) else { panic!("not asked") };
+            let (card_id, mut rx) = ask(&lead, req.clone(), None).unwrap();
+            let row = open_card(&lead).unwrap();
+            let none = row.choice.clone().unwrap().questions[0].options.last().unwrap().id.clone();
+            answer_choice(
+                &lead,
+                &row.id,
+                vec![vec![none]],
+                vec![],
+                vec!["더 있어요".into()],
+                false,
+                vec![],
+                vec![],
+            )
+            .unwrap();
+            let got = team_of(&mut rx);
+            assert_eq!(got.shown.as_deref(), Some("팀원을 만들지 않았어요."));
+            let heard = got.line.unwrap();
+            assert!(heard.contains("이어서 하세요") && heard.contains("더 있어요"), "{heard}");
+            assert!(!got.shown.as_deref().unwrap().contains("더 있어요"));
+            let en = team_outcome(&card_id, &lead, &req, Ok(Event::Answered { text: String::new() }), false);
+            assert_eq!(en.shown.as_deref(), Some("No team member was made."));
+            assert!(en.line.unwrap().contains("The user wrote on the card: 더 있어요"));
 
             // The user stops the lead: closed, nothing made, the lead is not started.
             let Gate::Ask(req) = gate(&lead, offer()) else { panic!("not asked") };
@@ -6042,6 +6395,7 @@ mod tests {
             close_stopped_cards(&lead);
             let got = team_of(&mut rx);
             assert!(got.line.is_none());
+            assert!(got.shown.is_none());
             assert!(pick_err(&lead, &row.id));
             assert!(named("검사자").is_empty());
 
@@ -6074,6 +6428,12 @@ mod tests {
             pick_many(&lead, &row.id, &["A"]);
             let got = team_of(&mut rx);
             assert!(matches!(&got.events[0], Event::Error { message } if message.contains(&say::team_lead_moved(true))), "{got:?}");
+            assert_eq!(
+                got.shown.as_deref(),
+                Some("카드를 띄운 뒤 대표나 그룹이 바뀌어서 팀원을 만들지 않았어요.")
+            );
+            assert!(got.line.as_deref().unwrap().contains("다시 제안하세요"));
+            assert!(!got.shown.as_deref().unwrap().contains("하세요"));
             assert!(named("검사자").is_empty());
             crate::groups::update(|gs| {
                 gs.iter_mut().find(|g| g.id == "g1").unwrap().lead = Some(lead.clone());
@@ -6094,6 +6454,7 @@ mod tests {
             pick_many(&lead, &row.id, &["A", "B"]);
             let got = team_of(&mut rx);
             assert!(matches!(&got.events[0], Event::Error { message } if message.contains(&say::team_no_room(1, true))), "{got:?}");
+            assert_eq!(got.shown.as_deref(), Some("그사이 서브 봇 자리가 모두 찼어요."));
             assert!(named("검사자").is_empty());
             for f in &fillers {
                 remove_agent(f).unwrap();
@@ -6106,10 +6467,15 @@ mod tests {
             let row = open_card(&lead).unwrap();
             pick_many(&lead, &row.id, &["A"]);
             eventually(Duration::from_secs(10), "the lead was not told", || {
-                crate::transcript::messages(&lead).iter().any(|m| m.from == "crew" && m.text.contains("Crew가 만들었어요"))
+                crate::transcript::messages(&lead).iter().any(|m| m.from == "crew" && m.text == "팀원 검사자를 만들었어요.")
             });
             let tester = named("검사자");
             assert_eq!(tester.len(), 1);
+            let heard_id = tester[0].clone();
+            eventually(Duration::from_secs(10), "the prompt was not written", || {
+                std::fs::read_to_string(paths::home_dir().join("prompt")).ok().is_some_and(|prompt| prompt.contains("crew tell") && prompt.contains(&heard_id))
+            });
+            wait_idle(&lead);
             for id in made_ids.iter().chain(&tester).chain([&lead, &plain]) {
                 remove_agent(id).unwrap();
             }
@@ -6285,7 +6651,7 @@ mod tests {
             else {
                 panic!("not asked")
             };
-            let (_, mut rx) = ask(&lead, req, None).unwrap();
+            let (card_id, mut rx) = ask(&lead, req.clone(), None).unwrap();
             let row = open_card(&lead).unwrap();
             let opts = row.choice.clone().unwrap().questions[0].options.clone();
             assert!(opts.last().unwrap().exclusive, "make-none is marked");
@@ -6295,7 +6661,14 @@ mod tests {
             let got = team_of(&mut rx);
             let Some(Event::Error { message }) = got.events.first() else { panic!("{got:?}") };
             assert!(message.contains("고르지 않아서"), "{message}");
+            assert_eq!(got.shown.as_deref(), Some("서브 봇을 만들지 않았어요."));
+            assert!(got.line.as_deref().unwrap().contains("이어서 하세요"));
+            assert!(!got.shown.as_deref().unwrap().contains("하세요"));
+            let en = sub_outcome(&card_id, &lead, &req, None, Ok(Event::Answered { text: String::new() }), false);
+            assert_eq!(en.shown.as_deref(), Some("No sub bot was made."));
+            assert!(en.line.as_deref().unwrap().contains("Carry on"));
             assert!(named("조사").is_empty() && named("정리").is_empty());
+            assert!(!got.noted);
 
             let Gate::Ask(team) = gate(&lead, propose(vec![tm("리뷰어", "PR을 봐요", "claude")])) else { panic!("not asked") };
             let _ = ask(&lead, team, None).unwrap();
@@ -6303,6 +6676,60 @@ mod tests {
             let opts = row.choice.unwrap().questions[0].options.clone();
             assert!(opts.last().unwrap().exclusive, "a team card marks it too");
             assert!(!opts[0].exclusive);
+            remove_agent(&lead).unwrap();
+        });
+    }
+
+    /// Saying no twice leaves two chat lines. A card is not that line, so the
+    /// second "서브 봇을 만들지 않았어요." stays. The instruction stays with the bot.
+    #[test]
+    fn two_sub_cards_in_a_row_both_say_nobody_was_made() {
+        paths::testing::with_home("mg-subs-twice", || {
+            let lead = test_id("lead");
+            fake_bot(&lead, "");
+            crate::groups::save(&[group("g1", &[&lead], Some(&lead))]).unwrap();
+            let decline = || {
+                let Gate::Ask(req) = gate(&lead, offer_subs(vec![so("조사", "문서를 읽어요", "claude")])) else {
+                    panic!("not asked")
+                };
+                let (card_id, rx) = ask(&lead, req, None).unwrap();
+                left(&lead, &card_id, rx);
+                let row = open_card(&lead).unwrap();
+                let none = row
+                    .choice
+                    .as_ref()
+                    .unwrap()
+                    .questions[0]
+                    .options
+                    .iter()
+                    .find(|o| o.label.starts_with(TEAM_NONE[0]))
+                    .expect("the make-none option")
+                    .id
+                    .clone();
+                pick_many(&lead, &row.id, &[&none]);
+            };
+            let said = || {
+                crate::transcript::messages(&lead)
+                    .into_iter()
+                    .filter(|m| m.from == "crew" && m.choice.is_none() && m.text == "서브 봇을 만들지 않았어요.")
+                    .count()
+            };
+            decline();
+            eventually(Duration::from_secs(10), "the first line was not written", || said() == 1);
+            wait_idle(&lead);
+            decline();
+            eventually(Duration::from_secs(10), "the second line was not written", || said() == 2);
+            eventually(Duration::from_secs(10), "the bot did not hear it", || {
+                std::fs::read_to_string(paths::home_dir().join("prompt")).ok().is_some_and(|prompt| prompt.contains("이어서 하세요"))
+            });
+            let crew: Vec<String> = crate::transcript::messages(&lead)
+                .into_iter()
+                .filter(|m| m.from == "crew" && m.choice.is_none())
+                .map(|m| m.text)
+                .collect();
+            assert_eq!(crew.iter().filter(|t| t.as_str() == "서브 봇을 만들지 않았어요.").count(), 2, "{crew:?}");
+            assert!(crew.iter().all(|t| !t.contains("하세요") && !t.contains("마세요") && !t.contains(&lead)), "{crew:?}");
+            wait_idle(&lead);
             remove_agent(&lead).unwrap();
         });
     }
@@ -6588,6 +7015,9 @@ mod tests {
             pick(&lead, &row.id, "A");
             let got = outcome(&mut rx);
             check(&card_why(&lead, &card_id), failed_with(&got));
+            assert_eq!(got.shown.as_deref(), Some("그사이 만드는 봇의 설정이 바뀌었어요."));
+            let heard = got.line.as_deref().unwrap();
+            assert!(heard.contains(&lead) && heard.contains("--model") && !got.shown.as_deref().unwrap().contains(&lead), "{heard}");
             assert!(agent_config(&id).is_none());
 
             set_model(&lead, Some("opus"));
@@ -6601,6 +7031,8 @@ mod tests {
             assert!(made.is_empty(), "{made:?}");
             check(&card_why(&lead, &card_id), &failed[0].why);
             assert!(note.contains(&lead) && note.contains("--model"), "{note}");
+            assert_eq!(got.shown.as_deref(), Some("그사이 만드는 봇의 설정이 바뀌었어요."));
+            assert_eq!(got.line.as_deref(), Some(note.as_str()));
             remove_agent(&lead).unwrap();
         });
     }
@@ -6641,4 +7073,557 @@ mod tests {
             assert!(!shown.contains(id) && !shown.contains("--") && !shown.contains("조사"), "{shown} from {why}");
         }
     }
+
+    #[test]
+    fn a_team_line_the_user_reads_names_only() {
+        assert_eq!(
+            team_shown(&["리뷰어".into(), "코더".into()], &[], true),
+            "팀원 '리뷰어', '코더'를 만들었어요."
+        );
+        assert_eq!(
+            team_shown(&["검사자".into()], &[], true),
+            "팀원 검사자를 만들었어요."
+        );
+        assert_eq!(
+            team_shown(&["API 조사".into()], &[], true),
+            "팀원 API 조사를 만들었어요."
+        );
+        assert_eq!(
+            team_shown(&["1:1 문의 사진".into()], &[], true),
+            "팀원 1:1 문의 사진을 만들었어요."
+        );
+        assert_eq!(
+            team_shown(&[], &["코더".into()], true),
+            "고른 팀원을 만들지 못했어요."
+        );
+        assert_eq!(
+            team_shown(&["기록".into()], &["교정".into(), "조사".into()], true),
+            "팀원 기록을 만들었어요. '교정', '조사'는 만들지 못했어요."
+        );
+        assert_eq!(
+            team_shown(&["리뷰어".into(), "코더".into()], &[], false),
+            "Made the team members '리뷰어', '코더'."
+        );
+        assert_eq!(
+            team_shown(&["검사자".into()], &[], false),
+            "Made the team member 검사자."
+        );
+        assert_eq!(
+            team_shown(&[], &["코더".into()], false),
+            "The picked team members could not be made."
+        );
+        assert_eq!(
+            team_shown(&["기록".into()], &["교정".into()], false),
+            "Made '기록'. Could not make '교정'."
+        );
+        for line in [
+            team_shown(&["리뷰어".into(), "코더".into()], &["조사".into()], true),
+            team_shown(&["리뷰어".into()], &[], false),
+            team_shown(&[], &["코더".into()], true),
+        ] {
+            assert!(
+                !line.contains("crew ") && !line.contains('`') && !line.contains("--"),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_card_result_the_user_reads_names_the_bot_only() {
+        paths::testing::with_home("mg-shown-done", || {
+            let photo = test_id("photo");
+            let api = test_id("api");
+            let kid = test_id("kid");
+            persist_config(&AgentConfig::new(
+                photo.clone(),
+                "1:1 문의 사진".into(),
+                vec!["echo".into()],
+                None,
+            ))
+            .unwrap();
+            persist_config(&AgentConfig::new(
+                api.clone(),
+                "API 조사".into(),
+                vec!["echo".into()],
+                None,
+            ))
+            .unwrap();
+            persist_config(&AgentConfig::new(
+                kid.clone(),
+                kid.clone(),
+                vec!["echo".into()],
+                None,
+            ))
+            .unwrap();
+            let mut back = group("g-back", &[&photo], None);
+            back.name = "백엔드".into();
+            let bare = group("g-bare", &[&api], None);
+            crate::groups::save(&[back, bare]).unwrap();
+            let plain = |text: &str| {
+                assert!(
+                    !text.contains("crew ") && !text.contains('`') && !text.contains("--"),
+                    "{text}"
+                );
+                assert!(
+                    !text.contains(&photo)
+                        && !text.contains(&api)
+                        && !text.contains("g-back")
+                        && !text.contains("g-bare"),
+                    "{text}"
+                );
+            };
+            let set = |id: &str| set_req(id);
+            assert_eq!(
+                shown_for_done(&set(&photo), None, None, true).unwrap(),
+                "1:1 문의 사진의 설정을 바꿨어요."
+            );
+            assert_eq!(
+                shown_for_done(&set(&api), None, None, true).unwrap(),
+                "API 조사의 설정을 바꿨어요."
+            );
+            assert_eq!(
+                shown_for_done(&set(&kid), None, None, true).unwrap(),
+                "봇의 설정을 바꿨어요."
+            );
+            assert_eq!(
+                shown_for_done(&set(&photo), None, None, false).unwrap(),
+                "Changed the settings of 1:1 문의 사진."
+            );
+            assert_eq!(
+                shown_for_done(&set(&kid), None, None, false).unwrap(),
+                "Changed the bot's settings."
+            );
+            let remove = |id: &str| Request::RemoveAgent { id: id.into() };
+            assert_eq!(
+                shown_for_done(&remove(&photo), Some("1:1 문의 사진"), None, true).unwrap(),
+                "1:1 문의 사진을 지웠어요."
+            );
+            assert_eq!(
+                shown_for_done(&remove(&api), Some("API 조사"), None, true).unwrap(),
+                "API 조사를 지웠어요."
+            );
+            assert_eq!(
+                shown_for_done(&remove(&kid), None, None, true).unwrap(),
+                "봇을 지웠어요."
+            );
+            assert_eq!(
+                shown_for_done(&remove(&photo), Some("1:1 문의 사진"), None, false).unwrap(),
+                "Removed 1:1 문의 사진."
+            );
+            assert_eq!(
+                shown_for_done(&remove(&kid), None, None, false).unwrap(),
+                "Removed the bot."
+            );
+            let reset = |id: &str| Request::Reset {
+                agent: id.into(),
+                drop_routines: false,
+            };
+            assert_eq!(
+                shown_for_done(&reset(&photo), None, None, true).unwrap(),
+                "1:1 문의 사진의 대화를 새로 시작했어요."
+            );
+            assert_eq!(
+                shown_for_done(&reset(&api), None, None, true).unwrap(),
+                "API 조사의 대화를 새로 시작했어요."
+            );
+            assert_eq!(
+                shown_for_done(&reset(&kid), None, None, true).unwrap(),
+                "봇의 대화를 새로 시작했어요."
+            );
+            assert_eq!(
+                shown_for_done(&reset(&photo), None, None, false).unwrap(),
+                "Started 1:1 문의 사진's chat over."
+            );
+            assert_eq!(
+                shown_for_done(&reset(&kid), None, None, false).unwrap(),
+                "Started the bot's chat over."
+            );
+            let join = |id: &str, group: &str| Request::GroupMember {
+                bot: id.into(),
+                group: Some(group.into()),
+            };
+            let leave = |id: &str| Request::GroupMember {
+                bot: id.into(),
+                group: None,
+            };
+            assert_eq!(
+                shown_for_done(&join(&photo, "g-back"), None, None, true).unwrap(),
+                "1:1 문의 사진을 '백엔드'에 넣었어요."
+            );
+            assert_eq!(
+                shown_for_done(&join(&api, "g-back"), None, None, true).unwrap(),
+                "API 조사를 '백엔드'에 넣었어요."
+            );
+            assert_eq!(
+                shown_for_done(&join(&photo, "g-bare"), None, None, true).unwrap(),
+                "1:1 문의 사진을 그룹에 넣었어요."
+            );
+            assert_eq!(
+                shown_for_done(&join(&kid, "g-back"), None, None, true).unwrap(),
+                "봇을 '백엔드'에 넣었어요."
+            );
+            assert_eq!(
+                shown_for_done(&leave(&photo), None, None, true).unwrap(),
+                "1:1 문의 사진을 그룹에서 뺐어요."
+            );
+            assert_eq!(
+                shown_for_done(&leave(&api), None, None, true).unwrap(),
+                "API 조사를 그룹에서 뺐어요."
+            );
+            assert_eq!(
+                shown_for_done(&leave(&kid), None, None, true).unwrap(),
+                "봇을 그룹에서 뺐어요."
+            );
+            assert_eq!(
+                shown_for_done(&join(&photo, "g-back"), None, None, false).unwrap(),
+                "Put 1:1 문의 사진 in '백엔드'."
+            );
+            assert_eq!(
+                shown_for_done(&join(&photo, "g-bare"), None, None, false).unwrap(),
+                "Put 1:1 문의 사진 in its group."
+            );
+            assert_eq!(
+                shown_for_done(&join(&kid, "g-back"), None, None, false).unwrap(),
+                "Put the bot in '백엔드'."
+            );
+            assert_eq!(
+                shown_for_done(&leave(&api), None, None, false).unwrap(),
+                "Took API 조사 out of its group."
+            );
+            assert_eq!(
+                shown_for_done(&leave(&kid), None, None, false).unwrap(),
+                "Took the bot out of its group."
+            );
+            assert_eq!(readable_group("g-back").as_deref(), Some("백엔드"));
+            assert_eq!(readable_group("g-bare"), None);
+            let arch = |action: &str| Request::GroupArchive {
+                action: action.into(),
+                id: "g-back".into(),
+                stop: false,
+                slot: None,
+            };
+            let back = Some("백엔드");
+            assert_eq!(shown_for_done(&arch("archive"), None, back, true).unwrap(), "그룹 '백엔드'를 보관했어요.");
+            assert_eq!(shown_for_done(&arch("restore"), None, back, true).unwrap(), "그룹 '백엔드'를 되살렸어요.");
+            assert_eq!(shown_for_done(&arch("delete"), None, back, true).unwrap(), "그룹 '백엔드'를 지웠어요.");
+            assert_eq!(shown_for_done(&arch("archive"), None, back, false).unwrap(), "Archived the group '백엔드'.");
+            assert_eq!(shown_for_done(&arch("restore"), None, back, false).unwrap(), "Brought the group '백엔드' back.");
+            assert_eq!(shown_for_done(&arch("delete"), None, back, false).unwrap(), "Deleted the group '백엔드'.");
+            assert_eq!(shown_for_done(&arch("archive"), None, None, true).unwrap(), "그룹을 보관했어요.");
+            assert_eq!(shown_for_done(&arch("restore"), None, None, true).unwrap(), "그룹을 되살렸어요.");
+            assert_eq!(shown_for_done(&arch("delete"), None, None, true).unwrap(), "그룹을 지웠어요.");
+            assert_eq!(shown_for_done(&arch("archive"), None, None, false).unwrap(), "Archived the group.");
+            assert_eq!(shown_for_done(&arch("restore"), None, None, false).unwrap(), "Brought the group back.");
+            assert_eq!(shown_for_done(&arch("delete"), None, None, false).unwrap(), "Deleted the group.");
+            assert_eq!(group_done("archive", Some("개발팀"), true), "그룹 '개발팀'을 보관했어요.");
+            let set_lead = Request::GroupSetLead { group: "g-back".into(), lead: None, new_lead: None };
+            assert_eq!(shown_for_done(&set_lead, None, back, true).unwrap(), "그룹 '백엔드'의 대표를 바꿨어요.");
+            assert_eq!(shown_for_done(&set_lead, None, None, true).unwrap(), "그룹의 대표를 바꿨어요.");
+            assert_eq!(shown_for_done(&set_lead, None, back, false).unwrap(), "Changed who leads the group '백엔드'.");
+            assert_eq!(shown_for_done(&set_lead, None, None, false).unwrap(), "Changed who leads the group.");
+            for text in [
+                shown_for_done(&arch("archive"), None, back, true).unwrap(),
+                shown_for_done(&arch("delete"), None, None, false).unwrap(),
+                shown_for_done(&set_lead, None, back, true).unwrap(),
+                group_done("restore", Some("개발팀"), true),
+            ] {
+                plain(&text);
+            }
+            for req in [
+                set(&photo),
+                remove(&api),
+                reset(&photo),
+                join(&photo, "g-back"),
+                join(&api, "g-bare"),
+                leave(&photo),
+                set(&kid),
+            ] {
+                let name = if matches!(req, Request::RemoveAgent { .. }) {
+                    Some("1:1 문의 사진")
+                } else {
+                    None
+                };
+                plain(&shown_for_done(&req, name, None, true).unwrap());
+                plain(&shown_for_done(&req, name, None, false).unwrap());
+            }
+            let mut map = configs().lock().unwrap();
+            map.remove(&photo);
+            map.remove(&api);
+            map.remove(&kid);
+        });
+    }
+
+    /// A failure the user reads is the card's sentence. The bot still hears the id and the flag.
+    #[test]
+    fn a_failed_card_the_user_reads_is_the_short_sentence() {
+        let id = "bot-mwcu29xm";
+        let plain = |text: &str| {
+            assert!(
+                !text.contains("crew ")
+                    && !text.contains('`')
+                    && !text.contains("--")
+                    && !text.contains(id),
+                "{text}"
+            );
+        };
+        let add = add_req(id);
+        let why = say::model_cap(id, Some("opus"), true);
+        assert_eq!(
+            shown_for_fail(&add, &why, true),
+            "그사이 만드는 봇의 설정이 바뀌었어요."
+        );
+        plain(&shown_for_fail(&add, &why, true));
+        assert!(why.contains(id) && why.contains("--model"));
+        let en = shown_for_fail(&add, &say::model_cap(id, None, false), false);
+        assert_eq!(
+            en,
+            "The settings of the bot that makes it changed while this waited."
+        );
+        plain(&en);
+        assert_eq!(
+            shown_for_fail(&add, &say::sub_effort_word("조사", "bogus", true), true),
+            "이 AI가 받지 않는 노력이에요."
+        );
+        assert_eq!(
+            shown_for_fail(&add, &say::sub_effort("조사", Effort::High, false), false),
+            "This AI does not take that effort."
+        );
+        assert_eq!(
+            shown_for_fail(&add, &say::sub_model("조사", "gpt-9", true), true),
+            "이 AI가 받지 않는 모델이에요."
+        );
+        assert_eq!(
+            shown_for_fail(&add, &say::member_name_taken("조사", false), false),
+            "A bot with this name is already here."
+        );
+
+        let set = set_req(id);
+        let clean = "그 봇이 일하는 중이라 지금은 AI를 바꿀 수 없어요. 일이 끝난 뒤에 다시 하세요.";
+        assert_eq!(shown_for_fail(&set, clean, true), clean);
+        let leaked = say::unknown_bot(id, true);
+        assert_eq!(shown_for_fail(&set, &leaked, true), "실행하지 못했어요.");
+        plain(&shown_for_fail(&set, &leaked, true));
+        assert!(leaked.contains(id) && leaked.contains("crew "));
+        assert_eq!(
+            shown_for_fail(&set, &say::unknown_bot(id, false), false),
+            "It could not be done."
+        );
+        // An id and no command is still a leak. A sentence with neither stays.
+        let bare = format!("could not add {id}");
+        assert_eq!(shown_for_fail(&add, &bare, true), "만드는 중에 오류가 났어요.");
+        assert_eq!(shown_for_fail(&add, &bare, false), "Something went wrong while making it.");
+        plain(&shown_for_fail(&add, &bare, true));
+        let clean_make = "모델 이름이 비어 있어요.";
+        assert_eq!(shown_for_fail(&add, clean_make, true), clean_make);
+
+        paths::testing::with_home("mg-refused-shown", || {
+            persist_config(&AgentConfig::new(
+                id.into(),
+                "1:1 문의 사진".into(),
+                vec!["echo".into()],
+                None,
+            ))
+            .unwrap();
+            let req = Request::RemoveAgent { id: id.into() };
+            let heard = format!(
+                "사용자가 허락하지 않아서 Crew는 실행하지 않았어요: {}. 다른 방법으로 다시 하지 말고, 지금 있는 봇들로 이어서 하세요.",
+                summary(&req, true)
+            );
+            let shown = refused_shown(&req, true);
+            assert_eq!(shown, "1:1 문의 사진에 대한 요청을 허락하지 않았어요.");
+            plain(&shown);
+            assert!(heard.contains(id) && heard.contains("이어서 하세요"), "{heard}");
+            assert_eq!(
+                refused_shown(&req, false),
+                "You did not allow the request for 1:1 문의 사진."
+            );
+            let heard_closed =
+                format!("카드가 닫혀서 Crew는 실행하지 않았어요: {}. 다시 하지 마세요.", summary(&req, true));
+            let closed = closed_shown(&req, true);
+            assert_eq!(closed, "카드가 닫혀서 1:1 문의 사진에 대한 요청은 실행하지 않았어요.");
+            plain(&closed);
+            assert!(heard_closed.contains("다시 하지 마세요"));
+            assert_eq!(
+                closed_shown(&req, false),
+                "The card closed, so the request for 1:1 문의 사진 was not done."
+            );
+            let api = "api-vowel";
+            persist_config(&AgentConfig::new(
+                api.into(),
+                "API 조사".into(),
+                vec!["echo".into()],
+                None,
+            ))
+            .unwrap();
+            let api_req = set_req(api);
+            assert_eq!(refused_shown(&api_req, true), "API 조사에 대한 요청을 허락하지 않았어요.");
+            assert_eq!(closed_shown(&api_req, true), "카드가 닫혀서 API 조사에 대한 요청은 실행하지 않았어요.");
+            let bare = Request::RemoveAgent { id: "bot-bare".into() };
+            assert_eq!(refused_shown(&bare, true), "요청을 허락하지 않아서 실행하지 않았어요.");
+            assert_eq!(refused_shown(&bare, false), "You did not allow the request, so it was not done.");
+            assert_eq!(closed_shown(&bare, true), "카드가 닫혀서 실행하지 않았어요.");
+            assert_eq!(closed_shown(&bare, false), "The card closed, so it was not done.");
+            let skill = Request::Skill {
+                agent: Some(id.into()),
+                op: SkillOp::Remove { name: "매일-보고".into() },
+            };
+            assert_eq!(refused_shown(&skill, true), "허락하지 않아서 실행하지 않았어요.");
+            assert_eq!(refused_shown(&skill, false), "You did not allow it, so it was not done.");
+            for text in [
+                refused_shown(&req, true),
+                refused_shown(&req, false),
+                closed_shown(&req, true),
+                closed_shown(&req, false),
+                refused_shown(&bare, true),
+                refused_shown(&skill, true),
+                refused_shown(&skill, false),
+            ] {
+                assert!(!text.contains("마세요") && !text.contains("하세요"), "{text}");
+                assert!(!text.contains("Do not") && !text.contains("Carry on"), "{text}");
+                plain(&text);
+            }
+            configs().lock().unwrap().remove(id);
+            configs().lock().unwrap().remove(api);
+        });
+
+        let one = crate::protocol::TeamFailed {
+            name: "조사".into(),
+            why: say::sub_model("조사", "gpt-9", true),
+        };
+        assert_eq!(
+            shown_when_none_made(&[one], "고른 서브 봇을 만들지 못했어요.".into(), true),
+            "이 AI가 받지 않는 모델이에요."
+        );
+        let mixed = [
+            crate::protocol::TeamFailed {
+                name: "조사".into(),
+                why: say::sub_model("조사", "gpt-9", true),
+            },
+            crate::protocol::TeamFailed {
+                name: "정리".into(),
+                why: say::member_name_taken("정리", true),
+            },
+        ];
+        assert_eq!(
+            shown_when_none_made(&mixed, "고른 서브 봇을 만들지 못했어요.".into(), true),
+            "고른 서브 봇을 만들지 못했어요."
+        );
+    }
+
+    /// A closed card, a lead that moved, and an answer Crew cannot read.
+    /// The chat gets a finished sentence. The order stays in what the bot hears.
+    #[test]
+    fn a_closed_card_shows_the_user_no_order() {
+        let userish = |text: &str| {
+            assert!(!text.contains("마세요") && !text.contains("하세요"), "{text}");
+            assert!(!text.contains("Do not") && !text.contains("Carry on"), "{text}");
+            assert!(!text.contains("crew ") && !text.contains("--") && !text.contains('`'), "{text}");
+        };
+        let recv = || {
+            let (tx, rx) = oneshot::channel::<Event>();
+            drop(tx);
+            rx.blocking_recv().unwrap_err()
+        };
+        paths::testing::with_home("mg-card-orders", || {
+            let lead = "bot-lead";
+            let team = propose(vec![tm("리뷰어", "PR을 봐요", "claude")]);
+            let subs = offer_subs(vec![so("조사", "문서를 읽어요", "claude")]);
+            let team_ko = team_outcome("no-such-card", lead, &team, Err(recv()), true);
+            assert!(team_ko.line.as_deref().unwrap().contains("다시 제안하지 마세요"));
+            assert_eq!(team_ko.shown.as_deref(), Some("팀원 카드가 닫혀서 아무도 만들지 않았어요."));
+            userish(team_ko.shown.as_deref().unwrap());
+            let team_en = team_outcome("no-such-card", lead, &team, Err(recv()), false);
+            assert!(team_en.line.unwrap().contains("Do not suggest them again."));
+            assert_eq!(team_en.shown.as_deref(), Some("The team card closed, so no one was made."));
+            userish(team_en.shown.unwrap().as_str());
+
+            let sub_ko = sub_outcome("no-such-card", lead, &subs, None, Err(recv()), true);
+            assert!(sub_ko.line.as_deref().unwrap().contains("다시 요청하지 마세요"));
+            assert_eq!(sub_ko.shown.as_deref(), Some("서브 봇 카드가 닫혀서 아무도 만들지 않았어요."));
+            userish(sub_ko.shown.as_deref().unwrap());
+            let sub_en = sub_outcome("no-such-card", lead, &subs, None, Err(recv()), false);
+            assert!(sub_en.line.unwrap().contains("Do not ask again."));
+            assert_eq!(sub_en.shown.as_deref(), Some("The sub-bot card closed, so no one was made."));
+            userish(sub_en.shown.unwrap().as_str());
+
+            let unread = team_outcome(
+                "no-such-card",
+                lead,
+                &team,
+                Ok(Event::Answered { text: String::new() }),
+                true,
+            );
+            assert!(unread.shown.is_none());
+            assert!(unread.line.unwrap().contains("답을 읽지 못해서"));
+            let unread_sub = sub_outcome(
+                "no-such-card",
+                lead,
+                &subs,
+                None,
+                Ok(Event::Answered { text: String::new() }),
+                false,
+            );
+            assert!(unread_sub.shown.is_none());
+            assert_eq!(
+                unread_sub.line.as_deref(),
+                Some("Crew could not read the sub-bot card's answer, so it made no one.")
+            );
+
+            let stopped = team_outcome(
+                "no-such-card",
+                lead,
+                &team,
+                Ok(Event::Error { message: "interrupted".into() }),
+                true,
+            );
+            assert!(stopped.line.is_none() && stopped.shown.is_none());
+            let stopped_sub = sub_outcome(
+                "no-such-card",
+                lead,
+                &subs,
+                None,
+                Ok(Event::Error { message: "interrupted".into() }),
+                false,
+            );
+            assert!(stopped_sub.line.is_none() && stopped_sub.shown.is_none());
+
+            let moved = say::team_lead_moved(true);
+            assert!(make_fail_shown(&moved, true).is_none());
+            let shown = shown_for_make_err(&moved, true);
+            assert_eq!(shown, "카드를 띄운 뒤 대표나 그룹이 바뀌어서 팀원을 만들지 않았어요.");
+            userish(&shown);
+            assert!(moved.contains("다시 제안하세요"));
+            let moved_en = say::team_lead_moved(false);
+            let shown_en = shown_for_make_err(&moved_en, false);
+            assert_eq!(
+                shown_en,
+                "The lead or its group changed after the card went up, so no team member was made."
+            );
+            userish(&shown_en);
+            assert!(moved_en.contains("suggest them again"));
+            let sub_moved = say::sub_lead_moved(true);
+            let shown = shown_for_make_err(&sub_moved, true);
+            assert_eq!(shown, "카드를 띄운 뒤 대표나 그룹이 바뀌어서 서브 봇을 만들지 않았어요.");
+            userish(&shown);
+            assert!(sub_moved.contains("다시 요청하세요"));
+            let sub_moved_en = say::sub_lead_moved(false);
+            assert_eq!(
+                shown_for_make_err(&sub_moved_en, false),
+                "The lead or its group changed after the card went up, so no sub bot was made."
+            );
+            assert_eq!(
+                shown_for_make_err(&say::team_no_room(0, true), true),
+                "그사이 서브 봇 자리가 모두 찼어요."
+            );
+            assert_eq!(
+                shown_for_make_err(&say::sub_no_room(0, false), false),
+                "All sub-bot spots filled while this waited."
+            );
+            let leaked = shown_for_make_err("could not add bot-mwcu29xm", true);
+            assert_eq!(leaked, "만드는 중에 오류가 났어요.");
+            userish(&leaked);
+            assert!(!leaked.contains("bot-mwcu29xm"));
+        });
+    }
+
 }

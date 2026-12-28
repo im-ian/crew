@@ -8308,7 +8308,7 @@ async fn handle_client(
                                                     }
                                                 }
                                                 if !told {
-                                                    manage::untold(me, outcome.line, outcome.shown);
+                                                    manage::untold(me, outcome.line, outcome.shown, outcome.noted);
                                                 }
                                             }
                                         }
@@ -9979,6 +9979,18 @@ pub(crate) fn tell_as(
 /// answer, so a representative's waiting job picks it up.
 pub(crate) fn wake_from_crew(bot: &str, text: &str) -> anyhow::Result<()> {
     wake_from_crew_shown(bot, text, text)
+}
+
+/// The bot hears `heard` and a turn starts. The chat already has the user
+/// sentence, so this posts no second row.
+pub(crate) fn wake_from_crew_heard(bot: &str, heard: &str) -> anyhow::Result<()> {
+    ensure_accepts_turn(bot)?;
+    let origin = TurnOrigin {
+        from: "crew".into(),
+        ..TurnOrigin::default()
+    };
+    let envelope = crate::protocol::envelope("crew", heard);
+    submit_delivery(bot, &envelope, true, None, origin)
 }
 
 /// The chat shows `shown`. The bot's next prompt is `heard`, which may still
