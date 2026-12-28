@@ -1373,8 +1373,8 @@ fn user_why(why: &str, ko: bool) -> String {
     if has(&["인 봇이 이미 있어요", "is already here"]) {
         return line("같은 이름의 봇이 이미 있어요.", "A bot with this name is already here.");
     }
-    // A seat that filled while the card waited. The number on the card stays 3,
-    // which is what a person was told a bot may have.
+    // A seat that filled while the card waited. The cap is not always 3
+    // (a group holds 8, and bots one bot made hold 12), so the card names no number.
     if has(&[
         "서브 봇은 한 번에",
         "한 그룹의 서브 봇은",
@@ -1388,7 +1388,7 @@ fn user_why(why: &str, ko: bool) -> String {
         "so no more can be made",
         "This group has room for ",
     ]) {
-        return line("그사이 서브 봇 자리 3개가 모두 찼어요.", "All 3 sub-bot spots filled while this waited.");
+        return line("그사이 서브 봇 자리가 모두 찼어요.", "All sub-bot spots filled while this waited.");
     }
     if has(&[
         "서브 봇의 모델은 만든 봇",
@@ -6616,11 +6616,11 @@ mod tests {
             (say::sub_effort("조사", Effort::High, false), false, "This AI does not take that effort."),
             (say::member_name_taken("조사", true), true, "같은 이름의 봇이 이미 있어요."),
             (say::member_name_taken("조사", false), false, "A bot with this name is already here."),
-            (say::too_many_mine(true), true, "그사이 서브 봇 자리 3개가 모두 찼어요."),
-            (say::too_many_in_group(false), false, "All 3 sub-bot spots filled while this waited."),
-            (say::sub_no_room(0, true), true, "그사이 서브 봇 자리 3개가 모두 찼어요."),
-            (say::sub_no_room(2, false), false, "All 3 sub-bot spots filled while this waited."),
-            (say::team_no_room(0, true), true, "그사이 서브 봇 자리 3개가 모두 찼어요."),
+            (say::too_many_mine(true), true, "그사이 서브 봇 자리가 모두 찼어요."),
+            (say::too_many_in_group(false), false, "All sub-bot spots filled while this waited."),
+            (say::sub_no_room(0, true), true, "그사이 서브 봇 자리가 모두 찼어요."),
+            (say::sub_no_room(2, false), false, "All sub-bot spots filled while this waited."),
+            (say::team_no_room(0, true), true, "그사이 서브 봇 자리가 모두 찼어요."),
             (say::model_cap(id, Some("opus"), true), true, "그사이 만드는 봇의 설정이 바뀌었어요."),
             (say::model_cap(id, None, false), false, "The settings of the bot that makes it changed while this waited."),
             (say::effort_cap(id, Some(Effort::High), true), true, "그사이 만드는 봇의 설정이 바뀌었어요."),
