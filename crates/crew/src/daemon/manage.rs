@@ -1358,14 +1358,61 @@ fn key_moved(cli: AgentCli, model: Option<&str>, effort: Option<Effort>, snap: &
     crate::fallback::start_key(Some(cli), model, effort, &then) != crate::fallback::start_key(Some(cli), model, effort, &now)
 }
 
-fn scrub_ids(why: &str, ids: &[String]) -> String {
-    let mut out = why.to_string();
-    for id in ids {
-        if id.len() >= 4 {
-            out = out.replace(id.as_str(), "");
-        }
+/// The sentence on the card. `why` still goes to the bot unchanged, with the
+/// id and the flag names. A person gets one short line for the kind of failure,
+/// and never those.
+fn user_why(why: &str, ko: bool) -> String {
+    let line = |ko_line: &str, en_line: &str| if ko { ko_line } else { en_line }.to_string();
+    let has = |bits: &[&str]| bits.iter().any(|bit| why.contains(bit));
+    if has(&["아는 모델이 아니에요", "has a model Crew does not know"]) {
+        return line("이 AI가 받지 않는 모델이에요.", "This AI does not take that model.");
     }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+    if has(&["노력을 받지 않아요", "does not take the effort"]) {
+        return line("이 AI가 받지 않는 노력이에요.", "This AI does not take that effort.");
+    }
+    if has(&["인 봇이 이미 있어요", "is already here"]) {
+        return line("같은 이름의 봇이 이미 있어요.", "A bot with this name is already here.");
+    }
+    // A seat that filled while the card waited. The number on the card stays 3,
+    // which is what a person was told a bot may have.
+    if has(&[
+        "서브 봇은 한 번에",
+        "한 그룹의 서브 봇은",
+        "서브 봇은 한 봇에",
+        "개까지 더 만들 수 있어요",
+        "봇이 만든 팀원이 이미",
+        "이 그룹에는 팀원을",
+        "sub bots at a time",
+        "There is no room for another now",
+        "There is room for ",
+        "so no more can be made",
+        "This group has room for ",
+    ]) {
+        return line("그사이 서브 봇 자리 3개가 모두 찼어요.", "All 3 sub-bot spots filled while this waited.");
+    }
+    if has(&[
+        "서브 봇의 모델은 만든 봇",
+        "서브 봇은 기본 모델만",
+        "서브 봇의 노력은 만든 봇",
+        "서브 봇은 기본 노력만",
+        "A sub bot's model has to be",
+        "default model only",
+        "A sub bot's effort has to be",
+        "default effort only",
+    ]) {
+        return line("그사이 만드는 봇의 설정이 바뀌었어요.", "The settings of the bot that makes it changed while this waited.");
+    }
+    if has(&[
+        "카드에 보여 준 값이 그사이 달라져서",
+        "서브 봇의 폴더는 만든 봇",
+        "키나 자격 증명이 있는 폴더",
+        "What the card showed has changed since",
+        "A sub bot's folder has to be",
+        "cannot be a bot's folder",
+    ]) {
+        return line("그사이 폴더나 API 키가 바뀌었어요.", "The folder or API key changed while this waited.");
+    }
+    line("만드는 중에 오류가 났어요.", "Something went wrong while making it.")
 }
 
 /// Puts each offered bot on its option, with a face chosen before it exists.
@@ -1518,7 +1565,7 @@ fn spawn_add_events(me: &str, req: Request, stamp: Option<&str>, card_id: &str, 
     events
 }
 
-fn note_add_end(card_id: &str, me: &str, req: &Request, events: &[Event]) {
+fn note_add_end(card_id: &str, me: &str, req: &Request, events: &[Event], ko: bool) {
     let Request::AddAgent { id, .. } = req else { return };
     let Some((agent, row, mut card)) = crate::transcript::choice_by_id(card_id) else { return };
     if agent != me {
@@ -1532,7 +1579,7 @@ fn note_add_end(card_id: &str, me: &str, req: &Request, events: &[Event]) {
         _ => None,
     });
     spawn.outcome = Some(match failed {
-        Some(why) => crate::protocol::SpawnEnd::Failed { why: scrub_ids(&why, &[id.clone()]) },
+        Some(why) => crate::protocol::SpawnEnd::Failed { why: user_why(&why, ko) },
         None => crate::protocol::SpawnEnd::Made { id: id.clone() },
     });
     crate::transcript::set_choice(&agent, &row, card);
@@ -1544,12 +1591,12 @@ fn note_sub_ends(
     picks: &[usize],
     made: &[crate::protocol::TeamMade],
     failed: &[crate::protocol::TeamFailed],
+    ko: bool,
 ) {
     let Some((agent, row, mut card)) = crate::transcript::choice_by_id(card_id) else { return };
     if agent != me {
         return;
     }
-    let hide: Vec<String> = made.iter().map(|m| m.id.clone()).collect();
     let Some(q) = card.questions.first_mut() else { return };
     for (i, opt) in q.options.iter_mut().enumerate() {
         let Some(spawn) = opt.spawn.as_mut() else { continue };
@@ -1558,7 +1605,7 @@ fn note_sub_ends(
         } else if let Some(bot) = made.iter().find(|bot| bot.name == spawn.name) {
             crate::protocol::SpawnEnd::Made { id: bot.id.clone() }
         } else if let Some(bot) = failed.iter().find(|bot| bot.name == spawn.name) {
-            crate::protocol::SpawnEnd::Failed { why: scrub_ids(&bot.why, &hide) }
+            crate::protocol::SpawnEnd::Failed { why: user_why(&bot.why, ko) }
         } else {
             crate::protocol::SpawnEnd::Skipped
         };
@@ -1879,7 +1926,7 @@ fn card_outcome(
                     };
                 }
                 if matches!(asked.req, Request::AddAgent { .. }) {
-                    note_add_end(card_id, &asked.agent, &asked.req, &events);
+                    note_add_end(card_id, &asked.agent, &asked.req, &events, ko);
                 }
                 let line = done_line(&what, &asked.req, &events, ko);
                 let shown = if events.iter().any(|e| matches!(e, Event::Error { .. })) {
@@ -3127,7 +3174,7 @@ fn sub_outcome(
             return nothing(line, true);
         }
     };
-    note_sub_ends(card_id, me, &picks, &made, &failed);
+    note_sub_ends(card_id, me, &picks, &made, &failed, ko);
     let line = sub_line(&made, &failed, &other, ko);
     let shown = user_made_line(
         &made.iter().map(|m| m.name.clone()).collect::<Vec<_>>(),
@@ -6376,7 +6423,7 @@ mod tests {
             let _ = card_id_row;
             let ends = outcomes_of(&lead, &card_id);
             assert!(matches!(ends[0], Some(crate::protocol::SpawnEnd::Made { .. })), "{ends:?}");
-            assert!(matches!(&ends[1], Some(crate::protocol::SpawnEnd::Failed { why }) if !why.contains(&lead)), "{ends:?}");
+            assert!(matches!(&ends[1], Some(crate::protocol::SpawnEnd::Failed { why }) if why == "이 AI가 받지 않는 노력이에요." && !why.contains("--") && !why.contains(&lead)), "{ends:?}");
             for m in made {
                 remove_agent(&m.id).unwrap();
             }
@@ -6403,7 +6450,7 @@ mod tests {
             let got = outcome(&mut rx);
             assert!(failed_with(&got).contains("gpt-9-turbo"), "{got:?}");
             assert!(agent_config(&bad).is_none());
-            assert!(matches!(outcomes_of(&lead, &card_id)[0], Some(crate::protocol::SpawnEnd::Failed { .. })));
+            assert!(matches!(&outcomes_of(&lead, &card_id)[0], Some(crate::protocol::SpawnEnd::Failed { why }) if why == "이 AI가 받지 않는 모델이에요." && !why.contains("--") && !why.contains(&lead) && !why.contains(&bad)));
 
             let good = test_id("good");
             let (card_id, mut rx, row) = ask_one(&good);
@@ -6494,5 +6541,104 @@ mod tests {
             user_made_line(&["기록".into()], &["교정".into(), "조사".into()], true),
             "서브 봇 기록을 만들었어요. '교정', '조사'는 만들지 못했어요."
         );
+    }
+
+    fn set_model(id: &str, model: Option<&str>) {
+        let mut cfg = cfg_of(id);
+        cfg.model = model.map(str::to_string);
+        persist_config(&cfg).unwrap();
+    }
+
+    fn card_why(bot: &str, card: &str) -> String {
+        match outcomes_of(bot, card).into_iter().flatten().next() {
+            Some(crate::protocol::SpawnEnd::Failed { why }) => why,
+            other => panic!("not a failure: {other:?}"),
+        }
+    }
+
+    /// While the card waits the maker's model moves. The card says so in one
+    /// short line. The bot still hears which model, and whose.
+    #[test]
+    fn a_spawn_card_says_the_maker_changed_when_its_model_moves() {
+        paths::testing::with_home("mg-spawn-maker", || {
+            let lead = test_id("lead");
+            fake_bot(&lead, "");
+            crate::groups::save(&[group("g1", &[&lead], Some(&lead))]).unwrap();
+            let offered = |model: &str| {
+                let mut one = so("조사", "일", "claude");
+                one.model = Some(model.into());
+                one
+            };
+            let check = |why: &str, heard: &str| {
+                assert_eq!(why, "그사이 만드는 봇의 설정이 바뀌었어요.");
+                assert!(!why.contains(&lead) && !why.contains("--"), "{why}");
+                assert!(heard.contains(&lead) && heard.contains("--model"), "{heard}");
+            };
+
+            set_model(&lead, Some("opus"));
+            let id = test_id("one");
+            let mut req = add_req(&id);
+            if let Request::AddAgent { model, .. } = &mut req {
+                *model = Some("opus".into());
+            }
+            let Gate::Ask(req) = gate(&lead, req) else { panic!("not asked") };
+            let (card_id, mut rx) = ask(&lead, req, None).unwrap();
+            let row = open_card(&lead).unwrap();
+            set_model(&lead, Some("haiku"));
+            pick(&lead, &row.id, "A");
+            let got = outcome(&mut rx);
+            check(&card_why(&lead, &card_id), failed_with(&got));
+            assert!(agent_config(&id).is_none());
+
+            set_model(&lead, Some("opus"));
+            let Gate::Ask(req) = gate(&lead, offer_subs(vec![offered("opus"), so("정리", "일", "claude")])) else { panic!("not asked") };
+            let (card_id, mut rx) = ask(&lead, req, None).unwrap();
+            let row = open_card(&lead).unwrap();
+            set_model(&lead, Some("haiku"));
+            pick_many(&lead, &row.id, &["A"]);
+            let got = team_of(&mut rx);
+            let Some(Event::Subs { made, failed, note }) = got.events.first() else { panic!("{got:?}") };
+            assert!(made.is_empty(), "{made:?}");
+            check(&card_why(&lead, &card_id), &failed[0].why);
+            assert!(note.contains(&lead) && note.contains("--model"), "{note}");
+            remove_agent(&lead).unwrap();
+        });
+    }
+
+    /// Every kind the card can show is a fixed sentence. None names a bot or a flag.
+    #[test]
+    fn a_spawn_failure_on_the_card_names_neither_a_bot_nor_a_flag() {
+        let id = "bot-mwcu29xm";
+        let cases = [
+            (say::sub_model("조사", "gpt-9", true), true, "이 AI가 받지 않는 모델이에요."),
+            (say::sub_model("조사", "gpt-9", false), false, "This AI does not take that model."),
+            (say::sub_effort_word("조사", "bogus", true), true, "이 AI가 받지 않는 노력이에요."),
+            (say::sub_effort("조사", Effort::High, false), false, "This AI does not take that effort."),
+            (say::member_name_taken("조사", true), true, "같은 이름의 봇이 이미 있어요."),
+            (say::member_name_taken("조사", false), false, "A bot with this name is already here."),
+            (say::too_many_mine(true), true, "그사이 서브 봇 자리 3개가 모두 찼어요."),
+            (say::too_many_in_group(false), false, "All 3 sub-bot spots filled while this waited."),
+            (say::sub_no_room(0, true), true, "그사이 서브 봇 자리 3개가 모두 찼어요."),
+            (say::sub_no_room(2, false), false, "All 3 sub-bot spots filled while this waited."),
+            (say::team_no_room(0, true), true, "그사이 서브 봇 자리 3개가 모두 찼어요."),
+            (say::model_cap(id, Some("opus"), true), true, "그사이 만드는 봇의 설정이 바뀌었어요."),
+            (say::model_cap(id, None, false), false, "The settings of the bot that makes it changed while this waited."),
+            (say::effort_cap(id, Some(Effort::High), true), true, "그사이 만드는 봇의 설정이 바뀌었어요."),
+            (say::effort_cap(id, None, false), false, "The settings of the bot that makes it changed while this waited."),
+            (card_moved(true), true, "그사이 폴더나 API 키가 바뀌었어요."),
+            (say::folder_cap(id, false), false, "The folder or API key changed while this waited."),
+            (
+                "키나 자격 증명이 있는 폴더(.ssh, .aws, Crew 데이터 폴더 등)는 봇의 작업 폴더로 할 수 없어요.".into(),
+                true,
+                "그사이 폴더나 API 키가 바뀌었어요.",
+            ),
+            (format!("봇 {id}을 만들지 못했어요. --cmd를 확인하세요."), true, "만드는 중에 오류가 났어요."),
+            (format!("could not make {id}: leave --cwd out"), false, "Something went wrong while making it."),
+        ];
+        for (why, ko, want) in cases {
+            let shown = user_why(&why, ko);
+            assert_eq!(shown, want, "{why}");
+            assert!(!shown.contains(id) && !shown.contains("--") && !shown.contains("조사"), "{shown} from {why}");
+        }
     }
 }
