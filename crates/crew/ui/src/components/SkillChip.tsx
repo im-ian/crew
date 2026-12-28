@@ -62,7 +62,7 @@ export function SkillBody({
         {onExpand ? (
           <button type="button" className="primary" onClick={onExpand}>
             <TextCursorInput size={14} />
-            {t("composer.pastedExpand")}
+            {t("composer.skillExpand")}
           </button>
         ) : null}
       </div>

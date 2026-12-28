@@ -131,7 +131,7 @@ describe("a skill picked in the box", () => {
     await pick(box);
     await click(chips(box)[0]);
     expect(shown()).toBe("오늘 한 일을 세 줄로 정리해 줘\n막힌 것도 적어");
-    await click(button(translate("ko", "composer.pastedExpand")));
+    await click(button(translate("ko", "composer.skillExpand")));
     expect(chips(box)).toEqual([]);
     expect(document.querySelector(".skill-body")).toBeNull();
     await submit();
@@ -166,7 +166,7 @@ describe("a sent line", () => {
     expect(host!.textContent).toContain("/daily 는 글");
     await click(chips(host!)[0]);
     expect(shown()).toBe("보낸 때의 본문");
-    expect(button(translate("ko", "composer.pastedExpand"))).toBeUndefined();
+    expect(button(translate("ko", "composer.skillExpand"))).toBeUndefined();
   });
 
   it("reads as `/name` inside code", () => {
