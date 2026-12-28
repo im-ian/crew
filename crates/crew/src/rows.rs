@@ -214,7 +214,7 @@ fn leaked_or_echo(msg: &ChatMessage, prev: Option<&ChatMessage>) -> bool {
     }
     if !had_marker {
         if let Some(prev) = prev {
-            if matches!(prev.role, Role::User | Role::System) && stripped == prev.text.trim() {
+            if matches!(prev.role, Role::User | Role::System) && stripped == prev.heard().trim() {
                 return true;
             }
         }
@@ -222,7 +222,8 @@ fn leaked_or_echo(msg: &ChatMessage, prev: Option<&ChatMessage>) -> bool {
     }
     if let Some(prev) = prev {
         if matches!(prev.role, Role::User | Role::System) {
-            let src = prev.text.trim();
+            let heard = prev.heard();
+            let src = heard.trim();
             if !src.is_empty()
                 && stripped
                     .lines()
@@ -300,6 +301,7 @@ mod tests {
             mention: false,
             answer: false,
             sub: None,
+            skills: Default::default(),
         }
     }
 

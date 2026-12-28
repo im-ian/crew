@@ -51,6 +51,7 @@ import type {
   TeamMemory,
   TextFile,
   FileStamp,
+  SkillUse,
 } from "./types";
 
 const modelLists = new Map<string, Promise<ModelList>>();
@@ -169,11 +170,11 @@ export type BotFeedback = { marks: FeedbackMark[]; lessons?: FeedbackLesson[] };
 export const api = {
   listAgents: () => invoke<AgentInfo[]>("list_agents"),
   /** `id` is the row id the window drew the line under; the daemon's row keeps it. */
-  sendMessage: (agent: string, text: string, steer = false, id?: string) =>
-    invoke<void>("send_message", { agent, text, steer, id }),
+  sendMessage: (agent: string, text: string, steer = false, id?: string, skills?: SkillUse[]) =>
+    invoke<void>("send_message", { agent, text, steer, id, skills }),
   /** Keep a line for a sleeping bot, to send once its AI's limit is over. */
-  holdMessage: (agent: string, text: string, id?: string) =>
-    invoke<void>("hold_message", { agent, text, id }),
+  holdMessage: (agent: string, text: string, id?: string, skills?: SkillUse[]) =>
+    invoke<void>("hold_message", { agent, text, id, skills }),
   cancelHeld: (agent: string, id: string) => invoke<void>("cancel_held", { agent, id }),
   stopAgent: (agent: string) => invoke<void>("stop_agent", { agent }),
   snoozeChoice: (agent: string, messageId: string, until: number | null, when: string) =>
@@ -190,8 +191,8 @@ export const api = {
     invoke<void>("undo_answer", { agent, messageId }),
   cancelQueued: (agent: string, messageId: string) =>
     invoke<void>("cancel_queued", { agent, messageId }),
-  editQueued: (agent: string, messageId: string, text: string) =>
-    invoke<void>("edit_queued", { agent, messageId, text }),
+  editQueued: (agent: string, messageId: string, text: string, skills?: SkillUse[]) =>
+    invoke<void>("edit_queued", { agent, messageId, text, skills }),
   sendQueued: (agent: string, messageId: string) =>
     invoke<void>("send_queued", { agent, messageId }),
   approveAgent: (agent: string, allow: boolean, always = false) =>

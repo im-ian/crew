@@ -15,7 +15,7 @@ use crate::config::{
     empty_to_none, resolve_add_cmd, unique_agent_id, AgentCli, AvatarShape, Effort,
 };
 use crate::groups::SidebarGroup;
-use crate::protocol::{AgentInfo, ChatMessage, CloneParts, Event, Request};
+use crate::protocol::{SkillUse, AgentInfo, ChatMessage, CloneParts, Event, Request};
 
 fn parse_effort(effort: Option<String>) -> Result<Option<Effort>, String> {
     match effort.as_deref().map(str::trim) {
@@ -113,12 +113,14 @@ pub(crate) fn send_message(
     text: String,
     steer: bool,
     id: Option<String>,
+    skills: Option<Vec<SkillUse>>,
 ) -> Result<(), String> {
     match client::rpc(Request::Send {
         agent,
         text,
         steer,
         id,
+        skills: skills.unwrap_or_default(),
     }) {
         Ok(Event::Ok) => Ok(()),
         Ok(Event::Error { message }) => Err(message),
@@ -129,8 +131,13 @@ pub(crate) fn send_message(
 
 /// Keep a line for a sleeping bot, to send once its AI's limit is over.
 #[tauri::command(async)]
-pub(crate) fn hold_message(agent: String, text: String, id: Option<String>) -> Result<(), String> {
-    match client::rpc(Request::HoldSend { agent, text, id }) {
+pub(crate) fn hold_message(
+    agent: String,
+    text: String,
+    id: Option<String>,
+    skills: Option<Vec<SkillUse>>,
+) -> Result<(), String> {
+    match client::rpc(Request::HoldSend { agent, text, id, skills: skills.unwrap_or_default() }) {
         Ok(Event::Ok) => Ok(()),
         Ok(Event::Error { message }) => Err(message),
         Ok(_) => Err("unexpected daemon response".into()),
@@ -282,11 +289,17 @@ pub(crate) fn send_queued(agent: String, message_id: String) -> Result<(), Strin
 }
 
 #[tauri::command(async)]
-pub(crate) fn edit_queued(agent: String, message_id: String, text: String) -> Result<(), String> {
+pub(crate) fn edit_queued(
+    agent: String,
+    message_id: String,
+    text: String,
+    skills: Option<Vec<SkillUse>>,
+) -> Result<(), String> {
     match client::rpc(Request::EditQueued {
         agent,
         message_id,
         text,
+        skills: skills.unwrap_or_default(),
     }) {
         Ok(Event::Ok) => Ok(()),
         Ok(Event::Error { message }) => Err(message),

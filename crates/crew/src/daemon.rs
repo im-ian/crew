@@ -21,7 +21,7 @@ use crate::cron;
 use crate::headless::{self, HeadlessSession};
 use crate::interrupt::UserSendAction;
 use crate::paths;
-use crate::protocol::{AgentInfo, AgentStatus, AskQuestion, ChatMessage, Event, Request, Role};
+use crate::protocol::{AgentInfo, AgentStatus, AskQuestion, ChatMessage, Event, Request, Role, SkillUse};
 use crate::pty_agent::{self, PtySession};
 use crate::targeting::{self, TurnOrigin};
 
@@ -29,6 +29,8 @@ mod manage;
 mod secret_gate;
 #[cfg(test)]
 mod owed_tests;
+#[cfg(test)]
+mod skill_line_tests;
 mod subs;
 
 const DEFAULT_COLS: u16 = 100;
@@ -4914,11 +4916,14 @@ fn cancel_by_user(id: &str, msg_id: &str) -> anyhow::Result<()> {
 
 /// Rewrite `msg_id`, a line the user typed that still waits in `id`'s inbox,
 /// in its place.
-fn edit_queued(id: &str, msg_id: &str, text: &str) -> anyhow::Result<()> {
+fn edit_queued(id: &str, msg_id: &str, text: &str, picks: &[SkillUse]) -> anyhow::Result<()> {
     if text.trim().is_empty() {
         anyhow::bail!("an edited message needs text");
     }
     let roster = roster_vec();
+    let was = crate::transcript::find_last(id, |m| (m.id == msg_id).then(|| (m.text.clone(), m.skills.clone())));
+    // A skill the line already held keeps the text it was sent with.
+    let skills = picked_for(id, text, picks, was.as_ref().map_or(&[], |(_, skills)| skills))?;
     {
         let mut map = inbox()
             .lock()
@@ -4934,21 +4939,21 @@ fn edit_queued(id: &str, msg_id: &str, text: &str) -> anyhow::Result<()> {
         let sent_as = |words: &str| close_notice(id, msg_id, words).unwrap_or_else(|| words.to_string());
         // Only a row that shows all the bot will get: not a choice answer with
         // its secrets masked, nor a note the daemon wrote. The hint is optional.
-        let old = crate::transcript::text_of(id, msg_id).filter(|old| {
-            let plain = sent_as(old);
+        let old = was.filter(|(old, skills)| {
+            let plain = sent_as(&crate::skills::heard(old, skills));
             let hinted = crate::config::with_mention_hint(&plain, id, &roster);
             item.origin == TurnOrigin::user() && (item.text == plain || item.text == hinted)
         });
         if old.is_none() {
             anyhow::bail!("that message can't be edited");
         }
-        let new = sent_as(text);
+        let new = sent_as(&crate::skills::heard(text, &skills));
         item.text = crate::config::with_mention_hint(&new, id, &roster);
         // A line that went alone, a steer or a command, stays alone.
         item.joins &= !is_slash_command(&new);
     }
     // Off the inbox lock: it writes a file.
-    crate::transcript::set_text(id, msg_id, text);
+    crate::transcript::set_line(id, msg_id, text, skills);
     Ok(())
 }
 
@@ -6980,14 +6985,15 @@ fn restore_waiting(cfg: &Config) {
                     continue;
                 }
                 let parked = saved.parked.iter().any(|parked| parked == &message.id);
-                let words = if message.answer { "" } else { message.text.as_str() };
-                let text = close_notice(id, &message.id, words).unwrap_or_else(|| message.text.clone());
+                let said = crate::skills::heard(&message.text, &message.skills).into_owned();
+                let words = if message.answer { "" } else { said.as_str() };
+                let text = close_notice(id, &message.id, words).unwrap_or_else(|| said.clone());
                 let text = crate::config::with_mention_hint(&text, id, roster);
                 front.push_back(PendingDelivery {
                     text,
                     newline: true,
                     msg_id: Some(message.id),
-                    joins: joins_ok && !is_slash_command(&message.text),
+                    joins: joins_ok && !is_slash_command(&said),
                     origin: TurnOrigin::user(),
                     then: VecDeque::new(),
                     parked,
@@ -8633,9 +8639,11 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             out
         }
         Request::Send {
-            agent, text, id, ..
+            agent, text, id, skills, ..
         } if crate::remote::is_remote(&agent) => {
-            match crate::remote::send_from_user(&agent, &text, id.as_deref()) {
+            match picked_for(&agent, &text, &skills, &[])
+                .and_then(|skills| crate::remote::send_from_user(&agent, &text, id.as_deref(), skills))
+            {
                 Ok(()) => vec![Event::Ok],
                 Err(err) => vec![Event::Error {
                     message: err.to_string(),
@@ -8673,7 +8681,7 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
                 ),
             }]
         }
-        Request::HoldSend { agent, text, id } => match hold_send(&agent, &text, id.as_deref()) {
+        Request::HoldSend { agent, text, id, skills } => match hold_send(&agent, &text, id.as_deref(), &skills) {
             Ok(()) => vec![Event::Ok],
             Err(err) => vec![Event::Error {
                 message: err.to_string(),
@@ -8701,7 +8709,8 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             text,
             steer,
             id,
-        } => match send_user_line(&agent, &text, &text, steer, false, id.as_deref()) {
+            skills,
+        } => match send_typed(&agent, &text, steer, id.as_deref(), &skills) {
             Ok(()) => vec![Event::Ok],
             Err(err) => vec![Event::Error {
                 message: err.to_string(),
@@ -8731,7 +8740,8 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             agent,
             message_id,
             text,
-        } => match edit_queued(&agent, &message_id, &text) {
+            skills,
+        } => match edit_queued(&agent, &message_id, &text, &skills) {
             Ok(()) => vec![Event::Ok],
             Err(err) => vec![Event::Error {
                 message: err.to_string(),
@@ -9565,7 +9575,7 @@ fn send_answer(id: &str, shown: &str, text: &str) -> anyhow::Result<()> {
 /// so what the bot does with the answer comes back to it, as the work it
 /// asked for always did.
 fn send_card_answer(id: &str, card: &crate::protocol::ChoiceCard, shown: &str, text: &str) -> anyhow::Result<()> {
-    send_user_line_as(id, shown, text, false, true, None, answer_origin(card))
+    send_user_line_as(id, shown, text, false, true, None, Vec::new(), answer_origin(card))
 }
 
 /// Who a card's answer goes on for: the boss a routed question was sent to,
@@ -9587,6 +9597,24 @@ fn send_from_user(id: &str, shown: &str, text: &str, steer: bool) -> anyhow::Res
     send_user_line(id, shown, text, steer, false, None)
 }
 
+/// The skills picked into a line for `id`, each with the text it stands for
+/// (`skills::picked`). `kept` is the line as it was, for an edit.
+fn picked_for(id: &str, text: &str, picks: &[SkillUse], kept: &[SkillUse]) -> anyhow::Result<Vec<SkillUse>> {
+    if picks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let roster = crate::remote::with_remote(roster_vec());
+    crate::skills::picked(id, text, picks, kept, &roster).map_err(anyhow::Error::msg)
+}
+
+/// A line the user typed into a bot's chat with skills picked into it: the row
+/// keeps each `/name`, and the bot hears the skill's text in its place.
+fn send_typed(id: &str, text: &str, steer: bool, row_id: Option<&str>, picks: &[SkillUse]) -> anyhow::Result<()> {
+    let skills = picked_for(id, text, picks, &[])?;
+    let said = crate::skills::heard(text, &skills).into_owned();
+    send_user_line_as(id, text, &said, steer, false, row_id, skills, TurnOrigin::user())
+}
+
 /// `answer`: the line is a question card's answer. It carries no mention hint,
 /// and its row is marked, since the card already shows it.
 /// `row_id`: the id the window already drew the line under.
@@ -9598,7 +9626,7 @@ fn send_user_line(
     answer: bool,
     row_id: Option<&str>,
 ) -> anyhow::Result<()> {
-    send_user_line_as(id, shown, text, steer, answer, row_id, TurnOrigin::user())
+    send_user_line_as(id, shown, text, steer, answer, row_id, Vec::new(), TurnOrigin::user())
 }
 
 /// `send_user_line` for a turn another origin asked for (`answer_origin`).
@@ -9609,6 +9637,7 @@ fn send_user_line_as(
     steer: bool,
     answer: bool,
     row_id: Option<&str>,
+    skills: Vec<SkillUse>,
     origin: TurnOrigin,
 ) -> anyhow::Result<()> {
     let push = || {
@@ -9618,8 +9647,10 @@ fn send_user_line_as(
             drawn
         } else if answer {
             crate::transcript::push_answer(id, shown)
-        } else {
+        } else if skills.is_empty() {
             crate::transcript::push_user_as(id, "user", shown, row_id)
+        } else {
+            crate::transcript::push_user_picked(id, shown, row_id, skills.clone())
         }
     };
     let (action, gave_back) = apply_user_interrupt(id, text, steer)?;
@@ -9696,7 +9727,7 @@ fn send_user_line_as(
 
 /// Keep a line the user typed for a sleeping bot. It is sent once the bot's
 /// CLI is out of its limit (`tick_held`). Only a bot that chats can hold one.
-fn hold_send(id: &str, text: &str, row_id: Option<&str>) -> anyhow::Result<()> {
+fn hold_send(id: &str, text: &str, row_id: Option<&str>, picks: &[SkillUse]) -> anyhow::Result<()> {
     if text.trim().is_empty() {
         anyhow::bail!("an empty message cannot be held");
     }
@@ -9707,7 +9738,9 @@ fn hold_send(id: &str, text: &str, row_id: Option<&str>) -> anyhow::Result<()> {
     if !is_headless(id) {
         anyhow::bail!("agent {id} has no turns to hold a message for");
     }
-    crate::held::add(id, text, row_id);
+    // As the skills are now: the line is sent later, as it was typed.
+    let skills = picked_for(id, text, picks, &[])?;
+    crate::held::add(id, text, row_id, skills);
     Ok(())
 }
 
@@ -9734,7 +9767,10 @@ fn tick_held() {
         }
     });
     for (agent, held) in due {
-        if let Err(err) = send_user_line(&agent, &held.text, &held.text, false, false, Some(&held.id)) {
+        let said = crate::skills::heard(&held.text, &held.skills).into_owned();
+        if let Err(err) =
+            send_user_line_as(&agent, &held.text, &said, false, false, Some(&held.id), held.skills, TurnOrigin::user())
+        {
             eprintln!("[crew] held line for {agent}: {err:#}");
             let note = undelivered_line(&agent, &format!("{err:#}"));
             crate::transcript::push_system(&agent, "crew", &note, None);
@@ -12094,7 +12130,7 @@ mod daemon_tests {
             panic!("a handed card is still answered")
         };
         assert_eq!(from, "bot-a");
-        assert!(authorize(&bot, Request::Send { agent: "bot-b".into(), text: "x".into(), steer: false, id: None }).is_err());
+        assert!(authorize(&bot, Request::Send { agent: "bot-b".into(), text: "x".into(), steer: false, id: None, skills: vec![] }).is_err());
         assert!(authorize(&bot, Request::Shutdown).is_err());
 
         // A terminal is the user: as it says, and it can stop Crew.
@@ -13243,6 +13279,7 @@ mod daemon_tests {
             mention: false,
             answer: false,
             sub: None,
+            skills: Default::default(),
         }
     }
 
@@ -13939,7 +13976,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
         fake_bot_running(id, &format!("cat <<'EOF'\n{lines}\nEOF"));
     }
 
-    fn fake_bot_running(id: &str, body: &str) {
+    pub(super) fn fake_bot_running(id: &str, body: &str) {
         let cwd = paths::home_dir().display().to_string();
         insert_spawned_agent(AgentConfig::new(
             id.into(),
@@ -15396,7 +15433,7 @@ esac; done ;; esac"#
                 may(&bot, "an empty inbox kept the chat");
             }
 
-            let held = crate::held::add(&bot, "한도 뒤에", None);
+            let held = crate::held::add(&bot, "한도 뒤에", None, Vec::new());
             assert!(!daemon_may_park(&bot), "a line held for its plan limit");
             assert!(crate::held::cancel(&bot, &held.id));
             may(&bot, "a cancelled held line kept the chat");
@@ -16155,10 +16192,10 @@ EOF"#,
             let info = || list_agents().into_iter().find(|a| a.id == bot).unwrap();
             let said = |text: &str| crate::transcript::messages(&bot).iter().any(|m| m.text == text);
 
-            assert!(hold_send(&bot, "  ", None).is_err());
-            assert!(hold_send("nobody-here", "hi", None).is_err());
-            hold_send(&bot, "when you wake", Some("u-held")).unwrap();
-            hold_send(&bot, "never mind", Some("u-back")).unwrap();
+            assert!(hold_send(&bot, "  ", None, &[]).is_err());
+            assert!(hold_send("nobody-here", "hi", None, &[]).is_err());
+            hold_send(&bot, "when you wake", Some("u-held"), &[]).unwrap();
+            hold_send(&bot, "never mind", Some("u-back"), &[]).unwrap();
             let held: Vec<_> = info().held.into_iter().map(|h| (h.id, h.text)).collect();
             assert_eq!(
                 held,
@@ -16441,7 +16478,7 @@ fi"#,
         });
     }
 
-    fn ask_secret(bot: &str, name: &str) -> SecretStart {
+    pub(super) fn ask_secret(bot: &str, name: &str) -> SecretStart {
         start_secret(
             &mut SecretCall::default(),
             bot,
@@ -16457,14 +16494,14 @@ fi"#,
         .unwrap()
     }
 
-    fn secret_row(bot: &str, card_id: &str) -> ChatMessage {
+    pub(super) fn secret_row(bot: &str, card_id: &str) -> ChatMessage {
         crate::transcript::messages(bot)
             .into_iter()
             .find(|m| m.secret.as_ref().is_some_and(|c| c.id == card_id))
             .unwrap()
     }
 
-    fn typed(value: &str, user: &str) -> SecretTyped {
+    pub(super) fn typed(value: &str, user: &str) -> SecretTyped {
         SecretTyped {
             values: vec![crate::protocol::SecretValue::new(value)],
             user_value: Some(crate::protocol::SecretValue::new(user)),
@@ -16538,7 +16575,7 @@ fi"#,
             // A user's line holding it is refused.
             let (shutdown, _) = tokio::sync::watch::channel(false);
             let refused = dispatch(
-                Request::Send { agent: bot.clone(), text: format!("my password is {value}"), steer: false, id: None },
+                Request::Send { agent: bot.clone(), text: format!("my password is {value}"), steer: false, id: None, skills: vec![] },
                 &shutdown,
             );
             assert!(matches!(&refused[..], [Event::Error { message }] if message.contains(&name) && !message.contains(value)));
@@ -18181,9 +18218,9 @@ fi"#,
             };
 
             let choice_line = line("처음 말");
-            edit_queued(&bot, &choice_line, "고친 말").unwrap();
+            edit_queued(&bot, &choice_line, "고친 말", &[]).unwrap();
             assert_eq!(line("고친 말"), choice_line);
-            edit_queued(&bot, &line("처음 비밀"), "/고친 비밀").unwrap();
+            edit_queued(&bot, &line("처음 비밀"), "/고친 비밀", &[]).unwrap();
             // The answer line of an empty close has nothing of the user's to edit.
             let (id, rx) = start_ask(&bot, &one_ask("올릴까요?")).unwrap();
             ask_left(&bot, &id, rx);
@@ -18193,7 +18230,7 @@ fi"#,
                 .unwrap();
             answer_choice_by(&bot, &row.id, vec![], vec![], vec![], true, vec![], vec![], None, "", Vec::new()).unwrap();
             let pill = crate::transcript::messages(&bot).into_iter().find(|m| m.queued && m.answer).unwrap();
-            assert!(edit_queued(&bot, &pill.id, "딴말").is_err());
+            assert!(edit_queued(&bot, &pill.id, "딴말", &[]).is_err());
 
             headless_status(&bot, AgentStatus::Idle);
             pump_inbox_inner(&bot);
@@ -19601,7 +19638,7 @@ exec sleep 5"#,
             send_agent(&bot, "그 다음 거").unwrap();
 
             let edited = format!("@{c} 봐줘");
-            edit_queued(&bot, &row.id, &edited).unwrap();
+            edit_queued(&bot, &row.id, &edited, &[]).unwrap();
             {
                 let map = inbox().lock().unwrap();
                 let q = &map[&bot];
@@ -19618,12 +19655,12 @@ exec sleep 5"#,
                 .unwrap();
             assert_eq!(now.text, edited);
             assert!(now.queued);
-            assert!(edit_queued(&bot, "no-such-row", "x").is_err());
+            assert!(edit_queued(&bot, "no-such-row", "x", &[]).is_err());
 
             // A row with a secret masked is not all the bot gets: it stays.
             send_agent_shown(&bot, "토큰: ••••", "토큰: s3cret").unwrap();
             let masked = crate::transcript::messages(&bot).last().unwrap().clone();
-            assert!(edit_queued(&bot, &masked.id, "토큰: ••••!").is_err());
+            assert!(edit_queued(&bot, &masked.id, "토큰: ••••!", &[]).is_err());
             {
                 let map = inbox().lock().unwrap();
                 let item = map[&bot]
@@ -19712,7 +19749,7 @@ exec sleep 5"#,
         });
     }
 
-    fn headless_status(id: &str, to: AgentStatus) {
+    pub(super) fn headless_status(id: &str, to: AgentStatus) {
         match agents().lock().unwrap().get(id) {
             Some(LiveAgent::Headless(s)) => s.inner.lock().unwrap().status = to,
             _ => panic!("runs headless"),
@@ -25515,7 +25552,7 @@ while IFS= read -r line; do handle "$line"; done"#,
                 .find(|m| m.role == Role::User && m.text == "안녕")
                 .unwrap();
             assert!(cancel_queued(&bot, &row.id).is_err());
-            assert!(edit_queued(&bot, &row.id, "다른 말").is_err());
+            assert!(edit_queued(&bot, &row.id, "다른 말", &[]).is_err());
             let still = crate::transcript::messages(&bot)
                 .into_iter()
                 .find(|m| m.id == row.id)

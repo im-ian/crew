@@ -1103,12 +1103,12 @@ pub fn print_event(ev: Event) -> anyhow::Result<()> {
         Event::Messages { agent, messages } => {
             println!("# {agent} ({} messages)", messages.len());
             for m in messages {
-                let text = m.text.replace('\n', "\\n");
+                let text = m.heard().replace('\n', "\\n");
                 println!("{}  {}  {text}", m.role.as_str(), m.from);
             }
         }
         Event::Message { agent, message } => {
-            let text = message.text.replace('\n', "\\n");
+            let text = message.heard().replace('\n', "\\n");
             println!(
                 "{agent}\t{}\t{}\t{}\t{text}",
                 message.role.as_str(),

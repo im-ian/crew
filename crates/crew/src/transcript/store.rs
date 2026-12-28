@@ -749,6 +749,7 @@ pub(super) fn plant_writing(key: &str, settled: &str, pending: &str) {
         mention: false,
         answer: false,
         sub: None,
+        skills: Default::default(),
     };
     let mut chat = AgentChat::of(
         Rows::new(vec![row("settled", settled), row("pending", pending)]),

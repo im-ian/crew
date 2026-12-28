@@ -1,4 +1,4 @@
-import type { ChatMessage } from "./types";
+import type { ChatMessage, SkillUse } from "./types";
 
 /**
  * A send this window drew before the daemon answered. `id` goes with the send,
@@ -6,7 +6,7 @@ import type { ChatMessage } from "./types";
  * the bot was in a turn, so the daemon will queue the line; it is drawn where
  * a waiting line goes, under the reply, and the queued row lands on it there.
  */
-export type HeldSend = { id: string; agent: string; text: string; at: number; wait?: boolean };
+export type HeldSend = { id: string; agent: string; text: string; at: number; wait?: boolean; skills?: SkillUse[] };
 
 /**
  * Whether the daemon will queue a send: the bot is in a turn (the daemon's
@@ -57,6 +57,7 @@ export function optimisticLine(held: HeldSend): ChatMessage {
     role: "user",
     from: "user",
     text: held.text,
+    ...(held.skills?.length ? { skills: held.skills } : {}),
     ts: held.at,
     optimistic: true,
     // Pinned with the waiting lines from the first frame. Drawn in the

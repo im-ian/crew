@@ -1112,6 +1112,7 @@ mod tests {
             mention: false,
             answer: false,
             sub: None,
+            skills: Default::default(),
         }
     }
 

@@ -1,12 +1,14 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
-import type { AgentInfo, EditResult, Group, Kind, Skill } from "../types";
+import type { AgentInfo, EditResult, Group, Kind, Skill, SkillUse } from "../types";
 import { api } from "../api";
 import { useT } from "../LocaleContext";
 import { fileAttrs } from "../fileMenu";
 import { useBotLabel, useLabelGroups } from "../BotLabelContext";
 import { mediaKind } from "../markdown";
 import { knownFileSrc } from "../transport";
-import { pasteLinks, setEditorText } from "../inputLinks";
+import { linkEl, linkPieces, pasteLinks, piecesNodes } from "../inputLinks";
+import { heardSkills, SKILL_MARK, unmarkSkills, type SkillBodyOf } from "../skillLine";
+import { SkillBody, SkillChip } from "./SkillChip";
 import { pasteAttaches, pastedText, pasteName, secretInPaste } from "../longPaste";
 import { readClipboard } from "../clipboard";
 import { PasteChip } from "./PasteChip";
@@ -59,8 +61,11 @@ export type ComposerHandle = {
    * does not drop what is there. Nothing is added when that quote was refused.
    */
   appendText: (extra: string) => void;
-  /** Change a message still waiting for the bot. */
-  edit: (messageId: string, text: string, replies: ReplyTarget[]) => void;
+  /**
+   * Change a message still waiting for the bot. `text` is a marked line and
+   * `skills` carries the text of each pick in it.
+   */
+  edit: (messageId: string, text: string, replies: ReplyTarget[], skills?: SkillUse[]) => void;
 };
 
 type Props = {
@@ -71,8 +76,8 @@ type Props = {
   focusNonce?: number;
   placeholder: string;
   /** False when the daemon did not take the message. The draft comes back. */
-  onSend: (raw: string, steer: boolean) => Promise<boolean>;
-  onEdit?: (messageId: string, raw: string) => Promise<EditResult>;
+  onSend: (raw: string, steer: boolean, skills?: SkillUse[]) => Promise<boolean>;
+  onEdit?: (messageId: string, raw: string, skills?: SkillUse[]) => Promise<EditResult>;
   /** User lines still waiting, oldest first. */
   waitingIds?: string[];
   /** The waiting line ArrowUp is on, if any. */
@@ -183,6 +188,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   const sendingRef = useRef(false);
   const [slash, setSlash] = useState<Mention | null>(null);
   const [slashIdx, setSlashIdx] = useState(0);
+  // The chip in the box whose text is being read.
+  const [openSkill, setOpenSkill] = useState<HTMLElement | null>(null);
   // Whose list it is goes with it: another chat's is never offered here.
   const [fetched, setSkills] = useState<{ bot: string | null; list: Skill[] }>({ bot: null, list: [] });
   const skills = useMemo(() => (fetched.bot === selected ? fetched.list : []), [fetched, selected]);
@@ -256,7 +263,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
       fit();
       queueMicrotask(focusEditor);
     },
-    edit(id: string, text: string, targets: ReplyTarget[]) {
+    edit(id: string, text: string, targets: ReplyTarget[], skills?: SkillUse[]) {
       const el = inputRef.current;
       if (!el) return;
       if (editingRef.current) for (const a of attachRef.current) revokePreview(a);
@@ -265,7 +272,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
         attaches: attachRef.current,
         replies: repliesRef.current,
       };
-      setEditorText(el, text);
+      fillEditor(el, text, skills);
       setAttaches([]);
       setReplies(targets);
       setEditing({ id, text, was });
@@ -476,7 +483,9 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   }
 
   function pickSkill(skill: Skill) {
-    if (!insertSkillBody(inputRef.current, skill.body.trim())) return;
+    const el = inputRef.current;
+    if (!el) return;
+    insertSkillChip(el, renderChip(<SkillChip name={skill.name} body={skill.body.trim()} />));
     setSlash(null);
     refreshEmpty();
     fit();
@@ -593,6 +602,17 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     appendEditorText(el, text.replace(/\r\n?/g, "\n"));
     refreshEmpty();
     fit();
+  }
+
+  /** A picked skill's chip, put back into the box as the words it stands for. */
+  function expandSkill(chip: HTMLElement) {
+    setOpenSkill(null);
+    if (!inputRef.current?.contains(chip)) return;
+    const nodes = piecesNodes(linkPieces(chip.dataset.skillBody ?? ""));
+    chip.replaceWith(...nodes);
+    refreshEmpty();
+    fit();
+    focusEditor();
   }
 
   function expandPaste(a: Attach) {
@@ -749,6 +769,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     setQuoteFull(false);
     setMention(null);
     setSlash(null);
+    setOpenSkill(null);
     closePlus();
     // The card the user was answering is this chat's. The next draft shows whole.
     if (restingRef.current) {
@@ -967,10 +988,15 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     // A note typed under an open picture is about that picture. The
     // picture is not attached: the quote tells the bot which one.
     const looking = openPreview();
+    const chips = Array.from(el.querySelectorAll<HTMLElement>("[data-skill]"), (chip) => chip.dataset.skillBody);
+    const bodyOf: SkillBodyOf = (_, nth) => chips[nth];
+    // A line the bot runs as a command takes no picture quote or note.
+    const command = heardSkills(raw, bodyOf).startsWith("/");
     if (editing) {
       raw = withReply(raw, replies, looking, true, "", markedQuotes(attaches));
       const { id, was } = editing;
-      const result = await onEdit?.(id, raw);
+      const sent = sendLine(raw, bodyOf);
+      const result = await onEdit?.(id, sent.text, ...sent.picks);
       // Dropped, or another edit opened, while this one saved.
       if (editingRef.current !== editing) return;
       if (result === "saved") {
@@ -995,7 +1021,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     // a copy that has them drawn on. Saving that copy is part of sending.
     // A failure leaves the note in the bar and the picture open.
     let note = "";
-    if (looking && !raw.startsWith("/")) {
+    if (looking && !command) {
       const mark = previewMark();
       if (mark && mark.regions.length) {
         // Boxes on a picture there is no room to quote: keep the draft.
@@ -1013,7 +1039,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
         }
       }
     }
-    raw = withReply(raw, replies, looking, false, note, markedQuotes(attaches));
+    raw = withReply(raw, replies, command ? null : looking, false, note, markedQuotes(attaches));
+    const sent = sendLine(raw, bodyOf);
     const key = chatKey;
     const snapshot: Draft = {
       html: el.innerHTML,
@@ -1031,7 +1058,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     fit();
     let accepted = false;
     try {
-      accepted = await onSend(raw, steer);
+      accepted = await onSend(sent.text, steer, ...sent.picks);
     } catch {
       accepted = false;
     }
@@ -1388,7 +1415,11 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
             scanMention();
             if (queuePick) onQueuePick?.(null);
           }}
-          onClick={scanMention}
+          onClick={(e) => {
+            const chip = (e.target as Element).closest<HTMLElement>("[data-skill]");
+            if (chip) setOpenSkill(chip);
+            else scanMention();
+          }}
           onKeyUp={(e) => {
             // The Escape that shut a list must not scan it open again.
             if (e.key !== "Escape") scanMention();
@@ -1607,6 +1638,14 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
         </button>
         </div>
       </div>
+      {openSkill ? (
+        <SkillBody
+          name={openSkill.dataset.skill ?? ""}
+          body={openSkill.dataset.skillBody ?? ""}
+          onExpand={() => expandSkill(openSkill)}
+          onClose={() => setOpenSkill(null)}
+        />
+      ) : null}
     </form>
   );
 });
@@ -1671,44 +1710,69 @@ function revokePreview(a: Attach | undefined) {
 }
 
 
-function insertSkillBody(editor: HTMLElement | null, body: string): boolean {
-  if (insertSlashText(editor, body)) return true;
-  if (!editor) return false;
-  editor.focus();
-  const text = body.endsWith(" ") ? body : body + " ";
-  if (document.execCommand("insertText", false, text)) return true;
-  editor.append(document.createTextNode(text));
-  const sel = window.getSelection();
-  if (sel) {
-    sel.removeAllRanges();
-    const after = document.createRange();
-    after.selectNodeContents(editor);
-    after.collapse(false);
-    sel.addRange(after);
-  }
-  return true;
+/** A marked line as it goes out: a line with no pick goes as it always did. */
+function sendLine(marked: string, bodyOf: SkillBodyOf): { text: string; picks: [SkillUse[]?] } {
+  const { text, skills } = unmarkSkills(marked, bodyOf);
+  return { text, picks: skills.length ? [skills] : [] };
 }
 
-function insertSlashText(editor: HTMLElement | null, body: string): boolean {
+/** The picked skill as a chip where its `/query` was typed, or else at the caret. */
+function insertSkillChip(editor: HTMLElement, chip: HTMLElement): void {
+  const range = slashRange(editor) ?? caretRange(editor);
+  range.deleteContents();
+  const space = document.createTextNode("\u00a0");
+  range.insertNode(chip);
+  chip.after(space);
+  const sel = window.getSelection();
+  if (!sel) return;
+  const after = document.createRange();
+  after.setStart(space, 1);
+  after.collapse(true);
+  sel.removeAllRanges();
+  sel.addRange(after);
+}
+
+/** The `/query` that ends at the caret. */
+function slashRange(editor: HTMLElement): Range | null {
   const ctx = caretTextContext(editor);
-  if (!ctx) return false;
+  if (!ctx) return null;
   const prefix = ctx.node.textContent?.slice(0, ctx.offset) ?? "";
   const m = prefix.match(/(^|[\s])\/(\S*)$/);
-  if (!m) return false;
-  const start = prefix.length - m[2].length - 1;
+  if (!m) return null;
   const range = document.createRange();
-  range.setStart(ctx.node, start);
+  range.setStart(ctx.node, prefix.length - m[2].length - 1);
   range.setEnd(ctx.node, ctx.offset);
-  range.deleteContents();
-  const text = document.createTextNode(body + " ");
-  range.insertNode(text);
+  return range;
+}
+
+/** Where the caret is in the box, or its end when the caret is elsewhere. */
+function caretRange(editor: HTMLElement): Range {
+  editor.focus();
   const sel = window.getSelection();
-  if (sel) {
-    sel.removeAllRanges();
-    const after = document.createRange();
-    after.setStart(text, text.data.length);
-    after.collapse(true);
-    sel.addRange(after);
+  if (sel?.rangeCount) {
+    const range = sel.getRangeAt(0);
+    if (editor.contains(range.startContainer)) return range;
   }
-  return true;
+  const range = document.createRange();
+  range.selectNodeContents(editor);
+  range.collapse(false);
+  return range;
+}
+
+/** Fills the box with a marked line: its links as links, its picks as chips. */
+function fillEditor(el: HTMLElement, marked: string, skills: readonly SkillUse[] = []): void {
+  const left = [...skills];
+  el.replaceChildren();
+  marked.split(SKILL_MARK).forEach((part, i) => {
+    if (i % 2) {
+      const at = left.findIndex((s) => s.name === part);
+      const body = at < 0 ? "" : (left.splice(at, 1)[0].body ?? "");
+      el.append(renderChip(<SkillChip name={part} body={body} />));
+      return;
+    }
+    for (const p of linkPieces(part)) {
+      if ("link" in p) el.append(linkEl(p.link.text, p.link.href));
+      else if (p.text) el.append(p.text);
+    }
+  });
 }

@@ -2259,7 +2259,7 @@ fn mask_keys(rel: &str) -> &'static [&'static str] {
     } else if rel == "feedback.json" {
         &["reason", "quote", "text"]
     } else if rel == "held-sends.json" {
-        &["text"]
+        &["text", "body"]
     } else if rel.starts_with("waits/") && rel.ends_with(".json") {
         &["text", "what", "task"]
     } else if rel.starts_with("archive/") && rel.ends_with("/meta.json") {

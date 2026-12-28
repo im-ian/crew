@@ -5,7 +5,7 @@
 //! the row id the window gave it. The list is kept on disk, so a daemon that
 //! restarts while the bot sleeps still hands the line over.
 
-use crate::protocol::HeldSend;
+use crate::protocol::{HeldSend, SkillUse};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -53,6 +53,9 @@ pub fn mask_texts(masks: &crate::secrets::Masks) -> (u64, bool) {
         let mut n = 0u64;
         for entry in &mut next {
             n += masks.mask_counted(&mut entry.send.text);
+            for skill in &mut entry.send.skills {
+                n += masks.mask_counted(&mut skill.body);
+            }
         }
         if n == 0 {
             return (0, false);
@@ -84,7 +87,7 @@ fn save(list: &[Entry]) -> bool {
 /// Keep `text` for `agent`. `id` is the row id the window drew the line under,
 /// when it did. A chat only takes an id the window made (`u-…`), so another
 /// one is not used.
-pub fn add(agent: &str, text: &str, id: Option<&str>) -> HeldSend {
+pub fn add(agent: &str, text: &str, id: Option<&str>, skills: Vec<SkillUse>) -> HeldSend {
     let at = now_ms();
     let id = id
         .filter(|i| i.starts_with("u-"))
@@ -94,6 +97,7 @@ pub fn add(agent: &str, text: &str, id: Option<&str>) -> HeldSend {
         id,
         text: text.to_string(),
         at,
+        skills,
     };
     with(|list| {
         list.push(Entry {
@@ -213,9 +217,9 @@ mod tests {
     #[test]
     fn keeps_a_line_until_its_bot_wakes_and_hands_them_over_oldest_first() {
         fresh("held-a", || {
-            let a = add("a", "one", Some("u-row-1"));
-            add("a", "two", None);
-            add("b", "other", None);
+            let a = add("a", "one", Some("u-row-1"), Vec::new());
+            add("a", "two", None, Vec::new());
+            add("b", "other", None, Vec::new());
             assert_eq!(a.id, "u-row-1");
             assert_eq!(of("a").len(), 2);
             // Still limited: nothing moves.
@@ -235,17 +239,17 @@ mod tests {
     #[test]
     fn a_made_up_id_is_replaced_because_a_chat_only_takes_the_windows() {
         fresh("held-id", || {
-            let a = add("a", "x", Some("anything"));
+            let a = add("a", "x", Some("anything"), Vec::new());
             assert!(a.id.starts_with("u-held-"), "{}", a.id);
-            assert_eq!(add("a", "y", Some("u-mine")).id, "u-mine");
+            assert_eq!(add("a", "y", Some("u-mine"), Vec::new()).id, "u-mine");
         });
     }
 
     #[test]
     fn cancel_drops_one_line_and_says_when_it_is_gone() {
         fresh("held-c", || {
-            add("c", "keep", Some("u-k"));
-            add("c", "drop", Some("u-d"));
+            add("c", "keep", Some("u-k"), Vec::new());
+            add("c", "drop", Some("u-d"), Vec::new());
             assert!(cancel("c", "u-d"));
             assert!(!cancel("c", "u-d"));
             assert!(!cancel("someone-else", "u-k"));
@@ -257,7 +261,7 @@ mod tests {
     #[test]
     fn a_gone_bot_loses_its_lines_without_sending_them() {
         fresh("held-d", || {
-            add("d", "never", None);
+            add("d", "never", None, Vec::new());
             assert!(take_due(|_| Turn::Drop).is_empty());
             assert!(of("d").is_empty());
         });
@@ -266,7 +270,7 @@ mod tests {
     #[test]
     fn survives_a_restart_and_leaves_no_file_once_empty() {
         fresh("held-e", || {
-            add("e", "still here", Some("u-r"));
+            add("e", "still here", Some("u-r"), Vec::new());
             assert!(path().is_file());
             // A new daemon reads the file.
             *STORE.lock().unwrap() = None;

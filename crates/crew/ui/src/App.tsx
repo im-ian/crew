@@ -125,6 +125,7 @@ import {
   watchViewport,
 } from "./mobile";
 import type { AgentInfo } from "./types";
+import { markSkills } from "./skillLine";
 
 export function App() {
   const t = useT();
@@ -1043,8 +1044,8 @@ export function App() {
             void crew.approveAgent(allow, id, !!always)
           }
           onCancelQueued={(id) => void crew.cancelQueued(id)}
-          onEditQueued={(id, text, replies) =>
-            composerRef.current?.edit(id, text, replies)
+          onEditQueued={(id, text, replies, skills) =>
+            composerRef.current?.edit(id, text, replies, skills)
           }
           onSendQueued={(id) => void crew.sendQueued(id)}
           queuePick={queuePick}
@@ -1223,8 +1224,8 @@ export function App() {
               }
               const message = crew.messages.find((m) => m.id === todo.id);
               if (!message) return false;
-              const next = waitingEdit(message.text || "", crew.agents, t);
-              composerRef.current?.edit(todo.id, next.body, next.replies);
+              const next = waitingEdit(markSkills(message.text || "", message.skills), crew.agents, t);
+              composerRef.current?.edit(todo.id, next.body, next.replies, message.skills);
               return true;
             }}
             onJump={crew.highlightMessage}
