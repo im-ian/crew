@@ -1101,6 +1101,14 @@ pub mod say {
         }
     }
 
+    pub fn sub_effort_word(name: &str, word: &str, ko: bool) -> String {
+        if ko {
+            format!("서브 봇 '{name}'의 AI는 이 노력을 받지 않아요: '{word}'. 노력을 빼거나 그 AI가 받는 값을 쓰세요.")
+        } else {
+            format!("The AI of sub bot '{name}' does not take the effort '{word}'. Leave it out or use one that AI takes.")
+        }
+    }
+
     pub fn sub_effort(name: &str, effort: Effort, ko: bool) -> String {
         if ko {
             format!("서브 봇 '{name}'의 AI는 이 노력을 받지 않아요: {}. 노력을 빼거나 그 AI가 받는 값을 쓰세요.", effort.as_str())

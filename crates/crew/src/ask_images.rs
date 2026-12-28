@@ -779,6 +779,8 @@ mod tests {
                     answer_images: Vec::new(),
                     optional: false,
                     when: Vec::new(),
+                    spawn_picks: Vec::new(),
+                    spawn_facts: None,
                 }],
             };
             let s = |p: &Path| p.to_string_lossy().into_owned();

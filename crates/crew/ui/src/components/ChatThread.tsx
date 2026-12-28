@@ -27,6 +27,7 @@ import type {
   AgentInfo,
   ChatMessage,
   ChoiceCard as ChoiceCardData,
+  SpawnPick,
   ChoiceQuestion,
   Kind,
 } from "../types";
@@ -81,6 +82,7 @@ import { useGoneNames, withGoneNames } from "../goneNames";
 import { memoHandlers, sameFields, useKept } from "../memoProps";
 import { AnswerField, drawsKind, fieldReady } from "./AnswerField";
 import { OptionPick, SEARCH_OVER } from "./AnswerPicks";
+import { isSpawnCard, SpawnCard } from "./SpawnCard";
 import { fieldAnswer, readAnswer } from "../answerKinds";
 import { cardIsClosing, CloseCardDialog, EmptyRequiredDialog, keepCloseNote } from "./CloseCardDialog";
 import { AccountCard } from "./AccountCard";
@@ -290,6 +292,7 @@ type Props = {
     closed: boolean,
     attachments?: AnswerAttach[][],
     note?: string,
+    spawn?: SpawnPick[],
   ) => void | Promise<void>;
   /** Take a held answer back. The card opens again from the messages this reads. */
   onUndoAnswer?: (agentId: string, messageId: string) => void | Promise<void>;
@@ -987,8 +990,8 @@ function ChatThreadView({
             }
             onAnswerChoice={
               onAnswerChoice
-                ? (answers, values, others, closed, attachments, note) =>
-                    onAnswerChoice(m.from, m.id, answers, values, others, closed, attachments, note)
+                ? (answers, values, others, closed, attachments, note, spawn) =>
+                    onAnswerChoice(m.from, m.id, answers, values, others, closed, attachments, note, spawn)
                 : undefined
             }
             onUndoAnswer={onUndoAnswer ? () => onUndoAnswer(m.from, m.id) : undefined}
@@ -2033,6 +2036,7 @@ function IncomingView({
     closed: boolean,
     attachments?: AnswerAttach[][],
     note?: string,
+    spawn?: SpawnPick[],
   ) => void | Promise<void>;
   onUndoAnswer?: () => void | Promise<void>;
   onSendHeldNow?: () => void | Promise<void>;
@@ -2926,6 +2930,17 @@ export function ChoiceCard(props: Parameters<typeof QuestionCard>[0]) {
       />
     );
   }
+  if (isSpawnCard(card)) {
+    return (
+      <SpawnCard
+        card={card}
+        agents={props.agents}
+        asker={props.asker}
+        onAnswer={props.onAnswer}
+        onOpenAgent={props.onOpenAgent}
+      />
+    );
+  }
   return <QuestionCard {...props} />;
 }
 
@@ -2955,6 +2970,7 @@ function QuestionCard({
     attachments?: AnswerAttach[][],
     /** With `closed`: words the user left for the bot. */
     note?: string,
+    spawn?: SpawnPick[],
   ) => void | Promise<void>;
   /** Takes back an answer the daemon still holds. */
   onUndo?: () => void | Promise<void>;
@@ -4808,6 +4824,7 @@ function Bubble({
     closed: boolean,
     attachments?: AnswerAttach[][],
     note?: string,
+    spawn?: SpawnPick[],
   ) => void | Promise<void>;
   onUndoAnswer?: () => void | Promise<void>;
   onSendHeldNow?: () => void | Promise<void>;

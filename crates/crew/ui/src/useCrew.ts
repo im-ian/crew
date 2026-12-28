@@ -106,6 +106,7 @@ import {
   type RailLayout,
 } from "./groups";
 import type {
+  SpawnPick,
   AgentInfo,
   ChatMessage,
   CliKind,
@@ -1620,6 +1621,7 @@ export function useCrew() {
     closed: boolean,
     attachments: AnswerAttach[][] = [],
     note = "",
+    spawn?: SpawnPick[],
   ) {
     try {
       await api.answerChoice({
@@ -1631,6 +1633,7 @@ export function useCrew() {
         closed,
         attachments,
         note,
+        spawn,
       });
       await refreshList();
       await refreshMessages();

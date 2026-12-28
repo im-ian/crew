@@ -1259,15 +1259,323 @@ fn start_key_of(req: &Request) -> Option<String> {
     crate::fallback::start_key(AgentCli::from_cmd(cmd), model.as_deref(), *effort, &fallback)
 }
 
+/// What a spawn card remembers of the key list: the first AI, which is the
+/// only one `start_key` reads, and the group folder the card named.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StampSnap {
+    folder: String,
+    first: Option<crate::fallback::Candidate>,
+}
+
+fn stamp_now(folder: Option<&str>) -> String {
+    let list = crate::fallback::load().unwrap_or_default();
+    let snap = StampSnap { folder: folder.unwrap_or("").to_string(), first: list.into_iter().next() };
+    format!("v2\n{}", serde_json::to_string(&snap).unwrap_or_default())
+}
+
+fn stamp_snap(stamp: &str) -> Option<StampSnap> {
+    serde_json::from_str(stamp.strip_prefix("v2\n")?).ok()
+}
+
+fn is_v2(stamp: &str) -> bool {
+    stamp.starts_with("v2\n")
+}
+
+fn cli_key(cli: AgentCli) -> &'static str {
+    match cli {
+        AgentCli::Grok => "grok",
+        AgentCli::Claude => "claude",
+        AgentCli::Codex => "codex",
+        AgentCli::Agy => "agy",
+        AgentCli::Gemini => "gemini",
+        AgentCli::Copilot => "copilot",
+        AgentCli::Opencode => "opencode",
+    }
+}
+
+fn offered_face(name: &str, index: usize) -> (crate::config::AvatarShape, String) {
+    const COLORS: [&str; 8] = ["#ff8a3d", "#4da3ff", "#2ec4b6", "#8e8e93", "#ff5a5a", "#7dcc5e", "#ff7aad", "#9b7dff"];
+    const SHAPES: [&str; 8] = ["circle", "star", "heart", "cloud", "clover", "drop", "bun", "gem"];
+    let mut n = index;
+    for b in name.bytes() {
+        n = n.wrapping_mul(31).wrapping_add(b as usize);
+    }
+    let shape = crate::config::AvatarShape::from_key(SHAPES[n % SHAPES.len()]).unwrap_or(crate::config::AvatarShape::Circle);
+    (shape, COLORS[n % COLORS.len()].to_string())
+}
+
+fn filled_offer(cli: AgentCli, model: Option<String>, effort: Option<Effort>) -> (Option<String>, Option<Effort>) {
+    let list = crate::fallback::load().unwrap_or_default();
+    crate::fallback::add_defaults(Some(cli), model, effort, &list)
+}
+
+/// The one pick of `cli` that starts on a key, if the first AI runs on one.
+fn key_rule(cli: AgentCli, list: &[crate::fallback::Candidate]) -> Option<crate::protocol::SpawnKey> {
+    let (model, effort) = crate::fallback::add_defaults(Some(cli), None, None, list);
+    crate::fallback::start_key(Some(cli), model.as_deref(), effort, list)?;
+    Some(crate::protocol::SpawnKey { model, effort })
+}
+
+fn blank_model(model: Option<&str>) -> Option<&str> {
+    model.map(str::trim).filter(|m| !m.is_empty())
+}
+
+/// The model and effort to make with. No pick keeps what the card showed.
+/// A pick is checked against what that AI accepts, not the maker's cap.
+fn resolve_pick(
+    name: &str,
+    cli: AgentCli,
+    offer_model: Option<String>,
+    offer_effort: Option<Effort>,
+    pick: Option<&crate::protocol::SpawnPick>,
+    ko: bool,
+) -> Result<(Option<String>, Option<Effort>, bool, bool), String> {
+    let Some(pick) = pick else {
+        return Ok((offer_model, offer_effort, false, false));
+    };
+    let model = blank_model(pick.model.as_deref()).map(str::to_string);
+    let model_changed = blank_model(model.as_deref()) != blank_model(offer_model.as_deref());
+    if model_changed {
+        if let Some(model) = model.as_deref() {
+            if !known_model(cli, model) {
+                return Err(say::sub_model(name, model, ko));
+            }
+        }
+    }
+    let effort = match pick.effort.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        None => None,
+        Some(word) => match Effort::parse(word).filter(|e| Effort::of(cli).contains(e)) {
+            Some(effort) => Some(effort),
+            None => return Err(say::sub_effort_word(name, word, ko)),
+        },
+    };
+    Ok((model, effort, model_changed, effort != offer_effort))
+}
+
+fn key_moved(cli: AgentCli, model: Option<&str>, effort: Option<Effort>, snap: &StampSnap) -> bool {
+    let then: Vec<crate::fallback::Candidate> = snap.first.clone().into_iter().collect();
+    let now = crate::fallback::load().unwrap_or_default();
+    crate::fallback::start_key(Some(cli), model, effort, &then) != crate::fallback::start_key(Some(cli), model, effort, &now)
+}
+
+fn scrub_ids(why: &str, ids: &[String]) -> String {
+    let mut out = why.to_string();
+    for id in ids {
+        if id.len() >= 4 {
+            out = out.replace(id.as_str(), "");
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Puts each offered bot on its option, with a face chosen before it exists.
+/// Nothing is preselected in the card itself: a window from before spawn cards
+/// draws it as an ordinary question, where a preset would approve on Enter.
+fn dress_spawn(me: &str, card_id: &str, req: &Request, ko: bool) {
+    let Some((agent, row, mut card)) = crate::transcript::choice_by_id(card_id) else { return };
+    if agent != me {
+        return;
+    }
+    let Some(q) = card.questions.first_mut() else { return };
+    let list = crate::fallback::load().unwrap_or_default();
+    let w = World::now();
+    let facts = |group: Option<&str>, folder: String, more: Vec<String>| crate::protocol::SpawnFacts {
+        group: group.map(group_name).map(|g| one_line(&settings::visible(&g))).unwrap_or_default(),
+        folder,
+        idle_min: perms::sub_idle_of(&w.book, me),
+        keep_chat: perms::cleanup_of(&w.book, me).archive_on_remove,
+        more,
+    };
+    match req {
+        Request::SubPropose { members, group } => {
+            let folder = group.as_deref().and_then(folder_of_group).map(|p| short_folder(&p)).unwrap_or_default();
+            q.spawn_facts = Some(facts(group.as_deref(), folder, Vec::new()));
+            for (i, m) in members.iter().enumerate() {
+                let Some(opt) = q.options.get_mut(i) else { break };
+                let Ok(cli) = AgentCli::from_key(&m.cli) else { continue };
+                let (model, effort) = crate::fallback::add_defaults(Some(cli), m.model.clone(), m.effort, &list);
+                let (shape, color) = offered_face(&m.name, i);
+                opt.spawn = Some(crate::protocol::SpawnSpec {
+                    name: m.name.clone(),
+                    task: m.task.clone(),
+                    cli: cli_key(cli).into(),
+                    model,
+                    effort,
+                    shape: shape.as_str().into(),
+                    color,
+                    key: key_rule(cli, &list),
+                    taken: name_taken(&m.name),
+                    outcome: None,
+                });
+            }
+        }
+        Request::AddAgent { id, name, cmd, cwd, group, model, effort, task, role, description, avatar_shape, avatar_color, .. } => {
+            let Some(cli) = AgentCli::from_cmd(cmd) else { return };
+            let (model, effort) = filled_offer(cli, model.clone(), *effort);
+            let (shape, color) = match (*avatar_shape, avatar_color.as_deref().filter(|c| !c.trim().is_empty())) {
+                (Some(shape), Some(color)) => (shape, color.to_string()),
+                (Some(shape), None) => (shape, offered_face(name, 0).1),
+                _ => offered_face(name, 0),
+            };
+            // A folder of its own is named after the id, which the card does not show.
+            let own = crate::config::default_add_cwd(id);
+            let folder = cwd.as_deref().map(str::trim).filter(|c| !c.is_empty() && *c != own).map(|c| short_folder(c)).unwrap_or_default();
+            let more = look_rows(String::new(), description.as_deref(), role.as_deref(), *avatar_shape, avatar_color.as_deref(), Vec::new(), ko);
+            let more = more.split("\n\n").filter(|row| !row.is_empty()).map(str::to_string).collect();
+            q.spawn_facts = Some(facts(group.as_deref(), folder, more));
+            if let Some(opt) = q.options.first_mut() {
+                opt.spawn = Some(crate::protocol::SpawnSpec {
+                    name: public_name(name, id).unwrap_or(if ko { "이름 없음" } else { "no name" }).to_string(),
+                    task: task.clone().unwrap_or_default(),
+                    cli: cli_key(cli).into(),
+                    model,
+                    effort,
+                    shape: shape.as_str().into(),
+                    color,
+                    key: key_rule(cli, &list),
+                    taken: public_name(name, id).is_some_and(name_taken),
+                    outcome: None,
+                });
+            }
+        }
+        _ => return,
+    }
+    crate::transcript::set_choice(&agent, &row, card);
+}
+
+/// Makes one sub bot from the yes/no card, on the model and effort the user
+/// picked. A value they changed is only checked as one that AI accepts.
+fn spawn_add_events(me: &str, req: Request, stamp: Option<&str>, card_id: &str, ko: bool) -> Vec<Event> {
+    let Request::AddAgent { id, name, cmd, model, effort, avatar_shape, avatar_color, .. } = &req else {
+        return error("not a request to add a bot");
+    };
+    let Some(cli) = AgentCli::from_cmd(cmd) else {
+        return error(say::custom_cmd(ko));
+    };
+    let shown = public_name(name, id).unwrap_or(if ko { "이름 없음" } else { "no name" }).to_string();
+    let card = crate::transcript::choice_by_id(card_id).filter(|(agent, _, _)| agent == me).map(|(_, _, c)| c);
+    let spec = card.as_ref().and_then(|c| c.questions.first()).and_then(|q| q.options.first()).and_then(|o| o.spawn.clone());
+    let (offer_model, offer_effort) = match &spec {
+        Some(spec) => (spec.model.clone(), spec.effort),
+        None => filled_offer(cli, model.clone(), *effort),
+    };
+    let opt_id = card.as_ref().and_then(|c| c.questions.first()).and_then(|q| q.options.first()).map(|o| o.id.clone());
+    let pick = card.as_ref().and_then(|c| {
+        let q = c.questions.first()?;
+        let id = opt_id.as_deref()?;
+        q.spawn_picks.iter().find(|p| p.id == id).cloned()
+    });
+    let (model, effort, model_changed, effort_changed) = match resolve_pick(&shown, cli, offer_model, offer_effort, pick.as_ref(), ko) {
+        Ok(got) => got,
+        Err(why) => return error(why),
+    };
+    if let Some(snap) = stamp.and_then(stamp_snap) {
+        if key_moved(cli, model.as_deref(), effort, &snap) {
+            return error(card_moved(ko));
+        }
+    }
+    let shape = avatar_shape.or_else(|| spec.as_ref().and_then(|s| crate::config::AvatarShape::from_key(&s.shape).ok()));
+    let color = avatar_color.clone().filter(|c| !c.trim().is_empty()).or_else(|| spec.as_ref().map(|s| s.color.clone()));
+    let mut gated = req.clone();
+    if let Request::AddAgent { model: slot, effort: slot_effort, .. } = &mut gated {
+        if model_changed {
+            *slot = None;
+        } else {
+            *slot = model.clone();
+        }
+        if effort_changed {
+            *slot_effort = None;
+        } else {
+            *slot_effort = effort;
+        }
+    }
+    let _one = run_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut req = match gate(me, gated) {
+        Gate::Pass(req) | Gate::Run(req) | Gate::Ask(req) => req,
+        Gate::Deny(why) => return error(why),
+    };
+    let Request::AddAgent { id, sub, task, model: slot, effort: slot_effort, avatar_shape: slot_shape, avatar_color: slot_color, .. } = &mut req else {
+        return error("not a request to add a bot");
+    };
+    *slot = model;
+    *slot_effort = effort;
+    if slot_shape.is_none() {
+        *slot_shape = shape;
+    }
+    if slot_color.as_ref().map(|c| c.trim().is_empty()).unwrap_or(true) {
+        *slot_color = color;
+    }
+    *sub = false;
+    let id = id.clone();
+    let before = match mark_made(me, &id, task.take()) {
+        Ok(before) => before,
+        Err(why) => return error(why),
+    };
+    let events = dispatch_here(req);
+    if !matches!(events.first(), Some(Event::Ok)) {
+        unmark_made(&id, before);
+    }
+    events
+}
+
+fn note_add_end(card_id: &str, me: &str, req: &Request, events: &[Event]) {
+    let Request::AddAgent { id, .. } = req else { return };
+    let Some((agent, row, mut card)) = crate::transcript::choice_by_id(card_id) else { return };
+    if agent != me {
+        return;
+    }
+    let Some(spawn) = card.questions.first_mut().and_then(|q| q.options.iter_mut().find(|o| o.spawn.is_some())).and_then(|o| o.spawn.as_mut()) else {
+        return;
+    };
+    let failed = events.iter().find_map(|e| match e {
+        Event::Error { message } => Some(message.clone()),
+        _ => None,
+    });
+    spawn.outcome = Some(match failed {
+        Some(why) => crate::protocol::SpawnEnd::Failed { why: scrub_ids(&why, &[id.clone()]) },
+        None => crate::protocol::SpawnEnd::Made { id: id.clone() },
+    });
+    crate::transcript::set_choice(&agent, &row, card);
+}
+
+fn note_sub_ends(
+    card_id: &str,
+    me: &str,
+    picks: &[usize],
+    made: &[crate::protocol::TeamMade],
+    failed: &[crate::protocol::TeamFailed],
+) {
+    let Some((agent, row, mut card)) = crate::transcript::choice_by_id(card_id) else { return };
+    if agent != me {
+        return;
+    }
+    let hide: Vec<String> = made.iter().map(|m| m.id.clone()).collect();
+    let Some(q) = card.questions.first_mut() else { return };
+    for (i, opt) in q.options.iter_mut().enumerate() {
+        let Some(spawn) = opt.spawn.as_mut() else { continue };
+        let end = if !picks.contains(&i) {
+            crate::protocol::SpawnEnd::Skipped
+        } else if let Some(bot) = made.iter().find(|bot| bot.name == spawn.name) {
+            crate::protocol::SpawnEnd::Made { id: bot.id.clone() }
+        } else if let Some(bot) = failed.iter().find(|bot| bot.name == spawn.name) {
+            crate::protocol::SpawnEnd::Failed { why: scrub_ids(&bot.why, &hide) }
+        } else {
+            crate::protocol::SpawnEnd::Skipped
+        };
+        spawn.outcome = Some(end);
+    }
+    crate::transcript::set_choice(&agent, &row, card);
+}
+
 /// What a make or clone card was asked on that can move while it waits: a new
 /// bot's key, and everything a clone card says, with the picture it takes.
 /// Anything moved since, and nothing is made.
 fn made_stamp(me: &str, req: &Request, ko: bool) -> Option<String> {
     match req {
-        Request::AddAgent { .. } => Some(format!("{:?}", start_key_of(req))),
-        Request::SubPropose { members, group, .. } => {
+        Request::AddAgent { .. } => Some(stamp_now(None)),
+        Request::SubPropose { group, .. } => {
             let folder = group.as_deref().and_then(folder_of_group);
-            Some(sub_key_lines(members, folder.as_deref()).join("\n"))
+            Some(stamp_now(folder.as_deref()))
         }
         Request::CloneAgent { parts, .. } => {
             let face = agent_config(me).and_then(|src| clone_face(&src, *parts)).map(|p| settings::file_mark(&p));
@@ -1480,6 +1788,7 @@ pub(super) fn ask(
     let Some((card_id, card_rx)) = opened else {
         return Err("too many cards like this one are open".into());
     };
+    dress_spawn(me, &card_id, &req, ko);
     let (tx, rx) = oneshot::channel();
     let stamp = plan.map(|p| p.stamp).or_else(|| made_stamp(me, &req, ko));
     map.insert(card_id.clone(), Asked { agent: me.to_string(), key, req, stamp, waiter: Some(tx) });
@@ -1538,7 +1847,10 @@ fn card_outcome(
                 // what the card said. A representative's new name then goes to
                 // its router first, as when the window renames it.
                 let settings = matches!(asked.req, Request::SetAgent { .. });
-                if settings || matches!(asked.req, Request::AddAgent { .. } | Request::CloneAgent { .. }) {
+                let spawn_add = asked.stamp.as_deref().is_some_and(is_v2) && matches!(asked.req, Request::AddAgent { .. });
+                if spawn_add {
+                    events = spawn_add_events(&asked.agent, asked.req.clone(), asked.stamp.as_deref(), card_id, ko);
+                } else if settings || matches!(asked.req, Request::AddAgent { .. } | Request::CloneAgent { .. }) {
                     match gate(&asked.agent, asked.req.clone()) {
                         Gate::Deny(why) => events = error(why),
                         _ => {
@@ -1565,6 +1877,9 @@ fn card_outcome(
                         Request::Skill { op, .. } => skill::allowed(&asked.agent, op, asked.stamp.as_deref()),
                         req => execute(&asked.agent, req.clone(), true),
                     };
+                }
+                if matches!(asked.req, Request::AddAgent { .. }) {
+                    note_add_end(card_id, &asked.agent, &asked.req, &events);
                 }
                 let line = done_line(&what, &asked.req, &events, ko);
                 let shown = if events.iter().any(|e| matches!(e, Event::Error { .. })) {
@@ -2801,7 +3116,7 @@ fn sub_outcome(
         }
         return nothing(line, true);
     }
-    let (made, failed) = match make_subs(me, req, &picks, stamp, ko) {
+    let (made, failed) = match make_subs(me, req, &picks, stamp, card_id, ko) {
         Ok(done) => done,
         Err(why) => {
             let line = if ko {
@@ -2812,6 +3127,7 @@ fn sub_outcome(
             return nothing(line, true);
         }
     };
+    note_sub_ends(card_id, me, &picks, &made, &failed);
     let line = sub_line(&made, &failed, &other, ko);
     let shown = user_made_line(
         &made.iter().map(|m| m.name.clone()).collect::<Vec<_>>(),
@@ -2863,6 +3179,7 @@ fn make_subs(
     req: &Request,
     picks: &[usize],
     stamp: Option<&str>,
+    card_id: &str,
     ko: bool,
 ) -> Result<(Vec<crate::protocol::TeamMade>, Vec<crate::protocol::TeamFailed>), String> {
     let _one = run_lock().lock().unwrap_or_else(|e| e.into_inner());
@@ -2876,9 +3193,11 @@ fn make_subs(
     let Some(group) = asked_in.clone() else {
         return Err(say::sub_lead_moved(ko));
     };
-    let stamped: Vec<&str> = stamp.unwrap_or("").split('\n').collect();
+    let snap = stamp.and_then(stamp_snap);
     let folder = folder_of_group(&group);
-    let now_keys = sub_key_lines(members, folder.as_deref());
+    let stamped: Vec<&str> = if snap.is_some() { Vec::new() } else { stamp.unwrap_or("").split('\n').collect() };
+    let now_keys = if snap.is_some() { Vec::new() } else { sub_key_lines(members, folder.as_deref()) };
+    let card = crate::transcript::choice_by_id(card_id).filter(|(agent, _, _)| agent == me).map(|(_, _, c)| c);
     let mut taken: Vec<String> = roster_vec()
         .into_iter()
         .map(|a| a.id)
@@ -2891,10 +3210,6 @@ fn make_subs(
         let fail = |failed: &mut Vec<crate::protocol::TeamFailed>, why: String| {
             failed.push(crate::protocol::TeamFailed { name: m.name.clone(), why });
         };
-        if stamped.get(index).copied() != Some(now_keys.get(index).map(String::as_str).unwrap_or("")) {
-            fail(&mut failed, card_moved(ko));
-            continue;
-        }
         if !member_name_ok(&m.name) {
             fail(&mut failed, say::sub_name(&m.name, ko));
             continue;
@@ -2907,13 +3222,41 @@ fn make_subs(
             fail(&mut failed, say::sub_cli(&m.name, &m.cli, ko));
             continue;
         };
-        if let Some(model) = m.model.as_deref() {
+        let spec = card.as_ref().and_then(|c| c.questions.first()).and_then(|q| q.options.get(index)).and_then(|o| o.spawn.clone());
+        let (offer_model, offer_effort) = match &spec {
+            Some(spec) => (spec.model.clone(), spec.effort),
+            None => crate::fallback::add_defaults(Some(cli), m.model.clone(), m.effort, &fallback),
+        };
+        let pick = if snap.is_some() {
+            card.as_ref().and_then(|c| c.questions.first()).and_then(|q| {
+                let id = q.options.get(index).map(|o| o.id.as_str())?;
+                q.spawn_picks.iter().find(|p| p.id == id).cloned()
+            })
+        } else {
+            None
+        };
+        let (model, effort, model_changed, effort_changed) = match resolve_pick(&m.name, cli, offer_model, offer_effort, pick.as_ref(), ko) {
+            Ok(got) => got,
+            Err(why) => {
+                fail(&mut failed, why);
+                continue;
+            }
+        };
+        let moved = match &snap {
+            Some(snap) => snap.folder != folder.as_deref().unwrap_or("") || key_moved(cli, model.as_deref(), effort, snap),
+            None => stamped.get(index).copied() != Some(now_keys.get(index).map(String::as_str).unwrap_or("")),
+        };
+        if moved {
+            fail(&mut failed, card_moved(ko));
+            continue;
+        }
+        if let Some(model) = model.as_deref() {
             if !known_model(cli, model) {
                 fail(&mut failed, say::sub_model(&m.name, model, ko));
                 continue;
             }
         }
-        if let Some(effort) = m.effort {
+        if let Some(effort) = effort {
             if !Effort::of(cli).contains(&effort) {
                 fail(&mut failed, say::sub_effort(&m.name, effort, ko));
                 continue;
@@ -2924,9 +3267,17 @@ fn make_subs(
         if let Some(path) = folder.as_deref() {
             caps.folders.push(paths::expand_tilde(path));
         }
-        if let Err(why) = caps.model(m.model.as_deref(), ko).and_then(|_| caps.effort(m.effort, ko)) {
-            fail(&mut failed, why);
-            continue;
+        if !model_changed {
+            if let Err(why) = caps.model(model.as_deref(), ko) {
+                fail(&mut failed, why);
+                continue;
+            }
+        }
+        if !effort_changed {
+            if let Err(why) = caps.effort(effort, ko) {
+                fail(&mut failed, why);
+                continue;
+            }
         }
         if let Some(path) = folder.as_deref() {
             if let Err(why) = caps.folder(Some(path), None, ko).and_then(|_| settings::keys_ok(path, own_worktree(me).as_deref(), ko)) {
@@ -2940,7 +3291,10 @@ fn make_subs(
         }
         let id = crate::config::unique_agent_id(&m.name, taken.iter());
         taken.push(id.clone());
-        let (model, effort) = crate::fallback::add_defaults(Some(cli), m.model.clone(), m.effort, &fallback);
+        let (shape, color) = match &spec {
+            Some(spec) => (crate::config::AvatarShape::from_key(&spec.shape).ok(), Some(spec.color.clone()).filter(|c| !c.trim().is_empty())),
+            None => (None, None),
+        };
         let before = match mark_made(me, &id, Some(m.task.clone())) {
             Ok(before) => before,
             Err(why) => {
@@ -2948,7 +3302,7 @@ fn make_subs(
                 continue;
             }
         };
-        let look = BotLook { role: None, description: None, shape: None, color: None, group: Some(group.clone()) };
+        let look = BotLook { role: None, description: None, shape, color, group: Some(group.clone()) };
         match add_agent_with(id.clone(), m.name.clone(), cli.default_cmd(), folder.clone(), model, effort, false, true, look) {
             Ok(()) => made.push(crate::protocol::TeamMade { id, name: m.name.clone() }),
             Err(err) => {
@@ -5967,6 +6321,160 @@ mod tests {
             let tidy = opts[1].description.as_deref().unwrap_or("");
             assert!(survey.contains("설정에 등록한 키로 시작해요"), "{survey}");
             assert!(!tidy.contains("키로 시작"), "{tidy}");
+            remove_agent(&lead).unwrap();
+        });
+    }
+
+    fn pick_spawn(bot: &str, row: &str, options: &[&str], picks: &[(&str, &str, &str)]) {
+        let spawn = picks
+            .iter()
+            .map(|(id, model, effort)| crate::protocol::SpawnPick {
+                id: (*id).into(),
+                model: Some((*model).into()),
+                effort: Some((*effort).into()),
+            })
+            .collect();
+        let answers = vec![options.iter().map(|o| o.to_string()).collect()];
+        super::super::answer_choice_by(bot, row, answers, vec![], vec![], false, vec![], vec![], None, "", spawn).unwrap();
+    }
+
+    fn outcomes_of(bot: &str, card: &str) -> Vec<Option<crate::protocol::SpawnEnd>> {
+        let (_, _, card) = crate::transcript::choice_by_id(card).filter(|(a, _, _)| a == bot).unwrap();
+        card.questions[0].options.iter().filter_map(|o| o.spawn.as_ref()).map(|s| s.outcome.clone()).collect()
+    }
+
+    /// The user's model and effort are what the bot is made on, whatever the
+    /// maker may give. A value its AI does not take stops that bot alone.
+    #[test]
+    fn a_spawn_card_makes_bots_on_what_the_user_picked() {
+        paths::testing::with_home("mg-spawn-pick", || {
+            let lead = test_id("lead");
+            fake_bot(&lead, "");
+            crate::groups::save(&[group("g1", &[&lead], Some(&lead))]).unwrap();
+            let members = vec![so("조사", "문서를 읽어요", "claude"), so("정리", "결과를 정리해요", "codex"), so("기록", "적어요", "claude")];
+            let Gate::Ask(req) = gate(&lead, offer_subs(members)) else { panic!("not asked") };
+            let (card_id, mut rx) = ask(&lead, req, None).unwrap();
+            let row = open_card(&lead).unwrap();
+            let card = row.choice.clone().unwrap();
+            let q = &card.questions[0];
+            assert!(q.selected.is_empty(), "an old window must not approve on Enter");
+            assert!(q.spawn_facts.is_some());
+            let faces: Vec<_> = q.options.iter().filter_map(|o| o.spawn.clone()).collect();
+            assert_eq!(faces.len(), 3);
+            let card_id_row = card.id.clone();
+            pick_spawn(&lead, &row.id, &["A", "B", "C"], &[("A", "opus", "high"), ("B", "", "bogus"), ("C", "haiku", "")]);
+            let got = team_of(&mut rx);
+            let Some(Event::Subs { made, failed, .. }) = got.events.first() else { panic!("{got:?}") };
+            assert_eq!(made.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["조사", "기록"]);
+            assert_eq!(failed.len(), 1);
+            assert!(failed[0].why.contains("bogus"), "{}", failed[0].why);
+            let survey = agent_config(&made[0].id).unwrap();
+            assert_eq!(survey.model.as_deref(), Some("opus"));
+            assert_eq!(survey.effort, Some(Effort::High));
+            assert_eq!(survey.avatar_shape.map(|s| s.as_str().to_string()), Some(faces[0].shape.clone()));
+            assert_eq!(agent_config(&made[1].id).unwrap().model.as_deref(), Some("haiku"));
+            let _ = card_id_row;
+            let ends = outcomes_of(&lead, &card_id);
+            assert!(matches!(ends[0], Some(crate::protocol::SpawnEnd::Made { .. })), "{ends:?}");
+            assert!(matches!(&ends[1], Some(crate::protocol::SpawnEnd::Failed { why }) if !why.contains(&lead)), "{ends:?}");
+            for m in made {
+                remove_agent(&m.id).unwrap();
+            }
+            remove_agent(&lead).unwrap();
+        });
+    }
+
+    /// One sub bot's card: the user's pick, an unknown model refused, and only
+    /// the ones picked are made.
+    #[test]
+    fn a_single_spawn_card_takes_the_pick_and_refuses_an_unknown_model() {
+        paths::testing::with_home("mg-spawn-one", || {
+            let lead = test_id("lead");
+            fake_bot(&lead, "");
+            crate::groups::save(&[group("g1", &[&lead], Some(&lead))]).unwrap();
+            let ask_one = |id: &str| {
+                let Gate::Ask(req) = gate(&lead, add_req(id)) else { panic!("not asked") };
+                let (card_id, rx) = ask(&lead, req, None).unwrap();
+                (card_id, rx, open_card(&lead).unwrap())
+            };
+            let bad = test_id("bad");
+            let (card_id, mut rx, row) = ask_one(&bad);
+            pick_spawn(&lead, &row.id, &["A"], &[("A", "gpt-9-turbo", "")]);
+            let got = outcome(&mut rx);
+            assert!(failed_with(&got).contains("gpt-9-turbo"), "{got:?}");
+            assert!(agent_config(&bad).is_none());
+            assert!(matches!(outcomes_of(&lead, &card_id)[0], Some(crate::protocol::SpawnEnd::Failed { .. })));
+
+            let good = test_id("good");
+            let (card_id, mut rx, row) = ask_one(&good);
+            pick_spawn(&lead, &row.id, &["A"], &[("A", "sonnet", "low")]);
+            let got = outcome(&mut rx);
+            assert!(matches!(got.events.first(), Some(Event::Ok)), "{got:?}");
+            let cfg = agent_config(&good).unwrap();
+            assert_eq!((cfg.model.as_deref(), cfg.effort), (Some("sonnet"), Some(Effort::Low)));
+            assert!(matches!(outcomes_of(&lead, &card_id)[0], Some(crate::protocol::SpawnEnd::Made { .. })));
+            remove_agent(&good).unwrap();
+            remove_agent(&lead).unwrap();
+        });
+    }
+
+    /// The card says which pick starts on a key, and the key list is checked
+    /// again for the pick, not for what was offered.
+    #[test]
+    fn a_spawn_card_checks_the_key_of_the_picked_model() {
+        paths::testing::with_home("mg-spawn-key", || {
+            let lead = test_id("lead");
+            fake_bot(&lead, "");
+            crate::groups::save(&[group("g1", &[&lead], Some(&lead))]).unwrap();
+            let keyed = |key: &str| {
+                crate::fallback::save(&[crate::fallback::Candidate {
+                    cli: "claude".into(),
+                    key: key.into(),
+                    model: "opus".into(),
+                    ..Default::default()
+                }])
+                .unwrap();
+            };
+            keyed("FIRST");
+            let mut offer = so("조사", "일", "claude");
+            offer.model = None;
+            let run = |picked: &str, expect_made: bool| {
+                keyed("FIRST");
+                let Gate::Ask(req) = gate(&lead, offer_subs(vec![offer.clone()])) else { panic!("not asked") };
+                let (_, mut rx) = ask(&lead, req, None).unwrap();
+                let row = open_card(&lead).unwrap();
+                let spec = row.choice.clone().unwrap().questions[0].options[0].spawn.clone().unwrap();
+                assert_eq!(spec.key.and_then(|k| k.model).as_deref(), Some("opus"));
+                keyed("SECOND");
+                pick_spawn(&lead, &row.id, &["A"], &[("A", picked, "")]);
+                let got = team_of(&mut rx);
+                let Some(Event::Subs { made, failed, .. }) = got.events.first() else { panic!("{got:?}") };
+                assert_eq!(!made.is_empty(), expect_made, "{picked}: {failed:?}");
+                for m in made {
+                    remove_agent(&m.id).unwrap();
+                }
+            };
+            run("opus", false);
+            run("haiku", true);
+            remove_agent(&lead).unwrap();
+        });
+    }
+
+    /// A spawn card is Crew's own: no bot is handed it, so no bot answers it
+    /// or picks its models.
+    #[test]
+    fn a_spawn_card_cannot_be_handed_to_a_bot() {
+        paths::testing::with_home("mg-spawn-hand", || {
+            let (lead, mate) = (test_id("lead"), test_id("mate"));
+            fake_bot(&lead, "");
+            fake_bot(&mate, "");
+            crate::groups::save(&[group("g1", &[&lead, &mate], Some(&lead))]).unwrap();
+            let Gate::Ask(req) = gate(&lead, offer_subs(vec![so("조사", "일", "claude")])) else { panic!("not asked") };
+            let _ = ask(&lead, req, None).unwrap();
+            let row = open_card(&lead).unwrap();
+            let why = super::super::hand_off_choice(&lead, &row.id, &mate, "").unwrap_err().to_string();
+            assert!(why.contains("only you"), "{why}");
+            remove_agent(&mate).unwrap();
             remove_agent(&lead).unwrap();
         });
     }

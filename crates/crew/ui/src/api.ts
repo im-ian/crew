@@ -25,6 +25,7 @@ import type { Template } from "./templates";
 import type { PathKind } from "./dropAttach";
 import type { DisplayPrefs } from "./displayPrefs";
 import type {
+  SpawnPick,
   AgentInfo,
   ArchivedGroup,
   ChatMessage,
@@ -206,6 +207,8 @@ export const api = {
     note?: string;
     /** Files attached to each question's answer: where they are, and the names the user saw. */
     attachments?: AnswerAttach[][];
+    /** Spawn card: the models and efforts the user changed. */
+    spawn?: SpawnPick[];
   }) =>
     invoke<void>("answer_choice", {
       agent: args.agent,
@@ -217,6 +220,7 @@ export const api = {
       note: args.note ?? "",
       attachments: (args.attachments ?? []).map((row) => row.map((a) => a.path)),
       attachmentNames: (args.attachments ?? []).map((row) => row.map((a) => a.name)),
+      spawn: args.spawn ?? [],
     }),
   /** Fill in or close a secret card: one value per row, in order. Values go to the daemon and are never sent back. */
   secretAnswer: (args: {

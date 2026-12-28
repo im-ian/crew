@@ -322,6 +322,7 @@ pub(crate) fn answer_choice(
     others: Option<Vec<String>>,
     attachments: Option<Vec<Vec<String>>>,
     attachment_names: Option<Vec<Vec<String>>>,
+    spawn: Option<Vec<crate::protocol::SpawnPick>>,
 ) -> Result<(), String> {
     match client::rpc(Request::AnswerChoice {
         agent,
@@ -334,6 +335,7 @@ pub(crate) fn answer_choice(
         note: note.unwrap_or_default(),
         attachments: attachments.unwrap_or_default(),
         attachment_names: attachment_names.unwrap_or_default(),
+        spawn: spawn.unwrap_or_default(),
     }) {
         Ok(Event::Ok) => Ok(()),
         Ok(Event::Error { message }) => Err(message),

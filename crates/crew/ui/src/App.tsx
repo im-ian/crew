@@ -1049,8 +1049,8 @@ export function App() {
           onSendQueued={(id) => void crew.sendQueued(id)}
           queuePick={queuePick}
           enterSends={rows && !liveRows ? null : waitingAnswer(crew.messages)}
-          onAnswerChoice={(agentId, messageId, answers, values, others, closed, attachments, note) =>
-            crew.answerChoice(agentId, messageId, answers, values, others, closed, attachments, note)
+          onAnswerChoice={(agentId, messageId, answers, values, others, closed, attachments, note, spawn) =>
+            crew.answerChoice(agentId, messageId, answers, values, others, closed, attachments, note, spawn)
           }
           onUndoAnswer={(agentId, messageId) => crew.undoAnswer(agentId, messageId)}
           onSendHeldNow={(agentId, messageId) => crew.sendHeldNow(agentId, messageId)}

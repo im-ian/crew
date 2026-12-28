@@ -754,6 +754,10 @@ pub enum Request {
         /// keeps only a safe form of it in its path.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachment_names: Vec<Vec<String>>,
+        /// Model and effort the user picked on a spawn card, one row per bot.
+        /// Empty on an older window, and ignored when a bot answers.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        spawn: Vec<SpawnPick>,
     },
     Search {
         query: String,
@@ -1535,6 +1539,84 @@ pub struct ChoiceOption {
     /// options can be compared side by side.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<OptionField>,
+    /// A sub bot this option offers. Absent on an ordinary option and on
+    /// "make no one". The window draws the spawn card from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn: Option<SpawnSpec>,
+}
+
+/// One sub bot a spawn card offers, and what became of it once answered.
+/// The face is chosen here, before the bot has an id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpawnSpec {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub task: String,
+    /// CLI key: `claude`, `grok`, …
+    pub cli: String,
+    /// The model the card offered, after the default AI's fill. Empty is the CLI's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Effort>,
+    pub shape: String,
+    pub color: String,
+    /// The one model and effort of this CLI that start on a key registered in
+    /// settings. Absent: every pick starts on the login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<SpawnKey>,
+    /// A bot with this name is already here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub taken: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<SpawnEnd>,
+}
+
+/// The model and effort a new bot starts on a registered key with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpawnKey {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Effort>,
+}
+
+/// What holds for every bot on a spawn card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpawnFacts {
+    /// Display name of the group they join. Empty: none.
+    #[serde(default)]
+    pub group: String,
+    /// Where they work, shortened. Empty: a new folder of their own.
+    #[serde(default)]
+    pub folder: String,
+    pub idle_min: u32,
+    pub keep_chat: bool,
+    /// Rows the user approves besides the job: description, role, face.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more: Vec<String>,
+}
+
+/// What making that one bot came to. `why` is for the user and names no id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SpawnEnd {
+    Made { id: String },
+    Failed { why: String },
+    Skipped,
+}
+
+/// The model and effort the user picked for one offered bot.
+/// A missing row means the offer. The CLI stays the offer's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpawnPick {
+    pub id: String,
+    /// Empty or missing: the CLI's default model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Empty or missing: no effort. A word the AI does not take is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 /// One row of an option's comparison: a key such as 비용, and its value.
@@ -1846,6 +1928,13 @@ pub struct ChoiceQuestion {
     /// is off the user's path, and neither shown nor answered.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub when: Vec<Condition>,
+    /// Model and effort the user picked, by option id. Empty: the offer.
+    /// Written only when the user answers, never when a bot does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spawn_picks: Vec<SpawnPick>,
+    /// Set on a spawn card only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn_facts: Option<SpawnFacts>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3164,6 +3253,7 @@ mod tests {
             note: String::new(),
             attachments: Vec::new(),
             attachment_names: Vec::new(),
+            spawn: Vec::new(),
         };
         let line = req.to_line().unwrap();
         assert!(line.contains("\"values\""));
@@ -3180,9 +3270,10 @@ mod tests {
         let old = r#"{"type":"answer_choice","agent":"alpha","message_id":"1"}"#;
         let back: Request = serde_json::from_str(old).unwrap();
         match back {
-            Request::AnswerChoice { values, closed, .. } => {
+            Request::AnswerChoice { values, closed, spawn, .. } => {
                 assert!(values.is_empty());
                 assert!(!closed);
+                assert!(spawn.is_empty());
             }
             other => panic!("unexpected {other:?}"),
         }

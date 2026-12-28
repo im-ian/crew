@@ -3335,7 +3335,7 @@ fn answer_choice(
     attachments: Vec<Vec<String>>,
     attachment_names: Vec<Vec<String>>,
 ) -> anyhow::Result<()> {
-    answer_choice_by(agent, message_id, answers, values, others, closed, attachments, attachment_names, None, "")
+    answer_choice_by(agent, message_id, answers, values, others, closed, attachments, attachment_names, None, "", Vec::new())
 }
 
 /// `by`: the bot the user handed the card to answers it (`crew answer`);
@@ -3352,6 +3352,7 @@ fn answer_choice_by(
     attachment_names: Vec<Vec<String>>,
     by: Option<&str>,
     note: &str,
+    spawn: Vec<crate::protocol::SpawnPick>,
 ) -> anyhow::Result<()> {
     let Some(msg) = crate::transcript::choice_by_message(agent, message_id) else {
         anyhow::bail!("no choice on that message");
@@ -3403,6 +3404,16 @@ fn answer_choice_by(
             }
         }
     }
+    // A bot cannot choose a model. Only the user's answer stores these,
+    // and only on a card that offered sub bots.
+    if by.is_none() && !closed && !spawn.is_empty() {
+        let offered = updated.questions.iter().any(|q| q.options.iter().any(|o| o.spawn.is_some()));
+        if offered {
+            if let Some(q) = updated.questions.first_mut() {
+                q.spawn_picks = spawn;
+            }
+        }
+    }
     updated.handed_to = None;
     updated.answered_by = by.map(str::to_string);
     updated.closed_by_user = closed && by.is_none();
@@ -3413,7 +3424,7 @@ fn answer_choice_by(
     // bot's card, which cancels what it asked.
     if let (true, Some(of)) = (closed, updated.for_bot.as_ref()) {
         if let Some((asker, row, _)) = crate::transcript::choice_by_id(&of.card) {
-            let _ = answer_choice_by(&asker, &row, Vec::new(), Vec::new(), Vec::new(), true, Vec::new(), Vec::new(), None, note);
+            let _ = answer_choice_by(&asker, &row, Vec::new(), Vec::new(), Vec::new(), true, Vec::new(), Vec::new(), None, note, Vec::new());
         }
         return Ok(());
     }
@@ -4251,7 +4262,7 @@ fn answer_as(
         anyhow::bail!("answer with --pick or --value, or send it back with --decline \"reason\"");
     }
     let (answers, vals) = picks_to_answers(&card, picks, values)?;
-    answer_choice_by(&agent, &row, answers, vals, Vec::new(), false, Vec::new(), Vec::new(), Some(from), "")?;
+    answer_choice_by(&agent, &row, answers, vals, Vec::new(), false, Vec::new(), Vec::new(), Some(from), "", Vec::new())?;
     Ok(format!("Answered card {card_id}; it goes to {asker}."))
 }
 
@@ -8943,14 +8954,15 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             note,
             attachments,
             attachment_names,
+            spawn,
         } => match if closed && set_aside {
             // A window from before cards stayed open under a send asks this
             // to close one; it stays.
             Ok(())
         } else if closed {
-            answer_choice_by(&agent, &message_id, answers, values, others, true, vec![], vec![], None, &note)
+            answer_choice_by(&agent, &message_id, answers, values, others, true, vec![], vec![], None, &note, Vec::new())
         } else {
-            answer_choice(&agent, &message_id, answers, values, others, closed, attachments, attachment_names)
+            answer_choice_by(&agent, &message_id, answers, values, others, closed, attachments, attachment_names, None, "", spawn)
         } {
             Ok(()) => vec![Event::Ok],
             Err(err) => vec![Event::Error {
@@ -17957,6 +17969,7 @@ fi"#,
                     note: note.into(),
                     attachments: vec![],
                     attachment_names: vec![],
+                    spawn: vec![],
                 };
                 assert!(matches!(dispatch(req, &stop)[..], [Event::Ok]));
             };
@@ -18062,7 +18075,7 @@ fi"#,
                     .into_iter()
                     .find(|m| m.choice.as_ref().is_some_and(|c| c.id == id))
                     .unwrap();
-                answer_choice_by(&bot, &row.id, vec![], vec![], vec![], true, vec![], vec![], None, note).unwrap();
+                answer_choice_by(&bot, &row.id, vec![], vec![], vec![], true, vec![], vec![], None, note, Vec::new()).unwrap();
             };
             let close_secret = |name: &str, note: &str| {
                 let SecretStart::Opened(id, rx) = ask_secret(&bot, name) else {
@@ -18152,7 +18165,7 @@ fi"#,
                 .into_iter()
                 .find(|m| m.choice.as_ref().is_some_and(|c| c.id == id))
                 .unwrap();
-            answer_choice_by(&bot, &row.id, vec![], vec![], vec![], true, vec![], vec![], None, "처음 말").unwrap();
+            answer_choice_by(&bot, &row.id, vec![], vec![], vec![], true, vec![], vec![], None, "처음 말", Vec::new()).unwrap();
             let SecretStart::Opened(secret_id, rx) = ask_secret(&bot, "EDITED_PW") else {
                 panic!("a card should open");
             };
@@ -18178,7 +18191,7 @@ fi"#,
                 .into_iter()
                 .find(|m| m.choice.as_ref().is_some_and(|c| c.id == id))
                 .unwrap();
-            answer_choice_by(&bot, &row.id, vec![], vec![], vec![], true, vec![], vec![], None, "").unwrap();
+            answer_choice_by(&bot, &row.id, vec![], vec![], vec![], true, vec![], vec![], None, "", Vec::new()).unwrap();
             let pill = crate::transcript::messages(&bot).into_iter().find(|m| m.queued && m.answer).unwrap();
             assert!(edit_queued(&bot, &pill.id, "딴말").is_err());
 
