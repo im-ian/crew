@@ -921,8 +921,10 @@ pub(super) struct Outcome {
     /// command is already gone. A new bot's id stays here.
     pub line: Option<String>,
     /// What the user reads in the chat when it differs from `line`. None
-    /// posts `line` to both. A sentence already in the chat is not posted again.
+    /// posts `line` to both.
     pub shown: Option<String>,
+    /// `skill::note` just wrote this sentence, so the chat is not written again.
+    pub noted: bool,
 }
 
 /// A request waiting on its card, by card id.
@@ -2000,7 +2002,7 @@ fn answered(card_id: &str, ev: Result<Event, oneshot::error::RecvError>, rt: Opt
         None => Some(outcome),
     };
     if let Some(outcome) = unheard {
-        untold(&asked.agent, outcome.line, outcome.shown);
+        untold(&asked.agent, outcome.line, outcome.shown, outcome.noted);
     }
 }
 
@@ -2061,9 +2063,14 @@ fn card_outcome(
                     Request::GroupArchive { id, .. } | Request::GroupSetLead { group: id, .. } => readable_group(id),
                     _ => None,
                 };
+                let mut noted = false;
                 if events.is_empty() {
                     events = match &asked.req {
-                        Request::Skill { op, .. } => skill::allowed(&asked.agent, op, asked.stamp.as_deref()),
+                        Request::Skill { op, .. } => {
+                            let (said, posted) = skill::allowed(&asked.agent, op, asked.stamp.as_deref());
+                            noted = posted;
+                            said
+                        }
                         req => execute(&asked.agent, req.clone(), true),
                     };
                 }
@@ -2081,7 +2088,7 @@ fn card_outcome(
                         .or_else(|| shown_for_done(&asked.req, removed_as.as_deref(), group_as.as_deref(), ko))
                         .or_else(|| skill_shown(&asked.req, &events, ko))
                 };
-                Outcome { events, line: Some(line), shown }
+                Outcome { events, line: Some(line), shown, noted }
             } else {
                 let line = if matches!(asked.req, Request::Skill { .. }) {
                     match ko {
@@ -2094,7 +2101,7 @@ fn card_outcome(
                     format!("The user said no, so Crew did not do it: {what}. Do not try it another way; carry on with the bots you have.")
                 };
                 let shown = Some(refused_shown(&asked.req, ko));
-                Outcome { events: error(line.clone()), line: Some(line), shown }
+                Outcome { events: error(line.clone()), line: Some(line), shown, noted: false }
             }
         }
         // The user stopped the bot's turn: it hears that with its next
@@ -2105,7 +2112,7 @@ fn card_outcome(
             } else {
                 format!("The user stopped your turn, so the card closed. Crew did not do it: {what}.")
             };
-            Outcome { events: error(line), line: None, shown: None }
+            Outcome { events: error(line), line: None, shown: None, noted: false }
         }
         _ => {
             let line = if ko {
@@ -2114,7 +2121,7 @@ fn card_outcome(
                 format!("The card closed, so Crew did not do it: {what}. Do not try it again.")
             };
             let shown = Some(closed_shown(&asked.req, ko));
-            Outcome { events: error(line.clone()), line: Some(line), shown }
+            Outcome { events: error(line.clone()), line: Some(line), shown, noted: false }
         }
     }
 }
@@ -2157,27 +2164,22 @@ fn done_line(what: &str, req: &Request, events: &[Event], ko: bool) -> String {
 }
 
 /// A result no command heard goes to the bot as a message, which starts
-/// its turn.
-pub(super) fn untold(agent: &str, line: Option<String>, shown: Option<String>) {
+/// its turn. `noted` means `skill::note` just wrote the sentence: the bot
+/// hears `line`, and the chat is not written again. The same words twice
+/// are still two lines.
+pub(super) fn untold(agent: &str, line: Option<String>, shown: Option<String>, noted: bool) {
     let Some(line) = line else { return };
-    let told = match shown.filter(|shown| shown != &line) {
-        // A skill card already left this sentence. The bot still hears `line`.
-        Some(shown) if crew_said(agent, &shown) => wake_from_crew_heard(agent, &line),
-        Some(shown) => wake_from_crew_shown(agent, &line, &shown),
-        None => wake_from_crew(agent, &line),
+    let told = if noted {
+        wake_from_crew_heard(agent, &line)
+    } else {
+        match shown.filter(|shown| shown != &line) {
+            Some(shown) => wake_from_crew_shown(agent, &line, &shown),
+            None => wake_from_crew(agent, &line),
+        }
     };
     if let Err(err) = told {
         eprintln!("[crew] {agent}: card result not delivered: {err:#}");
     }
-}
-
-/// The last crew line in the chat is already `text` (a skill note).
-fn crew_said(agent: &str, text: &str) -> bool {
-    crate::transcript::messages(agent)
-        .iter()
-        .rev()
-        .find(|m| m.from == "crew" && m.choice.is_none())
-        .is_some_and(|m| m.text == text)
 }
 
 /// The command waiting on a card went away: the result goes to the bot as a
@@ -2190,7 +2192,7 @@ pub(super) fn left(agent: &str, card_id: &str, mut rx: oneshot::Receiver<Outcome
     }
     rx.close();
     if let Ok(outcome) = rx.try_recv() {
-        untold(agent, outcome.line, outcome.shown);
+        untold(agent, outcome.line, outcome.shown, outcome.noted);
     }
 }
 
@@ -2951,12 +2953,13 @@ fn team_outcome(
     ko: bool,
 ) -> Outcome {
     let Request::TeamPropose { members, .. } = req else {
-        return Outcome { events: error("not a team card"), line: None, shown: None };
+        return Outcome { events: error("not a team card"), line: None, shown: None, noted: false };
     };
     let report = |line: String, tell: bool, shown: Option<String>| Outcome {
         events: error(line.clone()),
         line: tell.then_some(line),
         shown,
+        noted: false,
     };
     match ev {
         Ok(Event::Answered { .. }) => {}
@@ -3019,7 +3022,7 @@ fn team_outcome(
             } else {
                 format!("The user picked team members, but they could not be made: {why}")
             };
-            return Outcome { events: error(line.clone()), line: Some(line), shown: Some(shown_for_make_err(&why, ko)) };
+            return Outcome { events: error(line.clone()), line: Some(line), shown: Some(shown_for_make_err(&why, ko)), noted: false };
         }
     };
     let line = team_line(&made, &failed, &other, ko);
@@ -3029,7 +3032,7 @@ fn team_outcome(
         ko,
     );
     let shown = if made.is_empty() { shown_when_none_made(&failed, names, ko) } else { names };
-    Outcome { events: vec![Event::Team { made, failed, note: line.clone() }], line: Some(line), shown: Some(shown) }
+    Outcome { events: vec![Event::Team { made, failed, note: line.clone() }], line: Some(line), shown: Some(shown), noted: false }
 }
 
 /// What the lead hears of its team card.
@@ -3413,12 +3416,13 @@ fn sub_outcome(
     ko: bool,
 ) -> Outcome {
     let Request::SubPropose { members, .. } = req else {
-        return Outcome { events: error("not a sub-bot card"), line: None, shown: None };
+        return Outcome { events: error("not a sub-bot card"), line: None, shown: None, noted: false };
     };
     let report = |line: String, tell: bool, shown: Option<String>| Outcome {
         events: error(line.clone()),
         line: tell.then_some(line),
         shown,
+        noted: false,
     };
     match ev {
         Ok(Event::Answered { .. }) => {}
@@ -3479,7 +3483,7 @@ fn sub_outcome(
             } else {
                 format!("The user picked sub bots, but they could not be made: {why}")
             };
-            return Outcome { events: error(line.clone()), line: Some(line), shown: Some(shown_for_make_err(&why, ko)) };
+            return Outcome { events: error(line.clone()), line: Some(line), shown: Some(shown_for_make_err(&why, ko)), noted: false };
         }
     };
     note_sub_ends(card_id, me, &picks, &made, &failed, ko);
@@ -3490,7 +3494,7 @@ fn sub_outcome(
         ko,
     );
     let shown = if made.is_empty() { shown_when_none_made(&failed, names, ko) } else { names };
-    Outcome { events: vec![Event::Subs { made, failed, note: line.clone() }], line: Some(line), shown: Some(shown) }
+    Outcome { events: vec![Event::Subs { made, failed, note: line.clone() }], line: Some(line), shown: Some(shown), noted: false }
 }
 
 /// What the lead hears of its sub-bot card. Ids stay here, for `crew tell`.
@@ -6664,6 +6668,7 @@ mod tests {
             assert_eq!(en.shown.as_deref(), Some("No sub bot was made."));
             assert!(en.line.as_deref().unwrap().contains("Carry on"));
             assert!(named("조사").is_empty() && named("정리").is_empty());
+            assert!(!got.noted);
 
             let Gate::Ask(team) = gate(&lead, propose(vec![tm("리뷰어", "PR을 봐요", "claude")])) else { panic!("not asked") };
             let _ = ask(&lead, team, None).unwrap();
@@ -6671,6 +6676,60 @@ mod tests {
             let opts = row.choice.unwrap().questions[0].options.clone();
             assert!(opts.last().unwrap().exclusive, "a team card marks it too");
             assert!(!opts[0].exclusive);
+            remove_agent(&lead).unwrap();
+        });
+    }
+
+    /// Saying no twice leaves two chat lines. A card is not that line, so the
+    /// second "서브 봇을 만들지 않았어요." stays. The instruction stays with the bot.
+    #[test]
+    fn two_sub_cards_in_a_row_both_say_nobody_was_made() {
+        paths::testing::with_home("mg-subs-twice", || {
+            let lead = test_id("lead");
+            fake_bot(&lead, "");
+            crate::groups::save(&[group("g1", &[&lead], Some(&lead))]).unwrap();
+            let decline = || {
+                let Gate::Ask(req) = gate(&lead, offer_subs(vec![so("조사", "문서를 읽어요", "claude")])) else {
+                    panic!("not asked")
+                };
+                let (card_id, rx) = ask(&lead, req, None).unwrap();
+                left(&lead, &card_id, rx);
+                let row = open_card(&lead).unwrap();
+                let none = row
+                    .choice
+                    .as_ref()
+                    .unwrap()
+                    .questions[0]
+                    .options
+                    .iter()
+                    .find(|o| o.label.starts_with(TEAM_NONE[0]))
+                    .expect("the make-none option")
+                    .id
+                    .clone();
+                pick_many(&lead, &row.id, &[&none]);
+            };
+            let said = || {
+                crate::transcript::messages(&lead)
+                    .into_iter()
+                    .filter(|m| m.from == "crew" && m.choice.is_none() && m.text == "서브 봇을 만들지 않았어요.")
+                    .count()
+            };
+            decline();
+            eventually(Duration::from_secs(10), "the first line was not written", || said() == 1);
+            wait_idle(&lead);
+            decline();
+            eventually(Duration::from_secs(10), "the second line was not written", || said() == 2);
+            eventually(Duration::from_secs(10), "the bot did not hear it", || {
+                std::fs::read_to_string(paths::home_dir().join("prompt")).ok().is_some_and(|prompt| prompt.contains("이어서 하세요"))
+            });
+            let crew: Vec<String> = crate::transcript::messages(&lead)
+                .into_iter()
+                .filter(|m| m.from == "crew" && m.choice.is_none())
+                .map(|m| m.text)
+                .collect();
+            assert_eq!(crew.iter().filter(|t| t.as_str() == "서브 봇을 만들지 않았어요.").count(), 2, "{crew:?}");
+            assert!(crew.iter().all(|t| !t.contains("하세요") && !t.contains("마세요") && !t.contains(&lead)), "{crew:?}");
+            wait_idle(&lead);
             remove_agent(&lead).unwrap();
         });
     }

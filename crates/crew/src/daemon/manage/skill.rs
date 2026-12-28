@@ -124,11 +124,14 @@ fn edited(op: &SkillOp, now: &Skill, by_bot: bool, ko: bool) -> Result<Skill, St
     Ok(next)
 }
 
-/// The line left in the chat of the bot that did it.
-fn note(me: &str, done: Done, name: &str, ko: bool) {
+/// The line left in the chat of the bot that did it. False when that bot is
+/// already gone, so nothing was written.
+fn note(me: &str, done: Done, name: &str, ko: bool) -> bool {
     if known_agent(me) {
         crate::transcript::push_crew_note(me, &chat_line(done, name, ko));
+        return true;
     }
+    false
 }
 
 fn chat_line(done: Done, name: &str, ko: bool) -> String {
@@ -162,7 +165,8 @@ enum Done {
 
 /// Does what `op` says for `agent` (None: the user at a terminal). `allowed`:
 /// the user said yes to it on a card, asked on the skill as `stamp` has it.
-fn apply(agent: Option<&str>, op: &SkillOp, allowed: Option<&str>, ko: bool) -> Result<Vec<Event>, String> {
+/// The bool is whether [`note`] just wrote the sentence into the chat.
+fn apply(agent: Option<&str>, op: &SkillOp, allowed: Option<&str>, ko: bool) -> Result<(Vec<Event>, bool), String> {
     let failed = |err: anyhow::Error| err.to_string();
     // A bot is never handed a secret's value, whoever wrote it there.
     let shown = |mut skill: Skill| {
@@ -177,11 +181,11 @@ fn apply(agent: Option<&str>, op: &SkillOp, allowed: Option<&str>, ko: bool) -> 
         None => skills::list(),
     };
     match op {
-        SkillOp::List => return Ok(vec![Event::Skills { skills: usable().into_iter().map(shown).collect() }]),
+        SkillOp::List => return Ok((vec![Event::Skills { skills: usable().into_iter().map(shown).collect() }], false)),
         SkillOp::Show { name } => {
             let all = usable();
             let skill = skills::find(name, &all).ok_or_else(|| unknown(name, ko))?.clone();
-            return Ok(vec![Event::Skills { skills: vec![shown(skill)] }]);
+            return Ok((vec![Event::Skills { skills: vec![shown(skill)] }], false));
         }
         _ => {}
     }
@@ -241,27 +245,26 @@ fn apply(agent: Option<&str>, op: &SkillOp, allowed: Option<&str>, ko: bool) -> 
         SkillOp::List | SkillOp::Show { .. } => unreachable!("answered above"),
     };
     drop(held);
-    if let Some(me) = agent {
-        note(me, done, &name, ko);
-    }
-    Ok(vec![Event::SkillDone { name }])
+    let noted = agent.is_some_and(|me| note(me, done, &name, ko));
+    Ok((vec![Event::SkillDone { name }], noted))
 }
 
 /// `crew skill`, from a bot whose right to it `manage::gate` has seen, or from
 /// the user's terminal.
 pub(in crate::daemon) fn run(agent: Option<String>, op: SkillOp) -> Vec<Event> {
-    apply(agent.as_deref(), &op, None, ko()).unwrap_or_else(error)
+    apply(agent.as_deref(), &op, None, ko()).map(|(events, _)| events).unwrap_or_else(error)
 }
 
-/// The user allowed `op` on its card.
-pub(super) fn allowed(me: &str, op: &SkillOp, stamp: Option<&str>) -> Vec<Event> {
+/// The user allowed `op` on its card. The bool is whether [`note`] just wrote
+/// the sentence, so the chat is not given that line a second time.
+pub(super) fn allowed(me: &str, op: &SkillOp, stamp: Option<&str>) -> (Vec<Event>, bool) {
     let ko = ko();
     // A value may have become a secret while the card waited.
     let req = Request::Skill { agent: Some(me.to_string()), op: op.clone() };
     if let Some(why) = crate::daemon::secret_gate::refusal(&req, true) {
-        return error(why);
+        return (error(why), false);
     }
-    apply(Some(me), op, Some(stamp.unwrap_or_default()), ko).unwrap_or_else(error)
+    apply(Some(me), op, Some(stamp.unwrap_or_default()), ko).unwrap_or_else(|err| (error(err), false))
 }
 
 /// An edit or removal names the skill as it is stored, so the card, its line

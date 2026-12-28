@@ -8302,7 +8302,7 @@ async fn handle_client(
                                                     }
                                                 }
                                                 if !told {
-                                                    manage::untold(me, outcome.line, outcome.shown);
+                                                    manage::untold(me, outcome.line, outcome.shown, outcome.noted);
                                                 }
                                             }
                                         }
