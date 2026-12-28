@@ -37,17 +37,77 @@ describe("mentionCandidates", () => {
     expect(r.near).toBe(1);
   });
 
-  it("keeps groupmates inside the eight", () => {
+  it("keeps every groupmate, and eight matches from other groups", () => {
     const many = Array.from({ length: 12 }, (_, i) => bot(`b${i}`, `봇${i}`));
     const g = [{ id: "g", name: "G", collapsed: false, items: ["agent:b0", "agent:b11"] }];
     const r = mentionCandidates(many, g, "봇", "b0");
     expect(r.bots[0].id).toBe("b11");
     expect(r.near).toBe(1);
+    expect(r.bots).toHaveLength(9);
+    expect(r.nests.every((nest) => nest == null)).toBe(true);
   });
 
-  it("offers eight at most", () => {
+  it("offers eight at most when nobody shares the chat's group", () => {
     const many = Array.from({ length: 12 }, (_, i) => bot(`b${i}`, `봇${i}`));
     expect(mentionCandidates(many, [], "봇").bots).toHaveLength(8);
+  });
+
+  it("keeps a small group's bare @ to eight rows", () => {
+    const many = Array.from({ length: 12 }, (_, i) => bot(`b${i}`, `봇${i}`));
+    const g = [{ id: "g", name: "G", collapsed: false, items: ["agent:b0", "agent:b1"] }];
+    const r = mentionCandidates(many, g, "", "b0");
+    expect(r.bots.map((a) => a.id)).toEqual(["b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8"]);
+    expect(r.near).toBe(1);
+  });
+
+  it("lists every groupmate on a bare @, then a few from other groups", () => {
+    const many = [
+      ...Array.from({ length: 11 }, (_, i) => bot(`b${i}`, `봇${i}`)),
+      ...Array.from({ length: 6 }, (_, i) => bot(`z${i}`, `바깥${i}`)),
+    ];
+    const g = [{ id: "g", name: "G", collapsed: false, items: many.slice(0, 11).map((a) => `agent:${a.id}`) }];
+    const r = mentionCandidates(many, g, "", "b0");
+    expect(r.bots.slice(0, 10).map((a) => a.id)).toEqual(["b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8", "b9", "b10"]);
+    expect(r.near).toBe(10);
+    expect(r.bots.slice(10).map((a) => a.id)).toEqual(["z0", "z1", "z2", "z3"]);
+  });
+
+  it("still finds one outsider by name when the group is long", () => {
+    const many = [
+      ...Array.from({ length: 11 }, (_, i) => bot(`b${i}`, `봇${i}`)),
+      bot("out", "바깥봇"),
+    ];
+    const g = [{ id: "g", name: "G", collapsed: false, items: many.slice(0, 11).map((a) => `agent:${a.id}`) }];
+    const r = mentionCandidates(many, g, "바깥봇", "b0");
+    expect(r.bots.map((a) => a.id)).toEqual(["out"]);
+    expect(r.near).toBe(0);
+  });
+
+  it("puts the open chat's sub bots first, and tucks the others under their maker", () => {
+    const sub = (id: string, name: string, by: string) => ({ id, name, sub: { made_by: by } }) as AgentInfo;
+    const roster = [
+      bot("lead", "리드"),
+      sub("s1", "조사", "lead"),
+      sub("s2", "정리", "lead"),
+      bot("pal", "동료"),
+      sub("mine", "내 서브", "me"),
+      sub("loose", "그룹 밖", "me"),
+      bot("far", "바깥"),
+      bot("me", "나"),
+    ];
+    const g = [
+      {
+        id: "g",
+        name: "G",
+        collapsed: false,
+        lead: "lead",
+        items: ["agent:me", "agent:lead", "agent:s1", "agent:s2", "agent:pal", "agent:mine"],
+      },
+    ];
+    const r = mentionCandidates(roster, g, "", "me");
+    expect(r.bots.map((a) => a.id)).toEqual(["mine", "loose", "lead", "s1", "s2", "pal", "far"]);
+    expect(r.near).toBe(6);
+    expect(r.nests).toEqual([undefined, undefined, undefined, "mid", "last", undefined, undefined]);
   });
 });
 

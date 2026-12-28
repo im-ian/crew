@@ -276,11 +276,11 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     },
   }));
 
-  const { bots: matches, near: mentionNear } = useMemo(
+  const { bots: matches, near: mentionNear, nests: mentionNests } = useMemo(
     () =>
       mention?.sigil === "@"
         ? mentionCandidates(agents, groups, mention.query, selectedKind === "agent" ? selected : null)
-        : { bots: [], near: 0 },
+        : { bots: [], near: 0, nests: [] },
     [agents, groups, mention, selected, selectedKind],
   );
   const groupMatches = useMemo(
@@ -1103,6 +1103,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
             bots={matches}
             groups={groupMatches}
             near={mentionNear}
+            nests={mentionNests}
             active={mentionIdx}
             onPick={pickMention}
             onPickGroup={pickGroup}

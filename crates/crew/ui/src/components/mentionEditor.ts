@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { botSearchText, groupOfBot } from "../botLabel";
-import { itemKey } from "../groups";
+import { groupLead, itemKey } from "../groups";
 import { linkMarkdown, setEditorText } from "../inputLinks";
 import {
   HANDLE_START,
@@ -13,6 +13,7 @@ import {
   resolveMention,
   trimMentionPunct,
 } from "../mentions";
+import { nestSubs, type Nest } from "../subBots";
 import type { AgentInfo, Group } from "../types";
 
 /** A handle being typed, maybe empty, and one typed out, at the end of the text. */
@@ -43,17 +44,51 @@ export function mentionAtCaret(editor: HTMLElement | null): MentionQuery | null 
   return mentionBefore(ctx.node.textContent?.slice(0, ctx.offset) ?? "");
 }
 
+/** How many bots from other groups a typed `@` still offers. */
+const FAR_MATCHES = 8;
+/** A bare `@` in a full group still shows this many outsiders under the line. */
+const FAR_TAIL = 4;
+
 /**
- * The bots the @ menu offers for `query`, and how many at the top sit in the
- * same group as `skip`, the bot whose chat it is. Those come first; the rest
- * follow under a line. The row shows the group too, so the group's name finds it.
+ * Outsiders after the open chat's group. A typed query keeps eight matches.
+ * A bare `@` fills out today's eight rows while the group is smaller than
+ * that, and keeps a short tail once the group itself already fills the menu.
+ */
+function farLimit(query: string, nearCount: number): number {
+  if (query.trim()) return FAR_MATCHES;
+  if (nearCount >= FAR_MATCHES) return FAR_TAIL;
+  return FAR_MATCHES - nearCount;
+}
+
+/** Rail order. Bots the group does not list stay put, after the ones it does. */
+function byRail(list: readonly AgentInfo[], home: Group | null): AgentInfo[] {
+  if (!home) return [...list];
+  const order = new Map(home.items.map((key, i) => [key, i]));
+  return [...list].sort((a, b) => {
+    const ia = order.get(itemKey("agent", a.id));
+    const ib = order.get(itemKey("agent", b.id));
+    if (ia == null && ib == null) return 0;
+    if (ia == null) return 1;
+    if (ib == null) return -1;
+    return ia - ib;
+  });
+}
+
+/**
+ * The bots the @ menu offers for `query`, how many at the top sit with the
+ * open chat, and which of those rows are sub bots tucked under their maker.
+ * `skip` is the bot whose chat it is. Its own sub bots come first. The rest
+ * of its group follows, every one of them, in the rail's order, with each
+ * sub bot directly under the bot that made it. Other groups stay a short
+ * list under a line, unless the query is narrowing them. The row shows the
+ * group too, so the group's name finds it.
  */
 export function mentionCandidates(
   agents: readonly AgentInfo[],
   groups: readonly Group[],
   query: string,
   skip?: string | null,
-): { bots: AgentInfo[]; near: number } {
+): { bots: AgentInfo[]; near: number; nests: (Nest | undefined)[] } {
   const q = query.toLowerCase();
   const found = agents.filter(
     (a) =>
@@ -62,13 +97,31 @@ export function mentionCandidates(
   );
   const home = skip ? groupOfBot(groups, skip) : null;
   // `home.items` holds the group's own keys, so one lookup tells a groupmate.
-  const near: AgentInfo[] = [];
+  const mine: AgentInfo[] = [];
+  const mates: AgentInfo[] = [];
   const far: AgentInfo[] = [];
   for (const a of found) {
-    (home && !a.remote && home.items.includes(itemKey("agent", a.id)) ? near : far).push(a);
+    if (skip && a.sub?.made_by === skip) mine.push(a);
+    else if (home && !a.remote && home.items.includes(itemKey("agent", a.id))) mates.push(a);
+    else far.push(a);
   }
-  const bots = [...near, ...far].slice(0, 8);
-  return { bots, near: Math.min(near.length, bots.length) };
+  const nested = nestSubs(
+    byRail(mates, home).map((agent) => ({ id: agent.id, agent })),
+    home ? groupLead(home) : null,
+  ).map(({ item, nest }) => ({ item: item.agent, nest }));
+  const nearRows = [
+    ...byRail(mine, home).map((item) => ({ item, nest: undefined as Nest | undefined })),
+    ...nested,
+  ];
+  const rows = [
+    ...nearRows,
+    ...far.slice(0, farLimit(query, nearRows.length)).map((item) => ({ item, nest: undefined as Nest | undefined })),
+  ];
+  return {
+    bots: rows.map((row) => row.item),
+    near: nearRows.length,
+    nests: rows.map((row) => row.nest),
+  };
 }
 /**
  * The bot or group a `@name` or `#name` typed out right before the caret

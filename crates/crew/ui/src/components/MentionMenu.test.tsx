@@ -6,8 +6,11 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BotLabelProvider } from "../BotLabelContext";
 import { translate } from "../i18n";
+import { mentionIds } from "../mentions";
 import type { AgentInfo, Group } from "../types";
+import { MentionChip } from "./MentionChip";
 import { MentionMenu } from "./MentionMenu";
+import { serializeEditor } from "./mentionEditor";
 
 vi.mock("../LocaleContext", () => {
   const t = (key: Parameters<typeof translate>[1], vars?: Parameters<typeof translate>[2]) =>
@@ -109,6 +112,19 @@ describe("the @ menu's bots that are out of their AI's plan", () => {
     expect(c.querySelector(".mention-rest.is-covered")?.textContent).toBe("claude로 대체");
   });
 
+  it("brings the row the arrow keys land on into view", () => {
+    const spy = vi.fn();
+    HTMLElement.prototype.scrollIntoView = spy;
+    const many = Array.from({ length: 12 }, (_, i) => bot(`b${i}`, `봇${i}`));
+    mount(<MentionMenu bots={many} active={0} onPick={() => {}} />);
+    expect(spy).toHaveBeenCalledWith({ block: "nearest" });
+    act(() => {
+      root?.render(<MentionMenu bots={many} active={11} onPick={() => {}} />);
+    });
+    expect(document.querySelector(".mention-item.active")?.textContent).toContain("봇11");
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
   it("still offers the sleeping bot: it is picked like any other", () => {
     const onPick = vi.fn();
     mount(<MentionMenu bots={[sleeper]} active={0} onPick={onPick} />);
@@ -116,5 +132,43 @@ describe("the @ menu's bots that are out of their AI's plan", () => {
       rows()[0].dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
     });
     expect(onPick).toHaveBeenCalledWith(sleeper);
+  });
+});
+
+describe("a sub bot in the @ menu", () => {
+  const lead = bot("lead", "설계자");
+  const mid = { ...bot("s1", "조사"), sub: { made_by: "lead" } } as AgentInfo;
+  const last = { ...bot("s2", "정리"), sub: { made_by: "me" } } as AgentInfo;
+
+  it("wears the sidebar's tag and sits under the bot that made it", () => {
+    mount(
+      <MentionMenu
+        bots={[lead, mid, last]}
+        nests={[undefined, "mid", "last"]}
+        active={0}
+        onPick={() => {}}
+      />,
+    );
+    const [maker, first, second] = rows();
+    expect(maker.classList.contains("sub-nested")).toBe(false);
+    expect(maker.querySelector(".sub-chip")).toBeNull();
+    expect(first.className).toContain("sub-nested");
+    expect(first.className).not.toContain("sub-last");
+    expect(first.querySelector(".sub-chip")?.textContent).toBe("서브");
+    expect(first.querySelector(".sub-chip")?.getAttribute("title")).toBe("설계자가 만든 서브 봇이에요.");
+    expect(second.className).toContain("sub-nested sub-last");
+    // Its maker is the open chat, so it is not in this list and the tag has no name to borrow.
+    expect(second.querySelector(".sub-chip")?.getAttribute("title")).toBeNull();
+  });
+
+  it("sends the picked sub bot as @id", () => {
+    mount(<MentionChip agent={mid} />);
+    const chip = document.querySelector<HTMLElement>("[data-mention]");
+    expect(chip?.dataset.mention).toBe("s1");
+    expect(chip?.textContent).toContain("조사");
+    const box = document.createElement("div");
+    box.append(chip!.cloneNode(true));
+    expect(serializeEditor(box)).toBe("@s1");
+    expect(mentionIds("@s1 봐줘", [lead, mid], [])).toBe("@s1 봐줘");
   });
 });

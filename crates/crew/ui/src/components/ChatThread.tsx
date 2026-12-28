@@ -3799,7 +3799,7 @@ function QuestionCard({
           handQuery.trim(),
           asker,
         )
-      : { bots: [], near: 0 };
+      : { bots: [], near: 0, nests: [] };
   function pickHand(a: AgentInfo) {
     setHandTo(a);
     setHandNote("");
@@ -3932,6 +3932,7 @@ function QuestionCard({
             className="answer-menu"
             bots={handList.bots}
             near={handList.near}
+            nests={handList.nests}
             active={Math.min(handActive, handList.bots.length - 1)}
             onPick={pickHand}
           />

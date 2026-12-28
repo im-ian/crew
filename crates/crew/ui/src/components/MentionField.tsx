@@ -86,10 +86,10 @@ export function MentionField({
     });
   }, [value, agents, groups, labelOf]);
 
-  const { bots, near } =
+  const { bots, near, nests } =
     query?.sigil === "@" && !disabled
       ? mentionCandidates(agents, groups, query.query, skip)
-      : { bots: [], near: 0 };
+      : { bots: [], near: 0, nests: [] };
   const groupHits = query?.sigil === "#" && !disabled ? groupCandidates(groups, query.query) : [];
   const count = bots.length + groupHits.length;
   const open = count > 0;
@@ -257,6 +257,7 @@ export function MentionField({
                 bots={bots}
                 groups={groupHits}
                 near={near}
+                nests={nests}
                 active={active}
                 onPick={pick}
                 onPickGroup={pickGroup}
