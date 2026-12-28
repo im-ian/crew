@@ -70,6 +70,7 @@
     "allow-set-group-lead",
     "allow-archive-group",
     "allow-list-archived-groups",
+    "allow-archived-mention-names",
     "allow-restore-group",
     "allow-delete-archived-group",
     "allow-get-sub-cleanup",

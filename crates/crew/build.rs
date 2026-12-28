@@ -68,6 +68,7 @@ fn main() {
             "set_group_lead",
             "archive_group",
             "list_archived_groups",
+            "archived_mention_names",
             "restore_group",
             "delete_archived_group",
             "get_sub_cleanup",

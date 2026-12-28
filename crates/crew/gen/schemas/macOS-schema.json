@@ -231,6 +231,12 @@
           "markdownDescription": "Enables the archive_items command without any pre-configured scope."
         },
         {
+          "description": "Enables the archived_mention_names command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-archived-mention-names",
+          "markdownDescription": "Enables the archived_mention_names command without any pre-configured scope."
+        },
+        {
           "description": "Enables the cancel_held command without any pre-configured scope.",
           "type": "string",
           "const": "allow-cancel-held",
@@ -1141,6 +1147,12 @@
           "type": "string",
           "const": "deny-archive-items",
           "markdownDescription": "Denies the archive_items command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the archived_mention_names command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-archived-mention-names",
+          "markdownDescription": "Denies the archived_mention_names command without any pre-configured scope."
         },
         {
           "description": "Denies the cancel_held command without any pre-configured scope.",

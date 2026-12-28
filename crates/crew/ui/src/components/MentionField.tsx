@@ -1,9 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { enterBreaksLine, enterHint, useEnterBreaksLine } from "../composerEnter";
 import { createPortal } from "react-dom";
 import { useBotLabel, useLabelGroups } from "../BotLabelContext";
 import { piecesNodes, linkPieces, pasteLinks } from "../inputLinks";
 import { groupCandidates, mentionRuns } from "../mentions";
+import { useGoneNames, withGoneNames } from "../goneNames";
 import type { AgentInfo, Group } from "../types";
 import { GroupChip, MentionChip } from "./MentionChip";
 import { useInputLinkTip } from "./InputLinkTip";
@@ -59,6 +60,8 @@ export function MentionField({
   const composing = useRef(false);
   const labelOf = useBotLabel();
   const groups = useLabelGroups();
+  const gone = useGoneNames();
+  const named = useMemo(() => withGoneNames(agents, gone), [agents, gone]);
   const [query, setQuery] = useState<MentionQuery | null>(null);
   const [active, setActive] = useState(0);
   const [spot, setSpot] = useState<CSSProperties | null>(null);
@@ -72,7 +75,7 @@ export function MentionField({
     queueMicrotask(() => {
       if (shown.current !== value) return;
       el.replaceChildren();
-      for (const run of mentionRuns(value, agents, groups)) {
+      for (const run of mentionRuns(value, named, groups)) {
         if (run.agent) {
           el.append(renderChip(<MentionChip agent={run.agent} label={labelOf(run.agent)} />));
           continue;
@@ -84,7 +87,7 @@ export function MentionField({
         el.append(...piecesNodes(linkPieces(run.text)));
       }
     });
-  }, [value, agents, groups, labelOf]);
+  }, [value, named, groups, labelOf]);
 
   const { bots, near, nests } =
     query?.sigil === "@" && !disabled

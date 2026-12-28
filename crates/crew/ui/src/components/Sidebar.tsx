@@ -23,6 +23,7 @@ import {
 import type { AgentInfo, ArchivedGroup, Group, Kind, RemoteInfo, SearchHit } from "../types";
 import { listStamp } from "../clock";
 import { mentionRuns, mentionText, sameMentionAgents } from "../mentions";
+import { useGoneNames, withGoneNames } from "../goneNames";
 import { memoHandlers } from "../memoProps";
 import { sameValue } from "../stableList";
 import { foldsAt, numberDuplicateNames, RAIL_FOLDED } from "../rail";
@@ -573,6 +574,8 @@ function SidebarView({
   drawer = false,
 }: Props) {
   const t = useT();
+  const gone = useGoneNames();
+  const named = useMemo(() => withGoneNames(agents, gone), [agents, gone]);
   // Rows move with a mouse; a finger only scrolls the rail (beginDrag).
   const touch = useTouch();
   const { locale } = useLocale();
@@ -614,7 +617,7 @@ function SidebarView({
         item.agent?.role,
         item.agent?.remote,
         // The row shows resolved names, so the query has to see them too.
-        mentionText(item.preview || "", agents, groups),
+        mentionText(item.preview || "", named, groups),
       ],
       query,
     );
@@ -1932,13 +1935,15 @@ function ItemRowView({
   const t = useT();
   const { locale } = useLocale();
   const labelGroups = useLabelGroups();
+  const gone = useGoneNames();
+  const named = useMemo(() => withGoneNames(agents, gone), [agents, gone]);
   const ts = a?.last_ts || 0;
   const stamp = listStamp(ts, locale);
   // ItemRow re-renders on every pointermove while a drag is armed, so the scan
   // does not want to run per frame per visible row.
   const previewRuns = useMemo(
-    () => mentionRuns(item.preview || "", agents, labelGroups),
-    [item.preview, agents, labelGroups],
+    () => mentionRuns(item.preview || "", named, labelGroups),
+    [item.preview, named, labelGroups],
   );
   const remote = !!a?.remote;
   const online = isOnline(a);

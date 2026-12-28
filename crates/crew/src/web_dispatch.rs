@@ -371,6 +371,9 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
         "list_archived_groups" => {
             ok(crate::desktop::list_archived_groups())
         }
+        "archived_mention_names" => {
+            ok(crate::desktop::archived_mention_names())
+        }
         "restore_group" => {
             let id: String = arg(&args, "id")?;
             ok(crate::desktop::restore_group(id)?)
@@ -776,6 +779,7 @@ pub const NAMES: &[&str] = &[
     "set_group_lead",
     "archive_group",
     "list_archived_groups",
+    "archived_mention_names",
     "restore_group",
     "delete_archived_group",
     "get_sub_cleanup",

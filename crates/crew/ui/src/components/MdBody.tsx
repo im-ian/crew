@@ -45,6 +45,7 @@ import { LockMark } from "./LockMark";
 import { MissingNote } from "./MissingNote";
 import { retryCopy, useShownMedia } from "../hiddenMedia";
 import { GroupChip, MentionChip } from "./MentionChip";
+import { goneAgent, goneDisplayName, useGoneNames, withGoneNames } from "../goneNames";
 
 const TAGS = new Set([
   "P",
@@ -133,15 +134,19 @@ export function MdBody({
   if (!sameMentionAgents(chipRef.current, agents)) chipRef.current = agents;
   const chipAgents = chipRef.current;
   const groups = useLabelGroups();
+  const gone = useGoneNames();
+  // A kept name lets `@id` draw after the bot is gone. The live roster still
+  // decides which chip opens a chat.
+  const named = useMemo(() => withGoneNames(chipAgents, gone), [chipAgents, gone]);
   const nodes = useMemo(() => {
-    const html = injectMentionChips(renderMarkdown(text, defs), chipAgents, groups);
+    const html = injectMentionChips(renderMarkdown(text, defs), named, groups);
     // Read through the ref: a parent hands a new handler each render, and the
     // parse must not run again for that.
     const handleAgent = clickable
       ? (id: string) => onMentionRef.current?.(id)
       : undefined;
-    return htmlToReact(html, chipAgents, handleAgent, baseDir, openPreview, zoomLabel);
-  }, [text, defs, chipAgents, groups, clickable, baseDir, zoomLabel, openPreview]);
+    return htmlToReact(html, chipAgents, gone, handleAgent, baseDir, openPreview, zoomLabel);
+  }, [text, defs, chipAgents, named, gone, groups, clickable, baseDir, zoomLabel, openPreview]);
   return (
     <div className={className}>
       {lead}
@@ -199,6 +204,7 @@ function EmptyBlock({ isOut }: { isOut: boolean }) {
 function htmlToReact(
   html: string,
   agents: AgentInfo[],
+  gone: ReadonlyMap<string, string>,
   onMention: ((id: string) => void) | undefined,
   baseDir: string | undefined,
   onOpen: (shots: Shot[], index: number, bodyIndex: number) => void,
@@ -206,7 +212,7 @@ function htmlToReact(
 ): ReactNode[] {
   const tmpl = document.createElement("template");
   tmpl.innerHTML = html;
-  return nodesToReact(tmpl.content.childNodes, agents, "m", onMention, baseDir, onOpen, zoomLabel, {
+  return nodesToReact(tmpl.content.childNodes, agents, gone, "m", onMention, baseDir, onOpen, zoomLabel, {
     n: 0,
   });
 }
@@ -214,6 +220,7 @@ function htmlToReact(
 function nodesToReact(
   nodes: NodeListOf<ChildNode>,
   agents: AgentInfo[],
+  gone: ReadonlyMap<string, string>,
   prefix: string,
   onMention: ((id: string) => void) | undefined,
   baseDir: string | undefined,
@@ -226,6 +233,7 @@ function nodesToReact(
     const child = nodeToReact(
       node,
       agents,
+      gone,
       prefix + "-" + i,
       onMention,
       baseDir,
@@ -241,6 +249,7 @@ function nodesToReact(
 function nodeToReact(
   node: Node,
   agents: AgentInfo[],
+  gone: ReadonlyMap<string, string>,
   key: string,
   onMention: ((id: string) => void) | undefined,
   baseDir: string | undefined,
@@ -289,6 +298,9 @@ function nodeToReact(
     if (agent) {
       return <MentionChip key={key} agent={agent} onClick={onMention} />;
     }
+    // The chat was kept, so the name is still known. There is no chat to open.
+    const kept = goneDisplayName(gone, id);
+    if (kept) return <MentionChip key={key} agent={goneAgent(id, kept)} />;
     return id ? <span key={key}>@{id}</span> : null;
   }
   if (tag === "BR") return <br key={key} />;
@@ -312,7 +324,7 @@ function nodeToReact(
       </div>
     );
   }
-  const kids = nodesToReact(el.childNodes, agents, key, onMention, baseDir, onOpen, zoomLabel, cursor);
+  const kids = nodesToReact(el.childNodes, agents, gone, key, onMention, baseDir, onOpen, zoomLabel, cursor);
   if (!TAGS.has(tag)) return kids;
   if (tag === "PRE") {
     const isOut = el.classList.contains("md-out");

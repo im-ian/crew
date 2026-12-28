@@ -567,6 +567,8 @@ export const api = {
   archiveGroup: (id: string, stop: boolean, slot: number | null) =>
     invoke<{ bots: number; routines: number; stopped: number }>("archive_group", { id, stop, slot }),
   listArchivedGroups: () => invoke<ArchivedGroup[]>("list_archived_groups"),
+  /** Names kept with a removed bot's chat, so an old `@id` can still show the name. */
+  archivedMentionNames: () => invoke<{ id: string; name: string }[]>("archived_mention_names"),
   restoreGroup: (id: string) =>
     invoke<{ id: string; bots: number; slot?: number | null }>("restore_group", { id }),
   deleteArchivedGroup: (id: string) => invoke<unknown>("delete_archived_group", { id }),

@@ -77,6 +77,7 @@ import { routineSwitchName } from "../routineNote";
 import { skillNoteName } from "../skillNote";
 import { queueActions, userLineAppearance } from "../sendGate";
 import { isSelfMentionDelivery, mentionRuns, mentionText, sameMentionAgents } from "../mentions";
+import { useGoneNames, withGoneNames } from "../goneNames";
 import { memoHandlers, sameFields, useKept } from "../memoProps";
 import { AnswerField, drawsKind, fieldReady } from "./AnswerField";
 import { OptionPick, SEARCH_OVER } from "./AnswerPicks";
@@ -2979,6 +2980,8 @@ function QuestionCard({
   const enterSends = useAnswerEnter(card.answer_row);
   const { locale } = useLocale();
   const labelGroups = useLabelGroups();
+  const gone = useGoneNames();
+  const named = useMemo(() => withGoneNames(agents, gone), [agents, gone]);
   const questions = card.questions || [];
   const pending = card.state === "pending";
   const hasFields = questions.some((q) => (q.fields || []).length > 0);
@@ -4294,7 +4297,7 @@ function QuestionCard({
                 <span className="choice-badge">{badge}</span>
                 <span className="choice-copy">
                   <span className="choice-label">
-                    <MentionRunsView runs={mentionRuns(other.trim(), agents, labelGroups)} />
+                    <MentionRunsView runs={mentionRuns(other.trim(), named, labelGroups)} />
                   </span>
                 </span>
                 <span className="choice-check">
@@ -4565,7 +4568,7 @@ function QuestionCard({
                 <span className="choice-sum-q">{(q.header || q.question || "").trim()}</span>
                 <span className="choice-sum-a">
                   {ok
-                    ? [mentionText(answerSummary(q, picks[qi], values[qi], chosenOthers[qi]), agents, labelGroups), ...unfilled]
+                    ? [mentionText(answerSummary(q, picks[qi], values[qi], chosenOthers[qi]), named, labelGroups), ...unfilled]
                         .filter(Boolean)
                         .join(", ")
                     : leftEmpty
@@ -4688,7 +4691,7 @@ function QuestionCard({
   // slide when its held answer goes on, not with a jump.
   const foldWrap = foldable && card.state === "answered";
   const foldTitle = cardTitle || (questions[0]?.header || questions[0]?.question || "").trim();
-  const foldSaid = foldLine(questions, (q) => mentionText(plainAnswer(q), agents, labelGroups));
+  const foldSaid = foldLine(questions, (q) => mentionText(plainAnswer(q), named, labelGroups));
   // The answer quoted, and in Korean the particle after it: ‘새로 짜기’로.
   const foldSummary =
     foldSaid.key === "thread.choiceFoldOne"
