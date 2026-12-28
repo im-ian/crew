@@ -14,7 +14,6 @@ import {
   isLocalHref,
   mediaKind,
   mediaSrc,
-  missingReason,
   renderMarkdown,
   resolveLocalPath,
   type MediaKind,
@@ -32,18 +31,19 @@ import {
   useFileOpen,
   type FileTarget,
 } from "../fileRef";
-import { CornerDownRight, FileX, ImageOff, Play, Terminal } from "../icons";
+import { CornerDownRight, Play, Terminal } from "../icons";
 import { GALLERY_CAP, galleryExtra } from "../imageAlbum";
 import { placeInAlbum, usePictureAlbum } from "../pictureAlbum";
 import { CopyButton } from "./CopyButton";
 import { MediaPreview, type Shot } from "./MediaPreview";
 import { fileSrc } from "../transport";
 import { useLocked } from "../fileLocks";
-import { isCrewUpload, useUploadGone } from "../uploadGone";
+import { useUploadGone } from "../uploadGone";
 import { chipLabel } from "../fileChip";
 import { FileChip } from "./FileChip";
 import { LockMark } from "./LockMark";
-import { refusalKey, retryCopy, useShownMedia, type MediaRefusal } from "../hiddenMedia";
+import { MissingNote } from "./MissingNote";
+import { retryCopy, useShownMedia } from "../hiddenMedia";
 import { GroupChip, MentionChip } from "./MentionChip";
 
 const TAGS = new Set([
@@ -647,38 +647,6 @@ function LocalImg({
     </span>
   ) : (
     picture
-  );
-}
-
-// A file Crew saved has its dot written as `_` (`…-image_png`).
-const PICTURE = /[._](png|jpe?g|gif|webp|bmp|heic|avif|svg|mp4|m4v|mov|webm|ogv|mkv)$/i;
-
-/** Where a file on this Mac was looked for, and why it is not shown. */
-function MissingNote({
-  path,
-  name,
-  inline = false,
-  reason,
-}: {
-  path: string;
-  name?: ReactNode;
-  inline?: boolean;
-  reason?: MediaRefusal;
-}) {
-  const t = useT();
-  const cause = reason ?? missingReason(path);
-  // A file Crew kept itself has no place the user would know to look.
-  const why =
-    cause === "missing" && isCrewUpload(path) ? t("file.gone") : t(refusalKey(cause), { path });
-  const Mark = PICTURE.test(path) ? ImageOff : FileX;
-  return (
-    <span className={"md-missing" + (inline ? " is-inline" : "")} role="note" title={path} {...fileAttrs({ path })}>
-      {name ? <span className="md-missing-name">{name}</span> : null}
-      <span className="md-missing-why">
-        {cause === "missing" ? <Mark className="md-mark" size={14} /> : null}
-        {why}
-      </span>
-    </span>
   );
 }
 

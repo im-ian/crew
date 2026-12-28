@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { translate } from "../i18n";
 import { readFileSync } from "node:fs";
 import { setPreviewSubject } from "../previewNote";
+import { api } from "../api";
 import { MediaPreview, composerInset, orientCanvas } from "./MediaPreview";
 import { primeShownMedia, resetShownMedia } from "../hiddenMedia";
 
@@ -494,5 +495,84 @@ describe("a picture under a hidden folder in the preview", () => {
     const fail = document.querySelector(".img-preview-fail");
     expect(fail?.textContent).toContain(`민감한 폴더 안이라 보여 줄 수 없어요: ${path}`);
     expect(fail?.querySelector("button")).toBeNull();
+  });
+});
+
+describe("a picture that does not load in the preview", () => {
+  const path = "/Users/me/shots/gone.png";
+  const shot = { src: `asset://localhost${path}`, alt: "", kind: "image" as const, path };
+  const picture = () => document.querySelector<HTMLImageElement>(".img-preview-frame img");
+  const fail = () => act(() => void picture()?.dispatchEvent(new Event("error")));
+
+  it("says which file was not found, as the chat does, in place of an empty frame", () => {
+    mount(<MediaPreview shots={[shot]} start={0} onClose={() => {}} />);
+    expect(document.querySelector(".img-preview-fail")).toBeNull();
+    fail();
+    expect(picture()).toBeNull();
+    const note = document.querySelector(".img-preview-cell .md-missing");
+    expect(note?.textContent).toBe(`찾을 수 없어요: ${path}`);
+    expect(note?.querySelector("svg")).not.toBeNull();
+  });
+
+  it("says a file Crew kept is gone, without a path the user never chose", () => {
+    const kept = "/Users/me/Library/Application Support/crew/uploads/1-image_png";
+    mount(<MediaPreview shots={[{ ...shot, path: kept }]} start={0} onClose={() => {}} />);
+    fail();
+    expect(document.querySelector(".md-missing")?.textContent).toBe("파일 없음");
+  });
+
+  it("says so for a picture from the web too", () => {
+    mount(<MediaPreview shots={[{ src: "https://x.test/a.png", alt: "", kind: "image" }]} start={0} onClose={() => {}} />);
+    fail();
+    expect(document.querySelector(".img-preview-fail")?.textContent).toBe("이미지를 불러오지 못했어요.");
+  });
+
+  it("puts away the tools that need a picture, and keeps the way out to the file", () => {
+    mount(<MediaPreview shots={[shot]} start={0} onClose={() => {}} />);
+    const has = (label: string) => !!document.querySelector(`.img-preview-bar [aria-label="${label}"]`);
+    const tools = ["image.rotateLeft", "image.zoomFit", "image.select", "image.copy"] as const;
+    for (const key of tools) expect(has(translate("ko", key))).toBe(true);
+    fail();
+    for (const key of tools) expect(has(translate("ko", key))).toBe(false);
+    expect(has(translate("ko", "image.openOut"))).toBe(true);
+    writeClipboardImage.mockClear();
+    press("c", { metaKey: true });
+    expect(writeClipboardImage).not.toHaveBeenCalled();
+  });
+
+  it("shows the next picture, reads its size, and tries again on the way back", () => {
+    const next = { ...shot, src: "asset://localhost/b.png", path: "/b.png" };
+    mount(<MediaPreview shots={[shot, next]} start={0} onClose={() => {}} />);
+    fail();
+    press("ArrowRight");
+    expect(document.querySelector(".md-missing")).toBeNull();
+    const img = picture()!;
+    expect(img.getAttribute("src")).toBe(next.src);
+    // The size is read from the picture's own load, which a box needs.
+    const added = vi.spyOn(img, "naturalWidth", "get").mockReturnValue(40);
+    vi.spyOn(img, "naturalHeight", "get").mockReturnValue(30);
+    added.mockClear();
+    act(() => void img.dispatchEvent(new Event("load")));
+    expect(added).toHaveBeenCalled();
+    press("ArrowLeft");
+    expect(picture()?.getAttribute("src")).toBe(shot.src);
+  });
+
+  it("asks once for a new copy of a picture under a hidden folder before saying so", async () => {
+    const hidden = "/Users/me/proj/.claude/artifacts/shot.png";
+    const mediaPaths = vi.spyOn(api, "mediaPaths").mockResolvedValue([{ path: "/crew/uploads/hidden-media/new.png" }]);
+    primeShownMedia(hidden, { path: "/crew/uploads/hidden-media/old.png" });
+    mount(<MediaPreview shots={[{ ...shot, path: hidden }]} start={0} onClose={() => {}} />);
+    fail();
+    await act(async () => {});
+    expect(mediaPaths).toHaveBeenCalledWith([hidden]);
+    expect(picture()?.getAttribute("src")).toBe("asset://localhost/crew/uploads/hidden-media/new.png");
+    // That one does not load either, so it does not ask forever.
+    fail();
+    await act(async () => {});
+    fail();
+    expect(document.querySelector(".md-missing")).not.toBeNull();
+    expect(mediaPaths).toHaveBeenCalledTimes(2);
+    mediaPaths.mockRestore();
   });
 });
