@@ -48,7 +48,7 @@ import {
 } from "../pictureRegions";
 import { isWeb } from "../web";
 import { fileSrc } from "../transport";
-import { refusalKey, useShownMedia } from "../hiddenMedia";
+import { retryCopy, useShownMedia } from "../hiddenMedia";
 import { useT } from "../LocaleContext";
 import { fileAttrs } from "../fileMenu";
 import { setFileLock, useLocked } from "../fileLocks";
@@ -69,6 +69,7 @@ import {
   SquareDashed,
 } from "../icons";
 import { CloseButton } from "./CloseButton";
+import { MissingNote } from "./MissingNote";
 
 export type Shot = {
   src: string;
@@ -291,7 +292,8 @@ export function MediaPreview({
     setIndex(start);
     setPending(null);
   }
-  const [failed, setFailed] = useState(false);
+  // Which file did not load. Kept by its address, so the next one is drawn at once.
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const [spin, setSpin] = useState<{ src: string; quarters: number } | null>(null);
   const asked = shots[index] ?? shots[0];
   // A picture or video under a hidden folder is shown from the Mac's copy.
@@ -300,6 +302,9 @@ export function MediaPreview({
   const shot = useMemo(() => (asked && copy ? { ...asked, src: fileSrc(copy) } : asked), [asked, copy]);
   const refused = shown.state === "refused" ? shown.reason : null;
   const waiting = shown.state === "pending" || refused != null;
+  const failed = !!shot && failedSrc === shot.src;
+  // No picture on screen to turn, copy or draw on.
+  const noPicture = failed || refused != null;
   const quarters = shot && spin?.src === shot.src ? spin.quarters : 0;
   const turnedRef = useRef(false);
   turnedRef.current = quarters % 2 === 1;
@@ -308,7 +313,7 @@ export function MediaPreview({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   useEffect(() => () => window.clearTimeout(copyTimer.current), []);
   const copyPicture = useCallback(() => {
-    if (!shot || shot.kind !== "image" || !canWriteClipboardImage()) return;
+    if (!shot || shot.kind !== "image" || noPicture || !canWriteClipboardImage()) return;
     const gen = ++copyGen.current;
     const key = `${shot.src}:${quarters}`;
     // A slower earlier copy must not replace the picture copied last.
@@ -325,7 +330,7 @@ export function MediaPreview({
       },
       () => {},
     );
-  }, [shot, quarters]);
+  }, [shot, quarters, noPicture]);
   // The chat bar is lifted over the scrim and moved to the window's middle
   // (styles.css), the one axis the tools, the picture and its name sit on, so
   // a note about the picture can be typed without closing it. It keeps the
@@ -395,7 +400,8 @@ export function MediaPreview({
     closeRef.current?.focus();
   }, []);
   useEffect(() => {
-    setFailed(false);
+    // Coming back to a file tries it again.
+    setFailedSrc(null);
   }, [shot?.src, shot?.kind]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -526,7 +532,7 @@ export function MediaPreview({
     shot.alt ||
     (shot.kind === "video" ? t("media.video") : shot.kind === "audio" ? t("media.audio") : t("image.preview"));
   const keep = (e: { stopPropagation: () => void }) => e.stopPropagation();
-  const drawing = canSelect && selecting && shot.kind === "image" && !waiting;
+  const drawing = canSelect && selecting && shot.kind === "image" && !waiting && !failed;
   // A drag while Select is on draws a box in the picture's own pixels. Space
   // still pans, and a press on a number does not start a box.
   const onSelectDown = (e: ReactPointerEvent<HTMLSpanElement>) => {
@@ -684,7 +690,7 @@ export function MediaPreview({
       }}
     >
       <div className="img-preview-bar" onMouseDown={keep} onClick={keep}>
-        {shot.kind === "image" ? (
+        {shot.kind === "image" && !noPicture ? (
           <>
             <button
               type="button"
@@ -732,7 +738,7 @@ export function MediaPreview({
             <span className="img-preview-gap" aria-hidden="true" />
           </>
         ) : null}
-        {shot.kind === "image" && canWriteClipboardImage() ? (
+        {shot.kind === "image" && !noPicture && canWriteClipboardImage() ? (
           <button
             type="button"
             aria-label={copied ? t("common.copied") : t("image.copy")}
@@ -774,7 +780,7 @@ export function MediaPreview({
             <ExternalLink size={16} />
           </button>
         ) : null}
-        {shot.kind === "image" ? (
+        {shot.kind === "image" && (!noPicture || canOpenOut(shot)) ? (
           // A phone's bar is too narrow for every tool: the rest wait behind this.
           <button
             type="button"
@@ -790,14 +796,18 @@ export function MediaPreview({
         ) : null}
         {more && shot.kind === "image" ? (
           <div className="img-preview-more" role="menu">
-            <button type="button" role="menuitem" onClick={() => { rotate(-1); setMore(false); }}>
-              <RotateCcw size={16} />
-              {t("image.rotateLeft")}
-            </button>
-            <button type="button" role="menuitem" onClick={() => { rotate(1); setMore(false); }}>
-              <RotateCw size={16} />
-              {t("image.rotateRight")}
-            </button>
+            {noPicture ? null : (
+              <>
+                <button type="button" role="menuitem" onClick={() => { rotate(-1); setMore(false); }}>
+                  <RotateCcw size={16} />
+                  {t("image.rotateLeft")}
+                </button>
+                <button type="button" role="menuitem" onClick={() => { rotate(1); setMore(false); }}>
+                  <RotateCw size={16} />
+                  {t("image.rotateRight")}
+                </button>
+              </>
+            )}
             {shot.path && isCrewUpload(shot.path) ? (
               <button
                 type="button"
@@ -853,7 +863,7 @@ export function MediaPreview({
           className={"img-preview-motion" + (motion ? " " + motion : "")}
           onAnimationEnd={() => setMotion("")}
         >
-        {shot.kind === "image" && !waiting ? (
+        {shot.kind === "image" && !waiting && !failed ? (
           <span
             className="img-preview-frame"
             style={{
@@ -867,6 +877,11 @@ export function MediaPreview({
               src={shot.src}
               alt={shot.alt}
               draggable={false}
+              onError={() => {
+                // A copy cleared in Settings is made again, once, as in the chat.
+                if (copy && asked.path && retryCopy(asked.path)) return;
+                setFailedSrc(shot.src);
+              }}
               className={
                 [zoom.view.scale > MIN_SCALE ? "is-zoomed" : "", quarters % 2 === 1 ? "is-turned" : ""]
                   .filter(Boolean)
@@ -904,10 +919,20 @@ export function MediaPreview({
           </span>
         ) : null}
         {shot.kind === "video" && !failed && !waiting ? (
-          <video {...fileAttrs(shot.path ? { path: shot.path } : null)} src={shot.src} controls autoPlay playsInline onError={() => setFailed(true)} onMouseDown={keep} />
+          <video {...fileAttrs(shot.path ? { path: shot.path } : null)} src={shot.src} controls autoPlay playsInline onError={() => setFailedSrc(shot.src)} onMouseDown={keep} />
         ) : null}
         {shot.kind === "audio" && !failed ? (
-          <audio src={shot.src} controls autoPlay onError={() => setFailed(true)} onMouseDown={keep} />
+          <audio src={shot.src} controls autoPlay onError={() => setFailedSrc(shot.src)} onMouseDown={keep} />
+        ) : null}
+        {refused || (failed && shot.kind === "image") ? (
+          // Where the picture would be. Its name is already under it.
+          <div className="img-preview-fail" onMouseDown={keep}>
+            {shot.path ? (
+              <MissingNote path={shot.path} reason={refused ?? undefined} />
+            ) : (
+              <p>{t("thread.choiceImageFailed")}</p>
+            )}
+          </div>
         ) : null}
         </div>
       </div>
@@ -962,10 +987,10 @@ export function MediaPreview({
           ) : null}
         </div>
       ) : null}
-      {failed || refused ? (
+      {failed && shot.kind !== "image" ? (
         <div className="img-preview-fail" onMouseDown={keep}>
-          <p>{refused && shot.path ? t(refusalKey(refused), { path: shot.path }) : t("media.cantPlay")}</p>
-          {shot.path && !refused ? (
+          <p>{t("media.cantPlay")}</p>
+          {shot.path ? (
             <button type="button" onClick={() => void api.openPath(shot.path!)}>
               {t("media.openApp")}
             </button>
