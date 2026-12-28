@@ -289,6 +289,12 @@ type Props = {
     attachments?: AnswerAttach[][],
     note?: string,
   ) => void | Promise<void>;
+  /** Take a held answer back. The card opens again from the messages this reads. */
+  onUndoAnswer?: (agentId: string, messageId: string) => void | Promise<void>;
+  /** Send a held answer now, without waiting out the hold. */
+  onSendHeldNow?: (agentId: string, messageId: string) => void | Promise<void>;
+  onSnooze?: (agentId: string, messageId: string, until: number | null, when: string) => void | Promise<void>;
+  onHandOff?: (agentId: string, messageId: string, to: string, note: string) => void | Promise<void>;
   highlightId?: string | null;
   onHighlightDone?: () => void;
   /** Where the reader had got to when this chat opened, and whether its lines are in. */
@@ -333,6 +339,10 @@ function ChatThreadView({
   queuePick,
   enterSends = null,
   onAnswerChoice,
+  onUndoAnswer,
+  onSendHeldNow,
+  onSnooze,
+  onHandOff,
   highlightId = null,
   onHighlightDone,
   openedRead = null,
@@ -979,10 +989,10 @@ function ChatThreadView({
                     onAnswerChoice(m.from, m.id, answers, values, others, closed, attachments, note)
                 : undefined
             }
-            onUndoAnswer={onAnswerChoice ? () => api.undoAnswer(m.from, m.id) : undefined}
-            onSendHeldNow={onAnswerChoice ? () => api.sendHeldNow(m.from, m.id) : undefined}
-            onSnooze={onAnswerChoice ? (until, when) => api.snoozeChoice(m.from, m.id, until, when) : undefined}
-            onHandOff={onAnswerChoice ? (to, note) => api.handOffChoice(m.from, m.id, to, note) : undefined}
+            onUndoAnswer={onUndoAnswer ? () => onUndoAnswer(m.from, m.id) : undefined}
+            onSendHeldNow={onSendHeldNow ? () => onSendHeldNow(m.from, m.id) : undefined}
+            onSnooze={onSnooze ? (until, when) => onSnooze(m.from, m.id, until, when) : undefined}
+            onHandOff={onHandOff ? (to, note) => onHandOff(m.from, m.id, to, note) : undefined}
             answerWaiting={!!m.choice?.answer_row && waitingRows.has(m.choice.answer_row)}
             onCancel={
               revise.cancel && onCancelQueued
@@ -2783,7 +2793,13 @@ function AnswerHold({
   }, []);
   const run = (fn: () => void | Promise<void>) => {
     setBusy(true);
-    void Promise.resolve(fn()).catch(() => undefined).finally(() => setBusy(false));
+    // Stay off until the card leaves this hold. A failure that leaves the
+    // hold up turns the button back on, so it can be tried again.
+    try {
+      void Promise.resolve(fn()).catch(() => setBusy(false));
+    } catch {
+      setBusy(false);
+    }
   };
   // Counts the times the window came back. The ring's clock can stop while the
   // page is hidden or the machine sleeps; the wait's does not.

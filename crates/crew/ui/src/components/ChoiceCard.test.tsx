@@ -723,6 +723,29 @@ describe("a sent answer on its way", () => {
     expect(onUndo).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps 수정 off after the take-back succeeds", async () => {
+    let release!: () => void;
+    const onUndo = () => new Promise<void>((done) => {
+      release = done;
+    });
+    mount(<ChoiceCard card={sent({ delivery: "held", held_until: Date.now() + 8000 })} agents={bots} asker="bot-1" onAnswer={vi.fn()} onUndo={onUndo} />);
+    const undo = host!.querySelector<HTMLButtonElement>(".choice-status-btn")!;
+    act(() => undo.click());
+    expect(undo.disabled).toBe(true);
+    await act(async () => release());
+    expect(undo.disabled).toBe(true);
+  });
+
+  it("turns 수정 back on when the take-back fails", async () => {
+    const onUndo = () => Promise.reject(new Error("disk full"));
+    mount(<ChoiceCard card={sent({ delivery: "held", held_until: Date.now() + 8000 })} agents={bots} asker="bot-1" onAnswer={vi.fn()} onUndo={onUndo} />);
+    const undo = host!.querySelector<HTMLButtonElement>(".choice-status-btn")!;
+    await act(async () => {
+      undo.click();
+    });
+    expect(undo.disabled).toBe(false);
+  });
+
   it("opens again with what was sent while it waits in line, and sends the change", () => {
     const onAnswer = vi.fn();
     mount(<ChoiceCard card={sent({ delivery: "queued", answer_row: "r1" })} agents={bots} asker="bot-1" onAnswer={onAnswer} answerWaiting />);
