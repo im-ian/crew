@@ -155,6 +155,8 @@ pub(crate) fn question_from_cli(ask: &AskQuestion) -> anyhow::Result<ChoiceQuest
         fields,
         selected: Vec::new(),
         other: String::new(),
+        spawn_picks: Vec::new(),
+        spawn_facts: None,
     })
 }
 
@@ -243,6 +245,7 @@ fn parse_cli_option(raw: &str, i: usize) -> Option<ChoiceOption> {
         id: letter_id(i),
         description: description.filter(|d| *d != label),
         label,
+        spawn: None,
     })
 }
 
@@ -900,6 +903,8 @@ fn parse_question(v: &Value) -> Option<ChoiceQuestion> {
         multi,
         selected: Vec::new(),
         other: String::new(),
+        spawn_picks: Vec::new(),
+        spawn_facts: None,
     })
 }
 
@@ -969,6 +974,7 @@ fn parse_json_option(v: &Value, i: usize) -> Option<ChoiceOption> {
             id: id.clone(),
             label: id,
             description: Some(s),
+            spawn: None,
         });
     }
     let label = v.get("label").and_then(Value::as_str).unwrap_or("").trim();
@@ -998,6 +1004,7 @@ fn parse_json_option(v: &Value, i: usize) -> Option<ChoiceOption> {
         id: letter_id(i),
         label,
         description,
+        spawn: None,
     })
 }
 
@@ -1111,6 +1118,8 @@ fn split_lettered(text: &str) -> Option<(String, ChoiceCard)> {
                 multi: false,
                 selected: Vec::new(),
                 other: String::new(),
+                spawn_picks: Vec::new(),
+                spawn_facts: None,
             }],
             state: ChoiceState::Pending,
             closed_by_bot: None,
@@ -1178,6 +1187,7 @@ fn parse_option_line(line: &str) -> Option<ChoiceOption> {
         id: id.clone(),
         label: id,
         description,
+        spawn: None,
     })
 }
 
@@ -1241,7 +1251,7 @@ mod tests {
         };
         let mut q = ChoiceQuestion {
             question: "키?".into(),
-            options: vec![ChoiceOption { id: "a".into(), label: "그대로".into(), description: None, image: None, recommended: false, exclusive: false, fields: vec![] }],
+            options: vec![ChoiceOption { id: "a".into(), label: "그대로".into(), description: None, image: None, recommended: false, exclusive: false, fields: vec![], spawn: None }],
             ..serde_json::from_str::<ChoiceQuestion>(r#"{"question":"x"}"#).unwrap()
         };
         assert!(field_optional(&q, &field(false, false)));

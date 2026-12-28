@@ -370,6 +370,8 @@ export type ChoiceImage = {
 };
 
 export type ChoiceOption = {
+  /** A sub bot this option offers; the card is then the spawn card. */
+  spawn?: SpawnSpec | null;
   id: string;
   label: string;
   description?: string | null;
@@ -466,6 +468,9 @@ export type ChoiceField = {
 };
 
 export type ChoiceQuestion = {
+  /** Spawn card: the models and efforts the user picked, by option id. */
+  spawn_picks?: SpawnPick[];
+  spawn_facts?: SpawnFacts | null;
   question: string;
   header?: string | null;
   hint?: string | null;
@@ -780,3 +785,31 @@ export type TextFile = {
   /** Only the first part was read; the file is longer. */
   truncated: boolean;
 };
+
+export type SpawnEnd = { kind: "made"; id: string } | { kind: "failed"; why: string } | { kind: "skipped" };
+
+export type SpawnSpec = {
+  name: string;
+  task?: string;
+  cli: string;
+  model?: string | null;
+  effort?: string | null;
+  shape: string;
+  color: string;
+  /** The one model and effort that start on a key registered in settings. */
+  key?: { model?: string | null; effort?: string | null } | null;
+  /** A bot with this name is already here. */
+  taken?: boolean;
+  outcome?: SpawnEnd | null;
+};
+
+export type SpawnFacts = {
+  group: string;
+  folder: string;
+  idle_min: number;
+  keep_chat: boolean;
+  more?: string[];
+};
+
+/** An empty word is the CLI's default. */
+export type SpawnPick = { id: string; model: string; effort: string };
