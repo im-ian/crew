@@ -1904,7 +1904,9 @@ pub(crate) fn open_path(path: String) -> Result<(), String> {
     if raw.is_empty() {
         return Err("path is empty".into());
     }
-    let p = crate::paths::expand_tilde(raw);
+    // `%20` is the file with a space when nothing is named that way. A plain
+    // hidden path is still opened, as it was: this command does not serve bytes.
+    let p = crate::web::choose_local_path(&crate::paths::expand_tilde(raw));
     if !p.exists() {
         return Err(format!("file not found: {}", p.display()));
     }
@@ -1985,7 +1987,10 @@ pub(crate) fn file_states(paths: Vec<String>) -> Vec<crate::web::FileState> {
 pub(crate) fn media_paths(paths: Vec<String>) -> Vec<crate::hidden_media::MediaPath> {
     paths
         .iter()
-        .map(|p| crate::hidden_media::shown_path(&crate::paths::expand_tilde(p.trim())).into())
+        .map(|p| {
+            let path = crate::web::choose_local_path(&crate::paths::expand_tilde(p.trim()));
+            crate::hidden_media::shown_path(&path).into()
+        })
         .collect()
 }
 

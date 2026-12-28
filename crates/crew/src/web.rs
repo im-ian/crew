@@ -1307,8 +1307,14 @@ pub(crate) fn is_sensitive(path: &Path) -> bool {
 /// whether one is there, may read: the Crew home, the user's home and the temp
 /// folders, and inside them nothing hidden (`.ssh`, `.aws`, `.git` …) and no
 /// folder of keys or credentials. Links are followed first, so one cannot
-/// lead out.
+/// lead out. A `%20` in the name is the file with a space when no file is
+/// really spelled that way.
 pub(crate) fn file_allowed(path: &Path) -> Option<PathBuf> {
+    let path = choose_local_path(path);
+    // A decoded `.ssh` or `Library/Keychains` is refused before anything stats it.
+    if blocked_as_written(&path) {
+        return None;
+    }
     let real = path.canon().ok()?;
     if !real.is_file() || is_sensitive(&real) || crew_own(&real) {
         return None;
@@ -1361,15 +1367,9 @@ pub(crate) fn file_state_remembered(path: &Path) -> FileState {
     state
 }
 
-/// `path` as `/api/file` would take it, said three ways. A path that is
-/// blocked by where it is written never touches the disk; only a link that
-/// leads out of the allowed places is found by looking.
-pub(crate) fn file_state(path: &Path) -> FileState {
+/// `path` with `.` and `..` read as written, with no help from the disk.
+fn lexical_path(path: &Path) -> PathBuf {
     use std::path::Component;
-    if !path.is_absolute() {
-        return FileState::Missing;
-    }
-    // `..` and `.` read as they are written, with no help from the disk.
     let mut written = PathBuf::new();
     for part in path.components() {
         match part {
@@ -1380,11 +1380,138 @@ pub(crate) fn file_state(path: &Path) -> FileState {
             other => written.push(other.as_os_str()),
         }
     }
+    written
+}
+
+/// Whether `path`, as written, is somewhere files are not shown. A relative
+/// path is not: [`file_state`] calls that missing. `path` itself is not looked
+/// at on disk.
+fn blocked_as_written(path: &Path) -> bool {
+    if !path.is_absolute() {
+        return false;
+    }
+    let written = lexical_path(path);
     let mut roots = file_roots();
     roots.extend(roots.clone().iter().filter_map(|r| r.canon().ok()));
     match shown_under(&written, &roots) {
-        Some(rest) if !is_hidden(rest) && !is_sensitive(&written) && !crew_own(&written) => {}
-        _ => return FileState::Blocked,
+        Some(rest) if !is_hidden(rest) && !is_sensitive(&written) && !crew_own(&written) => false,
+        _ => true,
+    }
+}
+
+/// `%HH` in a file name, as those bytes. `+` stays a plus. A `%` that is not
+/// two hex digits stays, and so do bytes that are not UTF-8. One pass.
+fn unescape_percents(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if percent_at(s, i).is_some() {
+            let start = i;
+            let mut raw = Vec::new();
+            while let Some(b) = percent_at(s, i) {
+                raw.push(b);
+                i += 3;
+            }
+            out.push_str(&utf8_or_written(s, start, &raw));
+            continue;
+        }
+        let ch = s[i..].chars().next().unwrap_or('\u{FFFD}');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn percent_at(s: &str, i: usize) -> Option<u8> {
+    let bytes = s.as_bytes();
+    if i >= bytes.len() || bytes[i] != b'%' || i + 2 >= bytes.len() {
+        return None;
+    }
+    u8::from_str_radix(&s[i + 1..i + 3], 16).ok()
+}
+
+/// How many bytes at the front are one UTF-8 character. None when they are
+/// not: an overlong encoding, a surrogate, or a character cut in half.
+fn utf8_len(bytes: &[u8]) -> Option<usize> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let need = match bytes[0] {
+        0x00..=0x7f => 1,
+        b if b & 0xe0 == 0xc0 => 2,
+        b if b & 0xf0 == 0xe0 => 3,
+        b if b & 0xf8 == 0xf0 => 4,
+        _ => return None,
+    };
+    if bytes.len() < need || !bytes[1..need].iter().all(|b| b & 0xc0 == 0x80) {
+        return None;
+    }
+    std::str::from_utf8(&bytes[..need]).ok().map(|_| need)
+}
+
+fn utf8_or_written(source: &str, start: usize, bytes: &[u8]) -> String {
+    let mut out = String::new();
+    let mut j = 0;
+    let mut at = start;
+    while j < bytes.len() {
+        if let Some(need) = utf8_len(&bytes[j..]) {
+            out.push_str(std::str::from_utf8(&bytes[j..j + need]).unwrap_or(""));
+            j += need;
+            at += need * 3;
+        } else {
+            out.push_str(&source[at..at + 3]);
+            j += 1;
+            at += 3;
+        }
+    }
+    out
+}
+
+/// `path` with its `%HH` read, when that is a different path.
+fn percent_path(path: &Path) -> Option<PathBuf> {
+    let text = path.to_string_lossy();
+    if !text.contains('%') {
+        return None;
+    }
+    let decoded = unescape_percents(&text);
+    (decoded != text.as_ref()).then(|| PathBuf::from(decoded))
+}
+
+/// The file a percent-encoded path names. The written spelling wins when that
+/// file or folder is there (`a%20b` is a real name). Otherwise `%20` is a
+/// space. When the decoded path is a hidden or key folder, that path is the
+/// answer and it is not looked up: `%2e` and `%2f` cannot skip the check.
+pub(crate) fn choose_local_path(path: &Path) -> PathBuf {
+    let Some(decoded) = percent_path(path) else {
+        return path.to_path_buf();
+    };
+    if blocked_as_written(&decoded) {
+        return decoded;
+    }
+    if path.metadata().is_ok() {
+        return path.to_path_buf();
+    }
+    decoded
+}
+
+/// `path` as `/api/file` would take it, said three ways. A path that is
+/// blocked by where it is written never touches the disk; only a link that
+/// leads out of the allowed places is found by looking. An encoded path whose
+/// decoded form is blocked is blocked too, and the answer stays about the
+/// written path otherwise: a missing `%20` name is missing even when the file
+/// with the space is there.
+pub(crate) fn file_state(path: &Path) -> FileState {
+    if let Some(decoded) = percent_path(path) {
+        if blocked_as_written(&decoded) {
+            return FileState::Blocked;
+        }
+    }
+    if !path.is_absolute() {
+        return FileState::Missing;
+    }
+    if blocked_as_written(path) {
+        return FileState::Blocked;
     }
     let Ok(real) = path.canon() else {
         return FileState::Missing;
@@ -2191,8 +2318,9 @@ fn file_request(req: Request, url: &str) {
         let _ = req.respond(error(400, "path is required"));
         return;
     };
-    // The window sends a path as a bot wrote it, `~/…` included.
-    let asked = crate::paths::expand_tilde(&raw);
+    // The window sends a path as a bot wrote it, `~/…` included. `%20` is the
+    // file with a space when nothing is named with the percent spelling.
+    let asked = choose_local_path(&crate::paths::expand_tilde(&raw));
     // A picture or video under a hidden folder is served from Crew's copy.
     let Some(real) = file_allowed(&asked).or_else(|| crate::hidden_media::shown_path(&asked).ok()) else {
         let _ = req.respond(error(404, "not found"));
@@ -2474,6 +2602,71 @@ mod tests {
             assert!(file_allowed(&keychain).is_none());
             assert!(file_allowed(&ok).is_some());
             let _ = fs::remove_dir_all(&root);
+        });
+    }
+
+    /// A bot writes a space in a path as `%20`. That is the file with the space,
+    /// unless a file is really named with those characters. `%2e` and `%2f` are
+    /// the dot and the slash before the hidden-folder check, so they cannot
+    /// point at a key folder by staying encoded.
+    #[cfg(unix)]
+    #[test]
+    fn a_percent_encoded_local_path_names_the_file_it_spells() {
+        paths::testing::with_home("web-percent", || {
+            let home = paths::home_dir();
+            let space = home.join("uploads/a b.png");
+            let literal = home.join("uploads/a%20b.png");
+            let korean = home.join("uploads/한글.png");
+            let plus = home.join("uploads/a+b.png");
+            let ssh = home.join(".ssh/id");
+            let keys = home.join("Library/Keychains/login.keychain-db");
+            fs::create_dir_all(space.parent().unwrap()).unwrap();
+            fs::create_dir_all(ssh.parent().unwrap()).unwrap();
+            fs::create_dir_all(keys.parent().unwrap()).unwrap();
+            fs::write(&space, b"space-bytes").unwrap();
+            fs::write(&korean, b"hangul").unwrap();
+            fs::write(&plus, b"plus").unwrap();
+            fs::write(&ssh, b"ssh-secret").unwrap();
+            fs::write(&keys, b"key-secret").unwrap();
+
+            let enc = home.join("uploads/a%20b.png");
+            assert_eq!(file_allowed(&enc).as_deref(), Some(space.canon().unwrap().as_path()));
+            // The written path is not the space file, so it is not "there".
+            assert_eq!(file_state(&enc), FileState::Missing);
+            let read = crate::files::read_text(&enc.display().to_string()).unwrap();
+            assert_eq!(read.text, "space-bytes");
+
+            fs::write(&literal, b"literal-bytes").unwrap();
+            assert_eq!(file_allowed(&enc).as_deref(), Some(literal.canon().unwrap().as_path()));
+            assert_eq!(file_state(&enc), FileState::Exists);
+            assert_eq!(crate::files::read_text(&enc.display().to_string()).unwrap().text, "literal-bytes");
+
+            let enc_ssh = home.join("%2essh/id");
+            assert_eq!(file_state(&enc_ssh), FileState::Blocked);
+            assert!(file_allowed(&enc_ssh).is_none());
+            let err = crate::files::read_text(&enc_ssh.display().to_string()).unwrap_err();
+            assert!(err.starts_with("blocked"), "{err}");
+            assert!(!err.contains("ssh-secret"), "{err}");
+
+            let climb = home.join("uploads/%2e%2e%2f%2essh%2fid");
+            assert_eq!(file_state(&climb), FileState::Blocked);
+            assert!(file_allowed(&climb).is_none());
+            let err = crate::files::read_text(&climb.display().to_string()).unwrap_err();
+            assert!(err.starts_with("blocked"), "{err}");
+            assert!(!err.contains("ssh-secret"), "{err}");
+
+            let enc_keys = home.join("Library%2FKeychains%2Flogin.keychain-db");
+            assert_eq!(file_state(&enc_keys), FileState::Blocked);
+            assert!(file_allowed(&enc_keys).is_none());
+            let err = crate::files::read_text(&enc_keys.display().to_string()).unwrap_err();
+            assert!(err.starts_with("blocked"), "{err}");
+            assert!(!err.contains("key-secret"), "{err}");
+
+            let zz = home.join("uploads/a%zz.png");
+            assert!(file_allowed(&zz).is_none());
+            assert_eq!(file_state(&zz), FileState::Missing);
+            assert!(file_allowed(&korean).is_some());
+            assert_eq!(file_allowed(&plus).as_deref(), Some(plus.canon().unwrap().as_path()));
         });
     }
 

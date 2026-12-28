@@ -326,6 +326,51 @@ describe("resolveLocalPath", () => {
     expect(resolveLocalPath("C:rel\\a.png")).toBeNull();
   });
 
+  it("reads a percent-encoded space as the space in the file's name", () => {
+    expect(resolveLocalPath("/Users/me/Application%20Support/a.png")).toBe("/Users/me/Application Support/a.png");
+    expect(resolveLocalPath("/tmp/a%20b.png", undefined, () => false)).toBe("/tmp/a b.png");
+    // A name that really contains the characters `%20` is that file.
+    expect(resolveLocalPath("/tmp/a%20b.png", undefined, () => true)).toBe("/tmp/a%20b.png");
+    expect(resolveLocalPath("/tmp/a%2520b.png")).toBe("/tmp/a%20b.png");
+    expect(resolveLocalPath("/tmp/a+b.png")).toBe("/tmp/a+b.png");
+    expect(resolveLocalPath("/tmp/progress-100%.md")).toBe("/tmp/progress-100%.md");
+    expect(resolveLocalPath("/tmp/a%zz.png")).toBe("/tmp/a%zz.png");
+    expect(resolveLocalPath("/Users/me/한글.png")).toBe("/Users/me/한글.png");
+    expect(resolveLocalPath("/tmp/%ED%95%9C%EA%B8%80.png")).toBe("/tmp/한글.png");
+  });
+
+  it("decodes a percent-encoded path after ~ and the bot's folder are joined", () => {
+    setHomeDir("/Users/me");
+    try {
+      expect(resolveLocalPath("~/Application%20Support/a.png")).toBe("/Users/me/Application Support/a.png");
+      // `%7e` is a character in a name, not a home folder.
+      expect(resolveLocalPath("%7e/secret")).toBeNull();
+      expect(resolveLocalPath("out/a%20b.png", "/work/app")).toBe("/work/app/out/a b.png");
+    } finally {
+      setHomeDir(null);
+    }
+  });
+
+  it("does not decode a file url a second time", () => {
+    expect(resolveLocalPath("file:///tmp/a%2520b.png")).toBe("/tmp/a%20b.png");
+  });
+
+  it("treats a percent-encoded dot or slash as that character before the hidden check", () => {
+    expect(missingReason(resolveLocalPath("/Users/me/%2essh/id_rsa")!)).toBe("hidden");
+    expect(missingReason(resolveLocalPath("/Users/me/photos/%2e%2e%2f%2essh%2fid")!)).toBe("hidden");
+    expect(missingReason(resolveLocalPath("/Users/me/%2e%2e/%2essh/id")!)).toBe("hidden");
+  });
+
+  it("leaves a web address encoded, and a path's own percent spelling in the markup", () => {
+    expect(resolveLocalPath("https://example.com/a%20b.png")).toBeNull();
+    expect(renderMarkdown("[a](https://example.com/a%20b)")).toContain('href="https://example.com/a%20b"');
+    expect(renderMarkdown("[a](https://example.com/a%20b.png)")).toContain("https://example.com/a%20b.png");
+    expect(renderMarkdown("![그림](/Users/me/Application%20Support/a.png)")).toContain(
+      'src="/Users/me/Application%20Support/a.png"',
+    );
+    expect(renderMarkdown("[노트](/Users/me/한글.md)")).toContain('href="/Users/me/한글.md"');
+  });
+
   it("keeps a Windows share as it was written, and a Mac path as before", () => {
     // A picture that is the whole line is drawn as the picture. The path is the share.
     expect(renderMarkdown(String.raw`[a](\\server\share\a.png)`)).toContain(String.raw`src="\\server\share\a.png"`);
