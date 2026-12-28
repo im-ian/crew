@@ -8291,7 +8291,7 @@ async fn handle_client(
                                                     }
                                                 }
                                                 if !told {
-                                                    manage::untold(me, outcome.line);
+                                                    manage::untold(me, outcome.line, outcome.shown);
                                                 }
                                             }
                                         }
@@ -9140,6 +9140,9 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
         Request::TeamPropose { .. } => vec![Event::Error {
             message: crate::perms::say::team_user_not_here(paths::locale() == "ko"),
         }],
+        Request::SubPropose { .. } => vec![Event::Error {
+            message: crate::perms::say::sub_user_not_here(paths::locale() == "ko"),
+        }],
         Request::GetSubCleanup { bot } => manage::cleanup_event(&bot),
         Request::SetSubCleanup { bot, archive_on_remove, idle_min } => {
             manage::set_sub_cleanup(&bot, archive_on_remove, idle_min)
@@ -9926,13 +9929,19 @@ pub(crate) fn tell_as(
 /// Crew's own word to `bot`, which opens a turn. It reads like a local bot's
 /// answer, so a representative's waiting job picks it up.
 pub(crate) fn wake_from_crew(bot: &str, text: &str) -> anyhow::Result<()> {
+    wake_from_crew_shown(bot, text, text)
+}
+
+/// The chat shows `shown`. The bot's next prompt is `heard`, which may still
+/// name a new bot's id.
+pub(crate) fn wake_from_crew_shown(bot: &str, heard: &str, shown: &str) -> anyhow::Result<()> {
     ensure_accepts_turn(bot)?;
     let origin = TurnOrigin {
         from: "crew".into(),
         ..TurnOrigin::default()
     };
-    let envelope = crate::protocol::envelope("crew", text);
-    let msg = crate::transcript::push_system(bot, "crew", text, None);
+    let envelope = crate::protocol::envelope("crew", heard);
+    let msg = crate::transcript::push_system(bot, "crew", shown, None);
     submit_delivery(bot, &envelope, true, Some(msg.id), origin)
 }
 

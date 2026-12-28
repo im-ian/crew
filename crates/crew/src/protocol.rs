@@ -416,6 +416,16 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         group: Option<String>,
     },
+    /// `crew agent add --sub --member`: a group's lead offers several sub
+    /// bots, and Crew asks the user on one card which of them to make. Only
+    /// the ones the user picks are made. Answered with `Pending`, then `Subs`.
+    SubPropose {
+        members: Vec<SubOffer>,
+        /// The lead's group, written by the daemon; what a request says here
+        /// is not read.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
+    },
     /// `crew group join|leave`: `bot` goes into `group` (an id, or `mine`
     /// for the calling bot's own), out of any other; `None` takes it out of
     /// its group. Answered with `Group` for a join and `Ok` for a leave.
@@ -949,6 +959,16 @@ pub enum Event {
     /// What came of a `TeamPropose` card: the members made, the ones that
     /// could not be, and the same words the lead gets as a message.
     Team {
+        #[serde(default)]
+        made: Vec<TeamMade>,
+        #[serde(default)]
+        failed: Vec<TeamFailed>,
+        #[serde(default)]
+        note: String,
+    },
+    /// What came of a `SubPropose` card. The same shape as `Team`: ids stay
+    /// in this event, which is the bot's command result.
+    Subs {
         #[serde(default)]
         made: Vec<TeamMade>,
         #[serde(default)]
@@ -2313,6 +2333,21 @@ pub struct NewBot {
     /// No first turn asking what to take on.
     #[serde(default, skip_serializing_if = "is_false")]
     pub quiet: bool,
+}
+
+/// One sub bot a lead offers (`crew agent add --sub --member`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubOffer {
+    pub name: String,
+    /// The one line of work it is made for.
+    #[serde(default)]
+    pub task: String,
+    /// The AI it runs on, by name: `claude`, `codex`, …
+    pub cli: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Effort>,
 }
 
 /// One team member a lead offers (`crew team propose`).

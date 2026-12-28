@@ -80,7 +80,7 @@ use config::{
     empty_to_none, parse_hex_color, resolve_add_cmd, write_roster, AgentCli, AgentConfig,
     AvatarShape, Config, Effort, Routine,
 };
-use protocol::{AskImage, AskQuestion, Event, NewBot, Request, TeamMember};
+use protocol::{AskImage, AskQuestion, Event, NewBot, Request, SubOffer, TeamMember};
 
 #[derive(Parser)]
 #[command(name = "crew", about = "Local multi-agent crew (desktop)", version)]
@@ -581,12 +581,21 @@ enum AgentCmd {
         #[arg(long)]
         group: Option<String>,
         /// A sub bot, made for one job. A bot's bot is always one. The user
-        /// makes one for the lead of --group.
+        /// makes one for the lead of --group. With --member, several sub bots
+        /// go on one card and the user picks which to make.
         #[arg(long)]
         sub: bool,
         /// The one line of work the sub bot is for.
         #[arg(long)]
         task: Option<String>,
+        /// Several sub bots on one card: "name|task|cli" with an optional
+        /// "|model|effort". Repeat for each. Needs --sub. One is still that card.
+        #[arg(
+            long = "member",
+            requires = "sub",
+            conflicts_with_all = ["id", "name", "task", "cli", "cmd", "model", "effort", "cwd", "group", "headless"]
+        )]
+        members: Vec<String>,
     },
     Remove {
         id: String,
@@ -825,6 +834,20 @@ impl NewLeadArgs {
             .unwrap_or_else(|| if paths::locale() == "ko" { format!("{group} 대표") } else { format!("{group} lead") });
         Ok(Some(NewBot { name, cmd: cli.default_cmd(), model, effort, ..NewBot::default() }))
     }
+}
+
+/// `crew agent add --sub --member "이름|할 일|cli[|model[|effort]]"`: one sub bot.
+fn parse_sub_member(raw: &str) -> anyhow::Result<SubOffer> {
+    let parts: Vec<&str> = raw.split('|').map(str::trim).collect();
+    if !(3..=5).contains(&parts.len()) {
+        anyhow::bail!("--member is \"name|task|cli\" with an optional \"|model|effort\" after it (got {raw:?}).");
+    }
+    let model = parts.get(3).filter(|m| !m.is_empty()).map(|m| m.to_string());
+    let effort = match parts.get(4).filter(|e| !e.is_empty()) {
+        Some(e) => Some(Effort::parse(e).ok_or_else(|| anyhow::anyhow!("--member {raw:?}: unknown effort {e}."))?),
+        None => None,
+    };
+    Ok(SubOffer { name: parts[0].to_string(), task: parts[1].to_string(), cli: parts[2].to_string(), model, effort })
 }
 
 /// `crew team propose --member "이름|역할|cli[|model[|effort]]"`: one member.
@@ -1180,7 +1203,20 @@ fn run() -> anyhow::Result<()> {
             group,
             sub,
             task,
+            members,
         })) => {
+            if !members.is_empty() {
+                let list: Vec<SubOffer> = members.iter().map(|m| parse_sub_member(m)).collect::<anyhow::Result<_>>()?;
+                if !paths::is_socket_live() {
+                    anyhow::bail!(
+                        "A sub bot is made by Crew while it runs, and it is not running. Start it with crew daemon, then run this again."
+                    );
+                }
+                return match client::rpc(Request::SubPropose { members: list, group: None })? {
+                    Event::Error { message } => anyhow::bail!(message),
+                    ev => client::print_event(ev),
+                };
+            }
             // A lead's sub bot runs on the lead's own AI unless it names one.
             let cli = sub_cli(cli, &cmd, sub, || {
                 let me = session_agent_id()?;
@@ -4056,11 +4092,34 @@ mod tests {
             _ => panic!("expected agent add"),
         }
         match parse_ok(&["crew", "agent", "add", "x", "--cli", "grok"]).cmd {
-            Some(Cmd::Agent(AgentCmd::Add { group, sub, task, .. })) => {
-                assert!(group.is_none() && !sub && task.is_none());
+            Some(Cmd::Agent(AgentCmd::Add { group, sub, task, members, .. })) => {
+                assert!(group.is_none() && !sub && task.is_none() && members.is_empty());
             }
             _ => panic!("expected agent add"),
         }
+        match parse_ok(&[
+            "crew", "agent", "add", "--sub", "--member", "조사|문서를 읽어요|claude", "--member",
+            "정리 | 결과를 정리해요 | codex | | low",
+        ])
+        .cmd
+        {
+            Some(Cmd::Agent(AgentCmd::Add { sub, members, name, task, cli, .. })) => {
+                assert!(sub && name.is_none() && task.is_none() && cli.is_none());
+                assert_eq!(
+                    members,
+                    vec!["조사|문서를 읽어요|claude".to_string(), "정리 | 결과를 정리해요 | codex | | low".into()]
+                );
+            }
+            _ => panic!("expected agent add"),
+        }
+        let parsed = parse_sub_member("정리 | 결과를 정리해요 | codex | | low").unwrap();
+        assert_eq!(
+            (parsed.name.as_str(), parsed.task.as_str(), parsed.cli.as_str(), parsed.model, parsed.effort),
+            ("정리", "결과를 정리해요", "codex", None, Some(Effort::Low))
+        );
+        assert!(parse_sub_member("조사|일").is_err());
+        assert!(Cli::try_parse_from(["crew", "agent", "add", "--member", "조사|일|claude"]).is_err());
+        assert!(Cli::try_parse_from(["crew", "agent", "add", "--sub", "--member", "조사|일|claude", "--name", "다른"]).is_err());
         assert!(matches!(parse_ok(&["crew", "agent", "list"]).cmd, Some(Cmd::Agent(AgentCmd::List { json: false }))));
         assert!(matches!(
             parse_ok(&["crew", "agent", "list", "--json"]).cmd,
