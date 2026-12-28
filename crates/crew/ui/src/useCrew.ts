@@ -1642,6 +1642,65 @@ export function useCrew() {
     }
   }
 
+  // The card is drawn from the messages just read. The bot list's asking
+  // mark follows, and does not hold the card back.
+  async function refreshChoice() {
+    try {
+      await refreshMessages();
+    } catch (err) {
+      showError(err);
+      throw err;
+    }
+    void refreshList().catch(showError);
+  }
+
+  /** The hold ended before this click: read the card as it is, and say nothing. */
+  function answerWent(err: unknown): boolean {
+    return errMsg(err).includes("the answer already went");
+  }
+
+  async function takeHeld(run: () => Promise<void>) {
+    try {
+      await run();
+    } catch (err) {
+      if (answerWent(err)) {
+        await refreshChoice();
+        return;
+      }
+      showError(err);
+      throw err;
+    }
+    await refreshChoice();
+  }
+
+  async function undoAnswer(agentId: string, messageId: string) {
+    await takeHeld(() => api.undoAnswer(agentId, messageId));
+  }
+
+  async function sendHeldNow(agentId: string, messageId: string) {
+    await takeHeld(() => api.sendHeldNow(agentId, messageId));
+  }
+
+  async function snoozeChoice(agentId: string, messageId: string, until: number | null, when: string) {
+    try {
+      await api.snoozeChoice(agentId, messageId, until, when);
+    } catch (err) {
+      showError(err);
+      throw err;
+    }
+    await refreshChoice();
+  }
+
+  async function handOffChoice(agentId: string, messageId: string, to: string, note: string) {
+    try {
+      await api.handOffChoice(agentId, messageId, to, note);
+    } catch (err) {
+      showError(err);
+      throw err;
+    }
+    await refreshChoice();
+  }
+
   async function renameAgent(id: string, name: string) {
     const trimmed = name.trim();
     if (!trimmed) return;
@@ -2502,6 +2561,10 @@ export function useCrew() {
     sendQueued,
     approveAgent,
     answerChoice,
+    undoAnswer,
+    sendHeldNow,
+    snoozeChoice,
+    handOffChoice,
     renameAgent,
     saveAgentInfo,
     saveAgentCli,

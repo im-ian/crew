@@ -1051,6 +1051,10 @@ export function App() {
           onAnswerChoice={(agentId, messageId, answers, values, others, closed, attachments, note) =>
             crew.answerChoice(agentId, messageId, answers, values, others, closed, attachments, note)
           }
+          onUndoAnswer={(agentId, messageId) => crew.undoAnswer(agentId, messageId)}
+          onSendHeldNow={(agentId, messageId) => crew.sendHeldNow(agentId, messageId)}
+          onSnooze={(agentId, messageId, until, when) => crew.snoozeChoice(agentId, messageId, until, when)}
+          onHandOff={(agentId, messageId, to, note) => crew.handOffChoice(agentId, messageId, to, note)}
           highlightId={crew.highlightId}
           onHighlightDone={crew.clearHighlight}
           openedRead={crew.openedRead}
