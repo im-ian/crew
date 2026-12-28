@@ -99,6 +99,7 @@ pub(crate) fn question_from_cli(ask: &AskQuestion) -> anyhow::Result<ChoiceQuest
             bail!("ask option is empty");
         };
         opt.recommended |= ask.recommended.contains(&i);
+        opt.exclusive = ask.exclusive.contains(&i);
         opts.push(opt);
     }
     for f in &ask.option_fields {
@@ -238,6 +239,7 @@ fn parse_cli_option(raw: &str, i: usize) -> Option<ChoiceOption> {
         image: None,
         fields: Vec::new(),
         recommended: on_label || on_desc,
+        exclusive: false,
         id: letter_id(i),
         description: description.filter(|d| *d != label),
         label,
@@ -963,6 +965,7 @@ fn parse_json_option(v: &Value, i: usize) -> Option<ChoiceOption> {
             image: None,
             fields: Vec::new(),
             recommended,
+            exclusive: false,
             id: id.clone(),
             label: id,
             description: Some(s),
@@ -991,6 +994,7 @@ fn parse_json_option(v: &Value, i: usize) -> Option<ChoiceOption> {
         image: None,
         fields: Vec::new(),
         recommended: on_label || on_desc,
+        exclusive: false,
         id: letter_id(i),
         label,
         description,
@@ -1170,6 +1174,7 @@ fn parse_option_line(line: &str) -> Option<ChoiceOption> {
         image: None,
         fields: Vec::new(),
         recommended,
+        exclusive: false,
         id: id.clone(),
         label: id,
         description,
@@ -1236,7 +1241,7 @@ mod tests {
         };
         let mut q = ChoiceQuestion {
             question: "키?".into(),
-            options: vec![ChoiceOption { id: "a".into(), label: "그대로".into(), description: None, image: None, recommended: false, fields: vec![] }],
+            options: vec![ChoiceOption { id: "a".into(), label: "그대로".into(), description: None, image: None, recommended: false, exclusive: false, fields: vec![] }],
             ..serde_json::from_str::<ChoiceQuestion>(r#"{"question":"x"}"#).unwrap()
         };
         assert!(field_optional(&q, &field(false, false)));

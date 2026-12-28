@@ -19,6 +19,8 @@ export type SheetOption<T extends string = string> = {
   desc?: string;
   /** A question card's option: the asker recommends it. */
   recommended?: boolean;
+  /** Stands alone: select-all leaves it out, and picking it clears the rest. */
+  exclusive?: boolean;
 };
 
 type Props<T extends string> = {
@@ -108,14 +110,26 @@ export function SelectSheet<T extends string>({
   // Korean takes the words with their particle: ‘스켈’과, ‘결제’와.
   const quoted = `‘${query.trim()}’` + (locale === "ko" ? koAnd(query.trim()) : "");
 
-  const found = shown.map((o) => ({ id: o.value as string, label: o.label }));
+  const found = shown.map((o) => ({ id: o.value as string, label: o.label, exclusive: o.exclusive }));
   const allOn = allPicked(found, picked);
-  // One match is its own row's tap.
+  // One match is its own row's tap. The count is what select-all covers.
   const offerAll = multi && !!onPickMany && shown.length > (needle ? 1 : 2);
+  const foundCount = toggleAll(found, []).length;
   function pickShown() {
-    const on = toggleAll(found, picked).length > 0;
-    const turned = new Set<string>(found.map((o) => o.id));
-    onPickMany?.(options.map((o) => o.value).filter((v) => (turned.has(v) ? on : picked.includes(v))));
+    const nextShown = new Set(toggleAll(found, picked));
+    const shownIds = new Set(found.map((o) => o.id));
+    const clearing = nextShown.size === 0;
+    onPickMany?.(
+      options
+        .map((o) => o.value)
+        .filter((v) => {
+          if (shownIds.has(v)) return nextShown.has(v);
+          if (!picked.includes(v)) return false;
+          // Turning the shown rows on drops a hidden option that stands alone.
+          if (!clearing && options.find((o) => o.value === v)?.exclusive) return false;
+          return true;
+        }),
+    );
   }
 
   // ↑ and ↓ walk from the search field through the rows; Space or Enter on
@@ -173,7 +187,7 @@ export function SelectSheet<T extends string>({
           {offerAll ? (
             <button type="button" className="choice-all" onClick={pickShown}>
               {needle
-                ? t(allOn ? "select.noneFound" : "select.allFound", { count: shown.length })
+                ? t(allOn ? "select.noneFound" : "select.allFound", { count: foundCount })
                 : t(allOn ? "thread.choiceNone" : "thread.choiceAll")}
             </button>
           ) : null}

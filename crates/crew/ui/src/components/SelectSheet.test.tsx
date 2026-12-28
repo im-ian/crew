@@ -348,6 +348,41 @@ describe("SelectSheet 모두 선택", () => {
     open([], { multi: false });
     expect(all()).toBeNull();
   });
+
+  it("leaves an option marked exclusive out of select all", () => {
+    const marked = [
+      { value: "a", label: "조사하기" },
+      { value: "b", label: "정리" },
+      { value: "c", label: "아무도 만들지 않기", exclusive: true },
+    ];
+    picked = ["c"];
+    const draw = () => (
+      <SelectSheet
+        open
+        choice
+        multi
+        title="서브 봇"
+        value=""
+        picked={picked}
+        options={marked}
+        onChange={() => {}}
+        onPickMany={(next) => {
+          picked = next;
+          act(() => root?.render(draw()));
+        }}
+        onClose={() => {}}
+      />
+    );
+    mount(draw());
+    expect(all()?.textContent).toBe("모두 선택");
+    click(all());
+    expect(picked).toEqual(["a", "b"]);
+    expect(all()?.textContent).toBe("모두 해제");
+    search("기");
+    expect(all()?.textContent).toBe("찾은 1개 모두 해제");
+    click(all());
+    expect(picked).toEqual(["b"]);
+  });
 });
 
 describe("Seg on a phone", () => {

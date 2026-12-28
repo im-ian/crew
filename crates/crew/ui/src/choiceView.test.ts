@@ -16,6 +16,7 @@ import {
   questionDone,
   readChoiceDraft,
   toggleAll,
+  toggleOption,
 } from "./choiceView";
 import type { ChoiceOption, ChoiceQuestion } from "./types";
 
@@ -158,6 +159,20 @@ describe("select all", () => {
     expect(allPicked(three, ["C", "A", "B"])).toBe(true);
     expect(toggleAll(three, ["C", "A", "B"])).toEqual([]);
     expect(allPicked([], [])).toBe(false);
+  });
+
+  it("leaves an option marked exclusive out of select all, and keeps it alone", () => {
+    const opts: ChoiceOption[] = [
+      { id: "A", label: "조사" },
+      { id: "B", label: "정리" },
+      { id: "C", label: "아무도 만들지 않기", exclusive: true },
+    ];
+    expect(toggleAll(opts, [])).toEqual(["A", "B"]);
+    expect(allPicked(opts, ["A", "B"])).toBe(true);
+    expect(toggleAll(opts, ["A", "B"])).toEqual([]);
+    expect(toggleOption(opts, ["A", "B"], "C", true)).toEqual(["C"]);
+    expect(toggleOption(opts, ["C"], "A", true)).toEqual(["A"]);
+    expect(toggleOption(opts, ["A"], "A", true)).toEqual([]);
   });
 });
 

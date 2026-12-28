@@ -1526,6 +1526,11 @@ pub struct ChoiceOption {
     /// The asker recommends it (`--recommended`, or `(추천)` at the label's end).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub recommended: bool,
+    /// Stands alone on a multi pick: "select all" leaves it out, picking it
+    /// clears the rest, and picking another clears it. A team or sub-bot card
+    /// marks the option that makes no one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exclusive: bool,
     /// What the option comes to, row by row (`--field "기준=값"`), so the
     /// options can be compared side by side.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1777,6 +1782,9 @@ pub struct AskQuestion {
     /// Indexes of the options typed with `--recommended` after them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recommended: Vec<usize>,
+    /// Indexes of options that stand alone (`exclusive` on the card).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclusive: Vec<usize>,
     /// The user may leave the question unanswered (`--optional`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,

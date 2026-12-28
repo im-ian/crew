@@ -8437,6 +8437,7 @@ async fn handle_client(
                         option_fields,
                         // The first question follows none before it.
                         when: Vec::new(),
+                        exclusive: Vec::new(),
                     };
                     let asks: Vec<AskQuestion> = std::iter::once(first).chain(more).collect();
                     let boss = boss_for_ask(&agent);

@@ -60,6 +60,7 @@ import {
   fieldOptional,
   offersSelectAll,
   toggleAll,
+  toggleOption,
   blankDraft,
   dropChoiceDraft,
   keepChoiceDraft,
@@ -3447,10 +3448,7 @@ function QuestionCard({
     setCascade(null);
     const next = picks.map((row, i) => {
       if (i !== qi) return row;
-      if (multi) {
-        return row.includes(id) ? row.filter((x) => x !== id) : [...row, id];
-      }
-      return [id];
+      return toggleOption(questions[qi]?.options || [], row, id, multi);
     });
     setPicks(next);
     // One answer per single pick: an option takes the place of what was

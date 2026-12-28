@@ -1265,7 +1265,10 @@ fn start_key_of(req: &Request) -> Option<String> {
 fn made_stamp(me: &str, req: &Request, ko: bool) -> Option<String> {
     match req {
         Request::AddAgent { .. } => Some(format!("{:?}", start_key_of(req))),
-        Request::SubPropose { members, .. } => Some(sub_key_lines(members).join("\n")),
+        Request::SubPropose { members, group, .. } => {
+            let folder = group.as_deref().and_then(folder_of_group);
+            Some(sub_key_lines(members, folder.as_deref()).join("\n"))
+        }
         Request::CloneAgent { parts, .. } => {
             let face = agent_config(me).and_then(|src| clone_face(&src, *parts)).map(|p| settings::file_mark(&p));
             Some(format!("{}\n{face:?}", card_words(me, req, ko).1))
@@ -1457,7 +1460,10 @@ pub(super) fn ask(
     for n in 1..=9 {
         let question = if n == 1 { question.clone() } else { format!("{question} ({n})") };
         let images = faces.iter().map(|(path, _)| AskImage { option: None, src: path.clone() }).collect();
-        let ask = AskQuestion { question, options: options.clone(), hint: hint.clone(), multi: team || subs, images, ..Default::default() };
+        // The last option makes no one. It stands alone, so select-all leaves
+        // it out. An answer that still sends it with a bot makes no one.
+        let exclusive = ((team || subs) && !options.is_empty()).then(|| vec![options.len() - 1]).unwrap_or_default();
+        let ask = AskQuestion { question, options: options.clone(), hint: hint.clone(), multi: team || subs, images, exclusive, ..Default::default() };
         match start_card(me, &[ask], Some(title.clone()), Some(about.clone()), true, None, None) {
             Ok(got) => {
                 opened = Some(got);
@@ -2594,15 +2600,17 @@ fn name_taken(name: &str) -> bool {
     roster_vec().into_iter().any(|a| a.name.trim().to_lowercase() == key)
 }
 
-/// One line per offered sub bot: the key it would start on, as the card was asked.
-fn sub_key_lines(members: &[crate::protocol::SubOffer]) -> Vec<String> {
+/// One line per offered sub bot: the key it would start on, and the group
+/// folder the card named. Either moving while the card waits stops that bot.
+fn sub_key_lines(members: &[crate::protocol::SubOffer], folder: Option<&str>) -> Vec<String> {
     let fallback = crate::fallback::load().unwrap_or_default();
+    let folder = folder.unwrap_or("");
     members
         .iter()
         .map(|m| {
             let cli = AgentCli::from_key(&m.cli).ok();
             let (model, effort) = crate::fallback::add_defaults(cli, m.model.clone(), m.effort, &fallback);
-            format!("{:?}", crate::fallback::start_key(cli, model.as_deref(), effort, &fallback))
+            format!("{:?}\t{folder}", crate::fallback::start_key(cli, model.as_deref(), effort, &fallback))
         })
         .collect()
 }
@@ -2630,15 +2638,28 @@ fn quote_names(names: &[String]) -> String {
     names.iter().map(|n| format!("'{n}'")).collect::<Vec<_>>().join(", ")
 }
 
+/// Every name in quotes, the particle on the last one: `'조사', '기록'을`.
+fn quoted_with(names: &[String], particle: fn(&str) -> String) -> String {
+    let Some((last, head)) = names.split_last() else {
+        return String::new();
+    };
+    let last = particle(&format!("'{last}'"));
+    if head.is_empty() {
+        last
+    } else {
+        format!("{}, {last}", quote_names(head))
+    }
+}
+
 /// Names only. Why a bot was not made can name an id, so it stays off this line.
 fn user_made_line(made: &[String], failed: &[String], ko: bool) -> String {
     if ko {
         let made_bit = match made {
             [] => None,
             [one] => Some(format!("서브 봇 {} 만들었어요.", crate::ko_particle::object(one))),
-            many => Some(format!("서브 봇 {}를 만들었어요.", quote_names(many))),
+            many => Some(format!("서브 봇 {} 만들었어요.", quoted_with(many, crate::ko_particle::object))),
         };
-        let fail_bit = (!failed.is_empty()).then(|| format!("{}는 만들지 못했어요.", quote_names(failed)));
+        let fail_bit = (!failed.is_empty()).then(|| format!("{} 만들지 못했어요.", quoted_with(failed, crate::ko_particle::topic)));
         match (made_bit, fail_bit) {
             (None, _) => "고른 서브 봇을 만들지 못했어요.".into(),
             (Some(made), None) => made,
@@ -2675,9 +2696,22 @@ fn sub_card(me: &str, req: &Request, ko: bool) -> Option<TeamCard> {
         if ko { "새로 만드는 자기 폴더" } else { "a new folder of its own" }.into()
     });
     let sep = |task: &str| if task.ends_with(['.', '!', '?', '。']) { " " } else { " · " };
+    let fallback = crate::fallback::load().unwrap_or_default();
     let mut options: Vec<String> = members
         .iter()
-        .map(|m| format!("{}: {}{}{}", m.name, m.task, sep(&m.task), offer_ai(&m.cli, m.model.as_deref(), m.effort, ko)))
+        .map(|m| {
+            let cli = AgentCli::from_key(&m.cli).ok();
+            let (model, effort) = crate::fallback::add_defaults(cli, m.model.clone(), m.effort, &fallback);
+            let keyed = crate::fallback::start_key(cli, model.as_deref(), effort, &fallback).is_some();
+            let note = if !keyed {
+                ""
+            } else if ko {
+                " · 설정에 등록한 키로 시작해요"
+            } else {
+                " · starts on a key from Settings"
+            };
+            format!("{}: {}{}{}{note}", m.name, m.task, sep(&m.task), offer_ai(&m.cli, m.model.as_deref(), m.effort, ko))
+        })
         .collect();
     Some(if ko {
         let keep = if kept { "대화는 보관해요" } else { "대화는 보관하지 않아요" };
@@ -2685,7 +2719,7 @@ fn sub_card(me: &str, req: &Request, ko: bool) -> Option<TeamCard> {
         TeamCard {
             title: format!("서브 봇 만들기 · {} 요청했어요.", crate::ko_particle::subject(&who)),
             about: format!(
-                "{} '{g}' 그룹에 서브 봇을 만들어 일을 나눠 맡기려고 해요. 고른 서브 봇만 만들고, 고르지 않은 서브 봇은 만들지 않아요. 이 카드에 답하면 만드는 것도 승인한 거예요. 일이 끝나면 지워요.",
+                "{} '{g}' 그룹에 서브 봇을 만들어 일을 나눠 맡기려고 해요. 고른 서브 봇만 만들고, 고르지 않은 서브 봇은 만들지 않아요. 일이 끝나면 지워요.",
                 crate::ko_particle::subject(&who)
             ),
             question: SUB_QUESTIONS[0].into(),
@@ -2698,7 +2732,7 @@ fn sub_card(me: &str, req: &Request, ko: bool) -> Option<TeamCard> {
         TeamCard {
             title: format!("Make a sub bot · {who} asks"),
             about: format!(
-                "{who} wants to make sub bots in the group '{g}' and hand them part of the work. Only the ones you pick are made; the others are not. Answering this card approves making them too. They are removed once the work is done."
+                "{who} wants to make sub bots in the group '{g}' and hand them part of the work. Only the ones you pick are made; the others are not. They are removed once the work is done."
             ),
             question: SUB_QUESTIONS[1].into(),
             hint: format!("**Folder** {folder}\n**Clean-up** removed after {rest} minutes at rest, {keep}.\nEach sub bot you pick uses its AI's plan."),
@@ -2843,8 +2877,8 @@ fn make_subs(
         return Err(say::sub_lead_moved(ko));
     };
     let stamped: Vec<&str> = stamp.unwrap_or("").split('\n').collect();
-    let now_keys = sub_key_lines(members);
     let folder = folder_of_group(&group);
+    let now_keys = sub_key_lines(members, folder.as_deref());
     let mut taken: Vec<String> = roster_vec()
         .into_iter()
         .map(|a| a.id)
@@ -5828,7 +5862,7 @@ mod tests {
             assert_eq!(failed[0].name, "교정");
             assert!(failed[0].why.contains("3개"), "{}", failed[0].why);
             assert!(note.contains(&made[0].id) && note.contains("교정"));
-            assert_eq!(got.shown.as_deref(), Some("서브 봇 기록을 만들었어요. '교정'는 만들지 못했어요."));
+            assert_eq!(got.shown.as_deref(), Some("서브 봇 기록을 만들었어요. '교정'은 만들지 못했어요."));
             assert!(!got.shown.as_deref().unwrap().contains("3개"));
             assert!(named("교정").is_empty());
 
@@ -5836,5 +5870,121 @@ mod tests {
                 remove_agent(id).unwrap();
             }
         });
+    }
+
+    /// "Make no one" is a mark on the option, not words the window compares.
+    /// An answer that still sends it with a bot makes no one.
+    #[test]
+    fn a_make_none_option_stands_alone() {
+        paths::testing::with_home("mg-subs-alone", || {
+            let lead = test_id("lead");
+            fake_bot(&lead, "");
+            crate::groups::save(&[group("g1", &[&lead], Some(&lead))]).unwrap();
+            let Gate::Ask(req) = gate(&lead, offer_subs(vec![so("조사", "문서를 읽어요", "claude"), so("정리", "결과를 정리해요", "codex")]))
+            else {
+                panic!("not asked")
+            };
+            let (_, mut rx) = ask(&lead, req, None).unwrap();
+            let row = open_card(&lead).unwrap();
+            let opts = row.choice.clone().unwrap().questions[0].options.clone();
+            assert!(opts.last().unwrap().exclusive, "make-none is marked");
+            assert!(opts[..opts.len() - 1].iter().all(|o| !o.exclusive));
+            let none = opts.last().unwrap().id.clone();
+            pick_many(&lead, &row.id, &["A", &none]);
+            let got = team_of(&mut rx);
+            let Some(Event::Error { message }) = got.events.first() else { panic!("{got:?}") };
+            assert!(message.contains("고르지 않아서"), "{message}");
+            assert!(named("조사").is_empty() && named("정리").is_empty());
+
+            let Gate::Ask(team) = gate(&lead, propose(vec![tm("리뷰어", "PR을 봐요", "claude")])) else { panic!("not asked") };
+            let _ = ask(&lead, team, None).unwrap();
+            let row = open_card(&lead).unwrap();
+            let opts = row.choice.unwrap().questions[0].options.clone();
+            assert!(opts.last().unwrap().exclusive, "a team card marks it too");
+            assert!(!opts[0].exclusive);
+            remove_agent(&lead).unwrap();
+        });
+    }
+
+    /// The folder on the card is part of what is checked again. A group
+    /// folder that moves while the card waits is not where the bot is made.
+    #[test]
+    fn a_changed_folder_is_not_where_a_waited_sub_bot_is_made() {
+        paths::testing::with_home("mg-subs-folder", || {
+            let lead = test_id("lead");
+            fake_bot(&lead, "");
+            let dir = Scratch::new();
+            let first = dir.path().join("first");
+            let next = dir.path().join("next");
+            std::fs::create_dir(&first).unwrap();
+            std::fs::create_dir(&next).unwrap();
+            let mut g1 = group("g1", &[&lead], Some(&lead));
+            g1.path = Some(first.display().to_string());
+            crate::groups::save(&[g1]).unwrap();
+            let Gate::Ask(req) = gate(&lead, offer_subs(vec![so("조사", "문서를 읽어요", "claude")])) else { panic!("not asked") };
+            let (_, mut rx) = ask(&lead, req, None).unwrap();
+            let row = open_card(&lead).unwrap();
+            crate::groups::update(|gs| {
+                gs.iter_mut().find(|g| g.id == "g1").unwrap().path = Some(next.display().to_string());
+                Ok(())
+            })
+            .unwrap();
+            pick_many(&lead, &row.id, &["A"]);
+            let got = team_of(&mut rx);
+            let Some(Event::Subs { made, failed, .. }) = got.events.first() else { panic!("{got:?}") };
+            assert!(made.is_empty(), "{made:?}");
+            assert_eq!(failed.len(), 1);
+            assert!(failed[0].why.contains("달라져서"), "{}", failed[0].why);
+            assert!(named("조사").is_empty());
+            remove_agent(&lead).unwrap();
+        });
+    }
+
+    /// A sub bot that starts on a key from Settings says so on its own line.
+    /// One that does not stays quiet about keys.
+    #[test]
+    fn a_keyed_sub_bot_says_so_on_its_own_line() {
+        paths::testing::with_home("mg-subs-key", || {
+            let lead = test_id("lead");
+            fake_bot(&lead, "");
+            crate::groups::save(&[group("g1", &[&lead], Some(&lead))]).unwrap();
+            crate::fallback::save(&[crate::fallback::Candidate {
+                cli: "claude".into(),
+                key: "TESTKEY".into(),
+                ..Default::default()
+            }])
+            .unwrap();
+            let Gate::Ask(req) = gate(
+                &lead,
+                offer_subs(vec![so("조사", "문서를 읽어요", "claude"), so("정리", "결과를 정리해요", "codex")]),
+            ) else {
+                panic!("not asked")
+            };
+            let _ = ask(&lead, req, None).unwrap();
+            let row = open_card(&lead).unwrap();
+            let opts = row.choice.unwrap().questions[0].options.clone();
+            let survey = opts[0].description.as_deref().unwrap_or("");
+            let tidy = opts[1].description.as_deref().unwrap_or("");
+            assert!(survey.contains("설정에 등록한 키로 시작해요"), "{survey}");
+            assert!(!tidy.contains("키로 시작"), "{tidy}");
+            remove_agent(&lead).unwrap();
+        });
+    }
+
+    /// The particle follows the last name. 기록 ends in a consonant, 정리 in a vowel.
+    #[test]
+    fn a_made_line_matches_the_last_name() {
+        assert_eq!(
+            user_made_line(&["조사".into(), "기록".into()], &[], true),
+            "서브 봇 '조사', '기록'을 만들었어요."
+        );
+        assert_eq!(
+            user_made_line(&["조사".into(), "정리".into()], &[], true),
+            "서브 봇 '조사', '정리'를 만들었어요."
+        );
+        assert_eq!(
+            user_made_line(&["기록".into()], &["교정".into(), "조사".into()], true),
+            "서브 봇 기록을 만들었어요. '교정', '조사'는 만들지 못했어요."
+        );
     }
 }
