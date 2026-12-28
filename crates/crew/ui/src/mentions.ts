@@ -1,4 +1,5 @@
 import { UNGROUPED_ID } from "./groups";
+import { plainSkills, SKILL_MARK, skillAt } from "./skillLine";
 import { remoteLabel } from "./remote";
 import type { AgentInfo, Group } from "./types";
 
@@ -482,7 +483,7 @@ export function injectMentionChips(
   agents: readonly AgentInfo[],
   groups: readonly Group[] = [],
 ): string {
-  if (!agents.length && !groups.length) return html;
+  if (!agents.length && !groups.length && !SKILL_MARK.test(html)) return html;
   let out = "";
   let i = 0;
   let prevWs = true;
@@ -524,16 +525,25 @@ export function injectMentionChips(
         skips.push(SKIP_TAGS.has(name) || raw.includes('class="md-math'));
       }
       if (BLOCK_TAGS.has(name)) prevWs = true;
-      out += html.slice(i, gt + 1);
+      // A picked skill in an attribute reads as its `/name`.
+      out += plainSkills(html.slice(i, gt + 1));
       i = gt + 1;
       continue;
     }
     if (inSkip()) {
       const next = html.indexOf("<", i);
       const end = next < 0 ? html.length : next;
-      out += html.slice(i, end);
+      out += plainSkills(html.slice(i, end));
       prevWs = false;
       i = end;
+      continue;
+    }
+    const skill = skillAt(html, i);
+    if (skill) {
+      // The name came through markdown, so it is escaped for text already.
+      out += `<span class="mention-chip" data-skill="${skill.name.replace(/"/g, "&quot;")}"></span>`;
+      i += skill.length;
+      prevWs = false;
       continue;
     }
     const hit = prevWs ? handleAt(html, i, agents, groups, true) : undefined;
@@ -563,5 +573,6 @@ export function injectMentionChips(
     prevWs = opensHandle(html[i]);
     i += 1;
   }
-  return out;
+  // Highlighting can cut a mark in a code block in two; neither half is shown.
+  return out.replace(/\uFDD0/g, "/").replace(/\uFDD1/g, "");
 }

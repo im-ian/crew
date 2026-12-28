@@ -121,6 +121,7 @@ import type {
   RemoteJoin,
   Routine,
   SearchHit,
+  SkillUse,
 } from "./types";
 
 type Ctx = {
@@ -1448,10 +1449,10 @@ export function useCrew() {
   }
 
   /** Keep a line for a sleeping bot; it joins the chat when the bot wakes. */
-  async function holdLine(agent: string, raw: string): Promise<boolean> {
+  async function holdLine(agent: string, raw: string, skills?: SkillUse[]): Promise<boolean> {
     sendSeq.current += 1;
     try {
-      await api.holdMessage(agent, raw, sendRowId(sendSeq.current, Date.now()));
+      await api.holdMessage(agent, raw, sendRowId(sendSeq.current, Date.now()), skills);
       await refreshList();
       return true;
     } catch (err) {
@@ -1472,7 +1473,7 @@ export function useCrew() {
     await refreshList();
   }
 
-  async function onSend(raw: string, steer = false): Promise<boolean> {
+  async function onSend(raw: string, steer = false, skills?: SkillUse[]): Promise<boolean> {
     const { id: sel } = selectedRef.current;
     if (!sel) return false;
     // Its AI is out of its plan and nothing else can take the turn: ask first.
@@ -1481,7 +1482,7 @@ export function useCrew() {
     if (needsRestAsk(asleep)) {
       const choice = await askRest(sel, asleep);
       if (choice === "cancel") return false;
-      if (choice === "later") return holdLine(sel, raw);
+      if (choice === "later") return holdLine(sel, raw, skills);
     }
     sendSeq.current += 1;
     const now = Date.now();
@@ -1489,6 +1490,7 @@ export function useCrew() {
       id: sendRowId(sendSeq.current, now),
       agent: sel,
       text: raw,
+      skills,
       at: now,
       wait: sendWaits(agentsRef.current.find((a) => a.id === sel)?.status, steer),
     };
@@ -1498,7 +1500,7 @@ export function useCrew() {
     }
     let accepted = false;
     try {
-      await api.sendMessage(sel, raw, steer, held.id);
+      await api.sendMessage(sel, raw, steer, held.id, skills);
       accepted = true;
     } catch (err) {
       // A failed start can still leave the line queued. That is the waiting
@@ -1582,11 +1584,11 @@ export function useCrew() {
     }
   }
 
-  async function editQueued(messageId: string, raw: string): Promise<EditResult> {
+  async function editQueued(messageId: string, raw: string, skills?: SkillUse[]): Promise<EditResult> {
     const { id } = selectedRef.current;
     if (!id) return "failed";
     try {
-      await api.editQueued(id, messageId, raw);
+      await api.editQueued(id, messageId, raw, skills);
     } catch (err) {
       showError(err);
       // Only one that went out leaves the edit to send anew. One still waiting

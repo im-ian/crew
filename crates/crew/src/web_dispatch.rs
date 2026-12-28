@@ -28,13 +28,15 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let text: String = arg(&args, "text")?;
             let steer: bool = arg(&args, "steer")?;
             let id: Option<String> = arg(&args, "id")?;
-            ok(crate::desktop::send_message(agent, text, steer, id)?)
+            let skills = arg(&args, "skills")?;
+            ok(crate::desktop::send_message(agent, text, steer, id, skills)?)
         }
         "hold_message" => {
             let agent: String = arg(&args, "agent")?;
             let text: String = arg(&args, "text")?;
             let id: Option<String> = arg(&args, "id")?;
-            ok(crate::desktop::hold_message(agent, text, id)?)
+            let skills = arg(&args, "skills")?;
+            ok(crate::desktop::hold_message(agent, text, id, skills)?)
         }
         "cancel_held" => {
             let agent: String = arg(&args, "agent")?;
@@ -54,7 +56,8 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let agent: String = arg(&args, "agent")?;
             let message_id: String = arg(&args, "messageId")?;
             let text: String = arg(&args, "text")?;
-            ok(crate::desktop::edit_queued(agent, message_id, text)?)
+            let skills = arg(&args, "skills")?;
+            ok(crate::desktop::edit_queued(agent, message_id, text, skills)?)
         }
         "send_queued" => {
             let agent: String = arg(&args, "agent")?;

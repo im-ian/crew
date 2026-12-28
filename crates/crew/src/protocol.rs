@@ -197,6 +197,8 @@ pub enum Request {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        skills: Vec<SkillUse>,
     },
     /// Notes for a bot to read: answered with a secret's value masked.
     Notes {
@@ -247,6 +249,9 @@ pub enum Request {
         /// row keeps it, so the bubble stays put when that row comes in.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
+        /// The skills picked into `text` from the `/` menu.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        skills: Vec<SkillUse>,
     },
     Tell {
         from: String,
@@ -582,6 +587,8 @@ pub enum Request {
         agent: String,
         message_id: String,
         text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        skills: Vec<SkillUse>,
     },
     /// Send one waiting message without another line in front of it. A turn
     /// already running is left alone; this one is next.
@@ -1442,6 +1449,8 @@ pub struct HeldSend {
     pub text: String,
     /// When it was held, in ms since the epoch.
     pub at: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<SkillUse>,
 }
 
 /// One task a bot left running after it answered.
@@ -2092,6 +2101,19 @@ pub struct BotClosed {
     pub reason: String,
 }
 
+/// A skill the user picked from the `/` menu. The line keeps its `/name`; the
+/// bot hears the skill's text in that place.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillUse {
+    pub name: String,
+    /// Where its `/name` starts in the line, in characters.
+    pub at: usize,
+    /// The text as it was when the line was sent. The daemon reads it from the
+    /// skill: what a window sends here is not used.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub body: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub id: String,
@@ -2132,6 +2154,22 @@ pub struct ChatMessage {
     /// subagents from these rows, so the record stays after the work ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub: Option<Box<SubAgent>>,
+    /// The skills picked into this line, where each stands in `text`. A boxed
+    /// slice, as few rows carry any.
+    #[serde(default, skip_serializing_if = "no_skills")]
+    pub skills: Box<[SkillUse]>,
+}
+
+fn no_skills(skills: &[SkillUse]) -> bool {
+    skills.is_empty()
+}
+
+impl ChatMessage {
+    /// What the bot heard of this line: `text` with each picked skill's words
+    /// in its place.
+    pub fn heard(&self) -> std::borrow::Cow<'_, str> {
+        crate::skills::heard(&self.text, &self.skills)
+    }
 }
 
 /// How a subagent the bot started stands.
@@ -2707,7 +2745,7 @@ mod tests {
 
     /// A loaded chat holds every row, and few rows carry a card. The cards
     /// sit behind a pointer, so a row without one pays 8 bytes for each, not
-    /// the card's size: 136 bytes a row here, where inline they made 1016.
+    /// the card's size: 152 bytes a row here, where inline they made 1016.
     #[test]
     fn a_chat_message_stays_small() {
         use std::mem::size_of;
@@ -2827,6 +2865,7 @@ mod tests {
             mention: false,
             answer: false,
             sub: None,
+            skills: Default::default(),
         };
         let rows = vec![
             row("r1", Role::User, "안녕"),
@@ -3297,6 +3336,7 @@ mod tests {
             mention: false,
             answer: false,
             sub: None,
+            skills: Default::default(),
         };
         let line = serde_json::to_string(&msg).unwrap();
         assert!(line.contains("\"role\":\"user\""));

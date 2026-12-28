@@ -20,7 +20,7 @@ import {
   type MediaKind,
 } from "../markdown";
 import { api } from "../api";
-import type { AgentInfo } from "../types";
+import type { AgentInfo, SkillUse } from "../types";
 import { useT } from "../LocaleContext";
 import { fileAttrs } from "../fileMenu";
 import { useLabelGroups } from "../BotLabelContext";
@@ -46,6 +46,7 @@ import { LockMark } from "./LockMark";
 import { MissingNote } from "./MissingNote";
 import { retryCopy, useShownMedia } from "../hiddenMedia";
 import { GroupChip, MentionChip } from "./MentionChip";
+import { SkillBody, SkillChip } from "./SkillChip";
 import { goneAgent, goneDisplayName, useGoneNames, withGoneNames } from "../goneNames";
 
 const TAGS = new Set([
@@ -99,6 +100,8 @@ type Props = {
    * balloon; a hint or a quote leaves it unset and opens only its own pictures.
    */
   albumKey?: string;
+  /** The skills picked into a sent line, for the chips its marks draw. */
+  skills?: readonly SkillUse[];
 };
 
 export function MdBody({
@@ -110,7 +113,11 @@ export function MdBody({
   defs,
   lead,
   albumKey,
+  skills,
 }: Props) {
+  // The picked skill whose text is being read.
+  const [openSkill, setOpenSkill] = useState<string | null>(null);
+  const skillBody = skills?.find((s) => s.name === openSkill)?.body;
   const t = useT();
   const onMentionRef = useRef(onMention);
   onMentionRef.current = onMention;
@@ -146,7 +153,7 @@ export function MdBody({
     const handleAgent = clickable
       ? (id: string) => onMentionRef.current?.(id)
       : undefined;
-    return htmlToReact(html, chipAgents, gone, handleAgent, baseDir, openPreview, zoomLabel);
+    return htmlToReact(html, chipAgents, gone, handleAgent, baseDir, openPreview, zoomLabel, setOpenSkill);
   }, [text, defs, chipAgents, named, gone, groups, clickable, baseDir, zoomLabel, openPreview]);
   return (
     <div className={className}>
@@ -154,6 +161,9 @@ export function MdBody({
       {nodes}
       {preview ? (
         <MediaPreview shots={preview.shots} start={preview.index} onClose={closeShot} />
+      ) : null}
+      {openSkill && skillBody ? (
+        <SkillBody name={openSkill} body={skillBody} onClose={() => setOpenSkill(null)} />
       ) : null}
     </div>
   );
@@ -202,6 +212,9 @@ function EmptyBlock({ isOut }: { isOut: boolean }) {
   );
 }
 
+/** What the walk carries along: the next picture's place, and what a skill chip opens. */
+type Cursor = { n: number; onSkill?: (name: string) => void };
+
 function htmlToReact(
   html: string,
   agents: AgentInfo[],
@@ -210,11 +223,13 @@ function htmlToReact(
   baseDir: string | undefined,
   onOpen: (shots: Shot[], index: number, bodyIndex: number) => void,
   zoomLabel: string,
+  onSkill: (name: string) => void,
 ): ReactNode[] {
   const tmpl = document.createElement("template");
   tmpl.innerHTML = html;
   return nodesToReact(tmpl.content.childNodes, agents, gone, "m", onMention, baseDir, onOpen, zoomLabel, {
     n: 0,
+    onSkill,
   });
 }
 
@@ -227,7 +242,7 @@ function nodesToReact(
   baseDir: string | undefined,
   onOpen: (shots: Shot[], index: number, bodyIndex: number) => void,
   zoomLabel: string,
-  cursor: { n: number },
+  cursor: Cursor,
 ): ReactNode[] {
   const out: ReactNode[] = [];
   Array.from(nodes).forEach((node, i) => {
@@ -256,7 +271,7 @@ function nodeToReact(
   baseDir: string | undefined,
   onOpen: (shots: Shot[], index: number, bodyIndex: number) => void,
   zoomLabel: string,
-  cursor: { n: number },
+  cursor: Cursor,
 ): ReactNode {
   if (node.nodeType === Node.TEXT_NODE) {
     // markdown-it puts a newline between block tags; it is layout, not text.
@@ -287,6 +302,8 @@ function nodeToReact(
     );
   }
   if (el.classList.contains("mention-chip")) {
+    const skill = el.getAttribute("data-skill");
+    if (skill) return <SkillChip key={key} name={skill} onClick={() => cursor.onSkill?.(skill)} />;
     // Old transcripts can still carry a room chip. Show the name; do not open a room.
     const channelId = el.getAttribute("data-channel") || "";
     if (channelId) return <span key={key}>#{channelId}</span>;

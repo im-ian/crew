@@ -1,9 +1,11 @@
+use std::borrow::Cow;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use crate::groups::SidebarGroup;
 use crate::paths;
+use crate::protocol::SkillUse;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Skill {
@@ -152,6 +154,104 @@ pub fn list_for(bot: &str) -> Vec<Skill> {
         all.retain(|s| s.only.as_ref().is_none_or(|only| only.allows(bot, &groups)));
     }
     all
+}
+
+/// What the bot hears of a line: each picked skill's text where its `/name`
+/// stands. A secret masked out of the line since can move a `/name`, so one not
+/// where it was is the next one after the pick before it.
+pub fn heard<'a>(text: &'a str, picks: &[SkillUse]) -> Cow<'a, str> {
+    if picks.is_empty() {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::new();
+    let mut end = 0;
+    for pick in picks {
+        let token = format!("/{}", pick.name);
+        let start = text.char_indices().nth(pick.at).map(|(at, _)| at);
+        let start = start
+            .filter(|&at| at >= end && text[at..].starts_with(&token))
+            .or_else(|| text[end..].find(&token).map(|at| end + at));
+        let Some(start) = start else {
+            continue;
+        };
+        out.push_str(&text[end..start]);
+        out.push_str(&pick.body);
+        end = start + token.len();
+    }
+    out.push_str(&text[end..]);
+    Cow::Owned(out)
+}
+
+/// The picks of a line the user sends to `bot`, in the order they stand, each
+/// with the text it stands for: the one in `kept` (the line as it was, for an
+/// edit), or the skill's own, with its `@name`s written as ids. A pick's own
+/// `body` only says which of the two it means; it is never what is sent. Refused when
+/// `bot` cannot use one, or its text holds a secret's value.
+pub fn picked(
+    bot: &str,
+    text: &str,
+    picks: &[SkillUse],
+    kept: &[SkillUse],
+    roster: &[crate::config::AgentConfig],
+) -> Result<Vec<SkillUse>, String> {
+    if picks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ko = paths::locale() == "ko";
+    let mut picks: Vec<&SkillUse> = picks.iter().collect();
+    picks.sort_by_key(|pick| pick.at);
+    let usable = list_for(bot);
+    let groups = crate::groups::load().unwrap_or_default();
+    let mut out = Vec::with_capacity(picks.len());
+    let mut end = 0;
+    for pick in picks {
+        let name = &pick.name;
+        let token = format!("/{name}");
+        let start = text.char_indices().nth(pick.at).map(|(at, _)| at);
+        let Some(start) = start.filter(|&at| at >= end && text[at..].starts_with(&token)) else {
+            return Err(if ko {
+                format!("/{name} 스킬이 글의 어디인지 알 수 없어서 보내지 않았어요.")
+            } else {
+                format!("Could not tell where /{name} stands in the message, so it was not sent.")
+            });
+        };
+        end = start + token.len();
+        // A chip that came back with the line still carries the line's text; one
+        // picked again carries the skill's, and is read anew.
+        let held = kept.iter().find(|kept| {
+            kept.name == *name && (pick.body.is_empty() || pick.body == kept.body)
+        });
+        let body = match held {
+            Some(kept) => kept.body.clone(),
+            None => {
+                let Some(skill) = usable.iter().find(|skill| skill.name == *name) else {
+                    return Err(if ko {
+                        format!("/{name} 스킬이 없거나 이 봇이 쓸 수 없어서 보내지 않았어요.")
+                    } else {
+                        format!("There is no skill /{name} this bot can use, so the message was not sent.")
+                    });
+                };
+                let body = crate::config::handles_to_ids(skill.body.trim(), roster, &groups);
+                if body.is_empty() {
+                    return Err(if ko {
+                        format!("/{name} 스킬에 본문이 없어서 보내지 않았어요.")
+                    } else {
+                        format!("The skill /{name} has no text, so the message was not sent.")
+                    });
+                }
+                if let Some(secret) = crate::secrets::found_in(&body) {
+                    return Err(if ko {
+                        format!("/{name} 스킬에 시크릿 {secret}의 값이 있어서 보내지 않았어요. 봇은 시크릿을 이름으로 써요.")
+                    } else {
+                        format!("The skill /{name} holds the value of secret {secret}, so the message was not sent. Bots use secrets by name.")
+                    });
+                }
+                body
+            }
+        };
+        out.push(SkillUse { name: name.clone(), at: pick.at, body });
+    }
+    Ok(out)
 }
 
 /// Match `/name` or a prefix against the stems of the skills `bot` can use.
@@ -350,6 +450,14 @@ pub fn sanitize_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A masked secret before a pick moves it: the next `/name` is the one.
+    #[test]
+    fn a_pick_that_moved_is_the_next_one_in_order() {
+        let pick = |name: &str, at| SkillUse { name: name.into(), at, body: name.to_uppercase() };
+        assert_eq!(heard("*** /a 그리고 /b", &[pick("a", 9), pick("b", 17)]), "*** A 그리고 B");
+        assert_eq!(heard("지운 줄", &[pick("a", 0)]), "지운 줄");
+    }
 
     #[test]
     fn names_become_safe_file_stems() {

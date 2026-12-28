@@ -19,6 +19,7 @@ import {
   typedHandle,
   type MentionQuery,
 } from "./mentionEditor";
+import { plainSkills } from "../skillLine";
 
 /** Room the menu wants under a box before it opens above it instead. */
 const MENU_ROOM = 260;
@@ -136,7 +137,8 @@ export function MentionField({
   function send() {
     const el = ref.current;
     if (!el) return;
-    const text = serializeEditor(el);
+    // No skill is picked here; a chip dragged in is its `/name`.
+    const text = plainSkills(serializeEditor(el));
     shown.current = text;
     onChange(text);
   }

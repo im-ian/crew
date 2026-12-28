@@ -8,6 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::paths;
 use crate::protocol::{
+    SkillUse,
     ApprovalState, ChatMessage, ChoiceCard, ChoiceState, Event, MessageKind, Role,
 };
 use crate::rows::{is_crew_marker_line, strip_crew_markers};
@@ -1864,7 +1865,12 @@ fn recap_said<'m>(msg: &'m ChatMessage, masks: &crate::secrets::Masks) -> Option
     if msg.queued || is_work(msg) {
         return None;
     }
-    let shown = crate::rows::display_text(msg);
+    let shown = if msg.skills.is_empty() {
+        crate::rows::display_text(msg)
+    } else {
+        // A new session reads the skill's words, as the one before did.
+        crate::rows::display_text(&ChatMessage { text: msg.heard().into_owned(), ..msg.clone() })
+    };
     let masked = match masks.redact(&shown) {
         std::borrow::Cow::Owned(text) => Some(text),
         std::borrow::Cow::Borrowed(_) => None,
@@ -1973,6 +1979,18 @@ pub fn push_user_as(agent: &str, from: &str, text: &str, id: Option<&str>) -> Ch
     let mut msg = new_row(Role::User, from, text, None, None);
     msg.id = id.to_string();
     commit_row_as(agent, msg, true, true)
+}
+
+/// `push_user_as` for a line with skills picked into it: the row shows each
+/// `/name` and keeps the text sent for it.
+pub fn push_user_picked(agent: &str, text: &str, id: Option<&str>, skills: Vec<SkillUse>) -> ChatMessage {
+    let mut msg = new_row(Role::User, "user", text, None, None);
+    let given = id.filter(|id| client_row_id(id));
+    if let Some(id) = given {
+        msg.id = id.to_string();
+    }
+    msg.skills = skills.into();
+    commit_row_as(agent, msg, true, given.is_some())
 }
 
 /// The window's ids start `u-`, which `new_id` never does, so one of these
@@ -2099,15 +2117,28 @@ pub fn is_user_line(agent: &str, id: &str) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(test)]
 pub fn text_of(agent: &str, id: &str) -> Option<String> {
     find_last(agent, |m| (m.id == id).then(|| m.text.clone()))
 }
 
 /// `id`'s new text, persisted and pushed to the window.
 pub fn set_text(agent: &str, id: &str, text: &str) {
+    rewrite(agent, id, |m| m.text = text.to_string());
+}
+
+/// `set_text` for a line the user rewrote, with the skills it now holds.
+pub fn set_line(agent: &str, id: &str, text: &str, skills: Vec<SkillUse>) {
+    rewrite(agent, id, |m| {
+        m.text = text.to_string();
+        m.skills = skills.into();
+    });
+}
+
+fn rewrite(agent: &str, id: &str, change: impl FnOnce(&mut ChatMessage)) {
     let msg = store::with_existing(agent, |chat| {
         let m = chat.messages.rfind_mut(|m| m.id == id)?;
-        m.text = text.to_string();
+        change(m);
         let msg = m.clone();
         persist(agent, chat);
         Some(msg)
@@ -2144,6 +2175,7 @@ pub fn push_tool(agent: &str, call_id: Option<&str>, name: &str, detail: &str) -
                 mention: false,
                 answer: false,
                 sub: None,
+                skills: Default::default(),
             };
         }
         // Unrecognised payload: still show a tool row so the turn isn't silent.
@@ -2416,6 +2448,7 @@ fn push_in_turn(
         mention: false,
         answer: false,
         sub: None,
+        skills: Default::default(),
     };
     let kept = store::with_loaded(agent, |chat| {
         let call_id = call_id.filter(|id| !id.is_empty());
@@ -2622,6 +2655,7 @@ fn pin_ask_tool(agent: &str, call_id: Option<&str>) {
             mention: false,
             answer: false,
             sub: None,
+            skills: Default::default(),
         };
         chat.messages.push(m.clone());
         chat.pending_idx = Some(chat.messages.len() - 1);
@@ -2719,6 +2753,7 @@ pub fn attach_choice(agent: &str, call_id: Option<&str>, mut card: ChoiceCard) -
                 mention: false,
                 answer: false,
                 sub: None,
+                skills: Default::default(),
             };
             chat.messages.push(m.clone());
             if let Some(id) = call_id {
@@ -2792,6 +2827,7 @@ pub fn attach_secret(agent: &str, mut card: crate::protocol::SecretCard) -> Chat
                 mention: false,
                 answer: false,
                 sub: None,
+                skills: Default::default(),
             };
             chat.messages.push(m.clone());
             m
@@ -3172,6 +3208,7 @@ fn new_row(
         mention: false,
         answer: false,
         sub: None,
+        skills: Default::default(),
     }
 }
 
@@ -3471,6 +3508,7 @@ pub fn set_pending_assistant(agent: &str, text: &str) {
                 mention: false,
                 answer: false,
                 sub: None,
+                skills: Default::default(),
             };
             chat.messages.push(m);
             chat.pending_idx = Some(chat.messages.len() - 1);
@@ -3549,6 +3587,7 @@ pub fn on_pty_bytes(agent: &str, bytes: &[u8]) {
                 mention: false,
                 answer: false,
                 sub: None,
+                skills: Default::default(),
             };
             chat.messages.push(m);
             chat.pending_idx = Some(chat.messages.len() - 1);
@@ -5240,21 +5279,19 @@ fn normalize_text(s: &str) -> String {
     s.replace("\r\n", "\n").replace('\r', "\n")
 }
 
-fn last_inbound_text(chat: &AgentChat) -> Option<&str> {
+fn last_inbound_text(chat: &AgentChat) -> Option<std::borrow::Cow<'_, str>> {
     chat.messages.iter().enumerate().rev().find_map(|(i, m)| {
         if chat.pending_idx == Some(i) || m.role == Role::Assistant {
             None
         } else {
-            Some(m.text.as_str())
+            Some(m.heard())
         }
     })
 }
 
 fn is_inbound_echo(chat: &AgentChat, text: &str) -> bool {
-    let Some(src) = last_inbound_text(chat)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
+    let inbound = last_inbound_text(chat);
+    let Some(src) = inbound.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
         return false;
     };
     let mut any = false;
@@ -9964,6 +10001,7 @@ mod tests {
             mention: false,
             answer: false,
             sub: None,
+            skills: Default::default(),
         };
         let msgs = vec![
             row(
@@ -11038,6 +11076,7 @@ Severity must be one of: bug.";
             mention: false,
             answer: false,
             sub: None,
+            skills: Default::default(),
         };
         let line = serde_json::to_string(&msg).unwrap();
         assert!(!line.contains("queued"), "{line}");

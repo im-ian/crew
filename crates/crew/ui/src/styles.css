@@ -8474,6 +8474,49 @@ button.mention-chip:active {
   background: color-mix(in srgb, var(--ink) 12%, transparent);
   color: var(--muted);
 }
+/* A picked skill: a bot's chip with the skill icon where the face goes. It
+   cuts nothing off, so the touch target below can stick out of it. */
+.skill-chip {
+  overflow: visible;
+}
+.composer-input .skill-chip {
+  cursor: pointer;
+}
+.skill-face {
+  place-items: center;
+  flex: none;
+  border-radius: 30%;
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
+  color: var(--muted);
+}
+/* 44px to a finger on a 24px chip. */
+@media (pointer: coarse) {
+  .skill-chip::after {
+    content: "";
+    position: absolute;
+    inset: -10px -4px;
+  }
+}
+.skill-body-dialog .actions > .primary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+}
+/* A skill's text, to read. */
+.skill-body {
+  margin: var(--space-12) 0 0;
+  max-height: min(50vh, 420px);
+  overflow: auto;
+  padding: var(--space-10) var(--space-12);
+  border-radius: var(--radius-md);
+  background: var(--code-bg);
+  font-family: var(--mono);
+  font-size: var(--text-md);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
 .mention-chip-name {
   min-width: 0;
   font-size: 13.5px;

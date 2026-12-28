@@ -718,11 +718,18 @@ export type MessagesPage = {
   cut?: number;
 };
 
+/**
+ * A skill picked into a line: where its `/name` is, in characters. The bot
+ * heard `body` in that place, as the skill was when the line was sent.
+ */
+export type SkillUse = { name: string; at: number; body?: string };
+
 export type ChatMessage = {
   id: string;
   role: Role;
   from: string;
   text: string;
+  skills?: SkillUse[];
   ts: number;
   queued?: boolean;
   /** Window-only. The daemon has not accepted this send yet; it is drawn as sending. */

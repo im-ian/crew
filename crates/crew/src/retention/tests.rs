@@ -23,6 +23,7 @@ fn row(id: &str, ts: u64) -> ChatMessage {
         mention: false,
         answer: false,
         sub: None,
+        skills: Default::default(),
     }
 }
 

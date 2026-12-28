@@ -2240,6 +2240,78 @@ fn is_mention_punct(c: char) -> bool {
     )
 }
 
+/// `text` with each `@name` and `#group` outside code written as the id, the
+/// way the composer writes what is typed into it (`mentionIds` in the UI).
+pub(crate) fn handles_to_ids(text: &str, roster: &[AgentConfig], groups: &[crate::groups::SidebarGroup]) -> String {
+    let find = |sigil: char, token: &str| -> Option<String> {
+        let lower = token.to_lowercase();
+        if token.is_empty() {
+            return None;
+        }
+        if sigil == '#' {
+            let named = || groups.iter().filter(|g| g.id != crate::groups::UNGROUPED_ID);
+            return named()
+                .find(|g| g.id.to_lowercase() == lower)
+                .or_else(|| named().find(|g| g.name.to_lowercase() == lower))
+                .map(|g| g.id.clone());
+        }
+        roster
+            .iter()
+            .find(|a| a.id.to_lowercase() == lower)
+            .or_else(|| {
+                roster.iter().find(|a| {
+                    a.display_name().to_lowercase() == lower
+                        // A teammate's bot typed as `alias/name`, the way the rail shows it.
+                        || crate::remote::split_id(&a.id)
+                            .is_some_and(|(alias, _)| format!("{alias}/{}", a.display_name()).to_lowercase() == lower)
+                })
+            })
+            .map(|a| a.id.clone())
+    };
+    let chars: Vec<char> = text.chars().collect();
+    // The same length, with code blanked: a handle there names no one.
+    let scan: Vec<char> = without_code(text).chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut opens = true;
+    let mut i = 0;
+    while i < chars.len() {
+        let sigil = scan[i];
+        let end = scan[i + 1..].iter().position(|c| c.is_whitespace()).map_or(scan.len(), |n| i + 1 + n);
+        if !(opens && (sigil == '@' || sigil == '#') && end > i + 1) {
+            out.push(chars[i]);
+            opens = opens_handle(sigil);
+            i += 1;
+            continue;
+        }
+        let raw: String = scan[i + 1..end].iter().collect();
+        let whole = raw.trim_end_matches(is_mention_punct);
+        let mut token = whole;
+        let mut id = find(sigil, whole);
+        // A name closed by a bracket and then a particle: `(@춘식이)끼리`.
+        if id.is_none() {
+            if let Some(cut) = raw.find(is_mention_punct).filter(|&at| at > 0) {
+                let rest = &raw[cut..];
+                let after = rest.trim_start_matches(is_mention_punct);
+                if rest.starts_with('(') || !after.starts_with(|c: char| c.is_ascii()) {
+                    token = &raw[..cut];
+                    id = find(sigil, token);
+                }
+            }
+        }
+        match id {
+            Some(id) => {
+                out.push(sigil);
+                out.push_str(&id);
+                out.push_str(&raw[token.len()..]);
+            }
+            None => out.extend(&chars[i..end]),
+        }
+        opens = false;
+        i = end;
+    }
+    out
+}
+
 pub(crate) fn resolve_mention(
     token: &str,
     self_id: &str,
@@ -3064,6 +3136,24 @@ mod tests {
             .find(|w| w[0] == "-c" && w[1].starts_with(&prefix))
             .map(|w| &w[1][prefix.len()..])
             .unwrap_or("")
+    }
+
+    #[test]
+    fn handles_in_a_skill_are_written_as_ids() {
+        let bot = |id: &str, name: &str| AgentConfig::new(id.into(), name.into(), vec!["claude".into()], None);
+        let roster = [bot("bot-1", "설계자"), bot("bot-2", "Reviewer"), bot("office/bot-3", "Moon")];
+        let groups = [serde_json::from_value::<crate::groups::SidebarGroup>(serde_json::json!({"id": "g-1", "name": "Crew"})).unwrap()];
+        for (from, to) in [
+            ("@설계자 에게", "@bot-1 에게"),
+            ("(@reviewer)끼리, @BOT-2!", "(@bot-2)끼리, @bot-2!"),
+            ("#crew 일이야", "#g-1 일이야"),
+            ("@office/Moon 에게", "@office/bot-3 에게"),
+            // Code, a mail address and a name no one has are left as written.
+            ("`@설계자` mail@Reviewer @nobody #233", "`@설계자` mail@Reviewer @nobody #233"),
+            ("```\n@설계자\n``` @설계자", "```\n@설계자\n``` @bot-1"),
+        ] {
+            assert_eq!(handles_to_ids(from, &roster, &groups), to, "{from}");
+        }
     }
 
     #[test]

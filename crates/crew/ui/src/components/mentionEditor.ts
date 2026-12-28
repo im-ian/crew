@@ -6,6 +6,7 @@ import { flushSync } from "react-dom";
 import { botSearchText, groupOfBot } from "../botLabel";
 import { groupLead, itemKey } from "../groups";
 import { linkMarkdown, setEditorText } from "../inputLinks";
+import { skillMark } from "../skillLine";
 import {
   HANDLE_START,
   mentionMatches,
@@ -184,8 +185,11 @@ export function renderChip(node: ReactNode): HTMLElement {
   return box.firstElementChild as HTMLElement;
 }
 
+/** What the box holds as one thing: a chip or a link. */
+const UNITS = "[data-mention], [data-group], [data-link], [data-skill]";
+
 export function isEditorEmpty(el: HTMLElement): boolean {
-  if (el.querySelector("[data-mention], [data-group], [data-link]")) return false;
+  if (el.querySelector(UNITS)) return false;
   return !el.innerText.replace(/\u00a0/g, " ").trim();
 }
 
@@ -197,7 +201,7 @@ export function isEditorEmpty(el: HTMLElement): boolean {
  * True when something was removed; a focused field keeps its caret.
  */
 export function clearLeftovers(el: HTMLElement): boolean {
-  if (!el.firstChild || el.querySelector("[data-mention], [data-group], [data-link], img")) return false;
+  if (!el.firstChild || el.querySelector(`${UNITS}, img`)) return false;
   if ((el.textContent ?? "").replace(/[\u200b\ufeff]/g, "") !== "") return false;
   el.replaceChildren();
   if (el.ownerDocument.activeElement === el) {
@@ -247,6 +251,11 @@ export function serializeEditor(root: HTMLElement): string {
     }
     if (el.dataset.group) {
       s += "#" + el.dataset.group;
+      return;
+    }
+    // Marked, not spelled out: the send says which `/name`s were picked.
+    if (el.dataset.skill) {
+      s += skillMark(el.dataset.skill);
       return;
     }
     if (el.dataset.link) {

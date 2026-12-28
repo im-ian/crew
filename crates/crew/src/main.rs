@@ -1081,6 +1081,7 @@ fn run() -> anyhow::Result<()> {
             client::ensure_daemon()?;
             let text = message.join(" ");
             client::print_event(client::rpc(Request::Send {
+                skills: Vec::new(),
                 agent,
                 text,
                 steer: false,

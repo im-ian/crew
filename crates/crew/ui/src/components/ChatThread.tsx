@@ -23,6 +23,7 @@ import { useBotLabel, useLabelGroups } from "../BotLabelContext";
 import type { MessageKey, TFn } from "../i18n";
 import type { ReplyTarget } from "../reply";
 import { replyBody, splitReplies } from "../reply";
+import { markSkills, plainSkills } from "../skillLine";
 import type {
   AgentInfo,
   ChatMessage,
@@ -30,6 +31,7 @@ import type {
   SpawnPick,
   ChoiceQuestion,
   Kind,
+  SkillUse,
 } from "../types";
 import { resolveFace } from "../avatar";
 import { botTint } from "../botTint";
@@ -276,7 +278,7 @@ type Props = {
   /** Take back the user's own message while it waits for the bot. */
   onCancelQueued?: (messageId: string) => void;
   /** Change it in the composer; it keeps its place in line. */
-  onEditQueued?: (messageId: string, text: string, replies: ReplyTarget[]) => void;
+  onEditQueued?: (messageId: string, text: string, replies: ReplyTarget[], skills?: SkillUse[]) => void;
   /** Send this waiting line without typing another one in front of it. */
   onSendQueued?: (messageId: string) => void;
   /** Waiting line the empty composer is pointing at. */
@@ -1006,7 +1008,7 @@ function ChatThreadView({
             }
             onEdit={
               revise.edit && onEditQueued && !m.answer
-                ? (text, replies) => onEditQueued(m.id, text, replies)
+                ? (text, replies) => onEditQueued(m.id, text, replies, m.skills)
                 : undefined
             }
             onSend={
@@ -4880,7 +4882,8 @@ function Bubble({
   const queued = appearance === "waiting";
   // Drawn at once, before the daemon has it. Its row has no id to reply to yet.
   const sending = appearance === "sending";
-  const { replies, body } = splitReplies(text);
+  // Picked skills are drawn as chips; copied and quoted, each is its `/name`.
+  const { replies, body } = splitReplies(markSkills(text, m.skills));
   const parts = splitBubbles(body);
   const media = parts.filter((part) => isMediaBlock(part));
   const prose = parts.filter((part) => !isMediaBlock(part)).join("\n\n");
@@ -4930,6 +4933,7 @@ function Bubble({
               onMention={onSelectAgent}
               baseDir={workDir(currentAgent)}
               albumKey={proseKey(m.id)}
+              skills={m.skills}
               lead={
                 quoteInside ? (
                   <ReplyQuotes replies={replies} agents={agents} whoOf={quoteWho} onJump={onJump} />
@@ -4937,11 +4941,11 @@ function Bubble({
               }
             />
             <MsgActions
-              copy={prose.trim()}
+              copy={plainSkills(prose).trim()}
               ts={m.ts}
               onReply={
                 onReply && !sending
-                  ? () => onReply(makeReply({ ...m, text: prose }, agents, t))
+                  ? () => onReply(makeReply({ ...m, text: plainSkills(prose) }, agents, t))
                   : undefined
               }
             />

@@ -22,7 +22,7 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use crate::config::{AgentConfig, AvatarShape};
 use crate::paths::{self, Canonical};
-use crate::protocol::{AgentInfo, AgentStatus, AskQuestion, Event, Request};
+use crate::protocol::{SkillUse, AgentInfo, AgentStatus, AskQuestion, Event, Request};
 use crate::targeting::TurnOrigin;
 
 pub const PROTOCOL: u32 = 1;
@@ -1162,15 +1162,17 @@ pub fn tell(
 
 /// The user wrote in a remote bot's chat.
 /// `row_id`: the id the window already drew the line under.
-pub fn send_from_user(to: &str, text: &str, row_id: Option<&str>) -> anyhow::Result<()> {
+pub fn send_from_user(to: &str, text: &str, row_id: Option<&str>, skills: Vec<SkillUse>) -> anyhow::Result<()> {
     let Some((alias, account)) = resolve(to) else {
         bail!("unknown agent {to}");
     };
     let rid = remote_id(&alias, &account);
     ensure_transcript(&rid);
-    let row = crate::transcript::push_user_as(&rid, "user", text, row_id);
+    // The other PC is sent the words themselves, so an older Crew reads them too.
+    let said = crate::skills::heard(text, &skills).into_owned();
+    let row = crate::transcript::push_user_picked(&rid, text, row_id, skills);
     // Not sent, so not a line in the chat: the window puts the draft back.
-    if let Err(err) = tell(None, &rid, text) {
+    if let Err(err) = tell(None, &rid, &said) {
         crate::transcript::remove_row(&rid, &row.id);
         return Err(err);
     }
