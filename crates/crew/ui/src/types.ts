@@ -376,6 +376,8 @@ export type ChoiceOption = {
   image?: ChoiceImage | null;
   /** The asker recommends it: shown as a pill beside the label. */
   recommended?: boolean;
+  /** Stands alone: select all leaves it out, and it is not picked with the others. */
+  exclusive?: boolean;
   /** What the option comes to, row by row (`--field "기준=값"`), to compare options side by side. */
   fields?: OptionField[];
 };

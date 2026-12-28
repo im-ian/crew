@@ -202,17 +202,37 @@ export function offersSelectAll(q: ChoiceQuestion): boolean {
   return !!q.multi && (q.options || []).length > 2;
 }
 
-/** Whether every option of the question is picked. */
+/** Options select-all covers. One marked exclusive stands alone, so it is
+ * left out. When every option stands alone, they are all covered. */
+function selectable(options: ChoiceOption[]): ChoiceOption[] {
+  const rest = options.filter((o) => !o.exclusive);
+  return rest.length ? rest : options;
+}
+
+/** Whether every option select-all covers is picked. */
 export function allPicked(options: ChoiceOption[], row: string[] = []): boolean {
-  return options.length > 0 && options.every((o) => row.includes(o.id));
+  const set = selectable(options);
+  return set.length > 0 && set.every((o) => row.includes(o.id));
 }
 
 /**
- * The picks after "select all": every option in their order, or none once
- * all are already on. A typed "other" answer is not an option, so it stays.
+ * The picks after "select all": every option select-all covers, in their
+ * order, or none once those are already on. An option marked exclusive stays
+ * out. A typed "other" answer is not an option, so it stays.
  */
 export function toggleAll(options: ChoiceOption[], row: string[] = []): string[] {
-  return allPicked(options, row) ? [] : options.map((o) => o.id);
+  const set = selectable(options);
+  return allPicked(set, row) ? [] : set.map((o) => o.id);
+}
+
+/** The picks after tapping `id`. An exclusive option is kept alone. */
+export function toggleOption(options: ChoiceOption[], row: string[], id: string, multi: boolean): string[] {
+  if (!multi) return [id];
+  const hit = options.find((o) => o.id === id);
+  if (hit?.exclusive) return row.length === 1 && row[0] === id ? [] : [id];
+  const alone = new Set(options.filter((o) => o.exclusive).map((o) => o.id));
+  const rest = row.filter((x) => !alone.has(x));
+  return rest.includes(id) ? rest.filter((x) => x !== id) : [...rest, id];
 }
 
 /**

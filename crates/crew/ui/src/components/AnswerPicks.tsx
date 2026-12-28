@@ -570,6 +570,7 @@ export function OptionPick({
           badge: view.badge,
           desc: view.sub ?? undefined,
           recommended: o.recommended,
+          exclusive: o.exclusive,
         }))}
         onChange={onToggle}
         onClear={() => selected.forEach(onRemove)}

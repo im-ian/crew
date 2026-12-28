@@ -118,6 +118,7 @@ fn answer_timeout(req: &Request) -> Option<Duration> {
         | Request::GroupMember { .. }
         | Request::GroupSetLead { .. }
         | Request::TeamPropose { .. }
+        | Request::SubPropose { .. }
         | Request::GetSubCleanup { .. }
         | Request::SetSubCleanup { .. }
         | Request::KeepSub { .. }
@@ -357,6 +358,7 @@ fn answers(req: &Request, ev: &Event) -> bool {
         Request::GroupMember { .. } => matches!(ev, Event::Group { .. } | Event::Ok),
         Request::GroupSetLead { .. } => matches!(ev, Event::Group { .. }),
         Request::TeamPropose { .. } => matches!(ev, Event::Team { .. }),
+        Request::SubPropose { .. } => matches!(ev, Event::Subs { .. }),
         Request::GetSubCleanup { .. } | Request::SetSubCleanup { .. } | Request::KeepSub { .. } => {
             matches!(ev, Event::SubCleanup { .. })
         }
@@ -1089,7 +1091,7 @@ pub fn print_event(ev: Event) -> anyhow::Result<()> {
             let bots: Vec<&str> = group.items.iter().filter_map(|i| i.strip_prefix("agent:")).collect();
             println!("ok {}\t{}\t{}", group.id, group.name, bots.join(","));
         }
-        Event::Team { made, failed, note } => {
+        Event::Team { made, failed, note } | Event::Subs { made, failed, note } => {
             for m in &made {
                 println!("ok {}\t{}", m.id, m.name);
             }

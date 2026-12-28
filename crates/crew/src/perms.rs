@@ -33,8 +33,6 @@ pub const MAX_IDLE_MIN: u32 = 24 * 60;
 pub const MAX_SUBS_PER_BOT: usize = 3;
 /// Sub bots of one group at a time.
 pub const MAX_SUBS_PER_GROUP: usize = 8;
-/// The least time between two bots one bot makes.
-pub const CREATE_GAP_MS: u64 = 60_000;
 /// Team members one lead's card may offer at once: one screen of choices.
 pub const MAX_TEAM_OFFER: usize = 6;
 /// Team members leads made (the user picked them on a card) that one group
@@ -390,14 +388,12 @@ pub fn decide(me: &Actor, action: Action, target: &Target, ko: bool) -> Decision
 }
 
 /// Whether `me` may make one more bot now. `subs` are the sub bots that
-/// still exist, by id; `last_made` is when `me` last made one.
+/// still exist, by id.
 pub fn room_to_create(
     me: &str,
     me_group: Option<&str>,
     subs: &[(&str, &Sub)],
     groups: &[SidebarGroup],
-    last_made: Option<u64>,
-    now: u64,
     ko: bool,
 ) -> Result<(), String> {
     let mine = subs.iter().filter(|(_, s)| s.made_by == me).count();
@@ -409,13 +405,6 @@ pub fn room_to_create(
         let theirs = subs.iter().filter(|(id, s)| in_group(id) || in_group(&s.made_by)).count();
         if theirs >= MAX_SUBS_PER_GROUP {
             return Err(say::too_many_in_group(ko));
-        }
-    }
-    if let Some(at) = last_made {
-        let since = now.saturating_sub(at);
-        if since < CREATE_GAP_MS {
-            let wait = (CREATE_GAP_MS - since).div_ceil(1000);
-            return Err(say::too_soon(wait, ko));
         }
     }
     Ok(())
@@ -622,14 +611,6 @@ pub mod say {
                 "A group may have {} sub bots at a time. Remove one that has finished, then make the new one.",
                 super::MAX_SUBS_PER_GROUP
             )
-        }
-    }
-
-    pub fn too_soon(secs: u64, ko: bool) -> String {
-        if ko {
-            format!("봇은 1분에 하나만 만들 수 있어요. {secs}초 뒤에 다시 하세요.")
-        } else {
-            format!("A bot may make one bot a minute. Try again in {secs} seconds.")
         }
     }
 
@@ -1052,6 +1033,105 @@ pub mod say {
             "The lead or its group changed after the card went up, so no team member was made. If they are still needed, the current lead can suggest them again.".into()
         }
     }
+
+    pub fn sub_count(ko: bool) -> String {
+        if ko {
+            "서브 봇을 하나도 적지 않았어요. --member를 하나 이상 적고 다시 하세요.".into()
+        } else {
+            "No sub bot was named. Pass at least one --member and try again.".into()
+        }
+    }
+
+    pub fn sub_no_room(room: usize, ko: bool) -> String {
+        match (room, ko) {
+            (0, true) => format!(
+                "서브 봇은 한 봇에 {}개, 한 그룹에 {}개까지이고, 봇이 만든 봇은 한 그룹에 {}개까지예요. 지금은 더 만들 자리가 없어요.",
+                super::MAX_SUBS_PER_BOT,
+                super::MAX_SUBS_PER_GROUP,
+                super::MAX_MADE_PER_GROUP
+            ),
+            (0, false) => format!(
+                "A bot may have {} sub bots, a group {}, and bots that bots made stay within {} in a group. There is no room for another now.",
+                super::MAX_SUBS_PER_BOT,
+                super::MAX_SUBS_PER_GROUP,
+                super::MAX_MADE_PER_GROUP
+            ),
+            (n, true) => format!("서브 봇은 {n}개까지 더 만들 수 있어요. 요청을 {n}개 이하로 줄여 다시 하세요."),
+            (n, false) => format!("There is room for {n} more sub bots. Ask for {n} or fewer and try again."),
+        }
+    }
+
+    pub fn sub_name(name: &str, ko: bool) -> String {
+        if ko {
+            format!("이 서브 봇 이름은 쓸 수 없어요: '{name}'. 이름은 40자까지 영문·한글·일본어·한자·숫자와 빈칸 한 칸·- _ . · ' 만 쓰고, \"아무도 만들지 않기\"로 읽히면 안 돼요.")
+        } else {
+            format!("The sub bot name '{name}' cannot be used. Keep it to 40 characters of Latin, Hangul, Japanese or Han letters, digits, single spaces and - _ . · ' only, and do not make it read as \"None of them\".")
+        }
+    }
+
+    pub fn sub_name_twice(name: &str, ko: bool) -> String {
+        if ko {
+            format!("서브 봇 이름이 두 번 나와요: '{name}'. 서브 봇마다 다른 이름을 쓰세요.")
+        } else {
+            format!("The sub bot name '{name}' comes twice. Give each sub bot its own name.")
+        }
+    }
+
+    pub fn sub_task(name: &str, ko: bool) -> String {
+        if ko {
+            format!("서브 봇 '{name}'의 할 일이 비어 있어요. 무슨 일을 맡는지 한 줄로 적으세요.")
+        } else {
+            format!("The sub bot '{name}' has no job. Say in one line what it does.")
+        }
+    }
+
+    pub fn sub_cli(name: &str, cli: &str, ko: bool) -> String {
+        if ko {
+            format!("서브 봇 '{name}'의 AI는 Crew가 모르는 값이에요: '{cli}'. grok, claude, codex, agy, gemini, copilot, opencode 중 하나를 쓰세요.")
+        } else {
+            format!("The sub bot '{name}' has an AI Crew does not know: '{cli}'. Use one of grok, claude, codex, agy, gemini, copilot, opencode.")
+        }
+    }
+
+    pub fn sub_model(name: &str, model: &str, ko: bool) -> String {
+        if ko {
+            format!("서브 봇 '{name}'의 모델은 그 AI에서 Crew가 아는 모델이 아니에요: '{model}'. 모델을 빼면 기본 모델로 만들어요.")
+        } else {
+            format!("The sub bot '{name}' has a model Crew does not know for its AI: '{model}'. Leave the model out for the default one.")
+        }
+    }
+
+    pub fn sub_effort(name: &str, effort: Effort, ko: bool) -> String {
+        if ko {
+            format!("서브 봇 '{name}'의 AI는 이 노력을 받지 않아요: {}. 노력을 빼거나 그 AI가 받는 값을 쓰세요.", effort.as_str())
+        } else {
+            format!("The AI of sub bot '{name}' does not take the effort '{}'. Leave it out or use one that AI takes.", effort.as_str())
+        }
+    }
+
+    pub fn sub_card_open(ko: bool) -> String {
+        if ko {
+            "서브 봇 제안 카드가 이미 채팅에서 사용자의 답을 기다리고 있어요. 다시 보내지 말고, 답이 나면 결과가 메시지로 와요.".into()
+        } else {
+            "A sub-bot card already waits on the user in your chat. Do not send another; the result comes to you in a message.".into()
+        }
+    }
+
+    pub fn sub_lead_moved(ko: bool) -> String {
+        if ko {
+            "카드를 띄운 뒤 대표나 그룹이 바뀌어서 서브 봇을 만들지 않았어요. 아직 필요하면 지금 대표 봇이 다시 요청하세요.".into()
+        } else {
+            "The lead or its group changed after the card went up, so no sub bot was made. If they are still needed, the current lead can ask again.".into()
+        }
+    }
+
+    pub fn sub_user_not_here(ko: bool) -> String {
+        if ko {
+            "서브 봇을 여러 개 제안하는 건 그룹의 대표 봇이 하는 일이에요. 사용자는 crew agent add --sub --name으로 하나씩 만들 수 있어요.".into()
+        } else {
+            "Offering several sub bots is a group lead's job. The user makes one at a time with crew agent add --sub --name.".into()
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1294,8 +1374,19 @@ mod tests {
                 say::rep_stays("x", ko),
                 say::too_many_mine(ko),
                 say::too_many_in_group(ko),
-                say::too_soon(5, ko),
                 say::custom_cmd(ko),
+                say::sub_count(ko),
+                say::sub_no_room(0, ko),
+                say::sub_no_room(2, ko),
+                say::sub_name("x", ko),
+                say::sub_name_twice("x", ko),
+                say::sub_task("x", ko),
+                say::sub_cli("x", "nope", ko),
+                say::sub_model("x", "nope", ko),
+                say::sub_effort("x", Effort::Low, ko),
+                say::sub_card_open(ko),
+                say::sub_lead_moved(ko),
+                say::sub_user_not_here(ko),
                 say::clone_self_only(ko),
                 say::no_group_add(ko),
                 say::busy("x", ko),
@@ -1327,27 +1418,23 @@ mod tests {
         }
     }
 
-    /// Three at a time for a bot, eight for a group, and one a minute.
+    /// Three at a time for a bot, eight for a group.
     #[test]
-    fn making_bots_has_room_for_three_eight_and_one_a_minute() {
+    fn making_bots_has_room_for_three_and_eight() {
         let groups = vec![group("g1", &["me", "mate", "s1", "s2"], Some("me"))];
         let s = |by: &str| Sub::new(by, 0);
         let (a, b, c) = (s("me"), s("me"), s("me"));
-        let now = 10 * CREATE_GAP_MS;
         let two = [("s1", &a), ("s2", &b)];
-        assert!(room_to_create("me", Some("g1"), &two, &groups, None, now, true).is_ok());
+        assert!(room_to_create("me", Some("g1"), &two, &groups, true).is_ok());
         let three = [("s1", &a), ("s2", &b), ("s3", &c)];
-        assert_eq!(room_to_create("me", Some("g1"), &three, &groups, None, now, true), Err(say::too_many_mine(true)));
+        assert_eq!(room_to_create("me", Some("g1"), &three, &groups, true), Err(say::too_many_mine(true)));
         // The group's sub bots: in it, or made by one of it.
         let others: Vec<Sub> = (0..8).map(|_| s("mate")).collect();
         let ids: Vec<String> = (0..8).map(|i| format!("o{i}")).collect();
         let eight: Vec<(&str, &Sub)> = ids.iter().map(String::as_str).zip(others.iter()).collect();
-        assert_eq!(room_to_create("me", Some("g1"), &eight, &groups, None, now, true), Err(say::too_many_in_group(true)));
-        assert!(room_to_create("me", None, &eight, &groups, None, now, true).is_ok(), "no group, no group cap");
-        assert!(room_to_create("me", Some("g1"), &eight[..7], &groups, None, now, true).is_ok());
-        // One a minute.
-        assert_eq!(room_to_create("me", Some("g1"), &[], &groups, Some(now - 1_000), now, true), Err(say::too_soon(59, true)));
-        assert!(room_to_create("me", Some("g1"), &[], &groups, Some(now - CREATE_GAP_MS), now, true).is_ok());
+        assert_eq!(room_to_create("me", Some("g1"), &eight, &groups, true), Err(say::too_many_in_group(true)));
+        assert!(room_to_create("me", None, &eight, &groups, true).is_ok(), "no group, no group cap");
+        assert!(room_to_create("me", Some("g1"), &eight[..7], &groups, true).is_ok());
     }
 
     #[cfg(unix)]
