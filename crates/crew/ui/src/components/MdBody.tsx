@@ -34,7 +34,7 @@ import {
 } from "../fileRef";
 import { CornerDownRight, Play, Terminal } from "../icons";
 import { GALLERY_CAP, galleryExtra } from "../imageAlbum";
-import { placeInAlbum, usePictureAlbum } from "../pictureAlbum";
+import { placeInAlbum, rememberedSpelling, rememberLocalSpelling, usePictureAlbum } from "../pictureAlbum";
 import { CopyButton } from "./CopyButton";
 import { MediaPreview, type Shot } from "./MediaPreview";
 import { fileSrc } from "../transport";
@@ -311,7 +311,13 @@ function nodeToReact(
             more={extra > 0 && i === shown.length - 1 ? extra : 0}
             onOpen={(path, src) =>
               onOpen(
-                shots.map((shot, j) => (j === i ? { ...shot, path: path ?? shot.path, src } : shot)),
+                entries.map((entry, j) => {
+                  const shot = entry.shot;
+                  if (j === i) return { ...shot, path: path ?? shot.path, src };
+                  const chosen = rememberedSpelling(entry.literal, shot.path ?? null);
+                  if (!chosen || chosen === shot.path) return shot;
+                  return { ...shot, path: chosen, src: fileSrc(chosen) };
+                }),
                 i,
                 base + i,
               )
@@ -745,10 +751,13 @@ function useChosenPath(literal: string | null, decoded: string | null): { path: 
       (kinds) => {
         if (!live) return;
         const kind = kinds[0];
-        setSettled({ key, path: kind === "file" || kind === "dir" ? literal : decoded });
+        const path = kind === "file" || kind === "dir" ? literal : decoded;
+        rememberLocalSpelling(literal, path);
+        setSettled({ key, path });
       },
       () => {
         if (!live) return;
+        rememberLocalSpelling(literal, decoded);
         setSettled({ key, path: decoded });
       },
     );

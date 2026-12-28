@@ -1310,12 +1310,14 @@ pub(crate) fn is_sensitive(path: &Path) -> bool {
 /// lead out. A `%20` in the name is the file with a space when no file is
 /// really spelled that way.
 pub(crate) fn file_allowed(path: &Path) -> Option<PathBuf> {
-    let path = choose_local_path(path);
-    // A decoded `.ssh` or `Library/Keychains` is refused before anything stats it.
-    if blocked_as_written(&path) {
+    let chosen = choose_local_path(path);
+    // The written-path block is only for a path `%` decoding changed, so
+    // `%2e` cannot spell `.ssh`. A path with no escape still follows its
+    // link first: one outside the allowed folders may point at a file inside.
+    if chosen.as_path() != path && blocked_as_written(&chosen) {
         return None;
     }
-    let real = path.canon().ok()?;
+    let real = chosen.canon().ok()?;
     if !real.is_file() || is_sensitive(&real) || crew_own(&real) {
         return None;
     }
@@ -1399,21 +1401,27 @@ fn blocked_as_written(path: &Path) -> bool {
     }
 }
 
-/// `%HH` in a file name, as those bytes. `+` stays a plus. A `%` that is not
-/// two hex digits stays, and so do bytes that are not UTF-8. One pass.
+/// `%HH` in a file name, as those bytes. `+` stays a plus. A run of escapes
+/// is decoded whole: when those bytes are not UTF-8, the run stays as
+/// written. One pass, and the two hex digits are read as bytes, so a `%`
+/// before a non-ASCII character does not slice the string.
 fn unescape_percents(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
     while i < bytes.len() {
-        if percent_at(s, i).is_some() {
+        if let Some(b) = percent_byte(bytes, i) {
             let start = i;
-            let mut raw = Vec::new();
-            while let Some(b) = percent_at(s, i) {
-                raw.push(b);
+            let mut raw = vec![b];
+            i += 3;
+            while let Some(next) = percent_byte(bytes, i) {
+                raw.push(next);
                 i += 3;
             }
-            out.push_str(&utf8_or_written(s, start, &raw));
+            match String::from_utf8(raw) {
+                Ok(text) => out.push_str(&text),
+                Err(_) => out.push_str(&s[start..i]),
+            }
             continue;
         }
         let ch = s[i..].chars().next().unwrap_or('\u{FFFD}');
@@ -1423,49 +1431,22 @@ fn unescape_percents(s: &str) -> String {
     out
 }
 
-fn percent_at(s: &str, i: usize) -> Option<u8> {
-    let bytes = s.as_bytes();
-    if i >= bytes.len() || bytes[i] != b'%' || i + 2 >= bytes.len() {
+/// One `%HH` at `i`, or None when `%` is not followed by two hex bytes.
+/// `+` is not hex, so `from_str_radix` never sees it.
+fn percent_byte(bytes: &[u8], i: usize) -> Option<u8> {
+    if i + 2 >= bytes.len() || bytes[i] != b'%' {
         return None;
     }
-    u8::from_str_radix(&s[i + 1..i + 3], 16).ok()
-}
-
-/// How many bytes at the front are one UTF-8 character. None when they are
-/// not: an overlong encoding, a surrogate, or a character cut in half.
-fn utf8_len(bytes: &[u8]) -> Option<usize> {
-    if bytes.is_empty() {
+    let (hi, lo) = (bytes[i + 1], bytes[i + 2]);
+    if !hi.is_ascii_hexdigit() || !lo.is_ascii_hexdigit() {
         return None;
     }
-    let need = match bytes[0] {
-        0x00..=0x7f => 1,
-        b if b & 0xe0 == 0xc0 => 2,
-        b if b & 0xf0 == 0xe0 => 3,
-        b if b & 0xf8 == 0xf0 => 4,
-        _ => return None,
+    let value = |b: u8| match b {
+        b'0'..=b'9' => b - b'0',
+        b'a'..=b'f' => b - b'a' + 10,
+        _ => b - b'A' + 10,
     };
-    if bytes.len() < need || !bytes[1..need].iter().all(|b| b & 0xc0 == 0x80) {
-        return None;
-    }
-    std::str::from_utf8(&bytes[..need]).ok().map(|_| need)
-}
-
-fn utf8_or_written(source: &str, start: usize, bytes: &[u8]) -> String {
-    let mut out = String::new();
-    let mut j = 0;
-    let mut at = start;
-    while j < bytes.len() {
-        if let Some(need) = utf8_len(&bytes[j..]) {
-            out.push_str(std::str::from_utf8(&bytes[j..j + need]).unwrap_or(""));
-            j += need;
-            at += need * 3;
-        } else {
-            out.push_str(&source[at..at + 3]);
-            j += 1;
-            at += 3;
-        }
-    }
-    out
+    Some((value(hi) << 4) | value(lo))
 }
 
 /// `path` with its `%HH` read, when that is a different path.
@@ -2320,9 +2301,12 @@ fn file_request(req: Request, url: &str) {
     };
     // The window sends a path as a bot wrote it, `~/…` included. `%20` is the
     // file with a space when nothing is named with the percent spelling.
-    let asked = choose_local_path(&crate::paths::expand_tilde(&raw));
+    // Decode once, from this path. `file_allowed` decodes from it too, so
+    // `%2520` is not decoded a second time into a space.
+    let asked = crate::paths::expand_tilde(&raw);
+    let chosen = choose_local_path(&asked);
     // A picture or video under a hidden folder is served from Crew's copy.
-    let Some(real) = file_allowed(&asked).or_else(|| crate::hidden_media::shown_path(&asked).ok()) else {
+    let Some(real) = file_allowed(&asked).or_else(|| crate::hidden_media::shown_path(&chosen).ok()) else {
         let _ = req.respond(error(404, "not found"));
         return;
     };
@@ -2631,6 +2615,12 @@ mod tests {
 
             let enc = home.join("uploads/a%20b.png");
             assert_eq!(file_allowed(&enc).as_deref(), Some(space.canon().unwrap().as_path()));
+            // `%2520` is one pass: the name `%20`, not the file with a space.
+            let twice = home.join("uploads/a%2520b.png");
+            assert!(file_allowed(&twice).is_none(), "decoded once, the %20 file is not there");
+            let twice_read = crate::files::read_text(&twice.display().to_string()).unwrap_err();
+            assert!(twice_read.starts_with("not found"), "{twice_read}");
+            assert!(!twice_read.contains("space-bytes"), "{twice_read}");
             // The written path is not the space file, so it is not "there".
             assert_eq!(file_state(&enc), FileState::Missing);
             let read = crate::files::read_text(&enc.display().to_string()).unwrap();
@@ -2667,6 +2657,35 @@ mod tests {
             assert_eq!(file_state(&zz), FileState::Missing);
             assert!(file_allowed(&korean).is_some());
             assert_eq!(file_allowed(&plus).as_deref(), Some(plus.canon().unwrap().as_path()));
+
+            // A `%` before Hangul, a short escape, and `+` are not hex escapes.
+            for (name, bytes) in [
+                ("100%한글.png", &b"hangul-pct"[..]),
+                ("a%", &b"trail"[..]),
+                ("a%2", &b"one"[..]),
+                ("a%+5.png", &b"plushex"[..]),
+            ] {
+                let file = home.join("uploads").join(name);
+                fs::write(&file, bytes).unwrap();
+                assert_eq!(file_allowed(&file).as_deref(), Some(file.canon().unwrap().as_path()), "{name}");
+                assert_eq!(crate::files::read_text(&file.display().to_string()).unwrap().text, std::str::from_utf8(bytes).unwrap(), "{name}");
+            }
+            // Once the `%20` file exists, one pass of `%2520` names that file, not the space.
+            assert_eq!(file_allowed(&twice).as_deref(), Some(literal.canon().unwrap().as_path()));
+            assert_eq!(crate::files::read_text(&twice.display().to_string()).unwrap().text, "literal-bytes");
+
+            // A link outside the allowed folders that points at a file inside
+            // still opens. The written path has no `%`, so it is not blocked
+            // before the link is followed.
+            let inside = home.join("uploads/inside.png");
+            fs::write(&inside, b"inside").unwrap();
+            // `/tmp` and the user temp folder are allowed roots. `/private/var/tmp` is not.
+            let outside = PathBuf::from(format!("/private/var/tmp/crew-pct-link-{}", std::process::id()));
+            let _ = fs::remove_file(&outside);
+            std::os::unix::fs::symlink(&inside, &outside).unwrap();
+            let opened = file_allowed(&outside);
+            let _ = fs::remove_file(&outside);
+            assert_eq!(opened.as_deref(), Some(inside.canon().unwrap().as_path()));
         });
     }
 

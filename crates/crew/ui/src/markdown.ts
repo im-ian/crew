@@ -628,90 +628,19 @@ function writtenLocalPath(src: string, baseDir?: string): string | null {
   return null;
 }
 
-function hexValue(code: number): number {
-  if (code >= 48 && code <= 57) return code - 48;
-  if (code >= 65 && code <= 70) return code - 55;
-  if (code >= 97 && code <= 102) return code - 87;
-  return -1;
-}
-
-/** One `%HH` byte, or null when `%` is not followed by two hex digits. */
-function percentByte(path: string, i: number): number | null {
-  if (path.charCodeAt(i) !== 37 || i + 2 >= path.length) return null;
-  const hi = hexValue(path.charCodeAt(i + 1));
-  const lo = hexValue(path.charCodeAt(i + 2));
-  if (hi < 0 || lo < 0) return null;
-  return (hi << 4) | lo;
-}
-
-/** One UTF-8 character starting at `bytes[j]`, or null when those bytes are
- * not one. Overlong encodings and half of a character are not a character. */
-function utf8Char(bytes: number[], j: number): { text: string; need: number } | null {
-  const b0 = bytes[j];
-  let need = 0;
-  let cp = 0;
-  if (b0 < 0x80) {
-    need = 1;
-    cp = b0;
-  } else if ((b0 & 0xe0) === 0xc0) {
-    need = 2;
-    cp = b0 & 0x1f;
-  } else if ((b0 & 0xf0) === 0xe0) {
-    need = 3;
-    cp = b0 & 0x0f;
-  } else if ((b0 & 0xf8) === 0xf0) {
-    need = 4;
-    cp = b0 & 0x07;
-  } else {
-    return null;
-  }
-  if (j + need > bytes.length) return null;
-  for (let k = 1; k < need; k++) {
-    const b = bytes[j + k];
-    if ((b & 0xc0) !== 0x80) return null;
-    cp = (cp << 6) | (b & 0x3f);
-  }
-  if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return null;
-  if (need === 2 && cp < 0x80) return null;
-  if (need === 3 && cp < 0x800) return null;
-  if (need === 4 && cp < 0x10000) return null;
-  return { text: String.fromCodePoint(cp), need };
-}
-
 /**
  * `%HH` in a file path, as the bytes of the name. `+` is a plus, not a space.
- * A `%` that is not an escape, and bytes that are not UTF-8, stay as written.
- * One pass: `%2520` is the characters `%20`, not a space.
+ * A run of escapes is decoded whole: when those bytes are not UTF-8, the run
+ * stays as written. One pass: `%2520` is the characters `%20`, not a space.
  */
 function decodePathPercents(path: string): string {
-  let out = "";
-  for (let i = 0; i < path.length; ) {
-    if (percentByte(path, i) === null) {
-      out += path[i];
-      i += 1;
-      continue;
+  return path.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      return run;
     }
-    const start = i;
-    const bytes: number[] = [];
-    while (percentByte(path, i) !== null) {
-      bytes.push(percentByte(path, i)!);
-      i += 3;
-    }
-    let at = start;
-    for (let j = 0; j < bytes.length; ) {
-      const ch = utf8Char(bytes, j);
-      if (ch) {
-        out += ch.text;
-        j += ch.need;
-        at += ch.need * 3;
-      } else {
-        out += path.slice(at, at + 3);
-        j += 1;
-        at += 3;
-      }
-    }
-  }
-  return out;
+  });
 }
 
 /**

@@ -334,6 +334,11 @@ describe("resolveLocalPath", () => {
     expect(resolveLocalPath("/tmp/a%2520b.png")).toBe("/tmp/a%20b.png");
     expect(resolveLocalPath("/tmp/a+b.png")).toBe("/tmp/a+b.png");
     expect(resolveLocalPath("/tmp/progress-100%.md")).toBe("/tmp/progress-100%.md");
+    expect(resolveLocalPath("/tmp/100%한글.png")).toBe("/tmp/100%한글.png");
+    expect(resolveLocalPath("/tmp/a%")).toBe("/tmp/a%");
+    expect(resolveLocalPath("/tmp/a%2")).toBe("/tmp/a%2");
+    expect(resolveLocalPath("/tmp/a%+5.png")).toBe("/tmp/a%+5.png");
+    expect(resolveLocalPath("/tmp/a%20%FFpng")).toBe("/tmp/a%20%FFpng");
     expect(resolveLocalPath("/tmp/a%zz.png")).toBe("/tmp/a%zz.png");
     expect(resolveLocalPath("/Users/me/한글.png")).toBe("/Users/me/한글.png");
     expect(resolveLocalPath("/tmp/%ED%95%9C%EA%B8%80.png")).toBe("/tmp/한글.png");

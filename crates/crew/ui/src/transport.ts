@@ -12,3 +12,16 @@ export function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<
 export function fileSrc(path: string): string {
   return isWeb() ? webFileSrc(path) : convertFileSrc(path);
 }
+
+/**
+ * `fileSrc` for a path the app already stored. `%20` in it is the file's name,
+ * so it is not decoded. Without the desktop bridge the path itself is the
+ * address, which is what a preview used before the bridge was there.
+ */
+export function knownFileSrc(path: string): string {
+  try {
+    return fileSrc(path);
+  } catch {
+    return path;
+  }
+}

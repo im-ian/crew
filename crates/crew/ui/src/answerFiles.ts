@@ -1,7 +1,7 @@
 import { api } from "./api";
 import { MAX_PHOTOS } from "./askImages";
 import { readFileData } from "./fileData";
-import { mediaSrc } from "./markdown";
+import { knownFileSrc } from "./transport";
 import { isWeb, UPLOAD_LIMIT, uploadFailure, webUpload } from "./web";
 
 /** A file attached to a question card's answer, waiting to be sent. */
@@ -78,7 +78,8 @@ export async function uploadAnswerFiles(
  * is one.
  */
 export function thumbSrc(file: File, saved: string | null): string {
-  return saved && file.type !== "image/svg+xml" ? mediaSrc(saved) : URL.createObjectURL(file);
+  // `saved` is the path the upload wrote. `%20` in it is the file's name.
+  return saved && file.type !== "image/svg+xml" ? knownFileSrc(saved) : URL.createObjectURL(file);
 }
 
 /** Lets go of the memory a taken-off file's thumbnail holds. */

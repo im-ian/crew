@@ -124,6 +124,9 @@ beforeEach(() => {
   dropped.clear();
   asks.length = 0;
   answer.before = async () => {};
+  (window as unknown as { __TAURI_INTERNALS__: { convertFileSrc: (path: string) => string } }).__TAURI_INTERNALS__ = {
+    convertFileSrc: (path: string) => `asset://localhost${path}`,
+  };
 });
 
 function pane() {
@@ -141,6 +144,18 @@ const row = (name: string) =>
   [...document.querySelectorAll(".archive-item")].find((el) => el.textContent?.includes(name));
 
 describe("the archive opens pictures in Crew's preview", () => {
+  it("keeps a stored path whose name really contains %20", async () => {
+    index.push(file("/tmp/a%20b.png", "image", now + 1));
+    await mount(pane());
+    await show(button("이미지 3"));
+    const img = [...document.querySelectorAll(".archive-shot img")].find((el) => el.getAttribute("src")?.includes("%20"));
+    expect(img?.getAttribute("src")).toBe("asset://localhost/tmp/a%20b.png");
+    const shot = [...document.querySelectorAll(".archive-shot")].find((el) => el.textContent?.includes("a%20b.png"));
+    if (!shot) throw new Error("no percent shot");
+    doubleClick(shot);
+    expect(document.querySelector(".img-preview img")?.getAttribute("src")).toBe("asset://localhost/tmp/a%20b.png");
+  });
+
   it("opens the image grid on a double click, and steps across the pictures", async () => {
     await mount(pane());
     await show(button("이미지 2"));

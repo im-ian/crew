@@ -132,6 +132,8 @@ export function FeedbackPane({
                         <div className="feedback-pics">
                           {(() => {
                             const pics = quote.pictures.slice(0, 3).map((pic) => {
+                              // `href` is the picture the reply wrote, so `%20` is a space.
+                              // A path the app already stored is not decoded.
                               const path = resolveLocalPath(pic.href);
                               return { src: path ? fileSrc(path) : pic.href, alt: pic.alt, path: path ?? undefined };
                             });
