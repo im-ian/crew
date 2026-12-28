@@ -4943,6 +4943,23 @@ mod tests {
         assert!(with_mention_hint(body_mention, "alpha", &roster).contains("[crew system]"));
     }
 
+    /// A sub bot is a roster agent. The hint matches its id, the same as any teammate.
+    #[test]
+    fn mention_hint_names_a_sub_bot_by_id() {
+        let lead = AgentConfig::new("lead".into(), "리드".into(), vec!["cat".into()], None);
+        let sub = AgentConfig::new("sub-1".into(), "조사".into(), vec!["cat".into()], None);
+        let roster = [lead, sub];
+        let hinted = with_mention_hint("조사는 @sub-1", "lead", &roster);
+        assert!(
+            hinted.contains("User named these teammates: sub-1"),
+            "{hinted}"
+        );
+        assert_eq!(
+            mentioned_teammate_ids("@조사", "lead", &roster),
+            Vec::<String>::new()
+        );
+    }
+
     /// People write a teammate as `@id(name)`; the `(` ends the id.
     #[test]
     fn a_name_in_parentheses_after_an_id_still_names_the_bot() {

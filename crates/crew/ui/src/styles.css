@@ -8231,6 +8231,8 @@ html[data-theme="light"] .file-src span {
   overflow: auto;
   transform-origin: bottom center;
   animation: mention-pop var(--dur) var(--ease-out);
+  /* The sub tag's edge. The rail sets the same mix on its own rows. */
+  --sub-line: color-mix(in srgb, var(--muted) 38%, transparent);
 }
 .mention-item {
   display: flex;
@@ -8314,6 +8316,36 @@ html[data-theme="light"] .file-src span {
    name rather than another column after the avatar. */
 .mention-item .mention-lead {
   margin-right: -4px;
+}
+/* A sub bot under the bot that made it, the rail's tuck without its second line. */
+.mention-item.sub-nested {
+  position: relative;
+  padding-left: 28px;
+}
+.mention-item.sub-nested::before,
+.mention-item.sub-nested::after {
+  content: "";
+  position: absolute;
+  left: 16px;
+  background: var(--sub-line);
+  pointer-events: none;
+}
+/* Stay inside the row. A line that runs into the next row paints over that
+   row's line, and the translucent stroke turns dark where the two meet.
+   Only the first sub reaches up, into the maker, which has no line. */
+.mention-item.sub-nested::before {
+  top: 0;
+  bottom: 0;
+  width: 1px;
+}
+.mention-item:not(.sub-nested) + .mention-item.sub-nested::before {
+  top: -6px;
+}
+.mention-item.sub-nested.sub-last::before { bottom: 50%; }
+.mention-item.sub-nested::after {
+  top: 50%;
+  width: 8px;
+  height: 1px;
 }
 .mention-chip {
   display: inline-flex;
