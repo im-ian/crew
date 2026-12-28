@@ -1214,6 +1214,13 @@ pub(crate) fn list_archived_groups() -> Vec<crate::group_archive::ArchivedInfo> 
     crate::group_archive::infos()
 }
 
+/// Names kept with a bot's chat after the bot was removed, so an old `@id`
+/// can still be drawn as that name. The newest kept name for each bot.
+#[tauri::command(async)]
+pub(crate) fn archived_mention_names() -> Vec<crate::storage::ArchivedMention> {
+    crate::storage::archived_mention_names(&crate::paths::home_dir())
+}
+
 /// Bring an archived group back, its bots with their routines as they were.
 #[tauri::command(async)]
 pub(crate) fn restore_group(id: String) -> Result<serde_json::Value, String> {
@@ -2543,6 +2550,7 @@ pub fn run() -> anyhow::Result<()> {
             set_group_lead,
             archive_group,
             list_archived_groups,
+            archived_mention_names,
             restore_group,
             delete_archived_group,
             get_sub_cleanup,

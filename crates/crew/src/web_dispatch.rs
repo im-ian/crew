@@ -318,7 +318,9 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let key: String = arg(&args, "key")?;
             ok(crate::desktop::list_routine_runs(agent, key)?)
         }
-        "get_shared_memory" => ok(crate::desktop::get_shared_memory()?),
+        "get_shared_memory" => {
+            ok(crate::desktop::get_shared_memory()?)
+        }
         "set_shared_memory" => {
             let text: String = arg(&args, "text")?;
             let base: String = arg(&args, "base")?;
@@ -370,6 +372,9 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
         }
         "list_archived_groups" => {
             ok(crate::desktop::list_archived_groups())
+        }
+        "archived_mention_names" => {
+            ok(crate::desktop::archived_mention_names())
         }
         "restore_group" => {
             let id: String = arg(&args, "id")?;
@@ -528,7 +533,9 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let older_than_days: Option<u32> = arg(&args, "olderThanDays")?;
             ok(crate::desktop::storage_files(purge, card, used, older_than_days)?)
         }
-        "get_chat_retention" => ok(crate::desktop::get_chat_retention()?),
+        "get_chat_retention" => {
+            ok(crate::desktop::get_chat_retention()?)
+        }
         "preview_chat_retention" => {
             let keep: String = arg(&args, "keep")?;
             ok(crate::desktop::preview_chat_retention(keep)?)
@@ -776,6 +783,7 @@ pub const NAMES: &[&str] = &[
     "set_group_lead",
     "archive_group",
     "list_archived_groups",
+    "archived_mention_names",
     "restore_group",
     "delete_archived_group",
     "get_sub_cleanup",

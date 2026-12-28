@@ -38,6 +38,7 @@ import {
 import { copyText } from "./components/CopyButton";
 import { useT } from "./LocaleContext";
 import { BotLabelProvider } from "./BotLabelContext";
+import { GoneNamesProvider } from "./goneNames";
 import {
   closeFileTab,
   FileOpenContext,
@@ -1549,14 +1550,16 @@ export function App() {
   );
   // Bots in the open chat's group go by their name; the rest say their group.
   return (
-    <BotLabelProvider
-      groups={crew.groups}
-      viewer={crew.selectedKind === "agent" ? crew.selected : null}
-    >
-      <FileOpenContext.Provider value={fileCtx}>
-        <PaneWidthContext.Provider value={paneWidth}>{app}</PaneWidthContext.Provider>
-      </FileOpenContext.Provider>
-    </BotLabelProvider>
+    <GoneNamesProvider agents={crew.agents}>
+      <BotLabelProvider
+        groups={crew.groups}
+        viewer={crew.selectedKind === "agent" ? crew.selected : null}
+      >
+        <FileOpenContext.Provider value={fileCtx}>
+          <PaneWidthContext.Provider value={paneWidth}>{app}</PaneWidthContext.Provider>
+        </FileOpenContext.Provider>
+      </BotLabelProvider>
+    </GoneNamesProvider>
   );
 }
 

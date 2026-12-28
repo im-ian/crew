@@ -430,6 +430,67 @@ pub fn prune_sub_archives(home: &Path, now_ms: u64) -> usize {
     gone
 }
 
+/// A bot Crew no longer lists, and the name kept with its chat.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ArchivedMention {
+    pub id: String,
+    pub name: String,
+}
+
+/// Names from `archive/<id>/<stamp>/meta.json`. The newest stamp that carries
+/// a name other than the id wins, so a later reset (it stores no name) does
+/// not hide the one the chat was kept under. Nothing, when no chat was kept.
+pub fn archived_mention_names(home: &Path) -> Vec<ArchivedMention> {
+    let mut best: HashMap<String, (u64, String, String)> = HashMap::new();
+    let Ok(bots) = fs::read_dir(home.join("archive")) else {
+        return Vec::new();
+    };
+    for bot in bots.flatten() {
+        let Ok(stamps) = fs::read_dir(bot.path()) else {
+            continue;
+        };
+        let folder = bot.file_name().to_string_lossy().into_owned();
+        for stamp_ent in stamps.flatten() {
+            let stamp = stamp_ent.file_name().to_string_lossy().into_owned();
+            let Ok(raw) = fs::read_to_string(stamp_ent.path().join("meta.json")) else {
+                continue;
+            };
+            let Ok(meta) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                continue;
+            };
+            let id = meta
+                .get("agent")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(folder.as_str())
+                .to_string();
+            let Some(name) = meta
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case(&id))
+            else {
+                continue;
+            };
+            let at = meta.get("archived_ms").and_then(|v| v.as_u64()).unwrap_or(0);
+            let replace = match best.get(&id) {
+                Some((old_at, old_stamp, _)) => (at, stamp.as_str()) > (*old_at, old_stamp.as_str()),
+                None => true,
+            };
+            if replace {
+                best.insert(id, (at, stamp, name.to_string()));
+            }
+        }
+    }
+    let mut out: Vec<ArchivedMention> = best
+        .into_iter()
+        .map(|(id, (_, _, name))| ArchivedMention { id, name })
+        .collect();
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -460,6 +521,45 @@ mod tests {
         assert!(!lone.exists() && !lone.parent().unwrap().exists());
         assert_eq!(prune_sub_archives(&home, now), 0);
         assert_eq!(prune_sub_archives(&home.join("nowhere"), now), 0);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_kept_chat_names_the_bot_that_is_gone() {
+        let home = home("mention-names");
+        let put = |bot: &str, stamp: &str, meta: &str| {
+            let dir = home.join("archive").join(bot).join(stamp);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("meta.json"), meta).unwrap();
+        };
+        put(
+            "bot-a",
+            "2026-01-01",
+            r#"{"agent":"bot-a","name":"조사","archived_ms":1}"#,
+        );
+        put(
+            "bot-a",
+            "2026-02-01",
+            r#"{"agent":"bot-a","name":"정리","archived_ms":2}"#,
+        );
+        // A later reset stores no name, so the name the chat was kept under stays.
+        put("bot-a", "2026-03-01", r#"{"agent":"bot-a","archived_ms":3}"#);
+        put(
+            "bot-b",
+            "2026-01-01",
+            r#"{"agent":"bot-b","name":"bot-b","archived_ms":1}"#,
+        );
+        put("bot-c", "x", r#"{"name":"  "}"#);
+        put("bot-d", "bad", "not json");
+        put("bot-e", "2026-01-01", r#"{"name":"기록"}"#);
+        assert_eq!(
+            archived_mention_names(&home),
+            vec![
+                ArchivedMention { id: "bot-a".into(), name: "정리".into() },
+                ArchivedMention { id: "bot-e".into(), name: "기록".into() },
+            ]
+        );
+        assert!(archived_mention_names(&home.join("nowhere")).is_empty());
         let _ = fs::remove_dir_all(&home);
     }
 

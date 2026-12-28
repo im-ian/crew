@@ -5,6 +5,7 @@ import { Layers, Star, Users } from "../icons";
 import { CloseButton } from "./CloseButton";
 import { useLocale, useT } from "../LocaleContext";
 import { mentionRuns } from "../mentions";
+import { useGoneNames, withGoneNames } from "../goneNames";
 import { asleepOf, coveredOf } from "../rest";
 import { alsoWaiting, askingAmong, briefStatus, restingOn, waitingUserPhrase, type StatusTone } from "../statusView";
 import { nestSubs, type Nest } from "../subBots";
@@ -97,6 +98,8 @@ function GroupBotRow({
   const t = useT();
   const { locale } = useLocale();
   const labelGroups = useLabelGroups();
+  const gone = useGoneNames();
+  const named = useMemo(() => withGoneNames(agents, gone), [agents, gone]);
   const name = bot.name || bot.id;
   const brief = briefStatus(bot, t);
   // Waiting on the user says on whom; another state that also waits on bots
@@ -117,8 +120,8 @@ function GroupBotRow({
   const ts = bot.last_ts || 0;
   const stamp = listStamp(ts, locale);
   const runs = useMemo(
-    () => mentionRuns(bot.preview || "", agents, labelGroups),
-    [bot.preview, agents, labelGroups],
+    () => mentionRuns(bot.preview || "", named, labelGroups),
+    [bot.preview, named, labelGroups],
   );
   const task = (bot.task || "").trim();
   return (
