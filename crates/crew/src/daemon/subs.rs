@@ -120,9 +120,7 @@ pub(super) fn due(sub: &Sub, st: &State, now: u64) -> Due {
         None if st.maker_busy => Due::Keep,
         None if now.saturating_add(WARN_BEFORE_MS) >= at => Due::Warn { why, due_at: at },
         None => Due::Keep,
-        Some(w) if now >= at && now >= w.at.saturating_add(WARN_BEFORE_MS) && !st.maker_busy => {
-            Due::Remove(why)
-        }
+        Some(w) if now >= at && now >= w.at.saturating_add(WARN_BEFORE_MS) && !st.maker_busy => Due::Remove(why),
         Some(_) => Due::Keep,
     }
 }
@@ -724,40 +722,20 @@ mod tests {
     #[test]
     fn a_maker_in_a_turn_is_not_warned_and_nothing_goes_before_it_could_read() {
         let sub = sub_made(T);
-        let busy = State {
-            maker_busy: true,
-            ..here(0)
-        };
+        let busy = State { maker_busy: true, ..here(0) };
         // Its line would wait out the turn: not told, so not clocked.
         assert_eq!(due(&sub, &busy, T + 29 * MIN), Due::Keep);
         assert_eq!(due(&sub, &busy, T + 5 * 60 * MIN), Due::Keep);
         // Told while it was free, then busy again past the time: it stays
         // until the maker has a moment.
-        let told = State {
-            maker_busy: true,
-            warned: warned(T + 30 * MIN, T + 28 * MIN),
-            ..here(0)
-        };
+        let told = State { maker_busy: true, warned: warned(T + 30 * MIN, T + 28 * MIN), ..here(0) };
         assert_eq!(due(&sub, &told, T + 40 * MIN), Due::Keep);
-        let free = State {
-            maker_busy: false,
-            ..told
-        };
+        let free = State { maker_busy: false, ..told };
         assert_eq!(due(&sub, &free, T + 40 * MIN), Due::Remove(Why::Idle));
         // Free: told as before.
         assert_eq!(
-            due(
-                &sub,
-                &State {
-                    maker_busy: false,
-                    ..here(0)
-                },
-                T + 28 * MIN
-            ),
-            Due::Warn {
-                why: Why::Idle,
-                due_at: T + 30 * MIN
-            }
+            due(&sub, &State { maker_busy: false, ..here(0) }, T + 28 * MIN),
+            Due::Warn { why: Why::Idle, due_at: T + 30 * MIN }
         );
     }
 

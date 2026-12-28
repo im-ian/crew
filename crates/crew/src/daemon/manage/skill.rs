@@ -126,18 +126,31 @@ fn edited(op: &SkillOp, now: &Skill, by_bot: bool, ko: bool) -> Result<Skill, St
 
 /// The line left in the chat of the bot that did it.
 fn note(me: &str, done: Done, name: &str, ko: bool) {
+    if known_agent(me) {
+        crate::transcript::push_crew_note(me, &chat_line(done, name, ko));
+    }
+}
+
+fn chat_line(done: Done, name: &str, ko: bool) -> String {
     let slash = format!("/{name}");
-    let line = match (done, ko) {
+    match (done, ko) {
         (Done::Saved, true) => format!("스킬 {} 저장했어요.", crate::ko_particle::object(&slash)),
         (Done::Changed, true) => format!("스킬 {} 고쳤어요.", crate::ko_particle::object(&slash)),
         (Done::Removed, true) => format!("스킬 {} 지웠어요.", crate::ko_particle::object(&slash)),
         (Done::Saved, false) => format!("Saved the skill {slash}."),
         (Done::Changed, false) => format!("Changed the skill {slash}."),
         (Done::Removed, false) => format!("Removed the skill {slash}."),
-    };
-    if known_agent(me) {
-        crate::transcript::push_crew_note(me, &line);
     }
+}
+
+/// The same sentence [`note`] leaves, for a card whose chat already has it.
+pub(super) fn user_line(op: &SkillOp, name: &str, ko: bool) -> String {
+    let done = match op {
+        SkillOp::Remove { .. } => Done::Removed,
+        SkillOp::Edit { .. } => Done::Changed,
+        _ => Done::Saved,
+    };
+    chat_line(done, name, ko)
 }
 
 #[derive(Clone, Copy)]
@@ -641,12 +654,15 @@ mod tests {
             assert_eq!(shown.questions[0].question, "/매일-보고 스킬을 고칠까요?");
             let no = answered_with(&b, asked, "고치지 않기");
             assert!(why(&no).contains("허락하지 않아서"), "{}", why(&no));
+            assert!(why(&no).contains("스킬 파일을 직접 고치거나 지우지 마세요"), "{}", why(&no));
+            assert_eq!(no.shown.as_deref(), Some("허락하지 않아서 실행하지 않았어요."));
             assert_eq!(one("매일-보고").body, "first");
             assert!(lines(&b).is_empty());
 
             let asked = from_bot(&b, edit("매일-보고", None, None, Some("second")));
             let yes = answered_with(&b, asked, "고치기");
             assert!(matches!(yes.events.first(), Some(Event::SkillDone { name }) if name == "매일-보고"), "{yes:?}");
+            assert_eq!(yes.shown.as_deref(), Some("스킬 /매일-보고를 고쳤어요."));
             assert_eq!(one("매일-보고").body, "second");
             assert_eq!(one("매일-보고").by.as_deref(), Some(a.as_str()), "it stays its maker's");
             assert_eq!(lines(&b), ["스킬 /매일-보고를 고쳤어요."]);
@@ -768,6 +784,37 @@ mod tests {
             let past = run(Some(a.clone()), remove("users"));
             assert!(matches!(past.first(), Some(Event::Error { .. })), "{past:?}");
             assert_eq!(one("users").body, "text");
+        });
+    }
+
+    /// The command is gone, so the result is told to the bot. The chat already
+    /// has the skill sentence, and it is not written a second time.
+    #[test]
+    fn a_skill_note_stays_one_line_when_the_command_is_gone() {
+        crate::paths::testing::with_home("skill-left", || {
+            let (a, b) = two_bots();
+            done(&a, add("daily", "first"));
+            done(&a, edit("daily", Some("매일 보고"), None, None));
+            let asked = from_bot(&b, edit("매일-보고", None, None, Some("second")));
+            let Said::Card(id, rx) = asked else { panic!("no card") };
+            super::left(&b, &id, rx);
+            let (row, card) = card(&b, &id);
+            let pick = card.questions[0].options.iter().find(|o| o.label == "고치기").unwrap().id.clone();
+            crate::daemon::answer_choice(&b, &row.id, vec![vec![pick]], vec![], vec![], false, vec![], vec![]).unwrap();
+            crate::daemon::daemon_tests::eventually(std::time::Duration::from_secs(10), "the bot did not hear it", || {
+                std::fs::read_to_string(crate::paths::home_dir().join("prompt"))
+                    .ok()
+                    .is_some_and(|prompt| prompt.contains("허락해서"))
+            });
+            let crew: Vec<String> = crate::transcript::messages(&b)
+                .into_iter()
+                .filter(|m| m.from == "crew" && m.choice.is_none())
+                .map(|m| m.text)
+                .collect();
+            assert_eq!(crew.iter().filter(|t| t.starts_with("스킬 /")).count(), 1, "{crew:?}");
+            assert!(crew.iter().all(|t| !t.contains("허락해서")), "{crew:?}");
+            assert_eq!(lines(&b), ["스킬 /매일-보고를 고쳤어요."]);
+            crate::daemon::daemon_tests::wait_idle(&b);
         });
     }
 }

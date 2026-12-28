@@ -1848,13 +1848,25 @@ async fn ask_hand_on(
         }
     });
     if sent.is_none() {
-        let note = say(
-            "주인이 이 일을 다른 봇에게 맡기지 않기로 했어요. 직접 처리해서 팀원에게 답하세요.",
-            "Your owner chose not to hand this work to another bot. Do it yourself and answer the teammate.",
-        );
-        if let Err(err) = crate::daemon::wake_from_crew(&rep, &note) {
+        let (note, shown) = kept_here(ko());
+        if let Err(err) = crate::daemon::wake_from_crew_shown(&rep, &note, &shown) {
             eprintln!("[crew] remote: could not wake {rep}: {err:#}");
         }
+    }
+}
+
+/// The bot hears `heard`. The chat shows `shown`: the user chose, and this bot does the work.
+fn kept_here(ko_now: bool) -> (String, String) {
+    if ko_now {
+        (
+            "주인이 이 일을 다른 봇에게 맡기지 않기로 했어요. 직접 처리해서 팀원에게 답하세요.".into(),
+            "이 일을 다른 봇에게 맡기지 않기로 했어요. 이 봇이 직접 처리해요.".into(),
+        )
+    } else {
+        (
+            "Your owner chose not to hand this work to another bot. Do it yourself and answer the teammate.".into(),
+            "You chose not to hand this work to another bot. This bot does it itself.".into(),
+        )
     }
 }
 
@@ -2899,6 +2911,22 @@ pub async fn handle(req: &Request) -> Option<Vec<Event>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The user reads that this bot keeps the work. The bot still hears the order.
+    #[test]
+    fn keeping_the_work_here_tells_the_user_and_the_bot_apart() {
+        let (heard, shown) = kept_here(true);
+        assert_eq!(heard, "주인이 이 일을 다른 봇에게 맡기지 않기로 했어요. 직접 처리해서 팀원에게 답하세요.");
+        assert_eq!(shown, "이 일을 다른 봇에게 맡기지 않기로 했어요. 이 봇이 직접 처리해요.");
+        assert!(!shown.contains("하세요") && !shown.contains("마세요"), "{shown}");
+        let (heard, shown) = kept_here(false);
+        assert_eq!(
+            heard,
+            "Your owner chose not to hand this work to another bot. Do it yourself and answer the teammate."
+        );
+        assert_eq!(shown, "You chose not to hand this work to another bot. This bot does it itself.");
+        assert!(!shown.contains("Do not") && !shown.contains("Do it yourself"), "{shown}");
+    }
 
     /// A file a bot names by its full path is attached when it is one of
     /// Crew's uploads: `/…` on a Mac, `C:\…` on Windows.
