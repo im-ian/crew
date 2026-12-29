@@ -1,20 +1,25 @@
 import { useEffect, useState } from "react";
 import { useT } from "../LocaleContext";
-import { minutesToClear } from "../subBots";
+import { clearLineText, clearSpan, clearTickMs } from "../subBots";
 
-/** Says when Crew clears a resting sub bot away, and keeps saying it as the minutes go. */
+/** Says when Crew clears a resting sub bot away. Hours and days are not redrawn every minute. */
 export function ClearLine({ at }: { at: number }) {
   const t = useT();
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 15_000);
-    return () => window.clearInterval(timer);
+    let timer = 0;
+    const arm = (from: number) => {
+      timer = window.setTimeout(() => {
+        const next = Date.now();
+        setNow(next);
+        arm(next);
+      }, clearTickMs(at, from));
+    };
+    const start = Date.now();
+    setNow(start);
+    arm(start);
+    return () => window.clearTimeout(timer);
   }, [at]);
-  const n = minutesToClear(at, now);
-  return (
-    <div className="agent-preview clear-line">
-      {n ? t("sidebar.subClears", { n }) : t("sidebar.subClearsSoon")}
-    </div>
-  );
+  const span = clearSpan(at, now);
+  return <div className="agent-preview clear-line">{span ? clearLineText(span, t) : ""}</div>;
 }

@@ -31,7 +31,7 @@ afterEach(() => {
 
 const noop = () => {};
 
-async function open(section?: string) {
+async function open(section?: string, typeToQuote = false) {
   const host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -47,6 +47,8 @@ async function open(section?: string) {
         onShowTools={noop}
         delivery="queue"
         onDelivery={noop}
+        typeToQuote={typeToQuote}
+        onTypeToQuote={noop}
         onClose={noop}
         onOpenSkills={noop}
         updater={{ busy: false, available: null, currentVersion: "1.0.0", error: "", check: noop } as never}
@@ -73,6 +75,12 @@ it("calls the computer a PC on the phone's general page", async () => {
   expect(text).toContain("PC의 Crew 창");
   expect(text).not.toContain("Mac의");
   expect(text).not.toContain("노트북");
+});
+
+it("hides type-to-quote on the phone site", async () => {
+  await open("chat", true);
+  expect(document.body.textContent ?? "").not.toContain("고른 글에 바로 답장 쓰기");
+  expect(document.body.textContent ?? "").toContain("메시지 전달");
 });
 
 it("calls the computer a PC on the phone's display page", async () => {

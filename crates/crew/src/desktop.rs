@@ -1180,7 +1180,7 @@ pub(crate) fn set_sub_cleanup(
     idle_min: Option<u32>,
 ) -> Result<SubCleanupView, String> {
     if idle_min.is_some_and(|m| !(1..=crate::perms::MAX_IDLE_MIN).contains(&m)) {
-        return Err(format!("idle_min must be 1 to {} minutes", crate::perms::MAX_IDLE_MIN));
+        return Err(crate::daemon::idle_range_error());
     }
     cleanup_rpc(Request::SetSubCleanup { bot, archive_on_remove, idle_min })
 }

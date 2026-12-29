@@ -107,7 +107,16 @@ describe("the sub bot clean-up", () => {
     expect(sw().checked).toBe(true);
     expect(sw().getAttribute("role")).toBe("switch");
     expect(idle().value).toBe("30");
-    expect([...host!.querySelectorAll(".sub-cleanup-idle option")].map((o) => o.textContent)).toEqual(["10분", "30분", "1시간", "2시간"]);
+    expect([...host!.querySelectorAll(".sub-cleanup-idle option")].map((o) => o.textContent)).toEqual([
+      "10분",
+      "30분",
+      "1시간",
+      "2시간",
+      "1일",
+      "3일",
+      "7일",
+      "30일",
+    ]);
     // Nothing about rights is left to pick.
     expect(host!.textContent).not.toContain("권한");
     expect(host!.querySelector(".preset")).toBeNull();
@@ -117,7 +126,17 @@ describe("the sub bot clean-up", () => {
     state.view = view({ idle_min: 45 });
     await mount();
     // A rest saved some other way is still listed.
-    expect([...host!.querySelectorAll(".sub-cleanup-idle option")].map((o) => o.textContent)).toEqual(["10분", "30분", "45분", "1시간", "2시간"]);
+    expect([...host!.querySelectorAll(".sub-cleanup-idle option")].map((o) => o.textContent)).toEqual([
+      "10분",
+      "30분",
+      "45분",
+      "1시간",
+      "2시간",
+      "1일",
+      "3일",
+      "7일",
+      "30일",
+    ]);
     await act(async () => sw().click());
     expect(calls[1]).toEqual(["set", "lead", { archiveOnRemove: false }]);
     expect(sw().checked).toBe(false);

@@ -1965,7 +1965,7 @@ mod tests {
         assert_eq!(agents_json(std::slice::from_ref(&own), &led)[0]["lead"], true, "who leads its group");
         assert_eq!(row["sub"]["made_by"], "lead");
         assert_eq!(row["sub"]["task"], "문서 조사");
-        assert_eq!(row["sub"]["idle_min"], 30);
+        assert_eq!(row["sub"]["idle_min"], 3 * 24 * 60, "a new sub bot rests 3 days");
         // What a lead weighs before it makes a sub bot: the work, what waits, how long.
         assert_eq!(row["task"], serde_json::Value::Null);
         assert_eq!(row["waiting"], 0);

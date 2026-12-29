@@ -85,6 +85,7 @@ import {
 } from "./theme";
 import { loadChatWidth, saveChatWidth } from "./chatWidth";
 import { loadDelivery, saveDelivery, useReplyFlow } from "./deliveryPref";
+import { loadTypeToQuote, saveTypeToQuote } from "./typeToQuote";
 import { loadShowTools, saveShowTools } from "./tools";
 import { enterOnWaiting, waitingAnswer, waitingEdit, waitingIds } from "./queuePick";
 import { publishCaret } from "./caretPoint";
@@ -235,6 +236,7 @@ export function App() {
   const [showTools, setShowTools] = useState(loadShowTools);
   const [chatWidth, setChatWidth] = useState(loadChatWidth);
   const [delivery, setDelivery] = useState(loadDelivery);
+  const [typeToQuote, setTypeToQuote] = useState(loadTypeToQuote);
   const replyFlowing = useReplyFlow(crew.messages, crew.selected ?? "");
   const [jumpSeq, setJumpSeq] = useState(0);
   const [queuePick, setQueuePick] = useState<string | null>(null);
@@ -1268,7 +1270,7 @@ export function App() {
             </div>
           ) : null}
         </div>
-        <SelectToolbar composerRef={composerRef} />
+        <SelectToolbar composerRef={composerRef} typeToQuote={typeToQuote} />
         {dropHint ? (
           <div className="split-drop" data-dir={dropHint.dir} data-slot={dropHint.slot} />
         ) : null}
@@ -1466,6 +1468,11 @@ export function App() {
         onDelivery={(mode) => {
           setDelivery(mode);
           saveDelivery(mode);
+        }}
+        typeToQuote={typeToQuote}
+        onTypeToQuote={(on) => {
+          setTypeToQuote(on);
+          saveTypeToQuote(on);
         }}
         onClose={() => setSettingsOpen(false)}
         onOpenSkills={() => {

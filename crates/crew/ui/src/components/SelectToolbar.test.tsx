@@ -46,14 +46,14 @@ function screen(phone: boolean) {
   })) as unknown as typeof window.matchMedia;
 }
 
-async function render(phone = false) {
+async function render(phone = false, typeToQuote = false) {
   screen(phone);
   const host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
   const ref = { current: composer() };
   await act(async () => {
-    root?.render(<SelectToolbar composerRef={ref} /> as ReactNode);
+    root?.render(<SelectToolbar composerRef={ref} typeToQuote={typeToQuote} /> as ReactNode);
   });
   return ref;
 }
@@ -346,5 +346,258 @@ describe("SelectToolbar", () => {
     expect(document.querySelector(".select-toolbar:not([hidden])")).toBeNull();
     expect(paints).toBe(before);
     await act(async () => local.unmount());
+  });
+});
+
+const callsOpt: { focus?: boolean } = {};
+
+function press(key: string, init: KeyboardEventInit = {}, keyCode?: number) {
+  const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init });
+  if (keyCode != null) Object.defineProperty(event, "keyCode", { value: keyCode });
+  return event;
+}
+
+async function typeOver(target: EventTarget, event: KeyboardEvent) {
+  await act(async () => {
+    target.dispatchEvent(event);
+  });
+  return event;
+}
+
+describe("type to quote", () => {
+  const quote = { id: "m1", from: "bot", partial: true, text: "첫 문장입니다" };
+
+  async function armed() {
+    const { first } = chat();
+    const field = document.createElement("div");
+    field.className = "composer-input";
+    field.contentEditable = "true";
+    field.textContent = "쓰던 글";
+    document.querySelector(".composer-box")!.append(field);
+    const ref = await render(false, true);
+    const order: string[] = [];
+    ref.current = {
+      ...ref.current!,
+      focus() {
+        order.push("focus");
+        field.focus();
+        const sel = document.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(field);
+        range.collapse(false);
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+      },
+      replyTo(target, opts) {
+        order.push("reply");
+        calls.reply = target;
+        callsOpt.focus = opts?.focus;
+      },
+      appendText(extra) {
+        calls.extra = extra;
+      },
+    };
+    await selectAll(first);
+    await drag(first);
+    return { field, order, first };
+  }
+
+  beforeEach(() => {
+    callsOpt.focus = undefined;
+  });
+
+  afterEach(() => {
+    delete window.__CREW_WEB__;
+  });
+
+  it("does nothing while the setting is off", async () => {
+    const { first } = chat();
+    await render();
+    await selectAll(first);
+    await drag(first);
+    const event = await typeOver(window, press("a"));
+    expect(calls.reply).toBeUndefined();
+    expect(event.defaultPrevented).toBe(false);
+    expect(document.querySelector(".select-toolbar")).not.toBeNull();
+  });
+
+  it("quotes once, keeps the draft, and leaves the letter for the field", async () => {
+    const { field, order } = await armed();
+    const event = await typeOver(window, press("a"));
+    expect(order).toEqual(["focus", "reply"]);
+    expect(callsOpt.focus).toBe(false);
+    expect(calls.reply).toMatchObject(quote);
+    expect(calls.extra).toBeUndefined();
+    expect(field.textContent).toBe("쓰던 글");
+    expect(event.defaultPrevented).toBe(false);
+    const sel = document.getSelection();
+    expect(sel?.isCollapsed).toBe(true);
+    expect(field.contains(sel?.anchorNode ?? null)).toBe(true);
+  });
+
+  it("quotes a shifted letter and the first jamo, then ignores keys already in the field", async () => {
+    const { field, order } = await armed();
+    await typeOver(window, press("A", { shiftKey: true }));
+    expect(calls.reply).toMatchObject(quote);
+    expect(order).toEqual(["focus", "reply"]);
+    calls.reply = undefined;
+    await typeOver(field, press("ㄴ", { isComposing: true }));
+    expect(calls.reply).toBeUndefined();
+    expect(field.textContent).toBe("쓰던 글");
+  });
+
+  it("moves focus for a composition key without inserting it", async () => {
+    const { field, order } = await armed();
+    const event = await typeOver(window, press("Process", { isComposing: true }, 229));
+    expect(order).toEqual(["focus", "reply"]);
+    expect(calls.reply).toMatchObject(quote);
+    expect(calls.extra).toBeUndefined();
+    expect(field.textContent).toBe("쓰던 글");
+    expect(event.defaultPrevented).toBe(false);
+    calls.reply = undefined;
+    await typeOver(field, press("ㄴ", { isComposing: true }, 229));
+    expect(calls.reply).toBeUndefined();
+    expect(order).toEqual(["focus", "reply"]);
+  });
+
+  it("leaves shortcuts and editing keys alone", async () => {
+    const { first } = chat();
+    await render(false, true);
+    await selectAll(first);
+    await drag(first);
+    const skipped = [
+      press("c", { metaKey: true }),
+      press("c", { ctrlKey: true }),
+      press("a", { altKey: true }),
+      press("ArrowLeft"),
+      press("Tab"),
+      press("Enter"),
+      press(" "),
+      press("Backspace"),
+      press("F5"),
+      press("?", { shiftKey: true }),
+      press("a", { repeat: true }),
+    ];
+    for (const event of skipped) {
+      await typeOver(window, event);
+      expect(calls.reply).toBeUndefined();
+      expect(event.defaultPrevented).toBe(false);
+    }
+    expect(document.querySelector(".select-toolbar")).not.toBeNull();
+  });
+
+  it("does nothing for a selection that cannot be replied to", async () => {
+    const { first, second } = chat();
+    await render(false, true);
+    first.classList.add("streaming");
+    await selectAll(first);
+    await drag(first);
+    await typeOver(window, press("a"));
+    expect(calls.reply).toBeUndefined();
+    const start = first.firstChild as Text;
+    const end = second.firstChild as Text;
+    const range = document.createRange();
+    range.setStart(start, 0);
+    range.setEnd(end, end.data.length);
+    await act(async () => {
+      document.getSelection()?.removeAllRanges();
+      document.getSelection()?.addRange(range);
+    });
+    await drag(second);
+    await typeOver(window, press("b"));
+    expect(calls.reply).toBeUndefined();
+  });
+
+  it("quotes the open half and skips the other half of a split", async () => {
+    document.body.innerHTML = "";
+    const split = document.createElement("div");
+    split.className = "chat-split";
+    split.dataset.open = "0";
+    function pane(slot: string, text: string) {
+      const section = document.createElement("section");
+      section.dataset.slot = slot;
+      const thread = document.createElement("div");
+      thread.className = "thread";
+      const row = bubble(text, { id: "m" + slot });
+      thread.append(row);
+      section.append(thread);
+      return { section, el: row.querySelector(".bubble") as HTMLElement };
+    }
+    const open = pane("0", "열린 칸");
+    const shut = pane("1", "다른 칸");
+    split.append(open.section, shut.section);
+    document.body.append(split);
+    const ref = await render(false, true);
+    await selectAll(shut.el);
+    await drag(shut.el);
+    await typeOver(window, press("a"));
+    expect(calls.reply).toBeUndefined();
+    await selectAll(open.el);
+    await drag(open.el);
+    await typeOver(window, press("a"));
+    expect(calls.reply).toMatchObject({ id: "m0", partial: true, text: "열린 칸" });
+    expect(ref.current).toBeTruthy();
+  });
+
+  it("does nothing in a field, on a question card, or under a dialog, menu, or preview", async () => {
+    const { first } = chat();
+    await render(false, true);
+    await selectAll(first);
+    await drag(first);
+    const input = document.createElement("input");
+    document.body.append(input);
+    await typeOver(input, press("a"));
+    const card = document.createElement("div");
+    card.className = "choice-card";
+    const button = document.createElement("button");
+    card.append(button);
+    document.body.append(card);
+    await typeOver(button, press("A"));
+    expect(calls.reply).toBeUndefined();
+    for (const html of [
+      '<div class="modal open"></div>',
+      '<div class="overlay open"></div>',
+      '<div role="dialog"></div>',
+      '<div class="ctx open"></div>',
+      '<div role="menu"></div>',
+      '<div class="img-preview"></div>',
+    ]) {
+      const held = document.createElement("div");
+      held.innerHTML = html;
+      document.body.append(held);
+      await typeOver(window, press("a"));
+      expect(calls.reply).toBeUndefined();
+      held.remove();
+    }
+  });
+
+  it("quotes while a file pane is open, and skips a key that lands inside it", async () => {
+    const { field } = await armed();
+    const view = document.createElement("div");
+    view.className = "file-view";
+    const inside = document.createElement("div");
+    inside.tabIndex = 0;
+    view.append(inside);
+    document.body.append(view);
+    inside.focus();
+    const stayed = await typeOver(inside, press("f"));
+    expect(document.activeElement).toBe(inside);
+    expect(calls.reply).toBeUndefined();
+    expect(stayed.defaultPrevented).toBe(false);
+    expect(document.querySelector(".select-toolbar")).not.toBeNull();
+    const event = await typeOver(document.body, press("a"));
+    expect(calls.reply).toMatchObject(quote);
+    expect(event.defaultPrevented).toBe(false);
+    expect(field.textContent).toBe("쓰던 글");
+  });
+
+  it("does nothing on the phone site even when the setting is on", async () => {
+    window.__CREW_WEB__ = true;
+    const { first } = chat();
+    await render(false, true);
+    await selectAll(first);
+    await drag(first);
+    await typeOver(window, press("a"));
+    expect(calls.reply).toBeUndefined();
   });
 });

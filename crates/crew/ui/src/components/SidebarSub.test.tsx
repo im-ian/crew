@@ -142,6 +142,17 @@ describe("sub bots in the sidebar (S2)", () => {
     expect(kid.line).toBe("쉬는 중 · 18분 뒤에 지워요.");
   });
 
+  it("says days when a resting sub bot has days left", () => {
+    const days = bot("sub3", "긴 조사", { sub: { made_by: "lead" }, clears_at: NOW + 3 * 24 * 60 * 60_000 });
+    const hours = bot("sub4", "짧은 조사", { sub: { made_by: "lead" }, clears_at: NOW + 5 * 60 * 60_000 });
+    sidebar([lead, days, hours], [group(["lead", "sub3", "sub4"])]);
+    const r = rows();
+    expect(r[1].line).toBe("쉬는 중 · 3일 뒤에 지워요.");
+    expect(r[2].line).toBe("쉬는 중 · 5시간 뒤에 지워요.");
+    act(() => vi.advanceTimersByTime(2 * 60_000));
+    expect(rows()[1].line).toBe("쉬는 중 · 3일 뒤에 지워요.");
+  });
+
   it("keeps its place on the folded rail without the indent, the line said in its label", () => {
     sidebar([lead, dev, resting], [group(["lead", "dev", "sub1"])], true);
     const kid = host!.querySelector<HTMLElement>('[data-rail-row="agent:sub1"]')!;
