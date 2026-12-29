@@ -28,17 +28,11 @@ use crate::groups::SidebarGroup;
 pub const IDLE_MIN: u32 = 3 * 24 * 60;
 /// The longest rest the user may give a maker's sub bots: 30 days.
 pub const MAX_IDLE_MIN: u32 = 30 * 24 * 60;
-/// Sub bots one bot may have at a time.
-pub const MAX_SUBS_PER_BOT: usize = 3;
-/// Sub bots of one group at a time.
-pub const MAX_SUBS_PER_GROUP: usize = 8;
 /// Team members one lead's card may offer at once: one screen of choices.
 pub const MAX_TEAM_OFFER: usize = 6;
 /// Team members leads made (the user picked them on a card) that one group
-/// may have. Bots the user makes count for nothing.
+/// may have. Bots the user makes, and sub bots, count for nothing.
 pub const MAX_TEAM_PER_GROUP: usize = 6;
-/// Bots that bots made, team members and sub bots together, in one group.
-pub const MAX_MADE_PER_GROUP: usize = 12;
 
 fn yes() -> bool {
     true
@@ -386,29 +380,6 @@ pub fn decide(me: &Actor, action: Action, target: &Target, ko: bool) -> Decision
     }
 }
 
-/// Whether `me` may make one more bot now. `subs` are the sub bots that
-/// still exist, by id.
-pub fn room_to_create(
-    me: &str,
-    me_group: Option<&str>,
-    subs: &[(&str, &Sub)],
-    groups: &[SidebarGroup],
-    ko: bool,
-) -> Result<(), String> {
-    let mine = subs.iter().filter(|(_, s)| s.made_by == me).count();
-    if mine >= MAX_SUBS_PER_BOT {
-        return Err(say::too_many_mine(ko));
-    }
-    if let Some(group) = me_group {
-        let in_group = |bot: &str| crate::groups::group_of(groups, bot).is_some_and(|g| g.id == group);
-        let theirs = subs.iter().filter(|(id, s)| in_group(id) || in_group(&s.made_by)).count();
-        if theirs >= MAX_SUBS_PER_GROUP {
-            return Err(say::too_many_in_group(ko));
-        }
-    }
-    Ok(())
-}
-
 /// What a bot may give a bot it makes or changes, measured by its maker.
 #[derive(Debug, Clone, Default)]
 pub struct Caps {
@@ -585,31 +556,6 @@ pub mod say {
             )
         } else {
             format!("{id} represents this PC on a router, so no bot may remove it. The user has to leave the router first.")
-        }
-    }
-
-    pub fn too_many_mine(ko: bool) -> String {
-        if ko {
-            format!(
-                "서브 봇은 한 번에 {}개까지 둘 수 있어요. 일을 마친 서브 봇을 crew agent remove로 지운 뒤 다시 만드세요.",
-                super::MAX_SUBS_PER_BOT
-            )
-        } else {
-            format!(
-                "A bot may have {} sub bots at a time. Remove one that has finished with crew agent remove, then make the new one.",
-                super::MAX_SUBS_PER_BOT
-            )
-        }
-    }
-
-    pub fn too_many_in_group(ko: bool) -> String {
-        if ko {
-            format!("한 그룹의 서브 봇은 {}개까지예요. 일을 마친 서브 봇을 지운 뒤 다시 만드세요.", super::MAX_SUBS_PER_GROUP)
-        } else {
-            format!(
-                "A group may have {} sub bots at a time. Remove one that has finished, then make the new one.",
-                super::MAX_SUBS_PER_GROUP
-            )
         }
     }
 
@@ -947,14 +893,12 @@ pub mod say {
     pub fn team_no_room(room: usize, ko: bool) -> String {
         match (room, ko) {
             (0, true) => format!(
-                "이 그룹에는 봇이 만든 팀원이 이미 {}명이거나, 봇이 만든 봇이 {}개라서 더 만들 수 없어요. 더 필요하면 사용자에게 부탁하세요.",
-                super::MAX_TEAM_PER_GROUP,
-                super::MAX_MADE_PER_GROUP
+                "이 그룹에는 봇이 만든 팀원이 이미 {}명이라서 더 만들 수 없어요. 더 필요하면 사용자에게 부탁하세요.",
+                super::MAX_TEAM_PER_GROUP
             ),
             (0, false) => format!(
-                "This group already has {} team members that leads made, or {} bots that bots made, so no more can be made. If more are needed, ask the user.",
-                super::MAX_TEAM_PER_GROUP,
-                super::MAX_MADE_PER_GROUP
+                "This group already has {} team members that leads made, so no more can be made. If more are needed, ask the user.",
+                super::MAX_TEAM_PER_GROUP
             ),
             (n, true) => format!("이 그룹에는 팀원을 {n}명 더 만들 수 있어요. 제안을 {n}명 이하로 줄여 다시 하세요."),
             (n, false) => format!("This group has room for {n} more team members. Suggest {n} or fewer and try again."),
@@ -1038,25 +982,6 @@ pub mod say {
             "서브 봇을 하나도 적지 않았어요. --member를 하나 이상 적고 다시 하세요.".into()
         } else {
             "No sub bot was named. Pass at least one --member and try again.".into()
-        }
-    }
-
-    pub fn sub_no_room(room: usize, ko: bool) -> String {
-        match (room, ko) {
-            (0, true) => format!(
-                "서브 봇은 한 봇에 {}개, 한 그룹에 {}개까지이고, 봇이 만든 봇은 한 그룹에 {}개까지예요. 지금은 더 만들 자리가 없어요.",
-                super::MAX_SUBS_PER_BOT,
-                super::MAX_SUBS_PER_GROUP,
-                super::MAX_MADE_PER_GROUP
-            ),
-            (0, false) => format!(
-                "A bot may have {} sub bots, a group {}, and bots that bots made stay within {} in a group. There is no room for another now.",
-                super::MAX_SUBS_PER_BOT,
-                super::MAX_SUBS_PER_GROUP,
-                super::MAX_MADE_PER_GROUP
-            ),
-            (n, true) => format!("서브 봇은 {n}개까지 더 만들 수 있어요. 요청을 {n}개 이하로 줄여 다시 하세요."),
-            (n, false) => format!("There is room for {n} more sub bots. Ask for {n} or fewer and try again."),
         }
     }
 
@@ -1379,12 +1304,8 @@ mod tests {
                 say::no_group_archive(ko),
                 say::sub_cannot_create(ko),
                 say::rep_stays("x", ko),
-                say::too_many_mine(ko),
-                say::too_many_in_group(ko),
                 say::custom_cmd(ko),
                 say::sub_count(ko),
-                say::sub_no_room(0, ko),
-                say::sub_no_room(2, ko),
                 say::sub_name("x", ko),
                 say::sub_name_twice("x", ko),
                 say::sub_task("x", ko),
@@ -1423,25 +1344,6 @@ mod tests {
                 assert!(!line.contains("권한") && !line.contains("Permissions"), "no tab to point at: {line}");
             }
         }
-    }
-
-    /// Three at a time for a bot, eight for a group.
-    #[test]
-    fn making_bots_has_room_for_three_and_eight() {
-        let groups = vec![group("g1", &["me", "mate", "s1", "s2"], Some("me"))];
-        let s = |by: &str| Sub::new(by, 0);
-        let (a, b, c) = (s("me"), s("me"), s("me"));
-        let two = [("s1", &a), ("s2", &b)];
-        assert!(room_to_create("me", Some("g1"), &two, &groups, true).is_ok());
-        let three = [("s1", &a), ("s2", &b), ("s3", &c)];
-        assert_eq!(room_to_create("me", Some("g1"), &three, &groups, true), Err(say::too_many_mine(true)));
-        // The group's sub bots: in it, or made by one of it.
-        let others: Vec<Sub> = (0..8).map(|_| s("mate")).collect();
-        let ids: Vec<String> = (0..8).map(|i| format!("o{i}")).collect();
-        let eight: Vec<(&str, &Sub)> = ids.iter().map(String::as_str).zip(others.iter()).collect();
-        assert_eq!(room_to_create("me", Some("g1"), &eight, &groups, true), Err(say::too_many_in_group(true)));
-        assert!(room_to_create("me", None, &eight, &groups, true).is_ok(), "no group, no group cap");
-        assert!(room_to_create("me", Some("g1"), &eight[..7], &groups, true).is_ok());
     }
 
     #[cfg(unix)]

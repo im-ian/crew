@@ -4,6 +4,8 @@ import {
   answerLineTitle,
   answerSummary,
   answeredOptionView,
+  optionBadge,
+  optionView,
   blankDraft,
   draftTouched,
   dropChoiceDraft,
@@ -41,6 +43,33 @@ describe("answeredOptionView", () => {
     ];
     const view = answeredOptionView(short, short[1]);
     expect(view.badge).toBe("나");
+  });
+});
+
+describe("optionBadge", () => {
+  it("goes A to Z and then 27, so row 27 is not A again", () => {
+    expect(optionBadge(0)).toBe("A");
+    expect(optionBadge(25)).toBe("Z");
+    expect(optionBadge(26)).toBe("27");
+    expect(optionBadge(29)).toBe("30");
+    const long = { id: "x", label: "스물일곱 번째 봇" };
+    expect(optionView(long, 26, false).badge).toBe("27");
+    expect(optionView({ id: "A", label: "첫 봇" }, 0, false).badge).toBe("A");
+  });
+
+  it("selects every bot on a long card except make-none", () => {
+    const options: ChoiceOption[] = Array.from({ length: 31 }, (_, i) => ({
+      id: optionBadge(i),
+      label: i === 30 ? "아무도 만들지 않기" : `봇${i}`,
+      exclusive: i === 30,
+    }));
+    const all = toggleAll(options);
+    expect(all).toHaveLength(30);
+    expect(all).not.toContain("31");
+    expect(all[0]).toBe("A");
+    expect(all[26]).toBe("27");
+    expect(allPicked(options, all)).toBe(true);
+    expect(otherBadge(options)).toBe("+");
   });
 });
 

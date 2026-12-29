@@ -306,7 +306,7 @@ pub(super) fn tick_at(now: u64) {
         }
         match due_now {
             Due::Keep => {}
-            Due::Warn { why, due_at } => {
+            Due::Warn { due_at, .. } => {
                 // Told only if it is still this sub bot once nothing else
                 // runs: one kept, made lead or handed on since the look above
                 // is not. Written down before the lock goes, so a keep or a
@@ -318,7 +318,7 @@ pub(super) fn tick_at(now: u64) {
                 if !still {
                     continue;
                 }
-                warn_maker(&id, &sub, why);
+                warn_maker(&id, &sub);
                 track.warned = Some(Warned { due_at, at: now });
                 if let Ok(mut map) = tracks().lock() {
                     map.insert(id.clone(), track);
@@ -419,7 +419,7 @@ pub(crate) fn idle_range_error() -> String {
 }
 
 /// What the maker's prompt says. The chat shows [`warn_shown`].
-pub(super) fn warn_words(id: &str, sub: &Sub, _why: Why, keeps: bool, ko: bool) -> String {
+pub(super) fn warn_words(id: &str, sub: &Sub, keeps: bool, ko: bool) -> String {
     let name = quoted(id);
     let kept = match (keeps, ko) {
         (true, true) => "대화는 보관해요.",
@@ -441,7 +441,7 @@ pub(super) fn warn_words(id: &str, sub: &Sub, _why: Why, keeps: bool, ko: bool) 
 }
 
 /// What the chat shows. No id, no command. The maker still hears [`warn_words`].
-pub(super) fn warn_shown(id: &str, sub: &Sub, _why: Why, keeps: bool, ko: bool) -> String {
+pub(super) fn warn_shown(id: &str, sub: &Sub, keeps: bool, ko: bool) -> String {
     let name = quoted(id);
     let kept = match (keeps, ko) {
         (true, true) => "대화는 보관해요.",
@@ -463,11 +463,11 @@ pub(super) fn warn_shown(id: &str, sub: &Sub, _why: Why, keeps: bool, ko: bool) 
 /// The maker hears, in a line that starts its turn, that its sub bot goes
 /// in two minutes. The chat shows the short line. When it cannot take a
 /// turn, only that short line waits in its chat.
-fn warn_maker(id: &str, sub: &Sub, why: Why) {
+fn warn_maker(id: &str, sub: &Sub) {
     let ko = paths::locale() == "ko";
     let keeps = keeps_chats(&sub.made_by);
-    let heard = warn_words(id, sub, why, keeps, ko);
-    let shown = warn_shown(id, sub, why, keeps, ko);
+    let heard = warn_words(id, sub, keeps, ko);
+    let shown = warn_shown(id, sub, keeps, ko);
     if let Err(err) = wake_from_crew_shown(&sub.made_by, &heard, &shown) {
         // It cannot take a turn now (it exited): the line waits in its chat.
         eprintln!(
@@ -879,39 +879,39 @@ mod tests {
         };
         for ko in [true, false] {
             for keeps in [true, false] {
-                let words = warn_words("kid", &sub, Why::Idle, keeps, ko);
+                let words = warn_words("kid", &sub, keeps, ko);
                 assert!(words.ends_with('.'), "{words}");
                 assert!(words.contains("kid"), "{words}");
-                let shown = warn_shown("kid", &sub, Why::Idle, keeps, ko);
+                let shown = warn_shown("kid", &sub, keeps, ko);
                 assert!(shown.ends_with('.'), "{shown}");
                 plain_chat(&shown);
             }
         }
-        let heard = warn_words("kid", &sub, Why::Idle, true, true);
+        let heard = warn_words("kid", &sub, true, true);
         assert!(heard.contains("30분 동안 쉬고 있어서 2분 뒤에 지워요. 대화는 보관해요."));
         assert!(heard.contains("`crew tell kid"));
         assert_eq!(
-            warn_shown("kid", &sub, Why::Idle, true, true),
+            warn_shown("kid", &sub, true, true),
             "서브 봇 'kid'가 30분 동안 쉬고 있어서 2분 뒤에 지워요. 대화는 보관해요."
         );
         assert_eq!(
-            warn_shown("kid", &sub, Why::Idle, false, true),
+            warn_shown("kid", &sub, false, true),
             "서브 봇 'kid'가 30분 동안 쉬고 있어서 2분 뒤에 지워요. 대화는 보관하지 않아요."
         );
         let days = Sub { idle_min: 3 * 24 * 60, ..sub.clone() };
         assert_eq!(
-            warn_shown("kid", &days, Why::Idle, true, true),
+            warn_shown("kid", &days, true, true),
             "서브 봇 'kid'가 3일 동안 쉬고 있어서 2분 뒤에 지워요. 대화는 보관해요."
         );
-        assert!(warn_words("kid", &days, Why::Idle, true, true).contains("3일 동안 쉬고 있어서 2분 뒤에 지워요."));
+        assert!(warn_words("kid", &days, true, true).contains("3일 동안 쉬고 있어서 2분 뒤에 지워요."));
         let one_day = Sub { idle_min: 24 * 60, ..sub.clone() };
         let one_hour = Sub { idle_min: 60, ..sub.clone() };
         assert_eq!(
-            warn_shown("kid", &one_day, Why::Idle, true, false),
+            warn_shown("kid", &one_day, true, false),
             "The sub bot 'kid' has been idle for 1 day, so Crew removes it in 2 minutes. Its chat is kept."
         );
         assert_eq!(
-            warn_shown("kid", &one_hour, Why::Idle, false, false),
+            warn_shown("kid", &one_hour, false, false),
             "The sub bot 'kid' has been idle for 1 hour, so Crew removes it in 2 minutes. Its chat is not kept."
         );
         assert_eq!(rest_words(3 * 24 * 60, true), "3일");
@@ -923,14 +923,14 @@ mod tests {
         assert_eq!(rest_words(1, false), "1 minute");
         assert_eq!(rest_words(30 * 24 * 60, false), "30 days");
         assert_eq!(
-            warn_shown("kid", &sub, Why::Idle, true, false),
+            warn_shown("kid", &sub, true, false),
             "The sub bot 'kid' has been idle for 30 minutes, so Crew removes it in 2 minutes. Its chat is kept."
         );
         assert_eq!(
-            warn_shown("kid", &sub, Why::Idle, false, false),
+            warn_shown("kid", &sub, false, false),
             "The sub bot 'kid' has been idle for 30 minutes, so Crew removes it in 2 minutes. Its chat is not kept."
         );
-        assert!(warn_words("kid", &sub, Why::Idle, true, false).contains("`crew tell kid`"));
+        assert!(warn_words("kid", &sub, true, false).contains("`crew tell kid`"));
         let kept = |archived| Kept {
             maker: "lead".into(),
             name: "'API 조사'".into(),
@@ -976,24 +976,24 @@ mod tests {
             ))
             .unwrap();
             assert_eq!(
-                warn_shown(&photo, &sub, Why::Idle, true, true),
+                warn_shown(&photo, &sub, true, true),
                 "서브 봇 '1:1 문의 사진'이 30분 동안 쉬고 있어서 2분 뒤에 지워요. 대화는 보관해요."
             );
             assert_eq!(
-                warn_shown(&api, &sub, Why::Idle, false, true),
+                warn_shown(&api, &sub, false, true),
                 "서브 봇 'API 조사'가 30분 동안 쉬고 있어서 2분 뒤에 지워요. 대화는 보관하지 않아요."
             );
             let day = Sub { idle_min: 24 * 60, ..sub.clone() };
             assert_eq!(
-                warn_shown(&photo, &day, Why::Idle, true, true),
+                warn_shown(&photo, &day, true, true),
                 "서브 봇 '1:1 문의 사진'이 1일 동안 쉬고 있어서 2분 뒤에 지워요. 대화는 보관해요."
             );
             assert_eq!(
-                warn_shown(&api, &day, Why::Idle, false, false),
+                warn_shown(&api, &day, false, false),
                 "The sub bot 'API 조사' has been idle for 1 day, so Crew removes it in 2 minutes. Its chat is not kept."
             );
             assert_eq!(
-                warn_shown(&photo, &sub, Why::Idle, true, false),
+                warn_shown(&photo, &sub, true, false),
                 "The sub bot '1:1 문의 사진' has been idle for 30 minutes, so Crew removes it in 2 minutes. Its chat is kept."
             );
             assert_eq!(
@@ -1003,14 +1003,14 @@ mod tests {
             for id in [&photo, &api] {
                 for ko in [true, false] {
                     for keeps in [true, false] {
-                        let shown = warn_shown(id, &sub, Why::Idle, keeps, ko);
+                        let shown = warn_shown(id, &sub, keeps, ko);
                         plain_chat(&shown);
                         assert!(!shown.contains(id.as_str()), "{shown}");
-                        let heard = warn_words(id, &sub, Why::Idle, keeps, ko);
+                        let heard = warn_words(id, &sub, keeps, ko);
                         assert!(heard.contains(id.as_str()), "{heard}");
                     }
                 }
-                let idle = warn_words(id, &sub, Why::Idle, true, true);
+                let idle = warn_words(id, &sub, true, true);
                 assert!(idle.contains("`crew tell"), "{idle}");
             }
             configs().lock().unwrap().remove(&photo);
@@ -1044,7 +1044,7 @@ mod tests {
                 idle_min: 30,
                 ..Sub::new(&maker, T)
             };
-            warn_maker(&kid, &sub, Why::Idle);
+            warn_maker(&kid, &sub);
             let texts: Vec<String> = crate::transcript::messages(&maker)
                 .iter()
                 .map(|m| m.text.clone())
@@ -1058,7 +1058,7 @@ mod tests {
             assert!(prompts().lock().unwrap().get(&maker).is_none());
             paths::write_locale("en");
             let day = Sub { idle_min: 24 * 60, ..sub };
-            warn_maker(&kid, &day, Why::Idle);
+            warn_maker(&kid, &day);
             let texts: Vec<String> = crate::transcript::messages(&maker)
                 .iter()
                 .map(|m| m.text.clone())
@@ -1152,8 +1152,8 @@ mod tests {
             // 28 minutes rested: the maker hears, once, and nothing goes yet.
             tick_at(t0 + 28 * MIN);
             let line = perms::sub_of(&perms::load(), &kid).unwrap().clone();
-            let heard = warn_words(&kid, &line, Why::Idle, true, ko);
-            let warning = warn_shown(&kid, &line, Why::Idle, true, ko);
+            let heard = warn_words(&kid, &line, true, ko);
+            let warning = warn_shown(&kid, &line, true, ko);
             assert!(said(&lead, &warning), "the maker was told");
             plain_chat(&warning);
             assert!(
@@ -1447,8 +1447,8 @@ mod tests {
             let t1 = now_ms_u64();
             tick_at(t1 + 28 * MIN);
             let line = perms::sub_of(&perms::load(), &kid).unwrap().clone();
-            let heard = warn_words(&kid, &line, Why::Idle, false, ko);
-            let shown = warn_shown(&kid, &line, Why::Idle, false, ko);
+            let heard = warn_words(&kid, &line, false, ko);
+            let shown = warn_shown(&kid, &line, false, ko);
             assert!(said(&lead, &shown));
             plain_chat(&shown);
             assert!(
@@ -1626,7 +1626,7 @@ mod tests {
             );
             tick_at(due - WARN_BEFORE_MS);
             let line = perms::sub_of(&perms::load(), &kid).unwrap().clone();
-            let warning = warn_shown(&kid, &line, Why::Idle, true, ko);
+            let warning = warn_shown(&kid, &line, true, ko);
             assert!(said(&lead, &warning), "told two minutes before");
             assert!(warning.contains(if ko { "3일 동안" } else { "3 days" }), "{warning}");
             let kid_heard = kid.clone();

@@ -4107,9 +4107,9 @@ fn close_copy(card: &crate::protocol::ChoiceCard, reason: &str) {
     }
 }
 
-/// An option's letter, as the card's badge shows it.
-fn option_letter(i: usize) -> char {
-    (b'A' + (i % 26) as u8) as char
+/// An option's badge, as the card shows it. The same as [`crate::choice::letter_id`].
+fn option_letter(i: usize) -> String {
+    crate::choice::letter_id(i)
 }
 
 /// `crew answer`'s `--pick`s and `--value`s as the card's answers: option
