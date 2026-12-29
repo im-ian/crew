@@ -241,6 +241,8 @@ export function useCrew() {
   groupSettingsRef.current = groupSettingsId;
   const confirmOpenRef = useRef(confirmOpen);
   confirmOpenRef.current = confirmOpen;
+  // Bots whose remove was confirmed. A save still in flight must not toast.
+  const removing = useRef(new Set<string>());
   const newBotOpenRef = useRef(newBotOpen);
   newBotOpenRef.current = newBotOpen;
   const ctxOpenRef = useRef(ctx.open);
@@ -1728,6 +1730,9 @@ export function useCrew() {
   }) {
     const id = selectedRef.current.id;
     if (!id || selectedRef.current.kind !== "agent") return;
+    // A remove already confirmed: a blur or the folder timer must not toast
+    // when the save lands on a bot that is gone.
+    if (removing.current.has(id)) return;
     const model = fields.model.trim();
     const name = fields.name.trim();
     const cwd = fields.cwd.trim();
@@ -1750,8 +1755,10 @@ export function useCrew() {
         cwd: cwd || null,
         unsetCwd: !cwd,
       });
+      if (removing.current.has(id)) return;
       await refreshList();
     } catch (err) {
+      if (removing.current.has(id)) return;
       showError(err);
     }
   }
@@ -1864,7 +1871,14 @@ export function useCrew() {
     if (!id) return;
     try {
       if (kind === "remove") {
-        await api.removeAgent(id);
+        removing.current.add(id);
+        try {
+          await api.removeAgent(id);
+        } catch (err) {
+          // The bot is still here. Later edits in the info sheet must save.
+          removing.current.delete(id);
+          throw err;
+        }
         if (selectedRef.current.id === id && selectedRef.current.kind === "agent") {
           selectedRef.current = { id: null, kind: "agent" };
           setSelected(null);

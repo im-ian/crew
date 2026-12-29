@@ -1282,6 +1282,10 @@ export function App() {
             crew.closePane();
             if (crew.selected) crew.openConfirm(crew.selected, "reset");
           }}
+          onRemove={() => {
+            crew.closePane();
+            if (crew.selected) crew.openConfirm(crew.selected, "remove");
+          }}
           onSetFace={crew.saveAgentFace}
           onSave={crew.saveAgentInfo}
           onSetCli={crew.saveAgentCli}

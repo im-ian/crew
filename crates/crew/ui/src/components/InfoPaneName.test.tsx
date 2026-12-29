@@ -45,6 +45,7 @@ function render(a: AgentInfo) {
         open
         agent={a}
         onReset={() => {}}
+        onRemove={() => {}}
         onSetFace={async () => {}}
         onSave={async (f) => {
           saves.push({ name: f.name, model: f.model });

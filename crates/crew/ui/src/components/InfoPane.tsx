@@ -13,6 +13,8 @@ type Props = {
   open: boolean;
   agent: AgentInfo | null;
   onReset: () => void;
+  /** Closes this sheet and opens the existing remove confirm. */
+  onRemove: () => void;
   onSetFace: (shape?: string | null, color?: string | null) => Promise<void>;
   onSave: (fields: {
     name: string;
@@ -27,6 +29,7 @@ export function InfoPane({
   open,
   agent,
   onReset,
+  onRemove,
   onSetFace,
   onSave,
   onSetCli,
@@ -249,10 +252,15 @@ export function InfoPane({
         />
       </SettingRow>
       </SettingsGroup>
-      <div className="actions">
+      <div className="actions info-actions">
         <button type="button" className="danger" onClick={onReset}>
           {t("info.clearChat")}
         </button>
+        {agent && !agent.remote ? (
+          <button type="button" className="danger" onClick={onRemove}>
+            {agent.sub ? t("menu.removeSubNow") : t("menu.deleteBot")}
+          </button>
+        ) : null}
       </div>
     </div>
   );
