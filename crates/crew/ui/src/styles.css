@@ -8781,6 +8781,17 @@ a.file-chip.mention-chip.is-down {
   width: min(420px, 100%);
   overflow: hidden;
 }
+/* Clear-chat and delete are both erase actions. They sit at opposite ends
+   so a press on one is not a press on the other, and delete is last. */
+.agent-sheet .info-actions {
+  justify-content: space-between;
+  flex-wrap: nowrap;
+  gap: var(--space-16);
+}
+.agent-sheet .info-actions > .danger {
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
 .sheet-head {
   display: flex;
   align-items: center;
@@ -12035,6 +12046,10 @@ html.kb-open {
   .actions > .primary,
   .actions > .danger {
     min-height: 40px;
+  }
+  /* The info sheet's two erase buttons are a finger target, still one line at 390px. */
+  .agent-sheet .info-actions > .danger {
+    min-height: 44px;
   }
 
   /* Menus open over everything and have rows a finger can hit. */

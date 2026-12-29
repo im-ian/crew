@@ -13,6 +13,8 @@ type Props = {
   open: boolean;
   agent: AgentInfo | null;
   onReset: () => void;
+  /** Closes this sheet and opens the existing remove confirm. */
+  onRemove: () => void;
   onSetFace: (shape?: string | null, color?: string | null) => Promise<void>;
   onSave: (fields: {
     name: string;
@@ -27,6 +29,7 @@ export function InfoPane({
   open,
   agent,
   onReset,
+  onRemove,
   onSetFace,
   onSave,
   onSetCli,
@@ -41,6 +44,9 @@ export function InfoPane({
   const [cwd, setCwd] = useState("");
   const [command, setCommand] = useState("");
   const saveTimer = useRef<number | null>(null);
+  // Set on the remove press, before the focused field blurs, so that blur
+  // and the folder's 400ms timer do not save onto a bot that is going away.
+  const skipSave = useRef(false);
   // Until the list refreshes the card still shows the old CLI's models, and a
   // pick from it would land on the new CLI.
   const switching = useRef(false);
@@ -55,6 +61,10 @@ export function InfoPane({
     setDraftCli(null);
     setCommand(formatCmd(agent?.cmd));
   }, [open, agent?.id, agent?.headless, cmdKey]);
+
+  useEffect(() => {
+    if (open) skipSave.current = false;
+  }, [open, agent?.id]);
 
   const seenAgent = useRef(agent?.id);
   const externalName = useRef<string | null>(null);
@@ -82,17 +92,28 @@ export function InfoPane({
     externalName.current = next;
   }, [open, agent?.id, agent?.name]);
 
+  function dropSaveTimer() {
+    if (saveTimer.current) {
+      window.clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
+  }
+
   function scheduleSave(next?: Partial<typeof fieldsRef.current>) {
+    if (skipSave.current) return;
     const merged = { ...fieldsRef.current, ...next };
     fieldsRef.current = merged;
     if (saveTimer.current) window.clearTimeout(saveTimer.current);
     saveTimer.current = window.setTimeout(() => {
+      saveTimer.current = null;
+      if (skipSave.current) return;
       void onSave(fieldsRef.current);
     }, 400);
   }
 
   /** The name typed so far, saved once: on Enter or on leaving the field. Empty or unchanged is not sent. */
   function commitNameDraft() {
+    if (skipSave.current) return;
     const next = commitName(name, savedName);
     if (!next) {
       if (name !== savedName) setName(savedName);
@@ -102,10 +123,8 @@ export function InfoPane({
   }
 
   async function flushSave(next?: Partial<typeof fieldsRef.current>) {
-    if (saveTimer.current) {
-      window.clearTimeout(saveTimer.current);
-      saveTimer.current = null;
-    }
+    dropSaveTimer();
+    if (skipSave.current) return;
     const merged = { ...fieldsRef.current, ...next };
     fieldsRef.current = merged;
     await onSave(merged);
@@ -249,10 +268,23 @@ export function InfoPane({
         />
       </SettingRow>
       </SettingsGroup>
-      <div className="actions">
+      <div className="actions info-actions">
         <button type="button" className="danger" onClick={onReset}>
           {t("info.clearChat")}
         </button>
+        {agent && !agent.remote ? (
+          <button
+            type="button"
+            className="danger"
+            onPointerDown={() => {
+              skipSave.current = true;
+              dropSaveTimer();
+            }}
+            onClick={onRemove}
+          >
+            {agent.sub ? t("menu.removeSubNow") : t("menu.deleteBot")}
+          </button>
+        ) : null}
       </div>
     </div>
   );
