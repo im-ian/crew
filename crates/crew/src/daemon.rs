@@ -26625,7 +26625,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s1"}}' '{{"type"
         fake_bot_running(id, &format!(
             r#"printf '%s\n=== end of prompt\n' "$last" >> '{logs}'/"$CREW_AGENT_ID"
 printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s1"}}' '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"시작할게요"}}]}}}}'
-case "$last" in *long-work*) exec sleep 6 ;; esac
+case "$last" in *long-work*) exec sleep 60 ;; esac
 printf '%s\n' '{{"type":"result","subtype":"success","result":"시작할게요"}}'"#,
             logs = logs.display()
         ));
@@ -27076,7 +27076,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","result":"시작할게요"}
                 for id in [&first, &last, &other] {
                     asking_bot(id);
                 }
-                let logs = slow_bots(&[&worker]);
+                let logs = holding_bot(&worker, &["하나 long-work", "long-work 지금"]);
                 // The first two wait together and go as one prompt.
                 headless_status(&worker, AgentStatus::Working);
                 for (from, text) in [(&first, "하나 long-work"), (&last, "둘 해 주세요"), (&first, "셋 해 주세요")] {
@@ -27137,6 +27137,8 @@ printf '%s\n' '{{"type":"result","subtype":"success","result":"시작할게요"}
         home
     }
 
+    /// After the turn that holds it is cut off. Before, the bot may answer first
+    /// on a slow machine, and a prompt it answered does not come back.
     fn let_speak(home: &std::path::Path, word: &str) {
         fs::write(home.join(word), "").unwrap();
     }
@@ -27181,8 +27183,8 @@ printf '%s\n' '{{"type":"result","subtype":"success","result":"시작할게요"}
                 eventually(Duration::from_secs(5), "the turn never started", || heard(&home, &worker, "하나 해 줘") == 1);
                 tell_agent(&last, &worker, "둘 해 줘").unwrap();
                 send_agent(&worker, "셋 해 줘").unwrap();
-                let_speak(&home, "하나");
                 tell_with(&other, &worker, "지금 해 줘", true).unwrap();
+                let_speak(&home, "하나");
                 eventually(Duration::from_secs(5), "--now never came", || heard(&home, &worker, "지금 해 줘") == 1);
                 assert_eq!(waiting_rows(&worker), ["둘 해 줘", "셋 해 줘", "하나 해 줘"], "by user {by_user}");
                 assert!(load_waits(&worker).parked.is_empty(), "a restart now would leave it for the user");
@@ -27225,9 +27227,9 @@ printf '%s\n' '{{"type":"result","subtype":"success","result":"시작할게요"}
                 send_agent(&worker, "셋 해 줘").unwrap();
                 let row = waiting_row(&worker);
                 send_agent(&worker, "넷 해 줘").unwrap();
-                let_speak(&home, "하나");
                 if starts {
                     send_queued_now(&worker, &row).unwrap();
+                    let_speak(&home, "하나");
                 } else {
                     let cfg = configs().lock().unwrap().remove(&worker).unwrap();
                     assert!(send_queued_now(&worker, &row).is_err(), "{case}");
@@ -27239,6 +27241,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","result":"시작할게요"}
                         assert!(text.contains(want) && !parked, "{case}: {waiting:?}");
                     }
                     assert_eq!(waiting_rows(&worker).len(), 4, "{case}");
+                    let_speak(&home, "하나");
                     pump_inbox(&worker);
                 }
                 eventually(Duration::from_secs(8), "what waited never went", || heard(&home, &worker, "넷 해 줘") == 1);
@@ -27279,9 +27282,9 @@ printf '%s\n' '{{"type":"result","subtype":"success","result":"시작할게요"}
                 eventually(Duration::from_secs(5), "the turn never started", || heard(&home, &worker, "하나 해 줘") == 1);
                 tell_with(&other, &worker, "지금 해 줘", true).unwrap();
                 eventually(Duration::from_secs(5), "--now never came", || heard(&home, &worker, "지금 해 줘") == 1);
+                tell_with(if same { &other } else { &last }, &worker, "당장 해 줘", true).unwrap();
                 let_speak(&home, "하나");
                 let_speak(&home, "지금");
-                tell_with(if same { &other } else { &last }, &worker, "당장 해 줘", true).unwrap();
                 eventually(Duration::from_secs(8), "what waited never went", || heard(&home, &worker, "하나 해 줘") == 2);
                 wait_idle(&worker);
                 let texts = ["하나 해 줘", "지금 해 줘", "당장 해 줘"];
@@ -27352,7 +27355,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","result":"시작할게요"}
             for id in [&first, &last] {
                 claude_bot(id);
             }
-            let logs = slow_bots(&[&worker]);
+            let logs = holding_bot(&worker, &["하나 long-work"]);
             tell_agent(&first, &worker, "하나 long-work").unwrap();
             eventually(Duration::from_secs(5), "the turn never started", || {
                 heard(&logs, &worker, "하나 long-work") == 1
