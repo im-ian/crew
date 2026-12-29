@@ -88,7 +88,7 @@ describe("picture paging", () => {
     expect(count()).toBe("2 / 3");
   });
 
-  it("does not page while zoomed or while Select is on", async () => {
+  it("does not page while zoomed, and a swipe stays put while Select is on", async () => {
     mount(<MediaPreview shots={shots} start={0} onClose={() => {}} />);
     await press("+");
     expect(document.querySelector(".img-preview")?.classList.contains("is-zoomed")).toBe(true);
@@ -99,8 +99,16 @@ describe("picture paging", () => {
     act(() => {
       document.querySelector<HTMLButtonElement>("[aria-label='영역 선택']")?.click();
     });
-    await press("ArrowRight");
+    // Drawing blocks a swipe. The arrows still change the picture.
+    const stage = document.querySelector(".img-preview");
+    if (!stage) throw new Error("no preview");
+    await act(async () => {
+      stage.dispatchEvent(new WheelEvent("wheel", { deltaX: 80, deltaY: 0, bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
     expect(count()).toBe("1 / 3");
+    await press("ArrowRight");
+    expect(count()).toBe("2 / 3");
     expect(document.querySelector("[role='alertdialog']")).toBeNull();
   });
 

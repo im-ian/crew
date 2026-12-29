@@ -54,7 +54,8 @@ import { useMobile } from "../mobile";
 import { isWeb } from "../web";
 import { fileSrc } from "../transport";
 import { retryCopy, useShownMedia } from "../hiddenMedia";
-import { useT } from "../LocaleContext";
+import { useLocale, useT } from "../LocaleContext";
+import { nextRegionNumber, originalFor, sentBoxes, sentWhen, withDraftNumbers, type PictureQuote } from "../sentMarks";
 import { fileAttrs } from "../fileMenu";
 import { setFileLock, useLocked } from "../fileLocks";
 import { isCrewUpload } from "../uploadGone";
@@ -85,6 +86,16 @@ export type Shot = {
   /** A line under the picture: a question card option's description. */
   caption?: string;
 };
+
+/** Areas already sent in this chat. `quotes` skips the fetch, for a test. */
+export type SentPreview = {
+  agent?: string | null;
+  quotes?: PictureQuote[] | null;
+  /** Open with this area's note showing. */
+  focus?: number | null;
+};
+
+type AreaMode = "off" | "view" | "draw" | "hidden";
 
 /** A question card's pick, offered under its option's picture. */
 export type ShotPick = {
@@ -117,7 +128,7 @@ function escapeGoesAbove(target: EventTarget | null): boolean {
   return !!bar?.querySelector(".mention-menu");
 }
 
-function regionStyle(box: PictureRegion, natural: { w: number; h: number }): {
+function regionStyle(box: { x: number; y: number; w: number; h: number }, natural: { w: number; h: number }): {
   left: string;
   top: string;
   width: string;
@@ -254,6 +265,8 @@ export function MediaPreview({
   pick,
   reply = true,
   marks,
+  sent,
+  onImageError,
 }: {
   shots: Shot[];
   start: number;
@@ -273,8 +286,12 @@ export function MediaPreview({
     of: (index: number) => PictureRegion[];
     set: (index: number, next: PictureMarks) => void;
   };
+  sent?: SentPreview;
+  /** The file could not be shown. The caller may open the marked copy instead. */
+  onImageError?: () => void;
 }) {
   const t = useT();
+  const { locale } = useLocale();
   const mobile = useMobile();
   const closeRef = useRef<HTMLButtonElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -284,6 +301,7 @@ export function MediaPreview({
   const swept = useRef({ n: 0, until: 0 });
   const pendingRef = useRef<-1 | 1 | null>(null);
   const editRef = useRef<{ index: number; fresh: boolean } | null>(null);
+  const sentOpenRef = useRef<number | null>(null);
   const closeNoteRef = useRef<(drop: boolean) => void>(() => {});
   const cellRef = useRef<HTMLDivElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
@@ -307,6 +325,11 @@ export function MediaPreview({
   }
   // Which file did not load. Kept by its address, so the next one is drawn at once.
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const [mode, setMode] = useState<AreaMode>("off");
+  const [quotes, setQuotes] = useState<PictureQuote[] | null>(sent?.quotes ?? null);
+  const [originalFailed, setOriginalFailed] = useState(false);
+  const [sentOpen, setSentOpen] = useState<number | null>(null);
+  const [hoverSent, setHoverSent] = useState<number | null>(null);
   const [spin, setSpin] = useState<{ src: string; quarters: number } | null>(null);
   const asked = shots[index] ?? shots[0];
   // A picture or video under a hidden folder is shown from the Mac's copy.
@@ -439,6 +462,12 @@ export function MediaPreview({
           closeNoteRef.current(true);
           return;
         }
+        if (sentOpenRef.current != null) {
+          sentOpenRef.current = null;
+          setSentOpen(null);
+          setHoverSent(null);
+          return;
+        }
         onClose();
         return;
       }
@@ -492,8 +521,26 @@ export function MediaPreview({
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [onClose, shot, index, shots.length, zoom, copyPicture]);
-  const [selecting, setSelecting] = useState(false);
   const [drawn, setDrawn] = useState<PictureRegion[]>([]);
+  const pickedMode = useRef("");
+  const seenSrc = useRef<string | null>(null);
+  const focusLeft = useRef(sent?.focus ?? null);
+  const sentRefs = useRef<(HTMLElement | null)[]>([]);
+  const hoverTimer = useRef<number | undefined>(undefined);
+  sentOpenRef.current = sentOpen;
+  gestureRef.current = {
+    tap: () => {
+      // A note already open takes the tap. The toolbar waits for the next one.
+      if (sentOpenRef.current != null && mode !== "draw") {
+        sentOpenRef.current = null;
+        setSentOpen(null);
+        setHoverSent(null);
+        return;
+      }
+      setBare((on) => !on);
+    },
+    dismiss: () => close.current(),
+  };
   const [draft, setDraft] = useState<PictureRegion | null>(null);
   const [edit, setEdit] = useState<{ index: number; fresh: boolean } | null>(null);
   const [lift, setLift] = useState(0);
@@ -515,7 +562,21 @@ export function MediaPreview({
     setEdit(null);
   };
   // A new picture drops the boxes. They belong to the pixels of the one open.
-  useEffect(() => {
+  // The button's mode goes back to that picture's own start, before paint, so
+  // draw does not flash onto a picture whose marks are still on the way.
+  useLayoutEffect(() => {
+    const nextSrc = shot?.src ?? "";
+    // The same picture can run this again. Only a different one drops the
+    // number the reader asked to open.
+    const changed = seenSrc.current != null && seenSrc.current !== nextSrc;
+    seenSrc.current = nextSrc;
+    if (changed) focusLeft.current = null;
+    pickedMode.current = "";
+    setMode("off");
+    setOriginalFailed(false);
+    setSentOpen(null);
+    setHoverSent(null);
+    window.clearTimeout(hoverTimer.current);
     setDrawn([]);
     setDraft(null);
     setEdit(null);
@@ -527,8 +588,54 @@ export function MediaPreview({
     };
     read();
     img.addEventListener("load", read);
-    return () => img.removeEventListener("load", read);
+    return () => {
+      img.removeEventListener("load", read);
+      window.clearTimeout(hoverTimer.current);
+    };
   }, [shot?.src]);
+  // Quotes already in hand paint at once. Otherwise the daemon reads the chat,
+  // including lines the screen has not loaded, and the picture stays up meanwhile.
+  useEffect(() => {
+    if (sent?.quotes) {
+      setQuotes(sent.quotes);
+      return;
+    }
+    const agent = sent?.agent;
+    if (!agent) return;
+    let dead = false;
+    setQuotes(null);
+    void api.pictureQuotes(agent).then(
+      (rows) => {
+        if (!dead) setQuotes(rows);
+      },
+      () => {
+        if (!dead) setQuotes([]);
+      },
+    );
+    return () => {
+      dead = true;
+    };
+  }, [sent?.agent, sent?.quotes]);
+  // A marked copy opens the original when that file is still there, so the
+  // boxes are not drawn a second time on top of the copy.
+  const openedPath =
+    shot?.path && quotes && !originalFailed ? (originalFor(shot.path, quotes, () => true) ?? shot.path) : shot?.path;
+  const sentList = useMemo(
+    () => (openedPath && quotes ? sentBoxes(openedPath, quotes) : []),
+    [openedPath, quotes],
+  );
+  useLayoutEffect(() => {
+    if (!shot?.src || quotes === null) return;
+    if (pickedMode.current === shot.src) return;
+    const next = sentList.length === 0 ? "off" : mobile ? "view" : "draw";
+    setMode((cur) => (cur === next ? cur : next));
+  }, [shot?.src, quotes, sentList.length, mobile]);
+  useLayoutEffect(() => {
+    const want = focusLeft.current;
+    if (want == null || !shot?.path || quotes === null) return;
+    if (sentList.some((box) => box.n === want)) setSentOpen(want);
+    focusLeft.current = null;
+  }, [shot?.path, shot?.src, quotes, sentList]);
   // The chat bar reads these when the note is sent, and draws them onto a copy.
   useEffect(() => {
     if (!reply || shot?.kind !== "image" || !regions.length || natural.w <= 0) {
@@ -557,15 +664,26 @@ export function MediaPreview({
     });
     return () => setPreviewMark(null);
   }, [reply, shot?.kind, shot?.src, regions, natural]);
+  // A new note hides a sent one. Hover is the desktop only, and only while
+  // nothing is being written.
+  const openN = edit ? null : sentOpen != null ? sentOpen : !mobile ? hoverSent : null;
+  const shownAt = openN == null ? -1 : sentList.findIndex((box) => box.n === openN);
+  const shownSent = shownAt >= 0 ? sentList[shownAt] : null;
   // The note sits beside the box, in screen space, so a turn or a zoom moves
   // the box and leaves the note the size it is. A phone pins it to the screen
   // width and pushes the picture up until the box clears the keyboard.
+  // A sent note uses the same place. The picture changing size moves it too.
   useLayoutEffect(() => {
     const place = () => {
-      const cur = edit;
       const pop = popRef.current;
       const cell = cellRef.current;
-      if (!cur || !pop || !cell || !regions[cur.index]) {
+      const anchor = edit
+        ? boxRefs.current[edit.index]
+        : shownAt >= 0
+          ? sentRefs.current[shownAt]
+          : null;
+      const live = edit ? !!regions[edit.index] : !!shownSent;
+      if (!live || !pop || !cell || !anchor) {
         setLift((n) => (n === 0 ? n : 0));
         setPopAt((at) => (at === null ? at : null));
         return;
@@ -576,8 +694,7 @@ export function MediaPreview({
         const max = mobile ? 130 : 105;
         field.style.height = `${Math.min(field.scrollHeight, max)}px`;
       }
-      const box = boxRefs.current[cur.index]?.getBoundingClientRect();
-      if (!box) return;
+      const box = anchor.getBoundingClientRect();
       const view = cell.getBoundingClientRect();
       const vv = window.visualViewport;
       const screenRight = mobile && vv ? vv.offsetLeft + vv.width : window.innerWidth;
@@ -616,12 +733,12 @@ export function MediaPreview({
       vv?.removeEventListener("scroll", place);
       window.removeEventListener("resize", place);
     };
-  }, [edit, regions, mobile, lift, quarters, zoom.view, natural]);
-  // Select holds the chip's height before a box exists, so the first box and
-  // the last one going do not resize the picture under the note.
+  }, [edit, regions, mobile, lift, quarters, zoom.view, natural, shownAt, shownSent]);
+  // Draw holds the chip's height before a box exists, so the first box and
+  // the last one going do not resize the picture under the note. View does not.
   useLayoutEffect(() => {
-    setPreviewSlot(selecting && reply && shot?.kind === "image");
-  }, [selecting, reply, shot?.kind]);
+    setPreviewSlot(mode === "draw" && reply && shot?.kind === "image");
+  }, [mode, reply, shot?.kind]);
   useLayoutEffect(() => () => setPreviewSlot(false), []);
   // The note opens before it has a screen position. A plain focus scrolls the
   // picture to chase it. Opening another box focuses again; typing does not.
@@ -639,7 +756,19 @@ export function MediaPreview({
     shot.alt ||
     (shot.kind === "video" ? t("media.video") : shot.kind === "audio" ? t("media.audio") : t("image.preview"));
   const keep = (e: { stopPropagation: () => void }) => e.stopPropagation();
-  const drawing = canSelect && selecting && shot.kind === "image" && !waiting && !failed;
+  // Marks still on the way must not start a box at number 1.
+  const marksPending = !!sent?.agent && quotes === null && sent.quotes == null;
+  const drawing =
+    canSelect && mode === "draw" && !marksPending && shot.kind === "image" && !waiting && !failed;
+  const pictureReady = shot.kind === "image" && !waiting && !failed;
+  const overlayOn = mode === "view" || mode === "draw";
+  // Sent marks follow the button. A draft on a picture that has not been sent
+  // stays up while Select is off, so closing the preview and opening it again
+  // still shows the box. Hide puts both away.
+  const showSent = pictureReady && overlayOn;
+  const showDrafts = pictureReady && mode !== "hidden" && (overlayOn || sentList.length === 0);
+  const hidesSent = mode === "hidden" || (!mobile && mode === "off" && sentList.length > 0);
+  const areaCount = sentList.length + regions.length;
   // A drag while Select is on draws a box in the picture's own pixels. Space
   // still pans, and a press on a number does not start a box. A press that
   // starts on a box draws too, once it moves far enough to be one.
@@ -693,8 +822,25 @@ export function MediaPreview({
     host.addEventListener("pointercancel", up);
   };
   const addBox = (box: PictureRegion) => {
-    setRegions([...regions, box]);
+    setRegions(withDraftNumbers(sentList, [...regions, box]));
     setEdit({ index: regions.length, fresh: true });
+    setSentOpen(null);
+    setHoverSent(null);
+  };
+  const holdHover = (n: number | null) => {
+    window.clearTimeout(hoverTimer.current);
+    if (n == null) {
+      hoverTimer.current = window.setTimeout(() => setHoverSent(null), 160);
+      return;
+    }
+    if (!edit) setHoverSent(n);
+  };
+  const keepMode = (next: AreaMode) => {
+    if (shot.src) pickedMode.current = shot.src;
+    setMode(next);
+    setSentOpen(null);
+    setHoverSent(null);
+    window.clearTimeout(hoverTimer.current);
   };
   const onSelectDown = (e: ReactPointerEvent<HTMLSpanElement>) => {
     if (!drawing || e.button !== 0 || zoom.space) return;
@@ -724,8 +870,27 @@ export function MediaPreview({
       }
     });
   };
-  // Zoom and Select own the drag. Paging stays off so a swipe does not pan or draw.
-  const pagingOff = zoom.view.scale > MIN_SCALE || drawing;
+  // A press on a sent box shows its note. A drag, while drawing, starts a new one.
+  const onSentDown = (e: ReactPointerEvent<HTMLSpanElement>, n: number) => {
+    if ((e.target as HTMLElement).closest("button")) {
+      e.stopPropagation();
+      return;
+    }
+    // View leaves the press to the stage, so a swipe still changes pictures.
+    // The click opens the note, unless that press was the swipe.
+    if (!drawing || e.button !== 0 || zoom.space) return;
+    e.stopPropagation();
+    trackDraw(e.currentTarget, e, (box, how) => {
+      if (how === "box" && box) {
+        addBox(box);
+        return;
+      }
+      if (how === "tap") setSentOpen(n);
+    });
+  };
+  // Zoom owns the drag. Draw owns a swipe, and the arrows still change pictures.
+  const zoomed = zoom.view.scale > MIN_SCALE;
+  const swipeOff = zoomed || drawing;
   const play = (name: string) => {
     const el = motionRef.current;
     // The same direction twice keeps the class, so the keyframes would not
@@ -741,13 +906,16 @@ export function MediaPreview({
     setDrawn([]);
     setDraft(null);
     setEdit(null);
+    setSentOpen(null);
+    setHoverSent(null);
+    window.clearTimeout(hoverTimer.current);
     setSpin(null);
     zoom.fit();
     play(dir > 0 ? "is-next" : "is-prev");
     setIndex(next);
   };
   const step = (dir: -1 | 1) => {
-    if (pagingOff || pending) return;
+    if (zoomed || pending) return;
     const next = index + dir;
     if (next < 0 || next >= shots.length) {
       play(dir > 0 ? "is-bounce-next" : "is-bounce-prev");
@@ -765,7 +933,7 @@ export function MediaPreview({
   // which brings the next picture, the same way a choice card turns.
   glanceRef.current = (e: WheelEvent) => {
     if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return false;
-    if (pagingOff) return true;
+    if (swipeOff) return true;
     const s = swept.current;
     if (Date.now() < s.until) return true;
     s.n += e.deltaX;
@@ -778,7 +946,7 @@ export function MediaPreview({
   };
   const onStageDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     zoom.onPointerDown(e);
-    if (e.button !== 0 || pagingOff || zoom.space) return;
+    if (e.button !== 0 || swipeOff || zoom.space) return;
     const target = e.target as HTMLElement;
     if (target.closest("button, a, input, textarea, .img-preview-ask")) return;
     const id = e.pointerId;
@@ -801,7 +969,7 @@ export function MediaPreview({
     el.addEventListener("pointerup", end);
     el.addEventListener("pointercancel", end);
   };
-  const canPage = shots.length > 1 && !pagingOff;
+  const canPage = shots.length > 1 && !zoomed;
   // Several picks: the words follow the picture on screen, and a second press takes it off.
   const toggles = !!pick?.pressed;
   const pickedShot = toggles && !!pick?.pressed?.(index);
@@ -866,16 +1034,38 @@ export function MediaPreview({
             >
               <Scan size={16} />
             </button>
-            {canSelect && !waiting ? (
+            {(canSelect || areaCount > 0) && !waiting ? (
               <button
                 type="button"
-                className={selecting ? "is-region is-on" : "is-region"}
-                aria-pressed={selecting}
+                className={
+                  "is-region" +
+                  (mode === "draw" ? " is-on" : "") +
+                  (mode === "view" ? " is-view" : "") +
+                  (hidesSent ? " is-hide" : "")
+                }
+                aria-pressed={mode === "draw"}
                 aria-label={t("image.select")}
-                title={t("image.select")}
-                onClick={() => setSelecting((on) => !on)}
+                title={
+                  mode === "draw"
+                    ? t("image.regionMarking")
+                    : hidesSent
+                      ? t("image.regionHidden", { n: areaCount })
+                      : mode === "view"
+                        ? t("image.regionViewing", { n: areaCount })
+                        : t("image.select")
+                }
+                disabled={marksPending}
+                onClick={() => {
+                  if (marksPending) return;
+                  if (mobile && mode === "hidden") keepMode("view");
+                  else if (mobile && areaCount > 0) keepMode(mode === "draw" ? "view" : "draw");
+                  else keepMode(mode === "draw" ? "off" : "draw");
+                }}
               >
                 <SquareDashed size={16} />
+                {(mode === "view" || hidesSent) && areaCount > 0 ? (
+                  <span className="img-region-badge">{areaCount}</span>
+                ) : null}
               </button>
             ) : null}
             <span className="img-preview-gap" aria-hidden="true" />
@@ -939,6 +1129,19 @@ export function MediaPreview({
         ) : null}
         {more && shot.kind === "image" ? (
           <div className="img-preview-more" role="menu">
+            {mobile && areaCount > 0 ? (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  keepMode(mode === "hidden" ? "view" : "hidden");
+                  setMore(false);
+                }}
+              >
+                <SquareDashed size={16} />
+                {t(mode === "hidden" ? "image.regionShow" : "image.regionHide")}
+              </button>
+            ) : null}
             {noPicture ? null : (
               <>
                 <button type="button" role="menuitem" onClick={() => { rotate(-1); setMore(false); }}>
@@ -1017,12 +1220,22 @@ export function MediaPreview({
             <img
               ref={imgRef}
               {...fileAttrs(shot.path ? { path: shot.path } : null)}
-              src={shot.src}
+              src={openedPath && openedPath !== shot.path ? fileSrc(openedPath) : shot.src}
               alt={shot.alt}
               draggable={false}
               onError={() => {
+                // The original is gone: stay on the copy, and do not draw the boxes on it.
+                if (openedPath && openedPath !== shot.path) {
+                  setOriginalFailed(true);
+                  return;
+                }
                 // A copy cleared in Settings is made again, once, as in the chat.
                 if (copy && asked.path && retryCopy(asked.path)) return;
+                // The caller can show the marked copy. This src is not a failure.
+                if (onImageError) {
+                  onImageError();
+                  return;
+                }
                 setFailedSrc(shot.src);
               }}
               className={
@@ -1038,46 +1251,98 @@ export function MediaPreview({
                 if (zoomed) setSpin({ src: shot.src, quarters: 0 });
               }}
             />
-            {natural.w > 0
-              ? regions
-                  .map((box, i) => ({ box, i, n: box.n ?? i + 1, area: box.w * box.h }))
-                  .sort((a, b) => b.area - a.area || a.i - b.i)
-                  .map(({ box, i, n }, rank) => (
-                  <span
-                    key={i}
-                    ref={(el) => {
-                      boxRefs.current[i] = el;
-                    }}
-                    className={"img-region" + (edit?.index === i ? " is-now" : "")}
-                    style={{ ...regionStyle(box, natural), zIndex: rank + 1 }}
-                    onPointerDown={(e) => onRegionDown(e, i)}
-                    onClick={() => {
-                      // A drag's click arrives after pointerup, and after any
-                      // microtask. While Select is on, pointerup already opened
-                      // the box or drew a new one, so this click must not open
-                      // the box underneath.
-                      if (drawing) return;
-                      setEdit((cur) => ({ index: i, fresh: !!cur && cur.index === i && cur.fresh }));
-                    }}
-                  >
-                    <button
-                      type="button"
-                      className="img-region-n"
-                      aria-label={t("image.regionEdit", { n: String(n) })}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setEdit((cur) => ({ index: i, fresh: !!cur && cur.index === i && cur.fresh }));
-                      }}
-                    >
-                      {n}
-                    </button>
-                  </span>
-                ))
+            {natural.w > 0 && (showSent || showDrafts)
+              ? [
+                  ...(showSent ? sentList : []).map((box, i) => ({
+                    kind: "sent" as const,
+                    box,
+                    i,
+                    n: box.n,
+                    area: box.w * box.h,
+                    key: `s-${box.ts}-${box.n}-${i}`,
+                  })),
+                  ...(showDrafts ? regions : []).map((box, i) => ({
+                    kind: "draft" as const,
+                    box,
+                    i,
+                    n: box.n ?? i + 1,
+                    area: box.w * box.h,
+                    key: `d-${i}`,
+                  })),
+                ]
+                  .sort((a, b) => b.area - a.area || a.n - b.n)
+                  .map((item, rank) =>
+                    item.kind === "sent" ? (
+                      <span
+                        key={item.key}
+                        ref={(el) => {
+                          sentRefs.current[item.i] = el;
+                        }}
+                        className={"img-region is-sent" + (shownAt === item.i && !edit ? " is-now" : "")}
+                        style={{ ...regionStyle(item.box, natural), zIndex: rank + 1 }}
+                        onPointerDown={(e) => onSentDown(e, item.n)}
+                        onClick={() => {
+                          // A drag's click arrives after pointerup. Draw already
+                          // opened the new box, so this must not open the sent one.
+                          if (drawing || swiped.current) return;
+                          setSentOpen(item.n);
+                        }}
+                        onMouseEnter={() => {
+                          if (!mobile) holdHover(item.n);
+                        }}
+                        onMouseLeave={() => {
+                          if (!mobile) holdHover(null);
+                        }}
+                      >
+                        <button
+                          type="button"
+                          className="img-region-n"
+                          aria-label={t("image.regionRead", { n: String(item.n) })}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSentOpen(item.n);
+                          }}
+                        >
+                          {item.n}
+                        </button>
+                      </span>
+                    ) : (
+                      <span
+                        key={item.key}
+                        ref={(el) => {
+                          boxRefs.current[item.i] = el;
+                        }}
+                        className={"img-region" + (edit?.index === item.i ? " is-now" : "")}
+                        style={{ ...regionStyle(item.box, natural), zIndex: rank + 1 }}
+                        onPointerDown={(e) => onRegionDown(e, item.i)}
+                        onClick={() => {
+                          // A drag's click arrives after pointerup, and after any
+                          // microtask. While drawing, pointerup already opened
+                          // the box or drew a new one, so this click must not open
+                          // the box underneath.
+                          if (drawing) return;
+                          setEdit((cur) => ({ index: item.i, fresh: !!cur && cur.index === item.i && cur.fresh }));
+                        }}
+                      >
+                        <button
+                          type="button"
+                          className="img-region-n"
+                          aria-label={t("image.regionEdit", { n: String(item.n) })}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setEdit((cur) => ({ index: item.i, fresh: !!cur && cur.index === item.i && cur.fresh }));
+                          }}
+                        >
+                          {item.n}
+                        </button>
+                      </span>
+                    ),
+                  )
               : null}
-            {natural.w > 0 && draft ? (
+            {natural.w > 0 && draft && drawing ? (
               <span className="img-region is-draft" style={regionStyle(draft, natural)}>
                 <span className="img-region-n" aria-hidden="true" style={{ pointerEvents: "none" }}>
-                  {regions.reduce((max, r, i) => Math.max(max, r.n ?? i + 1), 0) + 1}
+                  {nextRegionNumber(sentList, regions)}
                 </span>
               </span>
             ) : null}
@@ -1137,7 +1402,7 @@ export function MediaPreview({
               title={t("image.regionDelete")}
               onClick={() => {
                 const at = edit.index;
-                setRegions(regions.filter((_, i) => i !== at));
+                setRegions(withDraftNumbers(sentList, regions.filter((_, i) => i !== at)));
                 setEdit(null);
               }}
             >
@@ -1153,6 +1418,24 @@ export function MediaPreview({
               <Check size={mobile ? 18 : 16} />
             </button>
           </div>
+        </div>
+      ) : shownSent ? (
+        <div
+          ref={popRef}
+          className={"img-region-pop is-read" + (mobile ? " is-phone" : "")}
+          style={popAt ? { left: popAt.left, top: popAt.top, width: popAt.width } : undefined}
+          onPointerDown={(e) => e.stopPropagation()}
+          onMouseDown={keep}
+          onClick={keep}
+          onMouseEnter={() => window.clearTimeout(hoverTimer.current)}
+          onMouseLeave={() => {
+            if (!mobile) holdHover(null);
+          }}
+        >
+          <p className="img-region-read">{shownSent.text.trim() || t("thread.regionMarked")}</p>
+          {sentWhen(shownSent.ts, locale, t) ? (
+            <p className="img-region-when">{sentWhen(shownSent.ts, locale, t)}</p>
+          ) : null}
         </div>
       ) : null}
       {pending != null ? (
@@ -1176,10 +1459,14 @@ export function MediaPreview({
           </div>
         </div>
       ) : null}
-      {fileLabel ? (
+      {fileLabel || (mobile && mode === "draw" && !edit) ? (
         <div className="img-preview-caption" onMouseDown={keep} onClick={keep}>
-          <div className="img-preview-name" {...fileAttrs(shot.path ? { path: shot.path } : null)} title={fileLabel}>
-            {fileLabel}
+          <div
+            className="img-preview-name"
+            {...(mobile && mode === "draw" && !edit ? {} : fileAttrs(shot.path ? { path: shot.path } : null))}
+            title={mobile && mode === "draw" && !edit ? t("image.regionDragHint") : fileLabel}
+          >
+            {mobile && mode === "draw" && !edit ? t("image.regionDragHint") : fileLabel}
           </div>
           {shots.length > 1 ? (
             <span className="img-preview-count">{index + 1} / {shots.length}</span>

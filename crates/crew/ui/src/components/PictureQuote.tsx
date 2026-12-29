@@ -6,6 +6,7 @@ import { fileName, mediaKind } from "../markdown";
 import type { pictureQuote } from "../reply";
 import { fileSrc } from "../transport";
 import { MediaPreview } from "./MediaPreview";
+import { SentPreviewOpen } from "./RegionNotes";
 
 const IMAGE = /\.(png|jpe?g|gif|webp|bmp|avif|heic|heif|svg)$/i;
 
@@ -27,7 +28,16 @@ type Quote = NonNullable<ReturnType<typeof pictureQuote>>;
  * gone from disk says "사진 없음". It is the picture's own quote, drawn where a
  * reply to a message shows that message's (`ReplyQuote`), and shares its shape.
  */
-export function PictureQuote({ quote, onPreview }: { quote: Quote; onPreview?: (open: boolean) => void }) {
+export function PictureQuote({
+  quote,
+  onPreview,
+  agent,
+}: {
+  quote: Quote;
+  onPreview?: (open: boolean) => void;
+  /** This chat, so reopening draws the areas that were sent about the original. */
+  agent?: string | null;
+}) {
   const t = useT();
   const [gone, setGone] = useState(false);
   const [markedGone, setMarkedGone] = useState(false);
@@ -74,7 +84,15 @@ export function PictureQuote({ quote, onPreview }: { quote: Quote; onPreview?: (
         <span className="reply-quote-text">{name}</span>
         {regions ? <span className="reply-quote-regions">{regions}</span> : null}
       </button>
-      {open && src && kind ? (
+      {open && kind === "image" && quote.src === "path" ? (
+        <SentPreviewOpen
+          path={quote.ref}
+          marked={quote.regions?.marked}
+          name={name}
+          agent={agent}
+          onClose={() => show(false)}
+        />
+      ) : open && src && kind ? (
         <MediaPreview
           shots={[{ src, alt: name, kind, path: quote.src === "path" ? quote.ref : undefined }]}
           start={0}

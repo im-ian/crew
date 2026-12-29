@@ -26,12 +26,15 @@ export function ReplyQuotes({
   whoOf,
   onJump,
   alone = false,
+  marksAgent,
 }: {
   replies: ReplyHead[];
   agents: AgentInfo[];
   whoOf: (from: string, agents: AgentInfo[], t: TFn) => string;
   onJump?: (id: string) => void;
   alone?: boolean;
+  /** This chat, so a picture quote reopens with the areas sent about it. */
+  marksAgent?: string | null;
 }) {
   const t = useT();
   const row = useRef<HTMLDivElement>(null);
@@ -68,6 +71,7 @@ export function ReplyQuotes({
         <PictureQuote
           key={i}
           quote={picture}
+          agent={marksAgent}
           onPreview={
             inList
               ? (on) => {

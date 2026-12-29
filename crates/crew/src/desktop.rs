@@ -750,6 +750,18 @@ pub(crate) struct MessagesPage {
     cut: u64,
 }
 
+/// Picture quotes in this chat, including rows the window has not loaded.
+/// The picture opens at once; these arrive after and the window paints them.
+#[tauri::command(async)]
+pub(crate) fn picture_quotes(agent: String) -> Result<Vec<crate::protocol::PictureQuote>, String> {
+    match client::rpc(Request::PictureQuotes { agent }) {
+        Ok(Event::PictureQuotes { quotes, .. }) => Ok(quotes),
+        Ok(Event::Error { message }) => Err(message),
+        Ok(_) => Err("unexpected daemon response".into()),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
 #[tauri::command(async)]
 pub(crate) fn get_messages(agent: String) -> Result<Vec<ChatMessage>, String> {
     match client::rpc(Request::Messages { agent }) {
@@ -2591,6 +2603,7 @@ pub fn run() -> anyhow::Result<()> {
             tell_message,
             get_snapshot,
             get_messages,
+            picture_quotes,
             get_messages_page,
             daemon_ping,
             note_ui_error,

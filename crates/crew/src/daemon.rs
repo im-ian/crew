@@ -8285,6 +8285,7 @@ fn authorize(caller: &crate::caller::Caller, req: Request) -> Result<Request, St
             | Request::Subscribe
             | Request::Snapshot { .. }
             | Request::Messages { .. }
+            | Request::PictureQuotes { .. }
             | Request::MessagesPage { .. }
             | Request::ArchiveItems { .. }
             | Request::Search { .. }
@@ -9277,6 +9278,15 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
         },
         Request::Messages { agent } => match messages_agent(&agent) {
             Ok(ev) => vec![ev],
+            Err(err) => vec![Event::Error {
+                message: err.to_string(),
+            }],
+        },
+        Request::PictureQuotes { agent } => match known_chat(&agent) {
+            Ok(()) => vec![Event::PictureQuotes {
+                quotes: crate::transcript::picture_quotes(&agent),
+                agent,
+            }],
             Err(err) => vec![Event::Error {
                 message: err.to_string(),
             }],

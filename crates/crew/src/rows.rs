@@ -1,4 +1,4 @@
-use crate::protocol::{ChatMessage, MessageKind, Role};
+use crate::protocol::{ChatMessage, MessageKind, PictureQuote, Role};
 
 /// How a transcript row should render. `Hidden` is leaked envelope/echo text
 /// that must not look like an assistant error.
@@ -78,10 +78,61 @@ pub struct ReplyHead {
 
 /// Pull a `[crew reply:id from:name]` wrapper off a user message, if present.
 pub fn split_reply(text: &str) -> (Option<ReplyHead>, &str) {
-    split_reply_in(text, &mut Vec::new())
+    split_reply_in(text, &mut Vec::new(), None)
 }
 
-fn split_reply_in<'a>(text: &'a str, words: &mut Vec<&'a str>) -> (Option<ReplyHead>, &'a str) {
+/// One picture a user message quoted, with the region note as it was sent,
+/// through the `marked:` line. A quote with no such note is left out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuotedPicture {
+    pub path: String,
+    pub note: String,
+}
+
+/// Every picture quote in `text` that carries a region note. Partial quotes
+/// have none. The note is what `splitRegionNote` reads back, `marked:` included.
+pub fn quoted_pictures(text: &str) -> Vec<QuotedPicture> {
+    let mut pictures = Vec::new();
+    let mut words = Vec::new();
+    let mut body = text;
+    loop {
+        let (head, rest) = split_reply_in(body, &mut words, Some(&mut pictures));
+        if head.is_none() || rest.len() >= body.len() {
+            break;
+        }
+        body = rest;
+        words.clear();
+    }
+    pictures
+}
+
+/// The picture quotes a window paints again. A line still waiting, one from
+/// another bot's turn, and anything the user did not send are left out. A
+/// cancelled line, a deleted chat, and a row past the retention cutoff are
+/// already gone from `rows`, so they are not here either. An edit is the
+/// text the row has now.
+pub fn picture_quotes_of(rows: &[ChatMessage]) -> Vec<PictureQuote> {
+    let mut out = Vec::new();
+    for row in rows {
+        if row.role != Role::User || row.queued || row.peer.is_some() {
+            continue;
+        }
+        for quote in quoted_pictures(&row.text) {
+            out.push(PictureQuote {
+                path: quote.path,
+                ts: row.ts,
+                note: quote.note,
+            });
+        }
+    }
+    out
+}
+
+fn split_reply_in<'a>(
+    text: &'a str,
+    words: &mut Vec<&'a str>,
+    mut pictures: Option<&mut Vec<QuotedPicture>>,
+) -> (Option<ReplyHead>, &'a str) {
     let Some(rest) = text.strip_prefix("[crew reply:") else {
         return (None, text);
     };
@@ -138,6 +189,15 @@ fn split_reply_in<'a>(text: &'a str, words: &mut Vec<&'a str>) -> (Option<ReplyH
     let mut body = &after_marker[split_at + 2..];
     if from == "picture" {
         if let Some(note) = read_region_note(body) {
+            if let Some(out) = pictures.as_mut() {
+                let path = after_marker[..split_at].trim();
+                if !path.is_empty() {
+                    out.push(QuotedPicture {
+                        path: path.to_string(),
+                        note: body[..note.end].trim_end_matches('\n').to_string(),
+                    });
+                }
+            }
             words.extend(note.words);
             body = note.rest;
         }
@@ -156,6 +216,8 @@ fn split_reply_in<'a>(text: &'a str, words: &mut Vec<&'a str>) -> (Option<ReplyH
 struct RegionRead<'a> {
     rest: &'a str,
     words: Vec<&'a str>,
+    /// Where the note ends in the body it was read from: just past the marked line.
+    end: usize,
 }
 
 /// The lines after a picture quote when the user drew boxes (`image WxH`,
@@ -209,7 +271,7 @@ fn read_region_note(body: &str) -> Option<RegionRead<'_>> {
             } else {
                 return None;
             };
-            return Some(RegionRead { rest, words });
+            return Some(RegionRead { rest, words, end: next });
         }
         return None;
     }
@@ -265,11 +327,11 @@ pub fn reply_body(text: &str) -> &str {
 }
 
 fn reply_body_in<'a>(text: &'a str, words: &mut Vec<&'a str>) -> &'a str {
-    let (head, mut body) = split_reply_in(text, words);
+    let (head, mut body) = split_reply_in(text, words, None);
     if head.is_none() {
         return text;
     }
-    while let (Some(_), rest) = split_reply_in(body, words) {
+    while let (Some(_), rest) = split_reply_in(body, words, None) {
         body = rest;
     }
     // The composer marks typed words that open like a block with a backslash,
@@ -630,5 +692,75 @@ mod tests {
         let broken = "[crew reply:1-2 from:alice part]\nno end";
         assert!(split_reply(broken).0.is_none());
         assert_eq!(split_reply(broken).1, broken);
+    }
+
+    fn quote(path: &str, note: &str, tail: &str) -> String {
+        format!("[crew reply:pic from:picture]\n{path}\n\n{note}\n\n{tail}")
+    }
+
+    #[test]
+    fn quoted_pictures_keep_the_note_through_marked() {
+        let words = "버튼이 작아요.\n\nmarked: 이건 글이에요.";
+        let note = format!("image 400x200\n4: x=10 y=20 w=30 h=40\n````\n{words}\n````\nmarked: /tmp/marked.png");
+        let raw = format!(
+            "{}{}",
+            quote("/Users/a/shot.png", &note, "전체적으로"),
+            quote("/tmp/b.png", "image 8x8\n1: x=0 y=0 w=2 h=2\nmarked: /tmp/b-marked.png", "둘")
+        );
+        let found = quoted_pictures(&raw);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].path, "/Users/a/shot.png");
+        assert_eq!(found[0].note, note);
+        assert!(found[0].note.contains("marked: /tmp/marked.png"));
+        assert!(found[0].note.contains("marked: 이건 글이에요."));
+        assert_eq!(found[1].path, "/tmp/b.png");
+        // A partial quote, a quote of a person, and a picture with no note are not areas.
+        let partial = "[crew reply:1 from:picture part]\n/tmp/a.png\n[/crew reply]\n";
+        assert!(quoted_pictures(partial).is_empty());
+        assert!(quoted_pictures("[crew reply:1 from:alice]\nhi\n\nimage 8x8\n1: x=0 y=0 w=2 h=2\nmarked: /m").is_empty());
+        assert!(quoted_pictures("[crew reply:pic from:picture]\n/tmp/a.png\n\n봐 줘").is_empty());
+        // What the bot still hears is the words under the note.
+        assert_eq!(split_reply(&quote("/Users/a/shot.png", &note, "전체적으로")).1, "전체적으로");
+    }
+
+    #[test]
+    fn picture_quotes_skip_waiting_peers_and_absent_rows() {
+        let note = "image 10x10\n1: x=1 y=2 w=3 h=4\nmarked: /tmp/m.png";
+        let sent = quote("/tmp/a.png", note, "봐");
+        let mut waiting = msg(Role::User, "user", &sent);
+        waiting.queued = true;
+        waiting.ts = 10;
+        let mut peer = msg(Role::User, "user", &quote("/tmp/peer.png", note, "옆"));
+        peer.peer = Some("bot-x".into());
+        peer.ts = 11;
+        let mut kept = msg(Role::User, "user", &sent);
+        kept.ts = 12;
+        kept.id = "kept".into();
+        let edited_note = "image 10x10\n2: x=0 y=0 w=4 h=4\nmarked: /tmp/m2.png";
+        let mut edited = msg(Role::User, "user", &quote("/tmp/a.png", edited_note, "고쳤어"));
+        edited.ts = 13;
+        edited.id = "kept".into();
+        let assistant = msg(Role::Assistant, "alpha", &sent);
+        let rows = [waiting, peer.clone(), kept, assistant];
+        let quotes = picture_quotes_of(&rows);
+        assert_eq!(quotes.len(), 1);
+        assert_eq!(quotes[0].path, "/tmp/a.png");
+        assert_eq!(quotes[0].ts, 12);
+        assert!(quotes[0].note.contains("1: x=1"));
+        // An edit is the text the row has now, not a second copy of the old one.
+        let quotes = picture_quotes_of(&[edited]);
+        assert_eq!(quotes.len(), 1);
+        assert!(quotes[0].note.contains("2: x=0"));
+        // Cancelled, deleted, and past retention: the row is not in the slice.
+        assert!(picture_quotes_of(&[]).is_empty());
+        assert!(picture_quotes_of(&[peer]).is_empty());
+        // Two sends can reuse a number. Both stay; nothing is folded together.
+        let again = msg(Role::User, "user", &quote("/tmp/a.png", note, "또"));
+        let both = picture_quotes_of(&[
+            msg(Role::User, "user", &sent),
+            again,
+        ]);
+        assert_eq!(both.len(), 2);
+        assert!(both.iter().all(|q| q.note.contains("1: x=1")));
     }
 }

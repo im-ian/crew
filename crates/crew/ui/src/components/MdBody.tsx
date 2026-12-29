@@ -42,7 +42,7 @@ import { useLocked } from "../fileLocks";
 import { useUploadGone } from "../uploadGone";
 import { chipLabel } from "../fileChip";
 import { FileChip } from "./FileChip";
-import { RegionMark } from "./RegionNotes";
+import { MarksAgentContext, RegionMark } from "./RegionNotes";
 import { LockMark } from "./LockMark";
 import { MissingNote } from "./MissingNote";
 import { retryCopy, useShownMedia } from "../hiddenMedia";
@@ -103,6 +103,11 @@ type Props = {
   albumKey?: string;
   /** The skills picked into a sent line, for the chips its marks draw. */
   skills?: readonly SkillUse[];
+  /**
+   * This chat. A picture opened from the row reads the areas sent about it.
+   * Left out on a hint, a transfer, or a question, which do not.
+   */
+  marksAgent?: string | null;
 };
 
 export function MdBody({
@@ -115,6 +120,7 @@ export function MdBody({
   lead,
   albumKey,
   skills,
+  marksAgent,
 }: Props) {
   // The picked skill whose text is being read.
   const [openSkill, setOpenSkill] = useState<string | null>(null);
@@ -157,16 +163,23 @@ export function MdBody({
     return htmlToReact(html, chipAgents, gone, handleAgent, baseDir, openPreview, zoomLabel, setOpenSkill);
   }, [text, defs, chipAgents, named, gone, groups, clickable, baseDir, zoomLabel, openPreview]);
   return (
-    <div className={className}>
-      {lead}
-      {nodes}
-      {preview ? (
-        <MediaPreview shots={preview.shots} start={preview.index} onClose={closeShot} />
-      ) : null}
-      {openSkill && skillBody ? (
-        <SkillBody name={openSkill} body={skillBody} onClose={() => setOpenSkill(null)} />
-      ) : null}
-    </div>
+    <MarksAgentContext.Provider value={marksAgent ?? null}>
+      <div className={className}>
+        {lead}
+        {nodes}
+        {preview ? (
+          <MediaPreview
+            shots={preview.shots}
+            start={preview.index}
+            onClose={closeShot}
+            sent={marksAgent ? { agent: marksAgent } : undefined}
+          />
+        ) : null}
+        {openSkill && skillBody ? (
+          <SkillBody name={openSkill} body={skillBody} onClose={() => setOpenSkill(null)} />
+        ) : null}
+      </div>
+    </MarksAgentContext.Provider>
   );
 }
 
