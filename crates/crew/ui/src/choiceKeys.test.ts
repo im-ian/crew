@@ -30,6 +30,14 @@ describe("cardKey", () => {
     expect(cardKey(key("KeyA", "a"), short)).toEqual({ other: true });
   });
 
+  it("A on a card past Z picks the first row, not the one badged 27", () => {
+    const badges = [...Array.from({ length: 26 }, (_, i) => String.fromCharCode(65 + i)), "27", "28"];
+    const long = at({ badges, otherBadge: "+" });
+    expect(cardKey(key("KeyA", "a"), long)).toEqual({ pick: 0 });
+    expect(cardKey(key("Digit2", "2"), long)).toEqual({ pick: 1 });
+    expect(cardKey(key("Digit2", "2"), long)).not.toEqual({ pick: 26 });
+  });
+
   it("goes to the typed answer with its letter or a slash", () => {
     expect(cardKey(key("KeyD", "d"), at())).toEqual({ other: true });
     expect(cardKey(key("Slash", "/"), at())).toEqual({ other: true });

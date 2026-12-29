@@ -4,10 +4,15 @@ export function shortLabels(options: ChoiceOption[]): boolean {
   return options.every((o) => (o.label || "").trim().length <= 3);
 }
 
+/** The badge a long option shows: A–Z, then 27, 28, … A later row never wears A again. */
+export function optionBadge(i: number): string {
+  return i < 26 ? String.fromCharCode(65 + i) : String(i + 1);
+}
+
 export function optionView(o: ChoiceOption, i: number, short: boolean) {
-  const label = (o.label || "").trim() || String.fromCharCode(65 + i);
+  const label = (o.label || "").trim() || optionBadge(i);
   const desc = (o.description || "").trim();
-  const badge = short ? label : String.fromCharCode(65 + (i % 26));
+  const badge = short ? label : optionBadge(i);
   const title = short ? desc : label;
   const sub = !short && desc && desc !== label ? desc : null;
   return { badge, title, sub };

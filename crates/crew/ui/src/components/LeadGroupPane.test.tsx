@@ -128,6 +128,18 @@ describe("LeadGroupPane rows", () => {
     expect(rowOf("개발자").className).not.toContain("sub-nested");
   });
 
+  it("keeps twelve sub bots readable under their maker", () => {
+    const subs = Array.from({ length: 12 }, (_, i) =>
+      bot(`s${i}`, `서브 ${i + 1}`, { sub: { made_by: "lead" }, task: "조사" }),
+    );
+    pane([bot("lead", "설계자"), ...subs, bot("dev", "개발자")]);
+    const names = [...document.querySelectorAll(".lead-row .agent-name-text")].map((n) => n.textContent);
+    expect(names).toEqual(["설계자", ...subs.map((s) => s.name), "개발자"]);
+    expect(document.querySelectorAll(".lead-row.sub-nested")).toHaveLength(12);
+    expect(document.querySelectorAll(".lead-row.sub-last")).toHaveLength(1);
+    expect(rowOf("서브 12").querySelector(".sub-chip")?.textContent).toBe("서브");
+  });
+
   it("counts a bot's background work beside its name, as the sidebar does", () => {
     pane([bot("lead", "설계자"), bot("ci", "CI", { watch: [{ what: "CI 지켜보기", since: NOW - 120_000 }] })]);
     const count = rowOf("CI").querySelector<HTMLElement>(".watch-count")!;

@@ -63,70 +63,27 @@ impl World {
         Target { id, group, made_by, rep: crate::remote::is_rep(id) }
     }
 
-    /// Sub bots that are still here.
-    fn living_subs(&self) -> Vec<(&str, &Sub)> {
-        self.book.iter().filter_map(|(id, e)| e.sub.as_ref().filter(|_| known_agent(id)).map(|s| (id.as_str(), s))).collect()
-    }
-
     fn in_group(&self, bot: &str, group: &str) -> bool {
         self.group_of(bot) == Some(group)
     }
 
-    /// Team members leads made in `group`, and bots that bots made there
-    /// (those and the sub bots in it or made by a bot in it). Bots the user
-    /// made are not counted.
-    fn made_in(&self, group: &str) -> (usize, usize) {
+    /// How many more team members `group` may have. Sub bots take none of
+    /// these seats, and neither do bots the user made.
+    fn team_room(&self, group: &str) -> usize {
         let members = self
             .book
             .iter()
             .filter(|(id, e)| e.member.is_some() && known_agent(id) && self.in_group(id, group))
             .count();
-        let subs = self
-            .living_subs()
-            .iter()
-            .filter(|(id, s)| self.in_group(id, group) || self.in_group(&s.made_by, group))
-            .count();
-        (members, members + subs)
-    }
-
-    /// How many more team members `group` may have.
-    fn team_room(&self, group: &str) -> usize {
-        let (members, made) = self.made_in(group);
-        perms::MAX_TEAM_PER_GROUP.saturating_sub(members).min(perms::MAX_MADE_PER_GROUP.saturating_sub(made))
+        perms::MAX_TEAM_PER_GROUP.saturating_sub(members)
     }
 }
 
 /// One request about bots at a time, from its last check to its end, so two
-/// cannot both pass a count that has room for one.
+/// cards answered together cannot make the same bot twice.
 pub(super) fn run_lock() -> &'static Mutex<()> {
     static LOCK: Mutex<()> = Mutex::new(());
     &LOCK
-}
-
-/// Room for one more bot `me` makes in `group`.
-fn room(me: &str, group: Option<&str>, w: &World, ko: bool) -> Result<(), String> {
-    let subs = w.living_subs();
-    perms::room_to_create(me, group, &subs, &w.groups, ko)?;
-    // Team members and sub bots together stay within the group's bound.
-    if group.is_some_and(|g| w.made_in(g).1 >= perms::MAX_MADE_PER_GROUP) {
-        return Err(say::team_no_room(0, ko));
-    }
-    Ok(())
-}
-
-/// How many more sub bots `me` may make in `group` right now: its own three,
-/// the group's eight, and the twelve bots that bots made there.
-fn sub_room(me: &str, group: Option<&str>, w: &World) -> usize {
-    let subs = w.living_subs();
-    let mine = subs.iter().filter(|(_, s)| s.made_by == me).count();
-    let mut room = perms::MAX_SUBS_PER_BOT.saturating_sub(mine);
-    if let Some(group) = group {
-        let in_group = |bot: &str| w.in_group(bot, group);
-        let theirs = subs.iter().filter(|(id, s)| in_group(id) || in_group(&s.made_by)).count();
-        room = room.min(perms::MAX_SUBS_PER_GROUP.saturating_sub(theirs));
-        room = room.min(perms::MAX_MADE_PER_GROUP.saturating_sub(w.made_in(group).1));
-    }
-    room
 }
 
 /// The group a request names, as an id `groups.json` has. `mine`, and for a
@@ -420,7 +377,6 @@ fn judge(me: &str, req: &Request, w: &World, ko: bool) -> Result<Option<Decision
             if let Some(cwd) = cwd {
                 settings::keys_ok(cwd, own_worktree(me).as_deref(), ko)?;
             }
-            room(me, group, w, ko)?;
             Ok(Some(decided))
         }
         Request::CloneAgent { id, name, parts } => {
@@ -445,7 +401,6 @@ fn judge(me: &str, req: &Request, w: &World, ko: bool) -> Result<Option<Decision
             if let Some(cwd) = &copy.cwd {
                 settings::keys_ok(cwd, own_worktree(me).as_deref(), ko)?;
             }
-            room(me, actor.group, w, ko)?;
             Ok(Some(decided))
         }
         Request::RemoveAgent { id } => {
@@ -699,9 +654,9 @@ fn check_team(members: &[crate::protocol::TeamMember], group: &str, w: &World, k
     Ok(())
 }
 
-/// Whether the sub bots a lead offers can be made: how many fit before the
-/// card, then each name, job, AI, model and effort, held to what the maker
-/// may give (`caps_for`).
+/// Whether the sub bots a lead offers can be made: each name, job, AI,
+/// model and effort, held to what the maker may give (`caps_for`). How many
+/// is not limited.
 fn check_subs(
     me: &str,
     members: &[crate::protocol::SubOffer],
@@ -711,10 +666,6 @@ fn check_subs(
 ) -> Result<(), String> {
     if members.is_empty() {
         return Err(say::sub_count(ko));
-    }
-    let room = sub_room(me, Some(group), w);
-    if members.len() > room {
-        return Err(say::sub_no_room(room, ko));
     }
     let taken: HashSet<String> = roster_vec().into_iter().map(|a| a.name.trim().to_lowercase()).collect();
     let mut seen = HashSet::new();
@@ -1375,22 +1326,14 @@ fn user_why(why: &str, ko: bool) -> String {
     if has(&["인 봇이 이미 있어요", "is already here"]) {
         return line("같은 이름의 봇이 이미 있어요.", "A bot with this name is already here.");
     }
-    // A seat that filled while the card waited. The cap is not always 3
-    // (a group holds 8, and bots one bot made hold 12), so the card names no number.
+    // Team seats that filled while the card waited. The card names no number.
     if has(&[
-        "서브 봇은 한 번에",
-        "한 그룹의 서브 봇은",
-        "서브 봇은 한 봇에",
-        "개까지 더 만들 수 있어요",
         "봇이 만든 팀원이 이미",
         "이 그룹에는 팀원을",
-        "sub bots at a time",
-        "There is no room for another now",
-        "There is room for ",
         "so no more can be made",
         "This group has room for ",
     ]) {
-        return line("그사이 서브 봇 자리가 모두 찼어요.", "All sub-bot spots filled while this waited.");
+        return line("그사이 팀원 자리가 모두 찼어요.", "All team-member spots filled while this waited.");
     }
     if has(&[
         "서브 봇의 모델은 만든 봇",
@@ -3407,8 +3350,8 @@ fn sub_card(me: &str, req: &Request, ko: bool) -> Option<TeamCard> {
 }
 
 /// What came of a sub-bot card. Only the ones the user picked are made, and
-/// each is checked again on its own, so a seat that filled while the card
-/// waited stops that one and not the rest.
+/// each is checked again on its own, so one that can no longer be made is
+/// skipped and the next is still made.
 fn sub_outcome(
     card_id: &str,
     me: &str,
@@ -3646,10 +3589,6 @@ fn make_subs(
                 fail(&mut failed, why);
                 continue;
             }
-        }
-        if let Err(why) = room(me, Some(&group), &World::now(), ko) {
-            fail(&mut failed, why);
-            continue;
         }
         let id = crate::config::unique_agent_id(&m.name, taken.iter());
         taken.push(id.clone());
@@ -4127,10 +4066,10 @@ mod tests {
         });
     }
 
-    /// Three sub bots for a bot, with no wait between them, counted again
-    /// right before one is made.
+    /// A lead may keep making sub bots. There is no count. A sub bot still
+    /// makes none, and removing one drops its line.
     #[test]
-    fn making_bots_is_counted_again_when_it_runs() {
+    fn a_lead_may_make_many_sub_bots() {
         paths::testing::with_home("mg-count", || {
             let lead = test_id("lead");
             fake_bot(&lead, "");
@@ -4142,17 +4081,17 @@ mod tests {
             assert!(matches!(execute(&lead, add_req(&a), true).first(), Some(Event::Ok)));
             assert_eq!(perms::sub_of(&perms::load(), &a).unwrap().made_by, lead, "made, so a sub bot");
             assert_eq!(deny_of(gate(&a, add_req("n9"))), say::sub_cannot_create(true), "a sub bot makes none");
-            // The next one does not wait.
             let b = test_id("b");
             assert!(matches!(execute(&lead, add_req(&b), true).first(), Some(Event::Ok)));
             make_sub(&test_id("c"), &lead);
             let d = test_id("d");
-            assert_eq!(deny_of(gate(&lead, add_req(&d))), say::too_many_mine(true));
-            assert_eq!(error_of(execute(&lead, add_req(&d), true)), say::too_many_mine(true));
-            // A sub bot it removes makes room again.
+            assert!(matches!(execute(&lead, add_req(&d), true).first(), Some(Event::Ok)));
+            for n in 0..8 {
+                make_sub(&test_id(&format!("s{n}")), &lead);
+            }
+            assert!(matches!(gate(&lead, add_req(&test_id("more"))), Gate::Ask(_)), "twelve already, and another is still asked");
             assert!(matches!(execute(&lead, Request::RemoveAgent { id: b.clone() }, false).first(), Some(Event::Ok)));
             assert!(perms::sub_of(&perms::load(), &b).is_none(), "its line went with it");
-            assert!(matches!(gate(&lead, add_req(&d)), Gate::Ask(_)));
         });
     }
 
@@ -6180,10 +6119,10 @@ mod tests {
                 _ => panic!("not asked"),
             }
 
-            // Room: team members leads made, and bots bots made, per group.
+            // Room is team members a lead made, per group. Sub bots and bots
+            // the user made take none of it.
             let w = World::now();
             assert_eq!(w.team_room("g1"), perms::MAX_TEAM_PER_GROUP);
-            // Bots the user made in it take no room.
             let users: Vec<String> = (0..3).map(|n| test_id(&format!("u{n}"))).collect();
             for u in &users {
                 fake_bot(u, "");
@@ -6199,29 +6138,29 @@ mod tests {
             assert_eq!(World::now().team_room("g1"), 2);
             let three = (0..3).map(|n| tm(&format!("새봇{n}"), "일", "claude")).collect();
             assert_eq!(check(three), say::team_no_room(2, true));
-            // Sub bots count toward the bound of twelve made by bots: with
-            // its own, the lead's (2), plain's (3) and a user bot's (2), 7.
-            let subs: Vec<String> = (0..6).map(|n| test_id(&format!("s{n}"))).collect();
-            let makers = [&lead, &plain, &plain, &plain, &users[0], &users[0]];
-            for (s, by) in subs.iter().zip(makers) {
-                make_sub(s, by);
+            let subs: Vec<String> = (0..12).map(|n| test_id(&format!("s{n}"))).collect();
+            for s in &subs {
+                make_sub(s, &lead);
                 put_in(s, "g1").unwrap();
             }
-            assert_eq!(World::now().team_room("g1"), 1, "4 members and 7 sub bots");
+            assert_eq!(World::now().team_room("g1"), 2, "sub bots take no team room");
             let two = (0..2).map(|n| tm(&format!("새봇{n}"), "일", "claude")).collect();
-            assert_eq!(check(two), say::team_no_room(1, true));
+            assert!(matches!(gate(&lead, propose(two)), Gate::Ask(_)));
             let fifth = test_id("m4");
             fake_bot(&fifth, "");
             put_in(&fifth, "g1").unwrap();
             mark_member(&lead, &fifth).unwrap();
-            assert_eq!(World::now().team_room("g1"), 0, "5 members and 7 sub bots");
+            assert_eq!(World::now().team_room("g1"), 1);
+            assert_eq!(check((0..2).map(|n| tm(&format!("둘{n}"), "일", "claude")).collect()), say::team_no_room(1, true));
+            let sixth = test_id("m5");
+            fake_bot(&sixth, "");
+            put_in(&sixth, "g1").unwrap();
+            mark_member(&lead, &sixth).unwrap();
+            assert_eq!(World::now().team_room("g1"), 0);
             assert_eq!(check(vec![tm("새봇", "일", "claude")]), say::team_no_room(0, true));
-            // And a sub bot is not made past it either, though the lead has
-            // room for one of its own and the group for one more sub bot.
-            assert_eq!(room(&lead, Some("g1"), &World::now(), true), Err(say::team_no_room(0, true)));
-            assert!(room(&lead2, Some("g2"), &World::now(), true).is_ok());
+            assert!(matches!(gate(&lead, offer_subs(vec![so("조사", "일", "claude")])), Gate::Ask(_)), "a full team still allows a sub bot");
             assert_eq!(World::now().team_room("g2"), perms::MAX_TEAM_PER_GROUP, "another group has its own");
-            for id in [&lead, &plain, &kid, &lead2, &fifth].into_iter().chain(&users).chain(&members).chain(&subs) {
+            for id in [&lead, &plain, &kid, &lead2, &fifth, &sixth].into_iter().chain(&users).chain(&members).chain(&subs) {
                 remove_agent(id).unwrap();
             }
         });
@@ -6466,7 +6405,7 @@ mod tests {
             pick_many(&lead, &row.id, &["A", "B"]);
             let got = team_of(&mut rx);
             assert!(matches!(&got.events[0], Event::Error { message } if message.contains(&say::team_no_room(1, true))), "{got:?}");
-            assert_eq!(got.shown.as_deref(), Some("그사이 서브 봇 자리가 모두 찼어요."));
+            assert_eq!(got.shown.as_deref(), Some("그사이 팀원 자리가 모두 찼어요."));
             assert!(named("검사자").is_empty());
             for f in &fillers {
                 remove_agent(f).unwrap();
@@ -6502,9 +6441,8 @@ mod tests {
         Request::SubPropose { members, group: None }
     }
 
-    /// Several sub bots on one card: only the ones the user picks are made,
-    /// a short room is said before the card, and a seat that fills while the
-    /// card waits stops that one bot.
+    /// Several sub bots on one card: only the ones the user picks are made.
+    /// A name taken while the card waits stops that one bot, not the rest.
     #[test]
     fn several_sub_bots_are_picked_on_one_card() {
         paths::testing::with_home("mg-subs", || {
@@ -6522,8 +6460,7 @@ mod tests {
             assert_eq!(deny_of(gate(&kid, one())), say::sub_cannot_create(true));
 
             // Refused before a card: nothing named, a name twice, a name already
-            // here, a model Crew does not know, a model the maker may not give,
-            // and more bots than there is room for.
+            // here, a model Crew does not know, a model the maker may not give.
             assert_eq!(deny_of(gate(&lead, offer_subs(vec![]))), say::sub_count(true));
             assert_eq!(
                 deny_of(gate(&lead, offer_subs(vec![so("조사", "일", "claude"), so("조사", "일", "codex")]))),
@@ -6554,10 +6491,9 @@ mod tests {
             let why = deny_of(gate(&lead, offer_subs(vec![capped, so("정리", "일", "claude")])));
             assert!(why.starts_with("조사: ") && why.contains("기본 모델"), "{why}");
             assert!(open_card(&lead).is_none());
-            // One sub bot already (kid): two more fit, three do not.
-            assert_eq!(sub_room(&lead, Some("g1"), &World::now()), 2);
+            // One sub bot already (kid): three more are still offered.
             let three = vec![so("조사", "일", "claude"), so("정리", "일", "claude"), so("기록", "일", "claude")];
-            assert_eq!(deny_of(gate(&lead, offer_subs(three))), say::sub_no_room(2, true));
+            assert!(matches!(gate(&lead, offer_subs(three)), Gate::Ask(_)));
             remove_agent(&kid).unwrap();
 
             // A group folder that holds keys is refused for every offered bot.
@@ -6622,7 +6558,7 @@ mod tests {
             assert!(agent_config(&made[0].id).unwrap().role.is_none());
             let made_id = made[0].id.clone();
 
-            // Room for two when the card opens, one by the time it runs.
+            // A name taken while the card waits stops that bot. The other is made.
             let Gate::Ask(req) = gate(&lead, offer_subs(vec![so("기록", "회의록을 써요", "claude"), so("교정", "글을 고쳐요", "claude")]))
             else {
                 panic!("not asked")
@@ -6631,21 +6567,126 @@ mod tests {
             let row = open_card(&lead).unwrap();
             let filler = test_id("fill");
             make_sub(&filler, &lead);
+            let mut taken_name = cfg_of(&filler);
+            taken_name.name = "교정".into();
+            persist_config(&taken_name).unwrap();
             put_in(&filler, "g1").unwrap();
-            assert_eq!(sub_room(&lead, Some("g1"), &World::now()), 1);
             pick_many(&lead, &row.id, &["A", "B"]);
             let got = team_of(&mut rx);
             let Some(Event::Subs { made, failed, note }) = got.events.first() else { panic!("{got:?}") };
             assert_eq!(made.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["기록"]);
             assert_eq!(failed.len(), 1);
             assert_eq!(failed[0].name, "교정");
-            assert!(failed[0].why.contains("3개"), "{}", failed[0].why);
+            assert!(failed[0].why.contains("이미 있어요"), "{}", failed[0].why);
             assert!(note.contains(&made[0].id) && note.contains("교정"));
             assert_eq!(got.shown.as_deref(), Some("서브 봇 기록을 만들었어요. '교정'은 만들지 못했어요."));
-            assert!(!got.shown.as_deref().unwrap().contains("3개"));
-            assert!(named("교정").is_empty());
+            assert_eq!(named("교정"), vec![filler.clone()]);
 
             for id in [&made_id, &made[0].id, &filler, &lead, &plain] {
+                remove_agent(id).unwrap();
+            }
+        });
+    }
+
+    /// Thirty sub bots fit on one card. The badge past Z is 27, not A again,
+    /// and a model picked on that row is that bot's, not the first one's.
+    /// Twelve picked together are all made.
+    #[test]
+    fn many_sub_bots_fit_on_one_card() {
+        paths::testing::with_home("mg-subs-many", || {
+            let lead = test_id("lead");
+            fake_bot(&lead, "");
+            crate::groups::save(&[group("g1", &[&lead], Some(&lead))]).unwrap();
+            let thirty: Vec<_> = (0..30).map(|n| so(&format!("봇{n:02}"), "일", "claude")).collect();
+            let Gate::Ask(req) = gate(&lead, offer_subs(thirty)) else { panic!("not asked") };
+            let (_, mut rx) = ask(&lead, req, None).unwrap();
+            let row = open_card(&lead).unwrap();
+            let q = row.choice.clone().unwrap().questions[0].clone();
+            assert_eq!(q.options.len(), 31, "thirty bots and make-none");
+            let ids: Vec<_> = q.options.iter().map(|o| o.id.clone()).collect();
+            let mut uniq = ids.clone();
+            uniq.sort();
+            uniq.dedup();
+            assert_eq!(uniq.len(), ids.len(), "option ids collide: {ids:?}");
+            for (i, o) in q.options.iter().enumerate() {
+                assert_eq!(o.id, crate::choice::letter_id(i));
+            }
+            assert_eq!(q.options[0].id, "A");
+            assert_eq!(q.options[26].id, "27");
+            assert_eq!(q.options[26].label, "봇26");
+            pick_spawn(&lead, &row.id, &["A", "27"], &[("A", "opus", "high"), ("27", "haiku", "")]);
+            let got = team_of(&mut rx);
+            let Some(Event::Subs { made, failed, .. }) = got.events.first() else { panic!("{got:?}") };
+            assert!(failed.is_empty(), "{failed:?}");
+            assert_eq!(made.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["봇00", "봇26"]);
+            assert_eq!(agent_config(&made[0].id).unwrap().model.as_deref(), Some("opus"));
+            assert_eq!(agent_config(&made[1].id).unwrap().model.as_deref(), Some("haiku"));
+            assert!(named("봇01").is_empty(), "A did not make the second bot");
+            for m in made {
+                remove_agent(&m.id).unwrap();
+            }
+
+            let twelve: Vec<_> = (0..12).map(|n| so(&format!("열{n:02}"), "일", "claude")).collect();
+            let Gate::Ask(req) = gate(&lead, offer_subs(twelve)) else { panic!("not asked") };
+            let (_, mut rx) = ask(&lead, req, None).unwrap();
+            let row = open_card(&lead).unwrap();
+            let opts = row.choice.clone().unwrap().questions[0].options.clone();
+            assert!(opts.last().unwrap().exclusive);
+            let picked: Vec<String> = opts.iter().filter(|o| !o.exclusive).map(|o| o.id.clone()).collect();
+            assert_eq!(picked.len(), 12);
+            let refs: Vec<&str> = picked.iter().map(String::as_str).collect();
+            pick_many(&lead, &row.id, &refs);
+            let got = team_of(&mut rx);
+            let Some(Event::Subs { made, failed, .. }) = got.events.first() else { panic!("{got:?}") };
+            assert!(failed.is_empty(), "{failed:?}");
+            assert_eq!(made.len(), 12);
+            assert_eq!(made.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), (0..12).map(|n| format!("열{n:02}")).collect::<Vec<_>>());
+            for m in made {
+                remove_agent(&m.id).unwrap();
+            }
+            remove_agent(&lead).unwrap();
+        });
+    }
+
+    /// Two cards answered together make each chosen bot once. A name on both
+    /// is made once; the other card hears that the name is taken.
+    #[test]
+    fn two_cards_answered_together_make_each_bot_once() {
+        paths::testing::with_home("mg-subs-two", || {
+            let (lead, lead2) = (test_id("lead"), test_id("lead2"));
+            fake_bot(&lead, "");
+            fake_bot(&lead2, "");
+            crate::groups::save(&[group("g1", &[&lead], Some(&lead)), group("g2", &[&lead2], Some(&lead2))]).unwrap();
+            let Gate::Ask(a) = gate(&lead, offer_subs(vec![so("하나", "일", "claude"), so("겹침", "일", "claude")])) else { panic!("not asked") };
+            let Gate::Ask(b) = gate(&lead2, offer_subs(vec![so("둘", "일", "claude"), so("겹침", "일", "claude")])) else { panic!("not asked") };
+            let (_, mut rx1) = ask(&lead, a, None).unwrap();
+            let (_, mut rx2) = ask(&lead2, b, None).unwrap();
+            let row1 = open_card(&lead).unwrap();
+            let row2 = open_card(&lead2).unwrap();
+            pick_many(&lead, &row1.id, &["A", "B"]);
+            pick_many(&lead2, &row2.id, &["A", "B"]);
+            let g1 = team_of(&mut rx1);
+            let g2 = team_of(&mut rx2);
+            let failed = |got: &Outcome| match &got.events[0] {
+                Event::Subs { failed, .. } => failed.clone(),
+                other => panic!("not subs: {other:?}"),
+            };
+            let made = |got: &Outcome| match &got.events[0] {
+                Event::Subs { made, .. } => made.clone(),
+                other => panic!("not subs: {other:?}"),
+            };
+            let mut all_failed = failed(&g1);
+            all_failed.extend(failed(&g2));
+            let mut all_made = made(&g1);
+            all_made.extend(made(&g2));
+            assert_eq!(all_failed.len(), 1, "{all_failed:?}");
+            assert_eq!(all_failed[0].name, "겹침");
+            assert!(all_failed[0].why.contains("이미 있어요"), "{}", all_failed[0].why);
+            assert_eq!(named("하나").len(), 1);
+            assert_eq!(named("둘").len(), 1);
+            assert_eq!(named("겹침").len(), 1);
+            assert_eq!(all_made.len(), 3);
+            for id in named("하나").iter().chain(&named("둘")).chain(&named("겹침")).chain([&lead, &lead2]) {
                 remove_agent(id).unwrap();
             }
         });
@@ -7060,11 +7101,8 @@ mod tests {
             (say::sub_effort("조사", Effort::High, false), false, "This AI does not take that effort."),
             (say::member_name_taken("조사", true), true, "같은 이름의 봇이 이미 있어요."),
             (say::member_name_taken("조사", false), false, "A bot with this name is already here."),
-            (say::too_many_mine(true), true, "그사이 서브 봇 자리가 모두 찼어요."),
-            (say::too_many_in_group(false), false, "All sub-bot spots filled while this waited."),
-            (say::sub_no_room(0, true), true, "그사이 서브 봇 자리가 모두 찼어요."),
-            (say::sub_no_room(2, false), false, "All sub-bot spots filled while this waited."),
-            (say::team_no_room(0, true), true, "그사이 서브 봇 자리가 모두 찼어요."),
+            (say::team_no_room(0, true), true, "그사이 팀원 자리가 모두 찼어요."),
+            (say::team_no_room(1, false), false, "All team-member spots filled while this waited."),
             (say::model_cap(id, Some("opus"), true), true, "그사이 만드는 봇의 설정이 바뀌었어요."),
             (say::model_cap(id, None, false), false, "The settings of the bot that makes it changed while this waited."),
             (say::effort_cap(id, Some(Effort::High), true), true, "그사이 만드는 봇의 설정이 바뀌었어요."),
@@ -7625,11 +7663,11 @@ mod tests {
             );
             assert_eq!(
                 shown_for_make_err(&say::team_no_room(0, true), true),
-                "그사이 서브 봇 자리가 모두 찼어요."
+                "그사이 팀원 자리가 모두 찼어요."
             );
             assert_eq!(
-                shown_for_make_err(&say::sub_no_room(0, false), false),
-                "All sub-bot spots filled while this waited."
+                shown_for_make_err(&say::team_no_room(2, false), false),
+                "All team-member spots filled while this waited."
             );
             let leaked = shown_for_make_err("could not add bot-mwcu29xm", true);
             assert_eq!(leaked, "만드는 중에 오류가 났어요.");

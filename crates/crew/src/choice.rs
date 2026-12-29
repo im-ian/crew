@@ -1008,7 +1008,9 @@ fn parse_json_option(v: &Value, i: usize) -> Option<ChoiceOption> {
     })
 }
 
-fn letter_id(i: usize) -> String {
+/// The badge a card shows, and the option id: A–Z, then 27, 28, … A later
+/// row never wears A again, so a letter never picks the wrong option.
+pub(crate) fn letter_id(i: usize) -> String {
     if i < 26 {
         ((b'A' + i as u8) as char).to_string()
     } else {
