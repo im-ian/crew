@@ -26375,6 +26375,20 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s1"}}' '{{"type"
         });
     }
 
+    /// A free bot that asks another and gets its answer. The answer opens a turn
+    /// on it: `claude_bot` would start the real CLI then, and one that needs its
+    /// login holds back every other bot on it in the test process. Made before
+    /// the bot it asks: stand-ins of one home share a file, and the last wins.
+    fn asking_bot(id: &str) {
+        fake_bot(
+            id,
+            r#"{"type":"system","subtype":"init","session_id":"s1"}
+{"type":"assistant","message":{"content":[{"type":"text","text":"알겠어요"}]}}
+{"type":"result","subtype":"success","result":"알겠어요"}"#,
+        );
+        wait_idle(id);
+    }
+
     /// Each prompt `id`'s stand-in CLI got, oldest first.
     fn prompts_got(logs: &std::path::Path, id: &str) -> Vec<String> {
         fs::read_to_string(logs.join(id))
@@ -26493,8 +26507,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s1"}}' '{{"type"
             paths::write_notifications_enabled(false);
             for cut in ["stop", "cut in", "now"] {
                 let [lead, worker, other] = ["lead", "worker", "other"].map(test_id);
-                let logs = slow_bots(&[&lead, &worker]);
-                claude_bot(&other);
+                let logs = slow_bots(&[&lead, &worker, &other]);
                 send_agent(&lead, "long-work 해 주세요").unwrap();
                 eventually(Duration::from_secs(3), "the turn never started", || {
                     agent_busy(&lead).unwrap_or(false)
@@ -26518,6 +26531,9 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s1"}}' '{{"type"
                 assert_eq!(got.len(), 1, "{cut}: {got:?}");
                 assert_eq!(heard(&logs, &worker, "하나 해 주세요"), 1, "{cut}");
                 // The answer may be on its way to `other` or `lead`.
+                for id in [&lead, &worker, &other] {
+                    wait_idle(id);
+                }
                 for id in [&lead, &worker, &other] {
                     wait_idle(id);
                 }
@@ -27058,7 +27074,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","result":"시작할게요"}
             for how in ["now", "no answer", "login"] {
                 let [first, worker, last, other] = ["first", "worker", "last", "other"].map(test_id);
                 for id in [&first, &last, &other] {
-                    claude_bot(id);
+                    asking_bot(id);
                 }
                 let logs = slow_bots(&[&worker]);
                 // The first two wait together and go as one prompt.
@@ -27092,6 +27108,9 @@ printf '%s\n' '{{"type":"result","subtype":"success","result":"시작할게요"}
                 assert!(crew_lines(&first).is_empty() && crew_lines(&last).is_empty(), "{how}");
                 let _ = stop_turn(&worker);
                 wait_idle(&worker);
+                for id in [&first, &worker, &last, &other] {
+                    wait_idle(id);
+                }
                 part(&[&first, &worker, &last, &other]);
             }
         });
@@ -27151,7 +27170,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","result":"시작할게요"}
             for by_user in [false, true] {
                 let [first, worker, last, other] = ["first", "worker", "last", "other"].map(test_id);
                 for id in [&first, &last, &other] {
-                    claude_bot(id);
+                    asking_bot(id);
                 }
                 let home = holding_bot(&worker, &["하나", "지금"]);
                 if by_user {
@@ -27175,6 +27194,9 @@ printf '%s\n' '{{"type":"result","subtype":"success","result":"시작할게요"}
                 let want = [[texts[0]], [texts[1]], [texts[0]], [texts[2]], [texts[3]]];
                 assert_eq!(order_of(&home, &worker, &texts), want, "by user {by_user}");
                 assert!(waiting_rows(&worker).is_empty() && load_waits(&worker).tells.is_empty());
+                for id in [&first, &worker, &last, &other] {
+                    wait_idle(id);
+                }
                 part(&[&first, &worker, &last, &other]);
             }
         });
@@ -27191,7 +27213,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","result":"시작할게요"}
             for (by_user, starts) in [(false, true), (true, true), (true, false)] {
                 let case = format!("by user {by_user}, starts {starts}");
                 let [first, worker] = ["first", "worker"].map(test_id);
-                claude_bot(&first);
+                asking_bot(&first);
                 let home = holding_bot(&worker, &["하나"]);
                 if by_user {
                     send_agent(&worker, "하나 해 줘").unwrap();
@@ -27232,6 +27254,9 @@ printf '%s\n' '{{"type":"result","subtype":"success","result":"시작할게요"}
                 }
                 assert_eq!(order_of(&home, &worker, &texts), want, "{case}");
                 assert!(waiting_rows(&worker).is_empty(), "{case}");
+                for id in [&first, &worker] {
+                    wait_idle(id);
+                }
                 part(&[&first, &worker]);
             }
         });
@@ -27247,7 +27272,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","result":"시작할게요"}
             for same in [false, true] {
                 let [first, worker, last, other] = ["first", "worker", "last", "other"].map(test_id);
                 for id in [&first, &last, &other] {
-                    claude_bot(id);
+                    asking_bot(id);
                 }
                 let home = holding_bot(&worker, &["하나", "지금"]);
                 tell_agent(&first, &worker, "하나 해 줘").unwrap();
@@ -27268,6 +27293,9 @@ printf '%s\n' '{{"type":"result","subtype":"success","result":"시작할게요"}
                 };
                 assert_eq!(order_of(&home, &worker, &texts), [cut.to_vec(), after].concat(), "same bot {same}");
                 assert!(waiting_rows(&worker).is_empty());
+                for id in [&first, &worker, &last, &other] {
+                    wait_idle(id);
+                }
                 part(&[&first, &worker, &last, &other]);
             }
         });
@@ -27282,7 +27310,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","result":"시작할게요"}
             paths::write_notifications_enabled(false);
             let [first, worker, other] = ["first", "worker", "other"].map(test_id);
             for id in [&first, &other] {
-                claude_bot(id);
+                asking_bot(id);
             }
             let home = holding_bot(&worker, &["하나", "지금"]);
             tell_agent(&first, &worker, "하나 해 줘").unwrap();
@@ -27307,6 +27335,9 @@ printf '%s\n' '{{"type":"result","subtype":"success","result":"시작할게요"}
             restart(&[&first, &worker, &other]);
             assert_eq!(waiting_rows(&worker), ["지금 해 줘", "하나 해 줘"]);
             assert_eq!(turns_of(&worker, &texts), [[texts[1]], [texts[0]]]);
+            for id in [&first, &worker, &other] {
+                wait_idle(id);
+            }
             part(&[&first, &worker, &other]);
         });
     }
@@ -27349,7 +27380,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","result":"시작할게요"}
             for how in ["now", "stop"] {
                 let [first, worker, other] = ["first", "worker", "other"].map(test_id);
                 for id in [&first, &other] {
-                    claude_bot(id);
+                    asking_bot(id);
                 }
                 talking_bot(&worker);
                 tell_agent(&first, &worker, "하나 long-work").unwrap();
@@ -27363,6 +27394,9 @@ printf '%s\n' '{{"type":"result","subtype":"success","result":"시작할게요"}
                 restart(&[&first, &worker, &other]);
                 assert!(turns_of(&worker, &["하나 long-work"]).is_empty(), "{how}");
                 assert!(crew_lines(&first).is_empty(), "{how}");
+                for id in [&first, &worker, &other] {
+                    wait_idle(id);
+                }
                 part(&[&first, &worker, &other]);
             }
         });
