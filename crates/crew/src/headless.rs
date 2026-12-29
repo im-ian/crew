@@ -702,8 +702,9 @@ pub enum GiveBack {
     /// Parked: the CLI was silent, or the user stopped it. It waits for
     /// someone, since going again by itself would walk into the same silence.
     Parked,
-    /// A teammate's `--now` took its turn. It waits for that to be over, like
-    /// any line, and goes on by itself.
+    /// A teammate's `--now`, or a waiting line the user sent now, took its
+    /// turn. It waits for that to be over, like any line, and goes on by
+    /// itself.
     InTurn,
     /// It goes again at once, with the message that cut in or on a new
     /// session, so its rows stay sent.

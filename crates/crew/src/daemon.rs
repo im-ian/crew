@@ -5091,8 +5091,9 @@ fn edit_queued(id: &str, msg_id: &str, text: &str, picks: &[SkillUse]) -> anyhow
 }
 
 /// Send `msg_id` now. It leaves on its own, ahead of whatever else is waiting.
-/// A turn that is already running stops for it, as a steer does. A terminal
-/// can't be stopped mid-turn, so there this line is first when the turn ends.
+/// A turn that is already running stops for it, as a steer does, and a prompt
+/// it cut off unheard goes on after it. A terminal can't be stopped mid-turn,
+/// so there this line is first when the turn ends.
 fn send_queued_now(id: &str, msg_id: &str) -> anyhow::Result<()> {
     let mut item = {
         let mut map = inbox().lock().expect("inbox mutex");
@@ -5116,7 +5117,7 @@ fn send_queued_now(id: &str, msg_id: &str) -> anyhow::Result<()> {
     let busy = agent_busy(id).and_then(|busy| {
         if busy && is_headless(id) {
             let left_open = let_go_asks(id);
-            halt_turn(id, false)?;
+            halt_turn_as(id, false, GiveBack::InTurn)?;
             note_cards_left_open(id, &left_open);
             agent_busy(id)
         } else {
@@ -27175,6 +27176,63 @@ printf '%s\n' '{{"type":"result","subtype":"success","result":"시작할게요"}
                 assert_eq!(order_of(&home, &worker, &texts), want, "by user {by_user}");
                 assert!(waiting_rows(&worker).is_empty() && load_waits(&worker).tells.is_empty());
                 part(&[&first, &worker, &last, &other]);
+            }
+        });
+    }
+
+    /// The user sends a waiting line now, before the bot said a word to the
+    /// turn under way. The line goes alone, and what it cut off goes on after
+    /// it, with the rest in their order. The same when that line's turn cannot
+    /// start at first.
+    #[test]
+    fn a_prompt_a_line_sent_now_cut_off_goes_on_after_it() {
+        paths::testing::with_home("send-now-goes-on", || {
+            paths::write_notifications_enabled(false);
+            for (by_user, starts) in [(false, true), (true, true), (true, false)] {
+                let case = format!("by user {by_user}, starts {starts}");
+                let [first, worker] = ["first", "worker"].map(test_id);
+                claude_bot(&first);
+                let home = holding_bot(&worker, &["하나"]);
+                if by_user {
+                    send_agent(&worker, "하나 해 줘").unwrap();
+                } else {
+                    tell_agent(&first, &worker, "하나 해 줘").unwrap();
+                }
+                eventually(Duration::from_secs(5), "the turn never started", || heard(&home, &worker, "하나 해 줘") == 1);
+                tell_agent(&first, &worker, "둘 해 줘").unwrap();
+                send_agent(&worker, "셋 해 줘").unwrap();
+                let row = waiting_row(&worker);
+                send_agent(&worker, "넷 해 줘").unwrap();
+                let_speak(&home, "하나");
+                if starts {
+                    send_queued_now(&worker, &row).unwrap();
+                } else {
+                    let cfg = configs().lock().unwrap().remove(&worker).unwrap();
+                    assert!(send_queued_now(&worker, &row).is_err(), "{case}");
+                    configs().lock().unwrap().insert(worker.clone(), cfg);
+                    let waiting = inbox_texts(&worker);
+                    let order = ["셋 해 줘", "하나 해 줘", "둘 해 줘", "넷 해 줘"];
+                    assert_eq!(waiting.len(), 4, "{case}: {waiting:?}");
+                    for ((text, parked), want) in waiting.iter().zip(order) {
+                        assert!(text.contains(want) && !parked, "{case}: {waiting:?}");
+                    }
+                    assert_eq!(waiting_rows(&worker).len(), 4, "{case}");
+                    pump_inbox(&worker);
+                }
+                eventually(Duration::from_secs(8), "what waited never went", || heard(&home, &worker, "넷 해 줘") == 1);
+                wait_idle(&worker);
+                let texts = ["하나 해 줘", "둘 해 줘", "셋 해 줘", "넷 해 줘"];
+                let mut want = vec![vec![texts[0]], vec![texts[2]], vec![texts[0]], vec![texts[1]], vec![texts[3]]];
+                if !by_user {
+                    // Both from one teammate, so they go together, as ever.
+                    want = vec![vec![texts[0]], vec![texts[2]], vec![texts[0], texts[1]], vec![texts[3]]];
+                } else if !starts {
+                    // Back at the front, it joins the user's line behind it.
+                    want = vec![vec![texts[0]], vec![texts[2], texts[0]], vec![texts[1]], vec![texts[3]]];
+                }
+                assert_eq!(order_of(&home, &worker, &texts), want, "{case}");
+                assert!(waiting_rows(&worker).is_empty(), "{case}");
+                part(&[&first, &worker]);
             }
         });
     }
