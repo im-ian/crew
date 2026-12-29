@@ -14,7 +14,12 @@ vi.mock("../LocaleContext", () => {
   return { useLocale: () => ({ locale: "ko", t }), useT: () => t };
 });
 vi.mock("../clipboard", () => ({ writeClipboardImage: vi.fn(), canWriteClipboardImage: () => false }));
-vi.mock("../transport", () => ({ fileSrc: (path: string) => `asset://localhost${encodeURI(path)}` }));
+vi.mock("../transport", () => ({
+  // A `\` in the test page's image address fires error immediately, which is
+  // the "picture is gone" state. The app's file bridge encodes the path.
+  fileSrc: (path: string) =>
+    path.includes("\\") ? `https://files.test/${encodeURIComponent(path)}` : `asset://localhost${encodeURI(path)}`,
+}));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -74,6 +79,17 @@ describe("the quote of a picture a reply is about", () => {
     expect(button.disabled).toBe(true);
     // The name stays, so the reader still knows which picture it was.
     expect(host!.querySelector(".reply-quote-text")?.textContent).toBe("deleted.png");
+  });
+
+  it("shows a Windows picture by the file name, not as a missing picture", () => {
+    mount(<PictureQuote quote={quote("C:\\Users\\me\\a.png")} />);
+    const button = host!.querySelector("button.reply-quote") as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+    expect(host!.querySelector(".reply-quote-who")?.textContent).toBe("사진");
+    expect(host!.querySelector(".reply-quote-text")?.textContent).toBe("a.png");
+    expect(host!.querySelector(".reply-quote-thumb img")?.getAttribute("src")).toBe(
+      "https://files.test/C%3A%5CUsers%5Cme%5Ca.png",
+    );
   });
 
   it("has nothing to show for a picture known only by its name", () => {

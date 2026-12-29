@@ -17,7 +17,7 @@ import { groupCandidates, mentionIds } from "../mentions";
 import { sendSteers, steerFor, type Delivery, type Steer } from "../deliveryPref";
 import { composerAfterSend } from "../sendGate";
 import { stepQueuePick } from "../queuePick";
-import { MAX_REPLIES, oneLine, PICTURE_FROM, pictureQuote, sameReply, withReply, type ReplyTarget } from "../reply";
+import { MAX_REPLIES, oneLine, PICTURE_FROM, pictureQuote, previewAttach, sameReply, withReply, type ReplyTarget } from "../reply";
 import { closePreview, openPreview, previewClosesOnSend, previewMark, usePreviewNote } from "../previewNote";
 import { regionNote, saveMarks, splitRegionNote, type PictureMarks } from "../pictureRegions";
 import { PictureQuote } from "./PictureQuote";
@@ -986,8 +986,9 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
       if (!offered) return;
       raw = offered;
     }
-    // A note typed under an open picture is about that picture. The
-    // picture is not attached: the quote tells the bot which one.
+    // A note typed under an open picture is about that picture. An image
+    // file or a web picture goes with the note, the same way a file the user
+    // attached does. A video, a sound, or a name with no path stays a quote.
     const looking = openPreview();
     const chips = Array.from(el.querySelectorAll<HTMLElement>("[data-skill]"), (chip) => chip.dataset.skillBody);
     const bodyOf: SkillBodyOf = (_, nth) => chips[nth];
@@ -1039,6 +1040,10 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
           return;
         }
       }
+      // Not a draft chip. A refused send puts the typed draft back without
+      // this picture, and editing a sent note does not add it a second time.
+      const extra = previewAttach(looking, attaches.map((a) => a.path));
+      if (extra) raw = [raw, attachMarkdown({ name: extra.name, path: extra.path, image: true })].filter(Boolean).join("\n\n");
     }
     raw = withReply(raw, replies, command ? null : looking, false, note, markedQuotes(attaches));
     const sent = sendLine(raw, bodyOf);

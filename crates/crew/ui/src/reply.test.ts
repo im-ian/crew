@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { attachMarkdown } from "./components/Composer";
+import { renderMarkdown } from "./markdown";
 import { regionNote } from "./pictureRegions";
-import { joinDraft, MAX_REPLIES, oneLine, PARTIAL, partialSnippet, pictureId, pictureQuote, plainText, replyBody, sameReply, splitReplies, withReply, wrapReplies, type ReplyQuoted, type ReplyTarget } from "./reply";
+import { joinDraft, MAX_REPLIES, oneLine, PARTIAL, partialSnippet, pictureId, pictureQuote, plainText, previewAttach, previewCanAttach, replyBody, sameReply, splitReplies, withReply, wrapReplies, type ReplyQuoted, type ReplyTarget } from "./reply";
 
 /** One quote's worth of the format, as most of these read it. */
 const wrapReply = (body: string, quote: ReplyQuoted) => wrapReplies(body, [quote]);
@@ -204,6 +206,11 @@ describe("a reply to a picture", () => {
       src: "url",
     });
     expect(pictureQuote({ from: "picture", snippet: "노을" })).toEqual({ ref: "노을", name: "노을", src: "name" });
+    expect(pictureQuote({ from: "picture", snippet: "C:\\Users\\me\\a.png" })).toEqual({
+      ref: "C:\\Users\\me\\a.png",
+      name: "a.png",
+      src: "path",
+    });
     expect(pictureQuote({ from: "alice", snippet: "/a.png" })).toBeNull();
     expect(pictureQuote(null)).toBeNull();
   });
@@ -259,6 +266,42 @@ describe("a reply to a picture", () => {
     // Another sender's reply never reads the lines as boxes.
     const note = regionNote(10, 10, [{ x: 1, y: 2, w: 3, h: 4 }], "/m/r.png");
     expect(splitReply(wrapReply(note, { id: "1-2", from: "alice", snippet: "x" })).body).toBe(note);
+  });
+});
+
+describe("the picture on screen as an attachment", () => {
+  const looking = (ref: string, name = "a.png", attach = true) => ({ name, ref, attach });
+
+  it("takes a file or a web picture, and leaves a video, a sound, or a bare name", () => {
+    expect(previewCanAttach("/Users/me/a.png", "image")).toBe(true);
+    expect(previewCanAttach("/Users/me/a.heic", "image")).toBe(true);
+    expect(previewCanAttach("~/Pictures/a.png", "image")).toBe(true);
+    expect(previewCanAttach("https://x.example/a.jpeg?raw=1", "image")).toBe(true);
+    expect(previewCanAttach("https://x.example/a.png/view", "image")).toBe(false);
+    expect(previewCanAttach("https://x.example/a.svg", "image")).toBe(false);
+    expect(previewCanAttach("/Users/me/a.mp4", "video")).toBe(false);
+    expect(previewCanAttach("/Users/me/a.mp3", "audio")).toBe(false);
+    expect(previewCanAttach("노을", "image")).toBe(false);
+    const win = "C:\\Users\\me\\a.png";
+    expect(previewCanAttach(win, "image")).toBe(true);
+    expect(renderMarkdown(attachMarkdown({ name: "a.png", path: win, image: true }))).toContain(`src="${win}"`);
+    expect(previewAttach(looking("/Users/me/사진 (1).png", "사진 (1).png"), [])).toEqual({
+      name: "사진 (1).png",
+      path: "/Users/me/사진 (1).png",
+    });
+    expect(previewAttach(looking("/Users/me/My%20Photo.png", "My%20Photo.png"), [])).toEqual({
+      name: "My%20Photo.png",
+      path: "/Users/me/My%20Photo.png",
+    });
+  });
+
+  it("does not attach a picture that is already attached, or one the bar is not sending", () => {
+    expect(previewAttach(looking("/Users/me/a.png"), ["/Users/me/a.png"])).toBeNull();
+    expect(previewAttach(looking("/Users/me/My%20Photo.png"), ["/Users/me/My Photo.png"])).toBeNull();
+    expect(previewAttach(looking("/Users/me/My Photo.png"), ["/Users/me/My%20Photo.png"])).toBeNull();
+    expect(previewAttach(looking("/Users/me/b.png"), ["/Users/me/a.png"])).toEqual({ name: "a.png", path: "/Users/me/b.png" });
+    expect(previewAttach(looking("/Users/me/a.png", "a.png", false), [])).toBeNull();
+    expect(previewAttach(null, [])).toBeNull();
   });
 });
 

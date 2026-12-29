@@ -1,3 +1,5 @@
+import { isWindowsPath } from "./fileRef";
+import { fileName, isPictureHref, resolveLocalPath } from "./markdown";
 import { splitRegionNote, type RegionNote } from "./pictureRegions";
 
 export type ReplyTarget = {
@@ -201,7 +203,8 @@ export function pictureId(ref: string): string {
 /**
  * A reply to the picture under a preview. The quote is the picture's own
  * reference on one line, as it is (a path, a link, or its name), not a
- * summary: the bot reads it to find the file, and the picture is not attached.
+ * summary. The message may attach that picture as well; when it does not,
+ * this line is how the bot finds the file.
  */
 function pictureReply(ref: string, regions = ""): ReplyQuoted {
   return { id: "", from: PICTURE_FROM, snippet: ref, regions };
@@ -251,6 +254,46 @@ export function withReply(
   return wrapReplies(raw, [...quotes, ...marked.map(quoted)]);
 }
 
+/**
+ * Whether the open preview's picture can go out as an image attachment.
+ * A file does, whatever its extension, because that is how a picture the user
+ * attached is sent. A Windows drive path is a file the same way
+ * `resolveLocalPath` already reads one. A web picture does only when the
+ * bubble draws that address as an image. A video, a sound, or a bare name
+ * does not.
+ */
+export function previewCanAttach(ref: string, kind: string): boolean {
+  if (kind !== "image") return false;
+  const s = ref.trim();
+  if (!s) return false;
+  if (/^https?:\/\//i.test(s)) return isPictureHref(s);
+  return resolveLocalPath(s) !== null;
+}
+
+/** The same file, so a picture already in the draft is not attached again. */
+function samePicturePath(have: string, path: string): boolean {
+  if (have === path) return true;
+  const a = resolveLocalPath(have);
+  const b = resolveLocalPath(path);
+  return a !== null && a === b;
+}
+
+/**
+ * The picture on screen, when this send should carry it as an attachment.
+ * `attached` are paths already in the draft. The path is returned as given:
+ * a name may really contain `%20`.
+ */
+export function previewAttach(
+  looking: { name: string; ref: string; attach?: boolean } | null,
+  attached: readonly string[],
+): { name: string; path: string } | null {
+  if (!looking?.attach) return null;
+  const path = looking.ref.trim();
+  if (!path || !previewCanAttach(path, "image")) return null;
+  if (attached.some((have) => samePicturePath(have, path))) return null;
+  return { name: looking.name.trim() || fileName(path), path };
+}
+
 /** What a picture quote points at: where it is, and its name. Null for any other reply. */
 export function pictureQuote(
   reply: { from: string; snippet: string; regions?: RegionNote } | null | undefined,
@@ -258,8 +301,15 @@ export function pictureQuote(
   if (!reply || reply.from !== PICTURE_FROM) return null;
   const ref = reply.snippet.trim();
   if (!ref) return null;
-  const src = /^https?:\/\//i.test(ref) ? "url" : ref.startsWith("/") || ref.startsWith("~") ? "path" : "name";
-  const name = src === "name" ? ref : decodeURIComponent(ref.split(/[?#]/)[0].split("/").filter(Boolean).pop() ?? ref);
+  const src = /^https?:\/\//i.test(ref) ? "url" : resolveLocalPath(ref) !== null ? "path" : "name";
+  const bare = ref.split(/[?#]/)[0];
+  // A drive path has no `/` to split on. The name is the part after `\`.
+  const name =
+    src === "name"
+      ? ref
+      : src === "path" && isWindowsPath(bare)
+        ? fileName(bare)
+        : decodeURIComponent(bare.split("/").filter(Boolean).pop() ?? ref);
   return { ref, name, src, regions: reply.regions };
 }
 

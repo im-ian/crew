@@ -38,6 +38,7 @@ import {
 import { fileName, type MediaKind } from "../markdown";
 import { isTypingTarget } from "../shortcuts";
 import { onPreviewClose, setPreviewMark, setPreviewSubject } from "../previewNote";
+import { previewCanAttach } from "../reply";
 import {
   clientToImagePx,
   markedPng,
@@ -375,11 +376,14 @@ export function MediaPreview({
   const locked = useLocked(shot?.path);
   const fileLabel = shot ? (shot.path ? fileName(shot.path) : shot.alt) : "";
   const fileRef = shot ? (shot.path ?? (/^https?:\/\//i.test(shot.src) ? shot.src : shot.alt)) : "";
+  // A question's picture and an unsent thumbnail do not ride along: only the
+  // picture the chat bar is about, and only when it is an image file or a web picture.
+  const attach = !pick && previewCanAttach(fileRef, shot?.kind ?? "");
   useEffect(() => {
     if (!reply) return;
-    setPreviewSubject({ name: fileLabel, ref: fileRef });
+    setPreviewSubject({ name: fileLabel, ref: fileRef, attach });
     return () => setPreviewSubject(null);
-  }, [reply, fileLabel, fileRef]);
+  }, [reply, fileLabel, fileRef, attach]);
   // A note sent from the chat bar under this picture closes it. The bar asks
   // only after the daemon took the message, so a failed send leaves it up.
   const close = useRef(onClose);

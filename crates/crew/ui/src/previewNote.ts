@@ -11,6 +11,11 @@ export type PreviewSubject = {
   name: string;
   /** What a bot is told it was about: the file's path, a link, or else the name. */
   ref: string;
+  /**
+   * The picture on screen also goes out as an attachment. Off for a video, a
+   * sound, a name with no path, or a viewer that is not the chat bar's picture.
+   */
+  attach?: boolean;
 };
 
 let current: PreviewSubject | null = null;
@@ -40,8 +45,8 @@ export function previewMark(): PreviewMark | null {
 export function setPreviewSubject(next: PreviewSubject | null): void {
   const name = next?.name.trim() ?? "";
   const ref = next?.ref.trim() ?? "";
-  const value = name ? { name, ref: ref || name } : null;
-  if (value?.name === current?.name && value?.ref === current?.ref) return;
+  const value = name ? { name, ref: ref || name, attach: !!next?.attach } : null;
+  if (value?.name === current?.name && value?.ref === current?.ref && !!value?.attach === !!current?.attach) return;
   generation += 1;
   current = value;
   for (const listener of listeners) listener();
@@ -56,7 +61,7 @@ export function previewSubject(): PreviewSubject | null {
 export type OpenPreview = PreviewSubject & { generation: number };
 
 export function openPreview(): OpenPreview | null {
-  return current ? { name: current.name, ref: current.ref, generation } : null;
+  return current ? { name: current.name, ref: current.ref, attach: current.attach, generation } : null;
 }
 
 /**
