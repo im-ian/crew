@@ -40,6 +40,7 @@ fn main() {
             "tell_message",
             "get_snapshot",
             "get_messages",
+            "picture_quotes",
             "get_messages_page",
             "daemon_ping",
             "note_ui_error",

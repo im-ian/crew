@@ -91,14 +91,27 @@ pub struct QuotedPicture {
 
 /// Every picture quote in `text` that carries a region note. Partial quotes
 /// have none. The note is what `splitRegionNote` reads back, `marked:` included.
+/// The person's words can sit between two quotes, so the next one is found
+/// after those words, not only when it starts the remainder.
 pub fn quoted_pictures(text: &str) -> Vec<QuotedPicture> {
     let mut pictures = Vec::new();
     let mut words = Vec::new();
     let mut body = text;
     loop {
+        let Some(at) = body.find("[crew reply:") else {
+            break;
+        };
+        // A backslash is how the composer keeps typed words from being a quote.
+        if at > 0 && body.as_bytes()[at - 1] == b'\\' {
+            body = &body[at + "[crew reply:".len()..];
+            continue;
+        }
+        body = &body[at..];
         let (head, rest) = split_reply_in(body, &mut words, Some(&mut pictures));
         if head.is_none() || rest.len() >= body.len() {
-            break;
+            // Not a quote this can read. Step past the marker and keep looking.
+            body = &body["[crew reply:".len()..];
+            continue;
         }
         body = rest;
         words.clear();

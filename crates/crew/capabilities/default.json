@@ -42,6 +42,7 @@
     "allow-tell-message",
     "allow-get-snapshot",
     "allow-get-messages",
+    "allow-picture-quotes",
     "allow-get-messages-page",
     "allow-daemon-ping",
     "allow-note-ui-error",
