@@ -143,10 +143,10 @@ pub fn archived_note(locale: &str, bot: &str, held: &ArchivedGroup) -> String {
     }
     let group = &held.group.name;
     if locale == "en" {
-        format!("{bot} is a bot of the archived group \"{group}\". Restore the group to reach it.")
+        format!("{bot} is a bot of the archived group \"{group}\". Bring the group back to reach it.")
     } else {
         let bot = crate::ko_particle::topic(bot);
-        format!("{bot} 보관된 그룹(\"{group}\")의 봇이에요. 그룹을 복구하면 다시 쓸 수 있어요.")
+        format!("{bot} 보관한 그룹(\"{group}\")의 봇이에요. 그룹을 꺼내면 다시 쓸 수 있어요.")
     }
 }
 
@@ -323,7 +323,7 @@ mod tests {
             slot: None,
             solo: None,
         };
-        assert!(archived_note("ko", "d-1", &held).contains("보관된 그룹"));
+        assert!(archived_note("ko", "d-1", &held).contains("보관한 그룹"));
         assert!(archived_note("en", "d-1", &held).contains("archived group"));
         let alone = ArchivedGroup::of_bot(bot("d-1", 0), Solo::default(), None, 1);
         assert!(archived_note("ko", "d-1", &alone).contains("보관한 봇"));

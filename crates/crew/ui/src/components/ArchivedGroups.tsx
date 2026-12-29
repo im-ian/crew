@@ -81,7 +81,7 @@ export function ArchivedGroups({ groups, onRestore, onDelete }: Props) {
               </div>
               <div className="archived-acts">
                 <button type="button" className="ghost sm" onClick={() => onRestore(g)}>
-                  {t(g.solo ? "archived.takeOut" : "archived.restore")}
+                  {t("archived.restore")}
                 </button>
                 <button type="button" className="ghost sm danger-text" onClick={() => onDelete(g)}>
                   {t("archived.delete")}

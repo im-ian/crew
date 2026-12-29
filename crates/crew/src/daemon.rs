@@ -11005,10 +11005,14 @@ fn delete_archived_group(group_id: &str) -> anyhow::Result<serde_json::Value> {
         .position(|g| g.solo.is_none() && g.group.id == group_id)
         .with_context(|| format!("unknown archived group {group_id}"))?;
     let held = archived.remove(at);
-    for cfg in &held.bots {
+    // A crash between the two writes of an archive or a restore leaves a
+    // record of what is in use: that keeps what it has, only the record goes.
+    for cfg in held.bots.iter().filter(|c| !known_agent(&c.id)) {
         purge_parked(&cfg.id);
     }
-    crate::memory::remove_group(&held.group.id);
+    if !crate::groups::load()?.iter().any(|g| g.id == held.group.id) {
+        crate::memory::remove_group(&held.group.id);
+    }
     crate::group_archive::save(&archived)?;
     Ok(serde_json::json!({ "id": held.group.id, "bots": held.bots.len() }))
 }
@@ -11137,11 +11141,21 @@ fn restore_bot(id: &str) -> anyhow::Result<serde_json::Value> {
         .iter()
         .position(|g| g.is_bot(id))
         .with_context(|| format!("unknown archived bot {id}"))?;
+    // Out already, after a crash between the two writes: only the record is
+    // left to drop, and the bot stays where it is.
+    if known_agent(id) {
+        archived.remove(at);
+        crate::group_archive::save(&archived)?;
+        let groups = crate::groups::load()?;
+        let group = crate::groups::group_of(&groups, id);
+        let slot = match group {
+            Some(g) => g.items.iter().position(|key| key.strip_prefix("agent:") == Some(id)),
+            None => crate::groups::rail_index(&groups, id),
+        };
+        return Ok(serde_json::json!({ "id": id, "group": group.map(|g| &g.id), "slot": slot }));
+    }
     let held = archived[at].clone();
     let solo = held.solo.clone().unwrap_or_default();
-    if known_agent(id) {
-        anyhow::bail!("a bot with the id {id} exists already");
-    }
     unpark(&held.bots);
     save_state()?;
     let (group, slot) = {
@@ -11176,7 +11190,10 @@ fn delete_archived_bot(id: &str) -> anyhow::Result<serde_json::Value> {
         .position(|g| g.is_bot(id))
         .with_context(|| format!("unknown archived bot {id}"))?;
     archived.remove(at);
-    purge_parked(id);
+    // In use all the same (see `restore_bot`): its chat is not the record's.
+    if !known_agent(id) {
+        purge_parked(id);
+    }
     crate::group_archive::save(&archived)?;
     Ok(serde_json::json!({ "id": id }))
 }
@@ -15181,9 +15198,9 @@ esac; done ;; esac"#
             assert_eq!((kept[0].group.id.as_str(), kept[0].slot, kept[0].bots.len()), ("g1", Some(4), 2));
             // A tell to it is turned away, and says why.
             let err = tell_with("user", &a, "are you there", false).unwrap_err().to_string();
-            assert!(err.contains("보관된 그룹"), "{err}");
+            assert!(err.contains("보관한 그룹"), "{err}");
             let err = tell_fyi("user", &b, "note").unwrap_err().to_string();
-            assert!(err.contains("보관된 그룹"), "{err}");
+            assert!(err.contains("보관한 그룹"), "{err}");
             // What it was is still on disk.
             assert!(paths::transcript_path(&a).exists(), "the chat was deleted");
             assert!(crate::group_archive::holding(&a).is_some());
@@ -15332,6 +15349,51 @@ esac; done ;; esac"#
             assert!(!paths::transcript_path(&a).exists());
             assert!(crate::memory::read(&a).is_empty());
             assert!(restore_bot(&a).is_err());
+            remove_agent(&b).unwrap();
+        });
+    }
+
+    #[test]
+    fn a_record_left_of_a_bot_in_use_takes_nothing_with_it() {
+        paths::testing::with_home("bot-archive-stale", || {
+            let (a, b) = (test_id("sa"), test_id("sb"));
+            for bot in [&a, &b] {
+                fake_bot(bot, r#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#);
+            }
+            crate::groups::save(&[group_of_bots("g1", "Destia", &[&a, &b])]).unwrap();
+            send_agent(&a, "hi").unwrap();
+            wait_idle(&a);
+            crate::memory::append(&a, "remember this").unwrap();
+            crate::memory::write_group("g1", "the group knows").unwrap();
+            let said = crate::transcript::messages(&a).len();
+            let kept = || {
+                assert!(known_agent(&a));
+                assert_eq!(crate::transcript::messages(&a).len(), said);
+                assert!(crate::memory::read(&a).contains("remember this"));
+                assert!(crate::memory::read_group("g1").contains("the group knows"));
+                assert!(crate::group_archive::load().is_empty());
+            };
+
+            archive_bot(&a, false, None).unwrap();
+            let record = crate::group_archive::load();
+            restore_bot(&a).unwrap();
+            // What a crash between the two writes leaves.
+            crate::group_archive::save(&record).unwrap();
+            delete_archived_bot(&a).unwrap();
+            kept();
+            crate::group_archive::save(&record).unwrap();
+            let back = restore_bot(&a).unwrap();
+            assert_eq!((back["group"].as_str(), back["slot"].as_u64()), (Some("g1"), Some(0)));
+            assert_eq!(rail()[0].1, vec![a.clone(), b.clone()]);
+            kept();
+
+            archive_group("g1", false, None).unwrap();
+            let record = crate::group_archive::load();
+            restore_archived_group("g1").unwrap();
+            crate::group_archive::save(&record).unwrap();
+            delete_archived_group("g1").unwrap();
+            kept();
+            remove_agent(&a).unwrap();
             remove_agent(&b).unwrap();
         });
     }

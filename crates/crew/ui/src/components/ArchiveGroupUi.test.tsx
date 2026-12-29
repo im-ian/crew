@@ -113,7 +113,7 @@ describe("the confirm window for putting a group away", () => {
       />,
     );
     const text = document.body.textContent ?? "";
-    expect(text).toContain("보관된 그룹을 영구 삭제할까요?");
+    expect(text).toContain("보관한 그룹을 영구 삭제할까요?");
     expect(text).toContain("Destia의 봇 4개와 그 대화·메모리가 지워지고 되돌릴 수 없어요");
     expect(button("영구 삭제")?.className).toContain("danger");
   });
@@ -163,7 +163,7 @@ describe("the archived groups under the rail", () => {
     );
     click(document.querySelector(".archived-head"));
     const second = document.querySelectorAll(".archived-row")[1];
-    click([...second.querySelectorAll("button")].find((b) => b.textContent === "복구"));
+    click([...second.querySelectorAll("button")].find((b) => b.textContent === "꺼내기"));
     expect(onRestore.mock.lastCall?.[0]).toMatchObject({ id: "g2" });
     click([...second.querySelectorAll("button")].find((b) => b.textContent === "영구 삭제"));
     expect(onDelete.mock.lastCall?.[0]).toMatchObject({ id: "g2" });
