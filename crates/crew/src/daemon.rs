@@ -10981,7 +10981,47 @@ fn settle_waiting_rows(id: &str) {
 /// Bring an archived group back: its bots to the daemon with their routines as
 /// they were, and the group to the end of the sidebar's list (the window moves
 /// it to `slot`). A group id or name taken since is made new.
+///
+/// A crash between saving the bots and saving the group, or between that and
+/// dropping the record, leaves the record behind. Restoring again finishes
+/// the group that already has these bots. A group that only shares the id,
+/// and lists other bots, is someone else's: it stays, and this one takes a new id.
+/// Bots sitting in the loose row are not in a group. They move into this one,
+/// and the other loose bots stay where they are.
 fn restore_archived_group(group_id: &str) -> anyhow::Result<serde_json::Value> {
+    fn member_ids(group: &crate::groups::SidebarGroup) -> Vec<String> {
+        crate::group_archive::bot_ids(group)
+    }
+    /// The group this restore already wrote. Empty groups match on id and name
+    /// only, so a different empty group is not taken for this one. The loose
+    /// row is not a group, even when it lists the same bots.
+    fn already_back<'a>(
+        groups: &'a [crate::groups::SidebarGroup],
+        held: &crate::group_archive::ArchivedGroup,
+        wanted: &[String],
+    ) -> Option<&'a crate::groups::SidebarGroup> {
+        let mut real = groups.iter().filter(|g| g.id != crate::groups::UNGROUPED_ID);
+        if wanted.is_empty() {
+            return real.find(|g| {
+                g.id == held.group.id && g.name == held.group.name && member_ids(g).is_empty()
+            });
+        }
+        real.find(|g| {
+            let have = member_ids(g);
+            have.len() == wanted.len() && wanted.iter().all(|id| have.iter().any(|got| got == id))
+        })
+    }
+    fn free_id_and_name(
+        groups: &[crate::groups::SidebarGroup],
+        mut group: crate::groups::SidebarGroup,
+    ) -> crate::groups::SidebarGroup {
+        if groups.iter().any(|g| g.id == group.id) {
+            group.id = crate::groups::new_group_id(groups, unix_ms() as u128);
+        }
+        group.name = crate::groups::unique_group_name(groups, &group.name);
+        group
+    }
+
     let _archive = crate::group_archive::changing();
     let mut archived = crate::group_archive::load();
     let at = archived
@@ -10989,20 +11029,50 @@ fn restore_archived_group(group_id: &str) -> anyhow::Result<serde_json::Value> {
         .position(|g| g.solo.is_none() && g.group.id == group_id)
         .with_context(|| format!("unknown archived group {group_id}"))?;
     let held = archived[at].clone();
-    {
-        let cfgs = configs().lock().expect("configs mutex");
-        if let Some(taken) = held.bots.iter().find(|b| cfgs.contains_key(&b.id)) {
-            anyhow::bail!("a bot with the id {} exists already", taken.id);
-        }
-    }
+    let wanted: Vec<String> = held.bots.iter().map(|b| b.id.clone()).collect();
     let mut groups = crate::groups::load()?;
-    let mut group = held.group.clone();
-    if groups.iter().any(|g| g.id == group.id) {
-        group.id = crate::groups::new_group_id(&groups, unix_ms() as u128);
+    // Already written, record still there: do not open the bots again and do
+    // not add a second group. A bot the group lists but the daemon lost is
+    // put back; a live bot's chat and routines stay.
+    if let Some(live) = already_back(&groups, &held, &wanted).map(|g| g.id.clone()) {
+        let missing: Vec<_> = held.bots.iter().filter(|b| !known_agent(&b.id)).cloned().collect();
+        if !missing.is_empty() {
+            unpark(&missing);
+            save_state()?;
+        }
+        archived.remove(at);
+        crate::group_archive::save(&archived)?;
+        inject_roster_update(None);
+        return Ok(serde_json::json!({
+            "id": live,
+            "bots": held.bots.len(),
+            "slot": held.slot,
+        }));
     }
-    group.name = crate::groups::unique_group_name(&groups, &group.name);
-    unpark(&held.bots);
-    save_state()?;
+    // Some of these bots already sit in a different group. The loose row is
+    // not one. Moving them, or dropping that group, would throw away a
+    // placement we cannot tell is ours.
+    if let Some(taken) = wanted.iter().find(|id| {
+        known_agent(id)
+            && groups.iter().any(|g| {
+                g.id != crate::groups::UNGROUPED_ID && member_ids(g).iter().any(|got| got == *id)
+            })
+    }) {
+        anyhow::bail!("a bot with the id {taken} exists already");
+    }
+    let group = free_id_and_name(&groups, held.group.clone());
+    let missing: Vec<_> = held.bots.iter().filter(|b| !known_agent(&b.id)).cloned().collect();
+    if !missing.is_empty() {
+        unpark(&missing);
+        save_state()?;
+    }
+    // A sidebar move can leave these bots on the loose row. Take them off
+    // every row, then the group below is the only place that lists them.
+    // A known bot already in another group returned above, so this does not
+    // pull one out of a group someone else made.
+    for id in &wanted {
+        crate::groups::forget_member(&mut groups, id);
+    }
     groups.push(group.clone());
     crate::groups::save(&groups)?;
     archived.remove(at);
@@ -15415,6 +15485,211 @@ esac; done ;; esac"#
             kept();
             remove_agent(&a).unwrap();
             remove_agent(&b).unwrap();
+        });
+    }
+
+    /// A crash between the two saves leaves the bots, and maybe the group,
+    /// with the record still there. Restoring again finishes that one group.
+    /// A group of the same id whose bots are not these stays, and this one
+    /// takes a new id.
+    #[test]
+    fn a_restore_cut_off_between_saves_finishes_as_one_group() {
+        paths::testing::with_home("group-archive-retry", || {
+            let (a, b, c) = (test_id("ra"), test_id("rb"), test_id("rc"));
+            for bot in [&a, &b, &c] {
+                fake_bot(bot, r#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#);
+            }
+            add_routine(&a, "morning".into(), "0 9 * * *".into(), "go".into(), false).unwrap();
+            crate::groups::save(&[group_of_bots("g1", "Destia", &[&a, &b])]).unwrap();
+            send_agent(&a, "hi").unwrap();
+            wait_idle(&a);
+            crate::memory::append(&a, "remember this").unwrap();
+            crate::memory::write_group("g1", "the group knows").unwrap();
+            let said = crate::transcript::messages(&a).len();
+            let kept = || {
+                assert_eq!(crate::transcript::messages(&a).len(), said);
+                assert!(crate::memory::read(&a).contains("remember this"));
+                assert!(crate::memory::read_group("g1").contains("the group knows"));
+                let info = list_agents().into_iter().find(|x| x.id == a).unwrap();
+                assert_eq!(info.routines.len(), 1);
+            };
+
+            archive_group("g1", false, Some(2)).unwrap();
+            let record = crate::group_archive::load();
+            // Bots revived, group file not written yet.
+            unpark(&record[0].bots);
+            save_state().unwrap();
+            assert!(crate::config::Config::load().unwrap().agents.iter().any(|bot| bot.id == a));
+            assert!(crate::groups::load().unwrap().is_empty());
+            let back = restore_archived_group("g1").unwrap();
+            assert_eq!(back["id"], "g1");
+            let groups = crate::groups::load().unwrap();
+            assert_eq!(groups.len(), 1);
+            assert_eq!(
+                (groups[0].id.as_str(), groups[0].name.as_str()),
+                ("g1", "Destia")
+            );
+            assert_eq!(crate::group_archive::bot_ids(&groups[0]), vec![a.clone(), b.clone()]);
+            assert!(crate::group_archive::load().is_empty());
+            kept();
+
+            // Group saved, record still there. Not a second copy.
+            archive_group("g1", false, Some(2)).unwrap();
+            let record = crate::group_archive::load();
+            restore_archived_group("g1").unwrap();
+            crate::group_archive::save(&record).unwrap();
+            let back = restore_archived_group("g1").unwrap();
+            assert_eq!(back["id"], "g1");
+            let groups = crate::groups::load().unwrap();
+            assert_eq!(groups.len(), 1);
+            assert_eq!(groups[0].name, "Destia");
+            assert_eq!(crate::group_archive::bot_ids(&groups[0]), vec![a.clone(), b.clone()]);
+            assert!(crate::group_archive::load().is_empty());
+            kept();
+
+            // The same id, saved under the new id the first try had to take,
+            // and the record still there. The user's group is a different set of bots.
+            archive_group("g1", false, None).unwrap();
+            let record = crate::group_archive::load();
+            crate::groups::save(&[group_of_bots("g1", "Destia", &[&c])]).unwrap();
+            unpark(&record[0].bots);
+            save_state().unwrap();
+            let mut groups = crate::groups::load().unwrap();
+            let mut renamed = record[0].group.clone();
+            renamed.id = "g-restored".into();
+            renamed.name = "Destia 2".into();
+            groups.push(renamed);
+            crate::groups::save(&groups).unwrap();
+            crate::group_archive::save(&record).unwrap();
+            let back = restore_archived_group("g1").unwrap();
+            assert_eq!(back["id"], "g-restored");
+            let groups = crate::groups::load().unwrap();
+            assert_eq!(groups.len(), 2);
+            let theirs = groups.iter().find(|g| g.id == "g1").unwrap();
+            assert_eq!(crate::group_archive::bot_ids(theirs), vec![c.clone()]);
+            let ours = groups.iter().find(|g| g.id == "g-restored").unwrap();
+            assert_eq!(ours.name, "Destia 2");
+            assert_eq!(crate::group_archive::bot_ids(ours), vec![a.clone(), b.clone()]);
+            assert!(crate::group_archive::load().is_empty());
+            kept();
+            assert!(known_agent(&c));
+
+            // Nobody has these bots yet, and the id belongs to someone else.
+            archive_group("g-restored", false, None).unwrap();
+            crate::groups::save(&[group_of_bots("g-restored", "Destia 2", &[&c])]).unwrap();
+            let back = restore_archived_group("g-restored").unwrap();
+            assert_ne!(back["id"], "g-restored");
+            let groups = crate::groups::load().unwrap();
+            assert_eq!(groups.len(), 2);
+            let theirs = groups.iter().find(|g| g.id == "g-restored").unwrap();
+            assert_eq!(
+                (theirs.name.as_str(), crate::group_archive::bot_ids(theirs)),
+                ("Destia 2", vec![c.clone()])
+            );
+            let ours = groups.iter().find(|g| g.id == back["id"]).unwrap();
+            assert_eq!(ours.name, "Destia 2 2");
+            assert_eq!(crate::group_archive::bot_ids(ours), vec![a.clone(), b.clone()]);
+            assert!(crate::group_archive::load().is_empty());
+            kept();
+
+            for bot in [&a, &b, &c] {
+                remove_agent(bot).unwrap();
+            }
+        });
+    }
+
+    /// Bots revived with no group, then left on the loose row by a sidebar
+    /// move, are not a group. Restoring brings the name and the lead back,
+    /// and each bot is listed once.
+    #[test]
+    fn bots_left_outside_any_group_come_back_in_theirs() {
+        paths::testing::with_home("group-archive-loose", || {
+            let (a, b) = (test_id("la"), test_id("lb"));
+            for bot in [&a, &b] {
+                fake_bot(bot, r#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#);
+            }
+            let mut group = group_of_bots("g1", "Destia", &[&a, &b]);
+            group.lead = Some(a.clone());
+            group.path = Some("/work/destia".into());
+            crate::groups::save(&[group]).unwrap();
+            archive_group("g1", false, Some(2)).unwrap();
+            let record = crate::group_archive::load();
+            unpark(&record[0].bots);
+            save_state().unwrap();
+            let mut loose = group_of_bots(crate::groups::UNGROUPED_ID, "", &[&a, &b]);
+            loose.lead = None;
+            crate::groups::save(&[loose]).unwrap();
+
+            let back = restore_archived_group("g1").unwrap();
+            assert_eq!(back["id"], "g1");
+            let groups = crate::groups::load().unwrap();
+            let ours = groups.iter().find(|g| g.id == "g1").unwrap();
+            assert_eq!(
+                (ours.name.as_str(), ours.lead.as_deref(), ours.path.as_deref()),
+                ("Destia", Some(a.as_str()), Some("/work/destia"))
+            );
+            assert_eq!(crate::group_archive::bot_ids(ours), vec![a.clone(), b.clone()]);
+            let listed = |bot: &str| {
+                groups
+                    .iter()
+                    .filter(|g| crate::group_archive::bot_ids(g).iter().any(|id| id == bot))
+                    .count()
+            };
+            assert_eq!((listed(&a), listed(&b)), (1, 1));
+            assert_eq!(
+                groups.iter().filter(|g| g.id != crate::groups::UNGROUPED_ID).count(),
+                1
+            );
+            assert!(crate::group_archive::load().is_empty());
+            for bot in [&a, &b] {
+                remove_agent(bot).unwrap();
+            }
+        });
+    }
+
+    /// The same, with another bot left outside too. That bot stays outside,
+    /// and the restore is not refused because the loose row is not a group.
+    #[test]
+    fn bots_left_outside_beside_another_come_back_without_it() {
+        paths::testing::with_home("group-archive-loose-other", || {
+            let (a, b, c) = (test_id("ua"), test_id("ub"), test_id("uc"));
+            for bot in [&a, &b, &c] {
+                fake_bot(bot, r#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#);
+            }
+            let mut group = group_of_bots("g1", "Destia", &[&a, &b]);
+            group.lead = Some(a.clone());
+            group.path = Some("/work/destia".into());
+            crate::groups::save(&[group]).unwrap();
+            archive_group("g1", false, None).unwrap();
+            let record = crate::group_archive::load();
+            unpark(&record[0].bots);
+            save_state().unwrap();
+            let mut loose = group_of_bots(crate::groups::UNGROUPED_ID, "", &[&a, &b, &c]);
+            loose.lead = None;
+            crate::groups::save(&[loose]).unwrap();
+
+            let back = restore_archived_group("g1").unwrap();
+            assert_eq!(back["id"], "g1");
+            let groups = crate::groups::load().unwrap();
+            let ours = groups.iter().find(|g| g.id == "g1").unwrap();
+            assert_eq!(
+                (ours.name.as_str(), ours.lead.as_deref(), ours.path.as_deref()),
+                ("Destia", Some(a.as_str()), Some("/work/destia"))
+            );
+            assert_eq!(crate::group_archive::bot_ids(ours), vec![a.clone(), b.clone()]);
+            let loose = groups.iter().find(|g| g.id == crate::groups::UNGROUPED_ID).unwrap();
+            assert_eq!(crate::group_archive::bot_ids(loose), vec![c.clone()]);
+            let listed = |bot: &str| {
+                groups
+                    .iter()
+                    .filter(|g| crate::group_archive::bot_ids(g).iter().any(|id| id == bot))
+                    .count()
+            };
+            assert_eq!((listed(&a), listed(&b), listed(&c)), (1, 1, 1));
+            assert!(crate::group_archive::load().is_empty());
+            for bot in [&a, &b, &c] {
+                remove_agent(bot).unwrap();
+            }
         });
     }
 
