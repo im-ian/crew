@@ -14,6 +14,11 @@
 //! to its end over a channel. Lines that come while no turn is open are the
 //! CLI's own: the task list, a subagent's notes, and the reply Claude or grok
 //! starts by itself once a task ends, which becomes a turn of its own.
+//!
+//! A sub bot that has rested 30 minutes with nothing running drops this
+//! process (`release_idle`). The session stays, and the next message starts
+//! the same session again. Nothing is written to the chat. Any other bot
+//! keeps its process.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
@@ -3049,6 +3054,61 @@ fn arm_stop_wait(session: &Arc<HeadlessSession>, wait: StopWait) {
         });
 }
 
+/// Kills the child if the thread that should have closed it never started.
+struct Parked(Option<LiveCli>);
+
+impl Drop for Parked {
+    fn drop(&mut self) {
+        if let Some(mut live) = self.0.take() {
+            kill_all(&mut live.child);
+        }
+    }
+}
+
+/// True when `inner` holds a resident process and nothing that process is
+/// in the middle of. The caller holds the session lock.
+fn resting(inner: &HeadlessInner) -> bool {
+    inner.status == AgentStatus::Idle
+        && inner.user_turns == 0
+        && !inner.turn_running()
+        && inner.in_flight.is_none()
+        && inner.watch.is_empty()
+        && inner
+            .live
+            .as_ref()
+            .is_some_and(|live| live.turns.is_empty() && live.background.is_empty())
+}
+
+/// Take the resident process of an idle bot and close it. The session id
+/// stays, so the next message resumes it. A turn `kick` has already marked,
+/// or one the process already holds, keeps the process: the check and the
+/// take share the session lock. Nothing is written to the chat, and owed
+/// work is left for the CLI to answer once it is up again.
+pub(super) fn release_idle(session: &HeadlessSession) -> bool {
+    let Some(live) = session.inner.lock().ok().and_then(|mut inner| {
+        if !resting(&inner) {
+            return None;
+        }
+        inner.live.take()
+    }) else {
+        return false;
+    };
+    let mut parked = Parked(Some(live));
+    // Off the cleanup tick: closing waits for the process to exit.
+    let spawned = std::thread::Builder::new()
+        .name(format!("crew-rest-{}", session.id))
+        .spawn(move || {
+            if let Some(mut live) = parked.0.take() {
+                kill_all(&mut live.child);
+            }
+        });
+    if spawned.is_err() {
+        // `Parked`'s drop closes it here instead.
+        eprintln!("[crew] {}: could not close the resting CLI on its own", session.id);
+    }
+    true
+}
+
 /// Kill the process kept up between turns, if there is one.
 pub(super) fn close(session: &HeadlessSession) {
     take_and_kill(session, None);
@@ -3452,6 +3512,170 @@ mod tests {
             route_gate: Mutex::new(()),
         });
         (session, serial, rx)
+    }
+
+    /// A resident process sitting idle, with the session the next message resumes.
+    #[cfg(unix)]
+    fn idle_sleep(session_id: &str) -> (Arc<HeadlessSession>, u32) {
+        use std::os::unix::process::CommandExt;
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let stdin = child.stdin.take().unwrap();
+        let live = LiveCli {
+            serial: 7,
+            proto: Proto::Claude,
+            child,
+            stdin: Arc::new(Mutex::new(stdin)),
+            started: Started {
+                argv: vec!["claude".into()],
+                cwd: PathBuf::from("/tmp"),
+                session_id: Some(session_id.into()),
+                setup: String::new(),
+                key: String::new(),
+            },
+            turns: VecDeque::new(),
+            background: Vec::new(),
+            acp_session: None,
+            next_id: 1,
+            grok_state: None,
+            claude_state: None,
+            turn_id: None,
+            approval: None,
+            pid,
+            lines: Arc::new(AtomicU64::new(0)),
+        };
+        let session = Arc::new(HeadlessSession {
+            id: "rest-bot".into(),
+            name: "rest-bot".into(),
+            cmd: vec!["claude".into()],
+            cwd: PathBuf::from("/tmp"),
+            inner: Mutex::new(HeadlessInner {
+                status: AgentStatus::Idle,
+                last_output: Instant::now(),
+                seq: 0,
+                cols: 80,
+                rows: 24,
+                session_id: Some(session_id.into()),
+                child: None,
+                generation: 3,
+                interrupted: false,
+                in_flight: None,
+                first_output_timeout: None,
+                watch: Vec::new(),
+                live: Some(live),
+                live_turn: false,
+                user_turns: 0,
+                asker: None,
+                for_user: true,
+                floor: Default::default(),
+                floor_waits: Vec::new(),
+            }),
+            route_gate: Mutex::new(()),
+        });
+        (session, pid)
+    }
+
+    #[cfg(unix)]
+    fn wait_gone(pid: u32) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !super::super::has_exited(pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(super::super::has_exited(pid), "the resting CLI is still running");
+        // The close runs on its own thread and drops the process after this.
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_idle_release_closes_the_process_and_keeps_the_session() {
+        crate::paths::testing::with_home("rest-close", || {
+            let (session, pid) = idle_sleep("sess-1");
+            let _guard = KillChild(Arc::clone(&session));
+            assert!(release_idle(&session));
+            wait_gone(pid);
+            let inner = session.inner.lock().unwrap();
+            assert!(inner.live.is_none());
+            assert_eq!(inner.session_id.as_deref(), Some("sess-1"));
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn background_work_keeps_the_resting_process() {
+        crate::paths::testing::with_home("rest-busy", || {
+            let (session, pid) = idle_sleep("sess-1");
+            let _guard = KillChild(Arc::clone(&session));
+            session.inner.lock().unwrap().live.as_mut().unwrap().background.push((
+                "t".into(),
+                Watch { what: "ci".into(), since: 0 },
+            ));
+            assert!(!release_idle(&session));
+            assert!(!super::super::has_exited(pid));
+            assert!(session.inner.lock().unwrap().live.is_some());
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_open_turn_keeps_the_resting_process() {
+        crate::paths::testing::with_home("rest-turn", || {
+            let (session, pid) = idle_sleep("sess-1");
+            let _guard = KillChild(Arc::clone(&session));
+            let (tx, _rx) = channel();
+            session.inner.lock().unwrap().live.as_mut().unwrap().turns.push_back(Sink {
+                no: 1,
+                asker: None,
+                for_user: true,
+                said: false,
+                generation: 3,
+                tx,
+                end: TurnEnd::Result,
+                prompt_id: 1,
+                prompted: true,
+                own: false,
+                turn_id: None,
+            });
+            assert!(!release_idle(&session));
+            assert!(!super::super::has_exited(pid));
+            assert_eq!(session.inner.lock().unwrap().session_id.as_deref(), Some("sess-1"));
+        });
+    }
+
+    /// `kick` marks the turn under the session lock before the prompt is written.
+    /// A close that is already waiting on that lock must see the turn and leave
+    /// the process up, so the message is not killed on the way in.
+    #[cfg(unix)]
+    #[test]
+    fn a_turn_that_starts_as_the_process_closes_keeps_it() {
+        crate::paths::testing::with_home("rest-race", || {
+            let (session, pid) = idle_sleep("sess-1");
+            let _guard = KillChild(Arc::clone(&session));
+            let gate = Arc::new(std::sync::Barrier::new(2));
+            let waiting = Arc::clone(&session);
+            let started = Arc::clone(&gate);
+            let handle = std::thread::spawn(move || {
+                started.wait();
+                release_idle(&waiting)
+            });
+            let mut inner = session.inner.lock().unwrap();
+            gate.wait();
+            inner.status = AgentStatus::Working;
+            inner.user_turns = 1;
+            drop(inner);
+            assert!(!handle.join().unwrap());
+            assert!(!super::super::has_exited(pid));
+            let inner = session.inner.lock().unwrap();
+            assert!(inner.live.is_some());
+            assert_eq!(inner.session_id.as_deref(), Some("sess-1"));
+        });
     }
 
     /// Kills the sleep the test parked as the resident CLI.

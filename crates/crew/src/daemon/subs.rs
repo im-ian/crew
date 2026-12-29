@@ -12,6 +12,11 @@
 //! time the sidebar shows (`last_ts` leaves a teammate's lines out, and a
 //! sub bot hears only those). What was said and when lives in memory: after
 //! a restart the maker is told again before anything goes.
+//!
+//! A sub bot that has rested 30 minutes also drops its resident CLI. The bot,
+//! its chat, its memory, its session and this clock stay, and the next message
+//! starts the same session. The chat gets no line for that. A bot that is not
+//! a sub bot keeps its process.
 
 use super::*;
 use crate::perms::{self, Sub};
@@ -22,6 +27,10 @@ pub(super) const WARN_BEFORE_MS: u64 = 2 * 60_000;
 const RETRY_MS: u64 = 5 * 60_000;
 /// Kept chats of sub bots are looked over this often.
 const PRUNE_MS: u64 = 60 * 60_000;
+/// A resting sub bot's resident CLI is closed after this. The bot, its chat,
+/// memory, session and the cleanup clock stay. The next message starts the
+/// same session again.
+const PROCESS_REST_MS: u64 = 30 * 60_000;
 
 /// Why a sub bot went, as its kept chat says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -343,6 +352,9 @@ pub(super) fn tick_at(now: u64) {
                 }
             }
         }
+        if process_rested(st.busy || kept, track.active_at, now) {
+            release_resting_cli(&id);
+        }
         track.clears_at = (!st.busy && !kept).then(|| {
             if !maker_here || sub.maker_gone {
                 return now.max(track.retry_at);
@@ -375,6 +387,24 @@ fn prune_archives(now: u64) {
             crate::storage::SUB_ARCHIVE_DAYS
         );
     }
+}
+
+/// True when a sub bot has rested long enough to drop its resident CLI.
+fn process_rested(busy: bool, active_at: u64, now: u64) -> bool {
+    !busy && now.saturating_sub(active_at) >= PROCESS_REST_MS
+}
+
+/// Close `id`'s resident CLI when it is idle. A turn that started since the
+/// tick looked keeps the process: `release_idle` checks again under the
+/// session lock. No chat line.
+fn release_resting_cli(id: &str) {
+    let Some(session) = super::agents().lock().ok().and_then(|map| match map.get(id) {
+        Some(super::LiveAgent::Headless(session)) => Some(std::sync::Arc::clone(session)),
+        _ => None,
+    }) else {
+        return;
+    };
+    crate::headless::release_idle(&session);
 }
 
 /// `name` in quotes, as the lines here write it.
@@ -663,6 +693,14 @@ mod tests {
     use crate::perms::Cleanup;
 
     const MIN: u64 = 60_000;
+
+    #[test]
+    fn a_sub_bot_rests_thirty_minutes_before_its_process_goes() {
+        assert!(!process_rested(false, T, T + PROCESS_REST_MS - 1));
+        assert!(process_rested(false, T, T + PROCESS_REST_MS));
+        assert!(!process_rested(true, T, T + PROCESS_REST_MS));
+        assert!(!process_rested(false, T, T.saturating_sub(1)));
+    }
     const T: u64 = 1_000 * 24 * 60 * MIN;
     /// Far past a day, where a life of 24 hours used to end a bot.
     const LONG: u64 = 40 * 24 * 60 * MIN;

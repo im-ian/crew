@@ -158,6 +158,13 @@ pub fn open(
     }))
 }
 
+/// Close the resident CLI when the bot is idle. The session id stays, so
+/// the next message resumes it. A turn that has started keeps the process.
+/// Nothing is written to the chat.
+pub(crate) fn release_idle(session: &HeadlessSession) -> bool {
+    live::release_idle(session)
+}
+
 /// The background work `session` is running: the watch it shows, or, on a
 /// CLI kept up between turns, what it has started that the watch does not
 /// show yet.
