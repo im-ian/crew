@@ -3,7 +3,7 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
@@ -67,6 +67,38 @@ pub struct HeadlessInner {
     floor: std::collections::VecDeque<live::Speaker>,
     /// Prompts that wait for the floor, so they are sure to end their turn.
     floor_waits: Vec<std::thread::ThreadId>,
+    /// The resident process `release_idle` is closing, until that process has
+    /// exited. A new one waits on it, so the two do not write one session.
+    rest_close: Option<Arc<CloseWait>>,
+}
+
+/// A resident process taken away to be closed. `wait` returns once it has
+/// exited, including when the close could not start its own thread.
+struct CloseWait {
+    done: Mutex<bool>,
+    cv: Condvar,
+}
+
+impl CloseWait {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            done: Mutex::new(false),
+            cv: Condvar::new(),
+        })
+    }
+
+    fn finish(&self) {
+        let mut done = self.done.lock().unwrap_or_else(|err| err.into_inner());
+        *done = true;
+        self.cv.notify_all();
+    }
+
+    fn wait(&self) {
+        let mut done = self.done.lock().unwrap_or_else(|err| err.into_inner());
+        while !*done {
+            done = self.cv.wait(done).unwrap_or_else(|err| err.into_inner());
+        }
+    }
 }
 
 impl HeadlessInner {
@@ -153,9 +185,34 @@ pub fn open(
             for_user: true,
             floor: Default::default(),
             floor_waits: Vec::new(),
+            rest_close: None,
         }),
         route_gate: Mutex::new(()),
     }))
+}
+
+/// Close the resident CLI when the bot is idle. The session id stays, so
+/// the next message resumes it. A turn that has started, or work still owed,
+/// keeps the process. Nothing is written to the chat.
+pub(crate) fn release_idle(session: &Arc<HeadlessSession>) -> bool {
+    live::release_idle(session)
+}
+
+/// Whether a resident CLI process is still held.
+pub(crate) fn has_resident_cli(session: &HeadlessSession) -> bool {
+    session.inner.lock().ok().is_some_and(|inner| inner.live.is_some())
+}
+
+/// Park a `sleep` as an idle resident CLI. Tests stop it with `stop_planted`.
+#[cfg(all(test, unix))]
+pub(crate) fn plant_idle_sleep(session: &HeadlessSession) -> u32 {
+    live::plant_idle_sleep(session)
+}
+
+/// Kill the resident CLI a test planted, if it is still there.
+#[cfg(all(test, unix))]
+pub(crate) fn stop_planted(session: &HeadlessSession) {
+    live::stop_planted(session)
 }
 
 /// The background work `session` is running: the watch it shows, or, on a
@@ -5830,7 +5887,8 @@ mod tests {
                 asker: None,
                 for_user: true,
                 floor: Default::default(),
-            floor_waits: Vec::new(),
+                floor_waits: Vec::new(),
+                rest_close: None,
             }),
             route_gate: Mutex::new(()),
         }
