@@ -38,7 +38,7 @@ import {
 } from "../imageZoom";
 import { fileName, type MediaKind } from "../markdown";
 import { isTypingTarget } from "../shortcuts";
-import { onPreviewClose, setPreviewMark, setPreviewSubject } from "../previewNote";
+import { onPreviewClose, setPreviewMark, setPreviewSlot, setPreviewSubject } from "../previewNote";
 import { previewCanAttach } from "../reply";
 import {
   clientToImagePx,
@@ -599,16 +599,30 @@ export function MediaPreview({
       setPopAt((at) => (at && at.left === next.left && at.top === next.top && at.width === next.width ? at : next));
     };
     place();
+    // The chip, a longer draft, or the window can change the picture after
+    // the note was placed. The note follows the box it belongs to.
+    const ro = new ResizeObserver(place);
+    const img = imgRef.current;
+    const watched = cellRef.current;
+    if (img) ro.observe(img);
+    if (watched) ro.observe(watched);
     const vv = window.visualViewport;
     vv?.addEventListener("resize", place);
     vv?.addEventListener("scroll", place);
     window.addEventListener("resize", place);
     return () => {
+      ro.disconnect();
       vv?.removeEventListener("resize", place);
       vv?.removeEventListener("scroll", place);
       window.removeEventListener("resize", place);
     };
   }, [edit, regions, mobile, lift, quarters, zoom.view, natural]);
+  // Select holds the chip's height before a box exists, so the first box and
+  // the last one going do not resize the picture under the note.
+  useLayoutEffect(() => {
+    setPreviewSlot(selecting && reply && shot?.kind === "image");
+  }, [selecting, reply, shot?.kind]);
+  useLayoutEffect(() => () => setPreviewSlot(false), []);
   // The note opens before it has a screen position. A plain focus scrolls the
   // picture to chase it. Opening another box focuses again; typing does not.
   useLayoutEffect(() => {
@@ -626,9 +640,6 @@ export function MediaPreview({
     (shot.kind === "video" ? t("media.video") : shot.kind === "audio" ? t("media.audio") : t("image.preview"));
   const keep = (e: { stopPropagation: () => void }) => e.stopPropagation();
   const drawing = canSelect && selecting && shot.kind === "image" && !waiting && !failed;
-  // A drag that ends on a box would also click it. That click must not open
-  // the box underneath the one just drawn.
-  const skipRegionClick = useRef(false);
   // A drag while Select is on draws a box in the picture's own pixels. Space
   // still pans, and a press on a number does not start a box. A press that
   // starts on a box draws too, once it moves far enough to be one.
@@ -705,10 +716,6 @@ export function MediaPreview({
     e.stopPropagation();
     trackDraw(e.currentTarget, e, (box, how) => {
       if (how === "box" && box) {
-        skipRegionClick.current = true;
-        queueMicrotask(() => {
-          skipRegionClick.current = false;
-        });
         addBox(box);
         return;
       }
@@ -1045,7 +1052,11 @@ export function MediaPreview({
                     style={{ ...regionStyle(box, natural), zIndex: rank + 1 }}
                     onPointerDown={(e) => onRegionDown(e, i)}
                     onClick={() => {
-                      if (skipRegionClick.current) return;
+                      // A drag's click arrives after pointerup, and after any
+                      // microtask. While Select is on, pointerup already opened
+                      // the box or drew a new one, so this click must not open
+                      // the box underneath.
+                      if (drawing) return;
                       setEdit((cur) => ({ index: i, fresh: !!cur && cur.index === i && cur.fresh }));
                     }}
                   >

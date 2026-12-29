@@ -7980,6 +7980,12 @@ html[data-theme="light"] .file-src span {
   line-height: 17px;
   white-space: nowrap;
 }
+/* The same height as the chip, held from the moment Select turns on. */
+.composer-region-slot {
+  height: 28px;
+  flex: none;
+  align-self: flex-start;
+}
 .reply-bar {
   display: flex;
   align-items: center;

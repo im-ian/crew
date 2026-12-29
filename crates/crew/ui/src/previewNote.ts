@@ -36,6 +36,8 @@ export type PreviewMark = {
 let mark: PreviewMark | null = null;
 /** The chip above the chat bar. A new object only when the picture or the count changes. */
 let chip: { src: string; count: number } | null = null;
+/** Select is on, so the bar keeps the chip's height before the first box. */
+let slot = false;
 
 function rememberChip(next: PreviewMark | null): boolean {
   const count = next?.regions.length ?? 0;
@@ -127,4 +129,15 @@ export function usePreviewRegions(): boolean {
 /** The thumbnail and count above the chat bar, or null when the picture has no boxes. */
 export function usePreviewChip(): { src: string; count: number } | null {
   return useSyncExternalStore(subscribe, () => chip, () => null);
+}
+
+/** Keep the chip's height while Select is on and the picture has no boxes yet. */
+export function setPreviewSlot(next: boolean): void {
+  if (slot === next) return;
+  slot = next;
+  for (const listener of listeners) listener();
+}
+
+export function usePreviewSlot(): boolean {
+  return useSyncExternalStore(subscribe, () => slot, () => false);
 }

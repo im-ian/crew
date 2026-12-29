@@ -18,7 +18,7 @@ import { sendSteers, steerFor, type Delivery, type Steer } from "../deliveryPref
 import { composerAfterSend } from "../sendGate";
 import { stepQueuePick } from "../queuePick";
 import { MAX_REPLIES, oneLine, PICTURE_FROM, pictureQuote, previewAttach, sameReply, withReply, type ReplyTarget } from "../reply";
-import { closePreview, openPreview, previewClosesOnSend, previewMark, usePreviewChip, usePreviewNote, usePreviewRegions } from "../previewNote";
+import { closePreview, openPreview, previewClosesOnSend, previewMark, usePreviewChip, usePreviewNote, usePreviewRegions, usePreviewSlot } from "../previewNote";
 import { regionNote, saveMarks, splitRegionNote, type PictureMarks } from "../pictureRegions";
 import { PictureQuote } from "./PictureQuote";
 import { caretClientPoint, type CaretPoint } from "../caretPoint";
@@ -174,6 +174,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   const previewNote = usePreviewNote();
   const previewRegions = usePreviewRegions();
   const previewChip = usePreviewChip();
+  const previewSlot = usePreviewSlot();
   const labelOf = useBotLabel();
   const groups = useLabelGroups();
   const inputRef = useRef<HTMLDivElement>(null);
@@ -1279,6 +1280,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
             <img src={previewChip.src} alt="" draggable={false} />
             <span>{t("thread.pictureRegions", { n: previewChip.count })}</span>
           </div>
+        ) : previewSlot ? (
+          <div className="composer-region-slot" aria-hidden="true" />
         ) : null}
         <div className="composer-row">
         <input

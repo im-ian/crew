@@ -494,5 +494,7 @@ describe("styles.css", () => {
     expect(thumb).toMatch(/height:\s*21px/);
     expect(thumb).toMatch(/object-fit:\s*cover/);
     expect(thumb).toMatch(/border-radius:\s*5px/);
+    const slot = source.match(/\.composer-region-slot\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(slot).toMatch(/height:\s*28px/);
   });
 });

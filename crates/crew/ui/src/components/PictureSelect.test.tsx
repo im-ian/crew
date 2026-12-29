@@ -6,7 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api";
 import { translate } from "../i18n";
-import { previewMark, previewSubject, setPreviewMark, setPreviewSubject } from "../previewNote";
+import { previewMark, previewSubject, setPreviewMark, setPreviewSlot, setPreviewSubject } from "../previewNote";
 import { regionNote } from "../pictureRegions";
 import { withReply } from "../reply";
 import type { AgentInfo } from "../types";
@@ -72,6 +72,7 @@ afterEach(() => {
   document.body.innerHTML = "";
   setPreviewSubject(null);
   setPreviewMark(null);
+  setPreviewSlot(false);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -125,21 +126,18 @@ function drag(from: [number, number], to: [number, number]) {
   pointer(frame, "pointerup", to[0], to[1]);
 }
 
-/** Pointerup and the click it would cause, in one turn, so the click still sees the drag. */
-function dragOn(el: Element, from: [number, number], to: [number, number]) {
+/**
+ * A browser runs the pointerup handlers, then microtasks, and only then sends
+ * click as its own task. The click has to be late or the test hides the bug.
+ */
+async function dragOn(el: Element, from: [number, number], to: [number, number]) {
   pointer(el, "pointerdown", from[0], from[1]);
   pointer(el, "pointermove", to[0], to[1]);
+  pointer(el, "pointerup", to[0], to[1]);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
   act(() => {
-    el.dispatchEvent(
-      new PointerEvent("pointerup", {
-        bubbles: true,
-        cancelable: true,
-        clientX: to[0],
-        clientY: to[1],
-        pointerId: 1,
-        button: 0,
-      }),
-    );
     el.dispatchEvent(new MouseEvent("click", { bubbles: true }));
   });
 }
@@ -242,7 +240,7 @@ describe("regions on a picture", () => {
     });
     const region = document.querySelector(".img-region");
     if (!region) throw new Error("no region");
-    dragOn(region, [30, 30], [70, 50]);
+    await dragOn(region, [30, 30], [70, 50]);
     expect(labels()).toEqual(["1", "2"]);
     expect(document.querySelector(".img-region.is-now button")?.textContent).toBe("2");
     expect(document.querySelector<HTMLTextAreaElement>(".img-region-pop textarea")?.value).toBe("");
@@ -270,6 +268,10 @@ describe("regions on a picture", () => {
         new PointerEvent("pointerup", { bubbles: true, cancelable: true, clientX: 40, clientY: 36, pointerId: 1, button: 0 }),
       );
     });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    act(() => second.dispatchEvent(new MouseEvent("click", { bubbles: true })));
     expect(labels()).toEqual(["1", "2"]);
     expect(document.querySelector(".img-region.is-now button")?.textContent).toBe("2");
   });
@@ -297,6 +299,64 @@ describe("regions on a picture", () => {
     expect(frame?.getAttribute("style")).toBe(placed);
   });
 
+  it("keeps the picture still for the first box, and moves the note when the box moves", async () => {
+    const seen: ResizeObserver[] = [];
+    class Watch {
+      cb: ResizeObserverCallback;
+      constructor(cb: ResizeObserverCallback) {
+        this.cb = cb;
+        seen.push(this);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {
+        const at = seen.indexOf(this);
+        if (at >= 0) seen.splice(at, 1);
+      }
+    }
+    vi.stubGlobal("ResizeObserver", Watch);
+    function Chat() {
+      return (
+        <>
+          <Composer agents={bots} selected="a" selectedKind="agent" placeholder="메시지" onSend={async () => true} />
+          <MediaPreview shots={[shot()]} start={0} onClose={() => {}} />
+        </>
+      );
+    }
+    mount(<Chat />);
+    await loadPicture();
+    // The picture's place follows this row. Select holds it before a box exists,
+    // so the first box does not move the picture.
+    const heldTop = () => (document.querySelector(".composer-region, .composer-region-slot") ? 80 : 40);
+    expect(heldTop()).toBe(40);
+    act(() => document.querySelector<HTMLButtonElement>("[aria-label='영역 선택']")?.click());
+    const before = heldTop();
+    expect(before).toBe(80);
+    drag([10, 10], [110, 60]);
+    expect(document.querySelector(".composer-region-slot")).toBeNull();
+    expect(heldTop()).toBe(before);
+    const cell = document.querySelector(".img-preview-cell");
+    const region = document.querySelector(".img-region");
+    if (!cell || !region) throw new Error("no box");
+    cell.getBoundingClientRect = () => rect(900, 700);
+    const boxAt = (left: number, top: number) => {
+      region.getBoundingClientRect = () =>
+        ({ ...rect(80, 60), x: left, y: top, left, top, right: left + 80, bottom: top + 60 }) as DOMRect;
+    };
+    const follow = () => {
+      for (const watch of [...seen]) watch.cb([], watch);
+    };
+    boxAt(120, 90);
+    act(follow);
+    const pop = document.querySelector<HTMLElement>(".img-region-pop");
+    expect(pop?.style.left).toBe("214px");
+    expect(pop?.style.top).toBe("90px");
+    boxAt(300, 220);
+    act(follow);
+    expect(pop?.style.left).toBe("394px");
+    expect(pop?.style.top).toBe("220px");
+  });
+
   it("shows a region chip above the composer and hides it when the last box goes", async () => {
     function Chat() {
       return (
@@ -315,7 +375,10 @@ describe("regions on a picture", () => {
     mount(<Chat />);
     await loadPicture();
     expect(document.querySelector(".composer-region")).toBeNull();
+    expect(document.querySelector(".composer-region-slot")).toBeNull();
     act(() => document.querySelector<HTMLButtonElement>("[aria-label='영역 선택']")?.click());
+    expect(document.querySelector(".composer-region")).toBeNull();
+    expect(document.querySelector(".composer-region-slot")).not.toBeNull();
     drag([10, 10], [110, 60]);
     const chip = document.querySelector(".composer-region");
     expect(chip?.textContent).toBe("영역 1개");
@@ -328,6 +391,7 @@ describe("regions on a picture", () => {
     act(() => document.querySelector<HTMLButtonElement>("[aria-label='1번 영역 고치기']")?.click());
     act(() => document.querySelector<HTMLButtonElement>("[aria-label='영역 지우기']")?.click());
     expect(document.querySelector(".composer-region")).toBeNull();
+    expect(document.querySelector(".composer-region-slot")).not.toBeNull();
   });
 
   it("sends the boxes and a marked copy with the note, and the same note when there are no boxes", async () => {
