@@ -26,8 +26,6 @@ vi.mock("./ModelPicker", () => ({
 
 let root: Root | undefined;
 let host: HTMLDivElement | undefined;
-const saves: string[] = [];
-let removed = 0;
 
 const bot = (over: Partial<AgentInfo> = {}): AgentInfo =>
   ({
@@ -52,49 +50,20 @@ function mount(agent: AgentInfo) {
         open
         agent={agent}
         onReset={() => {}}
-        onRemove={() => {
-          removed += 1;
-        }}
+        onRemove={() => {}}
         onSetFace={async () => {}}
-        onSave={async (fields) => {
-          saves.push(`${fields.name}|${fields.cwd}`);
-        }}
+        onSave={async () => {}}
         onSetCli={async () => true}
       />,
     );
   });
 }
 
-function setValue(el: HTMLInputElement, value: string) {
-  const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
-  act(() => {
-    set.call(el, value);
-    el.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-}
-
 const removeBtn = () =>
   [...host!.querySelectorAll<HTMLButtonElement>(".info-actions button")].slice(-1)[0]!;
 
-/** The press that leaves a field: pointer down on delete, then the field blurs, then click. */
-function pressRemove() {
-  const btn = removeBtn();
-  act(() => {
-    btn.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }));
-  });
-  act(() => {
-    host!.querySelector("#info-name")!.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
-    host!.querySelector("#info-cwd")!.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
-  });
-  act(() => {
-    btn.click();
-  });
-}
-
 beforeEach(() => {
   vi.useFakeTimers();
-  saves.length = 0;
-  removed = 0;
 });
 
 afterEach(() => {
@@ -122,18 +91,6 @@ describe("delete on the bot info sheet", () => {
     const labels = [...host!.querySelectorAll(".info-actions button")].map((b) => b.textContent);
     expect(labels).toEqual(["대화 지우기"]);
   });
-
-  it("does not save a name or folder draft onto the bot the press is removing", () => {
-    mount(bot());
-    setValue(host!.querySelector("#info-name")!, "새 이름");
-    setValue(host!.querySelector("#info-cwd")!, "/tmp/other");
-    pressRemove();
-    act(() => {
-      vi.advanceTimersByTime(500);
-    });
-    expect(removed).toBe(1);
-    expect(saves).toEqual([]);
-  });
 });
 
 describe("the info sheet's delete opens the existing confirm", () => {
@@ -148,6 +105,8 @@ describe("the info sheet's delete opens the existing confirm", () => {
   let asked: [string, Record<string, unknown>][] = [];
   let agents: ReturnType<typeof person>[] = [];
   let rejectSave: ((err: Error) => void) | null = null;
+  let hangSave = false;
+  let removeRejects = false;
 
   const person = (id: string, name: string, over: object = {}) => ({
     id,
@@ -164,6 +123,8 @@ describe("the info sheet's delete opens the existing confirm", () => {
   beforeEach(() => {
     asked = [];
     rejectSave = null;
+    hangSave = false;
+    removeRejects = false;
     agents = [person("impl", "구현"), person("kid", "조수", { sub: { made_by: "impl" } })];
     localStorage.clear();
     localStorage.setItem("crew.locale", "ko");
@@ -204,10 +165,18 @@ describe("the info sheet's delete opens the existing confirm", () => {
         case "get_sub_cleanup":
           return { lead: true, sub: false, archive_on_remove: true, idle_min: 60 };
         case "set_agent":
-          return new Promise<void>((_, reject) => {
-            rejectSave = reject;
-          });
+          if (hangSave) {
+            return new Promise<void>((_, reject) => {
+              rejectSave = reject;
+            });
+          }
+          {
+            const one = agents.find((x) => x.id === a.id);
+            if (one && typeof a.name === "string") one.name = a.name;
+          }
+          return null;
         case "remove_agent":
+          if (removeRejects) return Promise.reject(new Error("지울 수 없어요"));
           agents = agents.filter((one) => one.id !== a.id);
           return null;
         default:
@@ -298,7 +267,63 @@ describe("the info sheet's delete opens the existing confirm", () => {
     expect(removes()).toEqual([]);
   });
 
+  function typeName(value: string) {
+    const name = document.querySelector<HTMLInputElement>("#info-name")!;
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    set.call(name, value);
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+    return name;
+  }
+
+  it("saves a name edited just before delete when the confirm is cancelled", async () => {
+    await openApp();
+    await openInfo();
+    await act(async () => {
+      typeName("고친 이름");
+    });
+    const del = [...document.querySelectorAll("button")].find((b) => b.textContent === "봇 삭제")!;
+    await act(async () => {
+      const name = document.querySelector<HTMLInputElement>("#info-name")!;
+      del.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      name.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+      del.click();
+    });
+    await settle();
+    expect(asked.some(([cmd, args]) => cmd === "set_agent" && args.name === "고친 이름" && args.id === "impl")).toBe(true);
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>(".confirm-over button.ghost")!.click();
+    });
+    await settle();
+    expect(removes()).toEqual([]);
+    await openInfo();
+    expect(document.querySelector<HTMLInputElement>("#info-name")!.value).toBe("고친 이름");
+  });
+
+  it("saves the bot again after a delete fails", async () => {
+    removeRejects = true;
+    await openApp();
+    await openInfo();
+    const del = [...document.querySelectorAll("button")].find((b) => b.textContent === "봇 삭제")!;
+    await act(async () => {
+      del.click();
+    });
+    await settle();
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>(".confirm-over button.danger")!.click();
+    });
+    await settle();
+    expect(removes()).toEqual([["remove_agent", { id: "impl" }]]);
+    expect(agents.some((one) => one.id === "impl")).toBe(true);
+    await openInfo();
+    await act(async () => {
+      typeName("다시 저장").dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    });
+    await settle();
+    expect(asked.some(([cmd, args]) => cmd === "set_agent" && args.name === "다시 저장" && args.id === "impl")).toBe(true);
+  });
+
   it("does not toast when a save lands after the bot was removed", async () => {
+    hangSave = true;
     await openApp();
     await openInfo();
     const name = document.querySelector<HTMLInputElement>("#info-name")!;

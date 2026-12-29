@@ -1872,7 +1872,13 @@ export function useCrew() {
     try {
       if (kind === "remove") {
         removing.current.add(id);
-        await api.removeAgent(id);
+        try {
+          await api.removeAgent(id);
+        } catch (err) {
+          // The bot is still here. Later edits in the info sheet must save.
+          removing.current.delete(id);
+          throw err;
+        }
         if (selectedRef.current.id === id && selectedRef.current.kind === "agent") {
           selectedRef.current = { id: null, kind: "agent" };
           setSelected(null);
