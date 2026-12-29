@@ -208,6 +208,7 @@ describe("the bot info sheet", () => {
           onClose={() => {}}
           onReset={() => {}}
           onRemove={() => {}}
+          onArchive={() => {}}
           onSetFace={noop}
           onSave={noop}
           onSetCli={async () => true}

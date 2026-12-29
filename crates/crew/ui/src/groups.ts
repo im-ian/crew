@@ -468,6 +468,40 @@ export function withoutGroups(layout: RailLayout, ids: ReadonlySet<string>): Rai
   return applyOrder(groups, slots);
 }
 
+/** The layout without bot `id`, in a folder or loose. */
+export function withoutBot(layout: RailLayout, id: string): RailLayout {
+  const key = itemKey("agent", id);
+  const groups = layout.groups.map((g) => ({ ...g, items: g.items.filter((k) => k !== key) }));
+  const slots = orderedSlots(layout).filter((k) => k !== key);
+  return settleLeads(applyOrder(groups, slots));
+}
+
+/**
+ * The layout with bot `id` back at place `slot`: among folder `group`'s bots,
+ * or with no folder among `slots`, the rail's top level as it is shown. A
+ * place that is gone, or none, is last.
+ */
+export function withBotBack(
+  layout: RailLayout,
+  id: string,
+  group: string | null | undefined,
+  slots: readonly string[],
+  slot: number | null | undefined,
+): RailLayout {
+  const key = itemKey("agent", id);
+  const base = withoutBot(layout, id);
+  const put = (keys: readonly string[]) => {
+    const out = keys.filter((k) => k !== key);
+    out.splice(slot == null || slot < 0 ? out.length : Math.min(slot, out.length), 0, key);
+    return out;
+  };
+  if (group && base.groups.some((g) => g.id === group)) {
+    const groups = base.groups.map((g) => (g.id === group ? { ...g, items: put(g.items) } : g));
+    return applyOrder(groups, orderedSlots(base));
+  }
+  return applyOrder(base.groups, put(slots));
+}
+
 /**
  * The layout with folder `id` at place `slot` among `slots`, the rail's top
  * level as it is shown. A place that is gone, or none, is the bottom.

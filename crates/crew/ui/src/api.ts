@@ -571,12 +571,19 @@ export const api = {
   /** Put a group away with its bots. `stop` is the user's yes to stopping bots at work. */
   archiveGroup: (id: string, stop: boolean, slot: number | null) =>
     invoke<{ bots: number; routines: number; stopped: number }>("archive_group", { id, stop, slot }),
+  /** The archived groups, and the bots archived on their own. */
   listArchivedGroups: () => invoke<ArchivedGroup[]>("list_archived_groups"),
   /** Names kept with a removed bot's chat, so an old `@id` can still show the name. */
   archivedMentionNames: () => invoke<{ id: string; name: string }[]>("archived_mention_names"),
   restoreGroup: (id: string) =>
     invoke<{ id: string; bots: number; slot?: number | null }>("restore_group", { id }),
   deleteArchivedGroup: (id: string) => invoke<unknown>("delete_archived_group", { id }),
+  /** Put one bot away, its chat kept. `slot` is where the rail had a bot in no group. */
+  archiveBot: (id: string, stop: boolean, slot: number | null) =>
+    invoke<unknown>("archive_bot", { id, stop, slot }),
+  restoreBot: (id: string) =>
+    invoke<{ id: string; group?: string | null; slot?: number | null }>("restore_bot", { id }),
+  deleteArchivedBot: (id: string) => invoke<unknown>("delete_archived_bot", { id }),
   planUsage: (clis: string[]) => invoke<PlanUsage[]>("plan_usage", { clis }),
   /** Ask each CLI again now. `failed`: those that could not be asked; their
       last reading is in `usage` as before. */

@@ -210,10 +210,7 @@ pub(super) fn busy(id: &str) -> bool {
 /// Bots that are here: in the daemon, or kept with an archived group. None
 /// when the archived groups cannot be read: then nobody can say.
 fn here_now() -> Option<impl Fn(&str) -> bool> {
-    let archived: HashSet<String> = crate::group_archive::try_load()?
-        .into_iter()
-        .flat_map(|g| g.bots.into_iter().map(|b| b.id))
-        .collect();
+    let archived = crate::group_archive::parked_ids()?;
     Some(move |id: &str| known_agent(id) || archived.contains(id))
 }
 

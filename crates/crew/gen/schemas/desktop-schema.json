@@ -219,6 +219,12 @@
           "markdownDescription": "Enables the approve_agent command without any pre-configured scope."
         },
         {
+          "description": "Enables the archive_bot command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-archive-bot",
+          "markdownDescription": "Enables the archive_bot command without any pre-configured scope."
+        },
+        {
           "description": "Enables the archive_group command without any pre-configured scope.",
           "type": "string",
           "const": "allow-archive-group",
@@ -277,6 +283,12 @@
           "type": "string",
           "const": "allow-daemon-ping",
           "markdownDescription": "Enables the daemon_ping command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the delete_archived_bot command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-delete-archived-bot",
+          "markdownDescription": "Enables the delete_archived_bot command without any pre-configured scope."
         },
         {
           "description": "Enables the delete_archived_group command without any pre-configured scope.",
@@ -765,6 +777,12 @@
           "markdownDescription": "Enables the resolve_file command without any pre-configured scope."
         },
         {
+          "description": "Enables the restore_bot command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-restore-bot",
+          "markdownDescription": "Enables the restore_bot command without any pre-configured scope."
+        },
+        {
           "description": "Enables the restore_group command without any pre-configured scope.",
           "type": "string",
           "const": "allow-restore-group",
@@ -1137,6 +1155,12 @@
           "markdownDescription": "Denies the approve_agent command without any pre-configured scope."
         },
         {
+          "description": "Denies the archive_bot command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-archive-bot",
+          "markdownDescription": "Denies the archive_bot command without any pre-configured scope."
+        },
+        {
           "description": "Denies the archive_group command without any pre-configured scope.",
           "type": "string",
           "const": "deny-archive-group",
@@ -1195,6 +1219,12 @@
           "type": "string",
           "const": "deny-daemon-ping",
           "markdownDescription": "Denies the daemon_ping command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the delete_archived_bot command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-delete-archived-bot",
+          "markdownDescription": "Denies the delete_archived_bot command without any pre-configured scope."
         },
         {
           "description": "Denies the delete_archived_group command without any pre-configured scope.",
@@ -1681,6 +1711,12 @@
           "type": "string",
           "const": "deny-resolve-file",
           "markdownDescription": "Denies the resolve_file command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the restore_bot command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-restore-bot",
+          "markdownDescription": "Denies the restore_bot command without any pre-configured scope."
         },
         {
           "description": "Denies the restore_group command without any pre-configured scope.",

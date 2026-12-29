@@ -9,15 +9,15 @@ const FACES = 3;
 
 type Props = {
   groups: readonly ArchivedGroup[];
-  onRestore: (id: string) => void;
-  /** Asks first: deleting an archived group is for good. */
-  onDelete: (id: string) => void;
+  onRestore: (entry: ArchivedGroup) => void;
+  /** Asks first: deleting from the archive is for good. */
+  onDelete: (entry: ArchivedGroup) => void;
 };
 
 /**
- * Groups put away with their bots, under the rail: each with its bots' faces
- * and the day it was put away, to restore or to delete for good. Folded until
- * opened, and nothing at all when none is archived.
+ * What is archived, under the rail: each group with its bots' faces, and each
+ * bot put away on its own, with the day, to bring back or to delete for good.
+ * Folded until opened, and nothing at all when nothing is archived.
  */
 export function ArchivedGroups({ groups, onRestore, onDelete }: Props) {
   const t = useT();
@@ -39,7 +39,7 @@ export function ArchivedGroups({ groups, onRestore, onDelete }: Props) {
       {open ? (
         <ul className="archived-list">
           {groups.map((g) => (
-            <li key={g.id} className="archived-row">
+            <li key={(g.solo ? "bot:" : "") + g.id} className="archived-row">
               <div className="archived-info">
                 <span className="archived-name" title={g.name}>
                   {g.name}
@@ -64,7 +64,11 @@ export function ArchivedGroups({ groups, onRestore, onDelete }: Props) {
                       <span className="archived-more">+{g.bots.length - FACES}</span>
                     ) : null}
                   </span>
-                  <span>{t("archived.bots", { n: String(g.bots.length) })}</span>
+                  {g.solo ? (
+                    g.from ? <span className="archived-from">{g.from}</span> : null
+                  ) : (
+                    <span>{t("archived.bots", { n: String(g.bots.length) })}</span>
+                  )}
                   <span>
                     {t("archived.on", {
                       date: new Date(g.archived_at).toLocaleDateString(locale, {
@@ -76,10 +80,10 @@ export function ArchivedGroups({ groups, onRestore, onDelete }: Props) {
                 </span>
               </div>
               <div className="archived-acts">
-                <button type="button" className="ghost sm" onClick={() => onRestore(g.id)}>
-                  {t("archived.restore")}
+                <button type="button" className="ghost sm" onClick={() => onRestore(g)}>
+                  {t(g.solo ? "archived.takeOut" : "archived.restore")}
                 </button>
-                <button type="button" className="ghost sm danger-text" onClick={() => onDelete(g.id)}>
+                <button type="button" className="ghost sm danger-text" onClick={() => onDelete(g)}>
                   {t("archived.delete")}
                 </button>
               </div>

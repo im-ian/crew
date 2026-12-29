@@ -26,7 +26,9 @@ import {
   leadLeft,
   toPersist,
   visibleUngroupedKeys,
+  withBotBack,
   withGroupAt,
+  withoutBot,
   withoutGroups,
 } from "./groups";
 import type { AgentInfo, Group } from "./types";
@@ -673,5 +675,35 @@ describe("adoptLeads", () => {
     const next = adoptLeads(layout(g("g1", ["a", "new"], "a")), [g("g1", ["a", "new"], "new")], base);
     expect(next?.groups[0].lead).toBe("new");
     expect(next?.groups[0].items).toEqual(["agent:new", "agent:a"]);
+  });
+});
+
+describe("one bot put away and brought back", () => {
+  const layout = {
+    groups: [{ ...group("g1", ["agent:a", "agent:b", "agent:c"]), lead: "b" }],
+    ungrouped: ["agent:x", "agent:y"],
+  };
+
+  it("leaves its folder or the loose rows, and no longer leads", () => {
+    const away = withoutBot(layout, "b");
+    expect(away.groups[0].items).toEqual(["agent:a", "agent:c"]);
+    expect(away.groups[0].lead).toBeUndefined();
+    expect(withoutBot(layout, "x").ungrouped).toEqual(["agent:y"]);
+  });
+
+  it("comes back to its place in the folder, or among the loose rows", () => {
+    const slots = ["g1", "agent:x", "agent:y"];
+    const inFolder = withBotBack(withoutBot(layout, "b"), "b", "g1", slots, 1);
+    expect(inFolder.groups[0].items).toEqual(["agent:a", "agent:b", "agent:c"]);
+    expect(withBotBack(withoutBot(layout, "x"), "x", null, ["g1", "agent:y"], 1).ungrouped).toEqual([
+      "agent:x",
+      "agent:y",
+    ]);
+    // A folder that is gone, or no place: loose, last.
+    expect(withBotBack(withoutBot(layout, "b"), "b", "gone", slots, null).ungrouped).toEqual([
+      "agent:x",
+      "agent:y",
+      "agent:b",
+    ]);
   });
 });

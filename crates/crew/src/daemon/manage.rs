@@ -153,7 +153,7 @@ pub(super) fn resolve_group(
                 Ok(Some(id.to_string()))
             } else if crate::group_archive::load()
                 .iter()
-                .any(|g| g.group.id == id)
+                .any(|g| g.solo.is_none() && g.group.id == id)
             {
                 Err(say::group_archived(id, ko))
             } else {
@@ -264,6 +264,7 @@ fn about_bots(req: &Request) -> bool {
             | Request::Reset { .. }
             | Request::AddRoutine { .. }
             | Request::GroupArchive { .. }
+            | Request::BotArchive { .. }
             | Request::GroupAdd { .. }
             | Request::GroupMember { .. }
             | Request::GroupSetLead { .. }
@@ -517,6 +518,8 @@ fn judge(me: &str, req: &Request, w: &World, ko: bool) -> Result<Option<Decision
         }
         // Refused as it always was.
         Request::GroupArchive { .. } => Ok(None),
+        // Putting a bot away, itself too, is the user's alone.
+        Request::BotArchive { .. } => Ok(Some(Decision::Deny(say::no_bot_archive(ko)))),
         Request::GroupAdd { .. } => Err(say::no_group_add(ko)),
         Request::GroupMember { bot, group } => {
             if !known_agent(bot) {
@@ -998,7 +1001,10 @@ fn group_name(id: &str) -> String {
     crate::groups::load()
         .ok()
         .and_then(|gs| gs.into_iter().find(|g| g.id == id).map(|g| g.name))
-        .or_else(|| crate::group_archive::load().into_iter().find(|g| g.group.id == id).map(|g| g.group.name))
+        .or_else(|| {
+            let archived = crate::group_archive::load();
+            archived.into_iter().find(|g| g.solo.is_none() && g.group.id == id).map(|g| g.group.name)
+        })
         .unwrap_or_else(|| id.to_string())
 }
 
@@ -3918,6 +3924,13 @@ mod tests {
                 for (me, g) in [(&lead, "g1"), (&lead, "g2"), (&mate, "g9")] {
                     let req = Request::GroupArchive { action: action.into(), id: g.into(), stop: false, slot: None };
                     assert_eq!(deny_of(gate(me, req)), say::no_group_archive(true), "{action} {g}");
+                }
+            }
+            // Nor puts one bot away or back, itself included.
+            for action in ["archive", "restore", "delete"] {
+                for (me, id) in [(&lead, &lead), (&lead, &mate), (&mate, &mate)] {
+                    let req = Request::BotArchive { action: action.into(), id: id.to_string(), stop: true, slot: None };
+                    assert_eq!(deny_of(gate(me, req)), say::no_bot_archive(true), "{action} {id}");
                 }
             }
             // Settings are the window's.

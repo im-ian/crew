@@ -427,8 +427,8 @@ type Props = {
   remotes?: RemoteInfo[];
   /** Groups put away with their bots. */
   archived?: readonly ArchivedGroup[];
-  onRestoreArchived?: (id: string) => void;
-  onDeleteArchived?: (id: string) => void;
+  onRestoreArchived?: (entry: ArchivedGroup) => void;
+  onDeleteArchived?: (entry: ArchivedGroup) => void;
   groups: Group[];
   ungrouped: string[];
   /** Folder ids and loose bot keys, when a bot sits between folders. */

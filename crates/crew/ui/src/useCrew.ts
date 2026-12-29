@@ -101,7 +101,9 @@ import {
   UNGROUPED_ID,
   uniqueGroupName,
   visibleUngroupedKeys,
+  withBotBack,
   withGroupAt,
+  withoutBot,
   withoutGroups,
   type RailLayout,
 } from "./groups";
@@ -985,7 +987,7 @@ export function useCrew() {
     try {
       const list = await api.listArchivedGroups();
       setArchived((prev) => keepSame(prev, list));
-      const away = new Set(list.map((g) => g.id));
+      const away = new Set(list.filter((g) => !g.solo).map((g) => g.id));
       const current = groupsRef.current;
       if (groupsLoaded.current && current.groups.some((g) => away.has(g.id))) {
         persistLayout(withoutGroups(current, away));
@@ -1034,6 +1036,66 @@ export function useCrew() {
       const local = localAgents(agentsRef.current);
       const slots = railSlots(layout.groups, layout.ungrouped, local, layout.order);
       persistLayout(withGroupAt(layout, back.id, slots, back.slot));
+    } catch (err) {
+      showError(err);
+    }
+    await refreshList();
+    await refreshArchived();
+  }
+
+  /** The chat of a bot that left the list is no longer the open one. */
+  function closeChatOf(id: string) {
+    if (selectedRef.current.id !== id || selectedRef.current.kind !== "agent") return;
+    selectedRef.current = { id: null, kind: "agent" };
+    setSelected(null);
+    setMessages([]);
+  }
+
+  /** Put one bot away. One at work is stopped: the dialog asked first. */
+  async function archiveBot(id: string) {
+    const agent = agentsRef.current.find((a) => a.id === id);
+    const stop = agent?.status === "working" || agent?.status === "blocked";
+    const current = groupsRef.current;
+    const slot = groupIdOf(current.groups, "agent", id)
+      ? -1
+      : railSlots(current.groups, current.ungrouped, localAgents(agentsRef.current), current.order)
+          .indexOf(itemKey("agent", id));
+    // The info sheet's late save must not reach a bot that is leaving.
+    removing.current.add(id);
+    try {
+      await api.archiveBot(id, stop, slot >= 0 ? slot : null);
+    } catch (err) {
+      removing.current.delete(id);
+      showError(err);
+      await refreshList();
+      return;
+    }
+    closeChatOf(id);
+    persistLayout(withoutBot(groupsRef.current, id));
+    await refreshList();
+    await refreshMessages();
+    await refreshArchived();
+  }
+
+  /** Bring a bot back, to the group and place it had. */
+  async function restoreArchivedBot(id: string) {
+    let back: { group?: string | null; slot?: number | null };
+    try {
+      back = await api.restoreBot(id);
+    } catch (err) {
+      showError(err);
+      await refreshArchived();
+      return;
+    }
+    removing.current.delete(id);
+    // It is in the list first, or the layout would be pruned of it.
+    await refreshList();
+    try {
+      const raw = await api.listGroups();
+      const layout = adoptNewGroups(groupsRef.current, raw) ?? groupsRef.current;
+      const local = localAgents(agentsRef.current);
+      const slots = railSlots(layout.groups, layout.ungrouped, local, layout.order);
+      persistLayout(withBotBack(layout, id, back.group, slots, back.slot));
     } catch (err) {
       showError(err);
     }
@@ -1879,11 +1941,14 @@ export function useCrew() {
           removing.current.delete(id);
           throw err;
         }
-        if (selectedRef.current.id === id && selectedRef.current.kind === "agent") {
-          selectedRef.current = { id: null, kind: "agent" };
-          setSelected(null);
-          setMessages([]);
-        }
+        closeChatOf(id);
+      } else if (kind === "archive-bot") {
+        await archiveBot(id);
+        return;
+      } else if (kind === "delete-archived-bot") {
+        await api.deleteArchivedBot(id);
+        await refreshArchived();
+        return;
       } else if (kind === "remove-group") {
         removeGroup(id);
         await refreshList();
@@ -2555,6 +2620,7 @@ export function useCrew() {
     removeGroup,
     archived,
     restoreArchivedGroup,
+    restoreArchivedBot,
     moveToGroup: askMove,
     leadMoving: leadMove
       ? {

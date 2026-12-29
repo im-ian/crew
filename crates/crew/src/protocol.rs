@@ -374,6 +374,17 @@ pub enum Request {
         #[serde(default)]
         slot: Option<usize>,
     },
+    /// Put one bot away, bring it back or delete it for good. Answered with
+    /// `GroupArchive`. `action`, `stop` and `slot` are as `GroupArchive`'s,
+    /// `id` the bot's. The window's only: a bot's request is refused.
+    BotArchive {
+        action: String,
+        id: String,
+        #[serde(default)]
+        stop: bool,
+        #[serde(default)]
+        slot: Option<usize>,
+    },
     /// `crew group add`: a new group holding `bots`, each taken out of the
     /// group it was in. Answered with `Group`.
     GroupAdd {
@@ -959,7 +970,7 @@ pub enum Event {
     Mobile {
         info: serde_json::Value,
     },
-    /// What `Request::GroupArchive` did.
+    /// What `Request::GroupArchive` or `BotArchive` did.
     GroupArchive {
         info: serde_json::Value,
     },

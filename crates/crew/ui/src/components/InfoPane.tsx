@@ -15,6 +15,7 @@ type Props = {
   onReset: () => void;
   /** Closes this sheet and opens the existing remove confirm. */
   onRemove: () => void;
+  onArchive: () => void;
   onSetFace: (shape?: string | null, color?: string | null) => Promise<void>;
   onSave: (fields: {
     name: string;
@@ -30,6 +31,7 @@ export function InfoPane({
   agent,
   onReset,
   onRemove,
+  onArchive,
   onSetFace,
   onSave,
   onSetCli,
@@ -256,6 +258,11 @@ export function InfoPane({
         <button type="button" className="danger" onClick={onReset}>
           {t("info.clearChat")}
         </button>
+        {agent && !agent.remote && !agent.sub ? (
+          <button type="button" className="ghost" onClick={onArchive}>
+            {t("menu.archiveBot")}
+          </button>
+        ) : null}
         {agent && !agent.remote ? (
           <button type="button" className="danger" onClick={onRemove}>
             {agent.sub ? t("menu.removeSubNow") : t("menu.deleteBot")}

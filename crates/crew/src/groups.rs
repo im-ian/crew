@@ -291,6 +291,69 @@ pub fn put_at(groups: &mut Vec<SidebarGroup>, bot: &str, place: &Place) {
     }
 }
 
+/// The sidebar's top level of `groups`, as the window shows it: each group,
+/// and each loose bot, in order.
+pub fn rail_index(groups: &[SidebarGroup], bot: &str) -> Option<usize> {
+    let key = format!("agent:{bot}");
+    let mut at = 0;
+    for group in groups {
+        if group.id != UNGROUPED_ID {
+            at += 1;
+            continue;
+        }
+        if let Some(i) = group.items.iter().position(|item| item == &key) {
+            return Some(at + i);
+        }
+        at += group.items.len();
+    }
+    None
+}
+
+/// Put bot `bot` back at place `at`: among group `to`'s bots, or with `None`
+/// among the sidebar's groups and loose bots. No place, or one past the end,
+/// is last. A group that is gone leaves it loose, last.
+pub fn place_back(groups: &mut Vec<SidebarGroup>, bot: &str, to: Option<&str>, at: Option<usize>) {
+    forget_member(groups, bot);
+    let key = format!("agent:{bot}");
+    let mut at = at;
+    if let Some(to) = to {
+        if let Some(group) = groups.iter_mut().find(|g| g.id == to && g.id != UNGROUPED_ID) {
+            let at = at.unwrap_or(usize::MAX).min(group.items.len());
+            group.items.insert(at, key);
+            return;
+        }
+        at = None;
+    }
+    let loose = |items: Vec<String>| SidebarGroup {
+        id: UNGROUPED_ID.into(),
+        name: String::new(),
+        collapsed: false,
+        items,
+        path: None,
+        lead: None,
+        worktree: WorktreeChoice::Unset,
+    };
+    let mut left = at.unwrap_or(usize::MAX);
+    for i in 0..groups.len() {
+        if groups[i].id == UNGROUPED_ID {
+            if left <= groups[i].items.len() {
+                groups[i].items.insert(left, key);
+                return;
+            }
+            left -= groups[i].items.len();
+        } else if left == 0 {
+            groups.insert(i, loose(vec![key]));
+            return;
+        } else {
+            left -= 1;
+        }
+    }
+    match groups.last_mut().filter(|g| g.id == UNGROUPED_ID) {
+        Some(last) => last.items.push(key),
+        None => groups.push(loose(vec![key])),
+    }
+}
+
 /// The window's layout, written over what is on disk now. `base` is the
 /// layout the window last read or wrote. A bot someone else placed since
 /// (the daemon's `crew agent add --group`, `crew group join|leave`, a failed
@@ -793,6 +856,42 @@ mod tests {
             path: None,
             lead: lead.map(Into::into),
             worktree: WorktreeChoice::On,
+        }
+    }
+
+    #[test]
+    fn a_bot_is_put_back_at_its_place_in_the_sidebar() {
+        // Rail: x, g1, y, z, g2.
+        let rail = || {
+            vec![
+                g(UNGROUPED_ID, &["x"], None),
+                g("g1", &["a", "b"], None),
+                g(UNGROUPED_ID, &["y", "z"], None),
+                g("g2", &[], None),
+            ]
+        };
+        assert_eq!(rail_index(&rail(), "x"), Some(0));
+        assert_eq!(rail_index(&rail(), "z"), Some(3));
+        assert_eq!(rail_index(&rail(), "a"), None);
+        for bot in ["x", "y", "z"] {
+            let mut groups = rail();
+            let at = rail_index(&groups, bot);
+            forget_member(&mut groups, bot);
+            place_back(&mut groups, bot, None, at);
+            assert_eq!(rail_index(&groups, bot), at, "{bot}");
+        }
+        let mut groups = rail();
+        place_back(&mut groups, "n", Some("g1"), Some(1));
+        assert_eq!(bots(&groups[1]), ["a", "n", "b"]);
+        // Between two groups there is no loose row yet: one is made.
+        let mut groups = vec![g("g1", &[], None), g("g2", &[], None)];
+        place_back(&mut groups, "n", None, Some(1));
+        assert_eq!(groups.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["g1", UNGROUPED_ID, "g2"]);
+        // Past the end, or a group that is gone: loose, last.
+        for (to, at) in [(None, Some(99)), (Some("gone"), Some(0)), (None, None)] {
+            let mut groups = rail();
+            place_back(&mut groups, "n", to, at);
+            assert_eq!(rail_index(&groups, "n"), Some(5), "{to:?} {at:?}");
         }
     }
 

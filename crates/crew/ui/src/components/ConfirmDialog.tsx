@@ -16,8 +16,13 @@ type Props = {
   leaving?: { alias: string; name: string } | null;
   /** The group being put away, and what goes with it. */
   archiving?: { name: string; bots: number; routines: number; working: number } | null;
-  /** The archived group being deleted for good. */
+  /** The archived group or bot being deleted for good. */
   deleting?: { name: string; bots: number } | null;
+  /**
+   * The bot being put away: its routines, whether it is at work, the group it
+   * leads and the sub bots that are its own.
+   */
+  archivingBot?: { name: string; routines: number; working: boolean; leads: string | null; subs: number } | null;
   /** A group's lead being moved out of it, and the group it leads. */
   movingLead?: { bot: string; from: string } | null;
   /**
@@ -48,6 +53,7 @@ export function ConfirmDialog({
   leaving = null,
   archiving = null,
   deleting = null,
+  archivingBot = null,
   movingLead = null,
   removingSub = null,
   retention = null,
@@ -128,6 +134,28 @@ export function ConfirmDialog({
       name: deleting?.name ?? "",
       bots: String(deleting?.bots ?? 0),
     });
+    ok = t("confirm.deleteArchived.ok");
+    okClass = "danger";
+    showToggle = false;
+  } else if (kind === "archive-bot") {
+    title = t("confirm.archiveBot.title");
+    body = [
+      t("confirm.archiveBot.body", { name: archivingBot?.name ?? "" }),
+      archivingBot?.routines ? t("confirm.archiveBot.routines", { n: String(archivingBot.routines) }) : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    note = [
+      archivingBot?.leads ? t("confirm.archiveBot.lead", { group: archivingBot.leads }) : "",
+      archivingBot?.subs ? t("confirm.archiveBot.subs", { n: String(archivingBot.subs) }) : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    ok = t("confirm.archiveBot.ok");
+    showToggle = false;
+  } else if (kind === "delete-archived-bot") {
+    title = t("confirm.deleteArchivedBot.title");
+    body = t("confirm.deleteArchivedBot.body", { name: deleting?.name ?? "" });
     ok = t("confirm.deleteArchived.ok");
     okClass = "danger";
     showToggle = false;
@@ -215,6 +243,11 @@ export function ConfirmDialog({
       {kind === "archive-group" && archiving && archiving.working > 0 ? (
         <p role="alert" className="confirm-working">
           {t("confirm.archiveGroup.working", { n: String(archiving.working) })}
+        </p>
+      ) : null}
+      {kind === "archive-bot" && archivingBot?.working ? (
+        <p role="alert" className="confirm-working">
+          {t("confirm.archiveBot.working")}
         </p>
       ) : null}
       {showToggle ? (

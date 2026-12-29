@@ -6,6 +6,10 @@
 //! `archived-groups.json`, and their chats, memory, pins, avatars, session
 //! ids and worktrees stay where they are. Restoring puts the configs back.
 //!
+//! One bot put away on its own is an entry of the same file, marked `solo`,
+//! so whatever keeps an archived group's bots (their ids, secrets masking,
+//! permissions) keeps it too.
+//!
 //! Not `$CREW_HOME/archive`, which holds the chats a user cleared.
 
 use std::fs;
@@ -30,10 +34,58 @@ pub struct ArchivedGroup {
     /// can put it back there. The window reads it; the daemon does not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slot: Option<usize>,
+    /// Set for a bot put away on its own. `group` then only holds it, under an
+    /// id no real group has, and `slot` is its place in the group it was in,
+    /// or among the sidebar's groups and loose bots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solo: Option<Solo>,
+}
+
+/// Where a bot put away on its own came from.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Solo {
+    /// The group it was in. None: it sat outside the groups.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// That group's name then, for the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_name: Option<String>,
+    /// It led that group.
+    #[serde(default)]
+    pub led: bool,
+}
+
+impl ArchivedGroup {
+    /// The entry of one bot. An older Crew reads it as a group named after
+    /// the bot, and restoring that brings the bot back.
+    pub fn of_bot(bot: AgentConfig, solo: Solo, slot: Option<usize>, archived_at: i64) -> Self {
+        let group = SidebarGroup {
+            id: format!("bot:{}", bot.id),
+            name: bot.display_name().to_string(),
+            collapsed: false,
+            items: vec![format!("agent:{}", bot.id)],
+            path: None,
+            lead: None,
+            worktree: Default::default(),
+        };
+        Self { group, bots: vec![bot], archived_at, slot, solo: Some(solo) }
+    }
+
+    /// The entry of bot `id` put away on its own.
+    pub fn is_bot(&self, id: &str) -> bool {
+        self.solo.is_some() && self.bots.iter().any(|b| b.id == id)
+    }
 }
 
 fn store_path() -> PathBuf {
     paths::home_dir().join("archived-groups.json")
+}
+
+/// Held by whoever reads the file to write it back: two changes at once would
+/// drop one's entry.
+pub fn changing() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// `load`, or None when the file is there and cannot be read: a sweep that
@@ -53,6 +105,12 @@ pub fn load() -> Vec<ArchivedGroup> {
         .unwrap_or_default()
 }
 
+/// Every bot the file keeps, in a group or alone. None when it cannot be
+/// read: then nobody can say which bots are gone.
+pub fn parked_ids() -> Option<std::collections::HashSet<String>> {
+    Some(try_load()?.into_iter().flat_map(|g| g.bots.into_iter().map(|b| b.id)).collect())
+}
+
 pub fn save(list: &[ArchivedGroup]) -> anyhow::Result<()> {
     let path = store_path();
     let _hold = crate::sys::lock::hold_beside(&path);
@@ -68,13 +126,22 @@ pub fn save(list: &[ArchivedGroup]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The archived group, out of the file, that this bot belonged to.
+/// The entry, out of the file, that holds this bot.
 pub fn holding(bot: &str) -> Option<ArchivedGroup> {
     load().into_iter().find(|g| g.bots.iter().any(|b| b.id == bot))
 }
 
 /// What a bot that is in an archived group is told to the sender.
-pub fn archived_note(locale: &str, bot: &str, group: &str) -> String {
+pub fn archived_note(locale: &str, bot: &str, held: &ArchivedGroup) -> String {
+    if held.solo.is_some() {
+        return if locale == "en" {
+            format!("{bot} is archived. The user can bring it back from Archived groups and bots in the sidebar.")
+        } else {
+            let bot = crate::ko_particle::topic(bot);
+            format!("{bot} 보관한 봇이에요. 사용자가 사이드바의 '보관한 그룹·봇'에서 꺼내면 다시 쓸 수 있어요.")
+        };
+    }
+    let group = &held.group.name;
     if locale == "en" {
         format!("{bot} is a bot of the archived group \"{group}\". Restore the group to reach it.")
     } else {
@@ -93,7 +160,8 @@ pub struct ArchivedBot {
     pub avatar_color: Option<String>,
 }
 
-/// One archived group in the list the window shows, newest first.
+/// One entry of the list the window shows, newest first: an archived group,
+/// or with `solo` one archived bot, whose id and name these are.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ArchivedInfo {
     pub id: String,
@@ -104,6 +172,9 @@ pub struct ArchivedInfo {
     pub bots: Vec<ArchivedBot>,
     /// The routines of those bots, on or off.
     pub routines: usize,
+    pub solo: bool,
+    /// The name of the group a `solo` bot was in.
+    pub from: Option<String>,
 }
 
 pub fn infos() -> Vec<ArchivedInfo> {
@@ -113,9 +184,12 @@ pub fn infos() -> Vec<ArchivedInfo> {
 }
 
 fn info_of(g: &ArchivedGroup) -> ArchivedInfo {
+    let solo = g.solo.as_ref().and_then(|s| g.bots.first().map(|b| (s, b)));
     ArchivedInfo {
-        id: g.group.id.clone(),
-        name: g.group.name.clone(),
+        id: solo.map_or_else(|| g.group.id.clone(), |(_, b)| b.id.clone()),
+        name: solo.map_or_else(|| g.group.name.clone(), |(_, b)| b.display_name().to_string()),
+        solo: g.solo.is_some(),
+        from: solo.and_then(|(s, _)| s.from_name.clone()),
         archived_at: g.archived_at,
         slot: g.slot,
         bots: g
@@ -206,12 +280,14 @@ mod tests {
                 bots: vec![bot("a", 2), bot("b", 0)],
                 archived_at: 1000,
                 slot: Some(3),
+                solo: None,
             };
             let b = ArchivedGroup {
                 group: group("g2", &["c"]),
                 bots: vec![bot("c", 1)],
                 archived_at: 2000,
                 slot: None,
+                solo: None,
             };
             save(&[a.clone(), b.clone()]).unwrap();
             let json = |list: &[ArchivedGroup]| serde_json::to_string(list).unwrap();
@@ -240,8 +316,30 @@ mod tests {
 
     #[test]
     fn the_sender_is_told_why_in_the_language_of_the_app() {
-        assert!(archived_note("ko", "d-1", "Destia").contains("보관된 그룹"));
-        assert!(archived_note("en", "d-1", "Destia").contains("archived group"));
+        let held = ArchivedGroup {
+            group: group("Destia", &["d-1"]),
+            bots: vec![bot("d-1", 0)],
+            archived_at: 1,
+            slot: None,
+            solo: None,
+        };
+        assert!(archived_note("ko", "d-1", &held).contains("보관된 그룹"));
+        assert!(archived_note("en", "d-1", &held).contains("archived group"));
+        let alone = ArchivedGroup::of_bot(bot("d-1", 0), Solo::default(), None, 1);
+        assert!(archived_note("ko", "d-1", &alone).contains("보관한 봇"));
+        assert!(archived_note("en", "d-1", &alone).contains("is archived"));
+    }
+
+    #[test]
+    fn one_bot_is_listed_as_itself_with_the_group_it_was_in() {
+        with_home("garchive-solo", || {
+            let solo = Solo { from: Some("g1".into()), from_name: Some("Destia".into()), led: false };
+            save(&[ArchivedGroup::of_bot(bot("a", 1), solo, Some(2), 7)]).unwrap();
+            let listed = &infos()[0];
+            assert_eq!((listed.id.as_str(), listed.name.as_str(), listed.solo), ("a", "A", true));
+            assert_eq!((listed.from.as_deref(), listed.slot, listed.routines), (Some("Destia"), Some(2), 1));
+            assert!(holding("a").unwrap().is_bot("a"));
+        });
     }
 
     #[test]
