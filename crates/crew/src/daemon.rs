@@ -21685,8 +21685,8 @@ esac
         });
     }
 
-    /// Tells to other bots in the same turn are no report to the asker, and
-    /// two to the asker are one: the later text takes the earlier one's place.
+    /// Tells to other bots in the same turn are no report to the asker. Two to
+    /// the asker both reach it, and the reply after them is no third.
     #[test]
     fn only_a_tell_to_the_asker_stands_in_for_the_reply() {
         paths::testing::with_home("tells-many", || {
@@ -21708,8 +21708,9 @@ esac
             tell_agent(&worker, &lead, "다 했어요").unwrap();
             says(&worker, "끝");
             answers(&worker);
-            assert_eq!(rows_from(&lead, &worker)[1..], [(MessageKind::Received, "다 했어요".into())]);
-            assert_eq!(waiting_texts(&lead).len(), 2);
+            let told = ["절반 했어요", "다 했어요"].map(|t| (MessageKind::Received, t.to_string()));
+            assert_eq!(rows_from(&lead, &worker)[1..], told);
+            assert_eq!(waiting_texts(&lead).len(), 3);
             part(&[&lead, &worker, &other]);
         });
     }
