@@ -245,6 +245,10 @@ pub enum Request {
         /// Stop the turn under way and start this one now, instead of queuing.
         #[serde(default)]
         steer: bool,
+        /// The setting cut in, not the shortcut: the user's lines still
+        /// waiting go with this one, ahead of it, instead of being passed.
+        #[serde(default, skip_serializing_if = "is_false")]
+        keep_order: bool,
         /// The row id the window already drew this line under. The daemon's
         /// row keeps it, so the bubble stays put when that row comes in.
         #[serde(default, skip_serializing_if = "Option::is_none")]

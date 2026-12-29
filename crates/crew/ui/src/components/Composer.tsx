@@ -14,7 +14,7 @@ import { readClipboard } from "../clipboard";
 import { PasteChip } from "./PasteChip";
 import { useInputLinkTip } from "./InputLinkTip";
 import { groupCandidates, mentionIds } from "../mentions";
-import { sendSteers, type Delivery } from "../deliveryPref";
+import { sendSteers, steerFor, type Delivery, type Steer } from "../deliveryPref";
 import { composerAfterSend } from "../sendGate";
 import { stepQueuePick } from "../queuePick";
 import { MAX_REPLIES, oneLine, PICTURE_FROM, pictureQuote, sameReply, withReply, type ReplyTarget } from "../reply";
@@ -81,7 +81,7 @@ type Props = {
   focusNonce?: number;
   placeholder: string;
   /** False when the daemon did not take the message. The draft comes back. */
-  onSend: (raw: string, steer: boolean, skills?: SkillUse[]) => Promise<boolean>;
+  onSend: (raw: string, steer: Steer, skills?: SkillUse[]) => Promise<boolean>;
   onEdit?: (messageId: string, raw: string, skills?: SkillUse[]) => Promise<EditResult>;
   /** User lines still waiting, oldest first. */
   waitingIds?: string[];
@@ -972,14 +972,10 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   const submit = async () => {
     const el = inputRef.current;
     if (!el) return;
-    const steer = sendSteers(
-      pendingSteer.current,
-      delivery,
-      canSteer,
-      watching,
-      replyFlowing?.(),
-      compacting,
-      delegating,
+    const shortcut = pendingSteer.current;
+    const steer = steerFor(
+      shortcut,
+      sendSteers(shortcut, delivery, canSteer, watching, replyFlowing?.(), compacting, delegating),
     );
     pendingSteer.current = false;
     const text = mentionIds(serializeEditor(el).trim(), agents, groups);

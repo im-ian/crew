@@ -4,6 +4,7 @@
 import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Steer } from "../deliveryPref";
 import { FileOpenContext } from "../fileRef";
 import { translate } from "../i18n";
 import type { AgentInfo } from "../types";
@@ -34,7 +35,7 @@ const LINK = "[붙여넣은 글 · 오류 기록.txt](/w/uploads/pasted.txt)";
 
 let root: Root;
 let handle: React.RefObject<ComposerHandle | null>;
-const onSend = vi.fn(async (_raw: string, _steer: boolean) => true);
+const onSend = vi.fn(async (_raw: string, _steer: Steer) => true);
 const onEdit = vi.fn(async () => "saved" as const);
 const open = vi.fn();
 

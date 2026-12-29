@@ -53,6 +53,7 @@ import type {
   FileStamp,
   SkillUse,
 } from "./types";
+import type { Steer } from "./deliveryPref";
 
 const modelLists = new Map<string, Promise<ModelList>>();
 
@@ -170,8 +171,15 @@ export type BotFeedback = { marks: FeedbackMark[]; lessons?: FeedbackLesson[] };
 export const api = {
   listAgents: () => invoke<AgentInfo[]>("list_agents"),
   /** `id` is the row id the window drew the line under; the daemon's row keeps it. */
-  sendMessage: (agent: string, text: string, steer = false, id?: string, skills?: SkillUse[]) =>
-    invoke<void>("send_message", { agent, text, steer, id, skills }),
+  sendMessage: (agent: string, text: string, steer: Steer = false, id?: string, skills?: SkillUse[]) =>
+    invoke<void>("send_message", {
+      agent,
+      text,
+      steer: steer !== false,
+      keepOrder: steer === "in-order",
+      id,
+      skills,
+    }),
   /** Keep a line for a sleeping bot, to send once its AI's limit is over. */
   holdMessage: (agent: string, text: string, id?: string, skills?: SkillUse[]) =>
     invoke<void>("hold_message", { agent, text, id, skills }),

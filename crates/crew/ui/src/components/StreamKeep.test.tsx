@@ -73,7 +73,7 @@ async function enter(key: KeyboardEventInit = {}) {
   });
 }
 const waited = () => expect(onSend).toHaveBeenCalledWith("하나 더", false);
-const cutIn = () => expect(onSend).toHaveBeenCalledWith("하나 더", true);
+const cutIn = (how: true | "in-order" = "in-order") => expect(onSend).toHaveBeenCalledWith("하나 더", how);
 
 /** The answer streams in: a row, then more words in it. */
 function stream() {
@@ -97,7 +97,7 @@ describe("a message sent while the bot works", () => {
   it("still cuts in then with ⌘⇧Enter", async () => {
     stream();
     await enter({ metaKey: true, shiftKey: true });
-    cutIn();
+    cutIn(true);
   });
 
   it("cuts in while the bot is on a tool", async () => {

@@ -4,6 +4,7 @@
 import { act, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Steer } from "../deliveryPref";
 import { translate } from "../i18n";
 import { setPreviewSubject } from "../previewNote";
 import { withReply } from "../reply";
@@ -60,7 +61,7 @@ afterEach(() => {
   setPreviewSubject(null);
 });
 
-function Chat({ onSend }: { onSend: (raw: string, steer: boolean) => Promise<boolean> }) {
+function Chat({ onSend }: { onSend: (raw: string, steer: Steer) => Promise<boolean> }) {
   const [open, setOpen] = useState(true);
   return (
     <>
