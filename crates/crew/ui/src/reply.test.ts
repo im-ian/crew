@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { attachMarkdown } from "./components/Composer";
+import { renderMarkdown } from "./markdown";
 import { regionNote } from "./pictureRegions";
 import { joinDraft, MAX_REPLIES, oneLine, PARTIAL, partialSnippet, pictureId, pictureQuote, plainText, previewAttach, previewCanAttach, replyBody, sameReply, splitReplies, withReply, wrapReplies, type ReplyQuoted, type ReplyTarget } from "./reply";
 
@@ -204,6 +206,11 @@ describe("a reply to a picture", () => {
       src: "url",
     });
     expect(pictureQuote({ from: "picture", snippet: "노을" })).toEqual({ ref: "노을", name: "노을", src: "name" });
+    expect(pictureQuote({ from: "picture", snippet: "C:\\Users\\me\\a.png" })).toEqual({
+      ref: "C:\\Users\\me\\a.png",
+      name: "a.png",
+      src: "path",
+    });
     expect(pictureQuote({ from: "alice", snippet: "/a.png" })).toBeNull();
     expect(pictureQuote(null)).toBeNull();
   });
@@ -275,7 +282,9 @@ describe("the picture on screen as an attachment", () => {
     expect(previewCanAttach("/Users/me/a.mp4", "video")).toBe(false);
     expect(previewCanAttach("/Users/me/a.mp3", "audio")).toBe(false);
     expect(previewCanAttach("노을", "image")).toBe(false);
-    expect(previewCanAttach("C:\\Users\\me\\a.png", "image")).toBe(false);
+    const win = "C:\\Users\\me\\a.png";
+    expect(previewCanAttach(win, "image")).toBe(true);
+    expect(renderMarkdown(attachMarkdown({ name: "a.png", path: win, image: true }))).toContain(`src="${win}"`);
     expect(previewAttach(looking("/Users/me/사진 (1).png", "사진 (1).png"), [])).toEqual({
       name: "사진 (1).png",
       path: "/Users/me/사진 (1).png",

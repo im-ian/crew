@@ -1,3 +1,4 @@
+import { isWindowsPath } from "./fileRef";
 import { fileName, isPictureHref, resolveLocalPath } from "./markdown";
 import { splitRegionNote, type RegionNote } from "./pictureRegions";
 
@@ -256,15 +257,17 @@ export function withReply(
 /**
  * Whether the open preview's picture can go out as an image attachment.
  * A file does, whatever its extension, because that is how a picture the user
- * attached is sent. A web picture does only when the bubble draws that
- * address as an image. A video, a sound, or a bare name does not.
+ * attached is sent. A Windows drive path is a file the same way
+ * `resolveLocalPath` already reads one. A web picture does only when the
+ * bubble draws that address as an image. A video, a sound, or a bare name
+ * does not.
  */
 export function previewCanAttach(ref: string, kind: string): boolean {
   if (kind !== "image") return false;
   const s = ref.trim();
   if (!s) return false;
   if (/^https?:\/\//i.test(s)) return isPictureHref(s);
-  return s.startsWith("/") || s.startsWith("~");
+  return resolveLocalPath(s) !== null;
 }
 
 /** The same file, so a picture already in the draft is not attached again. */
@@ -298,8 +301,15 @@ export function pictureQuote(
   if (!reply || reply.from !== PICTURE_FROM) return null;
   const ref = reply.snippet.trim();
   if (!ref) return null;
-  const src = /^https?:\/\//i.test(ref) ? "url" : ref.startsWith("/") || ref.startsWith("~") ? "path" : "name";
-  const name = src === "name" ? ref : decodeURIComponent(ref.split(/[?#]/)[0].split("/").filter(Boolean).pop() ?? ref);
+  const src = /^https?:\/\//i.test(ref) ? "url" : resolveLocalPath(ref) !== null ? "path" : "name";
+  const bare = ref.split(/[?#]/)[0];
+  // A drive path has no `/` to split on. The name is the part after `\`.
+  const name =
+    src === "name"
+      ? ref
+      : src === "path" && isWindowsPath(bare)
+        ? fileName(bare)
+        : decodeURIComponent(bare.split("/").filter(Boolean).pop() ?? ref);
   return { ref, name, src, regions: reply.regions };
 }
 

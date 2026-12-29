@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { FileText, ImageOff } from "../icons";
 import { useT } from "../LocaleContext";
+import { isWindowsPath } from "../fileRef";
 import { fileName, mediaKind } from "../markdown";
 import type { pictureQuote } from "../reply";
 import { fileSrc } from "../transport";
@@ -11,6 +12,11 @@ const IMAGE = /\.(png|jpe?g|gif|webp|bmp|avif|heic|heif|svg)$/i;
 /** What a quoted picture is, from its name. Null for a file that is not a picture or a clip. */
 export function quoteKind(name: string): "image" | "video" | "audio" | null {
   return mediaKind(name) ?? (IMAGE.test(name) ? "image" : null);
+}
+
+/** A path the thumbnail can load: a Mac file, or a Windows drive path. */
+function quoteFileSrc(ref: string): string | null {
+  return ref.startsWith("/") || isWindowsPath(ref) ? fileSrc(ref) : null;
 }
 
 type Quote = NonNullable<ReturnType<typeof pictureQuote>>;
@@ -28,10 +34,9 @@ export function PictureQuote({ quote, onPreview }: { quote: Quote; onPreview?: (
   const [open, setOpen] = useState(false);
   const name = quote.src === "name" ? quote.name : fileName(quote.name) || quote.name;
   const kind = quoteKind(name);
-  const original =
-    quote.src === "url" ? quote.ref : quote.src === "path" && quote.ref.startsWith("/") ? fileSrc(quote.ref) : null;
+  const original = quote.src === "url" ? quote.ref : quote.src === "path" ? quoteFileSrc(quote.ref) : null;
   // The copy with the user's boxes drawn on it stands in for the picture while it is there.
-  const marked = quote.regions && quote.regions.marked.startsWith("/") && !markedGone ? fileSrc(quote.regions.marked) : null;
+  const marked = quote.regions && !markedGone ? quoteFileSrc(quote.regions.marked) : null;
   const src = marked ?? original;
   const canOpen = !!src && !!kind && !gone;
   const drawn = kind === "image" && !!src && !gone;
