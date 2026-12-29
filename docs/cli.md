@@ -24,6 +24,7 @@ crew agent set review --effort xhigh   # claude: low medium high xhigh max, grok
 crew agent set review --cli codex      # AI 바꾸기 (일하는 중이면 거절)
 crew agent clone grok --name "Grok 복사본"
 crew agent remove shell
+crew agent done           # 봇만: 맡은 작업이 머지된 뒤 사용자에게 이 봇을 어떻게 할지 묻기
 crew agent add --cli grok --name "리뷰어"
 crew agent add --cli agy --name "안티그래비티"
 crew agent add --headless --name "내 봇" --cmd my-ai --print
@@ -134,6 +135,8 @@ crew reset grok --drop-routines
 ## 봇이 봇을 만들고 고치고 지울 때
 
 봇 하나를 보관하고 꺼내는 것은 창과 휴대폰에서 해요([보관하고 꺼내기](how-it-works.md#보관하고-꺼내기)). CLI 명령은 없어요.
+
+`crew agent done`은 한 작업을 위해 만든 봇이 그 작업이 머지된 뒤 부르는 명령이에요. Crew가 사용자에게 카드로 묻고 고른 것을 해요([작업이 머지되면 묻기](how-it-works.md#작업이-머지되면-묻기)). 명령은 답을 기다리지 않고 바로 돌아와요. 봇의 셸에서만 되고, 대상이 아닌 봇은 이유를 말하며 거절해요.
 
 창·폰·터미널에서 쓰는 `crew agent add|clone|set|remove`, `crew reset`, `crew group …`은 그대로예요. 봇이 부르면 **그룹의 대표 봇**만 남을 건드릴 수 있어요. 자기 그룹에 서브 봇을 만들고(매번 카드로 물어요), 자기가 만든 서브 봇을 고치고 지워요(묻지 않아요). 그 밖의 봇은 어느 그룹이든(그룹이 없어도) **설정 바꾸기**만 할 수 있고, 매번 카드로 물어요. 다른 봇은 봇을 만들거나 고치거나 지울 수 없어요. 데몬은 요청한 봇을 프로세스로 알아내고, 대표인지는 요청할 때마다 `groups.json`의 `lead`로 봐요. 그래서 대표가 바뀌면 바로 따라가요. 이 규칙은 저장된 값으로 바뀌지 않아요(예전 버전이 `perms.json`에 저장한 권한 `perms`는 읽을 때 무시하고, 다음에 파일을 쓸 때 빠져요).
 
