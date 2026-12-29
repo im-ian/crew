@@ -4043,9 +4043,9 @@ mod tests {
                 Event::SubCleanup { lead, sub, archive_on_remove, idle_min, .. } => (lead, sub, archive_on_remove, idle_min),
                 other => panic!("{other:?}"),
             };
-            assert_eq!(read(&lead), (true, false, true, 30));
-            assert_eq!(read(&mate), (false, false, true, 30));
-            assert_eq!(read(&kid), (false, true, true, 30));
+            assert_eq!(read(&lead), (true, false, true, perms::IDLE_MIN));
+            assert_eq!(read(&mate), (false, false, true, perms::IDLE_MIN));
+            assert_eq!(read(&kid), (false, true, true, perms::IDLE_MIN));
             assert!(!perms::load().contains_key(&lead), "the defaults are not written");
             assert!(matches!(set_sub_cleanup(&lead, Some(false), Some(60)).remove(0), Event::SubCleanup { archive_on_remove: false, idle_min: 60, .. }));
             assert_eq!(read(&lead), (true, false, false, 60));
