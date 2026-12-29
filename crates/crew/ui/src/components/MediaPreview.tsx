@@ -287,6 +287,7 @@ export function MediaPreview({
   const closeNoteRef = useRef<(drop: boolean) => void>(() => {});
   const cellRef = useRef<HTMLDivElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
+  const noteRef = useRef<HTMLTextAreaElement>(null);
   const boxRefs = useRef<(HTMLSpanElement | null)[]>([]);
   const keptWidth = useRef<number | null>(null);
   const imgRef = useRef<HTMLImageElement>(null);
@@ -545,6 +546,7 @@ export function MediaPreview({
     setPreviewMark({
       width,
       height,
+      src,
       regions: list,
       save: async () => {
         const data = await markedPng(src, list, width, height);
@@ -607,6 +609,11 @@ export function MediaPreview({
       window.removeEventListener("resize", place);
     };
   }, [edit, regions, mobile, lift, quarters, zoom.view, natural]);
+  // The note opens before it has a screen position. A plain focus scrolls the
+  // picture to chase it. Opening another box focuses again; typing does not.
+  useLayoutEffect(() => {
+    noteRef.current?.focus({ preventScroll: true });
+  }, [edit?.index]);
   if (!shot) return null;
   const rotate = (delta: number) => {
     setSpin({ src: shot.src, quarters: (quarters + delta + 4) % 4 });
@@ -619,11 +626,17 @@ export function MediaPreview({
     (shot.kind === "video" ? t("media.video") : shot.kind === "audio" ? t("media.audio") : t("image.preview"));
   const keep = (e: { stopPropagation: () => void }) => e.stopPropagation();
   const drawing = canSelect && selecting && shot.kind === "image" && !waiting && !failed;
+  // A drag that ends on a box would also click it. That click must not open
+  // the box underneath the one just drawn.
+  const skipRegionClick = useRef(false);
   // A drag while Select is on draws a box in the picture's own pixels. Space
-  // still pans, and a press on a number does not start a box.
-  const onSelectDown = (e: ReactPointerEvent<HTMLSpanElement>) => {
-    if (!drawing || e.button !== 0 || zoom.space) return;
-    if ((e.target as HTMLElement).closest("button")) return;
+  // still pans, and a press on a number does not start a box. A press that
+  // starts on a box draws too, once it moves far enough to be one.
+  const trackDraw = (
+    host: HTMLElement,
+    e: ReactPointerEvent,
+    done: (box: PictureRegion | null, how: "box" | "tap" | "cancel") => void,
+  ) => {
     const img = imgRef.current;
     if (!img || natural.w <= 0) return;
     const size = { width: natural.w, height: natural.h };
@@ -631,7 +644,6 @@ export function MediaPreview({
     if (!start) return;
     e.stopPropagation();
     e.preventDefault();
-    const host = e.currentTarget;
     try {
       host.setPointerCapture(e.pointerId);
     } catch {
@@ -655,21 +667,55 @@ export function MediaPreview({
       host.removeEventListener("pointermove", move);
       host.removeEventListener("pointerup", up);
       host.removeEventListener("pointercancel", up);
-      if (zoom.wasPinched()) {
+      if (zoom.wasPinched() || ev.type === "pointercancel") {
         setDraft(null);
+        done(null, "cancel");
         return;
       }
       const point = at(ev) ?? start;
       const box = regionBox(start, point);
       setDraft(null);
-      if (box) {
-        setRegions([...regions, box]);
-        setEdit({ index: regions.length, fresh: true });
-      }
+      done(box, box ? "box" : "tap");
     };
     host.addEventListener("pointermove", move);
     host.addEventListener("pointerup", up);
     host.addEventListener("pointercancel", up);
+  };
+  const addBox = (box: PictureRegion) => {
+    setRegions([...regions, box]);
+    setEdit({ index: regions.length, fresh: true });
+  };
+  const onSelectDown = (e: ReactPointerEvent<HTMLSpanElement>) => {
+    if (!drawing || e.button !== 0 || zoom.space) return;
+    if ((e.target as HTMLElement).closest("button")) return;
+    trackDraw(e.currentTarget, e, (box, how) => {
+      if (how === "box" && box) addBox(box);
+    });
+  };
+  const onRegionDown = (e: ReactPointerEvent<HTMLSpanElement>, index: number) => {
+    if ((e.target as HTMLElement).closest("button")) {
+      e.stopPropagation();
+      return;
+    }
+    if (!drawing || e.button !== 0 || zoom.space) {
+      e.stopPropagation();
+      return;
+    }
+    // The picture behind this box must not start a second drag.
+    e.stopPropagation();
+    trackDraw(e.currentTarget, e, (box, how) => {
+      if (how === "box" && box) {
+        skipRegionClick.current = true;
+        queueMicrotask(() => {
+          skipRegionClick.current = false;
+        });
+        addBox(box);
+        return;
+      }
+      if (how === "tap") {
+        setEdit((cur) => ({ index, fresh: !!cur && cur.index === index && cur.fresh }));
+      }
+    });
   };
   // Zoom and Select own the drag. Paging stays off so a swipe does not pan or draw.
   const pagingOff = zoom.view.scale > MIN_SCALE || drawing;
@@ -997,8 +1043,11 @@ export function MediaPreview({
                     }}
                     className={"img-region" + (edit?.index === i ? " is-now" : "")}
                     style={{ ...regionStyle(box, natural), zIndex: rank + 1 }}
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onClick={() => setEdit((cur) => ({ index: i, fresh: !!cur && cur.index === i && cur.fresh }))}
+                    onPointerDown={(e) => onRegionDown(e, i)}
+                    onClick={() => {
+                      if (skipRegionClick.current) return;
+                      setEdit((cur) => ({ index: i, fresh: !!cur && cur.index === i && cur.fresh }));
+                    }}
                   >
                     <button
                       type="button"
@@ -1052,8 +1101,8 @@ export function MediaPreview({
         >
           <textarea
             key={edit.index}
+            ref={noteRef}
             rows={1}
-            autoFocus
             aria-label={t("image.regionWrite")}
             placeholder={t("image.regionWrite")}
             value={regions[edit.index].text ?? ""}

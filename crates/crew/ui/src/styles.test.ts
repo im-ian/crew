@@ -485,4 +485,14 @@ describe("styles.css", () => {
     expect(thumb).toMatch(/object-fit:\s*cover/);
     expect(thumb).toMatch(/border-radius:\s*5px/);
   });
+
+  it("shows the open picture's regions as a chip above the composer", () => {
+    const chip = source.match(/\.composer-region\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(chip).toMatch(/height:\s*28px/);
+    const thumb = source.match(/\.composer-region img\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(thumb).toMatch(/width:\s*30px/);
+    expect(thumb).toMatch(/height:\s*21px/);
+    expect(thumb).toMatch(/object-fit:\s*cover/);
+    expect(thumb).toMatch(/border-radius:\s*5px/);
+  });
 });

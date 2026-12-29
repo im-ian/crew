@@ -27,18 +27,38 @@ const closers = new Set<() => void>();
 export type PreviewMark = {
   width: number;
   height: number;
+  /** A URL the chat bar can draw as the small thumbnail. */
+  src: string;
   regions: PictureRegion[];
   save: () => Promise<string>;
 };
 
 let mark: PreviewMark | null = null;
+/** The chip above the chat bar. A new object only when the picture or the count changes. */
+let chip: { src: string; count: number } | null = null;
+
+function rememberChip(next: PreviewMark | null): boolean {
+  const count = next?.regions.length ?? 0;
+  const src = count > 0 ? next?.src ?? "" : "";
+  if (!src) {
+    const same = chip === null;
+    chip = null;
+    return same;
+  }
+  if (chip?.src === src && chip.count === count) return true;
+  chip = { src, count };
+  return false;
+}
 
 export function setPreviewMark(next: PreviewMark | null): void {
   const had = (mark?.regions.length ?? 0) > 0;
   mark = next;
-  // The chat bar enables Send from this. A new box, or the last one going, is
-  // the only change it needs to hear. Typing in a box leaves the count as it was.
-  if (had === (mark?.regions.length ?? 0) > 0) return;
+  const unchanged = rememberChip(next);
+  const has = (mark?.regions.length ?? 0) > 0;
+  // Typing in a box leaves the count as it was, so the chat bar does not
+  // redraw on every letter. A new box, the last one going, or another picture
+  // does: Send follows the count, and the chip follows the picture too.
+  if (unchanged && had === has) return;
   for (const listener of listeners) listener();
 }
 
@@ -102,4 +122,9 @@ export function usePreviewNote(): string | null {
 /** Whether the open picture has boxes. An empty whole-picture note can still go. */
 export function usePreviewRegions(): boolean {
   return useSyncExternalStore(subscribe, () => (mark?.regions.length ?? 0) > 0, () => false);
+}
+
+/** The thumbnail and count above the chat bar, or null when the picture has no boxes. */
+export function usePreviewChip(): { src: string; count: number } | null {
+  return useSyncExternalStore(subscribe, () => chip, () => null);
 }

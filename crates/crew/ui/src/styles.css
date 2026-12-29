@@ -6732,7 +6732,8 @@ html:has(.img-preview.has-composer) :is(.mention-menu, .plus-menu) {
 .img-preview img.is-zoomed { cursor: grab; }
 .img-preview.is-live .img-preview-frame { transition: none; }
 .img-preview.is-selecting .img-preview-frame,
-.img-preview.is-selecting .img-preview-frame img { cursor: crosshair; }
+.img-preview.is-selecting .img-preview-frame img,
+.img-preview.is-selecting .img-region { cursor: crosshair; }
 .img-region {
   position: absolute;
   box-sizing: border-box;
@@ -7946,6 +7947,38 @@ html[data-theme="light"] .file-src span {
 }
 .composer-box.has-chips {
   gap: var(--space-4);
+}
+/* Shown while a picture has boxes. It only says so: nothing here is pressed. */
+.composer-region {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  height: 28px;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 0 8px 0 3px;
+  border: 1px solid var(--input-line);
+  border-radius: 8px;
+}
+.composer-region img {
+  flex: none;
+  width: 30px;
+  height: 21px;
+  max-width: 30px;
+  max-height: 21px;
+  object-fit: cover;
+  border-radius: 5px;
+}
+.composer-region span {
+  padding: 0 6px;
+  border-radius: 99px;
+  background: #3b82f6;
+  color: #fff;
+  font-size: 11px;
+  font-weight: calc(650 + var(--weight-shift, 0));
+  line-height: 17px;
+  white-space: nowrap;
 }
 .reply-bar {
   display: flex;

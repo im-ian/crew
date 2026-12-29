@@ -18,7 +18,7 @@ import { sendSteers, steerFor, type Delivery, type Steer } from "../deliveryPref
 import { composerAfterSend } from "../sendGate";
 import { stepQueuePick } from "../queuePick";
 import { MAX_REPLIES, oneLine, PICTURE_FROM, pictureQuote, previewAttach, sameReply, withReply, type ReplyTarget } from "../reply";
-import { closePreview, openPreview, previewClosesOnSend, previewMark, usePreviewNote, usePreviewRegions } from "../previewNote";
+import { closePreview, openPreview, previewClosesOnSend, previewMark, usePreviewChip, usePreviewNote, usePreviewRegions } from "../previewNote";
 import { regionNote, saveMarks, splitRegionNote, type PictureMarks } from "../pictureRegions";
 import { PictureQuote } from "./PictureQuote";
 import { caretClientPoint, type CaretPoint } from "../caretPoint";
@@ -173,6 +173,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   // A picture preview is open over the chat: the bar asks for a note about it.
   const previewNote = usePreviewNote();
   const previewRegions = usePreviewRegions();
+  const previewChip = usePreviewChip();
   const labelOf = useBotLabel();
   const groups = useLabelGroups();
   const inputRef = useRef<HTMLDivElement>(null);
@@ -1272,6 +1273,12 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
         ) : photos.length ? (
           // Pictures with nothing beside them keep their size.
           <AttachPhotos photos={photos.map(asPhoto)} onRemove={removeAttach} onMarks={markAttach} />
+        ) : null}
+        {previewChip ? (
+          <div className="composer-region">
+            <img src={previewChip.src} alt="" draggable={false} />
+            <span>{t("thread.pictureRegions", { n: previewChip.count })}</span>
+          </div>
         ) : null}
         <div className="composer-row">
         <input

@@ -125,6 +125,25 @@ function drag(from: [number, number], to: [number, number]) {
   pointer(frame, "pointerup", to[0], to[1]);
 }
 
+/** Pointerup and the click it would cause, in one turn, so the click still sees the drag. */
+function dragOn(el: Element, from: [number, number], to: [number, number]) {
+  pointer(el, "pointerdown", from[0], from[1]);
+  pointer(el, "pointermove", to[0], to[1]);
+  act(() => {
+    el.dispatchEvent(
+      new PointerEvent("pointerup", {
+        bubbles: true,
+        cancelable: true,
+        clientX: to[0],
+        clientY: to[1],
+        pointerId: 1,
+        button: 0,
+      }),
+    );
+    el.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  });
+}
+
 function labels() {
   return [...document.querySelectorAll(".img-region button")].map((b) => b.textContent);
 }
@@ -208,6 +227,107 @@ describe("regions on a picture", () => {
     expect(labels()).toEqual(["1"]);
     expect(document.querySelector(".img-region-pop")).toBeNull();
     expect(previewMark()?.regions.map((r) => r.text)).toEqual(["버튼이 작아요."]);
+  });
+
+  it("draws a new box inside one, and a press that does not move edits it", async () => {
+    mount(<MediaPreview shots={[shot()]} start={0} onClose={() => {}} />);
+    await loadPicture();
+    act(() => document.querySelector<HTMLButtonElement>("[aria-label='영역 선택']")?.click());
+    drag([10, 10], [110, 60]);
+    const area = document.querySelector<HTMLTextAreaElement>(".img-region-pop textarea");
+    const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+    act(() => {
+      set?.call(area, "버튼이 작아요.");
+      area?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const region = document.querySelector(".img-region");
+    if (!region) throw new Error("no region");
+    dragOn(region, [30, 30], [70, 50]);
+    expect(labels()).toEqual(["1", "2"]);
+    expect(document.querySelector(".img-region.is-now button")?.textContent).toBe("2");
+    expect(document.querySelector<HTMLTextAreaElement>(".img-region-pop textarea")?.value).toBe("");
+    expect(previewMark()?.regions[0]?.text).toBe("버튼이 작아요.");
+    // A press on the number does not start a box.
+    const number = document.querySelector<HTMLButtonElement>("[aria-label='1번 영역 고치기']");
+    if (!number) throw new Error("no number");
+    pointer(number, "pointerdown", 100, 8);
+    pointer(number, "pointermove", 140, 40);
+    pointer(number, "pointerup", 140, 40);
+    expect(labels()).toEqual(["1", "2"]);
+    act(() => number.click());
+    expect(document.querySelector(".img-region.is-now button")?.textContent).toBe("1");
+    expect(document.querySelector<HTMLTextAreaElement>(".img-region-pop textarea")?.value).toBe("버튼이 작아요.");
+    // A press that stays put opens that box and does not add one.
+    act(() => document.querySelector<HTMLButtonElement>("[aria-label='완료']")?.click());
+    expect(document.querySelector(".img-region-pop")).toBeNull();
+    const second = [...document.querySelectorAll(".img-region")].find((el) => el.querySelector("button")?.textContent === "2");
+    if (!second) throw new Error("no second region");
+    act(() => {
+      second.dispatchEvent(
+        new PointerEvent("pointerdown", { bubbles: true, cancelable: true, clientX: 40, clientY: 36, pointerId: 1, button: 0 }),
+      );
+      second.dispatchEvent(
+        new PointerEvent("pointerup", { bubbles: true, cancelable: true, clientX: 40, clientY: 36, pointerId: 1, button: 0 }),
+      );
+    });
+    expect(labels()).toEqual(["1", "2"]);
+    expect(document.querySelector(".img-region.is-now button")?.textContent).toBe("2");
+  });
+
+  it("focuses a note without moving the picture", async () => {
+    mount(<MediaPreview shots={[shot()]} start={0} onClose={() => {}} />);
+    await loadPicture();
+    act(() => document.querySelector<HTMLButtonElement>("[aria-label='영역 선택']")?.click());
+    const frame = document.querySelector<HTMLElement>(".img-preview-frame");
+    const placed = frame?.getAttribute("style");
+    const focus = vi.spyOn(HTMLTextAreaElement.prototype, "focus");
+    drag([10, 10], [110, 60]);
+    expect(frame?.getAttribute("style")).toBe(placed);
+    expect(focus.mock.calls.some((args) => (args[0] as { preventScroll?: boolean } | undefined)?.preventScroll === true)).toBe(true);
+    focus.mockClear();
+    const area = document.querySelector<HTMLTextAreaElement>(".img-region-pop textarea");
+    const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+    act(() => {
+      set?.call(area, "그대로");
+      area?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(focus).not.toHaveBeenCalled();
+    expect(frame?.getAttribute("style")).toBe(placed);
+    act(() => document.querySelector<HTMLButtonElement>("[aria-label='완료']")?.click());
+    expect(frame?.getAttribute("style")).toBe(placed);
+  });
+
+  it("shows a region chip above the composer and hides it when the last box goes", async () => {
+    function Chat() {
+      return (
+        <>
+          <Composer
+            agents={bots}
+            selected="a"
+            selectedKind="agent"
+            placeholder="메시지"
+            onSend={async () => true}
+          />
+          <MediaPreview shots={[shot()]} start={0} onClose={() => {}} />
+        </>
+      );
+    }
+    mount(<Chat />);
+    await loadPicture();
+    expect(document.querySelector(".composer-region")).toBeNull();
+    act(() => document.querySelector<HTMLButtonElement>("[aria-label='영역 선택']")?.click());
+    drag([10, 10], [110, 60]);
+    const chip = document.querySelector(".composer-region");
+    expect(chip?.textContent).toBe("영역 1개");
+    expect(chip?.querySelector("img")?.getAttribute("src")).toBe("/a.png");
+    expect(chip?.querySelector("button")).toBeNull();
+    drag([120, 20], [160, 50]);
+    expect(document.querySelector(".composer-region")?.textContent).toBe("영역 2개");
+    act(() => document.querySelector<HTMLButtonElement>("[aria-label='영역 지우기']")?.click());
+    expect(document.querySelector(".composer-region")?.textContent).toBe("영역 1개");
+    act(() => document.querySelector<HTMLButtonElement>("[aria-label='1번 영역 고치기']")?.click());
+    act(() => document.querySelector<HTMLButtonElement>("[aria-label='영역 지우기']")?.click());
+    expect(document.querySelector(".composer-region")).toBeNull();
   });
 
   it("sends the boxes and a marked copy with the note, and the same note when there are no boxes", async () => {
