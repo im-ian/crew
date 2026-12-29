@@ -24,11 +24,10 @@ use serde::{Deserialize, Serialize};
 use crate::config::Effort;
 use crate::groups::SidebarGroup;
 
-/// How long a sub bot rests before Crew may clear it away, by default.
-pub const IDLE_MIN: u32 = 30;
-/// The longest rest the user may give a maker's sub bots: a day, which is
-/// as long as a sub bot lives anyway.
-pub const MAX_IDLE_MIN: u32 = 24 * 60;
+/// How long a sub bot rests before Crew may clear it away, by default: 3 days.
+pub const IDLE_MIN: u32 = 3 * 24 * 60;
+/// The longest rest the user may give a maker's sub bots: 30 days.
+pub const MAX_IDLE_MIN: u32 = 30 * 24 * 60;
 /// Sub bots one bot may have at a time.
 pub const MAX_SUBS_PER_BOT: usize = 3;
 /// Sub bots of one group at a time.

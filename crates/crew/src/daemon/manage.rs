@@ -1774,6 +1774,7 @@ pub(super) fn make_card(me: &str, req: &Request, ko: bool) -> Option<MakeCard> {
     let who = one_line(&settings::visible(&bot_name(me)));
     let w = World::now();
     let rest = perms::sub_idle_of(&w.book, me);
+    let span = subs::rest_words(rest, ko);
     let kept = perms::cleanup_of(&w.book, me).archive_on_remove;
     let group = group.as_deref().map(group_name).map(|g| one_line(&settings::visible(&g)));
     let real = public_name(name, id);
@@ -1821,7 +1822,7 @@ pub(super) fn make_card(me: &str, req: &Request, ko: bool) -> Option<MakeCard> {
             about: under(about, key("**API 키** 설정에 등록한 키로 시작해요.")),
             question: "서브 봇을 만들까요?".into(),
             hint: format!(
-                "**이름** {name} · **일** {job}\n**AI** {ai} · **폴더** {folder}\n**정리** {rest}분 쉬면 지우고, {keep}.\n{cli} 사용량을 써요.{same}"
+                "**이름** {name} · **일** {job}\n**AI** {ai} · **폴더** {folder}\n**정리** {span} 쉬면 지우고, {keep}.\n{cli} 사용량을 써요.{same}"
             ),
             options: vec![
                 match &group {
@@ -1842,7 +1843,7 @@ pub(super) fn make_card(me: &str, req: &Request, ko: bool) -> Option<MakeCard> {
             about: under(about, key("**API key** It starts on the key registered in settings.")),
             question: "Make a sub bot?".into(),
             hint: format!(
-                "**Name** {name} · **Job** {job}\n**AI** {ai} · **Folder** {folder}\n**Clean-up** removed after {rest} minutes at rest, {keep}.\nIt uses your {cli} plan.{same}"
+                "**Name** {name} · **Job** {job}\n**AI** {ai} · **Folder** {folder}\n**Clean-up** removed after {span} at rest, {keep}.\nIt uses your {cli} plan.{same}"
             ),
             options: vec![
                 match &group {
@@ -2266,7 +2267,7 @@ pub(super) fn set_sub_cleanup(bot: &str, archive_on_remove: Option<bool>, idle_m
         return error(format!("unknown agent {bot}"));
     }
     if idle_min.is_some_and(|m| !(1..=perms::MAX_IDLE_MIN).contains(&m)) {
-        return error(format!("idle_min must be 1 to {} minutes", perms::MAX_IDLE_MIN));
+        return error(subs::idle_range_error());
     }
     match perms::update(|book| {
         let entry = book.entry(bot.to_string()).or_default();
@@ -3353,6 +3354,7 @@ fn sub_card(me: &str, req: &Request, ko: bool) -> Option<TeamCard> {
     let who = bot_name(me);
     let w = World::now();
     let rest = perms::sub_idle_of(&w.book, me);
+    let span = subs::rest_words(rest, ko);
     let kept = perms::cleanup_of(&w.book, me).archive_on_remove;
     let g = group.as_deref().map(group_name).unwrap_or_default();
     let folder = group.as_deref().and_then(folder_of_group).map(|p| short_folder(&p)).unwrap_or_else(|| {
@@ -3386,7 +3388,7 @@ fn sub_card(me: &str, req: &Request, ko: bool) -> Option<TeamCard> {
                 crate::ko_particle::subject(&who)
             ),
             question: SUB_QUESTIONS[0].into(),
-            hint: format!("**폴더** {folder}\n**정리** {rest}분 쉬면 지우고, {keep}.\n고른 서브 봇마다 그 AI의 사용량을 써요."),
+            hint: format!("**폴더** {folder}\n**정리** {span} 쉬면 지우고, {keep}.\n고른 서브 봇마다 그 AI의 사용량을 써요."),
             options,
         }
     } else {
@@ -3398,7 +3400,7 @@ fn sub_card(me: &str, req: &Request, ko: bool) -> Option<TeamCard> {
                 "{who} wants to make sub bots in the group '{g}' and hand them part of the work. Only the ones you pick are made; the others are not. They are removed once the work is done."
             ),
             question: SUB_QUESTIONS[1].into(),
-            hint: format!("**Folder** {folder}\n**Clean-up** removed after {rest} minutes at rest, {keep}.\nEach sub bot you pick uses its AI's plan."),
+            hint: format!("**Folder** {folder}\n**Clean-up** removed after {span} at rest, {keep}.\nEach sub bot you pick uses its AI's plan."),
             options,
         }
     })
@@ -3971,8 +3973,8 @@ mod tests {
     }
 
     /// A maker's rest reaches the sub bots it made, now and when it makes
-    /// more; going back to 30 minutes is back to the defaults. A sub bot the
-    /// user keeps is a bot like any other.
+    /// more. 30 minutes is saved. 3 days with chats kept is the default, so
+    /// that line is not written. A sub bot the user keeps is a bot like any other.
     #[test]
     fn a_makers_rest_reaches_its_sub_bots_and_a_kept_one_is_plain() {
         paths::testing::with_home("mg-rest", || {
@@ -3983,9 +3985,9 @@ mod tests {
             make_sub(&other, &mate);
             crate::groups::save(&[group("g1", &[&lead, &mate, &kid, &other], Some(&lead))]).unwrap();
             let rest = |id: &str| perms::sub_of(&perms::load(), id).map(|s| s.idle_min);
-            assert_eq!(rest(&kid), Some(30));
+            assert_eq!(rest(&kid), Some(perms::IDLE_MIN));
             set_sub_cleanup(&lead, None, Some(120));
-            assert_eq!((rest(&kid), rest(&other)), (Some(120), Some(30)), "its own sub bots only");
+            assert_eq!((rest(&kid), rest(&other)), (Some(120), Some(perms::IDLE_MIN)), "its own sub bots only");
             // The keeping alone leaves the rest as it is.
             set_sub_cleanup(&lead, Some(false), None);
             assert_eq!(rest(&kid), Some(120));
@@ -4001,7 +4003,17 @@ mod tests {
             assert_eq!(rest(&kid), Some(120));
             set_sub_cleanup(&lead, Some(true), Some(30));
             assert_eq!((rest(&kid), rest(&n1)), (Some(30), Some(30)));
-            assert!(perms::load().get(&lead).is_none_or(|e| e.cleanup.is_none()), "the defaults are not written");
+            assert_eq!(
+                perms::load().get(&lead).and_then(|e| e.cleanup.as_ref().map(|c| c.idle_min)),
+                Some(30),
+                "30 minutes is not the default, so it is written"
+            );
+            set_sub_cleanup(&lead, Some(true), Some(perms::IDLE_MIN));
+            assert_eq!((rest(&kid), rest(&n1)), (Some(perms::IDLE_MIN), Some(perms::IDLE_MIN)));
+            assert!(
+                perms::load().get(&lead).is_none_or(|e| e.cleanup.is_none()),
+                "3 days with keeping on is the default, so the line goes"
+            );
             // Kept: no longer a sub bot, its line gone.
             let was = perms::sub_of(&perms::load(), &kid).cloned().unwrap();
             assert!(matches!(keep_sub(&kid).remove(0), Event::SubCleanup { sub: false, lead: false, .. }));
@@ -5280,7 +5292,7 @@ mod tests {
             assert!(about.contains("'g1' 그룹에 서브 봇을 만들어 일을 나눠 맡기려고 해요. 일이 끝나면 지워요."), "{about}");
             assert_eq!(question, "서브 봇을 만들까요?");
             assert!(card.hint.contains("**일** `API 문서 조사`"), "{}", card.hint);
-            assert!(card.hint.contains("**정리** 30분 쉬면 지우고, 대화는 보관해요.\n"), "{}", card.hint);
+            assert!(card.hint.contains("**정리** 3일 쉬면 지우고, 대화는 보관해요.\n"), "{}", card.hint);
             assert!(card.hint.ends_with(" 사용량을 써요."), "{}", card.hint);
             assert_eq!(card.options, ["만들기: 'g1' 그룹에 서브 봇을 만들어요.", "만들지 않기: 지금 있는 봇끼리 이어서 해요."]);
             // Each answer is its label and a line under it, and the card is known as one of these.
@@ -5294,10 +5306,10 @@ mod tests {
             // The maker's rest and keeping are what the card says.
             set_sub_cleanup(&lead, Some(false), Some(60));
             let card = make_card(&lead, &asked, true).unwrap();
-            assert!(card.hint.contains("**정리** 60분 쉬면 지우고, 대화는 보관하지 않아요."), "{}", card.hint);
+            assert!(card.hint.contains("**정리** 1시간 쉬면 지우고, 대화는 보관하지 않아요."), "{}", card.hint);
             let en = make_card(&lead, &asked, false).unwrap();
             assert_eq!(en.question, "Make a sub bot?");
-            assert!(en.hint.contains("removed after 60 minutes at rest, its chat not kept."), "{}", en.hint);
+            assert!(en.hint.contains("removed after 1 hour at rest, its chat not kept."), "{}", en.hint);
             assert!(en.options[0].starts_with("Make it: ") && en.options[1].starts_with("Don't make it: "));
             set_sub_cleanup(&lead, Some(true), Some(30));
             // A job is one short line: it adds no line to the card.
@@ -5957,7 +5969,7 @@ mod tests {
             // ticks, however long it rests, leave it.
             assert!(!subs::retire(&kid, subs::Why::Idle, Some(read_before), None).unwrap());
             assert!(!subs::retire(&kid, subs::Why::Idle, None, None).unwrap());
-            for at in [t0 + subs::WARN_BEFORE_MS, t0 + 2 * subs::LIFETIME_MS] {
+            for at in [t0 + subs::WARN_BEFORE_MS, t0 + 40 * 24 * 60 * 60_000] {
                 subs::tick_at(at);
                 assert!(known_agent(&kid));
             }
@@ -5967,7 +5979,7 @@ mod tests {
             // Out of the lead, it stays a bot like any other.
             group_of_event(set_group_lead("g1", Some(plain.clone()), None));
             assert!(perms::sub_of(&perms::load(), &kid).is_none());
-            subs::tick_at(t0 + 3 * subs::LIFETIME_MS);
+            subs::tick_at(t0 + 40 * 24 * 60 * 60_000);
             assert!(known_agent(&kid));
             // Its maker removed: nothing happens to it.
             remove_agent(&lead).unwrap();
@@ -6033,7 +6045,7 @@ mod tests {
             make_sub(&kid, &lead);
             crate::groups::save(&[group("g1", &[&kid, &lead], Some(&kid))]).unwrap();
             assert!(info(&kid).sub.is_some());
-            subs::tick_at(now_ms_u64() + subs::LIFETIME_MS);
+            subs::tick_at(now_ms_u64() + 40 * 24 * 60 * 60_000);
             assert!(known_agent(&kid));
             assert!(perms::sub_of(&perms::load(), &kid).is_none());
             assert!(perms::leads(&perms::load(), &crate::groups::load().unwrap(), &kid));

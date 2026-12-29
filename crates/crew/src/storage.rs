@@ -524,6 +524,28 @@ mod tests {
         let _ = fs::remove_dir_all(&home);
     }
 
+    /// An older Crew wrote `reason: "24h"`. Naming and the 30-day prune still
+    /// read that archive. Nothing special-cases the string.
+    #[test]
+    fn an_old_sub_chat_marked_24h_is_still_read() {
+        let home = home("sub-24h");
+        let dir = home.join("archive").join("bot-old").join("1");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("meta.json"),
+            r#"{"sub":true,"agent":"bot-old","name":"옛 조사","reason":"24h","archived_ms":1}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            archived_mention_names(&home),
+            vec![ArchivedMention { id: "bot-old".into(), name: "옛 조사".into() }]
+        );
+        let day = 86_400_000u64;
+        assert_eq!(prune_sub_archives(&home, 1 + 30 * day), 1);
+        assert!(!dir.exists());
+        let _ = fs::remove_dir_all(&home);
+    }
+
     #[test]
     fn a_kept_chat_names_the_bot_that_is_gone() {
         let home = home("mention-names");

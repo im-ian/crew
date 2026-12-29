@@ -32,6 +32,7 @@ mod owed_tests;
 #[cfg(test)]
 mod skill_line_tests;
 mod subs;
+pub(crate) use subs::{idle_range_error, rest_words};
 
 const DEFAULT_COLS: u16 = 100;
 const DEFAULT_ROWS: u16 = 32;
