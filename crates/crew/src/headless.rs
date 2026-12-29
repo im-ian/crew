@@ -689,25 +689,34 @@ pub fn kill(session: &Arc<HeadlessSession>) {
 /// a line for goes back to the inbox; the caller cleared the chain first.
 /// A Claude process kept up between turns is asked to stop the turn and stays
 /// up, with what it runs in the background.
-pub fn interrupt(session: &Arc<HeadlessSession>) {
-    stop(session, true, true);
+///
+/// `back`: how the prompt goes back. True when one did.
+pub fn interrupt(session: &Arc<HeadlessSession>, back: GiveBack) -> bool {
+    stop(session, true, back)
 }
 
-/// `interrupt` for a message that cuts in. A prompt the CLI never answered
-/// goes back to the front ready, not waiting, and its rows stay sent: it goes
-/// again with the message that cut in. True when one went back.
-pub fn interrupt_to_steer(session: &Arc<HeadlessSession>) -> bool {
-    stop(session, true, false)
+/// How a prompt the CLI never wrote a line for goes back to the front of the
+/// inbox when its turn is taken from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GiveBack {
+    /// Parked: the CLI was silent, or the user stopped it. It waits for
+    /// someone, since going again by itself would walk into the same silence.
+    Parked,
+    /// A teammate's `--now` took its turn. It waits for that to be over, like
+    /// any line, and goes on by itself.
+    InTurn,
+    /// It goes again at once, with the message that cut in or on a new
+    /// session, so its rows stay sent.
+    AtOnce,
 }
 
 /// `interrupt`, and the CLI kept up between turns goes too. The session stays.
 pub fn halt(session: &Arc<HeadlessSession>) {
-    stop(session, false, true);
+    stop(session, false, GiveBack::Parked);
 }
 
-/// `waiting`: a prompt the CLI never answered goes back waiting for the user
-/// (`requeue_unanswered`). True when one went back.
-fn stop(session: &Arc<HeadlessSession>, keep_cli: bool, waiting: bool) -> bool {
+/// True when a prompt the CLI never answered went back (`requeue_unanswered`).
+fn stop(session: &Arc<HeadlessSession>, keep_cli: bool, back: GiveBack) -> bool {
     let Some(pulled) = pull_turn(session, None, false, None) else {
         if !keep_cli {
             live::close(session);
@@ -717,7 +726,7 @@ fn stop(session: &Arc<HeadlessSession>, keep_cli: bool, waiting: bool) -> bool {
     let unheard = pulled.unheard.is_some();
     // Before the kill. A wait that does not return would leave the lines gone.
     if let Some(flight) = pulled.unheard {
-        crate::daemon::requeue_unanswered_as(&session.id, flight, waiting);
+        crate::daemon::requeue_unanswered_as(&session.id, flight, back);
     }
     if let Some(mut child) = pulled.child {
         kill_all(&mut child);

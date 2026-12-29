@@ -18,7 +18,7 @@ use crate::config::{
     write_roster, AgentCli, AgentConfig, AvatarShape, Config, Effort, Routine,
 };
 use crate::cron;
-use crate::headless::{self, HeadlessSession};
+use crate::headless::{self, GiveBack, HeadlessSession};
 use crate::interrupt::UserSendAction;
 use crate::paths;
 use crate::protocol::{AgentInfo, AgentStatus, AskQuestion, ChatMessage, Event, Request, Role, SkillUse};
@@ -966,17 +966,19 @@ fn headless_of(id: &str) -> Option<Arc<HeadlessSession>> {
 /// On the daemon's way down it stays the turn in flight instead, which the
 /// next daemon sends on: a line put back here would wait for the user.
 pub(crate) fn requeue_unanswered(id: &str, flight: headless::InFlight) {
-    requeue_unanswered_as(id, flight, true);
+    requeue_unanswered_as(id, flight, GiveBack::Parked);
 }
 
-/// `requeue_unanswered`. Without `waiting`, its rows stay sent: the prompt is
+/// `requeue_unanswered`. At once, its rows stay sent: the prompt is
 /// going again now (a new session, a message that cut in), not waiting on the
 /// user, and showing it "waiting" with its send and cancel buttons said the
 /// line had not gone out.
-pub(crate) fn requeue_unanswered_as(id: &str, flight: headless::InFlight, waiting: bool) {
+pub(crate) fn requeue_unanswered_as(id: &str, flight: headless::InFlight, back: GiveBack) {
     if is_cut_off(id) {
         return;
     }
+    let waiting = back != GiveBack::AtOnce;
+    let parked = back != GiveBack::InTurn;
     note_turn_over(id);
     let stored = prompts().lock().ok().and_then(|mut map| map.remove(id));
     let head = flight.text;
@@ -997,8 +999,8 @@ pub(crate) fn requeue_unanswered_as(id: &str, flight: headless::InFlight, waitin
     // They wait again, so a restart has to find them, as from when that turn
     // began: a stop that ended it is after them.
     if waiting {
-        for item in &prompt {
-            remember_tell_since(id, item, epoch);
+        for item in prompt.iter().rev() {
+            remember_tell_since(id, item, epoch, true);
         }
     }
     // `set_queued` takes the chat lock. The inbox is already held here, which
@@ -1016,13 +1018,13 @@ pub(crate) fn requeue_unanswered_as(id: &str, flight: headless::InFlight, waitin
             }
         }
         for mut item in prompt.into_iter().rev() {
-            item.parked = true;
+            item.parked = parked;
             if let Some(mid) = &item.msg_id {
                 if let Some(existing) = q
                     .iter_mut()
                     .find(|d| d.msg_id.as_deref() == Some(mid.as_str()))
                 {
-                    existing.parked = true;
+                    existing.parked = parked;
                     continue;
                 }
             }
@@ -1158,13 +1160,12 @@ fn interrupt_turn(id: &str) -> anyhow::Result<()> {
 /// `by_user`: the user stopped the turn, which closes its question cards. A
 /// teammate's stop, or a message of the user's that cuts in, leaves them open.
 fn halt_turn(id: &str, by_user: bool) -> anyhow::Result<()> {
-    halt_turn_as(id, by_user, false).map(|_| ())
+    halt_turn_as(id, by_user, GiveBack::Parked).map(|_| ())
 }
 
-/// `halt_turn`. With `steer`, a prompt the CLI never answered goes back
-/// parked with its rows still sent, for the message that cuts in to take
-/// along (`headless::interrupt_to_steer`). True when one went back.
-fn halt_turn_as(id: &str, by_user: bool, steer: bool) -> anyhow::Result<bool> {
+/// `halt_turn`. `back`: how a prompt the CLI never answered goes back, at once
+/// for a message of the user's that cuts in to take along. True when one did.
+fn halt_turn_as(id: &str, by_user: bool, back: GiveBack) -> anyhow::Result<bool> {
     // The owner stopped a teammate's job: they hear it is over, and its
     // prompt does not come back parked at the front of the line. It was
     // theirs, not the owner's, to send again.
@@ -1177,7 +1178,7 @@ fn halt_turn_as(id: &str, by_user: bool, steer: bool) -> anyhow::Result<bool> {
     // the one that runs when they eventually go out.
     clear_serial_after(id);
     take_wake(id);
-    if crate::owed_work::halted(id, by_user && !steer) {
+    if crate::owed_work::halted(id, by_user && back != GiveBack::AtOnce) {
         report_work_later(id);
     }
     // Epoch is already moved. Failing to record the stop, or to take a lock,
@@ -1194,11 +1195,7 @@ fn halt_turn_as(id: &str, by_user: bool, steer: bool) -> anyhow::Result<bool> {
         anyhow::bail!("unknown agent {id}");
     };
     let gave_back = match live {
-        LiveAgent::Headless(session) if steer => headless::interrupt_to_steer(&session),
-        LiveAgent::Headless(session) => {
-            headless::interrupt(&session);
-            false
-        }
+        LiveAgent::Headless(session) => headless::interrupt(&session, back),
         LiveAgent::Pty(_) => false,
     };
     finish_halted_turn(id, by_user);
@@ -1346,7 +1343,7 @@ pub(crate) fn retry_unheard(id: &str, flight: headless::InFlight) {
 /// The chat says nothing: the user sees the same turn go on. crew.log says why.
 fn send_again_on_new_session(id: &str, flight: headless::InFlight, why: &str) {
     eprintln!("[crew] {id}: the CLI {why}, sending again in a new session");
-    requeue_unanswered_as(id, flight, false);
+    requeue_unanswered_as(id, flight, GiveBack::AtOnce);
     unpark_prefix(id);
     finish_halted_turn(id, false);
 }
@@ -1453,7 +1450,7 @@ pub(crate) fn resume_after_login(program: &str) {
 pub(crate) fn retry_failed_turn(id: &str, flight: headless::InFlight, error: &str) {
     // The chat says nothing: the user sees the same turn go on.
     eprintln!("[crew] {id}: the CLI hit an error that may pass, sending once more: {}", error_line(error));
-    requeue_unanswered_as(id, flight, false);
+    requeue_unanswered_as(id, flight, GiveBack::AtOnce);
     unpark_prefix(id);
     finish_halted_turn(id, false);
 }
@@ -6871,10 +6868,12 @@ fn note_parked(id: &str, parked: Vec<String>) {
 /// A bot-to-bot tell sitting in the inbox. The epoch is the target's at the
 /// moment it was queued, and it is not rewritten when a turn is cut off.
 fn remember_tell(id: &str, item: &PendingDelivery) {
-    remember_tell_since(id, item, serial_epoch(id));
+    remember_tell_since(id, item, serial_epoch(id), false);
 }
 
-fn remember_tell_since(id: &str, item: &PendingDelivery, epoch: u64) {
+/// `front`: it went back ahead of what waits. The file keeps the tells in the
+/// order they wait in, which is the order a restart puts them back in.
+fn remember_tell_since(id: &str, item: &PendingDelivery, epoch: u64, front: bool) {
     if item.origin.from.is_empty() {
         return;
     }
@@ -6898,7 +6897,7 @@ fn remember_tell_since(id: &str, item: &PendingDelivery, epoch: u64) {
         if saved.tells.iter().any(|tell| tell.msg_id == msg_id) {
             return;
         }
-        saved.tells.push(SavedTell {
+        let tell = SavedTell {
             msg_id,
             from: item.origin.from.clone(),
             text: item.text.clone(),
@@ -6908,7 +6907,9 @@ fn remember_tell_since(id: &str, item: &PendingDelivery, epoch: u64) {
             routine: item.origin.routine.clone(),
             skip_judgment: item.origin.skip_judgment,
             watch_wake: item.origin.watch_wake,
-        });
+        };
+        let at = if front { 0 } else { saved.tells.len() };
+        saved.tells.insert(at, tell);
     });
 }
 
@@ -7253,6 +7254,8 @@ fn restore_waiting(cfg: &Config) {
                 live.insert(msg_id.clone());
             }
         }
+        // In the order they waited in: one that went back was put ahead.
+        tells.sort_by_key(|tell| saved.tells.iter().position(|meta| Some(&meta.msg_id) == tell.msg_id.as_ref()));
         // Behind the user's lines, and in the one line everything waits in: a
         // tell sent from now on goes after these, and what one teammate sent
         // goes together (`next_run`), as if there had been no restart.
@@ -9801,7 +9804,7 @@ fn apply_user_interrupt(
         UserSendAction::Stop => interrupt_turn(id)?,
         UserSendAction::Redirect => {
             let left_open = let_go_asks(id);
-            gave_back = halt_turn_as(id, false, true)?;
+            gave_back = halt_turn_as(id, false, GiveBack::AtOnce)?;
             note_cards_left_open(id, &left_open);
         }
         UserSendAction::Start => {}
@@ -10226,7 +10229,7 @@ fn tell_now(from: &str, to: &str, text: &str) -> anyhow::Result<Option<String>> 
     // A turn waiting on approval is answered by the next message anyway.
     if matches!(live_status(to), Ok(AgentStatus::Working)) {
         if is_headless(to) {
-            halt_turn(to, from == "user")?;
+            halt_turn_as(to, from == "user", GiveBack::InTurn)?;
         } else {
             note = Some(format!(
                 "{to} runs in a terminal, which cannot be stopped mid-turn, so your tell waits until it is free."
@@ -22469,7 +22472,7 @@ exec sleep 1"#,
                 panic!("claude runs headless");
             };
             set_origin(&bot, TurnOrigin::user());
-            headless::interrupt(&session);
+            headless::interrupt(&session, GiveBack::Parked);
             let cut = crate::transcript::push_system(&bot, "crew", "x", None);
             let reply = ChatMessage {
                 role: Role::Assistant,
@@ -27090,6 +27093,163 @@ printf '%s\n' '{{"type":"result","subtype":"success","result":"시작할게요"}
                 wait_idle(&worker);
                 part(&[&first, &worker, &last, &other]);
             }
+        });
+    }
+
+    /// A worker that says nothing to a prompt while the test holds it: one with
+    /// `word` in it is held until `let_speak(word)`.
+    fn holding_bot(id: &String, words: &[&str]) -> std::path::PathBuf {
+        let home = paths::home_dir().join("hold").join(id);
+        fs::create_dir_all(&home).unwrap();
+        let held: String = words
+            .iter()
+            .map(|word| {
+                let gate = home.join(word);
+                format!("case \"$last\" in *'{word}'*) i=0; while [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done ;; esac\n", gate.display())
+            })
+            .collect();
+        fake_bot_running(id, &format!(
+            r#"printf '%s\n=== end of prompt\n' "$last" >> '{home}'/"$CREW_AGENT_ID"
+{held}printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s1"}}' '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"확인했어요"}}]}}}}' '{{"type":"result","subtype":"success","result":"확인했어요"}}'"#,
+            home = home.display()
+        ));
+        wait_idle(id);
+        home
+    }
+
+    fn let_speak(home: &std::path::Path, word: &str) {
+        fs::write(home.join(word), "").unwrap();
+    }
+
+    /// Which of `texts` each prompt the worker got held, in order.
+    fn order_of<'a>(home: &std::path::Path, id: &str, texts: &[&'a str]) -> Vec<Vec<&'a str>> {
+        prompts_got(home, id)
+            .iter()
+            .map(|prompt| {
+                let mut held: Vec<&str> = texts.iter().copied().filter(|t| prompt.contains(t)).collect();
+                held.sort_by_key(|t| prompt.find(t));
+                held
+            })
+            .collect()
+    }
+
+    /// The texts of the rows the chat shows as waiting.
+    fn waiting_rows(id: &str) -> Vec<String> {
+        let mut rows: Vec<String> = crate::transcript::queued_rows(id).into_iter().map(|(m, _)| m.text).collect();
+        rows.sort();
+        rows
+    }
+
+    /// A teammate's `--now` cuts a turn off before the bot said a word to it.
+    /// The CLI was not silent, it had no time: what it was given goes on once
+    /// the `--now` turn is over, and does not hold up the lines behind it.
+    #[test]
+    fn a_prompt_a_tell_now_cut_off_goes_on_after_it() {
+        paths::testing::with_home("now-cut-goes-on", || {
+            paths::write_notifications_enabled(false);
+            for by_user in [false, true] {
+                let [first, worker, last, other] = ["first", "worker", "last", "other"].map(test_id);
+                for id in [&first, &last, &other] {
+                    claude_bot(id);
+                }
+                let home = holding_bot(&worker, &["하나", "지금"]);
+                if by_user {
+                    send_agent(&worker, "하나 해 줘").unwrap();
+                } else {
+                    tell_agent(&first, &worker, "하나 해 줘").unwrap();
+                }
+                eventually(Duration::from_secs(5), "the turn never started", || heard(&home, &worker, "하나 해 줘") == 1);
+                tell_agent(&last, &worker, "둘 해 줘").unwrap();
+                send_agent(&worker, "셋 해 줘").unwrap();
+                let_speak(&home, "하나");
+                tell_with(&other, &worker, "지금 해 줘", true).unwrap();
+                eventually(Duration::from_secs(5), "--now never came", || heard(&home, &worker, "지금 해 줘") == 1);
+                assert_eq!(waiting_rows(&worker), ["둘 해 줘", "셋 해 줘", "하나 해 줘"], "by user {by_user}");
+                assert!(load_waits(&worker).parked.is_empty(), "a restart now would leave it for the user");
+
+                let_speak(&home, "지금");
+                eventually(Duration::from_secs(8), "what waited never went", || heard(&home, &worker, "셋 해 줘") == 1);
+                wait_idle(&worker);
+                let texts = ["하나 해 줘", "지금 해 줘", "둘 해 줘", "셋 해 줘"];
+                let want = [[texts[0]], [texts[1]], [texts[0]], [texts[2]], [texts[3]]];
+                assert_eq!(order_of(&home, &worker, &texts), want, "by user {by_user}");
+                assert!(waiting_rows(&worker).is_empty() && load_waits(&worker).tells.is_empty());
+                part(&[&first, &worker, &last, &other]);
+            }
+        });
+    }
+
+    /// A second `--now` cuts the first one off, unheard too. From another bot
+    /// it goes ahead of it; from the same bot they go together. What the first
+    /// one cut off comes after both.
+    #[test]
+    fn a_tell_now_after_a_tell_now_loses_nothing() {
+        paths::testing::with_home("now-twice", || {
+            paths::write_notifications_enabled(false);
+            for same in [false, true] {
+                let [first, worker, last, other] = ["first", "worker", "last", "other"].map(test_id);
+                for id in [&first, &last, &other] {
+                    claude_bot(id);
+                }
+                let home = holding_bot(&worker, &["하나", "지금"]);
+                tell_agent(&first, &worker, "하나 해 줘").unwrap();
+                eventually(Duration::from_secs(5), "the turn never started", || heard(&home, &worker, "하나 해 줘") == 1);
+                tell_with(&other, &worker, "지금 해 줘", true).unwrap();
+                eventually(Duration::from_secs(5), "--now never came", || heard(&home, &worker, "지금 해 줘") == 1);
+                let_speak(&home, "하나");
+                let_speak(&home, "지금");
+                tell_with(if same { &other } else { &last }, &worker, "당장 해 줘", true).unwrap();
+                eventually(Duration::from_secs(8), "what waited never went", || heard(&home, &worker, "하나 해 줘") == 2);
+                wait_idle(&worker);
+                let texts = ["하나 해 줘", "지금 해 줘", "당장 해 줘"];
+                let cut = [vec![texts[0]], vec![texts[1]]];
+                let after = if same {
+                    vec![vec![texts[1], texts[2]], vec![texts[0]]]
+                } else {
+                    vec![vec![texts[2]], vec![texts[1]], vec![texts[0]]]
+                };
+                assert_eq!(order_of(&home, &worker, &texts), [cut.to_vec(), after].concat(), "same bot {same}");
+                assert!(waiting_rows(&worker).is_empty());
+                part(&[&first, &worker, &last, &other]);
+            }
+        });
+    }
+
+    /// The CLI never answers. The `--now` turn ends unheard and waits for
+    /// someone, as before, with what it cut off behind it: nothing is sent
+    /// over and over. A restart keeps both, in that order.
+    #[test]
+    fn a_silent_cli_is_not_sent_the_same_prompt_over_and_over() {
+        paths::testing::with_home("now-silent", || {
+            paths::write_notifications_enabled(false);
+            let [first, worker, other] = ["first", "worker", "other"].map(test_id);
+            for id in [&first, &other] {
+                claude_bot(id);
+            }
+            let home = holding_bot(&worker, &["하나", "지금"]);
+            tell_agent(&first, &worker, "하나 해 줘").unwrap();
+            eventually(Duration::from_secs(5), "the turn never started", || heard(&home, &worker, "하나 해 줘") == 1);
+            tell_with(&other, &worker, "지금 해 줘", true).unwrap();
+            eventually(Duration::from_secs(5), "--now never came", || heard(&home, &worker, "지금 해 줘") == 1);
+            // Its session was there, so it is tried once more on a new one.
+            headless::ring_first_output_watch(&headless_of(&worker).unwrap());
+            eventually(Duration::from_secs(5), "no second try", || heard(&home, &worker, "지금 해 줘") == 2);
+            headless::ring_first_output_watch(&headless_of(&worker).unwrap());
+            wait_idle(&worker);
+            pump_inbox(&worker);
+            std::thread::sleep(Duration::from_millis(800));
+            assert!(!agent_busy(&worker).unwrap(), "sent again by itself");
+            let texts = ["하나 해 줘", "지금 해 줘"];
+            assert_eq!(order_of(&home, &worker, &texts), [[texts[0]], [texts[1]], [texts[1]]]);
+            assert_eq!(waiting_rows(&worker), ["지금 해 줘", "하나 해 줘"]);
+            let waiting = inbox_texts(&worker);
+            assert!(waiting[0].0.contains("지금") && waiting[0].1, "the silent one is parked: {waiting:?}");
+            assert!(waiting[1].0.contains("하나") && !waiting[1].1, "{waiting:?}");
+
+            restart(&[&first, &worker, &other]);
+            assert_eq!(waiting_rows(&worker), ["지금 해 줘", "하나 해 줘"]);
+            assert_eq!(turns_of(&worker, &texts), [[texts[1]], [texts[0]]]);
+            part(&[&first, &worker, &other]);
         });
     }
 
