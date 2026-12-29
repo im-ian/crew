@@ -300,7 +300,7 @@ describe("regions on a picture", () => {
   });
 
   it("keeps the picture still for the first box, and moves the note when the box moves", async () => {
-    const seen: ResizeObserver[] = [];
+    const seen: { cb: ResizeObserverCallback }[] = [];
     class Watch {
       cb: ResizeObserverCallback;
       constructor(cb: ResizeObserverCallback) {
@@ -344,7 +344,7 @@ describe("regions on a picture", () => {
         ({ ...rect(80, 60), x: left, y: top, left, top, right: left + 80, bottom: top + 60 }) as DOMRect;
     };
     const follow = () => {
-      for (const watch of [...seen]) watch.cb([], watch);
+      for (const watch of [...seen]) watch.cb([], watch as unknown as ResizeObserver);
     };
     boxAt(120, 90);
     act(follow);
