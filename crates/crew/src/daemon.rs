@@ -25,6 +25,7 @@ use crate::protocol::{AgentInfo, AgentStatus, AskQuestion, ChatMessage, Event, R
 use crate::pty_agent::{self, PtySession};
 use crate::targeting::{self, TurnOrigin};
 
+mod done;
 mod manage;
 mod secret_gate;
 #[cfg(test)]
@@ -34,6 +35,8 @@ mod skill_line_tests;
 mod subs;
 pub(crate) use subs::{idle_range_error, rest_words};
 
+/// How often the done card's answer looks for the bot's turn to be over.
+const DONE_POLL: Duration = Duration::from_millis(500);
 const DEFAULT_COLS: u16 = 100;
 const DEFAULT_ROWS: u16 = 32;
 const MAX_INBOX: usize = 32;
@@ -3453,6 +3456,8 @@ fn answer_choice_by(
         };
         let unheard = match take_ask(&updated.id) {
             Some(tx) => tx.send(ev).err(),
+            // Closed with no words, Crew's done card does nothing at all.
+            None if done::is_done_card(&updated) && note.is_empty() => None,
             None => Some(ev),
         };
         if let Some(ev) = unheard {
@@ -3552,6 +3557,8 @@ fn send_on(agent: &str, message_id: &str, mut card: crate::protocol::ChoiceCard)
         forward_to_asker(agent, message_id, card, &of);
         return;
     }
+    // When the user picked: the hold, if any, started then.
+    let picked_at = card.held_until.zip(card.hold_ms).map_or_else(now_ms_u64, |(until, hold)| until.saturating_sub(hold));
     card.held_until = None;
     card.hold_ms = None;
     card.answer_row = None;
@@ -3567,6 +3574,11 @@ fn send_on(agent: &str, message_id: &str, mut card: crate::protocol::ChoiceCard)
     // A card asking to make or remove a bot is run only by what waits on it.
     // With nothing waiting it was asked before a restart: its yes is no
     // go-ahead, and the bot must not read it as one.
+    // What the user picks on it is Crew's to do, also after a restart.
+    if done::is_done_card(&card) && done::act(agent, &card, picked_at) {
+        crate::transcript::set_choice(agent, message_id, card);
+        return;
+    }
     if manage::is_manage_card(&card) {
         crate::transcript::set_choice(agent, message_id, card.clone());
         manage::answer_unheard(agent, &card);
@@ -8174,6 +8186,8 @@ fn authorize(caller: &crate::caller::Caller, req: Request) -> Result<Request, St
         Request::ShowFile { path, .. } => Request::ShowFile { agent: me, path },
         // A bot starts only its own CLI again.
         Request::Reconnect { .. } => Request::Reconnect { agent: me },
+        // And asks only about itself.
+        Request::AgentDone { .. } => Request::AgentDone { bot: me },
         Request::AddRoutine { name, schedule, prompt, skip_if_running, .. } => Request::AddRoutine { agent: me, name, schedule, prompt, skip_if_running },
         Request::RemoveRoutine { key, .. } => Request::RemoveRoutine { agent: me, key },
         Request::SetRoutineEnabled { key, enabled, notify, .. } => Request::SetRoutineEnabled { agent: me, key, enabled, notify },
@@ -9197,6 +9211,12 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
                 }],
             }
         }
+        Request::AgentDone { bot } => match done::ask(&bot) {
+            Ok(text) => vec![Event::Answered { text }],
+            Err(err) => vec![Event::Error {
+                message: err.to_string(),
+            }],
+        },
         Request::BotArchive { action, id, stop, slot } => {
             let done = match action.as_str() {
                 "archive" => archive_bot(&id, stop, slot),
@@ -15418,6 +15438,170 @@ esac; done ;; esac"#
             assert!(err.contains("서브 봇"), "{err}");
             remove_agent(&bot).unwrap();
         });
+    }
+
+    fn done_row(bot: &str) -> crate::protocol::ChatMessage {
+        crate::transcript::messages(bot)
+            .into_iter()
+            .rfind(|m| m.choice.as_deref().is_some_and(done::is_done_card))
+            .expect("no done card")
+    }
+
+    fn pick_done(bot: &str, option: &str) {
+        answer_choice(bot, &done_row(bot).id, vec![vec![option.into()]], vec![], vec![], false, vec![], vec![]).unwrap();
+    }
+
+    const DONE_REPLY: &str = r#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#;
+
+    #[test]
+    fn the_done_card_does_only_what_the_user_picks() {
+        paths::testing::with_home("bot-done", || {
+            let (a, b, c, d) = (test_id("na"), test_id("nb"), test_id("nc"), test_id("nd"));
+            for bot in [&a, &b, &c, &d] {
+                fake_bot(bot, DONE_REPLY);
+            }
+
+            done::ask(&a).unwrap();
+            let card = *done_row(&a).choice.unwrap();
+            assert!(card.crew_only);
+            let options = &card.questions[0].options;
+            assert_eq!(options.len(), 3);
+            assert!(options[0].recommended && !options[1].recommended && !options[2].recommended);
+            assert!(options.iter().all(|o| o.description.is_some()), "{options:?}");
+            assert!(done::ask(&a).is_err(), "asked twice at once");
+            // Cards of a restart's sweep are closed; this one stays answerable.
+            manage::close_leftover_cards(std::slice::from_ref(&a));
+            assert_eq!(done_row(&a).choice.unwrap().state, crate::protocol::ChoiceState::Pending);
+            assert!(known_agent(&a), "asking did something");
+
+            // Closed with no words: nothing, and no turn for the bot.
+            let before = crate::transcript::messages(&a).len();
+            answer_choice(&a, &done_row(&a).id, vec![], vec![], vec![], true, vec![], vec![]).unwrap();
+            assert!(known_agent(&a));
+            assert!(!agent_busy(&a).unwrap());
+            assert_eq!(crate::transcript::messages(&a).len(), before);
+
+            done::ask(&a).unwrap();
+            pick_done(&a, "A");
+            eventually(Duration::from_secs(10), "never archived", || !known_agent(&a));
+            eventually(Duration::from_secs(10), "no archive record", || {
+                crate::group_archive::holding(&a).is_some_and(|g| g.is_bot(&a))
+            });
+
+            done::ask(&b).unwrap();
+            pick_done(&b, "B");
+            assert!(crate::perms::load().get(&b).is_some_and(|e| e.kept));
+            assert!(known_agent(&b));
+            assert!(done::ask(&b).is_err(), "asked again after keep");
+
+            done::ask(&c).unwrap();
+            pick_done(&c, "C");
+            eventually(Duration::from_secs(10), "never removed", || !known_agent(&c));
+            assert!(crate::group_archive::holding(&c).is_none());
+
+            // Words instead of a pick go to the bot, and nothing is done.
+            done::ask(&d).unwrap();
+            answer_choice(&d, &done_row(&d).id, vec![], vec![], vec!["아직 안 끝났어".into()], false, vec![], vec![]).unwrap();
+            wait_idle(&d);
+            assert!(known_agent(&d));
+            assert!(crate::transcript::messages(&d).iter().any(|m| m.text.contains("아직 안 끝났어") && m.role == crate::protocol::Role::User));
+
+            remove_agent(&b).unwrap();
+            remove_agent(&d).unwrap();
+        });
+    }
+
+    #[test]
+    fn the_done_card_waits_for_the_turn_to_end() {
+        paths::testing::with_home("bot-done-busy", || {
+            let bot = test_id("nbusy");
+            let gate = paths::home_dir().join("done-gate");
+            fake_one_shot_bot(&bot, &format!("while [ ! -e '{}' ]; do sleep 0.05; done", gate.display()));
+            send_agent(&bot, "마무리해").unwrap();
+            eventually(Duration::from_secs(5), "the turn never started", || headless_child_started(&bot));
+            done::ask(&bot).unwrap();
+            pick_done(&bot, "A");
+            std::thread::sleep(DONE_POLL * 4);
+            assert!(known_agent(&bot), "archived in the middle of its turn");
+            fs::write(&gate, "").unwrap();
+            eventually(Duration::from_secs(20), "never archived", || !known_agent(&bot));
+        });
+    }
+
+    #[test]
+    fn a_message_after_the_pick_calls_the_done_card_off() {
+        paths::testing::with_home("bot-done-called-off", || {
+            let gate = paths::home_dir().join("done-gate");
+            let body = format!("while [ ! -e '{}' ]; do sleep 0.05; done", gate.display());
+            let peer = test_id("opeer");
+            fake_bot(&peer, DONE_REPLY);
+            // From the user and from a teammate, to be deleted and archived.
+            let (by_user, by_peer, quiet) = (test_id("ouser"), test_id("omate"), test_id("oquiet"));
+            for bot in [&by_user, &by_peer, &quiet] {
+                fake_one_shot_bot(bot, &body);
+                send_agent(bot, "마무리해").unwrap();
+                eventually(Duration::from_secs(5), "the turn never started", || headless_child_started(bot));
+                done::ask(bot).unwrap();
+            }
+            pick_done(&by_user, "C");
+            pick_done(&by_peer, "A");
+            pick_done(&quiet, "C");
+            std::thread::sleep(Duration::from_millis(5));
+            send_agent(&by_user, "하나 더 해 줘").unwrap();
+            tell_with(&peer, &by_peer, "이것도 봐 줘", false).unwrap();
+            let called_off = |bot: &str, delete: bool| {
+                let line = crate::perms::say::done_called_off(delete, paths::locale() == "ko");
+                crate::transcript::messages(bot).iter().any(|m| m.text == line)
+            };
+            eventually(Duration::from_secs(10), "the delete was not called off", || called_off(&by_user, true));
+            eventually(Duration::from_secs(10), "the archive was not called off", || called_off(&by_peer, false));
+            fs::write(&gate, "").unwrap();
+            eventually(Duration::from_secs(20), "the quiet bot was never removed", || !known_agent(&quiet));
+            for bot in [&by_user, &by_peer] {
+                wait_idle(bot);
+                assert!(known_agent(bot));
+                assert!(crate::transcript::messages(bot).iter().any(|m| m.text == "마무리해"));
+            }
+            for bot in [&by_user, &by_peer, &peer] {
+                remove_agent(bot).unwrap();
+            }
+        });
+    }
+
+    #[test]
+    fn only_a_bot_for_one_job_is_asked_about_itself() {
+        use crate::perms::{not_asked_when_done, Book, NotAsked};
+        let plain = AgentConfig::new("w".into(), "w".into(), vec!["sh".into()], None);
+        let none = Book::new();
+        assert_eq!(not_asked_when_done(&none, &[], &plain, false), None);
+        assert_eq!(not_asked_when_done(&none, &[], &plain, true), Some(NotAsked::Rep));
+        let mut lead = group_of_bots("g1", "Destia", &["w"]);
+        lead.lead = Some("w".into());
+        assert_eq!(not_asked_when_done(&none, &[lead.clone()], &plain, false), Some(NotAsked::Lead));
+        lead.lead = Some("x".into());
+        assert_eq!(not_asked_when_done(&none, &[lead], &plain, false), None);
+
+        let mut book = Book::new();
+        book.entry("w".into()).or_default().kept = true;
+        assert_eq!(not_asked_when_done(&book, &[], &plain, false), Some(NotAsked::Kept));
+        book.entry("w".into()).or_default().member =
+            Some(serde_json::from_value(serde_json::json!({ "offered_by": "boss" })).unwrap());
+        assert_eq!(not_asked_when_done(&book, &[], &plain, false), Some(NotAsked::Member));
+        book.entry("w".into()).or_default().sub = Some(serde_json::from_value(serde_json::json!({ "made_by": "boss" })).unwrap());
+        assert_eq!(not_asked_when_done(&book, &[], &plain, false), Some(NotAsked::Sub));
+
+        let mut routined = plain.clone();
+        routined.routines = vec![serde_json::from_value(
+            serde_json::json!({ "id": "r", "name": "r", "schedule": "0 9 * * *", "prompt": "go", "enabled": true }),
+        )
+        .unwrap()];
+        assert_eq!(not_asked_when_done(&none, &[], &routined, false), Some(NotAsked::Routine));
+        routined.routines[0].enabled = false;
+        assert_eq!(not_asked_when_done(&none, &[], &routined, false), None);
+
+        // A bot asks about itself, whatever the request names.
+        let asked = authorize(&crate::caller::Caller::Bot("w".into()), Request::AgentDone { bot: "other".into() });
+        assert!(matches!(asked, Ok(Request::AgentDone { bot }) if bot == "w"));
     }
 
     /// Bots at work are stopped only when the user said yes, and a restore

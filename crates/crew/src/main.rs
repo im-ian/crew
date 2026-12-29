@@ -546,6 +546,9 @@ enum TeamMemoryCmd {
 
 #[derive(Subcommand)]
 enum AgentCmd {
+    /// For a bot made for one piece of work, once that work's PR is merged and
+    /// nothing is left: Crew asks the user what becomes of it
+    Done,
     List {
         /// One JSON array: id, name, status, model, effort, cwd, cmd, sub, group.
         #[arg(long)]
@@ -1477,6 +1480,20 @@ fn run() -> anyhow::Result<()> {
                 cfg.save()?;
                 write_roster(&cfg.agents)?;
                 Ok(())
+            }
+        }
+        Some(Cmd::Agent(AgentCmd::Done)) => {
+            let Some(bot) = session_agent_id() else {
+                anyhow::bail!("only a bot runs this, from its own shell");
+            };
+            bot_needs_crew(!paths::is_socket_live(), "ask what becomes of them")?;
+            match client::rpc(Request::AgentDone { bot })? {
+                Event::Answered { text } => {
+                    println!("{text}");
+                    Ok(())
+                }
+                Event::Error { message } => anyhow::bail!("{message}"),
+                ev => anyhow::bail!("unexpected reply: {ev:?}"),
             }
         }
         Some(Cmd::Agent(AgentCmd::Clone { id, name })) => {

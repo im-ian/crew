@@ -115,6 +115,7 @@ fn answer_timeout(req: &Request) -> Option<Duration> {
         | Request::Mobile { .. }
         | Request::GroupArchive { .. }
         | Request::BotArchive { .. }
+        | Request::AgentDone { .. }
         | Request::GroupAdd { .. }
         | Request::GroupMember { .. }
         | Request::GroupSetLead { .. }
@@ -355,6 +356,7 @@ fn answers(req: &Request, ev: &Event) -> bool {
         Request::TeamMemory { .. } => matches!(ev, Event::TeamMemory { .. }),
         Request::Mobile { .. } => matches!(ev, Event::Mobile { .. }),
         Request::GroupArchive { .. } | Request::BotArchive { .. } => matches!(ev, Event::GroupArchive { .. }),
+        Request::AgentDone { .. } => matches!(ev, Event::Answered { .. }),
         Request::GroupAdd { .. } => matches!(ev, Event::Group { .. }),
         Request::GroupMember { .. } => matches!(ev, Event::Group { .. } | Event::Ok),
         Request::GroupSetLead { .. } => matches!(ev, Event::Group { .. }),

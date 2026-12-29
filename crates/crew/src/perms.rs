@@ -159,6 +159,9 @@ pub struct Entry {
     /// Set by the user. None: the defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cleanup: Option<Cleanup>,
+    /// The user chose to keep it on its done card: it is not asked again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept: bool,
     /// Rights an older Crew saved: read once for the clean-up, never written.
     #[serde(default, rename = "perms", skip_serializing)]
     pub old: Option<serde_json::Value>,
@@ -168,7 +171,7 @@ pub struct Entry {
 
 impl Entry {
     fn is_empty(&self) -> bool {
-        self.sub.is_none() && self.member.is_none() && self.cleanup.is_none() && self.rest.is_empty()
+        self.sub.is_none() && self.member.is_none() && self.cleanup.is_none() && !self.kept && self.rest.is_empty()
     }
 
     /// The clean-up an older Crew saved with its rights, when none is saved
@@ -313,6 +316,44 @@ pub fn leads(book: &Book, groups: &[SidebarGroup], id: &str) -> bool {
 
 pub fn sub_of<'a>(book: &'a Book, id: &str) -> Option<&'a Sub> {
     book.get(id).and_then(|e| e.sub.as_ref())
+}
+
+/// Why a bot is not asked what becomes of it when work of its is merged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotAsked {
+    Sub,
+    Lead,
+    Member,
+    Rep,
+    Routine,
+    Kept,
+}
+
+/// None for a bot that may have been made for one piece of work: the rest
+/// has its own rules for going, or goes on to other work. `rep`: it stands
+/// for this PC on a router.
+pub fn not_asked_when_done(
+    book: &Book,
+    groups: &[SidebarGroup],
+    bot: &crate::config::AgentConfig,
+    rep: bool,
+) -> Option<NotAsked> {
+    let entry = book.get(&bot.id);
+    if sub_of(book, &bot.id).is_some() {
+        Some(NotAsked::Sub)
+    } else if rep {
+        Some(NotAsked::Rep)
+    } else if is_lead(groups, &bot.id) {
+        Some(NotAsked::Lead)
+    } else if entry.is_some_and(|e| e.member.is_some()) {
+        Some(NotAsked::Member)
+    } else if bot.routines.iter().any(|r| r.enabled) {
+        Some(NotAsked::Routine)
+    } else if entry.is_some_and(|e| e.kept) {
+        Some(NotAsked::Kept)
+    } else {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -536,6 +577,68 @@ pub mod say {
             "봇은 봇을 보관하거나 꺼내거나 지울 수 없어요. 사용자가 Crew 창에서 해야 해요.".into()
         } else {
             "A bot may not archive, bring back or delete archived bots. The user does that in the Crew window.".into()
+        }
+    }
+
+    /// `crew agent done` from a bot that is not asked.
+    pub fn done_not_yours(why: super::NotAsked, ko: bool) -> String {
+        use super::NotAsked::*;
+        let (because_ko, because_en) = match why {
+            Sub => ("서브 봇은 만든 봇이 정리해요.", "A sub bot is cleared away by the bot that made it."),
+            Lead => ("그룹 대표 봇은 여러 일을 계속 맡아요.", "A group's lead goes on to other work."),
+            Member => ("팀원으로 만든 봇은 여러 일을 계속 맡아요.", "A team member goes on to other work."),
+            Rep => ("라우터 대표 봇은 이 PC를 대표해서 남아요.", "A bot that represents this PC on a router stays."),
+            Routine => ("켜진 루틴이 있는 봇은 남아요.", "A bot with a routine that is on stays."),
+            Kept => ("사용자가 '계속 두기'를 골랐어요.", "The user chose to keep you."),
+        };
+        if ko {
+            format!("{because_ko} 이 명령은 쓰지 말고 하던 일을 이어 가세요.")
+        } else {
+            format!("{because_en} Do not run this command; go on with your work.")
+        }
+    }
+
+    pub fn done_asked(ko: bool) -> String {
+        if ko {
+            "이미 사용자에게 묻고 있어요. 다시 부르지 말고 턴을 마치세요.".into()
+        } else {
+            "The user is being asked already. Do not run it again; end your turn.".into()
+        }
+    }
+
+    pub fn done_opened(ko: bool) -> String {
+        if ko {
+            "Crew가 사용자에게 카드를 띄웠어요. 고른 것은 Crew가 이 턴이 끝난 뒤에 해요. 답을 기다리지 말고 턴을 마치세요.".into()
+        } else {
+            "Crew put a card to the user and does what they pick after your turn is over. Do not wait for it; end your turn.".into()
+        }
+    }
+
+    pub fn done_kept(ko: bool) -> String {
+        if ko {
+            "사용자가 '계속 두기'를 골랐어요. crew agent done은 다시 부르지 마세요.".into()
+        } else {
+            "The user chose to keep you. Do not run crew agent done again.".into()
+        }
+    }
+
+    /// The user's line in the chat when a message came in after their pick.
+    pub fn done_called_off(delete: bool, ko: bool) -> String {
+        match (delete, ko) {
+            (false, true) => "새 메시지가 와서 봇을 보관하지 않았어요.".into(),
+            (false, false) => "A new message came in, so the bot was not archived.".into(),
+            (true, true) => "새 메시지가 와서 봇을 지우지 않았어요.".into(),
+            (true, false) => "A new message came in, so the bot was not deleted.".into(),
+        }
+    }
+
+    /// The user's line in the chat when what they picked could not be done.
+    pub fn done_failed(delete: bool, ko: bool) -> String {
+        match (delete, ko) {
+            (false, true) => "이 봇을 보관하지 못했어요. 봇 정보 창에서 다시 해 주세요.".into(),
+            (false, false) => "This bot could not be archived. Try again from its info sheet.".into(),
+            (true, true) => "이 봇을 지우지 못했어요. 봇 정보 창에서 다시 해 주세요.".into(),
+            (true, false) => "This bot could not be deleted. Try again from its info sheet.".into(),
         }
     }
 

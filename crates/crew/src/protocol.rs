@@ -385,6 +385,12 @@ pub enum Request {
         #[serde(default)]
         slot: Option<usize>,
     },
+    /// `crew agent done`: a bot whose one piece of work is merged asks what
+    /// becomes of it. The daemon fills in `bot` from the caller.
+    AgentDone {
+        #[serde(default)]
+        bot: String,
+    },
     /// `crew group add`: a new group holding `bots`, each taken out of the
     /// group it was in. Answered with `Group`.
     GroupAdd {

@@ -1971,6 +1971,20 @@ pub(crate) fn bots_guidance(
     ))
 }
 
+/// For a bot that may have been made for one piece of work: when to have the
+/// user asked what becomes of it. The daemon refuses the others.
+fn done_guidance(
+    agent: &AgentConfig,
+    folder: Option<&crate::groups::SidebarGroup>,
+    book: &crate::perms::Book,
+) -> Option<&'static str> {
+    let groups: Vec<_> = folder.into_iter().cloned().collect();
+    if crate::perms::not_asked_when_done(book, &groups, agent, crate::remote::is_rep(&agent.id)).is_some() {
+        return None;
+    }
+    Some("If your name, role and first instruction show you were made for one piece of work, you have seen that the PR of that work is merged, and nothing of it is left, run `crew agent done` once, then end your turn: Crew asks the user whether to archive, keep or delete you, and does what they pick. If you go on taking different work, do not run it.")
+}
+
 /// What `crew share show` prints, and the body of the per-turn note. The
 /// teammate list is built from the live roster, not from the notes file.
 /// `folder` is the group `agent` sits in.
@@ -1999,6 +2013,10 @@ pub fn shared_memory_body(
         if let Some(line) = bots_guidance(agent, roster, folder, &book) {
             s.push('\n');
             s.push_str(&line);
+        }
+        if let Some(line) = done_guidance(agent, folder, &book) {
+            s.push('\n');
+            s.push_str(line);
         }
     } else {
         s.push_str(&all_teammates_sentence(roster));
@@ -4875,6 +4893,25 @@ mod tests {
             assert!(!team_rules(&mate, &roster).contains(words), "{words}");
         }
         assert!(!team_rules(&mate, &roster).contains("crew group add"));
+    }
+
+    #[test]
+    fn only_a_bot_for_one_job_hears_of_the_done_command() {
+        let _home = crate::paths::testing::temp_home("config-done");
+        let bot = AgentConfig::new("bot-one".into(), "로그인 고치기".into(), vec!["claude".into()], None);
+        let note = |group| shared_memory_body(Some(&bot), std::slice::from_ref(&bot), "", group);
+        assert!(note(None).contains("`crew agent done`"));
+        assert!(!team_rules(&bot, &[]).contains("crew agent done"), "a resumed session would keep it");
+        let led = crate::groups::SidebarGroup {
+            id: "g1".into(),
+            name: "g1".into(),
+            items: vec!["agent:bot-one".into()],
+            lead: Some("bot-one".into()),
+            collapsed: false,
+            path: None,
+            worktree: Default::default(),
+        };
+        assert!(!note(Some(&led)).contains("crew agent done"));
     }
 
     /// A group with a lead tells each bot how to report. The lead's id and
