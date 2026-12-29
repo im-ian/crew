@@ -41,9 +41,9 @@ export function isTypeToQuoteKey(e: TypeToQuoteKey): boolean {
   return true;
 }
 
-/** Dialogs, menus, the picture preview, and the file view. Open ones only. */
+/** Dialogs, menus, and the picture preview. Open ones only. A file pane is not one of these. */
 export const TYPE_TO_QUOTE_BLOCK =
-  ".modal.open, .overlay.open, [aria-modal='true'], [role='dialog'], .ctx.open, [role='menu'], .mention-menu, .plus-menu, [data-popover-open], .img-preview, .file-view";
+  ".modal.open, .overlay.open, [aria-modal='true'], [role='dialog'], .ctx.open, [role='menu'], .mention-menu, .plus-menu, [data-popover-open], .img-preview";
 
 export function typeToQuoteBlocked(root: { querySelector(selector: string): unknown } = document): boolean {
   return root.querySelector(TYPE_TO_QUOTE_BLOCK) != null;

@@ -109,6 +109,9 @@ export function SelectToolbar({ composerRef, typeToQuote = false }: Props) {
       if (!isTypeToQuoteKey(e) || shortcutId(e, false)) return false;
       if (isTypingTarget(e.target)) return false;
       if (e.target instanceof Element && e.target.closest(".choice-card")) return false;
+      // The file pane sits beside the chat, so an open pane still quotes.
+      // A key that landed inside it stays with the file, find shortcuts included.
+      if (e.target instanceof Element && e.target.closest(".file-view")) return false;
       if (typeToQuoteBlocked()) return false;
       const handle = composerRef.current;
       if (!handle) return false;

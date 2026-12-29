@@ -539,7 +539,7 @@ describe("type to quote", () => {
     expect(ref.current).toBeTruthy();
   });
 
-  it("does nothing in a field, on a question card, or under a dialog, menu, preview, or file", async () => {
+  it("does nothing in a field, on a question card, or under a dialog, menu, or preview", async () => {
     const { first } = chat();
     await render(false, true);
     await selectAll(first);
@@ -561,7 +561,6 @@ describe("type to quote", () => {
       '<div class="ctx open"></div>',
       '<div role="menu"></div>',
       '<div class="img-preview"></div>',
-      '<div class="file-view"></div>',
     ]) {
       const held = document.createElement("div");
       held.innerHTML = html;
@@ -570,6 +569,26 @@ describe("type to quote", () => {
       expect(calls.reply).toBeUndefined();
       held.remove();
     }
+  });
+
+  it("quotes while a file pane is open, and skips a key that lands inside it", async () => {
+    const { field } = await armed();
+    const view = document.createElement("div");
+    view.className = "file-view";
+    const inside = document.createElement("div");
+    inside.tabIndex = 0;
+    view.append(inside);
+    document.body.append(view);
+    inside.focus();
+    const stayed = await typeOver(inside, press("f"));
+    expect(document.activeElement).toBe(inside);
+    expect(calls.reply).toBeUndefined();
+    expect(stayed.defaultPrevented).toBe(false);
+    expect(document.querySelector(".select-toolbar")).not.toBeNull();
+    const event = await typeOver(document.body, press("a"));
+    expect(calls.reply).toMatchObject(quote);
+    expect(event.defaultPrevented).toBe(false);
+    expect(field.textContent).toBe("쓰던 글");
   });
 
   it("does nothing on the phone site even when the setting is on", async () => {
