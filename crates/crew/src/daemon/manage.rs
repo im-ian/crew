@@ -1807,14 +1807,14 @@ pub(super) fn make_card(me: &str, req: &Request, ko: bool) -> Option<MakeCard> {
     })
 }
 
-/// What goes with a removed bot: a sub bot's chat is kept when its maker
-/// keeps them (`subs::keep_chat`), any other bot's goes.
+/// What goes with a removed bot: a sub bot whose maker keeps them is parked
+/// for 30 days, and any other bot's chat goes.
 fn remove_words(id: &str, ko: bool) -> String {
     let book = perms::load();
     let keeps = perms::sub_of(&book, id).is_some_and(|sub| perms::cleanup_of(&book, &sub.made_by).archive_on_remove);
     match (keeps, ko) {
-        (true, true) => "대화는 보관하고 지워요. 기억은 함께 지워져요.".into(),
-        (true, false) => "Its chat is kept, and its memory goes with it.".into(),
+        (true, true) => "30일 동안 보관하고, 그동안 다시 꺼낼 수 있어요.".into(),
+        (true, false) => "It is kept for 30 days, and you can bring it back during that time.".into(),
         (false, true) => "지우면 이 봇의 대화와 기억도 함께 지워져요.".into(),
         (false, false) => "Its chat and memory go with it.".into(),
     }

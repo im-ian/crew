@@ -1668,15 +1668,15 @@ mod tests {
             assert!(heard.contains(&lead) && heard.contains(&kid2) && !heard.contains(&plain));
             assert!(roster_audience(&plain).is_none(), "any other bot: everyone");
 
-            // The card for removing it says its chat is kept.
+            // The card for removing it says it can be brought back.
             let ko = paths::locale() == "ko";
             let (_, about, _) =
                 manage::card_words(&lead, &Request::RemoveAgent { id: kid.clone() }, ko);
             assert!(
                 about.contains(if ko {
-                    "대화는 보관하고"
+                    "30일 동안 보관하고, 그동안 다시 꺼낼 수 있어요."
                 } else {
-                    "chat is kept"
+                    "It is kept for 30 days, and you can bring it back during that time."
                 }),
                 "{about}"
             );
