@@ -38,13 +38,17 @@ afterEach(() => {
 const noop = () => {};
 const click = (el: HTMLElement) => act(async () => el.click());
 
-async function openChat(onShowTools: (on: boolean) => void = noop) {
+async function openChat(
+  onShowTools: (on: boolean) => void = noop,
+  typeToQuote = false,
+  onTypeToQuote: (on: boolean) => void = noop,
+) {
   const host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
   await act(async () =>
     root!.render(
-      <SettingsPane open theme="system" onTheme={noop} chatWidth={"full" as never} onChatWidth={noop} showTools onShowTools={onShowTools} delivery="queue" onDelivery={noop} onClose={noop} onOpenSkills={noop} updater={{ busy: false, available: null, currentVersion: "1.0.0", error: "", check: noop } as never} onInstallUpdate={noop} remotes={[]} agents={[]} groups={[]} onSetRemote={async () => {}} onLeaveRemote={noop} onAddRemote={noop} />,
+      <SettingsPane open theme="system" onTheme={noop} chatWidth={"full" as never} onChatWidth={noop} showTools onShowTools={onShowTools} delivery="queue" onDelivery={noop} typeToQuote={typeToQuote} onTypeToQuote={onTypeToQuote} onClose={noop} onOpenSkills={noop} updater={{ busy: false, available: null, currentVersion: "1.0.0", error: "", check: noop } as never} onInstallUpdate={noop} remotes={[]} agents={[]} groups={[]} onSetRemote={async () => {}} onLeaveRemote={noop} onAddRemote={noop} />,
     ),
   );
   await click(document.querySelector<HTMLElement>('[data-section="chat"]')!);
@@ -65,6 +69,19 @@ it("groups the chat settings in boxes, each control at its row's end", async () 
   expect(delivery.querySelector(":scope > .set-note")).not.toBeNull();
   // The wait folds out inside the same box as its switch.
   expect(row("대기 시간").closest(".set-box")).toBe(row("답 보내기 전 대기").closest(".set-box"));
+});
+
+it("puts type-to-quote in sending, off until it is turned on", async () => {
+  const onTypeToQuote = vi.fn();
+  await openChat(noop, false, onTypeToQuote);
+  const quote = row("고른 글에 바로 답장 쓰기");
+  expect(quote.closest(".set-group")?.querySelector(".set-group-title")?.textContent).toBe("메시지 보내기");
+  const sw = quote.querySelector<HTMLInputElement>('input[role="switch"]')!;
+  expect(sw.checked).toBe(false);
+  expect(sw.title).toBe("꺼짐");
+  expect(quote.textContent).toContain("채팅 글을 드래그한 뒤 글자를 치면, 그 글을 인용하고 입력창에 바로 써요.");
+  await click(sw);
+  expect(onTypeToQuote).toHaveBeenCalledWith(true);
 });
 
 it("turns tool calls on and off with a switch, not a row of two choices", async () => {

@@ -55,7 +55,12 @@ export type ComposerHandle = {
   attach: () => void;
   /** Attaches files already on the Mac, by their paths. */
   attachPaths: (paths: string[]) => void;
-  replyTo: (target: ReplyTarget) => void;
+  /**
+   * `focus: false` leaves the caret where it is. Type-to-quote focuses on
+   * keydown, before the browser inserts that key, and a later move would drop
+   * or repeat the first jamo.
+   */
+  replyTo: (target: ReplyTarget, opts?: { focus?: boolean }) => void;
   /**
    * Add the words that go with the quote just taken, once. Does not send, and
    * does not drop what is there. Nothing is added when that quote was refused.
@@ -236,7 +241,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     attach() {
       fileRef.current?.click();
     },
-    replyTo(target: ReplyTarget) {
+    replyTo(target: ReplyTarget, opts?: { focus?: boolean }) {
       // Read and written through the ref: two picks can come before a render.
       const cur = repliesRef.current;
       quoteRefused.current = false;
@@ -249,7 +254,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
           setReplies(repliesRef.current);
         }
       }
-      queueMicrotask(focusEditor);
+      if (opts?.focus !== false) queueMicrotask(focusEditor);
     },
     appendText(extra: string) {
       const el = inputRef.current;

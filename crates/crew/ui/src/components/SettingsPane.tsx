@@ -82,6 +82,9 @@ type Props = {
   onShowTools: (show: boolean) => void;
   delivery: Delivery;
   onDelivery: (mode: Delivery) => void;
+  /** This window only. The phone site does not show the switch. */
+  typeToQuote?: boolean;
+  onTypeToQuote?: (on: boolean) => void;
   onClose: () => void;
   onOpenSkills: () => void;
   updater: UpdaterApi;
@@ -112,6 +115,8 @@ export function SettingsPane({
   onShowTools,
   delivery,
   onDelivery,
+  typeToQuote = false,
+  onTypeToQuote,
   onClose,
   onOpenSkills,
   updater,
@@ -661,6 +666,16 @@ export function SettingsPane({
                     </div>
                   </div>
                 </div>
+                {web ? null : (
+                  <SettingSwitch
+                    id="settings-type-to-quote"
+                    label={t("settings.typeToQuote")}
+                    checked={typeToQuote}
+                    title={typeToQuote ? t("common.on") : t("common.off")}
+                    onChange={(e) => onTypeToQuote?.(e.target.checked)}
+                    note={t("settings.typeToQuote.note")}
+                  />
+                )}
               </SettingsGroup>
               <SettingsGroup title={t("settings.section.input")}>
                 <SettingSwitch

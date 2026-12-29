@@ -103,6 +103,31 @@ describe("several quotes in the composer", () => {
     expect(quotes()).toEqual(["말 1", "말 2", "말"]);
   });
 
+  it("keeps a draft when the caret was already placed, and still says the limit", async () => {
+    type("쓰던 글");
+    const other = document.createElement("button");
+    document.body.append(other);
+    other.focus();
+    await act(async () => {
+      handle.current!.replyTo(msg(1), { focus: false });
+    });
+    expect(box().textContent).toBe("쓰던 글");
+    expect(quotes()).toEqual(["말 1"]);
+    expect(document.activeElement).toBe(other);
+    await act(async () => {
+      handle.current!.replyTo(msg(2));
+    });
+    expect(document.activeElement).toBe(box());
+    expect(box().textContent).toBe("쓰던 글");
+    await reply(msg(3), msg(4), msg(5));
+    await act(async () => {
+      handle.current!.replyTo(msg(6), { focus: false });
+    });
+    expect(quotes()).toHaveLength(5);
+    expect(full()).toContain("5개까지");
+    expect(box().textContent).toBe("쓰던 글");
+  });
+
   it("stops at five and says why", async () => {
     await reply(msg(1), msg(2), msg(3), msg(4), msg(5));
     expect(full()).toBe("");
