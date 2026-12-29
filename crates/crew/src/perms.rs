@@ -531,6 +531,14 @@ pub mod say {
         }
     }
 
+    pub fn no_bot_archive(ko: bool) -> String {
+        if ko {
+            "봇은 봇을 보관하거나 꺼내거나 지울 수 없어요. 사용자가 Crew 창에서 해야 해요.".into()
+        } else {
+            "A bot may not archive, bring back or delete archived bots. The user does that in the Crew window.".into()
+        }
+    }
+
     pub fn sub_cannot_create(ko: bool) -> String {
         if ko {
             "서브 봇은 봇을 만들 수 없어요. 일손이 더 필요하면 만든 봇에게 crew tell로 알려 주세요.".into()
@@ -1302,6 +1310,7 @@ mod tests {
                 say::own_group_only(ko),
                 say::unseen_name(ko),
                 say::no_group_archive(ko),
+                say::no_bot_archive(ko),
                 say::sub_cannot_create(ko),
                 say::rep_stays("x", ko),
                 say::custom_cmd(ko),

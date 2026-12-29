@@ -7790,6 +7790,14 @@ fn busy_agent_ids() -> Option<HashSet<String>> {
     )
 }
 
+/// The bots whose worktrees are not reclaimed now: the busy ones and the
+/// archived ones, which are off the roster but not gone. None, and nothing is
+/// reclaimed, when the archive cannot be read.
+fn worktrees_left_alone(mut busy: HashSet<String>) -> Option<HashSet<String>> {
+    busy.extend(crate::group_archive::parked_ids()?);
+    Some(busy)
+}
+
 fn reap_build_caches() {
     let Some(busy) = busy_agent_ids() else {
         eprintln!("[crew] build cache skipped, agent list unavailable");
@@ -7808,7 +7816,9 @@ fn reap_build_caches() {
         live || crate::config::Config::load()
             .map_or(true, |config| config.agents.iter().any(|a| paths::safe_agent_id(&a.id) == dir))
     };
-    removed_all.extend(crate::worktree_reclaim::sweep(&busy, known.as_ref(), &exists));
+    if let Some(left) = worktrees_left_alone(busy) {
+        removed_all.extend(crate::worktree_reclaim::sweep(&left, known.as_ref(), &exists));
+    }
     for removed in removed_all {
         eprintln!(
             "[crew] removed build cache {} ({})",
@@ -9179,6 +9189,20 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
                 "restore" => restore_archived_group(&id),
                 "delete" => delete_archived_group(&id),
                 other => Err(anyhow::anyhow!("unknown group action {other}")),
+            };
+            match done {
+                Ok(info) => vec![Event::GroupArchive { info }, snapshot_event()],
+                Err(err) => vec![Event::Error {
+                    message: err.to_string(),
+                }],
+            }
+        }
+        Request::BotArchive { action, id, stop, slot } => {
+            let done = match action.as_str() {
+                "archive" => archive_bot(&id, stop, slot),
+                "restore" => restore_bot(&id),
+                "delete" => delete_archived_bot(&id),
+                other => Err(anyhow::anyhow!("unknown bot action {other}")),
             };
             match done {
                 Ok(info) => vec![Event::GroupArchive { info }, snapshot_event()],
@@ -10644,6 +10668,11 @@ fn insert_spawned_agent(mut cfg: AgentConfig) -> anyhow::Result<()> {
     {
         anyhow::bail!("agent {} already exists", cfg.id);
     }
+    // An archived bot keeps its id: a bot made on it would start by dropping
+    // the chat kept there.
+    if crate::group_archive::holding(&cfg.id).is_some() {
+        anyhow::bail!(crate::perms::say::id_taken(&cfg.id, paths::locale() == "ko"));
+    }
     if let Some(ref cwd) = cfg.cwd {
         paths::create_cwd(&paths::expand_tilde(cwd))?;
     }
@@ -10782,14 +10811,14 @@ fn unix_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// A tell to a bot the daemon does not hold: unknown, or put away with its
-/// group, which the sender is told so it does not look for a typo.
+/// A tell to a bot the daemon does not hold: unknown, or put away, alone or
+/// with its group, which the sender is told so it does not look for a typo.
 fn unknown_agent(id: &str) -> anyhow::Error {
     match crate::group_archive::holding(id) {
         Some(held) => anyhow::anyhow!(crate::group_archive::archived_note(
             &crate::paths::locale(),
             id,
-            &held.group.name
+            &held
         )),
         None => anyhow::anyhow!("unknown agent {id}"),
     }
@@ -10802,6 +10831,7 @@ fn unknown_agent(id: &str) -> anyhow::Error {
 /// first, but only when `stop` says the user agreed.
 fn archive_group(group_id: &str, stop: bool, slot: Option<usize>) -> anyhow::Result<serde_json::Value> {
     use crate::group_archive::ArchivedGroup;
+    let _archive = crate::group_archive::changing();
     let groups = crate::groups::load()?;
     let group = groups
         .iter()
@@ -10853,6 +10883,7 @@ fn archive_group(group_id: &str, stop: bool, slot: Option<usize>) -> anyhow::Res
         bots: cfgs.clone(),
         archived_at: unix_ms(),
         slot,
+        solo: None,
     });
     crate::group_archive::save(&archived)?;
     for cfg in &cfgs {
@@ -10931,10 +10962,11 @@ fn settle_waiting_rows(id: &str) {
 /// they were, and the group to the end of the sidebar's list (the window moves
 /// it to `slot`). A group id or name taken since is made new.
 fn restore_archived_group(group_id: &str) -> anyhow::Result<serde_json::Value> {
+    let _archive = crate::group_archive::changing();
     let mut archived = crate::group_archive::load();
     let at = archived
         .iter()
-        .position(|g| g.group.id == group_id)
+        .position(|g| g.solo.is_none() && g.group.id == group_id)
         .with_context(|| format!("unknown archived group {group_id}"))?;
     let held = archived[at].clone();
     {
@@ -10949,30 +10981,7 @@ fn restore_archived_group(group_id: &str) -> anyhow::Result<serde_json::Value> {
         group.id = crate::groups::new_group_id(&groups, unix_ms() as u128);
     }
     group.name = crate::groups::unique_group_name(&groups, &group.name);
-    let mut roster = roster_vec();
-    roster.extend(held.bots.iter().cloned());
-    {
-        let mut cfgs = configs().lock().expect("configs mutex");
-        for cfg in &held.bots {
-            cfgs.insert(cfg.id.clone(), cfg.clone());
-        }
-    }
-    for cfg in &held.bots {
-        crate::transcript::restore_agent(&cfg.id);
-        // Nothing waits in an archived bot: archiving cancelled it all. A line
-        // still marked waiting was left by an older archive, and the next
-        // start of the daemon would send it, however late.
-        settle_waiting_rows(&cfg.id);
-        match open_agent(cfg, DEFAULT_COLS, DEFAULT_ROWS, false, &roster) {
-            Ok(live) => {
-                agents()
-                    .lock()
-                    .expect("agents mutex")
-                    .insert(cfg.id.clone(), live);
-            }
-            Err(err) => eprintln!("[crew] failed to open {}: {err:#}", cfg.id),
-        }
-    }
+    unpark(&held.bots);
     save_state()?;
     groups.push(group.clone());
     crate::groups::save(&groups)?;
@@ -10989,28 +10998,204 @@ fn restore_archived_group(group_id: &str) -> anyhow::Result<serde_json::Value> {
 /// An archived group is deleted for good: each bot the way a removed bot is,
 /// its chat, memory, pins, avatar and session gone, and the group's memory.
 fn delete_archived_group(group_id: &str) -> anyhow::Result<serde_json::Value> {
+    let _archive = crate::group_archive::changing();
     let mut archived = crate::group_archive::load();
     let at = archived
         .iter()
-        .position(|g| g.group.id == group_id)
+        .position(|g| g.solo.is_none() && g.group.id == group_id)
         .with_context(|| format!("unknown archived group {group_id}"))?;
     let held = archived.remove(at);
-    for cfg in &held.bots {
-        let id = cfg.id.as_str();
-        crate::avatar::clear(id);
-        crate::headless::clear_session(id);
-        crate::headless::clear_recap(id);
-        crate::transcript::drop_agent(id);
-        crate::memory::remove(id);
-        let _ = crate::pins::clear(id);
-        let _ = crate::archive_drops::clear(id);
-        let _ = crate::feedback::clear(id);
-        crate::perms::forget(id);
-        crate::skills::forget_maker(id);
+    // A crash between the two writes of an archive or a restore leaves a
+    // record of what is in use: that keeps what it has, only the record goes.
+    for cfg in held.bots.iter().filter(|c| !known_agent(&c.id)) {
+        purge_parked(&cfg.id);
     }
-    crate::memory::remove_group(&held.group.id);
+    if !crate::groups::load()?.iter().any(|g| g.id == held.group.id) {
+        crate::memory::remove_group(&held.group.id);
+    }
     crate::group_archive::save(&archived)?;
     Ok(serde_json::json!({ "id": held.group.id, "bots": held.bots.len() }))
+}
+
+/// Parked bots back to the daemon, each on the session and chat it left.
+fn unpark(bots: &[AgentConfig]) {
+    let mut roster = roster_vec();
+    roster.extend(bots.iter().cloned());
+    {
+        let mut cfgs = configs().lock().expect("configs mutex");
+        for cfg in bots {
+            cfgs.insert(cfg.id.clone(), cfg.clone());
+        }
+    }
+    for cfg in bots {
+        crate::transcript::restore_agent(&cfg.id);
+        // Nothing waits in an archived bot: archiving cancelled it all. A line
+        // still marked waiting was left by an older archive, and the next
+        // start of the daemon would send it, however late.
+        settle_waiting_rows(&cfg.id);
+        match open_agent(cfg, DEFAULT_COLS, DEFAULT_ROWS, false, &roster) {
+            Ok(live) => {
+                agents()
+                    .lock()
+                    .expect("agents mutex")
+                    .insert(cfg.id.clone(), live);
+            }
+            Err(err) => eprintln!("[crew] failed to open {}: {err:#}", cfg.id),
+        }
+    }
+}
+
+/// All that was kept of a parked bot, gone the way a removed bot's goes.
+fn purge_parked(id: &str) {
+    crate::avatar::clear(id);
+    let _ = crate::secrets::with_store(|s, v| {
+        s.forget_bot(id, v);
+        Ok(())
+    });
+    drop_picks(crate::account_pick::forget_bot(id));
+    crate::headless::clear_session(id);
+    crate::headless::clear_recap(id);
+    crate::held::forget(id);
+    drop_waits(id);
+    crate::transcript::drop_agent(id);
+    crate::memory::remove(id);
+    let _ = std::fs::remove_file(paths::cli_prompt_path(id));
+    let _ = crate::pins::clear(id);
+    let _ = crate::archive_drops::clear(id);
+    let _ = crate::feedback::clear(id);
+    crate::perms::forget(id);
+    crate::skills::forget_maker(id);
+}
+
+/// Put one bot away the way `archive_group` puts a group's bots away, keeping
+/// where it sat. `slot`: where the window had a bot in no group, among the
+/// sidebar's groups and loose bots; a loose bot nobody moved is not on disk.
+fn archive_bot(id: &str, stop: bool, slot: Option<usize>) -> anyhow::Result<serde_json::Value> {
+    use crate::group_archive::{ArchivedGroup, Solo};
+    let _archive = crate::group_archive::changing();
+    let cfg = agent_config(id).ok_or_else(|| unknown_agent(id))?;
+    let _held = HeldBots::all([id])?;
+    let ko = paths::locale() != "en";
+    if crate::perms::sub_of(&crate::perms::load(), id).is_some() {
+        anyhow::bail!(if ko {
+            "서브 봇은 보관할 수 없어요. '계속 쓰기'를 누르면 보관할 수 있어요."
+        } else {
+            "A sub bot cannot be archived. Choose Keep using first."
+        });
+    }
+    if crate::remote::is_rep(id) {
+        anyhow::bail!(if ko {
+            "라우터 대표 봇은 보관할 수 없어요. 먼저 라우터에서 나가 주세요."
+        } else {
+            "A bot that represents this PC on a router cannot be archived. Leave the router first."
+        });
+    }
+    let working = matches!(live_status(id), Ok(AgentStatus::Working | AgentStatus::Blocked));
+    if working && !stop {
+        anyhow::bail!(if ko {
+            "일하는 중이에요. 다시 눌러 멈추고 보관해 주세요."
+        } else {
+            "The bot is working. Ask again to stop it and archive it."
+        });
+    }
+    // No row goes from a chat on its way into the archive.
+    let _rows = crate::retention::hold();
+    crate::retention::forget(&[id.to_string()]);
+    let groups = crate::groups::load()?;
+    let group = crate::groups::group_of(&groups, id);
+    let solo = Solo {
+        from: group.map(|g| g.id.clone()),
+        from_name: group.map(|g| g.name.clone()),
+        led: group.is_some_and(|g| g.lead.as_deref() == Some(id)),
+    };
+    let at = match group {
+        Some(g) => g.items.iter().position(|key| key.strip_prefix("agent:") == Some(id)),
+        None => slot.or_else(|| crate::groups::rail_index(&groups, id)),
+    };
+    // The record first: a crash after this leaves the bot restorable.
+    let mut archived = crate::group_archive::try_load().context("archived-groups.json cannot be read")?;
+    archived.retain(|g| !g.is_bot(id));
+    archived.push(ArchivedGroup::of_bot(cfg, solo, at, unix_ms()));
+    crate::group_archive::save(&archived)?;
+    park_agent(id);
+    // Lines held until its limit is over are cancelled with the queued ones.
+    crate::held::forget(id);
+    save_state()?;
+    {
+        let _file = crate::groups::hold_file();
+        let mut groups = crate::groups::load_from(&paths::groups_path())?;
+        if crate::groups::forget_member(&mut groups, id) {
+            crate::groups::save(&groups)?;
+        }
+    }
+    inject_roster_update(None);
+    Ok(serde_json::json!({ "id": id, "stopped": working }))
+}
+
+/// Bring a bot archived on its own back: to its group and place there, or
+/// outside the groups when it was in none or the group is gone.
+fn restore_bot(id: &str) -> anyhow::Result<serde_json::Value> {
+    let _archive = crate::group_archive::changing();
+    let mut archived = crate::group_archive::try_load().context("archived-groups.json cannot be read")?;
+    let at = archived
+        .iter()
+        .position(|g| g.is_bot(id))
+        .with_context(|| format!("unknown archived bot {id}"))?;
+    // Out already, after a crash between the two writes: only the record is
+    // left to drop, and the bot stays where it is.
+    if known_agent(id) {
+        archived.remove(at);
+        crate::group_archive::save(&archived)?;
+        let groups = crate::groups::load()?;
+        let group = crate::groups::group_of(&groups, id);
+        let slot = match group {
+            Some(g) => g.items.iter().position(|key| key.strip_prefix("agent:") == Some(id)),
+            None => crate::groups::rail_index(&groups, id),
+        };
+        return Ok(serde_json::json!({ "id": id, "group": group.map(|g| &g.id), "slot": slot }));
+    }
+    let held = archived[at].clone();
+    let solo = held.solo.clone().unwrap_or_default();
+    unpark(&held.bots);
+    save_state()?;
+    let (group, slot) = {
+        let _file = crate::groups::hold_file();
+        let mut groups = crate::groups::load_from(&paths::groups_path())?;
+        crate::groups::place_back(&mut groups, id, solo.from.as_deref(), held.slot);
+        let group = crate::groups::group_of(&groups, id).map(|g| g.id.clone());
+        // It leads again when nobody took over.
+        if let Some(led) = groups.iter_mut().find(|g| solo.led && Some(&g.id) == group.as_ref()) {
+            if led.lead.is_none() {
+                led.lead = Some(id.to_string());
+                crate::groups::lead_first(led, id);
+            }
+        }
+        crate::groups::save(&groups)?;
+        // A place in a group that is gone says nothing about the sidebar.
+        let slot = held.slot.filter(|_| group == solo.from);
+        (group, slot)
+    };
+    archived.remove(at);
+    crate::group_archive::save(&archived)?;
+    inject_roster_update(None);
+    Ok(serde_json::json!({ "id": id, "group": group, "slot": slot }))
+}
+
+/// A bot archived on its own is deleted for good.
+fn delete_archived_bot(id: &str) -> anyhow::Result<serde_json::Value> {
+    let _archive = crate::group_archive::changing();
+    let mut archived = crate::group_archive::try_load().context("archived-groups.json cannot be read")?;
+    let at = archived
+        .iter()
+        .position(|g| g.is_bot(id))
+        .with_context(|| format!("unknown archived bot {id}"))?;
+    archived.remove(at);
+    // In use all the same (see `restore_bot`): its chat is not the record's.
+    if !known_agent(id) {
+        purge_parked(id);
+    }
+    crate::group_archive::save(&archived)?;
+    Ok(serde_json::json!({ "id": id }))
 }
 
 fn inject_roster_update(skip: Option<&str>) {
@@ -15013,9 +15198,9 @@ esac; done ;; esac"#
             assert_eq!((kept[0].group.id.as_str(), kept[0].slot, kept[0].bots.len()), ("g1", Some(4), 2));
             // A tell to it is turned away, and says why.
             let err = tell_with("user", &a, "are you there", false).unwrap_err().to_string();
-            assert!(err.contains("보관된 그룹"), "{err}");
+            assert!(err.contains("보관한 그룹"), "{err}");
             let err = tell_fyi("user", &b, "note").unwrap_err().to_string();
-            assert!(err.contains("보관된 그룹"), "{err}");
+            assert!(err.contains("보관한 그룹"), "{err}");
             // What it was is still on disk.
             assert!(paths::transcript_path(&a).exists(), "the chat was deleted");
             assert!(crate::group_archive::holding(&a).is_some());
@@ -15044,6 +15229,194 @@ esac; done ;; esac"#
             for bot in [&a, &b, &c] {
                 remove_agent(bot).unwrap();
             }
+        });
+    }
+
+    fn rail() -> Vec<(String, Vec<String>, Option<String>)> {
+        crate::groups::load()
+            .unwrap()
+            .into_iter()
+            .map(|g| {
+                let bots = crate::group_archive::bot_ids(&g);
+                (g.id, bots, g.lead)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn one_bot_is_put_away_alone_and_comes_back_where_it_was() {
+        paths::testing::with_home("bot-archive", || {
+            let (a, b, c, d) = (test_id("oa"), test_id("ob"), test_id("oc"), test_id("od"));
+            for bot in [&a, &b, &c, &d] {
+                fake_bot(
+                    bot,
+                    r#"{"type":"assistant","message":{"content":[{"type":"text","text":"hello there"}]}}
+{"type":"result","subtype":"success","is_error":false,"result":"hello there"}"#,
+                );
+            }
+            add_routine(&b, "morning".into(), "0 9 * * *".into(), "go".into(), false).unwrap();
+            let mut lead = group_of_bots("g1", "Destia", &[&a, &b, &c]);
+            lead.lead = Some(a.clone());
+            let mut loose = group_of_bots(crate::groups::UNGROUPED_ID, "", &[&d]);
+            loose.lead = None;
+            crate::groups::save(&[loose.clone(), lead.clone()]).unwrap();
+            let before = rail();
+            send_agent(&b, "hi").unwrap();
+            wait_idle(&b);
+            let said = crate::transcript::messages(&b).len();
+            crate::memory::append(&b, "remember this").unwrap();
+
+            // From the middle of its group: gone from the daemon, not from disk.
+            archive_bot(&b, false, None).unwrap();
+            assert!(list_agents().iter().all(|x| x.id != b));
+            assert!(crate::config::Config::load().unwrap().agents.iter().all(|x| x.id != b));
+            assert_eq!(rail()[1], ("g1".into(), vec![a.clone(), c.clone()], Some(a.clone())));
+            let err = tell_with("user", &b, "there?", false).unwrap_err().to_string();
+            assert!(err.contains("보관한 봇"), "{err}");
+            assert!(paths::transcript_path(&b).exists());
+            assert!(crate::memory::read(&b).contains("remember this"));
+            // Its worktree is not reclaimed as a deleted bot's is.
+            assert!(worktrees_left_alone(HashSet::new()).unwrap().contains(&b));
+            // Its id stays taken.
+            let again = AgentConfig::new(b.clone(), b.clone(), vec!["sh".into()], None);
+            assert!(insert_spawned_agent(again).is_err());
+            assert!(paths::transcript_path(&b).exists(), "making a bot on its id dropped its chat");
+
+            let listed = crate::group_archive::infos();
+            assert_eq!((listed[0].id.as_str(), listed[0].solo, listed[0].routines), (b.as_str(), true, 1));
+            assert_eq!(listed[0].from.as_deref(), Some("Destia"));
+
+            let back = restore_bot(&b).unwrap();
+            assert_eq!(back["group"], "g1");
+            assert_eq!(rail(), before);
+            assert_eq!(crate::transcript::messages(&b).len(), said);
+            assert_eq!(list_agents().into_iter().find(|x| x.id == b).unwrap().routines.len(), 1);
+            assert!(crate::group_archive::load().is_empty());
+
+            // The lead comes back as the lead, unless one took over.
+            archive_bot(&a, false, None).unwrap();
+            assert_eq!(rail()[1].2, None);
+            restore_bot(&a).unwrap();
+            assert_eq!(rail(), before);
+
+            // A loose bot comes back to its row: the file's when the window
+            // says none, else the window's, which counts rows not saved yet.
+            archive_bot(&d, false, None).unwrap();
+            assert_eq!(crate::group_archive::load()[0].slot, Some(0));
+            assert_eq!(restore_bot(&d).unwrap()["slot"], 0);
+            assert_eq!(rail(), before);
+            archive_bot(&d, false, Some(1)).unwrap();
+            assert_eq!(crate::group_archive::load()[0].slot, Some(1));
+            restore_bot(&d).unwrap();
+            assert_eq!(rail().last().unwrap().1, vec![d.clone()]);
+
+            // Its group is gone meanwhile: outside the groups.
+            archive_bot(&b, false, None).unwrap();
+            crate::groups::save(&[loose.clone()]).unwrap();
+            let back = restore_bot(&b).unwrap();
+            assert!(back["group"].is_null() && back["slot"].is_null(), "{back}");
+            assert_eq!(rail().last().unwrap().1, vec![d.clone(), b.clone()]);
+            for bot in [&a, &b, &c, &d] {
+                remove_agent(bot).unwrap();
+            }
+        });
+    }
+
+    #[test]
+    fn a_bot_is_archived_past_its_group_and_deleted_only_when_asked() {
+        paths::testing::with_home("bot-archive-delete", || {
+            let (a, b) = (test_id("da"), test_id("db"));
+            for bot in [&a, &b] {
+                fake_bot(bot, r#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#);
+            }
+            crate::groups::save(&[group_of_bots("g1", "Destia", &[&a, &b])]).unwrap();
+            send_agent(&a, "hi").unwrap();
+            wait_idle(&a);
+            crate::memory::append(&a, "remember this").unwrap();
+            archive_bot(&a, false, None).unwrap();
+
+            // Its old group put away and brought back leaves the bot's entry.
+            archive_group("g1", false, None).unwrap();
+            assert!(crate::group_archive::holding(&a).unwrap().is_bot(&a));
+            assert!(restore_bot(&b).is_err(), "a bot of an archived group is not archived alone");
+            restore_archived_group("g1").unwrap();
+            assert!(crate::group_archive::holding(&a).is_some());
+            assert!(restore_archived_group(&format!("bot:{a}")).is_err());
+            assert!(delete_archived_group(&format!("bot:{a}")).is_err());
+
+            delete_archived_bot(&a).unwrap();
+            assert!(crate::group_archive::load().is_empty());
+            assert!(!paths::transcript_path(&a).exists());
+            assert!(crate::memory::read(&a).is_empty());
+            assert!(restore_bot(&a).is_err());
+            remove_agent(&b).unwrap();
+        });
+    }
+
+    #[test]
+    fn a_record_left_of_a_bot_in_use_takes_nothing_with_it() {
+        paths::testing::with_home("bot-archive-stale", || {
+            let (a, b) = (test_id("sa"), test_id("sb"));
+            for bot in [&a, &b] {
+                fake_bot(bot, r#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#);
+            }
+            crate::groups::save(&[group_of_bots("g1", "Destia", &[&a, &b])]).unwrap();
+            send_agent(&a, "hi").unwrap();
+            wait_idle(&a);
+            crate::memory::append(&a, "remember this").unwrap();
+            crate::memory::write_group("g1", "the group knows").unwrap();
+            let said = crate::transcript::messages(&a).len();
+            let kept = || {
+                assert!(known_agent(&a));
+                assert_eq!(crate::transcript::messages(&a).len(), said);
+                assert!(crate::memory::read(&a).contains("remember this"));
+                assert!(crate::memory::read_group("g1").contains("the group knows"));
+                assert!(crate::group_archive::load().is_empty());
+            };
+
+            archive_bot(&a, false, None).unwrap();
+            let record = crate::group_archive::load();
+            restore_bot(&a).unwrap();
+            // What a crash between the two writes leaves.
+            crate::group_archive::save(&record).unwrap();
+            delete_archived_bot(&a).unwrap();
+            kept();
+            crate::group_archive::save(&record).unwrap();
+            let back = restore_bot(&a).unwrap();
+            assert_eq!((back["group"].as_str(), back["slot"].as_u64()), (Some("g1"), Some(0)));
+            assert_eq!(rail()[0].1, vec![a.clone(), b.clone()]);
+            kept();
+
+            archive_group("g1", false, None).unwrap();
+            let record = crate::group_archive::load();
+            restore_archived_group("g1").unwrap();
+            crate::group_archive::save(&record).unwrap();
+            delete_archived_group("g1").unwrap();
+            kept();
+            remove_agent(&a).unwrap();
+            remove_agent(&b).unwrap();
+        });
+    }
+
+    #[test]
+    fn a_working_bot_is_archived_only_when_told_to_stop_it() {
+        paths::testing::with_home("bot-archive-busy", || {
+            let bot = test_id("abusy");
+            fake_one_shot_bot(&bot, "exec sleep 5");
+            send_agent(&bot, "오래 걸리는 일").unwrap();
+            eventually(Duration::from_secs(5), "the turn never started", || headless_child_started(&bot));
+            assert!(archive_bot(&bot, false, None).is_err());
+            assert!(known_agent(&bot));
+            assert_eq!(archive_bot(&bot, true, None).unwrap()["stopped"], true);
+            assert!(!known_agent(&bot));
+            restore_bot(&bot).unwrap();
+            assert!(!agent_busy(&bot).unwrap());
+
+            // A sub bot has its own rules for going.
+            manage::mark_made("somebody", &bot, None).unwrap();
+            let err = archive_bot(&bot, false, None).unwrap_err().to_string();
+            assert!(err.contains("서브 봇"), "{err}");
+            remove_agent(&bot).unwrap();
         });
     }
 

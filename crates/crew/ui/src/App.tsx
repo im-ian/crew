@@ -1107,8 +1107,8 @@ export function App() {
         agents={crew.agents}
         remotes={crew.remotes}
         archived={crew.archived}
-        onRestoreArchived={(id) => void crew.restoreArchivedGroup(id)}
-        onDeleteArchived={(id) => crew.openConfirm(id, "delete-archived")}
+        onRestoreArchived={(g) => void (g.solo ? crew.restoreArchivedBot(g.id) : crew.restoreArchivedGroup(g.id))}
+        onDeleteArchived={(g) => crew.openConfirm(g.id, g.solo ? "delete-archived-bot" : "delete-archived")}
         groups={crew.groups}
         ungrouped={crew.ungrouped}
         order={crew.order}
@@ -1288,6 +1288,10 @@ export function App() {
             crew.closePane();
             if (crew.selected) crew.openConfirm(crew.selected, "remove");
           }}
+          onArchive={() => {
+            crew.closePane();
+            if (crew.selected) crew.openConfirm(crew.selected, "archive-bot");
+          }}
           onSetFace={crew.saveAgentFace}
           onSave={crew.saveAgentInfo}
           onSetCli={crew.saveAgentCli}
@@ -1361,9 +1365,22 @@ export function App() {
           return group ? { name: group.name, ...archiveSummary(group, crew.agents) } : null;
         })()}
         deleting={(() => {
-          if (crew.confirmKind !== "delete-archived") return null;
-          const held = crew.archived.find((g) => g.id === crew.confirmId);
+          const solo = crew.confirmKind === "delete-archived-bot";
+          if (!solo && crew.confirmKind !== "delete-archived") return null;
+          const held = crew.archived.find((g) => g.id === crew.confirmId && !!g.solo === solo);
           return held ? { name: held.name, bots: held.bots.length } : null;
+        })()}
+        archivingBot={(() => {
+          if (crew.confirmKind !== "archive-bot") return null;
+          const bot = crew.agents.find((a) => a.id === crew.confirmId);
+          if (!bot) return null;
+          return {
+            name: bot.name || bot.id,
+            routines: bot.routines?.length ?? 0,
+            working: bot.status === "working" || bot.status === "blocked",
+            leads: crew.groups.find((g) => g.lead === bot.id)?.name ?? null,
+            subs: crew.agents.filter((a) => a.sub?.made_by === bot.id).length,
+          };
         })()}
         onCancel={crew.closeConfirm}
         onConfirm={(drop) => void crew.doConfirm(drop)}
@@ -1804,6 +1821,17 @@ export function menuItems(
           () => crew.showToast(t("subKeep.done", { name }), "ok", true),
           (err) => crew.showToast(t("subKeep.failed", { error: errMsg(err) }), "error"),
         );
+      },
+    });
+  }
+  if (!sub) {
+    // A sub bot has its own rules for going.
+    items.push({
+      type: "action",
+      label: t("menu.archiveBot"),
+      onClick: () => {
+        crew.hideCtx();
+        if (id) crew.openConfirm(id, "archive-bot");
       },
     });
   }

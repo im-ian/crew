@@ -83,6 +83,25 @@ describe("the confirm window for putting a group away", () => {
     expect(document.querySelector(".confirm-working")?.getAttribute("role")).toBe("alert");
   });
 
+  it("warns that a working bot is stopped, and that deleting an archived bot is for good", () => {
+    mount(
+      <ConfirmDialog
+        open
+        kind="archive-bot"
+        archivingBot={{ name: "구현", routines: 2, working: true, leads: null, subs: 0 }}
+        onCancel={() => {}}
+        onConfirm={() => {}}
+      />,
+    );
+    expect(document.body.textContent).toContain("루틴 2개는 멈춰요");
+    expect(document.querySelector(".confirm-working")?.getAttribute("role")).toBe("alert");
+    act(() => root?.render(
+      <ConfirmDialog open kind="delete-archived-bot" deleting={{ name: "구현", bots: 1 }} onCancel={() => {}} onConfirm={() => {}} />,
+    ));
+    expect(document.body.textContent).toContain("구현의 대화와 기억이 지워지고 되돌릴 수 없어요");
+    expect(button("영구 삭제")?.className).toContain("danger");
+  });
+
   it("makes deleting an archived group a danger button that says it is for good", () => {
     mount(
       <ConfirmDialog
@@ -94,7 +113,7 @@ describe("the confirm window for putting a group away", () => {
       />,
     );
     const text = document.body.textContent ?? "";
-    expect(text).toContain("보관된 그룹을 영구 삭제할까요?");
+    expect(text).toContain("보관한 그룹을 영구 삭제할까요?");
     expect(text).toContain("Destia의 봇 4개와 그 대화·메모리가 지워지고 되돌릴 수 없어요");
     expect(button("영구 삭제")?.className).toContain("danger");
   });
@@ -115,7 +134,7 @@ describe("the archived groups under the rail", () => {
       />,
     );
     const head = document.querySelector(".archived-head");
-    expect(head?.textContent).toContain("보관된 그룹");
+    expect(head?.textContent).toContain("보관한 그룹·봇");
     expect(head?.textContent).toContain("2");
     expect(document.querySelector(".archived-list")).toBeNull();
     click(head);
@@ -144,10 +163,23 @@ describe("the archived groups under the rail", () => {
     );
     click(document.querySelector(".archived-head"));
     const second = document.querySelectorAll(".archived-row")[1];
-    click([...second.querySelectorAll("button")].find((b) => b.textContent === "복구"));
-    expect(onRestore).toHaveBeenCalledWith("g2");
+    click([...second.querySelectorAll("button")].find((b) => b.textContent === "꺼내기"));
+    expect(onRestore.mock.lastCall?.[0]).toMatchObject({ id: "g2" });
     click([...second.querySelectorAll("button")].find((b) => b.textContent === "영구 삭제"));
-    expect(onDelete).toHaveBeenCalledWith("g2");
+    expect(onDelete.mock.lastCall?.[0]).toMatchObject({ id: "g2" });
     expect(onDelete).toHaveBeenCalledTimes(1);
+  });
+
+  it("lists a bot archived on its own with the group it was in, to take out", () => {
+    const onRestore = vi.fn();
+    const solo = { ...held("dev", "구현", 1), solo: true, from: "Destia" };
+    mount(<ArchivedGroups groups={[solo]} onRestore={onRestore} onDelete={() => {}} />);
+    click(document.querySelector(".archived-head"));
+    const row = document.querySelector(".archived-row")!;
+    expect(row.textContent).toContain("구현");
+    expect(row.textContent).toContain("Destia");
+    expect(row.textContent).not.toContain("봇 1개");
+    click(button("꺼내기"));
+    expect(onRestore.mock.lastCall?.[0]).toMatchObject({ id: "dev", solo: true });
   });
 });

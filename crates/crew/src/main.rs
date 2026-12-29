@@ -3021,7 +3021,9 @@ fn list_groups_cmd() -> anyhow::Result<()> {
         .iter()
         .filter(|g| g.id != groups::UNGROUPED_ID)
         .collect();
-    let archived = group_archive::load();
+    // A bot archived on its own is no group.
+    let mut archived = group_archive::load();
+    archived.retain(|g| g.solo.is_none());
     if shown.is_empty() && archived.is_empty() {
         println!("(no groups)");
         return Ok(());

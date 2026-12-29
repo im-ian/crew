@@ -386,6 +386,20 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let id: String = arg(&args, "id")?;
             ok(crate::desktop::delete_archived_group(id)?)
         }
+        "archive_bot" => {
+            let id: String = arg(&args, "id")?;
+            let stop: bool = arg(&args, "stop")?;
+            let slot: Option<usize> = arg(&args, "slot")?;
+            ok(crate::desktop::archive_bot(id, stop, slot)?)
+        }
+        "restore_bot" => {
+            let id: String = arg(&args, "id")?;
+            ok(crate::desktop::restore_bot(id)?)
+        }
+        "delete_archived_bot" => {
+            let id: String = arg(&args, "id")?;
+            ok(crate::desktop::delete_archived_bot(id)?)
+        }
         "get_sub_cleanup" => {
             let bot: String = arg(&args, "bot")?;
             ok(crate::desktop::get_sub_cleanup(bot)?)
@@ -786,6 +800,9 @@ pub const NAMES: &[&str] = &[
     "archived_mention_names",
     "restore_group",
     "delete_archived_group",
+    "archive_bot",
+    "restore_bot",
+    "delete_archived_bot",
     "get_sub_cleanup",
     "set_sub_cleanup",
     "keep_sub_bot",

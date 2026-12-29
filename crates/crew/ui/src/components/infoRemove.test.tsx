@@ -51,6 +51,7 @@ function mount(agent: AgentInfo) {
         agent={agent}
         onReset={() => {}}
         onRemove={() => {}}
+        onArchive={() => {}}
         onSetFace={async () => {}}
         onSave={async () => {}}
         onSetCli={async () => true}
@@ -78,12 +79,14 @@ describe("delete on the bot info sheet", () => {
   it("asks with the same words as the list menu, after clear-chat", () => {
     mount(bot());
     const labels = [...host!.querySelectorAll(".info-actions button")].map((b) => b.textContent);
-    expect(labels).toEqual(["대화 지우기", "봇 삭제"]);
+    expect(labels).toEqual(["대화 지우기", "봇 보관", "봇 삭제"]);
   });
 
   it("uses the sub bot's menu words", () => {
     mount(bot({ sub: { made_by: "lead" } }));
     expect(removeBtn().textContent).toBe("지금 지우기");
+    // A sub bot is cleared away by its own rules, never archived.
+    expect(host!.querySelector(".info-actions")!.textContent).not.toContain("봇 보관");
   });
 
   it("is absent for a bot that lives on another PC", () => {
@@ -251,6 +254,31 @@ describe("the info sheet's delete opens the existing confirm", () => {
     });
     await settle();
     expect(removes()).toEqual([["remove_agent", { id: "impl" }]]);
+  });
+
+  it("archives a bot after its confirm, saying what it leads and leaves behind", async () => {
+    await openApp();
+    await openInfo();
+    const put = [...document.querySelectorAll("button")].find((b) => b.textContent === "봇 보관")!;
+    await act(async () => {
+      put.click();
+    });
+    await settle();
+    const asks = document.querySelector(".confirm-over")!.textContent ?? "";
+    expect(asks).toContain("봇을 보관할까요?");
+    expect(asks).toContain("Crew 그룹의 대표예요");
+    expect(asks).toContain("서브 봇 1개");
+    expect(asked.some(([cmd]) => cmd === "archive_bot")).toBe(false);
+    await act(async () => {
+      [...document.querySelectorAll<HTMLButtonElement>(".confirm-over button")]
+        .find((b) => b.textContent === "보관")!
+        .click();
+    });
+    await settle();
+    expect(asked.filter(([cmd]) => cmd === "archive_bot")).toEqual([
+      ["archive_bot", { id: "impl", stop: false, slot: null }],
+    ]);
+    expect(removes()).toEqual([]);
   });
 
   it("names a sub bot the way its confirm already does", async () => {

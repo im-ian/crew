@@ -29,6 +29,7 @@ type Props = {
   onClose: () => void;
   onReset: () => void;
   onRemove: () => void;
+  onArchive: () => void;
   onSetFace: (shape?: string | null, color?: string | null) => Promise<void>;
   onSave: (fields: {
     name: string;
@@ -57,6 +58,7 @@ export function AgentPane({
   onClose,
   onReset,
   onRemove,
+  onArchive,
   onSetFace,
   onSave,
   onSetCli,
@@ -101,6 +103,7 @@ export function AgentPane({
               agent={agent}
               onReset={onReset}
               onRemove={onRemove}
+              onArchive={onArchive}
               onSetFace={onSetFace}
               onSave={onSave}
               onSetCli={onSetCli}

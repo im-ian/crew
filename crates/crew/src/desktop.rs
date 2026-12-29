@@ -1197,13 +1197,31 @@ fn group_archive_rpc(
     stop: bool,
     slot: Option<usize>,
 ) -> Result<serde_json::Value, String> {
-    client::ensure_daemon().map_err(|e| e.to_string())?;
-    match client::rpc(Request::GroupArchive {
+    archive_rpc(Request::GroupArchive {
         action: action.to_string(),
         id,
         stop,
         slot,
-    }) {
+    })
+}
+
+fn bot_archive_rpc(
+    action: &str,
+    id: String,
+    stop: bool,
+    slot: Option<usize>,
+) -> Result<serde_json::Value, String> {
+    archive_rpc(Request::BotArchive {
+        action: action.to_string(),
+        id,
+        stop,
+        slot,
+    })
+}
+
+fn archive_rpc(request: Request) -> Result<serde_json::Value, String> {
+    client::ensure_daemon().map_err(|e| e.to_string())?;
+    match client::rpc(request) {
         Ok(Event::GroupArchive { info }) => Ok(info),
         Ok(Event::Error { message }) => Err(message),
         Ok(_) => Err("unexpected daemon response".into()),
@@ -1223,17 +1241,46 @@ pub(crate) fn archive_group(
     group_archive_rpc("archive", id, stop, slot)
 }
 
-/// The archived groups, newest first, each with its bots' faces.
+/// Put one bot away, its chat and memory kept. A bot at work needs `stop`.
+/// `slot` is where the window had a bot in no group.
+#[tauri::command(async)]
+pub(crate) fn archive_bot(
+    id: String,
+    stop: bool,
+    slot: Option<usize>,
+) -> Result<serde_json::Value, String> {
+    bot_archive_rpc("archive", id, stop, slot)
+}
+
+/// Bring a bot archived on its own back, to where it was.
+#[tauri::command(async)]
+pub(crate) fn restore_bot(id: String) -> Result<serde_json::Value, String> {
+    bot_archive_rpc("restore", id, false, None)
+}
+
+/// Delete an archived bot for good, its chat and memory with it.
+#[tauri::command(async)]
+pub(crate) fn delete_archived_bot(id: String) -> Result<serde_json::Value, String> {
+    bot_archive_rpc("delete", id, false, None)
+}
+
+/// The archived groups and bots, newest first, each with its bots' faces.
 #[tauri::command(async)]
 pub(crate) fn list_archived_groups() -> Vec<crate::group_archive::ArchivedInfo> {
     crate::group_archive::infos()
 }
 
-/// Names kept with a bot's chat after the bot was removed, so an old `@id`
-/// can still be drawn as that name. The newest kept name for each bot.
+/// Names kept with a bot's chat after the bot was removed, and those of
+/// archived bots, so an old `@id` can still be drawn as that name. The newest
+/// kept name for each bot.
 #[tauri::command(async)]
 pub(crate) fn archived_mention_names() -> Vec<crate::storage::ArchivedMention> {
-    crate::storage::archived_mention_names(&crate::paths::home_dir())
+    let mut names = crate::storage::archived_mention_names(&crate::paths::home_dir());
+    for bot in crate::group_archive::load().into_iter().flat_map(|g| g.bots) {
+        names.retain(|kept| kept.id != bot.id);
+        names.push(crate::storage::ArchivedMention { name: bot.display_name().to_string(), id: bot.id });
+    }
+    names
 }
 
 /// Bring an archived group back, its bots with their routines as they were.
@@ -2573,6 +2620,9 @@ pub fn run() -> anyhow::Result<()> {
             archived_mention_names,
             restore_group,
             delete_archived_group,
+            archive_bot,
+            restore_bot,
+            delete_archived_bot,
             get_sub_cleanup,
             set_sub_cleanup,
             keep_sub_bot,

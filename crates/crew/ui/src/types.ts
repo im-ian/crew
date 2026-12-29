@@ -14,6 +14,8 @@ export type ConfirmKind =
   | "shorten-retention"
   | "archive-group"
   | "delete-archived"
+  | "archive-bot"
+  | "delete-archived-bot"
   | "leave-remote"
   | "move-lead"
   | "delete-skill"
@@ -34,7 +36,10 @@ export type ArchivedBot = {
   avatar_color?: string | null;
 };
 
-/** A group put away with its bots: off the sidebar until it is restored. */
+/**
+ * A group put away with its bots: off the sidebar until it is restored. With
+ * `solo` it is one bot put away on its own: `id` and `name` are the bot's.
+ */
 export type ArchivedGroup = {
   id: string;
   name: string;
@@ -44,6 +49,9 @@ export type ArchivedGroup = {
   slot?: number | null;
   bots: ArchivedBot[];
   routines: number;
+  solo?: boolean;
+  /** The group a `solo` bot was in. */
+  from?: string | null;
 };
 
 export type Group = {

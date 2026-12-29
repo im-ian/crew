@@ -562,6 +562,7 @@ html.peek-resizing * {
 .archived-faces { display: inline-flex; align-items: center; }
 .archived-face { width: 16px; height: 16px; margin-right: -3px; }
 .archived-more { margin-left: var(--space-6); }
+.archived-from { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .archived-acts { display: flex; gap: var(--space-4); }
 .archived-acts .ghost.sm { padding: 3px 8px; font-size: var(--text-xs); }
 .ghost.danger-text { color: var(--blocked); }
@@ -8782,13 +8783,14 @@ a.file-chip.mention-chip.is-down {
   overflow: hidden;
 }
 /* Clear-chat and delete are both erase actions. They sit at opposite ends
-   so a press on one is not a press on the other, and delete is last. */
+   so a press on one is not a press on the other, and delete is last.
+   Archiving, which erases nothing, sits between them. */
 .agent-sheet .info-actions {
   justify-content: space-between;
   flex-wrap: nowrap;
   gap: var(--space-16);
 }
-.agent-sheet .info-actions > .danger {
+.agent-sheet .info-actions > button {
   white-space: nowrap;
   flex: 0 0 auto;
 }
@@ -12047,8 +12049,8 @@ html.kb-open {
   .actions > .danger {
     min-height: 40px;
   }
-  /* The info sheet's two erase buttons are a finger target, still one line at 390px. */
-  .agent-sheet .info-actions > .danger {
+  /* The info sheet's buttons are a finger target, still one line at 390px. */
+  .agent-sheet .info-actions > button {
     min-height: 44px;
   }
 
