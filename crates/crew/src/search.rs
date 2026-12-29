@@ -356,6 +356,28 @@ mod tests {
     }
 
     #[test]
+    fn a_region_note_is_found_by_the_words_inside_it() {
+        let bots = [SearchBot {
+            id: "alpha",
+            name: "Alpha",
+            role: None,
+        }];
+        let text = "image 10x10\n4: x=0 y=0 w=1 h=1\n```\n버튼이 작아요\n```\nmarked: /tmp/m.png";
+        let messages = [SearchMessage {
+            scope: "alpha",
+            id: "m1",
+            from: "user",
+            text,
+            ts: 1,
+            tool: false,
+        }];
+        let hits = search("작아요", &bots, &[], &messages);
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].snippet.contains("작아요"), "{hits:?}");
+        assert!(search("marked:", &bots, &[], &messages).len() == 1);
+    }
+
+    #[test]
     fn skips_chats_of_bots_not_in_the_list() {
         let bots = [SearchBot {
             id: "alpha",

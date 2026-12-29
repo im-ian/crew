@@ -52,9 +52,19 @@ pub fn strip_crew_markers(s: &str) -> String {
 }
 
 pub fn display_text(msg: &ChatMessage) -> String {
-    reply_body(&strip_crew_markers(&msg.text))
-        .trim()
-        .to_string()
+    let stripped = strip_crew_markers(&msg.text);
+    let mut words = Vec::new();
+    let body = reply_body_in(&stripped, &mut words).trim();
+    // A picture note's words are for the person too: the channel list quotes
+    // this, and a note with no sentence under it would otherwise preview blank.
+    let notes: Vec<&str> = words.into_iter().map(str::trim).filter(|s| !s.is_empty()).collect();
+    if notes.is_empty() {
+        body.to_string()
+    } else if body.is_empty() {
+        notes.join("\n\n")
+    } else {
+        format!("{}\n\n{body}", notes.join("\n\n"))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +78,10 @@ pub struct ReplyHead {
 
 /// Pull a `[crew reply:id from:name]` wrapper off a user message, if present.
 pub fn split_reply(text: &str) -> (Option<ReplyHead>, &str) {
+    split_reply_in(text, &mut Vec::new())
+}
+
+fn split_reply_in<'a>(text: &'a str, words: &mut Vec<&'a str>) -> (Option<ReplyHead>, &'a str) {
     let Some(rest) = text.strip_prefix("[crew reply:") else {
         return (None, text);
     };
@@ -123,7 +137,10 @@ pub fn split_reply(text: &str) -> (Option<ReplyHead>, &str) {
     };
     let mut body = &after_marker[split_at + 2..];
     if from == "picture" {
-        body = strip_region_note(body);
+        if let Some(note) = read_region_note(body) {
+            words.extend(note.words);
+            body = note.rest;
+        }
     }
     (
         Some(ReplyHead {
@@ -136,47 +153,123 @@ pub fn split_reply(text: &str) -> (Option<ReplyHead>, &str) {
     )
 }
 
-/// The lines the composer adds after a picture quote when the user drew boxes
-/// on it (`image WxH`, `N: x= y= w= h=`, `marked: path`): the bot reads them,
-/// a person never needs to. Anything not exactly that shape stays as typed.
-fn strip_region_note(body: &str) -> &str {
-    let (head, rest) = match body.find("\n\n") {
-        Some(at) => (&body[..at], &body[at + 2..]),
-        None => (body, ""),
+struct RegionRead<'a> {
+    rest: &'a str,
+    words: Vec<&'a str>,
+}
+
+/// The lines after a picture quote when the user drew boxes (`image WxH`,
+/// `N: x= y= w= h=`, an optional fence of words, `marked: path`). The bot
+/// reads the whole block. A person sees the words in the fences and whatever
+/// they wrote under the block. Anything not exactly that shape stays as typed.
+/// Words may hold blank lines and a line that starts with `marked:`, because
+/// they sit inside a fence longer than any backtick run in them. N need not
+/// start at 1. An old note, with no fences, is the same shape.
+fn read_region_note(body: &str) -> Option<RegionRead<'_>> {
+    let (first, mut i) = line_at(body, 0)?;
+    if !image_line(first) {
+        return None;
+    }
+    let mut words = Vec::new();
+    let mut boxes = 0usize;
+    loop {
+        let (line, next) = line_at(body, i)?;
+        if box_line(line) {
+            boxes += 1;
+            i = next;
+            if let Some((peek, after)) = line_at(body, i) {
+                if let Some(bar) = fence_line(peek) {
+                    let start = after;
+                    let mut j = after;
+                    let mut end = None;
+                    while let Some((inner, n)) = line_at(body, j) {
+                        if inner == bar {
+                            end = Some(j);
+                            j = n;
+                            break;
+                        }
+                        j = n;
+                    }
+                    let end = end?;
+                    let text = body[start..end].strip_suffix('\n').unwrap_or(&body[start..end]);
+                    if !text.is_empty() {
+                        words.push(text);
+                    }
+                    i = j;
+                }
+            }
+            continue;
+        }
+        if boxes > 0 && marked_line(line) {
+            let rest = &body[next..];
+            let rest = if rest.is_empty() {
+                rest
+            } else if let Some(after) = rest.strip_prefix('\n') {
+                after
+            } else {
+                return None;
+            };
+            return Some(RegionRead { rest, words });
+        }
+        return None;
+    }
+}
+
+fn line_at(body: &str, i: usize) -> Option<(&str, usize)> {
+    if i >= body.len() {
+        return None;
+    }
+    let rest = body.get(i..)?;
+    match rest.find('\n') {
+        Some(at) => Some((&rest[..at], i + at + 1)),
+        None => Some((rest, body.len())),
+    }
+}
+
+fn digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn image_line(line: &str) -> bool {
+    line.strip_prefix("image ")
+        .is_some_and(|dims| dims.split_once('x').is_some_and(|(w, h)| digits(w) && digits(h)))
+}
+
+fn box_line(line: &str) -> bool {
+    let mut it = line.split(' ');
+    let n = it.next().and_then(|n| n.strip_suffix(':')).is_some_and(digits);
+    let mut field = |key: &str, signed: bool| {
+        it.next().and_then(|f| f.strip_prefix(key)).is_some_and(|v| {
+            digits(v) || (signed && v.strip_prefix('-').is_some_and(digits))
+        })
     };
-    let lines: Vec<&str> = head.split('\n').collect();
-    let int = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    let size_ok = lines[0].strip_prefix("image ").is_some_and(|dims| {
-        dims.split_once('x')
-            .is_some_and(|(w, h)| int(w) && int(h))
-    });
-    let box_ok = |l: &str| {
-        let mut it = l.split(' ');
-        let n = it.next().and_then(|n| n.strip_suffix(':')).is_some_and(int);
-        let mut field = |key: &str, signed: bool| {
-            it.next().and_then(|f| f.strip_prefix(key)).is_some_and(|v| {
-                int(v) || (signed && v.strip_prefix('-').is_some_and(int))
-            })
-        };
-        n && field("x=", true) && field("y=", true) && field("w=", false) && field("h=", false) && it.next().is_none()
-    };
-    let last = lines[lines.len() - 1];
-    let marked_ok = last.strip_prefix("marked: ").is_some_and(|p| !p.trim().is_empty());
-    if lines.len() >= 3 && size_ok && marked_ok && lines[1..lines.len() - 1].iter().all(|l| box_ok(l)) {
-        rest
+    n && field("x=", true) && field("y=", true) && field("w=", false) && field("h=", false) && it.next().is_none()
+}
+
+fn marked_line(line: &str) -> bool {
+    line.strip_prefix("marked: ").is_some_and(|p| !p.trim().is_empty())
+}
+
+fn fence_line(line: &str) -> Option<&str> {
+    if line.len() >= 3 && line.bytes().all(|b| b == b'`') {
+        Some(line)
     } else {
-        body
+        None
     }
 }
 
 /// The words written under every quote block `text` opens with: a message can
 /// quote several, one block after another.
 pub fn reply_body(text: &str) -> &str {
-    let (head, mut body) = split_reply(text);
+    reply_body_in(text, &mut Vec::new())
+}
+
+fn reply_body_in<'a>(text: &'a str, words: &mut Vec<&'a str>) -> &'a str {
+    let (head, mut body) = split_reply_in(text, words);
     if head.is_none() {
         return text;
     }
-    while let (Some(_), rest) = split_reply(body) {
+    while let (Some(_), rest) = split_reply_in(body, words) {
         body = rest;
     }
     // The composer marks typed words that open like a block with a backslash,
@@ -440,6 +533,28 @@ mod tests {
         // Only a picture reply carries the note.
         let other = format!("[crew reply:1-2 from:alice]\nhi\n\n{note}");
         assert_eq!(split_reply(&other).1, note);
+    }
+
+    #[test]
+    fn picture_note_keeps_words_and_drops_the_machine_lines() {
+        // A blank line, and a line that starts like the machine's, stay words.
+        // The number does not have to be 1. An old note, with no words, still strips.
+        let words = "버튼이 작아요.\n\nmarked: 이건 글이에요.\n```\n끝";
+        let note = format!(
+            "image 400x200\n4: x=10 y=20 w=30 h=40\n````\n{words}\n````\n7: x=-2 y=0 w=3 h=4\nmarked: /tmp/marked.png"
+        );
+        let raw = format!("[crew reply:pic-1 from:picture]\n/Users/a/shot.png\n\n{note}\n\n전체적으로");
+        assert_eq!(split_reply(&raw).1, "전체적으로");
+        // The words in a box are not the message, so "멈춰" there does not stop the bot.
+        assert_eq!(reply_body(&raw), "전체적으로");
+        assert_eq!(display_text(&msg(Role::User, "user", &raw)), format!("{words}\n\n전체적으로"));
+        let only = format!("[crew reply:pic-1 from:picture]\n/Users/a/shot.png\n\n{note}");
+        assert_eq!(split_reply(&only).1, "");
+        assert_eq!(display_text(&msg(Role::User, "user", &only)), words);
+        // Typed text that only looks a little like it, blank line included, stays.
+        let typed = "[crew reply:pic-1 from:picture]\n/a.png\n\nimage 3x4\n\nhello";
+        assert_eq!(split_reply(typed).1, "image 3x4\n\nhello");
+        assert_eq!(display_text(&msg(Role::User, "user", typed)), "image 3x4\n\nhello");
     }
 
     #[test]

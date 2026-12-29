@@ -6621,8 +6621,11 @@ html:has(.img-preview.has-composer) :is(.mention-menu, .plus-menu) {
   position: absolute;
   box-sizing: border-box;
   border: 2px solid #3b82f6;
-  pointer-events: none;
+  pointer-events: auto;
+  cursor: pointer;
 }
+/* The rubber band follows the drag. It is not a box to press yet. */
+.img-region.is-draft { pointer-events: none; }
 .img-region-n {
   position: absolute;
   top: 0;
@@ -6648,6 +6651,68 @@ html:has(.img-preview.has-composer) :is(.mention-menu, .plus-menu) {
   position: absolute;
   inset: -11px;
 }
+/* The note beside a box. It stays this size when the picture turns or grows,
+   and it stays dark on a light picture too. */
+.img-region-pop {
+  position: fixed;
+  z-index: 2;
+  box-sizing: border-box;
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  width: 264px;
+  padding: 6px 6px 6px 12px;
+  border-radius: 14px;
+  background: rgb(32, 32, 34);
+  border: 1px solid #3b82f6;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.42);
+  color: #fff;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.img-region-pop textarea {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 4px 0;
+  max-height: 105px;
+  border: 0;
+  resize: none;
+  overflow: auto;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  outline: none;
+}
+.img-region-pop textarea::placeholder { color: rgba(255, 255, 255, 0.55); }
+.img-region-acts { display: flex; flex: none; }
+.img-region-acts button {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: rgba(255, 255, 255, 0.66);
+  cursor: pointer;
+}
+.img-region-acts button:hover,
+.img-region-acts button:focus-visible { background: rgba(255, 255, 255, 0.12); outline: none; }
+.img-region-acts button.is-done {
+  background: #3b82f6;
+  color: #fff;
+  border-radius: 999px;
+  margin-left: 2px;
+}
+.img-region-acts button.is-done:hover,
+.img-region-acts button.is-done:focus-visible { background: #3b82f6; }
+/* A phone pins the note to the screen width. 16px keeps iOS from zooming the page. */
+.img-region-pop.is-phone { font-size: 16px; }
+.img-region-pop.is-phone textarea { padding: 9px 0; max-height: 130px; }
+.img-region-pop.is-phone .img-region-acts button { width: 40px; height: 40px; }
 .img-preview.is-live img.is-zoomed:active { cursor: grabbing; }
 /* Space held over a zoomed picture: the whole window is a hand. */
 .img-preview.is-space.is-zoomed,

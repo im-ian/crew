@@ -127,6 +127,7 @@ describe("boxes on a picture that is not sent yet", () => {
     expect(document.querySelector(".img-preview.no-reply")).not.toBeNull();
     expect(boxes()).toBe(1);
     click(".img-region-n");
+    click("[aria-label='영역 지우기']");
     expect(boxes()).toBe(0);
     close();
     expect(badges()).toEqual([]);

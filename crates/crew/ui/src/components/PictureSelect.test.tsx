@@ -174,10 +174,37 @@ describe("regions on a picture", () => {
     expect(labels()).toEqual(["1"]);
     drag([20, 20], [80, 70]);
     expect(labels()).toEqual(["1", "2"]);
-    const first = document.querySelector<HTMLButtonElement>("[aria-label='1번 영역 지우기']");
+    const first = document.querySelector<HTMLButtonElement>("[aria-label='1번 영역 고치기']");
     act(() => first?.click());
+    expect(labels()).toEqual(["1", "2"]);
+    act(() => document.querySelector<HTMLButtonElement>("[aria-label='영역 지우기']")?.click());
     expect(labels()).toEqual(["1"]);
-    expect(document.querySelector("[aria-label='2번 영역 지우기']")).toBeNull();
+    expect(document.querySelector("[aria-label='2번 영역 고치기']")).toBeNull();
+  });
+
+  it("opens a note beside a new box, folds it on Enter, and drops an empty one on Escape", async () => {
+    mount(<MediaPreview shots={[shot()]} start={0} onClose={() => {}} />);
+    await loadPicture();
+    act(() => document.querySelector<HTMLButtonElement>("[aria-label='영역 선택']")?.click());
+    drag([10, 10], [110, 60]);
+    const area = document.querySelector<HTMLTextAreaElement>(".img-region-pop textarea");
+    expect(area?.getAttribute("placeholder")).toBe("이 부분에 대해 적어 주세요.");
+    const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+    act(() => {
+      set?.call(area, "버튼이 작아요.");
+      area?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => area?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+    expect(document.querySelector(".img-region-pop")).toBeNull();
+    expect(labels()).toEqual(["1"]);
+    expect(previewMark()?.regions[0]?.text).toBe("버튼이 작아요.");
+    // A second box, still empty, goes away with Escape. The first note stays.
+    drag([20, 20], [80, 70]);
+    expect(labels()).toEqual(["1", "2"]);
+    act(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+    expect(labels()).toEqual(["1"]);
+    expect(document.querySelector(".img-region-pop")).toBeNull();
+    expect(previewMark()?.regions.map((r) => r.text)).toEqual(["버튼이 작아요."]);
   });
 
   it("sends the boxes and a marked copy with the note, and the same note when there are no boxes", async () => {
@@ -320,6 +347,47 @@ describe("regions on a picture", () => {
     expect(onSend).not.toHaveBeenCalled();
     expect(box.textContent).toContain(NOTE);
     expect(note).toHaveBeenCalledWith("picture region: 404");
+  });
+
+  it("sends the words typed beside a box inside the note", async () => {
+    vi.spyOn(api, "saveUpload").mockResolvedValue("/tmp/uploads/marked.png");
+    pictureBytes();
+    canvasStub();
+    const sent: string[] = [];
+    mount(
+      <>
+        <Composer
+          agents={bots}
+          selected="a"
+          selectedKind="agent"
+          placeholder="메시지"
+          onSend={async (raw) => {
+            sent.push(raw);
+            return true;
+          }}
+        />
+        <MediaPreview shots={[shot()]} start={0} onClose={() => {}} />
+      </>,
+    );
+    await loadPicture();
+    act(() => document.querySelector<HTMLButtonElement>("[aria-label='영역 선택']")?.click());
+    drag([10, 10], [110, 60]);
+    const area = document.querySelector<HTMLTextAreaElement>(".img-region-pop textarea");
+    const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+    act(() => {
+      set?.call(area, "버튼이 작아요.");
+      area?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const box = document.querySelector<HTMLElement>(".composer-input")!;
+    act(() => {
+      box.textContent = NOTE;
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>("button[type='submit']")!.click();
+    });
+    const note = regionNote(400, 200, [{ x: 20, y: 20, w: 200, h: 100, text: "버튼이 작아요." }], "/tmp/uploads/marked.png");
+    expect(sent).toEqual([withReply(NOTE, [], { ref: PATH }, false, note)]);
   });
 });
 
