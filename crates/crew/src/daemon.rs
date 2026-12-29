@@ -4487,13 +4487,16 @@ fn submit_delivery_then(
     if is_closing(id) {
         return Err(closing_error(id));
     }
+    // The user's lines go in the order sent. With an earlier one still
+    // waiting (its turn only just over, a start that failed, a login), this
+    // one waits behind it instead of starting past it.
+    let own = users_row(id, msg_id.as_deref());
     // Lines the CLI never answered sit parked at the front. The next line the
     // user types takes them along, instead of leaving them there.
-    if joins && inbox_front_parked(id) {
+    if (own && inbox_has_users_line(id)) || (joins && inbox_front_parked(id)) {
         enqueue_delivery(id, text, newline, msg_id, joins, origin, then)?;
         unpark_prefix(id);
-        pump_inbox_inner(id);
-        return Ok(());
+        return pump_queue(id, own);
     }
     if !agent_busy(id)? {
         if let Some(start) = claim_start(id) {
@@ -4613,7 +4616,8 @@ fn steer_with_unanswered(
     });
     if !agent_busy(id)? {
         if let Some(start) = claim_start(id) {
-            start_run(id, start, run);
+            // It waits at the front if it could not start.
+            let _ = start_run(id, start, run);
             return Ok(());
         }
     }
@@ -4626,6 +4630,87 @@ fn steer_with_unanswered(
     }
     pump_inbox_inner(id);
     Ok(())
+}
+
+/// A cut-in the setting made, not the shortcut. The user sent this line like
+/// any other, so what they sent before it still goes first: a prompt the CLI
+/// never answered, then their lines still waiting, then this one, all ahead of
+/// teammates' tells and Crew's notes. Lines that join go as one prompt.
+fn steer_in_order(
+    id: &str,
+    text: &str,
+    msg_id: String,
+    joins: bool,
+    then: &mut VecDeque<SerialJob>,
+) -> anyhow::Result<()> {
+    let line = PendingDelivery {
+        text: text.to_string(),
+        newline: true,
+        msg_id: Some(msg_id),
+        joins,
+        origin: TurnOrigin::user(),
+        then: std::mem::take(then),
+        parked: false,
+        report: false,
+    };
+    // Lines at the front the CLI never answered, and the rows of what goes.
+    let (unanswered, rows) = {
+        let mut map = inbox().lock().expect("inbox mutex");
+        let q = map.entry(id.to_string()).or_default();
+        let unanswered = q.iter().take_while(|item| item.parked).count();
+        let mut ahead: VecDeque<PendingDelivery> = q.drain(..unanswered).collect();
+        let (mine, others): (Vec<_>, Vec<_>) =
+            q.drain(..).partition(|item| users_row(id, item.msg_id.as_deref()));
+        ahead.extend(mine);
+        ahead.push_back(line);
+        ahead.iter_mut().for_each(|item| item.parked = false);
+        let rows: Vec<String> = ahead.iter().filter_map(|item| item.msg_id.clone()).collect();
+        ahead.extend(others);
+        *q = ahead;
+        (unanswered, rows)
+    };
+    note_parked(id, parked_ids(id));
+    // The unanswered prompt goes in one with the lines after it, whatever it
+    // was, as with the shortcut (`steer_with_unanswered`).
+    let start = if unanswered > 0 && joins && !agent_busy(id)? { claim_start(id) } else { None };
+    let started = match start {
+        Some(start) => {
+            let mut run = Vec::new();
+            if let Some(q) = inbox().lock().expect("inbox mutex").get_mut(id) {
+                run.extend(q.drain(..unanswered.min(q.len())));
+                while let Some(more) = q.pop_front_if(|next| next.joins && !next.parked) {
+                    run.push(more);
+                }
+            }
+            start_run(id, start, run)
+        }
+        None => pump_queue(id, true),
+    };
+    // What did not start waits, and shows it.
+    let map = inbox().lock().expect("inbox mutex");
+    for row in map.get(id).into_iter().flatten().filter_map(|item| item.msg_id.as_ref()) {
+        if rows.contains(row) {
+            crate::transcript::set_queued(id, row, true);
+        }
+    }
+    started
+}
+
+/// A line of the user's own, typed into the chat. A tell (`crew tell` from a
+/// shell too) and Crew's notes are not.
+fn users_row(id: &str, msg_id: Option<&str>) -> bool {
+    msg_id.is_some_and(|row| {
+        crate::transcript::find_last(id, |m| (m.id == row).then(|| m.role == Role::User && m.from == "user"))
+            == Some(true)
+    })
+}
+
+fn inbox_has_users_line(id: &str) -> bool {
+    inbox()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(id).map(|q| q.iter().any(|item| users_row(id, item.msg_id.as_deref()))))
+        .unwrap_or(false)
 }
 
 /// `id`'s turn is over: what waited on that turn goes on, and the next message
@@ -4643,9 +4728,16 @@ pub(crate) fn resend_unheard(id: &str) {
 }
 
 fn pump_inbox_inner(id: &str) {
+    // A run that did not start stays queued and is logged.
+    let _ = pump_queue(id, false);
+}
+
+/// `pump_inbox_inner`. `user_sent`: the user just sent a line, which tries a
+/// CLI that waits for its login, as a line sent with nothing queued does.
+fn pump_queue(id: &str, user_sent: bool) -> anyhow::Result<()> {
     match agent_busy(id) {
         Ok(false) => {}
-        Ok(true) => return,
+        Ok(true) => return Ok(()),
         // Exited or gone: nothing queued here will start. A chain riding on it
         // goes on without this bot, as past a delivery that failed.
         Err(_) => {
@@ -4663,27 +4755,27 @@ fn pump_inbox_inner(id: &str) {
             for chain in chains {
                 release(chain);
             }
-            return;
+            return Ok(());
         }
     }
     // Its CLI needs a login: what is queued waits for it.
-    if waits_for_login(id) {
-        return;
+    if !user_sent && waits_for_login(id) {
+        return Ok(());
     }
     // Claimed before the pop, so two pumps cannot start this bot's queue out
     // of order.
     let Some(start) = claim_start(id) else {
-        return;
+        return Ok(());
     };
     let run = next_run(id);
     if run.first().is_none() {
         // A parked user line stays until the user sends. A restored tell is
         // not that line, and it does not start ahead of one.
         if inbox_front_parked(id) {
-            return;
+            return Ok(());
         }
         let Some(tell) = pop_recovered_tell(id) else {
-            return;
+            return Ok(());
         };
         let text = tell.text.clone();
         let origin = tell.origin.clone();
@@ -4705,16 +4797,16 @@ fn pump_inbox_inner(id: &str) {
             Ok(()) => unmark(id, &tell),
             Err(_) => push_recovered_front(id, tell),
         }
-        return;
+        return Ok(());
     }
-    start_run(id, start, run);
+    start_run(id, start, run)
 }
 
 /// Start `run`, the lines that go as one prompt. A run that cannot start goes
 /// back to the front of the line.
-fn start_run(id: &str, start: Starting, mut run: Vec<PendingDelivery>) {
+fn start_run(id: &str, start: Starting, mut run: Vec<PendingDelivery>) -> anyhow::Result<()> {
     let Some(first) = run.first() else {
-        return;
+        return Ok(());
     };
     // What the user said in a row while the bot was busy is one prompt: the
     // bot starts on all of it, and none of it stays "waiting" behind the first.
@@ -4773,8 +4865,10 @@ fn start_run(id: &str, start: Starting, mut run: Vec<PendingDelivery>) {
                 }
             }
             eprintln!("[crew] inbox {id}: {err:#}");
+            return Err(err);
         }
     }
+    Ok(())
 }
 
 /// The next delivery waiting for `id`, with the lines the user typed after it
@@ -5053,12 +5147,20 @@ fn send_queued_now(id: &str, msg_id: &str) -> anyhow::Result<()> {
 }
 
 fn put_queued_front(id: &str, item: PendingDelivery) {
+    put_queued(id, false, item);
+}
+
+/// Queue `item` past the inbox limit: at the front, or with `after_users`
+/// behind the lines the user sent before it.
+fn put_queued(id: &str, after_users: bool, item: PendingDelivery) {
     if let Some(mid) = item.msg_id.as_deref() {
         crate::transcript::set_queued(id, mid, true);
     }
     let saved = item.clone();
     if let Ok(mut map) = inbox().lock() {
-        map.entry(id.to_string()).or_default().push_front(item);
+        let q = map.entry(id.to_string()).or_default();
+        let ahead = q.iter().rposition(|d| after_users && users_row(id, d.msg_id.as_deref()));
+        q.insert(ahead.map_or(0, |at| at + 1), item);
     }
     remember_tell(id, &saved);
     note_parked(id, parked_ids(id));
@@ -8734,9 +8836,10 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             agent,
             text,
             steer,
+            keep_order,
             id,
             skills,
-        } => match send_typed(&agent, &text, steer, id.as_deref(), &skills) {
+        } => match send_typed(&agent, &text, steer, keep_order, id.as_deref(), &skills) {
             Ok(()) => vec![Event::Ok],
             Err(err) => vec![Event::Error {
                 message: err.to_string(),
@@ -9621,7 +9724,7 @@ fn send_answer(id: &str, shown: &str, text: &str) -> anyhow::Result<()> {
 /// so what the bot does with the answer comes back to it, as the work it
 /// asked for always did.
 fn send_card_answer(id: &str, card: &crate::protocol::ChoiceCard, shown: &str, text: &str) -> anyhow::Result<()> {
-    send_user_line_as(id, shown, text, false, true, None, Vec::new(), answer_origin(card))
+    send_user_line_as(id, shown, text, false, false, true, None, Vec::new(), answer_origin(card))
 }
 
 /// Who a card's answer goes on for: the boss a routed question was sent to,
@@ -9655,10 +9758,17 @@ fn picked_for(id: &str, text: &str, picks: &[SkillUse], kept: &[SkillUse]) -> an
 
 /// A line the user typed into a bot's chat with skills picked into it: the row
 /// keeps each `/name`, and the bot hears the skill's text in its place.
-fn send_typed(id: &str, text: &str, steer: bool, row_id: Option<&str>, picks: &[SkillUse]) -> anyhow::Result<()> {
+fn send_typed(
+    id: &str,
+    text: &str,
+    steer: bool,
+    keep_order: bool,
+    row_id: Option<&str>,
+    picks: &[SkillUse],
+) -> anyhow::Result<()> {
     let skills = picked_for(id, text, picks, &[])?;
     let said = crate::skills::heard(text, &skills).into_owned();
-    send_user_line_as(id, text, &said, steer, false, row_id, skills, TurnOrigin::user())
+    send_user_line_as(id, text, &said, steer, keep_order, false, row_id, skills, TurnOrigin::user())
 }
 
 /// `answer`: the line is a question card's answer. It carries no mention hint,
@@ -9672,7 +9782,7 @@ fn send_user_line(
     answer: bool,
     row_id: Option<&str>,
 ) -> anyhow::Result<()> {
-    send_user_line_as(id, shown, text, steer, answer, row_id, Vec::new(), TurnOrigin::user())
+    send_user_line_as(id, shown, text, steer, false, answer, row_id, Vec::new(), TurnOrigin::user())
 }
 
 /// `send_user_line` for a turn another origin asked for (`answer_origin`).
@@ -9681,6 +9791,7 @@ fn send_user_line_as(
     shown: &str,
     text: &str,
     steer: bool,
+    keep_order: bool,
     answer: bool,
     row_id: Option<&str>,
     skills: Vec<SkillUse>,
@@ -9723,7 +9834,9 @@ fn send_user_line_as(
         then.extend(take_followers(id));
     }
     let sent_row = msg.id.clone();
-    let started = if action == UserSendAction::Redirect && gave_back && headless_joins {
+    let started = if action == UserSendAction::Redirect && keep_order {
+        steer_in_order(id, &delivered, msg.id.clone(), headless_joins, &mut then)
+    } else if action == UserSendAction::Redirect && gave_back && headless_joins {
         steer_with_unanswered(id, &delivered, msg.id.clone(), &mut then)
     } else if action == UserSendAction::Redirect {
         steer_delivery(id, &delivered, msg.id.clone(), &mut then)
@@ -9740,11 +9853,13 @@ fn send_user_line_as(
             &mut then,
         )
     };
-    // The turn never started and the line is not already waiting: keep it at
-    // the front, still queued.
+    // The turn never started and the line is not already waiting: keep it
+    // queued, ahead of everything but what the user sent before it. A steer
+    // goes at the front.
     if started.is_err() && !inbox_has(id, &msg.id) {
-        put_queued_front(
+        put_queued(
             id,
+            action != UserSendAction::Redirect,
             PendingDelivery {
                 text: delivered,
                 newline: true,
@@ -9815,7 +9930,7 @@ fn tick_held() {
     for (agent, held) in due {
         let said = crate::skills::heard(&held.text, &held.skills).into_owned();
         if let Err(err) =
-            send_user_line_as(&agent, &held.text, &said, false, false, Some(&held.id), held.skills, TurnOrigin::user())
+            send_user_line_as(&agent, &held.text, &said, false, false, false, Some(&held.id), held.skills, TurnOrigin::user())
         {
             eprintln!("[crew] held line for {agent}: {err:#}");
             let note = undelivered_line(&agent, &format!("{err:#}"));
@@ -12604,7 +12719,7 @@ mod daemon_tests {
             panic!("a handed card is still answered")
         };
         assert_eq!(from, "bot-a");
-        assert!(authorize(&bot, Request::Send { agent: "bot-b".into(), text: "x".into(), steer: false, id: None, skills: vec![] }).is_err());
+        assert!(authorize(&bot, Request::Send { agent: "bot-b".into(), text: "x".into(), steer: false, keep_order: false, id: None, skills: vec![] }).is_err());
         assert!(authorize(&bot, Request::Shutdown).is_err());
 
         // A terminal is the user: as it says, and it can stop Crew.
@@ -17420,7 +17535,7 @@ fi"#,
             assert_eq!(folded.text, "Claude에 다시 로그인했어요.");
             assert!(!crate::login::needed("claude"));
             let sent = fs::read_to_string(paths::home_dir().join("prompt")).unwrap();
-            assert!(sent.contains("하나") && sent.contains("둘"), "{sent}");
+            assert!(sent.contains("하나") && sent.find("하나") < sent.find("둘"), "{sent}");
             crate::login::forget("claude");
             remove_agent(&bot).unwrap();
         });
@@ -17606,7 +17721,7 @@ fi"#,
             // A user's line holding it is refused.
             let (shutdown, _) = tokio::sync::watch::channel(false);
             let refused = dispatch(
-                Request::Send { agent: bot.clone(), text: format!("my password is {value}"), steer: false, id: None, skills: vec![] },
+                Request::Send { agent: bot.clone(), text: format!("my password is {value}"), steer: false, keep_order: false, id: None, skills: vec![] },
                 &shutdown,
             );
             assert!(matches!(&refused[..], [Event::Error { message }] if message.contains(&name) && !message.contains(value)));
@@ -20294,6 +20409,154 @@ exec sleep 5"#,
         });
     }
 
+    /// The prompt the fake CLI last read.
+    fn last_prompt() -> String {
+        fs::read_to_string(paths::home_dir().join("prompt")).unwrap_or_default()
+    }
+
+    fn row_waits(id: &str, text: &str) -> bool {
+        crate::transcript::messages(id).iter().any(|m| m.text == text && m.queued)
+    }
+
+    /// A turn that has said something and goes on working.
+    const SAID_AND_BUSY: &str = r#"printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"on it"}]}}'
+exec sleep 5"#;
+
+    fn busy_bot(name: &str) -> String {
+        let bot = test_id(name);
+        fake_bot_running(&bot, SAID_AND_BUSY);
+        send_agent(&bot, "first-turn").unwrap();
+        eventually(Duration::from_secs(5), "the first turn never answered", || told(&bot, "on it"));
+        bot
+    }
+
+    fn drop_bot(bot: &str) {
+        clear_inbox(bot);
+        interrupt_turn(bot).unwrap();
+        wait_idle(bot);
+        remove_agent(bot).unwrap();
+    }
+
+    /// The setting cuts in with a later line while an earlier one still waits:
+    /// both go at once, in the order sent.
+    #[test]
+    fn a_cut_in_by_the_setting_takes_the_waiting_lines_along() {
+        paths::testing::with_home("cut-in-order", || {
+            let bot = busy_bot("order");
+            send_agent(&bot, "alpha-line").unwrap();
+            assert!(row_waits(&bot, "alpha-line"));
+            send_typed(&bot, "bravo-line", true, true, None, &[]).unwrap();
+            eventually(Duration::from_secs(8), "the cut-in did not start", || last_prompt().contains("bravo-line"));
+            let prompt = last_prompt();
+            let (a, b) = (prompt.find("alpha-line"), prompt.find("bravo-line"));
+            assert!(a.is_some() && a < b, "{prompt}");
+            assert!(!row_waits(&bot, "alpha-line") && !row_waits(&bot, "bravo-line"));
+            drop_bot(&bot);
+        });
+    }
+
+    /// The bot is free and an earlier line has not been taken yet: a new one
+    /// does not start past it.
+    #[test]
+    fn a_new_line_does_not_pass_one_still_waiting_for_a_free_bot() {
+        paths::testing::with_home("free-order", || {
+            let bot = test_id("free-order");
+            fake_bot_running(&bot, SAID_AND_BUSY);
+            // A start under way, so the line waits; then nothing takes it.
+            let start = claim_start(&bot).expect("nothing is starting");
+            send_agent(&bot, "alpha-line").unwrap();
+            drop(start);
+            assert!(row_waits(&bot, "alpha-line"));
+            send_agent(&bot, "bravo-line").unwrap();
+            eventually(Duration::from_secs(8), "nothing started", || last_prompt().contains("-line"));
+            let prompt = last_prompt();
+            let (a, b) = (prompt.find("alpha-line"), prompt.find("bravo-line"));
+            assert!(a.is_some() && a < b, "{prompt}");
+            assert!(!row_waits(&bot, "alpha-line") && !row_waits(&bot, "bravo-line"));
+            drop_bot(&bot);
+        });
+    }
+
+    fn queue_of(id: &str) -> Vec<String> {
+        inbox_texts(id).into_iter().map(|(text, _)| text).collect()
+    }
+
+    /// A command does not join other lines: the cut-in only keeps the order,
+    /// whether the command was waiting or is the line that cuts in.
+    #[test]
+    fn a_cut_in_by_the_setting_keeps_a_command_in_its_place() {
+        paths::testing::with_home("cut-in-command", || {
+            let bot = busy_bot("command");
+            send_agent(&bot, "alpha-line").unwrap();
+            send_agent(&bot, "/compact").unwrap();
+            send_typed(&bot, "bravo-line", true, true, None, &[]).unwrap();
+            eventually(Duration::from_secs(8), "the cut-in did not start", || last_prompt().contains("alpha-line"));
+            assert!(!last_prompt().contains("bravo-line"), "{}", last_prompt());
+            assert_eq!(queue_of(&bot), ["/compact", "bravo-line"]);
+            assert!(!row_waits(&bot, "alpha-line"));
+            assert!(row_waits(&bot, "/compact") && row_waits(&bot, "bravo-line"));
+            drop_bot(&bot);
+
+            let bot = busy_bot("command-last");
+            send_agent(&bot, "charlie-line").unwrap();
+            send_typed(&bot, "/context", true, true, None, &[]).unwrap();
+            eventually(Duration::from_secs(8), "the cut-in did not start", || last_prompt().contains("charlie-line"));
+            assert_eq!(queue_of(&bot), ["/context"]);
+            assert!(!row_waits(&bot, "charlie-line") && row_waits(&bot, "/context"));
+            drop_bot(&bot);
+        });
+    }
+
+    /// A teammate's tell waiting ahead keeps to its place behind the user's lines.
+    #[test]
+    fn a_cut_in_by_the_setting_leaves_a_teammates_tell_behind() {
+        paths::testing::with_home("cut-in-tell", || {
+            let bot = busy_bot("told");
+            let mate = test_id("mate");
+            fake_bot_running(&mate, "exec sleep 5");
+            tell_with(&mate, &bot, "mate-line", false).unwrap();
+            send_agent(&bot, "alpha-line").unwrap();
+            send_typed(&bot, "bravo-line", true, true, None, &[]).unwrap();
+            eventually(Duration::from_secs(8), "the cut-in did not start", || last_prompt().contains("bravo-line"));
+            let prompt = last_prompt();
+            let (a, b) = (prompt.find("alpha-line"), prompt.find("bravo-line"));
+            assert!(a.is_some() && a < b, "{prompt}");
+            assert!(!prompt.contains("mate-line"), "{prompt}");
+            assert!(queue_of(&bot).iter().any(|text| text.contains("mate-line")));
+            drop_bot(&bot);
+            remove_agent(&mate).unwrap();
+        });
+    }
+
+    /// The CLI never answered the turn the setting cuts into: its prompt goes
+    /// first, in one with the line that waited and the new one.
+    #[test]
+    fn a_cut_in_on_a_silent_turn_keeps_the_send_order() {
+        paths::testing::with_home("cut-in-silent", || {
+            let bot = test_id("silent-order");
+            let (_, stdin) = fake_live_claude(&bot);
+            wait_idle(&bot);
+            send_agent(&bot, "loading-first").unwrap();
+            eventually(Duration::from_secs(5), "the first turn did not start", || {
+                fs::read_to_string(&stdin).unwrap_or_default().contains("loading-first")
+            });
+            send_agent(&bot, "alpha-line").unwrap();
+            send_typed(&bot, "bravo-line", true, true, None, &[]).unwrap();
+            eventually(Duration::from_secs(8), "no answer after the cut-in", || {
+                assistant_texts(&bot).len() == 1
+            });
+            wait_idle(&bot);
+            let sent = fs::read_to_string(&stdin).unwrap();
+            let last = sent.lines().last().unwrap_or_default();
+            let at = ["loading-first", "alpha-line", "bravo-line"].map(|line| last.find(line));
+            assert!(at[0].is_some() && at[0] < at[1] && at[1] < at[2], "{sent}");
+            for line in ["loading-first", "alpha-line", "bravo-line"] {
+                assert!(!row_waits(&bot, line), "{line} still waits");
+            }
+            remove_agent(&bot).unwrap();
+        });
+    }
+
     /// A steer stops the turn under way and starts at once, ahead of a message
     /// that was already waiting. That one keeps its place for after.
     #[test]
@@ -21389,7 +21652,7 @@ esac
             let start = claim_start(&lead).unwrap();
             let run = next_run(&lead);
             let gone = agents().lock().unwrap().remove(&lead).unwrap();
-            start_run(&lead, start, run);
+            let _ = start_run(&lead, start, run);
             agents().lock().unwrap().insert(lead.clone(), gone);
 
             assert_eq!(waiting_texts(&lead).len(), 1, "the tell waits on");
@@ -26470,7 +26733,7 @@ while IFS= read -r line; do handle "$line"; done"#,
     /// The lines stay at the front, still queued, and a second pump does not
     /// spin. A send that fails before the turn starts is put back the same way.
     #[test]
-    fn a_failed_start_keeps_the_user_line_queued_at_the_front() {
+    fn a_failed_start_keeps_the_user_lines_queued_in_order() {
         paths::testing::with_home("start-rollback", || {
             let bot = test_id("rollback");
             fake_bot(&bot, "");
@@ -26496,7 +26759,8 @@ while IFS= read -r line; do handle "$line"; done"#,
             assert!(!err.to_string().contains("is working"), "{err}");
             assert_eq!(queued_text(&bot), ["하나", "둘", "셋"]);
             let waiting = inbox_texts(&bot);
-            assert!(waiting[0].0.contains("셋"), "{waiting:?}");
+            assert!(waiting[0].0.contains("하나"), "{waiting:?}");
+            assert!(waiting[2].0.contains("셋"), "{waiting:?}");
             assert_eq!(waiting.len(), 3, "{waiting:?}");
             remove_agent(&bot).unwrap();
         });

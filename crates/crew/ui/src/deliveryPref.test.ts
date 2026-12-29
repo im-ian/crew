@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { deliveryFrom, sendSteers } from "./deliveryPref";
+import { deliveryFrom, sendSteers, steerFor } from "./deliveryPref";
 
 describe("deliveryFrom", () => {
   it("interrupts unless queue was saved", () => {
@@ -55,5 +55,13 @@ describe("a bot with a subagent running", () => {
     expect(sendSteers(false, "interrupt", true, false, false, false, true)).toBe(false);
     expect(sendSteers(true, "interrupt", true, false, false, false, true)).toBe(true);
     expect(sendSteers(false, "queue", true, false, false, false, true)).toBe(false);
+  });
+});
+
+describe("a cut-in", () => {
+  it("keeps the send order unless the shortcut asked for it", () => {
+    expect(steerFor(false, true)).toBe("in-order");
+    expect(steerFor(true, true)).toBe(true);
+    expect(steerFor(false, false)).toBe(false);
   });
 });

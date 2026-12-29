@@ -1088,6 +1088,7 @@ fn run() -> anyhow::Result<()> {
                 agent,
                 text,
                 steer: false,
+                keep_order: false,
                 id: None,
             })?)
         }

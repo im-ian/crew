@@ -142,7 +142,7 @@ describe("Enter on a phone", () => {
 describe("a send while the bot compacts", () => {
   it.each([
     [true, false],
-    [false, true],
+    [false, "in-order"],
   ])("compacting=%s steers=%s", async (compacting, steers) => {
     const onSend = vi.fn(async () => true);
     mount(

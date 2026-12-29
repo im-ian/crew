@@ -112,6 +112,7 @@ pub(crate) fn send_message(
     agent: String,
     text: String,
     steer: bool,
+    keep_order: Option<bool>,
     id: Option<String>,
     skills: Option<Vec<SkillUse>>,
 ) -> Result<(), String> {
@@ -119,6 +120,7 @@ pub(crate) fn send_message(
         agent,
         text,
         steer,
+        keep_order: keep_order.unwrap_or(false),
         id,
         skills: skills.unwrap_or_default(),
     }) {

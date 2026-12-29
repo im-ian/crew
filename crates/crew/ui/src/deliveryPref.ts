@@ -28,6 +28,17 @@ export function saveDelivery(mode: Delivery) {
 }
 
 /**
+ * What a send asks of a busy bot. `true` is the shortcut: this line goes first.
+ * `"in-order"` is the setting cutting in: the bot's turn stops, and lines sent
+ * earlier that still wait go with this one, ahead of it.
+ */
+export type Steer = boolean | "in-order";
+
+export function steerFor(shortcut: boolean, steers: boolean): Steer {
+  return steers && !shortcut ? "in-order" : steers;
+}
+
+/**
  * A normal send waits, unless the setting says to cut in.
  * The steer shortcut cuts in either way. Neither applies once the bot is idle.
  * A bot that already answered and only watches background work, such as CI,

@@ -48,7 +48,7 @@ fn request(request: Request) -> Vec<Event> {
 }
 
 fn send(bot: &str, text: &str, skills: Vec<SkillUse>) -> Result<(), String> {
-    match &request(Request::Send { agent: bot.into(), text: text.into(), steer: false, id: None, skills })[..] {
+    match &request(Request::Send { agent: bot.into(), text: text.into(), steer: false, keep_order: false, id: None, skills })[..] {
         [Event::Ok] => Ok(()),
         [Event::Error { message }] => Err(message.clone()),
         other => panic!("{other:?}"),

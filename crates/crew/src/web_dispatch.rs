@@ -27,9 +27,10 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let agent: String = arg(&args, "agent")?;
             let text: String = arg(&args, "text")?;
             let steer: bool = arg(&args, "steer")?;
+            let keep_order = arg(&args, "keepOrder")?;
             let id: Option<String> = arg(&args, "id")?;
             let skills = arg(&args, "skills")?;
-            ok(crate::desktop::send_message(agent, text, steer, id, skills)?)
+            ok(crate::desktop::send_message(agent, text, steer, keep_order, id, skills)?)
         }
         "hold_message" => {
             let agent: String = arg(&args, "agent")?;

@@ -125,6 +125,7 @@ import type {
   SearchHit,
   SkillUse,
 } from "./types";
+import type { Steer } from "./deliveryPref";
 
 type Ctx = {
   open: boolean;
@@ -1537,7 +1538,7 @@ export function useCrew() {
     await refreshList();
   }
 
-  async function onSend(raw: string, steer = false, skills?: SkillUse[]): Promise<boolean> {
+  async function onSend(raw: string, steer: Steer = false, skills?: SkillUse[]): Promise<boolean> {
     const { id: sel } = selectedRef.current;
     if (!sel) return false;
     // Its AI is out of its plan and nothing else can take the turn: ask first.
@@ -1556,7 +1557,7 @@ export function useCrew() {
       text: raw,
       skills,
       at: now,
-      wait: sendWaits(agentsRef.current.find((a) => a.id === sel)?.status, steer),
+      wait: sendWaits(agentsRef.current.find((a) => a.id === sel)?.status, steer !== false),
     };
     heldSends.current = [...heldSends.current, held];
     if (selectedRef.current.id === sel) {
