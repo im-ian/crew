@@ -45,7 +45,7 @@ describe("the window's confirm for removing a bot", () => {
   it("says a sub bot's chat is kept when its maker keeps them", () => {
     const { title, body } = removing({ kept: true });
     expect(title).toBe("서브 봇을 지울까요?");
-    expect(body).toBe("이 서브 봇을 지워요. 대화는 보관하고, 기억은 함께 지워져요.");
+    expect(body).toBe("이 서브 봇을 지워요. 30일 동안 보관하고, 그동안 다시 꺼낼 수 있어요.");
     expect(document.querySelector(".confirm-over")?.parentElement).toBe(document.body);
     expect(document.body.textContent).not.toContain("대화가 삭제됩니다");
   });
@@ -57,7 +57,7 @@ describe("the window's confirm for removing a bot", () => {
 
   it("says only what is sure while the maker's setting is not known yet", () => {
     const { body } = removing({ kept: null });
-    expect(body).toBe("이 서브 봇을 지워요. 기억은 함께 지워져요.");
+    expect(body).toBe("이 서브 봇을 지워요.");
   });
 
   it("still warns when the sub bot represents this PC on a router", () => {
@@ -76,7 +76,10 @@ describe("the window's confirm for removing a bot", () => {
   });
 
   it("means the same as the daemon's words, in English too", () => {
-    expect(translate("en", "confirm.removeSub.bodyKept")).toBe("The sub bot is removed. Its chat is kept, and its memory goes with it.");
+    expect(translate("en", "confirm.removeSub.body")).toBe("The sub bot is removed.");
+    expect(translate("en", "confirm.removeSub.bodyKept")).toBe(
+      "The sub bot is removed. It is kept for 30 days, and you can bring it back during that time.",
+    );
     expect(translate("en", "confirm.removeSub.bodyGone")).toContain("with its chat and memory");
   });
 });

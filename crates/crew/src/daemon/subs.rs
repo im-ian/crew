@@ -589,8 +589,17 @@ pub(super) fn retire(
     };
     if !known_agent(id) {
         // Parked, then the process died before the sub line went. The line
-        // would stay: a parked id still counts as here.
-        if crate::group_archive::cleared_sub_ids().is_some_and(|ids| ids.contains(id)) {
+        // would stay: a parked id still counts as here. Read again under the
+        // archive lock. A restore writes that line before the bot is back,
+        // and a look from before the lock would drop it.
+        let _archive = crate::group_archive::changing();
+        if known_agent(id) {
+            drop(_archive);
+            unmark_and_pump(closing);
+            return Ok(false);
+        }
+        let still_sub = perms::sub_of(&perms::load(), id).is_some();
+        if still_sub && crate::group_archive::cleared_sub_ids().is_some_and(|ids| ids.contains(id)) {
             super::finish_parked_sub(id);
         }
         return Ok(true);
@@ -1691,6 +1700,71 @@ mod tests {
             remove_agent(&plain).unwrap();
             assert!(kept_dirs(&plain).is_empty());
             assert!(crate::group_archive::holding(&plain).is_none());
+            remove_agent(&lead).unwrap();
+        });
+    }
+
+    /// A restore that died left the old record on a bot that is still here.
+    /// Clearing it again writes a new 30-day deadline. A plain leftover
+    /// record is replaced too, instead of failing the clear every retry.
+    #[test]
+    fn a_live_sub_bot_with_an_old_record_is_kept_for_another_thirty_days() {
+        paths::testing::with_home("subs-repark", || {
+            let (lead, kid, plain_left) = (test_id("lead"), test_id("kid"), test_id("left"));
+            for id in [&lead, &kid, &plain_left] {
+                fake_bot(id, "");
+            }
+            crate::groups::save(&[group("g1", &[&lead, &kid, &plain_left], Some(&lead))]).unwrap();
+            make_sub(&lead, &kid, 0);
+            make_sub(&lead, &plain_left, 0);
+            let soon = unix_ms() + 60_000;
+            let mut archived = crate::group_archive::load();
+            let stale = |id: &str, sub: Option<crate::group_archive::SubMark>| {
+                crate::group_archive::ArchivedGroup::of_bot(
+                    agent_config(id).unwrap(),
+                    crate::group_archive::Solo {
+                        from: None,
+                        from_name: None,
+                        led: false,
+                        sub,
+                    },
+                    None,
+                    1,
+                )
+            };
+            archived.push(stale(
+                &kid,
+                Some(crate::group_archive::SubMark::Park(crate::group_archive::SubPark {
+                    made_by: lead.clone(),
+                    maker_name: Some("old".into()),
+                    made_at: 1,
+                    idle_min: 1,
+                    task: Some("old task".into()),
+                    purge_at: soon,
+                    reason: "idle".into(),
+                    rest: Default::default(),
+                })),
+            ));
+            archived.push(stale(&plain_left, None));
+            crate::group_archive::save(&archived).unwrap();
+
+            let before = unix_ms();
+            remove_agent(&kid).unwrap();
+            remove_agent(&plain_left).unwrap();
+            let days = i64::try_from(crate::storage::SUB_ARCHIVE_DAYS).unwrap_or(30);
+            let fresh = before.saturating_add(days.saturating_mul(86_400_000));
+            for id in [&kid, &plain_left] {
+                let parked = park_of(id);
+                assert!(parked.purge_at >= fresh, "{id} kept the old deadline {}", parked.purge_at);
+                assert_eq!(parked.idle_min, perms::IDLE_MIN);
+                assert!(parked.task.is_none(), "{id} kept the old task");
+                assert_eq!(parked.reason, "removed by user");
+                assert_eq!(
+                    crate::group_archive::load().iter().filter(|group| group.is_bot(id)).count(),
+                    1,
+                    "{id} has two records"
+                );
+            }
             remove_agent(&lead).unwrap();
         });
     }

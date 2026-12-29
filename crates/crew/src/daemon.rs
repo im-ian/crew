@@ -11110,15 +11110,19 @@ fn revoke_parked_secrets(id: &str) {
 }
 
 /// The bot is already out of the daemon and its cleared record is in. Drop
-/// the sub line and the secrets a crash may have left.
+/// the sub line and the secrets a crash may have left. The caller holds
+/// `group_archive::changing`. This does not take it again.
 fn finish_parked_sub(id: &str) {
     revoke_parked_secrets(id);
     crate::perms::forget(id);
 }
 
 /// A park that saved the record and died before the sub line went. The line
-/// stays otherwise, because a parked id still counts as here.
+/// stays otherwise, because a parked id still counts as here. The lock is
+/// taken first: a restore writes that line before the bot is back, and a
+/// look from before the lock would drop it.
 fn sweep_parked_sub_lines() {
+    let _archive = crate::group_archive::changing();
     let Some(ids) = crate::group_archive::cleared_sub_ids() else { return };
     let book = crate::perms::load();
     let stale: Vec<String> = book
@@ -11161,9 +11165,17 @@ fn park_cleared_sub(
     let _rows = crate::retention::hold();
     crate::retention::forget(&[id.to_string()]);
     let mut archived = crate::group_archive::try_load().context("archived-groups.json cannot be read")?;
-    if !archived.iter().any(|group| group.is_bot(id) && group.cleared().is_some()) {
-        if archived.iter().any(|group| group.is_bot(id)) {
+    let live = known_agent(id);
+    let already = archived.iter().any(|group| group.is_bot(id) && group.cleared().is_some());
+    // A live bot's old record is a leftover (a restore died before dropping
+    // it). Its deadline and settings are the old ones, so it is replaced.
+    // One already gone keeps the record it has.
+    if live || !already {
+        if !live && archived.iter().any(|group| group.is_bot(id)) {
             anyhow::bail!("archived-groups.json already holds {id}");
+        }
+        if live {
+            archived.retain(|group| !group.is_bot(id));
         }
         let cfg = agent_config(id).with_context(|| format!("unknown agent {id}"))?;
         let groups = crate::groups::load().unwrap_or_default();
@@ -11193,7 +11205,10 @@ fn park_cleared_sub(
         archived.push(ArchivedGroup::of_bot(cfg, solo, at, now));
         crate::group_archive::save(&archived)?;
     }
-    if !known_agent(id) {
+    // A router name this sub bot held is freed now, as a full removal does.
+    // Bringing it back does not make it the representative again.
+    crate::remote::on_bot_removed(id);
+    if !live {
         finish_parked_sub(id);
         let _ = save_state();
         forget_from_groups(id);
