@@ -10,7 +10,7 @@ import { previewMark, previewSubject, setPreviewMark, setPreviewSubject } from "
 import { regionNote } from "../pictureRegions";
 import { withReply } from "../reply";
 import type { AgentInfo } from "../types";
-import { Composer } from "./Composer";
+import { attachMarkdown, Composer } from "./Composer";
 import { MediaPreview } from "./MediaPreview";
 
 vi.mock("../clipboard", () => ({
@@ -219,7 +219,11 @@ describe("regions on a picture", () => {
       document.querySelector<HTMLButtonElement>("button[type='submit']")!.click();
     });
     const note = regionNote(400, 200, [{ x: 20, y: 20, w: 200, h: 100 }], "/tmp/uploads/marked.png");
-    expect(sent).toEqual([withReply(NOTE, [], { ref: PATH }, false, note)]);
+    const body = [NOTE, attachMarkdown({ name: "a.png", path: PATH, image: true })].join("\n\n");
+    expect(sent).toEqual([withReply(body, [], { ref: PATH }, false, note)]);
+    expect(sent[0]).toContain("marked: /tmp/uploads/marked.png");
+    expect(sent[0]).toContain(`![a.png](${PATH})`);
+    expect(sent[0]).not.toContain("](/tmp/uploads/marked.png)");
     expect(save).toHaveBeenCalled();
     expect(drawn[0]).toBe(bitmap);
     expect(drawn.some((src) => src instanceof HTMLImageElement)).toBe(false);
@@ -255,7 +259,7 @@ describe("regions on a picture", () => {
     await act(async () => {
       document.querySelector<HTMLButtonElement>("button[type='submit']")!.click();
     });
-    expect(sent).toEqual([withReply(NOTE, [], { ref: PATH }, false)]);
+    expect(sent).toEqual([withReply(body, [], { ref: PATH }, false)]);
     expect(save).not.toHaveBeenCalled();
   });
 
