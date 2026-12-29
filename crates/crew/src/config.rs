@@ -1950,7 +1950,11 @@ pub(crate) fn bots_guidance(
             );
         }
         let maker = &sub.made_by;
-        let kept = if keeps(maker) { "your chat is kept" } else { "your chat is not kept" };
+        let kept = if keeps(maker) {
+            "the user can bring you back for 30 days"
+        } else {
+            "your chat is not kept"
+        };
         let rest = crate::daemon::rest_words(sub.idle_min, false);
         return Some(format!(
             "You are a sub bot that `@{maker}` ({}) made for one job. Do it, report to `@{maker}` with `crew tell`, then stop. A question for the user goes in `crew ask` as usual: Crew sends it to `@{maker}`, who answers or asks the user. When the user writes to you directly, answer them. Crew removes you after you have been idle for {}, and {kept}.",
@@ -1962,10 +1966,14 @@ pub(crate) fn bots_guidance(
         return None;
     }
     let cleanup = crate::perms::cleanup_of(book, &agent.id);
-    let kept = if cleanup.archive_on_remove { "keeps its chat" } else { "does not keep its chat" };
+    let kept = if cleanup.archive_on_remove {
+        "the user can bring it back for 30 days"
+    } else {
+        "it does not keep its chat"
+    };
     let rest = crate::daemon::rest_words(cleanup.idle_min, false);
     Some(format!(
-        "When work piles up and the teammates who could do it are all busy (`crew agent list --json`: `status`, `waiting`), you may make one sub bot with `crew agent add --sub --name \"<job>\" --task \"<one line>\"` (that one uses your AI unless `--cli`), or several with `--member \"name|task|cli\"` repeated (each names its AI). Make only as many as the work needs; the user picks them on one card. To the user, say its name or `@id`, not the id by itself. It remembers nothing: in the first `crew tell`, give the goal, the files and what done looks like. Remove one you will not need again with `crew agent remove <id>`; otherwise it goes by itself after {} idle, and it {kept}. A team member stays: at any time, suggest ones the group lacks with `crew team propose --member \"name|role|cli\"` ({} in the group at most); Crew makes only those the user picks on its card, and that answer is the approval. If the user says no or a command is refused, carry on with the teammates you have; do not try another way (`crew agent clone`, `crew group add`, a terminal). You may also change any bot's settings, in any group: `crew agent set <id>` (model, effort, name, title, description, role, look, `--cwd`, `--cli`). Except for your sub bots, the user allows each on a card. Do it only when asked or clearly needed; if refused, do not get there another way.",
+        "When work piles up and the teammates who could do it are all busy (`crew agent list --json`: `status`, `waiting`), you may make one sub bot with `crew agent add --sub --name \"<job>\" --task \"<one line>\"` (that one uses your AI unless `--cli`), or several with `--member \"name|task|cli\"` repeated (each names its AI). Make only as many as the work needs; the user picks them on one card. To the user, say its name or `@id`, not the id by itself. It remembers nothing: in the first `crew tell`, give the goal, the files and what done looks like. Remove one you will not need again with `crew agent remove <id>`; otherwise it goes by itself after {} idle, and {kept}. A team member stays: at any time, suggest ones the group lacks with `crew team propose --member \"name|role|cli\"` ({} in the group at most); Crew makes only those the user picks on its card, and that answer is the approval. If the user says no or a command is refused, carry on with the teammates you have; do not try another way (`crew agent clone`, `crew group add`, a terminal). You may also change any bot's settings, in any group: `crew agent set <id>` (model, effort, name, title, description, role, look, `--cwd`, `--cli`). Except for your sub bots, the user allows each on a card. Do it only when asked or clearly needed; if refused, do not get there another way.",
         rest,
         crate::perms::MAX_TEAM_PER_GROUP
     ))
@@ -4835,7 +4843,7 @@ mod tests {
         let led = say(&lead, &book, Some(&group)).unwrap();
         assert_eq!(
             led,
-            "When work piles up and the teammates who could do it are all busy (`crew agent list --json`: `status`, `waiting`), you may make one sub bot with `crew agent add --sub --name \"<job>\" --task \"<one line>\"` (that one uses your AI unless `--cli`), or several with `--member \"name|task|cli\"` repeated (each names its AI). Make only as many as the work needs; the user picks them on one card. To the user, say its name or `@id`, not the id by itself. It remembers nothing: in the first `crew tell`, give the goal, the files and what done looks like. Remove one you will not need again with `crew agent remove <id>`; otherwise it goes by itself after 3 days idle, and it keeps its chat. A team member stays: at any time, suggest ones the group lacks with `crew team propose --member \"name|role|cli\"` (6 in the group at most); Crew makes only those the user picks on its card, and that answer is the approval. If the user says no or a command is refused, carry on with the teammates you have; do not try another way (`crew agent clone`, `crew group add`, a terminal). You may also change any bot's settings, in any group: `crew agent set <id>` (model, effort, name, title, description, role, look, `--cwd`, `--cli`). Except for your sub bots, the user allows each on a card. Do it only when asked or clearly needed; if refused, do not get there another way."
+            "When work piles up and the teammates who could do it are all busy (`crew agent list --json`: `status`, `waiting`), you may make one sub bot with `crew agent add --sub --name \"<job>\" --task \"<one line>\"` (that one uses your AI unless `--cli`), or several with `--member \"name|task|cli\"` repeated (each names its AI). Make only as many as the work needs; the user picks them on one card. To the user, say its name or `@id`, not the id by itself. It remembers nothing: in the first `crew tell`, give the goal, the files and what done looks like. Remove one you will not need again with `crew agent remove <id>`; otherwise it goes by itself after 3 days idle, and the user can bring it back for 30 days. A team member stays: at any time, suggest ones the group lacks with `crew team propose --member \"name|role|cli\"` (6 in the group at most); Crew makes only those the user picks on its card, and that answer is the approval. If the user says no or a command is refused, carry on with the teammates you have; do not try another way (`crew agent clone`, `crew group add`, a terminal). You may also change any bot's settings, in any group: `crew agent set <id>` (model, effort, name, title, description, role, look, `--cwd`, `--cli`). Except for your sub bots, the user allows each on a card. Do it only when asked or clearly needed; if refused, do not get there another way."
         );
         assert!(led.len() < 1400, "short: {}", led.len());
         assert!(led.contains("you may make"));
@@ -4872,7 +4880,7 @@ mod tests {
         // The sub bot: its maker by id and name, its rest, its chat.
         assert_eq!(
             say(&kid, &book, Some(&group)).unwrap(),
-            "You are a sub bot that `@bot-lead` (설계자) made for one job. Do it, report to `@bot-lead` with `crew tell`, then stop. A question for the user goes in `crew ask` as usual: Crew sends it to `@bot-lead`, who answers or asks the user. When the user writes to you directly, answer them. Crew removes you after you have been idle for 3 days, and your chat is kept."
+            "You are a sub bot that `@bot-lead` (설계자) made for one job. Do it, report to `@bot-lead` with `crew tell`, then stop. A question for the user goes in `crew ask` as usual: Crew sends it to `@bot-lead`, who answers or asks the user. When the user writes to you directly, answer them. Crew removes you after you have been idle for 3 days, and the user can bring you back for 30 days."
         );
         let mut slow_kid = slow.clone();
         crate::perms::set_sub_idle(&mut slow_kid, "bot-lead", 60);

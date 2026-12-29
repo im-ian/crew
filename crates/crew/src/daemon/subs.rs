@@ -3,10 +3,13 @@
 //! waits on it or for it. Its maker hears two minutes before (a plain tell,
 //! which starts its turn, so it can still hand the bot more work). The chat
 //! shows a short line with the name. The prompt still has the id and how to
-//! send more work. Its chat is kept first under `archive/<id>/<stamp>` when
-//! the maker keeps them (`Cleanup.archive_on_remove`, on by default). A chat
-//! that cannot be kept stops the removal: the bot stays, and is tried again
-//! a few minutes later.
+//! send more work. When the maker keeps them (`Cleanup.archive_on_remove`,
+//! on by default) the bot is parked in `archived-groups.json` instead of
+//! deleted: its chat, memory, session, face and pins stay, and the user can
+//! bring it back for 30 days. Writing that record is what has to succeed. If
+//! it cannot, the bot stays and is tried again a few minutes later. Older
+//! copies under `archive/<id>/<stamp>` stay readable and still expire after
+//! 30 days. They are not brought back.
 //!
 //! The clock is the bot's newest row, or now while it is busy, never the
 //! time the sidebar shows (`last_ts` leaves a teammate's lines out, and a
@@ -99,7 +102,8 @@ pub(super) enum Due {
 /// active. A line with no time counts from when it was made. The product is
 /// saturated, so 30 days near the top of the clock does not wrap.
 pub(super) fn due_at(sub: &Sub, active_at: u64) -> (u64, Why) {
-    let idle = sub.made_at.max(active_at).saturating_add(u64::from(sub.idle_min).saturating_mul(60_000));
+    let from = sub.made_at.max(active_at).max(sub.idle_from);
+    let idle = from.saturating_add(u64::from(sub.idle_min).saturating_mul(60_000));
     (idle, Why::Idle)
 }
 
@@ -222,6 +226,7 @@ pub(super) fn sweep_at_start() {
         eprintln!("[crew] archived-groups.json cannot be read, so perms.json was not swept");
         return;
     };
+    super::sweep_parked_sub_lines();
     match perms::prune(here) {
         Ok(0) => {}
         Ok(n) => eprintln!("[crew] perms.json: {n} lines of removed bots dropped"),
@@ -236,6 +241,7 @@ pub(super) fn tick() {
 
 pub(super) fn tick_at(now: u64) {
     prune_archives(now);
+    super::sweep_parked_sub_lines();
     // Read again only when it changed: a broken file is said once.
     let book = perms::load_cached();
     // Running ones: one that did not open has no chat to keep or turn to
@@ -379,6 +385,7 @@ fn prune_archives(now: u64) {
     }
     *last = now;
     drop(last);
+    purge_cleared_subs(now);
     let gone = crate::storage::prune_sub_archives(&paths::home_dir(), now);
     if gone > 0 {
         eprintln!(
@@ -420,9 +427,46 @@ fn quoted(id: &str) -> String {
     format!("'{}'", bot_name(id))
 }
 
-/// The maker keeps the chats of sub bots it loses.
-fn keeps_chats(made_by: &str) -> bool {
-    perms::cleanup_of(&perms::load(), made_by).archive_on_remove
+/// The maker keeps the chats of sub bots it loses. Once the maker is gone,
+/// the choice copied then wins. A missing copy keeps them.
+pub(super) fn keeps_chats(sub: &Sub) -> bool {
+    if sub.maker_gone {
+        return sub.archive.unwrap_or(true);
+    }
+    perms::cleanup_of(&perms::load(), &sub.made_by).archive_on_remove
+}
+
+/// Cleared sub bots past their deadline leave the archive. A readable mark
+/// with `purge_at` due is the only one. A live bot loses the record and keeps
+/// its files. A mark that cannot be read, and a bot the user archived, stay.
+fn purge_cleared_subs(now: u64) {
+    let _held = crate::group_archive::changing();
+    let Some(mut list) = crate::group_archive::try_load() else { return };
+    let now_i = i64::try_from(now).unwrap_or(i64::MAX);
+    let mut drop_ids = Vec::new();
+    let mut changed = false;
+    list.retain(|group| {
+        let Some(park) = group.cleared() else { return true };
+        if park.purge_at > now_i {
+            return true;
+        }
+        if let Some(id) = group.bots.first().map(|bot| bot.id.clone()) {
+            drop_ids.push(id);
+        }
+        changed = true;
+        false
+    });
+    if !changed {
+        return;
+    }
+    for id in &drop_ids {
+        if !known_agent(id) {
+            super::purge_parked(id);
+        }
+    }
+    if let Err(err) = crate::group_archive::save(&list) {
+        eprintln!("[crew] cleared sub bots past 30 days stayed in the archive: {err:#}");
+    }
 }
 
 /// `minutes` as a person says a rest: whole days when it divides into days,
@@ -503,7 +547,7 @@ pub(super) fn warn_shown(id: &str, sub: &Sub, keeps: bool, ko: bool) -> String {
 /// turn, only that short line waits in its chat.
 fn warn_maker(id: &str, sub: &Sub) {
     let ko = paths::locale() == "ko";
-    let keeps = keeps_chats(&sub.made_by);
+    let keeps = keeps_chats(sub);
     let heard = warn_words(id, sub, keeps, ko);
     let shown = warn_shown(id, sub, keeps, ko);
     if let Err(err) = wake_from_crew_shown(&sub.made_by, &heard, &shown) {
@@ -544,6 +588,20 @@ pub(super) fn retire(
         return Ok(false);
     };
     if !known_agent(id) {
+        // Parked, then the process died before the sub line went. The line
+        // would stay: a parked id still counts as here. Read again under the
+        // archive lock. A restore writes that line before the bot is back,
+        // and a look from before the lock would drop it.
+        let _archive = crate::group_archive::changing();
+        if known_agent(id) {
+            drop(_archive);
+            unmark_and_pump(closing);
+            return Ok(false);
+        }
+        let still_sub = perms::sub_of(&perms::load(), id).is_some();
+        if still_sub && crate::group_archive::cleared_sub_ids().is_some_and(|ids| ids.contains(id)) {
+            super::finish_parked_sub(id);
+        }
         return Ok(true);
     }
     // The user kept it or made it a lead while this tick looked: it is a bot
@@ -611,73 +669,9 @@ impl Kept {
     }
 }
 
-/// Before sub bot `id` is removed: its chat is kept when its maker keeps
-/// them. `sub` is its line as the caller read it; without one it is read
-/// now. A plain bot is left as it always was (`None`). An error stops the
-/// removal.
-pub(super) fn keep_chat(id: &str, why: Why, sub: Option<Sub>) -> anyhow::Result<Option<Kept>> {
-    let Some(sub) = sub.or_else(|| perms::sub_of(&perms::load(), id).cloned()) else {
-        return Ok(None);
-    };
-    let archived = keeps_chats(&sub.made_by);
-    if archived {
-        archive_chat(id, &sub, why)?;
-    }
-    Ok(Some(Kept {
-        maker: sub.made_by,
-        name: quoted(id),
-        archived,
-    }))
-}
-
-/// The chat, its memory and a `meta.json` (`"sub": true`, its maker, job and
-/// why it went) under `archive/<id>/<stamp>`, the way a reset keeps one.
-/// The chat is emptied only once all of it is written.
-fn archive_chat(id: &str, sub: &Sub, why: Why) -> anyhow::Result<std::path::PathBuf> {
-    let stamp = paths::utc_timestamp();
-    // Its own folder, never one a reset in the same second writes into.
-    let dir = paths::new_archive_dir(id, &stamp).with_context(|| {
-        format!(
-            "its chat could not be kept under {}",
-            paths::archive_agent_dir(id, "").display()
-        )
-    })?;
-    let written = (|| -> anyhow::Result<()> {
-        let meta = serde_json::json!({
-            "agent": id,
-            "name": bot_name(id),
-            "sub": true,
-            "made_by": sub.made_by,
-            "made_at": sub.made_at,
-            "task": sub.task.as_deref().map(crate::secrets::redact),
-            "reason": why.as_str(),
-            "archived_at": stamp,
-            "archived_ms": now_ms_u64(),
-        });
-        fs::write(
-            dir.join("meta.json"),
-            serde_json::to_string_pretty(&meta)? + "\n",
-        )?;
-        let memory = crate::memory::read(id);
-        if !memory.trim().is_empty() {
-            fs::write(dir.join("memory.md"), memory)?;
-        }
-        crate::transcript::archive_and_clear(id, &dir)
-    })();
-    if let Err(err) = written {
-        // A copy made before the failure may be all that is left of the
-        // chat: only a folder without one goes.
-        if !dir.join("messages.jsonl").exists() {
-            let _ = fs::remove_dir_all(&dir);
-        }
-        return Err(err.context(format!("its chat could not be kept in {}", dir.display())));
-    }
-    eprintln!(
-        "[crew] sub bot {id} ({}): chat kept in {}",
-        why.as_str(),
-        dir.display()
-    );
-    Ok(dir)
+/// The line in the maker's chat once sub bot `id` went.
+pub(super) fn kept_note(id: &str, sub: &Sub, archived: bool) -> Kept {
+    Kept { maker: sub.made_by.clone(), name: quoted(id), archived }
 }
 
 /// Who hears that sub bot `id` came or went: the bots of its group and its
@@ -1244,8 +1238,47 @@ mod tests {
             .unwrap_or_default()
     }
 
-    fn meta(dir: &std::path::Path) -> serde_json::Value {
-        serde_json::from_str(&std::fs::read_to_string(dir.join("meta.json")).unwrap()).unwrap()
+    fn park_of(id: &str) -> crate::group_archive::SubPark {
+        crate::group_archive::load()
+            .into_iter()
+            .find_map(|group| {
+                if group.is_bot(id) {
+                    group.cleared().cloned()
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| panic!("{id} was not parked"))
+    }
+
+    fn put_secret(id: &str) {
+        crate::secrets::with_store(|store, vault| {
+            store.put(
+                crate::secrets::NewSecret {
+                    name: "TOKEN".into(),
+                    about: None,
+                    scope: crate::secrets::Scope::Bot(id.into()),
+                    storage: crate::secrets::Storage::Memory,
+                    keychain: false,
+                    domains: Vec::new(),
+                    value: zeroize::Zeroizing::new("not-a-real-secret".into()),
+                    shown: false,
+                    account: None,
+                    agent: None,
+                },
+                1,
+                vault,
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    fn has_secret(id: &str) -> bool {
+        crate::secrets::with_store(|store, _vault| {
+            Ok(store.value_at(&crate::secrets::Scope::Bot(id.into()), "TOKEN").is_some())
+        })
+        .unwrap()
     }
 
     fn said(id: &str, text: &str) -> bool {
@@ -1319,20 +1352,10 @@ mod tests {
             tick_at(t0 + 30 * MIN);
             assert!(!known_agent(&kid));
             assert!(perms::sub_of(&perms::load(), &kid).is_none());
-            let dirs = kept_dirs(&kid);
-            assert_eq!(dirs.len(), 1);
-            let m = meta(&dirs[0]);
-            assert_eq!(
-                (
-                    m["sub"].as_bool(),
-                    m["reason"].as_str(),
-                    m["made_by"].as_str()
-                ),
-                (Some(true), Some("idle"), Some(lead.as_str()))
-            );
-            assert!(std::fs::read_to_string(dirs[0].join("messages.jsonl"))
-                .unwrap()
-                .contains("found the API docs"));
+            assert!(kept_dirs(&kid).is_empty(), "the old archive folder is not written");
+            let parked = park_of(&kid);
+            assert_eq!((parked.reason.as_str(), parked.made_by.as_str()), ("idle", lead.as_str()));
+            assert!(said(&kid, "found the API docs"), "the chat stays where it was");
             let note = Kept {
                 maker: lead.clone(),
                 name: format!("'{kid}'"),
@@ -1473,7 +1496,8 @@ mod tests {
             close_crew_card(&kid, &card, "done");
             tick_at(now_ms_u64());
             assert!(!known_agent(&kid), "done: cleared away");
-            assert_eq!(meta(&kept_dirs(&kid)[0])["reason"], "maker gone");
+            assert_eq!(park_of(&kid).reason, "maker gone");
+            assert!(kept_dirs(&kid).is_empty());
             remove_agent(&other).unwrap();
         });
     }
@@ -1545,24 +1569,22 @@ mod tests {
             pin_idle(&kid2, 30);
             let t0 = now_ms_u64();
 
-            // The kept chat cannot be written: the bot stays with its chat,
+            // The archive record cannot be written: the bot stays with its chat,
             // and is not tried again for a while.
-            let blocker = paths::home_dir()
-                .join("archive")
-                .join(paths::safe_agent_id(&kid2));
-            std::fs::create_dir_all(blocker.parent().unwrap()).unwrap();
-            std::fs::write(&blocker, "in the way").unwrap();
+            let blocker = paths::home_dir().join("archived-groups.json");
+            std::fs::create_dir(&blocker).unwrap();
             tick_at(t0 + 28 * MIN);
             wait_idle(&lead);
             tick_at(t0 + 30 * MIN);
             assert!(known_agent(&kid2), "not removed");
             assert!(said(&kid2, "keep me"), "its chat is all there");
-            std::fs::remove_file(&blocker).unwrap();
+            std::fs::remove_dir(&blocker).unwrap();
             tick_at(t0 + 31 * MIN);
             assert!(known_agent(&kid2), "it waits before trying again");
             tick_at(t0 + 30 * MIN + RETRY_MS);
             assert!(!known_agent(&kid2), "tried again");
-            assert_eq!(kept_dirs(&kid2).len(), 1);
+            assert_eq!(park_of(&kid2).reason, "idle");
+            assert!(kept_dirs(&kid2).is_empty());
 
             // Its maker keeps none: gone with no copy, and the note says so.
             perms::update(|book| {
@@ -1646,15 +1668,15 @@ mod tests {
             assert!(heard.contains(&lead) && heard.contains(&kid2) && !heard.contains(&plain));
             assert!(roster_audience(&plain).is_none(), "any other bot: everyone");
 
-            // The card for removing it says its chat is kept.
+            // The card for removing it says it can be brought back.
             let ko = paths::locale() == "ko";
             let (_, about, _) =
                 manage::card_words(&lead, &Request::RemoveAgent { id: kid.clone() }, ko);
             assert!(
                 about.contains(if ko {
-                    "대화는 보관하고"
+                    "30일 동안 보관하고, 그동안 다시 꺼낼 수 있어요."
                 } else {
-                    "chat is kept"
+                    "It is kept for 30 days, and you can bring it back during that time."
                 }),
                 "{about}"
             );
@@ -1668,18 +1690,315 @@ mod tests {
                 Some(Event::Ok)
             ));
             assert!(!known_agent(&kid));
-            let dirs = kept_dirs(&kid);
-            assert_eq!(meta(&dirs[0])["reason"], "removed by lead");
-            assert!(std::fs::read_to_string(dirs[0].join("messages.jsonl"))
-                .unwrap()
-                .contains("kept line"));
+            assert_eq!(park_of(&kid).reason, "removed by lead");
+            assert!(said(&kid, "kept line"), "the chat stays where it was");
+            assert!(kept_dirs(&kid).is_empty());
             // The user removes one.
             remove_agent(&kid2).unwrap();
-            assert_eq!(meta(&kept_dirs(&kid2)[0])["reason"], "removed by user");
+            assert_eq!(park_of(&kid2).reason, "removed by user");
             // A plain bot: nothing kept, as before.
             remove_agent(&plain).unwrap();
             assert!(kept_dirs(&plain).is_empty());
+            assert!(crate::group_archive::holding(&plain).is_none());
             remove_agent(&lead).unwrap();
+        });
+    }
+
+    /// A restore that died left the old record on a bot that is still here.
+    /// Clearing it again writes a new 30-day deadline. A plain leftover
+    /// record is replaced too, instead of failing the clear every retry.
+    #[test]
+    fn a_live_sub_bot_with_an_old_record_is_kept_for_another_thirty_days() {
+        paths::testing::with_home("subs-repark", || {
+            let (lead, kid, plain_left) = (test_id("lead"), test_id("kid"), test_id("left"));
+            for id in [&lead, &kid, &plain_left] {
+                fake_bot(id, "");
+            }
+            crate::groups::save(&[group("g1", &[&lead, &kid, &plain_left], Some(&lead))]).unwrap();
+            make_sub(&lead, &kid, 0);
+            make_sub(&lead, &plain_left, 0);
+            let soon = unix_ms() + 60_000;
+            let mut archived = crate::group_archive::load();
+            let stale = |id: &str, sub: Option<crate::group_archive::SubMark>| {
+                crate::group_archive::ArchivedGroup::of_bot(
+                    agent_config(id).unwrap(),
+                    crate::group_archive::Solo {
+                        from: None,
+                        from_name: None,
+                        led: false,
+                        sub,
+                    },
+                    None,
+                    1,
+                )
+            };
+            archived.push(stale(
+                &kid,
+                Some(crate::group_archive::SubMark::Park(crate::group_archive::SubPark {
+                    made_by: lead.clone(),
+                    maker_name: Some("old".into()),
+                    made_at: 1,
+                    idle_min: 1,
+                    task: Some("old task".into()),
+                    purge_at: soon,
+                    reason: "idle".into(),
+                    rest: Default::default(),
+                })),
+            ));
+            archived.push(stale(&plain_left, None));
+            crate::group_archive::save(&archived).unwrap();
+
+            let before = unix_ms();
+            remove_agent(&kid).unwrap();
+            remove_agent(&plain_left).unwrap();
+            let days = i64::try_from(crate::storage::SUB_ARCHIVE_DAYS).unwrap_or(30);
+            let fresh = before.saturating_add(days.saturating_mul(86_400_000));
+            for id in [&kid, &plain_left] {
+                let parked = park_of(id);
+                assert!(parked.purge_at >= fresh, "{id} kept the old deadline {}", parked.purge_at);
+                assert_eq!(parked.idle_min, perms::IDLE_MIN);
+                assert!(parked.task.is_none(), "{id} kept the old task");
+                assert_eq!(parked.reason, "removed by user");
+                assert_eq!(
+                    crate::group_archive::load().iter().filter(|group| group.is_bot(id)).count(),
+                    1,
+                    "{id} has two records"
+                );
+            }
+            remove_agent(&lead).unwrap();
+        });
+    }
+
+    /// Brought back while its maker still leads: a sub bot again, the rest
+    /// starting now, the chat still there, and the secret still gone.
+    #[test]
+    fn a_cleared_sub_bot_comes_back_to_its_maker_without_its_secret() {
+        paths::testing::with_home("subs-restore", || {
+            let (lead, kid) = (test_id("lead"), test_id("kid"));
+            for id in [&lead, &kid] {
+                fake_bot(id, "");
+            }
+            crate::groups::save(&[group("g1", &[&lead, &kid], Some(&lead))]).unwrap();
+            crate::transcript::push_crew_note(&kid, "found the API docs");
+            crate::memory::append(&kid, "remember the port").unwrap();
+            let session = paths::cli_session_path(&kid);
+            std::fs::create_dir_all(session.parent().unwrap()).unwrap();
+            std::fs::write(&session, "session-kept\n").unwrap();
+            put_secret(&kid);
+            make_sub(&lead, &kid, 0);
+            pin_idle(&kid, 30);
+            let t0 = now_ms_u64();
+            tick_at(t0 + 28 * MIN);
+            wait_idle(&lead);
+            tick_at(t0 + 30 * MIN);
+            assert!(!known_agent(&kid));
+            assert!(!has_secret(&kid), "a cleared sub bot loses its secret at once");
+            assert!(session.exists(), "the session stays");
+            assert!(crate::memory::read(&kid).contains("remember the port"));
+
+            let before = now_ms_u64();
+            let back = restore_bot(&kid).unwrap();
+            assert_eq!(back["group"], "g1");
+            assert!(known_agent(&kid));
+            assert!(!has_secret(&kid), "bringing it back does not return the secret");
+            assert!(said(&kid, "found the API docs"));
+            assert!(session.exists());
+            let sub = perms::sub_of(&perms::load(), &kid).unwrap().clone();
+            assert_eq!(sub.made_by, lead);
+            assert!(sub.idle_from >= before, "the rest starts when it comes back");
+            let st = State { maker_here: true, active_at: 1, ..State::default() };
+            assert!(matches!(due(&sub, &st, now_ms_u64()), Due::Keep));
+            assert!(crate::group_archive::holding(&kid).is_none());
+            for id in [&lead, &kid] {
+                remove_agent(id).unwrap();
+            }
+        });
+    }
+
+    /// The maker is gone, or no longer leads: it comes back as an ordinary bot.
+    #[test]
+    fn a_cleared_sub_bot_comes_back_as_an_ordinary_bot_without_its_maker() {
+        paths::testing::with_home("subs-restore-plain", || {
+            let (lead, kid, other, kid2) = (
+                test_id("lead"),
+                test_id("kid"),
+                test_id("other"),
+                test_id("kid2"),
+            );
+            for id in [&lead, &kid, &other, &kid2] {
+                fake_bot(id, "");
+            }
+            crate::groups::save(&[group("g1", &[&lead, &kid, &other, &kid2], Some(&lead))]).unwrap();
+            // One at a time. Two warnings in one tick leave the maker in a
+            // turn, and that tick does not clear either of them.
+            let clear_idle = |id: &str| {
+                make_sub(&lead, id, 0);
+                pin_idle(id, 30);
+                let t0 = now_ms_u64();
+                tick_at(t0 + 28 * MIN);
+                let heard = id.to_string();
+                eventually(Duration::from_secs(10), "the prompt was not written", || {
+                    std::fs::read_to_string(paths::home_dir().join("prompt"))
+                        .ok()
+                        .is_some_and(|prompt| prompt.contains(&heard))
+                });
+                wait_idle(&lead);
+                eventually(Duration::from_secs(10), "not cleared", || {
+                    tick_at(t0 + 30 * MIN);
+                    !known_agent(id)
+                });
+            };
+            clear_idle(&kid);
+            clear_idle(&kid2);
+
+            // The maker is still here, but no longer leads: an ordinary bot.
+            let mut groups = crate::groups::load().unwrap();
+            groups[0].lead = Some(other.clone());
+            crate::groups::save(&groups).unwrap();
+            restore_bot(&kid2).unwrap();
+            assert!(known_agent(&kid2));
+            assert!(
+                perms::sub_of(&perms::load(), &kid2).is_none(),
+                "a maker who does not lead"
+            );
+
+            remove_agent(&lead).unwrap();
+            restore_bot(&kid).unwrap();
+            assert!(known_agent(&kid));
+            assert!(perms::sub_of(&perms::load(), &kid).is_none(), "no maker: an ordinary bot");
+            tick_at(now_ms_u64() + LONG);
+            assert!(known_agent(&kid), "an ordinary bot is not cleared");
+            for id in [&kid, &other, &kid2] {
+                remove_agent(id).unwrap();
+            }
+        });
+    }
+
+    /// The maker turned keeping off, then was removed. The copy of that choice
+    /// deletes the sub bot. The default, which keeps, must not win.
+    #[test]
+    fn a_maker_that_kept_nothing_still_keeps_nothing_after_it_is_gone() {
+        paths::testing::with_home("subs-keep-gone", || {
+            let (lead, kid) = (test_id("lead"), test_id("kid"));
+            for id in [&lead, &kid] {
+                fake_bot(id, "");
+            }
+            crate::groups::save(&[group("g1", &[&lead, &kid], Some(&lead))]).unwrap();
+            perms::update(|book| {
+                book.entry(lead.clone()).or_default().cleanup = Some(Cleanup {
+                    archive_on_remove: false,
+                    ..Cleanup::default()
+                });
+            })
+            .unwrap();
+            make_sub(&lead, &kid, 0);
+            let ask = AskQuestion {
+                question: "Go on?".into(),
+                options: vec!["Yes".into(), "No".into()],
+                ..Default::default()
+            };
+            let (card, _rx) = start_card(&kid, &[ask], None, None, false, None, None).unwrap();
+            remove_agent(&lead).unwrap();
+            let book = perms::load();
+            let line = perms::sub_of(&book, &kid).unwrap();
+            assert_eq!(line.archive, Some(false));
+            close_crew_card(&kid, &card, "done");
+            tick_at(now_ms_u64());
+            assert!(!known_agent(&kid));
+            assert!(crate::group_archive::holding(&kid).is_none(), "nothing was parked");
+            assert!(kept_dirs(&kid).is_empty());
+        });
+    }
+
+    /// A bad mark is not a deadline. A live bot is not deleted because a record
+    /// says it is due. A user archive has no deadline. A readable one does.
+    #[test]
+    fn cleared_sub_bots_go_after_thirty_days_and_nothing_else_does() {
+        paths::testing::with_home("subs-purge", || {
+            let (lead, kid, live, plain) = (
+                test_id("lead"),
+                test_id("kid"),
+                test_id("live"),
+                test_id("plain"),
+            );
+            for id in [&lead, &kid, &live, &plain] {
+                fake_bot(id, "");
+            }
+            crate::groups::save(&[group("g1", &[&lead, &kid, &live], Some(&lead))]).unwrap();
+            crate::transcript::push_crew_note(&kid, "kept line");
+            crate::transcript::push_crew_note(&live, "still here");
+            make_sub(&lead, &kid, 0);
+            pin_idle(&kid, 30);
+            let t0 = now_ms_u64();
+            tick_at(t0 + 28 * MIN);
+            wait_idle(&lead);
+            tick_at(t0 + 30 * MIN);
+            assert!(!known_agent(&kid));
+            archive_bot(&plain, false, None).unwrap();
+
+            let mut archived = crate::group_archive::load();
+            let due = unix_ms() - 1;
+            for group in &mut archived {
+                if !group.is_bot(&kid) {
+                    continue;
+                }
+                if let Some(crate::group_archive::SubMark::Park(park)) = group.solo.as_mut().and_then(|solo| solo.sub.as_mut()) {
+                    park.purge_at = due;
+                }
+            }
+            let live_cfg = agent_config(&live).unwrap();
+            archived.push(crate::group_archive::ArchivedGroup::of_bot(
+                live_cfg,
+                crate::group_archive::Solo {
+                    from: None,
+                    from_name: None,
+                    led: false,
+                    sub: Some(crate::group_archive::SubMark::Park(crate::group_archive::SubPark {
+                        made_by: lead.clone(),
+                        maker_name: None,
+                        made_at: 1,
+                        idle_min: 30,
+                        task: None,
+                        purge_at: due,
+                        reason: "idle".into(),
+                        rest: Default::default(),
+                    })),
+                },
+                None,
+                1,
+            ));
+            crate::group_archive::save(&archived).unwrap();
+            let raw_id = test_id("raw");
+            let raw = crate::group_archive::load();
+            let text = serde_json::to_string(&raw).unwrap();
+            let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+            value.as_array_mut().unwrap().push(serde_json::json!({
+                "group": {"id": format!("bot:{raw_id}"), "name": "Raw", "items": [format!("agent:{raw_id}")]},
+                "bots": [{"id": raw_id, "name": "Raw", "cmd": ["sh"]}],
+                "archived_at": 3,
+                "solo": {"sub": {"later": true}}
+            }));
+            std::fs::write(paths::home_dir().join("archived-groups.json"), serde_json::to_string(&value).unwrap()).unwrap();
+
+            let left = worktrees_left_alone(std::collections::HashSet::new()).unwrap();
+            assert!(!left.contains(&kid), "a readable cleared sub bot is reclaimed");
+            assert!(left.contains(&plain), "a bot the user archived stays");
+            assert!(left.contains(&raw_id), "a mark that cannot be read stays");
+
+            purge_cleared_subs(now_ms_u64());
+            assert!(known_agent(&live), "a live bot is not deleted");
+            assert!(said(&live, "still here"));
+            assert!(crate::group_archive::holding(&live).is_none(), "the stale record goes");
+            assert!(crate::group_archive::holding(&kid).is_none());
+            assert!(!said(&kid, "kept line"), "a due cleared sub bot is deleted");
+            assert!(crate::group_archive::holding(&plain).is_some());
+            assert!(crate::group_archive::load().iter().any(|group| group.is_bot(&raw_id)));
+            assert!(worktrees_left_alone(std::collections::HashSet::new()).unwrap().contains(&raw_id));
+
+            for id in [&lead, &live] {
+                remove_agent(id).unwrap();
+            }
+            delete_archived_bot(&plain).unwrap();
         });
     }
 

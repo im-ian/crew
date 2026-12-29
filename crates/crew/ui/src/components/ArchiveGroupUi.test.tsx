@@ -182,4 +182,57 @@ describe("the archived groups under the rail", () => {
     click(button("꺼내기"));
     expect(onRestore.mock.lastCall?.[0]).toMatchObject({ id: "dev", solo: true });
   });
+
+  it("counts only what the user archived, and folds cleared sub bots under that", () => {
+    const onRestore = vi.fn();
+    const onDelete = vi.fn();
+    const sub = {
+      ...held("api", "API 조사", 1, Date.UTC(2026, 0, 28)),
+      solo: true,
+      cleared: true,
+      maker: "설계자",
+      purge_at: Date.UTC(2026, 0, 28),
+    };
+    mount(
+      <ArchivedGroups
+        groups={[held("g1", "Destia", 2), sub]}
+        onRestore={onRestore}
+        onDelete={onDelete}
+      />,
+    );
+    const head = document.querySelector(".archived-head");
+    expect(head?.textContent).toContain("보관한 그룹·봇");
+    expect(head?.textContent).toContain("1");
+    expect(head?.textContent).not.toContain("정리된 서브 봇");
+    click(head);
+    expect(document.querySelector(".archived-sublist")).toBeNull();
+    const nested = [...document.querySelectorAll(".archived-head")].find((b) => b.textContent?.includes("정리된 서브 봇"));
+    expect(nested?.textContent).toContain("1");
+    expect(document.body.textContent).not.toContain("1월 28일");
+    click(nested);
+    const row = document.querySelector(".archived-sublist .archived-row");
+    expect(row?.textContent).toContain("API 조사");
+    expect(row?.textContent).toContain("만든 봇 설계자");
+    expect(row?.textContent).toContain("1월 28일에 완전히 지워요.");
+    click([...row!.querySelectorAll("button")].find((b) => b.textContent === "꺼내기"));
+    expect(onRestore.mock.lastCall?.[0]).toMatchObject({ id: "api", cleared: true });
+    click([...row!.querySelectorAll("button")].find((b) => b.textContent === "영구 삭제"));
+    expect(onDelete.mock.lastCall?.[0]).toMatchObject({ id: "api" });
+  });
+
+  it("opens when only cleared sub bots are archived, with no count on the title", () => {
+    const sub = {
+      ...held("api", "API 조사", 1),
+      solo: true,
+      cleared: true,
+      maker: "설계자",
+      purge_at: Date.UTC(2026, 0, 28),
+    };
+    mount(<ArchivedGroups groups={[sub]} onRestore={() => {}} onDelete={() => {}} />);
+    const head = document.querySelector(".archived-groups > .archived-head");
+    expect(head?.textContent).toContain("보관한 그룹·봇");
+    expect(head?.querySelector(".archived-count")).toBeNull();
+    click(head);
+    expect(document.querySelector(".archived-subhead")).toBeTruthy();
+  });
 });

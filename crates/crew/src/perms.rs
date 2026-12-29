@@ -116,8 +116,23 @@ pub struct Sub {
     /// taken for its maker.
     #[serde(default, skip_serializing_if = "is_false")]
     pub maker_gone: bool,
+    /// Ms the idle clock starts from after the user brings it back. 0: it was
+    /// not brought back, so the clock is the last line, or when it was made.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub idle_from: u64,
+    /// Whether the maker kept cleared sub bots, copied when the maker goes.
+    /// None: read the maker's setting, or keep them when that is gone too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive: Option<bool>,
+    /// The maker's name when this bot was made, for the list after it is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maker_name: Option<String>,
     #[serde(flatten)]
     pub rest: BTreeMap<String, serde_json::Value>,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 fn idle_min() -> u32 {
@@ -130,7 +145,17 @@ fn is_false(b: &bool) -> bool {
 
 impl Sub {
     pub fn new(made_by: &str, made_at: u64) -> Sub {
-        Sub { made_by: made_by.to_string(), made_at, task: None, idle_min: IDLE_MIN, maker_gone: false, rest: BTreeMap::new() }
+        Sub {
+            made_by: made_by.to_string(),
+            made_at,
+            task: None,
+            idle_min: IDLE_MIN,
+            maker_gone: false,
+            idle_from: 0,
+            archive: None,
+            maker_name: None,
+            rest: BTreeMap::new(),
+        }
     }
 }
 
@@ -272,9 +297,10 @@ pub fn forget(id: &str) {
         return;
     }
     if let Err(err) = update(|book| {
+        let keep = keep_chats_of(book, id);
         book.remove(id);
-        for sub in book.values_mut().filter_map(|e| e.sub.as_mut()).filter(|s| s.made_by == id) {
-            sub.maker_gone = true;
+        for sub in book.values_mut().filter_map(|e| e.sub.as_mut()).filter(|s| s.made_by == id && !s.maker_gone) {
+            note_maker_gone(sub, keep);
         }
     }) {
         eprintln!("[crew] perms.json: {err:#}");
@@ -294,14 +320,33 @@ pub fn prune(here: impl Fn(&str) -> bool) -> anyhow::Result<usize> {
     }
     update(|book| {
         let before = book.len();
+        let mut keep: BTreeMap<String, bool> = BTreeMap::new();
+        for sub in book.values().filter_map(|e| e.sub.as_ref()) {
+            if !sub.maker_gone && sub.archive.is_none() && !here(&sub.made_by) {
+                keep.entry(sub.made_by.clone()).or_insert_with(|| keep_chats_of(book, &sub.made_by));
+            }
+        }
         book.retain(|id, _| here(id));
         for sub in book.values_mut().filter_map(|e| e.sub.as_mut()) {
-            if !here(&sub.made_by) {
-                sub.maker_gone = true;
+            if !here(&sub.made_by) && !sub.maker_gone {
+                note_maker_gone(sub, keep.get(&sub.made_by).copied().unwrap_or(true));
             }
         }
         before - book.len()
     })
+}
+
+/// The maker's keep-chats choice, or the default when it saved none.
+fn keep_chats_of(book: &Book, maker: &str) -> bool {
+    book.get(maker).and_then(|e| e.cleanup.as_ref()).map(|c| c.archive_on_remove).unwrap_or(true)
+}
+
+/// The maker is gone. The keep-chats choice is copied once, and not replaced.
+fn note_maker_gone(sub: &mut Sub, keep: bool) {
+    if sub.archive.is_none() {
+        sub.archive = Some(keep);
+    }
+    sub.maker_gone = true;
 }
 
 pub fn is_lead(groups: &[SidebarGroup], id: &str) -> bool {

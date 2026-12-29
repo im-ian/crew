@@ -85,7 +85,7 @@ describe("delete on the bot info sheet", () => {
   it("uses the sub bot's menu words", () => {
     mount(bot({ sub: { made_by: "lead" } }));
     expect(removeBtn().textContent).toBe("지금 지우기");
-    // A sub bot is cleared away by its own rules, never archived.
+    // A sub bot is cleared by its own rules. The user archive action is not offered.
     expect(host!.querySelector(".info-actions")!.textContent).not.toContain("봇 보관");
   });
 

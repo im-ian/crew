@@ -391,13 +391,16 @@ fn report_at(
     report
 }
 
-/// Days the chat of a sub bot Crew cleared away is kept.
+/// Days a cleared sub bot stays restorable, and days an old
+/// `archive/<id>/<stamp>` copy of one is kept. A bot the user archived has no
+/// deadline. A mark that cannot be read is not deleted.
 pub const SUB_ARCHIVE_DAYS: u64 = 30;
 
-/// The chats of sub bots kept under `archive/<id>/<stamp>` (their `meta.json`
-/// says `"sub": true`) go once they are `SUB_ARCHIVE_DAYS` old, and a bot's
-/// folder left empty with them. Any other archive, a reset's, is left as it
-/// is. How many went.
+/// Old copies under `archive/<id>/<stamp>` whose `meta.json` says `"sub": true`
+/// go once they are `SUB_ARCHIVE_DAYS` old, and a bot's folder left empty with
+/// them. Any other archive, a reset's, is left as it is. A cleared sub bot in
+/// `archived-groups.json` uses the same number of days and is not one of these
+/// folders. How many folders went.
 pub fn prune_sub_archives(home: &Path, now_ms: u64) -> usize {
     let keep_ms = SUB_ARCHIVE_DAYS * 86_400_000;
     let mut gone = 0;

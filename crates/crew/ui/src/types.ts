@@ -52,6 +52,12 @@ export type ArchivedGroup = {
   solo?: boolean;
   /** The group a `solo` bot was in. */
   from?: string | null;
+  /** Crew cleared this sub bot. Absent for a group or a bot the user archived. */
+  cleared?: boolean;
+  /** When a cleared sub bot is deleted for good. Unix milliseconds. */
+  purge_at?: number | null;
+  /** Who made a cleared sub bot. */
+  maker?: string | null;
 };
 
 export type Group = {
