@@ -23,6 +23,7 @@ import { useBotLabel, useLabelGroups } from "../BotLabelContext";
 import type { MessageKey, TFn } from "../i18n";
 import type { ReplyTarget } from "../reply";
 import { replyBody, splitReplies } from "../reply";
+import { regionCopy, sentRegions } from "../regionNotes";
 import { markSkills, plainSkills } from "../skillLine";
 import type {
   AgentInfo,
@@ -136,6 +137,7 @@ import { parseFileRef, sameFile, useFileOpen, workDir } from "../fileRef";
 import { splitFilePath } from "./FileView";
 import { Avatar } from "./Avatar";
 import { quoteFrom } from "./ReplyQuote";
+import { RegionBadgeContext, RegionNotes } from "./RegionNotes";
 import { ReplyQuotes } from "./ReplyQuotes";
 import { CopyButton } from "./CopyButton";
 import { MdBody } from "./MdBody";
@@ -4887,8 +4889,15 @@ function Bubble({
   const parts = splitBubbles(body);
   const media = parts.filter((part) => isMediaBlock(part));
   const prose = parts.filter((part) => !isMediaBlock(part)).join("\n\n");
+  // A picture attached in this message hides its quote chip. Its words, if
+  // any, move into the balloon. Marks with no words keep a count on the picture.
+  const sent = sentRegions(replies, media.join("\n"));
+  const hidden = new Set(sent.hidden);
+  const shown = hidden.size ? replies.filter((_, i) => !hidden.has(i)) : replies;
+  const badges = new Map(sent.badges.map((badge) => [badge.key, badge.count]));
+  const noteCopy = regionCopy(sent.groups, t("thread.regionMarked"));
   // Inside the balloon when the reply is words only; a picture comes first.
-  const quoteInside = !!replies.length && !media.length && !!prose.trim();
+  const quoteInside = !!shown.length && !media.length && !!prose.trim();
   const cls =
     "bubble md" + (caret ? " streaming" : "") + (queued ? " queued" : "");
   return (
@@ -4907,24 +4916,26 @@ function Bubble({
     >
       <div className="me-msg">
         {!quoteInside ? (
-          <ReplyQuotes replies={replies} agents={agents} whoOf={quoteWho} onJump={onJump} alone />
+          <ReplyQuotes replies={shown} agents={agents} whoOf={quoteWho} onJump={onJump} alone />
         ) : null}
         {media.length ? (
-          <div className="msg-media">
-            {media.map((part, i) => (
-              <MdBody
-                key={m.id + "-media-" + i}
-                className="md"
-                text={part}
-                agents={agents}
-                onMention={onSelectAgent}
-                baseDir={workDir(currentAgent)}
-                albumKey={mediaKey(m.id, i)}
-              />
-            ))}
-          </div>
+          <RegionBadgeContext.Provider value={badges}>
+            <div className="msg-media">
+              {media.map((part, i) => (
+                <MdBody
+                  key={m.id + "-media-" + i}
+                  className="md"
+                  text={part}
+                  agents={agents}
+                  onMention={onSelectAgent}
+                  baseDir={workDir(currentAgent)}
+                  albumKey={mediaKey(m.id, i)}
+                />
+              ))}
+            </div>
+          </RegionBadgeContext.Provider>
         ) : null}
-        {prose.trim() ? (
+        {prose.trim() || sent.groups.length ? (
           <div className="bubble-row">
             <MdBody
               className={cls}
@@ -4935,17 +4946,24 @@ function Bubble({
               albumKey={proseKey(m.id)}
               skills={m.skills}
               lead={
-                quoteInside ? (
-                  <ReplyQuotes replies={replies} agents={agents} whoOf={quoteWho} onJump={onJump} />
+                quoteInside || sent.groups.length ? (
+                  <>
+                    {quoteInside ? (
+                      <ReplyQuotes replies={shown} agents={agents} whoOf={quoteWho} onJump={onJump} />
+                    ) : null}
+                    {sent.groups.length ? (
+                      <RegionNotes groups={sent.groups} beforeComment={!!prose.trim()} />
+                    ) : null}
+                  </>
                 ) : undefined
               }
             />
             <MsgActions
-              copy={plainSkills(prose).trim()}
+              copy={[noteCopy, plainSkills(prose).trim()].filter(Boolean).join("\n\n")}
               ts={m.ts}
               onReply={
                 onReply && !sending
-                  ? () => onReply(makeReply({ ...m, text: plainSkills(prose) }, agents, t))
+                  ? () => onReply(makeReply({ ...m, text: plainSkills(prose).trim() || noteCopy }, agents, t))
                   : undefined
               }
             />

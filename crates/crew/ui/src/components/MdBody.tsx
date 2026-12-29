@@ -42,6 +42,7 @@ import { useLocked } from "../fileLocks";
 import { useUploadGone } from "../uploadGone";
 import { chipLabel } from "../fileChip";
 import { FileChip } from "./FileChip";
+import { RegionMark } from "./RegionNotes";
 import { LockMark } from "./LockMark";
 import { MissingNote } from "./MissingNote";
 import { retryCopy, useShownMedia } from "../hiddenMedia";
@@ -403,6 +404,7 @@ function nodeToReact(
         key={key}
         path={local}
         literal={literal}
+        marks="above"
         name={alt || (local ? fileName(local) : raw)}
         alt={alt}
         aria-label={alt || zoomLabel}
@@ -616,6 +618,7 @@ function AlbumImage({
 }) {
   return (
     <span className="md-shot">
+      <RegionMark path={shot.path ?? null} literal={literal} place="corner" />
       <LocalImg
         path={shot.path ?? null}
         literal={literal}
@@ -648,6 +651,7 @@ function LocalImg({
   literal,
   name,
   openWith,
+  marks = "none",
   ...img
 }: {
   path: string | null;
@@ -656,6 +660,8 @@ function LocalImg({
   literal?: string | null;
   /** Enlarge, at the path the picture actually loaded. */
   openWith?: (path: string | null, src: string) => void;
+  /** Where a mark-only count sits. A gallery draws its own, on the cell. */
+  marks?: "above" | "none";
 } & React.ImgHTMLAttributes<HTMLImageElement>) {
   const chosen = useChosenPath(literal ?? null, path);
   const usePath = chosen.path ?? path;
@@ -667,13 +673,6 @@ function LocalImg({
   const gone = useUploadGone(usePath);
   const locked = useLocked(usePath);
   useEffect(() => setFailed(false), [src]);
-  if (usePath && gone) return <MissingNote path={usePath} name={name} />;
-  if (usePath && shown.state === "refused") return <MissingNote path={usePath} name={name} reason={shown.reason} />;
-  // The copy, or which spelling of the name is the file, is a moment away.
-  if (chosen.pending || shown.state === "pending") {
-    return <span className="md-img-wait" aria-busy="true" aria-label={name} />;
-  }
-  if (failed && usePath) return <MissingNote path={usePath} name={name} />;
   const show = openWith
     ? (e: { preventDefault: () => void; stopPropagation: () => void }) => {
         e.preventDefault();
@@ -706,13 +705,33 @@ function LocalImg({
       }
     />
   );
-  return locked ? (
+  const drawn = locked ? (
     <span className="md-locked">
       {picture}
       <LockMark corner />
     </span>
   ) : (
     picture
+  );
+  // The count stays when the file cannot be drawn: it belongs to the message.
+  const body =
+    usePath && gone ? (
+      <MissingNote path={usePath} name={name} />
+    ) : usePath && shown.state === "refused" ? (
+      <MissingNote path={usePath} name={name} reason={shown.reason} />
+    ) : chosen.pending || shown.state === "pending" ? (
+      <span className="md-img-wait" aria-busy="true" aria-label={name} />
+    ) : failed && usePath ? (
+      <MissingNote path={usePath} name={name} />
+    ) : (
+      drawn
+    );
+  if (marks !== "above") return body;
+  return (
+    <>
+      <RegionMark path={path} literal={literal ?? null} place="above" />
+      {body}
+    </>
   );
 }
 
