@@ -202,10 +202,6 @@ static ORIGINS: OnceLock<Mutex<HashMap<String, TurnOrigin>>> = OnceLock::new();
 static PENDING_HANDOFFS: OnceLock<Mutex<HashMap<String, Vec<PendingHandoff>>>> = OnceLock::new();
 /// Jobs that wait on a bot's turn in progress, then run one at a time in order.
 static SERIAL: OnceLock<Mutex<SerialBoard>> = OnceLock::new();
-/// Bot-to-bot tells restored after a restart. Not the user inbox: a user line
-/// and a tell that were both waiting come back in different lists.
-static RECOVERED_TELLS: OnceLock<Mutex<HashMap<String, VecDeque<PendingDelivery>>>> =
-    OnceLock::new();
 /// One silent resend per prompt. A second hang parks instead of sending again.
 static SILENT_RETRIES: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 /// Bots the daemon stopped on its way down. Their turns are cut off, not
@@ -775,13 +771,9 @@ fn inbox() -> &'static Mutex<HashMap<String, VecDeque<PendingDelivery>>> {
     INBOX.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// What waited for `id`, taken out. Tells a restart brought back first: they
-/// are the older ones.
-fn clear_inbox(id: &str) -> Vec<PendingDelivery> {
-    let mut gone = Vec::new();
-    for lines in [recovered_tells(), inbox()] {
-        gone.extend(lines.lock().ok().and_then(|mut map| map.remove(id)).into_iter().flatten());
-    }
+/// What waited for `id`, taken out.
+fn clear_inbox(id: &str) -> VecDeque<PendingDelivery> {
+    let gone = inbox().lock().ok().and_then(|mut map| map.remove(id)).unwrap_or_default();
     for item in &gone {
         tells_dropped(&item.then);
     }
@@ -1147,6 +1139,7 @@ fn set_live_status(id: &str, status: AgentStatus) {
 
 /// The user's stop.
 fn interrupt_turn(id: &str) -> anyhow::Result<()> {
+    note_stop(id);
     halt_turn(id, true)?;
     pump_inbox(id);
     Ok(())
@@ -4824,38 +4817,8 @@ fn pump_queue(id: &str, user_sent: bool) -> anyhow::Result<()> {
     let Some(start) = claim_start(id) else {
         return Ok(());
     };
+    // Empty when the front is a parked line: that waits for the user.
     let run = next_run(id);
-    if run.first().is_none() {
-        // A parked user line stays until the user sends. A restored tell is
-        // not that line, and it does not start ahead of one.
-        if inbox_front_parked(id) {
-            return Ok(());
-        }
-        let Some(tell) = pop_recovered_tell(id) else {
-            return Ok(());
-        };
-        let text = tell.text.clone();
-        let origin = tell.origin.clone();
-        let msg_id = tell.msg_id.clone();
-        let joined: Vec<String> = msg_id.iter().cloned().collect();
-        let newline = tell.newline;
-        let prompt = vec![tell.clone()];
-        let mut then = VecDeque::new();
-        match start_delivery(
-            start,
-            &text,
-            newline,
-            origin,
-            msg_id.as_deref(),
-            &joined,
-            &mut then,
-            prompt,
-        ) {
-            Ok(()) => unmark(id, &tell),
-            Err(_) => push_recovered_front(id, tell),
-        }
-        return Ok(());
-    }
     start_run(id, start, run)
 }
 
@@ -6081,9 +6044,6 @@ fn waiting_map() -> HashMap<String, Vec<String>> {
     if let Ok(map) = inbox().lock() {
         queued(&map, &mut pairs);
     }
-    if let Ok(map) = recovered_tells().lock() {
-        queued(&map, &mut pairs);
-    }
     pairs.extend(crate::remote::asked_out());
     pairs.extend(failed_wait_pairs());
     pairs.retain(|(asker, bot)| {
@@ -6441,26 +6401,6 @@ fn open_agent(
     }
 }
 
-fn recovered_tells() -> &'static Mutex<HashMap<String, VecDeque<PendingDelivery>>> {
-    RECOVERED_TELLS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn pop_recovered_tell(id: &str) -> Option<PendingDelivery> {
-    let mut map = recovered_tells().lock().ok()?;
-    let q = map.get_mut(id)?;
-    let item = q.pop_front()?;
-    if q.is_empty() {
-        map.remove(id);
-    }
-    Some(item)
-}
-
-fn push_recovered_front(id: &str, item: PendingDelivery) {
-    if let Ok(mut map) = recovered_tells().lock() {
-        map.entry(id.to_string()).or_default().push_front(item);
-    }
-}
-
 fn inbox_has(id: &str, msg_id: &str) -> bool {
     inbox()
         .lock()
@@ -6521,8 +6461,15 @@ pub(crate) fn claim_busy_retry(id: &str, msg_ids: &[String], text: &str, max: us
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct AgentWaits {
+    /// Moves when a turn is cut off, by whatever way: nothing from before
+    /// attaches to the bot's next turn.
     #[serde(default)]
     epoch: u64,
+    /// The epoch the user's last stop began. Of what waits, only a tell from
+    /// before it is not sent on after a restart. 0: none since the file began.
+    /// None in a file from a Crew that did not write it (`gone_with_a_stop`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stopped: Option<u64>,
     #[serde(default)]
     parked: Vec<String>,
     #[serde(default)]
@@ -6550,6 +6497,18 @@ struct AgentWaits {
 }
 
 impl AgentWaits {
+    /// `tell` waited when the user stopped the bot. A Crew that wrote no stops
+    /// counted every end of a turn as one, and its files are read as it did.
+    fn gone_with_a_stop(&self, tell: &SavedTell) -> bool {
+        tell.epoch < self.stopped.unwrap_or(self.epoch)
+    }
+
+    /// The end of a turn with nothing waiting does not need a file. The epoch
+    /// is worth keeping once a tell or a parked line already is.
+    fn tracks_epoch(&self) -> bool {
+        self.epoch > 0 || !self.parked.is_empty() || !self.tells.is_empty() || self.turn.is_some()
+    }
+
     /// The words in it, masked as the chat's file has them. Ids are left.
     fn mask(&mut self, masks: &crate::secrets::Masks) -> u64 {
         if masks.is_empty() {
@@ -6681,7 +6640,10 @@ fn waits_edit_lock() -> &'static Mutex<()> {
 
 fn load_waits(id: &str) -> AgentWaits {
     let Ok(bytes) = fs::read(paths::waits_path(id)) else {
-        return AgentWaits::default();
+        return AgentWaits {
+            stopped: Some(0),
+            ..AgentWaits::default()
+        };
     };
     serde_json::from_slice(&bytes).unwrap_or_default()
 }
@@ -6866,14 +6828,21 @@ fn task_queued(id: &str) -> bool {
 
 fn note_epoch(id: &str, epoch: u64) {
     update_waits(id, |saved| {
-        // A stop with nothing waiting does not need a file. The epoch is
-        // worth keeping once a tell or a parked line already is.
-        let tracked = saved.epoch > 0
-            || !saved.parked.is_empty()
-            || !saved.tells.is_empty()
-            || saved.turn.is_some();
-        if tracked && epoch > saved.epoch {
+        if saved.tracks_epoch() && epoch > saved.epoch {
             saved.epoch = epoch;
+        }
+    });
+}
+
+/// The user stops `id`: what waits for it now is from before the epoch this
+/// moves it to. Written before the turn is ended, which can take seconds, so a
+/// restart meanwhile knows of the stop too.
+fn note_stop(id: &str) {
+    let next = serial_epoch(id).wrapping_add(1);
+    update_waits(id, |saved| {
+        if saved.tracks_epoch() {
+            saved.epoch = saved.epoch.max(next);
+            saved.stopped = Some(next);
         }
     });
 }
@@ -6891,7 +6860,7 @@ fn note_parked(id: &str, parked: Vec<String>) {
 }
 
 /// A bot-to-bot tell sitting in the inbox. The epoch is the target's at the
-/// moment it was queued, and it is not rewritten when the target is stopped.
+/// moment it was queued, and it is not rewritten when a turn is cut off.
 fn remember_tell(id: &str, item: &PendingDelivery) {
     if item.origin.from.is_empty() {
         return;
@@ -7136,9 +7105,6 @@ fn drop_waits(id: &str) {
         cache.remove(&task_cache_key(id));
     }
     let _ = fs::remove_file(paths::waits_path(id));
-    if let Ok(mut map) = recovered_tells().lock() {
-        map.remove(id);
-    }
     let prefix = format!("{id}\0");
     if let Ok(mut set) = silent_retries().lock() {
         set.retain(|key| !key.starts_with(&prefix));
@@ -7153,9 +7119,9 @@ fn restore_epoch(agent: &str, epoch: u64) {
 
 /// Queued user lines go to the front of that bot's inbox, in transcript order.
 /// A line whose turn already spoke is not put back. Tells that were not
-/// accepted go to a separate list, with the hops they already had. A tell
-/// whose target has moved past the epoch it was created in is dropped, which
-/// its sender hears, and so is a waiting tell the waits file no longer has.
+/// accepted go behind them, with the hops they already had. A tell that waited
+/// when the user stopped the bot is dropped, which its sender hears, and so is
+/// a waiting tell the waits file no longer has.
 fn restore_waiting(cfg: &Config) {
     let roster = &cfg.agents;
     let mut unsent = Vec::new();
@@ -7226,7 +7192,7 @@ fn restore_waiting(cfg: &Config) {
             }
             *q = front;
         }
-        let mut tells = VecDeque::new();
+        let mut tells = Vec::new();
         for (message, _) in &queued {
             if message.role != Role::System {
                 continue;
@@ -7238,7 +7204,7 @@ fn restore_waiting(cfg: &Config) {
                 forget_wait(id, &message.id);
                 continue;
             };
-            if current > meta.epoch {
+            if saved.gone_with_a_stop(meta) {
                 crate::transcript::set_queued(id, &message.id, false);
                 forget_wait(id, &message.id);
                 unsent.push(Unsent {
@@ -7249,7 +7215,7 @@ fn restore_waiting(cfg: &Config) {
                 });
                 continue;
             }
-            tells.push_back(PendingDelivery {
+            tells.push(PendingDelivery {
                 text: meta.text.clone(),
                 newline: true,
                 msg_id: Some(meta.msg_id.clone()),
@@ -7274,17 +7240,22 @@ fn restore_waiting(cfg: &Config) {
                 live.insert(msg_id.clone());
             }
         }
-        if let Ok(mut map) = recovered_tells().lock() {
-            if tells.is_empty() {
-                map.remove(id);
-            } else {
-                map.insert(id.to_string(), tells);
-            }
+        // Behind the user's lines, and in the one line everything waits in: a
+        // tell sent from now on goes after these, and what one teammate sent
+        // goes together (`next_run`), as if there had been no restart.
+        if let Ok(mut map) = inbox().lock() {
+            let q = map.entry(id.to_string()).or_default();
+            tells.retain(|tell| !q.iter().any(|item| item.msg_id == tell.msg_id));
+            q.extend(tells);
         }
         restore_held(id, &saved.held, &live);
         // A tell or a parked id whose row is no longer waiting would sit in
         // the file forever. The turn record is a different feature and stays.
         prune_unpaired_waits(id, &live);
+        // The older rule was applied once: what is left is read by this one.
+        update_waits(id, |saved| {
+            saved.stopped.get_or_insert(0);
+        });
     }
     // After every bot's own notes are back: a note put in before them is saved
     // over them. Before any turn starts, so the first one carries it.
@@ -7611,8 +7582,8 @@ pub async fn run() -> anyhow::Result<()> {
             }
         }
     }
-    // Waiting lines come back with the transcripts. Parked ones stay parked.
-    // A tell is only started here when that bot has no user line ready.
+    // Waiting lines come back with the transcripts, and tells behind them.
+    // Parked ones stay parked.
     // Cards that asked to make or remove bots before the restart: nothing
     // waits on them, so they close before anything is answered.
     manage::close_leftover_cards(&cfg.agents.iter().map(|a| a.id.clone()).collect::<Vec<_>>());
@@ -7972,10 +7943,7 @@ fn daemon_may_park(key: &str) -> bool {
     if working {
         return false;
     }
-    let waiting = |lines: &Mutex<HashMap<String, VecDeque<PendingDelivery>>>| {
-        lines.try_lock().map_or(true, |map| map.get(key).is_some_and(|q| !q.is_empty()))
-    };
-    if waiting(inbox()) || waiting(recovered_tells()) {
+    if inbox().try_lock().map_or(true, |map| map.get(key).is_some_and(|q| !q.is_empty())) {
         return false;
     }
     crate::held::has_any_try(key) == Some(false) && !crate::remote::has_job(key)
@@ -10301,13 +10269,11 @@ fn take_tells(from: &str, to: &str) -> VecDeque<(String, Option<TurnOrigin>)> {
         .collect()
 }
 
-/// What `from` sent `to` waits there, in the inbox or since a restart.
+/// What `from` sent `to` waits there.
 fn told_before(from: &str, to: &str) -> bool {
-    [recovered_tells(), inbox()].into_iter().any(|lines| {
-        lines
-            .lock()
-            .is_ok_and(|map| map.get(to).is_some_and(|q| q.iter().any(|item| said_by(item, from))))
-    })
+    inbox()
+        .lock()
+        .is_ok_and(|map| map.get(to).is_some_and(|q| q.iter().any(|item| said_by(item, from))))
 }
 
 fn said_by(item: &PendingDelivery, from: &str) -> bool {
@@ -10324,12 +10290,10 @@ fn tell_together(
     text: &str,
 ) -> anyhow::Result<()> {
     let mut run: Vec<PendingDelivery> = Vec::new();
-    for lines in [recovered_tells(), inbox()] {
-        let Ok(mut map) = lines.lock() else { continue };
-        let Some(q) = map.get_mut(to) else { continue };
+    if let Some(q) = inbox().lock().ok().as_mut().and_then(|map| map.get_mut(to)) {
         let (own, rest) = std::mem::take(q).into_iter().partition::<Vec<_>, _>(|item| said_by(item, from));
         *q = rest.into();
-        run.extend(own);
+        run = own;
     }
     run.iter_mut().for_each(|item| item.parked = false);
     note_parked(to, parked_ids(to));
@@ -10344,6 +10308,9 @@ fn tell_together(
         run.push(tell);
         told.push((text, parent));
     }
+    // They wait at `to` now. A restart from here on must not send them again
+    // from the turn that ran them.
+    note_followers(from);
     if let Err(mut run) = start_first(to, run) {
         for row in run.iter().filter_map(|item| item.msg_id.as_deref()) {
             settle_handoff(to, row, false);
@@ -13273,7 +13240,7 @@ mod daemon_tests {
                 .find(|m| m.id == tell.id)
                 .expect("the tell's row stays in the chat");
             assert!(!row.queued, "a tell nothing can send must not stay waiting");
-            assert!(recovered_tells().lock().unwrap().get(&bot).is_none());
+            assert!(inbox_is_empty(&bot));
             crate::transcript::flush();
             let stored = fs::read_to_string(paths::transcript_path(&bot)).unwrap();
             assert!(!stored.contains("\"queued\":true"), "{stored}");
@@ -16831,12 +16798,10 @@ esac; done ;; esac"#
                 parked: false,
                 report: false,
             };
-            for list in [inbox(), recovered_tells()] {
-                list.lock().unwrap().entry(bot.clone()).or_default().push_back(line.clone());
-                assert!(!daemon_may_park(&bot), "a line waits to go to it");
-                list.lock().unwrap().remove(&bot);
-                may(&bot, "an empty inbox kept the chat");
-            }
+            inbox().lock().unwrap().entry(bot.clone()).or_default().push_back(line);
+            assert!(!daemon_may_park(&bot), "a line waits to go to it");
+            inbox().lock().unwrap().remove(&bot);
+            may(&bot, "an empty inbox kept the chat");
 
             let held = crate::held::add(&bot, "한도 뒤에", None, Vec::new());
             assert!(!daemon_may_park(&bot), "a line held for its plan limit");
@@ -22091,13 +22056,10 @@ esac
                 let replied = (MessageKind::Handoff, "머지 끝났어요".to_string());
                 let want = if at == At::Between { replied } else { told };
                 assert_eq!(rows_from(&lead, &worker), [want], "{at:?}");
-                let recovered = recovered_tells().lock().unwrap().get(&lead).map_or(0, VecDeque::len);
-                let turns = waiting_texts(&lead).len() + recovered;
-                assert_eq!(turns, usize::from(at != At::Heard), "{at:?}");
+                assert_eq!(waiting_texts(&lead).len(), usize::from(at != At::Heard), "{at:?}");
                 assert!(take_handoffs(&lead).is_empty(), "in no other prompt: {at:?}");
                 let held = load_waits(&lead).held.len();
                 assert_eq!(held, usize::from(matches!(at, At::Turn | At::Inbox)), "{at:?}");
-                recovered_tells().lock().unwrap().remove(&lead);
                 part(&[&lead, &worker]);
             }
         });
@@ -26896,21 +26858,133 @@ printf '%s\n' '{{"type":"result","subtype":"success","result":"시작할게요"}
         restore_transcripts(&cfg);
     }
 
-    /// Tells wait for a bot whose turn is stopped, or cut into by the user, and
-    /// Crew restarts before they start. They do not come back. The bots that
-    /// sent them hear of it once, whichever of them the start reads first, and
-    /// keep the notes that waited for them.
+    /// The worker has begun its `n`th long work.
+    fn on_work(id: &str, n: usize) {
+        eventually(Duration::from_secs(8), "the next long work never started", || {
+            crate::transcript::messages(id).iter().filter(|m| m.text == "시작할게요").count() == n && agent_busy(id).unwrap()
+        });
+    }
+
+    /// The turns `id` would take next, in order: which of `texts` each holds.
+    fn turns_of<'a>(id: &str, texts: &[&'a str]) -> Vec<Vec<&'a str>> {
+        let mut turns = Vec::new();
+        loop {
+            let run = next_run(id);
+            if run.is_empty() {
+                return turns;
+            }
+            let prompt = run_text(&run);
+            let mut held: Vec<&str> = texts.iter().copied().filter(|t| prompt.contains(t)).collect();
+            held.sort_by_key(|t| prompt.find(t));
+            turns.push(held);
+        }
+    }
+
+    /// The user cuts in, or a teammate's `--now` does, and Crew restarts while
+    /// the new turn runs. The tells that waited go on, as they would have:
+    /// the same turns, in the same order, also with one sent after the start.
     #[test]
-    fn tells_a_restart_does_not_bring_back_are_said() {
+    fn tells_waiting_behind_a_cut_in_outlive_a_restart() {
+        paths::testing::with_home("cut-in-restart", || {
+            paths::write_notifications_enabled(false);
+            for how in ["steer", "send now", "now", "no answer"] {
+                let mut seen = Vec::new();
+                for restarted in [false, true] {
+                    let [first, worker, last, other] = ["first", "worker", "last", "other"].map(test_id);
+                    for id in [&first, &last, &other] {
+                        claude_bot(id);
+                    }
+                    talking_bot(&worker);
+                    on_long_work(&worker);
+                    for (from, text) in [(&first, "하나 해 주세요"), (&last, "둘 해 주세요"), (&first, "셋 해 주세요")] {
+                        tell_agent(from, &worker, text).unwrap();
+                    }
+                    let new = "long-work 새로";
+                    match how {
+                        "steer" => send_user_line(&worker, new, new, true, false, None).map(|_| ()).unwrap(),
+                        "send now" => {
+                            send_agent(&worker, new).unwrap();
+                            let row = waiting_row(&worker);
+                            send_queued_now(&worker, &row).unwrap();
+                        }
+                        "now" => tell_with(&other, &worker, new, true).map(|_| ()).unwrap(),
+                        // The CLI never answered, which ends a turn and is no stop.
+                        _ => {
+                            let _ = clear_serial_after(&worker);
+                        }
+                    }
+                    if how != "no answer" {
+                        on_work(&worker, 2);
+                    }
+                    if restarted {
+                        restart(&[&first, &worker, &last, &other]);
+                        assert!(crew_lines(&first).is_empty() && crew_lines(&last).is_empty(), "{how}: dropped");
+                    }
+                    tell_agent(&last, &worker, "넷 해 주세요").unwrap();
+                    let texts = ["하나 해", "둘 해", "셋 해", "넷 해"];
+                    let mut turns = turns_of(&worker, &texts);
+                    // The turn cut off by the restart goes on first.
+                    turns.retain(|turn| !turn.is_empty());
+                    seen.push(turns);
+                    stop_turn(&worker).unwrap();
+                    wait_idle(&worker);
+                    part(&[&first, &worker, &last, &other]);
+                }
+                assert_eq!(seen[0], [vec!["하나 해", "셋 해"], vec!["둘 해", "넷 해"]], "{how}");
+                assert_eq!(seen[1], seen[0], "{how}: a restart changed what goes");
+            }
+        });
+    }
+
+    /// `--now` took what its sender had said before along, and Crew restarts
+    /// in that turn. It is in the turn sent on, and does not go again.
+    #[test]
+    fn what_a_tell_now_took_along_does_not_go_again_after_a_restart() {
+        paths::testing::with_home("now-restart-once", || {
+            paths::write_notifications_enabled(false);
+            let [lead, worker, mate] = ["lead", "worker", "mate"].map(test_id);
+            for id in [&lead, &mate] {
+                claude_bot(id);
+            }
+            talking_bot(&worker);
+            on_long_work(&worker);
+            tell_agent(&lead, &worker, "대기 줄의 말").unwrap();
+            tell_agent(&mate, &worker, "다른 봇의 말").unwrap();
+            headless_status(&lead, AgentStatus::Working);
+            set_origin(&lead, TurnOrigin::user());
+            update_waits(&lead, |saved| saved.turn = Some(saved_turn("일해 주세요", TurnOrigin::user(), 0, MAX_TURN_RESUMES)));
+            tell_agent(&lead, &worker, "턴 뒤의 말").unwrap();
+            tell_with(&lead, &worker, "long-work 지금", true).unwrap();
+            on_work(&worker, 2);
+
+            restart(&[&lead, &worker, &mate]);
+            release_boot_tells();
+            let texts = ["대기 줄의 말", "턴 뒤의 말", "long-work 지금", "다른 봇의 말"];
+            assert_eq!(turns_of(&worker, &texts), [texts[..3].to_vec(), texts[3..].to_vec()]);
+            stop_turn(&worker).unwrap();
+            wait_idle(&worker);
+            part(&[&lead, &worker, &mate]);
+        });
+    }
+
+    /// The user stops a bot, and Crew restarts before what waited then has
+    /// started. That does not come back, and the bots that sent it hear of it
+    /// once, whichever of them the start reads first, and keep the notes that
+    /// waited for them. What came after the stop goes on, also when the user
+    /// cuts in later.
+    #[test]
+    fn tells_a_stop_and_a_restart_end_are_said() {
         paths::testing::with_home("tell-stop-restart", || {
             paths::write_notifications_enabled(false);
-            for how in ["stop", "cut in"] {
-                let [first, worker, last, gone] = ["first", "worker", "last", "gone"].map(test_id);
-                for id in [&first, &last, &gone] {
+            for cut_in in [false, true] {
+                let [first, worker, last, gone, busy] = ["first", "worker", "last", "gone", "busy"].map(test_id);
+                for id in [&first, &last, &gone, &busy] {
                     claude_bot(id);
                 }
                 talking_bot(&worker);
                 on_long_work(&worker);
+                // The stop starts the first that waits. The rest wait on.
+                tell_agent(&busy, &worker, "long-work 다음").unwrap();
                 for (from, text) in [(&first, "하나"), (&last, "셋"), (&first, "둘"), (&gone, "넷")] {
                     tell_agent(from, &worker, text).unwrap();
                 }
@@ -26918,45 +26992,73 @@ printf '%s\n' '{{"type":"result","subtype":"success","result":"시작할게요"}
                 for id in [&first, &last] {
                     enqueue_fyi(id, "someone", "먼저 있던 메모", None);
                 }
-                if how == "stop" {
-                    // As the stop button, with the tells kept from starting.
-                    clear_serial_after(&worker);
-                } else {
+                interrupt_turn(&worker).unwrap();
+                on_work(&worker, 2);
+                tell_agent(&last, &worker, "정지 뒤의 말").unwrap();
+                if cut_in {
                     send_user_line(&worker, "long-work 새로", "long-work 새로", true, false, None).unwrap();
-                    eventually(Duration::from_secs(5), "the user's line never started", || {
-                        crate::transcript::messages(&worker).iter().filter(|m| m.text == "시작할게요").count() == 2
-                    });
+                    on_work(&worker, 3);
                 }
-                assert_eq!(load_waits(&worker).tells.len(), 4, "{how}: they still wait");
-                headless_status(&worker, AgentStatus::Working);
+                assert_eq!(load_waits(&worker).tells.len(), 5, "they still wait");
 
-                restart(&[&first, &worker, &last]);
-                assert!(recovered_tells().lock().unwrap().get(&worker).is_none(), "{how}: sent after all");
+                let bots = [&first, &worker, &last, &busy];
+                restart(&bots);
                 let why = "봇이 멈춘 뒤 Crew가 다시 시작됐어요.";
                 let want = [
                     (&first, format!("{worker}에게 보낸 메시지 2개가 전달되지 않았어요.\n{why}")),
                     (&last, format!("{worker}에게 메시지를 전달하지 못했어요.\n{why}")),
                 ];
-                let lines = |id: &str| -> Vec<String> {
-                    crate::transcript::messages(id).into_iter().filter(|m| m.from == "crew").map(|m| m.text).collect()
-                };
                 for (id, line) in &want {
-                    assert_eq!(lines(id), [line.clone()], "{how}");
-                    assert!(waiting_texts(id).is_empty() && !agent_busy(id).unwrap(), "{how}: a turn started");
+                    assert_eq!(crew_lines(id), [line.clone()], "cut in {cut_in}");
+                    assert!(waiting_texts(id).is_empty() && !agent_busy(id).unwrap(), "a turn started");
                 }
 
-                // Again, before either had a turn.
-                restart(&[&first, &worker, &last]);
+                // Again, before any of them had a turn.
+                restart(&bots);
                 for (id, line) in &want {
-                    assert_eq!(lines(id), [line.clone()], "{how}: said twice");
+                    assert_eq!(crew_lines(id), [line.clone()], "cut in {cut_in}: said twice");
                     let prompt = flush_handoffs(id, "다음 말");
-                    assert_eq!(prompt.matches(line.as_str()).count(), 1, "{how}: {prompt}");
-                    assert!(prompt.contains("먼저 있던 메모"), "{how}: {prompt}");
+                    assert_eq!(prompt.matches(line.as_str()).count(), 1, "{prompt}");
+                    assert!(prompt.contains("먼저 있던 메모"), "{prompt}");
                 }
+                let mut turns = turns_of(&worker, &["하나", "둘", "셋", "넷", "정지 뒤의 말"]);
+                turns.retain(|turn| !turn.is_empty());
+                assert_eq!(turns, [["정지 뒤의 말"]], "cut in {cut_in}");
                 stop_turn(&worker).unwrap();
                 wait_idle(&worker);
-                part(&[&first, &worker, &last]);
+                part(&bots);
             }
+        });
+    }
+
+    /// A waits file an older Crew wrote does not say when the user stopped the
+    /// bot. What waited then is dropped, as that Crew did. What is left is
+    /// this Crew's from then on.
+    #[test]
+    fn a_waits_file_that_names_no_stop_reads_as_before() {
+        paths::testing::with_home("old-stop", || {
+            paths::write_notifications_enabled(false);
+            let [lead, mate, worker] = ["lead", "mate", "worker"].map(test_id);
+            for id in [&lead, &mate, &worker] {
+                claude_bot(id);
+            }
+            headless_status(&worker, AgentStatus::Working);
+            tell_agent(&lead, &worker, "끼어들기 전").unwrap();
+            clear_serial_after(&worker);
+            tell_agent(&mate, &worker, "끼어든 뒤").unwrap();
+            let path = paths::waits_path(&worker);
+            let mut file: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            file.as_object_mut().unwrap().remove("stopped");
+            fs::write(&path, file.to_string()).unwrap();
+
+            restart(&[&lead, &mate, &worker]);
+            assert_eq!(crew_lines(&lead).len(), 1, "the older rule");
+            assert!(crew_lines(&mate).is_empty());
+            clear_serial_after(&worker);
+            restart(&[&lead, &mate, &worker]);
+            assert!(crew_lines(&mate).is_empty(), "a cut-in dropped it");
+            assert_eq!(turns_of(&worker, &["끼어들기 전", "끼어든 뒤"]), [["끼어든 뒤"]]);
+            part(&[&lead, &mate, &worker]);
         });
     }
 
@@ -27735,7 +27837,6 @@ while IFS= read -r line; do handle "$line"; done"#,
                 .is_none_or(|q| q.is_empty()));
 
             clear_inbox(&bot);
-            recovered_tells().lock().unwrap().remove(&bot);
             let cfg = Config {
                 agents: vec![
                     AgentConfig::new(bot.clone(), bot.clone(), vec!["claude".into()], None),
@@ -27832,10 +27933,10 @@ while IFS= read -r line; do handle "$line"; done"#,
 
     /// After a restart, queued user lines are at the front of that bot's inbox
     /// in order. A parked line does not start. A turn that already spoke is not
-    /// put back. An unaccepted tell comes back on its own list, with the hops
-    /// it had, and is dropped once the target's epoch has moved past it.
+    /// put back. An unaccepted tell comes back behind them, with the hops it had,
+    /// and is dropped once the user has stopped the bot.
     #[test]
-    fn a_restart_restores_queued_user_lines_and_tells_apart() {
+    fn a_restart_restores_queued_user_lines_and_the_tells_behind_them() {
         paths::testing::with_home("restore-waits", || {
             let bot = test_id("back");
             let other = test_id("from");
@@ -27882,7 +27983,6 @@ while IFS= read -r line; do handle "$line"; done"#,
             assert!(stored.contains("\"queued\":true"), "{stored}");
 
             clear_inbox(&bot);
-            recovered_tells().lock().unwrap().remove(&bot);
             restore_epoch(&bot, 0);
             let cfg = Config {
                 agents: vec![AgentConfig::new(
@@ -27896,7 +27996,7 @@ while IFS= read -r line; do handle "$line"; done"#,
             restore_transcripts(&cfg);
 
             let waiting = inbox_texts(&bot);
-            assert_eq!(waiting.len(), 2, "{waiting:?}");
+            assert_eq!(waiting.len(), 3, "{waiting:?}");
             assert!(
                 waiting[0].0.contains("하나") && !waiting[0].1,
                 "{waiting:?}"
@@ -27905,12 +28005,10 @@ while IFS= read -r line; do handle "$line"; done"#,
             assert!(!crate::transcript::messages(&bot)
                 .iter()
                 .any(|m| m.text == "했어" && m.queued));
-            let tells = recovered_tells().lock().unwrap().get(&bot).cloned();
-            let tells = tells.unwrap();
-            assert_eq!(tells.len(), 1);
-            assert!(tells[0].origin.wake_spent);
-            assert_eq!(tells[0].origin.from, other);
-            assert!(inbox_texts(&bot).iter().all(|(text, _)| text != "이어서"));
+            assert!(waiting[2].0.contains("이어서") && !waiting[2].1, "{waiting:?}");
+            let origin = inbox().lock().unwrap()[&bot][2].origin.clone();
+            assert!(origin.wake_spent);
+            assert_eq!(origin.from, other);
 
             pump_inbox(&bot);
             eventually(
@@ -27921,26 +28019,18 @@ while IFS= read -r line; do handle "$line"; done"#,
             wait_idle(&bot);
             let sent = fs::read_to_string(&log).unwrap();
             assert!(!sent.contains("둘"), "{sent}");
-            assert_eq!(inbox_texts(&bot), [(waiting[1].0.clone(), true)]);
-            let tells = recovered_tells()
-                .lock()
-                .unwrap()
-                .get(&bot)
-                .cloned()
-                .unwrap();
-            assert!(tells[0].origin.wake_spent);
+            assert_eq!(inbox_texts(&bot), waiting[1..]);
 
+            // Neither the parked line nor the tell behind it starts by itself.
             pump_inbox(&bot);
-            assert_eq!(inbox_texts(&bot).len(), 1);
-            assert!(inbox_texts(&bot)[0].1);
-            assert!(!fs::read_to_string(&log).unwrap().contains("둘"));
+            assert_eq!(inbox_texts(&bot), waiting[1..]);
+            let sent = fs::read_to_string(&log).unwrap();
+            assert!(!sent.contains("둘") && !sent.contains("이어서"), "{sent}");
 
-            clear_serial_after(&bot);
+            interrupt_turn(&bot).unwrap();
             clear_inbox(&bot);
-            recovered_tells().lock().unwrap().remove(&bot);
             stop_chats(&cfg);
             restore_transcripts(&cfg);
-            assert!(recovered_tells().lock().unwrap().get(&bot).is_none());
             assert!(!crate::transcript::messages(&bot)
                 .iter()
                 .any(|m| m.id == tell.id && m.queued));
@@ -28016,8 +28106,6 @@ while IFS= read -r line; do handle "$line"; done"#,
 
             clear_inbox(&bot);
             clear_inbox(&peer);
-            recovered_tells().lock().unwrap().remove(&bot);
-            recovered_tells().lock().unwrap().remove(&peer);
             stop_chats(&cfg);
             restore_transcripts(&cfg);
 
@@ -28029,14 +28117,9 @@ while IFS= read -r line; do handle "$line"; done"#,
                 waiting[0].text
             );
             assert!(waiting[0].then.is_empty(), "no tell rides on the line");
-            assert!(inbox_is_empty(&peer), "the named bot was not messaged");
 
-            let tells = recovered_tells()
-                .lock()
-                .unwrap()
-                .get(&peer)
-                .cloned()
-                .unwrap();
+            // Only the two that waited there: the line above messaged nobody.
+            let tells = inbox().lock().unwrap().get(&peer).cloned().unwrap();
             assert_eq!(tells.len(), 2);
             assert!(tells.iter().any(|item| {
                 item.msg_id.as_deref() == Some(mentioned.id.as_str())
@@ -28048,8 +28131,6 @@ while IFS= read -r line; do handle "$line"; done"#,
 
             clear_inbox(&bot);
             clear_inbox(&peer);
-            recovered_tells().lock().unwrap().remove(&bot);
-            recovered_tells().lock().unwrap().remove(&peer);
             crate::transcript::drop_agent(&bot);
             crate::transcript::drop_agent(&peer);
             drop_waits(&bot);
