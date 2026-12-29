@@ -76,7 +76,7 @@ import {
   Star,
 } from "../icons";
 import { followPress, pressWokeWindow } from "../press";
-import { minutesToClear, nestSubs, type Nest } from "../subBots";
+import { clearLineText, clearSpan, nestSubs, type Nest } from "../subBots";
 import { undot } from "../i18n";
 import { ClearLine } from "./ClearLine";
 
@@ -2007,9 +2007,8 @@ function ItemRowView({
     />
   );
   // For the folded rail's label: the row itself keeps it current (ClearLine).
-  const clearMin = clears && !restLine && !onTask ? minutesToClear(a?.clears_at, Date.now()) : null;
-  const clearText =
-    clearMin === null ? "" : clearMin ? t("sidebar.subClears", { n: clearMin }) : t("sidebar.subClearsSoon");
+  const clearSpanNow = clears && !restLine && !onTask ? clearSpan(a?.clears_at, Date.now()) : null;
+  const clearText = clearSpanNow ? clearLineText(clearSpanNow, t) : "";
   const repLabel = represents.length
     ? t("sidebar.represents", { alias: represents.join(", ") })
     : "";

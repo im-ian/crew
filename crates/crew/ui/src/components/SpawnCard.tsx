@@ -11,6 +11,7 @@ import { Avatar } from "./Avatar";
 import { BottomSheet } from "./BottomSheet";
 import { MdBody } from "./MdBody";
 import { Seg } from "./Seg";
+import { idleChoiceLabel } from "./SubCleanup";
 
 type Answer = (
   answers: string[][],
@@ -287,7 +288,7 @@ export function SpawnCard({
           </li>
           <li>
             <Clock size={13} />
-            <span>{t(facts.keep_chat ? "spawn.restKeep" : "spawn.restDrop", { min: facts.idle_min })}</span>
+            <span>{t(facts.keep_chat ? "spawn.restKeep" : "spawn.restDrop", { span: idleChoiceLabel(facts.idle_min, t) })}</span>
           </li>
           {taken.length ? <li className="spawn-warn">{t("spawn.taken", { names: taken.join(", ") })}</li> : null}
           {(facts.more ?? []).map((row, i) => (

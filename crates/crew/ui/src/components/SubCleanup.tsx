@@ -4,13 +4,21 @@
 // has this; saving it gives no right.
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
+import type { TFn } from "../i18n";
 import { useLocale } from "../LocaleContext";
 import type { AgentInfo, Group, SubCleanupView } from "../types";
 import { Select } from "./Select";
 import { SettingRow, SettingSwitch, SettingsGroup } from "./Field";
 
 /** How long a maker's sub bots may rest, in minutes. */
-export const IDLE_CHOICES = [10, 30, 60, 120];
+export const IDLE_CHOICES = [10, 30, 60, 120, 1_440, 4_320, 10_080, 43_200];
+
+/** `n` minutes as the setting and the spawn card say it. */
+export function idleChoiceLabel(n: number, t: TFn): string {
+  if (n > 0 && n % 1_440 === 0) return t("subCleanup.days", { n: n / 1_440 });
+  if (n > 0 && n % 60 === 0) return t("subCleanup.hours", { n: n / 60 });
+  return t("subCleanup.minutes", { n });
+}
 
 /** `id` leads a group it is in. The daemon says so too before it shows. */
 export function leadsGroup(groups: readonly Group[], id: string | null | undefined): boolean {
@@ -100,8 +108,7 @@ export function SubCleanup({
     );
   }
 
-  const minutes = (n: number) =>
-    n % 60 === 0 ? t("subCleanup.hours", { n: n / 60 }) : t("subCleanup.minutes", { n });
+  const minutes = (n: number) => idleChoiceLabel(n, t);
   const idleChoices = IDLE_CHOICES.includes(view.idle_min)
     ? IDLE_CHOICES
     : [...IDLE_CHOICES, view.idle_min].sort((a, b) => a - b);

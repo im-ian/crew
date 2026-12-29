@@ -1,10 +1,9 @@
 //! Sub bots Crew clears away by itself: one that has rested `Sub.idle_min`
-//! minutes, one a day old, and one whose maker is gone. Never while it
-//! works or anything waits on it or for it. Its maker hears two minutes
-//! before (a plain tell, which starts its turn, so it can still hand the bot
-//! more work). The chat shows a short line with the name. The prompt still
-//! has the id and how to send more work. Its chat is kept first under
-//! `archive/<id>/<stamp>` when
+//! minutes, and one whose maker is gone. Never while it works or anything
+//! waits on it or for it. Its maker hears two minutes before (a plain tell,
+//! which starts its turn, so it can still hand the bot more work). The chat
+//! shows a short line with the name. The prompt still has the id and how to
+//! send more work. Its chat is kept first under `archive/<id>/<stamp>` when
 //! the maker keeps them (`Cleanup.archive_on_remove`, on by default). A chat
 //! that cannot be kept stops the removal: the bot stays, and is tried again
 //! a few minutes later.
@@ -19,8 +18,6 @@ use crate::perms::{self, Sub};
 
 /// The maker hears this long before its sub bot goes.
 pub(super) const WARN_BEFORE_MS: u64 = 2 * 60_000;
-/// A sub bot goes this long after it was made, rested or not.
-pub(super) const LIFETIME_MS: u64 = 24 * 60 * 60_000;
 /// A removal that failed is tried again after this.
 const RETRY_MS: u64 = 5 * 60_000;
 /// Kept chats of sub bots are looked over this often.
@@ -30,7 +27,6 @@ const PRUNE_MS: u64 = 60 * 60_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Why {
     Idle,
-    Lifetime,
     MakerGone,
     /// Its maker removed it (`crew agent remove`).
     Lead,
@@ -44,7 +40,6 @@ impl Why {
     pub(super) fn as_str(self) -> &'static str {
         match self {
             Why::Idle => "idle",
-            Why::Lifetime => "24h",
             Why::MakerGone => "maker gone",
             Why::Lead => "removed by lead",
             Why::Bot => "removed by bot",
@@ -89,17 +84,11 @@ pub(super) enum Due {
     Remove(Why),
 }
 
-/// When the sub bot goes as things stand, and why: `idle_min` after it was
-/// last active, or a day after it was made, whichever comes first.
+/// When the sub bot goes as things stand: `idle_min` after it was last
+/// active. A line with no time counts from when it was made. The product is
+/// saturated, so 30 days near the top of the clock does not wrap.
 pub(super) fn due_at(sub: &Sub, active_at: u64) -> (u64, Why) {
-    let idle = sub
-        .made_at
-        .max(active_at)
-        .saturating_add(u64::from(sub.idle_min) * 60_000);
-    // A line with no time (none is written so) has no day's end.
-    if sub.made_at > 0 && sub.made_at.saturating_add(LIFETIME_MS) <= idle {
-        return (sub.made_at.saturating_add(LIFETIME_MS), Why::Lifetime);
-    }
+    let idle = sub.made_at.max(active_at).saturating_add(u64::from(sub.idle_min).saturating_mul(60_000));
     (idle, Why::Idle)
 }
 
@@ -398,8 +387,39 @@ fn keeps_chats(made_by: &str) -> bool {
     perms::cleanup_of(&perms::load(), made_by).archive_on_remove
 }
 
+/// `minutes` as a person says a rest: whole days when it divides into days,
+/// whole hours when it divides into hours, otherwise minutes. One of anything
+/// is singular in English. The chat warning, the spawn card and the note a
+/// bot hears all use this.
+pub(crate) fn rest_words(minutes: u32, ko: bool) -> String {
+    let (n, ko_unit, one, many) = if minutes > 0 && minutes % 1_440 == 0 {
+        (minutes / 1_440, "일", "day", "days")
+    } else if minutes > 0 && minutes % 60 == 0 {
+        (minutes / 60, "시간", "hour", "hours")
+    } else {
+        (minutes, "분", "minute", "minutes")
+    };
+    if ko {
+        format!("{n}{ko_unit}")
+    } else if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{n} {many}")
+    }
+}
+
+/// What a rest outside 1 minute .. 30 days is told. The window checks the
+/// same bound before it asks, and says this too.
+pub(crate) fn idle_range_error() -> String {
+    format!(
+        "idle_min must be {} to {}",
+        rest_words(1, false),
+        rest_words(perms::MAX_IDLE_MIN, false)
+    )
+}
+
 /// What the maker's prompt says. The chat shows [`warn_shown`].
-pub(super) fn warn_words(id: &str, sub: &Sub, why: Why, keeps: bool, ko: bool) -> String {
+pub(super) fn warn_words(id: &str, sub: &Sub, _why: Why, keeps: bool, ko: bool) -> String {
     let name = quoted(id);
     let kept = match (keeps, ko) {
         (true, true) => "대화는 보관해요.",
@@ -407,28 +427,21 @@ pub(super) fn warn_words(id: &str, sub: &Sub, why: Why, keeps: bool, ko: bool) -
         (true, false) => "Its chat is kept.",
         (false, false) => "Its chat is not kept.",
     };
-    match (why, ko) {
-        (Why::Lifetime, true) => format!(
-            "서브 봇 {} 만든 지 24시간이 지나서 2분 뒤에 지워요. 일하는 중이면 끝난 뒤에 지워요. {kept} 그 봇({id})에게 받을 결과가 있으면 지금 받아 두세요.",
-            crate::ko_particle::object(&name)
-        ),
-        (Why::Lifetime, false) => format!(
-            "The sub bot {name} ({id}) was made 24 hours ago, so Crew removes it in 2 minutes, or once it finishes what it is doing. {kept} Get any result you need from it now."
-        ),
-        (_, true) => format!(
-            "서브 봇 {} {}분 동안 쉬어서 2분 뒤에 지워요. {kept} 더 맡길 일이 있으면 지금 보내세요(`crew tell {id} ...`). 그러면 지우지 않아요.",
+    let rest = rest_words(sub.idle_min, ko);
+    if ko {
+        format!(
+            "서브 봇 {} {rest} 동안 쉬고 있어서 2분 뒤에 지워요. {kept} 더 맡길 일이 있으면 지금 보내세요(`crew tell {id} ...`). 그러면 지우지 않아요.",
             crate::ko_particle::subject(&name),
-            sub.idle_min
-        ),
-        (_, false) => format!(
-            "The sub bot {name} ({id}) has been idle for {} minutes, so Crew removes it in 2 minutes. {kept} If you have more work for it, send it now with `crew tell {id}` and it stays.",
-            sub.idle_min
-        ),
+        )
+    } else {
+        format!(
+            "The sub bot {name} ({id}) has been idle for {rest}, so Crew removes it in 2 minutes. {kept} If you have more work for it, send it now with `crew tell {id}` and it stays.",
+        )
     }
 }
 
 /// What the chat shows. No id, no command. The maker still hears [`warn_words`].
-pub(super) fn warn_shown(id: &str, sub: &Sub, why: Why, keeps: bool, ko: bool) -> String {
+pub(super) fn warn_shown(id: &str, sub: &Sub, _why: Why, keeps: bool, ko: bool) -> String {
     let name = quoted(id);
     let kept = match (keeps, ko) {
         (true, true) => "대화는 보관해요.",
@@ -436,23 +449,14 @@ pub(super) fn warn_shown(id: &str, sub: &Sub, why: Why, keeps: bool, ko: bool) -
         (true, false) => "Its chat is kept.",
         (false, false) => "Its chat is not kept.",
     };
-    match (why, ko) {
-        (Why::Lifetime, true) => format!(
-            "서브 봇 {} 만든 지 24시간이 지나서 2분 뒤에 지워요. 일하는 중이면 끝난 뒤에 지워요. {kept}",
-            crate::ko_particle::object(&name)
-        ),
-        (Why::Lifetime, false) => format!(
-            "The sub bot {name} was made 24 hours ago, so Crew removes it in 2 minutes, or once it finishes what it is doing. {kept}"
-        ),
-        (_, true) => format!(
-            "서브 봇 {} {}분 동안 쉬고 있어서 2분 뒤에 지워요. {kept}",
+    let rest = rest_words(sub.idle_min, ko);
+    if ko {
+        format!(
+            "서브 봇 {} {rest} 동안 쉬고 있어서 2분 뒤에 지워요. {kept}",
             crate::ko_particle::subject(&name),
-            sub.idle_min
-        ),
-        (_, false) => format!(
-            "The sub bot {name} has been idle for {} minutes, so Crew removes it in 2 minutes. {kept}",
-            sub.idle_min
-        ),
+        )
+    } else {
+        format!("The sub bot {name} has been idle for {rest}, so Crew removes it in 2 minutes. {kept}")
     }
 }
 
@@ -660,9 +664,13 @@ mod tests {
 
     const MIN: u64 = 60_000;
     const T: u64 = 1_000 * 24 * 60 * MIN;
+    /// Far past a day, where a life of 24 hours used to end a bot.
+    const LONG: u64 = 40 * 24 * 60 * MIN;
 
+    /// The short rest these cases were written against. A new bot's default
+    /// is longer (`perms::IDLE_MIN`); the cases that follow set that themselves.
     fn sub_made(at: u64) -> Sub {
-        Sub::new("lead", at)
+        Sub { idle_min: 30, ..Sub::new("lead", at) }
     }
 
     fn here(active_at: u64) -> State {
@@ -747,7 +755,7 @@ mod tests {
             warned: warned(T + 30 * MIN, T + 28 * MIN),
             ..here(0)
         };
-        for now in [T + 30 * MIN, T + 5 * 60 * MIN, T + LIFETIME_MS + 60 * MIN] {
+        for now in [T + 30 * MIN, T + 5 * 60 * MIN, T + 40 * 24 * 60 * MIN] {
             assert_eq!(due(&sub, &busy, now), Due::Keep, "{now}");
         }
         // A line at 29 minutes: it rests from then, and the warning given
@@ -769,7 +777,7 @@ mod tests {
             kept: true,
             ..here(0)
         };
-        assert_eq!(due(&sub, &kept, T + LIFETIME_MS * 2), Due::Keep);
+        assert_eq!(due(&sub, &kept, T + LONG * 2), Due::Keep);
         assert_eq!(
             due(
                 &sub,
@@ -777,7 +785,7 @@ mod tests {
                     maker_here: false,
                     ..kept
                 },
-                T + LIFETIME_MS * 2
+                T + LONG * 2
             ),
             Due::Keep
         );
@@ -807,36 +815,32 @@ mod tests {
     }
 
     #[test]
-    fn a_day_old_sub_bot_goes_once_it_is_done() {
+    fn a_sub_bot_that_keeps_working_past_a_day_stays_until_it_rests() {
         let sub = sub_made(T);
-        let day = T + LIFETIME_MS;
-        // Busy all day, then a line just now: the day is up first.
-        let st = here(day - 10 * MIN);
-        assert_eq!(due_at(&sub, st.active_at), (day, Why::Lifetime));
-        assert_eq!(due(&sub, &st, day - 3 * MIN), Due::Keep);
+        let day = 24 * 60 * MIN;
+        // Made a day ago and still working, or just finished: a day is not a life.
+        let busy = State { busy: true, ..here(T) };
+        assert_eq!(due(&sub, &busy, T + day), Due::Keep);
+        assert_eq!(due(&sub, &busy, T + 25 * 60 * MIN), Due::Keep);
+        let done = here(T + 25 * 60 * MIN);
+        assert_eq!(due(&sub, &done, T + 25 * 60 * MIN), Due::Keep);
+        assert_eq!(due_at(&sub, done.active_at), (T + 25 * 60 * MIN + 30 * MIN, Why::Idle));
+        // The default rest is 3 days. Two minutes before, the maker hears; then it goes.
+        let rest = Sub { idle_min: perms::IDLE_MIN, ..Sub::new("lead", T) };
+        let at = T + u64::from(perms::IDLE_MIN) * MIN;
+        assert_eq!(due(&rest, &here(T), at - 3 * MIN), Due::Keep);
         assert_eq!(
-            due(&sub, &st, day - 2 * MIN),
-            Due::Warn {
-                why: Why::Lifetime,
-                due_at: day
-            }
+            due(&rest, &here(T), at - WARN_BEFORE_MS),
+            Due::Warn { why: Why::Idle, due_at: at }
         );
-        let told = State {
-            warned: warned(day, day - 2 * MIN),
-            ..st
-        };
-        // Working past its day: it waits.
-        assert_eq!(
-            due(&sub, &State { busy: true, ..told }, day + 60 * MIN),
-            Due::Keep
-        );
-        // Done since (busy again moved `active_at`): it goes, no new warning.
-        let done = State {
-            warned: warned(day, day - 2 * MIN),
-            ..here(day + 60 * MIN)
-        };
-        assert_eq!(due(&sub, &done, day + 61 * MIN), Due::Remove(Why::Lifetime));
-        // A line with no time has no day's end.
+        let told = State { warned: warned(at, at - WARN_BEFORE_MS), ..here(T) };
+        assert_eq!(due(&rest, &told, at), Due::Remove(Why::Idle));
+        // 30 days is exactly 30 days, and a clock near the top does not wrap.
+        let long = Sub { idle_min: perms::MAX_IDLE_MIN, ..Sub::new("lead", T) };
+        assert_eq!(due_at(&long, T), (T + 30 * day, Why::Idle));
+        assert_eq!(u64::from(perms::MAX_IDLE_MIN) * MIN, 30 * day);
+        let top = Sub { idle_min: perms::MAX_IDLE_MIN, ..Sub::new("lead", u64::MAX - 1) };
+        assert_eq!(due_at(&top, u64::MAX - 1).0, u64::MAX);
         assert_eq!(due_at(&sub_made(0), T), (T + 30 * MIN, Why::Idle));
     }
 
@@ -874,19 +878,17 @@ mod tests {
             ..sub_made(T)
         };
         for ko in [true, false] {
-            for why in [Why::Idle, Why::Lifetime] {
-                for keeps in [true, false] {
-                    let words = warn_words("kid", &sub, why, keeps, ko);
-                    assert!(words.ends_with('.'), "{words}");
-                    assert!(words.contains("kid"), "{words}");
-                    let shown = warn_shown("kid", &sub, why, keeps, ko);
-                    assert!(shown.ends_with('.'), "{shown}");
-                    plain_chat(&shown);
-                }
+            for keeps in [true, false] {
+                let words = warn_words("kid", &sub, Why::Idle, keeps, ko);
+                assert!(words.ends_with('.'), "{words}");
+                assert!(words.contains("kid"), "{words}");
+                let shown = warn_shown("kid", &sub, Why::Idle, keeps, ko);
+                assert!(shown.ends_with('.'), "{shown}");
+                plain_chat(&shown);
             }
         }
         let heard = warn_words("kid", &sub, Why::Idle, true, true);
-        assert!(heard.contains("30분 동안 쉬어서 2분 뒤에 지워요. 대화는 보관해요."));
+        assert!(heard.contains("30분 동안 쉬고 있어서 2분 뒤에 지워요. 대화는 보관해요."));
         assert!(heard.contains("`crew tell kid"));
         assert_eq!(
             warn_shown("kid", &sub, Why::Idle, true, true),
@@ -896,15 +898,30 @@ mod tests {
             warn_shown("kid", &sub, Why::Idle, false, true),
             "서브 봇 'kid'가 30분 동안 쉬고 있어서 2분 뒤에 지워요. 대화는 보관하지 않아요."
         );
+        let days = Sub { idle_min: 3 * 24 * 60, ..sub.clone() };
         assert_eq!(
-            warn_shown("kid", &sub, Why::Lifetime, true, true),
-            "서브 봇 'kid'를 만든 지 24시간이 지나서 2분 뒤에 지워요. 일하는 중이면 끝난 뒤에 지워요. 대화는 보관해요."
+            warn_shown("kid", &days, Why::Idle, true, true),
+            "서브 봇 'kid'가 3일 동안 쉬고 있어서 2분 뒤에 지워요. 대화는 보관해요."
+        );
+        assert!(warn_words("kid", &days, Why::Idle, true, true).contains("3일 동안 쉬고 있어서 2분 뒤에 지워요."));
+        let one_day = Sub { idle_min: 24 * 60, ..sub.clone() };
+        let one_hour = Sub { idle_min: 60, ..sub.clone() };
+        assert_eq!(
+            warn_shown("kid", &one_day, Why::Idle, true, false),
+            "The sub bot 'kid' has been idle for 1 day, so Crew removes it in 2 minutes. Its chat is kept."
         );
         assert_eq!(
-            warn_shown("kid", &sub, Why::Lifetime, false, true),
-            "서브 봇 'kid'를 만든 지 24시간이 지나서 2분 뒤에 지워요. 일하는 중이면 끝난 뒤에 지워요. 대화는 보관하지 않아요."
+            warn_shown("kid", &one_hour, Why::Idle, false, false),
+            "The sub bot 'kid' has been idle for 1 hour, so Crew removes it in 2 minutes. Its chat is not kept."
         );
-        assert!(warn_words("kid", &sub, Why::Lifetime, true, true).contains("그 봇(kid)"));
+        assert_eq!(rest_words(3 * 24 * 60, true), "3일");
+        assert_eq!(rest_words(24 * 60, false), "1 day");
+        assert_eq!(rest_words(7 * 24 * 60, false), "7 days");
+        assert_eq!(rest_words(60, false), "1 hour");
+        assert_eq!(rest_words(120, true), "2시간");
+        assert_eq!(rest_words(30, true), "30분");
+        assert_eq!(rest_words(1, false), "1 minute");
+        assert_eq!(rest_words(30 * 24 * 60, false), "30 days");
         assert_eq!(
             warn_shown("kid", &sub, Why::Idle, true, false),
             "The sub bot 'kid' has been idle for 30 minutes, so Crew removes it in 2 minutes. Its chat is kept."
@@ -913,16 +930,7 @@ mod tests {
             warn_shown("kid", &sub, Why::Idle, false, false),
             "The sub bot 'kid' has been idle for 30 minutes, so Crew removes it in 2 minutes. Its chat is not kept."
         );
-        assert_eq!(
-            warn_shown("kid", &sub, Why::Lifetime, true, false),
-            "The sub bot 'kid' was made 24 hours ago, so Crew removes it in 2 minutes, or once it finishes what it is doing. Its chat is kept."
-        );
-        assert_eq!(
-            warn_shown("kid", &sub, Why::Lifetime, false, false),
-            "The sub bot 'kid' was made 24 hours ago, so Crew removes it in 2 minutes, or once it finishes what it is doing. Its chat is not kept."
-        );
         assert!(warn_words("kid", &sub, Why::Idle, true, false).contains("`crew tell kid`"));
-        assert!(warn_words("kid", &sub, Why::Lifetime, true, false).contains("Get any result"));
         let kept = |archived| Kept {
             maker: "lead".into(),
             name: "'API 조사'".into(),
@@ -975,21 +983,18 @@ mod tests {
                 warn_shown(&api, &sub, Why::Idle, false, true),
                 "서브 봇 'API 조사'가 30분 동안 쉬고 있어서 2분 뒤에 지워요. 대화는 보관하지 않아요."
             );
+            let day = Sub { idle_min: 24 * 60, ..sub.clone() };
             assert_eq!(
-                warn_shown(&photo, &sub, Why::Lifetime, true, true),
-                "서브 봇 '1:1 문의 사진'을 만든 지 24시간이 지나서 2분 뒤에 지워요. 일하는 중이면 끝난 뒤에 지워요. 대화는 보관해요."
+                warn_shown(&photo, &day, Why::Idle, true, true),
+                "서브 봇 '1:1 문의 사진'이 1일 동안 쉬고 있어서 2분 뒤에 지워요. 대화는 보관해요."
             );
             assert_eq!(
-                warn_shown(&api, &sub, Why::Lifetime, false, true),
-                "서브 봇 'API 조사'를 만든 지 24시간이 지나서 2분 뒤에 지워요. 일하는 중이면 끝난 뒤에 지워요. 대화는 보관하지 않아요."
+                warn_shown(&api, &day, Why::Idle, false, false),
+                "The sub bot 'API 조사' has been idle for 1 day, so Crew removes it in 2 minutes. Its chat is not kept."
             );
             assert_eq!(
                 warn_shown(&photo, &sub, Why::Idle, true, false),
                 "The sub bot '1:1 문의 사진' has been idle for 30 minutes, so Crew removes it in 2 minutes. Its chat is kept."
-            );
-            assert_eq!(
-                warn_shown(&api, &sub, Why::Lifetime, false, false),
-                "The sub bot 'API 조사' was made 24 hours ago, so Crew removes it in 2 minutes, or once it finishes what it is doing. Its chat is not kept."
             );
             assert_eq!(
                 stays_words(&photo, false),
@@ -997,14 +1002,12 @@ mod tests {
             );
             for id in [&photo, &api] {
                 for ko in [true, false] {
-                    for why in [Why::Idle, Why::Lifetime] {
-                        for keeps in [true, false] {
-                            let shown = warn_shown(id, &sub, why, keeps, ko);
-                            plain_chat(&shown);
-                            assert!(!shown.contains(id.as_str()), "{shown}");
-                            let heard = warn_words(id, &sub, why, keeps, ko);
-                            assert!(heard.contains(id.as_str()), "{heard}");
-                        }
+                    for keeps in [true, false] {
+                        let shown = warn_shown(id, &sub, Why::Idle, keeps, ko);
+                        plain_chat(&shown);
+                        assert!(!shown.contains(id.as_str()), "{shown}");
+                        let heard = warn_words(id, &sub, Why::Idle, keeps, ko);
+                        assert!(heard.contains(id.as_str()), "{heard}");
                     }
                 }
                 let idle = warn_words(id, &sub, Why::Idle, true, true);
@@ -1054,14 +1057,15 @@ mod tests {
             assert!(!texts[0].contains(&kid));
             assert!(prompts().lock().unwrap().get(&maker).is_none());
             paths::write_locale("en");
-            warn_maker(&kid, &sub, Why::Lifetime);
+            let day = Sub { idle_min: 24 * 60, ..sub };
+            warn_maker(&kid, &day, Why::Idle);
             let texts: Vec<String> = crate::transcript::messages(&maker)
                 .iter()
                 .map(|m| m.text.clone())
                 .collect();
             assert_eq!(
                 texts[1],
-                "The sub bot '1:1 문의 사진' was made 24 hours ago, so Crew removes it in 2 minutes, or once it finishes what it is doing. Its chat is kept."
+                "The sub bot '1:1 문의 사진' has been idle for 1 day, so Crew removes it in 2 minutes. Its chat is kept."
             );
             plain_chat(&texts[1]);
             assert!(!texts[1].contains(&kid));
@@ -1090,6 +1094,15 @@ mod tests {
         })
         .unwrap();
         made_at
+    }
+
+    /// These cases were written against a 30-minute rest. A new bot's default
+    /// is longer (`perms::IDLE_MIN`).
+    fn pin_idle(id: &str, minutes: u32) {
+        perms::update(|book| {
+            book.get_mut(id).unwrap().sub.as_mut().unwrap().idle_min = minutes;
+        })
+        .unwrap();
     }
 
     fn kept_dirs(id: &str) -> Vec<std::path::PathBuf> {
@@ -1126,6 +1139,7 @@ mod tests {
             crate::groups::save(&[group("g1", &[&lead, &kid, &plain], Some(&lead))]).unwrap();
             crate::transcript::push_crew_note(&kid, "found the API docs");
             let made_at = make_sub(&lead, &kid, 0);
+            pin_idle(&kid, 30);
             let t0 = now_ms_u64();
 
             tick_at(t0 + 27 * MIN);
@@ -1199,7 +1213,7 @@ mod tests {
             assert!(clears_at(&kid).is_none());
 
             // A plain bot is never cleared away, however long it rests.
-            tick_at(t0 + 10 * LIFETIME_MS);
+            tick_at(t0 + 10 * LONG);
             assert!(known_agent(&plain) && known_agent(&lead));
             for id in [&lead, &plain] {
                 remove_agent(id).unwrap();
@@ -1216,6 +1230,7 @@ mod tests {
             }
             crate::groups::save(&[group("g1", &[&lead, &kid, &kid2], Some(&lead))]).unwrap();
             make_sub(&lead, &kid, 0);
+            pin_idle(&kid, 30);
             let t0 = now_ms_u64();
 
             // A card open in its chat, then a line waiting for it: it stays,
@@ -1226,7 +1241,7 @@ mod tests {
                 ..Default::default()
             };
             let (card, _rx) = start_card(&kid, &[ask], None, None, false, None, None).unwrap();
-            for at in [t0 + 40 * MIN, t0 + LIFETIME_MS + MIN] {
+            for at in [t0 + 40 * MIN, t0 + LONG + MIN] {
                 tick_at(at);
                 assert!(known_agent(&kid), "an open card keeps it");
             }
@@ -1272,6 +1287,7 @@ mod tests {
             // Warned, then a line comes: the clock starts again from it, and
             // the old warning does not let it go.
             make_sub(&lead, &kid2, 29 * MIN);
+            pin_idle(&kid2, 30);
             let now = now_ms_u64();
             wait_idle(&lead);
             eventually(Duration::from_secs(10), "warned", || {
@@ -1288,13 +1304,13 @@ mod tests {
 
             // Being removed by someone else, or a turn starting: left alone.
             let closing = Closing::mark(&kid2).unwrap();
-            tick_at(now + LIFETIME_MS * 2);
+            tick_at(now + LONG * 2);
             assert!(known_agent(&kid2));
             drop(closing);
             let start = claim_start(&kid2).unwrap();
             assert!(busy(&kid2));
-            tick_at(now + LIFETIME_MS * 2);
-            tick_at(now + LIFETIME_MS * 2 + WARN_BEFORE_MS);
+            tick_at(now + LONG * 2);
+            tick_at(now + LONG * 2 + WARN_BEFORE_MS);
             assert!(known_agent(&kid2), "a start under way keeps it");
             drop(start);
             for id in [&lead, &kid2] {
@@ -1396,6 +1412,7 @@ mod tests {
             crate::groups::save(&[group("g1", &[&lead, &kid, &kid2], Some(&lead))]).unwrap();
             crate::transcript::push_crew_note(&kid2, "keep me");
             make_sub(&lead, &kid2, 0);
+            pin_idle(&kid2, 30);
             let t0 = now_ms_u64();
 
             // The kept chat cannot be written: the bot stays with its chat,
@@ -1426,6 +1443,7 @@ mod tests {
             })
             .unwrap();
             make_sub(&lead, &kid, 0);
+            pin_idle(&kid, 30);
             let t1 = now_ms_u64();
             tick_at(t1 + 28 * MIN);
             let line = perms::sub_of(&perms::load(), &kid).unwrap().clone();
@@ -1531,6 +1549,95 @@ mod tests {
             // A plain bot: nothing kept, as before.
             remove_agent(&plain).unwrap();
             assert!(kept_dirs(&plain).is_empty());
+            remove_agent(&lead).unwrap();
+        });
+    }
+
+    /// Made 24 and 25 hours ago and still working, or idle on the 3-day
+    /// default: it stays. A day is not a life.
+    #[test]
+    fn a_sub_bot_that_kept_working_past_a_day_stays() {
+        paths::testing::with_home("subs-day", || {
+            let (lead, kid, old) = (test_id("lead"), test_id("kid"), test_id("old"));
+            for id in [&lead, &kid, &old] {
+                fake_bot(id, "");
+            }
+            crate::groups::save(&[group("g1", &[&lead, &kid, &old], Some(&lead))]).unwrap();
+            let made = make_sub(&lead, &kid, 25 * 60 * MIN);
+            pin_idle(&kid, 30);
+            let ask = AskQuestion {
+                question: "Which API?".into(),
+                options: vec!["A".into(), "B".into()],
+                ..Default::default()
+            };
+            let (card, _rx) = start_card(&kid, &[ask], None, None, false, None, None).unwrap();
+            for at in [made + 24 * 60 * MIN, made + 25 * 60 * MIN] {
+                tick_at(at);
+                assert!(known_agent(&kid), "working past a day");
+            }
+            assert!(
+                !crate::transcript::messages(&lead).iter().any(|m| m.from == "crew"),
+                "nobody told"
+            );
+            close_crew_card(&kid, &card, "done");
+            crate::transcript::push_crew_note(&kid, "done for now");
+            let now = now_ms_u64();
+            tick_at(now);
+            assert!(known_agent(&kid), "a fresh line starts the rest");
+            assert!(clears_at(&kid).unwrap() >= now + 28 * MIN, "not cut short by its age");
+
+            make_sub(&lead, &old, 25 * 60 * MIN);
+            tick_at(now);
+            assert!(known_agent(&old), "25 hours is not 3 days");
+            assert!(
+                clears_at(&old).unwrap() > now + 24 * 60 * MIN,
+                "more than a day left"
+            );
+            for id in [&lead, &kid, &old] {
+                remove_agent(id).unwrap();
+            }
+        });
+    }
+
+    /// A restart forgets the in-memory track. The rest is counted from the
+    /// last line, not from the tick that sees the bot again. Three days
+    /// later the maker hears two minutes before, then the bot goes.
+    #[test]
+    fn a_restart_counts_the_rest_from_the_last_line() {
+        paths::testing::with_home("subs-restart", || {
+            let ko = paths::locale() == "ko";
+            let (lead, kid) = (test_id("lead"), test_id("kid"));
+            for id in [&lead, &kid] {
+                fake_bot(id, "");
+            }
+            crate::groups::save(&[group("g1", &[&lead, &kid], Some(&lead))]).unwrap();
+            make_sub(&lead, &kid, 0);
+            let note = crate::transcript::push_crew_note(&kid, "still on the API");
+            let ts = note.ts;
+            forget_track(&kid);
+            let later = ts + 25 * 60 * MIN;
+            tick_at(later);
+            assert!(known_agent(&kid), "25 hours is not 3 days");
+            let due = clears_at(&kid).unwrap();
+            let rest = u64::from(perms::IDLE_MIN) * MIN;
+            assert!(
+                due.abs_diff(ts.saturating_add(rest)) < MIN,
+                "from the last line {ts}, not from the tick {later}: {due}"
+            );
+            tick_at(due - WARN_BEFORE_MS);
+            let line = perms::sub_of(&perms::load(), &kid).unwrap().clone();
+            let warning = warn_shown(&kid, &line, Why::Idle, true, ko);
+            assert!(said(&lead, &warning), "told two minutes before");
+            assert!(warning.contains(if ko { "3일 동안" } else { "3 days" }), "{warning}");
+            let kid_heard = kid.clone();
+            eventually(Duration::from_secs(10), "the prompt was not written", || {
+                std::fs::read_to_string(paths::home_dir().join("prompt"))
+                    .ok()
+                    .is_some_and(|prompt| prompt.contains(&kid_heard) && prompt.contains("crew tell"))
+            });
+            wait_idle(&lead);
+            tick_at(due);
+            assert!(!known_agent(&kid), "gone at the rest, not at a restart");
             remove_agent(&lead).unwrap();
         });
     }
