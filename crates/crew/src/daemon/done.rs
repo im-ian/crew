@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::perms::say;
-use crate::protocol::ChoiceCard;
+use crate::protocol::{ChoiceCard, MessageKind};
 
 /// The card's question, in each language. A card of Crew's own with it is
 /// this one, also after a restart.
@@ -54,27 +54,52 @@ pub(super) fn ask(bot: &str) -> anyhow::Result<String> {
     Ok(say::done_opened(ko))
 }
 
-/// The user's answer. False when none of the three was picked: what they
-/// wrote instead goes to the bot, as any card's answer does.
-pub(super) fn act(bot: &str, card: &ChoiceCard) -> bool {
+/// The user's answer, picked at `picked_at`. False when none of the three was
+/// picked: what they wrote instead goes to the bot, as any card's answer does.
+pub(super) fn act(bot: &str, card: &ChoiceCard, picked_at: u64) -> bool {
     let picked = picked_option(card, 0).filter(|_| card.answered_by.is_none());
     let ko = paths::locale() == "ko";
     match picked {
-        Some(0) => after_turn(bot, false),
+        Some(0) => after_turn(bot, false, picked_at),
         Some(1) => {
             match crate::perms::update(|book| book.entry(bot.to_string()).or_default().kept = true) {
                 Ok(()) => enqueue_fyi(bot, "crew", &say::done_kept(ko), None),
                 Err(err) => eprintln!("[crew] keep {bot}: {err:#}"),
             }
         }
-        Some(2) => after_turn(bot, true),
+        Some(2) => after_turn(bot, true, picked_at),
         _ => return false,
     }
     true
 }
 
-/// Archive or delete `bot` once it is between turns with nothing queued.
-fn after_turn(bot: &str, delete: bool) {
+/// A message for `bot` from the user or a teammate since `since`, or one a
+/// teammate sent that still waits behind their turn: more work, after all.
+fn heard_since(bot: &str, since: u64) -> bool {
+    let row = crate::transcript::find_last(bot, |m| {
+        let new = u64::try_from(m.ts).is_ok_and(|ts| ts >= since)
+            && match m.role {
+                Role::User => true,
+                _ => match m.kind {
+                    Some(MessageKind::Routine) => true,
+                    // Crew's own lines are no one's message.
+                    Some(MessageKind::Received | MessageKind::Handoff | MessageKind::Progress) => {
+                        m.from != "crew" && m.from != bot
+                    }
+                    _ => false,
+                },
+            };
+        new.then_some(())
+    });
+    row.is_some()
+        || serial_board()
+            .lock()
+            .is_ok_and(|board| board.queues.values().any(|q| q.iter().any(|job| job.to == bot)))
+}
+
+/// Archive or delete `bot` once it is between turns with nothing queued,
+/// unless a message reaches it after the pick.
+fn after_turn(bot: &str, delete: bool, picked_at: u64) {
     let bot = bot.to_string();
     std::thread::spawn(move || {
         let busy = || {
@@ -86,6 +111,11 @@ fn after_turn(bot: &str, delete: bool) {
         while quiet < 2 {
             std::thread::sleep(DONE_POLL);
             if !known_agent(&bot) {
+                return;
+            }
+            if heard_since(&bot, picked_at) {
+                let line = say::done_called_off(delete, paths::locale() == "ko");
+                crate::transcript::push_system(&bot, "crew", &line, None);
                 return;
             }
             quiet = if busy() { 0 } else { quiet + 1 };

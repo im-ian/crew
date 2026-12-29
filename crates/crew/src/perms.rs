@@ -622,6 +622,16 @@ pub mod say {
         }
     }
 
+    /// The user's line in the chat when a message came in after their pick.
+    pub fn done_called_off(delete: bool, ko: bool) -> String {
+        match (delete, ko) {
+            (false, true) => "새 메시지가 와서 봇을 보관하지 않았어요.".into(),
+            (false, false) => "A new message came in, so the bot was not archived.".into(),
+            (true, true) => "새 메시지가 와서 봇을 지우지 않았어요.".into(),
+            (true, false) => "A new message came in, so the bot was not deleted.".into(),
+        }
+    }
+
     /// The user's line in the chat when what they picked could not be done.
     pub fn done_failed(delete: bool, ko: bool) -> String {
         match (delete, ko) {

@@ -3557,6 +3557,8 @@ fn send_on(agent: &str, message_id: &str, mut card: crate::protocol::ChoiceCard)
         forward_to_asker(agent, message_id, card, &of);
         return;
     }
+    // When the user picked: the hold, if any, started then.
+    let picked_at = card.held_until.zip(card.hold_ms).map_or_else(now_ms_u64, |(until, hold)| until.saturating_sub(hold));
     card.held_until = None;
     card.hold_ms = None;
     card.answer_row = None;
@@ -3573,7 +3575,7 @@ fn send_on(agent: &str, message_id: &str, mut card: crate::protocol::ChoiceCard)
     // With nothing waiting it was asked before a restart: its yes is no
     // go-ahead, and the bot must not read it as one.
     // What the user picks on it is Crew's to do, also after a restart.
-    if done::is_done_card(&card) && done::act(agent, &card) {
+    if done::is_done_card(&card) && done::act(agent, &card, picked_at) {
         crate::transcript::set_choice(agent, message_id, card);
         return;
     }
@@ -15523,6 +15525,46 @@ esac; done ;; esac"#
             assert!(known_agent(&bot), "archived in the middle of its turn");
             fs::write(&gate, "").unwrap();
             eventually(Duration::from_secs(20), "never archived", || !known_agent(&bot));
+        });
+    }
+
+    #[test]
+    fn a_message_after_the_pick_calls_the_done_card_off() {
+        paths::testing::with_home("bot-done-called-off", || {
+            let gate = paths::home_dir().join("done-gate");
+            let body = format!("while [ ! -e '{}' ]; do sleep 0.05; done", gate.display());
+            let peer = test_id("opeer");
+            fake_bot(&peer, DONE_REPLY);
+            // From the user and from a teammate, to be deleted and archived.
+            let (by_user, by_peer, quiet) = (test_id("ouser"), test_id("omate"), test_id("oquiet"));
+            for bot in [&by_user, &by_peer, &quiet] {
+                fake_one_shot_bot(bot, &body);
+                send_agent(bot, "마무리해").unwrap();
+                eventually(Duration::from_secs(5), "the turn never started", || headless_child_started(bot));
+                done::ask(bot).unwrap();
+            }
+            pick_done(&by_user, "C");
+            pick_done(&by_peer, "A");
+            pick_done(&quiet, "C");
+            std::thread::sleep(Duration::from_millis(5));
+            send_agent(&by_user, "하나 더 해 줘").unwrap();
+            tell_with(&peer, &by_peer, "이것도 봐 줘", false).unwrap();
+            let called_off = |bot: &str, delete: bool| {
+                let line = crate::perms::say::done_called_off(delete, paths::locale() == "ko");
+                crate::transcript::messages(bot).iter().any(|m| m.text == line)
+            };
+            eventually(Duration::from_secs(10), "the delete was not called off", || called_off(&by_user, true));
+            eventually(Duration::from_secs(10), "the archive was not called off", || called_off(&by_peer, false));
+            fs::write(&gate, "").unwrap();
+            eventually(Duration::from_secs(20), "the quiet bot was never removed", || !known_agent(&quiet));
+            for bot in [&by_user, &by_peer] {
+                wait_idle(bot);
+                assert!(known_agent(bot));
+                assert!(crate::transcript::messages(bot).iter().any(|m| m.text == "마무리해"));
+            }
+            for bot in [&by_user, &by_peer, &peer] {
+                remove_agent(bot).unwrap();
+            }
         });
     }
 
