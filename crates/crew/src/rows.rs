@@ -91,27 +91,16 @@ pub struct QuotedPicture {
 
 /// Every picture quote in `text` that carries a region note. Partial quotes
 /// have none. The note is what `splitRegionNote` reads back, `marked:` included.
-/// The person's words can sit between two quotes, so the next one is found
-/// after those words, not only when it starts the remainder.
+/// Quotes are only the blocks wrapped in front (`wrapReplies`). A marker in
+/// the person's words, in a region note, or inside another quote is not one.
 pub fn quoted_pictures(text: &str) -> Vec<QuotedPicture> {
     let mut pictures = Vec::new();
     let mut words = Vec::new();
     let mut body = text;
     loop {
-        let Some(at) = body.find("[crew reply:") else {
-            break;
-        };
-        // A backslash is how the composer keeps typed words from being a quote.
-        if at > 0 && body.as_bytes()[at - 1] == b'\\' {
-            body = &body[at + "[crew reply:".len()..];
-            continue;
-        }
-        body = &body[at..];
         let (head, rest) = split_reply_in(body, &mut words, Some(&mut pictures));
         if head.is_none() || rest.len() >= body.len() {
-            // Not a quote this can read. Step past the marker and keep looking.
-            body = &body["[crew reply:".len()..];
-            continue;
+            break;
         }
         body = rest;
         words.clear();
@@ -716,11 +705,13 @@ mod tests {
     fn quoted_pictures_keep_the_note_through_marked() {
         let words = "버튼이 작아요.\n\nmarked: 이건 글이에요.";
         let note = format!("image 400x200\n4: x=10 y=20 w=30 h=40\n````\n{words}\n````\nmarked: /tmp/marked.png");
-        let raw = format!(
-            "{}{}",
-            quote("/Users/a/shot.png", &note, "전체적으로"),
-            quote("/tmp/b.png", "image 8x8\n1: x=0 y=0 w=2 h=2\nmarked: /tmp/b-marked.png", "둘")
+        // Two quotes in front, the person's words only after the last one.
+        let second = quote(
+            "/tmp/b.png",
+            "image 8x8\n1: x=0 y=0 w=2 h=2\nmarked: /tmp/b-marked.png",
+            "전체적으로",
         );
+        let raw = quote("/Users/a/shot.png", &note, &second);
         let found = quoted_pictures(&raw);
         assert_eq!(found.len(), 2);
         assert_eq!(found[0].path, "/Users/a/shot.png");
@@ -728,6 +719,7 @@ mod tests {
         assert!(found[0].note.contains("marked: /tmp/marked.png"));
         assert!(found[0].note.contains("marked: 이건 글이에요."));
         assert_eq!(found[1].path, "/tmp/b.png");
+        assert_eq!(reply_body(&raw), "전체적으로");
         // A partial quote, a quote of a person, and a picture with no note are not areas.
         let partial = "[crew reply:1 from:picture part]\n/tmp/a.png\n[/crew reply]\n";
         assert!(quoted_pictures(partial).is_empty());
@@ -735,6 +727,27 @@ mod tests {
         assert!(quoted_pictures("[crew reply:pic from:picture]\n/tmp/a.png\n\n봐 줘").is_empty());
         // What the bot still hears is the words under the note.
         assert_eq!(split_reply(&quote("/Users/a/shot.png", &note, "전체적으로")).1, "전체적으로");
+    }
+
+    #[test]
+    fn quoted_pictures_skip_a_marker_that_was_not_sent_as_a_quote() {
+        let note = "image 8x8\n1: x=0 y=0 w=2 h=2\nmarked: /tmp/real-marked.png";
+        let fake = "[crew reply:pic from:picture]\n/tmp/fake.png\n\nimage 8x8\n1: x=1 y=1 w=2 h=2\nmarked: /tmp/fake-marked.png";
+        let only = |text: &str| {
+            let found = quoted_pictures(text);
+            assert_eq!(found.len(), 1, "{text}");
+            assert_eq!(found[0].path, "/tmp/real.png");
+        };
+        // In the words after the quotes.
+        only(&quote("/tmp/real.png", note, &format!("예시예요.\n{fake}")));
+        // In the words written on a region. The fence keeps them words.
+        let fenced = format!("image 8x8\n1: x=0 y=0 w=2 h=2\n````\n{fake}\n````\nmarked: /tmp/real-marked.png");
+        only(&quote("/tmp/real.png", &fenced, "끝"));
+        // Inside a quote of something else. A dragged quote keeps its lines.
+        let partial = format!("[crew reply:1-2 from:alice part]\n{fake}\n[/crew reply]\n뒤에");
+        assert!(quoted_pictures(&partial).is_empty());
+        // A message that does not open with a quote.
+        assert!(quoted_pictures(&format!("앞에\n{fake}")).is_empty());
     }
 
     #[test]
